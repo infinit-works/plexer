@@ -3,6 +3,8 @@ import { wordsOfFile } from "../ask/words.js";
 import { contentHash } from "../util/id.js";
 import { readSourceFileUncached } from "../util/read-cache.js";
 import { readAstCasEntry } from "./ast-cas.js";
+import { MAX_ARTIFACT_BYTES } from "./artifact-shared.js";
+import { mentionsIn } from "./code-mentions.js";
 import { extractContainer } from "./container.js";
 import { extractFile } from "./extract.js";
 import { depthTree } from "./extract/core.js";
@@ -38,6 +40,8 @@ export function extractFromDisk({ rel, abs, size, mtimeMs, isLuau, before }, { r
     try {
         const shared = readStamp ? readAstCasEntry({ stamp: readStamp, relPath: rel, hash: result.hash, isLuau }) : null;
         const { nodes, rawEdges, warning } = shared ?? extractAnyFile(rel, source, { hash: result.hash, isLuau }) ?? result;
+        const mentions = shared || !nodes.length || size > MAX_ARTIFACT_BYTES ? null : mentionsIn(rel, source);
+        if (mentions) rawEdges.push({ file: rel, mentions });
         return { ...result, nodes, rawEdges, isShared: Boolean(shared), ...(warning ? { warning, hash: failed } : {}), ...(countWords ? { words: wordsOfFile(nodes, source) } : {}) };
     } catch (error) { return { ...result, hash: failed, error: `${rel}: parse failed — ${error.message}` }; }
 }

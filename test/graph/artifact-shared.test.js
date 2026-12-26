@@ -14,7 +14,6 @@ import {
     findDocsSiteForConfig,
     findDocsSiteForPath,
     findValueLine,
-    hasCodeArtifactFastIndicator,
     hasExternalSchemeOrPlaceholder,
     isEphemeralOrGitignoredPath,
     lookupPackageJsonScripts,
@@ -109,12 +108,6 @@ describe("artifact-shared: string and path helpers", () => {
         assert.equal(findValueLine(lines, "demo", 2), 1, "search wraps past the end back to the top");
         assert.equal(findValueLine(lines, "missing"), 1);
         assert.equal(findValueLine([], "x"), 1);
-    });
-
-    it("hasCodeArtifactFastIndicator detects file-reference APIs cheaply", () => {
-        assert.equal(hasCodeArtifactFastIndicator('const t = readFileSync("a.txt")'), true);
-        assert.equal(hasCodeArtifactFastIndicator('let b = include_bytes!("x.bin");'), true);
-        assert.equal(hasCodeArtifactFastIndicator("export const x = 1 + 2;"), false);
     });
 
     it("stripShellComment removes trailing comments outside quotes only", () => {

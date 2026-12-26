@@ -4,7 +4,7 @@
 import { basename, extname, isAbsolute } from "node:path";
 import { parseJsonc } from "../util/jsonc.js";
 import { globToRegExp } from "../util/paths.js";
-import { GENERIC_ENV_VARS, resolvePreferredOwners } from "./artifact-code-links.js";
+import { resolvePreferredOwners } from "./artifact-code-links.js";
 import {
     dirnameRel,
     emitResolvedManifestPath,
@@ -29,6 +29,7 @@ import {
     unquoteMatching,
     unquotedChars,
 } from "./artifact-shared.js";
+import { GENERIC_ENV_VARS } from "./code-mentions.js";
 
 const GENERIC_PATH_KEYS = new Set([
     "entrypoint", "entrypoints", "entry", "entries", "main", "module", "types", "typings",

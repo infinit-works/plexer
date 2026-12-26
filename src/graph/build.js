@@ -644,7 +644,7 @@ function buildManifestMountsMeta(manifestMounts) {
 
 // ── Build From Changed Sources ───────────────────────────────────────────────
 
-/** The definitions and raw edges of all files, extracted now or kept from the last build. */
+/** The definitions and raw edges of all files, extracted now or kept from the last build, and what they mention by path. */
 function gatherExtraction({ sqliteStore, extraction, clean }) {
     const { nodes, rawEdges, entries } = extraction, fpEntries = {};
     for (const [rel, entry] of Object.entries(entries)) fpEntries[rel] = fingerprintEntry(entry);
@@ -654,10 +654,11 @@ function gatherExtraction({ sqliteStore, extraction, clean }) {
         fpEntries[rel] = fingerprintEntry(entry);
     }
     Object.assign(extraction, { nodes: [], rawEdges: [], entries: {} });
-    return { codeNodes: nodes.sort((a, b) => compareUtf16(a.id, b.id)), rawEdges, entries, fpEntries };
+    const { true: mentioning = [], false: linking = [] } = Object.groupBy(rawEdges, ({ mentions }) => Boolean(mentions));
+    return { codeNodes: nodes.sort((a, b) => compareUtf16(a.id, b.id)), rawEdges: linking, mentions: new Map(mentioning.map(({ file, mentions }) => [file, mentions])), entries, fpEntries };
 }
 
-function persistToSqlite(ctx, graph, codeNodes, entries, finalConfigHash, shingles) {
+function persistToSqlite(ctx, graph, codeNodes, entries, finalConfigHash) {
     const { sqliteStore, isIncremental, statUpdates, dbMeta, dirtyPaths, deletedPaths, artifactBundle } = ctx;
     const { edges } = graph;
     let nextGraphVersion = dbMeta.graphVersion;
@@ -669,9 +670,7 @@ function persistToSqlite(ctx, graph, codeNodes, entries, finalConfigHash, shingl
         if (ctx.graphOnly && !ctx.exportWiring) edges.length = 0;
         if (isIncremental) deleteAstShinglesOfFiles(sqliteStore, [...dirtyPaths, ...deletedPaths]);
         const writer = createAstShinglesBatchWriter(sqliteStore, { clearAll: !isIncremental });
-        for (const r of shingles.rows) writer.push(r.file, r.symbolId, r.kind, r.startLine, r.endLine, r.tokenCount, r.hashes);
-        shingles.rows.length = 0;
-        scanShingleTargets(ctx.root, shingles.pending, (rel, n, start, end, tokenCount, hashes) => writer.push(rel, n.id, n.kind, start, end, tokenCount, hashes));
+        scanShingleTargets(ctx.root, groupShingleTargetsByPath(codeNodes, isIncremental ? dirtyPaths : null), (rel, n, start, end, tokenCount, hashes) => writer.push(rel, n.id, n.kind, start, end, tokenCount, hashes));
         writer.flush();
         tryExecSqlitePragma(sqliteStore.db, "PRAGMA shrink_memory;");
         const canUpdateWords = isIncremental && dbMeta.searchReady;
@@ -692,7 +691,7 @@ function persistToSqlite(ctx, graph, codeNodes, entries, finalConfigHash, shingl
 function runResolutionBuild(ctx) {
     const { outDir, exportWiring, discoveredScopes, root, goModules, tsConfigs, packageConfigs, ecoManifests, configBundle, artifactBundle, manifestMounts } = ctx;
     const walked = ctx.walked ?? ctx.ensureWalked().walked;
-    const { codeNodes, rawEdges, entries, fpEntries } = gatherExtraction(ctx);
+    const { codeNodes, rawEdges, mentions, entries, fpEntries } = gatherExtraction(ctx);
     lap("read facts of unchanged files");
     stampDependencyNodes(codeNodes, manifestMounts);
     const finalScopes = applyMinSubstanceGuard(discoveredScopes, codeNodes);
@@ -708,31 +707,17 @@ function runResolutionBuild(ctx) {
     const codeEdges = resolveEdges(codeNodes, rawEdges, { ...ctx.resolveOptions, repoFileSet: artifactBundle?.repoFileSet, adapters: artifactBundle?.adapters }).sort(edgeOrder);
     lap("link code");
 
-    // Reuse decoded source while scanning links. Files outside that scan's size
-    // limit or beyond the buffer allowance still stream into SQLite directly.
-    const shingles = { pending: groupShingleTargetsByPath(codeNodes, ctx.isIncremental ? ctx.dirtyPaths : null), rows: [] };
-    let bufferedHashes = 0;
-    const onCodeFileRead = (rel, raw) => {
-        if (bufferedHashes >= 1_000_000) return;
-        const items = shingles.pending.get(rel);
-        if (!items) return;
-        emitFileShingles(rel, raw, items, (file, node, startLine, endLine, tokenCount, hashes) => {
-            shingles.rows.push({ file, symbolId: node.id, kind: node.kind, startLine, endLine, tokenCount, hashes });
-            bufferedHashes += hashes.length;
-        });
-        shingles.pending.delete(rel);
-    };
     const art = extractAndResolveArtifactLinks(root, codeNodes, {
         artifactFiles: artifactBundle.files, repoFileSet: artifactBundle.repoFileSet,
         repoDirSet: artifactBundle.repoDirSet, adapters: artifactBundle.adapters,
-        existingEdges: codeEdges, onCodeFileRead, outDir,
+        existingEdges: codeEdges, mentions, outDir,
     });
     lap("link docs, settings and routes");
     const nodes = art.nodes.length > 0 ? [...codeNodes, ...art.nodes].sort((a, b) => compareUtf16(a.id, b.id)) : codeNodes;
     const edges = art.edges.length > 0 ? dedupeAndSortEdges(codeEdges, art.edges) : codeEdges;
     const nodeCount = nodes.length, edgeCount = edges.length;
     const graph = { meta: buildGraphMeta(nodeCount, edgeCount, ctx, finalScopes, finalConfigHash, buildManifestMountsMeta(manifestMounts)), nodes, edges };
-    const nextGraphVersion = persistToSqlite(ctx, graph, codeNodes, entries, finalConfigHash, shingles);
+    const nextGraphVersion = persistToSqlite(ctx, graph, codeNodes, entries, finalConfigHash);
     lap("write index");
     finalizeBuildPostCommit(ctx, {
         graph, checkpoint: !ctx.graphOnly, cleanLegacy: !ctx.isIncremental, shrinkDb: true,

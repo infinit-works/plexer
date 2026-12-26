@@ -21,7 +21,7 @@ import { labelPrefixForRepo, resolveHookMiddlewareCfg } from '../../agy-context.
 import { formatBlastRadius, formatOrientation, formatPostEditImpactAdvisory } from '../../format.js';
 import { breaksOf, formatBreaks } from '../../../blast/breaks.js';
 import { readEdit } from '../../../blast/broken-uses.js';
-import { buildConstantIndex, collectMountedRouterPrefixes } from '../../../graph/contract-facts.js';
+import { buildConstantIndex, collectMountedRouterPrefixes, constantsIn } from '../../../graph/contract-facts.js';
 import { contractDelta, editedInPrompt, findStaleLinks, formatStaleFindings, rememberBreaks, rememberUnfinished, wholeTextBefore } from '../contract-checks.js';
 import { runPostEditAstGuard, warmAstSlopModule } from '../ast-guard.js';
 import { collectCoupledArtifacts } from '../drift-links.js';
@@ -430,8 +430,7 @@ function mountPrefixesOf(graph, repoRoot, rel, beforeText) {
         .filter((e) => e.relation === 'imports' || e.relation === 'references' || e.relation === 'calls')
         .map((e) => normalizeRelFile(graph._byId?.get(e.source)?.path ?? String(e.source).split('#')[0])));
     importers.delete(rel);
-    const files = [...importers, rel].slice(-24).map((relPath) => ({ relPath, content: readDiskLinesSafe(join(repoRoot, relPath), repoRoot)?.join('\n') ?? '' }));
-    if (!files.some((f) => /\.\s*(?:use|include_router|register_blueprint)\s*\(/.test(f.content))) return [];
+    const files = [...importers, rel].slice(-24).map((relPath) => ({ relPath, ...constantsIn(relPath, readDiskLinesSafe(join(repoRoot, relPath), repoRoot)?.join('\n') ?? '') }));
     return [...(collectMountedRouterPrefixes(files, buildConstantIndex(files)).get(rel) ?? [])];
 }
 

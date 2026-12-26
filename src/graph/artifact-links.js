@@ -8,7 +8,8 @@ import { isWithinRoot, SKIP_DIRS } from "../util/fs.js";
 import { contentHash } from "../util/id.js";
 import { parseJsonc } from "../util/jsonc.js";
 import { detectActiveAdapters } from "./adapters.js";
-import { extractCodeAndScriptArtifactLinks } from "./artifact-code-links.js";
+import { linkMentions, SCHEMA_CODE_EXT_RE } from "./artifact-code-links.js";
+import { mentionsIn } from "./code-mentions.js";
 import {
     extractAsciidocLinks,
     extractCssLinks,
@@ -308,7 +309,13 @@ function finalizeArtifactResult(state, existingEdges) {
     };
 }
 
-/** Extract and resolve all non-code file nodes and cross-artifact edges for `repoRoot`. */
+/** What each code file says about things outside of the code, for a graph without an index that has it. */
+function readMentions({ absRoot, codeFilePaths }) {
+    const texts = [...codeFilePaths].filter((path) => !SCHEMA_CODE_EXT_RE.test(path)).map((path) => [path, readSmallText(join(absRoot, path), MAX_ARTIFACT_BYTES)]);
+    return new Map(texts.filter(([, text]) => text !== null).map(([path, text]) => [path, mentionsIn(path, text)]));
+}
+
+/** Extract and resolve all non-code file nodes and cross-artifact edges for `repoRoot`. `mentions` has what code files say, by path. */
 export function extractAndResolveArtifactLinks(repoRoot, codeNodes, opts = {}) {
     if (!repoRoot || !existsSync(repoRoot)) return { nodes: [], edges: [] };
     const absRoot = resolve(repoRoot);
@@ -323,7 +330,7 @@ export function extractAndResolveArtifactLinks(repoRoot, codeNodes, opts = {}) {
 
     const state = buildResolverState(absRoot, codeNodes ?? [], artifactFiles, { repoFileSet, repoDirSet, adapters, outDir: opts.outDir });
     for (const af of artifactFiles) if (af.kind === "web") dispatchArtifactExtractor(state, af);
-    extractCodeAndScriptArtifactLinks(state, artifactFiles, opts.onCodeFileRead);
+    linkMentions(state, artifactFiles, opts.mentions ?? readMentions(state));
     for (const af of artifactFiles) if (af.kind !== "web") dispatchArtifactExtractor(state, af);
     emitCliBinConsumerLinks(state, artifactFiles);
     extractSchemaAndI18nArtifactLinks(state, artifactFiles);

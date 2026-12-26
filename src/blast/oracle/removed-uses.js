@@ -3,7 +3,8 @@
  * Reports a use only when it clearly refers to the edited program and nothing shows that it still works.
  */
 import { posix } from 'node:path';
-import { collectHttpRoutes, ROUTE_CALL_RE } from '../../graph/artifact-code-links.js';
+import { calledRoutes } from '../../graph/artifact-code-links.js';
+import { mentionsIn, ROUTE_CALL_RE } from '../../graph/code-mentions.js';
 import {
     buildConstantIndex, extractGatewayRoutes, matchRouteDefsOnLine, normalizeRouteParams, normalizeRoutePath,
 } from '../../graph/contract-facts.js';
@@ -113,11 +114,10 @@ function openApiOperations(lines, wanted) {
 
 /** HTTP calls to a route on this project's own server, whose method is written out, so it is certain. */
 function certainCalls(artifactPath, lines, route) {
-    const text = lines.join('\n'), calls = new Map(), local = new RegExp(`^${LOCAL_ORIGIN}$`);
-    const consts = buildConstantIndex([{ relPath: artifactPath, content: text }]).constsByFile.get(artifactPath);
-    collectHttpRoutes(new Map(), calls, artifactPath, text, { consts });
-    return (calls.get(route) ?? []).filter(({ method, line, origin }) => {
-        if (!method || (origin && !local.test(origin))) return false;
+    const local = new RegExp(`^${LOCAL_ORIGIN}$`), { calls, ...said } = mentionsIn(artifactPath, lines.join('\n')) ?? {};
+    const consts = buildConstantIndex([{ relPath: artifactPath, ...said }]).constsByFile.get(artifactPath);
+    return calledRoutes(artifactPath, calls, consts).filter(({ method, line, origin, route: called }) => {
+        if (called !== route || !method || (origin && !local.test(origin))) return false;
         const source = lines[line - 1];
         // A fetch with an options argument may set its method from a variable.
         return !(/\bfetch(?:er)?\s*\(/.test(source) && method === 'GET' && !/\bfetch(?:er)?\s*\(\s*(?:["'`][^"'`]*["'`]|\w+)\s*\)/.test(source) && !/method\s*:\s*["'`]GET/i.test(source));

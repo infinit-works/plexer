@@ -15,7 +15,7 @@ import { contractTask } from "../../src/hooks/engine/contract-checks.js";
 import { promptDigest } from "../../src/hooks/session.js";
 import { buildGraph } from "../../src/graph/build.js";
 import { warmGrammars } from "../../src/graph/grammars.js";
-import { buildConstantIndex, collectMountedRouterPrefixes, diffCodeContractSnapshots, extractArtifactEnvKeys, extractGatewayRoutes } from "../../src/graph/contract-facts.js";
+import { buildConstantIndex, collectMountedRouterPrefixes, constantsIn, diffCodeContractSnapshots, extractArtifactEnvKeys, extractGatewayRoutes } from "../../src/graph/contract-facts.js";
 import { loadGraphCached } from "../../src/context/graph-store.js";
 import { findCoverageEntry, isCoverageRevisionFresh } from "../../src/ask/coverage.js";
 import { parseHealthArgs } from "../../src/health/cli.js";
@@ -385,7 +385,7 @@ test('v4.6 contract-facts: bounded constant propagation, mounted routers, gatewa
         { relPath: 'src/routes.js', content: 'import { API_NS } from "./ns.js";\nexport const FULL = `${API_NS}/commit`;\n' },
         { relPath: 'src/app.js', content: 'import { API_NS } from "./ns.js";\nimport { createSub } from "./sub.js";\napp.use(API_NS, createSub());\n' },
         { relPath: 'src/sub.js', content: 'export function createSub() { router.post("/:id/commit", fn); }\n' },
-    ];
+    ].map(({ relPath, content }) => ({ relPath, ...constantsIn(relPath, content) }));
     const idx = buildConstantIndex(files);
     assert.equal(idx.constsByFile.get('src/routes.js')?.get('FULL'), '/api/v2/billing/commit');
     const mounted = collectMountedRouterPrefixes(files, idx);

@@ -52,15 +52,6 @@ const SKIP_COMMANDS = new Set([
 export const MIME_PREFIXES = new Set([
     "application", "text", "image", "audio", "video", "font", "multipart", "model", "message",
 ]);
-const CODE_ARTIFACT_FAST_INDICATORS = [
-    "open(", "File", "include_str!", "include_bytes!", "include!(", "go:embed",
-    "@within", "@see", "@link", "](", "Bun.file", "Bun.write",
-    "readFile", "writeFile", "readdir", "ReadFile", "ReadDir", "os.Open",
-    "fs::read", "fs::write", "Path(", "os.listdir", "file_get_contents",
-    "file_put_contents", "fopen(", "scandir(", "IO.read", "Dir.glob",
-    "import.meta.glob", "require.context", "import.meta.url",
-    "path.join(", "path.resolve(", "filepath.Join(",
-];
 const COMMON_RESOLVE_SUFFIXES = [
     ".js", ".ts", ".mjs", ".cjs", ".tsx", ".jsx", ".json", ".md", ".mdx", ".py", ".luau", ".lua",
     "/index.js", "/index.ts", "/index.mjs", "/index.md", "/index.mdx", "/init.luau", "/init.lua", "/__init__.py",
@@ -82,13 +73,6 @@ export const dirnameRel = (relPath) => {
 
 export const resolveUniqueSymbol = (state, name) =>
     state.uniqueExportedSymbolByName.get(name) ?? state.uniqueSymbolByName.get(name) ?? null;
-
-export function hasCodeArtifactFastIndicator(content) {
-    for (let i = 0; i < CODE_ARTIFACT_FAST_INDICATORS.length; i++) {
-        if (content.includes(CODE_ARTIFACT_FAST_INDICATORS[i])) return true;
-    }
-    return false;
-}
 
 export function recordLink(state, source, target, relation, confidence, lineNum, rawRef, refKind, reason = null) {
     state.recordEdge(source, target, relation, confidence, lineNum, reason

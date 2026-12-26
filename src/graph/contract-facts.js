@@ -122,21 +122,6 @@ function importedNames(list) {
     });
 }
 
-function parseFileImports(relPath, content, fileSet) {
-    const imports = new Map(); // localName -> { file, importedName }
-    const add = (spec, names) => {
-        const file = resolveImportFile(relPath, spec, fileSet);
-        for (const [importedName, local] of file ? names : []) if (/^[A-Za-z_]\w*$/.test(local)) imports.set(local, { file, importedName });
-    };
-    for (const line of content.split(/\r?\n/)) {
-        const named = JS_NAMED_IMPORT_RE.exec(line), whole = JS_DEFAULT_IMPORT_RE.exec(line), python = PY_FROM_IMPORT_RE.exec(line);
-        if (named) add(named[2], importedNames(named[1]));
-        else if (whole) add(whole[2], [["default", whole[1]]]);
-        else if (python) add(python[1], importedNames(python[2].replace(/[()]/g, "")));
-    }
-    return imports;
-}
-
 const JS_HOLE_RE = /\$\{([A-Za-z_]\w*)\}/g, PY_HOLE_RE = /\{([A-Za-z_]\w*)\}/g;
 
 /** A template with the values of its names. A name without a value can only be a part of a path: `/orders/:param`. */
@@ -150,33 +135,47 @@ function interpolateTemplate(raw, consts, holes) {
     return !unresolved || (out.startsWith("/") && !/^\/:param(?:\/:param)*$/.test(out)) ? out : null;
 }
 
-function extractFileConstantEntries(relPath, content) {
-    const isPy = relPath.endsWith(".py");
-    const consts = new Map();
-    const pending = [];
-    for (const line of content.split(/\r?\n/)) {
-        if (isPy) {
-            let m = PY_CONST_LIT_RE.exec(line);
-            if (m) { consts.set(m[1], m[2]); continue; }
-            m = PY_CONST_FSTR_RE.exec(line);
-            if (m) pending.push({ name: m[1], kind: "tmpl", raw: m[2], isPy: true });
-            continue;
-        }
-        let m = JS_CONST_LIT_RE.exec(line);
-        if (m) { consts.set(m[1], m[2]); continue; }
-        m = JS_CONST_TMPL_RE.exec(line);
-        if (m) { pending.push({ name: m[1], kind: "tmpl", raw: m[2], isPy: false }); continue; }
-        m = JS_CONST_CONCAT_RE.exec(line);
-        if (m) pending.push({ name: m[1], kind: "concat", lhs: m[2], rhs: m[3] });
+const JS_MOUNT_RE = /\.\s*use\s*\(\s*([^,\n]+?)\s*,\s*([A-Za-z_]\w*)(?:\s*\([^)\n]*\))?\s*\)/g;
+const PY_MOUNT_RE = /\.\s*(?:include_router|register_blueprint)\s*\(\s*([A-Za-z_]\w*)\s*,\s*(?:prefix|url_prefix)\s*=\s*([^),\n]+)/g;
+const IS_IDENTIFIER = /^[A-Za-z_]\w*$/;
+
+/**
+ * The constants in a file, and what it needs to know those of others:
+ *
+ *   known      `[name, text]`, with the name `load()` for what a function returns
+ *   pending    those that are put together from others
+ *   imports    `[module, names]`, each name as `[name there, name here]`
+ *   mounts     `[prefix, router]`, for a router from another file that gets a prefix here: `app.use("/api", users)`
+ */
+export function constantsIn(path, content, lines = content.split(/\r?\n/)) {
+    const isPy = path.endsWith(".py"), known = new Map(), pending = [], imports = [], mounts = [];
+    const add = (module, names) => {
+        const usable = names.filter(([, local]) => IS_IDENTIFIER.test(local));
+        if (usable.length && /^\.\.?\/|^[A-Za-z_][\w.]*\.[\w.]*$/.test(module)) imports.push([module, usable]);
+    };
+    const readConstant = (line) => {
+        const text = (isPy ? PY_CONST_LIT_RE : JS_CONST_LIT_RE).exec(line);
+        if (text) { known.set(text[1], text[2]); return; }
+        const template = (isPy ? PY_CONST_FSTR_RE : JS_CONST_TMPL_RE).exec(line), sum = template || isPy ? null : JS_CONST_CONCAT_RE.exec(line);
+        if (template) pending.push({ name: template[1], kind: "tmpl", raw: template[2], isPy });
+        else if (sum) pending.push({ name: sum[1], kind: "concat", lhs: sum[2], rhs: sum[3] });
+    };
+    for (const line of lines) {
+        if (line.includes("=")) readConstant(line);
+        if (!line.includes("import")) continue;
+        const named = JS_NAMED_IMPORT_RE.exec(line), whole = JS_DEFAULT_IMPORT_RE.exec(line), python = PY_FROM_IMPORT_RE.exec(line);
+        if (named) add(named[2], importedNames(named[1]));
+        else if (whole) add(whole[2], [["default", whole[1]]]);
+        else if (python) add(python[1], importedNames(python[2].replace(/[()]/g, "")));
     }
     if (!isPy && content.includes("return")) {
-        let fm;
-        for (const fm of content.matchAll(JS_FN_RETURN_LIT_RE)) consts.set(`${fm[1]}()`, fm[2]);
-        for (const fm of content.matchAll(JS_FN_RETURN_TMPL_RE)) {
-            pending.push({ name: `${fm[1]}()`, kind: "tmpl", raw: fm[2], isPy: false });
-        }
+        for (const [, name, text] of content.matchAll(JS_FN_RETURN_LIT_RE)) known.set(`${name}()`, text);
+        for (const [, name, raw] of content.matchAll(JS_FN_RETURN_TMPL_RE)) pending.push({ name: `${name}()`, kind: "tmpl", raw, isPy });
     }
-    return { consts, pending };
+    const local = new Set(imports.flatMap(([, names]) => names.map(([, name]) => name)));
+    for (const [, prefix, router] of local.size ? content.matchAll(JS_MOUNT_RE) : []) if (local.has(router)) mounts.push([prefix, router]);
+    for (const [, router, prefix] of local.size ? content.matchAll(PY_MOUNT_RE) : []) if (local.has(router)) mounts.push([prefix, router]);
+    return { known: [...known], pending, imports, mounts };
 }
 
 function propagateImportedConstants(constsByFile, importsByFile) {
@@ -212,28 +211,21 @@ function resolvePendingConstants(constsByFile, pendingByFile) {
 }
 
 /**
- * Bounded 2-pass constant & import propagation across scanned code files (`O(N)`).
- * Returns `{ constsByFile: Map<rel, Map<name, string>>, importsByFile: Map<rel, Map<local, {file, importedName}>> }`.
+ * The constants of all files with those that they import, from files with what `constantsIn` gives for each. Two rounds are enough for a
+ * constant that is put together from an imported one. Returns `{ constsByFile, importsByFile }`, both by path and then by name.
  */
-export function buildConstantIndex(codeFiles) {
-    const fileSet = new Set(codeFiles.map((f) => f.relPath));
-    const constsByFile = new Map();
-    const importsByFile = new Map();
-    const pendingByFile = new Map();
-
-    for (const { relPath, content } of codeFiles) {
-        if (typeof content !== "string" || !content) continue;
-        const { consts, pending } = extractFileConstantEntries(relPath, content);
-        constsByFile.set(relPath, consts);
-        importsByFile.set(relPath, parseFileImports(relPath, content, fileSet));
-        if (pending.length) pendingByFile.set(relPath, pending);
+export function buildConstantIndex(files) {
+    const paths = new Set(files.map(({ relPath }) => relPath)), constsByFile = new Map(), importsByFile = new Map(), pendingByFile = new Map();
+    for (const { relPath, known = [], pending, imports = [] } of files) {
+        constsByFile.set(relPath, new Map(known));
+        const found = imports.map(([module, names]) => [resolveImportFile(relPath, module, paths), names]).filter(([file]) => file);
+        importsByFile.set(relPath, new Map(found.flatMap(([file, names]) => names.map(([importedName, local]) => [local, { file, importedName }]))));
+        if (pending) pendingByFile.set(relPath, pending);
     }
-
-    for (let iter = 0; iter < 2; iter++) {
+    for (let round = 0; round < 2; round++) {
         propagateImportedConstants(constsByFile, importsByFile);
         resolvePendingConstants(constsByFile, pendingByFile);
     }
-
     return { constsByFile, importsByFile };
 }
 
@@ -255,46 +247,18 @@ export function resolveExprValue(rawExpr, consts, isPy = false) {
     return null;
 }
 
-/**
- * Extract mounted sub-router prefixes across JS/TS (`app.use(PREFIX, createRouter())`)
- * and Python FastAPI/Flask (`app.include_router(sub_router, prefix=PREFIX)`).
- * Returns Map<subRouterFileRelPath, Set<prefix>>.
- */
-export function collectMountedRouterPrefixes(codeFiles, constIdx) {
-    const prefixesByFile = new Map();
-    const addPrefix = (targetFile, prefix) => {
-        const clean = String(prefix || "").trim().replace(/\/+$/, "");
-        if (!targetFile || !clean.startsWith("/")) return;
-        let set = prefixesByFile.get(targetFile);
-        if (!set) prefixesByFile.set(targetFile, (set = new Set()));
-        if (set.size < 8) set.add(clean);
-    };
-
-    const jsUseRe = /\.\s*use\s*\(\s*([^,\n]+?)\s*,\s*([A-Za-z_]\w*)(?:\s*\([^)\n]*\))?\s*\)/g;
-    const pyMountRe = /\.\s*(?:include_router|register_blueprint)\s*\(\s*([A-Za-z_]\w*)\s*,\s*(?:prefix|url_prefix)\s*=\s*([^),\n]+)/g;
-
-    for (const { relPath, content } of codeFiles) {
-        if (typeof content !== "string" || !content) continue;
-        const consts = constIdx.constsByFile.get(relPath);
-        const imports = constIdx.importsByFile.get(relPath);
-        if (!imports || imports.size === 0) continue;
-
-        if (content.includes(".use(")) {
-            for (const m of content.matchAll(jsUseRe)) {
-                const pfx = resolveExprValue(m[1], consts, false);
-                const ref = imports.get(m[2]);
-                if (pfx && ref?.file) addPrefix(ref.file, pfx);
-            }
-        }
-        if (content.includes("include_router(") || content.includes("register_blueprint(")) {
-            for (const m of content.matchAll(pyMountRe)) {
-                const ref = imports.get(m[1]);
-                const pfx = resolveExprValue(m[2], consts, true);
-                if (pfx && ref?.file) addPrefix(ref.file, pfx);
-            }
+/** The prefixes that routers get in other files, as in `app.use(PREFIX, createRouter())` or `app.include_router(users, prefix=PREFIX)`, by the path of the router. */
+export function collectMountedRouterPrefixes(files, { constsByFile, importsByFile }) {
+    const prefixes = new Map();
+    for (const { relPath, mounts = [] } of files) {
+        for (const [expression, router] of mounts) {
+            const file = importsByFile.get(relPath).get(router)?.file, prefix = resolveExprValue(expression, constsByFile.get(relPath), relPath.endsWith(".py"))?.trim().replace(/\/+$/, "");
+            if (!file || !prefix?.startsWith("/")) continue;
+            if (!prefixes.has(file)) prefixes.set(file, new Set());
+            if (prefixes.get(file).size < 8) prefixes.get(file).add(prefix);
         }
     }
-    return prefixesByFile;
+    return prefixes;
 }
 
 /** Extract normalized route paths from Nginx/Caddy/gateway config files (`location ...`). */

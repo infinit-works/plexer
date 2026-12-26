@@ -4,12 +4,9 @@
  */
 import { extname, posix } from "node:path";
 import { isCompoundIdentifierName } from "../util/id.js";
-import {
-    GENERIC_ENV_VARS,
-    resolvePreferredOwners,
-    SQL_KEYWORD_SKIP,
-} from "./artifact-code-links.js";
+import { resolvePreferredOwners } from "./artifact-code-links.js";
 import { parseLightweightYaml } from "./artifact-manifests.js";
+import { GENERIC_ENV_VARS, SQL_KEYWORD_SKIP } from "./code-mentions.js";
 import { normalizeRoutePath } from "./contract-facts.js";
 import {
     dirnameRel,
