@@ -748,10 +748,9 @@ export class Evaluator {
 
     /** What `val (id, name) = user` takes from a class, a pair or a tuple, or undefined. */
     component(value, position) {
-        const of = this.unaliased(this.held(value));
-        if (of?.tuple || of?.args?.length === 2) return this.instance((of.tuple ?? of.args)[position]);
-        const facts = of?.node && isClass(of.node) ? this.facts(of.node) : null;
-        return facts?.params ? this.substitute(this.evaluate(facts.file, facts.params[position]), { owner: of }) : undefined;
+        const of = this.unaliased(this.held(value)), facts = of?.node && isClass(of.node) ? this.facts(of.node) : null;
+        if (facts?.params) return this.substitute(this.evaluate(facts.file, facts.params[position]), { owner: of });
+        return of?.tuple || of?.args?.length === 2 ? this.instance((of.tuple ?? of.args)[position]) : undefined;
     }
 
     /** Parameter `position` of a function, or parameter `inner` of the function that is passed there. */

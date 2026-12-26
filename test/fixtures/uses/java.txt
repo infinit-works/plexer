@@ -277,3 +277,61 @@ public class Labels<K> {
         return key.getClass().getName() + value.getClass().getName();
     }
 }
+-- src/main/java/com/acme/order/Item.java --
+package com.acme.order;
+
+public class Item { public int cents() { return 0; } }
+-- src/main/java/com/acme/order/Shape.java --
+package com.acme.order;
+
+public interface Shape { default int size() { return 0; } }
+-- src/main/java/com/acme/order/Order.java --
+package com.acme.order;
+
+import java.util.List;
+
+public record Order(List<Item> items, Status status) implements Shape {  // -> Order.Item, Order.Status, Shape
+    record Item(int count) { int cents() { return count; } }
+    enum Status { NEW; boolean done() { return true; } }
+    boolean isDone() { return status.done() && items.get(0).cents() > 0; }  // -> Order.Item.cents, Order.Status.done
+}
+-- src/main/java/com/acme/order/Entry.java --
+package com.acme.order;
+
+public record Entry<K, V>(int hits, V value) {}
+-- src/main/java/com/acme/order/Reader.java --
+package com.acme.order;
+
+public class Reader {
+    private Shape kept = null;  // -> Shape
+
+    boolean read(Object one) {
+        for (Order.Item item : ((Order) one).items()) item.cents();  // -> Order, Order.Item, Order.Item.cents
+        if (!(one instanceof Order order)) return false;  // -> Order
+        order.isDone();  // -> Order.isDone
+        while (!(one instanceof Reader reader)) { one = null; }  // -> Reader
+        return reader.read(order.status().done());  // -> Order.Status.done, Reader.read
+    }
+
+    void both(Object one, boolean isOpen) {
+        if (!isOpen || !(one instanceof Order order)) { throw new IllegalStateException(); } else order.isDone();  // -> Order, Order.isDone
+        order.isDone();  // -> Order.isDone
+        if (one instanceof Item kept) kept.cents();  // -> Item, Item.cents
+        kept.size();  // -> Reader.kept, Shape.size
+        if (one instanceof Reader reader) isOpen = true; else return;  // -> Reader
+        reader.read(one);  // -> Reader.read
+    }
+
+    void parts(Object one) {
+        if (one instanceof Order(var items, var status)) status.done();  // -> Order, Order.Status.done
+        if (one instanceof Entry<?, ?>(var hits, Order(var items, var status))) items.get(0).cents();  // -> Entry, Order, Order.Item.cents
+        switch (one) {
+            case Order(var items, Order.Status status) -> items.get(0).cents();  // -> Order, Order.Item.cents, Order.Status
+            default -> {}
+        }
+    }
+
+    int typed(Entry<Reader, Order> entry) {  // -> Entry, Order, Reader
+        return switch (entry) { case Entry<Reader, Order>(var hits, var value) -> value.isDone() ? hits : 0; };  // -> Entry, Order, Order.isDone, Reader
+    }
+}
