@@ -13,6 +13,10 @@ const KEEPS_VALUE = /^std::(?:move|forward|as_const|ref|cref)\b/;
 /** Calls that give a pointer or an optional, whose own members are not those of the value in it. */
 const MAKES_HOLDER = /^(?:make_(?:unique|shared|optional)|(?:static|dynamic)_pointer_cast)$/;
 
+/** In the body of a macro: a class with a parent, a call that is all of it, and the arguments of that. */
+const PARENT = /\b(?:class|struct)\s+[\w#\s]+:\s*(?:(?:public|protected|private|virtual)\s+)*(\w+)\s*[{,]/;
+const CALL = /^\s*(\w+)\s*\(([^]*)\)\s*;?\s*$/, ARGUMENT = /(?:[^,()]|\((?:[^()]|\([^()]*\))*\))+/g;
+
 /** The path that a name is part of and what comes before it there: `a::b` for `C` in `a::b::C<T>`. */
 function scopeBefore(node) {
     for (; AROUND_NAME.has(node.parent.type); node = node.parent) {
@@ -64,6 +68,25 @@ function declareMethod(node, declare) {
     if (/\b(?:virtual|override|final)\b/.test(head)) declare.virtual(nameIn(field(node, "declarator")).text);
 }
 
+/** `SCENARIO(Shop, "opens") { … }` is a method of a class derived from `Shop`. The macro says which parent it has, and else it is an argument. */
+function declareMacroBody(name, args, declare) {
+    declare.receiver((t) => {
+        const types = args.map((arg) => t.of(arg));
+        return t.first([t.call(t.given(t.of(name), types), types.length), ...types.map((type) => t.instance(type))]);
+    });
+}
+
+/** `SCENARIO_FOR(Shop, opens) { … }` looks like a function without a type. */
+const isMacroCall = (node) => node?.type === "function_definition" && !field(node, "type") && nameIn(field(node, "declarator"))?.type === "identifier" && node.parent.type !== "field_declaration_list";
+
+/** The parameter that the body of a macro uses as the parent of a class, also through another macro. */
+function parentIn(node, t) {
+    const text = node.text.replace(/\\\r?\n|\/\*[^]*?\*\//g, " "), [, parent] = PARENT.exec(text) ?? [], [, name, args] = CALL.exec(text) ?? [];
+    if (parent) return t.named(parent, node.scope, node.startIndex, true);
+    const passed = (args?.match(ARGUMENT) ?? []).map((arg) => (/^\w+$/.test(arg.trim()) ? t.named(arg.trim(), node.scope, node.startIndex, true) : null));
+    return name ? t.call(t.given(t.named(name, node.scope, node.startIndex, false, true), passed), passed.length) : null;
+}
+
 const isAuto = (type) => type?.type === "placeholder_type_specifier";
 
 /** The type of a value, or with `auto` the value itself. `Wheel spare(size);` looks like a function. */
@@ -94,6 +117,7 @@ const trailingType = (node) => named(functionIn(field(node, "declarator"))).find
 
 function argument(node, declare) {
     const declarator = field(node, "declarator"), type = field(node, "type"), { scope } = declare;
+    if (isMacroCall(scope.node)) return;
     if (node.parent.parent?.type === "catch_clause") { declareValue(declarator, (t) => declaredValue(type, declarator, t), declare); return; }
     if (scope.node?.type !== "lambda_expression" || !isAuto(type) || node.parent.parent !== field(scope.node, "declarator")) { c.declare.parameter_declaration(node, declare); return; }
     declare.parameter(nameIn(declarator), (t) => lambdaParameter(scope.node, named(node.parent).indexOf(node), t));
@@ -112,7 +136,7 @@ export const cpp = {
     calls: { ...c.calls, new_expression: "type", field_initializer: 0 },
     carriers: { ...c.carriers, qualified_identifier: "name", template_type: "name", template_function: "name", template_method: "name", dependent_name: 0 },
     skip: new Set([...c.skip, "using_declaration", "namespace_alias_definition", "destructor_name", "access_specifier", "raw_string_literal"]),
-    resultOf: (node) => trailingType(node) ?? (isAuto(field(node, "type")) ? null : field(node, "type")),
+    resultOf: (node) => (node.type === "preproc_function_def" ? field(node, "value") : trailingType(node) ?? (isAuto(field(node, "type")) ? null : field(node, "type"))),
     returned: (node) => returnedIn(field(node, "body")),
     argumentsOf: (call) => (call.type === "field_initializer" ? named(call.namedChildren[1]) : c.argumentsOf(call)),
     namespaceOf: (node) => (node.children.some((child) => child.type === "inline") ? "" : field(node, "name")?.text.replace(/\s*::\s*/g, ".")),
@@ -130,6 +154,7 @@ export const cpp = {
         function_definition(node, declare) {
             const written = nameIn(field(node, "declarator"));
             declareMethod(node, declare);
+            if (isMacroCall(node)) declareMacroBody(written, named(field(functionIn(field(node, "declarator")), "parameters")).map((parameter) => field(parameter, "type")), declare);
             if (written?.type !== "qualified_identifier") return;
             const home = [];
             for (let part = written; part?.type === "qualified_identifier"; part = field(part, "name")) if (field(part, "scope")) home.push(lastName(field(part, "scope")));
@@ -137,6 +162,10 @@ export const cpp = {
             if (!home.length) return;
             declare.home((t) => t.of(home.at(-1)), { from: written });
             declare.namespace([declare.scope.namespace, ...home.slice(0, -1).map((part) => part.text)].filter(Boolean).join("."));
+        },
+        compound_statement(node, declare) {
+            const before = declare.scope.parent.isSpace ? node.previousNamedSibling : null, call = before?.type === "expression_statement" ? before.namedChildren[0] : null;
+            if (call?.type === "call_expression") declareMacroBody(field(call, "function"), c.argumentsOf(call), declare);
         },
         declaration(node, declare) {
             const isVariable = declare.scope.node !== node;
@@ -190,6 +219,7 @@ export const cpp = {
         ...Object.fromEntries(["qualified_identifier", "dependent_type"].map((type) => [type, (node, t) => t.of(field(node, "name") ?? node.namedChildren[0])])),
         ...Object.fromEntries(["template_type", "template_function"].map((type) => [type, (node, t) => t.with(t.of(field(node, "name")), typeArguments(node, t))])),
         class_specifier: specifier,
+        preproc_arg: parentIn,
         dependent_name: inner,
         decltype: inner,
         this: (node, t) => t.self(node.scope),

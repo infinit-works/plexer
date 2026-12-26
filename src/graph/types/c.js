@@ -65,11 +65,15 @@ export function declaredValue(type, declarator, t) {
     return declarators(declarator).some((part) => /^(?:abstract_)?(?:pointer|reference)_declarator$/.test(part.type)) ? t.instance(of) : t.exactly(of);
 }
 
-/** The body of a macro is plain text to the parser. */
+/** The body of a macro is plain text to the parser. Its parameters can stand for types. */
 function declareMacro(node, declare) {
-    const body = field(node, "value"), parameters = new Set(named(field(node, "parameters")).map((name) => name.text));
+    const body = field(node, "value"), names = field(node, "parameters"), parameters = new Set(named(names).map((name) => name.text));
     declare.label(field(node, "name"));
-    for (const name of named(field(node, "parameters"))) declare.label(name);
+    for (const name of named(names)) {
+        declare.typeParameter(name);
+        declare.parameter(null, (t) => t.param(name.text));
+    }
+    if (names?.text.includes("...")) declare.scope.hasRest = true;
     for (const { index, 1: name, 2: isCall } of body?.text.matchAll(TOKENS) ?? []) {
         if (name && !parameters.has(name)) declare.useInText(body, index, name, Boolean(isCall));
     }
@@ -82,7 +86,7 @@ function declareVariables(node, declare) {
 
 export const c = {
     scopes: {
-        function_definition: "function", declaration: (node) => (isFunction(node) ? "function" : null),
+        function_definition: "function", preproc_function_def: "function", declaration: (node) => (isFunction(node) ? "function" : null),
         ...Object.fromEntries(["struct_specifier", "union_specifier", "enum_specifier"].map((type) => [type, (node) => (hasBody(node) && nameOf(node) ? "class" : null)])),
         type_definition: (node) => (!hasBody(field(node, "type")) && typedefIn(node) ? "class" : null),
         ...Object.fromEntries(BLOCKS.map((type) => [type, "block"])),
