@@ -264,5 +264,87 @@ def load(name):
     if name == "Lazy":
         from pets.zoo import Zoo as found
         Lazy = Dog    # -> Dog
-        return Lazy    # -> Dog
+        return Lazy
 def later(): return Lazy().speak()    # -> Dog, Dog.speak
+-- pets/kin.py --
+from pets.animals import Cat, Dog
+
+class Den:
+    def shut(self): pass
+class Cave(Den):    # -> Den
+    def shut(self): pass
+    def dig(self): pass
+class Tunnel:
+    def dig(self): pass
+
+class Home:
+    den: Den    # -> Den
+    spare: Den    # -> Den
+    other: Den    # -> Den
+    def __init__(self, dog: Dog):    # -> Dog
+        self.one = self.two = dog
+        self.three = four = Cat()    # -> Cat
+        four.speak()    # -> Cat.speak
+    def go(self):
+        self.one.run()    # -> Dog.run
+        self.two.run()    # -> Dog.run
+        self.three.speak()    # -> Cat.speak
+        self.den.shut()    # -> Cave.shut, Den.shut, Home.den
+
+class Hill(Home):    # -> Home
+    def __init__(self, cave: Cave, o):    # -> Cave
+        self.den: Cave = Cave()    # -> Cave, Home.den
+        self.spare = cave    # -> Home.spare
+        self.other = o    # -> Home.other
+    def go(self):
+        self.den.shut()    # -> Cave.shut, Home.den
+        self.spare.dig()    # -> Cave.dig, Home.spare
+        self.other.shut()    # -> Cave.shut, Den.shut, Home.other
+
+class Peak(Hill):    # -> Hill
+    def go(self): self.den.dig()    # -> Cave.dig, Home.den
+def visit(hill: Hill, home: Home):    # -> Hill, Home
+    hill.den.dig()    # -> Cave.dig, Home.den
+    home.den.shut()    # -> Cave.shut, Den.shut, Home.den
+
+class Tag:
+    def __init__(self, dog: Dog): self.dog = dog    # -> Dog
+    @property
+    def owner(self) -> Dog: ...    # -> Dog
+    @property
+    def first(self): return self.owner    # -> Tag.owner
+    @property
+    def second(self): return self.first    # -> Tag.first
+    def call(self): return self.second    # -> Tag.second
+    def go(self):
+        self.first.speak()    # -> Dog.speak, Tag.first
+        self.second.speak()    # -> Dog.speak, Tag.second
+        self.call().speak()    # -> Dog.speak, Tag.call
+-- pets/lambdas.py --
+import itertools
+from functools import partial
+from itertools import groupby
+from pets.animals import Cat, Dog
+
+def go(dogs: list[Dog], cats: list[Cat], by_name: dict[str, Dog], unknown):    # -> Cat, Dog
+    sorted(dogs, key=lambda d: d.run())    # -> Dog.run
+    dogs.sort(key=lambda d: d.run(), reverse=True)    # -> Dog.run
+    max(dogs, key=lambda d: d.run()).speak()    # -> Dog.run, Dog.speak
+    min(dogs[0], dogs[1], key=lambda d: d.run())    # -> Dog.run
+    list(map(lambda d, c: d.run() or c.speak(), dogs, cats))    # -> Cat.speak, Dog.run
+    list(filter(lambda d: d.run(), dogs))    # -> Dog.run
+    sorted(by_name.items(), key=lambda pair: pair[1].speak())    # -> Dog.speak
+    groupby(dogs, key=lambda d: d.run())    # -> Dog.run
+    itertools.groupby(dogs, lambda d: d.run())    # -> Dog.run
+    for name, group in groupby(dogs, len): group.pop().run()    # -> Dog.run
+    for one in map(Cat, dogs): one.speak()    # -> Cat, Cat.speak
+    unknown.sort(key=lambda d: d.speak())
+    partial(lambda d: d.speak(), dogs)
+-- pets/shared.py --
+from pets.animals import Cat, Dog
+last: Dog | None = None    # -> Dog
+def keep():
+    global last    # -> last
+    if not last:    # -> last
+        last = Dog()    # -> Dog
+    return last    # -> last

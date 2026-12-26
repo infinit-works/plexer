@@ -331,9 +331,10 @@ export class Evaluator {
     /** What a definition holds: the value of a variable, or the result of a property. */
     held(value, depth = 0) {
         if (!value?.node || value.isInstance || value.node.kind === "file" || isClass(value.node)) return value;
-        const facts = depth < MAX_ALIAS_STEPS ? this.facts(value.node) : null;
-        const held = facts ? reshaped(this.substitute(this.evaluate(facts.file, facts.type), value), { isConst: value.receiver?.isConst }) : null;
-        return FUNCTION_KINDS.has(held?.node?.kind) ? held : this.held(held, depth + 1); // A variable can hold the value of another one.
+        const facts = depth < MAX_ALIAS_STEPS ? this.facts(value.node) : null, { isConst } = value.receiver ?? {};
+        const held = value.holds ?? (facts ? reshaped(this.substitute(this.evaluate(facts.file, facts.type), value), { isConst }) : null);
+        // A variable can hold the value of another one, and a property give that of another property.
+        return FUNCTION_KINDS.has(held?.node?.kind) && !(held.owner && FUNCTION_KINDS.has(value.node.kind)) ? held : this.held(held, depth + 1);
     }
 
     /** Replaces a type by the type it is another name for. */
@@ -535,7 +536,7 @@ export class Evaluator {
         if (held.param !== undefined) return this.member(held.isInstance ? this.instance(held.bound) : held.bound, name, file);
         if (held.members) return own(held.members, name) === undefined ? null : this.evaluate(held.file, held.members[name]);
         if (held.space !== undefined) return this.index.fromSpace(this, held, name);
-        if (held.package) return this.index.module(this, held.file, held.file.language.submodule(held.package, name));
+        if (held.package && !held.args) return this.index.module(this, held.file, held.file.language.submodule(held.package, name));
         if (held.isOutside) return this.orForAll(this.memberOutside(held, name, file), held, name, file);
         if (held.names?.includes(name)) return this.at(held, held.names.indexOf(name));
         if (held.tuple && /^\d+$/.test(name)) return this.at(held, name);
@@ -632,12 +633,14 @@ export class Evaluator {
     memberOfClass(type, name, file) {
         const { isDefined, isStored } = this.index.namesOfMembers(name), isSeen = file?.language.seesMember && ((node) => file.language.seesMember(file.path, node));
         const definition = isDefined || isStored ? this.definitionOf(type, name, isSeen) : null;
-        if (definition) return definition;
+        if (definition && (definition.node.kind !== "field" || !this.facts(definition.node).file.language.refinesFields)) return definition;
         const stored = !isStored ? undefined : this.inherited(type, (owner) => {
+            if (owner.node === definition?.owner.node) return null;
             const [field] = owner.isForUsers ? [] : this.termsOf(owner.node, "fields", name), value = field && this.substitute(this.evaluate(field.file, field.term), { owner, receiver: type });
             // Another name for a method is on the same side of the class as the method.
             return value?.node && !value.isInstance && FUNCTION_KINDS.has(value.node.kind) && !this.isOnSide(value.node, type) ? undefined : asField(reshaped(value, { isConst: type.isConst }));
         });
+        if (definition) return stored?.node || stored?.anyOf ? { ...definition, holds: stored } : definition;
         // A class can hold another name of a class: `Shop::Error`.
         if (stored !== undefined) return this.each(stored, (value) => (value?.node && isClass(value.node) && !type.isInstance ? value : this.adding(value, { isStored: true })));
         const ofUsers = type.isSelf ? this.memberOfUsers(type, name) : null;
@@ -697,7 +700,8 @@ export class Evaluator {
 
     /** The types with a role for a class. See `Declare.parent`. */
     related(node, role) {
-        return this.once(this.relatives.get(role), node, () => this.termsOf(node, role).flatMap(({ file, term }) => { const value = this.evaluate(file, term); return value?.anyOf ?? [value]; }));
+        const all = () => this.termsOf(node, role).map(({ file, term }) => this.held(this.evaluate(file, term)));
+        return this.once(this.relatives.get(role), node, () => all().flatMap((value) => value?.anyOf ?? [value]));
     }
 
     /** The members with a name, by their type. That is the one that they name themselves, or else the one in their id. */

@@ -1,6 +1,6 @@
 /** How Python names, types and calls things. */
-import { field, inner, named, returnedIn } from "./nodes.js";
-import { COMMON_MEMBERS, each, element } from "./outside.js";
+import { field, inner, named, part, returnedIn } from "./nodes.js";
+import { always, COMMON_MEMBERS, each, element } from "./outside.js";
 
 const SEQUENCES = new Set(["pattern_list", "tuple_pattern", "list_pattern", "tuple", "list", "expression_list"]);
 const PARTS_OF_TYPES = new Set(["subscript", "generic_type", "attribute", "type_parameter", "tuple", "list", "binary_operator", "union_type"]);
@@ -8,6 +8,7 @@ const PARTS_OF_TYPES = new Set(["subscript", "generic_type", "attribute", "type_
 const WRAPPERS = /(?:^|\.)(?:Annotated|ClassVar|Final|NotRequired|Optional|Required|Type|type)$/;
 /** What a generator takes and returns says nothing about its elements. */
 const GENERATOR = /(?:^|\.)(?:Async)?Generator$/;
+const WITH_ARGUMENTS = /([\w.]*)\[([^[\]]*)\]/;
 const DOTTED_NAME = /[A-Za-z_][\w.]*/g;
 const TYPE_NAME = /(?:^|\.)_*[A-Z]\w*[a-z]\w*$/;
 
@@ -58,25 +59,29 @@ function declareImport(node, declare) {
     }
 }
 
+const isAlias = (assignment) => /(?:^|\.)TypeAlias$/.test(field(assignment, "type")?.text);
+
 /** Whether an expression stands for a type: in an annotation, among the parents of a class, or by the case of its name. */
 function isTypeExpression(node) {
     let top = node;
     while (PARTS_OF_TYPES.has(top.parent.type)) top = top.parent;
-    return top.parent.type === "type" || top.parent.fieldName === "superclasses";
+    return top.parent.type === "type" || top.parent.fieldName === "superclasses" || isAlias(top.parent);
 }
 
-/** The type that a string names: `"Request"` or `"werkzeug.Request | None"`. */
+/** The type that a string names: `"Request"` or `"Optional[werkzeug.Request] | None"`. */
 function quotedType(node, t) {
-    const names = node.text.replace(/^\w*['"]+|['"]+$/g, "").split("|").map((part) => part.trim());
-    if (!names.every((name) => /^[\w.]+$/.test(name))) return null;
-    return t.any(names.filter((name) => name !== "None").map((name) => dotted(name, node, t)));
+    const inner = [], one = (name) => (name[0] === "@" ? inner[name.slice(1)] : /^(?!None$)[\w.]+$/.test(name) ? dotted(name, node, t) : null);
+    const either = (text) => t.any(text.split("|").map((name) => one(name.trim())));
+    const apply = (_text, name, args) => `@${inner.push(generic(name, one(name), args.split(",").map(either), t)) - 1}`;
+    let text = node.text.replace(/^\w*['"]+|['"]+$/g, "");
+    while (WITH_ARGUMENTS.test(text)) text = text.replace(WITH_ARGUMENTS, apply); // From the inside out, each becomes a number in the text.
+    return either(text);
 }
 
-/** The name in `type Pairs[T] = list[tuple[T, T]]`. */
-export function typeAliasName(node) {
-    let name = node.childForFieldName("left") ?? node.namedChildren[0];
-    while (name.type !== "identifier") name = name.namedChildren[0];
-    return name;
+/** The name in a parameter such as `*args: int`, or in `type Pairs[T] = list[tuple[T, T]]`. */
+export function nameIn(node) {
+    while (node && node.type !== "identifier") node = field(node, "name") ?? field(node, "left") ?? node.namedChildren[0];
+    return node;
 }
 
 function dotted(name, node, t) {
@@ -84,15 +89,16 @@ function dotted(name, node, t) {
     return members.reduce((of, member) => t.get(of, member), t.named(first, node.scope, node.startIndex));
 }
 
-/** A type with its arguments. `Union[User, Admin]` can be each of them. */
-function applied(of, args, t) {
-    if (WRAPPERS.test(of.text)) return t.of(args[0]);
-    if (/(?:^|\.)Union$/.test(of.text)) return t.any(args.map((arg) => t.of(arg)));
-    if (/(?:^|\.)Callable$/.test(of.text) && args.length === 2) return t.function([null], typeOf(args[1], t));
-    return t.with(t.of(of), (GENERATOR.test(of.text) ? args.slice(0, 1) : args).map((arg) => t.of(arg)));
+/** A type with its arguments, by terms. `Union[User, Admin]` can be each of them. */
+function generic(name, of, args, t) {
+    if (WRAPPERS.test(name)) return args[0];
+    if (/(?:^|\.)Union$/.test(name)) return t.any(args);
+    if (/(?:^|\.)Callable$/.test(name) && args.length === 2) return t.function([null], t.instance(args[1]));
+    return t.with(of, GENERATOR.test(name) ? args.slice(0, 1) : args);
 }
 
-const typeOf = (node, t) => (node?.type === "string" ? t.instance(quotedType(node, t)) : t.type(node));
+const applied = (of, args, t) => generic(of.text, t.of(of), args.map((arg) => t.of(arg)), t);
+const typeIn = (node, t) => (node?.type === "string" ? quotedType(node, t) : t.of(node));
 
 /** Binds each name on the left of `=`, `for` or `as` to its part of the value. */
 function bind(target, value, declare, { isTyped = false, after = null } = {}) {
@@ -101,28 +107,26 @@ function bind(target, value, declare, { isTyped = false, after = null } = {}) {
     else if (SEQUENCES.has(target.type)) named(target).forEach((part, i) => bind(part, (t) => t.at(value(t), i), declare, { after }));
     else if (target.type === "list_splat_pattern") bind(target.namedChildren[0], () => null, declare);
     else if (target.type === "as_pattern_target" || target.type === "parenthesized_expression") bind(target.namedChildren[0], value, declare);
-    else if (target.type === "attribute" && /^(?:self|cls)$/.test(target.childForFieldName("object").text)) declare.field(target.childForFieldName("attribute").text, value, { isTyped });
+    else if (/^(?:self|cls)$/.test(field(target, "object")?.text)) declare.field(field(target, "attribute").text, value, { isTyped });
 }
 
 const decorators = ({ parent }) => (parent.type === "decorated_definition" ? named(parent).filter((c) => c.type === "decorator").map((c) => c.text) : []);
 
 /** What the first parameter of a method is: the instance, the class for a class method, nothing special for a static one. */
 function receiver(method) {
-    const marks = decorators(method);
-    if (marks.some((mark) => mark.startsWith("@staticmethod"))) return null;
-    const isOfClass = marks.some((mark) => mark.startsWith("@classmethod")) || /^__(?:new|init_subclass|class_getitem)__$/.test(method.childForFieldName("name").text);
+    const marks = decorators(method).join("\n");
+    if (/^@staticmethod/m.test(marks)) return null;
+    const isOfClass = /^@classmethod/m.test(marks) || /^__(?:new|init_subclass|class_getitem)__$/.test(field(method, "name").text);
     return isOfClass ? (t) => t.class(method.opens, true) : (t) => t.self(method.opens);
 }
 
 function declareParameter(node, declare) {
-    const { scope } = declare, isMany = /splat/.test(node.type) || /splat/.test(node.namedChildren[0]?.type);
-    let name = node.childForFieldName("name") ?? (node.type === "identifier" ? node : node.namedChildren[0]);
-    if (name?.type !== "identifier") name = name?.namedChildren[0];
-    if (name?.type !== "identifier") return;
+    const { scope } = declare, name = nameIn(node), isMany = /splat/.test(node.type) || /splat/.test(node.namedChildren[0]?.type);
+    if (!name) return;
     const isFirst = scope.node.type === "function_definition" && scope.parent.kind === "class" && node.parent.namedChildren[0] === node && !isMany;
     const instance = isFirst ? receiver(scope.node) : null;
     if (instance) { declare.variable(name, instance, { isTyped: true }); return; }
-    const type = node.childForFieldName("type"), value = node.childForFieldName("value"), one = (t) => (type ? typeOf(type, t) : t.of(value));
+    const type = field(node, "type"), one = (t) => (type ? t.type(type) : t.of(field(node, "value")) ?? passedTo(node, t));
     declare.parameter(name, isMany ? (t) => t.with(t.literal(), [one(t)]) : one);
 }
 
@@ -169,6 +173,8 @@ const listOf = (element, t) => t.with(t.literal(), [element]);
 const BUILT_IN = {
     enumerate: ([of], t) => listOf(t.tuple([t.literal(), elementOf(of, t)]), t),
     filter: ([, of], t) => listOf(elementOf(of, t), t),
+    groupby: ([of], t) => listOf(t.tuple([t.literal(), listOf(elementOf(of, t), t)]), t),
+    map: ([by, ...all], t) => listOf(t.call(t.of(by), all.length), t),
     max: (all, t) => (all.length > 1 ? t.any(all.map((one) => t.of(one))) : elementOf(all[0], t)),
     min: (all, t) => BUILT_IN.max(all, t),
     next: ([of], t) => elementOf(of, t),
@@ -177,20 +183,30 @@ const BUILT_IN = {
 
 /** The name of the function of the language that a node calls, unless the file has another one with that name. */
 function builtIn(node, t) {
-    const name = node?.type === "call" ? field(node, "function").text.replace(/^collections\./, "") : null;
-    return name && (SAME_ELEMENTS.test(name) || Object.hasOwn(BUILT_IN, name)) && !t.lookup(name, node.scope, node.startIndex) && (t.imports.get(name)?.specifier ?? "collections") === "collections" ? name : null;
+    const name = node?.type === "call" ? field(node, "function").text.replace(/^(?:collections|itertools)\./, "") : null;
+    const isKnown = SAME_ELEMENTS.test(name) || Object.hasOwn(BUILT_IN, name);
+    if (!isKnown || t.lookup(name, node.scope, node.startIndex)) return null;
+    return /^(?:collections|itertools)$/.test(t.imports.get(name)?.specifier ?? "itertools") ? name : null;
 }
 
 /** An element of a collection. `sorted(ages.items())` has the same pairs as `ages.items()`. */
 const elementOf = (node, t) => (SAME_ELEMENTS.test(builtIn(node, t)) ? elementOf(positional(node)[0], t) : t.item(t.of(node), "key"));
 
-const either = (node, t) => t.any(node.namedChildren.map((part) => t.of(part)));
-const collection = (value) => (node, t) => t.with(t.literal(), [t.of(value(node))]);
-const declareLoop = (node, declare) => bind(field(node, "left"), (t) => elementOf(field(node, "right"), t), declare);
-const COMPREHENSIONS = ["list_comprehension", "set_comprehension", "dictionary_comprehension", "generator_expression"];
+/** What a parameter of a lambda gets from the call around it: an element of a list, as in `sorted(users, key=lambda user: user.age)`. */
+function passedTo(parameter, t) {
+    const lambda = parameter.parent.parent, { parent } = lambda, call = parent.type === "keyword_argument" ? parent.parent.parent : parent.parent;
+    const name = builtIn(call, t), lists = name ? positional(call).filter((arg) => arg !== lambda) : [], called = field(call, "function");
+    if (name === "map" || name === "filter") return elementOf(lists[parameter.parent.namedChildren.indexOf(parameter)], t);
+    if (/^(?:groupby|max|min|sorted)$/.test(name)) return BUILT_IN.max(lists, t);
+    return field(called, "attribute")?.text === "sort" ? t.item(t.of(field(called, "object")), "key") : null;
+}
+
+const COMPREHENSIONS = always("dictionary_comprehension generator_expression list_comprehension set_comprehension", "block");
+/** A collection by the way to one of its elements. */
+const collection = (...path) => (node, t) => t.with(t.literal(), [t.of(path.reduce(part, node))]);
 
 export const python = {
-    scopes: { class_definition: "class", type_alias_statement: "class", function_definition: "function", lambda: "function", ...Object.fromEntries(COMPREHENSIONS.map((type) => [type, "block"])) },
+    scopes: { class_definition: "class", type_alias_statement: "class", function_definition: "function", lambda: "function", ...COMPREHENSIONS },
     names: new Set(["identifier"]),
     access: { attribute: ["object", "attribute"] },
     calls: { call: "function" },
@@ -199,10 +215,11 @@ export const python = {
     builtins: new Set(["object", "str", "bytes", "int", "float", "bool", "len", "isinstance", "getattr", "hasattr", "print", "range", "Exception", "ValueError", "TypeError"]),
     sharesNames: true,
     seesClassBody: true,
+    refinesFields: true,
     isType: (node) => node.type === "type",
-    sourceOf: (node) => (node.type === "decorated_definition" ? node.childForFieldName("definition") : null),
+    sourceOf: (node) => (node.type === "decorated_definition" ? field(node, "definition") : null),
     resultOf,
-    nameOf: (node) => (node.type === "type_alias_statement" ? typeAliasName(node) : node.childForFieldName("name")),
+    nameOf: (node) => (node.type === "lambda" ? null : nameIn(node)),
     returned: (node) => (node.type === "lambda" ? [field(node, "body")] : returnedIn(field(node, "body"))),
     outsideMembers: { ...COMMON_MEMBERS, ...each("popleft setdefault", element), ...each("__enter__ __aenter__", ({ args }) => args[0]) },
     indexer: "__getitem__",
@@ -210,13 +227,11 @@ export const python = {
     submodule: (specifier, name) => (specifier.endsWith(".") ? `${specifier}${name}` : `${specifier}.${name}`),
 
     declare: {
-        import_statement: declareImport,
-        import_from_statement: declareImport,
+        ...always("import_statement import_from_statement", declareImport),
         class_definition(node, declare) {
-            for (const parent of named(node.childForFieldName("superclasses"))) {
-                if (parent.type === "keyword_argument") continue;
+            for (const parent of named(field(node, "superclasses")).filter(({ type }) => type !== "keyword_argument")) {
                 declare.parent(parent, (t) => t.of(parent));
-                const of = parent.type === "subscript" ? parent.childForFieldName("value").text : "";
+                const of = parent.type === "subscript" ? field(parent, "value").text : "";
                 if (/(?:^|\.)(?:Generic|Protocol)$/.test(of)) declare.typeParameters(parent.childrenForFieldName("subscript").map((name) => name.text));
             }
         },
@@ -227,21 +242,19 @@ export const python = {
                 declare.typeParameter(name, (t) => t.of(bound));
             }
         },
-        parameters(node, declare) { for (const parameter of node.namedChildren) declareParameter(parameter, declare); },
-        lambda_parameters(node, declare) { for (const parameter of node.namedChildren) declareParameter(parameter, declare); },
+        ...always("lambda_parameters parameters", (node, declare) => node.namedChildren.forEach((parameter) => declareParameter(parameter, declare))),
         assignment(node, declare) {
-            const type = node.childForFieldName("type"), right = node.childForFieldName("right"), { scope } = declare;
+            const type = isAlias(node) ? null : field(node, "type"), right = field(node, "right"), { scope } = declare;
             const isMember = scope.kind === "class" && /(?:Enum|Flag)\b/.test(field(scope.node, "superclasses")?.text);
-            bind(node.childForFieldName("left"), type ? (t) => typeOf(type, t) : isMember ? (t) => t.exactly(t.class(scope)) : (t) => t.of(right), declare, { isTyped: Boolean(type), after: node });
+            const value = type ? (t) => t.type(type) : isMember ? (t) => t.exactly(t.class(scope)) : (t) => t.of(right);
+            bind(field(node, "left"), value, declare, { isTyped: Boolean(type), after: node });
         },
         named_expression(node, declare) {
             declare.scope = declare.scope.enclosingFunction; // Also in a comprehension.
-            declare.variable(node.childForFieldName("name"), (t) => t.of(node.childForFieldName("value")));
+            declare.variable(field(node, "name"), (t) => t.of(field(node, "value")));
         },
-        for_statement: declareLoop,
-        for_in_clause: declareLoop,
-        if_statement: declareTest,
-        elif_clause: declareTest,
+        ...always("for_in_clause for_statement", (node, declare) => bind(field(node, "left"), (t) => elementOf(field(node, "right"), t), declare)),
+        ...always("elif_clause if_statement", declareTest),
         while_statement: (node, declare) => narrow(field(node, "condition"), true, field(node, "body"), declare),
         if_clause: (node, declare) => narrow(node.namedChildren[0], true, field(node.parent, "body"), declare),
         assert_statement: (node, declare) => narrow(node.namedChildren[0], true, { startIndex: node.endIndex, endIndex: node.parent.endIndex }, declare),
@@ -249,30 +262,30 @@ export const python = {
         conditional_expression: (node, declare) => [0, 2].forEach((i) => narrow(node.namedChildren[1], i === 0, node.namedChildren[i], declare)),
         as_pattern(node, declare) {
             const { parent } = node, [value] = node.namedChildren, enter = parent.type === "with_item" && (parent.parent.parent.children[0].type === "async" ? "__aenter__" : "__enter__");
-            const entered = (t) => (enter ? t.otherwise(t.call(t.get(t.of(value), enter), 0), t.of(value)) : t.of(value));
-            bind(node.childForFieldName("alias"), (t) => (parent.type === "except_clause" ? t.any(typesIn(value).map((type) => t.type(type))) : entered(t)), declare);
+            const given = (t) => (parent.type === "except_clause" ? t.any(typesIn(value).map((type) => t.type(type))) : t.of(value));
+            bind(field(node, "alias"), (t) => (enter ? t.otherwise(t.call(t.get(t.of(value), enter), 0), t.of(value)) : given(t)), declare);
         },
         type_alias_statement(node, declare) {
-            const right = node.childForFieldName("right");
-            declare.typeParameters(named(node.childForFieldName("left").namedChildren[0].namedChildren[1]).map((type) => type.text));
-            declare.alias((t) => t.of(right));
+            declare.typeParameters(named(field(node, "left").namedChildren[0].namedChildren[1]).map((type) => type.text));
+            declare.alias((t) => t.of(field(node, "right")));
         },
         global_statement(node, declare) { for (const name of node.namedChildren) declare.outer(name); },
-        keyword_argument: (node, declare) => declare.label(node.childForFieldName("name")),
+        keyword_argument: (node, declare) => declare.label(field(node, "name")),
         string(node, declare) {
-            if (!isTypeExpression(node)) return;
-            for (const [name] of node.text.replace(/^\w*['"]/, "").matchAll(DOTTED_NAME)) declare.use(node, (t) => dotted(name, node, t));
+            const isPlain = (name, t) => t.isPlain(name, t.lookup(name, node.scope, node.startIndex));
+            const names = isTypeExpression(node) ? node.text.replace(/^\w*['"]/, "").matchAll(DOTTED_NAME) : [];
+            for (const [name] of names) declare.use(node, (t) => (isPlain(name.split(".")[0], t) ? null : dotted(name, node, t)));
         },
     },
 
     terms: {
         call(node, t) {
-            const called = node.childForFieldName("function"), args = named(node.childForFieldName("arguments"));
+            const called = field(node, "function"), args = named(field(node, "arguments"));
             if (called.text === "super") return t.super(node.scope);
-            if (/(?:^|\.)cast$/.test(called.text) && args.length === 2) return typeOf(args[0], t);
+            if (/(?:^|\.)cast$/.test(called.text) && args.length === 2) return t.instance(typeIn(args[0], t));
             if (/(?:^|\.)TypeVar$/.test(called.text)) {
-                const bound = args.find((arg) => arg.childForFieldName("name")?.text === "bound")?.childForFieldName("value");
-                return t.param(args[0].text.slice(1, -1), bound?.type === "string" ? quotedType(bound, t) : t.of(bound));
+                const bound = args.find((arg) => field(arg, "name")?.text === "bound")?.childForFieldName("value");
+                return t.param(args[0].text.slice(1, -1), typeIn(bound, t));
             }
             const name = builtIn(node, t);
             if (name && args.length) return SAME_ELEMENTS.test(name) ? listOf(elementOf(node, t), t) : BUILT_IN[name](positional(node), t);
@@ -280,35 +293,22 @@ export const python = {
         },
         type: (node, t) => (/^(?:\w+\.)?Self$/.test(node.text) ? t.self(node.scope) : inner(node, t)),
         subscript(node, t) {
-            const of = node.childForFieldName("value");
+            const of = field(node, "value");
             if (!isTypeExpression(node) && !TYPE_NAME.test(of.text)) return field(node, "subscript").type === "slice" ? t.call(t.get(t.of(of), "slice"), 0) : t.item(t.of(of));
             return applied(of, node.childrenForFieldName("subscript").flatMap((arg) => (arg.type === "tuple" ? arg.namedChildren : [arg])), t);
         },
-        generic_type(node, t) {
-            const [of, args] = node.namedChildren;
-            return applied(of, named(args), t);
-        },
-        parenthesized_expression: inner,
-        await: inner,
-        named_expression: (node, t) => t.of(node.childForFieldName("value")),
+        generic_type: ({ namedChildren: [of, args] }, t) => applied(of, named(args), t),
+        ...always("assignment named_expression", (node, t) => t.of(node.namedChildren.at(-1))),
+        ...always("await parenthesized_expression", inner),
         conditional_expression: (node, t) => t.any([t.of(node.namedChildren[0]), t.of(node.namedChildren[2])]),
-        boolean_operator: either,
-        binary_operator: either,
-        union_type: either,
+        ...always("binary_operator boolean_operator union_type", (node, t) => t.any(node.namedChildren.map((part) => t.of(part)))),
+        ...always("expression_list tuple", (node, t) => t.tuple(node.namedChildren.map((part) => t.of(part)))),
+        ...always("list set", collection(0)),
+        ...always("generator_expression list_comprehension set_comprehension", collection("body")),
+        dictionary: collection(0, "value"),
+        dictionary_comprehension: collection("body", "value"),
         lambda: (node, t) => t.signature(node.opens),
-        list: collection((node) => node.namedChildren[0]),
-        set: collection((node) => node.namedChildren[0]),
-        list_comprehension: collection((node) => node.childForFieldName("body")),
-        set_comprehension: collection((node) => node.childForFieldName("body")),
-        generator_expression: collection((node) => node.childForFieldName("body")),
-        dictionary: collection((node) => node.namedChildren[0]?.childForFieldName("value")),
-        dictionary_comprehension: collection((node) => node.childForFieldName("body")?.childForFieldName("value")),
-        tuple: (node, t) => t.tuple(node.namedChildren.map((part) => t.of(part))),
-        expression_list: (node, t) => t.tuple(node.namedChildren.map((part) => t.of(part))),
         string: (node, t) => (isTypeExpression(node) ? quotedType(node, t) : t.literal()),
-        integer: (_node, t) => t.literal(),
-        float: (_node, t) => t.literal(),
-        true: (_node, t) => t.literal(),
-        false: (_node, t) => t.literal(),
+        ...always("false float integer true", (_node, t) => t.literal()),
     },
 };

@@ -1,9 +1,10 @@
 /** The definitions and imports of Python files. */
 import { emitExtractedDefNode } from "./core.js";
-import { addImports, moduleOf, namesIn, typeAliasName } from "../types/python.js";
+import { addImports, moduleOf, nameIn, namesIn } from "../types/python.js";
 import { field, named } from "../types/nodes.js";
 import * as H from "./lang-helpers.js";
 
+const KINDS = { class_definition: "class", function_definition: "function", type_alias_statement: "type" };
 const IMPORTS = ["import_statement", "import_from_statement"];
 const isConstant = (name) => /^[A-Z][A-Z0-9_]*$/.test(name);
 
@@ -41,12 +42,8 @@ function describeAssignment(node, ctx) {
 
 function describe(node, ctx) {
     if (node.type === "expression_statement") return describeAssignment(node, ctx);
-    if (node.type === "type_alias_statement") {
-        const nameNode = typeAliasName(node);
-        return { name: nameNode.text, nameNode, kind: "type", headerEnd: node.endIndex, hashNode: node };
-    }
-    const kind = node.type === "class_definition" ? "class" : node.type !== "function_definition" ? null : ctx.enclosingKind === "class" ? "method" : "function";
-    return kind && { name: field(node, "name").text, kind, headerEnd: H.bodyStartOrEnd(node), hashNode: node };
+    const kind = node.type === "function_definition" && ctx.enclosingKind === "class" ? "method" : KINDS[node.type];
+    return kind && { name: nameIn(node).text, nameNode: nameIn(node), kind, headerEnd: H.bodyStartOrEnd(node), hashNode: node };
 }
 
 // ── Modules that are loaded in an expression ─────────────────────────────────

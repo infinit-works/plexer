@@ -25,4 +25,4 @@ def f(users: list[User], by: dict[str, User], lead: dict[Team, User], d: dict[st
     d.setdefault("k", []).append(x)
     d.get("k").append(x)
     users.copy().clear()
-    users.sort(key=lambda u: u.nm())    # -> ?User.nm
+    users.sort(key=lambda u: u.nm())    # -> User.nm

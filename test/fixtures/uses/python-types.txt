@@ -22,13 +22,13 @@ def first(one: Colour, other: "Colour", many: list[Named]) -> Colour:
     maker().shine()    # -> Blue, Blue.shine, Red, Red.shine
     return one
 
-def warm(one: Warm):    # -> Red
+def warm(one: Warm):
     one.shine()    # -> Red.shine
 -- paint/mix.py --
 from paint import colours
 from paint.colours import Colour, Warm, maker
 
-def mix(one: Colour, other: colours.Colour, third: Warm, make=maker):    # -> Red
+def mix(one: Colour, other: colours.Colour, third: Warm, make=maker):
     one.shine()    # -> Blue.shine, Red.shine
     other.shine()    # -> Blue.shine, Red.shine
     maker()    # -> Blue, Red
@@ -118,3 +118,56 @@ class Client:
         paint.shine()
 
 def lend() -> ContextManager[Red]: ...    # -> Red
+-- paint/named.py --
+import typing
+from typing import Dict, Generic, List, Optional, TypeAlias, TypeVar, Union
+from paint.colours import Blue, Green, Red
+T = TypeVar("T")
+class Pot(Generic[T]):    # -> T
+    def pour(self) -> T: ...    # -> T
+
+Either: TypeAlias = Union[Red, None]    # -> Red
+Both: typing.TypeAlias = "Red | Pot[Blue]"    # -> Blue, Pot, Red
+Mine: TypeAlias = Green    # -> Green
+Pots: TypeAlias = Pot[Red] | Blue    # -> Blue, Pot, Red
+Plain = Union[Green, None]    # -> Green
+
+def named(a: Either, b: Both, c: Mine, d: Pots, e: Plain):    # -> Both, Either, Mine, Pots
+    a.warm()    # -> Red.warm
+    b.shine()    # -> Red.shine
+    b.pour().shine()    # -> Blue.shine, Pot.pour
+    c.shine()    # -> Green.shine
+    d.pour().warm()    # -> Pot.pour, Red.warm
+    e.shine()    # -> Green.shine
+    Mine().shine()    # -> Green.shine, Mine
+
+class Deep(Mine): pass    # -> Mine
+class Deeper(Plain): pass    # -> Green
+def deep(one: Deep, other: Deeper):    # -> Deep, Deeper
+    one.shine()    # -> Green.shine
+    other.shine()    # -> Green.shine
+
+def quoted(a: "Optional[Red]", b: "List[Red]", c: "Dict[str, Pot[Blue]] | None", d: "Union[Red, Blue]") -> "Optional[Green]":    # -> Blue, Green, Pot, Red
+    a.shine()    # -> Red.shine
+    b[0].shine()    # -> Red.shine
+    c["a"].pour().shine()    # -> Blue.shine, Pot.pour
+    d.shine()    # -> Blue.shine, Red.shine
+    quoted(a, b, c, d).shine()    # -> Green.shine, quoted
+
+def odd(a: "][", b: "Red[", c: "@0 | Red", d: "[]", e: "", f: "Red]"):    # -> Red
+    c.shine()    # -> Red.shine
+
+def inside():
+    from collections import deque
+    reds: deque[Red] = deque()    # -> Red
+    reds.popleft().warm()    # -> Red.warm
+-- paint/uses.py --
+from paint import named
+from paint.named import Either, Mine, Plain
+
+def go(a: Either, b: Mine, c: Plain, d: named.Plain):    # -> Either, Mine
+    a.warm()    # -> Red.warm
+    b.shine()    # -> Green.shine
+    c.shine()    # -> Green.shine
+    d.shine()    # -> Green.shine
+    if isinstance(d, Plain): c = Plain()    # -> Green
