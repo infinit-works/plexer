@@ -78,3 +78,15 @@ function next(o) { let a = new Plain(); while (o) { a = a.next(); } a.zero(); } 
 let kept;
 function keep() { kept = new Plain(); }    // -> Plain
 function drop() { kept.zero(); }    // -> Plain.zero
+function largest(all) {
+    let max = null, one = null;
+    all.forEach((o) => {
+        if (!one || one.zero()) { max = o; one = new Plain(); }    // -> Plain, Plain.zero
+    });
+    return max;
+}
+function rules(o) {
+    let rule = { Block() {} };
+    if (o) rule = { Block() {} };
+    return rule;
+}

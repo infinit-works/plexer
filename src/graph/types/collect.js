@@ -162,6 +162,36 @@ function lookup(name, from, position, { sharesNames, seesClassBody, callsOnlyMet
     return null;
 }
 
+const isInside = (position, { startIndex, endIndex }) => startIndex <= position && position < endIndex;
+/** Whether a node is a part of a condition, a loop or a `try` that the code can pass by, or a function, which runs another time. */
+const isBranch = (node) => node.opens?.kind === "function" || /^(?:case_|catch|default_|else|except|rescue|switch_(?:case|default)|when)/.test(node.type)
+    || (/^(?:alternative|body|consequence)$/.test(node.fieldName) && /^(?:elsif|for|if|try|unless|while)/.test(node.parent.type));
+
+const isLooped = (node, scope) => Boolean(node) && node.opens !== scope && (/^(?:do_|for|until|while)/.test(node.type) || isLooped(node.parent, scope));
+
+/**
+ * The bindings of a variable whose values can be there at `position`, where `last` is the nearest one before it. Those in a branch around
+ * the position or in each branch of an `if` hide what comes before them.
+ */
+function reaching(last, all, position) {
+    const found = [], given = new Map();
+    for (const binding of all.slice(0, all.indexOf(last) + 1).slice(-MAX_VALUES).reverse()) {
+        let isSure = true, isReached = true;
+        for (let { node } = binding; isReached && node && node.opens !== binding.scope; node = node.parent) {
+            if (!isBranch(node)) continue;
+            if (isInside(position, node)) break;
+            const { parent } = node, others = /^(?:elsif|if|unless)/.test(parent.type) ? parent.childrenForFieldName("alternative") : [], isOther = /^(?:elsif|if|switch|unless)/.test(parent.type) && isInside(position, parent);
+            // Another branch of the same `if` can only have run before in a loop, or when a function runs again.
+            isReached = !/^(?:raise|return|throw)/.test(node.namedChildren.at(-1)?.type) && (!isOther || binding.start > position || isLooped(parent, binding.scope));
+            if (isSure && isReached) given.set(parent, (given.get(parent) ?? new Set()).add(node));
+            isSure &&= others.length > 0 && !/^el(?:if|se_if)/.test(others.at(-1).type) && given.get(parent)?.size > others.length;
+        }
+        if (isReached) found.unshift(binding);
+        if (isReached && isSure) break;
+    }
+    return found;
+}
+
 /** What a language table sees while it declares names: `declare.variable(node.childForFieldName("name"), …)`. */
 class Declare {
     constructor(collector) { this.collector = collector; }
@@ -177,7 +207,7 @@ class Declare {
         this.collector.declared.add(name);
         const scope = this.scope.enclosingFunction.outerNames?.has(name.text) ? this.collector.scopes[0] : this.scope;
         const start = isTypeParameter ? 0 : after ? after.endIndex : name.startIndex; // `T Make<T>()` uses a type parameter before it is declared.
-        scope.bind(name.text, { start, end, value, isTyped, isTypeParameter, isData, isInitial, isAlias, scope, suffix });
+        scope.bind(name.text, { node: name, start, end, value, isTyped, isTypeParameter, isData, isInitial, isAlias, scope, suffix });
     }
 
     /** The name for a definition of another file, as an import gives it. What follows the node `after` sees it. */
@@ -199,9 +229,9 @@ class Declare {
     label(name) { this.collector.declared.add(name); }
 
     /** A parameter counts for the type of its function, even without a name. */
-    parameter(name, value = UNKNOWN, { isOptional = false, isRest = false, isInitial = false, label } = {}) {
+    parameter(name, value = UNKNOWN, { isTyped = true, isOptional = false, isRest = false, isInitial = false, label } = {}) {
         const { scope } = this;
-        this.variable(name, value, { isTyped: true, isInitial });
+        this.variable(name, value, { isTyped, isInitial });
         scope.params.push(value);
         if (this.collector.language.hasNamedArguments) (scope.paramNames ??= []).push(name?.text ?? null);
         if (label) (scope.labels ??= []).push(label);
@@ -215,8 +245,7 @@ class Declare {
         for (let test; (test = this.collector.lookup(name.text, this.scope, end))?.isNarrowed;) test.end = end; // What a test said is over.
         if (!known) { this.variable(name, value, { after, isData }); return; }
         if (known.isTyped || known.suffix !== undefined) return;
-        const isLocal = known.scope.enclosingFunction === this.scope.enclosingFunction;
-        (isLocal ? this.scope : known.scope).bind(name.text, { ...known, start: after ? after.endIndex : name.startIndex, value, isData, members: null });
+        known.scope.bind(name.text, { ...known, node: name, start: after ? after.endIndex : name.startIndex, value, isData, members: null });
     }
 
     /** In this scope, between `startIndex` and `endIndex`, a test such as `x instanceof User` gives a variable a more specific type. */
@@ -552,7 +581,7 @@ class Collector extends Terms {
         if (isCall && binding?.isDefinition) binding = binding.scope.names.get(name).find((b) => b.isAlias) ?? binding;
         if (binding) {
             const isFunction = this.language.sharesNames && binding.isDefinition && !binding.isClass;
-            const known = isFunction ? this.any(this.versions(name, binding.scope, position).map((suffix) => this.def(suffix, isType))) : this.bound(binding, isType);
+            const known = isFunction ? this.any(this.versions(name, binding.scope, position).map((suffix) => this.def(suffix, isType))) : this.valueOf(name, binding, position, isType);
             // `try: import x` and then `x = None`.
             return known === null && binding.scope.kind === "module" && this.imports.has(name) ? this.name(name, isType) : known;
         }
@@ -598,6 +627,12 @@ class Collector extends Terms {
     }
 
     get namespace() { return this.scopes[0].namespace; }
+
+    /** What a variable holds at a place, where each branch of an `if` can give it another value. */
+    valueOf(name, binding, position, isType) {
+        if (!binding.node || binding.isTyped || binding.isNarrowed || binding.suffix !== undefined) return this.bound(binding, isType);
+        return this.any(reaching(binding, binding.scope.names.get(name).filter((one) => !one.isNarrowed), position).map((one) => this.bound(one, isType)));
+    }
 
     bound(binding, isType) {
         if (binding.suffix !== undefined) return this.def(binding.suffix, isType);
@@ -748,7 +783,7 @@ class Collector extends Terms {
             const bindings = all.filter((b) => !b.isNarrowed), binding = bindings.findLast((b) => b.isTyped || b.isAlias) ?? bindings.at(-1);
             if (!binding || binding.isInitial || (binding.isAlias && this.language.visibleSpaces && !this.language.headers)) continue; // An import of a file is not visible to others.
             if (binding.isDefinition) continue;
-            const term = this.ask(binding.value, this);
+            const term = binding.suffix === undefined ? this.valueOf(name, binding, Infinity) : this.ask(binding.value, this);
             if (binding.suffix !== undefined) { if (!functions.has(binding.suffix)) set(binding.suffix, "type", term); }
             else if (term != null) keep(of(suffix).fields ??= {}, space + name, term);
         }
@@ -786,7 +821,7 @@ class Collector extends Terms {
                 const binding = this.lookup(name.text, node.scope, node.startIndex, { isCall: Boolean(this.callOf(node)), isNarrowed: false, isType: this.isTypeName(node) });
                 if (this.isLocal(binding)) {
                     const call = this.language.callMember && this.callOf(node), count = call && this.language.argumentsOf(call).length;
-                    const term = call && this.first([this.instance(this.bound(binding)), this.outer(name.text, binding, node.startIndex, call)], { count });
+                    const term = call && this.first([this.instance(this.valueOf(name.text, binding, node.startIndex)), this.outer(name.text, binding, node.startIndex, call)], { count });
                     if (term != null) add(source, name.startPosition.row + 1, this.callFlags(call, count), this.calledWith(term, call));
                     continue;
                 }

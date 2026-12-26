@@ -118,7 +118,10 @@ function expected(node, t) {
         case "arguments": return t.parameter(t.of(field(parent.parent, "function") ?? field(parent.parent, "constructor")), parent.namedChildren.indexOf(node));
         case "variable_declarator": case "public_field_definition": case "required_parameter": case "optional_parameter": return t.type(field(parent, "type"));
         case "as_expression": case "satisfies_expression": return t.type(parent.namedChildren[1]);
-        case "assignment_expression": return t.of(field(parent, "left"));
+        case "assignment_expression": {
+            const left = field(parent, "left"), known = left.type === "identifier" && t.lookup(left.text, node.scope, left.startIndex);
+            return known && !known.isTyped ? null : t.of(left); // One value says nothing about the next.
+        }
         case "pair": return t.get(expected(parent.parent, t), unquoted(field(parent, "key").text));
         case "array": return t.item(expected(parent, t));
         case "return_statement": return t.result(node.scope.closest((scope) => scope.kind === "function"));
@@ -134,9 +137,9 @@ function declareParameter(node, declare) {
     const isRest = pattern.type === "rest_pattern", at = named(node.parent).filter((p) => field(p, "pattern")?.type !== "this").indexOf(node);
     const of = (t) => (type ? t.type(type) : t.of(value) ?? parameterOf(scope.node, at, t));
     const target = isRest ? pattern.namedChildren[0] : pattern;
-    if (target.type === "identifier") declare.parameter(target, of);
+    if (target.type === "identifier") declare.parameter(target, of, { isTyped: Boolean(type) });
     else {
-        bind(target, of, declare, { isTyped: true });
+        bind(target, of, declare, { isTyped: Boolean(type) });
         scope.params.push(of);
     }
     if (node.namedChildren.some((c) => c.type === "accessibility_modifier" || c.type === "override_modifier") || /^readonly\b/.test(node.text)) declare.field(pattern.text, of, { isTyped: Boolean(type) });
@@ -215,7 +218,9 @@ export const typescript = {
         variable_declarator(node, declare) {
             const name = field(node, "name"), type = field(node, "type"), value = field(node, "value");
             const suffix = name.type === "identifier" ? declare.suffixOf(withoutParentheses(value)) : undefined; // `const User = exports.User = class {}`
-            bind(name, type ? (t) => t.type(type) : (t) => t.of(value), declare, { isTyped: Boolean(type), isAlias: loadedModule(value) !== null, suffix });
+            const isVar = node.parent.type === "variable_declaration";
+            if (isVar) declare.scope = declare.scope.enclosingFunction;
+            bind(name, type ? (t) => t.type(type) : (t) => t.of(value), declare, { isTyped: Boolean(type), isAlias: loadedModule(value) !== null, suffix, after: isVar ? node : null });
         },
         required_parameter: declareParameter,
         optional_parameter: declareParameter,
@@ -229,7 +234,7 @@ export const typescript = {
         function_expression: declareThis,
         arrow_function(node, declare) {
             const name = field(node, "parameter");
-            if (name) declare.parameter(name, (t) => parameterOf(node, 0, t));
+            if (name) declare.parameter(name, (t) => parameterOf(node, 0, t), { isTyped: false });
         },
         for_in_statement: (node, declare) => bind(field(node, "left"), (t) => (field(node, "operator").text === "of" ? t.item(t.of(field(node, "right")), "pair") : t.literal()), declare),
         catch_clause: (node, declare) => bind(field(node, "parameter"), () => null, declare),
@@ -253,11 +258,7 @@ export const typescript = {
             const left = field(node, "left"), right = field(node, "right"), value = (t) => t.of(right), object = field(left, "object"), { scope } = declare;
             const isNew = object?.type === "this" ? scope.closest((s) => s.maker) : object && (prototypeOf(object) || (declare.known(object)?.suffix !== undefined && declare.suffixOf(node) !== undefined));
             if (isNew) declare.label(field(left, "property")); // It gets its first value here.
-            if (left.type === "identifier") {
-                // A variable keeps its type, so another function only gives it one that it did not have.
-                const known = declare.known(left), isLocal = known?.scope.enclosingFunction === scope.enclosingFunction;
-                declare.assign(left, !known || isLocal ? value : (t) => t.first([t.bound(known), value(t)]));
-            }
+            if (left.type === "identifier") declare.assign(left, value, { after: node });
             else if (left.type !== "member_expression") return;
             else if (object.type === "this") declare.field(field(left, "property").text, value);
             else if (left.text === "module.exports") {

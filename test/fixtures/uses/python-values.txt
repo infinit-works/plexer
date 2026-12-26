@@ -251,3 +251,9 @@ def tried(o):
         return pet
     for _ in o: pet = pet.kin()
     pet.run()    # -> Dog.run
+
+def again(all):
+    last = None
+    for one in all:
+        if one: last = Dog()    # -> Dog
+        else: last.speak()    # -> Dog.speak

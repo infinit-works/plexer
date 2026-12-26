@@ -87,7 +87,7 @@ function variable(node, t, scope = node.scope) {
     if (node.text === "$this") return t.self(scope);
     const binding = t.lookup(node.text, scope, node.startIndex);
     const home = scope.closest((one) => one === binding?.scope || one.node?.type !== "arrow_function");
-    return binding?.scope === home ? t.bound(binding) : null;
+    return binding?.scope === home ? t.valueOf(node.text, binding, node.startIndex) : null;
 }
 
 /** Gives a variable a value. One that a closure takes by reference, as with `use (&$found)`, can have it outside of the closure too. */
