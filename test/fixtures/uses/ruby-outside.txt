@@ -36,3 +36,21 @@ class Shop
     @by.select { |k, u| u.save }.each { |k, u| u.save }    # -> User.save
   end
 end
+-- lib/usr.rb --
+class Usr
+  def ok?; end
+  def greet; end
+end
+def kept
+  all = [Usr.new]    # -> Usr
+  all.group_by(&:ok?).each { |k, us| us.each { |u| u.greet } }    # -> Usr.ok?, Usr.greet
+  all.group_by(&:ok?).values.each { |us| us.first.greet }    # -> Usr.ok?, Usr.greet
+  all.push(Usr.new).each { |u| u.greet }    # -> Usr, Usr.greet
+  all.partition(&:ok?).first.each { |u| u.greet }    # -> Usr.ok?, Usr.greet
+  yes, no = all.partition(&:ok?)    # -> Usr.ok?
+  yes.each { |u| u.greet }    # -> Usr.greet
+  all.each_slice(2) { |us| us.first.greet }    # -> Usr.greet
+  all.reduce(Usr.new) { |a, b| a }.greet    # -> Usr, Usr.greet
+  all.reduce { |a, b| a.ok? ? a : b }.greet    # -> Usr.ok?, Usr.greet
+  all.reduce(0) { |sum, u| sum + u.greet }    # -> Usr.greet
+end
