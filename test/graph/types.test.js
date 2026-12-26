@@ -113,3 +113,12 @@ test("c: only a definition that a file includes, or the one behind a declaration
     assert.deepEqual(from("src/main.c#guess"), [["src/other.c#only_there", "inferred"]]);
     assert.deepEqual(from("src/last.c#last"), []);
 });
+
+test("a value whose type is only a type parameter can be called", async () => {
+    const files = {
+        "each.cpp": "void done();\nvoid done() {}\ntemplate <class F> void each(F visit) { visit([](auto item) { item.run(); }); done(); }\n",
+        "Each.kt": "fun finish() {}\nfun <F> each(visit: F) { visit { it.run() }; visit(1); finish() }\n",
+    };
+    assert.deepEqual(await calls(files, "each.cpp#each"), ["done"]);
+    assert.deepEqual(await calls(files, "Each.kt#each"), ["finish"]);
+});

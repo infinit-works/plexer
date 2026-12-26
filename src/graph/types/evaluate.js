@@ -273,13 +273,13 @@ export class Evaluator {
 
     /** The member that runs when an instance is called, or null. */
     callMember(value) {
-        const type = this.unaliased(this.held(value)), name = type?.isInstance && this.index.file(type.node.path)?.language.callMember;
+        const type = this.unaliased(this.held(value)), name = type?.isInstance && type.node && this.index.file(type.node.path)?.language.callMember;
         return (name && this.memberOfClass(type, name)) || null;
     }
 
     /** The method that a function stands for when it is passed as this interface, or null. */
     onlyMethod(value) {
-        const type = this.unaliased(this.held(value)), node = type?.isInstance ? this.index.onlyMethod(type.node) : null;
+        const type = this.unaliased(this.held(value)), node = type?.isInstance && type.node ? this.index.onlyMethod(type.node) : null;
         return node && { node, owner: type, receiver: type };
     }
 
