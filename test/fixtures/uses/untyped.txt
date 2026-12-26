@@ -1,0 +1,34 @@
+-- lib/cart.dart --
+class Cart {
+  final list = <int>[];
+  void add(int i) { list.add(i); }
+  void addAll(List<int> all) { for (final i in all) { add(i); this.add(i); } }    // -> Cart.add
+  static Cart empty() => Cart();    // -> ? Cart
+}
+void fill(Cart cart) {
+  cart.addAll([1]);    // -> Cart.addAll
+  Cart.empty();    // -> Cart.empty
+}
+-- src/Cart.scala --
+class Basket { var all = Set[Int](); def add(i: Int): Unit = all.add(i) }
+object Baskets {
+  def make(): Basket = null
+  def start(): Unit = Baskets.make().add(1)    // -> Basket.add, Baskets.make
+}
+-- lua/app/util.lua --
+local util = {}
+function util.trim(s) return s end
+function util.both(a, b) return util.trim(a), util.trim(b) end    -- -> trim
+return util
+-- lua/app/cart.lua --
+local util = require("app.util")
+local Cart = {}
+function Cart:add(i) return util.trim(i) end    -- -> trim
+function Cart:addTwice(i) self:add(i) self:add(i) end    -- -> add
+function fill(s) s:addTwice(2) end    -- -> addTwice
+-- lua/app/list.lua --
+local List = {}
+function List:insert(i) table.insert(self, i) end
+function List:concat() return table.concat(self) end
+-- lua/app/text.lua --
+function text(all) return table.concat(all) end

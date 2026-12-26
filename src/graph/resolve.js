@@ -94,7 +94,10 @@ function resolveCallEdge(e, resIdx, emit, opts, line) {
         if (member) { emit(e.source, member.id, "calls", member.path === e.file ? "extracted" : "inferred", false, line); return; }
     }
     const hit = resolveName(e.name, e.file, ["function", "method"], resIdx);
-    if (hit) emit(e.source, hit.id, "calls", hit.confidence, false, line);
+    // `items.add(1)` can call any `add`, but not after `function items.add(n)` in Lua. In a method `add`, it is hardly that method itself.
+    const isGuess = e.isValue && !(e.qualifier && resIdx.byId.get(hit?.id)?.signature?.replace("function ", "").startsWith(`${e.qualifier}.${e.name}`));
+    if (!hit || (isGuess && (hit.id === e.source || (hit.confidence === "inferred" && GENERIC_MEMBER_NAMES.has(e.name.toLowerCase()))))) return;
+    emit(e.source, hit.id, "calls", isGuess ? "inferred" : hit.confidence, false, line);
 }
 
 const definedIn = (file, name, resIdx) => (resIdx.globalName.get(name) ?? []).filter(({ path }) => path === file);

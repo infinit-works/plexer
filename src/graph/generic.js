@@ -74,19 +74,20 @@ const BASH_BUILTINS = new Set([".", "source", "echo", "printf", "exit", "return"
 
 /** Around a called name: the node that puts something in front of it, and the field that holds that. */
 const QUALIFIERS = {
-    clojure: ["sym_lit", "namespace"], gleam: ["field_access", "record"], haskell: ["qualified", "module"], objc: ["message_expression", "receiver"],
+    clojure: ["sym_lit", "namespace"], dart: ["unconditional_assignable_selector"], gleam: ["field_access", "record"], haskell: ["qualified", "module"], lua: ["index_expression", "table"], objc: ["message_expression", "receiver"],
     ocaml: ["value_path"], ocaml_interface: ["value_path"], scala: ["field_expression", "value"], solidity: ["member_expression", "object"], zig: ["field_expression"],
 };
-const OWN_OBJECT = { objc: /^(?:self|super)$/, solidity: /^(?:this|super)$/ };
+const MODULE = /^(?:sym_ns|module|module_path)$/;
 
-/** `Repo` in `Repo.save()`, with the module that it stands for. */
+/** `Repo` in `Repo.save()`, with the module that it stands for. In `repo.save()` and `all().save()`, `isValue` says that its type is unknown. */
 function qualifierOf(language, called, aliases) {
     const [type, key] = QUALIFIERS[language] ?? [], { parent } = called;
-    const before = parent.type !== type ? null : key ? field(parent, key) : parent.namedChildren[0];
-    if (!before || before === called || !/^(?:identifier|sym_ns|module|module_path)$/.test(before.type)) return {};
-    const qualifier = before.text.trim();
-    if (OWN_OBJECT[language]?.test(qualifier)) return {};
-    return { qualifier, ...(aliases.has(qualifier) ? { viaAlias: aliases.get(qualifier) } : {}) };
+    const before = !type || !parent.type.endsWith(type) ? null : language === "dart" ? parent.parent.previousNamedSibling : key ? field(parent, key) : parent.namedChildren[0];
+    const qualifier = before?.text.trim();
+    if (!before || before === called || /^(?:self|super|this)$/.test(qualifier)) return {};
+    const isValue = !MODULE.test(before.type) && !/(?:^|\.)\p{Lu}[\p{L}\w]*$/u.test(qualifier);
+    if (before.type !== "identifier" && !MODULE.test(before.type)) return { isValue };
+    return { qualifier, isValue, ...(aliases.has(qualifier) ? { viaAlias: aliases.get(qualifier) } : {}) };
 }
 
 /** The parents that a node names, by how they relate. */
