@@ -200,6 +200,7 @@ function lostLuauUses({ path, before, after, changed, edited, isWritten }) {
 /** The calls in the edited file itself that do not fit what the edit made of its functions, and the old name of something that it renamed. */
 function lostInOwnFile({ path, before, after, changed, isWritten }) {
     const [was, now] = [before, after].map((project) => new Set(project.files.get(path).nodes.map(({ id }) => suffixOf(id))));
+    if (!changed.size && [...was].every((suffix) => now.has(suffix))) return []; // It only adds something.
     const lost = new Map(), calls = callsOf(path, after.tree(path));
     const report = (line, symbol, reason) => lost.set(`${line} ${symbol}`, { file: path, line, name: lastName(symbol), symbol, reason });
     const compare = (line, suffix, name) => {
