@@ -994,6 +994,8 @@ test("36-language extraction & cross-file resolution coverage", async (t) => {
             assert.ok(languageOf(file) !== undefined || genericLangOfCheck(file), `${file} mapped`);
             assert.ok(languageLabelOf(file), `label for ${file}`);
         }
+        const csharpNames = extractGeneric("src/A.cs", "class A { void Run() { Send(1); Mail.Push<int>(2); } }", "c_sharp").rawEdges.flatMap((e) => (e.types ? [...outsideNames(e)] : [])).map((e) => `${e.relation} ${e.name}`);
+        assert.ok(["calls Send", "calls Push", "references Mail"].every((one) => csharpNames.includes(one)), `C# names used from elsewhere: ${csharpNames}`);
         assert.equal(extractGeneric("src/a.h", "int proto_fn(int x);", "c").nodes.find((n) => n.name === "proto_fn")?.declaration, true);
         assert.equal(extractGeneric("src/a.cpp", "class A {}; void A::f() {}", "cpp").nodes.find((n) => n.name === "f")?.owner, "A");
         assert.ok(extractGeneric("lib/a.ex", "defmodule App.U do\n  defstruct [:id]\n  def ok(), do: 1\n  defp p(), do: 2\nend", "elixir")
