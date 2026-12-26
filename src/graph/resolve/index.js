@@ -102,11 +102,13 @@ export function buildResolutionIndex(nodes, rawEdges, opts) {
         callableBySuffix: new Map(), filesByPackage: new Map(), filesBySuffix: new Map(), filesByDir: new Map(),
         cIncludeDirSet: new Set(opts.cIncludeDirs ?? []), cIncludeDirs: [],
         rustCrateRoots: [...(opts.cargoCrateRoots ?? [])], rustCrateRootFiles: new Set(opts.cargoCrateRootFiles ?? []),
-        reexportsByFile: new Map(), hasGoModules: Boolean(opts.goModules?.length), importedFilesByFile: null,
+        reexportsByFile: new Map(), hasGoModules: Boolean(opts.goModules?.length),
         importTargetCache: new Map(), rustModTargetCache: new Map(), testByFile: new Map(),
         scopeByFile: new Map(), sortedScopes, hasMultiScopes: sortedScopes.length > 1 || (sortedScopes.length === 1 && normScopes.includes("")),
         csNamespaceFiles: new Map(),
         schemaNodes: [], fileIds: [], hasLua: false,
+        /** Only the links by name need this, and it takes a while. */
+        get importedFilesByFile() { return this.closure ??= buildImportedFilesClosure(rawEdges, this, opts, this.hasLua); },
     };
     for (const n of nodes) {
         resIdx.byId.set(n.id, n);
@@ -120,7 +122,6 @@ export function buildResolutionIndex(nodes, rawEdges, opts) {
     if (resIdx.rustCrateRoots.length) resIdx.rustCrateRoots = [...new Set(resIdx.rustCrateRoots)].sort((a, b) => b.length - a.length || (a < b ? -1 : a > b ? 1 : 0));
     const { hasLua } = resIdx;
     for (const e of rawEdges) if (e.relation === "reexports" && e.specifier && !(hasLua && isLuauModeEdge(e, resIdx.byId))) pushMap(resIdx.reexportsByFile, e.source, e);
-    resIdx.importedFilesByFile = buildImportedFilesClosure(rawEdges, resIdx, opts, hasLua);
     return resIdx;
 }
 

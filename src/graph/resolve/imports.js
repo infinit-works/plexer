@@ -95,17 +95,21 @@ function probeWithImportExts(prefix, byId) {
     return null;
 }
 
-function probeImportPath(rawBase, byId, isPython = false) {
-    const base = posix.normalize(rawBase).replace(/^\.\//, "").replace(/\/+$/, "");
-    if (!base || base === ".") {
-        return isPython ? (byId.has("__init__.py") ? "__init__.py" : byId.has("__init__.pyi") ? "__init__.pyi" : null) : probeWithImportExts("index", byId);
-    }
+const cleanPath = (path) => posix.normalize(path).replace(/^\.\//, "").replace(/\/+$/, "");
+
+/** The file of a Python module, or of a package. */
+function probeModule(rawBase, byId) {
+    const base = cleanPath(rawBase), init = posix.join(base, "__init__");
+    const files = [...(base && base !== "." ? [`${base}.py`, `${base}.pyi`] : []), `${init}.py`, `${init}.pyi`];
+    return files.find((file) => byId.has(file)) ?? null;
+}
+
+function probeImportPath(rawBase, byId) {
+    const base = cleanPath(rawBase);
+    if (!base || base === ".") return probeWithImportExts("index", byId);
     if (byId.has(base)) return base;
     const noExt = base.replace(/\.(js|jsx|mjs|cjs|mts|cts|ts|tsx|py|pyi)$/, "");
-    return probeWithImportExts(noExt, byId)
-        ?? probeWithImportExts(`${noExt}/index`, byId)
-        ?? (byId.has(`${noExt}/__init__.py`) ? `${noExt}/__init__.py` : null)
-        ?? (isPython && byId.has(`${noExt}/__init__.pyi`) ? `${noExt}/__init__.pyi` : null);
+    return probeWithImportExts(noExt, byId) ?? probeWithImportExts(`${noExt}/index`, byId);
 }
 
 const PKG_COND_ORDER = ["source", "import", "default", "require", "module", "node", "browser", "types"];
@@ -152,11 +156,11 @@ function probePackageTargets(pkgDir, targets, byId) {
 
 function resolvePythonImportSpec(spec, posixFile, byId, opts) {
     const dir = posix.dirname(posixFile), [, dots, name] = /^(\.*)([^]*)$/.exec(spec), path = name.replaceAll(".", "/");
-    if (dots) return probeImportPath(posix.join(dir, "../".repeat(dots.length - 1), path), byId, true) ?? spec;
+    if (dots) return probeModule(posix.join(dir, "../".repeat(dots.length - 1), path), byId) ?? spec;
     let around = dir; // An absolute import does not see the files of its own package, only what lies beside that.
     while (around !== "." && byId.has(`${around}/__init__.py`)) around = posix.dirname(around);
     const roots = ["", "src", around, ...(opts.scopes ?? []).flatMap(({ prefix }) => [prefix, posix.join(prefix, "src")]), ...(opts.pythonRoots ?? []).map((root) => root.replace(/^\/+/, ""))];
-    for (const root of roots) { const hit = probeImportPath(posix.join(root, path), byId, true); if (hit) return hit; }
+    for (const root of roots) { const hit = probeModule(posix.join(root, path), byId); if (hit) return hit; }
     return spec;
 }
 

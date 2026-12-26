@@ -60,6 +60,13 @@ describe('calls to external packages', () => {
         assert.deepEqual(await targets({ ...PY_GET, ...pyMain('requests') }, 'app/main.py#run', 'calls'), []);
     });
 
+    for (const file of ['config.ts', 'config/index.js']) {
+        test(`python: a module does not link to ${file}`, async () => {
+            const files = { [file]: 'export const port = 1;\n', 'app.py': 'import config\nprint(config.port)\n' };
+            assert.deepEqual(await targets(files, 'app.py', 'imports', 'references'), ['config']);
+        });
+    }
+
     test('php: an external function does not link to a repo function', async () => {
         assert.deepEqual(await targets({ ...PHP_FN, ...phpMain('GuzzleHttp') }, 'app/main.php#run', 'calls'), []);
     });

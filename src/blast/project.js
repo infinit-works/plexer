@@ -38,6 +38,12 @@ function linksOf(store, path, from, to) {
     return prepareStmt(store, `SELECT DISTINCT ${from} AS own, ${to} AS other FROM graph_edges WHERE ${from} = ?1 OR (${from} >= ?1 || '#' AND ${from} < ?1 || '$')`).all(path);
 }
 
+/** The files that a file uses. */
+function filesUsedBy(store, path) {
+    const file = "substr(target, 1, instr(target || '#', '#') - 1)";
+    return prepareStmt(store, `SELECT DISTINCT ${file} AS file FROM graph_edges WHERE source = ?1 OR (source >= ?1 || '#' AND source < ?1 || '$')`).all(path).map(({ file }) => file);
+}
+
 /** Tells for a text whether one of these names is in it. */
 function inText(names) {
     const last = [...new Set([...names].map(lastName).filter(Boolean))], pattern = new RegExp(`(?<!\\w)(?:${last.map(escapeRegExp).join("|")})(?!\\w)`);
@@ -50,16 +56,26 @@ function usersOfFolder(store, folder) {
     return prepareStmt(store, query).all(folder).map(({ source }) => fileOf(source));
 }
 
+/** The last project's files as the index had them, with their syntax trees, for the next edit in the background service. */
+let last = { root: null, facts: new Map() };
+
+function factsFor(root, known) {
+    const isSame = ([path, { hash, mtimeMs }]) => known.get(path)?.hash === hash && known.get(path).mtimeMs === mtimeMs;
+    const kept = last.root === root && last.facts.size <= MAX_FILES ? [...last.facts].filter(isSame) : [];
+    last = { root, facts: new Map(kept) };
+    return last.facts;
+}
+
 export class Project {
     constructor(files, options, { texts = new Map(), store = null, known = null, facts = new Map() } = {}) {
-        Object.assign(this, { files, options, texts, store, known, facts, users: [], loads: [] });
+        Object.assign(this, { files, options, texts, store, known, facts, versions: new Map(), users: [], loads: [] });
     }
 
     /** A project that has read none of its files yet. Null without an index. */
     static open(root) {
         const store = openSqliteStore(contextDirFor(root), { create: false, readOnly: true });
         const known = store && readKnownFiles(store), options = known && readResolveOptions(store, root);
-        return options ? new Project(new Map(), options, { store, known }) : null;
+        return options ? new Project(new Map(), options, { store, known, facts: factsFor(root, known) }) : null;
     }
 
     /** The same project before it read its files, for the next search. What it knows about them stays. */
@@ -99,7 +115,7 @@ export class Project {
         const near = new Set([...users, ...(path.endsWith(".rs") ? this.modulesAround(path) : []), ...edited].filter((one) => one !== path));
         const wanted = new Set([path, ...near]);
         for (const one of wanted) {
-            for (const { other } of linksOf(store, one, "source", "target")) if (wanted.size < MAX_FILES && known.has(fileOf(other))) wanted.add(fileOf(other));
+            for (const file of filesUsedBy(store, one)) if (wanted.size < MAX_FILES && known.has(file)) wanted.add(file);
         }
         this.take([...wanted]);
         for (const one of near) this.refresh(one);
@@ -146,11 +162,14 @@ export class Project {
 
     /** What a file with this text says. */
     extract(path, source) {
-        const hash = contentHash(source), known = this.files.get(path), isLuau = known?.nodes.some(({ luauMode }) => luauMode);
+        const hash = contentHash(source), version = `${path} ${hash}`, known = this.facts.get(path) ?? this.files.get(path);
         if (known?.hash === hash) return known;
+        if (this.versions.has(version)) return this.versions.get(version);
+        const isLuau = known?.nodes.some(({ luauMode }) => luauMode);
         let root = null;
         const file = { hash, rawEdges: [], ...extractAnyFile(path, source, { hash, isLuau, onTree: (tree) => { root = tree; } }) };
         if (root) TREES.set(file, root);
+        this.versions.set(version, file);
         return file;
     }
 
@@ -167,7 +186,7 @@ export class Project {
     }
 
     get nodes() { return this.all ??= [...this.files.values()].flatMap(({ nodes }) => nodes); }
-    get rawEdges() { return [...this.files.values()].flatMap(({ rawEdges }) => rawEdges); }
+    get rawEdges() { return this.edges ??= [...this.files.values()].flatMap(({ rawEdges }) => rawEdges); }
 
     get linker() {
         const { rawEdges, options } = this;
