@@ -477,10 +477,12 @@ open class Memory : Sink {  // -> Sink
     override fun flush(isLast: Boolean, times: Int) {}
     fun flush() {}
 }
-class Counted : Memory() { override fun flush(isLast: Boolean, times: Int) {} }  // -> Memory
+class Counted : Memory() { override fun flush(last: Boolean, count: Int) {} }  // -> Memory
 fun fill(memory: Memory, counted: Counted) {  // -> Counted, Memory
     memory.put("x")  // -> Memory.put
     memory.put("y", 1)  // -> Memory.put~2
+    val sink: Sink = counted  // -> Sink
+    sink.flush(times = 2)  // -> Counted.flush, Memory.flush, Sink.flush
     counted.flush(times = 2)  // -> Counted.flush
     counted.flush()  // -> Memory.flush~2
 }
@@ -508,13 +510,17 @@ fun least(a: Long, b: Int): Long = least(b, a)  // -> least~2
 fun least(a: Int, b: Long): Long = b
 fun Page.cut(from: String) {}  // -> Page
 fun Page.cut(from: Int, to: Int) {}  // -> Page
+class Cell : java.io.Serializable
 fun row(line: Line) {}  // -> Line
+fun row(at: Byte) {}
+fun row(cell: Cell) {}  // -> Cell
 fun choose(page: Page, text: Text, line: Line, bytes: ByteArray, long: Long) {  // -> Line, Page, Text
     page.put(text)  // -> Page.put
     page.put(line)  // -> Page.put
     page.put("x")  // -> Page.put~2
     page.put(bytes)  // -> Page.put~3
     page.put(listOf(line))  // -> Page.put~4
+    page.put("x".repeat(2))  // -> Page.put~2
     page.put(unknown())  // -> Page.put, Page.put~2, Page.put~3, Page.put~4
     page.mark(1)  // -> Page.mark
     page.mark(long)  // -> Page.mark~2
@@ -528,6 +534,7 @@ fun choose(page: Page, text: Text, line: Line, bytes: ByteArray, long: Long) {  
     least(long, long)
     if (text is Line) page.put(text)  // -> Line, Page.put
     if (unknown(text is Line)) row(text)  // -> Line, row
+    row(1)  // -> row~2
 }
 fun Int.odd() = this % 2 == 1
 fun Byte.hex() = "x"
@@ -537,6 +544,16 @@ class Bits(val data: ByteArray) : Comparable<Bits> {
     operator fun get(at: Int) = data[at]  // -> Bits.data
     override fun compareTo(other: Bits) = data.size  // -> Bits, Bits.data
     fun low(at: Int) = this[at] mask 0xff  // -> Bits.get, Byte.mask
+}
+fun pick(vararg bytes: Byte) {}
+fun pick(first: Text, vararg rest: Text, done: () -> Unit) {}  // -> Text
+fun pick(buffer: java.nio.ByteBuffer) {}
+fun pick(bytes: ByteArray, from: Int, to: Int) {}
+fun varied(bytes: ByteArray, byte: Byte, text: Text, line: Line) {  // -> Line, Text
+    pick(*bytes)  // -> pick
+    pick(1, byte)  // -> pick
+    pick(1, 2, 3)  // -> pick
+    pick(text, line, text) { }  // -> pick~2
 }
 fun outsideTypes(text: String, bytes: ByteArray, long: Long, int: Int) {
     text.length.odd()  // -> Int.odd

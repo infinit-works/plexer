@@ -15,6 +15,7 @@
  *
  * Classes and outside types can carry `args`, their type arguments, and what is called can carry `given`, the arguments of the
  * call. A member of an outside value has `from`, that value, and `isResult` when it is known what a call of the member gives.
+ * One that can be any of several functions with the same result has that as `result`.
  *
  * `null` means unknown: a caller may still guess by name, but not for something from outside the repository.
  */
@@ -273,7 +274,7 @@ export class Evaluator {
     /** The result of a call. Calling a class creates an instance. */
     result(value, count) {
         if (!value || value.isResult) return value?.byArgument && value.given ? value.byArgument(this.held(this.evaluate(value.given.file, value.given.args[0]))) : value;
-        if (value.isOutside) return passedOn(value);
+        if (value.isOutside) return value.result ?? passedOn(value);
         const instead = this.insteadOf(value, count);
         if (instead) return this.result(instead, count);
         if (value.anyOf) return this.each(value, (one) => this.result(one, count));
@@ -652,8 +653,9 @@ export class Evaluator {
         const fits = fit.map((node) => this.fitOf(node, given)), most = Math.max(...fits), best = fit.filter((_node, i) => fits[i] === most);
         if (most < (given.isSure ? FIT.SUBTYPE * count : 0)) return undefined;
         if (hasExactTypes && most <= FIT.UNKNOWN * count) return best;
-        const size = (node) => this.facts(node).params?.length ?? 0, fewest = Math.min(...best.map(size));
-        return best.filter((node) => size(node) === fewest);
+        // In a library for several platforms, only one of them can have the overload with fewer parameters.
+        const size = (node) => this.facts(node).params?.length ?? 0;
+        return best.filter((node) => !best.some((other) => size(other) < size(node) && (other.path === node.path || !hasExactTypes)));
     }
 
     /** Whether a call with `count` arguments, or a use without a call, can't mean this function or property. */
@@ -672,10 +674,13 @@ export class Evaluator {
 
     /** How well the arguments of a call fit the parameters of a function. */
     fitOf(node, given) {
-        const facts = this.facts(node), { hasExactTypes, outsideTypes } = facts.file.language, isExact = hasExactTypes && facts.arity?.[1] !== null;
-        return this.places(facts, given).reduce((sum, place, i) => {
-            const [param, value] = [this.evaluate(facts.file, facts.params?.[place]), this.evaluate(given.file, given.args[i])];
-            return sum + (isExact ? this.exactFit(param, value, outsideTypes) : this.fit(param, value));
+        const facts = this.facts(node), { hasExactTypes, outsideTypes } = facts.file.language, [, , rest = Infinity] = facts.arity ?? [];
+        // The labels can be those of another definition of the function.
+        return (this.places(facts, given) ?? []).reduce((sum, place, i) => {
+            const param = (at) => this.evaluate(facts.file, facts.params?.[at]), value = this.evaluate(given.file, given.args[i]);
+            if (!hasExactTypes) return sum + this.fit(param(place), value);
+            const isRest = place >= rest && (i < given.args.length - 1 || rest === facts.params.length - 1);
+            return sum + this.exactFit(isRest ? param(rest).args[0] : param(place), value, outsideTypes);
         }, 0);
     }
 
@@ -689,8 +694,8 @@ export class Evaluator {
             return isOther ? -Infinity : FIT.SAME;
         }
         if (asked[0] === "Any" || given.includes(asked[0])) return FIT.SUBTYPE;
-        if (value.isConstant) return FIT.OTHER_OUTSIDE;
-        return given[0] === "Any" || asked.includes(given[0]) || asked.includes(null) || given.includes(null) ? FIT.UNKNOWN : -Infinity;
+        if (value.isConstant && asked.includes(given[1])) return FIT.OTHER_OUTSIDE; // Both are numbers.
+        return given[0] === "Any" || asked.includes(given[0]) || (param.isOutside && asked.includes(null)) || given.includes(null) ? FIT.UNKNOWN : -Infinity;
     }
 
     fit(param, value, depth = 0) {

@@ -330,7 +330,11 @@ class Repository {
         const types = evaluator.lineage(value), { outsideTypes } = file.language, distances = new Map(seen.map((node) => [node, evaluator.distance(types, node)]));
         const least = Math.min(...distances.values()), nearest = seen.filter((node) => distances.get(node) === least);
         if (least < Infinity) return evaluator.extending(value, this.closest(file, nearest), nearest);
-        return types.some((type) => type.isOutside && !Object.hasOwn(outsideTypes, type.name ?? "")) && seen.some((node) => evaluator.extendedType(node)?.isOutside) ? null : undefined;
+        if (!types.some((type) => type.isOutside && !Object.hasOwn(outsideTypes, type.name ?? ""))) return undefined;
+        const possible = seen.filter((node) => evaluator.extendedType(node)?.isOutside), node = this.closest(file, possible);
+        if (node && new Set(possible.map((one) => evaluator.extendedType(one).name)).size === 1) return { node, others: possible, isInferred: true };
+        const results = possible.map((one) => evaluator.result({ node: one })), [first] = results;
+        return first?.node && results.every((one) => one?.node === first.node) ? { isOutside: true, result: first } : null;
     }
 
     /** Reads the parents that types get outside their own file, before anything asks for the members of a type. */

@@ -183,7 +183,7 @@ class Declare {
         if (this.collector.language.hasNamedArguments) (scope.paramNames ??= []).push(name?.text ?? null);
         if (label) (scope.labels ??= []).push(label);
         if (!isOptional && !isRest) scope.required = (scope.required ?? 0) + 1;
-        if (isRest) scope.hasRest = true;
+        if (isRest) Object.assign(scope, { hasRest: true, rest: scope.params.length - 1 });
     }
 
     /** A new value for a variable. Its declared type stays, and a closure changes the variable of the outer function. */
@@ -582,7 +582,7 @@ class Collector extends Terms {
         for (const scope of known.filter((s) => s.kind === "function")) {
             set(scope.suffix, "type", this.result(scope));
             if (scope.params.length) set(scope.suffix, "params", this.params(scope));
-            if (scope.hasRest || (scope.required ?? 0) < scope.params.length) set(scope.suffix, "arity", [scope.required ?? 0, scope.hasRest ? null : scope.params.length]);
+            if (scope.hasRest || (scope.required ?? 0) < scope.params.length) set(scope.suffix, "arity", [scope.required ?? 0, ...(scope.hasRest ? [null, scope.rest] : [scope.params.length])]);
             if (scope.labels?.some((label) => label !== "_")) set(scope.suffix, "labels", scope.labels);
             set(scope.suffix, "home", scope.home?.(this));
             set(scope.suffix, "takesReceiver", scope.takesReceiver || null);

@@ -163,6 +163,18 @@ test("kotlin: the default values of an `expect` function count for each `actual`
     assert.deepEqual(await calls(files, "src/jvmTest/kotlin/FilesTest.kt#check"), ["Files.write", "Files.write"]);
 });
 
+test("kotlin: an overload that one platform adds does not hide the function of the others", async () => {
+    const files = {
+        "src/commonMain/kotlin/Files.kt": "package io\nexpect class Files {\n    fun make(path: String, isNew: Boolean = false)\n}\nfun setUp(files: Files) { files.make(\"a\") }\n",
+        "src/jvmMain/kotlin/Files.kt": "package io\nactual class Files {\n    actual fun make(path: String, isNew: Boolean) {}\n    fun make(path: String) {}\n}\n",
+        "src/jsMain/kotlin/Files.kt": "package io\nactual class Files {\n    actual fun make(path: String, isNew: Boolean) {}\n}\n",
+    };
+    await calls(files, "");
+    const { edges } = readGraphFromSqlite(join(roots.at(-1), "plexer")).graph;
+    const called = edges.filter((e) => e.relation === "calls" && e.source === "src/commonMain/kotlin/Files.kt#setUp").map((e) => e.target.replace(/^src\/(.*?)Main.*#/, "$1 ")).sort();
+    assert.deepEqual(called, ["common Files.make", "js Files.make", "jvm Files.make~2"]);
+});
+
 test("c#: a class with several outside parents gives what the one with a type argument contains", async () => {
     const files = {
         "src/Token.cs": "using System.Collections.Generic;\nnamespace App {\n    public class Token : System.ICloneable, IEnumerable<Token> {\n        public void Read() {}\n    }\n    public class Use {\n        void Run(Token token) { foreach (var one in token) one.Read(); }\n    }\n}\n",

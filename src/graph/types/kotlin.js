@@ -27,7 +27,7 @@ const OUTSIDE_MEMBERS = {
     ...table(["and", "or", "xor", "inv", "shl", "shr", "ushr"], () => ({ name }) => (/^(?:Int|Long)$/.test(name) ? outside(name) : null)),
     ...table(["inc", "dec", "coerceAtLeast", "coerceAtMost", "coerceIn"], () => (one) => (isNumber(one) ? outside(one.name) : null)),
     ...table(["plus", "minus", "times", "div", "rem"], () => (one) => (isNumber(one) ? { isOutside: true, byArgument: calculated(one) } : one.name === "String" ? one : null)),
-    ...table(["drop", "dropLast", "lowercase", "replace", "substring", "take", "takeLast", "trim", "trimEnd", "trimStart", "uppercase"], () => (one) => (one.name === "String" ? one : null)),
+    ...table(["drop", "dropLast", "lowercase", "repeat", "replace", "substring", "take", "takeLast", "trim", "trimEnd", "trimStart", "uppercase"], () => (one) => (one.name === "String" ? one : null)),
     ...table(["drop", "dropLast", "distinct", "filter", "filterNot", "reversed", "sorted", "sortedBy", "subList", "take", "takeLast", "toList", "toMutableList"], () => (one) => (one.name === "String" ? one : one.args?.length === 1 && !one.isPassedOn ? outside("List", ...one.args) : null)),
     get: itemOf,
 };
@@ -413,11 +413,12 @@ export const kotlin = {
 
     terms: {
         ...Object.fromEntries(Object.entries(LITERALS).map(([type, name]) => [type, (_node, t) => t.literal(name)])),
-        ...Object.fromEntries(["parenthesized_expression", "postfix_expression", "spread_expression", "when_subject"].map((type) => [type, inner])),
+        ...Object.fromEntries(["parenthesized_expression", "postfix_expression", "when_subject"].map((type) => [type, inner])),
         ...Object.fromEntries(["nullable_type", "parenthesized_type", "prefix_expression", "annotated_lambda", "catch_block", "control_structure_body", "statements"].map((type) => [type, (node, t) => t.of(last(node))])),
         ...Object.fromEntries(["lambda_literal", "anonymous_function"].map((type) => [type, (node, t) => t.signature(node.opens)])),
         ...Object.fromEntries(["if_expression", "try_expression"].map((type) => [type, (node, t) => t.any(branches(node).map((one) => t.of(one)))])),
         ...Object.fromEntries(["additive_expression", "multiplicative_expression"].map((type) => [type, (node, t) => t.call(given(node, operated(node, t), t), 1)])),
+        spread_expression: (node, t) => t.item(inner(node, t)),
         when_expression: (node, t) => t.any(named(node).filter(({ type }) => type === "when_entry").map((entry) => t.of(last(entry)))),
         user_type: (node, t) => t.with(pathOf(node, t).at(-1)[1], projections(child(node, "type_arguments"), t)),
         function_type(node, t) {
