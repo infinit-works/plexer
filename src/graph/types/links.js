@@ -42,7 +42,7 @@ class Repository {
             }
         }
         for (const nodes of this.byFullName.values()) {
-            const types = nodes.filter((node) => CLASS_KINDS.has(node.kind) && this.file(node.path).language.hasParts);
+            const types = nodes.filter((node) => this.file(node.path).defs[node.id.slice(node.path.length + 1)]?.isPart);
             if (types.length > 1) for (const node of types) this.partsOf.set(node, types);
         }
     }

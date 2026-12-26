@@ -6,7 +6,8 @@
  *   scopes      node type → "class", "function", "namespace" or "block", or (node) → one of these
  *   names       node types that name something by themselves
  *   typeNames   those of `names` that only name types, where a type and a value can share a name
- *   access      node type → [field of the object, field of the member name]
+ *   isTypeName  (node) → the same, where only the place of a name tells
+ *   access      node type → [field of the object, field of the member name], or a function that finds one of them
  *   sends       node type → the same for a node that also is the call. Without an object it calls the bare name.
  *   calls       node type → field of the called expression
  *   carriers    node type → field of the expression that is called when the node is, as in `Box[int](1)`
@@ -24,7 +25,7 @@
  *   namespaceOf      (node) → the name of the namespace that a "namespace" scope is for
  *   visibleSpaces    (namespace, isType) → the namespaces whose names can be used there without an import
  *   argumentsOf      (call) → its arguments. With this, a call only means the overloads that take as many.
- *   hasParts         whether types with the same full name are one type, as with partial classes
+ *   hasParts         whether types with the same full name are one type, as with partial classes, or (node) → whether that one is
  *   hasNamedConstructors   whether a constructor has the name of its class, and so is no member
  *   implicitSelf     whether a bare name can be a member of the enclosing class
  *   seesClassBody    whether code in the body of a class, outside its methods, sees the members by their bare names
@@ -230,6 +231,7 @@ class Collector extends Terms {
         const scope = this.open(kind, outer, suffix);
         scope.node = node;
         scope.bodyStart = node.childForFieldName("body")?.startIndex ?? node.startIndex;
+        scope.isPart = kind === "class" && Boolean(typeof language.hasParts === "function" ? language.hasParts(node) : language.hasParts);
         if (name) {
             this.declared.add(name);
             if (language.names.has(name.type)) outer.bind(name.text, { start: 0, isDefinition: true, suffix, scope: outer, value: (t) => (kind === "function" ? t.signature(scope) : null) });
@@ -281,7 +283,7 @@ class Collector extends Terms {
 
     read(node) {
         const { language } = this;
-        if (language.names.has(node.type)) return this.named(node.text, node.scope, node.startIndex, language.typeNames?.has(node.type), this.isCalled(node));
+        if (language.names.has(node.type)) return this.named(node.text, node.scope, node.startIndex, language.isTypeName?.(node) ?? language.typeNames?.has(node.type), this.isCalled(node));
         if (language.terms[node.type]) return language.terms[node.type](node, this) ?? null;
         if (language.sends?.[node.type]) return this.call(this.called(node), language.argumentsOf?.(node).length);
         const access = this.accessOf(node);
@@ -318,9 +320,9 @@ class Collector extends Terms {
      * The header of a class, with its parents, does not see its members.
      */
     implicit(name, scope, binding, position) {
-        const members = [], { hasParts } = this.language;
+        const members = [];
         for (let owner = scope; owner && owner !== binding?.scope; owner = owner.parent) {
-            if (owner.kind === "class" && position >= owner.bodyStart && (hasParts || owner.parents || owner.has(name))) members.push(this.get(this.self(owner), name));
+            if (owner.kind === "class" && position >= owner.bodyStart && (owner.isPart || owner.parents || owner.has(name))) members.push(this.get(this.self(owner), name));
         }
         return members;
     }
@@ -406,6 +408,7 @@ class Collector extends Terms {
             set(scope.suffix, "typeParams", scope.typeParams);
             set(scope.suffix, "parents", (scope.parents ?? []).map(({ value }) => value(this)).filter((t) => t != null));
             set(scope.suffix, "alias", scope.alias?.(this));
+            set(scope.suffix, "isPart", scope.isPart || null);
             set(scope.suffix, "signatures", scope.signatures?.map((value) => value(this)));
             for (const [name, value] of scope.exports ?? []) {
                 const term = value(this);
