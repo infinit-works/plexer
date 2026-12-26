@@ -1,6 +1,6 @@
 # Who uses what, line by line
 
-One small project per language. A comment at the end of a line names the definitions that the line uses:
+One small project per language, and one where Kotlin and Java use each other. A comment at the end of a line names the definitions that the line uses:
 
 ```
 repo.save(user)     // -> Repo.save

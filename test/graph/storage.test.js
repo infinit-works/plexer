@@ -823,19 +823,17 @@ test("Kotlin extension return types and Go NewX() cross-file interface factory u
         "fun demo(f: Foo) {",
         "    val x = f.toBaz()",
         "    x.execute()",
+        "    f.noop().run()",
         "}",
         "",
     ].join("\n");
     const ktRes = extractFile("src/ext.kt", ktSrc, "kotlin");
-    const toBazNode = ktRes.nodes.find((n) => n.name === "toBaz");
-    const noopNode = ktRes.nodes.find((n) => n.name === "noop");
-    assert.equal(toBazNode?.returnType, "Baz", "Kotlin extension function returnType is Baz, not receiver Foo");
-    assert.equal(noopNode?.returnType ?? null, null, "Unit Kotlin extension function has no returnType");
     const ktResolved = resolveEdges(ktRes.nodes, ktRes.rawEdges, {});
     assert.ok(
         ktResolved.some((e) => e.source === "src/ext.kt#demo" && e.relation === "calls" && e.target === "src/ext.kt#Baz.execute"),
-        "x = f.toBaz(); x.execute() resolves through Foo.toBaz returnType to Baz.execute",
+        "x = f.toBaz(); x.execute() resolves through the result of Foo.toBaz to Baz.execute",
     );
+    assert.ok(!ktResolved.some((e) => e.relation === "calls" && e.target === "src/ext.kt#Foo.run"), "a function without a result does not give its receiver");
 
     // Go cross-file NewStore() returning interface Storage upgrades s.Save()
     const goFactory = [

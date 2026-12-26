@@ -258,7 +258,7 @@ export const csharp = {
         predefined_type: (node, t) => t.literal(node.text),
         attribute(node, t) {
             const name = field(node, "name"); // `[Audited]` can mean `AuditedAttribute`.
-            return name.type === "identifier" ? t.first([name.text, `${name.text}Attribute`].map((text) => t.named(text, node.scope, node.startIndex, true)), true) : t.of(name);
+            return name.type === "identifier" ? t.first([name.text, `${name.text}Attribute`].map((text) => t.named(text, node.scope, node.startIndex, true)), { isType: true }) : t.of(name);
         },
         this: (node, t) => t.self(node.parent.scope),
         base: (node, t) => t.super(node.parent.scope),

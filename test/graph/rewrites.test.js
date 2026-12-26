@@ -71,7 +71,7 @@ internal constructor(val data: IntArray) {
 actual class Path internal actual constructor(internal actual val bytes: Bytes) {
     fun digits(): Int = bytes.first()
 }
-`, ["Bytes", "Bytes.data", "Bytes.digit", "Bytes.first", "Path", "Path.bytes", "Path.digits"], ["Path.digits > Bytes.first"]],
+`, ["Bytes", "Bytes.data", "Bytes.digit", "Bytes.first", "Path", "Path.bytes", "Path.digits"], ["Bytes.digit > Bytes.first", "Path.digits > Bytes.first"]],
 };
 
 test("definitions and calls are found in code that a grammar does not know", async (t) => {

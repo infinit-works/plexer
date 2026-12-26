@@ -1,0 +1,465 @@
+-- src/shop/model/User.kt --
+package shop.model
+
+import shop.util.slug
+
+interface Named {
+    fun label(): String
+    fun initial() = label().first()    // -> Admin.label, Named.label, User.label
+}
+
+open class User(val id: Int, val tag: Tag) : Named {    // -> Named, src/shop/model/Tag.kt#Tag
+    var boss: User? = null    // -> User
+    val friends = mutableListOf<User>()    // -> User
+    val key: String get() = label().slug()    // -> Admin.label, String.slug, User.label
+
+    override fun label() = "$id ${tag.text}"    // -> Tag.text, User.id, User.tag
+
+    companion object {
+        const val LIMIT = 10
+        fun guest(): User = User(LIMIT, Tag("guest"))    // -> User, User.Companion.LIMIT, src/shop/model/Tag.kt#Tag
+    }
+}
+
+class Admin(id: Int) : User(id, Tag("admin")) {    // -> User, src/shop/model/Tag.kt#Tag
+    override fun label() = super.label().uppercase()    // -> User.label
+    fun promote(user: User) { user.boss = this }    // -> User, User.boss
+}
+
+typealias Users = List<User>    // -> User
+-- src/shop/model/Tag.kt --
+package shop.model
+
+data class Tag(val text: String, val weight: Int = 1) {
+    infix fun beats(other: Tag) = weight > other.weight    // -> Tag.weight, src/shop/model/Tag.kt#Tag
+}
+-- src/shop/model/Level.kt --
+package shop.model
+
+enum class Level {
+    LOW,
+    HIGH { override fun mark() = "!" };
+
+    open fun mark() = name.take(1)
+}
+-- src/shop/model/Result.kt --
+package shop.model
+
+sealed class Result {
+    data class Found(val user: User) : Result()    // -> Result, User
+    object Missing : Result()    // -> Result
+}
+-- src/shop/legacy/Tag.kt --
+package shop.legacy
+
+class Tag(private val code: Int) {
+    fun upgrade() = shop.model.Tag("t$code")    // -> Tag.code, src/shop/model/Tag.kt#Tag
+}
+-- src/shop/util/Text.kt --
+package shop.util
+
+const val DASH = "-"
+
+fun String.slug() = slug(DASH)    // -> DASH, String.slug~2
+fun String.slug(dash: String) = trim().replace(" ", dash)
+fun trim(text: String) = text.trim()
+fun <T> twice(block: () -> T): T { block(); return block() }
+-- src/shop/store/Log.kt --
+package shop.store
+
+interface Log { fun add(line: String) }
+
+object Console : Log {    // -> Log
+    override fun add(line: String) = println(line)
+}
+
+class Timer { fun cancel() {} }
+-- src/shop/store/Repo.kt --
+package shop.store
+
+import shop.model.*
+
+open class Repo<T : Named>(protected val log: Log) {    // -> Log, Named
+    protected val items = mutableListOf<T>()
+    private val byLabel by lazy { items.associateBy { it.label() } }    // -> Admin.label, Named.label, Repo.items, User.label
+    var onSave: (T) -> Unit = {}
+
+    open fun save(item: T): T {
+        items.add(item)    // -> Repo.items
+        log.add(item.initial().toString())    // -> Console.add, Log.add, Named.initial, Repo.log, silent.add
+        onSave(item)    // -> Repo.onSave
+        return item
+    }
+
+    fun save(item: T, times: Int) = repeat(times) { save(item) }    // -> Repo.save, UserRepo.save
+    fun find(label: String): T? = byLabel[label]    // -> Repo.byLabel
+    fun each(visit: (T) -> Unit) = items.forEach(visit)    // -> Repo.items
+    fun all(): List<T> = items    // -> Repo.items
+    fun cursor() = Cursor()    // -> Repo.Cursor
+
+    inner class Cursor {
+        private var at = 0
+        fun next() = items[at++]    // -> Repo.Cursor.at, Repo.items
+    }
+}
+-- src/shop/store/UserRepo.kt --
+package shop.store
+
+import shop.model.Admin
+import shop.model.Result
+import shop.model.User
+
+class UserRepo(log: Log) : Repo<User>(log) {    // -> Log, Repo, User
+    override fun save(item: User): User {    // -> User
+        item.boss?.let { save(it) }    // -> User.boss, UserRepo.save
+        return super.save(item)    // -> Repo.save
+    }
+
+    fun resolve(label: String): Result {    // -> Result
+        val user = find(label) ?: return Result.Missing    // -> Repo.find, Result, Result.Missing
+        return Result.Found(user)    // -> Result, Result.Found
+    }
+}
+
+class AdminRepo : Repo<Admin>(Console)    // -> Admin, Console, Repo
+
+object Registry {
+    private val repos = mutableMapOf<String, UserRepo>()    // -> UserRepo
+    fun open(name: String) = repos.getOrPut(name) { UserRepo(Console) }    // -> Console, Registry.repos, UserRepo
+}
+-- src/shop/Main.kt --
+package shop
+
+import java.util.Timer
+import shop.legacy.Tag as OldTag
+import shop.model.*
+import shop.store.*
+import shop.util.slug
+import shop.util.trim
+import shop.util.twice
+
+private val repo by lazy { Registry.open("main") }    // -> Registry, Registry.open
+
+val silent = object : Log {    // -> Log
+    override fun add(line: String) {}
+}
+
+fun User.badge(prefix: String = "#") = prefix + tag.text    // -> Tag.text, User, User.tag
+val User.short: String get() = label().take(3)    // -> Admin.label, User, User.label
+
+fun main() {
+    val user = repo.find("a") ?: User.guest()    // -> Repo.find, User, User.Companion.guest, repo
+    user.badge()    // -> User.badge
+    user.short.slug()    // -> String.slug, short
+    user.boss?.key?.slug("_")    // -> String.slug~2, User.boss, User.key
+    user.tag beats Tag("b", 2)    // -> Tag.beats, User.tag, src/shop/model/Tag.kt#Tag
+    user.tag.copy().text    // -> Tag.text, User.tag
+    user.boss?.friends?.first()?.label()    // -> Admin.label, User.boss, User.friends, User.label
+    repo.save(user, 2)    // -> Repo.save~2, repo
+    repo.save(user).badge()    // -> User.badge, UserRepo.save, repo
+    repo.each { it.badge() }    // -> Repo.each, User.badge, repo
+    repo.onSave = ::report    // -> Repo.onSave, repo, report
+    repo.all().filter { it.tag.weight > 1 }    // -> Repo.all, Tag.weight, User.tag, repo
+        .map { one -> one.boss }    // -> User.boss
+        .forEach { it?.badge() }    // -> User.badge
+    for (one in repo.all()) one.initial()    // -> Named.initial, Repo.all, repo
+    user.friends.map(User::key).first().trim()    // -> User, User.friends, User.key
+    user.also { it.badge() }.apply { friends.clear() }    // -> User.badge, User.friends
+    repo.run { cursor() }.next().badge()    // -> Repo.Cursor.next, Repo.cursor, User.badge, repo
+    twice { User.guest() }.badge()    // -> User, User.Companion.guest, User.badge, twice
+    when (val result = repo.resolve("b")) {    // -> UserRepo.resolve, repo
+        is Result.Found -> result.user.badge()    // -> Result, Result.Found, Result.Found.user, User.badge
+        Result.Missing -> Console.add("none")    // -> Console, Console.add, Result, Result.Missing
+    }
+}
+
+fun report(item: User) {    // -> User
+    val repo = AdminRepo()    // -> AdminRepo
+    repo.save(Admin(User.LIMIT))    // -> Admin, Repo.save, User, User.Companion.LIMIT
+    repo.find("c")?.promote(item)    // -> Admin.promote, Repo.find
+    OldTag(1).upgrade().text    // -> Tag.text, Tag.upgrade, src/shop/legacy/Tag.kt#Tag
+    Timer().cancel()
+    trim(" d ").trim()    // -> trim
+    Level.valueOf("LOW").mark()    // -> Level, Level.mark, Level.mark~2
+}
+
+fun show(named: Named, users: Users): String {    // -> Named, Users
+    val badge = users.first().badge()    // -> User.badge
+    if (named is Admin) named.promote(users[0])    // -> Admin, Admin.promote
+    return named.label() + badge    // -> Admin.label, Named.label, User.label
+}
+-- src/app/core/Model.kt --
+package app.core
+
+fun interface Handler<T> { fun handle(value: T): Boolean }
+
+interface Clock { fun now(): Long = 0L }
+
+/** A maker with the name of its interface. */
+interface Cache<K, V> {
+    operator fun get(key: K): V?
+    fun put(key: K, value: V)
+}
+fun <K, V> Cache(size: Int = 16): Cache<K, V> = MapCache(size)  // -> Cache, MapCache
+
+private class MapCache<K, V>(size: Int) : Cache<K, V> {  // -> Cache
+    private val map = LinkedHashMap<K, V>(size)
+    override fun get(key: K): V? = map[key]  // -> MapCache.map
+    override fun put(key: K, value: V) { map[key] = value }  // -> MapCache.map
+}
+
+data class Point(val x: Coord, val y: Coord) {  // -> Coord
+    operator fun plus(other: Point) = Point(x.add(other.x), y.add(other.y))  // -> Coord.add, Point, Point.x, Point.y
+}
+class Coord(val value: Int) {
+    fun add(other: Coord): Coord = Coord(value + other.value)  // -> Coord, Coord.value
+    fun show() = "$value"  // -> Coord.value
+    companion object Zero {
+        val origin = Coord(0)  // -> Coord
+        fun of(value: Int) = Coord(value)  // -> Coord
+    }
+}
+typealias Path = List<Point>  // -> Point
+typealias Visit = (Point) -> Unit  // -> Point
+typealias C = Coord  // -> Coord
+
+abstract class Animal(name: String) {
+    val tag = name.trim()
+    val shout by lazy { name.uppercase() }
+    init { register(name) }  // -> Animal.register
+    abstract fun speak(times: Int = 1): String
+    protected fun register(id: String) { Kennel.names.add(id) }  // -> Kennel, Kennel.names
+    companion object { const val LEGS = 4; fun parse(text: String): Animal = Dog(text) }  // -> Animal, Dog
+}
+open class Dog(name: String, val owner: Person? = null) : Animal(name) {  // -> Animal, Person
+    override fun speak(times: Int): String = "woof".repeat(times) + LEGS  // -> Animal.Companion.LEGS
+    fun name() = tag  // -> Animal.tag
+}
+class Puppy(id: Int) : Dog("puppy$id") {  // -> Dog
+    override fun speak(times: Int) = super.speak(times).lowercase()  // -> Dog.speak
+    fun id() = tag.length  // -> Animal.tag
+}
+object Kennel {
+    val names = mutableListOf<String>()
+    val dogs: MutableMap<String, Dog> = HashMap()  // -> Dog
+}
+class Person(val dog: Dog) {  // -> Dog
+    lateinit var home: Home  // -> Home
+    fun rename(to: String, loud: Boolean = false) = Person(Dog(to, this))  // -> Dog, Person
+}
+class Home { val rooms: List<Room> = emptyList(); fun clean() {} }  // -> Room
+class Room(val size: Int) { fun clean() {} }
+
+sealed interface Shape {
+    val area: Double
+    data class Circle(val center: Point, override val area: Double) : Shape  // -> Point, Shape
+    data class Square(val corner: Point, override val area: Double) : Shape { fun cut() {} }  // -> Point, Shape
+    data object Nothing : Shape { override val area = 0.0 }  // -> Shape
+}
+
+enum class Mode(val label: Label) {  // -> Label
+    FAST(Label("f")) { override fun next() = SLOW },  // -> Label
+    SLOW(Label("s")) { override fun next() = FAST };  // -> Label
+
+    abstract fun next(): Mode  // -> Mode
+    fun text() = label.text  // -> Label.text, Mode.label
+}
+class Label(val text: String)
+-- src/app/Use.kt --
+package app
+
+import app.core.*
+import app.core.Coord.Zero.of
+import app.core.Mode.FAST
+import app.core.Kennel as Reg
+
+fun arity(dog: Dog) { dog.speak(); dog.speak(2) }  // -> Dog, Dog.speak, Puppy.speak
+fun companions() {
+    Coord.of(3).show()  // -> Coord, Coord.Zero.of, Coord.show
+    Coord.Zero.of(4).show()  // -> Coord, Coord.Zero, Coord.Zero.of, Coord.show
+    of(5).show()  // -> Coord.Zero.of, Coord.show
+    Coord.origin.show()  // -> Coord, Coord.Zero.origin, Coord.show
+    Animal.parse("x").speak()  // -> Animal, Animal.Companion.parse, Animal.speak, Dog.speak, Puppy.speak
+}
+fun objects() {
+    Reg.names.first()  // -> Kennel, Kennel.names
+    Reg.dogs["a"]?.name()  // -> Dog.name, Kennel, Kennel.dogs
+    Reg.dogs.getValue("a").owner?.rename("b")  // -> Dog.owner, Person.rename, Kennel, Kennel.dogs
+    for ((name, dog) in Reg.dogs) dog.name()  // -> Dog.name, Kennel, Kennel.dogs
+    Reg.dogs.values.forEach { it.name() }  // -> Dog.name, Kennel, Kennel.dogs
+    Reg.dogs.forEach { (key, dog) -> dog.name() }  // -> Dog.name, Kennel, Kennel.dogs
+}
+fun aliases(path: Path, visit: Visit) {  // -> Path, Visit
+    path.first().x.show()  // -> Coord.show, Point.x
+    path.forEach(visit)
+    visit(path.last())
+    C(3).show()  // -> C, Coord.show
+    C.of(4).show()  // -> C, Coord.Zero.of, Coord.show
+}
+fun casts(shape: Shape): String {  // -> Shape
+    if (shape is Shape.Circle) return shape.center.x.show()  // -> Coord.show, Point.x, Shape, Shape.Circle, Shape.Circle.center
+    if (shape !is Shape.Square) return ""  // -> Shape, Shape.Square
+    shape.cut()  // -> Shape.Square.cut
+    val other: Any = shape
+    when (other) {
+        is Shape.Circle -> other.center.y.show()  // -> Coord.show, Point.y, Shape, Shape.Circle, Shape.Circle.center
+        is Dog, is Puppy -> other.name()  // -> Dog, Dog.name, Puppy
+        else -> {}
+    }
+    when {
+        other is Dog && other.owner != null -> other.name()  // -> Dog, Dog.name, Dog.owner
+    }
+    if (other is Dog && other.name() == "x") other.owner!!.dog.speak()  // -> Dog, Dog.name, Dog.owner, Dog.speak, Person.dog, Puppy.speak
+    if (other !is Dog || other.name() == "x") return ""  // -> Dog, Dog.name
+    return other.name()  // -> Dog.name
+}
+fun scopes(person: Person) {  // -> Person
+    person.let { it.dog.speak() }  // -> Dog.speak, Person.dog, Puppy.speak
+    person.dog.apply { speak(); owner?.rename("x") }.name()  // -> Dog.name, Dog.owner, Dog.speak, Person.dog, Person.rename, Puppy.speak
+    person.run { dog }.speak()  // -> Dog.speak, Person.dog, Puppy.speak
+    with(person) { home.clean(); rename("y") }.dog.speak()  // -> Dog.speak, Home.clean, Person.dog, Person.home, Person.rename, Puppy.speak
+    val renamed = person.also { p -> p.rename("z") }  // -> Person.rename
+    renamed.dog.speak()  // -> Dog.speak, Person.dog, Puppy.speak
+    person.dog.takeIf { it.owner != null }?.name()  // -> Dog.name, Dog.owner, Person.dog
+    person.home.rooms.map { it.size to it }.forEach { (size, room) -> room.clean() }  // -> Home.rooms, Person.home, Room.clean, Room.size
+    person.home.apply { rooms.forEach { it.clean() } }  // -> Home.rooms, Person.home, Room.clean
+    person.home.rooms.forEach(Room::clean)  // -> Home.rooms, Person.home, Room, Room.clean
+}
+fun inferred() {
+    val (x, y) = Point(Coord(1), Coord(2))  // -> Coord, Point
+    x.show()  // -> Coord.show
+    val points = listOf(Point(x, y))  // -> Point
+    points[0].y.show()  // -> Coord.show, Point.y
+    points.map { (a, b) -> a.add(b) }.first().show()  // -> Coord.add, Coord.show
+    val sum = points[0] + Point(x, y)  // -> Point, Point.plus
+    sum.x.show()  // -> Coord.show, Point.x
+    val cache = Cache<String, Dog>()  // -> Cache~2, Dog
+    cache["a"]?.name()  // -> Cache.get, Dog.name, MapCache.get
+    cache.put("a", Dog("a"))  // -> Cache.put, Dog, MapCache.put
+    val dog = if (x == y) Dog("a") else Puppy(1)  // -> Dog, Puppy
+    dog.speak()  // -> Dog.speak, Puppy.speak
+    val made = try { Dog("a") } catch (e: IllegalStateException) { Puppy(2) }  // -> Dog, Puppy
+    made.name()  // -> Dog.name
+    val byName = mapOf("a" to Dog("a"))  // -> Dog
+    byName["a"]?.name()  // -> Dog.name
+    byName.getValue("a").name()  // -> Dog.name
+}
+fun arguments(person: Person) {  // -> Person
+    person.rename(loud = true, to = "x").dog.speak()  // -> Dog.speak, Person.dog, Person.rename, Puppy.speak
+    person.rename("x").dog.speak()  // -> Dog.speak, Person.dog, Person.rename, Puppy.speak
+}
+fun <T : Animal> loudest(all: List<T>): T { all.first().speak(); return all[0] }  // -> Animal, Animal.speak, Dog.speak, Puppy.speak
+fun <T> once(block: () -> T): T = block()
+fun <T> T.also2(block: T.() -> Unit): T { block(); return this }
+fun build(block: Home.() -> Unit): Home = Home().apply(block)  // -> Home
+fun each(times: Int = 1, step: (Dog, Int) -> Unit) {}  // -> Dog
+fun generics(dogs: List<Puppy>) {  // -> Puppy
+    loudest(dogs).id()  // -> Puppy.id, loudest
+    once { Dog("a") }.name()  // -> Dog, Dog.name, once
+    Dog("b").also2 { speak() }.name()  // -> Dog, Dog.name, T.also2
+    build { clean(); rooms.size }.clean()  // -> Home.clean, Home.rooms, build
+    each { dog, i -> dog.name() }  // -> Dog.name, each
+    each(3) { dog, _ -> dog.name() }  // -> Dog.name, each
+    each(step = { dog, i -> dog.name() })  // -> Dog.name, each
+    val handler = Handler<Dog> { it.name() == "x" }  // -> Dog, Handler
+    handler.handle(dogs[0])  // -> Handler.handle
+}
+fun enums(mode: Mode) {  // -> Mode
+    FAST.next().text()  // -> Mode.next, Mode.next~2, Mode.next~3, Mode.text
+    Mode.SLOW.label.text  // -> Label.text, Mode, Mode.label
+    Mode.entries.forEach { it.text() }  // -> Mode, Mode.text
+    Mode.values().first().next()  // -> Mode, Mode.next, Mode.next~2, Mode.next~3
+    mode.next()  // -> Mode.next, Mode.next~2, Mode.next~3
+    when (mode) { Mode.FAST -> 1; Mode.SLOW -> 2 }  // -> Mode
+}
+class Screen(private val person: Person, private val onSave: (Person) -> Unit, val clock: Clock) {  // -> Clock, Person
+    private val dog get() = person.dog  // -> Person.dog, Screen.person
+    var last: Dog? = null  // -> Dog
+        private set(value) { value?.name(); field = value }  // -> Dog.name
+    val title: String
+        get() {
+            val found = dog  // -> Screen.dog
+            return found.name()  // -> Dog.name
+        }
+    val callback = object : Handler<Dog> {  // -> Dog, Handler
+        override fun handle(value: Dog): Boolean { last = value; return check(value) }  // -> Dog, Screen.check, Screen.last
+    }
+    private fun check(value: Dog) = value.name() == title  // -> Dog, Dog.name, Screen.title
+    fun save() {
+        onSave(person)  // -> Screen.onSave, Screen.person
+        this.person.rename("x")  // -> Person.rename, Screen.person
+        onSave.invoke(person)  // -> Screen.onSave, Screen.person
+        fun local(d: Dog) = d.owner  // -> Dog, Dog.owner
+        local(dog)?.rename("y")  // -> Person.rename, Screen.dog, Screen.save.local
+        val listener = object : Handler<Person> {  // -> Handler, Person
+            override fun handle(value: Person): Boolean { check(value.dog); this@Screen.save(); return true }  // -> Person, Person.dog, Screen.check, Screen.save
+        }
+        listener.handle(person)  // -> Handler.handle, Screen.callback.handle, Screen.person
+        last = dog  // -> Screen.dog, Screen.last
+        callback.handle(dog)  // -> Screen.callback, Screen.callback.handle, Screen.dog
+        clock.now()  // -> Clock.now, Screen.clock
+    }
+}
+-- lib/src/commonMain/kotlin/lib/Digest.kt --
+package lib
+
+expect class Digest(name: String) {
+    val size: Int
+    fun update(bytes: Bytes): Digest  // -> Bytes, lib/src/commonMain/kotlin/lib/Digest.kt#Digest, lib/src/jsMain/kotlin/lib/Digest.kt#Digest
+
+    companion object {
+        fun Bytes.digest(): Digest  // -> Bytes, lib/src/commonMain/kotlin/lib/Digest.kt#Digest, lib/src/jsMain/kotlin/lib/Digest.kt#Digest
+    }
+}
+class Bytes(val data: String)
+expect fun now(): Instant  // -> Instant
+class Instant(val millis: Long)
+expect fun Bytes.hex(): String  // -> Bytes
+-- lib/src/jsMain/kotlin/lib/Digest.kt --
+package lib
+
+actual class Digest actual constructor(private val name: String) {
+    actual val size get() = name.length  // -> Digest.name
+    actual fun update(bytes: Bytes) = this  // -> Bytes
+
+    actual companion object {
+        actual fun Bytes.digest(): Digest = Digest("js").update(this)  // -> Bytes, lib/src/commonMain/kotlin/lib/Digest.kt#Digest, lib/src/commonMain/kotlin/lib/Digest.kt#Digest.update, lib/src/jsMain/kotlin/lib/Digest.kt#Digest, lib/src/jsMain/kotlin/lib/Digest.kt#Digest.update
+    }
+}
+actual fun now() = Instant(0)  // -> Instant
+actual fun Bytes.hex() = data  // -> Bytes, Bytes.data
+-- lib/src/commonMain/kotlin/lib/Tree.kt --
+package lib
+
+import lib.Digest.Companion.digest
+
+annotation class Inject
+
+class Tree
+@Inject
+internal constructor(private val leaves: List<Bytes>, private val bytes: Bytes) : Hashed {  // -> Bytes, Hashed
+    override fun hash() = leaves.first().digest().update(bytes)  // -> Tree.bytes, Tree.leaves, lib/src/commonMain/kotlin/lib/Digest.kt#Digest.Companion.Bytes.digest, lib/src/commonMain/kotlin/lib/Digest.kt#Digest.update, lib/src/jsMain/kotlin/lib/Digest.kt#Digest.Companion.Bytes.digest, lib/src/jsMain/kotlin/lib/Digest.kt#Digest.update
+    fun size() = hash().size  // -> Tree.hash, lib/src/commonMain/kotlin/lib/Digest.kt#Digest.size, lib/src/jsMain/kotlin/lib/Digest.kt#Digest.size
+    fun both() = bytes().hex() + leaves[0].hex()  // -> Hashed.bytes, Tree.leaves, lib/src/commonMain/kotlin/lib/Digest.kt#Bytes.hex, lib/src/jsMain/kotlin/lib/Digest.kt#Bytes.hex
+    fun age() = now().millis  // -> Instant.millis, lib/src/commonMain/kotlin/lib/Digest.kt#now, lib/src/jsMain/kotlin/lib/Digest.kt#now
+}
+interface Hashed { fun hash(): Digest }  // -> lib/src/commonMain/kotlin/lib/Digest.kt#Digest, lib/src/jsMain/kotlin/lib/Digest.kt#Digest
+fun Hashed.bytes() = Bytes("$this")  // -> Bytes, Hashed
+fun name(tree: Tree) = tree.bytes().data  // -> Bytes.data, Hashed.bytes, Tree
+-- src/app/Pipe.kt --
+package app
+
+interface Source { fun read(): Int }
+fun Source.buffer(): Buffered = Buffered(this)  // -> Buffered, Source
+class Buffered(private val buffer: Source) : Source {  // -> Source
+    override fun read() = buffer.read()  // -> Buffered.buffer, Buffered.read, Pipe.source.read, Source.read
+    fun again() = buffer().read()  // -> Buffered.read, Source.buffer
+}
+class Pipe {
+    val buffer = 1
+    val source = object : Source {  // -> Source
+        override fun read() = buffer  // -> Pipe.buffer
+        fun both() = buffer().read()  // -> Buffered.read, Source.buffer
+    }
+}
+fun drain(pipe: Pipe) = pipe.source.buffer().again()  // -> Buffered.again, Pipe, Pipe.source, Source.buffer

@@ -13,19 +13,24 @@
  *   ["param", name, bound]      a type parameter, by its name or its position, with the type it must extend
  *   ["literal", type]           a value from outside the repository, such as a string
  *   ["get", of, name]           a member
- *   ["call", of, count]         the result of a call with that many arguments
+ *   ["call", of, count, [args]] the result of a call with that many arguments. Their values can decide its type parameters.
  *   ["new", of]                 a value of the type; ["class", of] is the type of a value
  *   ["item", of]                an element of a collection
  *   ["at", of, position]        a value of a tuple
  *   ["with", of, [types]]       a type or function with type arguments
  *   ["promise", of]             a promise of the type; ["awaited", of] is what it gives
  *   ["narrowed", of, before]    a value that is found to be of the type `of`, and still is what it was before
- *   ["first", [terms], isType]  the first term that leads somewhere, or the first that leads to a type
+ *   ["first", [terms], count, isType]  the first term that leads somewhere, or the first that leads to a type. With a count, one
+ *                               that a call with so many arguments can mean, or no function for `NO_CALL`.
+ *   ["otherwise", of, instead]  the first, unless it is unknown or from outside the repository
  *   ["any", [terms]]            a value of any of these types, as in `User | Guest`
- *   ["parameter", of, j, i]     parameter j of the function `of`, or parameter i of the function that is passed there
+ *   ["parameter", of, j, i]     parameter j of the function `of`, or parameter i of the function that is passed there. A name can
+ *                               stand for the position, and -1 is the last one. "this" is the receiver of `(User) -> Unit`.
  *   ["module", path, isDefault] another file, or what it exports as a whole: `require("./a")`
- *   ["function", [params], result], ["tuple", [terms], [names]], ["object", { name: term }]
+ *   ["function", [params], result, receiver], ["tuple", [terms], [names]], ["object", { name: term }]
  */
+export const NO_CALL = -1;
+
 export class Terms {
     constructor() {
         this.list = [];
@@ -55,7 +60,7 @@ export class Terms {
     package(name) { return this.add(["package", name]); }
     literal(type) { return this.add(type ? ["literal", type] : ["literal"]); }
     get(of, name) { return this.step("get", of, name); }
-    call(of, count) { return this.step("call", of, count); }
+    call(of, count, args) { return args?.some((arg) => arg != null) ? this.step("call", of, count, args) : this.step("call", of, count); }
     instance(of) { return this.step("new", of); }
     narrowed(of, before) { return before == null ? this.instance(of) : of == null ? before : this.add(["narrowed", of, before]); }
     classOf(of) { return this.step("class", of); }
@@ -67,10 +72,12 @@ export class Terms {
     parameter(of, position, inner = null) { return this.step("parameter", of, position, inner); }
     module(specifier, isDefault) { return this.add(["module", specifier, isDefault]); }
     tuple(terms, names) { return this.add(names ? ["tuple", terms, names] : ["tuple", terms]); }
-    function(params, result) { return this.add(["function", params, result]); }
+    function(params, result, receiver) { return this.add(receiver == null ? ["function", params, result] : ["function", params, result, receiver]); }
     object(members) { return this.add(["object", Object.fromEntries(members)]); }
 
-    first(terms, isType) { return isType ? this.choice("first", terms, 1) : this.choice("first", terms); }
+    otherwise(of, instead) { return of == null || instead == null ? of ?? instead : this.add(["otherwise", of, instead]); }
+
+    first(terms, { count, isType } = {}) { return this.choice("first", terms, ...(isType ? [count ?? null, 1] : count === undefined ? [] : [count])); }
     any(terms) { return this.choice("any", terms); }
 
     choice(op, terms, ...rest) {

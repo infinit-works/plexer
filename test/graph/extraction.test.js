@@ -887,17 +887,22 @@ test("36-language extraction & cross-file resolution coverage", async (t) => {
         const kt = extractFile("src/Service.kt", [
             "import com.acme.Repo as AcmeRepo",
             "open class Base",
-            "class Service(val repo: AcmeRepo) : Base() {",
-            "  companion object { fun create(): Service = Service(AcmeRepo()) }",
-            "  fun save() { repo.flush() }",
+            "class Log { fun flush() {} }",
+            "class Service(val repo: AcmeRepo, val log: Log) : Base() {",
+            "  companion object { fun create(): Service = Service(AcmeRepo(), Log()) }",
+            "  fun save() { log.flush() }",
+            "  fun sync() { repo.flush() }",
             "}",
             "fun Service.ping() { save() }",
         ].join("\n"), "kotlin");
         assert.ok(kt.nodes.some((n) => n.name === "Companion" && n.kind === "class"));
         assert.ok(kt.nodes.some((n) => n.name === "repo" && n.kind === "field" && n.owner === "Service"));
         assert.ok(kt.nodes.some((n) => n.name === "ping" && n.owner === "Service"));
-        assert.ok(kt.rawEdges.some((e) => e.relation === "extends" && e.name === "Base"));
-        assert.ok(kt.rawEdges.some((e) => e.relation === "calls" && e.name === "flush" && e.recvType === "Repo"));
+        const ktLinks = linksOf(kt);
+        assert.ok(ktLinks.includes("extends Service -> Base"));
+        assert.ok(ktLinks.includes("calls Service.save -> Log.flush"));
+        assert.ok(ktLinks.includes("calls Service.ping -> Service.save"));
+        assert.ok(!ktLinks.some((link) => link.includes("Service.sync -> Log.flush")), "a Repo from outside is no Log");
 
         const php = extractFile("app/Ctrl.php", [
             "<?php",

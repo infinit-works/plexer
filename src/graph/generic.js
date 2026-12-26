@@ -577,7 +577,7 @@ export function extractGeneric(rel, source, langName = genericLangOf(rel)?.name,
     if (!entry || !tsMod) return { nodes, rawEdges };
     const failure = {};
     let root;
-    const parse = (text) => parseSyntax(tsMod, entry.language, text, { query: entry.query, failure, rewrite: (code) => rewrite(code, langName) });
+    const parse = (text) => parseSyntax(tsMod, entry.language, text, { query: entry.query, failure, rewrite: (code, isBroken) => rewrite(code, langName, isBroken) });
     try { root = langName === "rust" ? parseMacroCalls(parse, source) : parse(source); }
     catch (err) { throw new Error(`${langName} grammar threw: ${err instanceof Error ? err.message : String(err)}`); }
     if (failure.timeoutMs) return { nodes, rawEdges, warning: formatParseTimeoutWarning(rel, failure.timeoutMs) };

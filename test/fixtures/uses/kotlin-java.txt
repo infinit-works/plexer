@@ -1,0 +1,174 @@
+-- src/main/java/org/acme/J.java --
+package org.acme;
+
+import java.util.List;
+import org.acme.util.TextKt;
+
+public class J {
+    private final String name;
+    public int size;
+    private Tag tag;  // -> src/main/kotlin/org/acme/User.kt#Tag
+    public J(String name) { this.name = name; }  // -> J.name
+    public static J of() { return new J("x"); }  // -> J
+    public J jm() { return this; }  // -> J
+    public String getName() { return name; }  // -> J.name
+    public Tag getTag() { return tag; }  // -> J.tag, src/main/kotlin/org/acme/User.kt#Tag
+    public void setTag(Tag tag) { this.tag = tag; }  // -> J.tag, src/main/kotlin/org/acme/User.kt#Tag
+    public boolean isReady() { return true; }
+    public void each(java.util.function.Consumer<Tag> visit) { visit.accept(tag); }  // -> J.tag, src/main/kotlin/org/acme/User.kt#Tag
+
+    void use(User user, Store store) {  // -> Store, User
+        user.getTag().getText();  // -> User.tag, src/main/kotlin/org/acme/User.kt#Tag.text
+        user.setBoss(user);  // -> User.boss
+        user.getBoss().label();  // -> User.boss, User.label
+        User.Companion.guest().label();  // -> User, User.Companion, User.Companion.guest, User.label
+        new User(1, new Tag("a", 2)).label();  // -> User, User.label, src/main/kotlin/org/acme/User.kt#Tag
+        Store.INSTANCE.open("x").label();  // -> Store, Store.open, User.label
+        Level.LOW.mark();  // -> Level, Level.mark
+        TextKt.shout("x");  // -> src/main/kotlin/org/acme/util/Text.kt#String.shout
+        for (User one : store.getUsers()) one.label();  // -> Store.users, User, User.label
+        store.getUsers().forEach(one -> one.label());  // -> Store.users, User.label
+        MainKt.start();  // -> start
+    }
+}
+-- src/main/java/org/acme/Shape.java --
+package org.acme;
+
+public interface Shape { double area(); default Shape grow() { return this; } }  // -> Shape
+-- src/main/kotlin/org/acme/User.kt --
+package org.acme
+
+import org.acme.util.shout
+import org.acme.util.*
+
+interface Labeled { val short: String; fun label(): String }
+
+open class User(val id: Int, val tag: Tag) : Labeled {  // -> Labeled, src/main/kotlin/org/acme/User.kt#Tag
+    var boss: User? = null  // -> User
+    override val short get() = tag.text  // -> User.tag, src/main/kotlin/org/acme/User.kt#Tag.text
+    override fun label() = "$id".shout()  // -> User.id, src/main/kotlin/org/acme/util/Text.kt#String.shout
+    companion object { @JvmStatic fun guest() = User(0, Tag("guest")) }  // -> User, src/main/kotlin/org/acme/User.kt#Tag
+}
+class Tag @JvmOverloads constructor(val text: String, val weight: Int = 1)
+class Square(private val side: Double) : Shape {  // -> Shape
+    override fun area() = side * side  // -> Square.side
+}
+class Loud(private val inner: Shape, val times: Int) : Shape by inner {  // -> Shape
+    private val extra = times + 1  // -> Loud.times
+    override fun area() = inner.area() * extra  // -> Loud.area, Loud.extra, Loud.inner, Shape.area, Square.area
+}
+enum class Level { LOW, HIGH; fun mark() = name.lowercase() }
+object Store {
+    val users: List<User> = listOf()  // -> User
+    fun open(name: String): User = users.first { it.short == name }  // -> Store.users, User, User.short
+}
+class Child(tag: Tag) : J("child") {  // -> J, src/main/kotlin/org/acme/User.kt#Tag
+    fun go() { jm().name; size; getTag(); jm().jm() }  // -> J.getName, J.getTag, J.jm, J.size
+}
+-- src/main/kotlin/org/acme/util/Text.kt --
+package org.acme.util
+
+import org.acme.Tag
+
+fun String.shout() = uppercase()
+fun <T> List<T>.second(): T = this[1]
+fun <T : Any> T?.orFail(): T = this ?: error("none")
+fun Collection<Tag>.weigh() = sumOf { it.weight }  // -> Tag.weight, src/main/kotlin/org/acme/User.kt#Tag
+fun Any.log() = println(this)
+fun CharSequence.words() = split(" ")
+val Tag.heavy get() = weight > 10  // -> Tag.weight, src/main/kotlin/org/acme/User.kt#Tag
+private fun Tag.secret() = text  // -> src/main/kotlin/org/acme/User.kt#Tag, src/main/kotlin/org/acme/User.kt#Tag.text
+internal fun Tag.open() = secret()  // -> src/main/kotlin/org/acme/User.kt#Tag, src/main/kotlin/org/acme/util/Text.kt#Tag.secret
+val <T> List<T>.third: T get() = this[2]
+-- src/main/kotlin/org/acme/Main.kt --
+package org.acme
+
+import org.acme.util.heavy
+import org.acme.util.log
+import org.acme.util.orFail
+import org.acme.util.second
+import org.acme.util.shout as loud
+import org.acme.util.third
+import org.acme.util.weigh
+import org.acme.util.words
+
+fun start() {
+    val j = J.of().jm()  // -> J, J.jm, J.of
+    j.name.loud()  // -> J.getName, src/main/kotlin/org/acme/util/Text.kt#String.shout
+    j.tag.text  // -> J.getTag, src/main/kotlin/org/acme/User.kt#Tag.text
+    j.tag = Tag("b")  // -> J.setTag, src/main/kotlin/org/acme/User.kt#Tag
+    if (j.isReady) j.size  // -> J.isReady, J.size
+    j.each { it.text }  // -> J.each, src/main/kotlin/org/acme/User.kt#Tag.text
+    J("x").tag.heavy  // -> J, J.getTag, heavy
+    val users = Store.users  // -> Store, Store.users
+    users.second().label()  // -> List.second, User.label
+    users.third.label()  // -> third
+    users.map { it.tag }.weigh()  // -> Collection.weigh, User.tag
+    users.map(User::tag).second().text  // -> List.second, User, User.tag
+    users.firstOrNull().orFail().label()  // -> T.orFail, User.label
+    users.log()  // -> Any.log
+    users[0].log()  // -> Any.log
+    "a b".words()  // -> CharSequence.words
+    val shape: Shape = Square(2.0)  // -> Shape, Square
+    shape.grow().area()  // -> Loud.area, Shape.area, Shape.grow, Square.area
+    Child(Tag("c")).tag.text  // -> Child, J.getTag, src/main/kotlin/org/acme/User.kt#Tag, src/main/kotlin/org/acme/User.kt#Tag.text
+    val labeled: Labeled = users[0]  // -> Labeled
+    labeled.short.words()  // -> CharSequence.words, Labeled.short
+}
+
+private fun Tag.secret() = weight  // -> Tag.weight, src/main/kotlin/org/acme/User.kt#Tag
+fun twice(tag: Tag) = tag.secret()  // -> src/main/kotlin/org/acme/Main.kt#Tag.secret, src/main/kotlin/org/acme/User.kt#Tag
+
+class Ops {
+    operator fun get(key: String): Tag = Tag(key)  // -> src/main/kotlin/org/acme/User.kt#Tag
+    operator fun set(key: String, tag: Tag) {}  // -> src/main/kotlin/org/acme/User.kt#Tag
+    operator fun contains(tag: Tag) = true  // -> src/main/kotlin/org/acme/User.kt#Tag
+    operator fun invoke(count: Int): User = User(count, this["x"])  // -> Ops.get, User
+    operator fun plus(tag: Tag) = this  // -> src/main/kotlin/org/acme/User.kt#Tag
+}
+class Uses(private val ops: Ops) {  // -> Ops
+    private val local by lazy(LazyThreadSafetyMode.NONE) { Tag("x") }  // -> src/main/kotlin/org/acme/User.kt#Tag
+    private val table = HashMap<String, MutableList<Tag>>()  // -> src/main/kotlin/org/acme/User.kt#Tag
+    fun run(param: Ops) {  // -> Ops
+        ops(1).label()  // -> Ops.invoke, User.label, Uses.ops
+        param(2).label()  // -> Ops.invoke, User.label
+        ops["a"].text  // -> Ops.get, Uses.ops, src/main/kotlin/org/acme/User.kt#Tag.text
+        ops["a"] = local  // -> Ops.set, Uses.local, Uses.ops
+        if (local in ops) local.heavy  // -> Ops.contains, Uses.local, Uses.ops, heavy
+        var sum = ops + local  // -> Ops.plus, Uses.local, Uses.ops
+        sum += local  // -> Ops.plus, Uses.local
+        table.getOrPut("a") { mutableListOf() }.add(local)  // -> Uses.local, Uses.table
+        table["a"]?.first()?.text  // -> Uses.table, src/main/kotlin/org/acme/User.kt#Tag.text
+        table["a"]!![0].text  // -> Uses.table, src/main/kotlin/org/acme/User.kt#Tag.text
+        for ((key, tags) in table) tags.forEach { it.text }  // -> Uses.table, src/main/kotlin/org/acme/User.kt#Tag.text
+        for (entry in table) { entry.value.first().text }  // -> Uses.table, src/main/kotlin/org/acme/User.kt#Tag.text
+        val pair = local to param  // -> Uses.local
+        pair.first.text  // -> src/main/kotlin/org/acme/User.kt#Tag.text
+    }
+}
+-- src/main/kotlin/org/other/Other.kt --
+package org.other
+
+class Tag { fun text() = "" }
+class Outer(val tag: Tag) {  // -> src/main/kotlin/org/other/Other.kt#Tag
+    val size = 1
+    fun outside() = tag.text()  // -> Outer.tag, src/main/kotlin/org/other/Other.kt#Tag.text
+    class Nested { fun go() = helper() }  // -> helper
+    inner class Inner { fun go() = helper() + size }  // -> Outer.helper, Outer.size
+    fun helper() = 2
+    companion object { fun make() = helper(); fun of() = Outer(Tag()) }  // -> Outer, helper, src/main/kotlin/org/other/Other.kt#Tag
+}
+fun helper() = 1
+fun shout() = 1
+fun later(name: String) {
+    name.shout()  // -> src/main/kotlin/org/other/Other.kt#String.shout
+    name.trim().loud()  // -> String.loud
+    val print: (Tag) -> String = { it.text() }  // -> src/main/kotlin/org/other/Other.kt#Tag, src/main/kotlin/org/other/Other.kt#Tag.text
+    print(Tag())  // -> src/main/kotlin/org/other/Other.kt#Tag
+    listOf(Tag()).forEach { tag -> tag.text() }  // -> src/main/kotlin/org/other/Other.kt#Tag, src/main/kotlin/org/other/Other.kt#Tag.text
+    java.io.File("x").useLines { lines -> lines.first() }
+    org.acme.Tag("x").text  // -> src/main/kotlin/org/acme/User.kt#Tag, src/main/kotlin/org/acme/User.kt#Tag.text
+    org.acme.User.guest().label()  // -> User, User.Companion.guest, User.label
+}
+fun String.shout() = 3
+fun String.loud() = 3

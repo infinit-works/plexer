@@ -120,10 +120,10 @@ function brokenLines(node) {
     return node.isMissing ? 1 : node.children.reduce((sum, child) => sum + brokenLines(child), 0);
 }
 
-/** The tree of `source`, or of `rewrite(source)` when that has fewer lines that can't be parsed. */
+/** The tree of `source`, or of a rewritten one when that has fewer lines that can't be parsed. */
 function parseBest(parser, source, rewrite) {
-    const first = parseTreeWithTimeout(parser, source), text = first.tree?.rootNode.hasError ? rewrite?.(source) : null;
-    const second = text ? parseTreeWithTimeout(parser, text) : null;
+    const text = rewrite(source, false), first = parseTreeWithTimeout(parser, text), fixed = first.tree?.rootNode.hasError ? rewrite(source, true) : text;
+    const second = fixed === text ? null : parseTreeWithTimeout(parser, fixed);
     if (!second?.tree) return first;
     const [kept, dropped] = brokenLines(second.tree.rootNode) < brokenLines(first.tree.rootNode) ? [second, first] : [first, second];
     dropped.tree.delete();
@@ -131,11 +131,11 @@ function parseBest(parser, source, rewrite) {
 }
 
 /**
- * Parses `source` and returns the root node. `rewrite` can replace code that the grammar does not know by code of the same
- * length. With a query, `root.matches` lists the captures of each match. Returns null when parsing took too long, and then
+ * Parses `source` and returns the root node. `rewrite(source, isBroken)` can replace code that the grammar does not know by
+ * code of the same length. With a query, `root.matches` lists the captures of each match. Returns null when parsing took too long, and then
  * sets `timeoutMs` on `failure`.
  */
-export function parseSyntax(treeSitter, language, source, { query = null, failure = {}, rewrite = null } = {}) {
+export function parseSyntax(treeSitter, language, source, { query = null, failure = {}, rewrite = (code) => code } = {}) {
     const { tree, timedOut, timeoutMs } = parseBest(parserFor(treeSitter, language), source, rewrite);
     if (timedOut) failure.timeoutMs = timeoutMs;
     if (!tree) return null;

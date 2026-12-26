@@ -43,7 +43,11 @@
     { "relation": "calls", "source": { "path": "src/App.kt", "name": "execute" }, "target": { "path": "src/App.kt", "name": "runBlock" }, "callSiteLines": [9] },
     { "relation": "calls", "source": { "path": "src/App.kt", "name": "execute" }, "target": { "path": "src/App.kt", "name": "normalize" }, "callSiteLines": [9] },
     { "relation": "calls", "source": { "path": "src/App.kt", "name": "execute" }, "target": { "path": "src/Contracts.kt", "name": "encode", "owner": "Encoder" }, "callSiteLines": [10] },
-    { "relation": "calls", "source": { "path": "src/App.kt", "name": "execute" }, "target": { "path": "src/Impl.kt", "name": "encode", "owner": "JsonEncoder" }, "callSiteLines": [10] }
+    { "relation": "calls", "source": { "path": "src/App.kt", "name": "execute" }, "target": { "path": "src/Impl.kt", "name": "encode", "owner": "JsonEncoder" }, "callSiteLines": [10] },
+    { "relation": "references", "source": { "path": "src/App.kt", "name": "execute" }, "target": { "path": "src/Contracts.kt", "name": "Encoder" } },
+    { "relation": "references", "source": { "path": "src/App.kt", "name": "execute" }, "target": { "path": "src/Impl.kt", "name": "Builder" } },
+    { "relation": "references", "source": { "path": "src/Contracts.kt", "name": "unwrap", "owner": "Box" }, "target": { "path": "src/Contracts.kt", "name": "value", "owner": "Box" } },
+    { "relation": "references", "source": { "path": "src/Impl.kt", "name": "withMode", "owner": "Builder" }, "target": { "path": "src/Impl.kt", "name": "Builder" } }
   ],
   "forbidden": [
     { "relation": "calls", "source": { "path": "src/App.kt", "name": "execute" }, "target": { "path": "src/Decoy.kt", "name": "encode", "owner": "DecoyEncoder" }, "reason": "unrelated DecoyEncoder.encode must not link" },

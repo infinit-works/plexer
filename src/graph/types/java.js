@@ -63,6 +63,11 @@ export const java = {
     hasNamedConstructors: true,
     callsOnlyMethods: true,
     isTypeName: (node) => node.type === "type_identifier",
+    /** A property of Kotlin has methods here. */
+    accessors(name) {
+        const [, property] = /^(?:get|set|is)(\p{Lu}.*)$/u.exec(name) ?? [];
+        return property ? [property[0].toLowerCase() + property.slice(1), `is${property}`] : [];
+    },
 
     declare: {
         package_declaration: (node, declare) => declare.namespace(node.namedChildren.at(-1).text),
