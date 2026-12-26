@@ -141,7 +141,7 @@ function lookup(name, from, position, { sharesNames, seesClassBody, callsOnlyMet
     for (let scope = from; scope; scope = scope.parent) {
         let bindings = scope.names.get(name);
         if (!isNarrowed) bindings = bindings?.filter((b) => !b.isNarrowed);
-        if (bindings && scope.kind === "class" && (scope !== from || !seesClassBody)) bindings = bindings.filter((b) => b.isTypeParameter || (b.isInitial && !isMember));
+        if (bindings && scope.kind === "class" && (scope !== from.enclosingFunction || !seesClassBody)) bindings = bindings.filter((b) => b.isTypeParameter || (b.isInitial && !isMember));
         if (isCall) bindings = bindings?.filter((b) => (callsOnlyMethods ? b.isDefinition || b.isAlias : !b.isData));
         if (isOutOfSight) bindings = bindings?.filter((b) => b.isDefinition || b.isAlias);
         if (bindings?.length) {
