@@ -60,6 +60,14 @@ test("a caller that changed with the type of a parameter is not broken", async (
     assert.deepEqual(breaksIn(root), []);
 });
 
+test("each of two edits in a diff is blamed only for what it broke", async () => {
+    const root = await projectAfter((_, replace) => {
+        replace("price.ts", /\bcost\b/g, "costs");
+        replace("sign.ts", "sign = label", "signed = label");
+    });
+    assert.deepEqual(breaksIn(root), ["cost is gone -> buyer.ts:L1, buyer.ts:L3"]);
+});
+
 test("a deleted file breaks everything that uses it", async () => {
     const root = await projectAfter((folder) => rmSync(join(folder, "price.ts")));
     assert.deepEqual(breaksIn(root).sort(), ["cost is gone -> buyer.ts:L1, buyer.ts:L3", "label is gone -> sign.ts:L1, sign.ts:L3"]);

@@ -9,7 +9,7 @@ import { tryFsCall } from "../util/fs.js";
 import { contextDirFor, isTestPath } from "../util/paths.js";
 import { truncateUtf8Bytes } from "../util/truncate.js";
 import { readSourceFileUncached } from "../util/read-cache.js";
-import { findBrokenUses, readEdit } from "./broken-uses.js";
+import { AllNow, findBrokenUses, readEdit, readUsersOf } from "./broken-uses.js";
 import { readPreImageFilesBatch } from "./diff.js";
 import { Project } from "./project.js";
 
@@ -59,16 +59,30 @@ export function findDiffBreaks(root, changed, { baseRef = null, before = null, p
     const now = postRef ? readPreImageFilesBatch(root, postRef, files.map(({ path }) => path)) : null;
     const textOf = (path) => (now ? now.get(path) : tryFsCall(null, () => readSourceFileUncached(join(root, path)))) ?? "";
     const options = { edited: changed.map(({ path }) => path), isIndexed: true }, project = Project.open(root);
-    const breaks = [], unchecked = [], end = performance.now() + TIME_LIMIT;
+    const edits = [], unchecked = new Set(), end = performance.now() + TIME_LIMIT;
     for (const { path, oldPath, status } of files) {
         const beforeText = old.get(oldPath ?? path), text = status === "deleted" ? "" : textOf(path);
         if (!beforeText || (!text && status !== "deleted") || (text === beforeText && !oldPath)) continue;
-        if (performance.now() > end) { unchecked.push(path); continue; }
-        const findIn = (file, now) => breaksOf(readEdit(root, file, beforeText, now, project?.again), options);
+        const add = (file, now) => {
+            if (performance.now() > end) { unchecked.add(path); return; }
+            const edit = readEdit(root, file, beforeText, now, project?.again);
+            if (edit) readUsersOf(edit, options);
+            if (edit?.names.size) edits.push({ ...edit, from: path });
+        };
         const gone = oldPath ?? (status === "deleted" ? path : null), folder = gone && changed.find((one) => one.path && isFolderOf(gone, one.path))?.path;
-        breaks.push(...(folder ? findIn(folder, textOf(folder)) : [...(oldPath ? findIn(oldPath, "") : []), ...findIn(path, text)]));
+        if (folder) add(folder, textOf(folder));
+        else {
+            if (oldPath) add(oldPath, "");
+            add(path, text);
+        }
     }
-    return { breaks, unchecked };
+    const allNow = edits.length > 1 ? new AllNow(edits, project.options) : null;
+    const breaks = edits.flatMap((edit) => {
+        if (performance.now() <= end) return breaksOf(edit, { ...options, allNow });
+        unchecked.add(edit.from);
+        return [];
+    });
+    return { breaks, unchecked: [...unchecked] };
 }
 
 /** One line for each cause, with as many places as fit. */

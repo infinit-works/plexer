@@ -134,11 +134,36 @@ function losesDefault({ path, before, after }) {
     return was && !now && /^\s*export\b/m.test(text) && !/(?<![\w$.])(?:module\.)?exports\s*[.=[]/.test(text);
 }
 
+/** For each use in a file, the `state` of what it names, and the file of the function that it `calls` or keeps, if that is known. */
+function meaningsIn(linker, file, source) {
+    const lines = source.split("\n");
+    return [...usesIn(file)].map(({ line, isCall, term }) => ({
+        state: stateOf(linker, file, term, isCall),
+        calls: isCall || KEPT.test(lines[line - 1]) ? calledBy(linker, file, term)?.value.node.path : null,
+    }));
+}
+
+/** What the uses of files mean after all edits of a diff. That is worked out once for all of the edits, and settles most uses. */
+export class AllNow {
+    constructor(edits, options) {
+        this.project = new Project(new Map([...edits.flatMap(({ project }) => [...project.files]), ...edits.map(({ path, now }) => [path, now])]), options);
+        this.known = new Map();
+    }
+
+    /** The meanings of the uses in a file, in their order. Null when the edit sees the file in another way. */
+    of(user, source, { files, loads }) {
+        const { linker } = this.project, file = linker.repository.file(user);
+        if (!file || this.project.files.get(user) !== files.get(user) || loads.some(([one]) => one === user)) return null;
+        if (!this.known.has(user)) this.known.set(user, meaningsIn(linker, file, source));
+        return this.known.get(user);
+    }
+}
+
 /** The uses in one file that the edit broke, as `{ line, name, symbol, reason }`, with the `holder` that had the name. */
 function lostUses(edit, user) {
-    const { path, before, after, changed, types } = edit, linkers = [before.linker, after.linker], lost = new Map();
+    const { path, before, after, changed, types, allNow, project } = edit, linkers = [before.linker, after.linker], lost = new Map();
     const files = linkers.map(({ repository }) => repository.file(user));
-    if (!files[0]) return [];
+    if (!files[0] || !files[1]) return [];
     if (linkers[0].repository.isInTree(files[0]) !== linkers[1].repository.isInTree(files[1])) return []; // Without its `mod`, nothing compiles the file.
     const source = before.text(user), lines = source.split("\n"), isReady = readyFor(user, source), isEdited = edit.edited.includes(user);
     let known = null;
@@ -153,9 +178,13 @@ function lostUses(edit, user) {
         const suffix = suffixOf(node?.id ?? ""), isCase = node && node.id === holder?.id; // What `Mode::Fast` names is a `Mode`.
         report(line, name, isCase ? `${suffix}.${name}` : suffix || name, hidden ? HIDDEN : GONE, { holder, passedAs });
     };
-    for (const { line, isCall, count, term } of usesIn(files[0])) {
-        compare(line, (at) => stateOf(linkers[at], files[at], term, isCall));
-        const node = isCall || KEPT.test(lines[line - 1]) ? calledBy(linkers[0], files[0], term)?.value.node : null;
+    const shared = allNow?.of(user, source, project), meanings = shared ?? meaningsIn(linkers[1], files[1], source);
+    for (const [i, { line, isCall, count, term }] of [...usesIn(files[0])].entries()) {
+        const { state, calls: called } = meanings[i];
+        // What is missing after all edits is not always missing because of this one.
+        if (state.missing || state.hidden) compare(line, (at) => (at && !shared ? state : stateOf(linkers[at], files[at], term, isCall)));
+        if (called !== path) continue; // Nothing is certain about a call when it is not known what it runs now.
+        const node = calledBy(linkers[0], files[0], term)?.value.node;
         if (node?.path !== path || lost.has(`${line} ${node.name}`)) continue;
         const suffix = suffixOf(node.id), change = changed.get(suffix), name = nameAt(files[0], term);
         const refused = isCall && count >= 0 ? whyRefused(linkers, files, term, count) : null;
@@ -247,23 +276,33 @@ export function readEdit(root, path, beforeText, afterText, project = Project.op
     return { project, path, texts, old, now, isUnfinished, names: isUnfinished ? new Set() : changedNames([old, beforeText], [now, afterText]) };
 }
 
+/** Reads the files that can notice an edit. That comes first for all edits of a diff, see `AllNow`. The options are those of `findBrokenUses`. */
+export function readUsersOf(edit, { edited = [], users = [], isIndexed = false } = {}) {
+    const { project, path, texts, old, now, names } = edit;
+    edit.edited = edited;
+    if (!names.size) return;
+    const near = [...(isIndexed ? [] : edited), ...project.newImports(path, old, now)];
+    // Who only calls a function with a literal does not name the type of that.
+    const all = new Set([...names, ...old.nodes.filter(takesChanged(old, texts[0], names)).map(({ id }) => suffixOf(id))]);
+    project.readUsers(path, all, near, isIndexed ? project.mentioning(path, all) : users);
+}
+
 /**
  * The uses that an edit broke, as `{ file, line, name, symbol, reason }`. `symbol` and `reason` make a sentence.
  * - `edited`: other files that changed as well.
  * - `users`: files that used this one before.
  * - `isIndexed`: the index already has the new texts of all files. Then any file that has a changed name in it can be a user.
+ * - `allNow`: an `AllNow` for the diff that this edit is a part of.
  */
-export function findBrokenUses({ project, path, texts, old, now, names }, { edited = [], users = [], isIndexed = false } = {}) {
+export function findBrokenUses(change, options = {}) {
+    if (!change.edited) readUsersOf(change, options);
+    const { project, path, texts, names, edited } = change, { allNow } = options;
     if (!names.size) return [];
-    const near = [...(isIndexed ? [] : edited), ...project.newImports(path, old, now)];
-    // Who only calls a function with a literal does not name the type of that.
-    const all = new Set([...names, ...old.nodes.filter(takesChanged(old, texts[0], names)).map(({ id }) => suffixOf(id))]);
-    project.readUsers(path, all, near, isIndexed ? project.mentioning(path, all) : users);
     const [before, after] = texts.map((text) => project.with(path, text)), isLuau = LUAU.test(path);
     let isWritten = null;
     const edit = {
         isWritten: (...names) => (isWritten ??= writtenAgain(path, texts, after.tree(path)))(...names),
-        path, before, after, names, edited, changed: changedFunctions(path, [before, after], texts, names),
+        path, before, after, names, edited, allNow, project, changed: changedFunctions(path, [before, after], texts, names),
         types: isLuau ? [] : changedTypes(before, after, path, texts, names),
     };
     const lostIn = (user) => [...lostUses(edit, user), ...lostInRunText(edit, user)].map((use) => ({ file: user, ...use }));
