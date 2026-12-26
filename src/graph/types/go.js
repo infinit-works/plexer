@@ -4,24 +4,36 @@ import { named } from "./nodes.js";
 
 const RUNTIME_TYPES = new Set(["composite_literal", "type_conversion_expression", "type_assertion_expression", "keyed_element", "generic_type"]);
 
-/** The type of a literal in braces. An inner literal can leave it out: `[]Point{{1, 2}}`. */
-function literalType(body, t) {
-    const { parent } = body;
-    if (parent.type === "composite_literal") return t.of(parent.childForFieldName("type"));
+/** The literal in braces around another one, which can leave out its type: `[]Point{{1, 2}}`. */
+function outerLiteral({ parent }) {
     const outer = parent.type === "keyed_element" ? parent.parent : parent.parent?.type === "keyed_element" ? parent.parent.parent : parent.parent;
-    return outer?.type === "literal_value" ? t.item(literalType(outer, t)) : null;
+    return parent.type !== "composite_literal" && outer?.type === "literal_value" ? outer : null;
+}
+
+function literalType(body, t) {
+    const outer = outerLiteral(body);
+    return outer ? t.item(literalType(outer, t)) : t.of(body.parent.childForFieldName("type"));
+}
+
+/** The same as a node, as far as the literal itself tells it. */
+function literalTypeNode(body) {
+    const outer = outerLiteral(body), around = outer && literalTypeNode(outer);
+    return outer ? around?.childForFieldName("value") ?? around?.childForFieldName("element") : body.parent.childForFieldName("type");
 }
 
 function declareValues(node, names, values, type, declare) {
     const after = { after: node };
     names.forEach((name, i) => {
         if (name.type !== "identifier" || name.text === "_") return;
-        if (type) declare.variable(name, (t) => t.type(type), { isTyped: true });
+        if (type) declare.variable(name, (t) => t.type(type), { isTyped: true, ...after });
         else if (values.length === names.length) declare.variable(name, (t) => t.of(values[i]), after);
         else if (values[0]?.type === "call_expression") declare.variable(name, (t) => t.at(t.of(values[0]), i), after);
         else declare.variable(name, (t) => (i === 0 ? t.of(values[0]) : null), after); // `value, ok := cache[key]`
     });
 }
+
+/** Whether the index in `New[User]()` can be a type, by its look alone. */
+const namesType = ({ text }) => /^\*|^(?:\w+\.)?\p{Lu}/u.test(text);
 
 export const go = {
     scopes: {
@@ -32,8 +44,9 @@ export const go = {
     names: new Set(["identifier", "type_identifier", "package_identifier"]),
     access: { selector_expression: ["operand", "field"], qualified_type: ["package", "name"] },
     calls: { call_expression: "function", type_conversion_expression: "type" },
-    carriers: { generic_type: "type" },
+    carriers: { generic_type: "type", index_expression: (node) => (namesType(node.childForFieldName("index")) ? node.childForFieldName("operand") : null) },
     skip: new Set(["import_declaration", "package_clause", "label_name"]),
+    isTypeName: (node) => node.type !== "identifier",
     builtins: new Set([
         "any", "bool", "byte", "comparable", "complex64", "complex128", "error", "float32", "float64", "int", "int8", "int16", "int32", "int64",
         "rune", "string", "uint", "uint8", "uint16", "uint32", "uint64", "uintptr", "true", "false", "iota", "nil", "_",
@@ -53,7 +66,7 @@ export const go = {
                 declare.variable(names[0], value, { isTyped: true });
                 declare.home((t) => t.of(type));
                 const generic = type.type === "pointer_type" ? type.namedChildren[0] : type;
-                named(generic.childForFieldName("type_arguments")).forEach((argument, i) => declare.variable(argument.namedChildren[0], (t) => t.param(i)));
+                named(generic.childForFieldName("type_arguments")).forEach((argument, i) => declare.variable(argument.namedChildren[0], (t) => t.param(i), { isTypeParameter: true }));
             } else if (node.parent.fieldName !== "result") for (const name of names.length ? names : [null]) declare.parameter(name, value);
             else for (const name of names) declare.variable(name, value, { isTyped: true });
         },
@@ -67,8 +80,11 @@ export const go = {
         range_clause(node, declare) {
             const [key, value] = named(node.childForFieldName("left")), over = node.childForFieldName("right");
             if (node.children.every((c) => c.type !== ":=")) return;
-            declare.variable(key);
-            declare.variable(value, (t) => t.item(t.of(over)));
+            declare.variable(key, (t) => t.at(t.item(t.of(over)), 0), { after: node });
+            declare.variable(value, (t) => t.item(t.of(over)), { after: node });
+        },
+        receive_statement(node, declare) {
+            if (node.children.some((c) => c.type === ":=")) declareValues(node, named(node.childForFieldName("left")), [node.childForFieldName("right")], null, declare);
         },
         type_case(node, declare) {
             const alias = named(node.parent.childForFieldName("alias"))[0], types = node.childrenForFieldName("type");
@@ -76,13 +92,14 @@ export const go = {
         },
         type_switch_statement(node, declare) { for (const alias of named(node.childForFieldName("alias"))) declare.variable(alias); },
         field_declaration(node, declare) {
+            if (!/^type_(?:spec|alias)$/.test(node.parent.parent.parent.type)) return; // `struct_type` has those of a struct without a name.
             const type = node.childForFieldName("type"), names = node.childrenForFieldName("name"), value = (t) => t.type(type);
             for (const name of names) declare.field(name.text, value);
             if (names.length) return;
             declare.parent(type, (t) => t.of(type));
             declare.field(type.text.replace(/\[.*$/s, "").split(".").at(-1), value);
         },
-        type_elem(node, declare) { for (const type of node.namedChildren) declare.parent(type, (t) => t.of(type)); },
+        type_elem(node, declare) { if (node.parent.type === "interface_type") for (const type of node.namedChildren) declare.parent(type, (t) => t.of(type)); },
         type_spec(node, declare) {
             const type = node.childForFieldName("type");
             if (type.type !== "struct_type" && type.type !== "interface_type") declare.alias((t) => t.of(type));
@@ -90,7 +107,8 @@ export const go = {
         type_alias(node, declare) { go.declare.type_spec(node, declare); },
         keyed_element(node, declare) {
             const key = node.namedChildren[0]?.namedChildren[0];
-            if (key?.type !== "identifier") return;
+            // The keys of `map[Kind]string{Small: "s"}` are values and no fields.
+            if (key?.type !== "identifier" || /^(?:map|slice|array|implicit_length_array)_type$/.test(literalTypeNode(node.parent)?.type)) return;
             declare.label(key);
             declare.use(key, (t) => t.get(t.instance(literalType(node.parent, t)), key.text));
         },
@@ -101,7 +119,8 @@ export const go = {
             const called = node.childForFieldName("function"), args = named(node.childForFieldName("arguments"));
             if (called.text === "new" || called.text === "make") return t.type(args[0]);
             if (called.text === "append") return t.of(args[0]);
-            return t.call(t.of(called), args.length);
+            const typed = t.with(t.of(called), named(node.childForFieldName("type_arguments")).map((type) => t.of(type)));
+            return t.call(t.given(typed, args.map((arg) => t.of(arg))), args.length);
         },
         unary_expression(node, t) {
             const value = t.of(node.childForFieldName("operand"));
@@ -120,10 +139,21 @@ export const go = {
         array_type: (node, t) => t.with(t.literal(), [t.of(node.childForFieldName("element"))]),
         implicit_length_array_type: (node, t) => t.with(t.literal(), [t.of(node.childForFieldName("element"))]),
         map_type: (node, t) => t.with(t.literal(), [t.of(node.childForFieldName("key")), t.of(node.childForFieldName("value"))]),
-        channel_type: (node, t) => t.with(t.literal(), [t.of(node.childForFieldName("value"))]),
-        index_expression: (node, t) => t.item(t.of(node.childForFieldName("operand"))),
+        /** A loop over a channel gives its values where one over a map gives the keys. */
+        channel_type(node, t) {
+            const value = t.of(node.childForFieldName("value"));
+            return t.with(t.literal(), [value, value]);
+        },
+        struct_type(node, t) {
+            const fields = named(node.namedChildren[0]).map((field) => [field.childrenForFieldName("name"), t.type(field.childForFieldName("type"))]);
+            return t.object(fields.flatMap(([names, type]) => names.map((name) => [name.text, type])));
+        },
+        index_expression: (node, t) => t.item(t.of(node.childForFieldName("operand")), t.of(node.childForFieldName("index"))),
         slice_expression: (node, t) => t.of(node.childForFieldName("operand")),
-        generic_type: (node, t) => t.with(t.of(node.childForFieldName("type")), named(node.childForFieldName("type_arguments")).map((type) => t.of(type))),
+        generic_type(node, t) {
+            const type = node.childForFieldName("type"), types = named(node.childForFieldName("type_arguments")).map((one) => t.of(one));
+            return t.with(t.of(type), type.text === "iter.Seq" ? [...types, ...types] : types); // A loop goes over it as over a channel.
+        },
         parameter_list(node, t) {
             const types = node.namedChildren.flatMap((p) => Array(Math.max(1, p.childrenForFieldName("name").length)).fill(p.childForFieldName("type")));
             return types.length === 1 ? t.of(types[0]) : t.tuple(types.map((type) => t.of(type)));

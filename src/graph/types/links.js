@@ -453,8 +453,10 @@ class Repository {
     fromStars(evaluator, file, name, seen = new Set()) {
         const globals = this.globalStarsFor(file).flatMap((from) => from.globalStars.map((star) => [from, star]));
         for (const [from, star] of [...(file.stars ?? []).map((star) => [file, star]), ...globals]) {
-            const of = evaluator.unaliased(evaluator.evaluate(from, star));
-            const value = of?.node?.kind === "file" ? this.exported(evaluator, this.file(of.node.path), name, seen) : of && !of.isOutside && evaluator.member(of, name);
+            const module = evaluator.evaluate(from, star), of = evaluator.unaliased(module);
+            // A module inside a file has the names of its own `pub use` too.
+            const used = module?.node?.kind === "module" ? evaluator.field(this.file(module.node.path), module.node.id.slice(module.node.path.length + 1), name) : null;
+            const value = used ?? (of?.node?.kind === "file" ? this.exported(evaluator, this.file(of.node.path), name, seen) : of && !of.isOutside && evaluator.member(of, name));
             if (value && (!value.isOutside || value.isField)) return value;
         }
         if (file.stars) return null;

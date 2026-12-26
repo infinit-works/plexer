@@ -35,7 +35,7 @@ function describeGo(node, ctx) {
         const recv = receiverType(node);
         return { name, idName: recv ? `${recv}.${name}` : name, ...(recv ? { owner: recv } : {}), kind: "method", headerEnd, hashNode: node };
     }
-    if (t === "type_spec") {
+    if (t === "type_spec" || t === "type_alias") {
         const name = node.childForFieldName("name")?.text;
         const type = name ? node.childForFieldName("type") : null;
         if (!name) return null;

@@ -157,7 +157,7 @@ export class Evaluator {
             }
             case "mapped": return each(a, (value) => (value?.isOutside ? { isOutside: true, name: value.from?.name && "Array", args: [of(b)] } : value));
             case "new": return each(a, (value) => (b ? this.exactly(value) : this.instance(value)));
-            case "item": return each(a, (value) => this.item(value, file));
+            case "item": return each(a, (value) => (b !== undefined && value?.node && !value.isInstance && FUNCTION_KINDS.has(value.node.kind) ? this.with(value, [of(b)]) : this.item(value, file)));
             case "at": return this.entry(file, a, b) ?? each(a, (value) => this.at(value, b));
             case "class": return each(a, (value) => { const type = this.unaliased(this.held(value)); return type && { ...type, isInstance: false }; });
             case "promise": return { isOutside: true, isPromise: true, args: [of(a)] };
@@ -334,7 +334,7 @@ export class Evaluator {
         if (value.isAccessor) return this.instance(this.held(value));
         if (value.node && !value.isInstance) {
             if (value.node.kind === "file") return OUTSIDE;
-            if (isClass(value.node)) return { ...this.instance(this.inferred(this.unaliased({ ...value, isItself: false }))), isExact: true };
+            if (isClass(value.node)) return { ...this.instance(this.inferred({ ...value, isItself: false })), isExact: true };
             const [node] = this.overloads(value, count);
             if (!node) return this.index.file(value.node.path).language.hasExactArity ? null : OUTSIDE;
             value = this.inferred({ ...value, node });
@@ -625,8 +625,10 @@ export class Evaluator {
 
     /** The class of a method that is written outside its class. */
     home(method) {
-        const type = this.homeType(method);
-        return (type?.param === undefined ? type : type.bound)?.node ?? null;
+        const type = this.homeType(method), node = (type?.param === undefined ? type : type.bound)?.node ?? null;
+        // A second `area` of the trait `Shape` is that of `impl Shape for Box<dyn Shape>`, so of the box and not of each shape.
+        const isOfHolder = node?.kind === "interface" && !type.isSelf && !this.facts(method).takesReceiver && this.index.node(`${node.id}.${method.name}`);
+        return isOfHolder ? null : node;
     }
 
     homeType(method) {

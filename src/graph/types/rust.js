@@ -7,6 +7,9 @@ const definition = (node, t) => t.definition(node);
 /** A name that starts with a capital is a type or a constant, never a variable. */
 const isUpper = (text) => /^[A-Z]/.test(text);
 
+/** A field can share its name with a method, so it is known as `.end`. Only `end()` means the method. */
+const fieldName = ({ text }) => (/^\d/.test(text) ? text : `.${text}`);
+
 /** Types with the members of what they hold. */
 const WRAPPERS = /(?:^|::)(?:Arc|Box|Cow|Pin|Rc|Ref|RefMut|MutexGuard)$/;
 const MAKES_WRAPPER = /(?:^|::)(?:Arc|Box|Cow|Pin|Rc)::new$/;
@@ -128,7 +131,7 @@ function bind(pattern, value, declare, options) {
         case "struct_pattern":
             for (const part of named(pattern).slice(1)) {
                 const name = field(part, "name");
-                if (name) bind(field(part, "pattern") ?? name, (t) => t.get(t.of(field(pattern, "type")), name.text), declare, options);
+                if (name) bind(field(part, "pattern") ?? name, (t) => t.get(t.of(field(pattern, "type")), fieldName(name)), declare, options);
             }
     }
 }
@@ -158,7 +161,7 @@ function declareVariant(node, declare) {
     const types = named(body).filter((c) => c.fieldName === "type"), fields = named(body).filter((c) => c.type === "field_declaration");
     declare.label(field(node, "name"));
     declare.field(field(node, "name").text, (t) => {
-        if (fields.length) return t.object(fields.map((c) => [field(c, "name").text, t.type(field(c, "type"))]));
+        if (fields.length) return t.object(fields.map((c) => [fieldName(field(c, "name")), t.type(field(c, "type"))]));
         return types.length ? t.function(types.map((type) => t.of(type)), t.self(scope)) : t.self(scope);
     });
 }
@@ -188,6 +191,7 @@ export const rust = {
     carriers: { generic_function: "function" },
     skip: new Set(["use_declaration", "extern_crate_declaration", "macro_rule", "attribute_item", "inner_attribute_item", "token_tree"]),
     builtins: new Set(),
+    isTypeName: (node) => node.type === "type_identifier" || node.fieldName === "path",
     isType: (node) => (node.fieldName === "type" && !RUNTIME_TYPES.has(node.parent.type)) || node.fieldName === "return_type" || node.type === "type_parameters" || node.type === "where_clause",
     resultOf: (node) => field(node, "return_type"),
     returned: (node) => (node.type === "closure_expression" ? [field(node, "body")] : []),
@@ -261,7 +265,7 @@ export const rust = {
             const left = field(node, "left");
             if (left.type === "identifier") declare.assign(left, (t) => t.of(field(node, "right")), { after: node });
         },
-        field_declaration(node, declare) { if (node.parent.parent.type !== "enum_variant") declare.field(field(node, "name").text, (t) => t.type(field(node, "type"))); },
+        field_declaration(node, declare) { if (node.parent.parent.type !== "enum_variant") declare.field(fieldName(field(node, "name")), (t) => t.type(field(node, "type"))); },
         struct_item(node, declare) {
             const body = field(node, "body"), { scope } = declare;
             if (body?.type !== "ordered_field_declaration_list") return;
@@ -271,6 +275,7 @@ export const rust = {
         },
         enum_variant: declareVariant,
         associated_type: (node, declare) => declare.field(field(node, "name").text, (t) => t.instance(boundOf(node, t))),
+        type_binding: (node, declare) => declare.label(field(node, "name")), // `Item` in `Iterator<Item = User>`.
         type_item: (node, declare) => declare.alias((t) => t.of(field(node, "type"))),
         const_item: declareValue,
         static_item: declareValue,
@@ -286,6 +291,7 @@ export const rust = {
         crate: (_node, t) => t.module("crate"),
         super: outerModule,
         self: (node, t) => (node.parent.type === "field_expression" || node.fieldName !== "path" ? t.self(node.scope) : t.def(moduleScope(node.scope).suffix)),
+        field_expression: (node, t) => t.get(t.of(field(node, "value")), t.callOf(node) ? field(node, "field").text : fieldName(field(node, "field"))),
         scoped_identifier: (node, t) => (isOuter(node) ? outerModule(node, t) : within(field(node, "path"), field(node, "name").text, t)),
         generic_type(node, t) {
             const type = field(node, "type"), args = named(field(node, "type_arguments")).filter((c) => c.type !== "lifetime");

@@ -10,6 +10,7 @@ export class Subtypes {
         this.repository = repository;
         this.evaluator = evaluator;
         this.children = new Map();
+        this.withMethods = new Map();
         for (const node of repository.classes()) if (repository.whole(node) === node) this.addParents(node);
     }
 
@@ -24,24 +25,35 @@ export class Subtypes {
         if (node.kind === "interface" && this.repository.file(node.path).language.isStructural) for (const type of this.satisfying(node)) this.add(node, type);
     }
 
-    /** In Go, a type satisfies an interface by having its methods. */
+    /** In Go, a type satisfies an interface by having its methods. Many interfaces can ask for the same ones. */
     satisfying(node) {
-        const required = this.methods(node, new Set()), types = new Set();
-        for (const name of required) {
-            for (const method of this.repository.named(name)) {
-                const home = method.kind === "method" ? this.evaluator.home(method) : null;
-                if (home && home.kind !== "interface") types.add(home);
-            }
-        }
-        const found = [...types].filter((type) => required.every((name) => this.evaluator.memberOfClass({ node: type }, name)));
+        const required = new Map(this.methods(node, new Set()).map((method) => [method.name, this.shape(method)])), key = JSON.stringify([...required].sort());
+        if (!this.withMethods.has(key)) this.withMethods.set(key, this.having(required));
+        const found = this.withMethods.get(key);
         return found.length <= MAX_TARGETS ? found : found.filter((type) => posix.dirname(type.path) === posix.dirname(node.path));
+    }
+
+    /** The types with methods of these names and shapes. */
+    having(required) {
+        const types = new Set([...required.keys()].flatMap((name) => [...this.evaluator.withHome(name).keys()]).filter((home) => home && home.kind !== "interface"));
+        return [...types].filter((type) => [...required].every(([name, shape]) => {
+            const method = this.evaluator.memberOfClass({ node: type }, name)?.node;
+            return method?.kind === "method" && this.shape(method).every((types, i) => types.length === shape[i].length && types.every((id, j) => id === null || shape[i][j] === null || id === shape[i][j]));
+        }));
+    }
+
+    /** The types of the parameters and of the results: "" for one from outside, and null for one that is not known, such as a type parameter. */
+    shape(method) {
+        const { evaluator } = this, { file, params = [], type } = evaluator.facts(method), result = evaluator.evaluate(file, type);
+        const id = (of) => (evaluator.unaliased(of)?.node ?? of?.node)?.id ?? (of?.isOutside ? "" : null);
+        return [params.map((term) => id(evaluator.evaluate(file, term))), type === undefined ? [] : (result?.tuple ?? [result]).map(id)];
     }
 
     methods(node, seen) {
         if (seen.has(node)) return [];
         seen.add(node);
         const inherited = this.evaluator.parents(node).flatMap((parent) => (parent?.node ? this.methods(parent.node, seen) : []));
-        return [...new Set([...this.repository.members(node).filter((m) => m.kind === "method").map((m) => m.name), ...inherited])];
+        return [...this.repository.members(node).filter((m) => m.kind === "method"), ...inherited];
     }
 
     /** Whether subclasses can replace a member. Where that must be said, a parent can have said it. */
