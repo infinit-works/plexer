@@ -28,8 +28,9 @@ import { NO_CALL } from "./terms.js";
 
 export const OUTSIDE = Object.freeze({ isOutside: true });
 const ACTIVE = Symbol("active");
-const TOO_DEEP = Symbol("too deep");
+/** Terms inside terms, before the stack of JavaScript ends. What is deeper is worked out by itself first. */
 const MAX_DEPTH = 200;
+class TooDeep { constructor(file, term) { Object.assign(this, { file, term }); } }
 export const CLASS_KINDS = new Set(["class", "struct", "interface", "trait", "enum", "type", "object", "module"]);
 export const FUNCTION_KINDS = new Set(["function", "method"]);
 export const HOLDER_KINDS = new Set(["field", "variable", "constant"]);
@@ -68,6 +69,7 @@ export class Evaluator {
         this.depth = 0;
         this.cycle = Infinity;
         this.partial = [];
+        this.waiting = [];
         this.expanding = new Set();
         this.members = new Map();
         this.wholes = new Map();
@@ -78,20 +80,8 @@ export class Evaluator {
         this.choice = new Overloads(this);
     }
 
-    /** The value of a use, or null when it is unknown or too deep to follow. */
-    valueOf(file, term) {
-        try { return this.evaluate(file, term); }
-        catch (error) {
-            if (error !== TOO_DEEP) throw error;
-            this.depth = 0;
-            this.cycle = Infinity;
-            this.forget(0);
-            return null;
-        }
-    }
-
     /**
-     * Each term is worked out once. A term that depends on itself is what it is without that: `x = x.next || first`. For the
+     * The value of a term, or null when it is unknown. Each term is worked out once. A term that depends on itself is what it is without that: `x = x.next || first`. For the
      * others on such a circle a part is missing until the first one is known, so they are worked out again when asked for.
      */
     evaluate(file, term) {
@@ -101,7 +91,7 @@ export class Evaluator {
             this.cycle = Math.min(this.cycle, file.depths[term]);
             return known === ACTIVE ? null : known;
         }
-        if (this.depth >= MAX_DEPTH) throw TOO_DEEP;
+        if (this.depth >= MAX_DEPTH) throw new TooDeep(file, term);
         file.values[term] = ACTIVE;
         file.depths[term] = this.depth++;
         const around = this.cycle; // A circle that an earlier part of the same term is on says nothing about this part.
@@ -111,7 +101,8 @@ export class Evaluator {
         try { value = this.read(file, file.terms[term]) ?? null; }
         catch (error) {
             file.values[term] = undefined;
-            throw error;
+            if (--this.depth > 0 || !(error instanceof TooDeep)) throw error;
+            return this.inSteps(file, term, error);
         }
         if (this.cycle >= --this.depth) {
             this.cycle = Infinity;
@@ -121,6 +112,20 @@ export class Evaluator {
         file.depths[term] = this.cycle; // Whoever reads a value with a missing part is on that circle too.
         this.cycle = Math.min(this.cycle, around);
         return value;
+    }
+
+    /** Works out a term after the one that was too deep inside it, as in a chain of a hundred calls. */
+    inSteps(file, term, deep) {
+        this.cycle = Infinity;
+        this.forget(0);
+        if (this.waiting.some((one) => one.file === file && one.term === term)) { // The deep one needs this one too.
+            file.depths[term] = Infinity;
+            return file.values[term] = null;
+        }
+        this.waiting.push({ file, term });
+        this.evaluate(deep.file, deep.term);
+        this.waiting.pop();
+        return this.evaluate(file, term);
     }
 
     forget(start) { for (const [file, term] of this.partial.splice(start)) file.values[term] = undefined; }
