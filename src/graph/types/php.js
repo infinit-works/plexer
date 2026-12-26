@@ -74,11 +74,20 @@ function variable(node, t, scope = node.scope) {
     return binding?.scope === home ? t.bound(binding) : null;
 }
 
+/** Gives a variable a value. One that a closure takes by reference, as with `use (&$found)`, can have it outside of the closure too. */
+function setVariable(name, value, declare, after) {
+    declare.variable(name, value, { after });
+    for (let { scope } = declare; scope.references?.has(name.text); scope = scope.parent) {
+        const before = scope.parent.names.get(name.text)?.findLast((one) => !one.isNarrowed);
+        scope.parent.bind(name.text, { start: name.startIndex, scope: scope.parent, value: (t) => t.any([before && t.bound(before), value(t)]) });
+    }
+}
+
 /** Gives what is on the left of `=`, or after `as` in a loop, its part of the value. */
 function bind(target, value, declare, after) {
     const [first] = target.namedChildren;
     switch (target.type) {
-        case "variable_name": declare.variable(target, value, { after }); break;
+        case "variable_name": setVariable(target, value, declare, after); break;
         case "by_ref": bind(first, value, declare, after); break;
         case "member_access_expression": if (first.text === "$this") declare.field(`$${field(target, "name").text}`, value); break;
         case "scoped_property_access_expression": if (/^(?:self|static)$/.test(first.text)) declare.field(field(target, "name").text, value); break;
@@ -242,6 +251,7 @@ export const php = {
             for (const one of node.namedChildren) {
                 const name = one.type === "by_ref" ? one.namedChildren[0] : one;
                 declare.variable(name, (t) => variable(name, t, scope.parent));
+                if (name !== one) (scope.references ??= new Set()).add(name.text);
             }
         },
         assignment_expression: assign, reference_assignment_expression: assign,

@@ -455,3 +455,27 @@ class Desk {
         $till(new Part())->write(1);    // -> Part, Sink.write, Till.__invoke
     }
 }
+-- src/Shop/Watch.php --
+<?php
+namespace App\Shop;
+
+class Watch extends \PHPUnit\Framework\TestCase {
+    public function closures(callable $run): void {
+        $seen = null;
+        $sink = new Sink();    // -> Sink
+        $kept = new Sink();    // -> Sink
+        $all = [];
+        $run(function (Part $part) use (&$seen, &$all, &$sink, $kept) {    // -> Part
+            $seen = $part;
+            $seen->go();    // -> Part.go
+            $all[] = $part;
+            $sink = $kept = $part;
+        });
+        $seen->go();    // -> Part.go
+        $all[0]->go();    // -> Part.go
+        $sink->go();    // -> Part.go
+        $sink->write(1);    // -> Sink.write
+        $kept->write(1);    // -> Sink.write
+        $kept->go();
+    }
+}
