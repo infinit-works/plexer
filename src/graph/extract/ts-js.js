@@ -1,568 +1,341 @@
-/**
- * TypeScript / JavaScript / TSX / JSX depth-tier extraction module.
- */
+/** The definitions, imports and exports of TypeScript and JavaScript files, with and without JSX. */
 import { withSite } from "./core.js";
-import { MAX_AST_DEPTH, pushSyntheticNode } from "./lang-helpers.js";
+import { bodyStartOrEnd, findChild, pushSyntheticNode } from "./lang-helpers.js";
 import { tsDefaultExported } from "./visibility.js";
 import { contentHash } from "../../util/id.js";
+import { field, named } from "../types/nodes.js";
 
-const FN_VALUE_TYPES = new Set(["arrow_function", "function", "function_expression", "generator_function"]);
-const TS_KINDS = {
-    class_declaration: "class",
-    abstract_class_declaration: "class",
-    function_declaration: "function",
-    generator_function_declaration: "function",
-    function_signature: "function",
-    method_definition: "method",
-    method_signature: "method",
-    abstract_method_signature: "method",
-    interface_declaration: "interface",
-    type_alias_declaration: "type",
-    enum_declaration: "enum",
-    internal_module: "module",
-    module_declaration: "module",
+const FUNCTION_VALUES = new Set(["arrow_function", "function", "function_expression", "generator_function"]);
+const CLASSES = new Set(["class", "class_declaration", "abstract_class_declaration"]);
+const FUNCTIONS = new Set([...FUNCTION_VALUES, "function_declaration", "generator_function_declaration"]);
+const KINDS = {
+    class_declaration: "class", abstract_class_declaration: "class",
+    function_declaration: "function", generator_function_declaration: "function", function_signature: "function",
+    method_definition: "method", method_signature: "method", abstract_method_signature: "method",
+    interface_declaration: "interface", type_alias_declaration: "type", enum_declaration: "enum",
+    internal_module: "module", module_declaration: "module",
 };
-const TS_CALL_TYPES = new Set(["call_expression", "new_expression"]);
-const TS_TYPE_KINDS = new Set(["class", "interface", "struct"]);
+const NAME = /^[A-Za-z_$][\w$]*$/;
+const MODULE_EXPORTS = "module.exports";
 
-const TS_MODULE_EXPORT_RHS_TYPES = new Set([...FN_VALUE_TYPES, "class", "class_declaration", "function_declaration", "generator_function_declaration"]);
+const hasToken = (node, type) => node.children.some((child) => !child.isNamed && child.type === type);
+const stringIn = (node) => (node?.type === "string" ? findChild(node, "string_fragment")?.text ?? node.text.slice(1, -1) : null);
+const isRelative = (path) => /^\.\.?\//.test(path ?? "");
+const argumentsOf = (call) => named(field(call, "arguments"));
+const kindOfValue = (name) => (/^[A-Z][A-Z0-9_]*$/.test(name) ? "constant" : "variable");
+const headerBefore = (value, node) => field(value, "body")?.startIndex ?? node.endIndex;
 
-const readStringText = (node) =>
-    node?.type === "string"
-        ? (node.namedChildren.find((c) => c.type === "string_fragment")?.text ?? node.text.replace(/^['"]|['"]$/g, ""))
-        : null;
+/** The text of what is called without spaces, when it is as short as `import.meta.resolve`. */
+const calleeOf = (call) => { const callee = field(call, "function"); return callee && callee.endIndex - callee.startIndex < 40 ? callee.text.replace(/\s+/g, "") : ""; };
 
-const pushFileEdge = (edges, ctx, relation, fields, siteNode) =>
-    edges.push(withSite({ source: ctx.rel, relation, ...fields, file: ctx.rel }, siteNode));
+const specifierOf = (node) => stringIn(findChild(findChild(node, "import_require_clause") ?? node, "string"));
 
-function pushImportedReexport(edges, ctx, imp, exportedName, localText, siteNode, extraTypeOnly = false) {
-    if (!imp?.specifier) return;
-    pushFileEdge(edges, ctx, "reexports", {
-        specifier: imp.specifier,
-        exportedName,
-        localName: imp.isDefault ? localText : imp.name,
-        ...(imp.isDefault ? { isDefault: true } : {}),
-        ...(imp.typeOnly || extraTypeOnly ? { typeOnly: true } : {}),
-    }, siteNode);
+const pushFileEdge = (edges, ctx, relation, fields, site) => edges.push(withSite({ source: ctx.rel, relation, ...fields, file: ctx.rel }, site));
+
+/** `import type …` and `export type …`, also `export type * from "./x"`, which the grammar does not know. */
+const isTypeStatement = (node) => /^\w+\s+type\b/.test(node.text);
+const isTypeOnlySpecifier = (specifier) => hasToken(specifier, "type");
+
+function isTypeOnlyImport(node) {
+    const clause = findChild(node, "import_clause"), specifiers = named(findChild(clause, "named_imports"));
+    return isTypeStatement(node) || (specifiers.length > 0 && !findChild(clause, "identifier", "namespace_import") && specifiers.every(isTypeOnlySpecifier));
 }
 
-function collectPendingExports(root, pendingExported, pendingDefault) {
-    const count = root.namedChildCount ?? 0;
-    for (let i = 0; i < count; i++) {
-        const stmt = root.namedChild(i);
-        if (!stmt) continue;
-        if (stmt.type === "export_statement") {
-            const spec = tsImportSpecifier(stmt);
-            if (spec) continue;
-            const exportClause = stmt.namedChildren.find((c) => c.type === "export_clause");
-            if (exportClause) {
-                for (const s of exportClause.namedChildren) {
-                    if (s.type !== "export_specifier") continue;
-                    const orig = s.childForFieldName("name")?.text;
-                    const alias = s.childForFieldName("alias")?.text;
-                    if (!orig) continue;
-                    if (alias === "default") pendingDefault.add(orig);
-                    else pendingExported.add(orig);
-                }
-            } else if (stmt.children.some((c) => c.type === "default")) {
-                const val = stmt.childForFieldName("value");
-                if (val?.type === "identifier") pendingDefault.add(val.text);
-            }
-        } else if (stmt.type === "expression_statement") {
-            const expr = stmt.namedChild(0);
-            if (expr?.type !== "assignment_expression") continue;
-            const left = expr.childForFieldName("left"), right = expr.childForFieldName("right");
-            if (left?.type !== "member_expression" || left.text !== "module.exports" || !right) continue;
-            if (right.type === "identifier") pendingDefault.add(right.text);
-            else if (right.type === "object") {
-                for (const p of right.namedChildren) {
-                    const localId = p.type === "shorthand_property_identifier" ? p.text : (p.type === "pair" && p.childForFieldName("value")?.type === "identifier" ? p.childForFieldName("value").text : null);
-                    if (localId) pendingExported.add(localId);
-                }
-            }
+// ── Modules that are loaded in an expression ─────────────────────────────────
+
+/** `"./a.js"` in `new URL("./a.js", import.meta.url)`, also with `.href`. */
+function urlArgument(node) {
+    const url = node?.type === "member_expression" && field(node, "property").text === "href" ? field(node, "object") : node;
+    const [path, base] = url?.type === "new_expression" && field(url, "constructor").text === "URL" ? argumentsOf(url) : [];
+    return base?.text.replace(/\s+/g, "") === "import.meta.url" ? path : null;
+}
+
+function relativeUrl(node) {
+    const site = urlArgument(node), specifier = stringIn(site);
+    return isRelative(specifier) ? { specifier, site } : null;
+}
+
+/** The folder and the extension in `./pages/${name}.js` or `"./pages/" + name`. */
+function prefixOf(node) {
+    const isTemplate = node?.type === "template_string", raw = isTemplate ? node.text.slice(1, -1) : node?.text;
+    const start = isTemplate ? /^([^$]|\$(?!\{))*(?=\$\{)/.exec(raw)?.[0].trim() : node?.type === "binary_expression" && field(node, "operator").text === "+" ? stringIn(field(node, "left")) : null;
+    const [folder] = /^(?:\.\.?)?\/(?:.*\/)?/.exec(start ?? "") ?? [];
+    if (!folder || /^(?:\.\.?)?\/$/.test(folder)) return null;
+    return { prefixDir: folder, suffix: isTemplate ? /\}[^}]*?(\.[a-z0-9]{1,6})\s*$/i.exec(raw)?.[1] : undefined, rawRef: raw };
+}
+
+const LOADERS = new Map([["require", "require"], ["import", "dynamic_import"], ["require.resolve", "require_resolve"], ["import.meta.resolve", "require_resolve"]]);
+
+/** The module that a call such as `require("./a")` or `import(`./pages/${name}.js`)` loads, or the folder it is in. */
+function loadedBy(call) {
+    const kind = LOADERS.get(calleeOf(call));
+    if (!kind) return null;
+    const [first] = argumentsOf(call), url = kind === "dynamic_import" ? urlArgument(first) : null, site = url ?? first, specifier = stringIn(site);
+    const refKind = url ? `${kind}_url` : kind, prefix = specifier === null ? prefixOf(site) : null;
+    if (specifier && (!url || isRelative(specifier))) return { specifier, refKind, site };
+    return prefix ? { ...prefix, refKind: `${refKind}_prefix`, site } : null;
+}
+
+const unwrapAwait = (node) => (node?.type === "await_expression" ? node.namedChildren[0] : node);
+const requiredBy = (value) => (unwrapAwait(value)?.type === "call_expression" ? loadedBy(unwrapAwait(value))?.specifier : undefined);
+
+// ── Imported and exported names ──────────────────────────────────────────────
+
+function collectImportClause(node, specifier, out) {
+    const clause = findChild(node, "import_clause"), typeOnly = isTypeStatement(node), flag = typeOnly ? { typeOnly } : {};
+    const own = findChild(clause, "identifier")?.text, all = findChild(findChild(clause, "namespace_import"), "identifier")?.text;
+    if (own) out.set(own, { name: "default", local: own, specifier, isDefault: true, ...flag });
+    if (all) out.set(all, { local: all, specifier, isNamespace: true, ...flag });
+    for (const one of named(findChild(clause, "named_imports"))) {
+        const name = field(one, "name")?.text;
+        if (name) out.set(field(one, "alias")?.text ?? name, { name, specifier, ...(typeOnly || isTypeOnlySpecifier(one) ? { typeOnly: true } : {}) });
+    }
+}
+
+/** `const { a, b: c } = require("./x")` */
+function collectRequired(node, out) {
+    const value = field(node, "value"), member = value?.type === "member_expression" ? field(value, "property").text : null;
+    const specifier = requiredBy(member ? field(value, "object") : value), target = field(node, "name");
+    if (!specifier) return;
+    if (target.type === "identifier") {
+        const local = target.text, isDefault = !member || member === "default";
+        out.set(local, isDefault ? { name: "default", local, specifier, isDefault } : { name: member, local, specifier });
+    } else if (target.type === "object_pattern" && !member) {
+        for (const one of target.namedChildren) {
+            const [local] = identifiersIn(one), name = field(one, "key")?.text ?? local?.text;
+            if (local) out.set(local.text, { name, specifier });
         }
     }
 }
 
-function collectTsExtras(root) {
-    const pendingExportedNames = new Set(), pendingDefaultExportNames = new Set();
-    collectPendingExports(root, pendingExportedNames, pendingDefaultExportNames);
-    return { pendingExportedNames, pendingDefaultExportNames };
-}
-
-function isTsStatementTypeKeyword(node, keyword) {
-    const trimmed = node.text.trim();
-    if ((keyword === "import" ? /^import\s+type\b/ : /^export\s+type\b/).test(trimmed)) return true;
-    return trimmed.includes("type") && Boolean(node.children?.some((c) => !c.isNamed && c.type === "type"));
-}
-
-function isTsTypeSpecifier(spec) {
-    const trimmed = spec.text.trim();
-    if (!trimmed.includes("type")) return false;
-    return /^type\s+(?!as\b)/.test(trimmed) || Boolean(spec.children?.some((c) => !c.isNamed && c.type === "type"));
-}
-
-function isTsTypeOnlyImport(node) {
-    if (isTsStatementTypeKeyword(node, "import")) return true;
-    const clause = node.namedChildren.find((c) => c.type === "import_clause");
-    if (!clause || clause.namedChildren.some((c) => c.type === "identifier" || c.type === "namespace_import")) return false;
-    const specs = clause.namedChildren.find((c) => c.type === "named_imports")?.namedChildren.filter((c) => c.type === "import_specifier") ?? [];
-    return specs.length > 0 && specs.every(isTsTypeSpecifier);
-}
-
-const tsImportSpecifier = (node) => readStringText(
-    node.type === "import_alias"
-        ? node.namedChildren.find((c) => c.type === "import_require_clause")?.namedChildren.find((c) => c.type === "string")
-        : node.namedChildren.find((c) => c.type === "string"),
-);
-
-function unwrapMetaUrlFirstArg(expr) {
-    let target = expr?.type === "member_expression" && expr.childForFieldName("property")?.text === "href"
-        ? expr.childForFieldName("object") : expr;
-    if (target?.type !== "new_expression") return null;
-    const ctor = target.childForFieldName("constructor");
-    if (ctor?.type !== "identifier" || ctor.text !== "URL") return null;
-    const args = target.childForFieldName("arguments")?.namedChildren ?? [];
-    return args.length >= 2 && (args[1]?.text?.replace(/\s+/g, "") ?? "") === "import.meta.url" ? args[0] : null;
-}
-
-function extractMetaUrlSpecifier(expr) {
-    const first = unwrapMetaUrlFirstArg(expr);
-    const rawSpec = readStringText(first);
-    return rawSpec && (rawSpec.startsWith("./") || rawSpec.startsWith("../")) ? { spec: rawSpec, siteNode: first } : null;
-}
-
-function extractTemplatePrefixInfo(argNode) {
-    if (!argNode) return null;
-    const extractDir = (head) => {
-        if (!head || (!head.startsWith("./") && !head.startsWith("../") && !head.startsWith("/"))) return null;
-        const slashIdx = head.lastIndexOf("/");
-        const dir = slashIdx >= 0 ? head.slice(0, slashIdx + 1) : null;
-        return dir && dir !== "./" && dir !== "../" && dir !== "/" ? dir : null;
-    };
-    if (argNode.type === "template_string") {
-        const raw = argNode.text.slice(1, -1);
-        const subIdx = raw.indexOf("${");
-        const prefixDir = subIdx > 0 ? extractDir(raw.slice(0, subIdx).trim()) : null;
-        if (!prefixDir) return null;
-        const lastClose = raw.lastIndexOf("}");
-        return { prefixDir, suffix: /(\.[a-z0-9]{1,6})$/i.exec(lastClose >= 0 ? raw.slice(lastClose + 1).trim() : "")?.[1], rawRef: raw };
-    }
-    if (argNode.type === "binary_expression" && argNode.childForFieldName("operator")?.text === "+") {
-        const prefixDir = extractDir(readStringText(argNode.childForFieldName("left")));
-        return prefixDir ? { prefixDir, rawRef: argNode.text } : null;
-    }
-    return null;
-}
-
-function tsCallDynamicImportInfo(node) {
-    if (!node) return null;
-    const fn = node.childForFieldName("function");
-    if (!fn) return null;
-    const isRequire = fn.type === "identifier" && fn.text === "require";
-    const isDynamicImport = fn.type === "import" || fn.text === "import";
-    const fnText = fn.type === "member_expression" ? fn.text.replace(/\s+/g, "") : "";
-    const isResolveCall = fnText === "require.resolve" || fnText === "import.meta.resolve";
-    if (!isRequire && !isDynamicImport && !isResolveCall) return null;
-    const firstArg = node.childForFieldName("arguments")?.namedChildren[0];
-    const strSpec = readStringText(firstArg);
-    if (strSpec) {
-        return { specifier: strSpec, isRequire, isDynamicImport, isResolveCall, refKind: isResolveCall ? "require_resolve" : isDynamicImport ? "dynamic_import" : "require", siteNode: firstArg ?? node };
-    }
-    if (isDynamicImport) {
-        const metaUrl = extractMetaUrlSpecifier(firstArg);
-        if (metaUrl) return { specifier: metaUrl.spec, isRequire: false, isDynamicImport: true, isResolveCall: false, refKind: "dynamic_import_url", siteNode: metaUrl.siteNode ?? firstArg ?? node };
-        const metaFirst = unwrapMetaUrlFirstArg(firstArg);
-        const metaTpl = metaFirst ? extractTemplatePrefixInfo(metaFirst) : null;
-        if (metaTpl) return { ...metaTpl, isRequire: false, isDynamicImport: true, isResolveCall: false, refKind: "dynamic_import_url_prefix", siteNode: metaFirst ?? firstArg ?? node };
-    }
-    const tpl = extractTemplatePrefixInfo(firstArg);
-    return tpl ? { ...tpl, isRequire, isDynamicImport, isResolveCall, refKind: isResolveCall ? "require_resolve_prefix" : isDynamicImport ? "dynamic_import_prefix" : "require_prefix", siteNode: firstArg ?? node } : null;
-}
-
-const unwrapCallExpression = (node) =>
-    node?.type === "call_expression" ? node : (node?.type === "await_expression" && node.namedChildren[0]?.type === "call_expression" ? node.namedChildren[0] : null);
-
-function collectTsImportBindings(node, specifier, out, stmtTypeOnly = false) {
-    const typeFlag = stmtTypeOnly ? { typeOnly: true } : {};
-    if (node.type === "import_clause") {
-        const defId = node.namedChildren.find((c) => c.type === "identifier");
-        if (defId) out.set(defId.text, { name: "default", local: defId.text, specifier, isDefault: true, ...typeFlag });
-        const nsId = node.namedChildren.find((c) => c.type === "namespace_import")?.namedChildren.find((c) => c.type === "identifier");
-        if (nsId) out.set(nsId.text, { local: nsId.text, specifier, isNamespace: true, ...typeFlag });
-    }
-    if (node.type === "import_specifier") {
-        const name = node.childForFieldName("name")?.text;
-        const local = node.childForFieldName("alias")?.text ?? name;
-        if (name && local) out.set(local, { name, specifier, ...(stmtTypeOnly || isTsTypeSpecifier(node) ? { typeOnly: true } : {}) });
-        return;
-    }
-    for (const child of node.namedChildren) collectTsImportBindings(child, specifier, out, stmtTypeOnly);
-}
-
-const TS_FN_SCOPE_BOUNDARIES = new Set([...FN_VALUE_TYPES, "function_declaration", "generator_function_declaration", "method_definition", "class_declaration", "abstract_class_declaration", "class"]);
-
-function collectTsImportedSymbols(root, _lang, source = "") {
-    const out = new Map();
-    const mayHaveRequire = !source || /\brequire\s*\(/.test(source) || /\bimport\s*\(/.test(source);
-    const visit = (node, depth, inFnScope) => {
-        if (!node || depth > MAX_AST_DEPTH || node.namedChildCount === 0) return;
-        const t = node.type;
-        if (t === "import_statement") {
-            const spec = tsImportSpecifier(node);
-            if (spec) collectTsImportBindings(node, spec, out, isTsStatementTypeKeyword(node, "import"));
-            return;
+function collectImportedSymbols(root) {
+    const out = new Map(), pending = [root];
+    while (pending.length) {
+        const node = pending.pop(), specifier = /^import_(?:statement|alias)$/.test(node.type) ? specifierOf(node) : null;
+        if (node.type === "import_statement") {
+            const local = findChild(findChild(node, "import_require_clause"), "identifier")?.text;
+            if (local) out.set(local, { name: "default", local, specifier, isDefault: true });
+            else if (specifier) collectImportClause(node, specifier, out);
+        } else if (node.type === "import_alias") {
+            const local = findChild(node, "identifier")?.text;
+            if (local && specifier) out.set(local, { name: "default", local, specifier, isDefault: true });
+        } else {
+            if (node.type === "variable_declarator") collectRequired(node, out);
+            if (!FUNCTIONS.has(node.type) && !CLASSES.has(node.type) && node.type !== "method_definition") pending.push(...node.namedChildren.toReversed());
         }
-        if (t === "import_alias") {
-            const alias = node.namedChildren[0]?.type === "identifier" ? node.namedChildren[0].text : null;
-            const spec = tsImportSpecifier(node);
-            if (alias && spec) out.set(alias, { name: "default", local: alias, specifier: spec, isDefault: true });
-            return;
-        }
-        if (t === "variable_declarator" && mayHaveRequire && !inFnScope) {
-            let value = node.childForFieldName("value");
-            let memberProp = null;
-            if (value?.type === "member_expression") { memberProp = value.childForFieldName("property")?.text ?? null; value = value.childForFieldName("object"); }
-            const spec = tsCallDynamicImportInfo(unwrapCallExpression(value))?.specifier;
-            const nameNode = spec ? node.childForFieldName("name") : null;
-            if (nameNode?.type === "identifier") {
-                if (!memberProp || memberProp === "default") out.set(nameNode.text, { name: "default", local: nameNode.text, specifier: spec, isDefault: true });
-                else out.set(nameNode.text, { name: memberProp, local: nameNode.text, specifier: spec });
-            } else if (nameNode?.type === "object_pattern" && !memberProp) {
-                for (const prop of nameNode.namedChildren) {
-                    if (prop.type === "shorthand_property_identifier_pattern" || prop.type === "shorthand_property_identifier") out.set(prop.text, { name: prop.text, specifier: spec });
-                    else if (prop.type === "object_assignment_pattern") {
-                        const left = prop.childForFieldName("left")?.text;
-                        if (left) out.set(left, { name: left, specifier: spec });
-                    } else if (prop.type === "pair_pattern") {
-                        const key = prop.childForFieldName("key")?.text;
-                        const val = prop.childForFieldName("value");
-                        const local = (val?.type === "identifier" ? val.text : val?.childForFieldName("left")?.text) ?? key;
-                        if (key && local) out.set(local, { name: key, specifier: spec });
-                    }
-                }
-            }
-        }
-        if (!mayHaveRequire && depth >= 1 && t !== "ambient_declaration" && t !== "module" && t !== "internal_module" && t !== "statement_block") return;
-        const nextInFn = inFnScope || TS_FN_SCOPE_BOUNDARIES.has(t);
-        if (nextInFn && !mayHaveRequire) return;
-        const count = node.namedChildCount ?? 0;
-        for (let i = 0; i < count; i++) visit(node.namedChild(i), depth + 1, nextInFn);
-    };
-    visit(root, 0, false);
-    return out;
-}
-
-function unwrapTsReactHocFn(value) {
-    if (!value) return null;
-    if (FN_VALUE_TYPES.has(value.type)) return value;
-    if (value.type !== "call_expression") return null;
-    const fn = value.childForFieldName("function");
-    const fnName = fn?.type === "identifier" ? fn.text : fn?.type === "member_expression" ? fn.childForFieldName("property")?.text : null;
-    if (fnName !== "memo" && fnName !== "forwardRef") return null;
-    const firstArg = value.childForFieldName("arguments")?.namedChildren[0];
-    return firstArg && FN_VALUE_TYPES.has(firstArg.type) ? firstArg : unwrapTsReactHocFn(firstArg);
-}
-
-function collectDestructuredPatternIdents(pat, out = []) {
-    if (!pat) return out;
-    if (pat.type === "identifier" || pat.type === "shorthand_property_identifier_pattern") { out.push(pat); return out; }
-    if (pat.type === "assignment_pattern" || pat.type === "object_assignment_pattern") return collectDestructuredPatternIdents(pat.childForFieldName("left") ?? pat.namedChild(0), out);
-    if (pat.type === "pair_pattern") return collectDestructuredPatternIdents(pat.childForFieldName("value"), out);
-    if (pat.type === "object_pattern" || pat.type === "array_pattern" || pat.type === "rest_pattern") {
-        for (let i = 0; i < (pat.namedChildCount ?? 0); i++) collectDestructuredPatternIdents(pat.namedChild(i), out);
     }
     return out;
 }
 
-function describeTsVariableDeclarator(node, ctx) {
-    const value = node.childForFieldName("value");
-    const nameNode = node.childForFieldName("name");
-    if (nameNode?.type !== "identifier") return null;
-    const name = nameNode.text;
-    const fnVal = unwrapTsReactHocFn(value);
-    if (fnVal) return { name, kind: "function", headerEnd: fnVal.childForFieldName("body")?.startIndex ?? node.endIndex, hashNode: node };
-    const reqCall = value ? unwrapCallExpression(value) : null;
-    const isReq = Boolean(reqCall && tsCallDynamicImportInfo(reqCall)?.specifier);
-    const isDirectExport = node.parent?.parent?.type === "export_statement" && !isReq;
-    const isPendingExport = !isReq && ctx?.enclosingKind === null && (ctx?.pendingExportedNames?.has(name) || ctx?.pendingDefaultExportNames?.has(name));
-    if (isDirectExport || isPendingExport) {
-        return {
-            name,
-            kind: /^[A-Z][A-Z0-9_]*$/.test(name) ? "constant" : "variable",
-            headerEnd: value ? value.startIndex : node.endIndex,
-            hashNode: node,
-            exported: true,
-            ...(ctx?.pendingDefaultExportNames?.has(name) ? { isDefaultExport: true } : {}),
-        };
+/** The names that a statement exports without defining them: `export { a as b }`, `export default a`, `module.exports = { a }`. */
+function* exportsOf(node) {
+    if (node.type === "export_statement" && !specifierOf(node)) {
+        const value = field(node, "value");
+        for (const one of named(findChild(node, "export_clause"))) {
+            const name = field(one, "name")?.text;
+            if (name) yield { name, as: field(one, "alias")?.text ?? name, site: one, isTypeOnly: isTypeStatement(node) || isTypeOnlySpecifier(one) };
+        }
+        if (value?.type === "identifier") yield { name: value.text, as: "default", site: node, isTypeOnly: isTypeStatement(node) };
+    } else if (node.type === "assignment_expression" && field(node, "left").text === MODULE_EXPORTS) {
+        const value = field(node, "right");
+        if (value.type === "identifier") yield { name: value.text, as: "default", site: node };
+        for (const one of value.type === "object" ? value.namedChildren : []) {
+            if (one.type === "shorthand_property_identifier") yield { name: one.text, as: one.text, site: one };
+            else if (field(one, "value")?.type === "identifier") yield { name: field(one, "value").text, as: field(one, "key").text.replace(/^['"]|['"]$/g, ""), site: one };
+        }
     }
-    return null;
 }
 
-function describeTsPublicField(node, ctx) {
-    const name = node.childForFieldName("name")?.text;
-    const value = node.childForFieldName("value");
+const noteExport = (ctx, { name, as }) => (as === "default" ? ctx.defaultExportNames : ctx.exportedNames).add(name);
+
+// ── Definitions ──────────────────────────────────────────────────────────────
+
+/** The function in `() => …`, `memo(() => …)` or `forwardRef(…)`. */
+function functionIn(value) {
+    if (!value || FUNCTION_VALUES.has(value.type)) return value;
+    const callee = value.type === "call_expression" ? field(value, "function") : null;
+    return /^(?:memo|forwardRef)$/.test((field(callee, "property") ?? callee)?.text) ? functionIn(argumentsOf(value)[0]) : null;
+}
+
+/** The names that a pattern such as `{ a, b: [c], ...d }` declares. */
+function identifiersIn(pattern) {
+    switch (pattern?.type) {
+        case "identifier": case "shorthand_property_identifier_pattern": return [pattern];
+        case "assignment_pattern": case "object_assignment_pattern": return identifiersIn(field(pattern, "left"));
+        case "pair_pattern": return identifiersIn(field(pattern, "value"));
+        case "object_pattern": case "array_pattern": case "rest_pattern": return pattern.namedChildren.flatMap(identifiersIn);
+        default: return [];
+    }
+}
+
+const isExportedVariable = (node) => node.parent.parent?.type === "export_statement" && !requiredBy(field(node, "value"));
+
+function describeVariable(node, ctx) {
+    const target = field(node, "name"), value = field(node, "value"), name = target.text, run = functionIn(value);
+    if (target.type !== "identifier") return null;
+    if (run) return { name, kind: "function", headerEnd: headerBefore(run, node), hashNode: node };
+    const isNamed = ctx.enclosingKind === null && !requiredBy(value) && (ctx.exportedNames.has(name) || ctx.defaultExportNames.has(name));
+    return isNamed || isExportedVariable(node) ? { name, kind: kindOfValue(name), headerEnd: value?.startIndex ?? node.endIndex, hashNode: node, exported: true } : null;
+}
+
+function describeField(node, ctx) {
+    const name = field(node, "name")?.text, value = field(node, "value"), owner = ctx.enclosingClass;
     if (!name) return null;
-    if (value && FN_VALUE_TYPES.has(value.type)) return { name, kind: "method", headerEnd: value.childForFieldName("body")?.startIndex ?? node.endIndex, hashNode: node };
-    return ctx.enclosingClass && (value || node.childForFieldName("type"))
-        ? { name, kind: "field", headerEnd: value ? value.startIndex : node.endIndex, hashNode: node, owner: ctx.enclosingClass } : null;
+    if (FUNCTION_VALUES.has(value?.type)) return { name, kind: "method", headerEnd: headerBefore(value, node), hashNode: node };
+    return owner && (value || field(node, "type")) ? { name, kind: "field", headerEnd: value?.startIndex ?? node.endIndex, hashNode: node, owner } : null;
 }
 
-function describeTsAssignment(node, ctx) {
-    const left = node.childForFieldName("left");
-    const right = node.childForFieldName("right");
-    if (left?.type !== "member_expression" || !right) return null;
-    if (left.text === "module.exports") {
-        if (!TS_MODULE_EXPORT_RHS_TYPES.has(right.type)) return null;
-        return { name: right.childForFieldName("name")?.text || "default", kind: (right.type === "class" || right.type === "class_declaration") ? "class" : "function", headerEnd: right.childForFieldName("body")?.startIndex ?? node.endIndex, hashNode: node, isDefaultExport: true };
+/** `module.exports = function () {}`, `exports.run = …`, `User.prototype.save = …` */
+function describeAssignment(node, ctx) {
+    const left = field(node, "left"), right = field(node, "right"), headerEnd = headerBefore(right, node);
+    if (left?.type !== "member_expression") return null;
+    if (left.text === MODULE_EXPORTS) {
+        const isClass = CLASSES.has(right.type);
+        return isClass || FUNCTIONS.has(right.type) ? { name: field(right, "name")?.text ?? "default", kind: isClass ? "class" : "function", headerEnd, hashNode: node, isDefaultExport: true } : null;
     }
-    const prop = left.childForFieldName("property")?.text;
-    if (!prop || prop === "exports" || !/^[A-Za-z_$][\w$]*$/.test(prop)) return null;
-    const objText = left.childForFieldName("object")?.text;
-    const isDirectExport = objText === "exports" || objText === "module.exports";
-    const allowedLocal = isDirectExport || objText === "this" || (ctx.scope.length === 1 && ctx.scope[0] === "default" && Boolean(objText && /^[A-Z][A-Za-z0-9_$]*$/.test(objText)))
-        || Boolean(objText?.startsWith("exports.") || objText?.startsWith("module.exports.") || objText?.endsWith(".prototype"));
-    if ((ctx.enclosingKind === "function" || ctx.enclosingKind === "method") && !allowedLocal) return null;
-    if (!FN_VALUE_TYPES.has(right.type)) {
-        return (isDirectExport && ctx.enclosingKind === null && right.type !== "call_expression")
-            ? { name: prop, kind: /^[A-Z][A-Z0-9_]*$/.test(prop) ? "constant" : "variable", headerEnd: right.startIndex, hashNode: node, exported: true } : null;
+    const name = field(left, "property").text, object = field(left, "object").text, isExport = object === "exports" || object === MODULE_EXPORTS;
+    if (name === "exports" || !NAME.test(name)) return null;
+    const isInDefault = ctx.scope.length === 1 && ctx.scope[0] === "default" && /^[A-Z][\w$]*$/.test(object);
+    if (/^(?:function|method)$/.test(ctx.enclosingKind) && !isExport && !isInDefault && !/^this$|^(?:module\.)?exports\.|\.prototype$/.test(object)) return null;
+    if (!FUNCTION_VALUES.has(right.type)) {
+        return isExport && ctx.enclosingKind === null && right.type !== "call_expression" ? { name, kind: kindOfValue(name), headerEnd: right.startIndex, hashNode: node, exported: true } : null;
     }
-    const rawOwner = objText && !isDirectExport && objText !== "this" ? objText.replace(/^(?:module\.)?exports\./, "").replace(/\.prototype$/, "") : undefined;
-    const owner = rawOwner && rawOwner !== "exports" && rawOwner !== "module" ? rawOwner : undefined;
-    return {
-        name: prop,
-        ...(owner && /^[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*$/.test(owner) ? { idName: `${owner}.${prop}`, owner, kind: "method" } : { kind: "function" }),
-        headerEnd: right.childForFieldName("body")?.startIndex ?? node.endIndex, hashNode: node,
-    };
+    const owner = isExport ? "" : object.replace(/^(?:module\.)?exports\.|\.prototype$/g, "");
+    return { name, ...(/^(?!(?:this|exports|module)$)[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*$/.test(owner) ? { idName: `${owner}.${name}`, owner, kind: "method" } : { kind: "function" }), headerEnd, hashNode: node };
 }
 
-function describeTsCommandCall(node, ctx) {
-    if (node.parent?.type !== "expression_statement" || ctx.scope.length !== 0) return null;
-    const outerFn = node.childForFieldName("function");
-    const outerProp = outerFn?.type === "member_expression" ? outerFn.childForFieldName("property")?.text : null;
-    const actionCb = (outerProp === "action" || outerProp === "handler") ? node.childForFieldName("arguments")?.namedChildren.find((c) => FN_VALUE_TYPES.has(c.type)) : null;
-    if (!actionCb) return null;
-    let cur = outerFn.childForFieldName("object");
-    while (cur?.type === "call_expression") {
-        const m = cur.childForFieldName("function");
-        if (m?.type === "member_expression" && m.childForFieldName("property")?.text === "command") {
-            const firstArg = cur.childForFieldName("arguments")?.namedChildren[0];
-            const cmdName = firstArg?.type === "string" ? /^([A-Za-z][\w-]*)/.exec(firstArg.text.replace(/^['"`]|['"`]$/g, "").trim())?.[1] : null;
-            if (cmdName) return { name: cmdName, idName: `Command.${cmdName}`, owner: "Command", kind: "method", headerEnd: actionCb.childForFieldName("body")?.startIndex ?? node.endIndex, hashNode: node };
-            break;
-        }
-        cur = m?.type === "member_expression" ? m.childForFieldName("object") : null;
-    }
-    return null;
+/** `program.command("sync <dir>").action(() => …)` */
+function describeCommand(node, ctx) {
+    const called = field(node, "function"), run = argumentsOf(node).find(({ type }) => FUNCTION_VALUES.has(type));
+    if (node.parent.type !== "expression_statement" || ctx.scope.length || !run || !/^(?:action|handler)$/.test(field(called, "property")?.text)) return null;
+    let call = field(called, "object");
+    while (call?.type === "call_expression" && field(field(call, "function"), "property")?.text !== "command") call = field(field(call, "function"), "object");
+    const name = call?.type === "call_expression" ? /^[A-Za-z][\w-]*/.exec(stringIn(argumentsOf(call)[0])?.trim() ?? "")?.[0] : null;
+    return name ? { name, idName: `Command.${name}`, owner: "Command", kind: "method", headerEnd: headerBefore(run, node), hashNode: node } : null;
 }
 
-function describeTs(node, ctx) {
-    const t = node.type;
-    if (node.parent?.type === "export_statement" && !node.childForFieldName("name") && node.parent.children.some((c) => c.type === "default") &&
-        (FN_VALUE_TYPES.has(t) || t === "function_declaration" || t === "generator_function_declaration" || t === "class" || t === "class_declaration" || t === "abstract_class_declaration")) {
-        return { name: "default", kind: (t === "class" || t === "class_declaration" || t === "abstract_class_declaration") ? "class" : "function", headerEnd: node.childForFieldName("body")?.startIndex ?? node.endIndex, hashNode: node };
+function describe(node, ctx) {
+    const { type, parent } = node, isClass = CLASSES.has(type), name = field(node, "name")?.text;
+    if (!name && (isClass || FUNCTIONS.has(type)) && parent.type === "export_statement" && hasToken(parent, "default")) {
+        return { name: "default", kind: isClass ? "class" : "function", headerEnd: bodyStartOrEnd(node), hashNode: node };
     }
-    if (t === "variable_declarator") return describeTsVariableDeclarator(node, ctx);
-    if (t === "public_field_definition") return describeTsPublicField(node, ctx);
-    if (t === "assignment_expression") return describeTsAssignment(node, ctx);
-    if (t === "call_expression" && ctx.adapters?.cli) {
-        const cmd = describeTsCommandCall(node, ctx);
-        if (cmd) return cmd;
-    }
-    if (t === "function_signature" && !(ctx.rel.endsWith(".d.ts") || node.parent?.type === "ambient_declaration" || ctx.enclosingKind === "module")) return null;
-    const mapped = TS_KINDS[t];
-    const name = mapped ? node.childForFieldName("name")?.text : null;
-    if (!name) return null;
-    const body = node.childForFieldName("body") ?? (t === "type_alias_declaration" ? node.childForFieldName("value") : null);
-    return { name, kind: mapped, headerEnd: body ? body.startIndex : node.endIndex, hashNode: node, declaration: /_signature$/.test(t) };
+    if (type === "variable_declarator") return describeVariable(node, ctx);
+    if (type === "public_field_definition") return describeField(node, ctx);
+    if (type === "assignment_expression") return describeAssignment(node, ctx);
+    if (type === "call_expression" && ctx.adapters?.cli) return describeCommand(node, ctx);
+    if (!KINDS[type] || !name) return null;
+    if (type === "function_signature" && !ctx.rel.endsWith(".d.ts") && parent.type !== "ambient_declaration" && ctx.enclosingKind !== "module") return null;
+    const body = field(node, "body") ?? (type === "type_alias_declaration" ? field(node, "value") : null);
+    return { name, kind: KINDS[type], headerEnd: body?.startIndex ?? node.endIndex, hashNode: node, declaration: type.endsWith("_signature") };
 }
 
-function emitTsExportEdges(node, ctx, edges) {
-    const isExportType = isTsStatementTypeKeyword(node, "export");
-    const spec = tsImportSpecifier(node);
-    const exportClause = node.namedChildren.find((c) => c.type === "export_clause");
-    const specifiers = exportClause ? exportClause.namedChildren.filter((c) => c.type === "export_specifier") : [];
-    if (spec) {
-        const importTypeOnly = isExportType || (specifiers.length > 0 && specifiers.every(isTsTypeSpecifier));
-        pushFileEdge(edges, ctx, "imports", { specifier: spec, ...(importTypeOnly ? { typeOnly: true } : {}) }, node);
-        if (exportClause) {
-            for (const s of specifiers) {
-                const orig = s.childForFieldName("name")?.text;
-                if (orig) pushFileEdge(edges, ctx, "reexports", { specifier: spec, exportedName: s.childForFieldName("alias")?.text || orig, localName: orig, ...(isExportType || isTsTypeSpecifier(s) ? { typeOnly: true } : {}) }, s);
-            }
-            return;
-        }
-        const nsExport = node.namedChildren.find((c) => c.type === "namespace_export");
-        if (!nsExport && !node.children.some((c) => c.type === "*")) return;
-        const nsName = nsExport ? (nsExport.namedChildren.find((c) => c.type === "identifier")?.text ?? nsExport.text.replace(/^\*\s+as\s+/, "").trim()) : null;
-        if (!nsExport || nsName) pushFileEdge(edges, ctx, "reexports", { specifier: spec, ...(nsName ? { exportedName: nsName } : {}), star: true, ...(isExportType ? { typeOnly: true } : {}) }, node);
-        return;
+// ── Links between files ──────────────────────────────────────────────────────
+
+/** `export { a } from "./x"`, `export * as x from "./x"` */
+function emitExportFrom(node, specifier, ctx, edges) {
+    const clause = findChild(node, "export_clause"), all = findChild(node, "namespace_export"), specifiers = named(clause), isTypeOnly = isTypeStatement(node);
+    pushFileEdge(edges, ctx, "imports", { specifier, ...(isTypeOnly || (specifiers.length && specifiers.every(isTypeOnlySpecifier)) ? { typeOnly: true } : {}) }, node);
+    for (const one of specifiers) {
+        const localName = field(one, "name")?.text;
+        if (localName) pushFileEdge(edges, ctx, "reexports", { specifier, exportedName: field(one, "alias")?.text ?? localName, localName, ...(isTypeOnly || isTypeOnlySpecifier(one) ? { typeOnly: true } : {}) }, one);
     }
-    if (exportClause) {
-        for (const s of specifiers) {
-            const orig = s.childForFieldName("name")?.text;
-            const alias = s.childForFieldName("alias")?.text;
-            const imp = orig ? ctx.importedSymbols.get(orig) : undefined;
-            if (imp) pushImportedReexport(edges, ctx, imp, alias || orig, orig, s, isExportType || isTsTypeSpecifier(s));
-            else if (orig && alias === "default") ctx.defaultExportNames.add(orig);
-            else if (orig) ctx.exportedNames.add(orig);
-        }
-        return;
-    }
-    if (node.children.some((c) => c.type === "default")) {
-        const val = node.childForFieldName("value");
-        if (val?.type === "identifier") {
-            ctx.defaultExportNames.add(val.text);
-            pushImportedReexport(edges, ctx, ctx.importedSymbols.get(val.text), "default", val.text, node, isExportType);
-        }
-    }
+    if (all || hasToken(node, "*")) pushFileEdge(edges, ctx, "reexports", { specifier, ...(all ? { exportedName: all.namedChildren[0].text } : {}), star: true, ...(isTypeOnly ? { typeOnly: true } : {}) }, node);
 }
 
-function emitTsSpecialStatementEdges(node, ctx, edges) {
-    if (node.type === "export_statement") { emitTsExportEdges(node, ctx, edges); return true; }
-    if (node.type === "assignment_expression" && ctx.enclosingKind === null) {
-        const left = node.childForFieldName("left");
-        const right = node.childForFieldName("right");
-        if (left?.type === "member_expression" && left.text === "module.exports") {
-            if (right?.type === "identifier") {
-                ctx.defaultExportNames.add(right.text);
-                pushImportedReexport(edges, ctx, ctx.importedSymbols.get(right.text), "default", right.text, node);
-            } else if (right?.type === "object") {
-                for (const p of right.namedChildren) {
-                    const expName = p.type === "shorthand_property_identifier" ? p.text : p.type === "pair" ? (p.childForFieldName("key")?.text?.replace(/^['"]|['"]$/g, "") ?? null) : null;
-                    const localId = p.type === "shorthand_property_identifier" ? p.text : (p.type === "pair" && p.childForFieldName("value")?.type === "identifier" ? p.childForFieldName("value").text : null);
-                    if (!localId) continue;
-                    ctx.exportedNames.add(localId);
-                    pushImportedReexport(edges, ctx, ctx.importedSymbols.get(localId), expName ?? localId, localId, p);
-                }
-            }
-        }
+function emitSpecialStatementEdges(node, ctx, edges) {
+    const isExport = node.type === "export_statement", specifier = isExport ? specifierOf(node) : null;
+    if (specifier) emitExportFrom(node, specifier, ctx, edges);
+    for (const one of isExport || ctx.enclosingKind === null ? exportsOf(node) : []) {
+        const imported = ctx.importedSymbols.get(one.name);
+        noteExport(ctx, one);
+        if (!imported) continue;
+        const localName = imported.isDefault ? one.name : imported.name, typeOnly = imported.typeOnly || one.isTypeOnly;
+        pushFileEdge(edges, ctx, "reexports", { specifier: imported.specifier, exportedName: one.as, localName, ...(imported.isDefault ? { isDefault: true } : {}), ...(typeOnly ? { typeOnly: true } : {}) }, one.site);
     }
-    return false;
+    return isExport;
 }
 
-function emitTsDynamicImportCall(node, ctx, edges) {
-    const info = tsCallDynamicImportInfo(node);
-    if (!info) return;
-    if (info.prefixDir) {
-        pushFileEdge(edges, ctx, "dynamic_load", { prefixDir: info.prefixDir, ...(info.suffix ? { suffix: info.suffix } : {}), rawRef: info.rawRef ?? info.prefixDir, refKind: info.refKind }, info.siteNode);
-        return;
-    }
-    if (!info.specifier) return;
-    const dynSpec = info.specifier;
-    pushFileEdge(edges, ctx, "imports", { specifier: dynSpec }, node);
-    if (info.isDynamicImport || info.isResolveCall) pushFileEdge(edges, ctx, "dynamic_load", { specifier: dynSpec, rawRef: dynSpec, refKind: info.refKind }, info.siteNode);
+function emitLoad(node, ctx, edges) {
+    const { site, specifier, refKind, ...prefix } = loadedBy(node) ?? {}, { parent } = node;
+    if (!refKind) return;
+    if (!specifier) { pushFileEdge(edges, ctx, "dynamic_load", { ...prefix, refKind }, site); return; }
+    pushFileEdge(edges, ctx, "imports", { specifier }, node);
+    if (refKind !== "require") pushFileEdge(edges, ctx, "dynamic_load", { specifier, rawRef: specifier, refKind }, site);
     if (ctx.enclosingKind !== null) return;
-    const p = node.parent;
-    if (p?.type === "call_expression" && p.childForFieldName("function")?.id === node.id) {
-        pushFileEdge(edges, ctx, "reexports", { specifier: dynSpec, star: true }, node);
-    } else if (p?.type === "assignment_expression" && p.childForFieldName("right")?.id === node.id) {
-        const left = p.childForFieldName("left");
-        const lt = left?.type === "member_expression" ? (left.text ?? "") : "";
-        const obj = left?.type === "member_expression" ? left.childForFieldName("object")?.text : null;
-        const prop = left?.type === "member_expression" ? left.childForFieldName("property")?.text : null;
-        if (prop && (obj === "exports" || lt === "module.exports" || lt.startsWith("module.exports."))) {
-            pushFileEdge(edges, ctx, "reexports", { specifier: dynSpec, ...(lt !== "module.exports" ? { exportedName: prop } : {}), star: true }, node);
-        }
+    if (parent.type === "call_expression" && field(parent, "function") === node) { pushFileEdge(edges, ctx, "reexports", { specifier, star: true }, node); return; }
+    const target = parent.type === "assignment_expression" && field(parent, "right") === node ? field(parent, "left").text : "";
+    if (target === MODULE_EXPORTS) pushFileEdge(edges, ctx, "reexports", { specifier, star: true }, node);
+    else if (/^exports\.[\w$]+$|^module\.exports\./.test(target)) pushFileEdge(edges, ctx, "reexports", { specifier, exportedName: target.slice(target.lastIndexOf(".") + 1), star: true }, node);
+}
+
+/** `import.meta.glob("./pages/*.js")`, `require.context("./pages", true)` */
+function emitGlob(node, ctx, edges) {
+    const callee = calleeOf(node), isGlob = callee === "import.meta.glob", [first, isDeep] = argumentsOf(node);
+    if (!isGlob && callee !== "require.context") return;
+    for (const one of first?.type === "array" ? first.namedChildren : [first]) {
+        const rawRef = stringIn(one), specifier = rawRef?.split(/[*?[\]{}]/)[0].replace(/\/+$/, "");
+        if (!rawRef || rawRef.startsWith("!")) continue;
+        if (isGlob && !/[*?[\]{}]/.test(rawRef)) { pushFileEdge(edges, ctx, "imports", { specifier: rawRef }, one); continue; }
+        const isRecursive = isGlob ? rawRef.includes("**") : isDeep?.text === "true";
+        if (specifier && specifier !== ".") pushFileEdge(edges, ctx, "asset_link", { specifier, rawRef, refKind: isRecursive ? "dynamic_loader_recursive" : "dynamic_loader", optionalAsset: true }, one);
     }
 }
 
-function emitTsGlobOrContextCall(node, ctx, edges) {
-    const fn = node.childForFieldName("function");
-    const fnText = fn?.type === "member_expression" ? fn.text.replace(/\s+/g, "") : "";
-    if (fnText !== "import.meta.glob" && fnText !== "require.context") return;
-    const args = node.childForFieldName("arguments")?.namedChildren ?? [];
-    const argNodes = args[0]?.type === "array" ? (args[0].namedChildren ?? []) : (args[0] ? [args[0]] : []);
-    for (const el of argNodes) {
-        const spec = readStringText(el);
-        if (!spec || spec.startsWith("!")) continue;
-        if (fnText === "import.meta.glob" && !/[*?[\]{}]/.test(spec)) { pushFileEdge(edges, ctx, "imports", { specifier: spec }, el); continue; }
-        const prefix = spec.split(/[*?[\]{}]/)[0].replace(/\/+$/, "");
-        if (!prefix || prefix === ".") continue;
-        const isRec = fnText === "import.meta.glob" ? spec.includes("**") : args[1]?.text?.trim() === "true";
-        pushFileEdge(edges, ctx, "asset_link", { specifier: prefix, rawRef: spec, refKind: isRec ? "dynamic_loader_recursive" : "dynamic_loader", optionalAsset: true }, el);
-    }
-}
+const isWorker = (node) => node?.type === "new_expression" && /^(?:Shared)?Worker$/.test(field(node, "constructor").text);
 
-function emitTsNewUrlRef(node, ctx, edges) {
-    const metaUrl = extractMetaUrlSpecifier(node);
-    if (!metaUrl) return;
-    const expr = node.parent?.type === "member_expression" && node.parent.childForFieldName("object")?.id === node.id && node.parent.childForFieldName("property")?.text === "href" ? node.parent : node;
-    const callOrNew = expr.parent?.type === "arguments" ? expr.parent.parent : null;
-    const isLoader = (callOrNew?.type === "new_expression" && (callOrNew.childForFieldName("constructor")?.text === "Worker" || callOrNew.childForFieldName("constructor")?.text === "SharedWorker")) ||
-        (callOrNew?.type === "call_expression" && (callOrNew.childForFieldName("function")?.type === "import" || callOrNew.childForFieldName("function")?.text === "import"));
-    if (!isLoader) pushFileEdge(edges, ctx, "asset_link", { specifier: metaUrl.spec, rawRef: metaUrl.spec, refKind: "meta_url_ref", optionalAsset: true }, metaUrl.siteNode);
-}
-
-function emitTsNewWorkerImport(node, ctx, edges) {
-    const arg0 = node.childForFieldName("arguments")?.namedChildren[0];
-    const rawSpec = readStringText(arg0);
-    if (rawSpec && (rawSpec.startsWith("./") || rawSpec.startsWith("../") || rawSpec.startsWith("/"))) {
-        pushFileEdge(edges, ctx, "imports", { specifier: rawSpec }, arg0);
+/** `new Worker("./job.js")`, `new URL("./logo.png", import.meta.url)` */
+function emitNew(node, ctx, edges) {
+    const [first] = argumentsOf(node), path = stringIn(first);
+    if (isWorker(node)) {
+        const url = isRelative(path) || path?.startsWith("/") ? { specifier: path, site: first } : relativeUrl(first);
+        if (url) pushFileEdge(edges, ctx, "imports", { specifier: url.specifier }, url.site);
         return;
     }
-    const metaUrl = extractMetaUrlSpecifier(arg0);
-    if (metaUrl) pushFileEdge(edges, ctx, "imports", { specifier: metaUrl.spec }, metaUrl.siteNode);
+    const url = relativeUrl(node), whole = node.parent.type === "member_expression" && field(node.parent, "property").text === "href" ? node.parent : node;
+    const user = whole.parent.type === "arguments" ? whole.parent.parent : null;
+    if (url && !isWorker(user) && calleeOf(user) !== "import") pushFileEdge(edges, ctx, "asset_link", { specifier: url.specifier, rawRef: url.specifier, refKind: "meta_url_ref", optionalAsset: true }, url.site);
 }
 
-function emitTsCallExtras(node, ctx, edges) {
-    if (node.type === "call_expression") {
-        emitTsDynamicImportCall(node, ctx, edges);
-        emitTsGlobOrContextCall(node, ctx, edges);
-    } else if (node.type === "new_expression") {
-        const ctor = node.childForFieldName("constructor");
-        if (ctor?.type !== "identifier") return;
-        if (ctor.text === "URL") emitTsNewUrlRef(node, ctx, edges);
-        else if (ctor.text === "Worker" || ctor.text === "SharedWorker") emitTsNewWorkerImport(node, ctx, edges);
+/** `/// <reference path="./types.d.ts" />` in the comments at the top. */
+function emitReferences(root, ctx, edges) {
+    for (const { type, text, startPosition } of root.children) {
+        if (type !== "comment") break;
+        const [, kind, specifier] = /^\/\/\/\s*<reference\s+(path|types)\s*=\s*["']([^"']+)["']\s*\/>/i.exec(text) ?? [];
+        if (specifier) pushFileEdge(edges, ctx, "imports", { specifier: specifier.trim(), typeOnly: true, ...(kind.toLowerCase() === "types" ? { optionalSubmodule: true } : {}) }, startPosition.row + 1);
     }
 }
 
 export const tsJsSpec = {
-    callTypes: TS_CALL_TYPES,
-    isTypeDecl: (kind) => TS_TYPE_KINDS.has(kind),
+    callTypes: new Set(["call_expression", "new_expression"]),
+    isTypeDecl: (kind) => kind === "class" || kind === "interface",
     isDefaultExportNode: tsDefaultExported,
-    describe: describeTs,
-    collectImportedSymbols: collectTsImportedSymbols,
-    collectFileExtras: collectTsExtras,
-    emitFileExtras(_root, ctx, edges) {
-        const lines = ctx.lines ?? [];
-        for (let i = 0; i < Math.min(lines.length, 60); i++) {
-            const trimmed = lines[i].trim();
-            if (!trimmed) continue;
-            if (!trimmed.startsWith("///")) {
-                if (!trimmed.startsWith("//") && !trimmed.startsWith("/*") && !trimmed.startsWith("*")) break;
-                continue;
-            }
-            const m = /^\/\/\/\s*<reference\s+(path|types)\s*=\s*["']([^"']+)["']\s*\/>/i.exec(trimmed);
-            const spec = m?.[2]?.trim();
-            if (spec) edges.push(withSite({ source: ctx.rel, relation: "imports", specifier: spec, typeOnly: true, ...(m[1].toLowerCase() === "types" ? { optionalSubmodule: true } : {}), file: ctx.rel }, i + 1));
-        }
+    describe,
+    collectImportedSymbols,
+    emitFileExtras(root, ctx, edges) {
+        for (const node of root.namedChildren) for (const one of exportsOf(node.type === "expression_statement" ? node.namedChildren[0] : node)) noteExport(ctx, one);
+        emitReferences(root, ctx, edges);
     },
+    /** `export const { a, b } = make()` defines each name. */
     handleCustomWalk(node, ctx, out, edges, minted) {
-        if (node.type === "variable_declarator" && node.parent?.parent?.type === "export_statement") {
-            const nameNode = node.childForFieldName("name");
-            const val = node.childForFieldName("value");
-            const reqCall = val ? unwrapCallExpression(val) : null;
-            if (nameNode && (nameNode.type === "object_pattern" || nameNode.type === "array_pattern") && (!reqCall || !tsCallDynamicImportInfo(reqCall)?.specifier)) {
-                const raw = node.text;
-                const bh = contentHash(raw);
-                for (const ident of collectDestructuredPatternIdents(nameNode)) {
-                    pushSyntheticNode(out, edges, minted, ctx, {
-                        name: ident.text, nameNode: ident, kind: /^[A-Z][A-Z0-9_]*$/.test(ident.text) ? "constant" : "variable",
-                        node, signature: ident.text, exported: true, bodyHash: bh,
-                    });
-                }
-                if (val) ctx.walkFn(val, ctx, out, edges, minted);
-                return true;
-            }
+        const target = node.type === "variable_declarator" ? field(node, "name") : null, value = field(node, "value");
+        if (!/^(?:object|array)_pattern$/.test(target?.type) || !isExportedVariable(node)) return false;
+        const bodyHash = contentHash(node.text);
+        for (const nameNode of identifiersIn(target)) {
+            const name = nameNode.text;
+            pushSyntheticNode(out, edges, minted, ctx, { name, nameNode, kind: kindOfValue(name), node, signature: name, exported: true, bodyHash });
         }
-        return false;
+        if (value) ctx.walkFn(value, ctx, out, edges, minted);
+        return true;
     },
-    isImport: (node) => node.type === "import_statement" || node.type === "import_alias",
+    isImport: ({ type }) => type === "import_statement" || type === "import_alias",
     emitImportEdges(node, ctx, edges) {
-        const spec = tsImportSpecifier(node);
-        if (spec) pushFileEdge(edges, ctx, "imports", { specifier: spec, ...(isTsTypeOnlyImport(node) ? { typeOnly: true } : {}) }, node);
+        const specifier = specifierOf(node);
+        if (specifier) pushFileEdge(edges, ctx, "imports", { specifier, ...(isTypeOnlyImport(node) ? { typeOnly: true } : {}) }, node);
     },
-    emitSpecialStatementEdges: emitTsSpecialStatementEdges,
-    onCallNode: emitTsCallExtras,
+    emitSpecialStatementEdges,
+    onCallNode(node, ctx, edges) {
+        if (node.type === "new_expression") { emitNew(node, ctx, edges); return; }
+        emitLoad(node, ctx, edges);
+        emitGlob(node, ctx, edges);
+    },
 };

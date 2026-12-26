@@ -224,3 +224,8 @@ test("an update after an edit gives the links of a new index, also when several 
     writeFileSync(join(root, "Writer.cs"), "public partial class Writer { public void Now() {} public void Other() {} }\n");
     assert.deepEqual(await links(), await links({ reuse: false }));
 });
+
+test("typescript: `import Store = require(…)` is an import", async () => {
+    const files = { "store.ts": "class Store { save() {} }\nexport = Store;\n", "run.ts": "import Store = require(\"./store\");\nexport function run() { new Store().save(); }\n" };
+    assert.deepEqual(await calls(files, "run.ts#run"), ["Store", "Store.save"]);
+});
