@@ -858,6 +858,8 @@ test("36-language extraction & cross-file resolution coverage", async (t) => {
         assert.ok(tsxNames.some((e) => e.relation === "calls" && e.name === "Repo"), "TS new Repo() constructor edge");
         const textual = namesOf(extractFile("src/text.ts", "const text = { toString() { return 'a'; } }.trim();", "typescript"));
         assert.ok(textual.some((e) => e.name === "trim" && !e.specifier), "a member of an object with its own toString()");
+        const inside = namesOf(extractFile("shop/run.py", "def go():\n    from .store import load\n    import shop.tax as tax\n    load()\n    tax.rate()", "python"));
+        assert.deepEqual(inside.map((e) => `${e.name} ${e.specifier}`), ["load .store", "rate shop.tax"], "imports in a function");
 
         const cjs = extractFile("src/reset.js", [
             "const helper = require('./helper').validate;",

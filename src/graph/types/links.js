@@ -603,7 +603,8 @@ class Repository {
         return (isDefault && this.exported(evaluator, target, "default", seen)) || { node: this.node(path) };
     }
 
-    imported(evaluator, file, { specifier, name, isNamespace, isDefault }, seen) {
+    imported(evaluator, file, { specifier, name, isNamespace, isDefault, others }, seen) {
+        if (others) return evaluator.anyOf([...others, { specifier, name, isNamespace }].map((one) => this.imported(evaluator, file, one, seen)));
         if (isNamespace || isDefault) return this.module(evaluator, file, specifier, isDefault, seen);
         const target = this.target(file, specifier);
         const value = target && this.exported(evaluator, target, name, seen);
@@ -712,6 +713,7 @@ export function linkUses(records, resolution, options, { emit, guess }) {
             for (let i = 0; i < uses.length; i += 3) {
                 const [line, flags, term] = uses.slice(i, i + 3), value = evaluator.evaluate(file, term);
                 const args = flags >> ARGUMENTS_SHIFT, called = evaluator.each(value, (one) => (flags & USE.CALL && one?.called?.(one, args ? args - 1 : undefined)) || one);
+                if (value?.anyOf && value.isField && !(flags & (USE.CALL | USE.EXTENDS))) continue; // One of several that a variable holds.
                 for (const one of called?.anyOf ?? [called]) link(one, { path, source, flags, line, parents, file, term });
             }
         }

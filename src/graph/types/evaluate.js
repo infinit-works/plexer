@@ -61,8 +61,8 @@ function singled(value) {
     return { ...value, args: [found.length > 1 ? { anyOf: found } : found[0]] };
 }
 
-/** A field or variable of the repository with a value from outside, such as `int width;`. It hides other things with that name. */
-const asField = (value) => (value?.isOutside ? { ...value, isField: true } : value);
+/** A field or variable of the repository with a value from outside, such as `int width;`, or with one of several. It hides other things with that name. */
+const asField = (value) => (value?.isOutside || value?.anyOf ? { ...value, isField: true } : value);
 
 /** The same with the pointers of another value too. What a pointer points to can be changed, also when the pointer can't. */
 function reshaped(value, { pointers, isConst, reference } = {}) {
@@ -459,7 +459,7 @@ export class Evaluator {
             seen.add(held?.node);
             if (type?.anyOf) queue.push(...type.anyOf);
             else if (type?.param !== undefined) queue.push(type.bound);
-            else if (type && !types.some((known) => (type.node ? known.node === type.node : known.name === type.name))) {
+            else if (type && !types.some((known) => (type.node ? known.node === type.node : known.name === type.name && (type.name || !type.args)))) {
                 types.push(type);
                 if (type.node) queue.push(...this.parents(type.node).map((parent) => this.substitute(parent, { owner: type })));
                 else if (type.isPassedOn) queue.push(...type.args.toReversed().map((arg) => (arg?.isOutside ? passedOn(arg) : arg)));
@@ -828,8 +828,9 @@ export class Evaluator {
 
     item(value, file, part) {
         const type = this.unaliased(this.held(value)), of = singled(type?.node && !type.args?.length ? this.outsideParents(type)[0] ?? type : type);
-        const { indexer } = (type?.node && this.index.file(type.node.path)?.language) ?? {}, own = indexer && type.isInstance ? this.memberOfClass(type, indexer) : null;
-        if (own) return this.result(own);
+        const { indexer, iterators } = (type?.isInstance && type.node && this.index.file(type.node.path)?.language) || {}, [start, next] = (part && iterators) || [indexer];
+        const own = start && this.memberOfClass(type, start), given = own && this.result(own), step = next && given?.isInstance && given.node && this.memberOfClass(given, next);
+        if (own) return step ? this.result(step) : !next ? given : given?.isOutside ? this.item(given) : null;
         if (of?.tuple) return this.anyOf(of.tuple.map((one) => this.instance(one)));
         if (part && of?.args?.length > 1) return part === "pair" ? { isOutside: true, args: of.args } : this.instance(of.args[0]);
         // What a `const std::shared_ptr<User>` points to can be changed, unlike the elements of a `const std::vector<User>`.

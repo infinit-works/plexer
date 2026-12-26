@@ -33,12 +33,28 @@ export function* importsOf(node) {
     }
 }
 
-/** Two functions can each import something else by the same name. The file only knows the last one. */
+/**
+ * Adds the names of an import to those of a file or a function, as lists. After `try: from .fast import pack` and
+ * `except ImportError: from .slow import pack`, the name can mean both. In one block, the last one counts.
+ */
+export function addImports(node, all) {
+    const { startIndex, endIndex } = node.parent, isInside = ({ place }) => startIndex <= place.startIndex && place.endIndex <= endIndex;
+    for (const [local, imported] of importsOf(node)) {
+        const others = (all.get(local) ?? []).filter((known) => !isInside(known) && (known.specifier !== imported.specifier || known.name !== imported.name));
+        all.set(local, [...others, { ...imported, place: node }]);
+    }
+}
+
+/** An import in a function or a class is only for the code there. */
 function declareImport(node, declare) {
-    if (declare.scope.enclosingFunction.kind !== "function") return;
-    for (const [local, { name, specifier }] of importsOf(node)) {
-        const known = declare.collector.imports.get(local);
-        if (known?.specifier !== specifier || known.name !== name || declare.scope.names.has(local)) declare.imported(local, (t) => (name ? t.get(t.module(specifier), name) : t.module(specifier)), { after: node });
+    const scope = declare.scope.enclosingFunction, all = (scope.imports ??= new Map());
+    if (scope.isSpace) return;
+    addImports(node, all);
+    const valueOf = ({ name, specifier }, t) => (name ? t.get(t.module(specifier), name) : t.module(specifier));
+    for (const [local, own] of importsOf(node)) {
+        const known = all.get(local);
+        declare.imported(local, (t) => t.any(known.map((one) => valueOf(one, t))), { after: node });
+        if (known.length > 1) declare.imported(local, (t) => valueOf(own, t), { after: node, end: node.parent.endIndex });
     }
 }
 
@@ -72,6 +88,7 @@ function dotted(name, node, t) {
 function applied(of, args, t) {
     if (WRAPPERS.test(of.text)) return t.of(args[0]);
     if (/(?:^|\.)Union$/.test(of.text)) return t.any(args.map((arg) => t.of(arg)));
+    if (/(?:^|\.)Callable$/.test(of.text) && args.length === 2) return t.function([null], typeOf(args[1], t));
     return t.with(t.of(of), (GENERATOR.test(of.text) ? args.slice(0, 1) : args).map((arg) => t.of(arg)));
 }
 
@@ -124,29 +141,29 @@ function positional(call) {
 /** The types in `isinstance(x, (User, Admin))`, `isinstance(x, User | Admin)` and `except (KeyError, StoreError)`. */
 const typesIn = (node) => (/^(?:tuple|binary_operator)$/.test(node.type) ? node.namedChildren.flatMap(typesIn) : [node]);
 
-/** The variables that a condition gives a type when it holds, or when it does not, as `not isinstance(x, User)`. */
+/** The variables that a condition says something about when it holds, or when it does not, each with its value. */
 function* tested(condition, holds) {
     const parts = named(condition), [name, type] = condition.type === "call" && parts[0].text === "isinstance" ? positional(condition) : [];
     if (condition.type === "parenthesized_expression") yield* tested(parts[0], holds);
     else if (condition.type === "not_operator") yield* tested(parts[0], !holds);
     else if (condition.type === "boolean_operator" && field(condition, "operator").text === (holds ? "and" : "or")) for (const part of parts) yield* tested(part, holds);
-    else if (holds && type && name.type === "identifier") yield [name, type];
+    else if (type && name.type === "identifier") yield [name, (t) => (holds ? t.any(typesIn(type).map((one) => t.narrowed(t.type(one), t.of(name)))) : typesIn(type).reduce((of, one) => t.except(of, t.type(one)), t.of(name)))];
 }
 
 function narrow(condition, holds, place, declare) {
-    for (const [name, type] of tested(condition, holds)) declare.narrow(name.text, (t) => t.any(typesIn(type).map((one) => t.narrowed(t.type(one), t.of(name)))), place);
+    for (const [name, value] of tested(condition, holds)) declare.narrow(name.text, value, place);
 }
 
 const leaves = (block) => /^(?:return|raise|continue|break)_statement$/.test(block.namedChildren.findLast(({ type }) => type !== "comment")?.type);
 
-/** After `if not isinstance(x, User): return`, the rest of the block knows the type too. */
+/** What follows in the same `if` knows that the condition did not hold, and after `return` the rest of the block too. */
 function declareTest(node, declare) {
     const condition = field(node, "condition"), body = field(node, "consequence");
     narrow(condition, true, body, declare);
-    narrow(condition, false, { startIndex: body.endIndex, endIndex: (leaves(body) ? node.parent : node).endIndex }, declare);
+    narrow(condition, false, { startIndex: body.endIndex, endIndex: (leaves(body) || node.type === "elif_clause" ? node.parent : node).endIndex }, declare);
 }
 
-const SAME_ELEMENTS = /^(?:frozenset|iter|list|reversed|set|sorted|tuple)$/;
+const SAME_ELEMENTS = /^(?:deque|frozenset|iter|list|reversed|set|sorted|tuple)$/;
 const listOf = (element, t) => t.with(t.literal(), [element]);
 /** What other functions of the language make of collections. */
 const BUILT_IN = {
@@ -158,10 +175,10 @@ const BUILT_IN = {
     zip: (all, t) => listOf(t.tuple(all.map((of) => elementOf(of, t))), t),
 };
 
-/** The name of the built-in function that a node calls, unless the file has another one with that name. */
+/** The name of the function of the language that a node calls, unless the file has another one with that name. */
 function builtIn(node, t) {
-    const name = node?.type === "call" ? field(node, "function").text : null;
-    return name && (SAME_ELEMENTS.test(name) || Object.hasOwn(BUILT_IN, name)) && !t.lookup(name, node.scope, node.startIndex) && !t.imports.has(name) ? name : null;
+    const name = node?.type === "call" ? field(node, "function").text.replace(/^collections\./, "") : null;
+    return name && (SAME_ELEMENTS.test(name) || Object.hasOwn(BUILT_IN, name)) && !t.lookup(name, node.scope, node.startIndex) && (t.imports.get(name)?.specifier ?? "collections") === "collections" ? name : null;
 }
 
 /** An element of a collection. `sorted(ages.items())` has the same pairs as `ages.items()`. */
@@ -187,7 +204,9 @@ export const python = {
     resultOf,
     nameOf: (node) => (node.type === "type_alias_statement" ? typeAliasName(node) : node.childForFieldName("name")),
     returned: (node) => (node.type === "lambda" ? [field(node, "body")] : returnedIn(field(node, "body"))),
-    outsideMembers: { ...COMMON_MEMBERS, ...each("popleft setdefault", element) },
+    outsideMembers: { ...COMMON_MEMBERS, ...each("popleft setdefault", element), ...each("__enter__ __aenter__", ({ args }) => args[0]) },
+    indexer: "__getitem__",
+    iterators: ["__iter__", "__next__"],
     submodule: (specifier, name) => (specifier.endsWith(".") ? `${specifier}${name}` : `${specifier}.${name}`),
 
     declare: {
@@ -262,7 +281,7 @@ export const python = {
         type: (node, t) => (/^(?:\w+\.)?Self$/.test(node.text) ? t.self(node.scope) : inner(node, t)),
         subscript(node, t) {
             const of = node.childForFieldName("value");
-            if (!isTypeExpression(node) && !TYPE_NAME.test(of.text)) return t.item(t.of(of));
+            if (!isTypeExpression(node) && !TYPE_NAME.test(of.text)) return field(node, "subscript").type === "slice" ? t.call(t.get(t.of(of), "slice"), 0) : t.item(t.of(of));
             return applied(of, node.childrenForFieldName("subscript").flatMap((arg) => (arg.type === "tuple" ? arg.namedChildren : [arg])), t);
         },
         generic_type(node, t) {

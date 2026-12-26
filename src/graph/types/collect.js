@@ -74,6 +74,7 @@
  *   facadeOf         (path) → the name of a class that stands for the file in other languages
  *   accessors        (name) → other names of a member that is defined in another language
  *   indexer          the member that `items[0]` calls
+ *   iterators        the member that a loop calls, and the member of its result that gives each element
  *   isStatic         (node) → whether a definition belongs to its class itself. With this, a class and its instances have
  *                    different members. In a mixin it can be "users": the classes with the mixin have it themselves.
  *   mixins           the kind of types that give members to the instances of a class, and none to the class itself
@@ -151,6 +152,8 @@ function lookup(name, from, position, { sharesNames, seesClassBody, callsOnlyMet
         if (bindings && scope.kind === "class" && (scope !== from.enclosingFunction || !seesClassBody)) bindings = bindings.filter((b) => b.isTypeParameter || (b.isInitial && !isMember));
         if (isCall) bindings = bindings?.filter((b) => (callsOnlyMethods ? b.isDefinition || b.isAlias : !b.isData));
         if (isType && isTypeName && !scope.isSpace) bindings = bindings?.filter((b) => b.isDefinition || b.isAlias || b.isTypeParameter || b.suffix !== undefined);
+        // In `def add(dogs: list[dogs.Dog])`, the type is from the module `dogs`.
+        if (sharesNames && scope.kind === "function" && position < scope.bodyStart) bindings = bindings?.filter((b) => b.isTypeParameter);
         if (isOutOfSight) bindings = bindings?.filter((b) => b.isDefinition || b.isAlias);
         if (bindings?.length) {
             const known = bindings.findLast(holds);
@@ -179,13 +182,16 @@ class Declare {
     variable(name, value = UNKNOWN, { isTyped = false, isTypeParameter = false, isData = false, isInitial = false, isAlias = false, after = null, end, suffix = this.collector.definitions.byName.get(name) } = {}) {
         if (!name) return;
         this.collector.declared.add(name);
-        const scope = this.scope.enclosingFunction.outerNames?.has(name.text) ? this.collector.scopes[0] : this.scope;
+        const scope = this.scopeOf(name.text);
         const start = isTypeParameter ? 0 : after ? after.endIndex : name.startIndex; // `T Make<T>()` uses a type parameter before it is declared.
         scope.bind(name.text, { start, end, value, isTyped, isTypeParameter, isData, isInitial, isAlias, scope, suffix });
     }
 
-    /** The name for a definition of another file, as an import gives it. What follows the node `after` sees it. */
-    imported(name, value, { after = null } = {}) { this.scope.bind(name, { start: after?.endIndex ?? 0, value, isAlias: true, scope: this.scope }); }
+    /** The name for a definition of another file, as an import gives it. What follows the node `after` sees it, up to `end`. */
+    imported(name, value, { after = null, end } = {}, scope = this.scopeOf(name)) { scope.bind(name, { start: after?.endIndex ?? 0, end, value, isAlias: true, scope }); }
+
+    /** Where a new value for a name belongs. */
+    scopeOf(name) { return this.scope.enclosingFunction.outerNames?.has(name) ? this.collector.scopes[0] : this.scope; }
 
     /** The rest of the scope is in this namespace. */
     namespace(name) { this.scope.namespace = name; }
@@ -562,8 +568,11 @@ class Collector extends Terms {
         if (binding) {
             const isFunction = this.language.sharesNames && binding.isDefinition && !binding.isClass;
             const known = isFunction ? this.any(this.versions(name, binding.scope, position).map((suffix) => this.def(suffix, isType))) : this.bound(binding, isType);
+            if (binding.scope.kind !== "module") return known;
             // `try: import x` and then `x = None`.
-            return known === null && binding.scope.kind === "module" && this.imports.has(name) ? this.name(name, isType) : known;
+            if (known === null && this.imports.has(name)) return this.name(name, isType);
+            // `Pet = Union[Dog, Cat]` is read like from another file, as a variable: who names `Pet` names neither class.
+            return this.list[known]?.[0] === "any" && binding.suffix === undefined && binding.scope.names.get(name).length === 1 ? this.get(this.def(""), name) : known;
         }
         if (this.language.builtins.has(name)) return this.literal(name);
         const free = this.name(name, isType, scope.namespace === this.namespace ? undefined : scope.namespace), included = this.included(name, scope);

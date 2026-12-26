@@ -1,6 +1,6 @@
 /** The definitions and imports of Python files. */
 import { emitExtractedDefNode } from "./core.js";
-import { importsOf, moduleOf, namesIn, typeAliasName } from "../types/python.js";
+import { addImports, moduleOf, namesIn, typeAliasName } from "../types/python.js";
 import { field, named } from "../types/nodes.js";
 import * as H from "./lang-helpers.js";
 
@@ -10,7 +10,18 @@ const isConstant = (name) => /^[A-Z][A-Z0-9_]*$/.test(name);
 /** The text of a string without its quotes, or null when a part of it is computed. */
 const stringIn = (node) => (node?.type === "string" && !H.findChild(node, "interpolation") ? (H.childText(node, "string_content") ?? "").trim() : null);
 
-const collectImportedSymbols = (root) => H.collectImports(root, IMPORTS, (node, out) => { for (const [local, imported] of importsOf(node)) out.set(local, imported); });
+/** The imports of the file itself, without those in a function or a class. */
+function collectImportedSymbols(root) {
+    const all = new Map();
+    H.walkAst(root, (node) => {
+        if (IMPORTS.includes(node.type)) addImports(node, all);
+        return !/^(?:class|function)_definition$/.test(node.type);
+    });
+    return new Map([...all].map(([local, known]) => {
+        const [last, ...others] = known.map(({ place, ...imported }) => imported).toReversed();
+        return [local, others.length ? { ...last, others } : last];
+    }));
+}
 
 /** The names in `__all__ = [...]` and `__all__ += [...]`. */
 function collectFileExtras(root) {

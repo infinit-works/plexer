@@ -18,13 +18,15 @@ const ADDS = new Set(["given", "with", "constant", "otherwise"]);
 /** The term without what a call adds to it. A bare name that can also be a member of the class around it ends with the name itself. */
 const plain = (terms, term) => (term?.[0] === "first" ? plain(terms, terms[term[1].at(-1)]) : ADDS.has(term?.[0]) ? plain(terms, terms[term[1]]) : term);
 
-export function* outsideNames({ file, types: { terms, imports, uses } }) {
+export function* outsideNames({ file, lang, types: { terms, imports, uses } }) {
     for (const [suffix, list] of Object.entries(uses)) {
         for (let i = 0; i < list.length; i += 3) {
             const flags = list[i + 1], [op, of, member] = plain(terms, terms[list[i + 2]]);
             if (op !== "name" && op !== "get" && op !== "global") continue;
             const isMember = op === "get", receiver = isMember ? plain(terms, terms[of]) : null;
-            const start = !isMember ? of : receiver?.[0] === "name" ? receiver[1] : null, imported = own(imports, start);
+            const start = !isMember ? of : receiver?.[0] === "name" ? receiver[1] : null;
+            // In Rust, a module is named by its place in the crate, not by a path to its file.
+            const imported = receiver?.[0] === "module" && lang !== "rust" ? { specifier: receiver[1], isNamespace: true } : own(imports, start);
             yield {
                 source: suffix ? `${file}#${suffix}` : file,
                 relation: flags & USE.CALL ? "calls" : flags & USE.EXTENDS ? "extends" : flags & USE.IMPLEMENTS ? "implements" : "references",
