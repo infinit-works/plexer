@@ -61,7 +61,7 @@ export function rememberBreaks(state, root, file, beforeText, breaks, task) {
 /** What the edits of a file still break, or null when that can't be known. */
 function recheckBreaks({ root, file, before, users }, edited) {
     const [beforeText, afterText] = [textFile(root, before), join(root, file)].map((path) => tryFsCall(null, () => readSourceFileUncached(path)));
-    return beforeText === null || afterText === null ? null : findBreaks(root, file, beforeText, afterText, { edited, users: [...users, ...edited], withOwnFile: true });
+    return beforeText === null || afterText === null ? null : findBreaks(root, file, beforeText, afterText, { edited, users: [...users, ...edited] });
 }
 
 /** How the flags, env vars, routes, and columns a file defines differ after an edit. Null when they do not. */

@@ -28,7 +28,7 @@ import { readSpans } from "../../src/ask/read-spans.js";
 import { runGrepCommand } from "../../src/search/grep-cli.js";
 import { executeSkeletonAction } from "../../src/cli/commands/read.js";
 import { runCallersAction } from "../../src/cli/commands/callers.js";
-import { isTestPath, normalizePathPrefix, pathUnderPrefix } from "../../src/util/paths.js";
+import { normalizePathPrefix, pathUnderPrefix } from "../../src/util/paths.js";
 
 describe("performance: latency and token budgets", () => {
 function makeTempRepo(prefix) {

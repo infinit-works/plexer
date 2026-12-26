@@ -7,13 +7,12 @@ import { isWithinRoot, tryRealpath } from '../../util/fs.js';
 import { escapeRegExp, resolveSafeRepoFile } from '../../util/spans.js';
 import { extractCodeContractSnapshot, readImportedFiles } from '../../graph/contract-facts.js';
 import { isTestPath } from '../../util/paths.js';
-import { lacksFlag, linesWithoutComments, programRuns } from './commands.js';
+import { isCode, lacksFlag, linesWithoutComments, programRuns } from './commands.js';
 import { findRemovedUses } from './removed-uses.js';
-import { findBalancedClose, langForFile, splitTopLevel, stripCommentsPreserveLines } from '../../util/code-text.js';
+import { findBalancedClose, splitTopLevel, stripCommentsPreserveLines } from '../../util/code-text.js';
 
 /** Bigger files are not read. */
 const MAX_ORACLE_FILE_BYTES = 2 * 1024 * 1024;
-const RECHECK_SUPPORTED_LANGS = new Set(['js', 'python', 'go', 'rust', 'luau']);
 
 const CLI_FLAG_TOKEN_RE = /(?<![A-Za-z0-9_-])--([a-z][a-z0-9-]{2,32})(?![A-Za-z0-9_-])/g;
 /** A flag that yargs declares without dashes. */
@@ -162,7 +161,7 @@ export function recheckRuntimeArtifactDrift(rootDir, check) {
     const stale = [];
     if (checksUse) {
         const imported = readImportedFiles(rootDir, file, codeText);
-        const edited = editedFiles.filter((f) => f !== file && f !== artifactPath && !isTestPath(f) && RECHECK_SUPPORTED_LANGS.has(langForFile(f)));
+        const edited = editedFiles.filter((f) => f !== file && f !== artifactPath && !isTestPath(f) && isCode(f));
         const uses = findRemovedUses({
             rootDir, file, via, artifactPath, artText, tokens, renamedEnvKeys, removedRoutes, removedMethods, mountPrefixes,
             sources: [codeText, ...imported.texts.map((f) => f.content), ...edited.map((f) => readOracleFile(rootDir, f) ?? '')]

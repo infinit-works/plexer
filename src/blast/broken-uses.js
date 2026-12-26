@@ -8,7 +8,7 @@ import { ARGUMENTS_SHIFT, USE } from "../graph/types/collect.js";
 import { callsAt, callsByVariable, callsOf, functionsOf, misfit, wrongUse } from "./call-fit.js";
 import { isExpectedToFail, nameAlone, readyFor } from "./guards.js";
 import { canInherit, importState, isOpen, nameAt, stateOf } from "./name-states.js";
-import { changedNames, hasErrors, headerAt, isClosed, rangeOf, typesOf } from "./outline.js";
+import { changedNames, hasErrors, headerAt, rangeOf, typesOf } from "./outline.js";
 import { fileOf, lastName, Project, suffixOf } from "./project.js";
 import { findUseInRunText } from "./run-text.js";
 import { changedTypes, GONE, isTypeScript, unfitShapes } from "./shape-fit.js";
@@ -251,10 +251,9 @@ export function readEdit(root, path, beforeText, afterText, project = Project.op
  * - `edited`: other files that changed as well.
  * - `users`: files that used this one before.
  * - `isIndexed`: the index already has the new texts of all files. Then any file that has a changed name in it can be a user.
- * - `withOwnFile`: uses in the edited file count as well.
  */
-export function findBrokenUses({ project, path, texts, old, now, names }, { edited = [], users = [], isIndexed = false, withOwnFile = false } = {}) {
-    if (!names.size || (!withOwnFile && isClosed(path, old, texts[0]))) return [];
+export function findBrokenUses({ project, path, texts, old, now, names }, { edited = [], users = [], isIndexed = false } = {}) {
+    if (!names.size) return [];
     const near = [...(isIndexed ? [] : edited), ...project.newImports(path, old, now)];
     // Who only calls a function with a literal does not name the type of that.
     const all = new Set([...names, ...old.nodes.filter(takesChanged(old, texts[0], names)).map(({ id }) => suffixOf(id))]);
@@ -268,6 +267,5 @@ export function findBrokenUses({ project, path, texts, old, now, names }, { edit
     };
     const lostIn = (user) => [...lostUses(edit, user), ...lostInRunText(edit, user)].map((use) => ({ file: user, ...use }));
     const found = isLuau ? lostLuauUses(edit) : project.users.flatMap(lostIn);
-    const inOthers = withoutPassedOn(found.filter(({ file }) => file !== path), path, isLuau ? before.luauLinks : []);
-    return withOwnFile ? [...inOthers, ...lostInOwnFile(edit)] : inOthers;
+    return [...withoutPassedOn(found.filter(({ file }) => file !== path), path, isLuau ? before.luauLinks : []), ...lostInOwnFile(edit)];
 }

@@ -18,16 +18,8 @@ export const COUPLED_RELATION_META = Object.freeze({
 });
 
 const REFERENCE_RELATIONS = new Set(['doc_link', 'manifest_link']);
+/** A command-line flag, which scripts and docs repeat without naming the code behind it. */
 const CLI_FLAG_RE = /(?:^|[\s"'`])--[a-z][\w-]+(?![\w-]*\s*:)/;
-/**
- * Whether an edit changes a command-line flag, which scripts and docs repeat without naming the code behind it.
- * In a shell command only quoted text and heredocs count, because the command has flags of its own.
- */
-function changesCliFlag(text, { isCommand = false } = {}) {
-    if (!isCommand) return CLI_FLAG_RE.test(text);
-    const [command, ...heredocs] = String(text).split('<<');
-    return [...(command.match(/'[^']*'|"(?:\\.|[^"\\])*"/g) ?? []), ...heredocs].some((part) => CLI_FLAG_RE.test(part));
-}
 
 /** Most docs and manifests that mention a file stay correct when it changes, unless the edit touched something they repeat. */
 export const isUntouchedReference = (link) => REFERENCE_RELATIONS.has(link.relation) && !link.touched;
@@ -108,7 +100,7 @@ export function collectCoupledArtifacts(graph, targetPaths = [], targetIds = [],
 
     const allTargetsAreTests = selfPaths.size > 0 && [...selfPaths].every((p) => isTestPath(p));
     const bestByPath = new Map(), touchedPaths = new Set();
-    const flagChanged = changesCliFlag(opts.contextText ?? '', { isCommand: opts.contextIsCommand });
+    const flagChanged = CLI_FLAG_RE.test(opts.contextText ?? '');
     const mergeCand = (cand) => {
         const meta = COUPLED_RELATION_META[cand.relation];
         if (!meta || !cand.path || selfPaths.has(cand.path) || NON_CONTRACT_DATA_PATH_RE.test(cand.path) || NON_CONTRACT_DATA_FILE_RE.test(cand.path)) return;

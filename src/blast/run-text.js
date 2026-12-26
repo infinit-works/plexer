@@ -3,7 +3,7 @@
  * in there are inside strings, so no link leads to them.
  */
 import { posix } from "node:path";
-import { findBalancedClose, maskLineStringsAndComments, splitTopLevel, stripCommentsPreserveLines } from "../util/code-text.js";
+import { findBalancedClose, splitTopLevel, stripCommentsPreserveLines } from "../util/code-text.js";
 import { escapeRegExp } from "../util/spans.js";
 import { leadsTo, literalsIn, valueTracer, writtenFolders } from "./written-paths.js";
 
@@ -47,7 +47,7 @@ function findInCode({ pieces }, id) {
         if (/^[\w@./-]+\.\w+$/.test(literal.text)) continue;
         let at = code.at + literal.at;
         for (const line of literal.text.replace(/\\[nrt]/g, "  ").split("\n")) {
-            const found = (maskLineStringsAndComments(line, "js") ?? "").search(use);
+            const found = stripCommentsPreserveLines(line, "js", { blankStrings: true }).search(use);
             if (found >= 0) return at + found;
             at += line.length + 1;
         }

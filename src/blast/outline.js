@@ -61,12 +61,4 @@ export const changedNames = (old, now) => differing(outline(...old), outline(...
 /** The names of the definitions that are written differently for others after an edit. */
 export const changedDeclarations = (old, now) => differing(declarations(...old), declarations(...now));
 
-/** Whether a JavaScript or TypeScript file is a module that exports nothing, like most tests. No other file can use its names. */
-export function isClosed(path, { nodes, rawEdges }, source) {
-    const types = typesOf(rawEdges);
-    if (!/\.[cm]?[jt]sx?$/.test(path) || !Object.keys(types?.imports ?? {}).length || /\bdeclare\s+(?:global|module)\b/.test(source)) return false;
-    const passesOn = rawEdges.some(({ relation }) => relation === "reexports"), exports = nodes.some(({ id, exported }) => id !== path && exported);
-    return !types.defs[""]?.exports && !passesOn && !exports;
-}
-
 export const hasErrors = ({ rawEdges }) => Boolean(typesOf(rawEdges)?.hasErrors);

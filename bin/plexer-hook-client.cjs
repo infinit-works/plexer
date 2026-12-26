@@ -31,7 +31,7 @@ const MIDDLEWARE_ENV_KEYS = [
     'PLEXER_NO_TURN2_STARVATION', 'PLEXER_TURN2_STARVATION', 'PLEXER_NO_ANTI_DOUBLE_PAY',
     'PLEXER_ANTI_DOUBLE_PAY', 'PLEXER_NO_TERSE', 'PLEXER_TERSE', 'PLEXER_QUALITY_PROFILE',
     'PLEXER_EXPLORE_EDIT_STAGE1_AT', 'PLEXER_NO_MID_LOOP', 'PLEXER_MID_LOOP',
-    'PLEXER_NO_EXPLORE_GUARD', 'PLEXER_EXPLORE_GUARD', 'PLEXER_POST_EDIT_HUB_MIN_CALLERS',
+    'PLEXER_NO_EXPLORE_GUARD', 'PLEXER_EXPLORE_GUARD',
     'PLEXER_EXTRA_POST_SHELL_WATCH', 'PLEXER_EXTRA_TEST_RUNNERS',
     'ANTIGRAVITY_WORKSPACE_PATHS', 'PLEXER_NO_REFRESH', 'PLEXER_DEBUG', 'PLEXER_DIR',
 ];
@@ -272,7 +272,6 @@ function buildHookRequest({ event, parsedInput, version, pkgRoot, env = process.
             exploreEditStage1At: parseOptInt(env.PLEXER_EXPLORE_EDIT_STAGE1_AT),
             midLoop: triState('PLEXER_NO_MID_LOOP', 'PLEXER_MID_LOOP', env),
             exploreGuard: triState('PLEXER_NO_EXPLORE_GUARD', 'PLEXER_EXPLORE_GUARD', env),
-            postEditHubMinCallers: parseOptInt(env.PLEXER_POST_EDIT_HUB_MIN_CALLERS),
             middlewareEnv: mwCount > 0 ? middlewareEnv : undefined,
             pluginRoot: env.PLUGIN_ROOT || pkgRoot,
             callerCwd: process.cwd(),

@@ -250,82 +250,13 @@ export function stripCommentsPreserveLines(text, lang, { blankStrings = false } 
     return out.join('');
 }
 
-function scanLineJsTemplate(line, start, out) {
-    const n = line.length;
-    let i = start, depth = 0;
-    out[i++] = '`';
-    while (i < n) {
-        if (line[i] === '\\' && i + 1 < n) { out[i++] = ' '; out[i++] = ' '; continue; }
-        if (depth === 0 && line[i] === '`') { out[i++] = '`'; return i; }
-        if (line[i] === '$' && line[i + 1] === '{') { out[i++] = '$'; out[i++] = '{'; depth++; continue; }
-        if (depth > 0 && line[i] === '}') { out[i++] = '}'; depth--; continue; }
-        out[i++] = depth > 0 ? line[i] : ' ';
-    }
-    return -1;
-}
-
-function scanLineQuotedLiteral(line, start, out, q, isRaw) {
-    const n = line.length;
-    let i = start;
-    out[i++] = q;
-    while (i < n) {
-        if (!isRaw && line[i] === '\\' && i + 1 < n) { out[i++] = ' '; out[i++] = ' '; continue; }
-        if (line[i] === q) { out[i++] = q; return i; }
-        out[i++] = ' ';
-    }
-    return -1;
-}
-
-export function maskLineStringsAndComments(line, lang) {
-    const n = line.length, out = new Array(n);
-    const isPy = lang === 'python', isLuau = lang === 'luau', isRust = lang === 'rust', isJs = lang === 'js', isSlash = !isPy && !isLuau;
-    for (let i = 0; i < n;) {
-        const ch = line[i], next = line[i + 1] ?? '';
-        if ((isPy && ch === '#') || (isLuau && ch === '-' && next === '-') || (isSlash && ch === '/' && next === '/')) {
-            while (i < n) out[i++] = ' ';
-            break;
-        }
-        if (isSlash && ch === '/' && next === '*') {
-            out[i++] = ' '; out[i++] = ' ';
-            while (i < n && !(line[i] === '*' && line[i + 1] === '/')) out[i++] = ' ';
-            if (i < n) { out[i++] = ' '; if (i < n) out[i++] = ' '; }
-            continue;
-        }
-        if (isJs && ch === '/' && next !== '/' && next !== '*' && isJsRegexStart(line, i)) {
-            i = scanJsRegexLiteral(line, i, out, true);
-            continue;
-        }
-        if (isRust && ch === "'" && isRustLifetimeStart(line, i)) { out[i++] = ch; continue; }
-        if (isJs && ch === '`') {
-            i = scanLineJsTemplate(line, i, out);
-            if (i < 0) return null;
-            continue;
-        }
-        if (ch === '"' || ch === "'" || (ch === '`' && lang === 'go')) {
-            i = scanLineQuotedLiteral(line, i, out, ch, isPy && isPythonRawPrefix(line, i));
-            if (i < 0) return null;
-            continue;
-        }
-        out[i++] = ch;
-    }
-    return out.join('');
-}
-
-export function findBalancedClose(text, openIdx, openCh = '(', closeCh = ')', lang = 'js') {
+export function findBalancedClose(text, openIdx, openCh = '(', closeCh = ')') {
     if (openIdx < 0 || text[openIdx] !== openCh) return -1;
     let depth = 0;
-    const isPy = lang === 'python', isLuau = lang === 'luau', isRust = lang === 'rust', isSlash = !isPy && !isLuau;
     for (let i = openIdx; i < text.length; i++) {
         const ch = text[i], next = text[i + 1] ?? '';
-        if (isPy && ch === '#') { const nl = text.indexOf('\n', i); if (nl < 0) break; i = nl; continue; }
-        if (isSlash && ch === '/' && next === '/') { const nl = text.indexOf('\n', i); if (nl < 0) break; i = nl; continue; }
-        if (isSlash && ch === '/' && next === '*') { const end = text.indexOf('*/', i + 2); if (end < 0) break; i = end + 1; continue; }
-        if (isLuau && ch === '-' && next === '-') {
-            const lvl = matchLuauLongBracket(text, i + 2);
-            i = lvl >= 0 ? findLuauLongClose(text, i + 4 + lvl, lvl) - 1 : (text.indexOf('\n', i) < 0 ? text.length : text.indexOf('\n', i));
-            continue;
-        }
-        if (isRust && ch === "'" && isRustLifetimeStart(text, i)) continue;
+        if (ch === '/' && next === '/') { const nl = text.indexOf('\n', i); if (nl < 0) break; i = nl; continue; }
+        if (ch === '/' && next === '*') { const end = text.indexOf('*/', i + 2); if (end < 0) break; i = end + 1; continue; }
         if (ch === '"' || ch === "'" || ch === '`') { i = skipQuoted(text, i); continue; }
         if (ch === openCh) depth++;
         else if (ch === closeCh && --depth === 0) return i;

@@ -1,5 +1,5 @@
 /**
- * Post-edit blast radius, contract oracle, AST guard, and span invalidation (`src/hooks/engine/post-tool/edit-blast.js`).
+ * Finds what an edit broke, with the files linked to it, the AST guard, and span invalidation (`src/hooks/engine/post-tool/edit-blast.js`).
  */
 import { randomUUID } from 'node:crypto';
 import { spawn } from 'node:child_process';
@@ -349,7 +349,7 @@ function readChange(absRoot, rel, beforeText, afterText) {
 }
 
 function findEditBreaks(change, absRoot, agyState) {
-    try { return breaksOf(change, { edited: editedInPrompt(agyState, absRoot), withOwnFile: true }); } catch (err) {
+    try { return breaksOf(change, { edited: editedInPrompt(agyState, absRoot) }); } catch (err) {
         if (process.env.PLEXER_DEBUG) console.warn(`[plexer] contract break check failed: ${err?.message ?? err}`);
         return [];
     }

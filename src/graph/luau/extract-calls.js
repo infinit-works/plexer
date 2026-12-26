@@ -1,4 +1,3 @@
-import { contentHash } from "../../util/id.js";
 import { enclosingDef, fileNode } from "../extract/ast.js";
 import { formatParseTimeoutWarning } from "../parse-timeout.js";
 import { parsePlain } from "../grammars.js";

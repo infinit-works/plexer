@@ -280,11 +280,7 @@ function finishHostEditTools({ hostKind, sid, edits, targets, toolInput, input, 
     const warmTargets = [];
     const guardOpts = { ...opts, maxBytes: hostKind === 'claude' ? 620 : 780, contractTask: contractTask(agyState, input, hostKind),
         ...(isOnlyEdit ? { originalText: input.tool_response?.originalFile, isNewFile: input.tool_response?.type === 'create' } : {}) };
-    const resolvedEdits = [];
-    for (const edit of edits) {
-        const { targetRepo, rel } = edit;
-        resolvedEdits.push({ ...edit, prefix: labelPrefixForRepo(resolveHostLabelDirs(input, agyState, targetRepo, opts), targetRepo) });
-    }
+    const resolvedEdits = edits.map((edit) => ({ ...edit, prefix: labelPrefixForRepo(resolveHostLabelDirs(input, agyState, edit.targetRepo, opts), edit.targetRepo) }));
     for (const { targetRepo, rel, prefix } of resolvedEdits) {
         if (rel) recordSessionEditedFiles(agyState, [rel], prefix, targetRepo);
     }

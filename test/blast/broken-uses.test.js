@@ -51,7 +51,7 @@ for (const file of readdirSync(FIXTURES).filter((name) => name.endsWith(".txt"))
             }
             const before = files.get(path);
             assert.equal(before.split(old).length, 2, "the edit fits one place");
-            const found = findBrokenUses(readEdit(root, path, before, before.replace(old, () => text))).map(({ file: user, line, symbol, reason }) => `${user}:${line} ${symbol} ${reason}`);
+            const found = findBrokenUses(readEdit(root, path, before, before.replace(old, () => text))).filter(({ file: user }) => user !== path).map(({ file: user, line, symbol, reason }) => `${user}:${line} ${symbol} ${reason}`);
             assert.deepEqual([...new Set(found)].sort(), expected.sort());
         });
     }

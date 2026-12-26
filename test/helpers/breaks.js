@@ -8,5 +8,5 @@ export async function breaksAfter(root, file, before, after) {
     writeFiles(root, { [file]: before });
     await buildGraph(root);
     writeFiles(root, { [file]: after });
-    return whenReady([{ root, file }], () => findBreaks(root, file, before, after, { withOwnFile: true }).map(describeBreak));
+    return whenReady([{ root, file }], () => findBreaks(root, file, before, after).map(describeBreak));
 }

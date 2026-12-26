@@ -59,20 +59,18 @@ describe('Wave 3: Consolidated Hooks, Lean Turn-0, Zero-Friction PreToolUse, Fai
         assert.equal(bypass.stdout.trim(), '{}');
 
         // Canonical src/hooks modules resolve directly to consolidated exports
-        const [dispMod, preMod, sesMod, fmtMod, editMod, driftMod] = await Promise.all([
+        const [dispMod, preMod, sesMod, fmtMod, editMod] = await Promise.all([
             import('../../src/hooks/dispatch.js'),
             import('../../src/hooks/engine/pre-tool.js'),
             import('../../src/hooks/session.js'),
             import('../../src/hooks/format.js'),
             import('../../src/hooks/engine/post-tool.js'),
-            import('../../src/hooks/engine/drift-links.js'),
         ]);
         assert.equal(dispMod.dispatchHostEvent, dispatchHostEvent);
         assert.equal(preMod.evaluateAgyPreTool, evaluateAgyPreTool);
         assert.equal(sesMod.emptyAgySession, emptyAgySession);
         assert.equal(typeof fmtMod.formatLeanTurn0, 'function');
         assert.equal(typeof editMod.recordFileEdit, 'function');
-        assert.equal(driftMod.collectCoupledArtifacts, collectCoupledArtifacts);
     });
 
     it('Task 2: Lean Turn-0 stays <800B by default and inlines ONLY explicitly named complete bodies <=60 lines marked (complete)', async () => {

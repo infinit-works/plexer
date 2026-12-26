@@ -58,7 +58,7 @@ export function findDiffBreaks(root, changed, { baseRef = null, before = null, p
     const old = before ?? readPreImageFilesBatch(root, baseRef || "HEAD", files.map(({ path, oldPath }) => oldPath ?? path));
     const now = postRef ? readPreImageFilesBatch(root, postRef, files.map(({ path }) => path)) : null;
     const textOf = (path) => (now ? now.get(path) : tryFsCall(null, () => readSourceFileUncached(join(root, path)))) ?? "";
-    const options = { edited: changed.map(({ path }) => path), isIndexed: true, withOwnFile: true }, project = Project.open(root);
+    const options = { edited: changed.map(({ path }) => path), isIndexed: true }, project = Project.open(root);
     const breaks = [], unchecked = [], end = performance.now() + TIME_LIMIT;
     for (const { path, oldPath, status } of files) {
         const beforeText = old.get(oldPath ?? path), text = status === "deleted" ? "" : textOf(path);

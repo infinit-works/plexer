@@ -32,12 +32,7 @@ const BARREL_FILE_RE = /^(?:index|init(?:\.(?:client|server))?|mod|__init__)\.[a
 /** Languages where files of one directory see each other's names without an import. */
 const SHARED_PACKAGE_EXT = /\.(?:go|java|kts?|cs|swift|php|r)$/i;
 const TS_JS_PY_EXT = /\.(?:[cm]?[jt]sx?|pyi?|vue|svelte|astro)$/i;
-const TS_TYPE_FILE_EXT = /\.(?:[cm]?tsx?|vue|svelte|astro)$/i;
 const PRE_DECL_LIKE_RE = /(?:\b(?:export|pub|function|def|fn|func|class|interface|struct|trait|enum|type|local|module\.exports|exports)\b|=>)/;
-const PREIMAGE_ARROW_RE = /^\s*(?:export\s+)?(?:const|let|var)\s+([A-Za-z_$]\w*)\s*=\s*(?:async\s*)?(?:\([^)]*\)|[A-Za-z_$]\w*)\s*=>/;
-const PREIMAGE_GO_FUNC_RE = /^\s*func\s+(?:\([^)]+\)\s*)?([A-Za-z_]\w*)/;
-const PREIMAGE_PY_DECL_RE = /^\s*(?:async\s+)?(?:(def)|(class))\s+([A-Za-z_]\w*)/;
-const PREIMAGE_GENERIC_DECL_RE = /^\s*(?:export\s+(?:default\s+)?)?(?:pub(?:\s*\([^)]*\))?\s+)?(?:async\s+)?(?:(function\*?|def|fn)|(class|struct|interface|trait|enum|type))\s+([A-Za-z_$]\w*)/;
 const ARTIFACT_OR_SCHEMA_PATH_RE = /\.(?:sql|prisma|proto|graphql|gql|ya?ml|json|html?|md|mdx|toml|xml)$/i;
 const MAX_DEP_BARREL_HOPS = 6;
 const MAX_AREAS = 5;
@@ -274,49 +269,6 @@ function unresolvedImportTargetsForPath(unresolvedImports, targetPath) {
     return out;
 }
 
-function findBlockEndLine(lines, startIdx, isPython) {
-    if (isPython) {
-        const baseIndent = lines[startIdx].match(/^\s*/)[0].length;
-        let last = startIdx;
-        for (let i = startIdx + 1; i < lines.length; i++) {
-            const trimmed = lines[i].trim();
-            if (!trimmed || trimmed.startsWith("#")) continue;
-            if (lines[i].match(/^\s*/)[0].length <= baseIndent) break;
-            last = i;
-        }
-        return last + 1;
-    }
-    let depth = 0, opened = false;
-    const limit = Math.min(lines.length, startIdx + 300);
-    for (let i = startIdx; i < limit; i++) {
-        for (const ch of lines[i]) {
-            if (ch === "{") { depth++; opened = true; }
-            else if (ch === "}" && opened && --depth <= 0) return i + 1;
-        }
-        if (i === startIdx && !opened) return startIdx + 1;
-    }
-    return startIdx + 1;
-}
-
-function extractFallbackPreImageNodes(relPath, source) {
-    const lines = source.split("\n");
-    const isPy = /\.pyi?$/i.test(relPath);
-    const out = [{ id: relPath, name: basename(relPath), kind: "file", path: relPath, span: `L1-L${lines.length}` }];
-    for (let i = 0; i < lines.length; i++) {
-        const line = lines[i];
-        const am = PREIMAGE_ARROW_RE.exec(line);
-        const gm = !am ? PREIMAGE_GO_FUNC_RE.exec(line) : null;
-        const dm = !am && !gm ? (isPy ? PREIMAGE_PY_DECL_RE : PREIMAGE_GENERIC_DECL_RE).exec(line) : null;
-        let decl = null;
-        if (am) decl = { name: am[1], kind: "function" };
-        else if (gm) decl = { name: gm[1], kind: "function" };
-        else if (dm?.[3]) decl = { name: dm[3], kind: !dm[2] ? "function" : (!isPy && (dm[2] === "interface" || dm[2] === "trait") ? "interface" : "class") };
-        if (!decl) continue;
-        out.push({ id: `${relPath}#${decl.name}`, name: decl.name, kind: decl.kind, path: relPath, span: `L${i + 1}-L${findBlockEndLine(lines, i, isPy)}`, signature: line.trim() });
-    }
-    return out;
-}
-
 function shouldParseModifiedPreImage(file, prePath, postSyms, idx) {
     if (!file.oldRanges?.length) return false;
     if (file.hunks?.some((h) => h.dropped > 0 || h.lines?.some((l) => l.sign === "-" && PRE_DECL_LIKE_RE.test(l.text)))) return true;
@@ -335,10 +287,8 @@ function collectPreImageSeeds(prePath, preRanges, idx, rootDir, baseRef, preImag
         ? preImageByPath.get(prePath)
         : (rootDir && baseRef ? readPreImageFile(rootDir, baseRef, prePath) : null);
     if (!preSource) return [];
-    const parsedNodes = extractAnyFile(prePath, preSource)?.nodes ?? [];
-    const preNodes = parsedNodes.length > 1 ? parsedNodes : extractFallbackPreImageNodes(prePath, preSource);
     const symEntries = [];
-    for (const n of preNodes) {
+    for (const n of extractAnyFile(prePath, preSource)?.nodes ?? []) {
         if (n.kind === "file") continue;
         const b = spanRange(n.span);
         if (b) symEntries.push({ node: n, ...b });
@@ -449,13 +399,12 @@ function extractDepRaw(depFile, rootDir, depCache) {
 
 function buildMissingSymbolMeta(missingPreSyms) {
     const missingNames = new Set(), missingQuals = new Set(), missingMethodOwners = new Map();
-    const ownerWordReByName = new Map(), missingTypeNames = new Set();
+    const ownerWordReByName = new Map();
     let hasDefaultMissing = false;
     for (const p of missingPreSyms) {
         if (!p.name) continue;
         missingNames.add(p.name);
         if (p.defaultExport) hasDefaultMissing = true;
-        if (/^(?:interface|type|class|struct|enum)$/.test(p.kind)) missingTypeNames.add(p.name);
         const owner = symbolOwnerName(p);
         if (owner) {
             missingQuals.add(`${owner}.${p.name}`);
@@ -463,7 +412,7 @@ function buildMissingSymbolMeta(missingPreSyms) {
             if (!ownerWordReByName.has(owner)) ownerWordReByName.set(owner, new RegExp(`\\b${escapeRegExp(owner)}\\b`));
         }
     }
-    return { missingNames, missingQuals, missingMethodOwners, ownerWordReByName, missingTypeNames, hasDefaultMissing };
+    return { missingNames, missingQuals, missingMethodOwners, ownerWordReByName, hasDefaultMissing };
 }
 
 /** Whether a Go import can name the package of a file. The root package has the name of the module, which has a host. */
@@ -496,46 +445,10 @@ function matchesMissingRawEdge(e, depFile, depSource, depLocalNames, meta, targe
     return !(TS_JS_PY_EXT.test(depFile) && !isMember && !isHeritage && !/\bimport\s+\*/.test(depSource));
 }
 
-function scanDepLinesForMissing(depFile, depSource, names, idx, targetPaths, barrelFiles, relation = "references") {
-    if (!names?.size) return [];
-    const terms = new Set(names);
-    for (const m of depSource.matchAll(/\bimport\s*(?:type\s*)?\{([^}]+)\}\s*from\s*["']([^"']+)["']/g)) {
-        const spec = m[2];
-        if (!targetPaths.some((p) => importSpecMatchesPath(depFile, spec, p)) && ![...barrelFiles].some((b) => importSpecMatchesPath(depFile, spec, b))) continue;
-        for (const item of m[1].split(",")) {
-            const parts = item.trim().replace(/^type\s+/, "").split(/\s+as\s+/);
-            if (parts.length === 2 && parts[0] && parts[1] && names.has(parts[0].trim())) terms.add(parts[1].trim());
-        }
-    }
-    const nameList = [...terms].filter((n) => !GENERIC_MEMBER_NAMES.has(n.toLowerCase()));
-    if (!nameList.length) return [];
-    const joined = nameList.map(escapeRegExp).join("|");
-    const wordRe = new RegExp(`\\b(?:${joined})\\b`);
-    const callRe = new RegExp(`\\b(?:${joined})\\s*\\(`);
-    const lines = depSource.split("\n");
-    const symEntries = idx.symbolsByFile.get(depFile) ?? [];
-    const fileNode = idx.fileNodes.get(depFile) ?? null;
-    const out = new Map();
-    for (let i = 0; i < lines.length; i++) {
-        const trimmed = lines[i].trim();
-        if (!trimmed || /^(?:\/\/|#|\/\*|\*|--|;|import\b|export\s+(?:\*|\{)|from\s+\S+\s+import\b|use\s+)/.test(trimmed) || !wordRe.test(lines[i])) continue;
-        let best = null;
-        for (const s of symEntries) {
-            if (s.start <= i + 1 && i + 1 <= s.end && (!best || (s.end - s.start) < (best.end - best.start))) best = s;
-        }
-        const hitNode = best?.node ?? fileNode;
-        if (hitNode && !out.has(hitNode.id)) out.set(hitNode.id, { node: hitNode, relation: callRe.test(lines[i]) ? "calls" : relation, typeOnly: false });
-    }
-    return [...out.values()];
-}
-
 function findRecoveredDepMatches(depFile, rootDir, depCache, missingPreSyms, targetPaths, barrelFiles, idx, isSamePackage) {
     const depEntry = extractDepRaw(depFile, rootDir, depCache);
     if (!depEntry) return [];
     const meta = buildMissingSymbolMeta(missingPreSyms);
-    if (depEntry.nodes.length <= 1 && depEntry.rawEdges.length === 0) {
-        return scanDepLinesForMissing(depFile, depEntry.depSource, meta.missingNames, idx, targetPaths, barrelFiles, "calls");
-    }
     const matched = new Map();
     for (const e of depEntry.rawEdges) {
         if (!/^(?:calls|references|extends|implements)$/.test(e.relation)) continue;
@@ -546,11 +459,6 @@ function findRecoveredDepMatches(depFile, rootDir, depCache, missingPreSyms, tar
         const typeOnly = Boolean(e.typeOnly);
         if (!prev || (prev.typeOnly && !typeOnly) || (e.relation === "calls" && prev.relation !== "calls" && (!typeOnly || prev.typeOnly))) {
             matched.set(hitNode.id, { node: hitNode, relation: e.relation, typeOnly });
-        }
-    }
-    if (TS_TYPE_FILE_EXT.test(depFile) && meta.missingTypeNames.size > 0) {
-        for (const m of scanDepLinesForMissing(depFile, depEntry.depSource, meta.missingTypeNames, idx, targetPaths, barrelFiles, "references")) {
-            if (!matched.has(m.node.id) && m.node.kind !== "file") matched.set(m.node.id, m);
         }
     }
     return [...matched.values()];
