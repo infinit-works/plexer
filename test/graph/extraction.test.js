@@ -856,6 +856,8 @@ test("36-language extraction & cross-file resolution coverage", async (t) => {
         assert.ok(tsxNames.some((e) => e.relation === "references" && e.name === "Btn" && e.specifier === "./ns"), "member JSX <Ns.Btn />");
         assert.ok(tsxNames.some((e) => e.relation === "extends" && e.name === "Component"), "qualified extends React.Component");
         assert.ok(tsxNames.some((e) => e.relation === "calls" && e.name === "Repo"), "TS new Repo() constructor edge");
+        const textual = namesOf(extractFile("src/text.ts", "const text = { toString() { return 'a'; } }.trim();", "typescript"));
+        assert.ok(textual.some((e) => e.name === "trim" && !e.specifier), "a member of an object with its own toString()");
 
         const cjs = extractFile("src/reset.js", [
             "const helper = require('./helper').validate;",

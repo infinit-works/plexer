@@ -2,7 +2,7 @@
 import { posix } from "node:path";
 import { containerLangOf, reachable } from "../languages.js";
 import { ARGUMENTS_SHIFT, USE } from "./collect.js";
-import { Evaluator, FUNCTION_KINDS, HOLDER_KINDS, isClass, OUTSIDE } from "./evaluate.js";
+import { Evaluator, FUNCTION_KINDS, HOLDER_KINDS, isClass, OUTSIDE, own } from "./evaluate.js";
 import { outside } from "./outside.js";
 import { Subtypes } from "./subtypes.js";
 import { TYPE_LANGUAGES } from "./languages.js";
@@ -315,7 +315,7 @@ class Repository {
         const isKnown = type && (!receiver.from || receiver.isResult || receiver.args), overloads = isKnown ? all.filter((one) => evaluator.choice.takesReceiver(one, receiver)) : [];
         if (overloads.length) return { ...evaluator.with({ node: overloads[0], overloads }, evaluator.typesOfReceiver(overloads[0], receiver)), isAdded: true };
         const [reopened] = (type && this.byFullName.get(type)?.filter(({ path }) => this.file(path).language.openTypes?.has(type))) || [];
-        return (reopened && evaluator.memberOfClass({ node: this.whole(reopened), isInstance: true }, name)) || (all.length && !(isKnown && Object.hasOwn(file?.language.outsideTypes ?? {}, type)) ? null : undefined);
+        return (reopened && evaluator.memberOfClass({ node: this.whole(reopened), isInstance: true }, name)) || (all.length && !(isKnown && own(file?.language.outsideTypes, type)) ? null : undefined);
     }
 
     /**
@@ -324,14 +324,14 @@ class Repository {
      */
     extended(evaluator, receiver, name, file) {
         const { name: type, args, isInstance } = receiver;
-        const known = file?.language.extension && file.language.outsideTypes, parents = known && Object.hasOwn(known, type) ? known[type] : null, types = [type, ...parents ?? []];
+        const known = file?.language.extension && file.language.outsideTypes, parents = own(known, type), types = [type, ...parents ?? []];
         const found = new Map(), all = this.extensionsWith(evaluator, name);
         const add = (one, more) => {
             const { node, owner } = (isInstance ?? true ? evaluator.definitionOf({ node: one.node, isInstance: true }, name) : null) ?? evaluator.definitionOf({ node: one.node, isInstance: false }, name) ?? {};
             if (node) found.set(node, { node, owner: { ...owner, ...(owner.node === one.node ? { args } : {}), isFor: receiver }, ...more });
         };
         for (const one of [...new Set([...all, ...types.flatMap((of) => this.conforming.get(of) ?? [])])].filter((one) => types.includes(one.type) && isFor(one, args))) add(one);
-        const isPossible = known && !parents && all.some((one) => one.type !== type && !Object.hasOwn(known, one.type));
+        const isPossible = known && !parents && all.some((one) => one.type !== type && !own(known, one.type));
         if (!found.size && isPossible && all.length === 1) add(all[0], { isInferred: true });
         if (found.size) return found.get(file ? this.closest(file, [...found.keys()]) : [...found.keys()][0]) ?? null;
         return isPossible && type ? null : undefined;
@@ -382,7 +382,7 @@ class Repository {
         const types = evaluator.lineage(value), { outsideTypes } = file.language, distances = new Map(seen.map((node) => [node, evaluator.distance(types, node)]));
         const least = Math.min(...distances.values()), nearest = seen.filter((node) => distances.get(node) === least);
         if (least < Infinity) return evaluator.extending(value, this.closest(file, nearest), nearest);
-        if (!types.some((type) => type.isOutside && !Object.hasOwn(outsideTypes, type.name ?? ""))) return undefined;
+        if (!types.some((type) => type.isOutside && !own(outsideTypes, type.name))) return undefined;
         const possible = seen.filter((node) => evaluator.extendedType(node)?.isOutside), node = this.closest(file, possible);
         if (node && new Set(possible.map((one) => evaluator.extendedType(one).name)).size === 1) return { node, others: possible, isInferred: true };
         const results = possible.map((one) => evaluator.result({ node: one })), [first] = results;
