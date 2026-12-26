@@ -75,3 +75,15 @@ export async function f(repo: Repository<Line>) {    // -> Line
     one.save();    // -> Line.save
     repo.save(one);
 }
+-- src/d.ts --
+import type { Box, Query } from "lib";
+export class Basket { add(x: number) {} total() {} }
+export function wrapped(box: Box<Basket>, q: Query<Basket>, many: Box<Basket[]>, rows: Box<Basket>) {    // -> Basket
+    box.body.add(1);    // -> Basket.add
+    box.body.total();    // -> Basket.total
+    q.data.add(1);    // -> Basket.add
+    many.body.forEach((one) => one.total());    // -> Basket.total
+    many.body.map((one) => one.total());    // -> Basket.total
+    for (const one of many.body) one.total();    // -> Basket.total
+    rows.add(1);
+}
