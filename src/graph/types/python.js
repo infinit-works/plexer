@@ -260,8 +260,9 @@ export const python = {
         global_statement(node, declare) { for (const name of node.namedChildren) declare.outer(name); },
         keyword_argument: (node, declare) => declare.label(field(node, "name")),
         string(node, declare) {
+            const isPlain = (name, t) => t.isPlain(name, t.lookup(name, node.scope, node.startIndex));
             const names = isTypeExpression(node) ? node.text.replace(/^\w*['"]/, "").matchAll(DOTTED_NAME) : [];
-            for (const [name] of names) declare.use(node, (t) => dotted(name, node, t));
+            for (const [name] of names) declare.use(node, (t) => (isPlain(name.split(".")[0], t) ? null : dotted(name, node, t)));
         },
     },
 

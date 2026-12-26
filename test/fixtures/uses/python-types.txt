@@ -22,13 +22,13 @@ def first(one: Colour, other: "Colour", many: list[Named]) -> Colour:
     maker().shine()    # -> Blue, Blue.shine, Red, Red.shine
     return one
 
-def warm(one: Warm):    # -> Red
+def warm(one: Warm):
     one.shine()    # -> Red.shine
 -- paint/mix.py --
 from paint import colours
 from paint.colours import Colour, Warm, maker
 
-def mix(one: Colour, other: colours.Colour, third: Warm, make=maker):    # -> Red
+def mix(one: Colour, other: colours.Colour, third: Warm, make=maker):
     one.shine()    # -> Blue.shine, Red.shine
     other.shine()    # -> Blue.shine, Red.shine
     maker()    # -> Blue, Red
@@ -132,7 +132,7 @@ Mine: TypeAlias = Green    # -> Green
 Pots: TypeAlias = Pot[Red] | Blue    # -> Blue, Pot, Red
 Plain = Union[Green, None]    # -> Green
 
-def named(a: Either, b: Both, c: Mine, d: Pots, e: Plain):    # -> Both, Either, Green, Mine, Pots
+def named(a: Either, b: Both, c: Mine, d: Pots, e: Plain):    # -> Both, Either, Mine, Pots
     a.warm()    # -> Red.warm
     b.shine()    # -> Red.shine
     b.pour().shine()    # -> Blue.shine, Pot.pour
@@ -162,7 +162,7 @@ def inside():
 from paint import named
 from paint.named import Either, Mine, Plain
 
-def go(a: Either, b: Mine, c: Plain, d: named.Plain):    # -> Either, Green, Mine
+def go(a: Either, b: Mine, c: Plain, d: named.Plain):    # -> Either, Mine
     a.warm()    # -> Red.warm
     b.shine()    # -> Green.shine
     c.shine()    # -> Green.shine

@@ -645,7 +645,7 @@ class Repository {
         if (node?.kind === "module") return { node, called: () => evaluator.field(file, "", name) };
         if (node) return versions ? evaluator.anyOf(versions.map((suffix) => ({ node: this.node(`${file.path}#${suffix}`) }))) : { node };
         const variable = evaluator.field(file, "", name), [added] = file.language.facadeOf ? this.additionsNamed(name).filter(({ node: { path } }) => path === file.path) : [];
-        if (variable || added) return variable ?? { node: added.node };
+        if (variable || added) return variable ? { ...variable, isStored: file.language.sharesNames } : { node: added.node };
         const imported = file.imports.get(name);
         return (imported && this.imported(evaluator, file, imported, seen)) ?? this.visible(evaluator, file, name)
             ?? this.fromStars(evaluator, file, name, seen) ?? this.submodule(file, ".", name);
@@ -685,7 +685,7 @@ export function linkUses(records, resolution, options, { emit, guess }) {
             emit(source, node.id, flags & USE.EXTENDS ? "extends" : "implements", "extracted", false, line);
         } else if (node) {
             if (value.isInferred && node.kind === "function" && !isCall) return;
-            if (value.isStored && !isCall) return; // `task.status` names a field, not the constant that it got first.
+            if (value.isStored && !isCall) return; // `task.status` is a field, not the constant that it got first, and `Pet = Dog` is no `Dog`.
             if ((node.kind === "file" && !isComponent(node.path)) || (!isCall && node.id === source) || parents.has(node.id)) return;
             const all = isClass(node) && !value.overloads ? repository.mainParts(node) : evaluator.overloads(value, count);
             // Without arguments that tell, a name most likely means the function of its own file.

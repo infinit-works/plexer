@@ -264,7 +264,7 @@ def load(name):
     if name == "Lazy":
         from pets.zoo import Zoo as found
         Lazy = Dog    # -> Dog
-        return Lazy    # -> Dog
+        return Lazy
 def later(): return Lazy().speak()    # -> Dog, Dog.speak
 -- pets/kin.py --
 from pets.animals import Cat, Dog

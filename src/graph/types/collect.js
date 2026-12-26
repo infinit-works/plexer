@@ -585,6 +585,9 @@ class Collector extends Terms {
 
     isLocal(binding) { return Boolean(binding) && binding.suffix === undefined && binding.scope.kind !== "module" && !binding.isAlias; }
 
+    /** Whether a name is only that of a variable. Who names `Pet` after `Pet = Union[Dog, Cat]` names neither class. */
+    isPlain(name, binding) { return Boolean(binding?.scope.names.get(name).every((b) => b.suffix === undefined && !b.isAlias && !b.isDefinition)); }
+
     /**
      * The functions that a name can mean at a place, where a variable belongs to its whole function. Each branch of an `if` can define
      * one, and code in such a branch means its own. In one block, the last one counts.
@@ -604,9 +607,7 @@ class Collector extends Terms {
             const known = isFunction ? this.any(this.versions(name, binding.scope, position).map((suffix) => this.def(suffix, isType))) : this.valueOf(name, binding, position, isType);
             if (binding.scope.kind !== "module") return known;
             // `try: import x` and then `x = None`.
-            if (known === null && this.imports.has(name)) return this.name(name, isType);
-            // `Pet = Union[Dog, Cat]` is read like from another file, as a variable: who names `Pet` names neither class.
-            return this.list[known]?.[0] === "any" && binding.suffix === undefined && binding.scope.names.get(name).length === 1 ? this.get(this.def(""), name) : known;
+            return known === null && this.imports.has(name) ? this.name(name, isType) : known;
         }
         if (this.language.builtins.has(name)) return this.literal(name);
         const free = this.name(name, isType, scope.namespace === this.namespace ? undefined : scope.namespace), included = this.included(name, scope);
@@ -853,6 +854,7 @@ class Collector extends Terms {
                     if (term != null) add(source, name.startPosition.row + 1, this.callFlags(call, count), this.calledWith(term, call));
                     continue;
                 }
+                if (this.language.sharesNames && this.isPlain(name.text, binding) && !this.callOf(node)) continue;
             }
             const call = node.type ? this.callOf(node) : null, isNarrowed = !isMember && !value && this.lookup(name.text, node.scope, node.startIndex)?.isNarrowed;
             const term = value ? this.ask(value, this) : isSend ? this.called(node) : isNarrowed ? this.meant(node, false) : this.of(node);
