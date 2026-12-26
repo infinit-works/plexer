@@ -21,6 +21,8 @@ import { contentHash, mintId } from "../util/id.js";
 
 const loaded = new Map();
 
+export const hasGenericGrammar = (name) => loaded.has(name);
+
 export async function warmGenericGrammars(names = GENERIC_LANGS.map(({ name }) => name)) {
     const wanted = new Set(names);
     if (wanted.has("c")) wanted.add("cpp"); // A file that ends in ".h" can be C++.

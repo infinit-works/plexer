@@ -14,6 +14,8 @@ const CODE_SCRIPT_EXT_RE = /\.(?:[cm]?[jt]sx?|vue|svelte|astro)$/i;
 const ASSET_LINK_RELS = new Set(["stylesheet", "icon", "shortcut", "apple-touch-icon", "manifest", "preload", "modulepreload", "prefetch", "mask-icon"]);
 const TEMPLATE_EXPR_NODE_TYPES = new Set(["raw_text_expr", "attribute_js_expr", "interpolation", "html_interpolation"]);
 
+export const hasContainerGrammar = (name) => loaded.has(name);
+
 export async function warmContainerGrammars(langNames) {
     for (const { name } of CONTAINER_LANGS.filter(({ name }) => langNames.includes(name) && !loaded.has(name))) {
         await warmDepthGrammars(["typescript", "tsx"]);

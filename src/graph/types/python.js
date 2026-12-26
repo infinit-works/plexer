@@ -16,6 +16,25 @@ const TYPE_NAME = /(?:^|\.)_*[A-Z]\w*[a-z]\w*$/;
 const dottedText = (node) => node?.text.replace(/[\\\s]+/g, "");
 export const moduleOf = (node) => dottedText(field(node, "module_name") ?? named(node).find(({ type }) => type === "dotted_name"));
 
+/** The text of a string without its quotes, or null when a part of it is computed. */
+export const stringIn = (node) => (node?.type === "string" && !node.namedChildren.some(({ type }) => type === "interpolation") ? node.namedChildren.filter(({ type }) => type === "string_content").map(({ text }) => text).join("").trim() : null);
+
+/** `import_module("..db", package="app.web")` names `app.db`. */
+function fromPackage(specifier, args) {
+    const option = args.find((one) => one.type === "keyword_argument" && field(one, "name").text === "package");
+    const from = stringIn(option ? field(option, "value") : args[1])?.split(".").filter(Boolean), up = /^\.+/.exec(specifier)?.[0].length - 1;
+    return from && up <= from.length ? [...from.slice(0, from.length - up), specifier.slice(up + 1)].filter(Boolean).join(".") || specifier : specifier;
+}
+
+/** The call `import_module(site)` or `__import__(site)`, with the text of the argument and the module that it names. Both are null when it is computed. `resolve` gives the module for the start of such a text. */
+export function loadOf(call) {
+    const called = field(call, "function"), loader = (field(called, "attribute") ?? called).text, args = named(field(call, "arguments"));
+    if (loader !== "import_module" && (loader !== "__import__" || called.type !== "identifier") || !args.length) return null;
+    const site = args[0].type === "keyword_argument" ? field(args[0], "value") : args[0], rawRef = stringIn(site);
+    const resolve = (text) => (loader === "import_module" && text?.startsWith(".") ? fromPackage(text, args) : text);
+    return { loader, site, rawRef, target: resolve(rawRef), resolve };
+}
+
 /** `a` and `b as c` in an import, with the name that the file uses. */
 export function* namesIn(node) {
     const source = field(node, "module_name");
@@ -181,6 +200,12 @@ const BUILT_IN = {
     zip: (all, t) => listOf(t.tuple(all.map((of) => elementOf(of, t))), t),
 };
 
+/** The member in `getattr(plugin, "setup")`. With a third argument, the code is ready for it to be missing. */
+function memberByText(call) {
+    const args = field(call, "function").text === "getattr" ? named(field(call, "arguments")) : [];
+    return args.length === 2 && stringIn(args[1]) ? args[1] : null;
+}
+
 /** The name of the function of the language that a node calls, unless the file has another one with that name. */
 function builtIn(node, t) {
     const name = node?.type === "call" ? field(node, "function").text.replace(/^(?:collections|itertools)\./, "") : null;
@@ -272,6 +297,7 @@ export const python = {
         },
         global_statement(node, declare) { for (const name of node.namedChildren) declare.outer(name); },
         keyword_argument: (node, declare) => declare.label(field(node, "name")),
+        call(node, declare) { const member = memberByText(node); if (member) declare.use(member, (t) => t.of(node)); },
         string(node, declare) {
             const isPlain = (name, t) => t.isPlain(name, t.lookup(name, node.scope, node.startIndex));
             const names = isTypeExpression(node) ? node.text.replace(/^\w*['"]/, "").matchAll(DOTTED_NAME) : [];
@@ -288,6 +314,10 @@ export const python = {
                 const bound = args.find((arg) => field(arg, "name")?.text === "bound")?.childForFieldName("value");
                 return t.param(args[0].text.slice(1, -1), typeIn(bound, t));
             }
+            const load = loadOf(node);
+            if (load?.target) return t.module(load.loader === "__import__" ? load.target.split(".")[0] : load.target);
+            const member = memberByText(node);
+            if (member) return t.get(t.of(args[0]), stringIn(member));
             const name = builtIn(node, t);
             if (name && args.length) return SAME_ELEMENTS.test(name) ? listOf(elementOf(node, t), t) : BUILT_IN[name](positional(node), t);
             return t.call(t.of(called), args.length);

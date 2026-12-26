@@ -1,15 +1,12 @@
 /** The definitions and imports of Python files. */
 import { emitExtractedDefNode } from "./core.js";
-import { addImports, moduleOf, nameIn, namesIn } from "../types/python.js";
-import { field, named } from "../types/nodes.js";
+import { addImports, loadOf, moduleOf, nameIn, namesIn, stringIn } from "../types/python.js";
+import { field } from "../types/nodes.js";
 import * as H from "./lang-helpers.js";
 
 const KINDS = { class_definition: "class", function_definition: "function", type_alias_statement: "type" };
 const IMPORTS = ["import_statement", "import_from_statement"];
 const isConstant = (name) => /^[A-Z][A-Z0-9_]*$/.test(name);
-
-/** The text of a string without its quotes, or null when a part of it is computed. */
-const stringIn = (node) => (node?.type === "string" && !H.findChild(node, "interpolation") ? (H.childText(node, "string_content") ?? "").trim() : null);
 
 /** The imports of the file itself, without those in a function or a class. */
 function collectImportedSymbols(root) {
@@ -59,23 +56,13 @@ function fixedStart(node) {
     return field(called, "attribute")?.text === "format" ? stringIn(field(called, "object"))?.split("{")[0] : null;
 }
 
-/** `import_module("..db", package="app.web")` names `app.db`. */
-function fromPackage(specifier, args) {
-    const option = args.find((one) => one.type === "keyword_argument" && field(one, "name").text === "package");
-    const from = stringIn(option ? field(option, "value") : args[1])?.split(".").filter(Boolean), up = /^\.+/.exec(specifier)?.[0].length - 1;
-    return from && up <= from.length ? [...from.slice(0, from.length - up), specifier.slice(up + 1)].filter(Boolean).join(".") || specifier : specifier;
-}
-
 /** `importlib.import_module("app.db")`, `__import__(f"app.{name}")` */
 function onCallNode(node, ctx, edges) {
-    const called = field(node, "function"), loader = (field(called, "attribute") ?? called).text, args = named(field(node, "arguments"));
-    if (loader !== "import_module" && (loader !== "__import__" || called.type !== "identifier") || !args.length) return;
-    const site = args[0].type === "keyword_argument" ? field(args[0], "value") : args[0], rawRef = stringIn(site);
-    const start = rawRef === null ? fixedStart(site) : null, specifier = rawRef ?? start?.slice(0, start.lastIndexOf(".") + 1);
-    if (!specifier || /[\s/\\]/.test(rawRef ?? start)) return;
-    const refKind = loader === "import_module" ? "py_import_module" : "py_dunder_import", target = refKind === "py_import_module" && specifier.startsWith(".") ? fromPackage(specifier, args) : specifier;
+    const { loader, site, rawRef, target, resolve } = loadOf(node) ?? {}, start = site && rawRef === null ? fixedStart(site) : null, prefixDir = start && resolve(start.slice(0, start.lastIndexOf(".") + 1));
+    if (!(target ?? prefixDir) || /[\s/\\]/.test(rawRef ?? start)) return;
+    const refKind = loader === "import_module" ? "py_import_module" : "py_dunder_import";
     const load = { source: ctx.rel, relation: "dynamic_load", file: ctx.rel };
-    if (rawRef === null) { H.pushEdge(edges, { ...load, prefixDir: target, rawRef: site.text, refKind: `${refKind}_prefix` }, site); return; }
+    if (rawRef === null) { H.pushEdge(edges, { ...load, prefixDir, rawRef: site.text, refKind: `${refKind}_prefix` }, site); return; }
     H.emitImportEdge(target, site, ctx, edges);
     H.pushEdge(edges, { ...load, specifier: target, rawRef, refKind }, site);
 }

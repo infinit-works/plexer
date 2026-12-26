@@ -181,7 +181,7 @@ export class Evaluator {
             case "shorthand": return { shorthand: a };
             case "get": return each(a, (value) => this.sized(file, this.memberFor(file, value, b)));
             case "call": return each(a, (value) => (c ? this.made(value, b) : this.result(value, b)));
-            case "extended": { const value = of(a), added = { members: b, file }; return value ? { ...value, added } : added; }
+            case "extended": { const value = of(a), added = { members: b, file, isOpen: !value }; return value ? { ...value, added } : added; }
             case "given": {
                 const [inner, all, count, isType] = file.terms[a], give = (value) => this.adding(value, { given: { file, args: b, labels: c } });
                 return inner === "first" && !isType ? this.firstOf(all.map((term) => this.each(of(term), give)), count) : this.each(of(a), give);
@@ -211,7 +211,7 @@ export class Evaluator {
             case "module": return this.index.module(this, file, a, b);
             case "function": return { signature: { params: a, result: b, ...c }, file };
             case "tuple": return { tuple: a.map(of), names: b };
-            case "object": return { members: a, file };
+            case "object": return { members: a, file, isOpen: Boolean(b) };
         }
         throw new Error(`unknown term: ${op}`);
     }

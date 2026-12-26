@@ -106,7 +106,8 @@ export class Terms {
     tuple(terms, names) { return this.add(names ? ["tuple", terms, names] : ["tuple", terms]); }
     /** `self` is the receiver of the function, and `labels` are what a call can or must name its arguments. */
     function(params, result, more) { return this.add(more ? ["function", params, result, more] : ["function", params, result]); }
-    object(members) { return this.add(["object", Object.fromEntries(members)]); }
+    /** With `isOpen`, it can have others too. */
+    object(members, isOpen) { return this.add(["object", Object.fromEntries(members), ...(isOpen ? [1] : [])]); }
     /** `members` are pairs of a name and a function for its term. */
     extended(of, members) {
         const known = members.map(([name, value]) => [name, this.ask(value, this)]).filter(([, term]) => term != null);

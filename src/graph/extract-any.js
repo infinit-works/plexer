@@ -3,14 +3,14 @@ import { wordsOfFile } from "../ask/words.js";
 import { contentHash } from "../util/id.js";
 import { readSourceFileUncached } from "../util/read-cache.js";
 import { readAstCasEntry } from "./ast-cas.js";
-import { extractContainer, warmContainerGrammars } from "./container.js";
+import { extractContainer, hasContainerGrammar, warmContainerGrammars } from "./container.js";
 import { extractFile } from "./extract.js";
-import { depthTree, warmDepthGrammars } from "./extract/core.js";
-import { extractGeneric, genericTree, warmGenericGrammars } from "./generic.js";
+import { depthTree, hasDepthGrammar, warmDepthGrammars } from "./extract/core.js";
+import { extractGeneric, genericTree, hasGenericGrammar, warmGenericGrammars } from "./generic.js";
 import { containerLangOf, genericLangOf, languageOf } from "./languages.js";
 
-/** Loads what `extractAnyFile` needs for these files. Without it, a file of a language that is not loaded yet has no definitions. */
-export async function warmGrammarsFor(paths, isLuau = false) {
+/** The grammars for these files. */
+function grammarsOf(paths, isLuau) {
     const containers = new Set(), depth = new Set(), generic = new Set(isLuau ? ["luau"] : []);
     for (const path of paths) {
         const container = containerLangOf(path), language = container ? null : languageOf(path);
@@ -18,11 +18,22 @@ export async function warmGrammarsFor(paths, isLuau = false) {
         else if (language) depth.add(language);
         else if (genericLangOf(path)) generic.add(genericLangOf(path).name);
     }
+    return { containers: [...containers], depth: [...depth], generic: [...generic] };
+}
+
+/** Loads what `extractAnyFile` needs for these files. Without it, a file of a language that is not loaded yet has no definitions. */
+export async function warmGrammarsFor(paths, isLuau = false) {
+    const { containers, depth, generic } = grammarsOf(paths, isLuau);
     await Promise.all([
-        containers.size && warmContainerGrammars([...containers]),
-        depth.size && warmDepthGrammars([...depth]),
-        generic.size && warmGenericGrammars([...generic]),
+        containers.length && warmContainerGrammars(containers),
+        depth.length && warmDepthGrammars(depth),
+        generic.length && warmGenericGrammars(generic),
     ]);
+}
+
+export function areGrammarsLoaded(paths) {
+    const { containers, depth, generic } = grammarsOf(paths);
+    return containers.every(hasContainerGrammar) && depth.every(hasDepthGrammar) && generic.every(hasGenericGrammar);
 }
 
 /** The nodes and raw edges of a file, or null when no grammar covers it. With `isLuau`, a `.lua` file is Luau. `onTree` gets the syntax tree. */

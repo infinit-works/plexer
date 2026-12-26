@@ -194,7 +194,7 @@ function members(node, t) {
         if (part.type === "call_signature") return t.signature(part.opens);
         if (name && !known.has(unquoted(name.text))) known.set(unquoted(name.text), field(part, "type") ? t.type(field(part, "type")) : /^method_|_method/.test(part.type) ? t.definition(part) : t.of(field(part, "value") ?? part));
     }
-    return t.object(known);
+    return t.object(known, node.namedChildren.some((part) => /^(?:spread_element|index_signature|mapped_type_clause)$/.test(part.type) || field(part, "name")?.type === "computed_property_name" || field(part, "key")?.type === "computed_property_name"));
 }
 
 function exportNames(clause, declare) {
@@ -202,7 +202,11 @@ function exportNames(clause, declare) {
         const name = field(part, "name"), alias = field(part, "alias");
         declare.label(alias);
         if (field(clause.parent, "source")) declare.label(name);
-        else declare.export(unquoted((alias ?? name).text), (t) => t.of(name));
+        else {
+            declare.export(unquoted((alias ?? name).text), (t) => t.of(name));
+            const isExported = (statement) => { const own = field(statement, "declaration"); return [own, ...named(own)].some((one) => field(one, "name")?.text === name.text); };
+            if (alias && !clause.parent.parent.namedChildren.some((one) => one.type === "export_statement" && isExported(one))) declare.unlisted(name.text);
+        }
     }
 }
 
@@ -288,7 +292,7 @@ export const typescript = {
             else if (object.type === "this") declare.field(field(left, "property").text, given(node, null, right));
             else if (left.text === WHOLE) {
                 // `const app = module.exports = {}` can get members by its other name.
-                declare.export(WHOLE, (t) => t.extended(t.of(nameOf(node) ?? right), scope.exports.filter(({ isMember }) => isMember).map(({ name, value }) => [name, value])));
+                exportWhole(nameOf(node) ?? right, declare);
                 for (const part of right.type === "object" ? right.namedChildren : []) {
                     const name = field(part, "key") ?? part;
                     if (part.type === "pair" || part.type === "shorthand_property_identifier") declare.export(unquoted(name.text), (t) => t.of(field(part, "value") ?? part));
@@ -300,6 +304,17 @@ export const typescript = {
                 declare.export(field(left, "property").text, suffix === undefined ? value : own, { isMember: true, type: { suffix, value } });
             }
             else declare.member(prototypeOf(object) ?? object, field(left, "property").text, value);
+        },
+        augmented_assignment_expression(node, declare) {
+            const left = field(node, "left");
+            if (left.type === "identifier" && /^(?:\?\?|\|\|)=$/.test(field(node, "operator").text)) declare.assign(left, (t) => t.of(field(node, "right")), { after: node });
+        },
+        subscript_expression(node, declare) { if (field(node, "index").type === "string") declare.use(field(node, "index"), (t) => t.of(node)); },
+        call_expression(node, declare) {
+            const called = field(node, "function");
+            if (loadedModule(called) !== null) declare.use(called, (t) => t.of(called)); // `require("./log")("app")`
+            const [to, ...from] = called.text === "Object.assign" ? named(field(node, "arguments")) : [], { scope } = declare;
+            if (/^(?:module\.)?exports$/.test(to?.text) && !scope.exports?.some(({ name }) => name === WHOLE)) exportWhole(from.length === 1 ? from[0] : null, declare);
         },
         export_statement(node, declare) {
             const [, kind] = /^export\s*(default\b|=)/.exec(node.text) ?? [];
@@ -357,6 +372,7 @@ export const typescript = {
             const specifier = loadedModule(node), of = field(node, "function");
             if (specifier !== null) return of.text === "require" ? t.module(specifier, WHOLE) : isPromise(node) ? t.promise(t.itself(t.module(specifier))) : t.module(specifier);
             const called = t.of(of), args = named(field(node, "arguments")), types = named(field(node, "type_arguments")).map((type) => t.of(type));
+            if (of.text === "Promise.all" && args[0]?.type === "array") return t.promise(t.tuple(args[0].namedChildren.map((part) => t.awaited(t.of(part)))));
             const result = t.call(t.with(called, types), args.length), [value] = !types.length && HOOKS.test(of.text) ? args.map((arg) => t.of(arg)) : [];
             if (value == null) return mapped(result, field(of, "property")?.text, args[0], t);
             const held = /useContext$/.test(of.text) ? t.item(value) : t.otherwise(t.call(value, 0), value);
@@ -369,6 +385,12 @@ export const typescript = {
 const typed = (name, args, t) => (args.length && /^Promise/.test(name.text) ? t.promise(t.of(args[0])) : t.with(t.of(name), args.map((type) => t.of(type))));
 
 const madeBy = (node, t) => t.made(typed(field(node, "constructor"), named(field(node, "type_arguments")), t), named(field(node, "arguments")).length);
+
+/** What a file exports as a whole, with the members that it adds to that. */
+function exportWhole(node, declare) {
+    const { scope } = declare;
+    declare.export(WHOLE, (t) => t.extended(t.of(node) ?? t.object([], true), scope.exports.filter(({ isMember }) => isMember).map(({ name, value }) => [name, value])));
+}
 
 /** A name in `{ name: value }` is a use of that member of the type that the code expects there. */
 function key(name, object, declare) {

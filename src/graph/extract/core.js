@@ -13,6 +13,8 @@ const DEPTH_GRAMMARS = new Map();
 const HEADER_STOP_TYPES = new Set([
     "=", "{", "type_initializer", "computed_getter", "willset_didset_block", "property_delegate", "getter", "setter",
 ]);
+export const hasDepthGrammar = (lang) => DEPTH_GRAMMARS.has(lang);
+
 export async function warmDepthGrammars(langs = EXTENSIONS.map((e) => e.grammar)) {
     const need = [...new Set(langs)].filter((lang) => lang && !DEPTH_GRAMMARS.has(lang));
     if (!need.length) return;

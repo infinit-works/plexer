@@ -394,6 +394,9 @@ class Declare {
      */
     export(name, value, { isMember = false, type = null } = {}) { (this.scope.exports ??= []).push({ name, value, isMember, type }); }
 
+    /** After `export { save as store }`, other files can't import `save`. */
+    unlisted(name) { (this.scope.unlisted ??= []).push(name); }
+
     /** A way to call the values of a type, such as `(event: Event): void` in an interface. */
     signature(scope, value) { (scope.signatures ??= []).push(value); }
 
@@ -778,6 +781,7 @@ class Collector extends Terms {
                 if (type?.suffix !== undefined && !functions.has(type.suffix)) set(type.suffix, { type: this.ask(type.value, this) });
                 if (term != null) keep(of(scope.suffix).exports ??= {}, name, term);
             }
+            for (const name of scope.unlisted ?? []) (of(scope.suffix).exports ??= {})[name] ??= null;
             this.nameFacts(scope, set, of, functions);
         }
         for (const scope of this.scopes) if (scope.kind === "namespace") this.nameFacts(scope, set, of, functions);

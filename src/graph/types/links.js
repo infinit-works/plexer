@@ -479,9 +479,12 @@ class Repository {
     }
 
     /** The files whose names a file has without listing them, as with `from app import *`. */
-    starred(file) {
+    starred(file) { return this.starTargets(file).filter(Boolean); }
+
+    /** The same, with null for each that is outside the repository or missing. */
+    starTargets(file) {
         const reexports = this.resolution.reexportsByFile.get(file.path) ?? [];
-        return reexports.filter((r) => r.star && !r.exportedName).map((r) => this.target(file, r.specifier)).filter(Boolean);
+        return reexports.filter((r) => r.star && !r.exportedName).map((r) => this.target(file, r.specifier));
     }
 
     /** The files with names for their whole directory, as after `global using Shop.Models` in C#. */
