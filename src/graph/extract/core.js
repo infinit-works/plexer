@@ -13,7 +13,7 @@ import { MAX_AST_DEPTH, MAX_MEMBER_CHAIN_DEPTH } from "./lang-helpers.js";
 import { isNodeExported } from "./visibility.js";
 import { DEPTH_EXTENSIONS as EXTENSIONS, languageOf } from "../languages.js";
 import { loadWasmLanguage, parsePlain } from "../generic.js";
-import { parseRewritten } from "../rewrites.js";
+import { rewrite } from "../rewrites.js";
 import { formatParseTimeoutWarning } from "../parse-timeout.js";
 
 const EMPTY_SET = new Set();
@@ -463,7 +463,7 @@ export function createDepthExtractor(specsByLang) {
     return function extractFile(rel, source, lang = languageOf(rel), opts = null) {
         const grammar = DEPTH_GRAMMARS.get(lang);
         const failure = {};
-        const root = grammar ? parseRewritten((text, original) => parsePlain(grammar, text, { failure, source: original }), source, lang) : null;
+        const root = grammar ? parsePlain(grammar, source, { failure, rewrite: (code) => rewrite(code, lang) }) : null;
         const spec = root ? specsByLang[lang] : null;
         if (!root || !spec) {
             return {

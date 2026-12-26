@@ -13,7 +13,7 @@ import { BREADTH_UNQUOTE, collectBreadthDesc, enclosingContainerDef, firstBreadt
 import { extractRustImports } from "./breadth/rust.js";
 import { collectTypes, Definitions } from "./types/collect.js";
 import { TYPE_LANGUAGES } from "./types/languages.js";
-import { parseRewritten } from "./rewrites.js";
+import { rewrite } from "./rewrites.js";
 import { parseMacroCalls } from "./types/rust.js";
 import { classifyCCppFnNode, cppEnclosingOwner, createCppCallResolver, createCppExtractorContext, extractCppExtras, extractIncludes } from "./breadth/cpp.js";
 import { extractCSharpImports } from "./breadth/csharp.js";
@@ -115,9 +115,9 @@ export async function warmGenericGrammars(langNames = GENERIC_LANGS.map((l) => l
 }
 
 /** Parses into plain objects. Returns null and sets `error` or `timeoutMs` on `failure` when the source can't be parsed. */
-export function parsePlain(language, text, { failure = {}, source } = {}) {
-    try { return parseSyntax(tsMod, language, text, { failure, source }); }
-    catch (err) { failure.error = err instanceof Error ? err.message : String(err); return null; }
+export function parsePlain(language, source, options = {}) {
+    try { return parseSyntax(tsMod, language, source, options); }
+    catch (err) { if (options.failure) options.failure.error = err instanceof Error ? err.message : String(err); return null; }
 }
 
 export function parseWasm(language, source, parseMeta = null) {
@@ -578,8 +578,8 @@ export function extractGeneric(rel, source, langName = genericLangOf(rel)?.name,
     if (!entry || !tsMod) return { nodes, rawEdges };
     const failure = {};
     let root;
-    const parse = (text, original) => parseSyntax(tsMod, entry.language, text, { query: entry.query, failure, source: original });
-    try { root = langName === "rust" ? parseMacroCalls(parse, source) : parseRewritten(parse, source, langName); }
+    const parse = (text) => parseSyntax(tsMod, entry.language, text, { query: entry.query, failure, rewrite: (code) => rewrite(code, langName) });
+    try { root = langName === "rust" ? parseMacroCalls(parse, source) : parse(source); }
     catch (err) { throw new Error(`${langName} grammar threw: ${err instanceof Error ? err.message : String(err)}`); }
     if (failure.timeoutMs) return { nodes, rawEdges, warning: formatParseTimeoutWarning(rel, failure.timeoutMs) };
     if (!root) return { nodes, rawEdges };

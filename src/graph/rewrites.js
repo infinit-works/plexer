@@ -9,7 +9,12 @@ const CONDITIONS = [/^[ \t]*#[ \t]*(?:if|elif|elseif|else|endif)\b.*$/gm, blank]
 /** A member of a type can end without a mark, but the grammar can't tell when the next line starts with "<". */
 const TYPE_MEMBERS = [/[ \t](?=<)(?<=\n[ \t]*)/g, ";"];
 
+/** A macro before a declaration, as in `LUA_API int lua_type(lua_State* L);` */
+const MACRO = [/(?<=^[ \t]*(?:(?:static|extern|inline|typedef|const)[ \t]+)*)[A-Z][A-Z0-9]*_[A-Z0-9_]+(?=[ \t]+[a-zA-Z_][\w:]*(?:<[^\n;{]*>)?[ \t*&]+[(\w])/gm, blank];
+
 const REWRITES = {
+    c: [MACRO],
+    cpp: [MACRO],
     c_sharp: [CONDITIONS],
     kotlin: [
         [/\b(?:actual|expect)(?= (?:\w+ )*(?:val|var|constructor)\b)/g, blank],
@@ -22,18 +27,8 @@ const REWRITES = {
     typescript: [TYPE_MEMBERS],
 };
 
-/** The lines that could not be parsed, and the tokens that the grammar had to make up. */
-function brokenLines(node) {
-    if (node.type === "ERROR") return node.endPosition.row - node.startPosition.row + 1;
-    if (!node.children.length) return node.startIndex === node.endIndex ? 1 : 0;
-    return node.children.reduce((sum, child) => sum + brokenLines(child), 0);
-}
-
-/** `parse(text, source)` makes the tree of a text, and gives it the text and the lines of `source`. */
-export function parseRewritten(parse, source, language) {
-    const root = parse(source, source);
-    if (!root?.hasError || !REWRITES[language]) return root;
-    const rewritten = REWRITES[language].reduce((text, [from, to]) => text.replace(from, to), source);
-    const retried = rewritten === source ? null : parse(rewritten, source);
-    return retried && (!retried.hasError || brokenLines(retried) < brokenLines(root)) ? retried : root;
+/** The source with everything rewritten that its grammar does not know, or null when there is nothing to rewrite. */
+export function rewrite(source, language) {
+    const text = (REWRITES[language] ?? []).reduce((before, [from, to]) => before.replace(from, to), source);
+    return text === source ? null : text;
 }

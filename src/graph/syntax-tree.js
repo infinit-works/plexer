@@ -113,12 +113,30 @@ export function parserFor(treeSitter, language) {
     return parser;
 }
 
+/** The lines that could not be parsed, and the tokens that the grammar had to make up. */
+function brokenLines(node) {
+    if (!node.hasError) return 0;
+    if (node.isError) return node.endPosition.row - node.startPosition.row + 1;
+    return node.isMissing ? 1 : node.children.reduce((sum, child) => sum + brokenLines(child), 0);
+}
+
+/** The tree of `source`, or of `rewrite(source)` when that has fewer lines that can't be parsed. */
+function parseBest(parser, source, rewrite) {
+    const first = parseTreeWithTimeout(parser, source), text = first.tree?.rootNode.hasError ? rewrite?.(source) : null;
+    const second = text ? parseTreeWithTimeout(parser, text) : null;
+    if (!second?.tree) return first;
+    const [kept, dropped] = brokenLines(second.tree.rootNode) < brokenLines(first.tree.rootNode) ? [second, first] : [first, second];
+    dropped.tree.delete();
+    return kept;
+}
+
 /**
- * Parses `text` and returns the root node, with the text and the lines of `source`. With a query, `root.matches` lists the
- * captures of each match. Returns null when parsing took too long, and then sets `timeoutMs` on `failure`.
+ * Parses `source` and returns the root node. `rewrite` can replace code that the grammar does not know by code of the same
+ * length. With a query, `root.matches` lists the captures of each match. Returns null when parsing took too long, and then
+ * sets `timeoutMs` on `failure`.
  */
-export function parseSyntax(treeSitter, language, text, { query = null, failure = {}, source = text } = {}) {
-    const { tree, timedOut, timeoutMs } = parseTreeWithTimeout(parserFor(treeSitter, language), text);
+export function parseSyntax(treeSitter, language, source, { query = null, failure = {}, rewrite = null } = {}) {
+    const { tree, timedOut, timeoutMs } = parseBest(parserFor(treeSitter, language), source, rewrite);
     if (timedOut) failure.timeoutMs = timeoutMs;
     if (!tree) return null;
     try {
