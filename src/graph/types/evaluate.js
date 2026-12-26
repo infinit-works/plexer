@@ -392,8 +392,8 @@ export class Evaluator {
         if (held.members) return own(held.members, name) === undefined ? null : this.evaluate(held.file, held.members[name]);
         if (held.space !== undefined) return this.index.fromSpace(this, held, name);
         if (held.isOutside) {
-            const ofArgs = held.isPassedOn && this.memberOfArgs(held, name), extension = ofArgs || this.index.extension(this, held, name);
-            return extension === undefined ? passedOn(held) : extension;
+            const extension = this.index.extension(this, held, name);
+            return extension || (held.isPassedOn && this.memberOfArgs(held, name)) || (extension === null ? null : passedOn(held));
         }
         if (held.names?.includes(name)) return this.at(held, held.names.indexOf(name));
         if (held.tuple && /^\d+$/.test(name)) return this.at(held, name);
@@ -500,8 +500,14 @@ export class Evaluator {
     /** The members with a name, by their type. That is the one that they name themselves, or else the one in their id. */
     withHome(name) {
         if (!this.homes.has(name)) {
-            const homeOf = (node) => (this.facts(node)?.home != null ? this.home(node) : this.index.isAddition(node) ? null : this.index.container(node));
-            this.homes.set(name, Map.groupBy(this.index.ending(name), homeOf));
+            const homes = new Map();
+            for (const node of this.index.ending(name)) {
+                const { home, takesReceiver } = this.facts(node) ?? {};
+                if (home != null) pushMap(homes, this.home(node), node);
+                // `Each.First(users)` and `users.First()` call the same method in C#.
+                if (home == null ? !this.index.isAddition(node) : takesReceiver) pushMap(homes, this.index.container(node), node);
+            }
+            this.homes.set(name, homes);
         }
         return this.homes.get(name);
     }

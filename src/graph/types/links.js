@@ -113,10 +113,10 @@ class Repository {
     /** All definitions of a type or function that is written in several places. */
     parts(node) { return this.partsOf.get(node) ?? [node]; }
 
-    /** The parts that have members of their own. The others only put something else inside the type. */
+    /** The parts that have members of their own, where every class with the same name is a part. The others only put something else inside it. */
     mainParts(node) {
         const parts = this.parts(node);
-        if (parts.length < 2) return parts;
+        if (parts.length < 2 || this.file(node.path).language.hasParts !== true) return parts;
         if (!this.main.has(parts)) {
             const main = parts.filter(({ id, path }) => this.nodes(path).some((other) => other.id.startsWith(`${id.replace(/~\d+$/, "")}.`)));
             this.main.set(parts, main.length ? main : parts.slice(0, 1));

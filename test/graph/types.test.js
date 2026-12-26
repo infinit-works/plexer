@@ -122,3 +122,17 @@ test("a value whose type is only a type parameter can be called", async () => {
     assert.deepEqual(await calls(files, "each.cpp#each"), ["done"]);
     assert.deepEqual(await calls(files, "Each.kt#each"), ["finish"]);
 });
+
+test("an extension method is a member of the class that it is written in, too", async () => {
+    const files = { "Each.cs": "using System.Collections.Generic;\nstatic class Each {\n    public static T First<T>(this IEnumerable<T> all) { return Next(all); }\n    public static T Next<T>(this IEnumerable<T> all) { return default(T); }\n}\n" };
+    assert.deepEqual(await calls(files, "Each.cs#Each.First"), ["Each.Next"]);
+});
+
+test("all parts of a class count that is written for each platform, also those without members", async () => {
+    const files = {
+        "src/commonMain/kotlin/Lost.kt": "package files\n\nexpect class Lost(message: String) : Exception\n\nfun find() { throw Lost(\"a\") }\n",
+        "src/jvmMain/kotlin/Lost.kt": "package files\n\nactual class Lost actual constructor(message: String) : Exception(message)\n",
+        "src/jsMain/kotlin/Lost.kt": "package files\n\nactual class Lost actual constructor(message: String) : Exception(message) {\n    fun code() = 1\n}\n",
+    };
+    assert.deepEqual(await calls(files, "src/commonMain/kotlin/Lost.kt#find"), ["Lost", "Lost", "Lost"]);
+});
