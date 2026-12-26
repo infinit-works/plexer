@@ -320,6 +320,24 @@ class Tag:
         self.first.speak()    # -> Dog.speak, Tag.first
         self.second.speak()    # -> Dog.speak, Tag.second
         self.call().speak()    # -> Dog.speak, Tag.call
+-- pets/lambdas.py --
+import itertools
+from functools import partial
+from itertools import groupby
+from pets.animals import Cat, Dog
+
+def go(dogs: list[Dog], cats: list[Cat], by_name: dict[str, Dog], unknown):    # -> Cat, Dog
+    sorted(dogs, key=lambda d: d.run())    # -> Dog.run
+    dogs.sort(key=lambda d: d.run(), reverse=True)    # -> Dog.run
+    max(dogs, key=lambda d: d.run()).speak()    # -> Dog.run, Dog.speak
+    min(dogs[0], dogs[1], key=lambda d: d.run())    # -> Dog.run
+    list(map(lambda d, c: d.run() or c.speak(), dogs, cats))    # -> Cat.speak, Dog.run
+    list(filter(lambda d: d.run(), dogs))    # -> Dog.run
+    sorted(by_name.items(), key=lambda pair: pair[1].speak())    # -> Dog.speak
+    groupby(dogs, key=lambda d: d.run())    # -> Dog.run
+    itertools.groupby(dogs, lambda d: d.run())    # -> Dog.run
+    unknown.sort(key=lambda d: d.speak())
+    partial(lambda d: d.speak(), dogs)
 -- pets/shared.py --
 from pets.animals import Cat, Dog
 last: Dog | None = None    # -> Dog

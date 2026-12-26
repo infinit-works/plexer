@@ -126,7 +126,7 @@ function declareParameter(node, declare) {
     const isFirst = scope.node.type === "function_definition" && scope.parent.kind === "class" && node.parent.namedChildren[0] === node && !isMany;
     const instance = isFirst ? receiver(scope.node) : null;
     if (instance) { declare.variable(name, instance, { isTyped: true }); return; }
-    const type = field(node, "type"), one = (t) => (type ? t.type(type) : t.of(field(node, "value")));
+    const type = field(node, "type"), one = (t) => (type ? t.type(type) : t.of(field(node, "value")) ?? passedTo(node, t));
     declare.parameter(name, isMany ? (t) => t.with(t.literal(), [one(t)]) : one);
 }
 
@@ -173,6 +173,8 @@ const listOf = (element, t) => t.with(t.literal(), [element]);
 const BUILT_IN = {
     enumerate: ([of], t) => listOf(t.tuple([t.literal(), elementOf(of, t)]), t),
     filter: ([, of], t) => listOf(elementOf(of, t), t),
+    groupby: ([of], t) => listOf(t.tuple([t.literal(), listOf(elementOf(of, t), t)]), t),
+    map: ([by, ...all], t) => listOf(t.call(t.of(by), all.length), t),
     max: (all, t) => (all.length > 1 ? t.any(all.map((one) => t.of(one))) : elementOf(all[0], t)),
     min: (all, t) => BUILT_IN.max(all, t),
     next: ([of], t) => elementOf(of, t),
@@ -181,14 +183,23 @@ const BUILT_IN = {
 
 /** The name of the function of the language that a node calls, unless the file has another one with that name. */
 function builtIn(node, t) {
-    const name = node?.type === "call" ? field(node, "function").text.replace(/^collections\./, "") : null;
+    const name = node?.type === "call" ? field(node, "function").text.replace(/^(?:collections|itertools)\./, "") : null;
     const isKnown = SAME_ELEMENTS.test(name) || Object.hasOwn(BUILT_IN, name);
     if (!isKnown || t.lookup(name, node.scope, node.startIndex)) return null;
-    return (t.imports.get(name)?.specifier ?? "collections") === "collections" ? name : null;
+    return /^(?:collections|itertools)$/.test(t.imports.get(name)?.specifier ?? "itertools") ? name : null;
 }
 
 /** An element of a collection. `sorted(ages.items())` has the same pairs as `ages.items()`. */
 const elementOf = (node, t) => (SAME_ELEMENTS.test(builtIn(node, t)) ? elementOf(positional(node)[0], t) : t.item(t.of(node), "key"));
+
+/** What a parameter of a lambda gets from the call around it: an element of a list, as in `sorted(users, key=lambda user: user.age)`. */
+function passedTo(parameter, t) {
+    const lambda = parameter.parent.parent, { parent } = lambda, call = parent.type === "keyword_argument" ? parent.parent.parent : parent.parent;
+    const name = builtIn(call, t), lists = name ? positional(call).filter((arg) => arg !== lambda) : [], called = field(call, "function");
+    if (name === "map" || name === "filter") return elementOf(lists[parameter.parent.namedChildren.indexOf(parameter)], t);
+    if (/^(?:groupby|max|min|sorted)$/.test(name)) return BUILT_IN.max(lists, t);
+    return field(called, "attribute")?.text === "sort" ? t.item(t.of(field(called, "object")), "key") : null;
+}
 
 const COMPREHENSIONS = always("dictionary_comprehension generator_expression list_comprehension set_comprehension", "block");
 /** A collection by the way to one of its elements. */
