@@ -484,3 +484,81 @@ fun fill(memory: Memory, counted: Counted) {  // -> Counted, Memory
     counted.flush(times = 2)  // -> Counted.flush
     counted.flush()  // -> Memory.flush~2
 }
+-- src/app/Choice.kt --
+package app
+
+open class Text(val size: Int) : Comparable<Text> {
+    override fun compareTo(other: Text) = size - other.size  // -> Text, Text.size
+}
+class Line(size: Int) : Text(size)  // -> Text
+class Page {
+    fun put(text: Text) {}  // -> Text
+    fun put(text: String) {}
+    fun put(bytes: ByteArray, from: Int = 0) {}
+    fun put(lines: List<Line>) {}  // -> Line
+    fun mark(at: Int) {}
+    fun mark(at: Long) {}
+    fun mark(at: Int, name: String) {}
+    fun mark(at: Int, text: Text) {}  // -> Text
+    fun cut(from: Text) {}  // -> Text
+}
+infix fun Int.join(other: Long): Long = toLong() join other  // -> Long.join
+infix fun Long.join(other: Long): Long = other
+fun least(a: Long, b: Int): Long = least(b, a)  // -> least~2
+fun least(a: Int, b: Long): Long = b
+fun Page.cut(from: String) {}  // -> Page
+fun Page.cut(from: Int, to: Int) {}  // -> Page
+fun row(line: Line) {}  // -> Line
+fun choose(page: Page, text: Text, line: Line, bytes: ByteArray, long: Long) {  // -> Line, Page, Text
+    page.put(text)  // -> Page.put
+    page.put(line)  // -> Page.put
+    page.put("x")  // -> Page.put~2
+    page.put(bytes)  // -> Page.put~3
+    page.put(listOf(line))  // -> Page.put~4
+    page.put(unknown())  // -> Page.put, Page.put~2, Page.put~3, Page.put~4
+    page.mark(1)  // -> Page.mark
+    page.mark(long)  // -> Page.mark~2
+    page.mark(name = "x", at = 1)  // -> Page.mark~3
+    page.mark(1, text = text)  // -> Page.mark~4
+    page.cut(text)  // -> Page.cut
+    page.cut("x")  // -> Page.cut~2
+    page.cut(1, 2)  // -> Page.cut~3
+    1 join long  // -> Int.join
+    least(long, 1)  // -> least
+    least(long, long)
+    if (text is Line) page.put(text)  // -> Line, Page.put
+    if (unknown(text is Line)) row(text)  // -> Line, row
+}
+fun Int.odd() = this % 2 == 1
+fun Byte.hex() = "x"
+infix fun Byte.mask(other: Int) = toInt() and other
+infix fun Int.and(other: Long) = toLong() and other
+class Bits(val data: ByteArray) : Comparable<Bits> {
+    operator fun get(at: Int) = data[at]  // -> Bits.data
+    override fun compareTo(other: Bits) = data.size  // -> Bits, Bits.data
+    fun low(at: Int) = this[at] mask 0xff  // -> Bits.get, Byte.mask
+}
+fun outsideTypes(text: String, bytes: ByteArray, long: Long, int: Int) {
+    text.length.odd()  // -> Int.odd
+    long.toInt().odd()  // -> Int.odd
+    val sum = text.length + 1
+    sum.odd()  // -> Int.odd
+    val longSum = 1 + long
+    longSum.odd()
+    bytes[0].hex()  // -> Byte.hex
+    for (one in bytes) one.hex()  // -> Byte.hex
+    bytes.forEach { it.hex() }  // -> Byte.hex
+    maxOf(int, 2).odd()  // -> Int.odd
+    least(1, long).odd()  // -> least~2
+    int and 3
+    int and int
+    int and long  // -> Int.and
+}
+fun lists(texts: List<Text>, other: Text) {  // -> Text
+    texts.toMutableList().size
+    texts.filter { it.size > 1 }.size  // -> Text.size
+    texts.reversed()[0].size  // -> Text.size
+}
+open class Reader { open fun read(text: Text) {}; open fun read(text: String) {} }  // -> Text
+class Loud : Reader() { override fun read(text: Text) {}; override fun read(text: String) {} }  // -> Reader, Text
+fun read(reader: Reader) = reader.read("x")  // -> Loud.read~2, Reader, Reader.read~2

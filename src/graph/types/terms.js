@@ -11,7 +11,7 @@
  *   ["methods", name, of]       the methods of a generic function, or the one for the class of the value `of`
  *   ["package", name]           a package of the repository, by the name in its manifest
  *   ["param", name, bound]      a type parameter, by its name or its position, with the type it must extend
- *   ["literal", type]           a value from outside the repository, such as a string
+ *   ["literal", type, isConstant]   a value from outside the repository, such as a string. A constant can be of another type: `1` is a Long too.
  *   ["get", of, name]           a member
  *   ["call", of, count]         the result of a call with that many arguments
  *   ["given", of, [args], [labels]]   what a call means by its arguments. They can choose one of several functions and decide its
@@ -62,7 +62,7 @@ export class Terms {
     above(of) { return this.step("above", of); }
     methods(name, of) { return this.add(of === undefined ? ["methods", name] : ["methods", name, of]); }
     package(name) { return this.add(["package", name]); }
-    literal(type) { return this.add(type ? ["literal", type] : ["literal"]); }
+    literal(type, isConstant) { return this.add(type ? ["literal", type, ...(isConstant ? [1] : [])] : ["literal"]); }
     get(of, name) { return this.step("get", of, name); }
     call(of, count) { return this.step("call", of, count); }
     given(of, args, labels) { return args.some((arg) => arg != null) || labels?.length ? this.step("given", of, args, ...(labels ? [labels] : [])) : of; }

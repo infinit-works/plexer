@@ -41,9 +41,11 @@
  *                    definition is a part of all with its full name
  *   openTypes        names of outside types that the repository can add members to as if it defined them
  *   choosesByTypes   whether the types of the arguments decide between overloads that take as many
+ *   hasExactTypes    whether an argument of another type is an error, so that a call never means a function that asks for one
  *   hasVirtual       whether subclasses can only replace the methods that `declare.virtual` names
  *   extension        the kind of definitions that add members to the type in their `alias`
- *   outsideMembers   name → (value) → what a member with this name of an outside value gives, or null
+ *   outsideMembers   name → (value) → what a member with this name of an outside value gives, or null. That can have a function
+ *                    `byArgument`, for a call whose first argument decides.
  *   hasNamedConstructors   whether a constructor has the name of its class, and so is no member
  *   hasExactArity    whether functions with another number of arguments are other functions, so that a call never means them
  *   implicitSelf     whether a bare name can be a member of the enclosing class, or (name) → whether also of the classes around that

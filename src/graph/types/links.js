@@ -607,7 +607,8 @@ export function linkUses(records, resolution, options, { emit, guess }) {
             const source = suffix ? `${path}#${suffix}` : path, parents = new Set();
             for (let i = 0; i < uses.length; i += 3) {
                 const [line, flags, term] = uses.slice(i, i + 3), value = evaluator.valueOf(file, term);
-                for (const one of value?.anyOf ?? [(flags & USE.CALL && value?.called?.()) || value]) link(one, { path, source, flags, line, parents, file, term });
+                const args = flags >> ARGUMENTS_SHIFT, called = flags & USE.CALL ? (one) => (one && evaluator.insteadOf(one, args ? args - 1 : undefined)) ?? one : (one) => one;
+                for (const one of (value?.anyOf ?? [value]).map(called)) link(one, { path, source, flags, line, parents, file, term });
             }
         }
     }

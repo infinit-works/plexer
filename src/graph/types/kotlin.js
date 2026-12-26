@@ -6,7 +6,31 @@ const LITERALS = {
     string_literal: "String", character_literal: "Char", integer_literal: "Int", hex_literal: "Int", bin_literal: "Int", long_literal: "Long", unsigned_literal: "UInt", real_literal: "Double",
     ...Object.fromEntries(["boolean_literal", "check_expression", "comparison_expression", "equality_expression", "conjunction_expression", "disjunction_expression"].map((type) => [type, "Boolean"])),
 };
-const COLLECTION = ["Collection", "Iterable"], NUMBER = ["Number", "Comparable"];
+const COLLECTION = ["Collection", "Iterable"], NUMBERS = ["Byte", "Short", "Int", "Long", "Float", "Double"];
+const table = (names, value) => Object.fromEntries(names.map((name) => [name, value(name)]));
+const OUTSIDE_TYPES = {
+    ...table(NUMBERS, () => ["Number", "Comparable"]), ...table([...NUMBERS, "Boolean", "Char"].map((name) => `${name}Array`), () => []), ...table(["Any", "CharSequence", "Comparable", "Iterable", "Map", "Number"], () => []),
+    Boolean: ["Comparable"], Char: ["Comparable"], String: ["CharSequence", "Comparable"], Collection: ["Iterable"], List: COLLECTION, Set: COLLECTION,
+    MutableList: ["List", "MutableCollection", ...COLLECTION], MutableSet: ["Set", "MutableCollection", ...COLLECTION], MutableMap: ["Map"],
+};
+
+const outside = (name, ...args) => ({ isOutside: true, name, ...(args.length ? { args } : {}) });
+const isNumber = ({ name }) => NUMBERS.includes(name);
+const itemOf = ({ name, args }) => { const [, item] = /^(\w+)Array$/.exec(name) ?? []; return item ? outside(item) : name === "String" ? outside("Char") : args?.at(-1) ?? null; };
+/** A calculation with an `Int` and a `Long` gives a `Long`. */
+const calculated = (one) => (other) => (isNumber(other ?? {}) ? outside(NUMBERS[Math.max(NUMBERS.indexOf("Int"), NUMBERS.indexOf(one.name), NUMBERS.indexOf(other.name))]) : { isOutside: true });
+/** What common members of numbers, strings and lists give. */
+const OUTSIDE_MEMBERS = {
+    ...table([...NUMBERS, "ByteArray", "Char", "String"].map((name) => `to${name}`), (name) => () => outside(name.slice(2))),
+    ...table(["code", "compareTo", "hashCode", "length"], () => () => outside("Int")),
+    ...table(["count", "indexOf", "lastIndex", "lastIndexOf", "size"], () => ({ name }) => (Object.hasOwn(OUTSIDE_TYPES, name) ? outside("Int") : null)),
+    ...table(["and", "or", "xor", "inv", "shl", "shr", "ushr"], () => ({ name }) => (/^(?:Int|Long)$/.test(name) ? outside(name) : null)),
+    ...table(["inc", "dec", "coerceAtLeast", "coerceAtMost", "coerceIn"], () => (one) => (isNumber(one) ? outside(one.name) : null)),
+    ...table(["plus", "minus", "times", "div", "rem"], () => (one) => (isNumber(one) ? { isOutside: true, byArgument: calculated(one) } : one.name === "String" ? one : null)),
+    ...table(["drop", "dropLast", "lowercase", "replace", "substring", "take", "takeLast", "trim", "trimEnd", "trimStart", "uppercase"], () => (one) => (one.name === "String" ? one : null)),
+    ...table(["drop", "dropLast", "distinct", "filter", "filterNot", "reversed", "sorted", "sortedBy", "subList", "take", "takeLast", "toList", "toMutableList"], () => (one) => (one.name === "String" ? one : one.args?.length === 1 && !one.isPassedOn ? outside("List", ...one.args) : null)),
+    get: itemOf,
+};
 const TYPES = new Set(["user_type", "nullable_type", "parenthesized_type", "function_type"]);
 const FUNCTIONS = new Set(["function_declaration", "anonymous_function", "lambda_literal"]);
 const ACCESSORS = new Set(["getter", "setter"]);
@@ -18,6 +42,7 @@ const WITHOUT_IT = new Set([...WITH_THIS, "async", "buildList", "buildString", "
 const GIVES_RECEIVER = new Set(["also", "apply", "onEach", "takeIf", "takeUnless"]);
 const GIVES_RESULT = new Set(["coroutineScope", "let", "run", "runBlocking", "supervisorScope", "synchronized", "use", "with", "withContext"]);
 const HOLDS_RESULT = { async: "Deferred", flatMap: "List", lazy: "Lazy", map: "List", mapIndexed: "List", mapNotNull: "List", runCatching: "Result" };
+const GIVES_ARGUMENT = new Set(["checkNotNull", "maxOf", "minOf", "requireNotNull"]);
 /** Functions such as `listOf(user)` and `mutableStateOf(user)` return something that holds their arguments. */
 const HOLDS_ARGUMENTS = /Of(?:NotNull)?$|^Mutable(?:State|Shared)Flow$/;
 
@@ -76,10 +101,17 @@ const isNamed = (argument) => argument.type === "value_argument" && hasToken(arg
 
 function argumentsOf(call) {
     if (call?.type === "infix_expression") return call.namedChildren.slice(2);
+    if (/^(?:additive|multiplicative)_expression$|^assignment$/.test(call?.type)) return [last(call)];
     if (call?.type === "constructor_invocation") return named(child(call, "value_arguments"));
     if (!call) return [];
     const lambda = lambdaOf(wholeCall(call));
     return [...named(child(suffixOf(innerCall(call)), "value_arguments")), ...(lambda ? [lambda] : [])];
+}
+
+/** What is called together with the arguments, for the choice between overloads. */
+function given(call, of, t) {
+    const all = argumentsOf(call), values = all.map(valueOf), isConstant = (one) => /^(?:integer|hex|bin)_literal$/.test((one?.type === "prefix_expression" ? last(one) : one)?.type);
+    return t.given(of, values.map((one) => (isConstant(one) ? t.literal("Int", true) : t.of(one))), all.some(isNamed) ? all.map((one) => (isNamed(one) ? one.namedChildren[0].text : null)) : undefined);
 }
 
 /** The value that a function of the standard library is called on. For `with` that is its first argument. */
@@ -174,6 +206,7 @@ function standardResult(call, name, args, t) {
     if (isFunction && GIVES_RECEIVER.has(name)) return receiverOf(call, t);
     if (isFunction && GIVES_RESULT.has(name)) return resultOfPassed(passed, t);
     if (isFunction && Object.hasOwn(HOLDS_RESULT, name)) return t.with(t.literal(HOLDS_RESULT[name]), [resultOfPassed(passed, t)]);
+    if (GIVES_ARGUMENT.has(name)) return args.length ? t.of(valueOf(args[0])) : null;
     if (!HOLDS_ARGUMENTS.test(name)) return null;
     const types = typeArguments(call, t), values = args.map((one) => t.of(valueOf(one))), of = t.literal(upper(name.replace(/Of(?:NotNull)?$/, "")));
     if (types.length) return t.with(of, types);
@@ -208,7 +241,7 @@ const operated = (node, t) => t.first(OPERATORS[operatorOf(node).type].map((name
 /** `price + tax` stands for `price.plus(tax)`. */
 function declareOperator(node, declare) {
     const token = operatorOf(node);
-    if (token && !Object.hasOwn(LITERALS, node.namedChildren[0].type)) declare.use(token, (t) => operated(node, t), { count: 1 });
+    if (token && !Object.hasOwn(LITERALS, node.namedChildren[0].type)) declare.use(token, (t) => given(node, operated(node, t), t), { count: 1 });
 }
 
 /** The use of the function `name` that some syntax stands for, such as `get` for `users[0]`. */
@@ -244,6 +277,9 @@ export const kotlin = {
         return value && value.type !== "statements" ? [value] : [];
     },
     argumentsOf,
+    given,
+    choosesByTypes: true,
+    hasExactTypes: true,
     visibleSpaces: (namespace) => [namespace],
     /** In a library for several platforms, `expect` and each `actual` define the same thing. */
     hasParts: (node) => node.type !== "type_alias" && isForPlatforms(node),
@@ -257,10 +293,8 @@ export const kotlin = {
     facadeOf: (path) => `${upper(path.slice(path.lastIndexOf("/") + 1).replace(/\.kts?$/, ""))}Kt`,
     /** A property has methods in Java. */
     accessors: (name) => [`get${upper(name)}`, ...(/^is\p{Lu}/u.test(name) ? [] : [`is${upper(name)}`])],
-    outsideTypes: {
-        Any: [], Boolean: ["Comparable"], Char: ["Comparable"], String: ["CharSequence", "Comparable"], Int: NUMBER, Long: NUMBER, Float: NUMBER, Double: NUMBER,
-        Collection: ["Iterable"], List: COLLECTION, Set: COLLECTION, MutableList: ["List", "MutableCollection", ...COLLECTION], MutableSet: ["Set", "MutableCollection", ...COLLECTION], MutableMap: ["Map"], Map: [],
-    },
+    outsideTypes: OUTSIDE_TYPES,
+    outsideMembers: OUTSIDE_MEMBERS,
 
     declare: {
         package_header: (node, declare) => declare.namespace(node.namedChildren[0].text),
@@ -383,7 +417,7 @@ export const kotlin = {
         ...Object.fromEntries(["nullable_type", "parenthesized_type", "prefix_expression", "annotated_lambda", "catch_block", "control_structure_body", "statements"].map((type) => [type, (node, t) => t.of(last(node))])),
         ...Object.fromEntries(["lambda_literal", "anonymous_function"].map((type) => [type, (node, t) => t.signature(node.opens)])),
         ...Object.fromEntries(["if_expression", "try_expression"].map((type) => [type, (node, t) => t.any(branches(node).map((one) => t.of(one)))])),
-        ...Object.fromEntries(["additive_expression", "multiplicative_expression"].map((type) => [type, (node, t) => t.call(operated(node, t), 1)])),
+        ...Object.fromEntries(["additive_expression", "multiplicative_expression"].map((type) => [type, (node, t) => t.call(given(node, operated(node, t), t), 1)])),
         when_expression: (node, t) => t.any(named(node).filter(({ type }) => type === "when_entry").map((entry) => t.of(last(entry)))),
         user_type: (node, t) => t.with(pathOf(node, t).at(-1)[1], projections(child(node, "type_arguments"), t)),
         function_type(node, t) {
@@ -400,15 +434,15 @@ export const kotlin = {
         },
         call_expression(node, t) {
             const args = argumentsOf(node), name = calledName(node);
-            const called = t.with(t.of(calleeOf(node)), typeArguments(node, t)), result = t.call(t.given(called, args.map((one) => (isNamed(one) ? null : t.of(valueOf(one))))), args.length);
+            const result = t.call(given(node, t.with(t.of(calleeOf(node)), typeArguments(node, t)), t), args.length);
             const standard = standardResult(node, name, args, t);
             return standard == null ? result : t.otherwise(result, standard);
         },
         infix_expression(node, t) {
             const [left, name, right] = named(node);
-            return name.text === "to" ? t.with(t.literal("Pair"), [t.of(left), t.of(right)]) : t.call(t.called(node), 1);
+            return name.text === "to" ? t.with(t.literal("Pair"), [t.of(left), t.of(right)]) : t.call(given(node, t.called(node), t), 1);
         },
-        indexing_expression: (node, t) => t.first([t.item(inner(node, t)), t.call(t.get(inner(node, t), "get"), 1)]),
+        indexing_expression: (node, t) => t.otherwise(t.call(t.get(inner(node, t), "get"), 1), t.item(inner(node, t))),
         directly_assignable_expression: (node, t) => targets(node, t).at(-1)[1],
         elvis_expression: (node, t) => t.first(named(node).map((one) => t.of(one))),
         as_expression: (node, t) => t.type(node.namedChildren[1]),
