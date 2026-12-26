@@ -69,9 +69,20 @@ class Repository {
             const files = [...this.files.values()].filter((file) => file.language === language), spaces = language.spacesOf?.(files.map(({ path }) => path), options);
             for (const file of spaces ? files : []) file.namespace = spaces.get(file.path);
         }
+        this.nameImports();
         this.readNamespaces();
         for (const isInside of [false, true]) this.joinExtensions(isInside);
         this.readSharedNames();
+    }
+
+    nameImports() {
+        const names = new Map([...this.files.values()].filter(({ packageName }) => packageName).map(({ path, packageName }) => [posix.dirname(path), packageName]));
+        for (const file of this.files.values()) {
+            for (const [name, imported] of file.language.packageName ? [...file.imports] : []) {
+                const target = name === imported.specifier ? this.target(file, name) : null;
+                if (target) file.imports.set(names.get(posix.dirname(target.path)), imported);
+            }
+        }
     }
 
     readSharedNames() {

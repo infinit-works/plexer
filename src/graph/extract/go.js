@@ -12,9 +12,8 @@ function collectGoImportedPackages(root) {
     return H.collectImports(root, "import_spec", (node, out) => {
         const specifier = goImportSpecifier(node);
         if (!specifier) return;
-        const aliasNode = node.childForFieldName("name") ?? H.findChild(node, "package_identifier", "blank_identifier", "dot");
-        const rawLocal = aliasNode ? aliasNode.text : specifier.split("/").pop()?.replace(/^v\d+$/, "") || specifier.split("/").slice(-2, -1)[0];
-        if (rawLocal && rawLocal !== "_" && rawLocal !== ".") out.set(rawLocal, { specifier, isNamespace: true });
+        const alias = H.childText(node, "package_identifier", "blank_identifier", "dot");
+        if (alias !== "_" && alias !== ".") out.set(alias ?? specifier, { specifier, isNamespace: true }); // Only the package itself says its name.
     });
 }
 

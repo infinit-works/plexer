@@ -85,6 +85,8 @@
  *   sharesNames      whether a variable belongs to its whole function, also before its first value
  *   runsAlone        (path) → whether no other file sees what this one defines, as for a file of tests
  *   isLoadedWith     (path, other) → whether both files are loaded into one namespace, in the order of their names
+ *   seesMember       (path, other) → whether a file sees the members that another one defines, where it does not see all
+ *   packageName      (root) → what a file calls its package. An import without another name has this one, whatever its path is.
  *   sharesVariables  whether other files see variables of the file that are no definitions
  */
 import { part } from "./nodes.js";
@@ -858,7 +860,7 @@ export function readUses(root, lang, language, definitions, imports) {
     try { types = collectTypes(root, collector); }
     catch (error) { [types, warning] = [failed, `${path}: indexed without its uses — ${error.message}`]; }
     const spaces = language.visibleSpaces ? { namespace: collector.namespace, namespaces: collector.namespaces() } : {};
-    return { edge: { source: path, relation: "uses", file: path, lang, types: { ...spaces, ...types, imports: Object.fromEntries(imports) } }, ...(warning ? { warning } : {}) };
+    return { edge: { source: path, relation: "uses", file: path, lang, types: { ...spaces, ...types, packageName: language.packageName?.(root), imports: Object.fromEntries(imports) } }, ...(warning ? { warning } : {}) };
 }
 
 function collectTypes(root, collector) {

@@ -253,6 +253,19 @@ test("an update after an edit gives the links of a new index, also when several 
     assert.deepEqual(await links(), await links({ reuse: false }));
 });
 
+test("go: an update after a change of a package clause links the files that import the package again", async () => {
+    const root = project({
+        "go.mod": "module example.com/shop\n\ngo 1.23\n", "go-store/store.go": "package goStore\n\nfunc Open() {}\n",
+        "shop.go": "package shop\n\nimport \"example.com/shop/go-store\"\n\nfunc Run() { store.Open() }\n",
+    });
+    const targets = () => readGraphFromSqlite(join(root, "plexer")).graph.edges.filter((e) => e.source === "shop.go#Run").map((e) => e.target);
+    await buildGraph(root);
+    assert.deepEqual(targets(), []);
+    writeFileSync(join(root, "go-store/store.go"), "package store\n\nfunc Open() {}\n");
+    await buildGraph(root);
+    assert.deepEqual(targets(), ["go-store/store.go#Open"]);
+});
+
 test("typescript: `import Store = require(…)` is an import", async () => {
     const files = { "store.ts": "class Store { save() {} }\nexport = Store;\n", "run.ts": "import Store = require(\"./store\");\nexport function run() { new Store().save(); }\n" };
     assert.deepEqual(await calls(files, "run.ts#run"), ["Store", "Store.save"]);

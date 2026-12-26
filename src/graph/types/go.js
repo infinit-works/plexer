@@ -1,6 +1,6 @@
 /** How Go names, types and calls things. */
 import { posix } from "node:path";
-import { named } from "./nodes.js";
+import { child, named } from "./nodes.js";
 
 const RUNTIME_TYPES = new Set(["composite_literal", "type_conversion_expression", "type_assertion_expression", "keyed_element", "generic_type"]);
 
@@ -171,4 +171,8 @@ export const go = {
 
     /** Files of the same directory share their names. Those of tests are only visible to tests. */
     isVisible: (from, to) => posix.dirname(from) === posix.dirname(to) && (!to.endsWith("_test.go") || from.endsWith("_test.go")),
+    seesMember: (from, to) => !to.endsWith("_test.go") || go.isVisible(from, to),
+
+    /** A program can't be imported, and may be a script beside a package. */
+    packageName: (root) => /^(?!main$|.*_test$).+/.exec(child(child(root, "package_clause"), "package_identifier")?.text)?.[0],
 };
