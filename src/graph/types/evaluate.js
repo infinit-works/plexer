@@ -159,7 +159,7 @@ export class Evaluator {
             case "itself": return each(a, (value) => (value?.node && !value.isInstance ? { ...value, isItself: true } : value));
             case "referred": return each(a, (value) => { const held = this.held(value); return held?.isInstance || held?.isOutside ? reshaped(held, { reference: b }) : value; });
             case "shaped": return each(a, (value) => this.shaped(value, b, Boolean(c)));
-            case "with": return this.with(this.sized(file, of(a), b.length), b.map(of));
+            case "with": { const type = this.sized(file, of(a), b.length), args = b.map(of); return this.with(type, c && type?.isOutside ? args.toReversed() : args); }
             case "narrowed": return this.narrowed(this.instance(of(a)), of(b));
             case "first": return c ? this.firstType(a.map(of)) : this.firstOf(a.map(of), b);
             case "otherwise": return this.otherwise(of(a), () => of(b));

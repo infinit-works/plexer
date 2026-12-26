@@ -22,7 +22,7 @@
  *   ["new", of, isExact]        a value of the type, or of exactly that type and no subtype; ["class", of] is the type of a value
  *   ["item", of, part]          an element of a collection. Of a map that is a value, or what a loop over it gives: the "key" or the "pair".
  *   ["at", of, position]        a value of a tuple
- *   ["with", of, [types]]       a type or function with type arguments
+ *   ["with", of, [types], isSwapped]   a type or function with type arguments, for a type from outside in the other order
  *   ["itself", of]              a value where a type could stand, as in the list `[User, Admin]`: here a class is not its instance
  *   ["nullable", of]            the type that also has the value null: `int?`
  *   ["shaped", of, pointers, isConst]   with so many more pointers to it, and as something that can't be changed
@@ -82,7 +82,7 @@ export class Terms {
     exactly(of) { return this.step("new", of, 1); }
     item(of, part) { return this.step("item", of, ...(part ? [part] : [])); }
     at(of, position) { return this.step("at", of, position); }
-    with(of, types) { return types.length ? this.step("with", of, types) : of; }
+    with(of, types, isSwapped) { return types.length ? this.step("with", of, types, ...(isSwapped ? [true] : [])) : of; }
     nullable(of) { return this.step("nullable", of); }
     itself(of) { return this.step("itself", of); }
     referred(of, by) { return by ? this.step("referred", of, by) : of; }

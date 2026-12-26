@@ -309,7 +309,7 @@ export const rust = {
             const type = field(node, "type"), args = named(field(node, "type_arguments")).filter((c) => c.type !== "lifetime");
             if (WRAPPERS.test(type.text)) return t.of(args[0]);
             // The last argument is what a holder gives, so the error of a `Result` comes first.
-            return t.with(t.of(type), (/Result$/.test(type.text) ? args.toReversed() : args).map((arg) => t.of(arg)));
+            return t.with(t.of(type), args.map((arg) => t.of(arg)), /Result$/.test(type.text));
         },
         generic_type_with_turbofish: (node, t) => rust.terms.generic_type(node, t),
         generic_function: (node, t) => t.of(field(node, "function")),

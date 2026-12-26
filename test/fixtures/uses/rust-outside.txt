@@ -1,4 +1,5 @@
 -- src/lib.rs --
+pub mod own;
 use std::collections::HashMap;
 pub struct Team;
 impl Team { pub fn name(&self) -> usize { 1 } }
@@ -46,4 +47,18 @@ pub fn outside(v: Vec<User>, mut mm: HashMap<String, Vec<User>>) {    // -> User
     mm.get("x").unwrap().len();
     mm.entry("x".to_string()).or_default().push(User);    // -> User
     Vec::<User>::with_capacity(3).len();    // -> User
+}
+-- src/own.rs --
+use std::collections::HashMap;
+use crate::{MyErr, Team};
+pub type Result<T, E = MyErr> = core::result::Result<T, E>;    // -> MyErr
+fn find() -> Result<Team, MyErr> { Ok(Team) }    // -> Result, Team, MyErr
+fn pair() -> Result<(Team, usize), MyErr> { Ok((Team, 1)) }    // -> Result, Team, MyErr
+pub fn own(lead: HashMap<Team, MyErr>) -> Result<()> {    // -> Result, Team, MyErr
+    if let Ok((t, _)) = pair() { t.name(); }    // -> pair, Team.name
+    for (t, e) in &lead { t.name(); e.name(); }    // -> Team.name, MyErr.name
+    if let Some((t, _)) = lead.iter().next() { t.name(); }    // -> Team.name
+    find()?.name();    // -> find, Team.name
+    find().map_err(|e| e.name()).ok();    // -> find, MyErr.name
+    Ok(())
 }
