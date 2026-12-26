@@ -44,8 +44,9 @@ function summary(of) {
         compareAnswers("Everyday questions with a right place printed in 8 KB", plain, (r) => r.kind, (r) => r.printed);
     }
     if (edits.length) for (const [what, keep] of [["Real", (r) => r.kind === "real"], ["Generated", (r) => !["real", "text"].includes(r.kind)]]) {
-        const some = edits.filter(keep), caught = (field) => scoreDrift(some, field).warnedShare;
-        lines.push([caught("claimed") - caught("search"), [`${what} breaking edits that get a warning`, percent(caught("claimed")), `${percent(caught("search"))}, search for vanished names`]]);
+        const some = edits.filter(keep), [ours, search] = ["claimed", "touched"].map((field) => scoreDrift(some, field)), other = "search for names on changed declarations";
+        lines.push([ours.warnedShare - search.warnedShare, [`${what} breaking edits that get a warning`, percent(ours.warnedShare), `${percent(search.warnedShare)}, ${other}`]]);
+        lines.push([ours.precision - search.precision, [`Files named for ${what.toLowerCase()} edits that really broke`, percent(ours.precision), `${percent(search.precision)}, ${other}`]]);
     }
     if (lines.length < 2 || !rivals(graph).length) return [];
     return [`### Where Plexer loses, and where it wins\n\n${table(["", "Plexer", "best other"], lines.sort((a, b) => a[0] - b[0]).map(([, cells]) => cells))}`];
@@ -100,7 +101,7 @@ function plainTables(jobs) {
 function driftTables(jobs) {
     const rowsOf = (tool) => jobs.filter((j) => j.tool === tool).flatMap((j) => j.result.map((row) => ({ ...row, project: j.project })));
     const rows = rowsOf("plexer"), older = rowsOf("baseline"), projects = unique(jobs.map((j) => j.project));
-    const fields = { claimed: "Plexer's explicit warnings", linked: "Plexer, any file it lists", search: "search for names no longer declared" };
+    const fields = { claimed: "Plexer's explicit warnings", linked: "Plexer, any file it lists", search: "search for names no longer declared", touched: "search for names on changed declarations" };
     const line = (list, field, label) => {
         const s = scoreDrift(list, field);
         const spread = (key) => { const [low, high] = bootstrapRange(list, (drawn) => scoreDrift(drawn, field)[key] ?? 0, 400); return ` (${Math.round(100 * low)}–${Math.round(100 * high)}%)`; };
@@ -122,7 +123,7 @@ function driftTables(jobs) {
         "Each changed file of a commit is applied alone to the code before it. \"Broke\" therefore means that other files now have to change too, which the author usually did in the same commit.",
         `Breaking edits are rare: ${history.join(", ")} edits searched. The search stops at 40 breaking edits per project, and keeps up to 40 others.`,
         `Plexer wrote something on ${rows.filter((r) => r.bytes).length} of all ${rows.length} edits below. Half of those notes are under ${Math.round(quantile(sizes, 0.5))} bytes and 95% under ${Math.round(quantile(sizes, 0.95))}. Of the real edits that broke nothing, ${quiet.filter((r) => r.bytes).length} of ${quiet.length} got a note.`,
-        `${neither} edits count neither as breaking nor as harmless, because the checker could not tell. ${rows.reduce((sum, r) => sum + r.unjudged, 0)} warnings named files that no checker covers.`,
+        `${neither} edits count neither as breaking nor as harmless, because the checker could not tell. In ${rows.filter((r) => r.ownErrors).length} edits the edited file has errors of its own, which can keep a checker from reading others. There, ${rows.filter((r) => r.ownErrors).reduce((sum, r) => sum + r.claimed.filter((file) => !r.broken.includes(file)).length, 0)} files that Plexer named and the checker did not count neither as right nor as wrong. ${rows.reduce((sum, r) => sum + r.unjudged, 0)} warnings named files that no checker covers.`,
     ].join(" ");
     return [`### Drift: ${real.length} real edits from project history\n\n${notes}\n\n${table(head, score(isReal))}`, `### Drift: ${made.length} generated edits\n\n${table(head, score(isMade))}`, ...(text.length ? [`### Drift: ${text.length} real edits to settings, flags, routes and names used in text\n\n${table(head, score(isText))}`] : []), `### Drift: explicit warnings by kind of edit\n\n${table(["edit", ...projects], perKind)}`].join("\n\n");
 }

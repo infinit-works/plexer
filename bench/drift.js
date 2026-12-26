@@ -80,11 +80,18 @@ const DECLARED = [
 ];
 const declaredIn = (code) => new Set(DECLARED.flatMap((pattern) => [...code.matchAll(pattern)].map((match) => match[1])).filter((name) => name.length > 2));
 
-/** Names the edit stopped declaring, and the other files that still contain them. */
+const filesWith = (names, others) => new Set([...others].filter(([, words]) => names.some((name) => words.has(name))).map(([file]) => file));
+
+/** The other files that contain a name which the edit stopped declaring. */
 export function vanishedNames(before, after, others, lang) {
     const left = declaredIn(codeOnly(after, lang));
-    const gone = [...declaredIn(codeOnly(before, lang))].filter((name) => !left.has(name));
-    return new Set([...others].filter(([, words]) => gone.some((name) => words.has(name))).map(([file]) => file));
+    return filesWith([...declaredIn(codeOnly(before, lang))].filter((name) => !left.has(name)), others);
+}
+
+/** The other files that contain a name declared on a line which the edit changed or removed. */
+export function touchedNames(before, after, others, lang) {
+    const left = Map.groupBy(codeOnly(after, lang).split("\n"), (line) => line);
+    return filesWith([...declaredIn(codeOnly(before, lang).split("\n").filter((line) => !left.get(line)?.pop()).join("\n"))], others);
 }
 
 /** A fixed random sample: half real edits, half generated, each spread evenly over its groups. */
@@ -162,15 +169,17 @@ export async function runDrift(name, { tool = "plexer", part = 0, parts = 1, lim
         const stop = textOf(await dispatchHostEvent("stop", { ...session, hook_event_name: "Stop", stop_hook_active: false }, options));
         writeFileSync(path, before);
 
-        const output = [...replies, stop].join("\n");
+        // Whatever the end of the turn says costs another answer of the model, so all of it is a claim.
+        const output = [...replies, stop].join("\n"), claims = [...replies.map(claimLines), stop].join("\n");
         // The same servers produce the correct answers, so their help would be Plexer copying them.
         if (/\[lsp\]|lspVerified/.test(output)) throw new Error(`a language server answered for ${name} ${edit.file}`);
         const other = (set) => [...set].filter((file) => file !== edit.file), judged = (set) => other(set).filter((file) => edit.judged || COVERS[lang].test(file));
         rows[i] = {
             kind: edit.kind ?? "real", harmless: edit.harmless ?? false, file: edit.file, commit: edit.commit,
             broken: Object.keys(edit.breaks), unsure: edit.unsure ?? [], judged: edit.judged, ownErrors: edit.ownErrors ?? false,
-            claimed: judged(filesIn(claimLines(output), files)), linked: judged(filesIn(output, files)), search: judged(vanishedNames(before, after, others, lang)),
-            unjudged: other(filesIn(claimLines(output), files)).filter((file) => !edit.judged && !COVERS[lang].test(file)).length,
+            claimed: judged(filesIn(claims, files)), linked: judged(filesIn(output, files)),
+            search: judged(vanishedNames(before, after, others, lang)), touched: judged(touchedNames(before, after, others, lang)),
+            unjudged: other(filesIn(claims, files)).filter((file) => !edit.judged && !COVERS[lang].test(file)).length,
             bytes: Buffer.byteLength(output.trim()), note: output.trim(),
         };
     }

@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { asEditCall, claimLines, filesIn, sampleOf, scoreDrift, stepsOf, vanishedNames } from "../../bench/drift.js";
+import { asEditCall, claimLines, filesIn, sampleOf, scoreDrift, stepsOf, touchedNames, vanishedNames } from "../../bench/drift.js";
 import { applyLineChange, BREAKING, generateEdits, HARMLESS, lineChange } from "../../bench/truth/edits.js";
 
 const row = (fields) => ({ broken: [], unsure: [], claimed: [], ownErrors: false, ...fields });
@@ -34,6 +34,12 @@ test("edit calls are small, unique, and rebuild the file", () => {
     assert.equal(before.replace(old_string, () => new_string), after);
     assert.equal(before.split(old_string).length, 2);
     assert.equal(applyLineChange(before, lineChange(before, after)), after);
+});
+
+test("the wider search finds names on lines that changed", () => {
+    const others = new Map([["b.ts", new Set(["cost"])], ["c.ts", new Set(["price"])]]), code = "function cost(a) {}\nfunction price() {}\n";
+    assert.deepEqual([...touchedNames(code, code.replace("(a)", "(a, b)"), others, "typescript")], ["b.ts"]);
+    assert.deepEqual([...touchedNames(code, `// new\n${code}`, others, "typescript")], []);
 });
 
 test("the search baseline finds names that left the file", () => {
