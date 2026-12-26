@@ -1,0 +1,278 @@
+-- DESCRIPTION --
+Package: shop
+Title: A Small Shop
+Version: 0.1.0
+Imports: R6, dplyr, magrittr, methods, purrr
+-- NAMESPACE --
+export(checkout)
+export(Cart)
+S3method(describe,default)
+S3method(describe,user)
+importFrom(R6,R6Class)
+importFrom(magrittr,"%>%")
+-- R/money.R --
+default_currency <- function() "EUR"
+
+money <- function(cents, currency = default_currency()) {    # -> default_currency
+  paste(round_up(cents / 100), currency)    # -> round_up
+}
+
+round_up = function(x) ceiling(x)
+
+total <- function(xs, start = 0) {
+  add <- function(a, b) a + b
+  Reduce(add, xs, start)    # -> total.add
+}
+-- R/user.R --
+new_user <- function(name, age = 0) {
+  structure(list(name = name, age = age), class = "user")
+}
+
+describe <- function(x, ...) UseMethod("describe")
+
+describe.default <- function(x, ...) as.character(x)
+
+describe.user <- function(x, style = clean, ...) {    # -> clean
+  style(x$name)
+}
+
+fallback <- function(x) describe.default(x)    # -> default.describe
+
+show_all <- function(users) {
+  for (user in users) cat(describe(user), "\n")    # -> default.describe, describe, user.describe
+}
+
+clean <- function(text) trimws(tolower(text))
+
+is_adult <- function(user) user$age >= 18
+
+filter <- function(users, keep = is_adult) Filter(keep, users)    # -> is_adult
+
+countdown <- function(n) if (n > 0) countdown(n - 1) else n    # -> countdown
+
+shout <- function(users) {
+  clean <- function(text) toupper(text)
+  lapply(users, function(user) clean(user$name))    # -> shout.clean
+}
+
+apply_style <- function(users, clean) lapply(users, function(user) clean(user$name))
+-- R/queue.R --
+Queue <- R6Class("Queue",
+  public = list(
+    items = NULL,
+    initialize = function(items = list()) {
+      self$items <- items
+    },
+    push = function(item) {
+      self$items <- c(self$items, private$wrap(item))    # -> Queue.wrap
+      self$changed("push")    # -> Queue.changed, SortedQueue.changed
+      invisible(self)
+    },
+    changed = function(what) message(what),
+    clear = function() {
+      self$items <- list()
+      invisible(self)
+    }
+  ),
+  private = list(
+    wrap = function(item) list(item)
+  ),
+  active = list(
+    size = function() length(self$items)
+  )
+)
+
+SortedQueue <- R6Class("SortedQueue",
+  inherit = Queue,    # -> Queue
+  public = list(
+    changed = function(what) {
+      super$changed(what)    # -> Queue.changed
+      self$sort()    # -> SortedQueue.sort
+    },
+    sort = function() {
+      self$items <- sort(unlist(self$items))
+      if (self$size > 10) self$clear()    # -> Queue.clear, Queue.size
+      invisible(self)
+    }
+  )
+)
+-- R/cart.R --
+Cart <- R6::R6Class("Cart",
+  public = list(
+    queue = NULL,
+    initialize = function(owner) {
+      self$queue <- Queue$new()    # -> Queue
+      private$owner <- owner
+    },
+    add = function(item, count = 1) {
+      self$queue$push(item)$push(count)    # -> Queue.push
+      invisible(self)
+    },
+    clear = function() {
+      self$queue$clear()    # -> Queue.clear
+      invisible(self)
+    },
+    title = function() {
+      paste(describe(private$owner), money(self$queue$size))    # -> Queue.size, default.describe, describe, money, user.describe
+    }
+  ),
+  private = list(owner = NULL)
+)
+
+make_cart <- function(name) Cart$new(new_user(name))    # -> Cart, new_user
+-- R/document.R --
+setClass("Document", representation(title = "character"))
+Invoice <- setClass("Invoice", contains = "Document", slots = c(lines = "numeric"))    # -> Document
+
+setGeneric("render", function(doc, ...) standardGeneric("render"))
+
+setMethod("render", "Document", function(doc, ...) {
+  clean(doc@title)    # -> clean
+})
+
+setMethod("render", "Invoice", function(doc, ...) {
+  paste(callNextMethod(), total(doc@lines))    # -> Document.render, total
+})
+
+draft <- function() new("Document", title = "draft")    # -> Document
+bill <- function(lines) Invoice(title = "bill", lines = lines)    # -> Invoice
+publish <- function(doc) render(doc)    # -> Document.render, Invoice.render
+-- R/app.R --
+new_counter <- function() {
+  count <- 0
+  increment <- function(by = 1) {
+    count <<- count + by
+  }
+  list(increment = increment)    # -> new_counter.increment
+}
+
+checkout <- function(users, prices) {
+  total <- total(prices)    # -> total
+  message(total)
+  total(c(total, 5))    # -> total
+  queue <- Queue$new()$push(1)$push(2)    # -> Queue, Queue.push
+  queue$size    # -> Queue.size
+  current <- queue
+  current$clear()    # -> Queue.clear
+  current <- Cart$new(users[[1]])    # -> Cart
+  current$clear()    # -> Cart.clear
+  make_cart("Ann")$add("pen")$queue$push(3)    # -> Cart.add, Queue.push, make_cart
+  counter <- new_counter()    # -> new_counter
+  counter$increment()    # -> new_counter.increment
+  carts <- list(make_cart("Ann"), make_cart("Bob"))    # -> make_cart
+  for (cart in carts) cart$title()    # -> Cart.title
+  lapply(carts, function(cart) cart$add("ink"))    # -> Cart.add
+}
+
+report <- function(users, prices) {
+  adults <- users |> filter() |> lapply(is_adult)    # -> filter, is_adult
+  users %>% filter(function(user) is_adult(user)) %>% show_all    # -> filter, is_adult, show_all
+  dplyr::filter(mtcars, cyl > 4)
+  stats::filter(prices, rep(1, 3))
+  purrr::map(users, ~ describe(.x))    # -> default.describe, describe, user.describe
+  sapply(prices, money, currency = "USD")    # -> money
+  prices |> total(start = 5) |> money()    # -> money, total
+  do.call(money, list(100))    # -> money
+  total <- sum(prices)
+  sapply(prices, \(price) price / total)
+  styles <- list(short = clean, price = money)    # -> clean, money
+  labels <- list(money = "EUR", clean = TRUE)
+  labels$clean
+}
+
+drain <- function(queue) queue$clear()
+-- scripts/run.R --
+source("R/money.R")
+print(money(250))    # -> money
+-- tests/testthat/test-cart.R --
+library(testthat)
+library(shop)
+
+test_that("a cart starts empty", {
+  cart <- shop::Cart$new(shop:::new_user("Ann"))    # -> Cart, new_user
+  expect_equal(cart$add("pen")$queue$size, 2)    # -> Cart.add, Queue.size
+  money <- 3
+  expect_equal(money, 3)
+})
+-- R/pets.R --
+speak <- function(pet, ...) UseMethod("speak")
+speak_twice <- function(pet) c(speak(pet), speak(pet))    # -> cat.speak, speak, speak.dog
+speak.cat <- function(pet, ...) label("meow")    # -> label
+
+basket <- function(pets) {
+  made <- list(pets = pets)
+  class(made) <- c("basket", "list")
+  made
+}
+print.basket <- function(x, ...) cat(format(x))    # -> basket.format
+format.basket <- function(x, ...) label("basket")    # -> label
+show_basket <- function(pets) print(basket(pets))    # -> basket, basket.print
+`title<-` <- function(x, value) { x$title <- value; x }
+`%+%` <- function(a, b) paste0(a, b)
+label <- function(text) "x" %+% text    # -> `%+%`
+rename <- function(pet) { title(pet) <- "Rex"; pet }    # -> `title<-`
+-- R/dogs.R --
+speak.dog <- function(pet, ...) label("woof")    # -> label
+
+the <- list(greet = label)    # -> label
+Kennel <- R6Class("Kennel",
+  public = c(Counted$public, list(    # -> Counted
+    dogs = list(),
+    first = function() self$dogs[[1]],
+    open = function(on_open = label) {    # -> label
+      private$log <- Log$new()    # -> Log
+      do.call("speak", list(self$count()))    # -> Counted.count, cat.speak, speak, speak.dog
+      private$log$clone()$write("open")    # -> Log.write
+    }
+  )),
+  private = list(log = NULL)
+)
+Counted <- list(public = list(count = function() 1))
+Log <- R6Class("Log", public = list(write = function(text) invisible(NULL)))
+-- R/account.R --
+Account <- setRefClass("Account",
+  fields = list(balance = "numeric", log = "Log"),
+  methods = list(
+    deposit = function(x) {
+      balance <<- balance + x
+      note(x)    # -> Account.note
+    },
+    note = function(x) log$write(x)    # -> Log.write
+  )
+)
+Savings <- setRefClass("Savings", contains = "Account", methods = list(    # -> Account
+  deposit = function(x) callSuper(x)    # -> Account.deposit
+))
+setMethod("show", signature(object = "Account"), function(object) object$note("shown"))    # -> Account.note
+
+open_account <- function() {
+  account <- Savings$new(balance = 0)    # -> Savings
+  account$deposit(1)    # -> Savings.deposit
+  account$note("new")    # -> Account.note
+  show(account)    # -> Account.show
+  the$greet("you")    # -> label
+}
+-- R/tables.R --
+summarise_sales <- function(sales) {
+  sales %>% mutate(total = sum(total), money = money(total), all = sapply(label, label))    # -> label, money
+  lm(total ~ label + money, data = sales)
+  sales[money > 1, total]
+  logs <- lapply(1:3, function(i) Log$new())    # -> Log
+  logs[[1]]$write("a")    # -> Log.write
+  purrr::walk(logs, ~ .x$write("b"))    # -> Log.write
+  logs |> purrr::keep(\(log) log$write("c"))    # -> Log.write
+}
+-- analysis/main.R --
+source(here::here("analysis", "load.R"))
+load_sales()    # -> load_sales
+plot_sales()    # -> plot_sales
+-- analysis/load.R --
+source("analysis/plot.R")
+load_sales <- function() plot_sales()    # -> plot_sales
+-- analysis/plot.R --
+plot_sales <- function() finish()    # -> finish
+-- analysis/finish.R --
+source("analysis/plot.R")
+finish <- function() plot_sales()    # -> plot_sales
+-- analysis/alone.R --
+load_sales()

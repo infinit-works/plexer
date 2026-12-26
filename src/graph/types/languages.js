@@ -3,7 +3,8 @@ import { csharp } from "./csharp.js";
 import { go } from "./go.js";
 import { java } from "./java.js";
 import { python } from "./python.js";
+import { r } from "./r.js";
 import { rust } from "./rust.js";
 import { typescript } from "./typescript.js";
 
-export const TYPE_LANGUAGES = { c_sharp: csharp, go, java, python, rust, typescript, tsx: typescript, javascript: typescript };
+export const TYPE_LANGUAGES = { c_sharp: csharp, go, java, python, r, rust, typescript, tsx: typescript, javascript: typescript };

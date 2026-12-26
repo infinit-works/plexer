@@ -85,3 +85,14 @@ test("c#: the namespaces and names of a global using", async () => {
     };
     assert.deepEqual(await calls(files, "app/web/Page.cs#Page.Run"), ["Message", "Message.Send", "User.Close"]);
 });
+
+test("r: a package of the repository is known by the name in its manifest", async () => {
+    const files = {
+        "pkg/DESCRIPTION": "Package: tidyshop\nVersion: 1.0\n", "pkg/R/price.R": "price <- function(x) x\nfilter <- function(x) x\n",
+        "pkg/tests/testthat/helper-data.R": "make_order <- function() list()\n",
+        "pkg/tests/testthat/test-price.R": "library(tidyshop)\ncheck <- function() price(make_order())\n",
+        "scripts/other.R": "check <- function(x) {\n  tidyshop::price(x)\n  dplyr::filter(x)\n  price(x)\n}\n",
+    };
+    assert.deepEqual(await calls(files, "pkg/tests/testthat/test-price.R#check"), ["make_order", "price"]);
+    assert.deepEqual(await calls(files, "scripts/other.R#check"), ["price"]);
+});

@@ -914,7 +914,7 @@ test("36-language extraction & cross-file resolution coverage", async (t) => {
             "Svc <- R6::R6Class('Svc', public = list(run = function() {}))",
             "use_it <- function() { x <- Svc$new(); x$run() }",
         ].join("\n"), "r");
-        assert.ok(r.rawEdges.some((e) => e.relation === "calls" && e.name === "run" && e.recvType === "Svc"));
+        assert.ok(linksOf(r).includes("calls use_it -> Svc.run"));
     });
 
     await t.test("Containers: Vue/Svelte/Astro <template> markup extraction", () => {

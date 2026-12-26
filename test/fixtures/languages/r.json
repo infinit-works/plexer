@@ -30,7 +30,8 @@
     { "relation": "calls", "source": { "path": "R/app.R", "name": "run_pipeline" }, "target": { "path": "R/classes.R", "name": "create_builder" }, "callSiteLines": [7] },
     { "relation": "calls", "source": { "path": "R/app.R", "name": "run_pipeline" }, "target": { "path": "R/classes.R", "name": "with_tag", "owner": "Builder" }, "callSiteLines": [7] },
     { "relation": "calls", "source": { "path": "R/app.R", "name": "run_pipeline" }, "target": { "path": "R/classes.R", "name": "build", "owner": "Builder" }, "callSiteLines": [7] },
-    { "relation": "calls", "source": { "path": "R/app.R", "name": "run_pipeline" }, "target": { "path": "R/helpers.R", "name": "apply_cb" }, "callSiteLines": [8] }
+    { "relation": "calls", "source": { "path": "R/app.R", "name": "run_pipeline" }, "target": { "path": "R/helpers.R", "name": "apply_cb" }, "callSiteLines": [8] },
+    { "relation": "references", "source": { "path": "R/app.R", "name": "run_pipeline" }, "target": { "path": "R/helpers.R", "name": "normalize_val" } }
   ],
   "forbidden": [
     { "relation": "calls", "source": { "path": "R/app.R", "name": "run_pipeline" }, "target": { "path": "R/decoy.R", "name": "save", "owner": "DecoyRepo" }, "reason": "unrelated DecoyRepo$save must not link" },
