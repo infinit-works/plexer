@@ -269,7 +269,7 @@ class Repository {
     }
 
     /** Whether a file sees the names of another without an import. */
-    sees({ path: from, language: { isVisible } }, to) { return from === to || (reachable(from, to) && (!isVisible || isVisible(from, to, this))); }
+    sees({ path: from, language: { isVisible, runsAlone } }, to) { return from === to || (reachable(from, to) && !runsAlone?.(to) && (!isVisible || isVisible(from, to, this))); }
 
     /** Of several definitions with one full name, that of the same file or else the nearest directory. */
     closest(file, nodes) {
@@ -621,7 +621,7 @@ export function linkUses(records, resolution, options, { emit, guess }) {
             if ((node.kind === "file" && !isComponent(node.path)) || (!isCall && node.id === source) || parents.has(node.id)) return;
             const targets = isClass(node) ? repository.mainParts(node) : evaluator.overloads(value, count);
             // Of several overloads that fit, only one is called.
-            const confidence = value.isInferred || (count !== undefined && targets.length > 1 && !isClass(node)) ? "inferred" : "extracted";
+            const confidence = value.isInferred || ((count !== undefined || file.language.hasExactArity) && targets.length > 1 && !isClass(node)) ? "inferred" : "extracted";
             for (const { id } of targets) emit(source, id, isCall ? "calls" : "references", confidence, isType, line);
             if (!isCall || !value.receiver || !reachesOverrides(value.receiver) || (evaluator.isStatic(node) && !value.receiver.isSelf)) return;
             for (const { id } of subtypes.overrides(value, targets, count, path)) emit(source, id, "calls", "interface_dispatch", isType, line);

@@ -78,6 +78,7 @@
  *   isDynamic        whether code can call a method that only the subclasses of a type have
  *   definesInOrder   whether the name of a function is a variable that gets its value where the function is written
  *   sharesNames      whether a variable belongs to its whole function, also before its first value
+ *   runsAlone        (path) → whether no other file sees what this one defines, as for a file of tests
  *   isLoadedWith     (path, other) → whether both files are loaded into one namespace, in the order of their names
  *   sharesVariables  whether other files see variables of the file that are no definitions
  */

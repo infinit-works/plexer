@@ -55,7 +55,7 @@ export class Subtypes {
     /** The overrides that a call of a member can reach, except the member itself. `overloads` are the ones that the call means. */
     overrides(value, overloads, count, caller) {
         if (!this.isOpen(value)) return [];
-        const { node: member, receiver, given } = value, { choosesByTypes, replaces } = this.repository.file(receiver.node.path).language;
+        const { node: member, receiver, given } = value, { choosesByTypes, replaces, runsAlone } = this.repository.file(receiver.node.path).language;
         const canReplace = (method) => { const of = this.evaluator.facts(method).replaces; return !replaces || of === "class" || (of !== "nothing" && receiver.node.kind === "interface"); };
         const targets = new Set(), queue = [receiver.node], seen = new Set(queue);
         for (const type of queue) {
@@ -69,7 +69,8 @@ export class Subtypes {
                 for (const method of replacing) if (method !== member) targets.add(method);
             }
         }
-        const inProduct = [...targets].filter((node) => isTestPath(caller) || !isTestPath(node.path));
+        const isSeen = ({ path }) => path === caller || (isTestPath(caller) ? !runsAlone?.(path) : !isTestPath(path));
+        const inProduct = [...targets].filter(isSeen);
         return inProduct.length <= MAX_TARGETS ? inProduct : [];
     }
 }

@@ -373,3 +373,63 @@ defmodule Web.FinderTest do
     end
   end
 end
+-- lib/web/reader.ex --
+defmodule Web.Reader do
+  @finder Web.Finder    # -> Web.Finder
+  def init(opts), do: Keyword.get(opts, :reader, {Web.Reader, :read, []})    # -> Web.Reader, Web.Reader.read
+  def read(conn, opts), do: {conn, opts}
+  def maker(opts), do: Keyword.get(opts, :maker, &__MODULE__.version/0)    # -> Web.Reader.version, Web.Reader.version~2
+  def all(ids), do: Enum.map(ids, &@finder.find/1)    # -> Web.Finder.find
+
+  if System.get_env("NEW") do
+    def version, do: "2"
+  else
+    def version, do: "1"
+  end
+  def about, do: "v" <> version()    # -> Web.Reader.version, Web.Reader.version~2
+end
+-- lib/web/steps.ex --
+defmodule Web.Steps do
+  defmacro __using__(_opts) do
+    quote do
+      @before_compile Web.Steps    # -> Web.Steps
+      def run(conn), do: run_steps(conn)    # -> Web.Steps.run_steps
+    end
+  end
+
+  defmacro __before_compile__(_env) do
+    quote do
+      def run_steps(conn), do: conn
+    end
+  end
+end
+-- lib/web/signup.ex --
+defmodule Web.Signup do
+  use Web.Steps    # -> Web.Steps, Web.Steps.__using__
+  def call(conn), do: run_steps(conn)    # -> Web.Steps.run_steps
+end
+-- test/sized_test.exs --
+defmodule Web.SizedTest do
+  use ExUnit.Case
+
+  defmodule Bag do
+    defstruct []
+  end
+  defimpl Web.Sized, for: Bag do    # -> lib/web/sized.ex#Web.Sized
+    def size(_bag), do: 7
+  end
+
+  describe "bags" do
+    test "size" do
+      assert Web.Sized.size(bag()) == 7    # -> lib/web/sized.ex#Web.Sized, lib/web/sized.ex#Web.Sized.size, lib/web/sizes.ex#Web.Sized.size, test/sized_test.exs#Web.Sized.size, Web.SizedTest.bag
+    end
+  end
+  describe "making bags" do
+    defp bag, do: %Bag{}    # -> Bag, Bag.struct
+  end
+end
+-- test/basket_test.exs --
+defmodule Web.BasketTest do
+  use ExUnit.Case
+  test "size", do: assert Web.Sized.size([]) == 0    # -> lib/web/sized.ex#Web.Sized, lib/web/sized.ex#Web.Sized.size, lib/web/sizes.ex#Web.Sized.size
+end

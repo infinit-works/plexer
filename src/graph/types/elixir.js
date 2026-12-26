@@ -36,12 +36,12 @@ function functionName(node) {
     return name?.type === "identifier" ? name : null;
 }
 
-/** `trim` in `trim(name)`, `Mod.trim(name)` and `Mod.trim`, but nothing in `user.name`, which reads a field. */
+/** `trim` in `trim(name)`, `Mod.trim(name)`, `Mod.trim` and `&@mod.trim/1`, but nothing in `user.name`, which reads a field. */
 function nameIn(call) {
     const target = field(call, "target");
     if (target.type === "identifier") return KEYWORDS.has(target.text) ? null : target;
     const name = target.type === "dot" ? field(target, "right") : null;
-    return name?.type === "identifier" && (child(call, "arguments") || field(target, "left").type === "alias") ? name : null;
+    return name?.type === "identifier" && (child(call, "arguments") || isModule(field(target, "left")) || isCapture(call.parent)) ? name : null;
 }
 const moduleIn = (call) => (nameIn(call) ? field(field(call, "target"), "left") : null);
 
@@ -50,7 +50,10 @@ const isPiped = (node) => node.parent.type === "binary_operator" && operator(nod
 const isCapture = (node) => node.type === "binary_operator" && operator(node) === "/" && node.parent.type === "unary_operator" && operator(node.parent) === "&" && field(node, "right").type === "integer";
 
 const isModule = (node) => node?.type === "alias" || (node?.type === "identifier" && node.text === "__MODULE__");
-/** `:run` where a module, a function and a list of arguments follow each other: `{App.Worker, :run, [job]}`. */
+/**
+ * `:run` where a module, a function and a list of arguments follow each other: `apply(App.Worker, :run, [job])`. In a tuple, the list
+ * often misses the arguments that whoever gets the tuple adds.
+ */
 const atomIn = (list) => list.namedChildren.find((node, i, all) => node.type === "atom" && isModule(all[i - 1]) && all[i + 1]?.type === "list") ?? null;
 const textOf = (atom) => atom.text.replace(/^:/, "");
 
@@ -99,6 +102,11 @@ function declareFunction(node, declare) {
     const parameters = header.type === "call" ? argumentsIn(header) : [], defaults = declare.scope.parent.defaults ??= new Map(), key = `${name.text}/${parameters.length}`;
     const optional = parameters.filter((parameter) => operator(parameter) === "\\\\").length || defaults.get(key) || 0;
     defaults.set(key, optional);
+    // Also inside an `if` or a `describe`, a function belongs to the whole module, or else to the quoted code.
+    let block = node.parent;
+    while (block && !(block.type === "do_block" && (MODULES.has(calledName(block.parent)) || calledName(block.parent) === "quote"))) block = block.parent;
+    const home = block?.opens, outer = declare.scope.parent;
+    if (home && home !== outer) home.bind(name.text, outer.names.get(name.text).at(-1));
     parameters.forEach((_, i) => declare.parameter(null, undefined, { isOptional: i >= parameters.length - optional }));
     const target = option(node, "to"), as = option(node, "as");
     if (target && calledName(node) === "defdelegate") declare.use(name, (t) => t.get(t.of(target), as ? textOf(as) : name.text));
@@ -117,6 +125,13 @@ function quoted(node, t) {
     });
     const others = statements(block).filter((one) => calledName(one) === "unquote").map((one) => t.of(one));
     return t.any([members.length ? t.object(members) : null, ...(block.opens.included ?? []).map(({ value }) => value(t)), ...others]);
+}
+
+/** The code that a macro of another module writes into this one. */
+function inject(value, declare) {
+    const { scope } = declare;
+    declare.include(value);
+    if (scope.enclosingFunction.kind === "class") (scope.enclosingClass.injected ??= []).push(value);
 }
 
 const CALLS = {
@@ -143,8 +158,7 @@ const CALLS = {
         for (const name of modulesIn(node, (module) => fullName(module, scope))) {
             const injected = (t) => t.any(makers.map((maker, i) => t.call(t.get(t.global(name), maker), i ? 0 : 1)));
             makers.forEach((maker, i) => declare.use(i ? which : field(node, "target"), (t) => t.get(t.global(name), maker)));
-            declare.include(injected);
-            if (scope.enclosingFunction.kind === "class") (scope.enclosingClass.injected ??= []).push(injected);
+            inject(injected, declare);
         }
     },
     /** `using do quote do … end end` in an `ExUnit.CaseTemplate`. */
@@ -165,7 +179,7 @@ export const elixir = {
     calls: {
         call: "target",
         binary_operator: (node) => (isCapture(node) ? field(node, "left") : operator(node) === "|>" ? field(node, "right") : null),
-        arguments: atomIn, tuple: atomIn,
+        arguments: atomIn,
     },
     builtins: new Set([
         "abs", "apply", "binding", "byte_size", "div", "elem", "exit", "get_in", "hd", "inspect", "is_atom", "is_binary", "is_boolean", "is_float", "is_function",
@@ -173,6 +187,7 @@ export const elixir = {
         "put_elem", "put_in", "rem", "round", "self", "send", "spawn", "spawn_link", "tl", "to_string", "trunc", "tuple_size", "update_in", "__MODULE__",
     ]),
     hasExactArity: true,
+    runsAlone: (path) => path.endsWith("_test.exs"),
     isType: (node) => node.type === "unary_operator" && operator(node) === "@" && TYPE_ATTRIBUTES.test(calledName(field(node, "operand"))),
     nameOf: (node) => (MODULES.has(calledName(node)) ? argumentsIn(node)[0] : functionName(node)),
     resultOf: () => null,
@@ -184,7 +199,7 @@ export const elixir = {
     },
 
     argumentsOf(node) {
-        if (node?.type === "arguments" || node?.type === "tuple") return named(atomIn(node).nextNamedSibling);
+        if (node?.type === "arguments") return named(atomIn(node).nextNamedSibling);
         if (node?.type === "binary_operator") return isCapture(node) ? Array(Number(field(node, "right").text)) : [field(node, "left")];
         if (node?.type !== "call") return null;
         if (isCapture(node.parent)) return Array(Number(field(node.parent, "right").text));
@@ -220,6 +235,7 @@ export const elixir = {
                 declare.label(value);
                 declare.parent(value, (t) => t.of(value), USE.IMPLEMENTS, null);
             }
+            if (name === "before_compile") inject((t) => t.call(t.get(t.of(value), "__before_compile__"), 1), declare);
             scope.bind(`@${name}`, { start: node.endIndex, scope, value: (t) => t.of(value) ?? t.literal() });
         },
         arguments: declareNamedByAtom,
