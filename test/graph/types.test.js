@@ -246,3 +246,29 @@ test("python: a file with `__all__` still imports the modules that are not in it
     const imports = readGraphFromSqlite(join(root, "plexer")).graph.edges.filter((e) => e.relation === "imports" && e.source === "app/run.py");
     assert.ok(imports.some((e) => e.target === "app/store.py"));
 });
+
+test("a file in the middle of an edit keeps its definitions", async () => {
+    const broken = {
+        "a.rs": "use *;\nfn keep() { let y = |m| { f(y) } }\n",
+        "b.rs": "pub fn keep() {}\n#[test]\nfn t() { x.find(b\"a\", |m| { p.push(m!(p, vec![m(0, 5)]);\n",
+        "a.ts": "function keep() {}\nif (!info) {\n return { remote: {},\n }\n }\n return {\n address: info.address,",
+        "b.ts": "function keep() {}\nexport { foo as bar ; };\n * app.get('/', (c) => {\n * return c.text(`Your IP: ${info.remote}`)\n * })\n *",
+        "c.ts": "function keep() {}\n secure: true,\n },\n debug: false)\n}\n",
+        "a.py": "def keep(): pass\ndef client(app)\n    return ( app.()\n",
+        "A.java": "class A { void keep() {}\n private static value go from(Value value) {\n switch (value.kind()) {\n case ONE:\n double = value.get();\n",
+        "a.go": "package a\nfunc keep() {}\nvar cases = []struct{ name string }{\n{\nname: \"a\",\n,\n{\nname: \"b\",\n",
+    };
+    const root = project(broken);
+    await buildGraph(root);
+    const { nodes } = readGraphFromSqlite(join(root, "plexer")).graph;
+    for (const path of Object.keys(broken)) assert.ok(nodes.some((node) => node.path === path && node.name === "keep"), path);
+});
+
+test("rust: a path with a leading `::` starts at a crate", async () => {
+    const files = {
+        "Cargo.toml": "[workspace]\nmembers = ['app', 'store']\n", "app/Cargo.toml": "[package]\nname = 'app'\n", "store/Cargo.toml": "[package]\nname = 'store'\n",
+        "store/src/lib.rs": "pub fn save() {}\npub struct Page;\nimpl Page { pub fn go() {} }\n",
+        "app/src/lib.rs": "use ::store::Page;\npub fn run() { Page::go(); ::store::save(); }\n",
+    };
+    assert.deepEqual(await calls(files, "app/src/lib.rs#run"), ["Page.go", "save"]);
+});

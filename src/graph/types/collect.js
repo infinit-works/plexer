@@ -549,6 +549,7 @@ class Collector extends Terms {
 
     /** The declared result of a function, or the one value that all its returns give. */
     result(scope) {
+        if (!scope) return null;
         const { language } = this, { node } = scope;
         const declared = language.resultOf(node);
         if (declared) return this.type(declared);
@@ -735,7 +736,7 @@ export class Definitions {
 
 export function collectTypes(root, language, definitions, imports) {
     const collector = new Collector(language, definitions, imports);
-    collector.visit(root, collector.open("module", null, ""), "", false);
+    collector.visit(root, Object.assign(collector.open("module", null, ""), { node: root }), "", false);
     const parents = collector.implemented(), defs = collector.facts(), uses = collector.uses(), methods = collector.methodsByGeneric();
     for (const [, parent, line, relation] of parents) if (relation) (uses[""] ??= []).unshift(line, relation, parent);
     const [stars, globalStars, shared] = [collector.stars, collector.globalStars, collector.shared].map((values) => values.map((value) => value(collector)).filter((term) => term != null));
