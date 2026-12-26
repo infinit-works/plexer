@@ -1,0 +1,314 @@
+/** How C# names, types and calls things. */
+import { field, named, positionOf } from "./nodes.js";
+
+const LITERALS = { string_literal: "string", verbatim_string_literal: "string", raw_string_literal: "string", interpolated_string_expression: "string", character_literal: "char", integer_literal: "int", real_literal: "double", boolean_literal: "bool", typeof_expression: "Type" };
+const TYPES = /^(?:class|struct|record|interface|enum|delegate)_declaration$/;
+/** Types that are written like an annotation but count when the code runs. */
+const RUNTIME_TYPES = new Set(["object_creation_expression", "cast_expression", "typeof_expression", "declaration_pattern", "recursive_pattern"]);
+
+const child = (node, type) => named(node).find((one) => one.type === type);
+const isInferred = (type) => type?.type === "implicit_type";
+const inner = (node, t) => t.of(node.children.at(-1).type === ")" ? node.namedChildren[0] : node.children.at(-1));
+/** The name in `Repo<User>`. */
+const bare = (name) => (name?.type === "generic_name" ? name.namedChildren[0] : name);
+const typeArguments = (name) => (name?.type === "generic_name" ? named(name.namedChildren[1]) : []);
+const member = (of) => [of, (node) => bare(field(node, "name"))];
+const memberOf = (object) => (node, t) => t.with(t.get(object(node, t), bare(field(node, "name"))?.text), typeArguments(field(node, "name")).map((type) => t.of(type)));
+
+/** A name with its namespace, as after `using`. */
+function fromTop(node, t) {
+    const name = node.type === "qualified_name" ? field(node, "name") : node;
+    return t.with(t.global(node.text.replace(/<.*|\s/gs, "").replace(/^global::/, "")), typeArguments(name).map((type) => fromTop(type, t)));
+}
+
+const called = (call, t) => t.of(field(call, call.type === "invocation_expression" ? "function" : "type"));
+
+/** The type that is written for the place of an expression, as in `List<User> friends = new()`. */
+function declaredType(node, t) {
+    const { parent } = node;
+    switch (parent.type) {
+        case "parenthesized_expression": case "conditional_expression": return declaredType(parent, t);
+        case "variable_declarator": return t.of(field(parent.parent, "type"));
+        case "property_declaration": return t.of(field(parent, "type"));
+        case "arrow_expression_clause": return t.of(field(parent.parent, "returns") ?? field(parent.parent, "type"));
+        case "cast_expression": return t.of(field(parent, "type"));
+        case "return_statement": return t.of(csharp.resultOf(parent.scope.closest((scope) => scope.kind === "function").node));
+        default: return null;
+    }
+}
+
+/** What an expression has to be, by the place it is in. */
+function expected(node, t) {
+    const { parent } = node;
+    if (parent.parent.type === "argument_list") return t.parameter(called(parent.parent.parent, t), named(parent.parent).indexOf(parent));
+    if (parent.type === "assignment_expression") return t.of(field(parent, "left"));
+    return t.instance(declaredType(node, t));
+}
+
+function lambdaParameter(lambda, position, t) {
+    const { parent } = lambda;
+    if (parent.type === "argument") return t.parameter(called(parent.parent.parent, t), named(parent.parent).indexOf(parent), position);
+    return t.parameter(expected(lambda, t), position);
+}
+
+/** The value that a pattern is held against. */
+function matched(pattern, t) {
+    const { parent } = pattern;
+    switch (parent.type) {
+        case "is_pattern_expression": return t.of(field(parent, "expression"));
+        case "switch_expression_arm": return t.of(parent.parent.namedChildren[0]);
+        case "switch_section": return t.of(field(parent.parent.parent, "value"));
+        case "subpattern": return parent.namedChildren[0].type === "identifier" ? memberOfKey(parent.namedChildren[0], t) : null;
+        case "and_pattern": case "or_pattern": case "negated_pattern": case "parenthesized_pattern": return matched(parent, t);
+        default: return null;
+    }
+}
+
+/** The names of the parts of a tuple, if it has any: `(User Owner, int Count)`. */
+function namesOf(tuple) {
+    const names = named(tuple).map((one) => field(one, "name")?.text ?? null);
+    return names.some(Boolean) ? names : undefined;
+}
+
+const typed = (node, t) => t.type(field(node, "type"));
+const declareTyped = (node, declare) => declare.variable(field(node, "name"), (t) => typed(node, t), { isTyped: true });
+
+/** `var (id, (name, user)) = …` */
+function declareParts(pattern, value, declare) {
+    for (const name of pattern.namedChildren) {
+        const one = (t) => t.at(value(t), positionOf(name));
+        if (name.type === "tuple_pattern") declareParts(name, one, declare);
+        else declare.variable(name, one, { isTyped: true });
+    }
+}
+
+/** The value whose member a key names, as in `new User { Name = … }`, `user with { Name = … }`, `{ Name: … }` or `[Limit(Max = 3)]`. */
+function ownerOfKey(key, t) {
+    const { parent } = key, list = parent.parent;
+    switch (parent.type) {
+        case "subpattern": return t.of(list.parent);
+        case "with_initializer": return t.of(list);
+        case "attribute_argument": return t.type(list.parent);
+        default: { // `Address = { City = … }` fills the value that `Address` holds.
+            const { parent: filled } = list, outer = filled.type === "assignment_expression" ? field(filled, "left") : filled.type === "with_initializer" ? filled.namedChildren[0] : null;
+            return outer ? memberOfKey(outer, t) : t.of(filled);
+        }
+    }
+}
+
+const memberOfKey = (key, t) => t.get(ownerOfKey(key, t), key.text);
+
+function declareKey(key, declare) {
+    declare.label(key);
+    declare.use(key, (t) => memberOfKey(key, t));
+}
+
+function declareTypeParameter(node, declare) {
+    const name = field(node, "name"), clause = named(node.parent.parent).find((one) => one.type === "type_parameter_constraints_clause" && one.namedChildren[0].text === name.text);
+    declare.typeParameter(name, (t) => t.any(named(clause).map((bound) => t.of(field(bound, "type")))));
+}
+
+/** The parameters of `class Service(Repo repo)` are visible in the whole class. Those of a record are its properties. */
+function declareOfType(node, declare) {
+    const name = field(node, "name"), type = (t) => typed(node, t);
+    declare.label(name);
+    if (node.parent.parent.type === "record_declaration") declare.field(name.text, type);
+    else if (node.parent.parent.type === "delegate_declaration") declare.parameter(name, type);
+    else declare.variable(name, type, { isTyped: true, isTypeParameter: true });
+}
+
+function declareType(node, declare) {
+    if (!field(node, "body")) declare.scope.bodyStart = node.endIndex; // `record Report(User Owner);` is all header.
+    for (const parent of named(child(node, "base_list"))) {
+        const type = parent.type === "primary_constructor_base_type" ? field(parent, "type") : parent;
+        if (type.type !== "argument_list") declare.parent(type, (t) => t.of(type));
+    }
+}
+
+/** `from user in users`, `join order in orders on …`, `let name = user.Name` */
+function declareInQuery(node, declare) {
+    const name = field(node, "name") ?? child(node, "identifier"), source = node.children.find(({ previousSibling }) => previousSibling?.type === "in");
+    const item = (t) => (field(node, "type") ? typed(node, t) : t.item(t.of(source)));
+    declare.variable(name, source ? item : (t) => t.of(node.namedChildren.at(-1)), { isTyped: true });
+}
+
+export const csharp = {
+    scopes: {
+        namespace_declaration: "namespace",
+        class_declaration: "class", struct_declaration: "class", record_declaration: "class", interface_declaration: "class", enum_declaration: "class", delegate_declaration: "class",
+        method_declaration: "function", constructor_declaration: "function", destructor_declaration: "function", operator_declaration: "function", conversion_operator_declaration: "function",
+        indexer_declaration: "function", local_function_statement: "function", lambda_expression: "function", anonymous_method_expression: "function",
+        block: "block", accessor_declaration: "block", for_statement: "block", foreach_statement: "block", using_statement: "block", catch_clause: "block", switch_section: "block", switch_expression_arm: "block", query_expression: "block",
+    },
+    names: new Set(["identifier"]),
+    access: {
+        member_access_expression: member("expression"),
+        member_binding_expression: member((node) => field(node.parent, "condition")),
+        qualified_name: member("qualifier"),
+        alias_qualified_name: ["alias", "name"],
+    },
+    sends: { implicit_object_creation_expression: [] }, // `new()` is a call without a name.
+    calls: { invocation_expression: "function", object_creation_expression: "type" },
+    carriers: { generic_name: 0, conditional_access_expression: -1 },
+    skip: new Set(["using_directive", "file_scoped_namespace_declaration", "comment"]),
+    builtins: new Set(["_", "global", "nameof"]),
+    namespaceOf: (node) => field(node, "name").text,
+    isType: (node) => (node.fieldName === "type" && !RUNTIME_TYPES.has(node.parent.type)) || node.fieldName === "returns" || node.type === "type_parameter_constraints_clause",
+    isTypeName(node) {
+        const { parent, fieldName } = node;
+        if (parent.type === "generic_name" || parent.type === "qualified_name") return csharp.isTypeName(parent);
+        return fieldName === "type" || fieldName === "returns" || parent.type === "type_argument_list" || parent.type === "base_list" || (parent.type === "as_expression" && fieldName === "right");
+    },
+    resultOf: (node) => field(node, "returns") ?? field(node, "type"),
+    returned: (node) => (node.type === "lambda_expression" && field(node, "body").type !== "block" ? [field(node, "body")] : []),
+    argumentsOf: (call) => named(field(call, "arguments") ?? child(call, "argument_list")).filter(({ type }) => type === "argument"),
+    /** The code of `Shop.Data` also sees the names of `Shop`. */
+    visibleSpaces: (namespace) => namespace.split(".").map((_, i, names) => names.slice(0, names.length - i).join(".")).concat(namespace ? "" : []),
+    implicitSelf: true,
+    hasNamedConstructors: true,
+    hasParts: (node) => named(node).some(({ type, text }) => type === "modifier" && text === "partial"),
+
+    declare: {
+        file_scoped_namespace_declaration: (node, declare) => declare.namespace(field(node, "name").text),
+        using_directive(node, declare) {
+            const alias = field(node, "name"), target = node.namedChildren.at(-1), isGlobal = node.children[0].type === "global";
+            if (isGlobal) declare.star((t) => (alias ? t.object([[alias.text, fromTop(target, t)]]) : fromTop(target, t)), { isGlobal });
+            else if (alias) declare.imported(alias.text, (t) => fromTop(target, t));
+            else declare.star((t) => fromTop(target, t));
+        },
+        class_declaration: declareType, struct_declaration: declareType, record_declaration: declareType, interface_declaration: declareType,
+        delegate_declaration(node, declare) {
+            const { scope } = declare;
+            declare.signature(scope, (t) => t.function(t.params(scope), typed(node, t)));
+        },
+        type_parameter: declareTypeParameter,
+        parameter_list(node, declare) {
+            const name = field(node, "name"); // `params User[] users` has no node of its own.
+            if (name) declare.parameter(name, (t) => typed(node, t), { isRest: true });
+        },
+        parameter(node, declare) {
+            if (TYPES.test(node.parent.parent.type)) { declareOfType(node, declare); return; }
+            const { scope } = declare, name = field(node, "name"), type = field(node, "type");
+            const isOptional = node.children.some((one) => one.type === "=");
+            declare.parameter(name, (t) => (type ? t.type(type) : lambdaParameter(scope.node, node.parent.namedChildren.indexOf(node), t)), { isOptional });
+            if (named(node).some((one) => one.type === "modifier" && one.text === "this")) declare.home((t) => t.of(type), { isParameter: true });
+        },
+        implicit_parameter: (node, declare) => declare.parameter(node, (t) => lambdaParameter(node.parent, 0, t)),
+        variable_declaration(node, declare) {
+            const type = field(node, "type");
+            for (const one of named(node).filter((declarator) => declarator.type === "variable_declarator")) {
+                const name = field(one, "name"), value = (t) => (isInferred(type) ? t.of(one.namedChildren.at(-1)) : t.type(type));
+                if (name) declare.variable(name, value, { isTyped: true });
+                else declareParts(one.namedChildren[0], value, declare);
+            }
+        },
+        property_declaration: declareTyped,
+        event_declaration: declareTyped,
+        enum_member_declaration: (node, declare) => declare.variable(field(node, "name"), (t) => t.instance(t.class(node.scope)), { isTyped: true }),
+        accessor_declaration(node, declare) {
+            const { scope } = declare; // `value` in a setter.
+            scope.bind("value", { start: 0, scope, value: (t) => typed(node.parent.parent, t) });
+        },
+        foreach_statement(node, declare) {
+            const left = field(node, "left"), type = field(node, "type"), item = (t) => t.item(t.of(field(node, "right")));
+            if (left.type === "tuple_pattern") declareParts(left, item, declare);
+            else if (left.type === "identifier") declare.variable(left, (t) => (isInferred(type) ? item(t) : t.type(type)), { isTyped: true });
+        },
+        declaration_expression(node, declare) {
+            const { parent } = node, list = parent.parent;
+            const value = (t) => {
+                if (!isInferred(field(node, "type"))) return typed(node, t);
+                if (list.type === "argument_list") return expected(node, t);
+                const isLoop = list.parent.type === "foreach_statement", of = t.of(field(list.parent, "right")); // `(var id, User user) = …`
+                return t.at(isLoop ? t.item(of) : of, named(list).indexOf(parent));
+            };
+            declare.variable(field(node, "name"), value, { isTyped: true });
+        },
+        declaration_pattern: (node, declare) => declare.variable(field(node, "name"), (t) => (isInferred(field(node, "type")) ? matched(node, t) : typed(node, t)), { isTyped: true }),
+        recursive_pattern: (node, declare) => declare.variable(field(node, "name"), (t) => t.of(node), { isTyped: true }),
+        subpattern(node, declare) {
+            const [name, pattern] = node.namedChildren;
+            if (pattern && name.type === "identifier") declareKey(name, declare);
+        },
+        catch_declaration: declareTyped,
+        from_clause: declareInQuery, join_clause: declareInQuery, let_clause: declareInQuery,
+        attribute(node, declare) {
+            const name = field(node, "name");
+            if (name.type !== "identifier") return;
+            declare.label(name);
+            declare.use(name, (t) => t.of(node));
+        },
+        attribute_argument: (node, declare) => { if (field(node, "name")) declareKey(field(node, "name"), declare); },
+        argument: (node, declare) => declare.label(field(node, "name")),
+        tuple_element: (node, declare) => declare.label(field(node, "name")),
+        labeled_statement: (node, declare) => declare.label(node.namedChildren[0]),
+        goto_statement: (node, declare) => declare.label(node.namedChildren[0]),
+        generic_name: (node, declare) => { if (field(node.parent, "name") === node) declare.label(bare(node)); },
+        implicit_object_creation_expression: (node, declare) => declare.use(node, (t) => t.classOf(expected(node, t))),
+        assignment_expression(node, declare) {
+            const left = field(node, "left");
+            if (node.parent.type === "initializer_expression" && left.type === "identifier") declareKey(left, declare);
+        },
+        with_initializer: (node, declare) => declareKey(node.namedChildren[0], declare),
+        anonymous_object_creation_expression(node, declare) { for (const one of node.children) if (one.nextSibling?.type === "=") declare.label(one); },
+    },
+
+    terms: {
+        ...Object.fromEntries(Object.entries(LITERALS).map(([type, name]) => [type, (_node, t) => t.literal(name)])),
+        predefined_type: (node, t) => t.literal(node.text),
+        attribute(node, t) {
+            const name = field(node, "name"); // `[Audited]` can mean `AuditedAttribute`.
+            return name.type === "identifier" ? t.first([name.text, `${name.text}Attribute`].map((text) => t.named(text, node.scope, node.startIndex, true)), true) : t.of(name);
+        },
+        this: (node, t) => t.self(node.parent.scope),
+        base: (node, t) => t.super(node.parent.scope),
+        member_access_expression: memberOf((node, t) => t.of(field(node, "expression"))),
+        member_binding_expression: memberOf((node, t) => t.of(field(node.parent, "condition"))),
+        qualified_name: memberOf((node, t) => t.of(field(node, "qualifier"))),
+        alias_qualified_name: (node, t) => (field(node, "alias").text === "global" ? t.global(field(node, "name").text) : t.get(t.of(field(node, "alias")), field(node, "name").text)),
+        element_binding_expression: (node, t) => t.item(t.of(field(node.parent, "condition"))),
+        conditional_access_expression: inner,
+        element_access_expression: (node, t) => t.item(t.of(field(node, "expression"))),
+        generic_name(node, t) {
+            const [name] = node.namedChildren, types = typeArguments(node).map((type) => t.of(type));
+            return /^(?:Value)?Task$/.test(name.text) ? t.promise(types[0]) : t.with(t.of(name), types);
+        },
+        nullable_type: (node, t) => t.of(field(node, "type")),
+        ref_type: (node, t) => t.of(field(node, "type")),
+        scoped_type: (node, t) => t.of(field(node, "type")),
+        array_type: (node, t) => t.with(t.literal(), [t.of(field(node, "type"))]),
+        tuple_type: (node, t) => t.tuple(named(node).map((one) => t.of(field(one, "type"))), namesOf(node)),
+        invocation_expression: (node, t) => t.call(t.of(field(node, "function")), csharp.argumentsOf(node).length),
+        object_creation_expression: (node, t) => t.call(t.of(field(node, "type")), csharp.argumentsOf(node).length),
+        implicit_object_creation_expression: (node, t) => expected(node, t),
+        anonymous_object_creation_expression(node, t) {
+            const members = [];
+            for (const one of named(node)) {
+                if (one.nextSibling?.type === "=") members.push([one.text, t.instance(t.of(one.nextNamedSibling))]);
+                else if (one.previousSibling?.type !== "=") members.push([(field(one, "name") ?? one).text, t.instance(t.of(one))]);
+            }
+            return t.object(members);
+        },
+        implicit_array_creation_expression: (node, t) => t.with(t.literal(), [t.of(child(node, "initializer_expression")?.namedChildren[0])]),
+        array_creation_expression: (node, t) => t.of(field(node, "type")),
+        await_expression: (node, t) => t.awaited(inner(node, t)),
+        parenthesized_expression: inner,
+        postfix_unary_expression: (node, t) => t.of(node.children[0]), // `boss!`
+        argument: inner,
+        checked_expression: inner,
+        arrow_expression_clause: inner,
+        assignment_expression: (node, t) => t.of(field(node, "left")),
+        conditional_expression: (node, t) => t.first([t.of(field(node, "consequence")), t.of(field(node, "alternative"))]),
+        switch_expression: (node, t) => t.first(named(node).slice(1).map((arm) => t.of(arm.namedChildren.at(-1)))),
+        binary_expression: (node, t) => (node.children.some(({ type }) => type === "??") ? t.first([t.of(field(node, "left")), t.of(field(node, "right"))]) : null),
+        cast_expression: typed,
+        default_expression: typed,
+        as_expression: (node, t) => t.type(field(node, "right")),
+        recursive_pattern: (node, t) => (field(node, "type") ? typed(node, t) : matched(node, t)),
+        with_expression: (node, t) => t.of(node.namedChildren[0]),
+        query_expression: (node, t) => t.with(t.literal(), [t.of(child(node, "select_clause")?.namedChildren[0])]),
+        tuple_expression: (node, t) => t.tuple(named(node).map((one) => t.of(one)), namesOf(node)),
+        lambda_expression: (node, t) => t.signature(node.opens),
+        anonymous_method_expression: (node, t) => t.signature(node.opens),
+    },
+};

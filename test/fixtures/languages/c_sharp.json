@@ -51,7 +51,12 @@
     { "relation": "calls", "source": { "path": "src/Runner.cs", "name": "Execute", "owner": "Runner" }, "target": { "path": "src/Runner.cs", "name": "ApplyCb", "owner": "Runner" }, "callSiteLines": [13] },
     { "relation": "calls", "source": { "path": "src/Runner.cs", "name": "Execute", "owner": "Runner" }, "target": { "path": "src/Runner.cs", "name": "FormatKey", "owner": "Runner" }, "callSiteLines": [13] },
     { "relation": "calls", "source": { "path": "src/Runner.cs", "name": "Execute", "owner": "Runner" }, "target": { "path": "src/Contracts.cs", "name": "Put", "owner": "IStore" }, "callSiteLines": [14] },
-    { "relation": "calls", "source": { "path": "src/Runner.cs", "name": "Execute", "owner": "Runner" }, "target": { "path": "src/Impl.cs", "name": "Put", "owner": "MemStore" }, "callSiteLines": [14] }
+    { "relation": "calls", "source": { "path": "src/Runner.cs", "name": "Execute", "owner": "Runner" }, "target": { "path": "src/Impl.cs", "name": "Put", "owner": "MemStore" }, "callSiteLines": [14] },
+    { "relation": "references", "source": { "path": "src/Contracts.cs", "name": "Box", "owner": "Box" }, "target": { "path": "src/Contracts.cs", "name": "_item", "owner": "Box" } },
+    { "relation": "references", "source": { "path": "src/Contracts.cs", "name": "Unwrap", "owner": "Box" }, "target": { "path": "src/Contracts.cs", "name": "_item", "owner": "Box" } },
+    { "relation": "references", "source": { "path": "src/Impl.cs", "name": "WithTag", "owner": "StoreBuilder" }, "target": { "path": "src/Impl.cs", "name": "StoreBuilder" } },
+    { "relation": "references", "source": { "path": "src/Runner.cs", "name": "Execute", "owner": "Runner" }, "target": { "path": "src/Contracts.cs", "name": "IStore" } },
+    { "relation": "references", "source": { "path": "src/Runner.cs", "name": "Execute", "owner": "Runner" }, "target": { "path": "src/Impl.cs", "name": "StoreBuilder" } }
   ],
   "forbidden": [
     { "relation": "calls", "source": { "path": "src/Runner.cs", "name": "Execute", "owner": "Runner" }, "target": { "path": "src/Decoy.cs", "name": "Put", "owner": "DecoyStore" }, "reason": "unrelated DecoyStore.Put must not link" },

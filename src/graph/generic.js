@@ -15,7 +15,7 @@ import { collectTypes, Definitions } from "./types/collect.js";
 import { TYPE_LANGUAGES } from "./types/languages.js";
 import { parseMacroCalls } from "./types/rust.js";
 import { classifyCCppFnNode, cppEnclosingOwner, createCppCallResolver, createCppExtractorContext, extractCppExtras, extractIncludes } from "./breadth/cpp.js";
-import { createCSharpCallResolver, createCSharpExtractorContext, extractCSharpExtras, extractCSharpImports } from "./breadth/csharp.js";
+import { extractCSharpImports } from "./breadth/csharp.js";
 import { collectRubyVisibility, createRubyCallResolver, createRubyExtractorContext, extractRubyExtras, extractRubyImports, rubyNodeConstName } from "./breadth/ruby.js";
 import { extractElixirExtras, extractElixirImports } from "./breadth/elixir.js";
 
@@ -471,8 +471,7 @@ function tagsExtract(ctx) {
         return false;
     };
     const callResolver = contexts.cppCtx ? createCppCallResolver(contexts.cppCtx)
-            : contexts.csCtx ? createCSharpCallResolver(contexts.csCtx, importAliases)
-                : contexts.rubyCtx ? createRubyCallResolver(contexts.rubyCtx) : null;
+            : contexts.rubyCtx ? createRubyCallResolver(contexts.rubyCtx) : null;
     for (const c of calls) {
         if (defNameAt.has(c.at) || isIgnored(c.at, c.end)) continue;
         const meta = callResolver ? callResolver(c.node) : extractGenericCallQualifier(langName, c.node, importAliases);
@@ -589,10 +588,9 @@ export function extractGeneric(rel, source, langName = genericLangOf(rel)?.name,
     const visibilityCtx = langName === "ruby" ? collectRubyVisibility(root) : null;
     const contexts = {
         cppCtx: isCpp ? createCppExtractorContext(root) : null,
-        csCtx: langName === "c_sharp" ? createCSharpExtractorContext(root) : null,
         rubyCtx: langName === "ruby" ? createRubyExtractorContext(root) : null,
     };
-    const activeCtx = contexts.cppCtx ?? contexts.csCtx ?? contexts.rubyCtx;
+    const activeCtx = contexts.cppCtx ?? contexts.rubyCtx;
     const mkDef = (name, kind, whole, owner = null, extraMeta = null) => {
         if (spanSeen.has(whole.startIndex)) return;
         spanSeen.add(whole.startIndex);
@@ -625,7 +623,6 @@ export function extractGeneric(rel, source, langName = genericLangOf(rel)?.name,
     if (definitions) rawEdges.push({ source: rel, relation: "uses", file: rel, lang: langName, types: collectTypes(root, typeLanguage, definitions, new Map()) });
     if (langName === "elixir") extractElixirExtras(root, rel, defs, mkDef, rawEdges);
     else if (langName === "ruby") extractRubyExtras(root, rel, defs, mkDef, rawEdges);
-    else if (langName === "c_sharp") extractCSharpExtras(root, rel, defs, rawEdges);
     else if (isCpp) extractCppExtras(root, rel, defs, rawEdges);
     else if (["hcl", "solidity", "objc", "scala", "dart", "graphql"].includes(langName)) extractTreeExtras(langName, root, rel, defs, mkDef, rawEdges);
     return { nodes, rawEdges };

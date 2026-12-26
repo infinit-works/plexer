@@ -15,23 +15,3 @@
 (event_declaration name: (identifier) @name) @definition.variable
 (namespace_declaration name: [ (identifier) @name (qualified_name) @name ]) @definition.module
 (file_scoped_namespace_declaration name: [ (identifier) @name (qualified_name) @name ]) @definition.module
-
-(invocation_expression
-  function: [
-    (identifier) @name
-    (member_access_expression name: (identifier) @name)
-  ]) @reference.call
-
-(object_creation_expression
-  type: [
-    (identifier) @name
-    (qualified_name name: (identifier) @name)
-    (generic_name (identifier) @name)
-  ]) @reference.call
-
-(base_list [
-  (identifier) @name
-  (generic_name (identifier) @name)
-  (qualified_name name: (identifier) @name)
-  (qualified_name name: (generic_name (identifier) @name))
-]) @reference.class

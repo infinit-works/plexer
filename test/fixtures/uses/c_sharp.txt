@@ -1,0 +1,375 @@
+-- App.csproj --
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net8.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+  </PropertyGroup>
+</Project>
+-- Usings.cs --
+global using Shop.Models;
+-- Models/User.cs --
+using Shop.Util;
+
+namespace Shop.Models;
+
+public interface INamed
+{
+    string Label();
+    string Initial() => Label().Substring(0, 1);    // -> Admin.Label, INamed.Label, User.Label
+}
+
+public interface IAccount : INamed { void Close(); }    // -> INamed
+
+[Audited("users")]    // -> AuditedAttribute
+public class User : IAccount    // -> IAccount
+{
+    public const int Limit = 10;
+    public static readonly User Guest = new User("guest");    // -> User
+    private readonly string _name;
+    public User? Boss { get; set; }    // -> User
+    public List<User> Friends { get; } = new();    // -> User
+    public Tag Tag { get; } = new Tag();    // -> Models/Tag.cs#Tag
+    public string Key => Label().Slug();    // -> Admin.Label, TextExtensions.Slug, User.Label
+
+    public User(string name) { _name = name; }    // -> User._name
+
+    public virtual string Label() => _name + Tag.Text;    // -> Tag.Text, User.Tag, User._name
+    public void Close() => Boss?.Close();    // -> User.Boss, User.Close
+}
+
+public sealed class Admin : User    // -> User
+{
+    public Admin(string name) : base(name) { }
+    public override string Label() => "admin " + base.Label();    // -> User.Label
+    public void Promote(User user) => user.Boss = this;    // -> User, User.Boss
+}
+-- Models/Tag.cs --
+namespace Shop.Models;
+
+public class Tag
+{
+    public string Text { get; init; } = "";
+    public Tag Copy() => new Tag { Text = Text };    // -> Models/Tag.cs#Tag, Tag.Text
+}
+-- Level.cs --
+using ModelTag = Shop.Models.Tag;
+
+namespace Shop
+{
+    public enum Level { Low, High }
+
+    namespace Legacy
+    {
+        public class Tag
+        {
+            public Level Rank => Level.High;    // -> Level
+            public ModelTag Upgrade() => new ModelTag { Text = Show(1) };    // -> Models/Tag.cs#Tag, Tag.Show~2, Tag.Text
+            public string Show() => Show(2);    // -> Tag.Show~2
+            public string Show(int times) => times.ToString();
+        }
+    }
+}
+-- Util/Text.cs --
+namespace Shop.Util;
+
+public static class TextExtensions
+{
+    public const string Dash = "-";
+    public static string Slug(this string text) => text.Slug(Dash);    // -> TextExtensions.Dash, TextExtensions.Slug~2
+    public static string Slug(this string text, string dash) => text.Trim().Replace(" ", dash);
+    public static string Badge(this User user) => Trim(user.Label());    // -> Admin.Label, TextExtensions.Trim, User, User.Label
+    public static string Trim(string text) => text.Trim();
+}
+
+public sealed class AuditedAttribute(string table) : Attribute
+{
+    public string Table => table;
+}
+-- Data/Log.cs --
+namespace Shop.Data;
+
+public interface ILog { void Add(string line); }
+
+public class Queue { public void Enqueue(string line) { } }
+
+public class ConsoleLog : ILog    // -> ILog
+{
+    private readonly Queue _lines = new Queue();    // -> Queue
+    public void Add(string line) => _lines.Enqueue(line);    // -> ConsoleLog._lines, Queue.Enqueue
+}
+-- Data/Repo.cs --
+namespace Shop.Data;
+
+public interface IStore<T> { T Save(T item); }
+
+public class Repo<T> : IStore<T> where T : class, INamed    // -> INamed, IStore
+{
+    protected readonly List<T> Items = new();
+    private readonly Dictionary<string, T> _byLabel = new();
+    public int Count => Items.Count;    // -> Repo.Items
+
+    public virtual T Save(T item)
+    {
+        Items.Add(item);    // -> Repo.Items
+        _byLabel[item.Label()] = item;    // -> Admin.Label, INamed.Label, Repo._byLabel, User.Label
+        return item;
+    }
+
+    public void Save(T item, int times)
+    {
+        for (var i = 0; i < times; i++) Save(item);    // -> Repo.Save, UserRepo.Save
+    }
+
+    public T? Find(string key) => TryFind(key, out var found) ? found : null;    // -> Repo.TryFind
+    public bool TryFind(string key, out T? found) => _byLabel.TryGetValue(key, out found);    // -> Repo._byLabel
+    public async Task<T> LoadAsync(string key) { await Task.Delay(1); return Find(key)!; }    // -> Repo.Find
+    public void Each(Action<T> visit) => Items.ForEach(visit);    // -> Repo.Items
+    public List<R> Map<R>(Func<T, R> pick) => Items.Select(pick).ToList();    // -> Repo.Items
+
+    public class Entry { public T? Value { get; set; } }
+}
+-- Data/UserRepo.cs --
+namespace Shop.Data;
+
+public partial class UserRepo : Repo<User>    // -> Repo, User
+{
+    private readonly ILog _log;    // -> ILog
+    public UserRepo(ILog log) { _log = log; }    // -> ILog, UserRepo._log
+
+    public override User Save(User item)    // -> User
+    {
+        _log.Add(item.Label());    // -> Admin.Label, ConsoleLog.Add, ILog.Add, User.Label, UserRepo._log
+        Touch();    // -> UserRepo.Touch
+        return base.Save(item);    // -> Repo.Save
+    }
+}
+
+public class AdminRepo : Repo<Admin> { }    // -> Admin, Repo
+-- Data/UserRepo.Queries.cs --
+namespace Shop.Data;
+
+public partial class UserRepo
+{
+    private int _reads;
+    private void Touch() => _reads += Items.Count;    // -> Repo.Items, UserRepo._reads
+    public User? BossOf(string key) => Find(key)?.Boss;    // -> Repo.Find, User, User.Boss
+}
+-- Service.cs --
+using Shop.Data;
+using Shop.Util;
+using static Shop.Util.TextExtensions;
+using OldTag = Shop.Legacy.Tag;
+using Queue = System.Collections.Generic.Queue<string>;
+
+namespace Shop;
+
+public record Report(User Owner, Level Level);    // -> Level, User
+
+public class Service(UserRepo repo)    // -> Data/UserRepo.Queries.cs#UserRepo, Data/UserRepo.cs#UserRepo
+{
+    private readonly AdminRepo _admins = new AdminRepo();    // -> AdminRepo
+
+    public async Task<User> RunAsync()    // -> User
+    {
+        var user = await repo.LoadAsync("a");    // -> Repo.LoadAsync
+        user.Boss?.Close();    // -> User.Boss, User.Close
+        user.Badge();    // -> TextExtensions.Badge
+        repo.BossOf("b")!.Label();    // -> Admin.Label, User.Label, UserRepo.BossOf
+        repo.Save(user).Close();    // -> User.Close, UserRepo.Save
+        repo.Save(user, 2);    // -> Repo.Save~2
+        _admins.Save(new Admin("c")).Promote(user);    // -> Admin, Admin.Promote, Repo.Save, Service._admins
+        new User("d").Label();    // -> User, User.Label
+        if (repo.TryFind("e", out var found)) found?.Close();    // -> Repo.TryFind, User.Close
+        foreach (var friend in user.Friends) friend.Close();    // -> User.Close, User.Friends
+        var bosses = user.Friends.Where(one => one.Boss != null)    // -> User.Boss, User.Friends
+            .Select(one => one.Boss!)    // -> User.Boss
+            .ToList();
+        bosses[0].Close();    // -> User.Close
+        bosses.Add(user);
+        repo.Each(one => one.Tag.Copy());    // -> Repo.Each, Tag.Copy, User.Tag
+        repo.Map(one => one.Boss)[0]?.Close();    // -> Repo.Map, User.Boss, ? User.Close
+        repo.Each(Describe);    // -> Repo.Each, Service.Describe
+        var entry = new Repo<User>.Entry { Value = user };    // -> Entry, Entry.Value, Repo, User
+        entry.Value.Close();    // -> Entry.Value, User.Close
+        Pick(User.Guest).Close();    // -> User, User.Close, User.Guest
+        return user;
+
+        User Pick(User one) => one.Boss ?? one;    // -> User, User.Boss
+    }
+
+    private void Describe(User user)    // -> User
+    {
+        INamed named = user;    // -> INamed
+        named.Label();    // -> Admin.Label, INamed.Label, User.Label
+        named.Initial();    // -> INamed.Initial
+        IAccount account = user;    // -> IAccount
+        account.Close();    // -> IAccount.Close, User.Close
+        account.Label();    // -> Admin.Label, INamed.Label, User.Label
+        if (named is Admin admin) admin.Promote(user);    // -> Admin, Admin.Promote
+        var key = named switch
+        {
+            Admin boss => boss.Label(),    // -> Admin, Admin.Label
+            User other => other.Key,    // -> User, User.Key
+            _ => "none",
+        };
+        IStore<User> store = repo;    // -> IStore, User
+        store.Save(user);    // -> IStore.Save, Repo.Save, UserRepo.Save
+        var report = new Report(user, Level.High);    // -> Level, Report
+        report.Owner.Close();    // -> User.Close
+    }
+
+    public static string Outside(Queue repo, List<string> user)
+    {
+        repo.Enqueue(user[0].Trim());
+        user.Add(Trim(" f "));    // -> TextExtensions.Trim
+        var tag = new OldTag();    // -> Level.cs#Tag
+        return tag.Upgrade().Text + tag.Show();    // -> Tag.Show, Tag.Text, Tag.Upgrade
+    }
+}
+-- Program.cs --
+using Shop;
+using Shop.Data;
+
+var service = new Service(new UserRepo(new ConsoleLog()));    // -> ConsoleLog, Data/UserRepo.Queries.cs#UserRepo, Data/UserRepo.cs#UserRepo, Service
+var user = await service.RunAsync();    // -> Service.RunAsync
+Show(user);
+
+void Show(User one) => Console.WriteLine(one.Label() + User.Limit);    // -> Admin.Label, User, User.Label, User.Limit
+-- Web/GlobalUsings.cs --
+global using Shop.Models;
+global using Letter = Shop.Web.Mail.Message;
+-- Web/Orders.cs --
+namespace Shop.Web;
+
+public enum State { New, Paid }
+
+public class Order : Entity<int>    // -> Entity
+{
+    public State State { get; set; }    // -> State
+    public User? Buyer { get; set; }    // -> User
+    public OrderList Parts { get; } = [];    // -> OrderList
+    public (User Payer, int Times) Paid() => (Buyer!, 1);    // -> Order.Buyer, User
+    public override void Touch() => base.Touch();    // -> Entity.Touch
+}
+
+public class OrderList : List<Order> { public Order Last() => this[^1]; }    // -> Order
+
+public abstract class Entity<TKey>
+{
+    public TKey Id { get; protected set; }
+    protected Entity() { Touch(); }    // -> Entity.Touch, Order.Touch
+    public virtual void Touch() { }
+    public static Order Load(int id) => new();    // -> Order
+}
+
+public delegate Order Factory(int id);    // -> Order
+
+public static class Queries
+{
+    public static IEnumerable<T> Fresh<T>(this IEnumerable<T> all) where T : class => all;
+    public static T Tap<T>(this T one, Action<T> act) where T : Entity<int> { act(one); return one; }    // -> Entity
+    public static void AddOrders(this IServiceCollection services, string name) { }
+}
+-- Web/Mail.cs --
+namespace Shop.Web.Mail
+{
+    public class Message { public Message To(User user) => this; public void Send() { } }    // -> Message, User
+}
+-- Web/Commands.cs --
+namespace Shop.Web;
+
+[AttributeUsage(AttributeTargets.Method)]
+public class LimitAttribute : Attribute { public int Max { get; set; } }
+
+public static class Pay
+{
+    public record Command(int Id);
+    public class Handler(IOrders orders)    // -> IOrders
+    {
+        private int _runs;
+        [Limit(Max = 3)]    // -> LimitAttribute, LimitAttribute.Max
+        public async Task Handle(Command command)    // -> Command
+        {
+            var order = await orders.FindAsync(command.Id) ?? throw new Missing(command.Id) { Name = "order" };    // -> IOrders.FindAsync, Missing, Missing.Name, Orders.FindAsync
+            Count();    // -> Handler.Count
+            order.Touch();    // -> Order.Touch
+        }
+        private void Count() => _runs++;    // -> Handler._runs
+    }
+}
+
+public static class Cancel
+{
+    public record Command(int Id);
+    public class Handler
+    {
+        private int _runs;
+        public void Handle(Command command) => Count();    // -> Command~2, Handler.Count~2
+        private void Count() { _runs++; this.Handle(new Command(1)); }    // -> Command~2, Handler.Handle~2, Handler._runs~2
+    }
+}
+
+public class Missing(int id) : Exception { public string Name = ""; public int Id => id; }
+
+public interface IOrders : IDisposable
+{
+    Task<Order?> FindAsync(int id);    // -> Order
+    IEnumerable<Order> All();    // -> Order
+}
+
+public class Orders : IOrders    // -> IOrders
+{
+    private readonly Dictionary<int, Order> _byId = new();    // -> Order
+    public event EventHandler<Order>? Added;    // -> Order
+    public Order this[int id] { set { value.Touch(); _byId[id] = value; } }    // -> Order, Order.Touch, Orders._byId
+    async Task<Order?> IOrders.FindAsync(int id) => _byId.TryGetValue(id, out var order) ? order : null;    // -> IOrders, Order, Orders._byId
+    public IEnumerable<Order> All() => _byId.Values;    // -> Order, Orders._byId
+    public void Dispose() { }
+}
+-- Web/Startup.cs --
+namespace Shop.Web;
+
+public class Startup
+{
+    private readonly Factory _make = id => new Order();    // -> Factory, Order
+
+    public async Task Run(WebApplicationBuilder builder, IOrders orders, Orders own)    // -> IOrders, Orders
+    {
+        builder.Services.AddOrders("x");    // -> Queries.AddOrders
+        builder.Services.AddScoped<IOrders, Orders>();    // -> IOrders, Orders
+        own.Added += OnAdded;    // -> Startup.OnAdded
+        orders.All().Fresh().First().Touch();    // -> IOrders.All, Order.Touch, Orders.All, Queries.Fresh
+        _make(1).Tap(order => order.Parts.Last().Touch()).Touch();    // -> Order.Parts, Order.Touch, OrderList.Last, Queries.Tap, Startup._make
+        Order.Load(1).Parts.Where(part => part.State == State.New).ToList();    // -> Entity.Load, Order, Order.Parts, Order.State, State
+        foreach (var part in _make(2).Parts) part.Touch();    // -> Order.Parts, Order.Touch, Startup._make
+        foreach (var (id, order) in new Dictionary<int, Order>()) order.Touch();    // -> Order, Order.Touch
+        _make(3).Paid().Payer.Close();    // -> Order.Paid, Startup._make, User.Close
+        var (payer, times) = _make(4).Paid();    // -> Order.Paid, Startup._make
+        payer.Close();    // -> User.Close
+        (User first, var count) = _make(5).Paid();    // -> Order.Paid, Startup._make, User
+        first.Close();    // -> User.Close
+        if (_make(6).Buyer is { } buyer) buyer.Close();    // -> Order.Buyer, Startup._make, User.Close
+        if (_make(7) is { State: State.New, Buyer: { Boss: var boss } }) boss.Close();    // -> Order.Buyer, Order.State, Startup._make, State, User.Boss, User.Close
+        if (_make(8) is not Order found) return;    // -> Order, Startup._make
+        found.Touch();    // -> Order.Touch
+        var rows = from one in orders.All() where one.State == State.Paid let by = one.Buyer select new { one, Who = by };    // -> IOrders.All, Order.Buyer, Order.State, Orders.All, State
+        foreach (var row in rows) { row.one.Touch(); row.Who.Close(); }    // -> Order.Touch, User.Close
+        new Letter().To(payer).Send();    // -> Message, Message.Send, Message.To
+        await using var handler = Open();    // -> Startup.Open
+        handler.Handle(new(1));    // -> Command, Handler.Handle
+        global::Shop.Web.Order last = null!;    // -> Order
+        last.Touch();    // -> Order.Touch
+        external.Run().Handle(1);
+    }
+
+    private void OnAdded(object? sender, Order order) => Local(order);    // -> Order, Startup.Local
+    private Pay.Handler Open() => new(null!);    // -> Handler, Pay
+
+    private static T Local<T>(T value)
+    {
+        return Same(value);
+        static T Same(T other) => other;
+    }
+}

@@ -66,3 +66,22 @@ test("rust: a trait gives its methods to a type of another file", async () => {
     };
     assert.deepEqual(await calls(files, "src/draw.rs#run"), ["Circle.area", "Shape.area", "Shape.twice"]);
 });
+
+test("a call on a named class does not reach the methods of its subclasses", async () => {
+    const files = {
+        "a.py": "class Base:\n    @classmethod\n    def make(cls): return cls.build()\n    @classmethod\n    def build(cls): ...\nclass Page(Base):\n    @classmethod\n    def build(cls): ...\ndef run():\n    Base.build()\n",
+    };
+    assert.deepEqual(await calls(files, "a.py#run"), ["Base.build"]);
+    assert.deepEqual(await calls(files, "a.py#Base.make"), ["Base.build", "Page.build"]);
+});
+
+test("c#: the namespaces and names of a global using", async () => {
+    const files = {
+        "app/Usings.cs": "global using Shop.Models;\nglobal using Letter = Shop.Mail.Message;\n",
+        "app/Models.cs": "namespace Shop.Models;\npublic class User { public void Close() { } }\n",
+        "app/Mail.cs": "namespace Shop.Mail;\npublic class Message { public void Send() { } }\n",
+        "app/web/Page.cs": "class Page { void Run(User user) { user.Close(); new Letter().Send(); } }\n",
+        "other/User.cs": "namespace Other;\nclass User { public void Close() { } }\n",
+    };
+    assert.deepEqual(await calls(files, "app/web/Page.cs#Page.Run"), ["Message", "Message.Send", "User.Close"]);
+});
