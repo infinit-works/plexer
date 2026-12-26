@@ -60,3 +60,61 @@ def third(one: Red | Blue | Green):    # -> Blue, Green, Red
 def nothing_left(one: Red):    # -> Red
     if isinstance(one, Red): return    # -> Red
     one.shine()    # -> Red.shine
+-- paint/shelves.py --
+from collections import deque
+import collections
+from contextlib import AbstractContextManager
+from typing import Callable, ContextManager, Iterable, Iterator, Union
+from paint import colours
+from paint.colours import Blue, Green, Red
+
+class Box(dict):
+    def __getitem__(self, key) -> Red: ...    # -> Red
+class Row(list[Red]): pass    # -> Red
+class Keyed(dict[Blue, Red]):    # -> Blue, Red
+    def __getitem__(self, key) -> Red: ...    # -> Red
+class Shelf:
+    def __getitem__(self, at) -> Blue: ...    # -> Blue
+    def __iter__(self) -> Iterator[Red]: ...    # -> Red
+class Steps:
+    def __iter__(self): return self
+    def __next__(self) -> Green: ...    # -> Green
+class Pages:
+    def __getitem__(self, at) -> Blue: ...    # -> Blue
+    def shine(self): pass
+
+def read(box: Box, row: Row, shelf: Shelf, steps: Steps, pages: Pages, reds: list[Red], keyed: Keyed):    # -> Box, Keyed, Pages, Red, Row, Shelf, Steps
+    box["a"].shine()    # -> Red.shine
+    row[0].shine()    # -> Red.shine
+    for one in row: one.shine()    # -> Red.shine
+    shelf[0].shine()    # -> Blue.shine
+    for one in shelf: one.shine()    # -> Red.shine
+    [one.shine() for one in steps]    # -> Green.shine
+    for one in pages: one.close()
+    reds[1:].pop().shine()    # -> Red.shine
+    for one in row[1:]: one.shine()    # -> Red.shine
+    pages[1:].shine()
+    keyed["a"].shine()    # -> Red.shine
+    for key in keyed: key.shine()    # -> Blue.shine
+    for key in box: key.shine()
+
+def around(colours: Iterable[colours.Red], other: colours.Blue = colours.Blue()) -> colours.Green:    # -> Blue, Green, Red
+    for one in colours: one.shine()    # -> Red.shine
+
+def queue(red: Red, blue: Blue):    # -> Blue, Red
+    todo, more = deque([red]), collections.deque([blue])
+    todo.popleft().shine()    # -> Red.shine
+    more.pop().shine()    # -> Blue.shine
+
+class Client:
+    def __init__(self, factory: Callable[[], ContextManager[Red]]):    # -> Red
+        self.factory = factory
+    def go(self, make: Callable[[Blue], AbstractContextManager[Red]], opened: ContextManager[Red], paint: Callable[..., Red]):    # -> Blue, Red
+        with self.factory() as one: one.shine()    # -> Red.shine
+        with make() as one: one.shine()    # -> Red.shine
+        with opened as one: one.shine()    # -> Red.shine
+        with lend() as one: one.shine()    # -> Red.shine, lend
+        paint().shine()    # -> Red.shine
+        paint.shine()
+
+def lend() -> ContextManager[Red]: ...    # -> Red

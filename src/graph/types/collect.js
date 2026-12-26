@@ -74,6 +74,7 @@
  *   facadeOf         (path) → the name of a class that stands for the file in other languages
  *   accessors        (name) → other names of a member that is defined in another language
  *   indexer          the member that `items[0]` calls
+ *   iterators        the member that a loop calls, and the member of its result that gives each element
  *   isStatic         (node) → whether a definition belongs to its class itself. With this, a class and its instances have
  *                    different members.
  *   mixins           the kind of types that give members to the instances of a class, and none to the class itself
@@ -148,6 +149,8 @@ function lookup(name, from, position, { sharesNames, seesClassBody, callsOnlyMet
         if (bindings && scope.kind === "class" && (scope !== from.enclosingFunction || !seesClassBody)) bindings = bindings.filter((b) => b.isTypeParameter || (b.isInitial && !isMember));
         if (isCall) bindings = bindings?.filter((b) => (callsOnlyMethods ? b.isDefinition || b.isAlias : !b.isData));
         if (isType && isTypeName && !scope.isSpace) bindings = bindings?.filter((b) => b.isDefinition || b.isAlias || b.isTypeParameter || b.suffix !== undefined);
+        // In `def add(dogs: list[dogs.Dog])`, the type is from the module `dogs`.
+        if (sharesNames && scope.kind === "function" && position < scope.bodyStart) bindings = bindings?.filter((b) => b.isTypeParameter);
         if (isOutOfSight) bindings = bindings?.filter((b) => b.isDefinition || b.isAlias);
         if (bindings?.length) {
             const known = bindings.findLast(holds);

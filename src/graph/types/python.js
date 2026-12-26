@@ -88,6 +88,7 @@ function dotted(name, node, t) {
 function applied(of, args, t) {
     if (WRAPPERS.test(of.text)) return t.of(args[0]);
     if (/(?:^|\.)Union$/.test(of.text)) return t.any(args.map((arg) => t.of(arg)));
+    if (/(?:^|\.)Callable$/.test(of.text) && args.length === 2) return t.function([null], typeOf(args[1], t));
     return t.with(t.of(of), (GENERATOR.test(of.text) ? args.slice(0, 1) : args).map((arg) => t.of(arg)));
 }
 
@@ -162,7 +163,7 @@ function declareTest(node, declare) {
     narrow(condition, false, { startIndex: body.endIndex, endIndex: (leaves(body) || node.type === "elif_clause" ? node.parent : node).endIndex }, declare);
 }
 
-const SAME_ELEMENTS = /^(?:frozenset|iter|list|reversed|set|sorted|tuple)$/;
+const SAME_ELEMENTS = /^(?:deque|frozenset|iter|list|reversed|set|sorted|tuple)$/;
 const listOf = (element, t) => t.with(t.literal(), [element]);
 /** What other functions of the language make of collections. */
 const BUILT_IN = {
@@ -174,10 +175,10 @@ const BUILT_IN = {
     zip: (all, t) => listOf(t.tuple(all.map((of) => elementOf(of, t))), t),
 };
 
-/** The name of the built-in function that a node calls, unless the file has another one with that name. */
+/** The name of the function of the language that a node calls, unless the file has another one with that name. */
 function builtIn(node, t) {
-    const name = node?.type === "call" ? field(node, "function").text : null;
-    return name && (SAME_ELEMENTS.test(name) || Object.hasOwn(BUILT_IN, name)) && !t.lookup(name, node.scope, node.startIndex) && !t.imports.has(name) ? name : null;
+    const name = node?.type === "call" ? field(node, "function").text.replace(/^collections\./, "") : null;
+    return name && (SAME_ELEMENTS.test(name) || Object.hasOwn(BUILT_IN, name)) && !t.lookup(name, node.scope, node.startIndex) && (t.imports.get(name)?.specifier ?? "collections") === "collections" ? name : null;
 }
 
 /** An element of a collection. `sorted(ages.items())` has the same pairs as `ages.items()`. */
@@ -203,7 +204,9 @@ export const python = {
     resultOf,
     nameOf: (node) => (node.type === "type_alias_statement" ? typeAliasName(node) : node.childForFieldName("name")),
     returned: (node) => (node.type === "lambda" ? [field(node, "body")] : returnedIn(field(node, "body"))),
-    outsideMembers: { ...COMMON_MEMBERS, ...each("popleft setdefault", element) },
+    outsideMembers: { ...COMMON_MEMBERS, ...each("popleft setdefault", element), ...each("__enter__ __aenter__", ({ args }) => args[0]) },
+    indexer: "__getitem__",
+    iterators: ["__iter__", "__next__"],
     submodule: (specifier, name) => (specifier.endsWith(".") ? `${specifier}${name}` : `${specifier}.${name}`),
 
     declare: {
@@ -278,7 +281,7 @@ export const python = {
         type: (node, t) => (/^(?:\w+\.)?Self$/.test(node.text) ? t.self(node.scope) : inner(node, t)),
         subscript(node, t) {
             const of = node.childForFieldName("value");
-            if (!isTypeExpression(node) && !TYPE_NAME.test(of.text)) return t.item(t.of(of));
+            if (!isTypeExpression(node) && !TYPE_NAME.test(of.text)) return field(node, "subscript").type === "slice" ? t.call(t.get(t.of(of), "slice"), 0) : t.item(t.of(of));
             return applied(of, node.childrenForFieldName("subscript").flatMap((arg) => (arg.type === "tuple" ? arg.namedChildren : [arg])), t);
         },
         generic_type(node, t) {
