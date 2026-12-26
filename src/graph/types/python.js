@@ -204,6 +204,7 @@ export const python = {
     builtins: new Set(["object", "str", "bytes", "int", "float", "bool", "len", "isinstance", "getattr", "hasattr", "print", "range", "Exception", "ValueError", "TypeError"]),
     sharesNames: true,
     seesClassBody: true,
+    refinesFields: true,
     isType: (node) => node.type === "type",
     sourceOf: (node) => (node.type === "decorated_definition" ? field(node, "definition") : null),
     resultOf,

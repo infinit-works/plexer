@@ -81,6 +81,7 @@
  *   bodyIsStatic     whether code in the body of a class, outside its methods, runs on the class itself
  *   isClosed         (node) → whether a function or class does not see the local variables around it
  *   seesClassBody    whether code in the body of a class, outside its methods, sees the members by their bare names
+ *   refinesFields    whether what a class puts into a field says more than the type that a parent declares for it
  *   isDynamic        whether code can call a method that only the subclasses of a type have
  *   definesInOrder   whether the name of a function is a variable that gets its value where the function is written
  *   sharesNames      whether a variable belongs to its whole function, also before its first value

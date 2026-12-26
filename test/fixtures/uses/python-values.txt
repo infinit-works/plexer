@@ -291,6 +291,22 @@ class Home:
         self.three.speak()    # -> Cat.speak
         self.den.shut()    # -> Cave.shut, Den.shut, Home.den
 
+class Hill(Home):    # -> Home
+    def __init__(self, cave: Cave, o):    # -> Cave
+        self.den: Cave = Cave()    # -> Cave, Home.den
+        self.spare = cave    # -> Home.spare
+        self.other = o    # -> Home.other
+    def go(self):
+        self.den.shut()    # -> Cave.shut, Home.den
+        self.spare.dig()    # -> Cave.dig, Home.spare
+        self.other.shut()    # -> Cave.shut, Den.shut, Home.other
+
+class Peak(Hill):    # -> Hill
+    def go(self): self.den.dig()    # -> Cave.dig, Home.den
+def visit(hill: Hill, home: Home):    # -> Hill, Home
+    hill.den.dig()    # -> Cave.dig, Home.den
+    home.den.shut()    # -> Cave.shut, Den.shut, Home.den
+
 class Tag:
     def __init__(self, dog: Dog): self.dog = dog    # -> Dog
     @property
