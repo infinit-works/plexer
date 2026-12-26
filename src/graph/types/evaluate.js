@@ -328,13 +328,16 @@ export class Evaluator {
 
     /** Replaces a type by the type it is another name for. */
     unaliased(value) {
-        for (let i = 0; i < MAX_ALIAS_STEPS && value?.node; i++) {
-            const facts = isClass(value.node) ? this.facts(value.node) : null;
-            if (facts?.alias == null) return value;
-            const target = this.substitute(this.evaluate(facts.file, facts.alias), { owner: value });
-            value = reshaped(value.isInstance ? this.instance(target) : target, value);
-        }
+        for (let i = 0, next; i < MAX_ALIAS_STEPS && (next = this.aliased(value)) !== undefined; i++) value = next;
         return value;
+    }
+
+    /** The type that this one is another name for, or undefined. */
+    aliased(value) {
+        const facts = value?.node && isClass(value.node) ? this.facts(value.node) : null;
+        if (facts?.alias == null) return undefined;
+        const target = this.substitute(this.evaluate(facts.file, facts.alias), { owner: value });
+        return reshaped(value.isInstance ? this.instance(target) : target, value);
     }
 
     /** A value with so many more pointers to it. Without a pointer, `*users` can be anything. */
@@ -520,7 +523,7 @@ export class Evaluator {
         if (held.signature?.params.length === 0) return this.member(this.evaluate(held.file, held.signature.result), name, file);
         if (!held.node) return OUTSIDE;
         if (held.node.kind === "file") return this.index.exported(this, this.index.file(held.node.path), name);
-        const found = this.memberOfClass(held, name);
+        const found = this.memberOfClass(held, name, file);
         // A call can't mean a property such as `Count`, but the extension `Count()`.
         const added = () => this.outsideParents(held).map((type) => this.index.extension(this, type, name, file));
         if (HOLDER_KINDS.has(found?.node?.kind)) return { ...found, called: found.called ?? (() => (this.isCallable(found) ? null : added().find((one) => one?.isAdded))) };
@@ -596,8 +599,9 @@ export class Evaluator {
      * The member of a class or its parents, or undefined when there is none. A definition wins over a stored value, also
      * one of a parent: `self.debug = True` can call the setter of a parent.
      */
-    memberOfClass(type, name) {
-        const { isDefined, isStored } = this.index.namesOfMembers(name), definition = isDefined || isStored ? this.definitionOf(type, name) : null;
+    memberOfClass(type, name, file) {
+        const { isDefined, isStored } = this.index.namesOfMembers(name), isSeen = file?.language.seesMember && (({ path }) => file.language.seesMember(file.path, path));
+        const definition = isDefined || isStored ? this.definitionOf(type, name, isSeen) : null;
         if (definition) return definition;
         const stored = !isStored ? undefined : this.inherited(type, (owner) => {
             const [field] = this.termsOf(owner.node, "fields", name), value = field && this.substitute(this.evaluate(field.file, field.term), { owner, receiver: type });
@@ -608,11 +612,10 @@ export class Evaluator {
         if (stored !== undefined) return this.each(stored, (value) => (value?.node && isClass(value.node) && !type.isInstance ? value : this.adding(value, { isStored: true })));
         const ofUsers = type.isSelf ? this.memberOfUsers(type, name) : null;
         if (ofUsers) return ofUsers;
-        const target = this.unaliased(type);
-        const step = `${type.node.id}.${name}`;
-        if (target?.node === type.node || this.expanding.has(step)) return undefined;
+        const target = this.aliased(type), step = `${type.node.id}.${name}`;
+        if (target === undefined || this.expanding.has(step)) return undefined;
         this.expanding.add(step); // `type Tree = Leaf | Tree[]` contains itself.
-        try { return this.member(target, name, this.index.file(type.node.path)); }
+        try { return this.member(target, name, file ?? this.index.file(type.node.path)); }
         finally { this.expanding.delete(step); }
     }
 
@@ -642,11 +645,12 @@ export class Evaluator {
         const { node, isInstance, skipsOwn } = type, { mixins } = this.index.file(node.path)?.language ?? {};
         const through = (parents, isInstance, seen) => {
             for (const parent of parents) {
-                const base = reshaped(this.unaliased(this.substitute(parent, { owner: type })), type);
-                if (!base?.node || !isClass(base.node)) continue;
-                const value = !isInstance && base.node.kind === mixins ? through(this.related(base.node, "userMetatypes"), true, new Set())
-                    : this.inherited({ ...base, isInstance, skipsOwn: false }, find, seen);
-                if (value !== undefined) return value;
+                // In Go, another name for a type can have methods of its own: `type Pos int`.
+                for (let base = reshaped(this.substitute(parent, { owner: type }), type); base?.node && isClass(base.node) && !seen.has(base.node); base = this.aliased(base)) {
+                    const value = !isInstance && base.node.kind === mixins ? through(this.related(base.node, "userMetatypes"), true, new Set())
+                        : this.inherited({ ...base, isInstance, skipsOwn: false }, find, seen);
+                    if (value !== undefined) return value;
+                }
             }
             return undefined;
         };

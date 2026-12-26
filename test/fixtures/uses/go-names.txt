@@ -1,0 +1,125 @@
+-- go.mod --
+module example.com/go-shop
+
+go 1.23
+-- gen.go --
+//go:build ignore
+
+package main
+
+func main() {}
+-- shop.go --
+package shop
+
+import "example.com/go-shop/internal/store-kit"
+
+type Req struct {
+	kind string
+	Next *Req    // -> Req
+}
+
+type Conn struct{}
+
+func (c *Conn) run() {}    // -> Conn
+
+type wrapped struct{ *Conn }    // -> Conn
+
+func start(w *wrapped) { w.run() }    // -> Conn.run, wrapped
+
+func Open(b []byte) *kit.Store { return kit.New(b) }    // -> New, Store
+
+func min(a, b int) int { return a }
+
+func least() int { return min(1, len("a")) }    // -> min
+
+func top(max int) int { return max }
+
+var handlers = map[string]func(*Req) error{}    // -> Req
+
+func handle(r *Req) error {    // -> Req
+	if r.Next != nil {    // -> Req.Next
+		return handlers[r.Next.kind](r)    // -> Req.Next, Req.kind, handlers
+	}
+	return handlers[r.kind](r)    // -> Req.kind, handlers
+}
+-- limits.go --
+package shop
+
+func lowest(kind string) error {
+	_ = min(2, 3)    // -> min
+	return handlers[kind](nil)    // -> handlers
+}
+
+type kind struct{}
+-- shop_test.go --
+package shop
+
+func (w *wrapped) run() {}    // -> wrapped
+
+func restart(w *wrapped) { w.run() }    // -> wrapped, wrapped.run
+-- outer_test.go --
+package shop_test
+
+import (
+	"example.com/go-shop"
+)
+
+func open() { shop.Open(nil) }    // -> Open
+-- internal/store-kit/kit.go --
+package kit
+
+type Store struct{}
+
+func New(b []byte) *Store { return &Store{} }    // -> Store
+-- internal/store-kit/kit_test.go --
+package kit_test
+-- nodes.go --
+package shop
+
+type Pos int
+
+func (p Pos) At() Pos { return p }    // -> Pos
+
+type Place = Pos    // -> Pos
+
+type List []string
+
+func (l List) First() string { return l[0] }    // -> List
+
+type Fn func()
+
+func (f Fn) Do() {}    // -> Fn
+
+type Text struct {
+	Pos    // -> Pos
+	List    // -> List
+	Fn    // -> Fn
+}
+
+func (t *Text) Run() {}    // -> Text
+
+type Leaf struct{ Place }    // -> Place
+
+func (l *Leaf) Run() {}    // -> Leaf
+
+type Runner interface {
+	At() Pos    // -> Pos
+	Run()
+}
+
+func walk(t *Text, l *Leaf, r Runner, p Place) {    // -> Leaf, Place, Runner, Text
+	p.At()    // -> Pos.At
+	t.At()    // -> Pos.At
+	t.First()    // -> List.First
+	t.Do()    // -> Fn.Do
+	l.At()    // -> Pos.At
+	r.Run()    // -> Leaf.Run, Runner.Run, Text.Run
+}
+
+type Box struct{}
+
+func (b Box) Get() interface{} { return nil }    // -> Box
+
+type Getter interface{ Get() any }
+
+func read(g Getter) { g.Get() }    // -> Box.Get, Getter, Getter.Get
