@@ -40,38 +40,52 @@ const OUTSIDE_MEMBERS = {
  * call `assertǃ(a.b())`, with a letter that looks like "!", and `vec![a, b]` as the array `[a, b]`.
  */
 const MACRO_MARK = "\u01c3";
-const MACRO_CALL = /\/\/.*|\/\*[^]*?\*\/|\br(#*)"[^]*?"\1|"(?:\\[^]|[^"\\])*"|'(?:\\[^']+|[^'\\])'|\b(?!include!)(\w+)!(?=\s*([([]))/g;
+const MACRO_CALL = /\/\/.*|\/\*[^]*?\*\/|\b[bc]?r(#*)"[^]*?"\1|"(?:\\[^]|[^"\\])*"|'(?:\\[^']+|[^'\\])'|\b(?!include!)(\w+)!(?=\s*([([]))/g;
+
+const FIRST_CALL = new RegExp(MACRO_CALL.source);
+const asCall = (all, _hashes, name, bracket) => (!name ? all : bracket === "[" ? " ".repeat(all.length) : name + MACRO_MARK);
 
 /** Parses with macro calls as calls, except for the macros whose arguments turn out not to be expressions. */
 export function parseMacroCalls(parse, source) {
-    const starts = [], kept = new Set();
-    const read = () => parse(source.replace(MACRO_CALL, (all, _hashes, name, bracket, at) => {
-        if (!name || kept.has(at)) return all;
-        starts.push(at);
-        return bracket === "[" ? " ".repeat(all.length) : name + MACRO_MARK;
-    }));
-    let root = read();
-    if (!root?.hasError) return root;
-    const plain = parse(source);
-    if (plain?.hasError) return root;
-    // A call can't stand between the items of a module.
-    for (const { startIndex, parent } of nodesOf(plain, "macro_invocation")) if (parent.type === "declaration_list") kept.add(startIndex);
-    for (let attempt = 0; attempt < 3; attempt++) {
-        starts.length = 0;
-        root = read();
-        if (!root?.hasError) return root;
-        for (const { startIndex, endIndex } of nodesOf(root, "ERROR")) {
-            const last = starts.findLast((at) => at <= startIndex);
-            for (const at of starts) if (at === last || (at > startIndex && at < endIndex)) kept.add(at);
-        }
+    const root = parse(source.replace(MACRO_CALL, asCall));
+    return parseMacros(parse, (root?.hasError && parse(source)) || root);
+}
+
+/** Reads each macro that is left in the tree by itself: those between items or in braces, and all when one was no call. */
+function parseMacros(parse, root) {
+    for (const node of root ? nodesOf(root, "macro_invocation") : []) {
+        const { startIndex, endIndex, parent } = node, text = `${node.text.replace(/^([\w:]*!\s*)\{([^]*)\}$/, "$1($2)")};`;
+        let call = parse(text.replace(MACRO_CALL, asCall));
+        if (call?.hasError) call = parse(text.replace(FIRST_CALL, asCall));
+        const value = call?.hasError ? null : call?.namedChildren[0]?.namedChildren[0];
+        if (!value || value.parent.type !== "expression_statement" || value.type === "macro_invocation") continue;
+        parseMacros(parse, call);
+        root.tree.source = root.tree.source.slice(0, startIndex) + call.tree.source.slice(0, -1) + root.tree.source.slice(endIndex);
+        parent.children[parent.children.indexOf(node)] = move(value, parent, startIndex);
+        parent.named = null;
     }
-    return plain;
+    return root;
+}
+
+/** Puts a node into the tree of another one, `by` characters further on. */
+function move(node, parent, by) {
+    Object.assign(node, { parent, tree: parent.tree, startIndex: node.startIndex + by, endIndex: node.endIndex + by });
+    for (const child of node.children) move(child, node, by);
+    return node;
 }
 
 function nodesOf(node, type, found = []) {
     if (node.type === type) found.push(node);
     else for (const child of node.children) nodesOf(child, type, found);
     return found;
+}
+
+/** The types among the arguments of a macro that are no expressions, without those that it defines. */
+function typesIn(tree) {
+    return tree.children.flatMap((one, i, { [i - 1]: before }) => {
+        if (one.type === "token_tree") return before?.type === "#" ? [] : typesIn(one);
+        return one.type === "identifier" && isUpper(one.text) && !/^(?:::|\.|const|enum|ref|static|struct|trait|type)$/.test(before?.text) ? [one] : [];
+    });
 }
 
 const moduleScope = (scope) => scope.closest((s) => s.kind === "module");
@@ -230,6 +244,16 @@ export const rust = {
             declare.label(name);
             scope.bind(name.text + MACRO_MARK, { start: node.endIndex, end: Infinity, scope, isDefinition: true, suffix: declare.suffixOf(node) });
             if (/#\[\s*macro_export/.test(attributesOf(node))) declare.share((t) => t.def(declare.suffixOf(node)));
+        },
+        macro_invocation(node, declare) {
+            const macro = field(node, "macro"), name = field(macro, "name") ?? macro, called = name.text + MACRO_MARK;
+            declare.label(name);
+            declare.use(name, (t) => (name === macro ? t.named(called, node.scope, node.startIndex, false, true) : within(field(macro, "path"), called, t)), { count: 0 });
+            for (const one of node.children.at(-1).children) {
+                const suffix = declare.collector.definitions.byName.get(one);
+                if (suffix) declare.scope.bind(one.text, { start: 0, scope: declare.scope, isDefinition: true, suffix });
+            }
+            for (const type of typesIn(node)) declare.use(type, (t) => t.guess(t.named(type.text, node.scope, type.startIndex)), { count: 0 });
         },
         mod_item(node, declare) {
             if (/#\[\s*macro_use/.test(attributesOf(node))) declare.share((t) => t.def(declare.suffixOf(node)));
