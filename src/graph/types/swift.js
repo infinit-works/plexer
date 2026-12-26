@@ -1,8 +1,8 @@
 /** How Swift names, types and calls things. */
 import { USE } from "./collect.js";
 import { TRAILING } from "./overloads.js";
-import { field, named } from "./nodes.js";
-import { COMMON_MEMBERS, each as forAll, element, others, same } from "./outside.js";
+import { child, field, inner, named } from "./nodes.js";
+import { always, COMMON_MEMBERS, each, element, others, outside, same } from "./outside.js";
 import { isTestPath } from "../../util/paths.js";
 
 const LITERALS = {
@@ -22,22 +22,20 @@ const OUTSIDE_TYPES = {
 };
 /** The names that an extension has for the type arguments of these types. */
 const OUTSIDE_PARAMETERS = { ...Object.fromEntries(["Array", "Set", "Collection", "Sequence"].map((name) => [name, ["Element"]])), Dictionary: ["Key", "Value"], Result: ["Success", "Failure"] };
-const outside = (name, ...args) => ({ isOutside: true, name, ...(args.length ? { args } : {}) });
-const each = (names, result) => Object.fromEntries(names.map((name) => [name, result]));
 const elementOf = ({ args }) => (args?.length === 1 ? args[0] : null);
 /** What common members of lists, maps and strings give. */
 const OUTSIDE_MEMBERS = {
     ...COMMON_MEMBERS,
-    ...each(["count", "hashValue"], () => outside("Int")),
-    ...each(["isEmpty", "contains", "allSatisfy"], () => outside("Bool")),
-    ...each(["description", "debugDescription", "joined", "uppercased", "lowercased"], () => outside("String")),
-    ...each(["filter", "sorted", "reversed", "shuffled", "prefix", "suffix", "dropFirst", "dropLast"], (list) => list),
-    ...each(["first", "last", "min", "max", "randomElement", "popLast", "removeFirst", "removeLast"], elementOf),
-    ...each(["current", "default", "main", "shared", "standard"], ({ name }) => (name ? outside(name) : null)),
+    ...always("count hashValue", () => outside("Int")),
+    ...always("isEmpty contains allSatisfy", () => outside("Bool")),
+    ...always("description debugDescription joined uppercased lowercased", () => outside("String")),
+    ...always("filter sorted reversed shuffled prefix suffix dropFirst dropLast", (list) => list),
+    ...always("first last min max randomElement popLast removeFirst removeLast", elementOf),
+    ...always("current default main shared standard", ({ name }) => (name ? outside(name) : null)),
     enumerated: (list) => elementOf(list) && outside("Array", { tuple: [null, elementOf(list)] }),
     values: ({ args }) => (args?.length === 2 ? outside("Array", args[1]) : null),
-    ...forAll("compactMap", others), ...forAll("fromOpaque passRetained passUnretained", same), ...forAll("takeRetainedValue takeUnretainedValue", element),
-    ...forAll("compactMapValues failure mapValues", ({ args }) => ({ isOutside: true, takes: args.slice(-1) })),
+    ...each("compactMap", others), ...each("fromOpaque passRetained passUnretained", same), ...each("takeRetainedValue takeUnretainedValue", element),
+    ...each("compactMapValues failure mapValues", ({ args }) => ({ isOutside: true, takes: args.slice(-1) })),
     get: ({ args }) => args?.[0], // Of a `Result`.
     keys: ({ args }) => (args?.length === 2 ? outside("Array", args[0]) : null),
 };
@@ -47,15 +45,13 @@ const MAPS = new Set(["map", "compactMap", "flatMap"]);
 /** Types that need no import, and that nothing in a class hides. */
 const STANDARD = ["Any", "Bool", "Character", "Double", "Float", "Int", "Int64", "Never", "String", "UInt", "Void"];
 
-const child = (node, ...types) => named(node).find(({ type }) => types.includes(type));
 const before = (node) => node.parent.namedChildren[node.parent.namedChildren.indexOf(node) - 1];
 const typeOf = (node) => named(node).findLast(({ type }) => type.endsWith("_type"));
 const isExtension = (node) => node.type === "class_declaration" && node.children.some(({ type }) => type === "extension");
 const isBody = (node) => node.type.endsWith("class_body") || node.type === "protocol_body";
-const inner = (name) => (node, t) => t.of(field(node, name));
+const fieldOf = (name) => (node, t) => t.of(field(node, name));
 /** `price * 2` is a price. */
 const operand = (node, t) => t.of(field(node, LITERALS[field(node, "rhs").type] ? "lhs" : "rhs"));
-const only = (node, t) => t.of(node.namedChildren[0]);
 
 function isStatic(node) {
     while (node.parent && !isBody(node.parent)) node = node.parent;
@@ -155,7 +151,7 @@ function closureParameter(closure, position, t) {
 
 /** `\.name` is a function of what the call gives to its closure. */
 function keyPath(node, t) {
-    if (node.namedChildren.length) return t.instance(only(node, t));
+    if (node.namedChildren.length) return t.instance(inner(node, t));
     while (node.parent.type === "navigation_expression") node = node.parent;
     return closureParameter(node, 0, t);
 }
@@ -395,9 +391,9 @@ export const swift = {
         },
         user_type: (node, t) => t.of(node.namedChildren.at(-1)),
         type_arguments: (node, t) => t.with(t.of(before(node)), node.namedChildren.map((type) => t.of(type))),
-        optional_type: inner("wrapped"),
-        opaque_type: only,
-        existential_type: only,
+        optional_type: fieldOf("wrapped"),
+        opaque_type: inner,
+        existential_type: inner,
         protocol_composition_type: (node, t) => t.any(node.namedChildren.map((type) => t.of(type))),
         array_type: (node, t) => t.with(t.literal("Array"), [t.of(typeOf(node))]),
         dictionary_type: (node, t) => t.with(t.literal("Dictionary"), node.namedChildren.map((type) => t.of(type))),
@@ -442,10 +438,10 @@ export const swift = {
             return values.length === 1 ? t.of(values[0]) : t.tuple(values.map((value) => t.of(value)));
         },
         as_expression: (node, t) => t.type(typeOf(node)),
-        try_expression: inner("expr"),
-        await_expression: inner("expr"),
-        postfix_expression: inner("target"),
-        directly_assignable_expression: only,
+        try_expression: fieldOf("expr"),
+        await_expression: fieldOf("expr"),
+        postfix_expression: fieldOf("target"),
+        directly_assignable_expression: inner,
         additive_expression: operand,
         multiplicative_expression: operand,
         nil_coalescing_expression: (node, t) => t.first([t.of(field(node, "value")), t.of(field(node, "if_nil"))]),

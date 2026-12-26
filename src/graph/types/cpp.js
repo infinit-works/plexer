@@ -1,8 +1,8 @@
 /** How C++ names, types and calls things, beside what it shares with C. */
 import { NO_CODE } from "../rewrites.js";
-import { c, declaredType, declaredValue, functionIn, inner, isConst, nameIn, specifier } from "./c.js";
+import { c, declaredType, declaredValue, functionIn, isConst, nameIn, specifier } from "./c.js";
 import { isMacroMember } from "../breadth/cpp.js";
-import { field, named, positionOf, returnedIn } from "./nodes.js";
+import { field, inner, named, positionOf, returnedIn } from "./nodes.js";
 import { each, key, same } from "./outside.js";
 
 const CLASSES = ["class_specifier", "struct_specifier", "union_specifier"];

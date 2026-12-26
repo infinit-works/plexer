@@ -2,6 +2,12 @@
 export const named = (node) => node?.namedChildren ?? [];
 export const field = (node, name) => node?.childForFieldName(name);
 
+/** The first child of one of these types. */
+export const child = (node, ...types) => named(node).find(({ type }) => types.includes(type));
+
+/** What a node with one child means: the `a` in `(a)`. */
+export const inner = (node, t) => t.of(node.namedChildren[0]);
+
 /** A child by its field, by its position among the named children where the grammar gives it no field, or by a function. */
 export const part = (node, key) => (typeof key === "function" ? key(node) : typeof key === "number" ? node?.namedChildren.at(key) : node?.childForFieldName(key)) ?? null;
 

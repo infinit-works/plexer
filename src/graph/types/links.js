@@ -3,6 +3,7 @@ import { posix } from "node:path";
 import { containerLangOf, reachable } from "../languages.js";
 import { ARGUMENTS_SHIFT, USE } from "./collect.js";
 import { Evaluator, FUNCTION_KINDS, HOLDER_KINDS, isClass, OUTSIDE } from "./evaluate.js";
+import { outside } from "./outside.js";
 import { Subtypes } from "./subtypes.js";
 import { TYPE_LANGUAGES } from "./languages.js";
 import { resolveImportTargetForFile } from "../resolve/imports.js";
@@ -11,8 +12,6 @@ import { isTestPath, pushMap } from "../../util/paths.js";
 
 /** A Vue, Svelte or Astro file is itself the thing that others use. */
 const isComponent = (path) => Boolean(containerLangOf(path));
-
-const outside = (name) => ({ isOutside: true, name });
 
 /** Whether an extension of an outside type is for one with these type arguments, as far as known. */
 function isFor(extension, args) {

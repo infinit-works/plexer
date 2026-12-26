@@ -1,13 +1,12 @@
 /** How C names, types and calls things. `cpp.js` adds the rest of C++. */
 import { hiddenMacros } from "../rewrites.js";
-import { field, named } from "./nodes.js";
+import { field, inner, named } from "./nodes.js";
 
 const LITERALS = { char_literal: "char", true: "bool", false: "bool", null: undefined, sizeof_expression: "size_t" };
 const BLOCKS = ["compound_statement", "for_statement", "while_statement", "switch_statement", "case_statement"];
 const NAME = /^(?:(?:field_|type_|qualified_)?identifier|operator_name|operator_cast|destructor_name|template_function|structured_binding_declarator)$/;
 const TOKENS = /"(?:\\[^]|[^"\\])*"|'(?:\\.|[^'\\])+'|\/\*[^]*?\*\/|\/\/.*|(?:\.|->|#)\s*\w+|\b\d\w*|([A-Za-z_]\w*)(\s*\()?/g;
 
-export const inner = (node, t) => t.of(node.namedChildren[0]);
 const hasBody = (type) => /_specifier$/.test(type?.type) && Boolean(field(type, "body"));
 
 /** From `*(*run)(int)` over `(*run)(int)` and `*run` to `run`. */

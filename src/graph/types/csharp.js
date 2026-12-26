@@ -1,6 +1,6 @@
 /** How C# names, types and calls things. */
-import { field, named, positionOf } from "./nodes.js";
-import { each as forAll, element, key, mapped, nothing, others, same } from "./outside.js";
+import { child, field, named, positionOf } from "./nodes.js";
+import { always, each, element, key, mapped, nothing, others, outside, same } from "./outside.js";
 
 const LITERALS = { string_literal: "string", verbatim_string_literal: "string", raw_string_literal: "string", interpolated_string_expression: "string", character_literal: "char", boolean_literal: "bool", typeof_expression: "Type", is_expression: "bool", is_pattern_expression: "bool" };
 /** The type that the end of a number tells: `1L`. */
@@ -20,21 +20,19 @@ const OUTSIDE_TYPES = {
 const VALUES = new Set(["DateTime", "DateTimeOffset", "TimeSpan", "Guid", ...Object.keys(OUTSIDE_TYPES).filter((name) => /^(?!string|object)\p{Ll}/u.test(name)), "BigInteger"]);
 /** What `maybe.Value` gives for an `int? maybe`. */
 const present = (value) => (value.isNullable ? { ...value, isNullable: false } : null);
-const each = (names, result) => Object.fromEntries(names.map((name) => [name, result]));
-const outside = (name) => ({ isOutside: true, name });
 /** A list of the same elements. For a type that is not of the standard library, that can be another one. */
 const sequence = ({ name, args }, type) => ({ isOutside: true, args, name: Object.hasOwn(OUTSIDE_TYPES, name ?? "") ? type : undefined });
 /** What common members of the standard library give. */
 const OUTSIDE_MEMBERS = {
-    ...each(["ToString", "Substring", "Trim", "Replace", "ToLower", "ToUpper"], () => outside("string")),
-    ...each(["Length", "Count"], () => outside("int")),
-    ...each(["Empty", "MaxValue", "MinValue", "NaN", "PositiveInfinity", "NegativeInfinity", "NewGuid", "Zero", "Now", "UtcNow", "Parse", "Format", "Join", "Concat"], ({ name }) => (Object.hasOwn(OUTSIDE_TYPES, name ?? "") ? outside(name) : null)),
-    ...forAll("Current Dequeue ElementAt ElementAtOrDefault Find First FirstOrDefault GetOrAdd Last LastOrDefault MaxBy MinBy Peek Pop Result Single SingleOrDefault", element),
-    ...forAll("Append AsEnumerable Cast Distinct DistinctBy Except Intersect OfType OrderBy OrderByDescending Prepend Reverse Skip SkipWhile Take TakeWhile ThenBy ThenByDescending Union Where", (value) => sequence(value, "IEnumerable")),
-    ...forAll("ToArray", (value) => sequence(value, "Array")), ...forAll("ToHashSet", (value) => sequence(value, "HashSet")), ...forAll("ToList", (value) => sequence(value, "List")),
-    ...forAll("ConfigureAwait GetEnumerator", same), ...forAll("Key", key), ...forAll("Keys", ({ name, args }) => sequence({ name, args: args.slice(0, 1) }, "IEnumerable")), ...forAll("Values", ({ name, args }) => sequence({ name, args: args.slice(-1) }, "IEnumerable")),
-    ...forAll("GroupBy Select SelectMany", others), ...forAll("Add AddRange All Any Clear Contains ContainsKey ForEach Insert Remove", nothing),
-    ...each(["Value", "GetValueOrDefault"], (value) => present(value) ?? (value.args ? element(value) : null)),
+    ...always("ToString Substring Trim Replace ToLower ToUpper", () => outside("string")),
+    ...always("Length Count", () => outside("int")),
+    ...always("Empty MaxValue MinValue NaN PositiveInfinity NegativeInfinity NewGuid Zero Now UtcNow Parse Format Join Concat", ({ name }) => (Object.hasOwn(OUTSIDE_TYPES, name ?? "") ? outside(name) : null)),
+    ...each("Current Dequeue ElementAt ElementAtOrDefault Find First FirstOrDefault GetOrAdd Last LastOrDefault MaxBy MinBy Peek Pop Result Single SingleOrDefault", element),
+    ...each("Append AsEnumerable Cast Distinct DistinctBy Except Intersect OfType OrderBy OrderByDescending Prepend Reverse Skip SkipWhile Take TakeWhile ThenBy ThenByDescending Union Where", (value) => sequence(value, "IEnumerable")),
+    ...each("ToArray", (value) => sequence(value, "Array")), ...each("ToHashSet", (value) => sequence(value, "HashSet")), ...each("ToList", (value) => sequence(value, "List")),
+    ...each("ConfigureAwait GetEnumerator", same), ...each("Key", key), ...each("Keys", ({ name, args }) => sequence({ name, args: args.slice(0, 1) }, "IEnumerable")), ...each("Values", ({ name, args }) => sequence({ name, args: args.slice(-1) }, "IEnumerable")),
+    ...each("GroupBy Select SelectMany", others), ...each("Add AddRange All Any Clear Contains ContainsKey ForEach Insert Remove", nothing),
+    ...always("Value GetValueOrDefault", (value) => present(value) ?? (value.args ? element(value) : null)),
 };
 const TYPES = /^(?:class|struct|record|interface|enum|delegate)_declaration$/;
 /** Types that are written like an annotation but count when the code runs. */
@@ -46,7 +44,6 @@ const DELEGATES = {
     EventHandler: (types) => [[null, ...types], null], Expression: ([type], t) => { const [, params, result] = t.list[type] ?? []; return [params ?? [], result]; },
 };
 
-const child = (node, type) => named(node).find((one) => one.type === type);
 const hasModifier = (node, text) => named(node).some((one) => one.type === "modifier" && one.text === text);
 const isInferred = (type) => type?.type === "implicit_type";
 const inner = (node, t) => t.of(node.children.at(-1).type === ")" ? node.namedChildren[0] : node.children.at(-1));

@@ -1,5 +1,5 @@
 /** How Python names, types and calls things. */
-import { field, named, returnedIn } from "./nodes.js";
+import { field, inner, named, returnedIn } from "./nodes.js";
 import { COMMON_MEMBERS, each, element } from "./outside.js";
 
 const SEQUENCES = new Set(["pattern_list", "tuple_pattern", "list_pattern", "tuple", "list", "expression_list"]);
@@ -169,7 +169,6 @@ const elementOf = (node, t) => (SAME_ELEMENTS.test(builtIn(node, t)) ? elementOf
 
 const either = (node, t) => t.any(node.namedChildren.map((part) => t.of(part)));
 const collection = (value) => (node, t) => t.with(t.literal(), [t.of(value(node))]);
-const inner = (node, t) => t.of(node.namedChildren[0]);
 const declareLoop = (node, declare) => bind(field(node, "left"), (t) => elementOf(field(node, "right"), t), declare);
 const COMPREHENSIONS = ["list_comprehension", "set_comprehension", "dictionary_comprehension", "generator_expression"];
 

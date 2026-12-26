@@ -1,6 +1,6 @@
 /** How Elixir names and calls things: modules with functions by their number of arguments, aliases, imports, macros and protocols. */
 import { USE } from "./collect.js";
-import { field, named } from "./nodes.js";
+import { child, field, named } from "./nodes.js";
 
 const MODULES = new Set(["defmodule", "defprotocol", "defimpl"]);
 const FUNCTIONS = new Set(["def", "defp", "defdelegate", "defguard", "defguardp", "defmacro", "defmacrop", "defn", "defnp"]);
@@ -14,7 +14,6 @@ const TYPE_ATTRIBUTES = /^(?:spec|type|typep|opaque|callback|macrocallback)$/;
 const HAS_DEFAULT = /^(?:Application\.(?:get|compile)_env|(?:Keyword|Map)\.get)$/;
 
 const operator = (node) => field(node, "operator")?.text;
-const child = (node, type) => named(node).find((one) => one.type === type);
 const statements = (block) => named(block).filter((node) => !node.type.endsWith("_block"));
 const inside = (node, type) => [...(node.type === type ? [node] : []), ...node.namedChildren.flatMap((one) => inside(one, type))];
 

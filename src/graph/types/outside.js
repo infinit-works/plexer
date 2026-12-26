@@ -2,11 +2,15 @@
  * What the members of lists, maps, streams and optional values from outside the repository give. The names that most languages
  * share are here, the others in the file of each language. What a member that is in no table gives stays a guess.
  */
+/** A value of a type from outside, or the type itself. */
+export const outside = (name, ...args) => ({ isOutside: true, name, ...(args.length ? { args } : {}) });
 export const listOf = (...args) => ({ isOutside: true, args });
 const NOTHING = { isOutside: true }, UNKNOWN = { isOutside: true, result: null };
 
-/** The same rule for several names. It only counts for a value whose type arguments are known. */
-export const each = (names, give) => Object.fromEntries(names.split(" ").map((name) => [name, (value) => (value.args ? give(value) : null)]));
+/** The same rule for several names. */
+export const always = (names, give) => Object.fromEntries(names.split(" ").map((name) => [name, give]));
+/** One that only counts for a value whose type arguments are known. */
+export const each = (names, give) => always(names, (value) => (value.args ? give(value) : null));
 
 /** A map has its keys first, and what it holds is a value. */
 export const element = ({ args }) => args.at(-1) ?? UNKNOWN;

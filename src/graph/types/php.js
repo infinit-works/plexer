@@ -1,6 +1,6 @@
 /** How PHP names, types and calls things. Variables and properties keep their `$`, which tells them from functions and methods. */
 import { USE } from "./collect.js";
-import { field, named, positionOf, returnedIn } from "./nodes.js";
+import { child, field, named, positionOf, returnedIn } from "./nodes.js";
 import { COMMON_MEMBERS, each, elements } from "./outside.js";
 
 const NAME = /^(?:qualified_|relative_)?name$/;
@@ -14,7 +14,6 @@ const SAME_LIST = /^\\?array_(?:diff|filter|intersect|merge|reverse|slice|unique
 const ONE_ITEM = /^\\?(?:array_(?:find|pop|shift)|current|end|next|prev|reset)$/;
 const EACH_ITEM = /^\\?(?:array_(?:all|any|filter|find|map|walk)|u[ak]?sort)$/;
 
-const child = (node, type) => named(node).find((one) => one.type === type);
 const inner = (node, t) => t.of(node.namedChildren.at(-1));
 const right = (node, t) => t.of(field(node, "right"));
 const either = (node, t) => t.any([t.of(field(node, "left")), right(node, t)]);

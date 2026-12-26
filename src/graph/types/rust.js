@@ -25,7 +25,7 @@ const errorOf = ({ args }) => args.slice(0, -1);
 /** What members of the standard library give beside the common names. */
 const OUTSIDE_MEMBERS = {
     ...COMMON_MEMBERS,
-    ...each("borrow borrow_mut expect into_inner or_default or_insert or_insert_with remove swap_remove unwrap unwrap_or unwrap_or_default", element),
+    ...each("borrow borrow_mut expect into_inner or_default or_insert or_insert_with swap_remove unwrap unwrap_or unwrap_or_default", element),
     ...each("find first first_mut get get_mut insert last last_mut lock max max_by max_by_key min min_by min_by_key ok peek peek_mut pop pop_back pop_front read write", opened),
     ...each("next next_back nth", (value) => ({ ...pairs(value), canBeElement: true })), ...each("values_mut", elements), ...each("drain into_iter iter iter_mut", pairs),
     ...each("as_deref as_deref_mut as_mut as_ref by_ref chain cloned collect copied cycle default entry from fuse inspect into_values new or peekable rev skip_while step_by take take_while with_capacity", same),

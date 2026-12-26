@@ -1,6 +1,6 @@
 /** How Java names, types and calls things. */
 import { USE } from "./collect.js";
-import { field, named, part, positionOf } from "./nodes.js";
+import { field, inner, named, part, positionOf } from "./nodes.js";
 import { COMMON_MEMBERS, each, element, key, mapped, pairs, same } from "./outside.js";
 
 const LITERALS = { string_literal: "String", character_literal: "char", decimal_integer_literal: "int", decimal_floating_point_literal: "double", true: "boolean", false: "boolean" };
@@ -55,7 +55,6 @@ function declarePattern(node, name, value, declare) {
 
 const switchAround = (label) => { let node = label; while (node.type !== "switch_expression") node = node.parent; return node; };
 const isInferred = (type) => type?.type === "type_identifier" && type.text === "var";
-const inner = (node, t) => t.of(node.namedChildren[0]);
 
 export const java = {
     scopes: {

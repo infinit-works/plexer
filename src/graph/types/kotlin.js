@@ -1,7 +1,7 @@
 /** How Kotlin names, types and calls things. */
 import { USE } from "./collect.js";
-import { named } from "./nodes.js";
-import { COMMON_MEMBERS, each, element, key, same } from "./outside.js";
+import { child, inner, named } from "./nodes.js";
+import { always, COMMON_MEMBERS, each, element, key, outside, same } from "./outside.js";
 
 const LITERALS = {
     string_literal: "String", character_literal: "Char", integer_literal: "Int", hex_literal: "Int", bin_literal: "Int", long_literal: "Long", unsigned_literal: "UInt", real_literal: "Double",
@@ -10,12 +10,11 @@ const LITERALS = {
 const COLLECTION = ["Collection", "Iterable"], NUMBERS = ["Byte", "Short", "Int", "Long", "Float", "Double"];
 const table = (names, value) => Object.fromEntries(names.map((name) => [name, value(name)]));
 const OUTSIDE_TYPES = {
-    ...table(NUMBERS, () => ["Number", "Comparable"]), ...table([...NUMBERS, "Boolean", "Char"].map((name) => `${name}Array`), () => []), ...table(["Any", "CharSequence", "Comparable", "Iterable", "Map", "Number"], () => []),
+    ...table(NUMBERS, () => ["Number", "Comparable"]), ...table([...NUMBERS, "Boolean", "Char"].map((name) => `${name}Array`), () => []), ...always("Any CharSequence Comparable Iterable Map Number", []),
     Boolean: ["Comparable"], Char: ["Comparable"], String: ["CharSequence", "Comparable"], Collection: ["Iterable"], List: COLLECTION, Set: COLLECTION,
     MutableList: ["List", "MutableCollection", ...COLLECTION], MutableSet: ["Set", "MutableCollection", ...COLLECTION], MutableMap: ["Map"],
 };
 
-const outside = (name, ...args) => ({ isOutside: true, name, ...(args.length ? { args } : {}) });
 const isNumber = ({ name }) => NUMBERS.includes(name);
 const itemOf = ({ name, args }) => { const [, item] = /^(\w+)Array$/.exec(name) ?? []; return item ? outside(item) : name === "String" ? outside("Char") : args?.at(-1) ?? null; };
 /** A calculation with an `Int` and a `Long` gives a `Long`. */
@@ -26,13 +25,13 @@ const OUTSIDE_MEMBERS = {
     ...each("await firstOrNull getAndSet getOrElse getOrNull getOrPut getOrThrow getValue lastOrNull maxBy maxByOrNull minBy minByOrNull random removeAt removeFirst removeLast second single singleOrNull", element),
     ...each("asIterable asReversed asSequence toMutableMap toMutableSet toSet", same), ...each("first", (value) => (value.args.length === 2 ? key(value) : element(value))),
     ...table([...NUMBERS, "ByteArray", "Char", "String"].map((name) => `to${name}`), (name) => () => outside(name.slice(2))),
-    ...table(["code", "compareTo", "hashCode", "length"], () => () => outside("Int")),
-    ...table(["count", "indexOf", "lastIndex", "lastIndexOf", "size"], () => ({ name }) => (Object.hasOwn(OUTSIDE_TYPES, name) ? outside("Int") : null)),
-    ...table(["and", "or", "xor", "inv", "shl", "shr", "ushr"], () => ({ name }) => (/^(?:Int|Long)$/.test(name) ? outside(name) : null)),
-    ...table(["inc", "dec", "coerceAtLeast", "coerceAtMost", "coerceIn"], () => (one) => (isNumber(one) ? outside(one.name) : null)),
-    ...table(["plus", "minus", "times", "div", "rem"], () => (one) => (isNumber(one) ? { isOutside: true, byArgument: calculated(one) } : one.name === "String" ? one : null)),
-    ...table(["drop", "dropLast", "lowercase", "repeat", "replace", "substring", "take", "takeLast", "trim", "trimEnd", "trimStart", "uppercase"], () => (one) => (one.name === "String" ? one : null)),
-    ...table(["distinct", "distinctBy", "drop", "dropLast", "dropWhile", "filter", "filterNot", "filterNotNull", "reversed", "shuffled", "sorted", "sortedBy", "sortedByDescending", "sortedWith", "subList", "take", "takeLast", "takeWhile", "toList", "toMutableList"], () => (one) => (one.name === "String" ? one : one.args?.length === 1 ? outside("List", ...one.args) : one.args ? same(one) : null)),
+    ...always("code compareTo hashCode length", () => outside("Int")),
+    ...always("count indexOf lastIndex lastIndexOf size", ({ name }) => (Object.hasOwn(OUTSIDE_TYPES, name) ? outside("Int") : null)),
+    ...always("and or xor inv shl shr ushr", ({ name }) => (/^(?:Int|Long)$/.test(name) ? outside(name) : null)),
+    ...always("inc dec coerceAtLeast coerceAtMost coerceIn", (one) => (isNumber(one) ? outside(one.name) : null)),
+    ...always("plus minus times div rem", (one) => (isNumber(one) ? { isOutside: true, byArgument: calculated(one) } : one.name === "String" ? one : null)),
+    ...always("lowercase repeat replace substring trim trimEnd trimStart uppercase", (one) => (one.name === "String" ? one : null)),
+    ...always("distinct distinctBy drop dropLast dropWhile filter filterNot filterNotNull reversed shuffled sorted sortedBy sortedByDescending sortedWith subList take takeLast takeWhile toList toMutableList", (one) => (one.name === "String" ? one : one.args?.length === 1 ? outside("List", ...one.args) : one.args ? same(one) : null)),
     get: itemOf,
 };
 const TYPES = new Set(["user_type", "nullable_type", "parenthesized_type", "function_type"]);
@@ -54,13 +53,11 @@ const HOLDS_ARGUMENTS = /Of(?:NotNull)?$|^Mutable(?:State|Shared)Flow$/;
 /** The functions that an operator can call. */
 const OPERATORS = { "+": ["plus"], "-": ["minus"], "*": ["times"], "/": ["div"], "%": ["rem"], "+=": ["plusAssign", "plus"], "-=": ["minusAssign", "minus"] };
 
-const child = (node, ...types) => named(node).find(({ type }) => types.includes(type));
 const typeIn = (node) => named(node).find(({ type }) => TYPES.has(type));
 const hasToken = (node, type) => node.children.some((one) => one.type === type);
 const hasModifier = (node, text) => named(child(node, "modifiers")).some((one) => one.text === text);
 const isForPlatforms = (node) => Boolean(node) && (hasModifier(node, "expect") || hasModifier(node, "actual") || isForPlatforms(node.parent));
 const last = (node) => named(node).at(-1);
-const inner = (node, t) => t.of(node.namedChildren[0]);
 const upper = (name) => name.charAt(0).toUpperCase() + name.slice(1);
 
 /** The property that a getter or setter belongs to, which stands in front of it when it has its own line. */

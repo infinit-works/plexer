@@ -1,7 +1,7 @@
 /** How Ruby names, types and calls things. */
 import { isTestPath } from "../../util/paths.js";
 import { USE } from "./collect.js";
-import { field, named } from "./nodes.js";
+import { field, inner, named } from "./nodes.js";
 import { COMMON_MEMBERS, each, element, elements, nothing, others, same } from "./outside.js";
 
 /** The classes of the language that a project can add methods to. */
@@ -32,7 +32,6 @@ const methodAround = (scope) => scope.closest((s) => s.node && isMethod(s.node))
 const literal = (name) => (_node, t) => t.literal(name);
 const collection = (t, name, element) => (element == null ? t.literal(name) : t.with(t.literal(name), [t.itself(element)]));
 const list = (t, element) => collection(t, "Array", element);
-const inner = (node, t) => t.of(node.namedChildren[0]);
 
 /** Whether a name is that of a local variable, and so no call. */
 function isVariable(name, scope, t) {
