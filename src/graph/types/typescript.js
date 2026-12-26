@@ -2,6 +2,7 @@
 import { USE } from "./collect.js";
 import { exitOf, field, inner, named, positionOf, returnedIn } from "./nodes.js";
 import { COMMON_MEMBERS, each, mapped } from "./outside.js";
+import { WHOLE } from "./terms.js";
 
 const FUNCTIONS = ["function_declaration", "generator_function_declaration", "method_definition", "arrow_function", "function_expression", "generator_function", "function_signature", "method_signature", "abstract_method_signature", "call_signature", "construct_signature", "function_type", "constructor_type"];
 const CLASSES = ["class_declaration", "abstract_class_declaration", "class", "interface_declaration", "enum_declaration", "type_alias_declaration"];
@@ -187,7 +188,7 @@ const parents = (relation) => (node, declare) => {
 };
 
 export const typescript = {
-    scopes: Object.fromEntries([...kindsOf("class", CLASSES), ...kindsOf("function", FUNCTIONS), ...kindsOf("block", BLOCKS), ["class_static_block", "function"], ["internal_module", "module"], ["module", "module"]]),
+    scopes: Object.fromEntries([...kindsOf("class", CLASSES), ...kindsOf("function", FUNCTIONS), ...kindsOf("block", BLOCKS), ["class_static_block", "function"], ["public_field_definition", (node) => (typescript.isStatic(node) ? "function" : null)], ["internal_module", "module"], ["module", "module"]]),
     names: new Set(["identifier", "type_identifier", "shorthand_property_identifier"]),
     typeNames: new Set(["type_identifier"]),
     access: { member_expression: ["object", "property"], nested_identifier: ["object", "property"], nested_type_identifier: ["module", "name"] },
@@ -267,9 +268,9 @@ export const typescript = {
             if (left.type === "identifier") declare.assign(left, value, { after: node });
             else if (left.type !== "member_expression") return;
             else if (object.type === "this") declare.field(field(left, "property").text, value);
-            else if (left.text === "module.exports") {
+            else if (left.text === WHOLE) {
                 // `const app = module.exports = {}` can get members by its other name.
-                declare.export("default", (t) => t.extended(t.of(nameOf(node) ?? right), scope.exports.filter(({ isMember }) => isMember).map(({ name, value }) => [name, value])));
+                declare.export(WHOLE, (t) => t.extended(t.of(nameOf(node) ?? right), scope.exports.filter(({ isMember }) => isMember).map(({ name, value }) => [name, value])));
                 for (const part of right.type === "object" ? right.namedChildren : []) {
                     const name = field(part, "key") ?? part;
                     if (part.type === "pair" || part.type === "shorthand_property_identifier") declare.export(unquoted(name.text), (t) => t.of(field(part, "value") ?? part));
@@ -285,7 +286,7 @@ export const typescript = {
         export_statement(node, declare) {
             const clause = node.namedChildren.find((c) => c.type === "export_clause"), value = field(node, "declaration") ?? field(node, "value") ?? node.namedChildren[0];
             if (clause) exportNames(clause, declare);
-            else if (!field(node, "source") && /^export\s*(?:default\b|=)/.test(node.text)) declare.export("default", (t) => t.of(value));
+            else if (!field(node, "source") && /^export\s*(?:default\b|=)/.test(node.text)) declare.export(/^export\s*=/.test(node.text) ? WHOLE : "default", (t) => t.of(value));
         },
         namespace_export: (node, declare) => declare.label(node.namedChildren[0]),
         import_alias(node, declare) { if (node.namedChildren[1]?.type !== "import_require_clause") declare.variable(node.namedChildren[0], (t) => t.of(node.namedChildren[1])); },
@@ -338,7 +339,7 @@ export const typescript = {
         },
         call_expression(node, t) {
             const specifier = loadedModule(node), of = field(node, "function");
-            if (specifier !== null) return of.text === "require" ? t.module(specifier, true) : isPromise(node) ? t.promise(t.itself(t.module(specifier))) : t.module(specifier);
+            if (specifier !== null) return of.text === "require" ? t.module(specifier, WHOLE) : isPromise(node) ? t.promise(t.itself(t.module(specifier))) : t.module(specifier);
             const called = t.of(of), args = named(field(node, "arguments")), types = named(field(node, "type_arguments")).map((type) => t.of(type));
             const result = t.call(t.with(called, types), args.length), [value] = !types.length && HOOKS.test(of.text) ? args.map((arg) => t.of(arg)) : [];
             if (value == null) return mapped(result, field(of, "property")?.text, args[0], t);

@@ -5,6 +5,7 @@ import { ARGUMENTS_SHIFT, USE } from "./collect.js";
 import { Evaluator, FUNCTION_KINDS, HOLDER_KINDS, isClass, OUTSIDE, own } from "./evaluate.js";
 import { guessed, outside } from "./outside.js";
 import { Subtypes } from "./subtypes.js";
+import { WHOLE } from "./terms.js";
 import { TYPE_LANGUAGES } from "./languages.js";
 import { resolveImportTargetForFile } from "../resolve/imports.js";
 import { isCompoundIdentifierName } from "../../util/id.js";
@@ -592,20 +593,20 @@ class Repository {
         return above;
     }
 
-    /** A file as a value. With `isDefault`, what it exports as a whole, if anything. */
-    module(evaluator, file, specifier, isDefault, seen) {
+    /** A file as a value, or what it exports by this name, if anything. */
+    module(evaluator, file, specifier, name, seen) {
         const around = this.around(file, specifier);
         if (around) return { node: this.node(around.path) };
         const path = resolveImportTargetForFile(specifier, file.path, this.resolution, this.options), target = this.files.get(path);
         if (isComponent(path)) return { node: this.node(path) };
         // In Python, `import app.store` makes `app` a package, also without a file for it.
         if (!target) return file.language.submodule ? { isOutside: true, package: specifier, file } : OUTSIDE;
-        return (isDefault && this.exported(evaluator, target, "default", seen)) || { node: this.node(path) };
+        return (name && this.exported(evaluator, target, name, seen)) || { node: this.node(path) };
     }
 
     imported(evaluator, file, { specifier, name, isNamespace, isDefault, others }, seen) {
         if (others) return evaluator.anyOf([...others, { specifier, name, isNamespace }].map((one) => this.imported(evaluator, file, one, seen)));
-        if (isNamespace || isDefault) return this.module(evaluator, file, specifier, isDefault, seen);
+        if (isNamespace || isDefault) return this.module(evaluator, file, specifier, isDefault && "default", seen);
         const target = this.target(file, specifier);
         const value = target && this.exported(evaluator, target, name, seen);
         return value ?? this.submodule(file, specifier, name) ?? (target ? null : OUTSIDE);
@@ -617,7 +618,7 @@ class Repository {
     }
 
     explicitExport(evaluator, file, name, seen) {
-        const term = file.defs[""]?.exports?.[name];
+        const { exports } = file.defs[""] ?? {}, term = (name === "default" ? exports?.[WHOLE] : undefined) ?? own(exports, name);
         if (term !== undefined) return evaluator.evaluate(file, term);
         for (const { specifier, exportedName, localName, star, isDefault } of this.resolution.reexportsByFile.get(file.path) ?? []) {
             if (exportedName === name) return this.imported(evaluator, file, { specifier, name: localName, isNamespace: star, isDefault }, seen);

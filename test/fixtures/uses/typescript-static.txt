@@ -16,9 +16,13 @@ export class Queue {
     static alone() {}
 }
 export class Fast extends Queue {    // -> Queue
+    static names = [super.limit];    // -> Queue.limit
+    static first = this.one;    // -> Queue.one
+    static quick: Queue = this.first ?? new this();    // -> Fast.first, Queue
     static reset() { super.reset(); }    // -> Queue.reset
     reset() { super.reset(); super.only(); }    // -> Queue.only, Queue.reset~2
 }
+Fast.first.only();    // -> Fast, Fast.first, Queue.only
 Queue.reset();    // -> Queue, Queue.reset
 Queue.one.reset();    // -> Queue, Queue.one, Queue.reset~2
 new Fast().only();    // -> Fast, Queue.only
