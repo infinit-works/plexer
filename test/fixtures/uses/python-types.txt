@@ -36,3 +36,27 @@ def mix(one: Colour, other: colours.Colour, third: Warm, make=maker):    # -> Re
 now = Colour() or Warm()    # -> Blue, Red
 now.shine()    # -> Blue.shine, Red.shine
 now = 1
+-- paint/tests.py --
+from paint.colours import Blue, Green, Red
+
+def early(one: Red | Blue):    # -> Blue, Red
+    if isinstance(one, Red): return    # -> Red
+    one.shine()    # -> Blue.shine
+
+def other(one: Red | Blue):    # -> Blue, Red
+    if isinstance(one, Red): pass    # -> Red
+    else: one.shine()    # -> Blue.shine
+    one.shine()    # -> Blue.shine, Red.shine
+    if not isinstance(one, Red): one.shine()    # -> Blue.shine, Red
+    return 1 if isinstance(one, Red) else one.shine()    # -> Blue.shine, Red
+
+def third(one: Red | Blue | Green):    # -> Blue, Green, Red
+    if isinstance(one, Red): one.shine()    # -> Red, Red.shine
+    elif isinstance(one, Blue): one.shine()    # -> Blue, Blue.shine
+    else: one.shine()    # -> Green.shine
+    if isinstance(one, (Red, Blue)): return    # -> Blue, Red
+    one.shine()    # -> Green.shine
+
+def nothing_left(one: Red):    # -> Red
+    if isinstance(one, Red): return    # -> Red
+    one.shine()    # -> Red.shine

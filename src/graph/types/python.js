@@ -140,26 +140,26 @@ function positional(call) {
 /** The types in `isinstance(x, (User, Admin))`, `isinstance(x, User | Admin)` and `except (KeyError, StoreError)`. */
 const typesIn = (node) => (/^(?:tuple|binary_operator)$/.test(node.type) ? node.namedChildren.flatMap(typesIn) : [node]);
 
-/** The variables that a condition gives a type when it holds, or when it does not, as `not isinstance(x, User)`. */
+/** The variables that a condition says something about when it holds, or when it does not, each with its value. */
 function* tested(condition, holds) {
     const parts = named(condition), [name, type] = condition.type === "call" && parts[0].text === "isinstance" ? positional(condition) : [];
     if (condition.type === "parenthesized_expression") yield* tested(parts[0], holds);
     else if (condition.type === "not_operator") yield* tested(parts[0], !holds);
     else if (condition.type === "boolean_operator" && field(condition, "operator").text === (holds ? "and" : "or")) for (const part of parts) yield* tested(part, holds);
-    else if (holds && type && name.type === "identifier") yield [name, type];
+    else if (type && name.type === "identifier") yield [name, (t) => (holds ? t.any(typesIn(type).map((one) => t.narrowed(t.type(one), t.of(name)))) : typesIn(type).reduce((of, one) => t.except(of, t.type(one)), t.of(name)))];
 }
 
 function narrow(condition, holds, place, declare) {
-    for (const [name, type] of tested(condition, holds)) declare.narrow(name.text, (t) => t.any(typesIn(type).map((one) => t.narrowed(t.type(one), t.of(name)))), place);
+    for (const [name, value] of tested(condition, holds)) declare.narrow(name.text, value, place);
 }
 
 const leaves = (block) => /^(?:return|raise|continue|break)_statement$/.test(block.namedChildren.findLast(({ type }) => type !== "comment")?.type);
 
-/** After `if not isinstance(x, User): return`, the rest of the block knows the type too. */
+/** What follows in the same `if` knows that the condition did not hold, and after `return` the rest of the block too. */
 function declareTest(node, declare) {
     const condition = field(node, "condition"), body = field(node, "consequence");
     narrow(condition, true, body, declare);
-    narrow(condition, false, { startIndex: body.endIndex, endIndex: (leaves(body) ? node.parent : node).endIndex }, declare);
+    narrow(condition, false, { startIndex: body.endIndex, endIndex: (leaves(body) || node.type === "elif_clause" ? node.parent : node).endIndex }, declare);
 }
 
 const SAME_ELEMENTS = /^(?:frozenset|iter|list|reversed|set|sorted|tuple)$/;
