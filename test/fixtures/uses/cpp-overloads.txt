@@ -102,6 +102,7 @@ void all(const std::vector<PackId>& packs, const std::vector<std::vector<Pack>>&
 #include <string>
 namespace types {
 struct Tool { int size; };
+struct Hash { int find(int id) { return id; } };
 struct Bolt { int size; Tool own; Tool* other; };  // -> Tool
 struct Box {
   Bolt* find(int id) { return nullptr; }  // -> Bolt
@@ -142,5 +143,6 @@ void stay(const std::shared_ptr<Crate>& shared, const std::vector<Crate>& all, c
   all[0].find(1); all.front().find(1); for (auto& one : all) one.find(1);  // -> Box.find~2
   follow(maybe);  // -> optional.hpp#follow
   put(*word); put(std::to_string(3)); put(word->c_str());  // -> put~2
+  std::unordered_map<Tool, Crate, Hash> crates; crates.at(3).find(1); crates[3].find(1);  // -> Box.find, Crate, Hash, Tool
 }
 }

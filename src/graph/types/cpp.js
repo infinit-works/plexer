@@ -56,7 +56,11 @@ function namespacesIn(source) {
     return [...found, ...open.reverse()];
 }
 
-const typeArguments = (node, t) => named(field(node, "arguments")).map((part) => t.of(part));
+/** The type arguments, but not how a type of the standard library compares or allocates what is in it. */
+function typeArguments(node, t) {
+    const [isContainer, isMap] = /^(?:(\w*map)|\w*set|vector|deque|list|unique_ptr)$/.exec(field(node, "name")?.text) ?? [];
+    return named(field(node, "arguments")).slice(0, isMap ? 2 : isContainer ? 1 : undefined).map((part) => t.of(part));
+}
 
 function name(node, t) {
     const before = scopeBefore(node);
