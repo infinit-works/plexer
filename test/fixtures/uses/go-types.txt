@@ -1,0 +1,192 @@
+-- go.mod --
+module example.com/shop
+
+go 1.23
+-- user/user.go --
+package user
+
+type User struct {
+	Tags Tags    // -> Tags
+	at   struct{ home *Home }    // -> Home
+}
+
+func (u *User) Save() {}    // -> User
+
+func (u *User) Move() { u.at.home.Go() }    // -> Home.Go, User, User.at
+
+type Home struct{}
+
+func (h *Home) Go() {}    // -> Home
+
+type Tags map[string][]string
+
+func (t Tags) Clone() Tags { return Tags(map[string][]string{}) }    // -> Tags
+
+type Kind int
+
+const (
+	Small Kind = iota    // -> Kind
+	Large
+)
+
+func (k Kind) String() string { return names[k] }    // -> Kind, names
+
+var names = map[Kind]string{    // -> Kind
+	Small: "small",    // -> Small
+	Large: "large",    // -> Large
+}
+
+var sizes = [...]int{Large: 2}    // -> Large
+
+type Member = User    // -> User
+-- user/cache.go --
+package user
+
+type Cache[K comparable, V any] struct{ all map[K]V }
+
+func NewCache[K comparable, V any]() *Cache[K, V] { return &Cache[K, V]{all: map[K]V{}} }    // -> Cache, Cache.all
+
+func (c *Cache[K, V]) Get(key K) V { return c.all[key] }    // -> Cache, Cache.all
+
+func Read[T any](text string, size int) T { panic(text) }
+
+func One[T any]() T { panic(1) }
+
+func Must[T any](value T, err error) T { return value }
+
+func Ptr[T any](value T) *T { return &value }
+
+func Filter[T any](all []T, keep func(T) bool) []T { return all }
+
+func Load() (*User, error) { return nil, nil }    // -> User
+-- shop.go --
+package shop
+
+import (
+	"iter"
+	"sync/atomic"
+
+	"example.com/shop/user"
+)
+
+type target struct{ name string }
+
+func (t *target) hit() {}    // -> target
+
+func aim(target target) {    // -> target
+	target.hit()    // -> target.hit
+}
+
+func copyOf(user *user.User, all []*user.User) {    // -> User
+	user.Save()    // -> User.Save
+	var target *target    // -> target
+	target.hit()    // -> target.hit
+	for i := range all {
+		all[i].Save()    // -> User.Save
+	}
+}
+
+func generic(us []user.User, handlers []func() *user.User) {    // -> User
+	cache := user.NewCache[string, *user.User]()    // -> NewCache, User
+	cache.Get("a").Save()    // -> Cache.Get, User.Save
+	user.One[*user.User]().Save()    // -> One, User, User.Save
+	user.Read[*user.User]("a", 1).Save()    // -> Read, User, User.Save
+	user.Must(user.Load()).Save()    // -> Load, Must, ? User.Save
+	user.Ptr(user.User{}).Save()    // -> Ptr, User, User.Save
+	user.Filter(us, nil)[0].Save()    // -> Filter, User.Save
+	handlers[0]().Save()    // -> User.Save
+}
+
+func convert(v map[string][]string, m *user.Member) {    // -> Member
+	user.Tags(v).Clone()    // -> Tags, Tags.Clone
+	(*user.Member)(m).Save()    // -> Member, User.Save
+	for kind := range map[user.Kind]int{user.Small: 1} {    // -> Kind, Small
+		_ = kind.String()    // -> Kind.String
+	}
+}
+
+func receive(ch chan *user.User, done <-chan *user.User) {    // -> User
+	for u := range ch {
+		u.Save()    // -> User.Save
+	}
+	select {
+	case u := <-ch:
+		u.Save()    // -> User.Save
+	case u, ok := <-done:
+		_ = ok
+		u.Save()    // -> User.Save
+	}
+}
+
+type recent struct {
+	last atomic.Pointer[user.User]    // -> User
+}
+
+func (r recent) Save() {}    // -> recent
+
+func loops(saver interface{ Save() }, u *user.User, seq iter.Seq[*user.User], more func(*user.User) []*user.User) {    // -> User
+	u.Save()    // -> User.Save
+	for u := range seq {
+		for _, u := range more(u) {
+			u.Save()    // -> User.Save
+		}
+	}
+}
+
+func table(u *user.User) {    // -> User
+	tests := []struct {
+		in   *user.User    // -> User
+		a, b user.Kind    // -> Kind
+	}{{in: u}, {u, 1, 2}}
+	for _, test := range tests {
+		test.in.Save()    // -> User.Save
+		_ = test.b.String()    // -> Kind.String
+	}
+	for name, test := range map[string]struct{ u *user.User }{"a": {u: u}} {    // -> User
+		_ = name
+		test.u.Save()    // -> User.Save
+	}
+}
+-- ports.go --
+package shop
+
+import "io"
+
+type Flusher interface{ Flush() }
+
+type Store interface {
+	Put(key, value string) error
+	Get(key string) (string, error)
+}
+
+type disk struct{}
+
+func (disk) Put(key, value string) error    { return nil }    // -> disk
+func (disk) Get(key string) (string, error) { return "", nil }    // -> disk
+func (disk) Flush() error                   { return nil }    // -> disk
+
+type memory struct{ disk }    // -> disk
+
+func (memory) Get(key string) (string, error) { return "", nil }    // -> memory
+func (memory) Flush()                         {}    // -> memory
+
+type half struct{}
+
+func (half) Put(key string) error           { return nil }    // -> half
+func (half) Get(key string) (string, error) { return "", nil }    // -> half
+
+type pipe io.PipeWriter
+
+func (*pipe) Flush() {}    // -> pipe
+
+type sink interface {
+	Flush()
+	Close() error
+}
+
+func use(s Store, f Flusher, k sink) {    // -> Flusher, Store, sink
+	s.Put("a", "b")    // -> Store.Put, disk.Put
+	s.Get("a")    // -> Store.Get, disk.Get, memory.Get
+	f.Flush()    // -> Flusher.Flush, memory.Flush, pipe.Flush
+	k.Flush()    // -> sink.Flush
+}
