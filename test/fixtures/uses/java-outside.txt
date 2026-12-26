@@ -77,3 +77,62 @@ public class Main {
         run(t -> { t.name(); return null; });  // -> Main.run, Team.name
     }
 }
+-- src/web/Order.java --
+package web;
+public class Order {
+    public void setStatus(int s) {}
+    public String name() { return ""; }
+    public boolean ok() { return true; }
+    public void add(int x) {}
+    public void clear() {}
+    public void total() {}
+}
+-- src/web/Orders.java --
+package web;
+import org.springframework.data.jpa.repository.JpaRepository;
+public interface Orders extends JpaRepository<Order, Long> {}  // -> Order
+-- src/web/Main.java --
+package web;
+import io.reactivex.Observable;
+import java.util.*;
+import java.util.stream.Collectors;
+import static java.util.stream.Collectors.groupingBy;
+import org.springframework.http.ResponseEntity;
+public class Main {
+    void repository(Orders orders, long id) {  // -> Orders
+        orders.findById(id).ifPresent(o -> o.setStatus(1));  // -> Order.setStatus
+        orders.findById(id).map(o -> o.name());  // -> Order.name
+        orders.findById(id).get().total();  // -> Order.total
+        orders.findById(id).orElseThrow().total();  // -> Order.total
+        orders.findAll().stream().map(o -> o.name());  // -> Order.name
+        orders.findAll().forEach(o -> o.total());  // -> Order.total
+        orders.clear();
+    }
+    void chains(Observable<Order> all, Observable<List<Order>> lists) {  // -> Order
+        all.subscribeOn(null).observeOn(null).subscribe(o -> o.total());  // -> Order.total
+        all.log().doOnNext(o -> o.total());  // -> Order.total
+        lists.subscribeOn(null).map(l -> l.get(0)).subscribe(o -> o.total());  // -> Order.total
+    }
+    void wrapped(ResponseEntity<Order> one, ResponseEntity<List<Order>> many) {  // -> Order
+        one.getBody().total();  // -> Order.total
+        one.getBody().add(1);  // -> Order.add
+        one.getBody().clear();  // -> Order.clear
+        one.clear();
+        many.getBody().forEach(o -> o.total());  // -> Order.total
+        many.getBody().get(0).total();  // -> Order.total
+        for (var o : many.getBody()) o.total();  // -> Order.total
+        many.getBody().clear();
+    }
+    void references(Map<String, Order> by, Map<String, List<Order>> groups, List<Order> all) {  // -> Order
+        by.entrySet().stream().map(Map.Entry::getValue).forEach(o -> o.total());  // -> Order.total
+        groups.values().stream().flatMap(Collection::stream).forEach(o -> o.total());  // -> Order.total
+        groups.values().stream().flatMap(l -> l.stream()).forEach(o -> o.total());  // -> Order.total
+        all.stream().reduce((x, y) -> x.ok() ? x : y).ifPresent(o -> o.total());  // -> Order.ok, Order.total
+        by.merge("a", null, (x, y) -> x.ok() ? x : y).total();  // -> Order.ok, Order.total
+        all.stream().collect(Collectors.groupingBy(o -> o.name())).get("a").forEach(o -> o.total());  // -> Order.name, Order.total
+        all.stream().collect(Collectors.partitioningBy(o -> o.ok())).get(true).forEach(o -> o.total());  // -> Order.ok, Order.total
+        all.stream().collect(groupingBy(o -> o.name())).values().forEach(l -> l.get(0).total());  // -> Order.name, Order.total
+        all.stream().collect(Collectors.toList()).get(0).total();  // -> Order.total
+        all.forEach(System.out::println);
+    }
+}
