@@ -292,7 +292,7 @@ function valueOfCall(node, t) {
     if (called.type === "extract_operator" && field(called, "rhs")?.text === "clone") return t.of(field(called, "lhs"));
     if (isClass(node)) return t.definition(node);
     if (name === "new") return instanceOf(textOf(argument(node, "Class", 0)), t);
-    if (name === "structure") return instanceOf(textOf(strings(argument(node, "class"))[0]), t) ?? t.of(given[0]);
+    if (name === "structure") return t.classed(t.of(given[0]), instanceOf(textOf(strings(argument(node, "class"))[0]), t));
     if (name === "list") {
         const members = args.filter((one) => one.name).map((one) => [one.name, t.of(one.value)]), items = [t.any(values(args).map((value) => t.of(value)))];
         return t.with(members.length ? t.object(members) : t.literal(), items);

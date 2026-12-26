@@ -276,3 +276,23 @@ source("analysis/plot.R")
 finish <- function() plot_sales()    # -> plot_sales
 -- analysis/alone.R --
 load_sales()
+-- R/clock.R --
+clock <- local({
+  pretty <- function(ms) paste(ms, "ms")
+  structure(list(pretty = pretty), class = c("shop_clock", "clock"))    # -> pretty
+})
+print.shop_clock <- function(x, ...) cat("clock")
+pretty_time <- clock$pretty    # -> pretty
+
+stamp <- function(x) {
+  clock$pretty(x)    # -> pretty
+  pretty_time(x)    # -> pretty
+  print(clock)    # -> shop_clock.print
+}
+
+pen <- function(color) {
+  write <- function(text) paste(color, text)
+  structure(write, class = "pen")    # -> pen.write
+}
+print.pen <- function(x, ...) cat("pen")
+sign <- function() print(pen("red"))    # -> pen, pen.print

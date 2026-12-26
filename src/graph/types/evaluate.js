@@ -154,6 +154,7 @@ export class Evaluator {
             case "narrowed": return this.narrowed(this.instance(of(a)), of(b));
             case "first": return c ? this.firstType(a.map(of)) : this.firstOf(a.map(of), b);
             case "otherwise": return this.otherwise(of(a), () => of(b));
+            case "classed": { const value = of(a), type = of(b); return value?.members ? { ...value, name: type?.name } : type; }
             case "constant": { const type = of(b)?.node; return type?.kind === "enum" && this.termsOf(type, "fields", c).length ? { node: type } : of(a); }
             case "any": return this.anyOf(a.map(of));
             case "parameter": return each(a, (value) => this.parameter(value, b, c));
@@ -594,9 +595,9 @@ export class Evaluator {
 
     /** Of the methods of a generic function, the one for the class of a value or for its nearest parent. */
     methodFor(methods, type) {
-        const isFor = (home, of) => (of.isOutside ? home?.isOutside && home.name === of.name : home?.node === of.node);
+        const isFor = (home, of) => (of.name ? home?.isOutside && home.name === of.name : home?.node === of.node);
         const forClass = (of) => methods.find(({ file, of: term }) => isFor(this.evaluate(file, term), of));
-        const found = type?.isOutside ? type.name && forClass(type) : type?.node && isClass(type.node) ? this.inherited(type, forClass) : null;
+        const found = type?.name ? forClass(type) : type?.node && isClass(type.node) ? this.inherited(type, forClass) : null;
         return found ? { node: found.node } : null;
     }
 
