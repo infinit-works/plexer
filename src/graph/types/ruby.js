@@ -97,15 +97,10 @@ function declareParameters(node, declare, valueOf = () => () => null) {
     });
 }
 
-/** All values that the code puts into the collection of a variable, whatever it holds at that time. */
-function valuesAdded(variable, { scope }) {
-    const holder = /^@/.test(variable.text) ? scope.enclosingClass : scope.enclosingFunction, all = (holder ?? scope).added ??= new Map();
-    if (!all.has(variable.text)) all.set(variable.text, []);
-    return all.get(variable.text);
-}
-
-function add(variable, values, declare) {
-    if (/^(?:identifier|instance_variable|class_variable)$/.test(variable?.type)) valuesAdded(variable, declare).push(...values);
+/** All values that the code puts into what a variable holds. */
+function valuesAdded({ text }, { scope }) {
+    const added = ((/^@/.test(text) ? scope.enclosingClass : scope.enclosingFunction) ?? scope).added ??= new Map();
+    return added.get(text) ?? added.set(text, []).get(text);
 }
 
 /** An array, a hash or a set that is made here also has the elements that it gets later. */
@@ -286,7 +281,7 @@ export const ruby = {
         assignment(node, declare) {
             const left = field(node, "left"), right = field(node, "right");
             // A hash with keys such as `:name` is a record, whose values have little in common.
-            if (left.type === "element_reference" && !/^(?:simple_symbol|string)$/.test(left.namedChildren[1]?.type)) add(field(left, "object"), [right], declare);
+            if (left.type === "element_reference" && !/^(?:simple_symbol|string)$/.test(left.namedChildren[1]?.type)) valuesAdded(field(left, "object"), declare).push(right);
             assign(left, filled(right, left, declare), node, declare);
         },
         operator_assignment(node, declare) {
@@ -295,7 +290,7 @@ export const ruby = {
         },
         binary(node, declare) {
             const left = field(node, "left"), operator = field(node, "operator").text;
-            if (operator === "<<") add(left, [field(node, "right")], declare);
+            if (operator === "<<") valuesAdded(left, declare).push(field(node, "right"));
             declareOperator(node, declare, left, operator);
         },
         unary: (node, declare) => declareOperator(node, declare, field(node, "operand"), `${field(node, "operator").text}@`),
@@ -309,7 +304,11 @@ export const ruby = {
             const condition = field(node, "condition");
             if (condition.type === "call" && /^(?:is_a|kind_of|instance_of)\?$/.test(methodName(condition))) narrow(field(condition, "receiver"), argumentsOf(condition), field(node, "consequence"), declare);
         },
-        identifier: (node, declare) => node.text === "new" && declare.label(node),
+        identifier(node, declare) {
+            if (node.text !== "new" || declare.collector.declared.has(node)) return;
+            declare.label(node);
+            declare.use(node, (t) => t.get(t.self(node.scope), "new"), { count: 0 });
+        },
         setter: (node, declare) => declare.label(node.namedChildren[0]),
         alias(node, declare) {
             const [name, alias] = [field(node, "name"), field(node, "alias")];
@@ -320,7 +319,7 @@ export const ruby = {
         yield: (node, declare) => declareYield(declare.scope, (t) => t.function(named(node.namedChildren[0]).map((value) => t.of(value)), null)),
         call(node, declare) {
             const receiver = field(node, "receiver"), method = field(node, "method"), name = method?.text, [argument] = argumentsOf(node), of = (t) => (receiver ? t.of(receiver) : t.self(node.scope));
-            if (ADDS.test(name)) add(receiver, argumentsOf(node), declare);
+            if (receiver && ADDS.test(name)) valuesAdded(receiver, declare).push(...argumentsOf(node));
             if (/^attr_(?:accessor|reader)$/.test(name)) for (const attribute of argumentsOf(node).filter(isSymbol)) declare.field(symbolName(attribute), (t) => t.function([], t.get(t.self(node.scope), `@${symbolName(attribute)}`)));
             if (name === "alias_method" && argumentsOf(node).every(isSymbol)) declareAlias(...argumentsOf(node).map(symbolName), node, declare);
             // `new` calls the own `new` of the class too, when it has one.

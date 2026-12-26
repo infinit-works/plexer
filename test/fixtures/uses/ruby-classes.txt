@@ -63,6 +63,8 @@ class Version
     new(text)    # -> Version.new
   end
 
+  def self.latest = new    # -> Version.new
+
   def bump
     self.class.new("2")    # -> Version, Version.new
   end
