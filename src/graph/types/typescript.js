@@ -139,7 +139,7 @@ function declareParameter(node, declare) {
         bind(target, of, declare, { isTyped: true });
         scope.params.push(of);
     }
-    if (node.namedChildren.some((c) => c.type === "accessibility_modifier" || c.type === "override_modifier") || /^readonly\b/.test(node.text)) declare.field(pattern.text, of);
+    if (node.namedChildren.some((c) => c.type === "accessibility_modifier" || c.type === "override_modifier") || /^readonly\b/.test(node.text)) declare.field(pattern.text, of, { isTyped: Boolean(type) });
 }
 
 /** What a function without parameter types gets for one of them, from the place where it is written. */
@@ -242,7 +242,7 @@ export const typescript = {
         implements_clause: parents(USE.IMPLEMENTS),
         public_field_definition(node, declare) {
             const type = field(node, "type"), value = field(node, "value");
-            declare.field(field(node, "name").text, (t) => (type ? t.type(type) : t.of(value)));
+            declare.field(field(node, "name").text, (t) => (type ? t.type(type) : t.of(value)), { isTyped: Boolean(type) });
         },
         property_signature(node, declare) {
             if (node.parent.type === "interface_body") declare.field(unquoted(field(node, "name").text), (t) => t.type(field(node, "type")));

@@ -260,7 +260,6 @@ export const ruby = {
     isType: () => false,
     resultOf: () => null,
     returned: returnedValues,
-    mergesValues: true,
     isStatic: (node) => /^singleton/.test(holderOf(node)?.type),
     bodyIsStatic: true,
     mixins: "module",

@@ -1,0 +1,80 @@
+-- package.json --
+{ "name": "app" }
+-- lib/plain.js --
+class Plain { zero() {} static of() { return new Plain(); } }    // -> Plain
+class Other { zero() {} }
+class Third { zero() {} }
+module.exports = { Plain, Other, Third };    // -> Other, Plain, Third
+-- lib/results.js --
+const { Plain, Other } = require("./plain");
+function find(o) { if (!o) return null; return new Plain(); }    // -> Plain
+function search(o) { if (!o) return undefined; return new Plain(); }    // -> Plain
+function test(o) { if (!o) return false; return new Plain(); }    // -> Plain
+async function load(o) { try { return new Plain(); } catch { return null; } }    // -> Plain
+function same(o) { if (o) return new Plain(); return Plain.of(); }    // -> Plain, Plain.of
+function either(o) { if (o) return new Plain(); return new Other(); }    // -> Other, Plain
+function given(o) { if (o) return o; return new Plain(); }    // -> Plain
+function text(o) { if (o) return o; return ""; }
+async function use() {
+    find(1).zero();    // -> Plain.zero, find
+    search(1).zero();    // -> Plain.zero, search
+    test(1).zero();    // -> Plain.zero, test
+    (await load(1)).zero();    // -> Plain.zero, load
+    same(1).zero();    // -> Plain.zero, same
+    either(1).zero();    // -> Other.zero, Plain.zero, either
+    given(1).zero();    // -> Plain.zero, given
+    text(1).zero();    // -> text
+}
+-- lib/fields.js --
+const { Plain, Other } = require("./plain");
+class Store {
+    constructor(fast) {
+        this.last = null;
+        if (fast) { this.one = new Plain(); }    // -> Plain
+        else { this.one = new Other(); }    // -> Other
+        this.last = new Plain();    // -> Plain
+    }
+    go() {
+        this.one.zero();    // -> Other.zero, Plain.zero
+        this.last.zero();    // -> Plain.zero
+    }
+}
+-- lib/variables.js --
+const { Plain, Other, Third } = require("./plain"), { Plain: parse } = require("./plain");
+function braces(o) { let a; if (o) { a = new Plain(); } a.zero(); }    // -> Plain, Plain.zero
+function none(o) { let a = null; if (o) a = new Plain(); a.zero(); }    // -> Plain, Plain.zero
+function both(o) {
+    let a = new Third();    // -> Third
+    if (o) { a = new Plain(); a.zero(); }    // -> Plain, Plain.zero
+    else { a.zero(); a = new Other(); }    // -> Other, Third.zero
+    a.zero();    // -> Other.zero, Plain.zero
+    a = new Third();    // -> Third
+    a.zero();    // -> Third.zero
+}
+function chain(o) {
+    let a = new Third();    // -> Third
+    if (o > 1) a = new Plain();    // -> Plain
+    else if (o) a = new Other();    // -> Other
+    a.zero();    // -> Other.zero, Plain.zero, Third.zero
+}
+function left(o) {
+    let a = new Plain();    // -> Plain
+    if (o) { a = new Other(); return a.zero(); }    // -> Other, Other.zero
+    a.zero();    // -> Plain.zero
+}
+function tried() { let a; try { a = Plain.of(); } catch { a = new Other(); } a.zero(); }    // -> Other, Other.zero, Plain, Plain.of, Plain.zero
+function option(opts) { opts = opts || new Plain(); opts.zero(); }    // -> Plain, Plain.zero
+function initial(opts = null) { if (!opts) { opts = new Plain(); } opts.zero(); }    // -> Plain, Plain.zero
+function shared(o) { if (o) { var a = new Plain(); } a.zero(); }    // -> Plain, Plain.zero
+function hidden(o) { for (var i = 0; i < 3; i++) { var parse = o[i]; } return parse; }
+function closure() {
+    let a = new Plain();    // -> Plain
+    const swap = () => { a = new Other(); };    // -> Other
+    swap();    // -> closure.swap
+    a.zero();    // -> Other.zero, Plain.zero
+}
+function choose(o) { let a; switch (o) { case 1: a = new Plain(); break; default: a = new Other(); } a.zero(); }    // -> Other, Other.zero, Plain, Plain.zero
+function next(o) { let a = new Plain(); while (o) { a = a.next(); } a.zero(); }    // -> Plain, Plain.zero
+let kept;
+function keep() { kept = new Plain(); }    // -> Plain
+function drop() { kept.zero(); }    // -> Plain.zero

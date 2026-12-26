@@ -27,8 +27,6 @@
  *   declaredType  (function node) → the function type that is declared for it elsewhere, as in `const run: Handler = …`
  *   bodyOf      (class node) → the part that sees the members of the class, where the grammar has no field for it
  *   returned    (function node) → the nodes of the values it returns, for a function without a declared result
- *   mergesValues     whether a function that returns several of these can return any of them, and a field can hold any value it
- *                    gets. Otherwise the result is unknown, and the first value counts.
  *   hasExports       whether another file sees only what this one exports
  *   namespaceOf      (node) → the name of the namespace that a "namespace" scope is for
  *   namespacesIn     (source) → the namespaces by their place in the text, for a file with syntax errors, which can end one too early
@@ -94,6 +92,8 @@ export const USE = Object.freeze({ CALL: 1, MEMBER: 2, TYPE: 4, EXTENDS: 8, IMPL
 /** The flags of a call also hold the number of its arguments plus one, from this bit on. */
 export const ARGUMENTS_SHIFT = 8;
 const UNKNOWN = () => null;
+/** The values that have no members. */
+const NOTHING = /^(?:nil|none|null|null_literal|undefined)$/;
 /** A field that gets very many different values, as the one for all results in a generated parser, can hold anything. */
 const MAX_VALUES = 24;
 /** One in so many levels of a deep tree is worked out before the levels above it. */
@@ -231,12 +231,12 @@ class Declare {
     /** The order of type parameters that are declared elsewhere. */
     typeParameters(names) { (this.scope.typeParams ??= []).push(...names); }
 
-    /** A field of the enclosing class, or of what a function makes. The first value with a type counts. */
-    field(name, value) {
+    /** A field of the enclosing class, or of what a function makes. It can hold any value that it gets, unless its type is declared. */
+    field(name, value, { isTyped = false } = {}) {
         const owner = this.scope.enclosingClass ?? this.scope.closest((s) => s.maker)?.maker;
         if (!owner) return;
         (owner.fieldNames ??= new Set()).add(name);
-        this.collector.fields.push({ owner, name, value });
+        this.collector.fields.push({ owner, name, value, isTyped });
     }
 
     known(name) { return name && this.collector.lookup(name.text, this.scope, name.startIndex); }
@@ -657,14 +657,13 @@ class Collector extends Terms {
 
     params(scope) { return scope.params.map((value) => this.ask(value, this)); }
 
-    /** The declared result of a function, or the one value that all its returns give. */
+    /** The declared result of a function, or any of the values that its returns give. That is a guess if one of them is unknown. */
     result(scope) {
         const { language } = this, { node } = scope;
         const declared = this.ask(language.resultOf, node, this);
         if (declared != null) return typeof declared === "number" ? this.instance(declared) : this.type(declared);
-        const returned = language.returned?.(node) ?? [];
-        const terms = new Set(returned.map((value) => this.of(value)));
-        return terms.size === 1 || language.mergesValues ? this.any([...terms]) : null;
+        const terms = (language.returned?.(node) ?? []).filter((value) => value && !NOTHING.test(value.type)).map((value) => this.of(value)), known = this.any(terms);
+        return terms.includes(null) ? this.guess(known) : known;
     }
 
     /**
@@ -724,8 +723,8 @@ class Collector extends Terms {
         for (const scope of this.scopes) if (scope.kind === "namespace") this.nameFacts(scope, set, of, functions);
         const fields = Map.groupBy(this.fields.filter(({ owner }) => owner.suffix !== undefined && (!owner.members || functions.has(owner.suffix))), ({ owner, name }) => `${owner.suffix}.${name}`);
         for (const [own, all] of fields) {
-            const [{ owner, name }] = all, terms = [...new Set(all.map(({ value }) => this.ask(value, this)))].filter((term) => term != null);
-            const term = (!this.language.mergesValues && !functions.has(owner.suffix) ? terms[0] : terms.length <= MAX_VALUES ? this.any(terms) : null) ?? null;
+            const [{ owner, name }] = all, values = all.map(({ value, isTyped }) => ({ isTyped, term: this.ask(value, this) })).filter(({ term }) => term != null);
+            const declared = values.find(({ isTyped }) => isTyped), terms = new Set(values.map(({ term }) => term)), term = declared ? declared.term : terms.size <= MAX_VALUES ? this.any([...terms]) : null;
             if (owner.kind !== "class" && functions.has(own)) continue; // The value is that function, and its type what it returns.
             if (this.definitions.suffixes.has(own)) set(own, "type", term);
             else keep(of(owner.suffix).fields ??= {}, name, term);
