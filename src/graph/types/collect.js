@@ -935,7 +935,7 @@ function collectTypes(root, collector) {
     const [stars, globalStars, shared] = [collector.stars, collector.globalStars, collector.shared].map((values) => values.map((value) => collector.ask(value, collector)).filter((term) => term != null));
     return {
         terms: collector.list, defs, uses,
-        ...(parents.length ? { parents: parents.map(([type, parent]) => [type, parent]) } : {}), ...(stars.length ? { stars } : {}), ...(globalStars.length ? { globalStars } : {}), ...(shared.length ? { shared } : {}),
+        ...(parents.length ? { parents: parents.map((one) => one.slice(0, 3)) } : {}), ...(stars.length ? { stars } : {}), ...(globalStars.length ? { globalStars } : {}), ...(shared.length ? { shared } : {}),
         ...(collector.implementing.length ? { methods } : {}), ...(Object.keys(collector.names).length ? { names: collector.names } : {}),
         ...(collector.includes.size ? { includes: [...collector.includes] } : {}),
     };

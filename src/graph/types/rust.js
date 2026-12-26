@@ -1,5 +1,5 @@
 /** How Rust names, types and calls things. */
-import { field, named, positionOf } from "./nodes.js";
+import { child, field, named, positionOf } from "./nodes.js";
 import { COMMON_MEMBERS, each, element, elements, mapped, nothing, others, pairs, same } from "./outside.js";
 
 const inner = (node, t) => t.of(node.namedChildren.find((child) => child.type !== "mutable_specifier" && child.type !== "lifetime"));
@@ -257,12 +257,14 @@ export const rust = {
             declare.alias((t) => t.module(path ?? ["self", ...outer, field(node, "name").text, "self"].join("::")));
         },
         impl_item(node, declare) {
-            const { scope } = declare, type = field(node, "type"), trait = field(node, "trait");
+            const { scope } = declare, type = field(node, "type"), trait = field(node, "trait"), self = (t) => t.of(type);
+            const target = /\bDeref$/.test(trait?.text) ? child(field(node, "body"), "type_item") : null;
             scope.self = (t) => t.type(type);
             declareSelf(scope);
             declare.reopen(nameIn(type));
             if (trait) declare.label(nameIn(trait));
-            if (trait) declare.implement(trait, (t) => t.of(type), (t) => t.of(trait));
+            if (trait) declare.implement(trait, self, (t) => t.of(trait));
+            if (target) declare.implement(target, self, (t) => t.of(field(target, "type")), null);
             const parameters = new Set(named(field(node, "type_parameters")).map((parameter) => field(parameter, "name")?.text));
             named(field(type, "type_arguments")).filter((c) => c.type !== "lifetime").forEach((argument, i) => {
                 if (parameters.has(argument.text)) scope.bind(argument.text, { start: 0, scope, isTypeParameter: true, value: (t) => t.param(i, boundOf(named(field(node, "type_parameters")).find((p) => field(p, "name").text === argument.text), t)) });
@@ -322,7 +324,7 @@ export const rust = {
         ...["reference_type", "pointer_type", "dynamic_type", "abstract_type", "parenthesized_expression", "await_expression", "reference_expression", "unary_expression", "removed_trait_bound", "higher_ranked_trait_bound", "unsafe_block", "async_block", "else_clause"].map((type) => [type, inner]),
         ...["string_literal", "raw_string_literal", "char_literal", "boolean_literal", "integer_literal", "float_literal", "primitive_type", "unit_type", "unit_expression", "never_type", "binary_expression", "range_expression", "macro_invocation"].map((type) => [type, literal]),
         ...["array_type", "array_expression"].map((type) => [type, (node, t) => t.with(t.literal(), node.namedChildren[0] ? [inner(node, t)] : [])]),
-        ...["tuple_type", "tuple_expression"].map((type) => [type, (node, t) => t.tuple(node.namedChildren.map((part) => t.of(part)))]),
+        ...["tuple_type", "tuple_expression"].map((type) => [type, (node, t) => (/[^,\s]\s*\)$/.test(node.text) && node.namedChildren.length === 1 ? inner(node, t) : t.tuple(node.namedChildren.map((part) => t.of(part))))]),
     ].concat(Object.entries({
         crate: (_node, t) => t.module("crate"),
         super: (node, t) => outerModule(node.scope, 1, t),

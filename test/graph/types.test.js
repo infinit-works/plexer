@@ -323,6 +323,16 @@ test("a file in the middle of an edit keeps its definitions", async () => {
     for (const path of Object.keys(broken)) assert.ok(nodes.some((node) => node.path === path && node.name === "keep"), path);
 });
 
+test("rust: a type gets its traits itself, also in a module of its file", async () => {
+    const root = project({
+        "Cargo.toml": "[package]\nname = \"top\"\nversion = \"0.1.0\"\n",
+        "src/lib.rs": "pub struct Top;\npub struct Bot;\npub trait Tr {}\nmod inner { use super::*; impl Tr for Top {} impl super::Tr for super::Bot {} }\n",
+    });
+    await buildGraph(root);
+    const { edges } = readGraphFromSqlite(join(root, "plexer")).graph;
+    assert.deepEqual(edges.filter((e) => e.relation === "implements").map((e) => e.source).sort(), ["src/lib.rs#Bot", "src/lib.rs#Top"]);
+});
+
 test("rust: a path with a leading `::` starts at a crate", async () => {
     const files = {
         "Cargo.toml": "[workspace]\nmembers = ['app', 'store']\n", "app/Cargo.toml": "[package]\nname = 'app'\n", "store/Cargo.toml": "[package]\nname = 'store'\n",

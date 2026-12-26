@@ -713,9 +713,12 @@ export function linkUses(records, resolution, options, { emit, guess }) {
             const source = suffix ? `${path}#${suffix}` : path, parents = new Set();
             for (let i = 0; i < uses.length; i += 3) {
                 const [line, flags, term] = uses.slice(i, i + 3), value = evaluator.evaluate(file, term);
+                // Its line in `impl Show for Top` can be in a module that has the type from around it.
+                const [type] = (!suffix && flags & USE.IMPLEMENTS && file.parents.find(([, parent, at]) => parent === term && at === line)) || [];
+                const owner = type === undefined ? null : evaluator.evaluate(file, type)?.node;
                 const args = flags >> ARGUMENTS_SHIFT, called = evaluator.each(value, (one) => (flags & USE.CALL && one?.called?.(one, args ? args - 1 : undefined)) || one);
                 if (value?.anyOf && value.isField && !(flags & (USE.CALL | USE.EXTENDS))) continue; // One of several that a variable holds.
-                for (const one of called?.anyOf ?? [called]) link(one, { path, source, flags, line, parents, file, term });
+                for (const one of called?.anyOf ?? [called]) link(one, { path, source: owner?.path === path ? owner.id : source, flags, line, parents, file, term });
             }
         }
     }

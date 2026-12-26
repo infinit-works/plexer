@@ -8,6 +8,7 @@ pub mod agent;
 pub mod ast;
 pub mod parse;
 pub mod price;
+pub mod report;
 pub mod user;
 pub mod view;
 
@@ -101,4 +102,28 @@ fn own() {}
 mod tests {
     use super::{super::*, own, Tax};
     fn all(t: Tax) { own(); t.add(); agent::fire(agent()) }    // -> Tax, own, Tax.add, agent, fire, agent~2
+}
+-- src/report.rs --
+use std::ops::Deref;
+
+pub trait Diag { fn code(&self) -> u8; }
+pub struct Bug;
+impl Diag for Bug { fn code(&self) -> u8 { 1 } }    // -> Diag
+pub struct Report(Box<dyn Diag>);    // -> Diag
+impl Deref for Report {
+    type Target = dyn Diag + 'static;    // -> Diag
+    fn deref(&self) -> &(dyn Diag + 'static) { &*self.0 }    // -> Diag
+}
+impl Report { fn show(&self) { self.code(); } }    // -> Diag.code, ? Bug.code
+pub struct Bugs(Vec<Bug>);    // -> Bug
+impl Deref for Bugs { type Target = Vec<Bug>; fn deref(&self) -> &Vec<Bug> { &self.0 } }    // -> Bug
+fn each(all: Bugs) { for bug in all.iter() { bug.code(); } }    // -> Bug.code, Bugs
+fn plain(d: &(dyn Diag)) { d.code(); }    // -> Diag, Bug.code, Bugs.code, Diag.code
+fn sent(d: &(dyn Diag + Send + 'static)) { d.code(); }    // -> Diag, Bug.code, Bugs.code, Diag.code
+
+mod more {
+    use super::*;
+    pub trait Loud { fn loud(&self); }
+    impl Loud for Report { fn loud(&self) { self.show(); } }    // -> Loud, Report, Report.show
+    impl super::Diag for super::Bugs { fn code(&self) -> u8 { 2 } }    // -> Diag
 }
