@@ -331,6 +331,9 @@ class Repository {
 /** The term of a member without its type arguments: `user.find` in `user.find<Admin>()`. */
 const withoutTypes = (file, term) => (file.terms[term][0] === "with" ? withoutTypes(file, file.terms[term][1]) : file.terms[term]);
 
+/** `User.create()` runs the method of that class. `Shape.area(x)` runs that of another type when `Shape` is an interface or a protocol. */
+const reachesOverrides = ({ node, isInstance, isSelf, isExact, skipsOwn }) => !isExact && !skipsOwn && Boolean(isInstance || isSelf || ["interface", "trait", "module"].includes(node?.kind));
+
 /** `emit(source, target, relation, confidence, isTypeOnly, line)` gets each link. */
 export function linkUses(records, resolution, options, { emit, guess }) {
     const repository = new Repository(records, resolution, options), evaluator = new Evaluator(repository);
@@ -351,7 +354,7 @@ export function linkUses(records, resolution, options, { emit, guess }) {
             // Of several overloads that fit, only one is called.
             const confidence = count !== undefined && targets.length > 1 && !CLASS_KINDS.has(node.kind) ? "inferred" : "extracted";
             for (const { id } of targets) emit(source, id, isCall ? "calls" : "references", confidence, isType, line);
-            if (!isCall || !(value.receiver?.isInstance || value.receiver?.isSelf) || value.receiver.isExact || value.receiver.skipsOwn) return;
+            if (!isCall || !value.receiver || !reachesOverrides(value.receiver)) return;
             for (const { id } of subtypes.overrides(value, count, path)) emit(source, id, "calls", "interface_dispatch", isType, line);
         } else if (!value && isCall && flags & USE.MEMBER) {
             const [op, of, name] = withoutTypes(file, term), receiver = op === "get" ? evaluator.valueOf(file, of) : null, isOpen = evaluator.isOpen(receiver);
