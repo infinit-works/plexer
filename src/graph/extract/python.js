@@ -1,199 +1,127 @@
-/**
- * Python depth-tier extraction module.
- */
+/** The definitions and imports of Python files. */
 import { emitExtractedDefNode } from "./core.js";
 import { typeAliasName } from "../types/python.js";
+import { field, named } from "../types/nodes.js";
 import * as H from "./lang-helpers.js";
 
-const KINDS = { class_definition: "class", function_definition: "function" };
-const pyAttrNode = (n) => n.childForFieldName("attribute") ?? n.namedChildren.at(-1);
-const pyImportModNode = (node) => node.childForFieldName("module_name") ?? H.findChild(node, "dotted_name", "relative_import");
-const pyImportSpecifier = (node) => pyImportModNode(node)?.text ?? null;
-const pyAliased = (n) => ({ orig: n.childForFieldName("name")?.text ?? n.namedChildren[0]?.text, alias: n.childForFieldName("alias")?.text ?? n.namedChildren[1]?.text });
+const IMPORTS = ["import_statement", "import_from_statement"];
+const isConstant = (name) => /^[A-Z][A-Z0-9_]*$/.test(name);
+/** The text of a dotted name. It can continue on the next line after a backslash. */
+const dotted = (node) => node?.text.replace(/[\\\s]+/g, "");
+const moduleOf = (node) => dotted(field(node, "module_name") ?? H.findChild(node, "dotted_name"));
 
-function pyStringText(node, strict = false) {
-    if (node?.type !== "string" || (strict && H.findChild(node, "interpolation"))) return null;
-    const sc = H.childText(node, "string_content");
-    if (sc !== null) return strict ? sc.trim() : sc;
-    return strict ? node.text.replace(/^[rbuRBU]*(['"]{1,3})([\s\S]*)\1$/, "$2").trim() : node.text.replace(/^['"]|['"]$/g, "");
-}
+/** The text of a string without its quotes, or null when a part of it is computed. */
+const stringIn = (node) => (node?.type === "string" && !H.findChild(node, "interpolation") ? (H.childText(node, "string_content") ?? "").trim() : null);
 
-function pythonFromImportItems(node) {
-    const items = [];
-    const modNode = pyImportModNode(node);
-    for (const child of node.namedChildren) {
-        if (child === modNode || child.type === "wildcard_import") continue;
-        if (child.type === "aliased_import") {
-            const { orig, alias } = pyAliased(child);
-            if (orig) items.push({ name: orig, local: alias || orig });
-        }
-        else if (child.type === "dotted_name" || child.type === "identifier") items.push({ name: child.text, local: child.text });
+/** `a` and `b as c` in an import, with the name that the file uses. */
+function* namesIn(node) {
+    const source = field(node, "module_name");
+    for (const one of node.namedChildren) {
+        if (one === source || one.type === "wildcard_import") continue;
+        const name = dotted(field(one, "name") ?? one), alias = field(one, "alias")?.text;
+        yield { name, alias, local: alias ?? name };
     }
-    return items;
 }
 
-function collectPythonImportedSymbols(root) {
-    return H.collectImports(root, ["import_statement", "import_from_statement"], (node, out) => {
-        if (node.type === "import_statement") {
-            for (const child of node.namedChildren) {
-                if (child.type === "aliased_import") {
-                    const { orig, alias } = pyAliased(child);
-                    if (orig && alias) out.set(alias, { specifier: orig, isNamespace: true });
-                }
-                else if (child.type === "dotted_name") {
-                    const rootPkg = child.text.split(".")[0];
-                    out.set(rootPkg, { specifier: rootPkg, isNamespace: true });
-                }
-            }
-            return;
-        }
-        const specifier = pyImportSpecifier(node);
-        if (!specifier) return;
-        for (const item of pythonFromImportItems(node)) out.set(item.local, { name: item.name, specifier });
-    });
-}
-
-function collectPythonExtras(root) {
-    const pyAllExports = new Set();
-    for (const stmt of root.namedChildren) {
-        const assign = stmt.type === "expression_statement" ? stmt.namedChildren[0] : stmt;
-        const rhs = assign?.type === "assignment" && assign.childForFieldName("left")?.text === "__all__" ? assign.childForFieldName("right") : null;
-        if (rhs?.type === "list" || rhs?.type === "tuple") {
-            for (const el of rhs.namedChildren) {
-                const sc = pyStringText(el);
-                if (sc) pyAllExports.add(sc);
-            }
-        }
+const collectImportedSymbols = (root) => H.collectImports(root, IMPORTS, (node, out) => {
+    for (const { name, alias, local } of namesIn(node)) {
+        if (node.type === "import_from_statement") out.set(local, { name, specifier: moduleOf(node) });
+        else out.set(alias ?? name.split(".")[0], { specifier: alias ? name : name.split(".")[0], isNamespace: true });
     }
-    return { pyAllExports };
+});
+
+/** The names in `__all__ = [...]` and `__all__ += [...]`. */
+function collectFileExtras(root) {
+    const lists = root.namedChildren.map((statement) => field(statement.namedChildren[0], "left")?.text === "__all__" ? field(statement.namedChildren[0], "right") : null);
+    return { allNames: new Set(lists.filter((list) => /^(?:list|tuple)$/.test(list?.type)).flatMap((list) => list.namedChildren.map(stringIn).filter(Boolean))) };
 }
 
-function describePy(node, ctx) {
+/** `LIMIT = 1` and `name: str`; in a class also `name = Column()`. */
+function describeAssignment(node, ctx) {
+    const isMember = ctx.enclosingKind === "class" && node.parent.parent?.type === "class_definition", [expression, ...more] = node.namedChildren;
+    if (more.length || expression.type !== "assignment" || (!isMember && (ctx.enclosingKind !== null || node.parent.type !== "module"))) return null;
+    const nameNode = field(expression, "left"), name = nameNode.text;
+    if (nameNode.type !== "identifier" || /^__.*__$/.test(name)) return null;
+    if (!field(expression, "type") && !isConstant(name) && !(isMember && field(expression, "right")?.type === "call")) return null;
+    return { name, nameNode, kind: isMember ? "field" : isConstant(name) ? "constant" : "variable", headerEnd: expression.endIndex, hashNode: node };
+}
+
+function describe(node, ctx) {
+    if (node.type === "expression_statement") return describeAssignment(node, ctx);
     if (node.type === "type_alias_statement") {
         const nameNode = typeAliasName(node);
         return { name: nameNode.text, nameNode, kind: "type", headerEnd: node.endIndex, hashNode: node };
     }
-    if (node.type === "expression_statement") {
-        const inClass = ctx.enclosingKind === "class" && node.parent?.type === "block" && node.parent?.parent?.type === "class_definition";
-        const expr = (inClass || (ctx.enclosingKind === null && node.parent?.type === "module")) && node.namedChildren.length === 1 ? node.namedChildren[0] : null;
-        const left = expr?.type === "assignment" ? expr.childForFieldName("left") : null;
-        const name = left?.type === "identifier" ? left.text : null;
-        if (!name || name === "__all__" || (name.startsWith("__") && name.endsWith("__"))) return null;
-        const hasType = Boolean(expr.childForFieldName("type"));
-        const isUpper = /^[A-Z][A-Z0-9_]*$/.test(name);
-        if (inClass) return hasType || isUpper || expr.childForFieldName("right")?.type === "call" ? { name, nameNode: left, kind: "field", headerEnd: expr.endIndex, hashNode: node } : null;
-        return hasType || isUpper ? { name, nameNode: left, kind: isUpper ? "constant" : "variable", headerEnd: expr.endIndex, hashNode: node } : null;
-    }
-    const mapped = KINDS[node.type];
-    const name = mapped ? node.childForFieldName("name")?.text : null;
-    return name ? { name, kind: mapped === "function" && ctx.enclosingKind === "class" ? "method" : mapped, headerEnd: H.bodyStartOrEnd(node), hashNode: node } : null;
+    const kind = node.type === "class_definition" ? "class" : node.type !== "function_definition" ? null : ctx.enclosingKind === "class" ? "method" : "function";
+    return kind && { name: field(node, "name").text, kind, headerEnd: H.bodyStartOrEnd(node), hashNode: node };
 }
 
-function pyDotPrefix(head, rawRef, cutChar = null) {
-    if (!head || /[\s/\\]/.test(head)) return null;
-    const cut = cutChar ? head.indexOf(cutChar) : -1;
-    const part = cut > 0 ? head.slice(0, cut) : head;
-    const dotIdx = part.lastIndexOf(".");
-    return dotIdx >= 0 ? { prefixDir: part.slice(0, dotIdx + 1), rawRef } : null;
+// ── Modules that are loaded in an expression ─────────────────────────────────
+
+/** The fixed start of `f"app.{name}"`, `"app." + name`, `"app.%s" % name` or `"app.{}".format(name)`. */
+function fixedStart(node) {
+    if (node.type === "string") return node.namedChildren.find(({ type }) => type === "string_content" || type === "interpolation")?.text.trim().split("{")[0];
+    if (node.type === "binary_operator") {
+        const operator = field(node, "operator").text;
+        return /^[+%]$/.test(operator) ? stringIn(field(node, "left"))?.split(operator)[0] : null;
+    }
+    const called = node.type === "call" ? field(node, "function") : null;
+    return field(called, "attribute")?.text === "format" ? stringIn(field(called, "object"))?.split("{")[0] : null;
 }
 
-function pyExtractModulePrefix(argNode) {
-    if (!argNode) return null;
-    if (argNode.type === "string" && H.findChild(argNode, "interpolation")) {
-        const first = H.findChild(argNode, "string_content");
-        const interp = H.findChild(argNode, "interpolation");
-        return first && interp && first.endIndex <= interp.startIndex ? pyDotPrefix(first.text.trim(), argNode.text) : null;
-    }
-    if (argNode.type === "binary_operator") {
-        const op = argNode.childForFieldName("operator")?.text;
-        if (op === "+" || op === "%") return pyDotPrefix(pyStringText(argNode.childForFieldName("left"), true), argNode.text, op === "%" ? "%" : null);
-    }
-    if (argNode.type === "call") {
-        const fn = argNode.childForFieldName("function");
-        if (fn?.type === "attribute" && pyAttrNode(fn)?.text === "format")
-            return pyDotPrefix(pyStringText(fn.childForFieldName("object"), true), argNode.text, "{");
-    }
-    return null;
+/** `import_module("..db", package="app.web")` names `app.db`. */
+function fromPackage(specifier, args) {
+    const option = args.find((one) => one.type === "keyword_argument" && field(one, "name").text === "package");
+    const from = stringIn(option ? field(option, "value") : args[1])?.split(".").filter(Boolean), up = /^\.+/.exec(specifier)?.[0].length - 1;
+    return from && up <= from.length ? [...from.slice(0, from.length - up), specifier.slice(up + 1)].filter(Boolean).join(".") || specifier : specifier;
 }
 
-function resolvePyRelativePackage(specOrPrefix, args) {
-    const pkgKw = args.slice(1).find((a) => a?.type === "keyword_argument" && a.childForFieldName("name")?.text === "package");
-    const pkgArg = pyStringText(pkgKw ? pkgKw.childForFieldName("value") : (args[1]?.type !== "keyword_argument" ? args[1] : null), true);
-    const dots = specOrPrefix.match(/^\.+/)?.[0].length ?? 0;
-    if (!pkgArg || /[\s/\\]/.test(pkgArg) || dots === 0) return specOrPrefix;
-    const pkgParts = pkgArg.replace(/^\.+|\.+$/g, "").split(".").filter(Boolean);
-    if (dots - 1 > pkgParts.length) return specOrPrefix;
-    const base = (dots > 1 ? pkgParts.slice(0, pkgParts.length - (dots - 1)) : pkgParts).join(".");
-    const rest = specOrPrefix.slice(dots);
-    return base ? (rest ? `${base}.${rest}` : base) : (rest || specOrPrefix);
+/** `importlib.import_module("app.db")`, `__import__(f"app.{name}")` */
+function onCallNode(node, ctx, edges) {
+    const called = field(node, "function"), loader = (field(called, "attribute") ?? called).text, args = named(field(node, "arguments"));
+    if (loader !== "import_module" && (loader !== "__import__" || called.type !== "identifier") || !args.length) return;
+    const site = args[0].type === "keyword_argument" ? field(args[0], "value") : args[0], rawRef = stringIn(site);
+    const start = rawRef === null ? fixedStart(site) : null, specifier = rawRef ?? start?.slice(0, start.lastIndexOf(".") + 1);
+    if (!specifier || /[\s/\\]/.test(rawRef ?? start)) return;
+    const refKind = loader === "import_module" ? "py_import_module" : "py_dunder_import", target = refKind === "py_import_module" && specifier.startsWith(".") ? fromPackage(specifier, args) : specifier;
+    const load = { source: ctx.rel, relation: "dynamic_load", file: ctx.rel };
+    if (rawRef === null) { H.pushEdge(edges, { ...load, prefixDir: target, rawRef: site.text, refKind: `${refKind}_prefix` }, site); return; }
+    H.emitImportEdge(target, site, ctx, edges);
+    H.pushEdge(edges, { ...load, specifier: target, rawRef, refKind }, site);
 }
 
-function emitPyDynamicImportEdge(node, ctx, edges) {
-    const fn = node.childForFieldName("function");
-    const isDunder = fn?.type === "identifier" && fn.text === "__import__";
-    const isImportMod = (fn?.type === "identifier" && fn.text === "import_module") || (fn?.type === "attribute" && pyAttrNode(fn)?.text === "import_module");
-    const args = (isDunder || isImportMod) ? (node.childForFieldName("arguments")?.namedChildren ?? []) : [];
-    if (!args.length) return;
-    const firstArg = args[0]?.type === "keyword_argument" ? args[0].childForFieldName("value") : args[0];
-    const resolveSpec = (s) => (isImportMod && s.startsWith(".") ? resolvePyRelativePackage(s, args) : s);
-    const spec = pyStringText(firstArg, true);
-    const baseKind = isDunder ? "py_dunder_import" : "py_import_module";
-    if (spec && !/[\s/\\]/.test(spec)) {
-        const resolved = resolveSpec(spec);
-        H.emitImportEdge(resolved, firstArg, ctx, edges);
-        H.pushEdge(edges, { source: ctx.rel, relation: "dynamic_load", specifier: resolved, rawRef: spec, refKind: baseKind, file: ctx.rel }, firstArg);
-        return;
-    }
-    const prefixInfo = pyExtractModulePrefix(firstArg);
-    if (prefixInfo?.prefixDir) {
-        H.pushEdge(edges, { source: ctx.rel, relation: "dynamic_load", prefixDir: resolveSpec(prefixInfo.prefixDir), rawRef: prefixInfo.rawRef, refKind: `${baseKind}_prefix`, file: ctx.rel }, firstArg);
-    }
-}
-
-function emitPyImportEdges(node, ctx, edges) {
-    const spec = pyImportSpecifier(node);
-    if (!spec) return;
-    H.emitImportEdge(spec, node, ctx, edges);
+function emitImportEdges(node, ctx, edges) {
+    const specifier = moduleOf(node), isPackage = /(?:^|\/)__init__\.py$/.test(ctx.rel), isBare = /^\.+$/.test(specifier);
+    const push = (edge) => H.pushEdge(edges, { source: ctx.rel, ...edge, file: ctx.rel }, node);
+    H.emitImportEdge(specifier, node, ctx, edges);
     if (node.type !== "import_from_statement") return;
-    if (H.findChild(node, "wildcard_import")) {
-        H.pushEdge(edges, { source: ctx.rel, relation: "reexports", specifier: spec, star: true, file: ctx.rel }, node);
-        return;
-    }
-    const isInitPy = ctx.rel === "__init__.py" || ctx.rel.endsWith("/__init__.py");
-    const isReexport = isInitPy || Boolean(ctx.pyAllExports?.size);
-    const isBareRel = /^\.+$/.test(spec);
-    for (const item of pythonFromImportItems(node)) {
-        if (isReexport) {
-            if (!isInitPy && !ctx.pyAllExports?.has(item.local)) continue;
-            H.pushEdge(edges, {
-                source: ctx.rel, relation: "reexports", specifier: isBareRel ? `${spec}${item.name}` : spec,
-                ...(isBareRel ? { fallbackSpecifier: spec } : {}), exportedName: item.local, localName: item.name, file: ctx.rel,
-            }, node);
-        }
-        else H.pushEdge(edges, { source: ctx.rel, relation: "imports", specifier: `${spec}${isBareRel ? "" : "."}${item.name}`, optionalSubmodule: true, file: ctx.rel }, node);
+    if (H.findChild(node, "wildcard_import")) { push({ relation: "reexports", specifier, star: true }); return; }
+    for (const { name, local } of namesIn(node)) {
+        const submodule = `${specifier}${isBare ? "" : "."}${name}`;
+        if (isPackage || ctx.allNames.has(local)) push({ relation: "reexports", specifier: isBare ? submodule : specifier, ...(isBare ? { fallbackSpecifier: specifier } : {}), exportedName: local, localName: name });
+        else push({ relation: "imports", specifier: submodule, optionalSubmodule: true });
     }
 }
 
 export const pythonSpec = H.buildSpec({
     callTypes: new Set(["call"]),
     typeKinds: ["class"],
-    importTypes: ["import_statement", "import_from_statement"],
-    describe: describePy,
-    collectImportedSymbols: collectPythonImportedSymbols,
-    collectFileExtras: collectPythonExtras,
+    importTypes: IMPORTS,
+    describe,
+    collectImportedSymbols,
+    collectFileExtras,
     docstringText: (_node, nodeText) => nodeText,
-    handleCustomWalk: (node, ctx, out, edges, minted) => {
-        if (node.type !== "decorated_definition") return false;
-        const defChild = H.findChild(node, "function_definition", "class_definition");
-        const desc = defChild ? describePy(defChild, ctx) : null;
-        if (!desc) return false;
-        const decorators = node.namedChildren.filter((c) => c.type === "decorator");
-        emitExtractedDefNode(defChild, desc, ctx, out, edges, minted, pythonSpec, (defId) => {
-            const decCtx = { ...ctx, parentId: defId };
-            for (const dec of decorators) for (const c of dec.namedChildren) ctx.walkFn(c, decCtx, out, edges, minted);
+    /** The calls in a decorator belong to what it decorates. */
+    handleCustomWalk(node, ctx, out, edges, minted) {
+        const defined = node.type === "decorated_definition" ? field(node, "definition") : null;
+        if (!defined) return false;
+        emitExtractedDefNode(defined, describe(defined, ctx), ctx, out, edges, minted, pythonSpec, (id) => {
+            for (const decorator of node.namedChildren) {
+                if (decorator.type === "decorator") for (const one of decorator.namedChildren) ctx.walkFn(one, { ...ctx, parentId: id }, out, edges, minted);
+            }
         });
         return true;
     },
-    onCallNode: emitPyDynamicImportEdge,
-    emitImportEdges: emitPyImportEdges,
+    onCallNode,
+    emitImportEdges,
 });

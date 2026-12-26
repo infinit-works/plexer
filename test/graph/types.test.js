@@ -13,13 +13,18 @@ after(() => {
     for (const root of roots) rmSync(root, { recursive: true, force: true });
 });
 
-async function calls(files, source) {
+function project(files) {
     const root = mkdtempSync(join(tmpdir(), "plexer-types-"));
     roots.push(root);
     for (const [path, content] of Object.entries(files)) {
         mkdirSync(dirname(join(root, path)), { recursive: true });
         writeFileSync(join(root, path), content);
     }
+    return root;
+}
+
+async function calls(files, source) {
+    const root = project(files);
     await buildGraph(root);
     return readGraphFromSqlite(join(root, "plexer")).graph.edges.filter((e) => e.relation === "calls" && e.source === source).map((e) => e.target.split("#")[1]).sort();
 }
@@ -228,4 +233,16 @@ test("an update after an edit gives the links of a new index, also when several 
 test("typescript: `import Store = require(…)` is an import", async () => {
     const files = { "store.ts": "class Store { save() {} }\nexport = Store;\n", "run.ts": "import Store = require(\"./store\");\nexport function run() { new Store().save(); }\n" };
     assert.deepEqual(await calls(files, "run.ts#run"), ["Store", "Store.save"]);
+});
+
+test("python: an import can continue on the next line", async () => {
+    const files = { "app/__init__.py": "", "app/store.py": "def save(): pass\n", "run.py": "import app.\\\n    store\ndef run(): app.store.save()\n" };
+    assert.deepEqual(await calls(files, "run.py#run"), ["save"]);
+});
+
+test("python: a file with `__all__` still imports the modules that are not in it", async () => {
+    const root = project({ "app/__init__.py": "", "app/store.py": "LIMIT = 1\n", "app/run.py": "from . import store\n__all__ = ['run']\ndef run(): return store.LIMIT\n" });
+    await buildGraph(root);
+    const imports = readGraphFromSqlite(join(root, "plexer")).graph.edges.filter((e) => e.relation === "imports" && e.source === "app/run.py");
+    assert.ok(imports.some((e) => e.target === "app/store.py"));
 });
