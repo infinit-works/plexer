@@ -2,7 +2,7 @@
 import { isTestPath } from "../../util/paths.js";
 import { USE } from "./collect.js";
 import { field, inner, named } from "./nodes.js";
-import { COMMON_MEMBERS, each, element, elements, listOf, nothing, pairs, parts, same } from "./outside.js";
+import { always, COMMON_MEMBERS, each, element, elements, listOf, nothing, pairs, parts, same } from "./outside.js";
 
 /** The classes of the language that a project can add methods to. */
 const CORE = "Array BasicObject Class Comparable Data Date DateTime Dir Enumerable Enumerator Exception FalseClass File Float Hash IO Integer Kernel MatchData Math Method Module NilClass Numeric Object Proc Process Range Rational Regexp Set StandardError String Struct Symbol Thread Time TrueClass";
@@ -16,7 +16,7 @@ const REDUCES = /^(?:inject|reduce)$/;
 /** Methods that put a value into a collection. */
 const ADDS = /^(?:add|append|prepend|push|unshift)$/;
 /** Methods and operators that give nothing of what a collection holds. */
-const NO_ELEMENTS = "count hash index inspect join keys length size to_s == === != =~ !~ < <= > >= <=>".split(" ");
+const NO_ELEMENTS = "count hash index inspect join keys length size to_s == === != =~ !~ < <= > >= <=>";
 const SENDS = /^(?:method|instance_method|__send__|public_send|send)$/;
 const CLASS_NAME = /(?:^|::)[A-Z]\w*[a-z]\w*$/;
 const isConstant = (name) => /^[A-Z]/.test(name);
@@ -281,20 +281,16 @@ export const ruby = {
         ...COMMON_MEMBERS, ...each("detect fetch max_by min_by sample", element),
         ...each("compact each each_with_index each_with_object freeze joins order reject reverse_each rotate select shuffle sort_by to_a uniq where with_index", same), ...each("each_value", elements), ...each("group_by", (value) => listOf(null, pairs(value))),
         ...each("each_cons each_slice partition", parts), ...each("append insert prepend push unshift", same),
-        ...Object.fromEntries(NO_ELEMENTS.map((name) => [name, nothing])),
+        ...always(NO_ELEMENTS, nothing),
     },
     openTypes: new Set(CORE.split(" ")),
     implicitSelf: isConstant,
 
     declare: {
-        class: declareClass,
-        module: declareClass,
-        method: declareMethod,
-        singleton_method: declareMethod,
-        method_parameters: (node, declare) => declareParameters(node, declare),
-        do_block: declareClassBody,
-        block: declareClassBody,
-        lambda_parameters: (node, declare) => declareParameters(node, declare),
+        ...always("class module", declareClass),
+        ...always("method singleton_method", declareMethod),
+        ...always("lambda_parameters method_parameters", (node, declare) => declareParameters(node, declare)),
+        ...always("block do_block", declareClassBody),
         block_parameters: (node, declare) => declareParameters(node, declare, (i, part) => (t) => blockParameter(node.parent.parent, i, t, part)),
         assignment(node, declare) {
             const left = field(node, "left"), right = field(node, "right");
@@ -355,15 +351,14 @@ export const ruby = {
         },
     },
 
-    terms: Object.fromEntries([
-        ...["then", "else", "begin", "block", "do_block", "block_body", "body_statement", "parenthesized_statements"].map((type) => [type, last]),
-        ...["integer", "float", "true", "false", "symbol", "simple_symbol", "regex", "range", "unary", "method", "singleton_method"].map((type) => [type, literal()]),
-        ...["string", "chained_string", "heredoc_beginning", "subshell", "character"].map((type) => [type, literal("String")]),
-        ...["if", "unless", "conditional", "elsif"].map((type) => [type, either("consequence", "alternative")]),
-        ...["if_modifier", "unless_modifier", "rescue_modifier"].map((type) => [type, either("body")]),
-        ...["string_array", "symbol_array"].map((type) => [type, (_node, t) => list(t, t.literal("String"))]),
-        ...["instance_variable", "class_variable"].map((type) => [type, (node, t) => t.get(t.self(node.scope), node.text)]),
-    ].concat(Object.entries({
+    terms: {
+        ...always("then else begin block do_block block_body body_statement parenthesized_statements", last),
+        ...always("integer float true false symbol simple_symbol regex range unary method singleton_method", literal()),
+        ...always("string chained_string heredoc_beginning subshell character", literal("String")),
+        ...always("if unless conditional elsif", either("consequence", "alternative")),
+        ...always("if_modifier unless_modifier rescue_modifier", either("body")),
+        ...always("string_array symbol_array", (_node, t) => list(t, t.literal("String"))),
+        ...always("instance_variable class_variable", (node, t) => t.get(t.self(node.scope), node.text)),
         call,
         identifier(node, t) {
             if (isVariable(node, node.scope, t)) return t.named(node.text, node.scope, node.startIndex);
@@ -386,5 +381,5 @@ export const ruby = {
             return t.call(t.get(left, operator));
         },
         case: (node, t) => t.any(node.namedChildren.filter((child) => child.type === "when" || child.type === "else").map((branch) => t.of(branch.type === "when" ? field(branch, "body") : branch))),
-    }))),
+    },
 };

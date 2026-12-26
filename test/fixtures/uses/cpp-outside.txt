@@ -42,3 +42,8 @@ void go(std::vector<User>& v, std::map<std::string, User>& m, std::map<int, std:
     m.clear();
     m.begin()->second.clear();    // -> User.clear
 }
+struct Door { void save() {} };
+void written(absl::flat_hash_map<Door*, User*> a, base::containers::flat_map<Door*, User*> b) {    // -> Door, User
+    for (auto& [door, user] : a) user->save();    // -> User.save
+    b.at(nullptr)->save();    // -> User.save
+}

@@ -6,6 +6,10 @@ function D.decoy_format(x)
 end
 
 return D
+-- lib/setup.lua --
+print("setup")
+-- lib/start.lua --
+print("start")
 -- lib/util.lua --
 local M = {}
 
@@ -21,3 +25,6 @@ function boot_app(id)
     -- decoy_format(id) must never link
     return util.format_id(id)
 end
+
+require "lib.setup"
+dofile("lib/start.lua")

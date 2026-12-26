@@ -157,3 +157,34 @@ public class Store
     }
     static T Make<T>(string text) => default(T);
 }
+-- Log.cs --
+using System;
+
+namespace Desk.Logs;
+
+public static class Log
+{
+    public static void Write(object one, object other) { }
+    public static void Write(params object[] all) { }
+    public static void Say(this string text, object one) { }
+    private static void Say(this string text, params object[] all) { }
+    public static void Name(params string[] all) { }
+    public static void Name(string first, params string[] all) { }
+}
+-- Logged.cs --
+using System;
+
+namespace Desk.Logs;
+
+public class Logged
+{
+    void Run(Type type, Uri uri, object[] all)
+    {
+        Log.Write(type.Name, uri.Host);    // -> Log, Log.Write
+        Log.Write(type, uri);    // -> Log, Log.Write
+        Log.Write(type.Name, uri.Host, 1);    // -> Log, Log.Write~2
+        Log.Write(all);    // -> Log, Log.Write~2
+        Log.Name(type.Name, uri.Host);    // -> Log, Log.Name~2
+        "a".Say(type.Name);    // -> Log.Say
+    }
+}

@@ -34,3 +34,13 @@ int main(int argc, char **argv) { struct list l = {0}; list_push(&l, argv); app_
 #include "../lib/list.h"
 void list_push(struct list *l, void *data) {}  // -> list
 void test_it(void) { list_push(0, 0); }  // -> test/fake.c#list_push
+-- app/rate.h --
+int rate(int n);
+-- app/rated.c --
+#include "rate.h"
+int rated(void) { return rate(2); }  // -> app/rate.h#rate
+-- app/Rate.swift --
+func rate(_ n: Int) -> Int { return n }
+-- app/rate.php --
+<?php
+function rate($n) { return $n; }

@@ -36,6 +36,11 @@ public class Page { }
 
 [Serializable]
 public class Serializable { }
+
+public class Tag : System.Attribute { public string Label { get; set; } }
+
+[Tag(Label = "x")]    // -> Tag, Tag.Label
+public class Tagged { }
 -- Parents.cs --
 namespace Lab;
 

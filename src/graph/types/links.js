@@ -286,7 +286,8 @@ class Repository {
         const found = fitting.length ? fitting : seen, bodies = found.filter((node) => !node.declaration), all = [...bodies];
         for (const node of found) {
             if (!node.declaration || evaluator.choice.declares(node, bodies)) continue;
-            const others = nodes.filter((other) => !seen.includes(other) && this.isShared(other) && isClass(other) === isClass(node) && evaluator.choice.declares(node, [other]));
+            const canBe = (other) => !seen.includes(other) && this.isShared(other) && reachable(file.path, other.path);
+            const others = nodes.filter((other) => canBe(other) && isClass(other) === isClass(node) && evaluator.choice.declares(node, [other]));
             all.push(...(others.length ? closestTo(node, others) : [node]));
         }
         const isFunction = ({ kind }) => FUNCTION_KINDS.has(kind), node = all.find(({ path }) => path === file.path) ?? all.find(isFunction) ?? all[0];
@@ -561,7 +562,7 @@ class Repository {
         if (visibleSpaces) {
             const found = this.fromSpaces(evaluator, file, name, isType, namespace) ?? (headers ? null : this.variable(evaluator, file, name))
                 ?? this.fromStars(evaluator, file, name) ?? (this.spaces.has(name) && !this.byFullName.has(name) ? { space: name, file } : null);
-            return found ?? (headers ? this.unseenName(file, name, isType, visibleSpaces(namespace ?? file.namespace)) : null) ?? { ...outside(name), isInstance: false };
+            return found ?? (headers ? this.unseenName(file, name, isType, visibleSpaces(namespace ?? file.namespace)) : null) ?? { ...outside(name), isInstance: false, isType };
         }
         const imported = file.imports.get(name);
         if (imported) return this.imported(evaluator, file, imported);

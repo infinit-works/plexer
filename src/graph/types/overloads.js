@@ -44,7 +44,9 @@ export class Overloads {
     }
 
     choose(nodes, { owner, given, typeCount }, count) {
-        const { evaluator } = this, fit = nodes.filter((node) => FUNCTION_KINDS.has(node.kind) && this.accepts(node, count + this.receiverCount(node, owner), given) && this.acceptsTypes(node, typeCount));
+        const { evaluator } = this, countFor = (node) => count + this.receiverCount(node, owner);
+        const isFit = (node) => this.accepts(node, countFor(node), given) && this.acceptsTypes(node, typeCount) && this.isSeen(node, given);
+        const fit = nodes.filter((node) => FUNCTION_KINDS.has(node.kind) && isFit(node));
         if (!fit.length) return undefined;
         const { choosesByTypes, hasExactTypes, isConst, isVisible } = evaluator.facts(fit[0]).file.language;
         if (!choosesByTypes || (hasExactTypes ? !given : fit.length < 2)) return fit;
@@ -54,7 +56,11 @@ export class Overloads {
         if (hasExactTypes && most < (given.isSure ? FIT.SUBTYPE * count : 0)) return undefined;
         if (hasExactTypes && most <= FIT.UNKNOWN * count) return best;
         // In a library for several platforms, only one of them can have the overload with fewer parameters, if nothing tells what a file sees.
-        const size = (node) => evaluator.facts(node).params?.length ?? 0, isApart = hasExactTypes && !isVisible;
+        const isApart = hasExactTypes && !isVisible;
+        const size = (node) => {
+            const { params = [], arity } = evaluator.facts(node), isInList = arity?.[1] === null && countFor(node) !== params.length;
+            return isInList ? 1000 - params.length : params.length; // To make a list of the last arguments comes last.
+        };
         return best.filter((node) => !best.some((other) => size(other) < size(node) && (other.path === node.path || !isApart)));
     }
 
@@ -67,6 +73,12 @@ export class Overloads {
         });
         const most = Math.max(...fits);
         return members.filter((member, i) => fits[i] === most || (fits[i] > FIT.OTHER && FUNCTION_KINDS.has(member.kind)));
+    }
+
+    /** A private method is not for a call in another class. */
+    isSeen(node, given) {
+        const { index } = this.evaluator, { isPrivate, file } = this.evaluator.facts(node);
+        return !isPrivate || !given || given.file === file || index.parts(index.container(node)).some((part) => part?.path === given.file.path);
     }
 
     /** Whether a function takes these arguments. Its default values can be at another definition of it. */

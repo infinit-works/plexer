@@ -14,6 +14,7 @@
  *   { anyOf }                 one of several values
  *   { node, called }          a definition, and a function for what a call of the same name means if that is something else
  *
+ * An outside type that is written as a type has `isType`: a member of it is a type inside it, or of the package that it names.
  * Classes and outside types can carry `args`, their type arguments, and what is called can carry `given`, the arguments of the
  * call. A member of an outside value has `from`, that value, and `isResult` when it is known what a call of the member gives.
  * One that can be any of several functions with the same result has that as `result`. The value of a field has `isField`.
@@ -166,7 +167,7 @@ export class Evaluator {
             case "def": return this.sized(file, this.sharing(file, this.definition(file, a), b));
             case "name": return this.sized(file, this.sharing(file, this.index.free(this, file, a, b, c), b));
             case "global": return this.sized(file, this.index.global(this, file, a));
-            case "self": return this.with({ ...this.definition(file, a), isInstance: !b, isSelf: true }, this.conditions(this.index.node(`${file.path}#${a}`)));
+            case "self": return this.with({ ...this.definition(file, a), isInstance: !b, isSelf: true, isOfUsers: b === "users" }, this.conditions(this.index.node(`${file.path}#${a}`)));
             case "super": return { ...this.definition(file, a), isInstance: !b, skipsOwn: true };
             case "above": return each(a, (value) => value && { ...value, isInstance: true, skipsOwn: true });
             case "methods": {
@@ -203,6 +204,7 @@ export class Evaluator {
             case "first": return c ? this.firstType(a.map(of)) : this.firstOf(a.map(of), b);
             case "otherwise": return this.otherwise(of(a), () => of(b));
             case "classed": { const value = of(a), type = of(b); return value?.members ? { ...value, name: type?.name } : type; }
+            case "under": return each(a, (value) => (value?.node && this.outsideParents(value).some(({ name }) => name?.endsWith(b)) ? value : null));
             case "constant": { const type = of(b)?.node; return type?.kind === "enum" && this.termsOf(type, "fields", c).length ? { node: type } : of(a); }
             case "any": return this.anyOf(a.map(of));
             case "parameter": return this.each(of(a), (value) => guessed(this.parameter(value, b, c), value?.isGuess || value?.from?.isPassedOn));
@@ -586,6 +588,7 @@ export class Evaluator {
 
     /** The members of a list are not those of its elements. Only what an unknown member gives can be an element, or a list again. */
     definedOutside(of, name, file) {
+        if (of.isType && of.isInstance === false) return { ...of, name }; // `java.util.Map` is a `Map`.
         const held = { ...singled(this.instance(of)), called: undefined, isField: undefined, takes: undefined, isRead: undefined, typeCount: undefined };
         const { outsideMembers, outsideTypes, hasExactTypes } = file?.language ?? {}, known = own(outsideMembers, name)?.(held);
         const inside = of.isRead || !known ? this.memberOfArgs(held, name) : null, read = { isRead: true, isGetter: /^get\p{Lu}/u.test(name) };
@@ -605,6 +608,7 @@ export class Evaluator {
 
     /** The types from outside that a class builds on, as `List<User>` in `class Users : List<User>`. Those with type arguments say most. */
     outsideParents(type) {
+        if (type.isOfUsers && !type.isInstance) return [{ isOutside: true, name: type.node.name }]; // Those of the classes that take the mixin.
         const outside = (type.args ? null : this.outsides.get(type.node)) ?? this.lineage(type).filter((one) => one.isOutside).map((one) => this.instance(one)).sort((a, b) => Boolean(b.args) - Boolean(a.args));
         if (!type.args) this.outsides.set(type.node, outside);
         return outside;
@@ -613,7 +617,9 @@ export class Evaluator {
     /** The member of the one type argument that has it, for a value that can be of that type. */
     memberOfArgs({ args, isPassedOn, canBeElement }, name) {
         const typeOf = (arg) => { const held = this.instance(arg); return held?.param === undefined ? held : this.instance(held.bound); };
-        const memberOf = (type) => (type?.node && isClass(type.node) ? this.memberOfClass(type, name) : type?.members || type?.node?.kind === "file" ? this.member(type, name) : null);
+        const isScope = ({ path }) => Boolean(this.index.file(path).language.mixins); // `User.active.search("a")` in Rails
+        const ofClass = (type) => this.memberOfClass(type, name) ?? (isScope(type.node) && this.memberOfClass({ ...type, isInstance: false }, name));
+        const memberOf = (type) => (type?.node && isClass(type.node) ? ofClass(type) : type?.members || type?.node?.kind === "file" ? this.member(type, name) : null);
         const found = isPassedOn || canBeElement ? args.map((arg) => this.each(typeOf(arg), memberOf)).filter(Boolean) : [];
         return found.length === 1 ? guessed(found[0], true) : null;
     }
