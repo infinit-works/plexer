@@ -1,0 +1,38 @@
+-- paint/__init__.py --
+-- paint/colours.py --
+import typing as t
+
+class Red:
+    def shine(self): pass
+    def warm(self): pass
+class Blue:
+    def shine(self): pass
+class Green:
+    def shine(self): pass
+
+Colour = t.Union[Red, Blue]    # -> Blue, Red
+Named = t.Optional[t.Union[Red, Blue]]    # -> Blue, Red
+Warm = Red    # -> Red
+maker = Red if t.TYPE_CHECKING else Blue    # -> Blue, Red
+
+def first(one: Colour, other: "Colour", many: list[Named]) -> Colour:
+    one.shine()    # -> Blue.shine, Red.shine
+    other.shine()    # -> Blue.shine, Red.shine
+    many[0].shine()    # -> Blue.shine, Red.shine
+    maker().shine()    # -> Blue, Blue.shine, Red, Red.shine
+    return one
+
+def warm(one: Warm):    # -> Red
+    one.shine()    # -> Red.shine
+-- paint/mix.py --
+from paint import colours
+from paint.colours import Colour, Warm, maker
+
+def mix(one: Colour, other: colours.Colour, third: Warm, make=maker):    # -> Red
+    one.shine()    # -> Blue.shine, Red.shine
+    other.shine()    # -> Blue.shine, Red.shine
+    maker()    # -> Blue, Red
+
+now = Colour() or Warm()    # -> Blue, Red
+now.shine()    # -> Blue.shine, Red.shine
+now = 1

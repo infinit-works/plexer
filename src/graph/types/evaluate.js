@@ -53,8 +53,8 @@ const passedOn = (value) => (value.args ? { ...value, isPassedOn: true } : value
 /** An element of something from outside that may be there. What comes out of it is a guess too. */
 const guessed = (value, isGuess) => (isGuess && value && !value.isGuess ? { ...value, isGuess: true, isInferred: true } : value);
 
-/** A field or variable of the repository with a value from outside, such as `int width;`. It hides other things with that name. */
-const asField = (value) => (value?.isOutside ? { ...value, isField: true } : value);
+/** A field or variable of the repository with a value from outside, such as `int width;`, or with one of several. It hides other things with that name. */
+const asField = (value) => (value?.isOutside || value?.anyOf ? { ...value, isField: true } : value);
 
 /** The same with the pointers of another value too. What a pointer points to can be changed, also when the pointer can't. */
 function reshaped(value, { pointers, isConst, reference } = {}) {

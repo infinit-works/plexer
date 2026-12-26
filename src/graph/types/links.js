@@ -691,6 +691,7 @@ export function linkUses(records, resolution, options, { emit, guess }) {
             for (let i = 0; i < uses.length; i += 3) {
                 const [line, flags, term] = uses.slice(i, i + 3), value = evaluator.evaluate(file, term);
                 const args = flags >> ARGUMENTS_SHIFT, called = evaluator.each(value, (one) => (flags & USE.CALL && one?.called?.(one, args ? args - 1 : undefined)) || one);
+                if (value?.anyOf && value.isField && !(flags & (USE.CALL | USE.EXTENDS))) continue; // One of several that a variable holds.
                 for (const one of called?.anyOf ?? [called]) link(one, { path, source, flags, line, parents, file, term });
             }
         }

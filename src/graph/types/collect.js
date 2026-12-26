@@ -556,8 +556,11 @@ class Collector extends Terms {
         if (binding) {
             const isFunction = this.language.sharesNames && binding.isDefinition && !binding.isClass;
             const known = isFunction ? this.any(this.versions(name, binding.scope, position).map((suffix) => this.def(suffix, isType))) : this.bound(binding, isType);
+            if (binding.scope.kind !== "module") return known;
             // `try: import x` and then `x = None`.
-            return known === null && binding.scope.kind === "module" && this.imports.has(name) ? this.name(name, isType) : known;
+            if (known === null && this.imports.has(name)) return this.name(name, isType);
+            // `Pet = Union[Dog, Cat]` is read like from another file, as a variable: who names `Pet` names neither class.
+            return this.list[known]?.[0] === "any" && binding.suffix === undefined && binding.scope.names.get(name).length === 1 ? this.get(this.def(""), name) : known;
         }
         if (this.language.builtins.has(name)) return this.literal(name);
         const free = this.name(name, isType, scope.namespace === this.namespace ? undefined : scope.namespace), included = this.included(name, scope);
