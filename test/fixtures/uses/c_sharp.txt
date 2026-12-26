@@ -373,3 +373,36 @@ public class Startup
         static T Same(T other) => other;
     }
 }
+-- src/Anything.cs --
+namespace Shop.Anything;
+
+public static class Things
+{
+    public static T Also<T>(this T self, Action<T> action) { action(self); return self; }
+    public static bool In<T>(this T one, params T[] all) => all.Contains(one);
+    public static string ToJson(this object value) => "";
+    public static string ToString(this object value, string format, int width) => "";
+}
+
+public interface IShelf { void Put(int id); void Drop(); }
+public class ShelfBase { public void Put(int id) { } public void Put(string id) { } public virtual void Drop() { } }
+public class BookShelf : ShelfBase, IShelf { }    // -> IShelf, ShelfBase
+public class ToyShelf : ShelfBase, IShelf { public override void Drop() { } }    // -> IShelf, ShelfBase
+
+public class Volume
+{
+    public void Open() { }
+
+    public void Use(IShelf shelf, int count, List<Volume> all)    // -> IShelf, Volume
+    {
+        new Volume().Also(volume => volume.Open());    // -> Things.Also, Volume, Volume.Open
+        this.Also(volume => volume.Open()).Open();    // -> Things.Also, Volume.Open
+        count.In(1, 2);    // -> Things.In
+        all.ToJson().Trim();    // -> Things.ToJson
+        this.ToJson();    // -> Things.ToJson
+        all.ToString();
+        count.ToString("x");
+        shelf.Put(1);    // -> IShelf.Put, ShelfBase.Put
+        shelf.Drop();    // -> IShelf.Drop, ShelfBase.Drop, ToyShelf.Drop
+    }
+}

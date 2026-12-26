@@ -329,6 +329,9 @@ class Repository {
     /** The extensions of outside types that have a member with this name. */
     extensionsWith(evaluator, name) { return [...evaluator.withHome(name).keys()].map((node) => this.outsideExtensions.get(node)).filter(Boolean); }
 
+    /** The functions that are called on their first argument, as in C#. */
+    receiving() { return [...this.files.values()].flatMap(({ path, defs }) => Object.keys(defs).filter((suffix) => defs[suffix].takesReceiver).map((suffix) => this.node(`${path}#${suffix}`))); }
+
     /** Whether a function is written outside the type that it adds a member to. Its id can still look like that of a member. */
     isAddition(node) { return this.file(node.path).defs[node.id.slice(node.path.length + 1)]?.extends !== undefined; }
 

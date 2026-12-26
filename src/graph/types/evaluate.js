@@ -460,7 +460,7 @@ export class Evaluator {
         if (held.members) return own(held.members, name) === undefined ? null : this.evaluate(held.file, held.members[name]);
         if (held.space !== undefined) return this.index.fromSpace(this, held, name);
         if (held.package) return this.index.module(this, held.file, held.file.language.submodule(held.package, name));
-        if (held.isOutside) return this.memberOutside(held, name, file);
+        if (held.isOutside) return this.orForAll(this.memberOutside(held, name, file), held, name);
         if (held.names?.includes(name)) return this.at(held, held.names.indexOf(name));
         if (held.tuple && /^\d+$/.test(name)) return this.at(held, name);
         // In Java, the component of a record is `user` inside and `user()` outside.
@@ -476,8 +476,23 @@ export class Evaluator {
         if (held.isNullable) return own(file?.language.outsideMembers, name)?.(held) ?? OUTSIDE;
         const outside = this.outsideParents(held), all = added(), at = all.findIndex(Boolean);
         if (at >= 0) return this.memberOutside(outside[at], name, file);
-        if (all.includes(null)) return null;
-        return outside.length ? this.memberOutside(outside[0], name, file) : this.isOpen(held) ? null : OUTSIDE;
+        if (all.includes(null) || !outside.length) return this.orForAll(all.length || this.isOpen(held) ? null : OUTSIDE, held, name);
+        const member = this.memberOutside(outside[0], name, file);
+        return this.orForAll(member, held, name);
+    }
+
+    /** A member that is not in the repository, or for a call that fits it a function that adds one to every type: `Also<T>(this T value)`. */
+    orForAll(member, value, name) {
+        if (member?.node || member?.called) return member;
+        if (!this.forAll) {
+            const isForAll = (type) => (type?.param !== undefined ? !type.bound : type?.name === "object");
+            this.forAll = new Map(); // To find them can itself ask for a member.
+            for (const node of this.index.receiving()) if (isForAll(this.homeType(node))) pushMap(this.forAll, node.name, node);
+        }
+        const all = this.forAll.get(name);
+        if (!all) return member;
+        const added = this.with({ node: all[0], overloads: all }, this.typesOfReceiver(all[0], value));
+        return { ...member ?? OUTSIDE, called: ({ given }, count) => (count === undefined || this.accepting({ ...added, given }, count) ? added : null) };
     }
 
     memberOutside(held, name, file) {
