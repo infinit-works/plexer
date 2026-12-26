@@ -1,5 +1,5 @@
 /** Extracts the definitions, imports and uses of a file with the table of its language. */
-import { Definitions, collectTypes } from "../types/collect.js";
+import { Definitions, readUses } from "../types/collect.js";
 import { TYPE_LANGUAGES } from "../types/languages.js";
 import { contentHash, mintId } from "../../util/id.js";
 import { extractLeadingSummary, fileNode } from "./ast.js";
@@ -146,7 +146,7 @@ export function createDepthExtractor(specsByLang) {
                 ...(failure.error ? { warning: `${rel}: ${failure.error}` } : {}),
             };
         }
-        const definitions = new Definitions();
+        const definitions = new Definitions(rel);
         const importedSymbols = spec.collectImportedSymbols(root, lang, source);
         const nodes = [fileNode(rel, source, opts?.bodyHash)];
         const rawEdges = [];
@@ -170,7 +170,7 @@ export function createDepthExtractor(specsByLang) {
                 }
             }
         }
-        rawEdges.push({ source: rel, relation: "uses", file: rel, lang, types: collectTypes(root, TYPE_LANGUAGES[lang], definitions, importedSymbols) });
-        return { nodes, rawEdges };
+        const { edge, ...rest } = readUses(root, lang, TYPE_LANGUAGES[lang], definitions, importedSymbols);
+        return { nodes, rawEdges: [...rawEdges, edge], ...rest };
     };
 }

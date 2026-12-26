@@ -142,7 +142,7 @@ class Repository {
             for (const [suffix, { alias }] of file.language.extension ? Object.entries(file.defs) : []) {
                 const node = this.node(`${file.path}#${suffix}`);
                 if (node?.kind !== file.language.extension || alias === undefined || (file.terms[alias][0] === "get") !== isInside) continue;
-                const type = evaluator.unaliased(evaluator.valueOf(file, alias));
+                const type = evaluator.unaliased(evaluator.evaluate(file, alias));
                 if (type?.node) this.join(type.node, node);
                 else if (type?.name) {
                     const addition = { node, type: type.name, args: type.args };
@@ -373,7 +373,7 @@ class Repository {
     readImplementations(evaluator) {
         const found = [];
         for (const file of this.files.values()) {
-            for (const [type, parent] of file.parents ?? []) found.push([evaluator.valueOf(file, type)?.node, evaluator.valueOf(file, parent)]);
+            for (const [type, parent] of file.parents ?? []) found.push([evaluator.evaluate(file, type)?.node, evaluator.evaluate(file, parent)]);
         }
         for (const [node, parent] of found) if (node && parent) this.parentsOf.set(node, [...this.implemented(node), parent]);
     }
@@ -432,7 +432,7 @@ class Repository {
     sharedMacros(evaluator) {
         if (!this.macros) {
             const isMacro = (node) => node.signature?.startsWith("macro_rules!");
-            const shared = [...this.files.values()].flatMap((file) => (file.shared ?? []).map((term) => evaluator.unaliased(evaluator.valueOf(file, term))?.node));
+            const shared = [...this.files.values()].flatMap((file) => (file.shared ?? []).map((term) => evaluator.unaliased(evaluator.evaluate(file, term))?.node));
             this.macros = new Set(shared.flatMap((node) => (node?.kind === "file" ? this.nodes(node.path).filter(isMacro) : node ?? [])));
         }
         return this.macros;
@@ -644,7 +644,7 @@ export function linkUses(records, resolution, options, { emit, guess }) {
             if (!isCall || !value.receiver || !reachesOverrides(value.receiver) || (evaluator.isStatic(node) && !value.receiver.isSelf)) return;
             for (const { id } of subtypes.overrides(value, targets, count, path)) emit(source, id, "calls", "interface_dispatch", isType, line);
         } else if (isCall && flags & USE.MEMBER) {
-            const [op, of, name] = calledTerm(file, term), receiver = op === "get" ? evaluator.valueOf(file, of) : null;
+            const [op, of, name] = calledTerm(file, term), receiver = op === "get" ? evaluator.evaluate(file, of) : null;
             // A method that no class of the repository above this one has can still be one of a subclass.
             if (evaluator.isOpen(receiver) && (!value || reachesOverrides(receiver))) {
                 for (const { id } of subtypes.overrides({ node: { name }, receiver }, [], count, path)) emit(source, id, "calls", "interface_dispatch", isType, line);
@@ -658,7 +658,7 @@ export function linkUses(records, resolution, options, { emit, guess }) {
         for (const [suffix, uses] of Object.entries(file.uses)) {
             const source = suffix ? `${path}#${suffix}` : path, parents = new Set();
             for (let i = 0; i < uses.length; i += 3) {
-                const [line, flags, term] = uses.slice(i, i + 3), value = evaluator.valueOf(file, term);
+                const [line, flags, term] = uses.slice(i, i + 3), value = evaluator.evaluate(file, term);
                 const args = flags >> ARGUMENTS_SHIFT, called = evaluator.each(value, (one) => (flags & USE.CALL && one?.called?.(one, args ? args - 1 : undefined)) || one);
                 for (const one of called?.anyOf ?? [called]) link(one, { path, source, flags, line, parents, file, term });
             }

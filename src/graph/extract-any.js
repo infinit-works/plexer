@@ -33,20 +33,24 @@ export function extractAnyFile(path, source, { hash, isLuau } = {}) {
     return null;
 }
 
+/** Starts the hash of a file that did not go well, as after a timeout on a busy machine. The next build tries it once more. */
+export const AGAIN = "again:";
+
 /**
  * Reads and extracts a file for the index. `isShared` says that another checkout already did it. A file that can't be read or
- * parsed has an `error` instead of definitions, and one that is not text has neither.
+ * parsed has an `error` instead of definitions, and one that is not text has neither. `before` is the hash of the last build.
  */
-export function extractFromDisk({ rel, abs, size, mtimeMs, isLuau }, { readStamp, countWords }) {
+export function extractFromDisk({ rel, abs, size, mtimeMs, isLuau, before }, { readStamp, countWords }) {
     const result = { rel, size, mtimeMs, hash: "", nodes: [], rawEdges: [] };
     let source;
     try { source = readSourceFileUncached(abs); }
     catch (error) { return { ...result, error: `${rel}: ${error.message}` }; }
     if (source === null) return { ...result, hash: `skip:${size}:${mtimeMs}` };
     result.hash = contentHash(source);
+    const failed = AGAIN + result.hash === before ? result.hash : AGAIN + result.hash;
     try {
         const shared = readStamp ? readAstCasEntry({ stamp: readStamp, relPath: rel, hash: result.hash, isLuau }) : null;
         const { nodes, rawEdges, warning } = shared ?? extractAnyFile(rel, source, { hash: result.hash, isLuau }) ?? result;
-        return { ...result, nodes, rawEdges, isShared: Boolean(shared), ...(warning ? { warning } : {}), ...(countWords ? { words: wordsOfFile(nodes, source) } : {}) };
-    } catch (error) { return { ...result, error: `${rel}: parse failed — ${error.message}` }; }
+        return { ...result, nodes, rawEdges, isShared: Boolean(shared), ...(warning ? { warning, hash: failed } : {}), ...(countWords ? { words: wordsOfFile(nodes, source) } : {}) };
+    } catch (error) { return { ...result, hash: failed, error: `${rel}: parse failed — ${error.message}` }; }
 }

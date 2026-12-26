@@ -120,6 +120,9 @@ export const SKIP_DIRS = new Set([
     ".next", ".nuxt", ".svelte-kit", ".astro", ".cache", ".parcel-cache", ".turbo", ".gradle",
     ".terraform", ".dart_tool", ".zig-cache", "zig-out", ".stack-work", ".cabal-newstyle", ".graph", ".plexer",
 ]);
+/** Tools write their output into these folders beside the manifest of a project. Elsewhere they are often packages, such as `go/build`. */
+const OUTPUT_DIRS = new Set(["build", "out", "target", "coverage"]);
+const MANIFESTS_WITH_OUTPUT = ["package.json", "Cargo.toml", "pom.xml", "build.gradle", "build.gradle.kts", "setup.py", "pyproject.toml", "pubspec.yaml", "foundry.toml"];
 const MAX_FILE_BYTES = 1_000_000;
 /** Source code can be larger. Each megabyte takes about a second. */
 const MAX_SOURCE_BYTES = 5_000_000;
@@ -249,37 +252,45 @@ function findMatchingIncludePrefix(rel, norm) {
     return null;
 }
 
-function shouldSkipDirSegment(name, bareNames, parentRoot = null) {
+/** Whether a folder such as `build` is one of the source code. The root of a repository counts as a project. */
+const isPackage = (root, rel) => {
+    const at = rel.lastIndexOf("/");
+    return OUTPUT_DIRS.has(rel.slice(at + 1)) && at > 0 && !MANIFESTS_WITH_OUTPUT.some((name) => existsSync(join(root, rel.slice(0, at), name)));
+};
+
+/** `rel` is the path of the folder in `root`. */
+function shouldSkipDirSegment(rel, bareNames, root) {
+    const name = rel.slice(rel.lastIndexOf("/") + 1), [top] = rel.split("/", 1);
     if (VCS_DIRS.has(name) || SENSITIVE_DIR_SEGMENTS.has(String(name).toLowerCase())) return true;
     if (bareNames?.has(name)) return false;
-    if (CI_CONFIG_ROOTS.has(parentRoot)) return CI_SKIP_DIRS.has(name);
-    return SKIP_DIRS.has(name);
+    if (CI_CONFIG_ROOTS.has(top)) return CI_SKIP_DIRS.has(name);
+    return SKIP_DIRS.has(name) && !isPackage(root, rel);
 }
 
-function isSkippedAfterIncludePrefix(rel, matched, norm, isDir) {
-    if (rel === matched) return false;
-    const parentRoot = matched.split("/").find(Boolean);
-    const dirs = rel.slice(matched.length + 1).split("/").filter(Boolean);
-    if (!isDir) dirs.pop();
-    return dirs.some((seg, i) => shouldSkipDirSegment(seg, norm.bareNames, parentRoot ?? (i ? dirs[0] : null)));
+/** Whether one of the folders of a path is skipped, starting after its first `known` characters. */
+function crossesSkippedDir(root, rel, known, norm, isDir) {
+    for (let end = known; end < rel.length;) {
+        const next = rel.indexOf("/", end + 1);
+        if (next < 0 && !isDir) return false;
+        end = next < 0 ? rel.length : next;
+        if (shouldSkipDirSegment(rel.slice(0, end), norm.bareNames, root)) return true;
+    }
+    return false;
 }
 
-export function dirVisitMode(relDirPosix, dirName, includes, parentMode = "include") {
+export function dirVisitMode(root, relDirPosix, dirName, includes, parentMode = "include") {
     const norm = normalizeWalkIncludes(includes);
     const cleanRel = toPosixPath(relDirPosix || "").replace(/^\.\//, "").replace(/\/+$/, "");
     if (VCS_DIRS.has(dirName) || SENSITIVE_DIR_SEGMENTS.has(String(dirName).toLowerCase()) || (cleanRel && isPlexerInternalPath(cleanRel))) return "skip";
     const matched = cleanRel ? findMatchingIncludePrefix(cleanRel, norm) : null;
-    if (matched) return isSkippedAfterIncludePrefix(cleanRel, matched, norm, true) ? "skip" : "include";
+    if (matched) return crossesSkippedDir(root, cleanRel, matched.length, norm, true) ? "skip" : "include";
     if (cleanRel && norm.ancestorDirs.has(cleanRel)) return "traverse";
     if (parentMode === "traverse") return "skip";
-    const relSegs = cleanRel ? cleanRel.split("/").filter(Boolean) : [];
-    return shouldSkipDirSegment(dirName, norm.bareNames, relSegs.length > 1 ? relSegs[0] : null) ? "skip" : "include";
+    return shouldSkipDirSegment(cleanRel, norm.bareNames, root) ? "skip" : "include";
 }
 
-export function shouldSkipDir(name, includes, relPath = null) {
-    const norm = normalizeWalkIncludes(includes);
-    return relPath ? dirVisitMode(relPath, name, norm) === "skip" : shouldSkipDirSegment(name, norm.bareNames);
-}
+/** Whether the folder at the path `rel` of a repository is skipped, or one that it is in. */
+export const shouldSkipDir = (root, rel, includes) => crossesSkippedDir(root, rel, 0, normalizeWalkIncludes(includes), true);
 
 function canonicalWalkRoot(dir) {
     const abs = resolve(dir);
@@ -333,7 +344,7 @@ export function isIndexableFile(abs, leftOut) {
     return true;
 }
 
-function skippedPath(path, includes, isDir = false) {
+function skippedPath(root, path, includes, isDir = false) {
     const posix = toPosixPath(path).replace(/^\.\//, "");
     if (!posix) return false;
     if (isMinifiedBundle(posix) || isPlexerInternalPath(posix)) return true;
@@ -343,9 +354,9 @@ function skippedPath(path, includes, isDir = false) {
     if ((!isDir && (isSensitivePath(posix) || OS_JUNK_FILES.has(lastSeg))) || dirSegs.some((s) => VCS_DIRS.has(s) || SENSITIVE_DIR_SEGMENTS.has(s.toLowerCase()))) return true;
     if (!isDir && norm.exactFiles.has(posix)) return false;
     const matched = findMatchingIncludePrefix(posix, norm);
-    if (matched) return isSkippedAfterIncludePrefix(posix, matched, norm, isDir);
+    if (matched) return crossesSkippedDir(root, posix, matched.length, norm, isDir);
     if (isDir && norm.ancestorDirs.has(posix)) return false;
-    return dirSegs.some((seg, i) => shouldSkipDirSegment(seg, norm.bareNames, i ? dirSegs[0] : null));
+    return crossesSkippedDir(root, posix, 0, norm, isDir);
 }
 
 function gitVisibleFiles(dir, includes, opts = {}, traversal) {
@@ -356,7 +367,7 @@ function gitVisibleFiles(dir, includes, opts = {}, traversal) {
         if (stdout === null) return null;
         const out = [];
         for (const rel of stdout.split("\0")) {
-            if (!rel || skippedPath(rel, norm, false)) continue;
+            if (!rel || skippedPath(root, rel, norm, false)) continue;
             const abs = resolve(root, rel);
             if (isIndexableFile(abs, opts.leftOut)) out.push(abs);
         }
@@ -383,7 +394,7 @@ function gitVisibleFiles(dir, includes, opts = {}, traversal) {
     for (const [rel, ent] of entries) {
         const abs = resolve(root, rel);
         const relFromTop = relative(state.topRoot, abs);
-        if (skippedPath(relFromTop, norm, Boolean(ent.gitlink || ent.nested))) continue;
+        if (skippedPath(state.topRoot, relFromTop, norm, Boolean(ent.gitlink || ent.nested))) continue;
         if ((ent.gitlink && opts.followSubmodules === true) || (ent.nested && opts.followNestedRepos === true)) {
             if (!existsSync(join(abs, ".git"))) continue;
             const child = gitVisibleFiles(abs, norm, opts, state) ?? walkFilesystem(abs, norm, state.topRoot, toPosixPath(relFromTop), "include", null, opts);
@@ -404,7 +415,7 @@ function walkFilesystem(dir, includes, rootDir = dir, relDir = "", parentMode = 
         const full = join(dir, ent.name);
         const childRel = relDir ? `${relDir}/${ent.name}` : ent.name;
         if (ent.isDirectory()) {
-            const mode = dirVisitMode(childRel, ent.name, norm, parentMode);
+            const mode = dirVisitMode(rootDir, childRel, ent.name, norm, parentMode);
             if (mode === "skip") continue;
             const exp = mode === "traverse" || norm.bareNames.has(ent.name) || Boolean(findMatchingIncludePrefix(childRel, norm));
             if (!exp && matcher.isIgnored(childRel, true)) continue;

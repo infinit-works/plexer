@@ -94,6 +94,8 @@ export const ARGUMENTS_SHIFT = 8;
 const UNKNOWN = () => null;
 /** A field that gets very many different values, as the one for all results in a generated parser, can hold anything. */
 const MAX_VALUES = 24;
+/** One in so many levels of a deep tree is worked out before the levels above it. */
+const DEEP = 200;
 
 /** Keeps the first value of a key. A name in the code can be that of an inherited property, such as `constructor`. */
 function keep(object, key, value) { if (!Object.hasOwn(object, key)) object[key] = value; }
@@ -387,9 +389,21 @@ class Collector extends Terms {
         }
     }
 
-    visit(node, scope, source, isType) {
+    /** Visits all nodes in the order of the text. A sum of a thousand strings is a deeper tree than the stack of JavaScript allows. */
+    walk(root, module) {
+        const next = [{ node: root, scope: module, source: "", isType: false, depth: 1 }], deep = [];
+        while (next.length) {
+            const one = next.pop();
+            if (one.depth % DEEP === 0) deep.push(one.node);
+            this.visit(one, next);
+        }
+        for (const node of deep.reverse()) this.of(node); // From the inside, so that `of` never has to go far.
+    }
+
+    /** Notes what a node says, and adds what is in it to the nodes that come next. */
+    visit({ node, scope, source, isType, depth }, next) {
         const { language } = this, { type } = node;
-        node.scope = scope;
+        node.scope = scope = this.spaceOf(node, scope);
         if (language.skip?.has(type)) {
             this.declare.scope = scope;
             this.ask(language.declare[type], node, this.declare);
@@ -419,7 +433,7 @@ class Collector extends Terms {
         const access = this.accessOf(node), name = access ? access.name : language.names.has(type) && !language.builtins.has(node.text) ? node : null;
         if (name && !this.declared.has(name)) this.pending.push({ node, name, source, isType });
         const children = language.readsComments ? node.children.filter((child) => child.isNamed || child.type === "comment") : node.namedChildren;
-        for (const child of children) if (!access || child !== name) this.visit(child, this.spaceOf(child, scope), source, isType);
+        for (const child of children.toReversed()) if (!access || child !== name) next.push({ node: child, scope, source, isType, depth: depth + 1 });
     }
 
     /** The scope of the namespace that a node is in by the braces. */
@@ -780,32 +794,42 @@ class Collector extends Terms {
  * name.
  */
 export class Definitions {
-    constructor() {
+    constructor(path) {
+        this.path = path;
         this.byDeclaration = new Map();
         this.byName = new Map();
         this.suffixes = new Set();
     }
 
     add(id, node, name) {
-        const suffix = id.slice(id.indexOf("#") + 1);
+        const suffix = id.slice(this.path.length + 1);
         this.suffixes.add(suffix);
         if (!this.byDeclaration.has(node)) this.byDeclaration.set(node, suffix);
         if (name) this.byName.set(name, suffix);
     }
 }
 
-export function collectTypes(root, language, definitions, imports) {
-    const collector = new Collector(language, definitions, imports);
+/** The types and uses of a file, as an edge of its result. When they can't be read, other files still find its definitions. */
+export function readUses(root, lang, language, definitions, imports) {
+    const collector = new Collector(language, definitions, imports), { path } = definitions, failed = { terms: [], defs: {}, uses: {} };
+    let types, warning;
+    try { types = collectTypes(root, collector); }
+    catch (error) { [types, warning] = [failed, `${path}: indexed without its uses — ${error.message}`]; }
+    const spaces = language.visibleSpaces ? { namespace: collector.namespace, namespaces: collector.namespaces() } : {};
+    return { edge: { source: path, relation: "uses", file: path, lang, types: { ...spaces, ...types, imports: Object.fromEntries(imports) } }, ...(warning ? { warning } : {}) };
+}
+
+function collectTypes(root, collector) {
+    const { language } = collector;
     collector.hasErrors = root.hasError;
     collector.hidden = language.hidden?.(root.tree.source) ?? [];
     collector.ranges = root.hasError ? language.namespacesIn?.(root.tree.source) : null;
-    collector.visit(root, Object.assign(collector.open("module", null, ""), { node: root }), "", false);
+    collector.walk(root, Object.assign(collector.open("module", null, ""), { node: root }));
     const parents = collector.implemented(), defs = collector.facts(), uses = collector.uses(), methods = collector.methodsByGeneric();
     for (const [, parent, line, relation] of parents) if (relation) (uses[""] ??= []).unshift(line, relation, parent);
     const [stars, globalStars, shared] = [collector.stars, collector.globalStars, collector.shared].map((values) => values.map((value) => collector.ask(value, collector)).filter((term) => term != null));
     return {
-        ...(language.visibleSpaces ? { namespace: collector.namespace, namespaces: collector.namespaces() } : {}),
-        terms: collector.list, defs, imports: Object.fromEntries(imports), uses,
+        terms: collector.list, defs, uses,
         ...(parents.length ? { parents: parents.map(([type, parent]) => [type, parent]) } : {}), ...(stars.length ? { stars } : {}), ...(globalStars.length ? { globalStars } : {}), ...(shared.length ? { shared } : {}),
         ...(collector.implementing.length ? { methods } : {}), ...(Object.keys(collector.names).length ? { names: collector.names } : {}),
         ...(collector.includes.size ? { includes: [...collector.includes] } : {}),
