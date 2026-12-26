@@ -13,7 +13,7 @@ const SHOP = { 'src/price.js': PRICE, 'src/buyer.js': BUYER };
 const CLI = 'export function main(argv) {\n    return argv.includes("--strict-audit");\n}\n';
 const CHECKER = { 'scripts/check.js': CLI, 'README.md': '# Checker\n\nRun `node scripts/check.js --strict-audit` first.\n' };
 
-const BROKEN = '⚠ contract break: cost (removed export) -> src/buyer.js:L4';
+const BROKEN = '⚠ contract break: cost is gone -> src/buyer.js:L1, src/buyer.js:L4';
 const RENAME = "sed -i 's/function cost/function total/'";
 const RENAME_BACK = "sed -i 's/function total/function cost/'";
 
@@ -195,9 +195,9 @@ describe('a break that was reverted and made again', () => {
 
 test('a second new parameter is reported in the same prompt', async (t) => {
     const repo = await makeRepo(t, SHOP, { commit: true });
-    assert.match(repo.sed('src/price.js', 'cost(base)', 'cost(base, rate)'), /cost \(needs 2 args, got 1\)/);
+    assert.match(repo.sed('src/price.js', 'cost(base)', 'cost(base, rate)'), /cost needs `rate`/);
     repo.edit('src/buyer.js', 'cost(cart.total)', 'cost(cart.total, 2)');
-    assert.match(repo.sed('src/price.js', 'cost(base, rate)', 'cost(base, rate, cur)'), /cost \(needs 3 args, got 2\)/);
+    assert.match(repo.sed('src/price.js', 'cost(base, rate)', 'cost(base, rate, cur)'), /cost needs `cur`/);
 });
 
 describe('several edits of one signature in a turn', () => {
@@ -234,13 +234,10 @@ describe('several edits of one signature in a turn', () => {
 describe('what the messages say', () => {
     const issues = (repo) => stopReason(repo).split('\n').slice(1);
 
-    test('the end-of-turn message has one plain line for each caller', async (t) => {
+    test('the end-of-turn message has one plain line for each place', async (t) => {
         const repo = await makeRepo(t, { ...SHOP, 'src/cart.js': BUYER });
         repo.edit('src/price.js', 'function cost', 'function total');
-        assert.deepEqual(issues(repo).sort(), [
-            'src/buyer.js:L1 still uses cost (changed in src/price.js)',
-            'src/cart.js:L1 still uses cost (changed in src/price.js)',
-        ]);
+        assert.deepEqual(issues(repo).sort(), ['src/buyer.js:L1', 'src/buyer.js:L4', 'src/cart.js:L1', 'src/cart.js:L4'].map((place) => `${place} cost is gone (changed in src/price.js)`));
     });
 
     test('a caller that is also a linked file is listed once', async (t) => {
@@ -249,12 +246,12 @@ describe('what the messages say', () => {
             'scripts/buy.js': 'import { cost } from "./check.js";\nconsole.log(cost(2));\nconst lazy = () => import("./check.js");\n',
         });
         repo.edit('scripts/check.js', 'cost(base)', 'cost(base, rate)');
-        assert.deepEqual(issues(repo), ['scripts/buy.js:L2 calls cost with 1 of 2 required args (changed in scripts/check.js)']);
+        assert.deepEqual(issues(repo), ['scripts/buy.js:L2 cost needs `rate` (changed in scripts/check.js)']);
     });
 
     test('a caller named in a break is not listed again below it', async (t) => {
         const repo = await makeRepo(t, SHOP);
-        assert.equal(repo.edit('src/price.js', 'export function cost(base)', 'export function cost(base, rate)'), '⚠ contract break: cost (needs 2 args, got 1) -> src/buyer.js:L4');
+        assert.equal(repo.edit('src/price.js', 'export function cost(base)', 'export function cost(base, rate)'), '⚠ contract break: cost needs `rate` -> src/buyer.js:L4');
     });
 
     test('a caller that is not named in a break is still listed', async (t) => {
@@ -268,19 +265,19 @@ describe('what the messages say', () => {
     test('a missing argument is named at the end', async (t) => {
         const repo = await makeRepo(t, SHOP);
         repo.edit('src/price.js', 'cost(base)', 'cost(base, rate)');
-        assert.deepEqual(issues(repo), ['src/buyer.js:L4 calls cost with 1 of 2 required args (changed in src/price.js)']);
+        assert.deepEqual(issues(repo), ['src/buyer.js:L4 cost needs `rate` (changed in src/price.js)']);
     });
 
     test('a caller whose break did not fit is still listed below', async (t) => {
         const names = ['aaa', 'bbb', 'ccc'];
         const code = names.map((name) => `export function ${name}(x) {\n    return x;\n}\n`).join('');
         const repo = await makeRepo(t, { 'src/price.js': code, ...Object.fromEntries(names.map((name) => [
-            `src/${name}.js`, `import { ${name} } from "./price.js";\nexport const run = () => ${name}(1);\n`,
+            `src/${name.repeat(40)}.js`, `import { ${name} } from "./price.js";\nexport const run = () => ${name}(1);\n`,
         ])) });
         const note = repo.edit('src/price.js', code, code.replaceAll('(x)', '(x, y)'));
-        assert.match(note, /contract break: bbb .*src\/bbb\.js:L2/);
-        assert.match(note, /calls ← .*src\/ccc\.js:L2/);
-        assert.doesNotMatch(note, /← .*src\/bbb\.js/);
+        assert.match(note, /contract break: bbb .*src\/(bbb)+\.js:L2/);
+        assert.match(note, /calls ← .*src\/(ccc)+\.js:L2/);
+        assert.doesNotMatch(note, /← .*src\/(bbb)+\.js/);
     });
 
     test('another call in a file named in a break is still listed', async (t) => {
@@ -303,7 +300,7 @@ describe('what the messages say', () => {
             ])) });
             repo.edit('src/price.js', code, code.replaceAll('(x)', '(x, y)'));
             const lines = issues(repo), more = cut ? Number(/^(\d+) more$/.exec(lines.pop())?.[1]) : 0;
-            assert.ok(lines.every((line) => line.endsWith(' of 2 required args (changed in src/price.js)')));
+            assert.ok(lines.every((line) => line.endsWith(' needs `y` (changed in src/price.js)')));
             assert.equal(lines.length + more, names.length * 3);
         });
     }

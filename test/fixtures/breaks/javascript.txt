@@ -1,0 +1,108 @@
+-- plugin.js --
+export default function run(entry, options = {}) {
+    return entry;
+}
+export function tax(amount, options = {}) {
+    return amount;
+}
+export function round(amount) {
+    return amount;
+}
+-- loader.js --
+export async function load(entry) {
+    const plugin = await import("./plugin.js");
+    const start = plugin.default;
+    return start(entry, { currency: "EUR" });
+}
+-- plugins/tax.js --
+export default function start(entry) {
+    return entry;
+}
+export function stop(entry) {
+    return entry;
+}
+-- plugins.js --
+import { readdirSync } from "node:fs";
+export async function startAll(entry) {
+    for (const name of readdirSync(new URL("./plugins", import.meta.url))) {
+        const plugin = await import(new URL(`./plugins/${name}`, import.meta.url).href);
+        plugin.default(entry);
+    }
+}
+-- lazy.js --
+let tax;
+export async function stopTax(entry) {
+    tax ??= await import("./plugins/tax.js");
+    return tax.stop(entry);
+}
+-- key.js --
+import * as tax from "./plugins/tax.js";
+tax["stop"](1);
+-- Shop.vue --
+<script>
+import * as plugin from "./plugin.js";
+const round = plugin.round;
+round(1);
+</script>
+-- shop.js --
+import run, { tax, round } from "./plugin.js";
+run(1, { currency: "EUR" });
+tax(1);
+tax(1, { rate: 2 });
+round(1);
+-- shop.test.js --
+import assert from "node:assert";
+import { round, tax } from "./plugin.js";
+assert.throws(() => round(1), TypeError);
+assert.throws(() => tax(1));
+test("no amount", () => { expect(() => round(1)).toThrow("Amount"); });
+== plugin.js: a key that the function throws without
+-     return entry;
++     if (!options.rate) throw new Error("Rate");
++     return entry;
+breaks loader.js:4 run needs `rate` in its argument, shop.js:2 run needs `rate` in its argument
+== plugin.js: a list of checks
+- export function tax(amount, options = {}) {
++ export function tax(amount, options = {}) {
++     if (!options || !options?.rate) throw new Error("Rate");
+breaks shop.js:3 tax needs `options`
+== plugin.js: a key taken from the parameter at once
+- export function tax(amount, options = {}) {
++ export function tax(amount, { rate } = {}) {
++     if (!rate) throw new Error("Rate");
+breaks shop.js:3 tax needs `{ rate }`
+== plugin.js: one of two keys
+- export function tax(amount, options = {}) {
++ export function tax(amount, options = {}) {
++     if (!options.rate && !options.region) throw new Error("Rate");
+breaks nothing
+== plugin.js: a check of an option that is there
+- export function tax(amount, options = {}) {
++ export function tax(amount, options = {}) {
++     if (options.mode && options.mode !== "fast") throw new Error("Mode");
+breaks nothing
+== plugin.js: a default that has the key
+- export function tax(amount, options = {}) {
++ export function tax(amount, options = { rate: 1 }) {
++     if (!options.rate) throw new Error("Rate");
+breaks nothing
+== plugin.js: a new argument, where a test expects an error
+- export function round(amount) {
+-     return amount;
++ export function round(amount, digits) {
++     return amount.toFixed(digits.count);
+breaks shop.js:5 round needs `digits`
+== plugin.js: no default export
+- export default function run(entry, options = {}) {
++ export function run(entry, options = {}) {
+breaks loader.js:3 run is gone, shop.js:1 default is gone
+== plugins/tax.js: a parameter of what a folder of plugins exports by default
+- export default function start(entry) {
+-     return entry;
++ export default function start(entry, log) {
++     return `${entry} ${log}`;
+breaks plugins.js:5 start needs `log`
+== plugins/tax.js: a name that a variable loaded once has, or that is used as text
+- export function stop(entry) {
++ export function end(entry) {
+breaks key.js:2 stop is gone, lazy.js:4 stop is gone

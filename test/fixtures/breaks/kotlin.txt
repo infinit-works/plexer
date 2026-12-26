@@ -36,11 +36,11 @@ fun run() {
 == shop/Store.kt: rename a method
 -     fun save(id: String, text: String) {}
 +     fun write(id: String, text: String) {}
-breaks app/Main.kt:15 save is gone
+breaks app/Main.kt:15 Store.save is gone
 == shop/Store.kt: make a method private
 -     fun save(id: String, text: String) {}
 +     private fun save(id: String, text: String) {}
-breaks app/Main.kt:15 save is hidden
+breaks app/Main.kt:15 Store.save is private now
 == shop/Store.kt: rename a function
 - fun copy(from: String, to: String) {}
 + fun clone(from: String, to: String) {}
@@ -48,7 +48,7 @@ breaks app/Main.kt:16 copy is gone
 == shop/Store.kt: another parameter
 - fun copy(from: String, to: String) {}
 + fun copy(from: String, to: String, size: Int) {}
-breaks app/Main.kt:16 needs 3 arguments, not 2
+breaks app/Main.kt:16 copy needs 3 arguments, not 2
 == shop/Store.kt: another optional parameter
 - fun copy(from: String, to: String) {}
 + fun copy(from: String, to: String, size: Int = 0) {}
@@ -57,7 +57,7 @@ breaks nothing
 -     fun close()
 +     fun close()
 +     fun open()
-breaks app/Main.kt:8 `Other` lacks `open`
+breaks app/Main.kt:8 Other lacks `open`
 == shop/Store.kt: an interface has more with code
 -     fun close()
 +     fun close()
@@ -65,4 +65,4 @@ breaks app/Main.kt:8 `Other` lacks `open`
 breaks nothing
 == shop/Store.kt: a field goes
 -     var size = 0
-breaks app/Main.kt:17 size is gone
+breaks app/Main.kt:17 Store.size is gone

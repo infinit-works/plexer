@@ -1,24 +1,34 @@
 /** The part of the index that says who uses a file and what these users build on, to link them again after an edit. */
 import { statSync } from "node:fs";
-import { join } from "node:path";
+import { join, posix } from "node:path";
 import { extractAnyFile, syntaxTree } from "../graph/extract-any.js";
 import { readExtraction, readKnownFiles, readResolveOptions } from "../graph/extract-cache.js";
+import { reachable } from "../graph/languages.js";
+import { resolveImportTargetForFile } from "../graph/resolve/imports.js";
 import { buildResolutionIndex } from "../graph/resolve/index.js";
 import { resolveLuauEdges } from "../graph/luau/resolve-edges.js";
 import { Linker } from "../graph/types/links.js";
 import { openSqliteStore, prepareStmt } from "../storage/sqlite-store.js";
+import { tryFsCall } from "../util/fs.js";
 import { contentHash } from "../util/id.js";
 import { contextDirFor, pushMap } from "../util/paths.js";
 import { readSourceFileUncached } from "../util/read-cache.js";
+import { escapeRegExp } from "../util/spans.js";
+import { withKnownLoads } from "./written-paths.js";
 
 /** Past this many files, what a user builds on is taken for something from outside. Nothing is certain about that. */
 const MAX_FILES = 250;
 const MAX_USERS = 150;
+/** `import(url)` or `import_module(f"plugins.{name}")`: a load whose argument is not only a string. */
+const COMPUTED_LOAD = /\b(?:import|require|import_module)\s*\(\s*(?!(["'])[^"'\n]*\1\s*[,)])/;
 
 export const fileOf = (id) => id.split("#", 1)[0];
 /** The name of a definition in its file, the same for all overloads. */
 export const suffixOf = (id) => id.slice(id.indexOf("#") + 1).replace(/~\d+$/, "");
 export const lastName = (id) => suffixOf(id).split(".").at(-1);
+
+/** `src/store.rs` and `src/store/mod.rs` hold the module of the files in `src/store`. */
+export const moduleOf = (path) => path.replace(/(?:(?:^|(?<=\/))(?:lib|main|mod)|(?<=\w))\.rs$/, "").replace(/\/?$/, "/");
 
 /** The syntax trees of files as they were extracted. */
 const TREES = new WeakMap();
@@ -28,8 +38,17 @@ function linksOf(store, path, from, to) {
     return prepareStmt(store, `SELECT DISTINCT ${from} AS own, ${to} AS other FROM graph_edges WHERE ${from} = ?1 OR (${from} >= ?1 || '#' AND ${from} < ?1 || '$')`).all(path);
 }
 
+/** Tells for a text whether one of these names is in it. */
+function inText(names) {
+    const last = [...new Set([...names].map(lastName).filter(Boolean))], pattern = new RegExp(`(?<!\\w)(?:${last.map(escapeRegExp).join("|")})(?!\\w)`);
+    return (text) => last.length > 0 && pattern.test(text);
+}
+
+/** The files that read or load something from a folder by a path that they put together. */
+const usersOfFolder = (store, folder) => prepareStmt(store, "SELECT DISTINCT source FROM graph_edges WHERE target IN (?1, ?1 || '/') AND relation IN ('asset_link', 'dynamic_load')").all(folder).map(({ source }) => fileOf(source));
+
 export class Project {
-    constructor(files, options, { texts = new Map(), store = null, known = null } = {}) { Object.assign(this, { files, options, texts, store, known, users: [] }); }
+    constructor(files, options, { texts = new Map(), store = null, known = null, facts = new Map() } = {}) { Object.assign(this, { files, options, texts, store, known, facts, users: [], loads: [] }); }
 
     /** A project that has read none of its files yet. Null without an index. */
     static open(root) {
@@ -37,26 +56,58 @@ export class Project {
         return options ? new Project(new Map(), options, { store, known }) : null;
     }
 
+    /** The same project before it read its files, for the next search. What it knows about them stays. */
+    get again() { return new Project(new Map(), this.options, this); }
+
+    /** Takes files as the index has them. */
+    take(paths) {
+        for (const [path, file] of readExtraction(this.store, paths.filter((path) => !this.facts.has(path)))) this.facts.set(path, file);
+        for (const path of paths) if (!this.files.has(path) && this.facts.has(path)) this.files.set(path, this.facts.get(path));
+    }
+
     /** Reads files as the index has them, and again where one is different now. */
     read(paths) {
-        for (const [path, file] of readExtraction(this.store, paths)) this.files.set(path, file);
+        this.take(paths);
         for (const path of paths) this.refresh(path);
     }
 
-    /** Reads the files that can notice a change of these names of a file, and what they build on. `edited` are other files that can have changed. */
-    readUsers(path, names, edited) {
-        const links = new Map(), last = [...names].map(lastName).filter(Boolean), { store, known } = this;
+    /** The files that can use another one and have one of these names in their text. */
+    mentioning(path, names) {
+        const isNamed = inText(names);
+        return [...this.known.keys()].filter((one) => one !== path && reachable(one, path) && isNamed(this.text(one)));
+    }
+
+    /** Reads the files that can notice a change of these names of a file, and what they build on. `edited` are other files that can have changed, `others` users that the index may not know. */
+    readUsers(path, names, edited, others) {
+        const links = new Map(), isNamed = inText(names), { store, known } = this;
         for (const { own, other } of linksOf(store, path, "target", "source")) pushMap(links, fileOf(other), own === path ? "" : suffixOf(own));
+        // They call what they load by any name, such as `plugin.default`.
+        const loaders = usersOfFolder(store, posix.dirname(path)).filter((user) => user !== path && known.has(user));
         const isNear = (suffix) => suffix && [...names].some((name) => name === suffix || name.startsWith(`${suffix}.`) || suffix.startsWith(`${name}.`));
-        const isUser = (user, suffixes) => user !== path && known.has(user) && (names.has("") || suffixes.some(isNear) || last.some((name) => this.text(user).includes(name)));
-        const users = [...links].filter(([user, suffixes]) => isUser(user, suffixes)).map(([user]) => user).slice(0, MAX_USERS);
-        // In Rust, the file with `mod store;` says which names lead to this one.
-        const modules = path.endsWith(".rs") ? [...links].filter(([, suffixes]) => suffixes.includes("")).map(([file]) => file) : [];
-        const near = new Set([...users, ...modules, ...edited].filter((one) => one !== path && known.has(one))), wanted = new Set([path, ...near]);
+        const isUser = (user, suffixes) => user !== path && known.has(user) && (names.has("") || suffixes.some(isNear) || isNamed(this.text(user)));
+        const found = [...links].filter(([user, suffixes]) => isUser(user, suffixes)).map(([user]) => user);
+        const users = [...new Set([...others, ...loaders, ...found])].filter((user) => user !== path && known.has(user)).slice(0, MAX_USERS);
+        const near = new Set([...users, ...(path.endsWith(".rs") ? this.modulesAround(path) : []), ...edited].filter((one) => one !== path)), wanted = new Set([path, ...near]);
         for (const one of wanted) for (const { other } of linksOf(store, one, "source", "target")) if (wanted.size < MAX_FILES && known.has(fileOf(other))) wanted.add(fileOf(other));
-        for (const [one, file] of readExtraction(store, [...wanted].filter((one) => !this.files.has(one)))) this.files.set(one, file);
+        this.take([...wanted]);
         for (const one of near) this.refresh(one);
         this.users = users;
+        this.loads = users.filter((one) => COMPUTED_LOAD.test(this.text(one))).map((one) => [one, withKnownLoads(this.text(one), one, path, (file) => known.has(file))]).filter(([one, text]) => text !== this.text(one));
+    }
+
+    /** In Rust, the files with `mod store;` for this one, and those with a `mod` for them, up to the root. They say which names lead here. */
+    modulesAround(path) {
+        const all = new Set([path]);
+        for (const file of all) for (const { own, other } of linksOf(this.store, file, "target", "source")) if (own === file && other === fileOf(other) && moduleOf(file).startsWith(moduleOf(other)) && this.known.has(other)) all.add(other);
+        return all;
+    }
+
+    /** The files that a new version of a file imports and the old one did not. */
+    newImports(path, old, now) {
+        const specifiers = ({ rawEdges }) => new Set(rawEdges.map(({ specifier }) => specifier).filter(Boolean)), known = specifiers(old), added = [...specifiers(now)].filter((one) => !known.has(one));
+        if (!added.length) return [];
+        const files = [...this.known.keys()].filter((one) => reachable(path, one)).map((one) => ({ id: one, path: one, kind: "file" })), index = buildResolutionIndex(files, [], this.options);
+        return added.map((specifier) => resolveImportTargetForFile(specifier, path, index, this.options)).filter((one) => this.known.has(one));
     }
 
     /** Reads a file again when it is not what the index has. */
@@ -71,16 +122,16 @@ export class Project {
     }
 
     text(path) {
-        if (!this.texts.has(path)) this.texts.set(path, readSourceFileUncached(join(this.options.root, path)) ?? "");
+        if (!this.texts.has(path)) this.texts.set(path, tryFsCall(null, () => readSourceFileUncached(join(this.options.root, path))) ?? "");
         return this.texts.get(path);
     }
 
     /** What a file with this text says. */
     extract(path, source) {
-        const hash = contentHash(source), known = this.files.get(path);
+        const hash = contentHash(source), known = this.files.get(path), isLuau = known?.nodes.some(({ luauMode }) => luauMode);
         if (known?.hash === hash) return known;
         let root = null;
-        const file = { hash, rawEdges: [], ...extractAnyFile(path, source, { hash, onTree: (tree) => { root = tree; } }) };
+        const file = { hash, rawEdges: [], ...extractAnyFile(path, source, { hash, isLuau, onTree: (tree) => { root = tree; } }) };
         if (root) TREES.set(file, root);
         return file;
     }
@@ -91,8 +142,11 @@ export class Project {
         return TREES.get(file);
     }
 
-    /** The same project with another version of one file. */
-    with(path, file, source) { return new Project(new Map(this.files).set(path, file), this.options, { texts: new Map(this.texts).set(path, source) }); }
+    /** The same project with another version of one file, and with what its users load by a path that they put together. */
+    with(path, source) {
+        const texts = new Map([...this.loads, [path, source]]), files = [...texts].map(([one, text]) => [one, this.extract(one, text)]);
+        return new Project(new Map([...this.files, ...files]), this.options, { texts: new Map([...this.texts, ...texts]), known: this.known });
+    }
 
     get nodes() { return this.all ??= [...this.files.values()].flatMap(({ nodes }) => nodes); }
     get rawEdges() { return [...this.files.values()].flatMap(({ rawEdges }) => rawEdges); }

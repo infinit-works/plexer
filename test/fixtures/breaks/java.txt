@@ -34,11 +34,11 @@ class Main {
 == shop/Store.java: rename a method
 -     public void save(String id, String text) {}
 +     public void write(String id, String text) {}
-breaks shop/Main.java:7 save is gone
+breaks shop/Main.java:7 Store.save is gone
 == shop/Store.java: make a method private
 -     public void save(String id, String text) {}
 +     private void save(String id, String text) {}
-breaks shop/Main.java:7 save is hidden
+breaks shop/Main.java:7 Store.save is private now
 == shop/Store.java: only for the same package
 -     public void save(String id, String text) {}
 +     void save(String id, String text) {}
@@ -46,7 +46,7 @@ breaks nothing
 == shop/Store.java: another parameter
 -     public void save(String id, String text) {}
 +     public void save(String id, String text, int mode) {}
-breaks shop/Main.java:7 needs 3 arguments, not 2
+breaks shop/Main.java:7 Store.save needs 3 arguments, not 2
 == shop/Store.java: another overload
 -     public void save(String id, String text) {}
 +     public void save(String id, String text) {}
@@ -54,23 +54,23 @@ breaks shop/Main.java:7 needs 3 arguments, not 2
 breaks nothing
 == shop/Store.java: one overload goes
 -     public String load(String id, int from) { return id; }
-breaks shop/Main.java:6 takes 1 argument, not 2
+breaks shop/Main.java:6 Store.load takes 1 argument, not 2
 == shop/Store.java: another constructor
 -     public Store(String root) {}
 +     public Store(String root, int size) {}
-breaks shop/Main.java:4 needs 2 arguments, not 1
+breaks shop/Main.java:4 Store.Store needs 2 arguments, not 1
 == shop/Store.java: swap parameters
 -     public void save(String id, String text) {}
 +     public void save(String text, String id) {}
-breaks shop/Main.java:7 takes `text` where it took `id`
+breaks shop/Main.java:7 Store.save takes `text` where it took `id`
 == shop/Store.java: a constant goes
 -     public static final int LIMIT = 10;
-breaks shop/Main.java:9 LIMIT is gone
+breaks shop/Main.java:9 Store.LIMIT is gone
 == shop/Closer.java: an interface asks for more
 -     void close();
 +     void close();
 +     void open();
-breaks shop/Other.java:2 `Other` lacks `open`, shop/Store.java:2 `Store` lacks `open`
+breaks shop/Other.java:2 Other lacks `open`, shop/Store.java:2 Store lacks `open`
 == shop/Closer.java: an interface has more with code
 -     void close();
 +     void close();

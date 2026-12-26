@@ -12,7 +12,7 @@ import { extractAnyFile, warmGrammarsFor } from "../graph/extract-any.js";
 import { reachable } from "../graph/languages.js";
 import { outsideNames } from "../graph/types/names.js";
 import { artifactLinksForTarget, collectTransitiveIncomingArtifactLinks, impactOfMany, parseWalkDepth } from "../graph/traverse.js";
-import { isFileLikeNode, tryRealpath } from "../util/fs.js";
+import { isFileLikeNode, tryFsCall, tryRealpath } from "../util/fs.js";
 import { NON_SCHEMA_ARTIFACT_LINK_RELATIONS, isInterfaceDispatchEdge, qualifiedName } from "../util/graph-types.js";
 import { analyzeGitHistory, queryCochangePartners, untouchedCoChanges } from "../storage/git-history.js";
 import { GENERIC_MEMBER_NAMES } from "../util/id.js";
@@ -21,7 +21,7 @@ import { readUtf8Cached } from "../util/read-cache.js";
 import { MAX_SOURCE_READ_BYTES, resolveSafeRepoFile } from "../util/spans.js";
 import { readJson } from "../util/state.js";
 import { buildConfidenceTiers } from "../util/confidence.js";
-import { detectBreakingContracts } from "./oracle/callers.js";
+import { findDiffBreaks } from "./breaks.js";
 import { changedFiles, readPreImageFile, readPreImageFilesBatch, refExists, resolveBaseRef } from "./diff.js";
 import { escapeRegExp, spanRange } from "./evidence.js";
 import { parseLayerRuleEntry } from "./layer-rules.js";
@@ -1190,41 +1190,6 @@ export function blastRadius(graph, changed, basis = "working tree", opts = { dep
     return res;
 }
 
-function collectBlastContractBreaks(graph, rootDir, changed, baseRef, { preImageByPath = null, postRef = null } = {}) {
-    if (!graph || !rootDir || !Array.isArray(changed) || changed.length === 0) return [];
-    const modified = changed.filter((c) => c && c.path && c.status !== "added" && c.status !== "deleted");
-    if (modified.length === 0) return [];
-    const absRoot = resolve(rootDir);
-    const realRoot = tryRealpath(absRoot) ?? absRoot;
-    const effBase = baseRef || "HEAD";
-    const prePaths = modified.map((c) => c.oldPath ?? c.path);
-    const preMap = preImageByPath ?? readPreImageFilesBatch(absRoot, effBase, prePaths);
-    if (!preMap || preMap.size === 0) return [];
-    const postMap = postRef ? readPreImageFilesBatch(absRoot, postRef, modified.map((c) => c.path)) : null;
-    const out = [];
-    for (const c of modified) {
-        const rawPreKey = (c.oldPath ?? c.path).replace(/^\/+/, "").replace(/^\.\//, "");
-        const beforeText = preMap.get(c.oldPath ?? c.path) ?? preMap.get(rawPreKey);
-        if (typeof beforeText !== "string" || !beforeText) continue;
-        let afterText = null;
-        if (postMap) {
-            const rawPostKey = c.path.replace(/^\/+/, "").replace(/^\.\//, "");
-            afterText = postMap.get(c.path) ?? postMap.get(rawPostKey) ?? null;
-        } else {
-            const safe = resolveSafeRepoFile(absRoot, realRoot, c.path, { maxBytes: MAX_SOURCE_READ_BYTES });
-            if (safe) {
-                try { afterText = readUtf8Cached(safe.realFile); } catch { afterText = null; }
-            }
-        }
-        if (typeof afterText !== "string" || !afterText || afterText === beforeText) continue;
-        try {
-            const findings = detectBreakingContracts(absRoot, c.path, beforeText, afterText, graph);
-            if (Array.isArray(findings) && findings.length) out.push(...findings);
-        } catch { /* best-effort */ }
-    }
-    return out;
-}
-
 export function blastRadiusIn(graph, contextDir, changed, basisOrOpts, depthArg, optsArg = {}) {
     const bagMode = basisOrOpts !== null && typeof basisOrOpts === "object";
     const opts = bagMode ? basisOrOpts : optsArg;
@@ -1235,9 +1200,9 @@ export function blastRadiusIn(graph, contextDir, changed, basisOrOpts, depthArg,
     const rootDir = opts.rootDir ?? graph?.repoRoot ?? (absCtx && basename(absCtx) === "plexer" ? dirname(absCtx) : null);
     const postRef = opts.postRef !== undefined ? opts.postRef : (typeof basis === "string" && basis.endsWith("...HEAD") ? "HEAD" : null);
     const preImageByPath = opts.preImageByPath ?? null;
-    const contractBreaks = Array.isArray(opts.contractBreaks)
-        ? opts.contractBreaks
-        : collectBlastContractBreaks(graph, rootDir, changed, opts.baseRef, { preImageByPath, postRef });
+    const { breaks: contractBreaks, unchecked } = opts.contractBreaks || !rootDir
+        ? { breaks: opts.contractBreaks ?? [], unchecked: [] }
+        : findDiffBreaks(rootDir, changed, { baseRef: opts.baseRef, before: preImageByPath, postRef });
     const res = blastRadius(graph, changed, basis, {
         depth: parsedDepth,
         modules: moduleIndex(contextDir),
@@ -1247,6 +1212,7 @@ export function blastRadiusIn(graph, contextDir, changed, basisOrOpts, depthArg,
         skipRisk: true,
         ...(contractBreaks.length ? { contractBreaks } : {}),
     });
+    if (unchecked.length) res.unchecked = unchecked;
     const hotspots = collectBlastHealthHotspots(contextDir, changed, res.impacted);
     if (hotspots.length) res.healthHotspots = hotspots;
     const history = opts.includeHistory === false
@@ -1293,15 +1259,20 @@ function normalizePostEditDiffRanges(diffLines) {
     return ranges;
 }
 
+function linesOf(absRoot, realRoot, relFile, lineCache) {
+    if (!lineCache.has(relFile)) {
+        const safe = resolveSafeRepoFile(absRoot, realRoot, relFile, { maxBytes: MAX_SOURCE_READ_BYTES });
+        lineCache.set(relFile, safe ? tryFsCall(null, () => readUtf8Cached(safe.realFile).split(/\r?\n/)) : null);
+    }
+    return lineCache.get(relFile);
+}
+
+/** Whether a text has one of these names as a word. */
+export const mentionsOne = (names, text) => text.match(/[\p{L}\p{N}_$]+/gu)?.some((word) => names.includes(word)) ?? false;
+
 function readSnippetAtLine(absRoot, realRoot, relFile, line, lineCache) {
     if (!absRoot || !relFile) return "";
-    let lines = lineCache.get(relFile);
-    if (lines === undefined) {
-        const safe = resolveSafeRepoFile(absRoot, realRoot, relFile, { maxBytes: MAX_SOURCE_READ_BYTES });
-        try { lines = safe ? readUtf8Cached(safe.realFile).split(/\r?\n/) : null; }
-        catch { lines = null; }
-        lineCache.set(relFile, lines);
-    }
+    const lines = linesOf(absRoot, realRoot, relFile, lineCache);
     if (!lines || line < 1 || line > lines.length) return "";
     const trimmed = String(lines[line - 1] ?? "").trim();
     return trimmed.length > 120 ? `${trimmed.slice(0, 117)}…` : trimmed;
@@ -1381,6 +1352,9 @@ export function computeSymbolPostEditImpact(graph, repoRoot, opts = {}) {
         }
     };
 
+    // A file that imports something else from this one does not use what changed.
+    const isAboutSymbols = seedNodes.length > 0 && Boolean(opts.symbols?.length || opts.diffLines?.length);
+    const mentions = (path) => mentionsOne(seedNodes.map(({ name }) => name), linesOf(absRoot, realRoot, path, lineCache)?.join("\n") ?? "");
     const editedIsTest = isTestPath(relFile);
     for (const e of coupledEdges) {
         const isDriftRel = NON_SCHEMA_ARTIFACT_LINK_RELATIONS.has(e.relation) || e.relation === "dynamic_load" || e.relation === "schema_link";
@@ -1399,7 +1373,8 @@ export function computeSymbolPostEditImpact(graph, repoRoot, opts = {}) {
         const srcNode = byId.get(e.source);
         if (!srcNode?.path || isArtifactNode(srcNode)) continue;
         if (isTestPath(srcNode.path)) { recordTest(srcNode.path, e.relation === "imports" ? 2 : 3); continue; }
-        if (fileTargetSet.has(e.source) || srcNode.path === relFile) continue;
+        if (fileTargetSet.has(e.source) || (srcNode.path === relFile && !opts.sameFile)) continue;
+        if (isAboutSymbols && e.relation === "imports" && !mentions(srcNode.path)) continue;
         const line = (Array.isArray(e.sites) && e.sites[0]) || e.line || spanRange(srcNode.span)?.start || 1;
         const key = `${srcNode.path}:${line}:${srcNode.name}`;
         if (seenCallers.has(key)) continue;
@@ -1425,14 +1400,16 @@ export function computeSymbolPostEditImpact(graph, repoRoot, opts = {}) {
         pushDrift(otherPath, l.relation, l.refKind ?? (otherNode?.kind && otherNode.kind !== "file" ? otherNode.kind : "artifact"), l.hop ?? 1);
     }
 
-    const allSortedCallers = callers.sort((a, b) => a._rank - b._rank || b._deg - a._deg || a.file.localeCompare(b.file) || a.line - b.line).map(({ _rank, _deg, ...rest }) => rest);
+    // The import above a use says nothing new.
+    const users = new Set(callers.filter(({ relation }) => relation !== "imports").map(({ file }) => file));
+    const allSortedCallers = callers.filter(({ relation, file }) => relation !== "imports" || !users.has(file))
+        .sort((a, b) => a._rank - b._rank || b._deg - a._deg || a.file.localeCompare(b.file) || a.line - b.line).map(({ _rank, _deg, ...rest }) => rest);
     const allCoupledTests = [...rankedTests.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])).map(([p]) => p);
     const allSortedDriftLinks = driftLinks.sort((a, b) => (a.hop ?? 1) - (b.hop ?? 1) || a.relation.localeCompare(b.relation) || a.target.localeCompare(b.target));
     const confidenceTiers = buildConfidenceTiers({
         impacted: allSortedCallers,
         artifactLinks: allSortedDriftLinks,
         tests: allCoupledTests,
-        changedFiles: [relFile],
     });
     const sortedCallers = allSortedCallers.slice(0, limit);
     const coupledTests = allCoupledTests.slice(0, limit);

@@ -1,5 +1,5 @@
 /**
- * On-disk contract & runtime-artifact drift recheck and formatting (`src/blast/oracle/recheck.js`).
+ * Checks linked settings, scripts and texts on disk against what an edit removed or newly requires (`src/blast/oracle/recheck.js`).
  */
 import { readdirSync, readFileSync } from 'node:fs';
 import { posix, resolve } from 'node:path';
@@ -9,108 +9,11 @@ import { extractCodeContractSnapshot, readImportedFiles } from '../../graph/cont
 import { isTestPath } from '../../util/paths.js';
 import { lacksFlag, linesWithoutComments, programRuns } from './commands.js';
 import { findRemovedUses } from './removed-uses.js';
-import {
-    MAX_ORACLE_FILE_BYTES, extractExportedSymbols, findBalancedClose, langForFile,
-    maskLineStringsAndComments, splitTopLevel, stripCommentsPreserveLines, withNeededArgs,
-} from './exports.js';
-import { LOADED, callableNames, findUseInRunText, inspectArityCallOnLine, isStillProvided, localNames, neededNames, parseImportBindings, usePattern } from './callers.js';
+import { findBalancedClose, langForFile, splitTopLevel, stripCommentsPreserveLines } from '../../util/code-text.js';
 
-function ambiguousJsUse(lines, text, i, name) {
-    const at = text.indexOf(name);
-    if (/\)\s*\{/.test(text.slice(at))) return true;
-    // A single slash following a closing parenthesis can be division.
-    // Otherwise the name might occur inside a regex literal.
-    if (text.includes('/') && !/^[^/]+\)\s*\/[^/]*$/.test(text)) return true;
-    if (text.slice(0, at).trim()) return false;
-    // A property access can break across lines just before the name.
-    let prev = i - 1;
-    while (prev >= 0 && !lines[prev].trim()) prev--;
-    return /\.\s*$/.test(lines[prev] ?? '');
-}
-
-function unambiguousBinding(lines, { ns, localName, line }, lang) {
-    const name = ns || localName;
-    const declaration = lines[line - 1] ?? '';
-    const direct = lang === 'python' ? /^from\s+\S+\s+import\s+/
-        : lang === 'rust' ? /^\s*(?:pub\s+)?use\s+/
-        : lang === 'go' ? /^\s*(?:import\s+)?(?:[A-Za-z_]\w*\s+)?"[^"]+"/
-        : lang === 'luau' ? /^\s*local\s+[A-Za-z_]\w*\s*=\s*require\s*\(/
-        : ns ? /^\s*(?:import\s+\*\s+as\s|const\s+[\w$]+\s*=\s*require\s*\()/
-        : /^\s*(?:import\s*\{[^}]+\}\s*from\s*['"]|const\s*\{[^}]+\}\s*=\s*require\s*\()/;
-    if (!direct.test(declaration)) return false;
-    // A paid continuation requires an unambiguous binding. A parameter, assignment
-    // or other bare use may shadow the import, even when it precedes the call.
-    const escaped = escapeRegExp(name);
-    const memberSep = lang === 'luau' ? '[.:]' : '\\.';
-    const bare = new RegExp(`(?<![\\w$])${escaped}(?![\\w$]|\\s*${ns ? memberSep : lang === 'js' ? '(?:\\?\\.\\s*)?\\(' : '\\('})`);
-    const definition = new RegExp(`\\b(?:(?:function|def|class|fn|func)\\s+|function\\s*\\*\\s*)${escaped}\\s*\\(`);
-    return !lines.some((text, i) => {
-        if (i === line - 1) {
-            const end = text.indexOf(';');
-            if (end < 0) return false;
-            text = text.slice(end + 1);
-        }
-        if (!text.includes(name)) return false;
-        if (bare.test(text) || definition.test(text)) return true;
-        return lang === 'js' && ambiguousJsUse(lines, text, i, name);
-    });
-}
-
+/** Bigger files are not read. */
+const MAX_ORACLE_FILE_BYTES = 2 * 1024 * 1024;
 const RECHECK_SUPPORTED_LANGS = new Set(['js', 'python', 'go', 'rust', 'luau']);
-
-/** The first use in a caller that the finding breaks, through a binding that nothing can shadow. */
-function recheckCaller(caller, symbol, info, bindings, lines, masked, markIncomplete) {
-    const { lang } = bindings, binding = bindings.named.get(symbol), names = [];
-    if (!info && binding) return { file: caller, line: binding.line };
-    for (const { name, via } of (info ? localNames : neededNames)(bindings, symbol)) {
-        if (!masked.some((line) => usePattern([name], lang).test(line))) continue;
-        if (via ? via.ns === LOADED || unambiguousBinding(masked, via, lang) : lang === 'go') names.push(name);
-        else markIncomplete();
-    }
-    if (!names.length) return null;
-    if (!info) {
-        const at = masked.findIndex((line) => usePattern(names, lang).test(line));
-        return at < 0 ? null : { file: caller, line: at + 1 };
-    }
-    for (let i = 0; i < lines.length; i++) {
-        const hit = inspectArityCallOnLine(lines[i], names, {
-            lang, lines, index: i, uncertain: markIncomplete,
-            isClass: info.kind === 'class', requiredArgs: info.minRequiredArgs,
-        });
-        if (hit) return { file: caller, line: i + 1, ...hit };
-    }
-    return null;
-}
-
-/** Rechecks direct imports on disk. A null result means the files could not be verified. */
-export function recheckContractCallers(rootDir, finding) {
-    const { file, symbol, callers } = finding;
-    const source = readOracleFile(rootDir, file);
-    if (source === null) return null;
-    const info = withNeededArgs(extractExportedSymbols(source, file).get(symbol), finding.beforeMinArgs);
-    if (!info && isStillProvided(rootDir, file, source, symbol)) return null;
-    if (info && Number.isInteger(finding.beforeMinArgs) && !info.callable) return null;
-    if (info && !(info.minRequiredArgs > finding.beforeMinArgs)) return [];
-    const confirmed = [];
-    let incomplete = false;
-    const markIncomplete = () => { incomplete = true; };
-    for (const caller of new Set(callers.map((c) => c.file))) {
-        const lang = langForFile(caller);
-        if (!RECHECK_SUPPORTED_LANGS.has(lang)) continue;
-        const raw = readOracleFile(rootDir, caller);
-        if (raw === null) { incomplete = true; continue; }
-        const bindings = parseImportBindings(stripCommentsPreserveLines(raw, lang), caller, file, rootDir);
-        const ranAt = info ? null : findUseInRunText(bindings.text, caller, file, symbol, rootDir);
-        if (ranAt) { confirmed.push({ file: caller, line: ranAt, text: `still uses ${symbol}` }); continue; }
-        const lines = bindings.text.split(/\r?\n/);
-        // The line matcher cannot distinguish a call inside a multiline literal.
-        const masked = lines.map((line) => /['"`]/.test(line) ? maskLineStringsAndComments(line, lang) : line);
-        if (masked.includes(null)) { incomplete = true; continue; }
-        const hit = recheckCaller(caller, symbol, info, bindings, lines, masked, markIncomplete);
-        if (hit) confirmed.push({ ...hit, text: info ? arityText(symbol, hit.observedArgs, info.minRequiredArgs) : `still uses ${symbol}` });
-    }
-    return incomplete && !confirmed.length ? null : confirmed;
-}
 
 const CLI_FLAG_TOKEN_RE = /(?<![A-Za-z0-9_-])--([a-z][a-z0-9-]{2,32})(?![A-Za-z0-9_-])/g;
 /** A flag that yargs declares without dashes. */
@@ -153,116 +56,6 @@ function readOracleFile(rootDir, rel) {
     const safe = resolveSafeRepoFile(absRoot, realRoot, rel, { maxBytes: MAX_ORACLE_FILE_BYTES });
     if (!safe) return null;
     try { return readFileSync(safe.realFile, 'utf8'); } catch { return null; }
-}
-
-function findFirstStaleArityHit(lines, callNames, { lang, isClass, requiredArgs }) {
-    for (let i = 0; i < lines.length; i++) {
-        const hit = inspectArityCallOnLine(lines[i], callNames, {
-            isClass, lang, lines, index: i, requiredArgs,
-        });
-        if (hit && hit.observedArgs < requiredArgs) return { line: i + 1, observedArgs: hit.observedArgs };
-    }
-    return null;
-}
-
-function extractObjectLiteralKeys(objExpr) {
-    const trimmed = String(objExpr ?? '').trim();
-    if (!trimmed.startsWith('{') || !trimmed.endsWith('}')) return null;
-    const inner = trimmed.slice(1, -1);
-    const props = splitTopLevel(inner);
-    const keys = new Set();
-    for (const prop of props) {
-        const p = prop.trim();
-        if (!p) continue;
-        if (p.startsWith('...')) return null;
-        const m = /^(?:["']([A-Za-z_$]\w*)["']|([A-Za-z_$]\w*))\s*(?::|$)/.exec(p);
-        if (m) keys.add(m[1] || m[2]);
-    }
-    return keys;
-}
-
-function findMissingRequiredKeyInLiteralCall(artLines, callNames, requiredKeys, lang = 'js') {
-    if (!artLines.length || !callNames.length || !requiredKeys?.length) return null;
-    const joined = artLines.join('\n');
-    for (let i = 0; i < artLines.length; i++) {
-        const line = artLines[i];
-        for (const name of callNames) {
-            if (!line.includes(name)) continue;
-            const m = new RegExp(`${usePattern([name]).source}\\s*\\(`).exec(line);
-            if (!m) continue;
-            let lineOffset = 0;
-            for (let k = 0; k < i; k++) lineOffset += artLines[k].length + 1;
-            const openIdx = lineOffset + m.index + m[0].length - 1;
-            const closeIdx = findBalancedClose(joined, openIdx);
-            if (closeIdx <= openIdx) continue;
-            const args = splitTopLevel(joined.slice(openIdx + 1, closeIdx));
-            if (lang === 'python') {
-                if (args.some((a) => a.trim().startsWith('**'))) continue;
-                const kwNames = new Set();
-                for (const a of args) {
-                    const km = /^([A-Za-z_]\w*)\s*=/.exec(a.trim());
-                    if (km) kwNames.add(km[1]);
-                }
-                const miss = requiredKeys.find((k) => !kwNames.has(k));
-                if (miss) return { line: i + 1, key: miss };
-                continue;
-            }
-            const lastObj = [...args].reverse().find((a) => a.trim().startsWith('{') && a.trim().endsWith('}'));
-            if (!lastObj) continue;
-            const presentKeys = extractObjectLiteralKeys(lastObj);
-            if (!presentKeys) continue;
-            const miss = requiredKeys.find((k) => !presentKeys.has(k));
-            if (miss) return { line: i + 1, key: miss };
-        }
-    }
-    return null;
-}
-
-const arityText = (symbol, got, needs) => `calls ${symbol} with ${got} of ${needs} required args`;
-
-function collectSignatureDrift(signatureChanges, { rootDir, file, artifactPath, codeText, artText }) {
-    const codeLang = langForFile(file), artLang = langForFile(artifactPath);
-    const afterMap = extractExportedSymbols(codeText, file);
-    const codeLines = RECHECK_SUPPORTED_LANGS.has(codeLang) ? stripCommentsPreserveLines(codeText, codeLang).split(/\r?\n/) : [];
-    const bindings = RECHECK_SUPPORTED_LANGS.has(artLang) ? parseImportBindings(stripCommentsPreserveLines(artText, artLang), artifactPath, file, rootDir) : null;
-    const artLines = bindings?.text.split(/\r?\n/) ?? [];
-    const reported = new Set();
-    const out = [];
-    for (const sc of signatureChanges) {
-        const sym = sc?.symbol;
-        const cur = sym ? withNeededArgs(afterMap.get(sym), sc.beforeMinArgs) : null;
-        if (!cur?.callable) continue;
-        const reqGrew = Number.isInteger(sc.beforeMinArgs) && cur.minRequiredArgs > sc.beforeMinArgs;
-        const newReqKeys = (cur.requiredObjectKeys ?? []).filter((k) => !(sc.beforeRequiredObjectKeys ?? []).includes(k));
-        if (!reqGrew && !newReqKeys.length) continue;
-        const isClass = cur.kind === 'class' || Boolean(sc.isClass);
-        if (reqGrew && sym !== 'default' && codeLines.length) {
-            const selfHit = findFirstStaleArityHit(codeLines, [sym], { lang: codeLang, isClass, requiredArgs: cur.minRequiredArgs });
-            if (selfHit && !reported.has(`self:${selfHit.line}`)) {
-                reported.add(`self:${selfHit.line}`);
-                out.push({ ref: sym, path: file, line: selfHit.line, text: arityText(sym, selfHit.observedArgs, cur.minRequiredArgs) });
-            }
-        }
-        const callNames = bindings ? callableNames(bindings, sym) : [];
-        if (!callNames.length) continue;
-        if (reqGrew) {
-            const targetArgs = cur.minRequiredArgs;
-            const artHit = findFirstStaleArityHit(artLines, callNames, { lang: artLang, isClass, requiredArgs: targetArgs });
-            if (artHit && !reported.has(`art:${artHit.line}`)) {
-                reported.add(`art:${artHit.line}`);
-                out.push({ ref: sym, line: artHit.line, text: arityText(sym, artHit.observedArgs, targetArgs) });
-                continue;
-            }
-        }
-        if (newReqKeys.length) {
-            const keyHit = findMissingRequiredKeyInLiteralCall(artLines, callNames, newReqKeys, artLang);
-            if (keyHit && !reported.has(`key:${keyHit.line}:${keyHit.key}`)) {
-                reported.add(`key:${keyHit.line}:${keyHit.key}`);
-                out.push({ ref: sym, line: keyHit.line, text: `calls ${sym} without ${keyHit.key}` });
-            }
-        }
-    }
-    return out;
 }
 
 const CMD_ARTIFACT_PATH_RE = /(?:^|\/)(?:Dockerfile(?:\.[^/]+)?|\.github\/workflows\/[^/]+\.ya?ml|package\.json|Makefile|Justfile|(?:docker-)?compose(?:\.[^/]+)?\.ya?ml)$|(?:^|\/)(?:k8s|deploy|infra|helm|charts|docker|manifests|cron|jobs)\/.*\.ya?ml$|\.sh$/i;
@@ -358,11 +151,11 @@ function collectMissingSchemaCols(requiredSchemaCols, rootDir, codeText, artText
 /** Checks a linked file on disk against what an edit removed or newly requires. Null means it could not be verified. */
 export function recheckRuntimeArtifactDrift(rootDir, check) {
     const {
-        file, artifactPath, tokens = [], signatureChanges = [], requiredAdditions = [], requiredSchemaCols = [],
+        file, artifactPath, tokens = [], requiredAdditions = [], requiredSchemaCols = [],
         removedRoutes = [], removedMethods = [], renamedEnvKeys = [], mountPrefixes = [], via = null, editedFiles = [],
     } = check ?? {};
     const checksUse = tokens.length || renamedEnvKeys.length || removedRoutes.length || removedMethods.length;
-    if (!file || !artifactPath || !(checksUse || signatureChanges.length || requiredAdditions.length || requiredSchemaCols.length)) return [];
+    if (!file || !artifactPath || !(checksUse || requiredAdditions.length || requiredSchemaCols.length)) return [];
     const codeText = readOracleFile(rootDir, file);
     const artText = readOracleFile(rootDir, artifactPath);
     if (codeText === null || artText === null) return null;
@@ -379,55 +172,10 @@ export function recheckRuntimeArtifactDrift(rootDir, check) {
         if (uses.length && imported.missing) return null;
         stale.push(...uses);
     }
-    if (signatureChanges.length) {
-        stale.push(...collectSignatureDrift(signatureChanges, {
-            rootDir, file, artifactPath, codeText, artText,
-        }));
-    }
     if (requiredAdditions.length) {
         const afterSnap = extractCodeContractSnapshot(codeText, file, { rootDir });
         stale.push(...collectMissingRequiredAdditions({ rootDir, file, via, artifactPath, requiredAdditions }, codeText, artText, afterSnap));
     }
     stale.push(...collectMissingSchemaCols(requiredSchemaCols, rootDir, codeText, artText, artifactPath, new Map()));
     return stale;
-}
-
-export function formatContractBreaks(findings, { maxBytes = 420 } = {}) {
-    if (!Array.isArray(findings) || !findings.length) return null;
-    const cap = Math.max(48, Number.isFinite(maxBytes) ? maxBytes : 420);
-    const lines = [];
-    let used = 0;
-
-    for (const f of findings) {
-        if (lines.length >= 2) break;
-        const callers = Array.isArray(f?.callers) ? f.callers : [];
-        if (!callers.length) continue;
-        let reason = f.reason || 'removed export', callerStrs = callers.map((c) => `${c.file}:L${c.line}`);
-        if (f.kind === 'arity_break') {
-            const obs = new Set(callers.map((c) => c.observedArgs));
-            if (obs.size === 1) reason = `needs ${f.afterMinArgs} args, got ${callers[0].observedArgs}`;
-            else { reason = `needs ${f.afterMinArgs} args`; callerStrs = callers.map((c) => `${c.file}:L${c.line} (got ${c.observedArgs})`); }
-        }
-        const prefix = `⚠ contract break: ${f.symbol} (${reason}) -> `, kept = [];
-        for (const cs of callerStrs) {
-            const cand = `${prefix}${[...kept, cs].join(', ')}`;
-            if (used + (lines.length ? 1 : 0) + Buffer.byteLength(cand, 'utf8') > cap) break;
-            kept.push(cs);
-        }
-        if (!kept.length) {
-            if (!lines.length) {
-                let t = `${prefix}${callerStrs[0]}`;
-                while (t.length > 1 && Buffer.byteLength(`${t}…`, 'utf8') > cap) {
-                    const last = t.charCodeAt(t.length - 1);
-                    t = t.slice(0, last >= 0xdc00 && last <= 0xdfff && t.length >= 2 ? -2 : -1);
-                }
-                lines.push(`${t}…`);
-            }
-            break;
-        }
-        const line = `${prefix}${kept.join(', ')}`;
-        used += (lines.length ? 1 : 0) + Buffer.byteLength(line, 'utf8');
-        lines.push(line);
-    }
-    return lines.length ? lines.join('\n') : null;
 }

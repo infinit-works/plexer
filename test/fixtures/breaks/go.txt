@@ -69,14 +69,14 @@ breaks nothing
 == store/store.go: rename a method
 - func (f *Files) Close() {}
 + func (f *Files) Stop() {}
-breaks main.go:8 Close is gone
+breaks main.go:8 Files.Close is gone
 == store/store.go: a field goes
 - 	Size int
-breaks main.go:14 Size is gone
+breaks main.go:14 Files.Size is gone
 == store/store.go: another parameter
 - func Copy(from, to string, size int) {}
 + func Copy(from, to string, size int, mode string) {}
-breaks main.go:9 needs `mode`
+breaks main.go:9 Copy needs `mode`
 == store/store.go: a parameter that can be left out
 - func Copy(from, to string, size int) {}
 + func Copy(from, to string, size int, modes ...string) {}
@@ -84,11 +84,11 @@ breaks nothing
 == store/store.go: one parameter less
 - func Copy(from, to string, size int) {}
 + func Copy(from, to string) {}
-breaks main.go:9 takes at most 2 arguments
+breaks main.go:9 Copy takes at most 2 arguments
 == store/store.go: another kind of argument
 - func Copy(from, to string, size int) {}
 + func Copy(from, to string, size string) {}
-breaks main.go:9 takes string for `size`, not int
+breaks main.go:9 Copy takes string for `size`, not int
 == store/store.go: another kind of number
 - func Copy(from, to string, size int) {}
 + func Copy(from, to string, size int64) {}
@@ -96,14 +96,14 @@ breaks nothing
 == store/store.go: swap parameters
 - func Copy(from, to string, size int) {}
 + func Copy(to, from string, size int) {}
-breaks main.go:9 takes `to` where it took `from`
+breaks main.go:9 Copy takes `to` where it took `from`
 == store/store.go: an interface asks for more
 - 	Load(id string) string
 + 	Load(id string) string
 + 	Save(id string)
-breaks memory/memory.go:5 `Memory` lacks `Save`
+breaks memory/memory.go:5 Memory lacks `Save`
 == store/store.go: another field
 - 	Size int
 + 	Size int
 + 	Mode string
-breaks main.go:12 lacks `Mode`
+breaks main.go:12 Files needs `Mode`

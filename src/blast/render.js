@@ -1,4 +1,4 @@
-import { formatConfidenceTiersText } from "../util/confidence.js";
+import { formatConfidenceTiersText, uncheckedNote } from "../util/confidence.js";
 import { fileReader, impactedEvidence, plural, reachTerms } from "./evidence.js";
 import { MAX_REVIEWERS, mention, sinceLabel } from "./owners.js";
 
@@ -283,6 +283,7 @@ function caveatLines(r) {
     if (unindexed.length > 0) {
         out.push(`⚠️ ${plural(unindexed.length, "changed file")} not in the graph (${unindexed.slice(0, 5).map(escapeHtml).join(", ")}) — no parser claims the extension, or the index predates the file.`);
     }
+    if (r.unchecked?.length) out.push(`⚠️ ${uncheckedNote(r.unchecked)}`);
     return out;
 }
 

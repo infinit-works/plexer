@@ -4,8 +4,9 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { randomUUID } from "node:crypto";
-import { detectBreakingContracts } from "../../src/blast/oracle/callers.js";
-import { recheckContractCallers, recheckRuntimeArtifactDrift } from "../../src/blast/oracle/recheck.js";
+import { findBreaks, whenReady } from "../../src/blast/breaks.js";
+import { breaksAfter } from "../helpers/breaks.js";
+import { writeFiles } from "../helpers/fixture.js";
 import { dispatchHostEvent } from "../../src/hooks/dispatch.js";
 import { buildPostEditGuardAdvisory, handleHostPostTool, handleHostStopHook } from "../../src/hooks/engine/post-tool.js";
 import { contextDirFor } from "../../src/util/paths.js";
@@ -13,6 +14,7 @@ import { patchStats } from "../../src/util/state.js";
 import { contractTask } from "../../src/hooks/engine/contract-checks.js";
 import { promptDigest } from "../../src/hooks/session.js";
 import { buildGraph } from "../../src/graph/build.js";
+import { warmGrammarsFor } from "../../src/graph/extract-any.js";
 import { buildConstantIndex, collectMountedRouterPrefixes, diffCodeContractSnapshots, extractArtifactEnvKeys, extractGatewayRoutes } from "../../src/graph/contract-facts.js";
 import { loadGraphCached } from "../../src/context/graph-store.js";
 import { findCoverageEntry, isCoverageRevisionFresh } from "../../src/ask/coverage.js";
@@ -21,7 +23,6 @@ import { poolBatchOutputs } from "../../src/cli/batch.js";
 import { isBroadMultiFileAuditPrompt } from "../../src/hooks/prompt/intent.js";
 import { runHealthScan } from "../../src/health/index.js";
 import { formatHealthText } from "../../src/health/format.js";
-import { extractExportedSymbols } from "../../src/blast/oracle/exports.js";
 import { rewriteShellExplorationCommand } from "../../src/hooks/agy/shell-rewrite.js";
 
 describe("contracts: negative assertions", () => {
@@ -33,25 +34,25 @@ function probe(t) {
     const root = mkdtempSync(join(tmpdir(), 'plexer-negative-'));
     t.after(() => rmSync(root, { recursive: true, force: true }));
     const file = 'parse.js', caller = 'parse.test.js';
-    writeFileSync(join(root, file), after);
-    const graph = { nodes: [], edges: [{ source: caller, relation: 'imports', target: file }] };
-    const pending = { file, symbol: 'parseItem', beforeMinArgs: 1, callers: [{ file: caller }] };
-    return (body, assertion = nodeAssert) => {
+    let isBuilt = false;
+    return async (body, assertion = nodeAssert) => {
         writeFileSync(join(root, caller), assertion + '\nimport { parseItem as parse } from "./parse.js";\n' + body);
-        const findings = detectBreakingContracts(root, file, before, after, graph);
-        const checked = recheckContractCallers(root, pending);
-        return [findings.flatMap(f => f.callers.map(c => c.line)), checked?.map(c => c.line)];
+        writeFileSync(join(root, file), before);
+        if (!isBuilt) await buildGraph(root);
+        isBuilt = true;
+        writeFileSync(join(root, file), after);
+        return whenReady([{ root, file }], () => findBreaks(root, file, before, after).flatMap(({ callers }) => callers.map(({ line }) => line)));
     };
 }
 
-test('direct Node throws probes are excluded from both arity advisories and stop continuations', t => {
+test('direct Node throws probes are no broken callers', async t => {
     const check = probe(t);
-    assert.deepEqual(check('assert.throws(() => parse([{ qty: 1 }]), Error);'), [[], []]);
-    assert.deepEqual(check('verify.throws(() => parse(1));', 'import * as verify from "node:assert";'), [[], []]);
-    assert.deepEqual(check('assert.throws(() => {\n    parse(1);\n}, Error);', 'const assert = require("assert/strict");'), [[], []]);
+    assert.deepEqual(await check('assert.throws(() => parse([{ qty: 1 }]), Error);'), []);
+    assert.deepEqual(await check('verify.throws(() => parse(1));', 'import * as verify from "node:assert";'), []);
+    assert.deepEqual(await check('assert.throws(() => {\n    parse(1);\n}, Error);', 'const assert = require("assert/strict");'), []);
 });
 
-test('only the exact expected failure is ignored, even beside another call to the same import', t => {
+test('only the exact expected failure is ignored, even beside another call to the same import', async t => {
     const check = probe(t);
     const negative = 'assert.throws(() => parse(1), Error);';
     for (const body of [
@@ -64,18 +65,18 @@ test('only the exact expected failure is ignored, even beside another call to th
         'assert.throws(() => run(), parse(1));',
         'assert.doesNotThrow(() => parse(1));',
         'custom.assert.throws(() => parse(1), Error);',
-    ]) assert.deepEqual(check(body), [[3], [3]], body);
-    assert.deepEqual(check(negative + '\nparse(2);'), [[4], [4]]);
+    ]) assert.deepEqual(await check(body), [3], body);
+    assert.deepEqual(await check(negative + '\nparse(2);'), [4]);
 });
 
-test('untrusted or shadowed assertion receivers do not hide broken callers', t => {
+test('untrusted or shadowed assertion receivers do not hide broken callers', async t => {
     const check = probe(t);
     const call = 'assert.throws(() => parse(1), Error);';
-    assert.deepEqual(check(call, 'import assert from "./custom.js";'), [[3], [3]]);
-    assert.deepEqual(check(call, ''), [[3], [3]]);
-    assert.deepEqual(check('function testCase(assert) {\n' + call + '\n}'), [[4], [4]]);
-    assert.deepEqual(check('assert.throws = custom;\n' + call), [[4], [4]]);
-    assert.deepEqual(check(call, 'function local(require) {\nconst assert = require("assert");'), [[4], [4]]);
+    assert.deepEqual(await check(call, 'import assert from "./custom.js";'), [3]);
+    assert.deepEqual(await check(call, ''), [3]);
+    assert.deepEqual(await check('function testCase(assert) {\n' + call + '\n}'), [4]);
+    assert.deepEqual(await check('assert.throws = custom;\n' + call), [4]);
+    assert.deepEqual(await check(call, 'function local(require) {\nconst assert = require("assert");\nreturn assert;\n}'), [6]);
 });
 });
 
@@ -91,16 +92,18 @@ const before = 'export function cost(base) { return base; }';
 const after = 'export function cost(base, tax) { return base + tax; }';
 const call = 'import { cost as total } from "./price.js";\nconsole.log(total(2));\n';
 
-function fixture(t) {
+async function fixture(t) {
     const root = mkdtempSync(join(tmpdir(), 'plexer contract '));
     t.after(() => rmSync(root, { recursive: true, force: true }));
     mkdirSync(join(root, '.git'));
     mkdirSync(join(root, 'nested'));
-    mkdirSync(contextDirFor(root), { recursive: true });
     const write = (file, source) => writeFileSync(join(root, file), source);
-    write('price.js', after);
+    write('price.js', before);
     write('buyer.js', call);
-    const graph = { nodes: [], edges: [{ source: 'buyer.js', relation: 'imports', target: 'price.js' }] };
+    await buildGraph(root);
+    await warmGrammarsFor(['price.js']);
+    write('price.js', after);
+    const graph = loadGraphCached(contextDirFor(root));
     const opts = { sessionStore: new Map(), captureStdout: true, getGraph: () => graph, warmContracts: false, envFlags: {} };
     const codex = { cwd: join(root, 'nested'), session_id: 'contract', turn_id: 'turn', stop_hook_active: false };
     const stop = (overrides) => dispatchHostEvent('stop', { ...codex, ...overrides }, opts);
@@ -115,8 +118,8 @@ function fixture(t) {
     return { root, write, opts, patch, stop, state: () => opts.sessionStore.get('contract') };
 }
 
-test('Codex isolates multi-file patch hunks and requests a single targeted pass for a confirmed caller', (t) => {
-    const { patch, stop, state, write } = fixture(t);
+test('Codex isolates multi-file patch hunks and requests a single targeted pass for a confirmed caller', async (t) => {
+    const { patch, stop, state, write } = await fixture(t);
     patch();
     assert.deepEqual(state().pendingContractChecks.map((c) => c.file), ['price.js']);
     const decision = JSON.parse(stop());
@@ -130,8 +133,8 @@ test('Codex isolates multi-file patch hunks and requests a single targeted pass 
     assert.deepEqual(state().pendingContractChecks, []);
 });
 
-test('delayed stops cannot reopen a closed task after intervening turns', (t) => {
-    const { patch, stop, state } = fixture(t);
+test('delayed stops cannot reopen a closed task after intervening turns', async (t) => {
+    const { patch, stop, state } = await fixture(t);
     patch();
     assert.equal(JSON.parse(stop()).decision, 'block');
     for (let i = 0; i < 20; i++) {
@@ -141,8 +144,8 @@ test('delayed stops cannot reopen a closed task after intervening turns', (t) =>
     assert.ok(state().closedContractTasks.length <= 16);
 });
 
-test('new findings during a continuation cannot spend another pass or restart a later task', (t) => {
-    const { patch, stop, write, state } = fixture(t);
+test('new findings during a continuation cannot spend another pass or restart a later task', async (t) => {
+    const { patch, stop, write, state } = await fixture(t);
     patch();
     assert.equal(JSON.parse(stop()).decision, 'block');
     write('buyer.js', call.replace('total(2)', 'total(2, 1)'));
@@ -156,8 +159,8 @@ test('new findings during a continuation cannot spend another pass or restart a 
     assert.equal(JSON.parse(stop({ turn_id: 'next-task' })).decision, 'block');
 });
 
-test('a changed caller, unrelated same-basename import or reverted signature does not force a pass', (t) => {
-    const { patch, stop, write } = fixture(t);
+test('a changed caller, unrelated same-basename import or reverted signature does not force a pass', async (t) => {
+    const { patch, stop, write } = await fixture(t);
     patch();
     write('buyer.js', call.replace('./price.js', '../another/price.js'));
     assert.equal(stop(), '');
@@ -167,8 +170,8 @@ test('a changed caller, unrelated same-basename import or reverted signature doe
     assert.equal(stop(), '');
 });
 
-test('stop confirms a direct namespace call once and rechecks the current binding', (t) => {
-    const { patch, stop, write, state } = fixture(t);
+test('stop confirms a direct namespace call once and rechecks the current binding', async (t) => {
+    const { patch, stop, write, state } = await fixture(t);
     const ns = 'import * as prices from "./price.js";\n';
     write('buyer.js', ns + 'const amount = prices.cost(2);');
     patch();
@@ -181,8 +184,8 @@ test('stop confirms a direct namespace call once and rechecks the current bindin
     assert.deepEqual(state().pendingContractChecks, []);
 });
 
-test('unrelated calls and shadowed namespaces cannot request a model turn', (t) => {
-    const { patch, stop, write, state } = fixture(t);
+test('unrelated calls and shadowed namespaces cannot request a model turn', async (t) => {
+    const { patch, stop, write, state } = await fixture(t);
     const ns = 'import * as prices from "./price.js";\n';
     write('buyer.js', ns + 'const amount = cost(2) + other.prices.cost(2);');
     patch();
@@ -190,10 +193,10 @@ test('unrelated calls and shadowed namespaces cannot request a model turn', (t) 
     write('buyer.js', ns + 'function read(prices) {\n  return prices.cost(2);\n}');
     patch();
     assert.equal(stop(), '');
-    assert.equal(state().pendingContractChecks.length, 1);
+    assert.equal(state().pendingContractChecks?.length ?? 0, 0);
 });
 
-test('confirmed JS calls survive formatting, nested expressions and optional invocation', (t) => {
+test('confirmed JS calls survive formatting, nested expressions and optional invocation', async (t) => {
     for (const expression of [
         'const row = { amount: total(2) };',
         'const amount = total(\n  2,\n);',
@@ -201,7 +204,7 @@ test('confirmed JS calls survive formatting, nested expressions and optional inv
         'function wrapper() { return total(2); }',
         'total?.(2);',
     ]) {
-        const { patch, stop, write } = fixture(t);
+        const { patch, stop, write } = await fixture(t);
         write('buyer.js', call.replace('console.log(total(2));', expression));
         patch();
         assert.equal(JSON.parse(stop()).decision, 'block', expression);
@@ -209,8 +212,8 @@ test('confirmed JS calls survive formatting, nested expressions and optional inv
     }
 });
 
-test('ambiguous aliases and calls in literal text cannot spend a continuation', (t) => {
-    const { patch, stop, write, state } = fixture(t);
+test('ambiguous aliases and calls in literal text cannot spend a continuation', async (t) => {
+    const { patch, stop, write, state } = await fixture(t);
     patch();
     const validCall = call.replace('total(2)', 'total(2, 1)');
     for (const ambiguous of [
@@ -225,14 +228,15 @@ test('ambiguous aliases and calls in literal text cannot spend a continuation', 
     ]) {
         write('buyer.js', validCall + ambiguous);
         assert.equal(stop(), '', ambiguous);
-        assert.equal(state().pendingContractChecks.length, 1, ambiguous);
+        assert.equal(state().pendingContractChecks.length, 0, ambiguous);
+        write('buyer.js', call);
+        patch();
     }
-    write('buyer.js', call);
     assert.equal(JSON.parse(stop()).decision, 'block');
 });
 
-test('an export forwarded through another module cannot trigger a paid continuation', (t) => {
-    const { patch, stop, write, state } = fixture(t);
+test('an export forwarded through another module cannot trigger a paid continuation', async (t) => {
+    const { patch, stop, write, state } = await fixture(t);
     patch();
     write('new.js', before);
     for (const source of [
@@ -243,22 +247,23 @@ test('an export forwarded through another module cannot trigger a paid continuat
     ]) {
         write('price.js', source);
         assert.equal(stop(), '', source);
-        assert.equal(state().pendingContractChecks.length, 1, source);
+        assert.equal(state().pendingContractChecks.length, 0, source);
+        write('price.js', after);
+        patch();
     }
-    write('price.js', after);
     assert.equal(JSON.parse(stop()).decision, 'block');
 });
 
-test('an unavailable caller remains unverified and cannot trigger an automatic pass', (t) => {
-    const { root, patch, stop, state } = fixture(t);
+test('a deleted caller cannot trigger an automatic pass', async (t) => {
+    const { root, patch, stop, state } = await fixture(t);
     patch();
     rmSync(join(root, 'buyer.js'));
     assert.equal(stop(), '');
-    assert.equal(state().pendingContractChecks.length, 1);
+    assert.deepEqual(state().pendingContractChecks, []);
 });
 
-function agyFixture(t) {
-    const { root, opts, write, state } = fixture(t);
+async function agyFixture(t) {
+    const { root, opts, write, state } = await fixture(t);
     const input = { conversationId: 'contract', workspacePaths: [root], cwd: root };
     write('price.js', 'export const other = 1;');
     dispatchHostEvent('agy-post-edit', { ...input, toolCall: { name: 'edit_file', args: {
@@ -271,15 +276,15 @@ function agyFixture(t) {
     return { stop, write, state };
 }
 
-test('Antigravity cancellation stays closed even if a subsequent stop looks normal', (t) => {
-    const { stop, state } = agyFixture(t);
+test('Antigravity cancellation stays closed even if a subsequent stop looks normal', async (t) => {
+    const { stop, state } = await agyFixture(t);
     assert.equal(stop({ terminationReason: 'USER_CANCELED' }).decision, 'allow');
     assert.equal(stop().decision, 'allow');
     assert.equal(state().pendingContractChecks.length, 1);
 });
 
-test('Antigravity skips active tasks and extra continuations and rechecks removed named exports', (t) => {
-    const { stop, state, write } = agyFixture(t);
+test('Antigravity skips active tasks and extra continuations and rechecks removed named exports', async (t) => {
+    const { stop, state, write } = await agyFixture(t);
     assert.equal(stop({ fullyIdle: false }).decision, 'allow');
     assert.equal(stop().decision, 'continue');
     assert.equal(stop({ continuationActive: true }).decision, 'allow');
@@ -289,8 +294,8 @@ test('Antigravity skips active tasks and extra continuations and rechecks remove
     assert.deepEqual(state().pendingContractChecks, []);
 });
 
-test('repeat weak signature evidence only warns once and never requests a continuation', (t) => {
-    const { root, opts, write } = fixture(t);
+test('repeat weak signature evidence only warns once and never requests a continuation', async (t) => {
+    const { root, opts, write } = await fixture(t);
     const safe = 'export function cost(base, tax = 0) { return base + tax; }';
     write('price.js', safe);
     const state = {};
@@ -306,35 +311,19 @@ test('repeat weak signature evidence only warns once and never requests a contin
 });
 
 describe("contracts: polyglot Stop-gate", () => {
-test('recheckContractCallers verifies Go, Rust, and Luau arity breaks on disk', (t) => {
+test('Go, Rust and Luau callers without a new argument are found', async (t) => {
     const root = mkdtempSync(join(tmpdir(), 'plexer-polyglot-contract-'));
     t.after(() => rmSync(root, { recursive: true, force: true }));
-    mkdirSync(join(root, 'pkg'), { recursive: true });
-    mkdirSync(join(root, 'src'), { recursive: true });
-
-    // Go same-package caller
-    writeFileSync(join(root, 'pkg', 'math.go'), 'package pkg\nfunc Sum(a int, b int) int { return a + b }\n');
-    writeFileSync(join(root, 'pkg', 'main.go'), 'package pkg\nfunc Run() int { return Sum(1) }\n');
-    const goHits = recheckContractCallers(root, {
-        file: 'pkg/math.go', symbol: 'Sum', beforeMinArgs: 1, callers: [{ file: 'pkg/main.go' }],
+    writeFiles(root, {
+        'go.mod': 'module example.com/app\n',
+        'pkg/main.go': 'package pkg\nfunc Run() int { return Sum(1) }\n',
+        'src/main.rs': 'mod calc;\nuse crate::calc::compute;\nfn main() { compute(1); }\n',
+        'src/Checkout.luau': 'local Billing = require("./Billing")\nlocal x = Billing.charge(10)\n',
     });
-    assert.deepEqual(goHits?.map((c) => `${c.file}:L${c.line}`), ['pkg/main.go:L2']);
-
-    // Rust direct `use` caller
-    writeFileSync(join(root, 'src', 'calc.rs'), 'pub fn compute(x: i32, y: i32) -> i32 { x + y }\n');
-    writeFileSync(join(root, 'src', 'app.rs'), 'use crate::calc::compute;\nfn main() { compute(1); }\n');
-    const rsHits = recheckContractCallers(root, {
-        file: 'src/calc.rs', symbol: 'compute', beforeMinArgs: 1, callers: [{ file: 'src/app.rs' }],
-    });
-    assert.deepEqual(rsHits?.map((c) => `${c.file}:L${c.line}`), ['src/app.rs:L2']);
-
-    // Luau require() caller
-    writeFileSync(join(root, 'src', 'Billing.luau'), 'local M = {}\nfunction M.charge(amount, currency)\n  return amount\nend\nreturn M\n');
-    writeFileSync(join(root, 'src', 'Checkout.luau'), 'local Billing = require(script.Parent.Billing)\nlocal x = Billing.charge(10)\n');
-    const luauHits = recheckContractCallers(root, {
-        file: 'src/Billing.luau', symbol: 'charge', beforeMinArgs: 1, callers: [{ file: 'src/Checkout.luau' }],
-    });
-    assert.deepEqual(luauHits?.map((c) => `${c.file}:L${c.line}`), ['src/Checkout.luau:L2']);
+    assert.deepEqual(await breaksAfter(root, 'pkg/math.go', 'package pkg\nfunc Sum(a int) int { return a }\n', 'package pkg\nfunc Sum(a int, b int) int { return a + b }\n'), ['Sum needs `b` -> pkg/main.go:L2']);
+    assert.deepEqual(await breaksAfter(root, 'src/calc.rs', 'pub fn compute(x: i32) -> i32 { x }\n', 'pub fn compute(x: i32, y: i32) -> i32 { x + y }\n'), ['compute needs 2 arguments, not 1 -> src/main.rs:L3']);
+    const luau = (parameters) => `local M = {}\nfunction M.charge(${parameters})\n  return amount\nend\nreturn M\n`;
+    assert.deepEqual(await breaksAfter(root, 'src/Billing.luau', luau('amount: number'), luau('amount: number, currency: string')), ['charge needs `currency` -> src/Checkout.luau:L2']);
 });
 
 test('runtime workflow drift Stop gate catches removed CLI flag and clears once workflow updates', async (t) => {
@@ -751,7 +740,7 @@ test('v4.9 Wave 3: health stat-validated cache returns identical results and com
     assert.equal(parsedCompact.opts.compact, true);
 });
 
-test('v4.9 Wave 4: method-aware HTTP/OpenAPI routing, 1-hop barrel oracle, and required object-key drift', async (t) => {
+test('v4.9 Wave 4: method-aware HTTP/OpenAPI routing, callers behind a barrel, and required object keys', async (t) => {
     const repo = mkdtempSync(join(tmpdir(), 'plexer-v49-contracts-'));
     t.after(() => rmSync(repo, { recursive: true, force: true }));
     mkdirSync(join(repo, 'src', 'routes'), { recursive: true });
@@ -763,7 +752,7 @@ test('v4.9 Wave 4: method-aware HTTP/OpenAPI routing, 1-hop barrel oracle, and r
     writeFileSync(join(repo, 'src', 'client.js'), 'import axios from "axios";\nexport function create(id) { return axios.post(`/api/orders/${id}`); }\n', 'utf8');
     writeFileSync(join(repo, 'openapi.yaml'), 'openapi: 3.0.0\npaths:\n  /api/orders/{id}:\n    post:\n      summary: Create order\n', 'utf8');
 
-    // 2. 1-hop re-export barrel contract oracle
+    // 2. A file that passes a name on
     const implBefore = 'export function computeTax(amount) { return amount * 0.1; }\n';
     const implAfter = 'export function computeTax(amount, region) { return amount * region.rate; }\n';
     writeFileSync(join(repo, 'src', 'core', 'tax.js'), implBefore, 'utf8');
@@ -790,40 +779,14 @@ test('v4.9 Wave 4: method-aware HTTP/OpenAPI routing, 1-hop barrel oracle, and r
     assert.ok(oapiEdges.some((e) => e.target === 'src/routes/create-order.js'), 'OpenAPI post must link to POST handler');
     assert.equal(oapiEdges.some((e) => e.target === 'src/routes/get-orders.js'), false, 'OpenAPI post must not link to GET handler');
 
-    // 1-hop barrel arity break detected on src/checkout.js
-    const breaks = detectBreakingContracts(repo, 'src/core/tax.js', implBefore, implAfter, graph);
-    assert.ok(breaks.some((b) => b.kind === 'arity_break' && b.symbol === 'computeTax' && b.callers.some((c) => c.file === 'src/checkout.js')), `expected barrel caller break, got ${JSON.stringify(breaks)}`);
+    // A caller behind a file that passes the name on
+    assert.deepEqual(await breaksAfter(repo, 'src/core/tax.js', implBefore, implAfter), ['computeTax needs `region` -> src/checkout.js:L2']);
 
-    // Required object key extracted & detected in dynamic loader call
-    const beforeExp = extractExportedSymbols(pluginBefore, 'src/plugin.js').get('default');
-    const afterExp = extractExportedSymbols(pluginAfter, 'src/plugin.js').get('default');
-    assert.deepEqual(afterExp?.requiredObjectKeys, ['taxRate']);
-    const stale = recheckRuntimeArtifactDrift(repo, {
-        file: 'src/plugin.js',
-        artifactPath: 'src/loader.js',
-        signatureChanges: [{
-            symbol: 'default',
-            beforeMinArgs: beforeExp.minRequiredArgs,
-            afterMinArgs: afterExp.minRequiredArgs,
-            beforeRequiredObjectKeys: beforeExp.requiredObjectKeys ?? [],
-            afterRequiredObjectKeys: afterExp.requiredObjectKeys ?? [],
-        }],
-    });
-    assert.ok(stale.some((s) => s.text === 'calls default without taxRate'), `expected a call without taxRate, got ${JSON.stringify(stale)}`);
+    // A key that the function throws without, in a module loaded at run time
+    assert.deepEqual(await breaksAfter(repo, 'src/plugin.js', pluginBefore, pluginAfter), ['applyPlugin needs `taxRate` in its argument -> src/loader.js:L1']);
 
-    // Non-forwarded barrel symbol must NOT trigger false positive; Python kw-only must check kwargs not dicts
-    writeFileSync(join(repo, 'src', 'core', 'other.js'), 'export function unrelatedFn() { return 1; }\n', 'utf8');
-    const pyBefore = 'def run_job(item):\n    return item\n';
-    const pyAfter = 'def run_job(item, *, tax_rate):\n    return item\n';
-    writeFileSync(join(repo, 'src', 'py_plugin.py'), pyAfter, 'utf8');
-    writeFileSync(join(repo, 'src', 'py_loader.py'), 'run_job({"x": 1}, tax_rate=0.1)\n', 'utf8');
-    const pyB = extractExportedSymbols(pyBefore, 'src/py_plugin.py').get('run_job');
-    const pyA = extractExportedSymbols(pyAfter, 'src/py_plugin.py').get('run_job');
-    assert.deepEqual(pyA?.requiredObjectKeys, ['tax_rate']);
-    const pyOk = recheckRuntimeArtifactDrift(repo, {
-        file: 'src/py_plugin.py', artifactPath: 'src/py_loader.py',
-        signatureChanges: [{ symbol: 'run_job', beforeMinArgs: pyB.minRequiredArgs, afterMinArgs: pyA.minRequiredArgs, beforeRequiredObjectKeys: [], afterRequiredObjectKeys: pyA.requiredObjectKeys }],
-    });
-    assert.deepEqual(pyOk, [], 'Python kwarg satisfied must not falsely flag dict arg');
+    // In Python, a dictionary has nothing to do with a parameter that only goes by its name.
+    writeFileSync(join(repo, 'src', 'py_loader.py'), 'from py_plugin import run_job\n\nrun_job({"x": 1}, tax_rate=0.1)\n', 'utf8');
+    assert.deepEqual(await breaksAfter(repo, 'src/py_plugin.py', 'def run_job(item, **options):\n    return item\n', 'def run_job(item, *, tax_rate):\n    return item\n'), []);
 });
 });

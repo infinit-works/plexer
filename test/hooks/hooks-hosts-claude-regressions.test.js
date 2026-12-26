@@ -293,7 +293,7 @@ describe('Worker 3 regression tests (hooks, hosts, Claude integration)', () => {
         assert.equal(ebSrc.includes('contract-oracle.js'), false);
         const ccMod = await import('../../src/hooks/engine/contract-checks.js');
         const ebMod = await import('../../src/hooks/engine/post-tool/edit-blast.js');
-        assert.equal(typeof ccMod.rememberContractChecks, 'function');
+        assert.equal(typeof ccMod.rememberBreaks, 'function');
         assert.equal(typeof ebMod.resolveRepoRel, 'function');
     });
 });

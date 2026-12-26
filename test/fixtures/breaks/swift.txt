@@ -33,11 +33,11 @@ func run() {
 == Sources/Store.swift: rename a method
 -     func save(id: String, text: String) {}
 +     func write(id: String, text: String) {}
-breaks Sources/Main.swift:8 save is gone
+breaks Sources/Main.swift:8 Store.save is gone
 == Sources/Store.swift: make a method private
 -     func save(id: String, text: String) {}
 +     private func save(id: String, text: String) {}
-breaks Sources/Main.swift:8 save is hidden
+breaks Sources/Main.swift:8 Store.save is private now
 == Sources/Store.swift: rename a function
 - func copy(from: String, to: String) {}
 + func clone(from: String, to: String) {}
@@ -45,7 +45,7 @@ breaks Sources/Main.swift:9 copy is gone
 == Sources/Store.swift: another parameter
 - func copy(from: String, to: String) {}
 + func copy(from: String, to: String, size: Int) {}
-breaks Sources/Main.swift:9 needs 3 arguments, not 2
+breaks Sources/Main.swift:9 copy needs 3 arguments, not 2
 == Sources/Store.swift: another optional parameter
 - func copy(from: String, to: String) {}
 + func copy(from: String, to: String, size: Int = 0) {}
@@ -53,7 +53,7 @@ breaks nothing
 == Sources/Store.swift: another constructor
 -     init(root: String) { self.root = root }
 +     init(root: String, mode: Mode) { self.root = root }
-breaks Sources/Main.swift:6 needs 2 arguments, not 1
+breaks Sources/Main.swift:6 Store.Store needs 2 arguments, not 1
 == Sources/Store.swift: a protocol asks for more
 -     func close()
 - }
@@ -64,7 +64,7 @@ breaks Sources/Main.swift:6 needs 2 arguments, not 1
 + }
 + 
 + enum Mode {
-breaks Sources/Main.swift:1 `Other` lacks `open`
+breaks Sources/Main.swift:1 Other lacks `open`
 == Sources/Store.swift: a field goes
 -     var size = 0
-breaks Sources/Main.swift:10 size is gone
+breaks Sources/Main.swift:10 Store.size is gone

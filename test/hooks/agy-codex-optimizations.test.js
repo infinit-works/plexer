@@ -4,13 +4,13 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
-import { extractExportedSymbols } from "../../src/blast/oracle/exports.js";
-import { recheckRuntimeArtifactDrift } from "../../src/blast/oracle/recheck.js";
+import { breaksAfter } from "../helpers/breaks.js";
+import { writeFiles } from "../helpers/fixture.js";
 import { adaptiveBatchMaxBytes, BATCH_MAX_BYTES, BATCH_READ_MAX_BYTES } from "../../src/cli/batch.js";
 import { runCli } from "../../src/cli/cli-main.js";
 import { buildGraph } from "../../src/graph/build.js";
 import { resolveHostSessionId } from "../../src/hooks/agy-context.js";
-import { findStaleLinks, verifyContractChecks } from "../../src/hooks/engine/contract-checks.js";
+import { rememberBreaks, verifyContractChecks } from "../../src/hooks/engine/contract-checks.js";
 import { codexHooksFeatureSection, installCodexHooks } from "../../src/hosts/codex-hooks.js";
 import { verifySetup } from "../../src/hosts/verify.js";
 import { runRetract } from "../../src/hosts/retract.js";
@@ -143,104 +143,40 @@ describe("Codex high-tier + Antigravity session optimizations", () => {
         assert.equal(resolveHostSessionId({}, { codexSessionId: "codex-sess-9" }), "codex-sess-9");
     });
 
-    it("dynamic-load Stop gate soft-blocks once on exported signature growth and clears once consumer forwards the arg", async () => {
+    it("a file that loads a module at run time without its new parameter asks for one more turn, until it passes it", async () => {
+        const plugin = "export function handleEntry(subtotalCents) {\n    return subtotalCents;\n}\n";
+        const loader = "export async function runAll(subtotal, opts) {\n    const mod = await import('./plugins/tax_plugin.js');\n    return mod.handleEntry(subtotal);\n}\n";
+        const newPlugin = "export function handleEntry(subtotalCents, opts) {\n    return opts.round ? Math.round(subtotalCents) : subtotalCents;\n}\n";
         await withTmp("plexer-dyn-stop-", async (repo) => {
-            mkdirSync(join(repo, "src", "plugins"), { recursive: true });
-            const pluginPath = join(repo, "src", "plugins", "tax_plugin.js");
-            const loaderPath = join(repo, "src", "loader.js");
-            const beforePlugin = "export function handleEntry(subtotalCents) {\n    return subtotalCents;\n}\n";
-            const afterPlugin = "export function handleEntry(subtotalCents, opts) {\n    return opts.round ? Math.round(subtotalCents) : subtotalCents;\n}\n";
-            writeFileSync(pluginPath, afterPlugin, "utf8");
-            writeFileSync(loaderPath, "export async function runAll(subtotal) {\n    const mod = await import('./plugins/tax_plugin.js');\n    return mod.handleEntry(subtotal);\n}\n", "utf8");
+            const file = "src/plugins/tax_plugin.js", breaks = [{ symbol: "handleEntry", callers: [{ file: "src/loader.js", line: 3 }] }], state = {};
+            writeFiles(repo, { "src/loader.js": loader });
+            assert.deepEqual(await breaksAfter(repo, file, plugin, newPlugin), ["handleEntry needs `opts` -> src/loader.js:L3"]);
+            rememberBreaks(state, repo, file, plugin, breaks, "turn:turn-1");
+            const stop = (from, isActive) => verifyContractChecks(from, [repo], { turn_id: "turn-1", session_id: "s1", stop_hook_active: isActive }, "codex");
 
-            const state = {};
-            const task = "turn:turn-1";
-            findStaleLinks(state, repo, {
-                file: "src/plugins/tax_plugin.js",
-                beforeText: beforePlugin,
-                afterText: afterPlugin,
-                links: [{ path: "src/loader.js", relation: "dynamic_load" }],
-                task,
-            });
-            assert.equal(state.pendingDriftChecks?.length, 1);
+            const fresh = structuredClone(state);
+            assert.match(stop(state, false), /src\/loader\.js:L3 handleEntry needs `opts`/);
+            assert.equal(stop(state, true), null, "one more turn for each task");
 
-            const reason = verifyContractChecks(state, [repo], { turn_id: "turn-1", session_id: "s1", stop_hook_active: false }, "codex");
-            assert.ok(reason, "should soft-block Stop once when dynamic_load consumer passes old arity");
-            assert.match(reason, /src\/loader\.js/);
-            assert.match(reason, /handleEntry/);
-
-            // Second Stop for same task does NOT loop (max 1 continuation per task)
-            const second = verifyContractChecks(state, [repo], { turn_id: "turn-1", session_id: "s1", stop_hook_active: true }, "codex");
-            assert.equal(second, null);
-
-            // Updating loader to forward opts clears pending drift check completely
-            writeFileSync(loaderPath, "export async function runAll(subtotal, opts) {\n    const mod = await import('./plugins/tax_plugin.js');\n    return mod.handleEntry(subtotal, opts);\n}\n", "utf8");
-            const freshState = { pendingDriftChecks: [...state.pendingDriftChecks] };
-            const cleared = verifyContractChecks(freshState, [repo], { turn_id: "turn-1", session_id: "s1", stop_hook_active: false }, "codex");
-            assert.equal(cleared, null);
-            assert.equal(freshState.pendingDriftChecks.length, 0);
+            writeFiles(repo, { "src/loader.js": loader.replace("(subtotal);", "(subtotal, opts);") });
+            assert.equal(stop(fresh, false), null);
+            assert.equal(fresh.pendingContractChecks.length, 0);
         });
     });
 
-    it("extractExportedSymbols and dynamic-load Stop gate cover ESM export default, CJS module.exports = fn, and same-file wrappers", async () => {
-        const esmFn = extractExportedSymbols("export default async function runTask(x, opts = {}) { return x; }\n", "a.js");
-        assert.equal(esmFn.get("default")?.minRequiredArgs, 1);
-        assert.equal(esmFn.get("default")?.maxArgs, 2);
-        assert.equal(esmFn.get("runTask")?.maxArgs, 2);
-
-        const esmArrow = extractExportedSymbols("export default (a, b) => a + b;\n", "b.js");
-        assert.equal(esmArrow.get("default")?.minRequiredArgs, 2);
-
-        const esmObj = extractExportedSymbols("function helper(a, b) { return a + b; }\nexport default { helper };\n", "c.js");
-        assert.equal(esmObj.get("helper")?.minRequiredArgs, 2);
-        assert.ok(esmObj.has("default"));
-
-        const cjsFn = extractExportedSymbols("module.exports = function processOrder(id, opts) { return id; };\n", "d.cjs");
-        assert.equal(cjsFn.get("default")?.minRequiredArgs, 2);
-        assert.equal(cjsFn.get("processOrder")?.minRequiredArgs, 2);
-
+    it("a new parameter of a default export breaks its wrapper and what loads it at run time", async () => {
         await withTmp("plexer-default-wrapper-", async (repo) => {
-            mkdirSync(join(repo, "src", "plugins"), { recursive: true });
-            const pluginPath = join(repo, "src", "plugins", "calc.js");
-            const loaderPath = join(repo, "src", "runner.js");
+            const load = (call) => `export async function exec(n, cfg) {\n    const mod = await import("./plugins/calc.js");\n    const fn = mod.default;\n    return ${call};\n}\n`;
+            writeFiles(repo, { "src/runner.js": load("fn(n)") });
+            const step = (parameters, code) => `export function calcStep(${parameters}) { return ${code}; }\n`;
+            const before = `${step("n", "n * 2")}export default function run(n) { return calcStep(n); }\n`;
+            const half = `${step("n, cfg", "n * cfg.factor")}export default function run(n) { return calcStep(n); }\n`;
+            const after = `${step("n, cfg", "n * cfg.factor")}export default function run(n, cfg) { return calcStep(n, cfg); }\n`;
 
-            // Case 1: named helper's required arity grows, same-file default wrapper forgot to pass 2nd arg
-            const before1 = "export function calcStep(n) { return n * 2; }\nexport default function run(n) { return calcStep(n); }\n";
-            const after1 = "export function calcStep(n, cfg) { return n * cfg.factor; }\nexport default function run(n) { return calcStep(n); }\n";
-            writeFileSync(pluginPath, after1, "utf8");
-            writeFileSync(loaderPath, "export async function exec(n) {\n    const mod = await import('./plugins/calc.js');\n    const fn = mod.default;\n    return fn(n);\n}\n", "utf8");
-
-            const state1 = {};
-            findStaleLinks(state1, repo, {
-                file: "src/plugins/calc.js",
-                beforeText: before1,
-                afterText: after1,
-                links: [{ path: "src/runner.js", relation: "dynamic_load" }],
-                task: "turn:t1",
-            });
-            assert.equal(state1.pendingDriftChecks?.length, 1);
-            const reason1 = verifyContractChecks(state1, [repo], { turn_id: "t1", session_id: "s1", stop_hook_active: false }, "codex");
-            assert.ok(reason1 && /calcStep/.test(reason1), "catches same-file default wrapper passing 1 arg to 2-arg helper");
-
-            // Case 2: default wrapper updated to (n, cfg), dynamic_load consumer calls aliased fn(n) with 1 arg
-            const after2 = "export function calcStep(n, cfg) { return n * cfg.factor; }\nexport default function run(n, cfg) { return calcStep(n, cfg); }\n";
-            writeFileSync(pluginPath, after2, "utf8");
-            const state2 = {};
-            findStaleLinks(state2, repo, {
-                file: "src/plugins/calc.js",
-                beforeText: after1,
-                afterText: after2,
-                links: [{ path: "src/runner.js", relation: "dynamic_load" }],
-                task: "turn:t2",
-            });
-            assert.equal(state2.pendingDriftChecks?.length, 1);
-            const reason2 = verifyContractChecks(state2, [repo], { turn_id: "t2", session_id: "s1", stop_hook_active: false }, "codex");
-            assert.ok(reason2 && /src\/runner\.js/.test(reason2), "catches aliased default dynamic-import call passing 1 arg");
-
-            // Case 3: once runner forwards cfg, recheck clears cleanly (0 false positives)
-            writeFileSync(loaderPath, "export async function exec(n, cfg) {\n    const mod = await import('./plugins/calc.js');\n    const fn = mod.default;\n    return fn(n, cfg);\n}\n", "utf8");
-            const cleared = recheckRuntimeArtifactDrift(repo, { ...state2.pendingDriftChecks[0], ...state2.pendingDriftChecks[0].change });
-            assert.deepEqual(cleared, []);
+            assert.deepEqual(await breaksAfter(repo, "src/plugins/calc.js", before, half), ["calcStep needs `cfg` -> src/plugins/calc.js:L2"]);
+            assert.deepEqual(await breaksAfter(repo, "src/plugins/calc.js", half, after), ["run needs `cfg` -> src/runner.js:L4"]);
+            writeFiles(repo, { "src/runner.js": load("fn(n, cfg)") });
+            assert.deepEqual(await breaksAfter(repo, "src/plugins/calc.js", half, after), []);
         });
     });
 });

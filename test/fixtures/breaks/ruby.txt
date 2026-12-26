@@ -24,11 +24,11 @@ Lazy.new.known
 == lib/store.rb: rename a method
 -   def save(id, text); end
 +   def write(id, text); end
-breaks lib/main.rb:5 save is gone
+breaks lib/main.rb:5 Store.save is gone
 == lib/store.rb: another parameter
 -   def save(id, text); end
 +   def save(id, text, mode); end
-breaks lib/main.rb:5 needs `mode`
+breaks lib/main.rb:5 Store.save needs `mode`
 == lib/store.rb: another optional parameter
 -   def save(id, text); end
 +   def save(id, text, mode = 1); end
@@ -36,15 +36,15 @@ breaks nothing
 == lib/store.rb: another parameter that goes by its name
 -   def save(id, text); end
 +   def save(id, text, mode:); end
-breaks lib/main.rb:5 needs `mode`
+breaks lib/main.rb:5 Store.save needs `mode`
 == lib/store.rb: another constructor
 -   def initialize(root); end
 +   def initialize(root, mode); end
-breaks lib/main.rb:3 needs `mode`
+breaks lib/main.rb:3 Store.initialize needs `mode`
 == lib/store.rb: a constant and a field go
 -   LIMIT = 10
 -   attr_reader :size
-breaks lib/main.rb:7 LIMIT is gone, lib/main.rb:7 size is gone
+breaks lib/main.rb:7 Store.size is gone, lib/main.rb:7 LIMIT is gone
 == lib/store.rb: a class that answers any call
 -   def known; end
 breaks nothing

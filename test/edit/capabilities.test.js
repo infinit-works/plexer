@@ -354,9 +354,9 @@ describe("Phase 1 Peak Core Fixes", () => {
             const report = blastRadiusIn(graph, contextDirFor(dir), [{ path: "src/api.js", status: "modified", ranges: [[1, 1]] }], "working-tree", 2, {
                 rootDir: dir, baseRef: "HEAD", includeHistory: false,
             });
-            assert.ok(Array.isArray(report.contractBreaks) && report.contractBreaks.length >= 1, "blastRadiusIn must run detectBreakingContracts");
+            assert.ok(Array.isArray(report.contractBreaks) && report.contractBreaks.length >= 1, "blastRadiusIn must find what the diff broke");
             assert.ok(report.confidenceTiers.counts.willBreak >= 1, "breaking contract must land in WILL BREAK tier");
-            assert.ok(report.confidenceTiers.willBreak.some((w) => w.kind === "contract" && w.target === "charge"));
+            assert.ok(report.confidenceTiers.willBreak.some((w) => w.kind === "contract" && w.target === "src/c1.js" && w.reason.startsWith("charge ")));
 
             // 4d. --no-lsp strictly disables LSP even when lspPool is provided
             let lspCalled = false;

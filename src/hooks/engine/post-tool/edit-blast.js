@@ -20,10 +20,9 @@ import { truncateUtf8Bytes } from '../../../util/truncate.js';
 import { isIgnoredTouchedPath } from '../../agy-transcript.js';
 import { labelPrefixForRepo, resolveHookMiddlewareCfg } from '../../agy-context.js';
 import { formatBlastRadius, formatOrientation, formatPostEditImpactAdvisory } from '../../format.js';
-import { detectBreakingContracts } from '../../../blast/oracle/callers.js';
-import { formatContractBreaks } from '../../../blast/oracle/recheck.js';
+import { findBreaks, formatBreaks } from '../../../blast/breaks.js';
 import { buildConstantIndex, collectMountedRouterPrefixes } from '../../../graph/contract-facts.js';
-import { contractDelta, findStaleLinks, formatStaleFindings, rememberContractChecks } from '../contract-checks.js';
+import { contractDelta, editedInPrompt, findStaleLinks, formatStaleFindings, rememberBreaks } from '../contract-checks.js';
 import { runPostEditAstGuard, warmAstSlopModule } from '../ast-guard.js';
 import { collectCoupledArtifacts, isIgnoredTestDriftLink, isUntouchedReference } from '../drift-links.js';
 import { collectPostEditLspAdvisory } from '../lsp-delta.js';
@@ -420,9 +419,9 @@ function runPostEditSyntaxAndSlopGuard({ repoRoot, editedFile, afterText, edit, 
     return runPostEditAstGuard(editedFile, afterText, { beforeText: edit.exact ? edit.beforeText : null, touchedLines, db: roDb, graph, repoRoot, checkFileAstSlop: opts.checkFileAstSlop });
 }
 
-function detectPostEditContractBreaks({ repoRoot, rel, beforeText, afterText, graph }) {
-    if (!beforeText || !afterText || beforeText === afterText || !graph) return [];
-    try { return detectBreakingContracts(repoRoot, rel, beforeText, afterText, graph); } catch (err) {
+function findEditBreaks(absRoot, rel, agyState, beforeText, afterText) {
+    if (!beforeText || !afterText || beforeText === afterText) return [];
+    try { return findBreaks(absRoot, rel, beforeText, afterText, { edited: editedInPrompt(agyState, absRoot), withOwnFile: true }); } catch (err) {
         if (process.env.PLEXER_DEBUG) console.warn(`[plexer] contract break check failed: ${err?.message ?? err}`);
         return [];
     }
@@ -564,7 +563,7 @@ function recordWorkingCapsuleAndConflicts({ repoRoot, rel, editedSyms, contractB
     try {
         opts.workingCapsule.recordEdit(repoRoot, {
             sessionId: opts.sessionId || null, relFile: rel, symbols: editedSyms,
-            contractBreaks: contractBreaks.map((c) => `${c.symbol} (${c.kind})`),
+            contractBreaks: contractBreaks.map((c) => `${c.symbol} ${c.reason}`),
             driftLinks: impact?.driftLinks?.map((d) => d.target).filter(Boolean) ?? [],
         });
         if (opts.sessionId && typeof opts.workingCapsule.recordSessionTouch === 'function') {
@@ -594,7 +593,7 @@ function attachConfidenceTagToImpact(advisory, tag, maxBytes) {
 }
 
 function assemblePostEditAdvisory({ rel, impact, astFindings, contractBreaks, staleFindings, lspLine, radarLine, maxBytes }) {
-    const contractLine = contractBreaks.length ? formatContractBreaks(contractBreaks, { maxBytes: Math.min(420, maxBytes) }) : null;
+    const contractLine = contractBreaks.length ? formatBreaks(contractBreaks, { maxBytes: Math.min(420, maxBytes) }) : null;
     const broken = new Set(contractBreaks.flatMap((b) => b.callers.map((c) => `${c.file}:L${c.line}`)));
     const staleLines = formatStaleFindings(staleFindings.filter((f) => !broken.has(`${f.path}:L${f.line}`)), { maxBytes: Math.min(420, maxBytes) });
     // Do not list a place again when a line above already says what is wrong with it.
@@ -685,8 +684,10 @@ function analyzeEdit({ repoRoot, editedFile, rel, agyState, edit, opts, diskLine
     }
 
     const scope = `${absRoot}::${rel}`;
-    let contractBreaks = pureComment ? [] : detectPostEditContractBreaks({ repoRoot, rel, beforeText, afterText, graph });
-    if (contractBreaks.length && agyState && opts.contractTask) rememberContractChecks(agyState, absRoot, contractBreaks, opts.contractTask);
+    let contractBreaks = pureComment ? [] : findEditBreaks(absRoot, rel, agyState, beforeText, afterText);
+    if (contractBreaks.length && agyState && opts.contractTask) rememberBreaks(agyState, absRoot, rel, beforeText, contractBreaks, opts.contractTask);
+    // The next edit often corrects the rest of the file. If it does not, the check at the end of the turn says so.
+    contractBreaks = contractBreaks.map((one) => ({ ...one, callers: one.callers.filter(({ file }) => file !== rel) })).filter(({ callers }) => callers.length);
     const fileNodeIds = graph ? getFileNodes(graph, rel).map((n) => n.id).filter(Boolean) : [];
     const linkedFiles = graph
         ? collectCoupledArtifacts(graph, [rel], fileNodeIds, { contextText: editContextText(chunks), maxItems: 64, everyLink: true })

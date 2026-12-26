@@ -94,10 +94,8 @@ export function buildConfidenceTiers({
     const tiers = { willBreak: [], likely: [], may: [] };
     const seen = new Set();
 
-    for (const cb of contractBreaks) {
-        const target = cb.symbol || cb.caller || cb.file || "contract";
-        const path = cb.file || cb.path || "";
-        appendUnique(tiers.willBreak, seen, makeTierEntry("WILL BREAK", target, path, cb.line, cb.reason || cb.summary || "breaking contract", "contract"));
+    for (const { symbol, reason, callers } of contractBreaks) {
+        for (const { file, line } of callers) tiers.willBreak.push(makeTierEntry("WILL BREAK", file, file, line, `${symbol} ${reason}`, "contract"));
     }
     addArtifactTierEntries(tiers, seen, artifactLinks, changedSet);
     addImpactedTierEntries(tiers, seen, impacted, changedSet);
@@ -118,6 +116,11 @@ export function buildConfidenceTiers({
         },
     };
 }
+
+/** What an edit broke and where, as `cost is gone -> buyer.js:L4, shop.js:L2`. */
+export const describeBreak = ({ symbol, reason, callers }) => `${symbol} ${reason} -> ${callers.map(({ file, line }) => `${file}:L${line}`).join(", ")}`;
+
+export const uncheckedNote = (paths) => `The diff is too large to check all of it for broken callers. Not checked: ${paths.slice(0, 5).join(", ")}${paths.length > 5 ? ` and ${paths.length - 5} more` : ""}`;
 
 /**
  * Render confidence tiers as compact, scannable text lines.

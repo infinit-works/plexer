@@ -1,0 +1,79 @@
+/** What an edit broke in other files, by its cause, for the notes after an edit, the check at the end of a turn, and the reports. */
+import { extname, join } from "node:path";
+import { areGrammarsLoaded, warmGrammarsFor } from "../graph/extract-any.js";
+import { readKnownFiles } from "../graph/extract-cache.js";
+import { reachable } from "../graph/languages.js";
+import { openSqliteStore } from "../storage/sqlite-store.js";
+import { tryFsCall } from "../util/fs.js";
+import { contextDirFor, isTestPath } from "../util/paths.js";
+import { truncateUtf8Bytes } from "../util/truncate.js";
+import { readSourceFileUncached } from "../util/read-cache.js";
+import { findBrokenUses } from "./broken-uses.js";
+import { readPreImageFilesBatch } from "./diff.js";
+import { Project } from "./project.js";
+
+/** The files, and one of each kind that can use them. */
+function filesToRead({ root, file }) {
+    const store = openSqliteStore(contextDirFor(root), { create: false, readOnly: true }), known = store && readKnownFiles(store);
+    const kinds = known ? new Map([...known.keys()].map((path) => [extname(path), path])) : new Map();
+    return known ? [file, ...[...kinds.values()].filter((user) => reachable(user, file))] : [];
+}
+
+/** Runs `then` when the grammars to check edits of these files are loaded: at once if they are, otherwise as a promise. */
+export function whenReady(edits, then) {
+    const paths = [...new Set(edits.flatMap(filesToRead))];
+    return areGrammarsLoaded(paths) ? then() : warmGrammarsFor(paths).then(then);
+}
+
+/** What an edit broke, by its cause, as `{ symbol, reason, file, callers: [{ file, line }] }`. */
+export function findBreaks(root, file, beforeText, afterText, options) {
+    const causes = new Map();
+    for (const { symbol, reason, ...caller } of findBrokenUses(root, file, beforeText, afterText, options)) {
+        const cause = `${symbol} ${reason}`, place = { file: caller.file, line: caller.line };
+        if (!causes.has(cause)) causes.set(cause, { symbol, reason, file, callers: [] });
+        const { callers } = causes.get(cause);
+        if (!callers.some((one) => one.file === place.file && one.line === place.line)) callers.push(place);
+    }
+    for (const { callers } of causes.values()) callers.sort((a, b) => (a.file === b.file ? a.line - b.line : a.file < b.file ? -1 : 1));
+    return [...causes.values()];
+}
+
+/** How long the check of a git diff can take, in milliseconds. A command has to answer within 15 seconds. */
+const TIME_LIMIT = 6000;
+
+/**
+ * What the changes of a git diff broke, by its cause, as `{ breaks, unchecked }`. `unchecked` are the files that a very large diff had no time
+ * for. `before` can give the old texts by path. With `postRef`, the new ones come from there and not from the disk.
+ */
+export function findDiffBreaks(root, changed, { baseRef = null, before = null, postRef = null } = {}) {
+    const files = changed.filter(({ path, status }) => path && status !== "added").sort((a, b) => isTestPath(a.path) - isTestPath(b.path)), old = before ?? readPreImageFilesBatch(root, baseRef || "HEAD", files.map(({ path, oldPath }) => oldPath ?? path));
+    const now = postRef ? readPreImageFilesBatch(root, postRef, files.map(({ path }) => path)) : null, textOf = (path) => (now ? now.get(path) : tryFsCall(null, () => readSourceFileUncached(join(root, path)))) ?? "";
+    const options = { edited: changed.map(({ path }) => path), isIndexed: true, withOwnFile: true }, project = Project.open(root);
+    const breaks = [], unchecked = [], end = performance.now() + TIME_LIMIT;
+    for (const { path, oldPath, status } of files) {
+        const beforeText = old.get(oldPath ?? path), text = status === "deleted" ? "" : textOf(path);
+        if (!beforeText || (!text && status !== "deleted") || (text === beforeText && !oldPath)) continue;
+        if (performance.now() > end) { unchecked.push(path); continue; }
+        const findIn = (file, now) => findBreaks(root, file, beforeText, now, { ...options, project: project?.again });
+        breaks.push(...(oldPath ? findIn(oldPath, "") : []), ...findIn(path, text));
+    }
+    return { breaks, unchecked };
+}
+
+/** One line for each cause, with as many places as fit. */
+export function formatBreaks(breaks, { maxBytes = 420 } = {}) {
+    const lines = [];
+    let left = maxBytes;
+    for (const { symbol, reason, callers } of breaks) {
+        const places = callers.map(({ file, line }) => `${file}:L${line}`);
+        const withPlaces = (count) => `⚠ contract break: ${symbol} ${reason} -> ${places.slice(0, count).join(", ")}${count < places.length ? ` and ${places.length - count} more` : ""}`;
+        let count = places.length;
+        while (count > 1 && Buffer.byteLength(withPlaces(count)) > left) count--;
+        const line = truncateUtf8Bytes(withPlaces(count), maxBytes);
+        if (lines.length && Buffer.byteLength(line) > left) break;
+        lines.push(line);
+        left -= Buffer.byteLength(line) + 1;
+    }
+    if (lines.length < breaks.length) lines.push(`⚠ ${breaks.length - lines.length} more: run plexer blast --diff`);
+    return lines.join("\n") || null;
+}

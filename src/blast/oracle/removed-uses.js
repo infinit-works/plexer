@@ -2,14 +2,13 @@
  * Finds where a linked file still uses a flag, env var, name, or route that an edit removed.
  * Reports a use only when it clearly refers to the edited program and nothing shows that it still works.
  */
-import { extname, posix } from 'node:path';
+import { posix } from 'node:path';
 import { collectHttpRoutes, ROUTE_CALL_RE } from '../../graph/artifact-code-links.js';
 import {
     buildConstantIndex, extractGatewayRoutes, matchRouteDefsOnLine, normalizeRouteParams, normalizeRoutePath,
 } from '../../graph/contract-facts.js';
 import { escapeRegExp } from '../../util/spans.js';
-import { findFirstUse, parseImportBindings } from './callers.js';
-import { findBalancedClose } from './exports.js';
+import { findBalancedClose } from '../../util/code-text.js';
 import { isCode, isDoc, linesWithoutComments, passesFlag, programRuns } from './commands.js';
 
 const OPENAPI_METHODS = new Set(['get', 'post', 'put', 'patch', 'delete', 'head', 'options']);
@@ -82,17 +81,16 @@ function yamlOwner(lines, at) {
 
 /** Whether `ref`, the part of `ref:name` or `ref.name` before the name, is the path or module name of `file`. */
 function refersToFile(ref, file, artifactPath) {
-    const ext = extname(file), target = file.slice(0, -ext.length || undefined);
+    const ext = posix.extname(file), target = file.slice(0, -ext.length || undefined);
     const bare = ref.replace(/^(?:\.\.?\/)+/, '').replace(new RegExp(`${escapeRegExp(ext)}$`), '');
     const path = bare.includes('/') ? bare : bare.replaceAll('.', '/');
     return path === target || posix.join(posix.dirname(artifactPath), path) === target || (path.includes('/') && target.endsWith(`/${path}`));
 }
 
-function findNameUse({ rootDir, file, artifactPath }, lines, name) {
-    if (isCode(artifactPath)) return findFirstUse(parseImportBindings(lines.join('\n'), artifactPath, file, rootDir), name);
+/** The line of a setting or command that names a definition with its file, as in `uvicorn app.main:application`. */
+function findNameUse({ file, artifactPath }, lines, name) {
     const re = new RegExp(`([\\w./-]+)[:.#]${escapeRegExp(name)}(?![\\w$-])`, 'g');
-    const at = lines.findIndex((line) => line.includes(name) && [...line.matchAll(re)].some((m) => refersToFile(m[1], file, artifactPath)));
-    return at + 1 || null;
+    return lines.findIndex((line) => line.includes(name) && [...line.matchAll(re)].some((m) => refersToFile(m[1], file, artifactPath))) + 1 || null;
 }
 
 /** Methods an OpenAPI file declares for a path, each with its line. */
@@ -168,7 +166,7 @@ function composes(route, paths) {
  * What was removed from one place may live on in any of them.
  */
 export function findRemovedUses(check) {
-    const { file, artifactPath, artText, sources, tokens, renamedEnvKeys, removedRoutes, removedMethods, mountPrefixes } = check;
+    const { artifactPath, artText, sources, tokens, renamedEnvKeys, removedRoutes, removedMethods, mountPrefixes } = check;
     const lines = linesWithoutComments(artifactPath, artText);
     const written = (re) => sources.some((text) => re.test(text));
     const found = [];
@@ -177,14 +175,16 @@ export function findRemovedUses(check) {
     let runs = null;
     for (const token of tokens) {
         if (!token || !lines.some((line) => line.includes(token)) || written(wordRe(token))) continue;
-        if (token.startsWith('--')) {
-            const isDeclared = (flag) => written(bareFlagRe(flag, /\b(?:parseArgs|yargs)\b/.test(sources[0])));
-            // Some parsers take `--no-cache` for a boolean `cache`.
-            const positive = token.startsWith('--no-') ? `--${token.slice(5)}` : null;
-            if (isDeclared(token) || (positive && (written(wordRe(positive)) || isDeclared(positive))) || forwardsArguments(sources[0])) continue;
-            runs ??= programRuns(check, lines);
-            add(token, runs.map((args) => passesFlag(args, token)).find(Boolean)?.line, `still uses ${token}`);
-        } else if (!isDoc(artifactPath)) add(token, findNameUse(check, lines, token), `still uses ${token}`);
+        if (!token.startsWith('--')) {
+            if (!isDoc(artifactPath) && !isCode(artifactPath)) add(token, findNameUse(check, lines, token), `still uses ${token}`);
+            continue;
+        }
+        const isDeclared = (flag) => written(bareFlagRe(flag, /\b(?:parseArgs|yargs)\b/.test(sources[0])));
+        // Some parsers take `--no-cache` for a boolean `cache`.
+        const positive = token.startsWith('--no-') ? `--${token.slice(5)}` : null;
+        if (isDeclared(token) || (positive && (written(wordRe(positive)) || isDeclared(positive))) || forwardsArguments(sources[0])) continue;
+        runs ??= programRuns(check, lines);
+        add(token, runs.map((args) => passesFlag(args, token)).find(Boolean)?.line, `still uses ${token}`);
     }
 
     for (const rename of isDoc(artifactPath) ? [] : renamedEnvKeys) {

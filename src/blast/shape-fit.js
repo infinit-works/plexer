@@ -2,12 +2,12 @@
  * What an edit added to a type that code elsewhere has to add as well: a field in a literal, a member in a class that implements it, or a
  * case in a `match` that names them all.
  */
-import { USE } from "../graph/types/collect.js";
 import { field, named } from "../graph/types/nodes.js";
 
 const nameOf = (node) => node.text.replace(/^["']|["']$/g, "");
 const lineOf = (node) => node.startPosition.row + 1;
 export const isTypeScript = (path) => /\.[cm]?tsx?$/.test(path);
+export const GONE = "is gone";
 const quoted = (names) => names.map((name) => `\`${name}\``).join(", ");
 
 function* within(node, types) {
@@ -107,7 +107,7 @@ const typeIn = (node) => field(node, "name") && node.type === "struct_expression
 /** The fields that a literal still has and its type has not. */
 const extraFields = (node, removed) => [...within(node, /^(?:shorthand_)?field_initializer$|^keyed_element$/)].map((one) => (field(one, "field") ?? field(one, "key") ?? one)).filter((one) => removed.includes(one.text));
 
-/** The places in a file that lack what an edit added to a type, or have what it removed, as `{ line, name, reason }`. */
+/** The places in a file that lack what an edit added to a type, or have what it removed, as `{ line, name, symbol, reason }`. */
 export function unfitShapes(before, after, user, types) {
     const file = before.linker.repository.file(user), found = [];
     for (const type of types) {
@@ -121,15 +121,15 @@ export function unfitShapes(before, after, user, types) {
             for (const one of implementers) {
                 if (!(satisfying ? satisfying.has(one.id) : evaluator.parents(one).some((parent) => parent?.node?.id === node.id))) continue;
                 const missing = added.filter((name) => !hasMember(now.evaluator, { node: now.repository.node(one.id) }, name, node.id));
-                if (missing.length) found.push({ line: Number(/\d+/.exec(one.span)[0]), name: node.name, reason: `\`${one.name}\` lacks ${quoted(missing)}` });
+                if (missing.length) found.push({ line: Number(/\d+/.exec(one.span)[0]), name: node.name, symbol: one.name, reason: `lacks ${quoted(missing)}` });
             }
         }
         if (!lines.size) continue;
         for (const one of within(before.tree(user), node.kind === "enum" ? /^match_expression$/ : LITERALS)) {
             const isHere = node.kind === "enum" ? named(field(one, "body")).some((arm) => lines.has(lineOf(arm))) : typeIn(one)?.text.split(/\.|::/).at(-1) === node.name && lines.has(lineOf(typeIn(one)));
-            if (isHere && node.kind === "struct") for (const extra of extraFields(field(one, "body"), type.removed)) found.push({ line: lineOf(extra), name: extra.text, reason: `${extra.text} is gone` });
+            if (isHere && node.kind === "struct") for (const extra of extraFields(field(one, "body"), type.removed)) found.push({ line: lineOf(extra), name: extra.text, symbol: `${node.name}.${extra.text}`, reason: GONE });
             const missing = isHere ? (node.kind === "enum" ? lackingCases : lackingLiteral)(one, type) : [];
-            if (missing.length) found.push({ line: lineOf(one), name: node.name, reason: `lacks ${quoted(missing)}` });
+            if (missing.length) found.push({ line: lineOf(one), name: node.name, symbol: node.name, reason: `needs ${quoted(missing)}` });
         }
     }
     return found;

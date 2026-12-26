@@ -36,7 +36,7 @@ breaks nothing
 == src/Store.luau: another required parameter
 - function Store.save(id: string, text: string) end
 + function Store.save(id: string, text: string, mode: string) end
-breaks main.luau:4 needs `mode`
+breaks main.luau:4 save needs `mode`
 == src/Store.luau: another optional parameter
 - function Store.save(id: string, text: string) end
 + function Store.save(id: string, text: string, mode: string?) end
@@ -44,8 +44,8 @@ breaks nothing
 == src/Store.luau: swap parameters
 - function Store.save(id: string, text: string) end
 + function Store.save(text: string, id: string) end
-breaks main.luau:4 takes `text` where it took `id`
+breaks main.luau:4 save takes `text` where it took `id`
 == src/Store.luau: no longer export a type
 - export type Options = { name: string }
 + type Options = { name: string }
-breaks src/init.luau:2 Options is hidden
+breaks src/init.luau:2 Options is private now

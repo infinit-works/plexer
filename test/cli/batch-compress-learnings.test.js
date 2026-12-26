@@ -28,8 +28,6 @@ import { contextDirFor } from "../../src/util/paths.js";
 import { assertCacheTarget, isGeneratedIndex } from "../../src/util/cache-target.js";
 import { applyByteEdits, maskCodePreservingLayout, splitTopLevelDelimited } from "../../src/edit/refactor/shared.js";
 import { runStructuralRefactor } from "../../src/edit/refactor.js";
-import { extractExportedSymbols } from "../../src/blast/oracle/exports.js";
-import { detectBreakingContracts } from "../../src/blast/oracle/callers.js";
 import { createSpeculativeOracle } from "../../src/blast/oracle/speculative.js";
 import { inlineSource } from "../../src/ask/source-inline.js";
 import { handleHostPostTool, isPureCommentOrWhitespaceEdit } from "../../src/hooks/engine/post-tool.js";
@@ -301,8 +299,6 @@ test("Wave 2C: local SQLite graph-anchored learnings CRUD, CLI, scoped pack & Tu
 
 test("Wave 3: split module facades and shared utility hubs preserve contracts", async () => {
     assert.equal(typeof runStructuralRefactor, "function");
-    assert.equal(typeof extractExportedSymbols, "function");
-    assert.equal(typeof detectBreakingContracts, "function");
     assert.equal(typeof createSpeculativeOracle, "function");
     assert.equal(typeof inlineSource, "function");
     assert.equal(typeof handleHostPostTool, "function");

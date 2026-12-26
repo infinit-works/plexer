@@ -13,12 +13,15 @@ import { linkTestsForGraph } from "../context/test-links.js";
 import { extractAnyFile, warmGrammarsFor } from "../graph/extract-any.js";
 import { isCodeSourceFile } from "../graph/source-files.js";
 import { parseWalkDepth } from "../graph/traverse.js";
-import { isFileLikeNode, tryRealpath } from "../util/fs.js";
+import { isFileLikeNode, tryFsCall, tryRealpath } from "../util/fs.js";
 import { NON_SCHEMA_ARTIFACT_LINK_RELATIONS, isInterfaceDispatchEdge } from "../util/graph-types.js";
 import { isTestPath } from "../util/paths.js";
+import { uncheckedNote } from "../util/confidence.js";
+import { readUtf8Cached } from "../util/read-cache.js";
 import { MAX_SOURCE_READ_BYTES, resolveSafeRepoFile, spanRange } from "../util/spans.js";
 import { truncateUtf8Bytes } from "../util/truncate.js";
-import { blastRadiusIn } from "./blast.js";
+import { blastRadiusIn, mentionsOne, warmBlastGrammars } from "./blast.js";
+import { formatBreaks } from "./breaks.js";
 import { changedFiles, readPreImageFilesBatch, refExists, resolveBaseRef } from "./diff.js";
 
 const CALLER_REL_RANK = { calls: 0, reexports: 1, implements: 2, extends: 3, references: 4, imports: 5 };
@@ -189,13 +192,15 @@ function compareFileSymbols(file, preSource, postSource) {
     return { added, removed, modified };
 }
 
-function collectFileCallers(graph, blast, file, symDiff) {
+function collectFileCallers(graph, blast, file, symDiff, textOf) {
     const filePath = file.path;
     const prePath = file.oldPath ?? filePath;
     const directMap = new Map();
+    const changedSyms = [...symDiff.added, ...symDiff.removed, ...symDiff.modified];
+    const changedIds = new Set([filePath, prePath, ...changedSyms.flatMap(({ id, key }) => [id, `${filePath}#${key}`, `${prePath}#${key}`])]);
 
     const recordCaller = (node, relation, depth = 1, typeOnly = false) => {
-        if (!node || !node.path || node.path === filePath || node.path === prePath) return;
+        if (!node?.path || changedIds.has(node.id)) return;
         if (isTestPath(node.path) || isArtifactNode(node)) return;
         const prev = directMap.get(node.id);
         const rank = CALLER_REL_RANK[relation] ?? 9;
@@ -230,23 +235,12 @@ function collectFileCallers(graph, blast, file, symDiff) {
 
     if (graph?.nodes?.length) {
         const byId = graph._byId ?? new Map(graph.nodes.map((n) => [n.id, n]));
-        const changedSyms = [...symDiff.added, ...symDiff.removed, ...symDiff.modified];
-        const targetIds = new Set();
-        for (const s of changedSyms) {
-            if (s.id) targetIds.add(s.id);
-            if (s.key) {
-                targetIds.add(`${filePath}#${s.key}`);
-                targetIds.add(`${prePath}#${s.key}`);
-            }
-        }
+        const targetIds = new Set(changedIds);
         const includeFileNode = changedSyms.length === 0
             || file.status === "deleted"
             || file.status === "renamed"
             || changedSyms.some((s) => s.exported || s.defaultExport || s.oldExported);
-        if (includeFileNode) {
-            targetIds.add(filePath);
-            targetIds.add(prePath);
-        }
+        if (!includeFileNode) for (const path of [filePath, prePath]) targetIds.delete(path);
         const inEdges = [];
         if (graph._inEdges) {
             for (const tid of targetIds) for (const e of graph._inEdges.get(tid) ?? []) inEdges.push(e);
@@ -264,9 +258,10 @@ function collectFileCallers(graph, blast, file, symDiff) {
     for (const c of directMap.values()) {
         if (c.kind !== "file") pathsWithSymbolCaller.add(c.path);
     }
-    const filtered = [...directMap.values()].filter(
-        (c) => !(c.kind === "file" && c.relation === "imports" && pathsWithSymbolCaller.has(c.path)),
-    );
+    // A file that imports something else from this one does not use what changed.
+    const isOnlyImport = (c) => c.kind === "file" && c.relation === "imports"
+        && (pathsWithSymbolCaller.has(c.path) || (changedSyms.length > 0 && !mentionsOne(changedSyms.map(({ name }) => name.split(".").pop()), textOf(c.path))));
+    const filtered = [...directMap.values()].filter((c) => !isOnlyImport(c));
     const sorted = filtered.sort(
         (a, b) => a.depth - b.depth || a._rank - b._rank || a.path.localeCompare(b.path) || a.name.localeCompare(b.name),
     );
@@ -404,6 +399,7 @@ export async function computeSemanticDiff(rootDir, { base, contextDir, depth = 1
     }
 
     await warmGrammarsFor(allPaths);
+    if (activeGraph) await warmBlastGrammars(diff.files, activeGraph);
     const preImageMap = effectiveBaseRef ? readPreImageFilesBatch(absRoot, effectiveBaseRef, prePaths) : new Map();
     const postImageMap = base !== undefined ? readPreImageFilesBatch(absRoot, "HEAD", postPaths) : null;
 
@@ -453,7 +449,10 @@ export async function computeSemanticDiff(rootDir, { base, contextDir, depth = 1
         signatureChanges += symDiff.modified.filter((m) => m.signatureChanged).length;
         exportChanges += symDiff.modified.filter((m) => m.exportChanged).length;
 
-        const { directCallerCount, totalCallerCount, callers } = collectFileCallers(activeGraph, blast, f, symDiff);
+        const { directCallerCount, totalCallerCount, callers } = collectFileCallers(activeGraph, blast, f, symDiff, (path) => {
+            const safe = resolveSafeRepoFile(absRoot, realRoot, path, { maxBytes: MAX_SOURCE_READ_BYTES });
+            return safe ? tryFsCall("", () => readUtf8Cached(safe.realFile)) : "";
+        });
         for (const c of callers) {
             const prev = aggregateCallerMap.get(c.id);
             if (!prev || c.depth < prev.depth) aggregateCallerMap.set(c.id, c);
@@ -524,6 +523,8 @@ export async function computeSemanticDiff(rootDir, { base, contextDir, depth = 1
         topCallers: topCallers.slice(0, 12),
         coupledTests,
         uncoveredProdFiles,
+        contractBreaks: blast?.contractBreaks ?? [],
+        unchecked: blast?.unchecked ?? [],
         driftLinks: allDriftLinks,
     };
 }
@@ -599,6 +600,9 @@ export function formatSemanticDiff(res, { maxBytes = 6000 } = {}) {
         const more = res.uncoveredProdFiles.length > 6 ? ` (+${res.uncoveredProdFiles.length - 6} more)` : "";
         lines.push(`! uncovered prod files (0 coupled tests): ${shown}${more}`);
     }
+
+    if (res.contractBreaks?.length) lines.push(formatBreaks(res.contractBreaks, { maxBytes: budget / 2 }));
+    if (res.unchecked?.length) lines.push(`! ${uncheckedNote(res.unchecked)}`);
 
     const footerLines = [];
     if (res.driftLinks?.length > 0) {

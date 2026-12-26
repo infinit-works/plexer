@@ -16,11 +16,11 @@ end
 == lib/store.ex: rename a function
 -   def save(id, text), do: helper(id, text)
 +   def write(id, text), do: helper(id, text)
-breaks lib/main.ex:6 save is gone
+breaks lib/main.ex:6 Shop.Store.save is gone
 == lib/store.ex: make a function private
 -   def save(id, text), do: helper(id, text)
 +   defp save(id, text), do: helper(id, text)
-breaks lib/main.ex:6 save is hidden
+breaks lib/main.ex:6 Shop.Store.save is private now
 == lib/store.ex: change only the code in a function
 -   def save(id, text), do: helper(id, text)
 +   def save(id, text), do: helper(text, id)
@@ -28,7 +28,7 @@ breaks nothing
 == lib/store.ex: another parameter
 -   def save(id, text), do: helper(id, text)
 +   def save(id, text, _mode), do: helper(id, text)
-breaks lib/main.ex:6 needs 3 arguments, not 2
+breaks lib/main.ex:6 Shop.Store.save needs 3 arguments, not 2
 == lib/store.ex: another optional parameter
 -   def save(id, text), do: helper(id, text)
 +   def save(id, text, _mode \\ 1), do: helper(id, text)

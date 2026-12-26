@@ -3,7 +3,7 @@
  */
 import { existsSync, statSync } from "node:fs";
 import { isAbsolute, join, posix, relative, resolve } from "node:path";
-import { buildConfidenceTiers, formatConfidenceTiersText } from "../../util/confidence.js";
+import { buildConfidenceTiers, describeBreak, formatConfidenceTiersText } from "../../util/confidence.js";
 import { contextDirFor } from "../../context/node-file.js";
 import { scopesHereClause } from "../../context/scopes.js";
 import { WALK_RELATIONS, isArtifactNode, isInterfaceDispatchEdge, resolveSymbol } from "../../context/symbol-query.js";
@@ -566,6 +566,8 @@ function formatSymbolPostEditImpactBlock(res) {
         res.deleted ? `${res.file} [deleted]` : res.file,
         `  symbols: ${res.symbols.length ? res.symbols.map((s) => `${s.name} (${s.kind} ${s.span})`).join(", ") : "(file-level)"}`,
     ];
+    for (const found of res.contractBreaks ?? []) lines.push(`  ⚠ contract break: ${describeBreak(found)}`);
+    if (res.isUnchecked) lines.push("  not checked for broken callers: the diff is too large");
     if (res.callers.length > 0) {
         lines.push(res.deleted ? `  ⚠ callers (${res.callers.length}) — deleted file still referenced:` : `  callers (${res.callers.length}):`);
         for (const c of res.callers) {
@@ -658,6 +660,17 @@ async function readValidatedDiff(ctx, root, baseRef) {
     return diff;
 }
 
+/** Gives for a file of the diff what its change broke, as `{ contractBreaks }`, or `{ isUnchecked }` when there was no time to find out. */
+async function breaksOfDiff(root, diff, graph) {
+    const [{ warmBlastGrammars }, { findDiffBreaks }] = await Promise.all([import("../../blast/blast.js"), import("../../blast/breaks.js")]);
+    await warmBlastGrammars(diff.files, graph);
+    const found = findDiffBreaks(root, diff.files, { baseRef: diff.baseRef });
+    return ({ path, oldPath }) => {
+        const contractBreaks = found.breaks.filter(({ file }) => file === path || file === oldPath);
+        return { ...(contractBreaks.length ? { contractBreaks } : {}), ...(found.unchecked.includes(path) ? { isUnchecked: true } : {}) };
+    };
+}
+
 async function runScopedSymbolBlast(ctx, root, contextDir, opts, baseRef, precomputed = {}) {
     const limit = precomputed.limit ?? (parseNonNegIntOption(opts.limit, "--limit", ctx, 1) ?? 5);
     const [{ loadGraphCached }, { computeSymbolPostEditImpact }] = await Promise.all([import("../../context/graph-store.js"), import("../../blast/blast.js")]);
@@ -683,18 +696,18 @@ async function runScopedSymbolBlast(ctx, root, contextDir, opts, baseRef, precom
     const diff = precomputed.diff ?? await readValidatedDiff(ctx, root, baseRef);
     if (!diff) return;
     const deletedImpacts = precomputed.deletedImpacts ?? new Map();
-    const impacts = [];
+    const impacts = [], breaks = await breaksOfDiff(root, diff, graph);
     for (const f of diff.files) {
         if (deletedImpacts.has(f.path)) {
-            impacts.push(deletedImpacts.get(f.path));
+            impacts.push({ ...deletedImpacts.get(f.path), ...breaks(f) });
             continue;
         }
         if (f.status === "deleted") {
-            impacts.push({ ...computeSymbolPostEditImpact(graph, root, { file: f.path, diffLines: f.oldRanges?.length ? f.oldRanges : undefined, limit }), status: "deleted", deleted: true });
+            impacts.push({ ...computeSymbolPostEditImpact(graph, root, { file: f.path, diffLines: f.oldRanges?.length ? f.oldRanges : undefined, limit }), status: "deleted", deleted: true, ...breaks(f) });
             continue;
         }
-        const baseImp = computeSymbolPostEditImpact(graph, root, { file: f.path, diffLines: f.ranges, limit });
-        impacts.push(await fuseLspIntoScopedImpact(baseImp, graph, root, opts, sharedPool, limit));
+        const baseImp = computeSymbolPostEditImpact(graph, root, { file: f.path, diffLines: f.ranges, limit, sameFile: true });
+        impacts.push({ ...await fuseLspIntoScopedImpact(baseImp, graph, root, opts, sharedPool, limit), ...breaks(f) });
     }
     if (opts.json || opts.format === "json") return ctx.outLine(JSON.stringify({ basis: diff.basis, baseRef: diff.baseRef, files: impacts }, null, 2));
     ctx.outLine(impacts.length === 0 ? `No changed files (${diff.basis}).` : `blast (${diff.basis}):\n\n${impacts.map(formatSymbolPostEditImpactBlock).join("\n\n")}`);
@@ -793,11 +806,12 @@ async function executeWorkspaceDiffBlast(ctx, repos, missing, opts, diffBase, li
         if (!diff || diff.files.length === 0) continue;
         const g = loadGraphCached(contextDirFor(r.dir));
         if (!g) continue;
+        const breaks = await breaksOfDiff(r.dir, diff, g);
         const files = diff.files.map((f) => {
             const imp = f.status === "deleted"
                 ? { ...computeSymbolPostEditImpact(g, r.dir, { file: f.path, diffLines: f.oldRanges?.length ? f.oldRanges : undefined, limit }), status: "deleted", deleted: true }
-                : computeSymbolPostEditImpact(g, r.dir, { file: f.path, diffLines: f.ranges, limit });
-            return { ...imp, file: `${r.label}/${imp.file}` };
+                : computeSymbolPostEditImpact(g, r.dir, { file: f.path, diffLines: f.ranges, limit, sameFile: true });
+            return { ...imp, file: `${r.label}/${imp.file}`, ...breaks(f) };
         });
         repoImpacts.push({ repo: r.label, basis: diff.basis, baseRef: diff.baseRef, files });
     }

@@ -50,7 +50,7 @@ export function formatWorkingSetAnchor(agyState, maxBytes = 550) {
     const pending = [
         ...(agyState?.pendingContractChecks ?? [])
             .filter((item) => item?.file && (!item.root || !roots?.length || roots.includes(item.root)))
-            .map((item) => item.symbol ? `${item.file}#${item.symbol}` : item.file),
+            .map((item) => (item.symbols?.length ? `${item.file}#${item.symbols.join(', ')}` : item.file)),
         ...(agyState?.pendingDriftChecks ?? [])
             .filter((item) => item?.artifactPath && (!item.root || !roots?.length || roots.includes(item.root)))
             .map((item) => `${item.artifactPath} (after ${item.file})`),

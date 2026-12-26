@@ -54,7 +54,7 @@ export const NON_CODE_FILE_NODE_KINDS = new Set(["doc", "manifest", "workflow", 
 export const FILE_NODE_KINDS = new Set(["file", ...NON_CODE_FILE_NODE_KINDS]);
 export const isFileLikeNode = (node) => Boolean(node && (FILE_NODE_KINDS.has(node.kind) || node.artifact === true));
 
-function tryFsCall(fallback, fn) {
+export function tryFsCall(fallback, fn) {
     try { return fn(); } catch (err) { if (isFsErr(err)) return fallback; throw err; }
 }
 

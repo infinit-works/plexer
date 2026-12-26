@@ -59,10 +59,37 @@ class Child(Store):
         self.load("a")
         self.size += 1
         self.other()
+-- fees.py --
+def fee(amount, options=None):
+    return amount
+
+
+def share(amount):
+    return amount
+-- tools.py --
+import fees
+
+getattr(fees, "share")(1)
+-- maybe.py --
+import fees
+
+getattr(fees, "share", None)
+-- bill.py --
+import pytest
+
+from fees import fee, share
+
+fee(1)
+fee(1, {"rate": 2})
+
+
+def test_share():
+    with pytest.raises(TypeError):
+        share(1)
 == shop/store.py: rename a function
 - def copy(source, target): pass
 + def clone(source, target): pass
-breaks shop/main.py:2 copy is gone, shop/main.py:11 copy is gone, shop/main.py:12 copy is gone, shop/main.py:16 copy is gone
+breaks shop/main.py:11 copy is gone, shop/main.py:12 copy is gone, shop/main.py:16 copy is gone, shop/main.py:2 copy is gone
 == shop/store.py: rename a function that the package passes on
 - def load(store, key, default=None): return store.load(key)
 + def read(store, key, default=None): return store.load(key)
@@ -74,7 +101,7 @@ breaks nothing
 == shop/store.py: rename a method
 -     def load(self, key, *, strict=False): return key
 +     def read(self, key, *, strict=False): return key
-breaks shop/main.py:7 load is gone, shop/child.py:9 load is gone
+breaks shop/child.py:9 Store.load is gone, shop/main.py:7 Store.load is gone
 == shop/store.py: a method goes that a class from outside can have
 -     def show(self): pass
 +     def look(self): pass
@@ -87,15 +114,15 @@ breaks shop/main.py:9 kind is gone
 == shop/store.py: a field goes
 -         self.size = 0
 +         self.length = 0
-breaks shop/main.py:9 size is gone, shop/child.py:10 size is gone
+breaks shop/child.py:10 size is gone, shop/main.py:9 size is gone
 == shop/store.py: a constant goes
 - LIMIT = 10
 + MOST = 10
-breaks shop/__init__.py:1 LIMIT is gone, shop/main.py:2 LIMIT is gone, shop/main.py:17 LIMIT is gone
+breaks shop/__init__.py:1 LIMIT is gone, shop/main.py:17 LIMIT is gone, shop/main.py:2 LIMIT is gone
 == shop/store.py: another required parameter
 - def copy(source, target): pass
 + def copy(source, target, mode): pass
-breaks shop/main.py:11 needs `mode`, shop/main.py:12 needs `mode`
+breaks shop/main.py:11 copy needs `mode`, shop/main.py:12 copy needs `mode`
 == shop/store.py: another optional parameter
 - def copy(source, target): pass
 + def copy(source, target, mode=None): pass
@@ -103,28 +130,42 @@ breaks nothing
 == shop/store.py: rename a parameter
 - def copy(source, target): pass
 + def copy(source, to): pass
-breaks shop/main.py:11 has no parameter `target`
+breaks shop/main.py:11 copy has no parameter `target`
 == shop/store.py: swap parameters
 - def copy(source, target): pass
 + def copy(target, source): pass
-breaks shop/main.py:12 takes `target` where it took `source`, shop/main.py:11 needs `source`
+breaks shop/main.py:11 copy needs `source`, shop/main.py:12 copy takes `target` where it took `source`
 == shop/store.py: a parameter only by name
 - def load(store, key, default=None): return store.load(key)
 + def load(store, *, key, default=None): return store.load(key)
-breaks shop/main.py:10 takes at most 1 argument
+breaks shop/main.py:10 load takes at most 1 argument
 == shop/store.py: another constructor
 -     def __init__(self, path, mode="r"):
 +     def __init__(self, path):
-breaks shop/main.py:6 has no parameter `mode`
+breaks shop/main.py:6 Store.__init__ has no parameter `mode`
 == shop/store.py: a static method takes more
 -     def open(path): return Store(path)
 +     def open(path, mode): return Store(path, mode)
-breaks shop/main.py:13 needs `mode`
+breaks shop/main.py:13 Store.open needs `mode`
 == shop/store.py: a function becomes async
 - def copy(source, target): pass
 + async def copy(source, target): pass
-breaks shop/main.py:11 has to be awaited, shop/main.py:12 has to be awaited, shop/main.py:16 has to be awaited
+breaks shop/main.py:11 copy has to be awaited, shop/main.py:12 copy has to be awaited, shop/main.py:16 copy has to be awaited
 == shop/lazy.py: a module that answers for any name
 - def maybe(): pass
 + def other(): pass
 breaks nothing
+== fees.py: a parameter that the function raises without
+- def fee(amount, options=None):
++ def fee(amount, options=None):
++     if not options or not options.get("rate"):
++         raise ValueError("rate")
+breaks bill.py:5 fee needs `options`
+== fees.py: a new argument, where a test expects an error
+- def share(amount):
++ def share(amount, count):
+breaks nothing
+== fees.py: a name that is used as text
+- def share(amount):
++ def part(amount):
+breaks bill.py:3 share is gone, bill.py:11 share is gone, tools.py:3 share is gone

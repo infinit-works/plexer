@@ -3,6 +3,8 @@
  * and the kinds of plain types. Where links already go by the number of arguments, only the last two are for this file.
  */
 import { child, field, named } from "../graph/types/nodes.js";
+import { pushMap } from "../util/paths.js";
+import { demandsOf, hasDemands } from "./guards.js";
 import { missingIn, requiredIn } from "./shape-fit.js";
 
 const LUAU = /\.luau?$/, PYTHON = /\.pyi?$/;
@@ -15,14 +17,14 @@ const patternOf = (node) => ({ name: field(node, "pattern").text.replace(/^(?:\.
 const PARAMETERS = {
     // Python. What comes after `*` or `*args` only goes by its name.
     identifier: (node) => ({ name: node.text }),
-    default_parameter: (node) => ({ name: field(node, "name").text, isOptional: true }),
-    typed_default_parameter: (node) => ({ name: field(node, "name").text, type: field(node, "type"), isOptional: true }),
+    default_parameter: (node) => ({ name: field(node, "name").text, isOptional: true, value: field(node, "value") }),
+    typed_default_parameter: (node) => ({ ...PARAMETERS.default_parameter(node), type: field(node, "type") }),
     typed_parameter: (node) => ({ ...PARAMETERS[node.namedChildren[0].type](node.namedChildren[0]), type: field(node, "type") }),
     list_splat_pattern: () => ({ isRest: true }),
     dictionary_splat_pattern: () => ({ takesNames: true }),
     keyword_separator: () => ({ isMark: true }),
     // TypeScript
-    required_parameter: (node) => (field(node, "pattern").type === "this" ? null : { ...patternOf(node), isRest: field(node, "pattern").type === "rest_pattern", isOptional: Boolean(field(node, "value")) }),
+    required_parameter: (node) => (field(node, "pattern").type === "this" ? null : { ...patternOf(node), isRest: field(node, "pattern").type === "rest_pattern", isOptional: Boolean(field(node, "value")), value: field(node, "value") }),
     optional_parameter: (node) => (field(node, "pattern") ? { ...patternOf(node), isOptional: true } : PARAMETERS.default_parameter(node)), // Ruby has these too.
     // Ruby
     keyword_parameter: (node) => ({ name: field(node, "name").text, isByName: true, isOptional: Boolean(field(node, "value")) }),
@@ -84,16 +86,19 @@ function hasReceiver(node) {
 const isAsync = (node) => (/^(?:async\s|.*\basync\b)/.test(node.text.slice(0, (field(node, "name") ?? field(node, "parameters") ?? field(node, "parameter")).startIndex - node.startIndex)) || /^:\s*Promise</.test(field(node, "return_type")?.text))
     && decoratorsOf(node).every((text) => /^@(?:static|class)method$/.test(text));
 
+/** `get text() {…}` runs without a call. In `page.text("a")`, the call is that of its result. */
+const isGetter = (node) => node.children.some(({ type }) => type === "get");
+
 /** The functions of a file, as `{ name, line, signature, … }`. */
 export function functionsOf(path, root) {
     const found = [];
     const visit = (node) => {
         const list = field(node, "parameters") ?? field(node, "parameter"), name = list && nameOfFunction(node);
-        if (name) {
+        if (name && !isGetter(node)) {
             const signature = readParameters(list, PYTHON.test(path) && hasReceiver(node));
             found.push({
                 name: name.text.split(/[.:]/).at(-1), line: name.startPosition.row + 1, signature, root,
-                isColon: name.type === "method_index_expression", isAsync: isAsync(node), isLoose: LOOSE.test(path), isHash: path.endsWith(".rb") && !signature.onlyByName.length && !signature.takesNames, body: field(node, "body")?.text ?? "",
+                isColon: name.type === "method_index_expression", isAsync: isAsync(node), isLoose: LOOSE.test(path), hasTypes: !hasDemands(path), isHash: path.endsWith(".rb") && !signature.onlyByName.length && !signature.takesNames, code: field(node, "body"), body: field(node, "body")?.text ?? "", all: found,
             });
         }
         node.namedChildren.forEach(visit);
@@ -128,14 +133,16 @@ function calledIn(node) {
     return called ?? field(node, "function") ?? field(node, "constructor") ?? field(node, "name") ?? field(node, "type") ?? node.namedChildren[0];
 }
 
-/** The calls in a file by their line and the name of what they call. */
+/** The calls in a file by their line, and by their line and the name of what they call. */
 export function callsOf(path, root) {
     const found = new Map();
     const visit = (node) => {
         if (CALLS.test(node.type) && field(node, "arguments")?.type !== "template_string") {
             const called = calledIn(node), name = field(called, NAME_OF_CALLED[called?.type]) ?? called;
             const key = name && `${name.startPosition.row + 1} ${name.text}`;
-            if (key) found.set(key, [...(found.get(key) ?? []), readCall(node, called, path)]);
+            const call = key ? readCall(node, called, path) : null;
+            if (key && !/^(?:import|require)$/.test(name.text)) pushMap(found, String(name.startPosition.row + 1), call);
+            if (key) pushMap(found, key, call);
         }
         node.namedChildren.forEach(visit);
     };
@@ -143,11 +150,60 @@ export function callsOf(path, root) {
     return found;
 }
 
+/** The calls of a name on a line. After `const { save: store } = api`, the code has another name for it: then it is known for the only call there. */
+export function callsAt(calls, line, name) {
+    const [only, ...others] = calls.get(String(line)) ?? [];
+    return calls.get(`${line} ${name}`) ?? (only && !others.length ? [only] : null);
+}
+
+/** The calls of a function by the variable that a line gives it to, as in `const run = tools.default; run(1);`, with their `line`. */
+export function callsByVariable(calls, root, line, name) {
+    const found = [], isIt = new RegExp(`(?:^|\\.)${name.replaceAll("$", "\\$")}$`);
+    const visit = (node) => { if (node.type === "variable_declarator") found.push(node); node.namedChildren.forEach(visit); };
+    if (root) visit(root);
+    const one = found.find((node) => node.startPosition.row + 1 === line && field(node, "name").type === "identifier" && isIt.test(field(node, "value")?.text));
+    const variable = field(one, "name")?.text, scope = one?.parent.parent;
+    if (!one || !one.parent.text.startsWith("const") || found.filter((node) => field(node, "name").text === variable).length > 1) return [];
+    return [...calls].filter(([key]) => key.endsWith(` ${variable}`)).flatMap(([key, all]) => all.filter(({ node }) => node.startIndex > one.endIndex && node.endIndex <= scope.endIndex && calledIn(node).text === variable).map((call) => ({ ...call, line: parseInt(key, 10) })));
+}
+
 /** Whether the code of a function handles a parameter that has no value. */
 const isChecked = (name, body) => new RegExp(`!\\s*${name}\\b|\\btypeof\\s+${name}\\b|\\b${name}\\s*(?:\\?|\\|\\||&&|[!=]==?\\s*(?:undefined|null)\\b)`).test(body);
+const throwsWithout = (name, body) => new RegExp(`\\bif\\s*\\(\\s*!\\s*${name}\\s*\\)\\s*\\{?\\s*throw\\b`).test(body);
+
+/** Whether JavaScript code can't go on with nothing for a parameter: it reads a member of it, calls it, calculates with it, or hands it to a function that does. */
+function isNeeded(name, { body, code, all }, depth = 0) {
+    if (throwsWithout(name, body) || !new RegExp(`(?<![\\w$])${name.replaceAll("$", "\\$")}(?![\\w$])`).test(body)) return true; // Its use can come with the next edit.
+    if (!code || isChecked(name, body)) return false;
+    const isUse = (node) => {
+        const { parent } = node, isOptional = parent.children.some(({ type }) => type === "optional_chain");
+        switch (parent.type) {
+            case "member_expression": case "subscript_expression": return field(parent, "object") === node && !isOptional;
+            case "call_expression": return field(parent, "function") === node && !isOptional;
+            case "template_substitution": return true; // It would say "undefined".
+            case "binary_expression": return /^(?:[-+*/%<>]|\*\*|[<>]=)$/.test(field(parent, "operator").text);
+            case "for_in_statement": return field(parent, "right") === node;
+            case "arguments": {
+                const called = all.filter((one) => one.name === field(parent.parent, "function")?.text), to = called.length === 1 ? called[0].signature.places[named(parent).indexOf(node)] : null;
+                return Boolean(to?.name && !to.isOptional && depth < 3 && isNeeded(to.name, called[0], depth + 1));
+            }
+            default: return false;
+        }
+    };
+    const visit = (node) => (node.type === "identifier" && node.text === name && isUse(node)) || node.namedChildren.some(visit);
+    return visit(code);
+}
+
+/** The keys that a function without types throws without, for one of its parameters. `null` stands for the whole argument. */
+function demandedOf({ name, value }, { code, hasTypes }) {
+    if (hasTypes || !name) return [];
+    const taken = name.startsWith("{") ? name.match(/[\w$]+(?=\s*(?:[,}]|$))/g) ?? [] : null, isEmpty = !value || /^(?:\{\s*\}|undefined|null|None)$/.test(value.text);
+    return isEmpty ? demandsOf(code).flatMap((one) => (taken ? (!one.key && taken.includes(one.name) ? [one.name] : []) : one.name === name ? [one.key ?? null] : [])) : [];
+}
 
 /** Why a call does not fit a function by the number and names of its arguments, or null. */
-export function misfit({ signature: { places, onlyByName, isOpen, takesNames }, isColon, isLoose, isHash, body }, call) {
+export function misfit(fn, call) {
+    const { signature: { places, onlyByName, isOpen, takesNames }, isColon, isLoose, isHash } = fn;
     // In Ruby, `save(id: 1)` passes a hash to a function without named parameters.
     if (isHash && call.names.length) call = { ...call, args: [...call.args, call.node], names: [] };
     const shift = Number(call.isColon) - Number(isColon), count = call.args.length + shift, most = places.length - shift; // `store:save(user)` passes `store` as well.
@@ -155,7 +211,7 @@ export function misfit({ signature: { places, onlyByName, isOpen, takesNames }, 
     const unknown = takesNames ? null : call.names.find((name) => ![...places, ...onlyByName].some((one) => one.name === name));
     if (unknown) return `has no parameter \`${unknown}\``;
     if (call.hasSpread || call.hasNamedSpread) return null;
-    const missing = [...places.slice(count), ...onlyByName].find(({ name, isOptional }) => !isOptional && !call.names.includes(name) && !(isLoose && isChecked(name, body)));
+    const missing = [...places.slice(count), ...onlyByName].find((one) => !call.names.includes(one.name) && (one.isOptional ? demandedOf(one, fn).length > 0 : !isLoose || (one.name && isNeeded(one.name, fn))));
     return missing ? `needs ${missing.name ? `\`${missing.name}\`` : "another argument"}` : null;
 }
 
@@ -175,8 +231,11 @@ function isUsedAtOnce({ node }) {
     }
 }
 
-/** What is wrong now with a call that fitted a function before an edit, as its arguments mean something else or have to wait. */
-export function wrongUse(before, now, call) {
+/**
+ * What is wrong now with a call that fitted a function before an edit, as its arguments mean something else or have to wait. With `isEdited`, the
+ * code of the call can have changed for this edit already. Then its arguments may be what the function takes now.
+ */
+export function wrongUse(before, now, call, isEdited) {
     if (now.isAsync && !before.isAsync && isUsedAtOnce(call)) return "has to be awaited";
     if (call.isColon !== now.isColon || before.isColon !== now.isColon) return null;
     const [old, places] = [before, now].map(({ signature }) => signature.places), at = (name, list) => list.findIndex((one) => one.name === name);
@@ -184,11 +243,12 @@ export function wrongUse(before, now, call) {
         const was = old[i], is = places[i];
         if (!was || !is) continue;
         const from = at(is.name, old), to = at(was.name, places);
-        if (was.name !== is.name && from >= 0 && to >= 0 && from < call.args.length && /\w/.test(is.name.replaceAll("_", ""))) return `takes \`${is.name}\` where it took \`${was.name}\``;
-        const [missing] = arg.type === "object" ? missingIn(arg, requiredIn(was.type, before.root), requiredIn(is.type, now.root)) : [];
+        if (!isEdited && was.name !== is.name && from >= 0 && to >= 0 && from < call.args.length && /\w/.test(is.name.replaceAll("_", ""))) return `takes \`${is.name}\` where it took \`${was.name}\``;
+        const needed = ([parameter, fn]) => new Set([...requiredIn(parameter.type, fn.root), ...demandedOf(parameter, fn).filter(Boolean)]);
+        const [missing] = arg.type === "object" ? missingIn(arg, ...[[was, before], [is, now]].map(needed)) : [];
         if (missing) return `needs \`${missing}\` in its argument`;
         const [oldKind, kind] = [kindOf(was.type), kindOf(is.type)], isNumber = /^(?:int|integer|float)_literal$/.test(arg.type) && /^(?:[iuf]\d|u?int|float|byte|rune|.size)/.test(kind);
-        if (oldKind && kind && oldKind !== kind && !TAKES[kind]?.includes(oldKind) && !isNumber && !/\bany\b/.test(arg.text)) return `takes ${kind} for \`${is.name}\`, not ${oldKind}`;
+        if (!isEdited && oldKind && kind && oldKind !== kind && !TAKES[kind]?.includes(oldKind) && !isNumber && !/\bany\b/.test(arg.text)) return `takes ${kind} for \`${is.name}\`, not ${oldKind}`;
     }
     return null;
 }

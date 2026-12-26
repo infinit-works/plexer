@@ -25,7 +25,7 @@ int main() {
 == store.h: rename a method
 -     void save(const std::string& id, const std::string& text);
 +     void write(const std::string& id, const std::string& text);
-breaks main.cpp:6 save is gone
+breaks main.cpp:6 Store.save is gone
 == store.h: rename a function
 - void copy_to(const std::string& from, const std::string& to);
 + void clone_to(const std::string& from, const std::string& to);
@@ -33,7 +33,7 @@ breaks main.cpp:7 copy_to is gone
 == store.h: another parameter
 - void copy_to(const std::string& from, const std::string& to);
 + void copy_to(const std::string& from, const std::string& to, int size);
-breaks main.cpp:7 needs 3 arguments, not 2
+breaks main.cpp:7 copy_to needs 3 arguments, not 2
 == store.h: another optional parameter
 - void copy_to(const std::string& from, const std::string& to);
 + void copy_to(const std::string& from, const std::string& to, int size = 0);

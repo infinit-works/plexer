@@ -5,7 +5,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { basename, join, posix } from 'node:path';
 import { stripShellComment } from '../../graph/artifact-shared.js';
 import { escapeRegExp } from '../../util/spans.js';
-import { langForFile, stripCommentsPreserveLines } from './exports.js';
+import { langForFile, stripCommentsPreserveLines } from '../../util/code-text.js';
 
 const DOC_RE = /\.(?:mdx?|rst|txt|adoc)$/i;
 const RUNNER_RE = /^@?(?:node|nodemon|pm2|bun|deno|tsx|ts-node|python[\d.]*|ruby|php|perl|sh|bash|zsh|luau|lune|lute|go|npx|bunx|pnpm|yarn|uv|uvx|pipx|poetry)(?:\.exe)?$/;

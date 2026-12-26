@@ -5,7 +5,6 @@ import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
-import { extractExportedSymbols } from '../../src/blast/oracle/exports.js';
 import { buildGraph } from '../../src/graph/build.js';
 import { handleHostPostTool, handleHostStopHook } from '../../src/hooks/engine/post-tool.js';
 import { classifyTurn0EmissionMode, detectPromptIntent, isBroadMultiFileAuditPrompt } from '../../src/hooks/prompt/intent.js';
@@ -29,48 +28,6 @@ async function withTmpRepo(prefix, files, fn) {
 }
 
 describe('v4.8 Cost, Wall-Time & Anti-Drift Optimizations', () => {
-    it('treats JS/TS/Python empty-default params with immediate throw/raise guards as required', () => {
-        const jsGuarded = extractExportedSymbols(`
-export function computeTax(amount, opts = {}) {
-    if (!opts || !opts.roundingMode) throw new Error('missing roundingMode');
-    return amount;
-}
-export default function handleEntry(entry, { roundingMode } = {}) {
-    if (!roundingMode) throw new Error('missing roundingMode');
-    return entry;
-}
-export function safeOptional(amount, opts = { roundingMode: 'floor' }) {
-    if (!opts.roundingMode) throw new Error('missing');
-    return amount;
-}
-export function conditionalCheck(amount, opts = {}) {
-    if (opts.mode && opts.mode !== 'fast') throw new Error('bad mode');
-    return amount;
-}
-`, 'src/tax.js');
-
-        assert.equal(jsGuarded.get('computeTax')?.minRequiredArgs, 2);
-        assert.equal(jsGuarded.get('handleEntry')?.minRequiredArgs, 2);
-        assert.equal(jsGuarded.get('default')?.minRequiredArgs, 2);
-        assert.equal(jsGuarded.get('safeOptional')?.minRequiredArgs, 1, 'non-empty object default remains optional');
-        assert.equal(jsGuarded.get('conditionalCheck')?.minRequiredArgs, 1, 'truthy-gated validation remains optional');
-
-        const pyGuarded = extractExportedSymbols(`
-def apply_tax(amount, opts=None):
-    if not opts or not opts.get("rounding"):
-        raise ValueError("missing rounding")
-    return amount
-
-def optional_tax(amount, currency="USD"):
-    if not currency:
-        raise ValueError("empty")
-    return amount
-`, 'src/tax.py');
-
-        assert.equal(pyGuarded.get('apply_tax')?.minRequiredArgs, 2);
-        assert.equal(pyGuarded.get('optional_tax')?.minRequiredArgs, 1);
-    });
-
     it('surfaces concrete runtime drift inline on PostToolUse and blocks Stop for guarded-default dynamic_load breaks', async () => {
         await withTmpRepo('plexer-v48-drift-', {
             'src/plugins/tax_plugin.js': [
@@ -116,7 +73,7 @@ def optional_tax(amount, currency="USD"):
                 tool_input: { input: patch },
             }, opts);
             const postCtx = JSON.parse(postRaw)?.hookSpecificOutput?.additionalContext || '';
-            assert.match(postCtx, /⚠ contract break: default \(needs 2 args, got 1\) -> src\/loader\.js:L6/);
+            assert.match(postCtx, /⚠ contract break: handleEntry needs `opts` -> src\/loader\.js:L6/);
 
             const stopRaw = handleHostStopHook({
                 cwd: dir, session_id: 'v48-s1', turn_id: 't1', hook_event_name: 'Stop', stop_hook_active: false,

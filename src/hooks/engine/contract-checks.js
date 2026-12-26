@@ -1,15 +1,17 @@
 import { createHash } from 'node:crypto';
-import { resolve } from 'node:path';
-import { isStillProvided } from '../../blast/oracle/callers.js';
-import { extractExportedSymbols } from '../../blast/oracle/exports.js';
-import {
-    extractRemovedCliFlags, recheckContractCallers, recheckRuntimeArtifactDrift,
-} from '../../blast/oracle/recheck.js';
+import { mkdirSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { join, resolve } from 'node:path';
+import { findBreaks } from '../../blast/breaks.js';
+import { extractRemovedCliFlags, recheckRuntimeArtifactDrift } from '../../blast/oracle/recheck.js';
 import { diffCodeContractSnapshots } from '../../graph/contract-facts.js';
+import { tryFsCall, tryStatSync } from '../../util/fs.js';
+import { contentHash } from '../../util/id.js';
+import { readSourceFileUncached } from '../../util/read-cache.js';
+import { cacheDir } from '../../util/state.js';
 import { truncateUtf8Bytes } from '../../util/truncate.js';
 import { promptDigest } from '../session.js';
 
-const CONTRACT_CHECK_FILE_RE = /\.(?:[mc]?[jt]sx?|pyi?|go|rs|luau?)$/i;
+const KEEP_TEXT_MS = 24 * 60 * 60 * 1000, MAX_CHECKS = 8;
 const VERIFIED_RELATIONS = new Set(['workflow_link', 'manifest_link', 'mount_link', 'dynamic_load', 'schema_link', 'doc_link']);
 
 /** Identifies one user request. Claude Code sends `prompt_id`; Codex sends `turn_id`. */
@@ -20,19 +22,33 @@ export function contractTask(state, input, host) {
     return turn && input.session_id ? `turn:${turn}` : null;
 }
 
-/** Callers were written for the signature before the first edit, so that one is kept when more edits follow. */
-export function rememberContractChecks(state, root, findings, task) {
-    let pending = state.pendingContractChecks ?? [];
-    for (const { file, symbol, callers, beforeMinArgs } of findings) {
-        if (!CONTRACT_CHECK_FILE_RE.test(file)) continue;
-        const same = (c) => c.root === root && c.file === file && c.symbol === symbol;
-        const earlier = pending.find(same);
-        const byFile = new Map([...(earlier?.callers ?? []), ...callers].map((c) => [c.file, c]));
-        pending = [...pending.filter((c) => !same(c)), {
-            root, file, symbol, callers: [...byFile.values()], beforeMinArgs: earlier?.beforeMinArgs ?? beforeMinArgs, task,
-        }];
+/** The text of a file from before an edit, kept beside the index because a session file holds no source. */
+const textFile = (root, hash) => join(cacheDir(root), 'before', hash);
+
+function keepText(root, text) {
+    const hash = contentHash(text), dir = join(cacheDir(root), 'before');
+    mkdirSync(dir, { recursive: true });
+    for (const name of readdirSync(dir)) {
+        if (Date.now() - (tryStatSync(join(dir, name))?.mtimeMs ?? 0) > KEEP_TEXT_MS) rmSync(join(dir, name), { force: true });
     }
-    if (pending.length) state.pendingContractChecks = pending.slice(-8);
+    writeFileSync(textFile(root, hash), text);
+    return hash;
+}
+
+/** Remembers for the end of the turn that an edit broke uses. They were written for the text before the first such edit. */
+export function rememberBreaks(state, root, file, beforeText, breaks, task) {
+    const pending = state.pendingContractChecks ?? [], same = (check) => check.root === root && check.file === file;
+    const earlier = pending.find((check) => same(check) && check.task === task), union = (key, found) => [...new Set([...(earlier?.[key] ?? []), ...found])];
+    state.pendingContractChecks = [...pending.filter((check) => !same(check)), {
+        root, file, task, before: earlier?.before ?? keepText(root, beforeText),
+        symbols: union('symbols', breaks.map(({ symbol }) => symbol)), users: union('users', breaks.flatMap(({ callers }) => callers.map((caller) => caller.file))),
+    }].slice(-MAX_CHECKS);
+}
+
+/** What the edits of a file still break, or null when that can't be known. */
+function recheckBreaks({ root, file, before, users }, edited) {
+    const [beforeText, afterText] = [textFile(root, before), join(root, file)].map((path) => tryFsCall(null, () => readSourceFileUncached(path)));
+    return beforeText === null || afterText === null ? null : findBreaks(root, file, beforeText, afterText, { edited, users: [...users, ...edited], withOwnFile: true });
 }
 
 /** How the flags, env vars, routes, and columns a file defines differ after an edit. Null when they do not. */
@@ -102,31 +118,18 @@ function renamedEnvPieces({ removedEnvKeys, addedEnvKeys }, beforeText, afterTex
         .filter((pair) => becomes(pair) || becomes(differingParts(...pair)));
 }
 
+/** The names of functions, classes and values at the top of a file that an edit removed. A command can start one of them. */
+function removedNames(beforeText, afterText) {
+    const names = [...beforeText.matchAll(/^(?:export\s+)?(?:(?:async\s+)?(?:def|function)\s+|class\s+|const\s+|exports\.)?([A-Za-z_]\w*)\s*[(:={]/gm)].map((m) => m[1]);
+    return [...new Set(names)].filter((name) => !new RegExp(`(?<![\\w$])${name}(?![\\w$])`).test(afterText));
+}
+
 /** What the edit removed or newly requires, in the form the rechecker takes. Null when nothing others rely on changed. */
-function contractChange({ root, file, beforeText, afterText }, delta, linesBefore) {
-    const removedExports = [], signatureChanges = [];
-    if (CONTRACT_CHECK_FILE_RE.test(file)) {
-        const beforeExports = extractExportedSymbols(beforeText, file), afterExports = extractExportedSymbols(afterText, file);
-        for (const [symbol, before] of beforeExports) {
-            const after = afterExports.get(symbol);
-            if (!after) {
-                if (symbol.length >= 3 && !isStillProvided(root, file, afterText, symbol, { afterExports, beforeExports })) removedExports.push(symbol);
-                continue;
-            }
-            if (!before?.callable || !after.callable || symbol.length < 2) continue;
-            const beforeKeys = before.requiredObjectKeys ?? [];
-            const needsMore = after.minRequiredArgs > before.minRequiredArgs || (after.requiredObjectKeys ?? []).some((k) => !beforeKeys.includes(k));
-            if (needsMore) signatureChanges.push({
-                symbol, beforeMinArgs: before.minRequiredArgs, isClass: after.kind === 'class',
-                ...(beforeKeys.length ? { beforeRequiredObjectKeys: beforeKeys } : {}),
-            });
-        }
-    }
+function contractChange({ beforeText, afterText }, delta, linesBefore) {
     const addsWildcard = countWildcardPaths(afterText) > countWildcardPaths(beforeText);
     const change = {
-        tokens: [...new Set([...extractRemovedCliFlags(beforeText, afterText), ...removedExports])].slice(0, 12),
+        tokens: [...extractRemovedCliFlags(beforeText, afterText), ...removedNames(beforeText, afterText)].slice(0, 12),
         renamedEnvKeys: [...new Set([...renamedEnvKeys(linesBefore, afterText), ...(delta ? renamedEnvPieces(delta, beforeText, afterText) : [])].map((pair) => pair.join(' ')))],
-        signatureChanges: signatureChanges.slice(0, 6),
         requiredAdditions: [...new Set([...(delta?.addedRequiredCliFlags ?? []), ...(delta?.addedRequiredFields ?? [])])].slice(0, 8),
         requiredSchemaCols: delta?.addedSchemaCols ?? [],
         // A wildcard that comes in with the edit may serve the routes it removed.
@@ -136,18 +139,17 @@ function contractChange({ root, file, beforeText, afterText }, delta, linesBefor
     return Object.values(change).some((list) => list.length) ? change : null;
 }
 
-/** Adds a later edit's changes. The first edit of a symbol knows the signature its callers were written for. */
+/** Adds a later edit's changes. */
 function mergeChange(earlier, later) {
     if (!earlier) return later;
     const merged = {};
     for (const key of Object.keys(later)) {
-        const byName = new Map([...later[key], ...(earlier[key] ?? [])].map((item) => [item.symbol ?? item, item]));
-        merged[key] = [...byName.values()].slice(0, 12);
+        merged[key] = [...new Set([...later[key], ...(earlier[key] ?? [])])].slice(0, 12);
     }
     return merged;
 }
 
-const editedInPrompt = (state, root) => (state?.editedFilesInPrompt ?? [])
+export const editedInPrompt = (state, root) => (state?.editedFilesInPrompt ?? [])
     .filter((entry) => entry.startsWith(`${root}::`)).map((entry) => entry.slice(root.length + 2));
 
 /**
@@ -159,7 +161,7 @@ export function findStaleLinks(state, root, { file, beforeText, afterText, links
     const targets = (links ?? []).filter((link) => VERIFIED_RELATIONS.has(link.relation) && link.path);
     if (!targets.length) return [];
     if (delta === undefined) delta = contractDelta(root, file, beforeText, afterText, mountPrefixes);
-    const change = contractChange({ root, file, beforeText, afterText }, delta, firstEnvLines(state, task, `${root}::${file}`, beforeText));
+    const change = contractChange({ beforeText, afterText }, delta, firstEnvLines(state, task, `${root}::${file}`, beforeText));
     if (!change) return [];
     let pending = state?.pendingDriftChecks ?? [];
     const findings = [], editedFiles = editedInPrompt(state, root);
@@ -196,6 +198,9 @@ function fitLines(lines, maxBytes, prefix = '') {
 /** One line per stale reference. */
 export const formatStaleFindings = (findings, { maxBytes = 420 } = {}) =>
     fitLines([...new Set(findings.map(describeStale))], maxBytes, '⚠ stale: ') || null;
+
+/** The edits that the end of the turn looks at again, as `{ root, file }`. */
+export const pendingEdits = (state) => state?.pendingContractChecks ?? [];
 
 export function hasPendingContractOrDriftChecks(state) {
     return Boolean(state?.pendingContractChecks?.length || state?.pendingDriftChecks?.length);
@@ -237,11 +242,9 @@ export function verifyContractChecks(state, roots, input, host) {
     if (state.pendingContractChecks?.length) {
         state.pendingContractChecks = state.pendingContractChecks.filter((check) => {
             if (!active.has(check.root)) return true;
-            const callers = recheckContractCallers(check.root, check);
-            if (!callers) return true;
-            if (!callers.length) return false;
-            for (const caller of callers) report(check, { path: caller.file, ...caller });
-            return true;
+            const breaks = recheckBreaks(check, editedInPrompt(state, check.root));
+            for (const { symbol, reason, callers } of breaks ?? []) for (const { file, line } of callers) report(check, { path: file, line, text: `${symbol} ${reason}` });
+            return breaks?.length !== 0;
         });
     }
     if (state.pendingDriftChecks?.length) {
