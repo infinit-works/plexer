@@ -594,7 +594,8 @@ class Repository {
         return (isDefault && this.exported(evaluator, target, "default", seen)) || { node: this.node(path) };
     }
 
-    imported(evaluator, file, { specifier, name, isNamespace, isDefault }, seen) {
+    imported(evaluator, file, { specifier, name, isNamespace, isDefault, others }, seen) {
+        if (others) return evaluator.anyOf([...others, { specifier, name, isNamespace }].map((one) => this.imported(evaluator, file, one, seen)));
         if (isNamespace || isDefault) return this.module(evaluator, file, specifier, isDefault, seen);
         const target = this.target(file, specifier);
         const value = target && this.exported(evaluator, target, name, seen);

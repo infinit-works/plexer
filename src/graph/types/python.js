@@ -33,12 +33,28 @@ export function* importsOf(node) {
     }
 }
 
-/** Two functions can each import something else by the same name. The file only knows the last one. */
+/**
+ * Adds the names of an import to those of a file or a function, as lists. After `try: from .fast import pack` and
+ * `except ImportError: from .slow import pack`, the name can mean both. In one block, the last one counts.
+ */
+export function addImports(node, all) {
+    const { startIndex, endIndex } = node.parent, isInside = ({ place }) => startIndex <= place.startIndex && place.endIndex <= endIndex;
+    for (const [local, imported] of importsOf(node)) {
+        const others = (all.get(local) ?? []).filter((known) => !isInside(known) && (known.specifier !== imported.specifier || known.name !== imported.name));
+        all.set(local, [...others, { ...imported, place: node }]);
+    }
+}
+
+/** An import in a function or a class is only for the code there. */
 function declareImport(node, declare) {
-    if (declare.scope.enclosingFunction.kind !== "function") return;
-    for (const [local, { name, specifier }] of importsOf(node)) {
-        const known = declare.collector.imports.get(local);
-        if (known?.specifier !== specifier || known.name !== name || declare.scope.names.has(local)) declare.imported(local, (t) => (name ? t.get(t.module(specifier), name) : t.module(specifier)), { after: node });
+    const scope = declare.scope.enclosingFunction, all = (scope.imports ??= new Map());
+    if (scope.isSpace) return;
+    addImports(node, all);
+    const valueOf = ({ name, specifier }, t) => (name ? t.get(t.module(specifier), name) : t.module(specifier));
+    for (const [local, own] of importsOf(node)) {
+        const known = all.get(local);
+        declare.imported(local, (t) => t.any(known.map((one) => valueOf(one, t))), { after: node });
+        if (known.length > 1) declare.imported(local, (t) => valueOf(own, t), { after: node, end: node.parent.endIndex });
     }
 }
 

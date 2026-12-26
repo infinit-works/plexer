@@ -175,13 +175,16 @@ class Declare {
     variable(name, value = UNKNOWN, { isTyped = false, isTypeParameter = false, isData = false, isInitial = false, isAlias = false, after = null, end, suffix = this.collector.definitions.byName.get(name) } = {}) {
         if (!name) return;
         this.collector.declared.add(name);
-        const scope = this.scope.enclosingFunction.outerNames?.has(name.text) ? this.collector.scopes[0] : this.scope;
+        const scope = this.scopeOf(name.text);
         const start = isTypeParameter ? 0 : after ? after.endIndex : name.startIndex; // `T Make<T>()` uses a type parameter before it is declared.
         scope.bind(name.text, { start, end, value, isTyped, isTypeParameter, isData, isInitial, isAlias, scope, suffix });
     }
 
-    /** The name for a definition of another file, as an import gives it. What follows the node `after` sees it. */
-    imported(name, value, { after = null } = {}) { this.scope.bind(name, { start: after?.endIndex ?? 0, value, isAlias: true, scope: this.scope }); }
+    /** The name for a definition of another file, as an import gives it. What follows the node `after` sees it, up to `end`. */
+    imported(name, value, { after = null, end } = {}, scope = this.scopeOf(name)) { scope.bind(name, { start: after?.endIndex ?? 0, end, value, isAlias: true, scope }); }
+
+    /** Where a new value for a name belongs. */
+    scopeOf(name) { return this.scope.enclosingFunction.outerNames?.has(name) ? this.collector.scopes[0] : this.scope; }
 
     /** The rest of the scope is in this namespace. */
     namespace(name) { this.scope.namespace = name; }

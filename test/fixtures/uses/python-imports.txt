@@ -1,0 +1,97 @@
+-- shop/__init__.py --
+-- shop/a.py --
+def run(): pass
+def load(): pass
+def only(): pass
+class Item:
+    def close(self): pass
+-- shop/b.py --
+def run(): pass
+class Item:
+    def close(self): pass
+class Other:
+    def close(self): pass
+-- shop/both.py --
+import shop.a as mod
+from shop.a import Item, load, run
+
+def before():
+    Item().close()    # -> shop/a.py#Item, shop/a.py#Item.close
+    run()    # -> shop/a.py#run
+    mod.run()    # -> shop/a.py#run
+
+def inside():
+    import shop.b as mod
+    from json import load
+    from shop.b import Item, run
+    Item().close()    # -> shop/b.py#Item, shop/b.py#Item.close
+    run()    # -> shop/b.py#run
+    mod.run()    # -> shop/b.py#run
+    load()
+
+def renamed(one):
+    from .b import Other as Item
+    Item().close()    # -> Other, Other.close
+    return lambda: Item()    # -> Other
+
+def after(one: Item):    # -> shop/a.py#Item
+    one.close()    # -> shop/a.py#Item.close
+    run()    # -> shop/a.py#run
+    mod.run()    # -> shop/a.py#run
+    load()    # -> load
+-- shop/own.py --
+def run(): pass
+
+def here():
+    run()    # -> shop/own.py#run
+
+def there():
+    from shop.b import run
+    run()    # -> shop/b.py#run
+
+class Shelf:
+    from shop.b import Item
+    def one(self): return self.Item()    # -> shop/b.py#Item
+
+def make():
+    global Item    # -> shop/a.py#Item
+    from shop.a import Item
+
+def use():
+    Item().close()    # -> shop/a.py#Item, shop/a.py#Item.close
+-- shop/pick.py --
+import sys
+from shop.a import only
+try:
+    from .a import Item, load, run
+except ImportError:
+    from .b import Item, run
+    from other import load
+if sys.platform == "win32":
+    from .b import run as quick
+from .a import run as quick
+from .b import run as slow
+from .a import run as slow
+
+def go(one: Item):    # -> shop/a.py#Item, shop/b.py#Item
+    one.close()    # -> shop/a.py#Item.close, shop/b.py#Item.close
+    run()    # -> shop/a.py#run, shop/b.py#run
+    load()    # -> load
+    quick()    # -> shop/a.py#run
+    slow()    # -> shop/a.py#run
+
+def inside():
+    try:
+        from .a import run
+    except ImportError:
+        from .b import run
+    run()    # -> shop/a.py#run, shop/b.py#run
+-- shop/use.py --
+from shop import pick
+from shop.pick import Item, only, run
+
+def go():
+    run()    # -> shop/a.py#run, shop/b.py#run
+    pick.run()    # -> shop/a.py#run, shop/b.py#run
+    Item().close()    # -> shop/a.py#Item, shop/a.py#Item.close, shop/b.py#Item, shop/b.py#Item.close
+    only()    # -> only
