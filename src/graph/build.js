@@ -26,7 +26,7 @@ import { linkCode } from "./resolve.js";
 import { isTsOrJsConfigName, readPackageConfigs, readTsConfigs } from "./resolve/configs.js";
 import { edgeOrder, writeGraphStreaming } from "../storage/wiring-io.js";
 import { extractAndResolveArtifactLinks, readArtifactFilesBundle } from "./artifact-links.js";
-import { CODE_RELATIONS, findUpdate } from "./update.js";
+import { BETWEEN_DEFINITIONS, CODE_RELATIONS, findUpdate } from "./update.js";
 import { buildSearchIndex } from "../ask/build-index.js";
 import { collectMarkdownDocFiles } from "../ask/docs-md.js";
 import { hasGitRepo, syncGitHistoryIndex } from "../storage/git-history.js";
@@ -545,7 +545,7 @@ function groupShingleTargetsByPath(codeNodes, onlyPaths = null) {
     return byPath;
 }
 
-function emitFileShingles(rel, raw, items, emit) {
+function writeShingles(writer, rel, raw, items) {
     const { starts, lineCount } = buildLineStartOffsets(raw);
     for (let i = 0; i < items.length; i++) {
         const { node, startLine, endLine } = items[i];
@@ -554,22 +554,18 @@ function emitFileShingles(rel, raw, items, emit) {
         const from = starts[sIdx], to = endLine < lineCount ? starts[endLine] : raw.length;
         if (to - from < 80) continue;
         const { tokenCount, hashes } = computeNormalizedShingles(raw, { startOffset: from, endOffset: to });
-        if (tokenCount >= MIN_SHINGLE_TOKENS && hashes.length > 0) emit(rel, node, startLine, endLine, tokenCount, hashes);
+        if (tokenCount >= MIN_SHINGLE_TOKENS && hashes.length > 0) writer.push(rel, node.id, node.kind, startLine, endLine, tokenCount, hashes);
     }
     if (shingleLineStartsScratch.length > SHINGLE_RESET_THRESHOLD) shingleLineStartsScratch = new Int32Array(1024);
-}
-
-function scanShingleTargets(root, targets, emit) {
-    for (const [rel, items] of targets) {
-        try { emitFileShingles(rel, readFileSync(join(root, rel), "utf8"), items, emit); } catch { /* skip unreadable */ }
-    }
 }
 
 /** Replaces the shingles of the files `paths`, or of all files. */
 function replaceShingles({ root, sqliteStore }, codeNodes, paths) {
     if (paths) deleteAstShinglesOfFiles(sqliteStore, paths);
-    const writer = createAstShinglesBatchWriter(sqliteStore, { clearAll: !paths }), targets = groupShingleTargetsByPath(codeNodes, paths && new Set(paths));
-    scanShingleTargets(root, targets, (rel, node, start, end, tokenCount, hashes) => writer.push(rel, node.id, node.kind, start, end, tokenCount, hashes));
+    const writer = createAstShinglesBatchWriter(sqliteStore, { clearAll: !paths });
+    for (const [rel, items] of groupShingleTargetsByPath(codeNodes, paths && new Set(paths))) {
+        try { writeShingles(writer, rel, readFileSync(join(root, rel), "utf8"), items); } catch { /* skip unreadable */ }
+    }
     writer.flush();
 }
 
@@ -662,9 +658,6 @@ function persistToSqlite(ctx, graph, codeNodes, entries, finalConfigHash) {
 }
 
 // ── Build From a Few Changed Files ───────────────────────────────────────────
-
-/** Links that a change of docs or settings can't change, because they are between definitions. */
-const BETWEEN_DEFINITIONS = ["calls", "references", "extends", "implements", "contains"];
 
 function commitPartOfGraph(ctx, write, { dirtyPaths, markdownDocs, docsDigest, artifactsDigest }) {
     const { sqliteStore, statUpdates, extraction: { entries, nodes, words } } = ctx;

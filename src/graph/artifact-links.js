@@ -311,7 +311,7 @@ function finalizeArtifactResult(state, existingEdges) {
 
 /** What each code file says about things outside of the code, for a graph without an index that has it. */
 function readMentions({ absRoot, codeFilePaths }) {
-    const texts = [...codeFilePaths].filter((path) => !SCHEMA_CODE_EXT_RE.test(path)).map((path) => [path, readSmallText(join(absRoot, path), MAX_ARTIFACT_BYTES)]);
+    const texts = [...codeFilePaths].map((path) => [path, readSmallText(join(absRoot, path), MAX_ARTIFACT_BYTES)]);
     return new Map(texts.filter(([, text]) => text !== null).map(([path, text]) => [path, mentionsIn(path, text)]));
 }
 

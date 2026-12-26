@@ -18,11 +18,14 @@ export function headerAt(lines, start) {
     return text;
 }
 
-/** Remembers what `read` makes of a file. After an edit, the text before the next one is known. */
+/** One text for each name, to compare. */
+const asTexts = (shapes) => new Map([...shapes].map(([suffix, all]) => [suffix, JSON.stringify(all.map((one) => JSON.stringify(one)).sort())]));
+
+/** Remembers what `read` makes of a file, as one text for each name. After an edit, the text before the next one is known. */
 function remembered(read) {
     const known = new WeakMap();
     return (file, source) => {
-        if (!known.has(file)) known.set(file, read(file, source));
+        if (!known.has(file)) known.set(file, asTexts(read(file, source)));
         return known.get(file);
     };
 }
@@ -59,10 +62,7 @@ function readOutline(file, source) {
     return shapes;
 }
 
-/** The same as one text for each name, to compare. */
-const asTexts = (shapes) => new Map([...shapes].map(([suffix, all]) => [suffix, JSON.stringify(all.map((one) => JSON.stringify(one)).sort())]));
-
-const declarations = remembered((...file) => asTexts(readDeclarations(...file))), outline = remembered((...file) => asTexts(readOutline(...file)));
+const declarations = remembered(readDeclarations), outline = remembered(readOutline);
 const differing = (before, after) => new Set([...before.keys(), ...after.keys()].filter((suffix) => before.get(suffix) !== after.get(suffix)));
 
 /** The names of what can be different for others after an edit. "" stands for the imports and exports. */

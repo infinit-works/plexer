@@ -8,6 +8,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { findDiffBreaks } from "../../src/blast/breaks.js";
 import { changedFiles } from "../../src/blast/diff.js";
+import { Project } from "../../src/blast/project.js";
 import { buildGraph } from "../../src/graph/build.js";
 import { warmGrammars } from "../../src/graph/grammars.js";
 import { closeSqliteStores } from "../../src/storage/sqlite-store.js";
@@ -213,4 +214,11 @@ const OWN = [
 
 test("callers in the edited file itself are checked", async () => {
     for (const [name, before, after, expected] of OWN) assert.deepEqual(await breaksOf({ "go.mod": "module price\n" }, before, after, name), expected, after);
+});
+
+test("a text that took too long to parse is read again the next time", async () => {
+    const root = await projectAfter(() => {}), text = "export const add = (a, b) => a + b;\n".repeat(8_000), read = () => Project.open(root).extract("price.ts", text);
+    process.env.PLEXER_PARSE_TIMEOUT_MS = "1";
+    try { assert.match(read().warning, /timed out/); } finally { delete process.env.PLEXER_PARSE_TIMEOUT_MS; }
+    assert.equal(read().warning, undefined);
 });

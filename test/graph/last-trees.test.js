@@ -19,6 +19,12 @@ before(async () => {
     keepLastTrees();
 });
 
+/** An edit that leaves the file valid. */
+function renamedWord(text, random) {
+    const words = [...text.matchAll(/\b[a-z]\w{4,}/g)], { index, 0: word } = words[random(words.length)];
+    return `${text.slice(0, index)}${word}Two${text.slice(index + word.length)}`;
+}
+
 function nodesOf(tree) {
     const cursor = tree.walk(), found = [];
     const visit = () => {
@@ -34,14 +40,24 @@ function nodesOf(tree) {
 
 for (const [name, original] of largeFiles) {
     test(name, () => {
-        const random = randomNumbers(7), parser = () => parserFor(null, grammarOf(name));
+        const first = parseWasm(grammarOf(name), original), isValid = !first.hasError;
+        first._tree.delete();
+        const random = randomNumbers(7), parser = parserFor(null, grammarOf(name)), parse = parser.parse;
+        let reused = 0;
+        parser.parse = function (text, old, ...rest) {
+            const tree = parse.call(this, text, old, ...rest);
+            if (old && tree && !tree.rootNode.hasError) reused++;
+            return tree;
+        };
         let text = original;
         for (let round = 0; round < 12; round++) {
-            text = round % 3 === 2 ? original : damaged(text, random);
-            const root = parseWasm(grammarOf(name), text), { tree } = parseTreeWithTimeout(parser(), text);
+            text = [renamedWord, damaged, () => original][round % 3](text, random);
+            const root = parseWasm(grammarOf(name), text), { tree } = parseTreeWithTimeout(parser, text);
             assert.deepEqual(nodesOf(root._tree), nodesOf(tree), `round ${round}`);
             root._tree.delete();
             tree.delete();
         }
+        parser.parse = parse;
+        assert.ok(reused || !isValid, "at least one tree was made from the last one"); // Some files are not valid when they are joined.
     });
 }

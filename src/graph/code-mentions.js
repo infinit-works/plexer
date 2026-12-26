@@ -258,7 +258,7 @@ function methodsBelow(lines, i) {
 }
 
 /** The HTTP routes that code serves, as `[path, methods]`, and those that it calls, as `[line, address, method]`. */
-export function routesIn(path, content, names, lines = content.split(/\r?\n/)) {
+function routesIn(path, content, names, lines) {
     const defs = new Map(), calls = [], isPy = isPython(path);
     if (!HAS_ROUTES.test(content)) return { defs: [], calls };
     lines.forEach((line, i) => {
@@ -346,9 +346,9 @@ function schemasIn(content, lines) {
 /** All of it, without the parts that are empty. Null when there is nothing. */
 export function mentionsIn(path, content) {
     const lines = content.split(/\r?\n/), constants = constantsIn(path, content, lines), names = new Set();
-    for (const [name] of constants.known ?? []) names.add(name.replace("()", ""));
-    for (const { name } of constants.pending ?? []) names.add(name.replace("()", ""));
-    for (const [, imported] of constants.imports ?? []) for (const [, local] of imported) names.add(local);
+    for (const [name] of constants.known) names.add(name.replace("()", ""));
+    for (const { name } of constants.pending) names.add(name.replace("()", ""));
+    for (const [, imported] of constants.imports) for (const [, local] of imported) names.add(local);
     const routes = routesIn(path, content, names, lines), events = eventsIn(lines, names);
     const all = {
         ...constants, paths: pathsIn(path, content, lines), anchors: JS_TS_WEB_EXT_RE.test(path) ? anchorsIn(content, lines) : [],

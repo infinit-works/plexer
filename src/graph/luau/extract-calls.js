@@ -467,7 +467,7 @@ export function extractLuau(rel, rawSource, grammar, query, { onTree } = {}) {
     const nodes = [fileNode(rel, rawSource)], [file] = nodes, rawEdges = [];
     if (!grammar) return { nodes, rawEdges };
     const masked = maskLuauProtectedSpans(rawSource), typeofReqs = extractTypeofRequires(masked.text, masked.saved, masked.re), failure = {};
-    const root = parsePlain(grammar, normalizeLuauForParse(rawSource, masked), { query: query, failure });
+    const root = parsePlain(grammar, normalizeLuauForParse(rawSource, masked), { query, failure });
     if (!root) return { nodes, rawEdges, ...(failure.timeoutMs ? { warning: formatParseTimeoutWarning(rel, failure.timeoutMs) } : {}) };
     onTree?.(root);
     const luauCtx = buildLuauExtractContext(rel, lines, file, nodes, rawEdges, root);

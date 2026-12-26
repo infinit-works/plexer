@@ -577,7 +577,6 @@ export function queryDecodedRows(store, sql, args, decodeArr, decodeObj) {
 export const readGraphNodesFromSqlite = (store) => iterateDecodedRows(store, SELECT_GRAPH_NODES_SQL, decodeNodeArrayRow, decodeNodeObjectRow);
 export const readGraphEdgesFromSqlite = (store) => iterateDecodedRows(store, SELECT_GRAPH_EDGES_SQL, decodeEdgeArrayRow, decodeEdgeObjectRow);
 const runTargetedNodeQuery = (store, sql, args) => queryDecodedRows(store, sql, args, decodeNodeArrayRow, decodeNodeObjectRow);
-const runTargetedEdgeQuery = (store, sql, args) => queryDecodedRows(store, sql, args, decodeEdgeArrayRow, decodeEdgeObjectRow);
 export const queryNodesByPathFromSqlite = (store, path) => (store && path ? runTargetedNodeQuery(store, `SELECT ${NODE_COLS_SQL} FROM graph_nodes WHERE path = ?`, [path]) : []);
 
 export function padBucketArgs(slice, bucketSize) {
@@ -650,9 +649,9 @@ const REPLACE_NODES_PREFIX = `INSERT OR REPLACE INTO graph_nodes(${NODE_COLS_SQL
 const INSERT_EDGES_PREFIX = `INSERT INTO graph_edges(${EDGE_COLS_SQL})`;
 const REPLACE_EDGES_PREFIX = `INSERT OR REPLACE INTO graph_edges(${EDGE_COLS_SQL})`;
 
-function pushNodeCols(pushFn, n, defaultKind = "symbol") {
+function pushNodeCols(pushFn, n) {
     pushFn(
-        n.id, n.path ?? "", n.kind ?? defaultKind, n.name ?? "", n.span ?? "", n.signature ?? null,
+        n.id, n.path ?? "", n.kind ?? "symbol", n.name ?? "", n.span ?? "", n.signature ?? null,
         n.exported ? 1 : 0, n.owner ?? null, n.body_hash ?? null,
         n.chars ?? null, n.summary ?? null, encodeNodeExtraJson(n),
     );

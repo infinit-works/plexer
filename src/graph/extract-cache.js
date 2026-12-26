@@ -29,7 +29,7 @@ export function readExtraction(store, paths) {
     return found;
 }
 
-/** Stores the options of `resolveEdges`. The project can be in another folder when they are read. */
+/** Stores the options of `linkCode`. The project can be in another folder when they are read. */
 export function writeResolveOptions(store, { root, configFiles, ...options }) {
     const value = { ...options, configFiles: configFiles.map((path) => relative(root, path)) };
     setSqliteMeta(store, "resolve_options", serialize(value).toString("base64"));

@@ -8,6 +8,7 @@ import assert from "node:assert/strict";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { extractAndResolveArtifactLinks } from "../../src/graph/artifact-links.js";
 import { buildGraph } from "../../src/graph/build.js";
 import { ensureFreshGraph } from "../../src/graph/refresh.js";
 import { readPairs, readSearchDocs } from "../../src/ask/search-index.js";
@@ -94,8 +95,22 @@ async function index(root, update = buildGraph) {
 }
 
 const linkedFiles = { name: "links to docs and settings", files: new Map(Object.entries(readFixture("linked-files"))) };
+/** Luau has its own linker, also for `.lua` files in a Luau project. The TypeScript has some of the same names. */
+const luau = {
+    name: "luau",
+    files: new Map(Object.entries({
+        ".luaurc": "{ \"languageMode\": \"strict\" }\n",
+        "src/store.luau": "export type Item = { name: string, price: number }\nlocal Store = {}\nfunction Store.price(item: Item): number\n    return item.price\nend\nfunction Store.total(items: { Item }): number\n    local sum = 0\n    for _, item in items do\n        sum += Store.price(item)\n    end\n    return sum\nend\nreturn Store\n",
+        "src/cart.luau": "local Store = require(\"./store\")\nlocal Cart = {}\nfunction Cart.pay(items: { Store.Item })\n    return Store.total(items)\nend\nreturn Cart\n",
+        "src/shop.luau": "local Cart = require(\"./cart\")\nlocal Store = require(\"./store\")\nlocal function open(items: { Store.Item })\n    return Cart.pay(items) + Store.price(items[1])\nend\nreturn open\n",
+        "src/old.lua": "local Store = require(\"./store\")\nreturn function(item) return Store.price(item) end\n",
+        "web/price.ts": "export function price(value: number) { return value; }\nexport class Cart { pay() { return price(1); } }\n",
+        "web/main.ts": "import { Cart, price } from \"./price\";\nexport const total = price(2) + new Cart().pay();\n",
+        ...Object.fromEntries(Array.from({ length: 8 }, (_, i) => [`web/other${i}.ts`, `export const other${i} = ${i};\n`])),
+    })),
+};
 
-for (const [i, { name, files: original }] of [...readProjects(), linkedFiles].entries()) {
+for (const [i, { name, files: original }] of [...readProjects(), linkedFiles, luau].entries()) {
     test(`${name}: an updated index equals a new one`, async () => {
         const random = randomNumbers(SEED * 1000 + i), root = mkdtempSync(join(parent, "updated-"));
         let files = new Map(original);
@@ -130,4 +145,24 @@ test("an edit matters to who uses the edited definition through another one in i
     const rows = await linked();
     assert.equal(rows.length, 1);
     assert.match(rows[0], /types\.ts#Order\.total/);
+});
+
+test("Luau files keep their links after a small edit", async () => {
+    const root = mkdtempSync(join(parent, "luau-")), calls = (rows) => rows.filter((row) => row.includes('"relation":"calls"') && row.includes(".luau"));
+    write(root, Object.fromEntries(luau.files));
+    const before = calls(await index(root));
+    assert.ok(before.length >= 4);
+    write(root, { "src/cart.luau": luau.files.get("src/cart.luau").replace("return Store.total(items)", "return Store.total(items) * 2") });
+    assert.deepEqual(calls(await index(root, ensureFreshGraph)), before);
+    write(root, { "web/price.ts": luau.files.get("web/price.ts").replaceAll("price", "total") });
+    assert.deepEqual(calls(await index(root, ensureFreshGraph)).filter((row) => row.includes(".luau#")), before.filter((row) => row.includes(".luau#")));
+});
+
+test("comments in a schema link to nothing, with and without an index", async () => {
+    const root = mkdtempSync(join(parent, "schema-"));
+    write(root, { "docs/guide.md": "# Guide\n", "users.proto": "syntax = \"proto3\";\n// @see docs/guide.md\nmessage User { string name = 1; }\n", "a.js": "// @see docs/guide.md\nexport const a = 1;\n" });
+    const rows = await index(root), nodes = ["users.proto", "a.js"].map((path) => ({ id: path, path, kind: "file" }));
+    const wanted = ["a.js -> docs/guide.md"], linksOf = (edges) => edges.filter(({ relation }) => relation === "doc_link").map(({ source, target }) => `${source} -> ${target}`);
+    assert.deepEqual(linksOf(rows.map((row) => JSON.parse(row))), wanted);
+    assert.deepEqual(linksOf(extractAndResolveArtifactLinks(root, nodes).edges), wanted);
 });

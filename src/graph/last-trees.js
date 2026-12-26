@@ -25,8 +25,6 @@ function positionAt(text, index) {
 
 /** The tree of a text that differs in one place from one of the last texts. Null when there is none, or when the tree has an error: only then it can differ from a new one. */
 function parseFromLast(parser, text) {
-    const known = kept.find((one) => one.parser === parser && one.text === text);
-    if (known) return known.tree.copy();
     const near = kept.filter((one) => one.parser === parser).map((one) => ({ ...one, edit: editBetween(one.text, text) })).find(({ edit }) => edit.newEndIndex - edit.startIndex < text.length / 2);
     if (!near) return null;
     const { edit, tree } = near, old = tree.copy();
@@ -41,13 +39,16 @@ function parseFromLast(parser, text) {
     return null;
 }
 
-/** `{ tree, timedOut, timeoutMs }`. The caller deletes the tree. */
+/** `{ tree, timedOut }`, with `timeoutMs` after a timeout. The caller deletes the tree. */
 export function parseTree(parser, text) {
     if (!kept || text.length < MIN_TEXT) return parseTreeWithTimeout(parser, text);
+    const known = kept.findIndex((one) => one.parser === parser && one.text === text);
+    if (known >= 0) {
+        kept.unshift(...kept.splice(known, 1));
+        return { tree: kept[0].tree.copy(), timedOut: false };
+    }
     const tree = parseFromLast(parser, text), result = tree ? { tree, timedOut: false } : parseTreeWithTimeout(parser, text);
     if (!result.tree) return result;
-    const same = kept.findIndex((one) => one.parser === parser && one.text === text);
-    if (same >= 0) kept.splice(same, 1)[0].tree.delete();
     kept.unshift({ parser, text, tree: result.tree.copy() });
     for (const { tree: oldest } of kept.splice(MAX_TREES)) oldest.delete();
     return result;

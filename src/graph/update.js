@@ -8,15 +8,17 @@ import { linkCode } from "./resolve.js";
 import { normIdent, SCHEMA_NODE_EXT_RE } from "./resolve/index.js";
 import { affectedBy } from "./types/affected.js";
 
+/** Links between definitions, which a change of docs or settings can't change. */
+export const BETWEEN_DEFINITIONS = ["calls", "references", "extends", "implements", "contains"];
 /** The links that code has through names. All others come from its text, or lead to something else than code. */
-export const CODE_RELATIONS = ["calls", "references", "extends", "implements", "contains", "imports", "reexports", "dynamic_load"];
+export const CODE_RELATIONS = [...BETWEEN_DEFINITIONS, "imports", "reexports", "dynamic_load"];
 /** When more files than this part of the project get new links, it is as fast to link all of them. */
 const MOST = 1 / 3;
 /** What the name of a type or function can have around the name in a schema that it is for: `UserRepository` for the table `users`. */
 const AROUND_SCHEMA_NAME = /^(?:handle|resolve|validate|parse)(?=.)|(?<=.)(?:impl|handlers?|resolvers?|server|servicer|grpc|service|controller|stub|client|repository|repo|store|dao|model|entity|table|type)?[ys]?$/g;
 
 /** What a file says about things outside of the code, without the rest of its raw edges. */
-export const isMention = ({ mentions }) => Boolean(mentions);
+const isMention = ({ mentions }) => Boolean(mentions);
 
 /** The names of the definitions that only one of two versions of a file has, or that are of another kind in it. */
 function renamed(old, now) {
@@ -46,13 +48,16 @@ export function findUpdate({ root, store, edited, clean, artifacts, hasSameScope
     const known = readExtraction(store, edited.keys()), others = readExtraction(store, clean);
     const edits = [...edited].map(([path, now]) => ({ path, old: known.get(path), now })), rawEdges = [...others.values()].flatMap((file) => file.rawEdges);
     const mentions = (file) => JSON.stringify(file.rawEdges.find(isMention));
-    if (edits.some(({ path, old, now }) => !old || now.nodes.some(({ luauMode }) => luauMode) || mentions(old) !== mentions(now) || hasLinksToLines(store, path))) return null;
+    if (edits.some(({ path, old, now }) => !old || mentions(old) !== mentions(now) || hasLinksToLines(store, path))) return null;
     const names = edits.flatMap(({ old, now }) => renamed(old, now)), affected = affectedBy(edits, rawEdges), schemas = [...clean].filter((path) => SCHEMA_NODE_EXT_RE.test(path));
-    if (!affected || affected.files.size > others.size * MOST || (names.length && areMentioned(names, { root, texts: [...artifacts, ...schemas], rawEdges }))) return null;
+    if (!affected || affected.size > others.size * MOST || (names.length && areMentioned(names, { root, texts: [...artifacts, ...schemas], rawEdges }))) return null;
 
     const nodes = [...others.values(), ...edited.values()].flatMap((file) => file.nodes).sort((a, b) => compareUtf16(a.id, b.id));
     if (!hasSameScopes(nodes, options)) return null;
-    const files = new Set([...edited.keys(), ...affected.files]), all = [...rawEdges, ...edits.flatMap(({ now }) => now.rawEdges)].filter((edge) => !isMention(edge));
+    const files = new Set([...edited.keys(), ...affected]);
+    // Luau has its own linker, which links all of its files at once.
+    if (nodes.some(({ path, luauMode }) => files.has(path) && (luauMode || path.endsWith(".luau")))) return null;
+    const all = [...rawEdges, ...edits.flatMap(({ now }) => now.rawEdges)].filter((edge) => !isMention(edge));
     const namesOf = (from) => new Set(Object.values(from).flat()), kept = Object.fromEntries(Object.entries(outside).filter(([path]) => !files.has(path)));
     const { edges, outsideNames } = linkCode(nodes, all, options, { files, outsideNames: namesOf(kept) });
     // The others guess what a call on an unknown value means, unless values from outside have such a member.

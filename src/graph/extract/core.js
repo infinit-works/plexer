@@ -5,7 +5,7 @@ import { contentHash, mintId } from "../../util/id.js";
 import { extractLeadingSummary, fileNode } from "./ast.js";
 import { MAX_AST_DEPTH } from "./lang-helpers.js";
 import { isExported } from "./visibility.js";
-import { DEPTH_EXTENSIONS as EXTENSIONS, languageOf } from "../languages.js";
+import { languageOf } from "../languages.js";
 import { grammarOf, parsePlain } from "../grammars.js";
 import { formatParseTimeoutWarning } from "../parse-timeout.js";
 

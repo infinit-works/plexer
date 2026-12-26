@@ -170,6 +170,7 @@ export class Project {
         const hash = contentHash(source), version = `${path} ${hash}`, known = this.facts.get(path) ?? this.files.get(path);
         const read = this.versions.get(version) ?? (known?.hash === hash ? null : this.parse(path, source, hash, known));
         if (!read) return known;
+        if (read.warning) return read; // It took too long to parse, which can work the next time.
         this.versions.delete(version);
         this.versions.set(version, read); // the one used last stays longest
         return read;

@@ -372,7 +372,7 @@ export function linkMentions(state, artifactFiles, mentions) {
         const content = readSmallText(join(state.absRoot, relPath), MAX_ARTIFACT_BYTES);
         if (content !== null) contracts.schemaSourceTexts.push({ relPath, content });
     }
-    const files = paths.map((relPath) => ({ relPath, ...mentions.get(relPath) }));
+    const files = paths.filter((path) => !SCHEMA_CODE_EXT_RE.test(path)).map((relPath) => ({ relPath, ...mentions.get(relPath) }));
     const constants = buildConstantIndex(files), prefixes = collectMountedRouterPrefixes(files, constants);
     for (const { relPath, ...said } of files) {
         linkPaths(state, relPath, said.paths ?? []);

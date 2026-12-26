@@ -56,7 +56,7 @@ function outline({ nodes, rawEdges }, shapes) {
 }
 
 /** All words of a file, and what each of its definitions depends on. */
-class Mentions {
+class Dependencies {
     constructor(path, rawEdges) {
         this.path = path;
         this.types = typesOf(rawEdges);
@@ -104,21 +104,9 @@ function namesFor(suffix, kind, language) {
     return [...words, ...(accessed ? [accessed[0].toLowerCase() + accessed.slice(1)] : []), ...(owner ? wordsOf(owner.replace(/~\d+$/, "")) : [])];
 }
 
-/** What each file says with names. The same record always says the same. */
-const mentions = new WeakMap();
-function mentionsOf(path, rawEdges) {
-    const key = rawEdges.find(({ types }) => types)?.types;
-    if (!key || !mentions.has(key)) {
-        const own = new Mentions(path, rawEdges);
-        if (!key) return own;
-        mentions.set(key, own);
-    }
-    return mentions.get(key);
-}
-
 /**
- * What can mean something else after some files changed, or null for everything: the `files`, and the `names` that lead to a change. `edits` have
- * the path of each file, what it said (`old`) and says (`now`), and `others` are the raw edges of all other files.
+ * The files that can mean something else after some files changed, or null for everything. `edits` have what each file said (`old`) and says
+ * (`now`), and `others` are the raw edges of all other files.
  */
 export function affectedBy(edits, others) {
     const shapes = new Shapes(), names = new Set();
@@ -133,7 +121,7 @@ export function affectedBy(edits, others) {
         }
     }
     const affected = new Set(), all = names.size ? [...others, ...edits.flatMap(({ now }) => now.rawEdges)] : [];
-    const files = [...Map.groupBy(all, ({ file }) => file)].map(([path, own]) => mentionsOf(path, own));
+    const files = [...Map.groupBy(all, ({ file }) => file)].map(([path, own]) => new Dependencies(path, own));
     for (let size = -1; size !== names.size;) {
         size = names.size;
         for (const file of files) {
@@ -146,5 +134,5 @@ export function affectedBy(edits, others) {
             }
         }
     }
-    return { files: affected, names };
+    return affected;
 }
