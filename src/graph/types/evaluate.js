@@ -40,8 +40,13 @@ export const TRAILING = "{}";
 /** What a type can have other types for. See `Declare.parent`. */
 const ROLES = ["parents", "wrappers", "metatypes", "userMetatypes"];
 
-/** How well a value fits a parameter. Even another type can fit, as something that is converted. */
-const FIT = Object.freeze({ OTHER: 0, OTHER_OUTSIDE: 1, UNKNOWN: 2, SUBTYPE: 3, SAME: 4 });
+/** How well a value fits a parameter. Even another type can fit, as something that is converted. A nearer parent fits better. */
+const FIT = Object.freeze({ NONE: -1000, OTHER: 0, OTHER_OUTSIDE: 100, UNKNOWN: 200, SUBTYPE: 300, INFERRED: 390, SAME: 400 });
+const nearer = (steps) => FIT.SUBTYPE + Math.max(0, 50 - steps);
+/** What makes a parameter fit a bit worse: that the call has to make a list for it, or a value that can be missing. */
+const IN_LIST = 1, AS_NULLABLE = 5;
+/** Types that all others belong to. */
+const ANY = new Set(["Any", "Object", "object"]);
 
 export const isClass = (node) => CLASS_KINDS.has(node.kind);
 const own = (object, key) => (object && Object.hasOwn(object, key) ? object[key] : undefined);
@@ -68,6 +73,7 @@ export class Evaluator {
         this.wholes = new Map();
         this.homes = new Map();
         this.outsides = new Map();
+        this.known = new Map();
     }
 
     /** The value of a use, or null when it is unknown or too deep to follow. */
@@ -137,6 +143,7 @@ export class Evaluator {
             case "class": return each(a, (value) => { const type = this.unaliased(this.held(value)); return type && { ...type, isInstance: false }; });
             case "promise": return { isOutside: true, isPromise: true, args: [of(a)] };
             case "awaited": return each(a, (value) => (value?.isPromise ? this.instance(value.args[0]) : value));
+            case "nullable": return each(a, (value) => value && { ...value, isNullable: true });
             case "itself": return each(a, (value) => (value?.node && !value.isInstance ? { ...value, isItself: true } : value));
             case "with": return this.with(of(a), b.map(of));
             case "narrowed": return this.narrowed(this.instance(of(a)), of(b));
@@ -413,6 +420,7 @@ export class Evaluator {
         const found = this.memberOfClass(held, name);
         if (found !== undefined) return found;
         if (held.before) return this.member(held.before, name, file);
+        if (held.isNullable) return own(file?.language.outsideMembers, name)?.(held) ?? OUTSIDE;
         const outside = this.outsideParents(held), added = outside.map((type) => this.index.extension(this, type, name, file));
         if (added.some((one) => one !== undefined)) return added.find(Boolean) ?? null;
         return outside.length ? this.memberOutside(outside[0], name, file) : this.isOpen(held) ? null : OUTSIDE;
@@ -588,11 +596,14 @@ export class Evaluator {
 
     /** The functions with the same parameters as `node`. Types from outside can have several names, so they only matter for a choice. */
     withParametersOf(node, functions) {
-        const { file, params = [], labels } = this.facts(node) ?? {};
+        const { file, params = [], labels } = this.facts(node) ?? {}, { choosesByTypes } = this.index.file(node.path)?.language ?? {};
         const all = functions.filter((one) => { const facts = this.facts(one); return (facts?.params?.length ?? 0) === params.length && String(facts?.labels) === String(labels); });
-        if (!this.index.file(node.path)?.language.choosesByTypes) return all;
-        const isSame = (fit) => fit === FIT.SAME || fit === FIT.UNKNOWN || (fit === FIT.OTHER_OUTSIDE && all.length === 1);
-        return all.filter((one) => { const other = this.facts(one); return params.every((param, i) => isSame(this.fit(this.evaluate(other.file, other.params[i]), this.evaluate(file, param)))); });
+        if (!choosesByTypes) return all;
+        const isSame = (one, other) => { const fit = this.fit(one, other, file.language); return [FIT.SAME, FIT.UNKNOWN, FIT.INFERRED].includes(fit) || (fit === FIT.OTHER_OUTSIDE && all.length === 1); };
+        return all.filter((one) => {
+            const other = this.facts(one), pairs = params.map((param, i) => [this.evaluate(other.file, other.params[i]), this.evaluate(file, param)]);
+            return pairs.every(([a, b]) => isSame(a, b) && isSame(b, a));
+        });
     }
     /** The members that a class has itself, or those that its instances have, where a language tells them apart. */
     membersOf({ node, isInstance }, name) {
@@ -620,10 +631,23 @@ export class Evaluator {
 
     definitions({ node, owner, receiver, overloads }) { return overloads ?? (receiver ? this.membersOf(owner, node.name) : [...new Set(this.index.parts(node).flatMap((part) => this.index.variants(part)))]); }
 
-    /** The overloads that take `count` arguments, of the class itself, or else of a parent or another file. */
+    /** The overloads that take `count` arguments, of the class and its parents, or else of another file. */
     accepting(value, count) {
-        const { node, owner, receiver, others = [], given } = value, fitting = (nodes) => this.fitting(nodes, owner, count, given);
-        return fitting(this.definitions(value)) ?? (receiver && this.inherited(receiver, (type) => fitting(this.membersOf(type, node.name)))) ?? fitting(others);
+        const { owner, others = [], given } = value;
+        return this.fitting(this.candidates(value), owner, count, given) ?? this.fitting(others, owner, count, given);
+    }
+
+    /** The definitions of a function, also those of the parents that no nearer class replaces. */
+    candidates(value) {
+        const { node, receiver, overloads } = value;
+        if (overloads || !receiver) return this.definitions(value);
+        const key = [receiver.node.id, value.owner.node.id, receiver.isInstance, receiver.skipsOwn, node.name].join();
+        if (!this.known.has(key)) {
+            const all = [...this.definitions(value)];
+            this.inherited(receiver, (type) => { all.push(...this.membersOf(type, node.name).filter((one) => !all.includes(one) && !this.withParametersOf(one, all).length)); });
+            this.known.set(key, all);
+        }
+        return this.known.get(key);
     }
 
     /** The functions that a call can mean, or undefined: those that fit the types of its arguments best, and of these the ones with the fewest parameters. */
@@ -631,7 +655,7 @@ export class Evaluator {
         const fit = nodes.filter((node) => FUNCTION_KINDS.has(node.kind) && this.accepts(node, count + this.receiverCount(node, owner), given));
         if (!fit.length) return undefined;
         if (fit.length < 2 || !given || !this.index.file(fit[0].path).language.choosesByTypes) return fit;
-        const fits = fit.map((node) => this.fitOf(node, given)), most = Math.max(...fits), best = fit.filter((_node, i) => fits[i] === most);
+        const fits = fit.map((node) => this.fitOf(node, owner, given)), most = Math.max(...fits), best = fit.filter((_node, i) => fits[i] === most);
         const size = (node) => this.facts(node).params?.length ?? 0, fewest = Math.min(...best.map(size));
         return best.filter((node) => size(node) === fewest);
     }
@@ -649,21 +673,57 @@ export class Evaluator {
     receiverCount(node, owner) { return this.facts(node)?.takesReceiver && (!owner || this.home(node) === owner.node) ? 1 : 0; }
 
     /** How well the arguments of a call fit the parameters of a function. */
-    fitOf(node, given) {
-        const facts = this.facts(node);
-        return this.places(facts, given).reduce((sum, place, i) => sum + this.fit(this.evaluate(facts.file, facts.params?.[place]), this.evaluate(given.file, given.args[i])), 0);
+    fitOf(node, owner, given) {
+        const { file, params = [], arity, ...facts } = this.facts(node), start = this.receiverCount(node, owner), own = params.slice(start), last = own.length - 1;
+        const pairs = this.places({ ...facts, file, params: own }, given).map((place, i) => {
+            const isRest = arity?.[1] === null && place >= last;
+            return { isRest, param: this.evaluate(file, own[isRest ? last : place]), value: this.evaluate(given.file, given.args[i]) };
+        });
+        const fit = (param, value) => this.fit(param, value, file.language), inferred = new Map();
+        /** A type parameter stands for the type of the argument that the others fit best, or for nothing known. */
+        const typeFor = ({ param: name }) => {
+            const values = pairs.filter(({ param }) => param?.param === name).map(({ value }) => value), least = (type) => Math.min(...values.map((value) => fit(type, value)));
+            const best = values.reduce((one, other) => (least(other) > least(one) ? other : one));
+            return least(best) === FIT.UNKNOWN ? null : best;
+        };
+        return pairs.reduce((sum, { isRest, param, value }) => {
+            const direct = fit(param, value);
+            if (isRest && param?.args) return sum + Math.max(direct, fit(this.instance(param.args[0]), value) - IN_LIST);
+            if (direct !== FIT.INFERRED) return sum + direct;
+            if (!inferred.has(param.param)) inferred.set(param.param, typeFor(param));
+            const type = inferred.get(param.param);
+            return sum + (type ? fit(type, value) + FIT.INFERRED - FIT.SAME : FIT.UNKNOWN);
+        }, 0);
     }
 
-    fit(param, value, depth = 0) {
-        const [type, given] = [param, value].map((of) => this.unaliased(this.held(of)));
-        if (type?.node && given?.node) return type.node === given.node ? FIT.SAME : this.inherited(given, (parent) => parent.node === type.node || undefined) ? FIT.SUBTYPE : FIT.OTHER;
-        if (type?.isOutside && given?.isOutside) {
-            if (!type.name || !given.name || given.isPassedOn) return FIT.UNKNOWN;
-            const isOther = type.args && given.args && depth < MAX_NESTING && type.args.some((arg, i) => this.fit(arg, given.args[i], depth + 1) === FIT.OTHER);
-            return isOther ? FIT.OTHER : type.name === given.name ? FIT.SAME : FIT.OTHER_OUTSIDE;
+    fit(param, value, language, depth = 0) {
+        const [type, given] = [param, value].map((of) => this.unaliased(this.held(of))), { outsideTypes, takesNull, infersExactly } = language;
+        if (!type || !given) return FIT.UNKNOWN;
+        if (type.param !== undefined) {
+            const bound = type.bound ? this.fit(this.instance(type.bound), given, language, depth) : FIT.SAME;
+            return bound <= FIT.OTHER ? bound : infersExactly ? FIT.INFERRED : FIT.UNKNOWN;
         }
-        const [inside, outside] = type?.node ? [type, given] : [given, type];
-        if (!inside?.node || !outside?.name || outside.args) return FIT.UNKNOWN;
+        if (Boolean(type.isNullable) !== Boolean(given.isNullable) && !takesNull?.(type)) {
+            return given.isNullable ? FIT.NONE : this.fit({ ...type, isNullable: false }, given, language, depth) - AS_NULLABLE;
+        }
+        if (type.node && given.node) {
+            const steps = type.node === given.node ? 0 : this.lineage(given).findIndex((parent) => parent.node === type.node);
+            return steps ? (steps > 0 ? nearer(steps) : FIT.OTHER) : FIT.SAME;
+        }
+        if (type.isOutside && given.isOutside) {
+            const parents = own(outsideTypes, given.name);
+            if (!type.name || !given.name || given.isPassedOn || (given.from && !given.isResult)) return FIT.UNKNOWN;
+            if (type.args && given.args && depth < MAX_NESTING) {
+                const worst = Math.min(...type.args.map((arg, i) => this.fit(arg, given.args[i], language, depth + 1)));
+                if (worst <= FIT.OTHER) return worst;
+            }
+            if (type.name === given.name) return FIT.SAME;
+            if (ANY.has(type.name)) return parents ? FIT.UNKNOWN : FIT.OTHER_OUTSIDE;
+            if (parents?.includes(type.name)) return nearer(parents.indexOf(type.name));
+            return parents && own(outsideTypes, type.name) ? FIT.NONE : takesNull && !takesNull(type) ? FIT.OTHER : FIT.OTHER_OUTSIDE;
+        }
+        const [inside, outside] = type.node ? [type, given] : [given, type];
+        if (!inside.node || !outside.name || (outside.args && inside === type) || ANY.has(type.name)) return FIT.UNKNOWN;
         // An outside type can have an interface of the repository, and a class of the repository an outside parent.
         return inside === type ? (type.node.kind === "interface" ? FIT.UNKNOWN : FIT.OTHER) : this.outsideParents(given).length ? FIT.UNKNOWN : FIT.OTHER;
     }

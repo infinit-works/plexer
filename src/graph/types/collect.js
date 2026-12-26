@@ -41,6 +41,8 @@
  *                    definition is a part of all with its full name
  *   openTypes        names of outside types that the repository can add members to as if it defined them
  *   choosesByTypes   whether the types of the arguments decide between overloads that take as many
+ *   infersExactly    whether a type parameter takes exactly the type of the argument, and so fits better than a parent of that type
+ *   takesNull        (type) → whether a value of the type can be null without `?`. By default, none can.
  *   hasVirtual       whether subclasses can only replace the methods that `declare.virtual` names
  *   extension        the kind of definitions that add members to the type in their `alias`
  *   outsideMembers   name → (value) → what a member with this name of an outside value gives, or null

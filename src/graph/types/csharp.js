@@ -1,7 +1,33 @@
 /** How C# names, types and calls things. */
 import { field, named, positionOf } from "./nodes.js";
 
-const LITERALS = { string_literal: "string", verbatim_string_literal: "string", raw_string_literal: "string", interpolated_string_expression: "string", character_literal: "char", integer_literal: "int", real_literal: "double", boolean_literal: "bool", typeof_expression: "Type" };
+const LITERALS = { string_literal: "string", verbatim_string_literal: "string", raw_string_literal: "string", interpolated_string_expression: "string", character_literal: "char", boolean_literal: "bool", typeof_expression: "Type" };
+/** The type that the end of a number tells: `1L`, `2.5m`. */
+const SUFFIXES = { u: "uint", l: "long", ul: "ulong", lu: "ulong", f: "float", m: "decimal", d: "double" };
+const TESTS = new Set(["==", "!=", "<", ">", "<=", ">=", "&&", "||", "is"]);
+/** The types of the standard library, with those that a value of them can become, nearest first. */
+const FRACTIONS = ["float", "double", "decimal"], LISTS = ["IReadOnlyList", "IReadOnlyCollection", "IEnumerable"], CHANGEABLE = ["IList", "ICollection", ...LISTS];
+const OUTSIDE_TYPES = {
+    sbyte: ["short", "int", "long", ...FRACTIONS], byte: ["short", "ushort", "int", "uint", "long", "ulong", ...FRACTIONS], short: ["int", "long", ...FRACTIONS],
+    ushort: ["int", "uint", "long", "ulong", ...FRACTIONS], int: ["long", ...FRACTIONS], uint: ["long", "ulong", ...FRACTIONS], long: FRACTIONS, ulong: FRACTIONS,
+    char: ["ushort", "int", "uint", "long", "ulong", ...FRACTIONS], float: ["double"], double: [], decimal: [], bool: [], object: [], BigInteger: [], DateTime: ["DateTimeOffset"], DateTimeOffset: [], TimeSpan: [], Guid: [],
+    string: ["IEnumerable"], Type: ["MemberInfo"], Uri: [], CultureInfo: ["IFormatProvider"],
+    Array: CHANGEABLE, List: CHANGEABLE, IList: ["ICollection", "IEnumerable"], ICollection: ["IEnumerable"], IReadOnlyList: LISTS.slice(1), IReadOnlyCollection: ["IEnumerable"], IEnumerable: [],
+    HashSet: ["ISet", "ICollection", "IEnumerable"], ISet: ["ICollection", "IEnumerable"], Queue: LISTS.slice(1), Stack: LISTS.slice(1), Dictionary: ["IDictionary", "ICollection", "IEnumerable"], IDictionary: ["ICollection", "IEnumerable"],
+    Stream: [], MemoryStream: ["Stream"], FileStream: ["Stream"], TextReader: [], StringReader: ["TextReader"], StreamReader: ["TextReader"], TextWriter: [], StringWriter: ["TextWriter"], StreamWriter: ["TextWriter"],
+};
+const VALUES = new Set(["DateTime", "DateTimeOffset", "TimeSpan", "Guid", ...Object.keys(OUTSIDE_TYPES).filter((name) => /^(?!string|object)\p{Ll}/u.test(name)), "BigInteger"]);
+/** What `maybe.Value` gives for an `int? maybe`. */
+const present = (value) => (value.isNullable ? { ...value, isNullable: false } : null);
+const each = (names, result) => Object.fromEntries(names.map((name) => [name, result]));
+const outside = (name) => ({ isOutside: true, name });
+/** What common members of the standard library give. */
+const OUTSIDE_MEMBERS = {
+    ...each(["ToString", "Substring", "Trim", "Replace", "ToLower", "ToUpper"], () => outside("string")),
+    ...each(["Length", "Count"], () => outside("int")),
+    ...each(["Empty", "MaxValue", "MinValue", "NaN", "Zero", "Now", "UtcNow", "Parse", "Format", "Join", "Concat"], ({ name }) => (Object.hasOwn(OUTSIDE_TYPES, name ?? "") ? outside(name) : null)),
+    ...each(["Value", "GetValueOrDefault"], present),
+};
 const TYPES = /^(?:class|struct|record|interface|enum|delegate)_declaration$/;
 /** Types that are written like an annotation but count when the code runs. */
 const RUNTIME_TYPES = new Set(["object_creation_expression", "cast_expression", "typeof_expression", "declaration_pattern", "recursive_pattern"]);
@@ -20,6 +46,8 @@ function fromTop(node, t) {
     const name = node.type === "qualified_name" ? field(node, "name") : node;
     return t.with(t.global(node.text.replace(/<.*|\s/gs, "").replace(/^global::/, "")), typeArguments(name).map((type) => fromTop(type, t)));
 }
+
+const given = (call, of, t) => t.given(of, csharp.argumentsOf(call).map((one) => (field(one, "name") ? null : t.of(one))));
 
 const called = (call, t) => t.of(field(call, call.type === "invocation_expression" ? "function" : "type"));
 
@@ -117,6 +145,20 @@ function declareOfType(node, declare) {
     else declare.variable(name, type, { isTyped: true, isTypeParameter: true });
 }
 
+function declareParameter(node, declare) {
+    if (TYPES.test(node.parent.parent.type)) { declareOfType(node, declare); return; }
+    const { scope } = declare, name = field(node, "name"), type = field(node, "type");
+    const isOptional = node.children.some((one) => one.type === "=");
+    declare.parameter(name, (t) => (type ? t.type(type) : lambdaParameter(scope.node, node.parent.namedChildren.indexOf(node), t)), { isOptional });
+    if (named(node).some((one) => one.type === "modifier" && one.text === "this")) declare.home((t) => t.of(type), { isParameter: true });
+}
+
+function declareParameters(node, declare) {
+    for (const one of named(node)) if (one.type === "parameter") declareParameter(one, declare);
+    const name = field(node, "name"); // `params User[] users` has no node of its own.
+    if (name) declare.parameter(name, (t) => typed(node, t), { isRest: true });
+}
+
 function declareType(node, declare) {
     if (!field(node, "body")) declare.scope.bodyStart = node.endIndex; // `record Report(User Owner);` is all header.
     for (const parent of named(child(node, "base_list"))) {
@@ -162,6 +204,13 @@ export const csharp = {
     resultOf: (node) => field(node, "returns") ?? field(node, "type"),
     returned: (node) => (node.type === "lambda_expression" && field(node, "body").type !== "block" ? [field(node, "body")] : []),
     argumentsOf: (call) => named(field(call, "arguments") ?? child(call, "argument_list")).filter(({ type }) => type === "argument"),
+    given,
+    choosesByTypes: true,
+    infersExactly: true,
+    outsideTypes: OUTSIDE_TYPES,
+    outsideMembers: OUTSIDE_MEMBERS,
+    /** For the types without the value null, `T?` is another type. */
+    takesNull: ({ node, name }) => (node ? node.kind !== "struct" && node.kind !== "enum" : !VALUES.has(name)),
     /** The code of `Shop.Data` also sees the names of `Shop`. */
     visibleSpaces: (namespace) => namespace.split(".").map((_, i, names) => names.slice(0, names.length - i).join(".")).concat(namespace ? "" : []),
     implicitSelf: true,
@@ -182,17 +231,8 @@ export const csharp = {
             declare.signature(scope, (t) => t.function(t.params(scope), typed(node, t)));
         },
         type_parameter: declareTypeParameter,
-        parameter_list(node, declare) {
-            const name = field(node, "name"); // `params User[] users` has no node of its own.
-            if (name) declare.parameter(name, (t) => typed(node, t), { isRest: true });
-        },
-        parameter(node, declare) {
-            if (TYPES.test(node.parent.parent.type)) { declareOfType(node, declare); return; }
-            const { scope } = declare, name = field(node, "name"), type = field(node, "type");
-            const isOptional = node.children.some((one) => one.type === "=");
-            declare.parameter(name, (t) => (type ? t.type(type) : lambdaParameter(scope.node, node.parent.namedChildren.indexOf(node), t)), { isOptional });
-            if (named(node).some((one) => one.type === "modifier" && one.text === "this")) declare.home((t) => t.of(type), { isParameter: true });
-        },
+        parameter_list: declareParameters,
+        bracketed_parameter_list: declareParameters,
         implicit_parameter: (node, declare) => declare.parameter(node, (t) => lambdaParameter(node.parent, 0, t)),
         variable_declaration(node, declare) {
             const type = field(node, "type");
@@ -255,6 +295,8 @@ export const csharp = {
 
     terms: {
         ...Object.fromEntries(Object.entries(LITERALS).map(([type, name]) => [type, (_node, t) => t.literal(name)])),
+        integer_literal: (node, t) => t.literal(SUFFIXES[/[ul]*$/i.exec(node.text)[0].toLowerCase()] ?? "int"),
+        real_literal: (node, t) => t.literal(SUFFIXES[node.text.at(-1).toLowerCase()] ?? "double"),
         predefined_type: (node, t) => t.literal(node.text),
         attribute(node, t) {
             const name = field(node, "name"); // `[Audited]` can mean `AuditedAttribute`.
@@ -273,13 +315,13 @@ export const csharp = {
             const [name] = node.namedChildren, types = typeArguments(node).map((type) => t.of(type));
             return /^(?:Value)?Task$/.test(name.text) ? t.promise(types[0]) : t.with(t.of(name), types);
         },
-        nullable_type: (node, t) => t.of(field(node, "type")),
+        nullable_type: (node, t) => t.nullable(t.of(field(node, "type"))),
         ref_type: (node, t) => t.of(field(node, "type")),
         scoped_type: (node, t) => t.of(field(node, "type")),
-        array_type: (node, t) => t.with(t.literal(), [t.of(field(node, "type"))]),
+        array_type: (node, t) => t.with(t.literal("Array"), [t.of(field(node, "type"))]),
         tuple_type: (node, t) => t.tuple(named(node).map((one) => t.of(field(one, "type"))), namesOf(node)),
-        invocation_expression: (node, t) => t.call(t.of(field(node, "function")), csharp.argumentsOf(node).length),
-        object_creation_expression: (node, t) => t.call(t.of(field(node, "type")), csharp.argumentsOf(node).length),
+        invocation_expression: (node, t) => t.call(given(node, t.of(field(node, "function")), t), csharp.argumentsOf(node).length),
+        object_creation_expression: (node, t) => t.exactly(t.of(field(node, "type"))),
         implicit_object_creation_expression: (node, t) => expected(node, t),
         anonymous_object_creation_expression(node, t) {
             const members = [];
@@ -289,7 +331,7 @@ export const csharp = {
             }
             return t.object(members);
         },
-        implicit_array_creation_expression: (node, t) => t.with(t.literal(), [t.of(child(node, "initializer_expression")?.namedChildren[0])]),
+        implicit_array_creation_expression: (node, t) => t.with(t.literal("Array"), [t.of(child(node, "initializer_expression")?.namedChildren[0])]),
         array_creation_expression: (node, t) => t.of(field(node, "type")),
         await_expression: (node, t) => t.awaited(inner(node, t)),
         parenthesized_expression: inner,
@@ -300,7 +342,13 @@ export const csharp = {
         assignment_expression: (node, t) => t.of(field(node, "left")),
         conditional_expression: (node, t) => t.first([t.of(field(node, "consequence")), t.of(field(node, "alternative"))]),
         switch_expression: (node, t) => t.first(named(node).slice(1).map((arm) => t.of(arm.namedChildren.at(-1)))),
-        binary_expression: (node, t) => (node.children.some(({ type }) => type === "??") ? t.first([t.of(field(node, "left")), t.of(field(node, "right"))]) : null),
+        binary_expression(node, t) {
+            const [left, right] = [field(node, "left"), field(node, "right")].map((one) => t.of(one)), { type } = node.children[1];
+            return type === "??" ? t.first([left, right]) : TESTS.has(type) ? t.literal("bool") : left === t.literal("string") ? left : left === right || right === t.literal("string") ? right : null;
+        },
+        prefix_unary_expression: (node, t) => t.of(node.children[1]),
+        is_expression: (_node, t) => t.literal("bool"),
+        is_pattern_expression: (_node, t) => t.literal("bool"),
         cast_expression: typed,
         default_expression: typed,
         as_expression: (node, t) => t.type(field(node, "right")),

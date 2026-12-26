@@ -1,0 +1,106 @@
+-- Pen.cs --
+using System;
+using System.Collections.Generic;
+using System.IO;
+
+namespace Desk;
+
+public enum Ink { Blue, Red }
+public struct Dot { public int X; public Dot Next() => this; }    // -> Dot
+public class Sheet { public string Title; }
+public class Card : Sheet { }    // -> Sheet
+
+public class Pen
+{
+    public virtual void Put(string text) { }
+    public virtual void Put(int number) { }
+    public virtual void Put(int? number) { }
+    public virtual void Put(long number) { }
+    public virtual void Put(char letter) { }
+    public virtual void Put(double number) { }
+    public virtual void Put(decimal number) { }
+    public virtual void Put(byte[] bytes) { }
+    public virtual void Put(object value) { }
+    public virtual void Put(Ink ink) { }    // -> Ink
+    public virtual void Put(Dot? dot) { }    // -> Dot
+    public virtual void Put(Sheet sheet) { }    // -> Sheet
+    public virtual void Put(List<Card> cards) { }    // -> Card
+}
+
+public class Marker : Pen    // -> Pen
+{
+    public override void Put(string text) => base.Put(text);    // -> Pen.Put
+    public override void Put(int? number) { Put(number.Value); Put(number.GetValueOrDefault()); }    // -> Pen.Put~2
+    public override void Put(double number) => Put((long)number);    // -> Pen.Put~4
+}
+
+public class Blank : Pen { public override void Put(object value) { } }    // -> Pen
+
+public class Use
+{
+    private readonly byte[] _bytes = new byte[4];
+
+    public void Run(Pen pen, Marker marker, int? maybe, Dot dot, dynamic any, StringReader reader)    // -> Dot, Marker, Pen
+    {
+        pen.Put("x");    // -> Marker.Put, Pen.Put
+        pen.Put($"x{maybe}");    // -> Marker.Put, Pen.Put
+        pen.Put(1);    // -> Pen.Put~2
+        pen.Put(-1);    // -> Pen.Put~2
+        pen.Put(maybe);    // -> Marker.Put~2, Pen.Put~3
+        pen.Put((int?)1);    // -> Marker.Put~2, Pen.Put~3
+        pen.Put(1L);    // -> Pen.Put~4
+        pen.Put((uint)1);    // -> Pen.Put~4
+        pen.Put((short)1);    // -> Pen.Put~2
+        pen.Put('x');    // -> Pen.Put~5
+        pen.Put(1.0);    // -> Marker.Put~3, Pen.Put~6
+        pen.Put(1.0f);    // -> Marker.Put~3, Pen.Put~6
+        pen.Put(1m);    // -> Pen.Put~7
+        pen.Put(_bytes);    // -> Pen.Put~8, Use._bytes
+        pen.Put(new byte[] { 1 });    // -> Pen.Put~8
+        pen.Put(true);    // -> Blank.Put, Pen.Put~9
+        pen.Put(1 == 2);    // -> Blank.Put, Pen.Put~9
+        pen.Put(!true);    // -> Blank.Put, Pen.Put~9
+        pen.Put(pen);    // -> Blank.Put, Pen.Put~9
+        pen.Put(Ink.Red);    // -> Ink, Pen.Put~10
+        pen.Put(dot);    // -> Pen.Put~11
+        pen.Put(dot.Next());    // -> Dot.Next, Pen.Put~11
+        pen.Put(new Card());    // -> Card, Pen.Put~12
+        pen.Put(new List<Card>());    // -> Card, Pen.Put~13
+        pen.Put(1.ToString());    // -> Marker.Put, Pen.Put
+        pen.Put("a" + 1);    // -> Marker.Put, Pen.Put
+        pen.Put("abc".Length);    // -> Pen.Put~2
+        pen.Put(string.Empty);    // -> Marker.Put, Pen.Put
+        pen.Put(long.MaxValue);    // -> Pen.Put~4
+        marker.Put(2);    // -> Pen.Put~2
+        marker.Put("y");    // -> Marker.Put
+        Of(1, 2);    // -> Use.Of~2
+        Of("a", "b");    // -> Use.Of~2
+        Of(1, "b");    // -> Use.Of
+        Say("a");    // -> Use.Say
+        Say("a", "b");    // -> Use.Say~2
+        Say("a", 1, 2);    // -> Use.Say~2
+        Say("a", new Sheet());    // -> Sheet, Use.Say~3
+        Say("a", new object[] { 1 });    // -> Use.Say~2
+        "a".Join("b");    // -> Joins.Join
+        "a".Join(1);    // -> Joins.Join~2
+        Read(reader);    // -> Use.Read~2
+        Pick(new Card()).Title = "t";    // -> Card, Sheet.Title, Use.Pick
+        Pick("a").Next();    // -> Dot.Next, Use.Pick~2
+    }
+
+    private void Of(object one, object other) { }
+    private void Of<T>(T one, T other) { }
+    private void Say(string text) { }
+    private void Say(string text, params object[] all) { }
+    private void Say(string text, Sheet sheet) { }    // -> Sheet
+    private void Read(Stream stream) { }
+    private void Read(TextReader reader) { }
+    private Sheet Pick(Sheet sheet) => sheet;    // -> Sheet
+    private Dot Pick(string text) => new Dot();    // -> Dot
+}
+
+public static class Joins
+{
+    public static string Join(this string one, string other) => one;
+    public static string Join(this string one, int times) => one;
+}
