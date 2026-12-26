@@ -167,10 +167,13 @@ class Declare {
         this.collector.fields.push({ owner, name, value });
     }
 
-    /** A type that the enclosing class extends or implements, named at `node`. Without a relation it is not named there. */
-    parent(node, value, relation = USE.EXTENDS) {
+    /**
+     * A type that the enclosing class extends or implements, named at `node`. Without a relation it is not named there.
+     * With `isContract`, the class gets no members from it.
+     */
+    parent(node, value, relation = USE.EXTENDS, isContract = false) {
         const owner = this.scope.enclosingClass;
-        if (owner) (owner.parents ??= []).push({ line: node.startPosition.row + 1, value, relation });
+        if (owner) (owner.parents ??= []).push({ line: node.startPosition.row + 1, value, relation, isContract });
     }
 
     /** A type gets a parent outside its own definition, as with `impl Display for Point`. */
@@ -440,7 +443,7 @@ class Collector extends Terms {
         }
         for (const scope of known.filter((s) => s.kind !== "function")) {
             set(scope.suffix, "typeParams", scope.typeParams);
-            set(scope.suffix, "parents", (scope.parents ?? []).map(({ value }) => value(this)).filter((t) => t != null));
+            set(scope.suffix, "parents", (scope.parents ?? []).filter((parent) => !parent.isContract).map(({ value }) => value(this)).filter((t) => t != null));
             set(scope.suffix, "alias", scope.alias?.(this));
             set(scope.suffix, "isPart", scope.isPart || null);
             set(scope.suffix, "members", this.ownMembers(scope));
