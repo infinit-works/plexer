@@ -3,20 +3,17 @@ import { join, posix } from "node:path";
 import { compareUtf16 } from "../storage/wiring-io.js";
 import { GENERIC_MEMBER_NAMES, isCompoundIdentifierName } from "../util/id.js";
 import { toPosixPath } from "../util/paths.js";
-import { reachable } from "./languages.js";
 import { resolveLuauEdges } from "./luau/resolve-edges.js";
 import { linkUses } from "./types/links.js";
 import {
     isLuauModeEdge, preferConcreteDefs, PY_EXT,
-    resolveExportedSymbolInFile, resolveImportTargetForFile, resolveRustUse,
+    resolveExportedSymbolInFile, resolveImportTargetForFile,
 } from "./resolve/imports.js";
 import {
     buildResolutionIndex, cachedIsTestPath, cachedReachable,
     crossesBoundaryOrFixture, detectRawEdgeLanguages,
     emitUnambiguousSchemaLinks, lookupPerFileNodes,
 } from "./resolve/index.js";
-
-export { reachable, resolveRustUse };
 
 const MAX_DYNAMIC_LOAD_EXPANSION = 48;
 const STRICT_NOMINAL_METHOD_EXT = /\.(?:go|java|cs|swift|kt|scala|rs|c|h|cc|cpp|cxx|hpp|hh)$/i;
@@ -40,106 +37,42 @@ const ALL_GENERIC_MEMBER_NAMES = new Set([
 const fastPosix = (p) => (p && p.includes("\\") ? toPosixPath(p) : p);
 const fileDirPrefix = (p) => posix.dirname(fastPosix(p));
 
-// ── Edge Deduplication & Site/Meta Merging ───────────────────────────────────
+const CONFIDENCE_RANK = { interface_dispatch: 1, inferred: 2, extracted: 3 };
 
-function extractRawSites(e) {
-    const hasLine = Number.isInteger(e.line) && e.line > 0;
-    const raw = Array.isArray(e.sites) && e.sites.length > 0 ? e.sites : null;
-    if (!hasLine && !raw) return undefined;
-    if (hasLine && (!raw || (raw.length === 1 && raw[0] === e.line))) return e.line;
-    if (!hasLine && raw.length === 1) return Number.isInteger(raw[0]) && raw[0] > 0 ? raw : undefined;
-    const out = hasLine ? [e.line] : [];
-    for (const ln of raw) if (Number.isInteger(ln) && ln > 0) out.push(ln);
-    return out.length ? out : undefined;
-}
-
-function normalizeSites(sites) {
-    if (sites == null) return undefined;
-    if (typeof sites === "number") return Number.isInteger(sites) && sites > 0 ? [sites] : undefined;
-    if (!Array.isArray(sites) || !sites.length) return undefined;
-    if (sites.length === 1) return Number.isInteger(sites[0]) && sites[0] > 0 ? [sites[0]] : undefined;
-    const uniq = [];
-    for (const ln of sites) if (Number.isInteger(ln) && ln > 0 && !uniq.includes(ln)) uniq.push(ln);
-    if (!uniq.length) return undefined;
-    return uniq.length > 1 ? uniq.sort((a, b) => a - b) : uniq;
-}
-
-function mergeEdgeMeta(existing, meta) {
-    if (!meta || typeof meta !== "object") return;
-    if (meta.rawRef !== undefined && existing.rawRef === undefined) existing.rawRef = meta.rawRef;
-    if (meta.refKind !== undefined && existing.refKind === undefined) existing.refKind = meta.refKind;
-    if (meta.broken === true) { existing.broken = true; if (meta.reason !== undefined) existing.reason = meta.reason; }
-    else if (meta.broken === false && existing.broken === undefined) existing.broken = false;
-}
-
-const EDGE_CONFIDENCE_RANK = Object.freeze({ extracted: 3, inferred: 2, interface_dispatch: 1 });
-const cmpUtf16 = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
-
-function mergeExistingEdge(existing, confidence, typeOnly, sites, meta) {
-    if (confidence && (EDGE_CONFIDENCE_RANK[confidence] ?? 0) > (EDGE_CONFIDENCE_RANK[existing.confidence] ?? 0)) {
-        existing.confidence = confidence;
+/** The links of the graph. Those of one definition to another with the same relation are one link with all their lines. */
+class Edges {
+    constructor() {
+        this.list = [];
+        this.bySource = new Map();
     }
-    if (!typeOnly && existing.typeOnly) delete existing.typeOnly;
-    if (sites !== undefined) {
-        const add = typeof sites === "number" ? (Number.isInteger(sites) && sites > 0 ? [sites] : null) : (Array.isArray(sites) && sites.length ? sites : null);
-        if (add) {
-            if (!existing.sites) { const norm = normalizeSites(add); if (norm) existing.sites = norm; }
-            else {
-                let changed = false;
-                for (const ln of add) if (Number.isInteger(ln) && ln > 0 && !existing.sites.includes(ln)) { existing.sites.push(ln); changed = true; }
-                if (changed && existing.sites.length > 1) existing.sites.sort((a, b) => a - b);
-            }
+
+    add(source, target, relation, confidence, isTypeOnly = false, lines = [], { rawRef, refKind, broken, reason } = {}) {
+        if (!this.bySource.has(source)) this.bySource.set(source, new Map());
+        const own = this.bySource.get(source), key = `${relation} ${target}`;
+        let edge = own.get(key);
+        if (!edge) {
+            edge = { source, target, relation, confidence };
+            if (isTypeOnly) edge.typeOnly = true;
+            own.set(key, edge);
+            this.list.push(edge);
         }
+        if (CONFIDENCE_RANK[confidence] > CONFIDENCE_RANK[edge.confidence]) edge.confidence = confidence;
+        if (!isTypeOnly) delete edge.typeOnly;
+        for (const line of [lines].flat()) (edge.sites ??= []).push(line);
+        if (rawRef !== undefined) edge.rawRef ??= rawRef;
+        if (refKind !== undefined) edge.refKind ??= refKind;
+        if (broken !== undefined && !edge.broken) edge.broken = broken;
+        if (broken && reason !== undefined) edge.reason = reason;
     }
-    if (meta) mergeEdgeMeta(existing, meta);
+
+    finish() {
+        for (const edge of this.list) if (edge.sites?.length > 1) edge.sites = [...new Set(edge.sites)].sort((a, b) => a - b);
+        return this.list;
+    }
 }
 
-function makeEdge(source, target, relation, confidence, typeOnly, sites, meta) {
-    const edge = { source, target, relation, confidence };
-    if (typeOnly) edge.typeOnly = true;
-    const norm = sites !== undefined ? normalizeSites(sites) : undefined;
-    if (norm) edge.sites = norm;
-    if (meta) mergeEdgeMeta(edge, meta);
-    return edge;
-}
-
-function recordInTargetMap(out, byTarget, spec) {
-    const { source, target, relation, confidence, typeOnly, sites, meta } = spec;
-    const existing = byTarget.get(target);
-    if (!existing) { const e = makeEdge(source, target, relation, confidence, typeOnly, sites, meta); byTarget.set(target, e); out.push(e); return; }
-    if (!Array.isArray(existing)) {
-        if (existing.relation === relation) { mergeExistingEdge(existing, confidence, typeOnly, sites, meta); return; }
-        const e = makeEdge(source, target, relation, confidence, typeOnly, sites, meta);
-        byTarget.set(target, [existing, e]); out.push(e); return;
-    }
-    for (const cur of existing) if (cur.relation === relation) { mergeExistingEdge(cur, confidence, typeOnly, sites, meta); return; }
-    const e = makeEdge(source, target, relation, confidence, typeOnly, sites, meta);
-    existing.push(e); out.push(e);
-}
-
-function recordUniqueResolvedEdge(out, seen, source, target, relation, confidence, typeOnly = false, sites = undefined, meta = null) {
-    const slot = seen.get(source);
-    if (!slot) { const e = makeEdge(source, target, relation, confidence, typeOnly, sites, meta); seen.set(source, e); out.push(e); return; }
-    if (slot instanceof Map) { recordInTargetMap(out, slot, { source, target, relation, confidence, typeOnly, sites, meta }); return; }
-    if (!Array.isArray(slot)) {
-        if (slot.target === target && slot.relation === relation) { mergeExistingEdge(slot, confidence, typeOnly, sites, meta); return; }
-        const e = makeEdge(source, target, relation, confidence, typeOnly, sites, meta);
-        seen.set(source, [slot, e]); out.push(e); return;
-    }
-    for (const cur of slot) if (cur.target === target && cur.relation === relation) { mergeExistingEdge(cur, confidence, typeOnly, sites, meta); return; }
-    const e = makeEdge(source, target, relation, confidence, typeOnly, sites, meta);
-    slot.push(e); out.push(e);
-    if (slot.length > 8) {
-        const byTarget = new Map();
-        for (const cur of slot) {
-            const prev = byTarget.get(cur.target);
-            if (!prev) byTarget.set(cur.target, cur);
-            else if (Array.isArray(prev)) prev.push(cur);
-            else byTarget.set(cur.target, [prev, cur]);
-        }
-        seen.set(source, byTarget);
-    }
-}
+/** The lines of a use, which a repeated one lists in `sites`. */
+const linesOf = ({ line, sites = [] }) => (line > 0 ? [line, ...sites] : sites);
 
 // ── Links by Name ────────────────────────────────────────────────────────────
 
@@ -191,7 +124,7 @@ function resolveCallEdge(e, resIdx, emit, opts, rawSites) {
 }
 
 function resolveName(name, file, kinds, resIdx) {
-    const local = preferConcreteDefs((lookupPerFileNodes(resIdx.perFileName, file, name) ?? []).filter((n) => kinds.includes(n.kind)));
+    const local = preferConcreteDefs(lookupPerFileNodes(resIdx.perFileName, file, name).filter((n) => kinds.includes(n.kind)));
     if (local.length === 1) return { id: local[0].id, confidence: "extracted" };
     const callerIsTest = cachedIsTestPath(file, resIdx), imported = resIdx.importedFilesByFile.get(file);
     const all = preferConcreteDefs((resIdx.globalName.get(name) ?? []).filter((n) => kinds.includes(n.kind) && cachedReachable(file, n.path, resIdx)
@@ -236,7 +169,7 @@ function resolveAssetLinkRawEdge(e, resIdx, emit, opts, rawSites) {
     if (!cands.length) return;
     const graphHit = cands.find((c) => resIdx.byId.has(c));
     if (graphHit) {
-        emit(e.source, graphHit, e.preferCodeImport ? "imports" : "asset_link", "extracted", false, rawSites, e.preferCodeImport ? null : { rawRef, refKind, broken: false });
+        emit(e.source, graphHit, e.preferCodeImport ? "imports" : "asset_link", "extracted", false, rawSites, e.preferCodeImport ? {} : { rawRef, refKind, broken: false });
         return;
     }
     if (opts?.root) {
@@ -293,12 +226,12 @@ function resolveDynamicLoadPrefixTargets(e, resIdx) {
             matched.push(id);
         }
     }
-    if (matched.length > 1) matched.sort(cmpUtf16);
+    if (matched.length > 1) matched.sort(compareUtf16);
     return matched.length > MAX_DYNAMIC_LOAD_EXPANSION ? matched.slice(0, MAX_DYNAMIC_LOAD_EXPANSION) : matched;
 }
 
 function resolveNonLuauRawEdge(e, resIdx, emit, opts) {
-    const rawSites = extractRawSites(e);
+    const rawSites = linesOf(e);
     if (e.relation === "contains" && e.targetId) { emit(e.source, e.targetId, "contains", "extracted", false, rawSites); return; }
     if (e.relation === "asset_link" && e.specifier) { resolveAssetLinkRawEdge(e, resIdx, emit, opts, rawSites); return; }
     if (e.relation === "dynamic_load") {
@@ -327,14 +260,12 @@ function resolveNonLuauRawEdge(e, resIdx, emit, opts) {
 export function resolveEdges(nodes, rawEdges, opts = {}) {
     const edgeLangs = detectRawEdgeLanguages(rawEdges);
     const resIdx = buildResolutionIndex(nodes, rawEdges, opts, edgeLangs);
-    const out = [], seen = new Map();
-    const emit = (source, target, relation, confidence, typeOnly = false, sites = undefined, meta = null) =>
-        recordUniqueResolvedEdge(out, seen, source, target, relation, confidence, typeOnly, sites, meta);
+    const edges = new Edges(), emit = edges.add.bind(edges);
     const hasLua = edgeLangs.hasLua || resIdx.hasLuaNode;
     if (hasLua) resolveLuauEdges(nodes, rawEdges, emit, opts);
     for (const e of rawEdges) if (!hasLua || !isLuauModeEdge(e, resIdx.byId)) resolveNonLuauRawEdge(e, resIdx, emit, opts);
     const uses = rawEdges.filter((e) => e.types).sort((a, b) => compareUtf16(a.file, b.file)); // An update gets the edited files first.
     if (uses.length) linkUses(uses, resIdx, opts, { emit, guess: (name, file, source) => resolveUniqueUntypedMember(name, file, source, resIdx) });
     emitUnambiguousSchemaLinks(nodes, resIdx.schemaNodes, emit);
-    return out;
+    return edges.finish();
 }
