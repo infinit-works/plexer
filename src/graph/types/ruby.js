@@ -13,6 +13,8 @@ const KEEPS_OBJECT = /^(?:clone|dup|freeze|itself|tap)$/;
 const MAPS = /^(?:collect|collect_concat|each_with_object|filter_map|flat_map|map|sum|to_h)$/;
 /** Methods that put a value into a collection. */
 const ADDS = /^(?:add|append|prepend|push|unshift)$/;
+/** Methods of a collection that give none of its elements. */
+const COUNTS = ["count", "hash", "index", "inspect", "join", "length", "size", "to_s"];
 const SENDS = /^(?:method|instance_method|__send__|public_send|send)$/;
 const COMPARISON = /^(?:[=!]=|===|[<>]=?|=~|!~|<=>)$/;
 const CLASS_NAME = /(?:^|::)[A-Z]\w*[a-z]\w*$/;
@@ -265,6 +267,7 @@ export const ruby = {
     visibleSpaces: (space) => [space],
     isVisible: (from, to) => isTestPath(from) || !isTestPath(to),
     hasParts: true,
+    outsideMembers: Object.fromEntries(COUNTS.map((name) => [name, () => ({ isOutside: true })])),
     openTypes: new Set(CORE.split(" ")),
     implicitSelf: isConstant,
 

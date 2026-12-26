@@ -127,6 +127,11 @@ sum.cents    # -> Money.cents
 money <<    # -> Money.<<
   Money.new(2)    # -> Money
 money[0]    # -> Money.[]
+[money].first == 1    # -> Money.==
+[money].length == 1
+[money].count { |one| one.cents } == 1    # -> Money.cents
+[money].map(&:cents).join == "1"    # -> Money.cents
+[money].sort.last == 1    # -> Money.==
 text = "a" + "b" << "c"
 text == money
 anything + money
