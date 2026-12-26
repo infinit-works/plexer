@@ -100,9 +100,10 @@ public class Number : Token    // -> Token
 }
 public interface IPile<T> : IEnumerable<T> { }
 public struct Crate<T> : IPile<T> { public Crate<T> Only() => this; }    // -> Crate, IPile
+public class Shelf : IEnumerable<int> { public int Count => 1; public Func<int, bool> Some; }
 public class Use
 {
-    void Run(IEnumerable<Probe> all, List<Probe> list, Probe[] array, MemoryStream stream, Rig rig, Dictionary<string, Probe> map, Crate<Probe> crate)    // -> Crate, Probe, Rig
+    void Run(IEnumerable<Probe> all, List<Probe> list, Probe[] array, MemoryStream stream, Rig rig, Dictionary<string, Probe> map, Crate<Probe> crate, Shelf shelf)    // -> Crate, Probe, Shelf, Rig
     {
         all.Some(one => one.Done);    // -> Added.Some~2, Probe.Done
         list.Some(one => one.Done);    // -> Added.Some~2, Probe.Done
@@ -117,6 +118,8 @@ public class Use
         crate.Count();    // -> Added.Count
         crate.Some(one => one.Done);    // -> Added.Some~2, Probe.Done
         crate.Only().Pack<Probe>();    // -> Added.Pack, Crate.Only, Probe
+        shelf.Count();    // -> Added.Count
+        if (shelf.Count == 2) shelf.Some(1);    // -> Shelf.Count, Shelf.Some
         string.Pack();
         String.Pack();
         Console.Pack();

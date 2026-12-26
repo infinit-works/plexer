@@ -433,12 +433,15 @@ export class Evaluator {
         if (!held.node) return OUTSIDE;
         if (held.node.kind === "file") return this.index.exported(this, this.index.file(held.node.path), name);
         const found = this.memberOfClass(held, name);
+        // A call can't mean a property such as `Count`, but the extension `Count()`.
+        const added = () => this.outsideParents(held).map((type) => this.index.extension(this, type, name, file));
+        if (HOLDER_KINDS.has(found?.node?.kind)) return { ...found, called: () => (this.isCallable(found) ? null : added().find((one) => one?.isAdded)) };
         if (found !== undefined) return found;
         if (held.before) return this.member(held.before, name, file);
         if (held.isNullable) return own(file?.language.outsideMembers, name)?.(held) ?? OUTSIDE;
-        const outside = this.outsideParents(held), added = outside.map((type) => this.index.extension(this, type, name, file)), at = added.findIndex(Boolean);
+        const outside = this.outsideParents(held), all = added(), at = all.findIndex(Boolean);
         if (at >= 0) return this.memberOutside(outside[at], name, file);
-        if (added.includes(null)) return null;
+        if (all.includes(null)) return null;
         return outside.length ? this.memberOutside(outside[0], name, file) : this.isOpen(held) ? null : OUTSIDE;
     }
 
