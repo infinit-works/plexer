@@ -671,3 +671,11 @@ fun <T> ReentrantLock.withLock(action: () -> T): T = action()
 class Keeper(private val lock: ReentrantLock) {
     fun inside() = lock.withLock { 1 }  // -> Keeper.lock, ReentrantLock.withLock
 }
+-- src/app/Basin.kt --
+package app
+interface Outlet { fun drain() }
+class Basin {
+    val outlet = object : Outlet { override fun drain() {} }  // -> Outlet
+    fun outlet(): Outlet = outlet  // -> Outlet, Basin.outlet
+}
+fun drain(basin: Basin) { basin.outlet.drain() }  // -> Basin, Basin.outlet, Basin.outlet.drain

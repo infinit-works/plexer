@@ -64,11 +64,15 @@ const prototypeOf = (node) => (node.type === "member_expression" && field(node, 
 
 /** The variables that a condition says something about when it holds, or when it does not: `!(x instanceof User)`. */
 function* tested(condition, holds) {
-    const operator = field(condition, "operator")?.text, [left, right] = ["left", "right"].map((name) => field(condition, name));
     if (condition?.type === "parenthesized_expression") yield* tested(condition.namedChildren[0], holds);
-    else if (operator === "!") yield* tested(field(condition, "argument"), !holds);
-    else if (operator === "instanceof" && left.type === "identifier") yield [left, (t) => (holds ? t.narrowed(t.of(right), t.of(left)) : t.except(t.of(left), t.of(right)))];
-    else if (operator === (holds ? "&&" : "||")) for (const part of [left, right]) yield* tested(part, holds);
+    if (!/^(?:unary|binary)_expression$/.test(condition?.type)) return;
+    const operator = field(condition, "operator").text;
+    if (operator === "!") yield* tested(field(condition, "argument"), !holds);
+    else if (operator === (holds ? "&&" : "||")) for (const part of ["left", "right"]) yield* tested(field(condition, part), holds);
+    else if (operator === "instanceof" && field(condition, "left").type === "identifier") {
+        const [left, right] = [field(condition, "left"), field(condition, "right")];
+        yield [left, (t) => (holds ? t.narrowed(t.of(right), t.of(left)) : t.except(t.of(left), t.of(right)))];
+    }
 }
 
 function narrow(condition, holds, place, declare) {
@@ -218,7 +222,10 @@ export const typescript = {
         optional_parameter: declareParameter,
         if_statement: declareTest,
         ternary_expression: declareTest,
-        binary_expression: (node, declare) => narrow(field(node, "left"), field(node, "operator").text === "&&", field(node, "right"), declare),
+        binary_expression(node, declare) {
+            const operator = field(node, "operator").text;
+            if (operator === "&&" || operator === "||") narrow(field(node, "left"), operator === "&&", field(node, "right"), declare);
+        },
         function_declaration: declareThis,
         function_expression: declareThis,
         arrow_function(node, declare) {
@@ -245,7 +252,8 @@ export const typescript = {
         type_alias_declaration: (node, declare) => declare.alias((t) => t.of(field(node, "value"))),
         assignment_expression(node, declare) {
             const left = field(node, "left"), right = field(node, "right"), value = (t) => t.of(right), object = field(left, "object"), { scope } = declare;
-            if (object && (prototypeOf(object) || (object.type === "this" && scope.closest((s) => s.maker)))) declare.label(field(left, "property")); // It gets its first value here.
+            const isNew = object?.type === "this" ? scope.closest((s) => s.maker) : object && (prototypeOf(object) || (declare.known(object)?.suffix !== undefined && declare.suffixOf(node) !== undefined));
+            if (isNew) declare.label(field(left, "property")); // It gets its first value here.
             if (left.type === "identifier") {
                 // A variable keeps its type, so another function only gives it one that it did not have.
                 const known = declare.known(left), isLocal = known?.scope.enclosingFunction === scope.enclosingFunction;
@@ -300,7 +308,10 @@ export const typescript = {
             if (WRAPPERS.test(name.text)) return t.of(args[0]);
             return /^Promise/.test(name.text) ? t.promise(t.of(args[0])) : t.with(t.of(name), args.map((type) => t.of(type)));
         },
-        member_expression: (node, t) => (prototypeOf(node) ? t.made(t.of(prototypeOf(node))) : t.get(t.of(field(node, "object")), field(node, "property").text)),
+        member_expression(node, t) {
+            const of = t.of(field(node, "object")), name = field(node, "property").text;
+            return name === "prototype" ? t.made(of) : t.get(of, name);
+        },
         await_expression: (node, t) => t.awaited(inner(node, t)),
         tuple_type: (node, t) => t.tuple(node.namedChildren.map((part) => t.of(field(part, "type") ?? part))),
         conditional_type: (node, t) => t.any([t.of(field(node, "consequence")), t.of(field(node, "alternative"))]),

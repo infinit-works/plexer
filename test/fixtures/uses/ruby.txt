@@ -425,3 +425,19 @@ end
 
 String.new("x").shout    # -> String.shout
 String.new("x").strip
+-- lib/engine/steps.rb --
+class Step
+  def before; end
+end
+
+class LastStep
+  def before; end
+end
+
+def first_of(step)
+  case step
+  when Step    # -> Step
+    step = step.before    # -> Step.before
+    step.before
+  end
+end

@@ -28,6 +28,12 @@ function closestTo({ path }, nodes) {
     return nodes.filter((node) => compare(node, best) === 0);
 }
 
+/** Whether the lines of a definition are among those of another one in its file. */
+function isWithin(node, other) {
+    const [[start, end], [from, to]] = [node, other].map(({ span }) => span.match(/\d+/g).map(Number));
+    return from <= start && end <= to;
+}
+
 /** The definitions of the repository and what each file says about them. */
 class Repository {
     constructor(records, resolution, options) {
@@ -131,9 +137,10 @@ class Repository {
 
     /** What a definition is inside of, as its id says it. */
     container(node) {
-        const all = this.variants(this.node(node.id.slice(0, node.id.lastIndexOf("."))));
-        const around = all.find(({ kind }) => !HOLDER_KINDS.has(kind)) ?? all[0]; // `exports.User = User` has the name of `function User() {}` too.
-        return around ? this.whole(around) : null;
+        const around = this.node(node.id.slice(0, node.id.lastIndexOf(".")));
+        // `exports.User = User` has the name of `function User() {}` too.
+        const maker = HOLDER_KINDS.has(around?.kind) && !isWithin(node, around) && this.variants(around).find(({ kind }) => !HOLDER_KINDS.has(kind));
+        return around ? this.whole(maker || around) : null;
     }
 
     /** Extensions become parts of their type, those of types inside other types last: such a type can itself be in an extension. */

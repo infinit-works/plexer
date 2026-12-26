@@ -46,6 +46,10 @@ Decoder.prototype.write = function () { this.end(); };    // -> Decoder~2, textE
 function textEnd() {}
 const box = { size() { return this.parts().length; }, parts() { return []; } };    // -> parts
 box.size();    // -> size
+-- lib/both.js --
+function Both() {}
+Both.prototype.wrap = function () {};    // -> Both
+Both.wrap = function () {};    // -> Both
 -- lib/es.mjs --
 export function find() {}
 -- main.js --

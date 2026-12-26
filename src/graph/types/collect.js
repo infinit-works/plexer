@@ -206,8 +206,8 @@ class Declare {
 
     /** A new value for a variable. Its declared type stays, and a closure changes the variable of the outer function. */
     assign(name, value, { after = null, isData = false } = {}) {
-        for (let test; (test = this.known(name))?.isNarrowed;) test.end = name.startIndex; // What a test said is over.
-        const known = this.known(name);
+        const known = this.collector.lookup(name.text, this.scope, name.startIndex, { isNarrowed: false }), end = name.parent.endIndex;
+        for (let test; (test = this.collector.lookup(name.text, this.scope, end))?.isNarrowed;) test.end = end; // What a test said is over.
         if (!known) { this.variable(name, value, { after, isData }); return; }
         if (known.isTyped || known.suffix !== undefined) return;
         const isLocal = known.scope.enclosingFunction === this.scope.enclosingFunction;
@@ -698,7 +698,7 @@ class Collector extends Terms {
         for (const [own, all] of fields) {
             const [{ owner, name }] = all, terms = [...new Set(all.map(({ value }) => this.ask(value, this)))].filter((term) => term != null);
             const term = (!this.language.mergesValues && !functions.has(owner.suffix) ? terms[0] : terms.length <= MAX_VALUES ? this.any(terms) : null) ?? null;
-            if (functions.has(own)) continue; // Its type is what it returns.
+            if (owner.kind !== "class" && functions.has(own)) continue; // The value is that function, and its type what it returns.
             if (this.definitions.suffixes.has(own)) set(own, "type", term);
             else keep(of(owner.suffix).fields ??= {}, name, term);
         }
