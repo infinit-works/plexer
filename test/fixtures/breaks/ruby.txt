@@ -48,3 +48,15 @@ breaks lib/main.rb:7 Store.size is gone, lib/main.rb:7 LIMIT is gone
 == lib/store.rb: a class that answers any call
 -   def known; end
 breaks nothing
+== lib/store.rb: a method that code adds
+-   def load(id, from = 0); id; end
++   define_method(:load) { |id, from = 0| id }
+breaks nothing
+== lib/store.rb: a reader by its name as text
+-   attr_reader :size
++   attr_reader 'size'
+breaks nothing
+== lib/store.rb: an optional parameter in the middle
+-   def save(id, text); end
++   def save(id, mode = 1, text); end
+breaks nothing

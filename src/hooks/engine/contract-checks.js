@@ -35,6 +35,19 @@ function keepText(root, text) {
     return hash;
 }
 
+/** The text before an edit. After an edit that left an error in the syntax, that is the last text without one, since only then the edit is done. */
+export function wholeTextBefore(state, root, file, beforeText) {
+    const hash = state?.unfinishedEdits?.[`${root}::${file}`];
+    return (hash && tryFsCall(null, () => readSourceFileUncached(textFile(root, hash)))) || beforeText;
+}
+
+/** Keeps that text as long as the file has an error. */
+export function rememberUnfinished(state, root, file, beforeText, isUnfinished) {
+    const { [`${root}::${file}`]: known, ...others } = state.unfinishedEdits ?? {};
+    if (isUnfinished) state.unfinishedEdits = Object.fromEntries([...Object.entries(others), [`${root}::${file}`, known ?? keepText(root, beforeText)]].slice(-MAX_CHECKS));
+    else if (known) state.unfinishedEdits = others;
+}
+
 /** Remembers for the end of the turn that an edit broke uses. They were written for the text before the first such edit. */
 export function rememberBreaks(state, root, file, beforeText, breaks, task) {
     const pending = state.pendingContractChecks ?? [], same = (check) => check.root === root && check.file === file;

@@ -76,3 +76,8 @@ breaks shop/Other.java:2 Other lacks `open`, shop/Store.java:2 Store lacks `open
 +     void close();
 +     default void open() {}
 breaks nothing
+== shop/Store.java: a private field with the name of a method
+-     public void close() {}
++     private boolean close = false;
++     public void close() {}
+breaks nothing

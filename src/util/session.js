@@ -77,7 +77,7 @@ const sessionFields = new Set([
     'workspaceIndexedDirs', 'orientedRepos', 'pendingLspFiles', 'lastLspDiags', 'isSwarmWorker', 'nudges',
     'editedFilesInSession', 'largeReadNudgedFiles',
     'cliUnavailableReported', '_capsuleEmittedForTurn', '_justCompacted',
-    'readTurn', 'pendingContractChecks', 'pendingDriftChecks', 'closedContractTask', 'closedContractTasks', 'envLinesBefore',
+    'readTurn', 'pendingContractChecks', 'pendingDriftChecks', 'unfinishedEdits', 'closedContractTask', 'closedContractTasks', 'envLinesBefore',
 ]);
 for (const field of [
     'lastUserPrompt', 'lastQuery', 'perAgentQuery', 'lastRetrievalText', 'lastPlanText',

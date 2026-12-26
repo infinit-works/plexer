@@ -14,6 +14,7 @@ import { findUseInRunText } from "./run-text.js";
 import { changedTypes, GONE, isTypeScript, unfitShapes } from "./shape-fit.js";
 import { pushMap } from "../util/paths.js";
 import { plural } from "../util/spans.js";
+import { writtenAgain } from "./written-names.js";
 
 const LUAU = /\.luau?$/, HIDDEN = "is private now";
 /** A line that keeps something in a variable, as in `const run = tools.run;`. */
@@ -51,15 +52,17 @@ function importsOf({ rawEdges }, source) {
     return found.filter(({ line }) => line);
 }
 
+/** Tells for a definition in a text whether it is a function that takes a type which changed. */
+function takesChanged({ nodes }, text, names) {
+    const types = nodes.filter(({ id, kind }) => /^(?:interface|type)$/.test(kind) && names.has(suffixOf(id))).map(({ name }) => name), lines = text.split("\n");
+    return ({ kind, span }) => types.length > 0 && FUNCTION.test(kind) && types.some((name) => headerAt(lines, rangeOf(span)[0]).includes(name));
+}
+
 /** The functions of a file that an edit changed for their callers: `{ old, now }` by the name in the id, with all overloads of each. */
 function changedFunctions(path, projects, texts, names) {
-    // A parameter can have a type that changed.
-    const types = projects[0].files.get(path).nodes.filter(({ id, kind }) => /^(?:interface|type)$/.test(kind) && names.has(suffixOf(id))).map(({ name }) => name);
-    const lines = texts.map((text) => text.split("\n"));
-    const hasChangedType = ({ span }, i) => types.some((name) => headerAt(lines[i], rangeOf(span)[0]).includes(name));
     const functions = projects.map((project, i) => {
-        const own = project.files.get(path).nodes.filter(({ kind }) => kind === "function" || kind === "method"), found = new Map();
-        const wanted = own.filter((node) => names.has(suffixOf(node.id)) || hasChangedType(node, i));
+        const file = project.files.get(path), hasChangedType = takesChanged(file, texts[i], names), found = new Map();
+        const wanted = file.nodes.filter((node) => FUNCTION.test(node.kind) && (names.has(suffixOf(node.id)) || hasChangedType(node)));
         const all = wanted.length ? functionsOf(path, project.tree(path)) : [];
         for (const { id, name, span } of wanted) {
             const [start, end] = rangeOf(span), last = name.split(".").at(-1);
@@ -87,7 +90,7 @@ function whyUnfit({ old, now }, calls, { isCounted, isEdited }) {
     return null;
 }
 
-const CONSTRUCTORS = ["__init__", "constructor", "__construct", "initialize", "init"];
+const FUNCTION = /^(?:function|method)$/, CONSTRUCTORS = ["__init__", "constructor", "__construct", "initialize", "init"];
 
 /** The functions that a call can run, for a class its constructors. Null for what is not known. */
 function calledBy(linker, file, term) {
@@ -103,9 +106,12 @@ function calledBy(linker, file, term) {
 /** Why no overload of what is called takes this number of arguments any more, or null. That is known where links go by the number. */
 function whyRefused(linkers, files, term, count) {
     const [called, now] = linkers.map((linker, i) => calledBy(linker, files[i], term));
-    if (!called || !now || !called.of(count)?.length || now.of(count)?.length) return null;
-    const { evaluator } = linkers[1], { node, owner } = now.value, { params = [], arity } = evaluator.facts(node);
+    if (!called || !now || !FUNCTION.test(now.value.node.kind) || !called.of(count)?.length || now.of(count)?.length) return null;
+    const { evaluator, repository } = linkers[1], { node, owner } = now.value;
+    if (/\.rs$/.test(node.path) && repository.node(`${node.id}~2`)) return null; // `#[cfg]` picks one of them.
+    const { params = [], arity } = evaluator.facts(node);
     const [least, most] = (arity || [params.length, params.length]).map((one) => one - evaluator.choice.receiverCount(node, owner));
+    if (count >= least && count <= most) return "takes other arguments"; // They can have other names.
     return count < least ? `needs ${plural(least, "argument")}, not ${count}` : `takes ${plural(most, "argument")}, not ${count}`;
 }
 
@@ -143,12 +149,12 @@ function lostUses(edit, user) {
         // What a file did not list before the edit, it still does not have.
         if (!name || (missing && from && isOpen(linkers[1], from) && !isOpen(linkers[0], from))) return;
         const { isFound, node, hidden: wasHidden } = stateAt(0);
-        if (!isFound || wasHidden || isReady(name) || (isInherited && canInherit(linkers[0], files[0], node))) return;
+        if (!isFound || wasHidden || isReady(name) || (isInherited && canInherit(linkers[0], files[0], node, holder)) || edit.isWritten(name, lastName(holder?.name ?? ""))) return;
         const suffix = suffixOf(node?.id ?? ""), isCase = node && node.id === holder?.id; // What `Mode::Fast` names is a `Mode`.
         report(line, name, isCase ? `${suffix}.${name}` : suffix || name, hidden ? HIDDEN : GONE, { holder, passedAs });
     };
     for (const { line, isCall, count, term } of usesIn(files[0])) {
-        compare(line, (at) => stateOf(linkers[at], files[at], term));
+        compare(line, (at) => stateOf(linkers[at], files[at], term, isCall));
         const node = isCall || KEPT.test(lines[line - 1]) ? calledBy(linkers[0], files[0], term)?.value.node : null;
         if (node?.path !== path || lost.has(`${line} ${node.name}`)) continue;
         const suffix = suffixOf(node.id), change = changed.get(suffix), name = nameAt(files[0], term);
@@ -171,7 +177,7 @@ function lostUses(edit, user) {
 }
 
 /** The same for all files with Luau code, which has links of its own. */
-function lostLuauUses({ path, before, after, changed, edited }) {
+function lostLuauUses({ path, before, after, changed, edited, isWritten }) {
     const [was, now] = [before, after].map((project) => new Map(project.files.get(path).nodes.map(({ id, exported }) => [id, exported])));
     const hidden = new Set([...now].filter(([id, exported]) => !exported && was.get(id) !== false).map(([id]) => id));
     const place = ({ source, target, line }) => `${source}:${line}:${lastName(target)}`;
@@ -181,7 +187,7 @@ function lostLuauUses({ path, before, after, changed, edited }) {
         return calls.get(file);
     };
     const whyLost = ({ source, target, relation, line }) => {
-        if (!left.has(place({ source, target, line }))) return hidden.has(target) ? HIDDEN : GONE;
+        if (!left.has(place({ source, target, line }))) return isWritten(lastName(target)) ? null : hidden.has(target) ? HIDDEN : GONE;
         const change = relation === "calls" && changed.get(suffixOf(target)), file = fileOf(source);
         return change ? whyUnfit(change, callsIn(file).get(`${line} ${lastName(target)}`) ?? [], { isEdited: edited.includes(file) }) : null;
     };
@@ -192,7 +198,7 @@ function lostLuauUses({ path, before, after, changed, edited }) {
 }
 
 /** The calls in the edited file itself that do not fit what the edit made of its functions, and the old name of something that it renamed. */
-function lostInOwnFile({ path, before, after, changed }) {
+function lostInOwnFile({ path, before, after, changed, isWritten }) {
     const [was, now] = [before, after].map((project) => new Set(project.files.get(path).nodes.map(({ id }) => suffixOf(id))));
     const lost = new Map(), calls = callsOf(path, after.tree(path));
     const report = (line, symbol, reason) => lost.set(`${line} ${symbol}`, { file: path, line, name: lastName(symbol), symbol, reason });
@@ -210,7 +216,7 @@ function lostInOwnFile({ path, before, after, changed }) {
     const isRenamed = [...now].some((suffix) => !was.has(suffix));
     for (const { line, isCall, count, term } of usesIn(file)) {
         const { missing } = isRenamed && file.terms[term][0] === "name" ? stateOf(linker, file, term) : {};
-        if (missing && was.has(missing) && !now.has(missing) && !isReady(missing)) report(line, missing, GONE);
+        if (missing && was.has(missing) && !now.has(missing) && !isReady(missing) && !isWritten(missing) && !(missing in globalThis && /\.[cm]?[jt]sx?$/.test(path))) report(line, missing, GONE);
         const node = isCall && count < 0 ? calledBy(linker, file, term)?.value.node : null;
         if (node?.path === path) compare(line, suffixOf(node.id), nameAt(file, term));
     }
@@ -237,7 +243,7 @@ export function readEdit(root, path, beforeText, afterText, project = Project.op
     project.read([path]);
     const texts = [beforeText, afterText], [old, now] = texts.map((text) => project.extract(path, text));
     const isUnfinished = hasErrors(now) && !hasErrors(old);
-    return { project, path, texts, old, now, names: isUnfinished ? new Set() : changedNames([old, beforeText], [now, afterText]) };
+    return { project, path, texts, old, now, isUnfinished, names: isUnfinished ? new Set() : changedNames([old, beforeText], [now, afterText]) };
 }
 
 /**
@@ -250,9 +256,13 @@ export function readEdit(root, path, beforeText, afterText, project = Project.op
 export function findBrokenUses({ project, path, texts, old, now, names }, { edited = [], users = [], isIndexed = false, withOwnFile = false } = {}) {
     if (!names.size || (!withOwnFile && isClosed(path, old, texts[0]))) return [];
     const near = [...(isIndexed ? [] : edited), ...project.newImports(path, old, now)];
-    project.readUsers(path, names, near, isIndexed ? project.mentioning(path, names) : users);
+    // Who only calls a function with a literal does not name the type of that.
+    const all = new Set([...names, ...old.nodes.filter(takesChanged(old, texts[0], names)).map(({ id }) => suffixOf(id))]);
+    project.readUsers(path, all, near, isIndexed ? project.mentioning(path, all) : users);
     const [before, after] = texts.map((text) => project.with(path, text)), isLuau = LUAU.test(path);
+    let isWritten = null;
     const edit = {
+        isWritten: (...names) => (isWritten ??= writtenAgain(path, texts, after.tree(path)))(...names),
         path, before, after, names, edited, changed: changedFunctions(path, [before, after], texts, names),
         types: isLuau ? [] : changedTypes(before, after, path, texts, names),
     };

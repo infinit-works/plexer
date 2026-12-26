@@ -149,3 +149,28 @@ breaks nothing
 -     text: Respond = (body: string) => body;
 +     get text(): Respond { return (body: string) => body; }
 breaks nothing
+== store.ts: an interface becomes a type
+- export interface Options {
+-     name: string;
+-     limit?: number;
+- }
++ export type Options = {
++     name: string;
++     limit?: number;
++ };
+breaks nothing
+== store.ts: a field that stays, for all names
+-     size = 0;
++     [key: string]: any;
+breaks nothing
+== store.ts: a field that a parent from elsewhere adds
+- export class Files implements Store {
+-     root = "";
+-     size = 0;
++ export class Files extends sized(Object) implements Store {
++     root = "";
+breaks nothing
+== store.ts: a field of a parameter is required, where a caller does not name its type
+-     limit?: number;
++     limit: number;
+breaks main.ts:7 Options needs `limit`, main.ts:6 open needs `limit` in its argument

@@ -21,6 +21,14 @@ function* within(node, types) {
     for (const child of node.namedChildren) yield* within(child, types);
 }
 
+const declared = new WeakMap();
+
+/** The interfaces and type aliases of a file by name. */
+function typesIn(root) {
+    if (!declared.has(root)) declared.set(root, Map.groupBy(within(root, /^(?:interface|type_alias)_declaration$/), (one) => field(one, "name").text));
+    return declared.get(root);
+}
+
 /** The members that a value of a TypeScript type must have, from what its file says. */
 export function requiredIn(type, root, seen = new Set()) {
     if (!type || seen.has(type)) return new Set();
@@ -34,7 +42,7 @@ export function requiredIn(type, root, seen = new Set()) {
         case "interface_declaration": return all([...named(child(type, "extends_type_clause")), field(type, "body")]);
         case "type_alias_declaration": return requiredIn(field(type, "value"), root, seen);
         case "intersection_type": case "parenthesized_type": return all(named(type));
-        case "type_identifier": return all([...within(root, /^(?:interface|type_alias)_declaration$/)].filter((one) => field(one, "name").text === type.text));
+        case "type_identifier": return all(typesIn(root).get(type.text) ?? []);
         default: return new Set();
     }
 }
@@ -49,7 +57,8 @@ export function missingIn(literal, old, now) {
 /** The methods of an interface by name, or the fields of a struct and the cases of an enum. */
 function membersOf({ files, linker }, path, type) {
     const isIn = ({ id }) => id.startsWith(`${type.id}.`) && !id.slice(type.id.length + 1).includes(".");
-    const own = files.get(path).nodes.filter((node) => (node.kind === "method") === (type.kind === "interface") && isIn(node));
+    const isMember = ({ kind }) => (type.kind === "interface" ? kind === "method" : !/^(?:method|type|constant)$/.test(kind));
+    const own = files.get(path).nodes.filter((node) => isMember(node) && isIn(node));
     const fields = Object.keys(linker.evaluator.facts(type)?.fields ?? {}).filter((name) => name !== "Self").map((name) => name.replace(/^\./, ""));
     return new Map([...own.map((node) => [node.name.split(".").at(-1), node]), ...fields.map((name) => [name, null])]);
 }

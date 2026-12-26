@@ -68,3 +68,7 @@ breaks Sources/Main.swift:1 Other lacks `open`
 == Sources/Store.swift: a field goes
 -     var size = 0
 breaks Sources/Main.swift:10 Store.size is gone
+== Sources/Store.swift: a private setter
+-     var size = 0
++     private(set) var size = 0
+breaks nothing

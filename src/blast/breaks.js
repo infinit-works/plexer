@@ -1,5 +1,5 @@
 /** What an edit broke in other files, by its cause, for the notes after an edit, the check at the end of a turn, and the reports. */
-import { extname, join } from "node:path";
+import { extname, join, posix } from "node:path";
 import { areGrammarsLoaded, warmGrammarsFor } from "../graph/extract-any.js";
 import { readKnownFiles } from "../graph/extract-cache.js";
 import { reachable } from "../graph/languages.js";
@@ -43,6 +43,9 @@ export function breaksOf(edit, options) {
 /** The same for an edit by its texts. */
 export const findBreaks = (root, file, beforeText, afterText, options) => breaksOf(readEdit(root, file, beforeText, afterText), options);
 
+/** Whether a module can be a folder now, with this file for what it offers: `store/index.ts` for `store.ts`. */
+const isFolderOf = (path, file) => posix.dirname(file) === path.replace(/\.\w+$/, "") && /^(?:index|__init__|mod|init)\./.test(posix.basename(file));
+
 /** How long the check of a git diff can take, in milliseconds. A command has to answer within 15 seconds. */
 const TIME_LIMIT = 6000;
 
@@ -62,7 +65,8 @@ export function findDiffBreaks(root, changed, { baseRef = null, before = null, p
         if (!beforeText || (!text && status !== "deleted") || (text === beforeText && !oldPath)) continue;
         if (performance.now() > end) { unchecked.push(path); continue; }
         const findIn = (file, now) => breaksOf(readEdit(root, file, beforeText, now, project?.again), options);
-        breaks.push(...(oldPath ? findIn(oldPath, "") : []), ...findIn(path, text));
+        const gone = oldPath ?? (status === "deleted" ? path : null), folder = gone && changed.find((one) => one.path && isFolderOf(gone, one.path))?.path;
+        breaks.push(...(folder ? findIn(folder, textOf(folder)) : [...(oldPath ? findIn(oldPath, "") : []), ...findIn(path, text)]));
     }
     return { breaks, unchecked };
 }

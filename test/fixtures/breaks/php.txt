@@ -72,3 +72,8 @@ breaks src/Store.php:4 Store lacks `flush`, src/main.php:12 Other lacks `flush`
 == src/Magic.php: a class that answers any call
 -     public function known() {}
 breaks nothing
+== src/Store.php: a property of the same name
+-     public function close() {}
++     private $close = 1;
++     public function close() {}
+breaks nothing

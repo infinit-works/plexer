@@ -169,3 +169,37 @@ breaks nothing
 - def share(amount):
 + def part(amount):
 breaks bill.py:3 share is gone, bill.py:11 share is gone, tools.py:3 share is gone
+== shop/store.py: a field with a value that is not known
+-     def __init__(self, path, mode="r"):
+-         self.path = path
+-         self.size = 0
++     def __init__(self, path, mode="r"):
++         self.path = path
++         self.size = mode
+breaks nothing
+== shop/store.py: a constant that an import gives
+- LIMIT = 10
++ from limits import MOST as LIMIT
+breaks nothing
+== shop/store.py: a parameter that a decorator fills
+- def load(store, key, default=None): return store.load(key)
++ @connected
++ def load(store, key, database, default=None): return store.load(key)
+breaks nothing
+== shop/store.py: a method in a condition
+-     def load(self, key, *, strict=False): return key
++     if __debug__:
++         def load(self, key, *, strict=False): return key
++     else:
++         def load(self, key, *, strict=False): return None
+breaks nothing
+== shop/store.py: a function that code adds
+- def copy(source, target): pass
++ globals()["copy"] = lambda source, target: None
+breaks nothing
+== shop/store.py: a value that the function sets before it checks it
+- def copy(source, target): pass
++ def copy(source, target, mode=None):
++     mode = mode or "w"
++     if not mode: raise ValueError()
+breaks nothing

@@ -23,12 +23,14 @@ export const checksIn = (text) => (text.match(/\bif\b[^\n]*?(?:\{\s*|:\s*|\)\s*)
 
 /** What a JavaScript or Python function throws without, as `{ name, key }`, from the checks before its first `return`. */
 export function demandsOf(code) {
-    const found = [];
+    const found = [], passed = [];
+    const isGiven = ({ name }) => passed.some((text) => new RegExp(`${nameAlone(name)}[^\\n=]*=(?!=)`).test(text)); // `options = { ...options }`
     for (const one of code ? named(code) : []) {
         if (one.type === "if_statement" && /^(?:throw|raise)_statement$/.test(firstIn(field(one, "consequence"))?.type)) {
             const condition = field(one, "condition").text;
-            if (!/&&|\band\b/.test(condition)) found.push(...condition.replace(/^\((.*)\)$/s, "$1").split(/\|\||\bor\b/).flatMap(missingOf));
+            if (!/&&|\band\b/.test(condition)) found.push(...condition.replace(/^\((.*)\)$/s, "$1").split(/\|\||\bor\b/).flatMap(missingOf).filter((one) => !isGiven(one)));
         } else if (/\breturn\b/.test(one.text)) break;
+        else passed.push(one.text);
     }
     return found;
 }

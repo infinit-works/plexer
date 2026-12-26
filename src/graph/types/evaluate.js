@@ -474,7 +474,7 @@ export class Evaluator {
             seen.add(held?.node);
             if (type?.anyOf) queue.push(...type.anyOf);
             else if (type?.param !== undefined) queue.push(type.bound);
-            else if (type && !types.some((known) => (type.node ? known.node === type.node : known.name === type.name && (type.name || !type.args)))) {
+            else if (type && !types.some((known) => (type.node ? known.node === type.node : !known.node && known.name === type.name && (type.name || !type.args)))) {
                 types.push(type);
                 if (type.node) queue.push(...this.parents(type.node).map((parent) => this.substitute(parent, { owner: type })));
                 else if (type.isPassedOn) queue.push(...type.args.toReversed().map((arg) => (arg?.isOutside ? passedOn(arg) : arg)));
@@ -547,9 +547,9 @@ export class Evaluator {
         if (!held.node) return OUTSIDE;
         if (this.index.isModule(held.node)) return this.index.inModule(this, held.node, name);
         const found = this.memberOfClass(held, name, file);
-        // A call can't mean a property such as `Count`, but the extension `Count()`.
+        // A call can't mean a property such as `Count`, but the extension `Count()`, or in Java the method `count()` beside the field.
         const added = () => this.outsideParents(held).map((type) => this.index.extension(this, type, name, file));
-        if (HOLDER_KINDS.has(found?.node?.kind)) return { ...found, called: found.called ?? (() => (this.isCallable(found) ? null : added().find((one) => one?.isAdded))) };
+        if (HOLDER_KINDS.has(found?.node?.kind)) return { ...found, called: found.called ?? (() => (this.isCallable(found) ? null : this.definitionOf(held, name, ({ kind }) => FUNCTION_KINDS.has(kind)) ?? added().find((one) => one?.isAdded))) };
         if (found !== undefined) return found;
         if (held.before) return this.member(held.before, name, file);
         if (held.isNullable) return own(file?.language.outsideMembers, name)?.(held) ?? OUTSIDE;

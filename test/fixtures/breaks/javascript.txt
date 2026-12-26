@@ -106,3 +106,41 @@ breaks plugins.js:5 start needs `log`
 - export function stop(entry) {
 + export function end(entry) {
 breaks key.js:2 stop is gone, lazy.js:4 stop is gone
+== plugin.js: a parameter with a value from the code
+- export function round(amount) {
+-     return amount;
++ export function round(amount, options) {
++     options = Object.assign({ digits: 2 }, options);
++     return amount.toFixed(options.digits);
+breaks nothing
+== plugin.js: a parameter for some calls
+- export function round(amount) {
+-     return amount;
++ export function round(amount, options) {
++     if (amount > 1) return amount;
++     return options.digits;
+breaks nothing
+== plugin.js: a parameter that a function checks
+- export function round(amount) {
+-     return amount;
++ export function round(amount, options) {
++     if (isMissing(options)) return amount;
++     return options.digits;
+breaks nothing
+== plugin.js: a key that the function sets before it checks it
+- export function tax(amount, options = {}) {
++ export function tax(amount, options = {}) {
++     options.rate ??= 1;
++     if (!options.rate) throw new Error("Rate");
+breaks nothing
+== plugin.js: an export that code adds
+- export function round(amount) {
+-     return amount;
+- }
++ const all = { round: Math.round };
++ module.exports = { ...all };
+breaks nothing
+== plugin.js: a parameter that is unpacked
+- export function round(amount) {
++ export function round(amount, { digits }) {
+breaks shop.js:5 round needs `{ digits }`

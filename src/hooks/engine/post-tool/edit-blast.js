@@ -22,7 +22,7 @@ import { formatBlastRadius, formatOrientation, formatPostEditImpactAdvisory } fr
 import { breaksOf, formatBreaks } from '../../../blast/breaks.js';
 import { readEdit } from '../../../blast/broken-uses.js';
 import { buildConstantIndex, collectMountedRouterPrefixes } from '../../../graph/contract-facts.js';
-import { contractDelta, editedInPrompt, findStaleLinks, formatStaleFindings, rememberBreaks } from '../contract-checks.js';
+import { contractDelta, editedInPrompt, findStaleLinks, formatStaleFindings, rememberBreaks, rememberUnfinished, wholeTextBefore } from '../contract-checks.js';
 import { runPostEditAstGuard, warmAstSlopModule } from '../ast-guard.js';
 import { collectCoupledArtifacts } from '../drift-links.js';
 import { collectPostEditLspAdvisory } from '../lsp-delta.js';
@@ -448,7 +448,7 @@ function onlyNew(agyState, task, scope, items, keyOf) {
 }
 
 function analyzeEdit({ repoRoot, editedFile, rel, agyState, edit, opts, diskLines, trackEdit = false }) {
-    const { chunks, beforeText } = edit;
+    const { chunks } = edit;
     if (edit.noOp && edit.sinceCommit) return { advisory: null, impact: null, astFindings: [], contractBreaks: [] };
     const pureComment = isPureCommentOrWhitespaceEdit(chunks, editedFile);
     const touchesBlockDelim = pureComment && chunks.some((c) => {
@@ -481,7 +481,9 @@ function analyzeEdit({ repoRoot, editedFile, rel, agyState, edit, opts, diskLine
     }
 
     const scope = `${absRoot}::${rel}`;
+    const beforeText = edit.beforeText && wholeTextBefore(agyState, absRoot, rel, edit.beforeText);
     const change = pureComment ? null : readChange(absRoot, rel, beforeText, afterText);
+    if (change && agyState) rememberUnfinished(agyState, absRoot, rel, beforeText, change.isUnfinished);
     let contractBreaks = findEditBreaks(change, absRoot, agyState);
     if (contractBreaks.length && agyState && opts.contractTask) rememberBreaks(agyState, absRoot, rel, beforeText, contractBreaks, opts.contractTask);
     // The next edit often corrects the rest of the file. If it does not, the check at the end of the turn says so.

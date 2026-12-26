@@ -221,6 +221,13 @@ describe('several edits of one signature in a turn', () => {
         assert.equal(repo.stop(), '');
     });
 
+    test('a rename that first leaves an error in the syntax is reported when that is gone', async (t) => {
+        const repo = await makeRepo(t, SHOP, { commit: true });
+        assert.doesNotMatch(shell(repo, `${RENAME.slice(0, -1)}; s/^}$//' src/price.js`), /contract break/);
+        assert.match(shell(repo, "sed -i 's/cur;$/cur; }/' src/price.js"), /cost is gone -> src\/buyer\.js/);
+        assert.match(stopReason(repo), /src\/buyer\.js/);
+    });
+
     test('a file that loads the module at run time is still named at the end', async (t) => {
         const repo = await makeRepo(t, {
             'src/price.js': PRICE,

@@ -72,3 +72,11 @@ breaks Main.cs:10 Store.Size is gone, Main.cs:10 Store.Limit is gone
 +     void Close();
 +     void Open();
 breaks Main.cs:16 Other lacks `Open`
+== Store.cs: a private setter
+-     public int Size { get; set; }
++     public int Size { get; private set; }
+breaks nothing
+== Store.cs: a property that holds a function
+-     public void Close() {}
++     public System.Action Close { get; } = () => {};
+breaks nothing

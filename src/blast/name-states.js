@@ -1,5 +1,6 @@
 /** Whether a name that code uses is there: a variable, an import, or the member of a class, a module or an object. */
 import { WHOLE } from "../graph/types/terms.js";
+import { escapeRegExp } from "../util/spans.js";
 import { lastName, moduleOf } from "./project.js";
 import { isTypeScript } from "./shape-fit.js";
 
@@ -12,14 +13,21 @@ const HIDES = {
     rust: (path, node) => !path.startsWith(moduleOf(node.path)), elixir: () => true,
 };
 
+/** Whether a definition has the word `private` for all uses. In C# and Swift, it can stand for a change of the value only. */
+function isPrivate({ name, signature }) {
+    const text = (signature ?? "").replace(/\/\*.*?\*\//gs, " "), own = name.split(".").at(-1), at = text.search(new RegExp(`(?<![\\w$])${escapeRegExp(own)}(?![\\w$])`));
+    return /\b(?:file)?private\b(?!\s*\()/.test(text.slice(0, at < 0 ? undefined : at).split(/["'=;{}]/).at(-1));
+}
+
 /** `isNamed` says that the file asks another file for the name, as with an import. */
 function isHidden(file, node, isNamed) {
     if (node.path === file.path) return false;
-    return /^[^("'=]*\b(?:file)?private\b/.test(node.signature) || (!node.exported && Boolean(HIDES[file.lang]?.(file.path, node, isNamed)));
+    return isPrivate(node) || (!node.exported && Boolean(HIDES[file.lang]?.(file.path, node, isNamed)));
 }
 
-/** Whether a parent from outside can have this member as well. In some languages, a method says so, and a field never does in Rust. */
-export function canInherit({ evaluator }, { lang, language }, node) {
+/** Whether a parent from outside can have this member as well. In some languages, a method says so, and a field never does in Rust. The case of an enum is its own. */
+export function canInherit({ evaluator }, { lang, language }, node, holder) {
+    if (lang === "python" && node?.kind === "field" && /\b\w*(?:Enum|Flag)\b[^(]*\)/.test(holder?.signature)) return false;
     if (language.replacesByName) return Boolean(node) && evaluator.facts(node).replaces === "interface";
     return !/^(?:c_sharp|kotlin)$/.test(lang) || !node || /\boverride\b/.test(node.signature);
 }
@@ -44,7 +52,7 @@ function stateWith(value, isMissing, file, name, holder = null, isListed = false
  * Whether what a term names is there: `{ isFound }`, with `hidden` for something that this file can't use, or `{ missing, holder }` with the
  * name that is not there. That is only known when everything else about the place is.
  */
-export function stateOf(linker, file, term) {
+export function stateOf(linker, file, term, isCall = false) {
     const { evaluator, repository } = linker, [op, a, b] = file.terms[term];
     if (op === "with" || op === "given") return stateOf(linker, file, a);
     if (op === "first") {
@@ -60,7 +68,7 @@ export function stateOf(linker, file, term) {
     const holder = evaluator.held(evaluator.evaluate(file, a)), [inner, specifier] = file.terms[a];
     if (inner === "module" && (!holder || holder.isOutside)) return importState(linker, file, { specifier, name: b });
     if (holder === null) { const state = stateOf(linker, file, a); return state.missing ? state : UNKNOWN; }
-    const states = (holder.anyOf ?? [holder]).map((one) => memberState(linker, file, one, b));
+    const states = (holder.anyOf ?? [holder]).map((one) => memberState(linker, file, one, b, isCall));
     return states.find(({ missing }) => !missing) ?? states[0];
 }
 
@@ -71,18 +79,26 @@ function memberOfObject(evaluator, file, holder, name) {
     return stateWith(value, value === null, file, name, evaluator.index.node(holder.file.path), true);
 }
 
-function memberState(linker, file, holder, name) {
+function memberState(linker, file, holder, name, isCall) {
     const { evaluator, repository } = linker;
-    if (holder?.members && !holder.node) return memberOfObject(evaluator, file, holder, name);
+    const object = holder?.node?.kind === "type" ? evaluator.unaliased(holder) : holder; // `type User = { id: string }`
+    if (object?.members && !object.node) return memberOfObject(evaluator, file, object, name);
     if (!holder?.node || holder.isInferred || holder.isGuess) return UNKNOWN;
-    const value = evaluator.memberFor(file, holder, name), isModule = holder.node.kind === "file" || repository.isModule(holder.node);
-    if (!isNothing(value) && !isOnlyAskedFor(file, holder.node, value)) {
-        return value.isOutside && !value.isField ? UNKNOWN : stateWith(value, false, file, name, holder.node, lists(linker, holder.node, name));
+    const member = evaluator.memberFor(file, holder, name), isModule = holder.node.kind === "file" || repository.isModule(holder.node);
+    const value = (isCall && member?.called?.(member)) || member; // A field and a method can have the same name.
+    // A field of an alias can hold a type from outside, such as `string`.
+    if ((!isNothing(value) || (value && holder.node.kind === "type")) && !isOnlyAskedFor(file, holder.node, value)) {
+        const state = value.isOutside && !value.isField ? UNKNOWN : stateWith(value, false, file, name, holder.node, lists(linker, holder.node, name));
+        return state.hidden && answersAll(linker, holder) ? UNKNOWN : state;
     }
-    if (answersAll(linker, holder)) return UNKNOWN;
+    if (value === null && !isModule && holder.node.kind !== "module" && evaluator.memberOfClass(holder, name) === null) return UNKNOWN; // The class has it, but what it holds is not known.
+    if (answersAll(linker, holder) || (holder.node.kind === "file" && holds(repository.file(holder.node.path), name))) return UNKNOWN;
     const own = (holder.node.kind === "module" && evaluator.unaliased(holder)?.node) || holder.node; // A module can have a file of its own.
     return { ...stateWith(value, true, file, name, own), from: isModule ? own.path : null, isInherited: !isModule && evaluator.outsideParents(holder).length > 0 };
 }
+
+/** Whether a file has a variable or an import with this name, also when it is not known what that holds. */
+const holds = (file, name) => Object.hasOwn(file?.defs[""]?.fields ?? {}, name) || (!/^t|^java?script/.test(file?.lang) && Boolean(file?.imports.has(name)));
 
 /** What an import gives. When the other file has code for any name, nothing is missing there. */
 export function importState(linker, file, entry, value = linker.repository.imported(linker.evaluator, file, entry)) {
@@ -93,7 +109,7 @@ export function importState(linker, file, entry, value = linker.repository.impor
     if (!isNothing(added)) return stateWith(added, false, file, entry.name, from, true);
     // What `require` gives for a file without a default export is the file.
     const isMissing = value === null || Boolean(entry.isDefault && value.node?.kind === "file" && isTypeScript(file.path));
-    if (isMissing && from && answersAll(linker, { node: from })) return UNKNOWN;
+    if (isMissing && from && (answersAll(linker, { node: from }) || holds(target, entry.name))) return UNKNOWN;
     return { ...stateWith(value, isMissing, file, entry.name, from, lists(linker, from, entry.name)), from: from?.path };
 }
 

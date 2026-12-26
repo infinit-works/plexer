@@ -2,7 +2,7 @@
 import { after, test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -68,6 +68,11 @@ test("a deleted file breaks everything that uses it", async () => {
 test("a moved file breaks what still looks for it at its old place", async () => {
     const root = await projectAfter((folder) => renameSync(join(folder, "price.ts"), join(folder, "prices.ts")));
     assert.deepEqual(breaksIn(root).sort(), ["cost is gone -> buyer.ts:L1, buyer.ts:L3", "label is gone -> sign.ts:L1, sign.ts:L3"]);
+});
+
+test("a module that becomes a folder is still at its place", async () => {
+    const root = await projectAfter((folder) => { mkdirSync(join(folder, "price")); renameSync(join(folder, "price.ts"), join(folder, "price", "index.ts")); });
+    assert.deepEqual(breaksIn(root), []);
 });
 
 test("changed settings and texts break no code", async () => {

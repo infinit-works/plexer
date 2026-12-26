@@ -49,3 +49,11 @@ breaks main.luau:4 save takes `text` where it took `id`
 - export type Options = { name: string }
 + type Options = { name: string }
 breaks src/init.luau:2 Options is private now
+== src/Store.luau: a function by its name as text
+- function Store.save(id: string, text: string) end
++ Store["save"] = function(id: string, text: string) end
+breaks nothing
+== src/Store.luau: a parameter that can be anything
+- function Store.save(id: string, text: string) end
++ function Store.save(id: string, text: string, more: unknown) end
+breaks nothing

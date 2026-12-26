@@ -184,7 +184,7 @@ describe('every way to import a file is still followed', () => {
 describe('a call on another object in a file that loads the module', () => {
     const config = 'const cache = new Map();\nexport function get(key) {\n    return cache.get(key);\n}\n';
     const loader = (call) => `const headers = new Map();\nexport async function main() {\n    const config = await import("./config.js");\n    headers.get("x");\n    return ${call};\n}\n`;
-    const addFallback = edit('config.js', 'get(key) {\n    return cache.get(key)', 'get(key, fallback) {\n    return cache.get(key) ?? fallback()');
+    const addFallback = edit('config.js', 'get(key) {\n    return cache.get(key)', 'get(key, fallback) {\n    return fallback(cache.get(key))');
     check([
         ['is not a call to the export', { 'config.js': config, 'app.js': loader('config.get("A", "b")') }, addFallback],
         ['does not hide the real call', { 'config.js': config, 'app.js': loader('config.get("A")') }, addFallback, /⚠.*app\.js:L5/],

@@ -14,6 +14,15 @@ const LOOSE = /\.[cm]?jsx?$/, PHP = /\.(?:php|phtml)$/;
 
 const patternOf = (node) => ({ name: field(node, "pattern").text.replace(/^(?:\.\.\.|mut\s+)/, ""), type: writtenType(node) });
 
+/** Whether a Luau type allows nothing, also by another name in its file. */
+function canBeNil(type) {
+    if (type.type === "optional_type" || /\bnil\b|^(?:any|unknown)$/.test(type.text)) return true;
+    if (!/^\w+$/.test(type.text)) return false;
+    let root = type;
+    while (root.parent) root = root.parent;
+    return new RegExp(`^\\s*(?:export\\s+)?type\\s+${type.text}\\s*=.*(?:\\?\\s*$|\\bnil\\b|=\\s*(?:any|unknown)\\s*$)`, "m").test(root.text);
+}
+
 /**
  * What a function takes by the type of the parameter in the syntax tree: `{ name, type, isOptional }`, any number with `isRest`, or any name
  * with `takesNames`.
@@ -55,7 +64,7 @@ const PARAMETERS = {
         if (field(node, "pattern")) return patternOf(node);
         const [name, type] = node.namedChildren;
         if (name?.type === "vararg_expression") return { isRest: true };
-        return { name: name?.text, type, isOptional: !type || type.type === "optional_type" || /\bnil\b|^any$/.test(type.text) };
+        return { name: name?.text, type, isOptional: !type || canBeNil(type) };
     },
 };
 
@@ -122,9 +131,13 @@ function decoratorsOf({ parent }) {
 
 /** Whether a Python method gets its instance or class as its first parameter without an argument. */
 function hasReceiver(node) {
-    const whole = node.parent.type === "decorated_definition" ? node.parent : node;
-    return whole.parent?.parent?.type === "class_definition" && !decoratorsOf(node).includes("@staticmethod");
+    let at = node.parent;
+    while (at && !/^(?:class|function)_definition$/.test(at.type)) at = at.parent; // A method can be inside an `if`.
+    return at?.type === "class_definition" && !decoratorsOf(node).includes("@staticmethod");
 }
+
+/** Python decorators that leave the parameters as they are. Any other one can pass something itself. */
+const KEEPS_PARAMETERS = /^@(?:staticmethod|classmethod|property|override|overload|final|(?:functools\.)?(?:lru_cache|cache|wraps)|(?:abc\.)?abstractmethod|(?:contextlib\.)?(?:async)?contextmanager|(?:typing\.)?(?:override|overload|final))\b/;
 
 /** Whether a call gives something to wait for. What another decorator makes of a function is not known. */
 function isAsync(node) {
@@ -146,8 +159,8 @@ export function functionsOf(path, root) {
             const code = field(node, "body");
             found.push({
                 name: name.text.split(/[.:]/).at(-1), line: name.startPosition.row + 1, signature, root, all: found, code, body: code?.text ?? "",
-                isColon: name.type === "method_index_expression", isAsync: isAsync(node), isLoose: LOOSE.test(path), hasTypes: !hasDemands(path),
-                isHash: path.endsWith(".rb") && !signature.onlyByName.length && !signature.takesNames,
+                isColon: name.type === "method_index_expression", isAsync: isAsync(node), isWrapped: !decoratorsOf(node).every((text) => KEEPS_PARAMETERS.test(text)), isLoose: LOOSE.test(path), hasTypes: !hasDemands(path),
+                isRuby: path.endsWith(".rb"), isHash: path.endsWith(".rb") && !signature.onlyByName.length && !signature.takesNames,
             });
         }
         node.namedChildren.forEach(visit);
@@ -226,37 +239,62 @@ export function callsByVariable(calls, root, line, name) {
     return [...calls].filter(([key]) => key.endsWith(` ${text}`)).map(([key, all]) => ({ line: parseInt(key, 10), all: all.filter(isOwn) }));
 }
 
-/** Whether the code of a function handles a parameter that has no value. */
-const isChecked = (name, body) => new RegExp(`!\\s*${name}\\b|\\btypeof\\s+${name}\\b|\\b${name}\\s*(?:\\?|\\|\\||&&|[!=]==?\\s*(?:undefined|null)\\b)`).test(body);
-const throwsWithout = (name, body) => new RegExp(`\\bif\\s*\\(\\s*!\\s*${name}\\s*\\)\\s*\\{?\\s*throw\\b`).test(body);
+const FUNCTION = /function|^(?:method_definition|class_body)$/;
+/** The part of a statement that always runs, by its type. Of the others, all of it does, and of a `try` nothing says so. */
+const ALWAYS_RUN = {
+    if_statement: "condition", ternary_expression: "condition", while_statement: "condition", for_in_statement: "right", for_statement: "initializer",
+    switch_statement: "value", try_statement: null,
+};
+
+/** Whether this place in a statement surely runs. */
+function isSurelyRun(node, statement) {
+    for (let at = node; at.id !== statement.id; at = at.parent) {
+        const { parent } = at, part = ALWAYS_RUN[parent.type];
+        if (FUNCTION.test(parent.type) || (part !== undefined && (part === null || field(parent, part)?.id !== at.id))) return false;
+        if (parent.type === "binary_expression" && /^(?:&&|\|\||\?\?)$/.test(field(parent, "operator").text) && field(parent, "right").id === at.id) return false;
+    }
+    return true;
+}
+
+function firstMention(node, name) {
+    if (/identifier/.test(node.type) && node.type !== "property_identifier" && node.text === name) return node;
+    for (const one of node.namedChildren) {
+        const found = firstMention(one, name);
+        if (found) return found;
+    }
+    return null;
+}
 
 /**
  * Whether JavaScript code can't go on with nothing for a parameter: it reads a member of it, calls it, calculates with it, or hands it to a
- * function that does.
+ * function that does. Only the first place that has the name tells, since code can check the parameter there or give it a value.
  */
 function isNeeded(name, { body, code, all }, depth = 0) {
-    const isUsed = new RegExp(`(?<![\\w$])${escapeRegExp(name)}(?![\\w$])`).test(body);
-    if (!isUsed) return false; // The edit that uses it breaks the calls.
-    if (throwsWithout(name, body)) return true;
-    if (!code || isChecked(name, body)) return false;
+    if (/^[{[]/.test(name)) return true; // Nothing can be unpacked.
+    if (!code || /\barguments\b/.test(body)) return false;
+    if (demandsOf(code).some((one) => one.name === name && !one.key)) return true;
     const isUse = (node) => {
         const { parent } = node, isOptional = parent.children.some(({ type }) => type === "optional_chain");
         switch (parent.type) {
-            case "member_expression": case "subscript_expression": return field(parent, "object") === node && !isOptional;
-            case "call_expression": return field(parent, "function") === node && !isOptional;
+            case "member_expression": case "subscript_expression": return field(parent, "object")?.id === node.id && !isOptional;
+            case "call_expression": return field(parent, "function").id === node.id && !isOptional;
             case "template_substitution": return true; // It would say "undefined".
-            case "binary_expression": return /^(?:[-+*/%<>]|\*\*|[<>]=)$/.test(field(parent, "operator").text);
-            case "for_in_statement": return field(parent, "right") === node;
+            case "binary_expression": return /^(?:[-+*/%]|\*\*)$/.test(field(parent, "operator").text);
+            case "for_in_statement": return field(parent, "right").id === node.id;
             case "arguments": {
                 const [called, ...others] = all.filter((one) => one.name === field(parent.parent, "function")?.text);
-                const to = others.length ? null : called?.signature.places[named(parent).indexOf(node)];
+                const to = others.length ? null : called?.signature.places[named(parent).findIndex(({ id }) => id === node.id)];
                 return Boolean(to?.name && !to.isOptional && depth < 3 && isNeeded(to.name, called, depth + 1));
             }
             default: return false;
         }
     };
-    const visit = (node) => (node.type === "identifier" && node.text === name && isUse(node)) || node.namedChildren.some(visit);
-    return visit(code);
+    for (const statement of code.type === "statement_block" ? named(code) : [code]) {
+        const first = firstMention(statement, name);
+        if (first) return isSurelyRun(first, statement) && isUse(first);
+        if (/\breturn\b/.test(statement.text)) return false;
+    }
+    return false;
 }
 
 /** The keys that a function without types throws without, for one of its parameters. `null` stands for the whole argument. */
@@ -270,7 +308,8 @@ function demandedOf({ name, value }, { code, hasTypes }) {
 
 /** Why a call does not fit a function by the number and names of its arguments, or null. */
 export function misfit(fn, call) {
-    const { signature: { places, onlyByName, isOpen, takesNames }, isColon, isLoose, isHash } = fn;
+    const { signature: { places, onlyByName, isOpen, takesNames }, isColon, isLoose, isHash, isWrapped, isRuby } = fn;
+    if (isWrapped) return null;
     // In Ruby, `save(id: 1)` passes a hash to a function without named parameters.
     if (isHash && call.names.length) call = { ...call, args: [...call.args, call.node], names: [] };
     const shift = Number(call.isColon) - Number(isColon); // `store:save(user)` passes `store` as well.
@@ -280,7 +319,9 @@ export function misfit(fn, call) {
     if (unknown) return `has no parameter \`${unknown}\``;
     if (call.hasSpread || call.hasNamedSpread) return null;
     const isRequired = (one) => (one.isOptional ? demandedOf(one, fn).length > 0 : !isLoose || (one.name && isNeeded(one.name, fn)));
-    const missing = [...places.slice(count), ...onlyByName].find((one) => !call.names.includes(one.name) && isRequired(one));
+    // In Ruby, `def put(key, size = 1, value)` gives the last argument to `value`.
+    const left = isRuby && count >= places.filter((one) => !one.isOptional).length ? [] : places.slice(count);
+    const missing = [...left, ...onlyByName].find((one) => !call.names.includes(one.name) && isRequired(one));
     return missing ? `needs ${missing.name ? `\`${missing.name}\`` : "another argument"}` : null;
 }
 
@@ -306,6 +347,7 @@ function isUsedAtOnce({ node }) {
  * code of the call can have changed for this edit already. Then its arguments may be what the function takes now.
  */
 export function wrongUse(before, now, call, isEdited) {
+    if (now.isWrapped) return null;
     if (now.isAsync && !before.isAsync && isUsedAtOnce(call)) return "has to be awaited";
     if (call.isColon !== now.isColon || before.isColon !== now.isColon) return null;
     const [old, places] = [before, now].map(({ signature }) => signature.places), at = (name, list) => list.findIndex((one) => one.name === name);
@@ -314,6 +356,7 @@ export function wrongUse(before, now, call, isEdited) {
         if (!was || !is) continue;
         const from = at(is.name, old), hasMoved = was.name !== is.name && from >= 0 && from < call.args.length && at(was.name, places) >= 0;
         if (!isEdited && hasMoved && /[^\W_]/.test(is.name)) return `takes \`${is.name}\` where it took \`${was.name}\``;
+        if (arg.type !== "object" && literalKind(arg) === null) continue;
         const needed = ([parameter, fn]) => new Set([...requiredIn(parameter.type, fn.root), ...demandedOf(parameter, fn).filter(Boolean)]);
         const [missing] = arg.type === "object" ? missingIn(arg, ...[[was, before], [is, now]].map(needed)) : [];
         if (missing) return `needs \`${missing}\` in its argument`;

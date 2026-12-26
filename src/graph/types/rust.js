@@ -282,7 +282,7 @@ export const rust = {
         const_parameter: (node, declare) => declare.typeParameter(field(node, "name")),
         parameter(node, declare) {
             const pattern = field(node, "pattern"), type = field(node, "type");
-            if (node.parent.type === "parameters" || node.parent.type === "closure_parameters") declare.parameter(null, (t) => t.type(type));
+            if (/^(?:closure_)?parameters$/.test(node.parent.type) && pattern.text !== "self") declare.parameter(null, (t) => t.type(type));
             bind(pattern, (t) => t.type(type), declare, { isTyped: true });
         },
         closure_parameters(node, declare) {

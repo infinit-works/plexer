@@ -277,6 +277,7 @@ export const typescript = {
         extends_clause: parents(),
         extends_type_clause: parents(),
         implements_clause: parents(USE.IMPLEMENTS),
+        enum_body(node, declare) { for (const one of named(node)) if (one.type !== "comment") declare.field(unquoted((field(one, "name") ?? one).text), (t) => t.literal()); },
         public_field_definition: (node, declare) =>
             declare.field(field(node, "name").text, given(node, field(node, "type"), field(node, "value")), { isTyped: Boolean(field(node, "type")) }),
         property_signature: (node, declare) =>
