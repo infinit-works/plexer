@@ -395,12 +395,6 @@ registerGraphLoadedHook((absDir) => {
     resolvedEnvCache.delete(absDir);
 });
 
-const buildNodePathMap = (nodes) => {
-    const m = new Map();
-    for (let i = 0; i < nodes.length; i++) m.set(nodes[i].id, nodes[i].path ?? "");
-    return m;
-};
-
 function setCachedPriorNodes(outDir, graphVersion, nodes) {
     priorNodesCache.clear();
     priorNodesCache.set(resolve(outDir), { graphVersion, nodes });
@@ -611,10 +605,9 @@ function runArtifactOnlyRefreshBuild(ctx) {
         existingEdges: queryCodeAssetEdgesFromSqlite(sqliteStore), outDir,
     });
     const nodes = art.nodes.length > 0 ? [...codeNodes, ...art.nodes].sort((a, b) => compareUtf16(a.id, b.id)) : codeNodes;
-    const pathById = buildNodePathMap(nodes);
     let counts = null, nextGraphVersion = dbMeta.graphVersion, nextMeta = { ...prior.meta, nodeCount: nodes.length };
     withSqliteTransaction(sqliteStore, () => {
-        replaceArtifactsInSqlite(sqliteStore, art.nodes, art.edges, pathById);
+        replaceArtifactsInSqlite(sqliteStore, art.nodes, art.edges);
         counts = readGraphCountsFromSqlite(sqliteStore);
         nextMeta = { ...prior.meta, nodeCount: counts.nodeCount, edgeCount: counts.edgeCount };
         nextGraphVersion = Number(getSqliteMeta(sqliteStore, "graph_version") ?? 0) + 1;

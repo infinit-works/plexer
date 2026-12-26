@@ -331,8 +331,8 @@ describe("SQLite v3 Packing, Streaming, Worker Determinism & Daemon Perf", () =>
                 writeFileSync(app, `import { fee } from './${name}';\nexport function total() { return fee() + ${amount}; }\n`);
                 assert.equal((await ensureFreshGraph(root)).refreshed, true);
                 const { db } = openSqliteStore(contextDirFor(root));
-                const paths = db.prepare("SELECT DISTINCT target_path FROM graph_edges WHERE source_path = 'app.ts' AND relation = 'imports'").all();
-                assert.deepEqual(paths.map(row => row.target_path), [`${name}.ts`]);
+                const paths = db.prepare("SELECT target FROM graph_edges WHERE source = 'app.ts' AND relation = 'imports'").all();
+                assert.deepEqual(paths.map(row => row.target), [`${name}.ts`]);
             }
         } finally {
             closeSqliteStores();

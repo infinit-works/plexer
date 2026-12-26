@@ -90,9 +90,9 @@ function buildOneHopNeighbors(graph, relFile, mySymSet) {
     }
 
     const seedIds = matchedSymNodeIds.size > 0 ? matchedSymNodeIds : fileNodeIds;
-    const resolveEndpoint = (id, fallbackPath) => {
+    const resolveEndpoint = (id) => {
         const node = nodeById.get(id);
-        const path = normalizeRelFile(node?.path || fallbackPath || inferPathFromGraphId(id));
+        const path = normalizeRelFile(node?.path || inferPathFromGraphId(id));
         const sym = node && node.kind !== "file" ? shortSymbolName(node.name) : "";
         return { path, sym };
     };
@@ -111,8 +111,8 @@ function buildOneHopNeighbors(graph, relFile, mySymSet) {
     for (const e of edges) {
         if (!e || !e.source || !e.target) continue;
         if (e.relation && !CONE_RELATIONS.has(e.relation)) continue;
-        const src = resolveEndpoint(e.source, e.source_path);
-        const tgt = resolveEndpoint(e.target, e.target_path);
+        const src = resolveEndpoint(e.source);
+        const tgt = resolveEndpoint(e.target);
         const srcIsSeed = seedIds.size > 0 ? seedIds.has(e.source) : src.path === relFile;
         const tgtIsSeed = seedIds.size > 0 ? seedIds.has(e.target) : tgt.path === relFile;
         if (tgtIsSeed && src.path && src.path !== relFile) {

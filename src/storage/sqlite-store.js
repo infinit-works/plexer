@@ -26,7 +26,7 @@ function loadNodeSqlite() {
 export const DatabaseSync = loadNodeSqlite().DatabaseSync;
 
 export const SQLITE_FILE = "index.sqlite";
-export const SQLITE_SCHEMA_VERSION = 9;
+export const SQLITE_SCHEMA_VERSION = 10;
 const GRAPH_RELATIONS_LIST = [
     "calls", "references", "imports", "reexports", "contains", "extends", "implements",
     "overrides", "instantiates", "decorates", "schema_link", "doc_link", "manifest_link",
@@ -76,8 +76,8 @@ CREATE TABLE IF NOT EXISTS graph_nodes (
   body_hash TEXT, chars INTEGER, summary TEXT, extra_json TEXT
 );
 CREATE TABLE IF NOT EXISTS graph_edges (
-  source TEXT NOT NULL, source_path TEXT NOT NULL, relation TEXT NOT NULL, target TEXT NOT NULL,
-  target_path TEXT, confidence TEXT NOT NULL DEFAULT 'extracted', type_only INTEGER NOT NULL DEFAULT 0,
+  source TEXT NOT NULL, relation TEXT NOT NULL, target TEXT NOT NULL,
+  confidence TEXT NOT NULL DEFAULT 'extracted', type_only INTEGER NOT NULL DEFAULT 0,
   sites_blob BLOB, meta_json TEXT, PRIMARY KEY (source, relation, target)
 ) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS search_docs (
@@ -650,8 +650,8 @@ export function readGraphFromSqlite(outDir, opts = {}) {
 
 const INSERT_NODES_PREFIX = `INSERT INTO graph_nodes(${NODE_COLS_SQL})`;
 const REPLACE_NODES_PREFIX = `INSERT OR REPLACE INTO graph_nodes(${NODE_COLS_SQL})`;
-const INSERT_EDGES_PREFIX = "INSERT INTO graph_edges(source, source_path, relation, target, target_path, confidence, type_only, sites_blob, meta_json)";
-const REPLACE_EDGES_PREFIX = "INSERT OR REPLACE INTO graph_edges(source, source_path, relation, target, target_path, confidence, type_only, sites_blob, meta_json)";
+const INSERT_EDGES_PREFIX = `INSERT INTO graph_edges(${EDGE_COLS_SQL})`;
+const REPLACE_EDGES_PREFIX = `INSERT OR REPLACE INTO graph_edges(${EDGE_COLS_SQL})`;
 
 function pushNodeCols(pushFn, n, defaultKind = "symbol", defaultOrigin = null) {
     pushFn(
@@ -661,17 +661,12 @@ function pushNodeCols(pushFn, n, defaultKind = "symbol", defaultOrigin = null) {
     );
 }
 
-function writeGraphEdgesBatch(store, sqlPrefix, edges, pathById, maxBatch, inferSrc = false) {
+function writeGraphEdgesBatch(store, sqlPrefix, edges, maxBatch) {
     if (!Array.isArray(edges) || edges.length === 0) return;
-    const batch = createBatchInserter(store, sqlPrefix, 9, Math.min(maxBatch, edges.length));
-    for (let i = 0; i < edges.length; i++) {
-        const e = edges[i];
+    const batch = createBatchInserter(store, sqlPrefix, 7, Math.min(maxBatch, edges.length));
+    for (const e of edges) {
         const enc = encodeEdgeColumns(e);
-        const hashIdx = inferSrc && e.source ? e.source.indexOf("#") : -1;
-        const inferredSrc = inferSrc && e.source ? (hashIdx > 0 ? e.source.slice(0, hashIdx) : e.source) : "";
-        const srcPath = pathById?.get(e.source) ?? inferredSrc ?? "";
-        const tgtPath = pathById ? (pathById.get(e.target) ?? null) : null;
-        batch.push(e.source, srcPath, e.relation, e.target, tgtPath, enc.confidence, enc.typeOnly, enc.sitesBlob, enc.metaJson);
+        batch.push(e.source, e.relation, e.target, enc.confidence, enc.typeOnly, enc.sitesBlob, enc.metaJson);
     }
     batch.flush();
 }
@@ -688,34 +683,25 @@ function commitGraphMetaVersion(store, meta) {
     return nextVersion;
 }
 
-export function writeGraphToSqlite(store, graph, outRefs = null) {
+export function writeGraphToSqlite(store, graph) {
     if (store.db.prepare("SELECT 1 FROM graph_nodes LIMIT 1").get() || store.db.prepare("SELECT 1 FROM graph_edges LIMIT 1").get()) {
         store.db.exec(`
-            DROP INDEX IF EXISTS idx_graph_edges_source_path;
             DROP INDEX IF EXISTS idx_graph_edges_in_walk;
             DROP INDEX IF EXISTS idx_graph_nodes_path;
             DROP INDEX IF EXISTS idx_graph_nodes_name_lower;
             DELETE FROM graph_edges; DELETE FROM graph_nodes;
         `);
     }
-    const existingPathById = outRefs?.pathById ?? null, pathById = existingPathById ?? new Map(), fillMap = !existingPathById;
     const nodeBatch = createBatchInserter(store, INSERT_NODES_PREFIX, 13, 600);
-    for (let i = 0; i < graph.nodes.length; i++) {
-        const n = graph.nodes[i];
-        if (fillMap) pathById.set(n.id, n.path ?? "");
-        pushNodeCols(nodeBatch.push, n);
-    }
+    for (const n of graph.nodes) pushNodeCols(nodeBatch.push, n);
     nodeBatch.flush();
-    writeGraphEdgesBatch(store, INSERT_EDGES_PREFIX, graph.edges, pathById, 900);
+    writeGraphEdgesBatch(store, INSERT_EDGES_PREFIX, graph.edges, 900);
     store.db.exec(`
         CREATE INDEX IF NOT EXISTS idx_graph_nodes_path ON graph_nodes(path);
         CREATE INDEX IF NOT EXISTS idx_graph_nodes_name_lower ON graph_nodes(LOWER(name));
-        CREATE INDEX IF NOT EXISTS idx_graph_edges_source_path ON graph_edges(source_path);
         CREATE INDEX IF NOT EXISTS idx_graph_edges_in_walk ON graph_edges(target, relation, source, confidence, type_only);
     `);
-    const nextVersion = commitGraphMetaVersion(store, graph.meta);
-    if (outRefs && typeof outRefs === "object") outRefs.pathById = pathById;
-    return nextVersion;
+    return commitGraphMetaVersion(store, graph.meta);
 }
 
 const NON_CODE_KINDS_SQL = "'doc', 'manifest', 'workflow', 'web', 'asset', 'config', 'other'";
@@ -729,7 +715,7 @@ export function queryCodeAssetEdgesFromSqlite(store) {
     );
 }
 
-export function replaceArtifactsInSqlite(store, artifactNodes, artifactEdges, pathById = null) {
+export function replaceArtifactsInSqlite(store, artifactNodes, artifactEdges) {
     const prevArtRows = prepareStmt(store, `SELECT id FROM graph_nodes WHERE kind IN (${NON_CODE_KINDS_SQL})`).all();
     const nodesList = Array.isArray(artifactNodes) ? artifactNodes : [];
     const edgesList = Array.isArray(artifactEdges) ? artifactEdges : [];
@@ -755,16 +741,12 @@ export function replaceArtifactsInSqlite(store, artifactNodes, artifactEdges, pa
         const delTgt = prepareStmt(store, "DELETE FROM graph_edges WHERE relation IN ('asset_link', 'manifest_link', 'doc_link', 'mount_link', 'schema_link') AND target = ?");
         for (const id of removedArtIds) delTgt.run(id);
     }
-    const localPathById = pathById ?? new Map();
     if (nodesList.length > 0) {
         const nodeBatch = createBatchInserter(store, REPLACE_NODES_PREFIX, 13, Math.min(256, nodesList.length));
-        for (const n of nodesList) {
-            localPathById.set(n.id, n.path ?? "");
-            pushNodeCols(nodeBatch.push, n, "asset", "artifact");
-        }
+        for (const n of nodesList) pushNodeCols(nodeBatch.push, n, "asset", "artifact");
         nodeBatch.flush();
     }
-    writeGraphEdgesBatch(store, REPLACE_EDGES_PREFIX, edgesList, localPathById, 256, true);
+    writeGraphEdgesBatch(store, REPLACE_EDGES_PREFIX, edgesList, 256);
     const curVersion = Number(getSqliteMeta(store, "graph_version") ?? 0);
     setSqliteMetaMany(store, {
         ...(curVersion > 0 ? { graph_version: String(curVersion + 1) } : {}),
