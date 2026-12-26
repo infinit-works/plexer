@@ -107,7 +107,8 @@ class Declare {
         if (!name) return;
         this.collector.declared.add(name);
         const scope = this.scope.enclosingFunction.outerNames?.has(name.text) ? this.collector.scopes[0] : this.scope;
-        scope.bind(name.text, { start: after ? after.endIndex : name.startIndex, value, isTyped, isTypeParameter, scope, suffix: this.collector.definitions.byName.get(name) });
+        const start = isTypeParameter ? 0 : after ? after.endIndex : name.startIndex; // `T Make<T>()` uses a type parameter before it is declared.
+        scope.bind(name.text, { start, value, isTyped, isTypeParameter, scope, suffix: this.collector.definitions.byName.get(name) });
     }
 
     /** The name for a definition of another file, as an import gives it. */

@@ -105,7 +105,7 @@ export class Evaluator {
             case "parameter": return each(a, (value) => this.parameter(value, b, c));
             case "module": return this.index.module(this, file, a, b);
             case "function": return { signature: { params: a, result: b }, file };
-            case "tuple": return { tuple: a.map(of) };
+            case "tuple": return { tuple: a.map(of), names: b };
             case "object": return { members: a, file };
         }
         throw new Error(`unknown term: ${op}`);
@@ -236,7 +236,20 @@ export class Evaluator {
         if (!held.node) return OUTSIDE;
         if (held.node.kind === "file") return this.index.exported(this, this.index.file(held.node.path), name);
         const found = this.memberOfClass(held, name);
-        return found === undefined ? OUTSIDE : found;
+        if (found !== undefined) return found;
+        const outside = this.outsideParent(held);
+        return outside ? this.member(outside, name) : OUTSIDE;
+    }
+
+    /** The first type from outside that a class builds on, as `List<User>` in `class Users : List<User>`. */
+    outsideParent(type, seen = new Set()) {
+        if (seen.has(type.node)) return null;
+        seen.add(type.node);
+        for (const parent of this.parents(type.node)) {
+            const base = this.unaliased(this.substitute(parent, { owner: type })), outside = base?.node && isClass(base.node) ? this.outsideParent(base, seen) : base;
+            if (outside?.isOutside) return outside;
+        }
+        return null;
     }
 
     /** The member of a type argument of an outside type. */
@@ -261,7 +274,8 @@ export class Evaluator {
         if (definition) return definition;
         const stored = this.inherited(type, (owner) => {
             const facts = this.allFacts(owner.node).find(({ fields }) => own(fields, name) !== undefined);
-            return facts && this.substitute(this.evaluate(facts.file, facts.fields[name]), { owner, receiver: type });
+            const value = facts && this.evaluate(facts.file, facts.fields[name]), isNestedType = value?.node && !value.isInstance && isClass(value.node);
+            return facts && this.substitute(isNestedType ? { ...value, owner } : value, { owner, receiver: type });
         });
         if (stored !== undefined) return stored;
         const target = this.unaliased(type);
@@ -345,7 +359,7 @@ export class Evaluator {
     }
 
     item(value) {
-        const of = this.unaliased(this.held(value));
+        const type = this.unaliased(this.held(value)), of = type?.node && !type.args?.length ? this.outsideParent(type) ?? type : type;
         if (of?.args?.length) return this.instance(of.args.at(-1));
         return of?.isOutside || (of && !of.isInstance) ? of : null;
     }

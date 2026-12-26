@@ -19,7 +19,7 @@
  *   ["any", [terms]]            a value of any of these types, as in `User | Guest`
  *   ["parameter", of, j, i]     parameter j of the function `of`, or parameter i of the function that is passed there
  *   ["module", path, isDefault] another file, or what it exports as a whole: `require("./a")`
- *   ["function", [params], result], ["tuple", [terms]], ["object", { name: term }]
+ *   ["function", [params], result], ["tuple", [terms], [names]], ["object", { name: term }]
  */
 export class Terms {
     constructor() {
@@ -56,7 +56,7 @@ export class Terms {
     awaited(of) { return this.step("awaited", of); }
     parameter(of, position, inner = null) { return this.step("parameter", of, position, inner); }
     module(specifier, isDefault) { return this.add(["module", specifier, isDefault]); }
-    tuple(terms) { return this.add(["tuple", terms]); }
+    tuple(terms, names) { return this.add(names ? ["tuple", terms, names] : ["tuple", terms]); }
     function(params, result) { return this.add(["function", params, result]); }
     object(members) { return this.add(["object", Object.fromEntries(members)]); }
 
