@@ -315,8 +315,8 @@ class Repository {
     }
 
     /**
-     * A function that a file sees as a member of a value, for its own type or else the nearest parent. Null means unknown:
-     * there are some for outside types, and the value can be of one of these.
+     * A function that a file sees as a member of a value, for its own type or else the nearest parent. A value of an unknown
+     * outside type likely has the type that the only one is for. When there are several, the result can still be known. Null means unknown.
      */
     added(evaluator, file, value, name) {
         const imported = file.imports.get(name), starred = (file.stars ?? []).map((star) => file.terms[star][1]);

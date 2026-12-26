@@ -684,7 +684,7 @@ export class Evaluator {
             const param = (at) => this.evaluate(facts.file, facts.params?.[at]), value = this.evaluate(given.file, given.args[i]);
             if (!hasExactTypes) return sum + this.fit(param(place), value);
             const isRest = place >= rest && (i < given.args.length - 1 || rest === facts.params.length - 1);
-            return sum + this.exactFit(isRest ? param(rest).args[0] : param(place), value, outsideTypes);
+            return sum + this.exactFit(isRest ? param(rest)?.args?.[0] : param(place), value, outsideTypes);
         }, 0);
     }
 
