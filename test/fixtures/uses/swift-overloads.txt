@@ -68,3 +68,12 @@ func finish() {
     _ = Pair(second: .home)    // -> Pair, Step.home
     finish("a", step: .home)    // -> Step.home, finish
 }
+
+func step(for name: String) -> Step? { nil }    // -> Step
+func steps(name: String, all: [Step]) throws {    // -> Step
+    if let step = step(for: name) { print(step.count) }    // -> Step.count, step
+    else if let step = step(for: "b") { print(step.count) }    // -> Step.count, step
+    let one = try #require(all.first)
+    let two = try XCTUnwrap(step(for: name))    // -> step
+    print(one.count, two.count)    // -> Step.count
+}

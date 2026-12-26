@@ -191,7 +191,7 @@ function bind(parts, value, declare, isBinding = parts.some(({ type }) => type =
 
 /** `if let user, let home = user.home, case .open(let door) = home.state`. */
 function conditions(node, declare) {
-    const clauses = [[]];
+    const clauses = [[]], end = node.type === "guard_statement" ? undefined : node.children.find(({ type }) => type === "else")?.startIndex;
     for (const part of node.children.slice(1)) {
         if (part.type === "statements" || part.type === "{" || part.type === "else") break;
         if (part.type === ",") clauses.push([]);
@@ -203,7 +203,7 @@ function conditions(node, declare) {
         else if (left[0]?.type === "value_binding_pattern" && left[1].text !== "self") {
             const name = left[1], type = left.find((part) => part.type === "type_annotation"), scope = declare.scope;
             const same = (t) => t.named(name.text, scope, name.startIndex - 1);
-            declare.variable(name, (t) => (type ? t.type(typeOf(type)) : equals < 0 ? same(t) : t.of(value)), { isTyped: true, after: equals < 0 ? null : value });
+            declare.variable(name, (t) => (type ? t.type(typeOf(type)) : equals < 0 ? same(t) : t.of(value)), { isTyped: true, after: equals < 0 ? null : value, end });
         }
     }
 }
@@ -261,7 +261,7 @@ export const swift = {
         navigation_suffix: [(node) => field(node.parent, "target"), "suffix"],
         prefix_expression: [(node) => (isShorthand(node) ? null : node), (node) => (isShorthand(node) ? field(node, "target") : node)],
     },
-    calls: { call_expression: calleeOf, value_parameter_pack: (node) => (isEach(node) ? node.children[0] : null), constructor_expression: "constructed_type" },
+    calls: { call_expression: calleeOf, macro_invocation: calleeOf, value_parameter_pack: (node) => (isEach(node) ? node.children[0] : null), constructor_expression: "constructed_type" },
     carriers: {
         navigation_expression: (node) => field(node, nameOfSuffix(node) === "init" ? "target" : "suffix"),
         user_type: (node) => node.namedChildren.findLast(({ type }) => type === "type_identifier"),
@@ -425,10 +425,12 @@ export const swift = {
             if (isSubscript(node)) return t.item(of);
             if (isReference(node) || callee.type === "array_literal" || callee.type === "dictionary_literal") return of;
             const values = argumentsOf(node).map(valueOf), result = t.call(given(node, of, t), values.length);
-            if (isReduce(node)) return t.first([result, t.of(values[0])]);
+            // `#require(user)` and `XCTUnwrap(user)` give the value itself, if it is there.
+            if (isReduce(node) || /^(?:require|XCTUnwrap)$/.test(callee.text)) return t.first([result, t.of(values[0])]);
             const isMap = callee.type === "navigation_expression" && MAPS.has(nameOfSuffix(callee)) && values.length === 1;
             return isMap ? t.mapped(result, t.call(passed(values[0], t))) : result;
         },
+        macro_invocation: (node, t) => swift.terms.call_expression(node, t),
         constructor_expression: (node, t) => t.call(given(node, t.of(node.namedChildren[0]), t), argumentsOf(node).length),
         lambda_literal: (node, t) => t.signature(node.opens),
         array_literal: (node, t) => t.with(t.literal("Array", true), node.namedChildren.slice(0, 1).map((item) => t.of(item))),
