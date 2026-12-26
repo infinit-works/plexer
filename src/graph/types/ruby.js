@@ -56,6 +56,17 @@ function superMethod(node, t) {
     return method && t.get(t.super(node.scope), field(method.node, "name").text);
 }
 
+/** What `super` gives. Above the own `new` of a class is the one that makes the object. */
+function superValue(node, t) {
+    const result = t.call(t.called(node)), method = methodAround(node.scope)?.node;
+    return ruby.isStatic(method) && field(method, "name").text === "new" ? t.first([result, t.instance(t.self(node.scope))]) : result;
+}
+
+/** An operator is a method of what is on its left. Without one for `!=`, the opposite of `==` counts. */
+function declareOperator(node, declare, of, name) {
+    if (!/^(?:&&|\|\||and|or)$/.test(name)) declare.use(field(node, "operator"), (t) => t.get(t.of(of), name.replace(/^!/, "=")), { count: 1 });
+}
+
 /** What a call gives to parameter `i` of its block. */
 function blockParameter(call, i, t) {
     const receiver = field(call, "receiver"), name = methodName(call), [argument] = argumentsOf(call);
@@ -193,6 +204,7 @@ function call(node, t) {
     if (name === "class") return receiver?.type === "self" ? classOf(node.scope, t) : null;
     if ((name === "call" || name === undefined) && t.list[of]?.[0] === "function") return t.call(of);
     if (name === "new" && /^(?:Array|Hash|Set)$/.test(receiver?.text)) return collection(t, receiver.text, t.of(block)); // `Hash.new { |users, id| users[id] = User.new }`
+    if (name === "super") return superValue(node, t);
     const result = t.call(t.called(node));
     if (KEEPS_OBJECT.test(name)) return t.first([result, receiver ? of : t.self(node.scope)]);
     if (receiver?.type === "constant" && name === "instance") return t.first([result, t.instance(of)]); // `include Singleton`
@@ -251,7 +263,12 @@ export const ruby = {
             const right = field(node, "right");
             assign(field(node, "left"), (t) => t.of(right), node, declare);
         },
-        operator_assignment: (node, declare) => ruby.declare.assignment(node, declare),
+        operator_assignment(node, declare) {
+            ruby.declare.assignment(node, declare);
+            declareOperator(node, declare, field(node, "left"), field(node, "operator").text.slice(0, -1));
+        },
+        binary: (node, declare) => declareOperator(node, declare, field(node, "left"), field(node, "operator").text),
+        unary: (node, declare) => declareOperator(node, declare, field(node, "operand"), `${field(node, "operator").text}@`),
         for: (node, declare) => assign(field(node, "pattern"), (t) => t.item(inner(field(node, "value"), t)), field(node, "value"), declare),
         exception_variable(node, declare) {
             const types = named(field(node.parent, "exceptions"));
@@ -275,6 +292,8 @@ export const ruby = {
             const receiver = field(node, "receiver"), method = field(node, "method"), name = method?.text, [argument] = argumentsOf(node), of = (t) => (receiver ? t.of(receiver) : t.self(node.scope));
             if (/^attr_(?:accessor|reader)$/.test(name)) for (const attribute of argumentsOf(node).filter(isSymbol)) declare.field(symbolName(attribute), (t) => t.function([], t.get(t.self(node.scope), `@${symbolName(attribute)}`)));
             if (name === "alias_method" && argumentsOf(node).every(isSymbol)) declareAlias(...argumentsOf(node).map(symbolName), node, declare);
+            // `new` calls the own `new` of the class too, when it has one.
+            if (name === "new") declare.use(method, (t) => t.get(of(t), name), { count: argumentsOf(node).length });
             if (!receiver && (name === "new" || ruby.builtins.has(name))) declare.label(method);
             if (name === "extend" && receiver) declareExtension(node, declare);
             if (isSymbol(argument) && SENDS.test(name)) declare.use(argument, (t) => t.get(of(t), symbolName(argument)));
@@ -300,7 +319,7 @@ export const ruby = {
             if (isVariable(node, node.scope, t)) return t.named(node.text, node.scope, node.startIndex);
             return KEEPS_OBJECT.test(node.text) ? t.first([t.call(t.called(node)), t.self(node.scope)]) : t.call(t.called(node));
         },
-        super: (node, t) => t.call(t.called(node)),
+        super: superValue,
         self: (node, t) => t.self(node.scope),
         scope_resolution: (node, t) => (field(node, "scope") ? t.get(t.of(field(node, "scope")), field(node, "name").text) : t.name(field(node, "name").text)),
         lambda: (node, t) => t.signature(node.opens),

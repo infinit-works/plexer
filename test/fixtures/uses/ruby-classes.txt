@@ -119,7 +119,7 @@ sum <=> money    # -> Money.<=>
 money == 1 && money    # -> Money.==
 money != 1    # -> Money.==
 money !~ /1/    # -> Money.=~
-(-money).cents    # -> Money.-@, Money.cents
+puts(-money)    # -> Money.-@
 sum += money    # -> Money.+
 sum.cents    # -> Money.cents
 money <<    # -> Money.<<
