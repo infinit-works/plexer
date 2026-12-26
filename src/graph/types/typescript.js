@@ -9,6 +9,8 @@ const CLASSES = ["class_declaration", "abstract_class_declaration", "class", "in
 const BLOCKS = ["statement_block", "for_in_statement", "for_statement", "catch_clause", "switch_body", "mapped_type_clause", "conditional_type"];
 const TYPES = new Set(["type_annotation", "type_arguments", "type_parameters", "interface_declaration", "type_alias_declaration", "implements_clause"]);
 const VALUES = new Set(["arrow_function", "class", "function_expression", "generator_function"]);
+/** The member of the result of a function with the type `x is User` that holds `User`. */
+const PREDICATE = "x is";
 /** Types of the language that have the members of their first argument. */
 const WRAPPERS = /^(?:Awaited|NonNullable|Omit|Partial|Pick|Readonly|Required)$/;
 const FUNCTION_WRAPPERS = /(?:^|\.)(?:memo|forwardRef)$/;
@@ -63,17 +65,19 @@ const withoutParentheses = (node) => (node?.type === "parenthesized_expression" 
 /** `User` in `User.prototype`. */
 const prototypeOf = (node) => (node.type === "member_expression" && field(node, "property").text === "prototype" ? field(node, "object") : null);
 
-/** The variables that a condition says something about when it holds, or when it does not: `!(x instanceof User)`. */
+/** What a condition says about variables when it holds, or when it does not: `!(x instanceof User)`, or `isUser(x)` with the result `x is User`. */
 function* tested(condition, holds) {
+    const operator = field(condition, "operator")?.text, [left, right] = ["left", "right"].map((side) => field(condition, side));
     if (condition?.type === "parenthesized_expression") yield* tested(condition.namedChildren[0], holds);
-    if (!/^(?:unary|binary)_expression$/.test(condition?.type)) return;
-    const operator = field(condition, "operator").text;
-    if (operator === "!") yield* tested(field(condition, "argument"), !holds);
-    else if (operator === (holds ? "&&" : "||")) for (const part of ["left", "right"]) yield* tested(field(condition, part), holds);
-    else if (operator === "instanceof" && field(condition, "left").type === "identifier") {
-        const [left, right] = [field(condition, "left"), field(condition, "right")];
-        yield [left, (t) => (holds ? t.narrowed(t.of(right), t.of(left)) : t.except(t.of(left), t.of(right)))];
+    else if (operator === "!") yield* tested(field(condition, "argument"), !holds);
+    else if (/^(?:&&|\|\|)$/.test(operator)) {
+        const both = [left, right].map((side) => [...tested(side, holds)]), isEach = operator === (holds ? "&&" : "||");
+        if (isEach) yield* both.flat();
+        else for (const [name, value] of both[0]) for (const [, other] of both[1].filter(([one]) => one.text === name.text)) yield [name, (t) => t.any([value(t), other(t)])];
     }
+    const args = named(field(condition, "arguments")), called = field(condition, "function");
+    const [name, type] = operator === "instanceof" ? [left, (t) => t.of(right)] : [called && args[0], (t) => t.get(t.call(t.of(called), args.length), PREDICATE)];
+    if (name?.type === "identifier") yield [name, (t) => (holds ? t.narrowed(type(t), t.of(name)) : t.except(t.of(name), type(t)))];
 }
 
 function narrow(condition, holds, place, declare) {
@@ -303,7 +307,7 @@ export const typescript = {
     terms: Object.fromEntries([
         ...FUNCTIONS.map((type) => [type, (node, t) => t.definition(node)]),
         ...CLASSES.map((type) => [type, (node, t) => t.definition(node)]),
-        ...["type_annotation", "opting_type_annotation", "parenthesized_type", "parenthesized_expression", "non_null_expression", "readonly_type", "optional_type", "rest_type"].map((type) => [type, inner]),
+        ...["type_annotation", "opting_type_annotation", "type_predicate_annotation", "parenthesized_type", "parenthesized_expression", "non_null_expression", "readonly_type", "optional_type", "rest_type"].map((type) => [type, inner]),
         ...["string", "template_string", "number", "regex", "true", "false", "literal_type", "template_literal_type", "unary_expression"].map((type) => [type, literal]),
         ...["object", "object_type"].map((type) => [type, members]),
         ...["this", "this_type"].map((type) => [type, (node, t) => t.self(node.scope)]),
@@ -323,6 +327,7 @@ export const typescript = {
             return name === "prototype" ? t.made(of) : t.get(of, name);
         },
         await_expression: (node, t) => t.awaited(inner(node, t)),
+        type_predicate: (node, t) => t.object([[PREDICATE, t.of(field(node, "type"))]]),
         tuple_type: (node, t) => t.tuple(node.namedChildren.map((part) => t.of(field(part, "type") ?? part))),
         lookup_type: (node, t) => (node.namedChildren[1]?.type === "literal_type" ? t.get(inner(node, t), unquoted(node.namedChildren[1].text)) : null),
         assignment_expression: (node, t) => t.of(field(node, "right")),
