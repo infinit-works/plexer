@@ -1,0 +1,111 @@
+-- Cargo.toml --
+[package]
+name = "modules"
+version = "0.1.0"
+edition = "2021"
+-- src/lib.rs --
+macro_rules! top { ($e:expr) => { const _: u8 = $e; }; }
+
+pub mod flags;
+pub mod used;
+pub mod inner {
+    pub struct Text;
+    pub fn drop() {}
+    pub fn only_inner() {}
+    pub mod deep {
+        pub fn dig() { super::drop() }    // -> drop
+    }
+}
+
+pub struct Kind;
+
+pub const fn size(_: &str) -> u8 { 1 }
+
+mod one {
+    use super::*;
+    use super::inner::Text;
+
+    macro_rules! text {
+        ($name:ident: $type:ty => $e:expr) => { fn $name(_: $type) -> &'static str { $e } };
+        ($e:expr) => { const _: u8 = $e; };
+    }
+
+    text!(first: Text => "a");    // -> Text, text
+    text!(size("a"));    // -> size, text
+    top!(size("b"));    // -> size, top
+    top! { size("c") }    // -> size, top
+
+    mod below {
+        fn call() { text!(one: super::Text => "x"); one(super::Text); }    // -> Text, text
+        top!(super::size("d"));    // -> size, top
+    }
+}
+
+mod two {
+    use super::*;
+
+    macro_rules! text { ($name:ident: $type:ty => $e:expr) => { fn $name(_: $type) -> &'static str { $e } }; }
+
+    text!(second: Kind => "b");    // -> Kind, text~2
+
+    struct Text;
+    impl Text {
+        fn new(kind: Kind) -> Text { drop(kind); inner::drop(); text!(third: Kind => "c"); Text }    // -> Kind, inner, Text~2, drop, text~2
+        top!(1);    // -> top
+    }
+}
+
+pub fn choose() -> inner::Text {    // -> inner, Text
+    inner::deep::dig();    // -> deep, dig, inner
+    drop(Kind);    // -> Kind
+    inner::Text    // -> inner, Text
+}
+
+#[macro_use]
+mod tools {
+    macro_rules! tool { ($e:expr) => { $e }; }
+    pub fn only_tools() {}
+}
+
+pub fn build() { tool!(size("e")); only_tools(); }    // -> size, tool
+
+pub fn drop_all() { inner::only_inner(); }    // -> inner, only_inner
+-- src/used.rs --
+use crate::flags::{checked, quotes};
+
+checked!('a, 1);    // -> checked
+quotes!('a, 1);
+
+fn call() { checked!(1) }    // -> checked
+-- src/flags.rs --
+macro_rules! checked { () => {}; }
+pub(crate) use checked;
+
+use crate::inner::*;
+
+bitflags! {
+    /// What to read.
+    #[derive(Clone, Copy)]
+    pub struct Options: u32 {
+        const TABLES = 1;
+        const ALL = Self::TABLES.bits();
+    }
+}
+
+pub fn read(o: Options, t: Text) -> bool {    // -> Options, Text
+    only_inner();    // -> only_inner
+    o.contains(Options::TABLES)    // -> Options, Options.TABLES
+}
+
+pub struct Names;
+impl Names { pub fn contains(&self, _: Options) -> bool { true } }    // -> Options
+
+pub fn quotes() -> usize {
+    let a = br#"key=""#;
+    let b = b"\"";
+    parse(a) + vec![parse(b)][0]    // -> parse
+}
+
+fn parse(a: &[u8]) -> usize { a.len() }
+
+pub fn check() { assert_eq!(parse(b""), 0); }    // -> parse

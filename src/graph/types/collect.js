@@ -86,6 +86,8 @@
  *   sharesNames      whether a variable belongs to its whole function, also before its first value
  *   runsAlone        (path) → whether no other file sees what this one defines, as for a file of tests
  *   isLoadedWith     (path, other) → whether both files are loaded into one namespace, in the order of their names
+ *   seesMember       (path, other) → whether a file sees the members that another one defines, where it does not see all
+ *   packageName      (root) → what a file calls its package. An import without another name has this one, whatever its path is.
  *   sharesVariables  whether other files see variables of the file that are no definitions
  */
 import { part } from "./nodes.js";
@@ -140,7 +142,7 @@ class Scope {
  * Finds the binding of a name for a use at `position`. A closure can run later, so it sees the last value. With
  * `sharesNames`, a use before the first value still means that variable. A test such as `x is User` can narrow its type.
  */
-function lookup(name, from, position, { sharesNames, seesClassBody, callsOnlyMethods, isClosed, isTypeName }, { isCall, isNarrowed, isType }) {
+function lookup(name, from, position, { sharesNames, seesClassBody, callsOnlyMethods, isClosed, isTypeName, isModuleTree, macroName }, { isCall, isNarrowed, isType }) {
     let isOuter = false, isMember = false, isOutOfSight = false;
     const holds = ({ start, end }) => (end ? start <= position && position < end : isOuter || start <= position);
     for (let scope = from; scope; scope = scope.parent) {
@@ -156,6 +158,7 @@ function lookup(name, from, position, { sharesNames, seesClassBody, callsOnlyMet
             const later = bindings.find(({ end }) => !end);
             if (later && (sharesNames || scope.kind === "module")) return later;
         }
+        if (isModuleTree && scope.kind === "module" && !macroName(name)) return null; // What is around a module is only there after `use super::*`.
         if (scope.kind === "function") isOuter = true;
         if (scope.kind !== "block") isMember = scope.kind === "function" && scope.suffix !== undefined;
         if (scope.node && isClosed?.(scope.node)) isOutOfSight = true;
@@ -281,7 +284,10 @@ class Declare {
     share(value) { this.collector.shared.push(value); }
 
     /** All names of `value` can be used in this file, as with `use shapes::*`. With `isGlobal`, in the whole project. */
-    star(value, { isGlobal = false } = {}) { (isGlobal ? this.collector.globalStars : this.collector.stars).push(value); }
+    star(value, { isGlobal = false } = {}) {
+        const module = this.scope.closest(({ kind }) => kind === "module");
+        (isGlobal ? this.collector.globalStars : module.parent ? module.stars ??= [] : this.collector.stars).push(value);
+    }
 
     /** The same in the current scope only, for the names that `accepts` allows. */
     include(value, accepts = () => true) { (this.scope.included ??= []).push({ value, accepts }); }
@@ -439,6 +445,7 @@ class Collector extends Terms {
         if (suffix !== undefined) {
             source = suffix;
             this.place(suffix, node, scope);
+            if (language.isModuleTree && scope.kind !== "class" && scope.parent) this.placed.push([suffix, "isInner", 1]);
         }
         const space = language.isGlobal?.has(type) ? this.scopes[0] : scope;
         if (language.headers && suffix !== undefined && space.isSpace) space.definitions.push(suffix);
@@ -717,6 +724,7 @@ class Collector extends Terms {
             if (scope.companion) set(scope.suffix, "companion", this.def(scope.companion.suffix));
             set(scope.suffix, "virtual", scope.virtual && [...scope.virtual]);
             set(scope.suffix, "initializer", this.ask(scope.initializer, this));
+            set(scope.suffix, "stars", scope.stars?.map((value) => this.ask(value, this)));
             set(scope.suffix, "signatures", scope.signatures?.map((value) => this.ask(value, this)));
             for (const [name, value] of scope.exports ?? []) {
                 const term = this.ask(value, this);
@@ -751,6 +759,7 @@ class Collector extends Terms {
         for (const [name, all] of [...scope.names].flatMap(([name, all]) => [...Map.groupBy(all, (b) => b.suffix).values()].map((some) => [name, some]))) {
             const bindings = all.filter((b) => !b.isNarrowed), binding = bindings.findLast((b) => b.isTyped || b.isAlias) ?? bindings.at(-1);
             if (!binding || binding.isInitial || (binding.isAlias && this.language.visibleSpaces && !this.language.headers)) continue; // An import of a file is not visible to others.
+            if (this.language.isModuleTree && scope.kind === "module" && scope.parent && binding.suffix !== undefined) keep(of(suffix).fields ??= {}, name, this.def(binding.suffix));
             if (binding.isDefinition) continue;
             const term = this.ask(binding.value, this);
             if (binding.suffix !== undefined) { if (!functions.has(binding.suffix)) set(binding.suffix, "type", term); }
@@ -861,7 +870,7 @@ export function readUses(root, lang, language, definitions, imports) {
     try { types = collectTypes(root, collector); }
     catch (error) { [types, warning] = [failed, `${path}: indexed without its uses — ${error.message}`]; }
     const spaces = language.visibleSpaces ? { namespace: collector.namespace, namespaces: collector.namespaces() } : {};
-    return { edge: { source: path, relation: "uses", file: path, lang, types: { ...spaces, ...types, imports: Object.fromEntries(imports) } }, ...(warning ? { warning } : {}) };
+    return { edge: { source: path, relation: "uses", file: path, lang, types: { ...spaces, ...types, ...(language.packageName ? { packageName: language.packageName(root) ?? null } : {}), imports: Object.fromEntries(imports) } }, ...(warning ? { warning } : {}) };
 }
 
 function collectTypes(root, collector) {

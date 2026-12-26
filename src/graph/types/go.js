@@ -1,6 +1,6 @@
 /** How Go names, types and calls things. */
 import { posix } from "node:path";
-import { named } from "./nodes.js";
+import { child, named } from "./nodes.js";
 
 const RUNTIME_TYPES = new Set(["composite_literal", "type_conversion_expression", "type_assertion_expression", "keyed_element", "generic_type"]);
 
@@ -35,6 +35,11 @@ function declareValues(node, names, values, type, declare) {
 /** Whether the index in `New[User]()` can be a type, by its look alone. */
 const namesType = ({ text }) => /^\*|^(?:\w+\.)?\p{Lu}/u.test(text);
 
+const IN_INDEX = new Set(["generic_type", "pointer_type", "qualified_type", "type_arguments", "type_elem"]);
+
+/** Whether a name is in `handlers[r.kind](r)`, which looks like the conversion to a generic type. */
+const canBeValue = ({ parent }) => (IN_INDEX.has(parent.type) ? canBeValue(parent) : parent.type === "type_conversion_expression");
+
 export const go = {
     scopes: {
         function_declaration: "function", method_declaration: "function", func_literal: "function", function_type: "function", method_elem: "function",
@@ -46,11 +51,10 @@ export const go = {
     calls: { call_expression: "function", type_conversion_expression: "type" },
     carriers: { generic_type: "type", index_expression: (node) => (namesType(node.childForFieldName("index")) ? node.childForFieldName("operand") : null) },
     skip: new Set(["import_declaration", "package_clause", "label_name"]),
-    isTypeName: (node) => node.type !== "identifier",
+    isTypeName: (node) => node.type !== "identifier" && !canBeValue(node),
     builtins: new Set([
         "any", "bool", "byte", "comparable", "complex64", "complex128", "error", "float32", "float64", "int", "int8", "int16", "int32", "int64",
         "rune", "string", "uint", "uint8", "uint16", "uint32", "uint64", "uintptr", "true", "false", "iota", "nil", "_",
-        "append", "cap", "clear", "close", "complex", "copy", "delete", "imag", "len", "make", "max", "min", "new", "panic", "print", "println", "real", "recover",
     ]),
     isType: (node) => (node.fieldName === "type" && !RUNTIME_TYPES.has(node.parent.type)) || node.fieldName === "result",
     resultOf: (node) => node.childForFieldName("result"),
@@ -144,6 +148,7 @@ export const go = {
             const value = t.of(node.childForFieldName("value"));
             return t.with(t.literal(), [value, value]);
         },
+        interface_type: (node, t) => (node.namedChildren.length ? t.param("") : t.literal("any")), // Nothing is known about one with methods.
         struct_type(node, t) {
             const fields = named(node.namedChildren[0]).map((field) => [field.childrenForFieldName("name"), t.type(field.childForFieldName("type"))]);
             return t.object(fields.flatMap(([names, type]) => names.map((name) => [name.text, type])));
@@ -171,4 +176,8 @@ export const go = {
 
     /** Files of the same directory share their names. Those of tests are only visible to tests. */
     isVisible: (from, to) => posix.dirname(from) === posix.dirname(to) && (!to.endsWith("_test.go") || from.endsWith("_test.go")),
+    seesMember: (from, to) => !to.endsWith("_test.go") || go.isVisible(from, to),
+
+    /** A program can't be imported, and may be a script beside a package. */
+    packageName: (root) => /^(?!main$|.*_test$).+/.exec(child(child(root, "package_clause"), "package_identifier")?.text)?.[0],
 };

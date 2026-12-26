@@ -119,6 +119,15 @@ const DEFINITIONS = {
 const HCL_KINDS = { module: "module", variable: "variable", output: "constant" };
 
 const MORE_DEFINITIONS = {
+    /** `struct Options: u32 { const TABLES = 1; }` in a macro. */
+    rust(node, define) {
+        if (node.type !== "macro_invocation") return;
+        node.children.at(-1).children.forEach((start, i, { [i + 1]: name, [i + 2]: colon, [i + 4]: body }) => {
+            if (start.type !== "struct" || colon?.type !== ":" || body?.type !== "token_tree") return;
+            define(name.text, "struct", Object.create(start, { endIndex: { value: body.endIndex } }), null, { nameNode: name });
+            body.children.forEach((one, at, { [at + 1]: constant }) => { if (one.type === "const") define(constant.text, "constant", one, name.text, { nameNode: constant }); });
+        });
+    },
     /** `resource "aws_s3_bucket" "logs" {}`, `variable "region" {}`, `locals { name = 1 }` */
     hcl(node, define) {
         if (node.type !== "block") return;
