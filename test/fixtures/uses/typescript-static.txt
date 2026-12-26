@@ -1,0 +1,40 @@
+-- package.json --
+{ "name": "app", "type": "module" }
+-- src/queue.ts --
+export class Queue {
+    static limit = 1;
+    limit = 2;
+    static reset() { this.limit; }    // -> Queue.limit
+    reset() { this.limit; }    // -> Queue.limit~2
+    go() { this.reset(); Queue.reset(); }    // -> Fast.reset~2, Queue, Queue.reset, Queue.reset~2
+    static all() { this.reset(); new this().reset(); }    // -> Fast.reset, Queue.reset, Queue.reset~2
+    static { this.reset(); }    // -> Fast.reset, Queue.reset
+    static make = () => this.reset();    // -> Fast.reset, Queue.reset
+    late = () => this.reset();    // -> Fast.reset~2, Queue.reset~2
+    static get one() { return new Queue(); }    // -> Queue
+    only() {}
+    static alone() {}
+}
+export class Fast extends Queue {    // -> Queue
+    static reset() { super.reset(); }    // -> Queue.reset
+    reset() { super.reset(); super.only(); }    // -> Queue.only, Queue.reset~2
+}
+Queue.reset();    // -> Queue, Queue.reset
+Queue.one.reset();    // -> Queue, Queue.one, Queue.reset~2
+new Fast().only();    // -> Fast, Queue.only
+Fast.alone();    // -> Fast, Queue.alone
+interface Maker { new (): Queue; reset(): void }    // -> Queue
+declare const maker: Maker;    // -> Maker
+maker.reset();    // -> Maker.reset
+const kind: typeof Queue = Queue;    // -> Queue
+kind.reset();    // -> Queue, Queue.reset
+const same = Queue;    // -> Queue
+same.reset();    // -> Queue, Queue.reset
+function run(q: Queue, one = Queue) { q.reset(); one.reset(); }    // -> Fast.reset~2, Queue, Queue.reset, Queue.reset~2
+-- src/old.js --
+import { Queue } from "./queue";
+function Shape() { this.own = 1; }
+Shape.create = function () { return new Shape(); };    // -> Shape
+Shape.prototype.draw = function () { return this.own; };    // -> Shape
+Shape.create().draw();    // -> Shape, Shape.create, Shape.draw
+new Queue().constructor.reset();    // -> Queue

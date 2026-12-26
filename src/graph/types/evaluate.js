@@ -754,7 +754,7 @@ export class Evaluator {
 
     /** Whether a member belongs to an instance, or to the class itself. Not every language keeps them apart. */
     isOnSide(member, { isInstance }) {
-        return !this.index.file(member.path)?.language.isStatic || isClass(member) || this.isStatic(member) === !isInstance;
+        return !this.index.file(member.path)?.language.isStatic || isClass(member) || this.facts(member)?.isAnySide || this.isStatic(member) === !isInstance;
     }
 
     isStatic(member) { return Boolean(this.facts(member)?.isStatic); }

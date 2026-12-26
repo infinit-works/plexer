@@ -189,7 +189,7 @@ const parents = (relation) => (node, declare) => {
 };
 
 export const typescript = {
-    scopes: Object.fromEntries([...kindsOf("class", CLASSES), ...kindsOf("function", FUNCTIONS), ...kindsOf("block", BLOCKS), ["internal_module", "module"], ["module", "module"]]),
+    scopes: Object.fromEntries([...kindsOf("class", CLASSES), ...kindsOf("function", FUNCTIONS), ...kindsOf("block", BLOCKS), ["class_static_block", "function"], ["internal_module", "module"], ["module", "module"]]),
     names: new Set(["identifier", "type_identifier", "shorthand_property_identifier"]),
     typeNames: new Set(["type_identifier"]),
     access: { member_expression: ["object", "property"], nested_identifier: ["object", "property"], nested_type_identifier: ["module", "name"] },
@@ -212,6 +212,10 @@ export const typescript = {
         return next;
     },
     resultOf: (node) => field(node, "return_type") ?? (/^construct/.test(node.type) ? field(node, "type") : null),
+    isStatic(node) {
+        const member = definitionOf(node);
+        return member.type === "class_static_block" || (member.parent.type === "class_body" ? member.children.some(({ type }) => type === "static") : null);
+    },
     declaredType(node) {
         const definition = definitionOf(node);
         return definition === node ? null : field(definition, "type");
@@ -300,7 +304,7 @@ export const typescript = {
     terms: Object.fromEntries([
         ...FUNCTIONS.map((type) => [type, (node, t) => t.definition(node)]),
         ...CLASSES.map((type) => [type, (node, t) => t.definition(node)]),
-        ...["type_annotation", "opting_type_annotation", "parenthesized_type", "parenthesized_expression", "non_null_expression", "readonly_type", "optional_type", "rest_type", "type_query"].map((type) => [type, inner]),
+        ...["type_annotation", "opting_type_annotation", "parenthesized_type", "parenthesized_expression", "non_null_expression", "readonly_type", "optional_type", "rest_type"].map((type) => [type, inner]),
         ...["string", "template_string", "number", "regex", "true", "false", "literal_type", "template_literal_type", "unary_expression"].map((type) => [type, literal]),
         ...["object", "object_type"].map((type) => [type, members]),
         ...["union_type", "intersection_type"].map((type) => [type, (node, t) => t.any(node.namedChildren.map((part) => t.of(part)))]),
@@ -325,6 +329,7 @@ export const typescript = {
         ternary_expression: (node, t) => t.any([t.of(field(node, "consequence")), t.of(field(node, "alternative"))]),
         lookup_type: (node, t) => (node.namedChildren[1]?.type === "literal_type" ? t.get(inner(node, t), unquoted(node.namedChildren[1].text)) : null),
         assignment_expression: (node, t) => t.of(field(node, "right")),
+        type_query: (node, t) => t.itself(inner(node, t)),
         new_expression: (node, t) => t.exactly(madeBy(node, t)),
         binary_expression(node, t) {
             const operator = field(node, "operator").text;
