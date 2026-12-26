@@ -128,9 +128,11 @@ describe('a class method', () => {
         'base.js': 'export class Base {}\n', 'store.js': 'export class Store {\n    load(id) {\n        return id;\n    }\n}\n',
         'app.js': 'import { Store } from "./store.js";\nconst store = new Store();\nexport function main() {\n    return store.load("a");\n}\n',
     };
+    const toParent = write('store.js', 'import { Base } from "./base.js";\nexport class Store extends Base {}\n');
     check([
         ['rewritten as an arrow field', files, write('store.js', 'export class Store {\n    load = async (id) => id;\n}\n')],
-        ['moved to the parent class', files, write('store.js', 'import { Base } from "./base.js";\nexport class Store extends Base {}\n')],
+        ['moved to the parent class', { ...files, 'base.js': 'export class Base {\n    load(id) {\n        return id;\n    }\n}\n' }, toParent],
+        ['gone, and not in the parent class', files, toParent, /Store\.load is gone -> (?:\S+ )*app\.js:L4/],
         ['its class is exported on another line', files, write('store.js', 'class Store {\n    load(id) {\n        return id;\n    }\n}\nexport { Store };\n')],
         ['renamed', files, edit('store.js', 'load(id)', 'fetch(id)'), /Store\.load is gone -> (?:\S+ )*app\.js:L4/],
     ]);
@@ -256,7 +258,7 @@ describe('a module loaded from a computed path', () => {
     const moved = viewer('test/run.js', load('state, layout', 'layout.place(state)').replace('../src/viewer/', '../src/other/'));
     check([
         ['in a list', viewer('test/run.js', load('state, layout', 'layout.place(state)')), removePlace, /place is gone -> (?:\S+ )*test\/run\.js:L11/],
-        ['in a list that is unpacked twice', viewer('test/run.js', load('state, { place }', 'place(state)')), removePlace, /place is gone -> (?:\S+ )*test\/run\.js:L11/],
+        ['in a list that is unpacked twice', viewer('test/run.js', load('state, { place }', 'place(state)')), removePlace, /place is gone -> (?:\S+ )*test\/run\.js:L7/],
         ['with too few arguments', viewer('test/run.js', load('state, layout', 'layout.place(1)')), edit('src/viewer/layout.js', 'place(node) {\n    return node', 'place(node, by) {\n    return node * by'), /needs `\w+` -> (?:\S+ )*test\/run\.js:L11/],
         ['beside the edited one', viewer('test/run.js', load('state, layout', 'state.place(layout)')), removePlace],
         ['in another folder', { ...moved, 'src/other/layout.js': LAYOUT, 'src/other/state.js': STATE }, removePlace],
