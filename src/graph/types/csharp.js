@@ -245,6 +245,7 @@ export const csharp = {
             const { scope } = declare;
             declare.signature(scope, (t) => t.function(t.params(scope), typed(node, t)));
         },
+        method_declaration: (node, declare) => { declare.scope.isPrivate = hasModifier(node, "private"); },
         type_parameter: declareTypeParameter,
         parameter_list: declareParameters,
         bracketed_parameter_list: declareParameters,
