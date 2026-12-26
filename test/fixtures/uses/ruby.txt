@@ -317,7 +317,7 @@ class Order
 
   def self.build(...)
     order = new(...)
-    order.bump    # -> Order.bump
+    order.bump    # -> Order.bump, Rush.bump
     order
   end
 

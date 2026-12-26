@@ -551,3 +551,50 @@ function parts(Parts $parts, Rack $rack): void {    // -> Parts, Rack
     foreach ($rack as $part) $part->go();    // -> Part.go
     $rack['x']->write(1);    // -> Sink.write
 }
+-- src/Shop/Store.php --
+<?php
+namespace App\Shop;
+
+interface Keeps { public function keep(int $id): void; }
+class KeeperBase { public function keep(int $id): void {} }
+class Keeper extends KeeperBase implements Keeps {}    // -> KeeperBase, Keeps
+
+/** @template T of object */
+abstract class Repo {
+    /** @return T|null */
+    public function find(int $id): ?object { return null; }
+    /** @return T[] */
+    public function all(): array { return []; }
+}
+/** @extends Repo<Part> */
+class PartRepo extends Repo {}    // -> Repo
+/** @template-covariant TItem */
+class Coll {
+    /** @return TItem */
+    public function first() {}
+}
+class Shelves {
+    public function __construct(private PartRepo $repo) {}    // -> PartRepo
+    /** @param Coll<Part> $coll */
+    public function run(Coll $coll, Keeps $keeper): void {    // -> Coll, Keeps
+        $keeper->keep(1);    // -> KeeperBase.keep, Keeps.keep
+        $this->repo->find(1)?->go();    // -> Part.go, Repo.find
+        foreach ($this->repo->all() as $part) $part->go();    // -> Part.go, Repo.all
+        $coll->first()->go();    // -> Coll.first, Part.go
+    }
+}
+-- src/Shop/Guest.php --
+<?php
+namespace App\Shop;
+
+use Illuminate\Database\Eloquent\Model;
+
+class Guest extends Model { public function tidy(): void {} }
+class Janitor {
+    public function tidy(): void {}
+    public function run(): void {
+        Guest::find(1)->tidy();    // -> Guest, Guest.tidy
+        Guest::where('paid', true)->first()?->tidy();    // -> Guest, Guest.tidy
+        foreach (Guest::all() as $guest) $guest->tidy();    // -> Guest, Guest.tidy
+    }
+}

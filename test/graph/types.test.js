@@ -220,6 +220,17 @@ const COMMENTED = {
     "a.rb": ["class A; end\nclass B\n  def run; end\nend\ndef main\n  x, y = A.new,\n    # why\n    B.new\n  y.run\nend\n", "main"],
 };
 
+test("what a class gets from its parent outside, a symbol in its body and the only extension with a member are guesses", async () => {
+    const confidences = async (path, source) => {
+        const root = project({ [path]: source });
+        await buildGraph(root);
+        return readGraphFromSqlite(join(root, "plexer")).graph.edges.filter((e) => e.relation !== "contains").map((e) => `${e.target.split("#")[1]} ${e.confidence}`).sort();
+    };
+    assert.deepEqual(await confidences("a.rb", "class Order < ActiveRecord::Base\n  def total = 1\nend\ndef run = Order.find(1).total\n"), ["Order extracted", "Order.total inferred"]);
+    assert.deepEqual(await confidences("a.rb", "class Order\n  before_save :tidy\n  def tidy = 1\nend\n"), ["Order.tidy inferred"]);
+    assert.deepEqual(await confidences("a.swift", "extension View { func card() -> some View { self } }\nfunc run() { Text(\"a\").bold().card() }\n"), ["View.card inferred"]);
+});
+
 test("a comment in a list does not move what comes after it", async () => {
     for (const [path, [source, main]] of Object.entries(COMMENTED)) {
         const found = await calls({ [path]: source }, `${path}#${main}`);

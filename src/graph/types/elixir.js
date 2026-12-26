@@ -57,6 +57,29 @@ const isModule = (node) => node?.type === "alias" || (node?.type === "identifier
 const atomIn = (list) => list.namedChildren.find((node, i, all) => node.type === "atom" && isModule(all[i - 1]) && all[i + 1]?.type === "list") ?? null;
 const textOf = (atom) => atom.text.replace(/^:/, "");
 
+/** Whether a node is an argument of a call without a module in the body of a module, where a macro can use it later. */
+const isInBody = (node) => calledName(node.parent) && !KEYWORDS.has(calledName(node.parent)) && node.scope.enclosingFunction.kind === "class";
+
+/**
+ * The atoms that name functions there: `:show` in `get "/", UserController, :show`, `:load` in `plug :load when …` and both in `setup [:a, :b]`.
+ * With a type after it, an atom names something new: `field :age, :integer`.
+ */
+function namedLater(list) {
+    const [first, second] = list.namedChildren.map((node) => (operator(node) === "when" ? field(node, "left") : node)), named = first?.type === "list" ? first.namedChildren : [first];
+    const own = /^(?:atom|alias)$/.test(second?.type) ? [] : named.filter((node) => node?.type === "atom");
+    return [...own.map((atom) => [null, atom]), ...list.namedChildren.filter((node, i, all) => node.type === "atom" && isModule(all[i - 1])).map((atom) => [atom.previousNamedSibling, atom])];
+}
+
+/** The modules around a node in blocks such as `scope "/", AppWeb do … end`: there, `UserController` can be short for `AppWeb.UserController`. */
+function prefixOf(node) {
+    const names = [];
+    for (let call = node.parent; call && !MODULES.has(calledName(call)); call = call.parent) {
+        const module = call.type === "call" && child(call, "do_block") && node.parent.parent !== call ? argumentsIn(call).find(isModule) : null;
+        if (module) names.unshift(fullName(module, call.scope));
+    }
+    return names.join(".");
+}
+
 /** The full name of a module, where `User.Address` can be short for `App.User.Address`. */
 function fullName(node, scope) {
     if (node.type === "dot") return `${fullName(field(node, "left"), scope)}.${field(node, "right")?.text}`;
@@ -238,14 +261,18 @@ export const elixir = {
             if (name === "before_compile") inject((t) => t.call(t.get(t.of(value), "__before_compile__"), 1), declare);
             scope.bind(`@${name}`, { start: node.endIndex, scope, value: (t) => t.of(value) ?? t.literal() });
         },
-        arguments: declareNamedByAtom,
+        arguments(node, declare) {
+            declareNamedByAtom(node, declare);
+            const later = isInBody(node) ? namedLater(node) : [];
+            for (const [module, atom] of later) if (atom !== atomIn(node)) declare.use(atom, (t) => (module ? t.get(t.of(module), textOf(atom)) : t.named(textOf(atom), node.scope, atom.startIndex, false, true)));
+        },
         tuple: declareNamedByAtom,
     },
 
     terms: {
         alias(node, t) {
-            const { parent } = node, whole = parent.type === "dot" && field(parent, "right") === node ? parent : node;
-            return t.first([t.global(fullName(whole, node.scope)), ...t.included(node.text, node.scope)]);
+            const { parent } = node, whole = parent.type === "dot" && field(parent, "right") === node ? parent : node, name = fullName(whole, node.scope), prefix = prefixOf(node);
+            return t.first([prefix ? t.global(`${prefix}.${name}`) : null, t.global(name), ...t.included(node.text, node.scope)]);
         },
         dot: (node, t) => (field(node, "right")?.type === "alias" ? t.global(fullName(node, node.scope)) : null),
         call(node, t) {

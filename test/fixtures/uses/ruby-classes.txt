@@ -286,3 +286,49 @@ class Basket
     found.wrap    # -> Gift.wrap
   end
 end
+-- app/records.rb --
+class Invoice < ActiveRecord::Base
+  before_save :set_slug, if: :fresh?    # -> Invoice.fresh?, Invoice.set_slug
+  validate :check_items, unless: [:fresh?, :paid]    # -> Invoice.check_items, Invoice.fresh?
+  validates :paid, presence: true
+  rescue_from Timeout, with: :not_found    # -> Invoice.not_found
+
+  def total = 2
+
+  private
+
+  def set_slug = nil
+  def check_items = nil
+  def not_found = nil
+  def fresh? = true
+end
+class Receipt < Invoice    # -> Invoice
+  after_commit :set_slug, on: :create    # -> Invoice.set_slug
+  attr_reader :total
+  alias_method :sum, :total
+end
+class Totals
+  def total = 3
+
+  def go(id)
+    @invoice = Invoice.find(id)    # -> Invoice
+    @invoice.total    # -> Invoice.total, Receipt.total
+    Invoice.find_by(id: id)&.total    # -> Invoice, Invoice.total, Receipt.total
+    Invoice.create!(id: id).total    # -> Invoice, Invoice.total, Receipt.total
+    Invoice.where(paid: true).order(:id).each { |one| one.total }    # -> Invoice, Invoice.total, Receipt.total
+    Invoice.count.total    # -> Invoice
+  end
+end
+class Service
+  def self.call(...) = new(...).call    # -> Pay.call, Service.call~2
+  def call = raise(NotImplementedError)
+end
+class Pay < Service    # -> Service
+  def call = 1
+end
+class Checkout
+  def go
+    Pay.call(1)    # -> Pay, Service.call
+    Service.new.call    # -> Service, Service.call~2
+  end
+end

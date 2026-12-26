@@ -630,6 +630,14 @@ test("6. Go (0-import same-package, go.work, go:embed dir), Rust (Cargo bins/lib
     }
 });
 
+test("languages without types: a call on a value is at most a guess", async () => {
+    const files = { "lib/a.dart": "class Cart { void addItem(int i) {} }\nvoid run(Cart cart) { cart.addItem(1); }", "a.lua": "local util = {}\nfunction util.trim(s) end\nfunction run() util.trim(1) end" };
+    await warmGenericGrammars(["dart", "lua"]);
+    const all = Object.entries(files).map(([path, source]) => extractGeneric(path, source));
+    const links = resolveEdges(all.flatMap(({ nodes }) => nodes), all.flatMap(({ rawEdges }) => rawEdges)).map((edge) => `${edge.target} ${edge.confidence}`);
+    assert.deepEqual(links.sort(), ["a.lua#trim extracted", "lib/a.dart#Cart.addItem inferred"]);
+});
+
 test("c++: the class of a function, declarations without a body, and headers named .h", async () => {
     await warmGenericGrammars(["c", "cpp"]);
     const nodes = (path, source, language = "cpp") => extractGeneric(path, source, language).nodes.filter((node) => node.kind !== "file");

@@ -143,7 +143,10 @@ export class Evaluator {
             case "self": return this.with({ ...this.definition(file, a), isInstance: !b, isSelf: true }, this.conditions(this.index.node(`${file.path}#${a}`)));
             case "super": return { ...this.definition(file, a), isInstance: !b, skipsOwn: true };
             case "above": return each(a, (value) => value && { ...value, isInstance: true, skipsOwn: true });
-            case "methods": return b === undefined ? this.anyOf(this.index.methods(file, a).map(({ node }) => ({ node }))) : each(b, (value) => this.methodFor(this.index.methods(file, a), this.held(value)));
+            case "methods": {
+                const all = this.index.methods(file, a), called = ({ given }) => this.anyOf(this.reached(all, given).map((node) => ({ node })));
+                return b === undefined ? this.anyOf(all.map(({ node }) => ({ node, called }))) : each(b, (value) => this.methodFor(all, this.held(value)));
+            }
             case "package": return this.index.package(a);
             case "foreign": return this.index.foreign(this, file, a);
             case "param": return { param: a, bound: of(b) };
@@ -157,6 +160,7 @@ export class Evaluator {
             }
             case "mapped": return each(a, (value) => (value?.isOutside ? { isOutside: true, name: value.from?.name && "Array", args: [of(b)] } : value));
             case "new": return each(a, (value) => (b ? this.exactly(value) : this.instance(value)));
+            case "guess": return each(a, (value) => value && { ...value, isInferred: true });
             case "item": return each(a, (value) => (b !== undefined && value?.node && !value.isInstance && FUNCTION_KINDS.has(value.node.kind) ? this.with(value, [of(b)]) : this.item(value, file)));
             case "at": return this.entry(file, a, b) ?? each(a, (value) => this.at(value, b));
             case "class": return each(a, (value) => { const type = this.unaliased(this.held(value)); return type && { ...type, isInstance: false }; });
@@ -215,7 +219,7 @@ export class Evaluator {
     firstOf(values, count) {
         const all = values.filter((value) => value && !this.refuses(value, count)), hiding = all.findIndex((value) => value.isField);
         const fitting = hiding < 0 ? all : all.slice(0, hiding + 1);
-        return fitting.find((v) => !v.isOutside) ?? fitting.find((v) => v.name || v.from?.args?.some((arg) => arg && !arg.isOutside)) ?? fitting.find((v) => v.args) ?? fitting[0] ?? values.find((v) => v) ?? null;
+        return fitting.find((v) => !v.isOutside && !v.isInferred) ?? fitting.find((v) => !v.isOutside) ?? fitting.find((v) => v.name || v.from?.args?.some((arg) => arg && !arg.isOutside)) ?? fitting.find((v) => v.args) ?? fitting[0] ?? values.find((v) => v) ?? null;
     }
 
     otherwise(value, instead) { return value && (!value.isOutside || value.isDeclared) ? value : instead() ?? value; }
@@ -334,7 +338,7 @@ export class Evaluator {
         if (value.isAccessor) return this.instance(this.held(value));
         if (value.node && !value.isInstance) {
             if (value.node.kind === "file") return OUTSIDE;
-            if (isClass(value.node)) return { ...this.instance(this.inferred({ ...value, isItself: false })), isExact: true };
+            if (isClass(value.node)) return { ...this.instance(this.inferred({ ...value, isItself: false })), isExact: !value.isSelf };
             const [node] = this.overloads(value, count);
             if (!node) return this.index.file(value.node.path).language.hasExactArity ? null : OUTSIDE;
             value = this.inferred({ ...value, node });
@@ -467,7 +471,7 @@ export class Evaluator {
         if (held.members) return own(held.members, name) === undefined ? null : this.evaluate(held.file, held.members[name]);
         if (held.space !== undefined) return this.index.fromSpace(this, held, name);
         if (held.package) return this.index.module(this, held.file, held.file.language.submodule(held.package, name));
-        if (held.isOutside) return this.memberOutside(held, name, file);
+        if (held.isOutside) return this.orForAll(this.memberOutside(held, name, file), held, name);
         if (held.names?.includes(name)) return this.at(held, held.names.indexOf(name));
         if (held.tuple && /^\d+$/.test(name)) return this.at(held, name);
         // In Java, the component of a record is `user` inside and `user()` outside.
@@ -483,14 +487,32 @@ export class Evaluator {
         if (held.isNullable) return own(file?.language.outsideMembers, name)?.(held) ?? OUTSIDE;
         const outside = this.outsideParents(held), all = added(), at = all.findIndex(Boolean);
         if (at >= 0) return this.memberOutside(outside[at], name, file);
-        if (all.includes(null)) return null;
-        return outside.length ? this.memberOutside(outside[0], name, file) : this.isOpen(held) ? null : OUTSIDE;
+        if (all.includes(null) || !outside.length) return this.orForAll(all.length || this.isOpen(held) ? null : OUTSIDE, held, name);
+        const member = this.memberOutside(outside[0], name, file);
+        // What a class has from an outside parent, such as `User.find(1)` or `User.where(…)`, likely gives values of the class.
+        const isMaker = !held.isInstance && member?.isOutside && !member.isResult;
+        return this.orForAll(isMaker ? { result: passedOn({ isOutside: true, args: [{ ...this.instance(held), isInferred: true }] }), ...member } : member, held, name);
+    }
+
+    /** A member that is not in the repository, or for a call that fits it a function that adds one to every type: `Also<T>(this T value)`. */
+    orForAll(member, value, name) {
+        if (member?.node || member?.called) return member;
+        if (!this.forAll) {
+            const isForAll = (type) => (type?.param !== undefined ? !type.bound : type?.name === "object");
+            this.forAll = new Map(); // To find them can itself ask for a member.
+            for (const node of this.index.receiving()) if (isForAll(this.homeType(node))) pushMap(this.forAll, node.name, node);
+        }
+        const all = this.forAll.get(name);
+        if (!all) return member;
+        const added = this.with({ node: all[0], overloads: all }, this.typesOfReceiver(all[0], value));
+        return { ...member ?? OUTSIDE, called: ({ given }, count) => (count === undefined || this.accepting({ ...added, given }, count) ? added : null) };
     }
 
     memberOutside(held, name, file) {
         const extension = this.index.extension(this, held, name, file);
         if (extension?.isAdded) return { ...this.definedOutside(held, name, file), called: () => extension }; // `list.Count` is another member than `list.Count()`.
-        return extension || (extension === null ? (held.isPassedOn && this.memberOfArgs(held, name)) || null : this.definedOutside(held, name, file));
+        if (extension && !extension.isInferred) return extension;
+        return (held.isPassedOn && this.memberOfArgs(held, name)) || (extension === undefined ? this.definedOutside(held, name, file) : extension);
     }
 
     definedOutside(of, name, file) {
@@ -623,6 +645,17 @@ export class Evaluator {
         return found ? { node: found.node } : null;
     }
 
+    /** The methods of a generic function that a call can run: those for the class of its first argument, or any when that is unknown. */
+    reached(methods, given) {
+        const value = given && this.held(this.evaluate(given.file, given.args[0])), nodes = [];
+        for (const type of value?.anyOf ?? [value]) {
+            const found = this.methodFor(methods, type), isBelow = ({ file, of }) => this.lineage(this.evaluate(file, of)).some(({ node }) => node === type.node);
+            if (!found) return methods.map(({ node }) => node);
+            nodes.push(found.node, ...(type.node && !type.isExact ? methods.filter(isBelow).map(({ node }) => node) : []));
+        }
+        return [...new Set(nodes)];
+    }
+
     /** The class of a method that is written outside its class. */
     home(method) {
         const type = this.homeType(method), node = (type?.param === undefined ? type : type.bound)?.node ?? null;
@@ -685,7 +718,7 @@ export class Evaluator {
     /** What a call or another use of a function or a member means: all definitions of it, or the overloads for `count` arguments. */
     overloads(value, count) {
         const { node, receiver } = value, all = this.definitions(value), facts = this.facts(node);
-        if (facts?.generic) return [node, ...this.index.methods(facts.file, facts.generic).map((method) => method.node)];
+        if (facts?.generic) return [node, ...this.reached(this.index.methods(facts.file, facts.generic), value.given)];
         if (!this.index.file(node.path)?.language.argumentsOf) return receiver ? all : [node];
         // In Java a field and a method can have the same name.
         if (count === undefined) return receiver ? all.filter((one) => FUNCTION_KINDS.has(one.kind) === FUNCTION_KINDS.has(node.kind)) : value.overloads ?? [node];

@@ -79,7 +79,7 @@ function documentedType({ type: text, comment }, t) {
 }
 
 /** The comment counts when the code has no type, or one that does not say what is inside: `array` or `Collection`. */
-const isInComment = (type, found) => Boolean(found) && (!type || type.type === "primitive_type" || /[<[]/.test(found.type));
+const isInComment = (type, found) => Boolean(found) && (!type || type.type === "primitive_type" || type.namedChildren[0]?.type === "primitive_type" || /[<[]/.test(found.type));
 const typeFrom = (type, found, t) => (isInComment(type, found) ? t.instance(documentedType(found, t)) : t.type(type));
 
 /** The value of a variable. Of all functions, only an arrow function sees the variables around it. */
@@ -159,6 +159,7 @@ function declareClass(node, declare) {
     declareParents(namesIn(child(node, "class_interface_clause")), USE.IMPLEMENTS);
     const meanings = { self: (t) => t.class(scope), static: (t) => t.class(scope, true), parent: (t) => t.of(extended[0]) };
     for (const [name, value] of Object.entries(meanings)) scope.bind(name, { start: 0, scope, isTypeParameter: true, isAlias: true, value });
+    for (const { type: text } of tags(node.previousSibling, "(?:\\w+-)?template(?:-covariant|-contravariant)?")) declare.typeParameter({ text });
     for (const found of tags(node.previousSibling, "property(?:-read|-write)?")) if (found.name) declare.field(found.name, (t) => typeFrom(null, found, t));
 }
 

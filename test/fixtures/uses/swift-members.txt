@@ -101,3 +101,28 @@ func each(bag: Bag) {    // -> Bag
     bag.forEach { print($0.name) }    // -> ? Item.name
     print(bag["a"]?.text)    // -> Note.text
 }
+-- Modifiers.swift --
+import SwiftUI
+extension View {
+    func card(_ depth: Int = 1) -> some View { padding() }
+    func frame(note: Note) -> some View { self }    // -> Note
+}
+extension UIView { func pin(to other: UIView) {} }
+func pin(to other: Int) {}
+struct Line: View { var body: some View { Text("a").card() } }    // -> View.card
+struct Page: View {
+    let table: UITableView
+    var body: some View {
+        VStack { Text("b").bold().card(2) }.padding().card(3)    // -> View.card
+        Line().padding().card()    // -> Line, View.card
+        Line().padding().frame(note: Note()).card(4)    // -> Line, Note, View.card, View.frame
+        Line().padding().frame(width: 3)    // -> Line
+    }
+    func attach(view: UIView) { table.pin(to: view) }    // -> Page.table, UIView.pin
+}
+class Screen: UIViewController { func show() { pin(to: 1) } }    // -> pin
+-- Keeper.swift --
+protocol Keeps { func keep() }
+class KeeperBase { func keep() {} }
+final class Keeper: KeeperBase, Keeps {}    // -> KeeperBase, Keeps
+func run(keeper: Keeps) { keeper.keep() }    // -> KeeperBase.keep, Keeps, Keeps.keep

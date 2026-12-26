@@ -68,11 +68,13 @@ const RULES = {
         alias(childText(node, "identifier"), path);
         return path;
     },
-    lua(node) {
+    lua(node, alias) {
         if (node.type !== "function_call") return null;
         const [first, second, third] = named(field(node, "arguments")), called = field(node, "name").text, isLoader = (name) => name === "require" || name === "dofile";
         const path = isLoader(called) ? first : !isLoader(first?.text) ? null : called === "pcall" ? second : called === "xpcall" ? third : null;
-        return path?.type === "string" ? textIn(path, "string_content") : null;
+        const module = path?.type === "string" ? textIn(path, "string_content") : null, { parent } = node.parent; // `local util = require("app.util")`
+        if (module && path === first && parent.type === "assignment_statement") alias(findChild(parent, "variable_list").text, module);
+        return module;
     },
     clojure(node, alias) {
         if (node.type !== "list_lit" || symbolIn(node.namedChildren[0]) !== "ns") return null;
