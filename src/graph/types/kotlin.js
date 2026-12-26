@@ -428,6 +428,8 @@ export const kotlin = {
         ...Object.fromEntries(["lambda_literal", "anonymous_function"].map((type) => [type, (node, t) => t.signature(node.opens)])),
         ...Object.fromEntries(["if_expression", "try_expression"].map((type) => [type, (node, t) => t.any(branches(node).map((one) => t.of(one)))])),
         ...Object.fromEntries(["additive_expression", "multiplicative_expression"].map((type) => [type, (node, t) => t.call(given(node, operated(node, t), t), 1)])),
+        /** `::save` can mean any function, unlike a bare name. */
+        simple_identifier: (node, t) => (node.parent.type === "callable_reference" ? t.named(node.text, node.scope, node.startIndex, false, true) : t.meant(node)),
         spread_expression: (node, t) => t.item(inner(node, t)),
         when_expression: (node, t) => t.any(named(node).filter(({ type }) => type === "when_entry").map((entry) => t.of(last(entry)))),
         user_type: (node, t) => t.with(pathOf(node, t).at(-1)[1], projections(child(node, "type_arguments"), t)),

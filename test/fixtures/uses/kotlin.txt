@@ -671,3 +671,23 @@ fun <T> ReentrantLock.withLock(action: () -> T): T = action()
 class Keeper(private val lock: ReentrantLock) {
     fun inside() = lock.withLock { 1 }  // -> Keeper.lock, ReentrantLock.withLock
 }
+-- src/main/kotlin/refs/Refs.kt --
+package refs
+
+fun valid(text: String) = true
+fun mapped(text: String) = Row(text)  // -> Row
+fun fail(error: Throwable) {}
+class Row(val text: String) { fun show() = text }  // -> Row.text
+
+class Checks {
+    private val make = ::mapped  // -> mapped
+    fun own(text: String) = true
+    fun run(all: List<String>) {
+        all.filter(::valid).filter(::own).filter(this::own)  // -> valid, Checks.own
+        all.map(::mapped).first().show()  // -> mapped, Row.show
+        all.map(::Row).first().show()  // -> Row, Row.show
+        runCatching { make("a").show() }.onFailure(::fail)  // -> Checks.make, Row.show, fail
+    }
+}
+object Routes { val home = ::mapped }  // -> mapped
+fun outside(all: List<String>) = all.filter(::valid)  // -> valid
