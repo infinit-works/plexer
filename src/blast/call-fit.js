@@ -180,9 +180,8 @@ const CALLS = /^(?:call|(?:function_|member_|scoped_)?call_expression|new_expres
 function readCall(node, called, path) {
     const list = field(node, "arguments") ?? child(node, "arguments"), all = list?.type === "generator_expression" ? [list] : named(list);
     const call = { node, args: [], names: [], isLoose: LOOSE.test(path) || PHP.test(path), isColon: called.type === "method_index_expression" };
-    // `save(load())` passes all results of `load` in Go, and in Luau if it is the last one.
-    const isManyInGo = (one) => path.endsWith(".go") && all.length === 1 && one.type === "call_expression";
-    const isMany = (one) => isManyInGo(one) || (LUAU.test(path) && one === all.at(-1) && one.type === "function_call");
+    // In Luau, `save(load())` passes all results of `load`. In Go, a call that fitted one parameter got one.
+    const isMany = (one) => LUAU.test(path) && one === all.at(-1) && one.type === "function_call";
     for (const one of all) {
         const name = one.type === "pair" && field(one, "key").type !== "hash_key_symbol" ? null : field(one, one.type === "pair" ? "key" : "name");
         if (name && /^(?:keyword_argument|argument|pair)$/.test(one.type)) call.names.push(name.text);

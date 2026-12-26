@@ -39,6 +39,7 @@ function run(Magic $magic)
     Store::open('a');
     echo $store->size, Store::LIMIT;
     $magic->known();
+    $store->load(...$magic->all);
 }
 class Other implements Closer
 {
@@ -47,11 +48,11 @@ class Other implements Closer
 == src/Store.php: rename a method
 -     public function load($id, $from = 0) { return $id; }
 +     public function read($id, $from = 0) { return $id; }
-breaks src/main.php:7 Store.load is gone
+breaks src/main.php:7 Store.load is gone, src/main.php:11 Store.load is gone
 == src/Store.php: make a method private
 -     public function load($id, $from = 0) { return $id; }
 +     private function load($id, $from = 0) { return $id; }
-breaks src/main.php:7 Store.load is private now
+breaks src/main.php:7 Store.load is private now, src/main.php:11 Store.load is private now
 == src/Store.php: another required parameter
 -     public function load($id, $from = 0) { return $id; }
 +     public function load($id, $from) { return $id; }
@@ -68,7 +69,7 @@ breaks src/main.php:6 Store.__construct needs `mode`
 -     public function close();
 +     public function close();
 +     public function flush();
-breaks src/Store.php:4 Store lacks `flush`, src/main.php:12 Other lacks `flush`
+breaks src/Store.php:4 Store lacks `flush`, src/main.php:13 Other lacks `flush`
 == src/Magic.php: a class that answers any call
 -     public function known() {}
 breaks nothing

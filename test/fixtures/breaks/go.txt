@@ -27,6 +27,7 @@ func Copy(from, to string, size int) {}
 func Each(names ...string) {}
 func Pair() (string, string) { return "", "" }
 func Both(a string, b string) {}
+func Name() string { return "" }
 -- memory/memory.go --
 package memory
 
@@ -53,6 +54,7 @@ func main() {
 	_ = store.Files{Root: "a"}
 	println(files.Size)
 	store.Named{}.Show()
+	files.Load(store.Name())
 }
 == store/store.go: rename a function
 - func Open(root string) *Files { return &Files{Root: root} }
@@ -107,3 +109,7 @@ breaks memory/memory.go:5 Memory lacks `Save`
 + 	Size int
 + 	Mode string
 breaks main.go:12 Files needs `Mode`
+== store/store.go: another parameter of a method, also where a call gives the first
+- func (f *Files) Load(id string) string { return id }
++ func (f *Files) Load(id string, from int) string { return id }
+breaks main.go:7 Files.Load needs `from`, main.go:16 Files.Load needs `from`

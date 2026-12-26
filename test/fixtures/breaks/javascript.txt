@@ -35,6 +35,11 @@ export async function stopTax(entry) {
     tax ??= await import("./plugins/tax.js");
     return tax.stop(entry);
 }
+-- keep.cjs --
+exports.save = function (entry) { return entry; };
+-- keeper.cjs --
+const { save } = require("./keep.cjs");
+save(1);
 -- key.js --
 import * as tax from "./plugins/tax.js";
 tax["stop"](1);
@@ -144,3 +149,8 @@ breaks nothing
 - export function round(amount) {
 + export function round(amount, { digits }) {
 breaks shop.js:5 round needs `{ digits }`
+== keep.cjs: a function that goes by another name in its file
+- exports.save = function (entry) { return entry; };
++ function keep(entry) { return entry; }
++ exports.save = keep;
+breaks nothing

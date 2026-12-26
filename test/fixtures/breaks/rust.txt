@@ -127,3 +127,6 @@ breaks nothing
 - pub fn copy(from: &str, to: &str, size: u32) {}
 + make!(copy);
 breaks nothing
+== src/lib.rs: a file that is no longer part of the project
+- pub mod memory;
+breaks nothing

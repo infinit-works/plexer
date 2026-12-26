@@ -6,6 +6,7 @@ class Store
   def load(id, from = 0); id; end
   def save(id, text); end
   def self.open(root); new(root); end
+  def keep(entry); end
 end
 
 class Lazy
@@ -21,6 +22,7 @@ store.save("a", "b")
 Store.open("a")
 puts store.size, Store::LIMIT
 Lazy.new.known
+store.keep(id: 1)
 == lib/store.rb: rename a method
 -   def save(id, text); end
 +   def write(id, text); end
@@ -60,3 +62,7 @@ breaks nothing
 -   def save(id, text); end
 +   def save(id, mode = 1, text); end
 breaks nothing
+== lib/store.rb: another parameter after a hash
+-   def keep(entry); end
++   def keep(entry, place); end
+breaks lib/main.rb:9 Store.keep needs `place`
