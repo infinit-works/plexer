@@ -251,7 +251,14 @@ public class Main {
 -- src/main/java/com/acme/text/Labels.java --
 package com.acme.text;
 
+import com.acme.wire.Struct;
+import static com.acme.check.Check.that;
+
 public class Labels<K> {
+    Object build() { return Struct.uniquelyNamed().toString() + that(1).uniquelyNamed(); }
+
+    static String uniquelyNamed() { return ""; }
+
     String getName() { return ""; }
 
     <T> String of(K key, T value) {

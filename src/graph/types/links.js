@@ -58,9 +58,11 @@ class Repository {
         const names = path.split(".");
         let at = names.length;
         while (at > 0 && !this.spaces.has(names.slice(0, at).join("."))) at--;
-        if (at === 0 && !this.byFullName.has(names[0])) return outside(names.at(-1));
-        const space = { space: names.slice(0, at).join("."), file };
-        return names.slice(at).reduce((value, name) => evaluator.each(value, (one) => evaluator.member(one, name)), space);
+        const space = names.slice(0, at).join(".");
+        if (at === names.length) return { space, file };
+        // A library can share the start of its name with the repository: `com.google`.
+        const first = this.inSpace(file, space, names[at]) ?? outside(names.at(-1));
+        return names.slice(at + 1).reduce((value, name) => evaluator.each(value, (one) => evaluator.member(one, name)), first);
     }
 
     /** A definition of a namespace, or a namespace inside it. */
