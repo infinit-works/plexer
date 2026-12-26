@@ -84,3 +84,23 @@ typedef BOOL (WINAPI *open_fn)(PSID, BOOL);
 typedef struct { handle_t handle; row_t row; make_fn make; copy_fn copy; open_fn open; } api_t;    // -> copy_fn, handle_t, make_fn, open_fn, row_t
 typedef struct node { struct node *next; } *node_ptr;
 BOOL run(api_t *api, PSID one, struct node *node) { return api->copy(8, one, 0); }    // -> api_t, node
+-- src/heads.c --
+#include <sys/stat.h>
+static int count(const char *path) { return path[0]; }
+static int is_dir(const char *path) {
+    struct stat state;
+#ifndef _WIN32
+    if (lstat(path, &state) != 0) {
+#else
+    if (stat(path, &state) != 0) {
+#endif
+        return 0;
+    }
+#ifdef DEBUG
+    count("debug");    // -> count
+#else
+    count("release");    // -> count
+#endif
+    return count(path);    // -> count
+}
+int check(const char *path) { return is_dir(path); }    // -> is_dir

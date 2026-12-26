@@ -6,6 +6,11 @@ const blank = (text) => text.replace(/\S/g, " ");
 
 /** Both sides of an `#if` stay. */
 const CONDITIONS = [/^[ \t]*#[ \t]*(?:if|elif|elseif|else|endif)\b.*$/gm, blank];
+/** Only one side of an `#if` stays where each has the start of the same block, as in `#if A`, `if (a) {`, `#else`, `if (b) {`, `#endif`. */
+const SPLIT_BLOCKS = [/^[ \t]*#[ \t]*if.*\n(?:(?![ \t]*#[ \t]*(?:if|endif)).*\n)*[ \t]*#[ \t]*endif\b.*/gm, (group) => {
+    const [head] = /^.*/.exec(group), end = group.search(/^[ \t]*#[ \t]*el/m), side = group.slice(head.length, end);
+    return end < 0 || side.split("{").length === side.split("}").length ? group : blank(head) + side + blank(group.slice(end));
+}];
 /** A member of a type can end without a mark, but the grammar can't tell when the next line starts with "<". */
 const TYPE_MEMBERS = [/[ \t](?=<)(?<=\n[ \t]*)/g, ";"];
 
@@ -33,6 +38,7 @@ const MACRO_LINE = /^([ \t]*[A-Z][A-Z\d_]+\((?:[^(){};]|\((?:[^(){};]|\([^(){};]
 const MACRO_WORD = /^[ \t]*[A-Z][A-Z\d_]{2,}(?=[ \t]*\r?\n)(?<=(?:[;{}]|^[ \t]*(?:#|\/\/).*)\s*\n.*)/gm;
 const CAST = /\b(?:unsigned|signed|int|long|short|char|float|double|bool|offsetof)(?=\()/g;
 const CPP = [
+    SPLIT_BLOCKS,
     [MACRO_WORD, blank], [MACRO_LINE, "$1;"], [CAST, (type) => "_".repeat(type.length)], [/(?:->|\.)\*(?=\w)/g, (text) => "+".padEnd(text.length)],
     [/^[ \t]*#[ \t]*define(?:.*\\\r?\n)+/gm, (macro) => macro.replace(/\/\*[^]*?\*\//g, (comment) => comment.replace(/[^\s\\]/g, " "))],
 ];
@@ -51,6 +57,7 @@ const MISREAD = {
 
 /** What a grammar can't read. This only counts when fewer lines are left that can't be parsed. */
 const REWRITES = {
+    c: [SPLIT_BLOCKS],
     c_sharp: [CONDITIONS],
     cpp: CPP,
     cuda: CPP,
