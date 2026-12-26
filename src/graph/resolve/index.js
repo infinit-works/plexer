@@ -126,7 +126,13 @@ export function buildResolutionIndex(nodes, rawEdges, opts) {
 
 // ── Unambiguous Schema Links (Proto / GraphQL / SQL) ─────────────────────────
 
-const normIdent = (s) => s.replace(/_/g, "").toLowerCase();
+export const normIdent = (s) => String(s || "").replace(/_/g, "").toLowerCase();
+
+/** Whether a class can be what implements a service of a schema: `UsersServer` for `Users`. */
+export function isForService(owner, service) {
+    const name = normIdent(owner), of = normIdent(service);
+    return Boolean(owner) && (name === of || (name.startsWith(of) && /(?:impl|handlers?|server|grpc|service|controller|stub|client)$/.test(name)));
+}
 
 function singularizeSqlName(raw) {
     const c = raw.includes(".") ? raw.slice(raw.lastIndexOf(".") + 1) : raw;
@@ -141,12 +147,7 @@ function resolveSchemaNodeTarget(sn, callablesByNorm, typesByNorm) {
         const cands = callablesByNorm.get(norm);
         if (!cands?.length) return null;
         if (sn.owner) {
-            const ns = normIdent(sn.owner);
-            const om = cands.filter((c) => {
-                if (!c.owner) return false;
-                const no = normIdent(c.owner);
-                return no === ns || (no.startsWith(ns) && /(?:impl|handler|handlers|server|grpc|service|controller|stub|client)$/.test(no));
-            });
+            const om = cands.filter((c) => isForService(c.owner, sn.owner));
             if (om.length === 1) return om[0];
             if (om.length > 1) return null;
         }

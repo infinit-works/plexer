@@ -20,18 +20,9 @@ function cardPathFor(absOut, sourcePath, keepExt = false) {
 }
 
 function disambiguateCardPath(absOut, cardPath, usedCards) {
-    let candidate = cardPath;
-    let rel = relPosix(absOut, candidate);
-    let key = foldCardKey(rel);
-    if (!usedCards.has(key) && key !== foldCardKey(INDEX_FILE)) {
-        usedCards.add(key);
-        return { cardPath: candidate, card: rel };
-    }
-    const base = candidate.endsWith(".md") ? candidate.slice(0, -3) : candidate;
-    for (let n = 2; n < 10_000; n++) {
-        candidate = `${base}~${n}.md`;
-        rel = relPosix(absOut, candidate);
-        key = foldCardKey(rel);
+    const base = cardPath.endsWith(".md") ? cardPath.slice(0, -3) : cardPath;
+    for (let n = 1; n < 10_000; n++) {
+        const candidate = n === 1 ? cardPath : `${base}~${n}.md`, rel = relPosix(absOut, candidate), key = foldCardKey(rel);
         if (!usedCards.has(key) && key !== foldCardKey(INDEX_FILE)) {
             usedCards.add(key);
             return { cardPath: candidate, card: rel };

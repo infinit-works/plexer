@@ -11,6 +11,7 @@ import { resolvePreferredOwners } from "./artifact-code-links.js";
 import { normalizeRoutePath, routeMethodKey } from "./contract-facts.js";
 import { parseLightweightYaml } from "./artifact-manifests.js";
 import { findValueLine, recordLink, unquotedChars } from "./artifact-shared.js";
+import { isForService, normIdent } from "./resolve/index.js";
 
 const SCHEMA_CODE_EXT_RE = /\.(?:sql|prisma|graphql|gql|proto)$/i;
 const GRAPHQL_EXT_RE = /\.(?:graphql|gql)$/i;
@@ -29,8 +30,6 @@ const GENERIC_SCHEMA_NAMES = new Set([
 const MAX_JSON_SCHEMA_DEFS = 32;
 const MAX_I18N_KEYS_PER_FILE = 500;
 const MAX_I18N_LINKS_PER_FILE = 64;
-
-const normIdent = (s) => String(s || "").replace(/_/g, "").toLowerCase();
 
 function pickUniqueNode(list) {
     if (!list || list.length === 0) return null;
@@ -246,13 +245,7 @@ function resolveProtoRpcTarget(rpcName, serviceName, symIdx) {
     const cands = symIdx.callablesByNorm.get(norm) ?? symIdx.callablesByNorm.get(`handle${norm}`) ?? [];
     if (cands.length === 0) return null;
     if (serviceName) {
-        const ns = normIdent(serviceName);
-        const ownerHits = cands.filter((c) => {
-            if (!c.owner) return false;
-            const no = normIdent(c.owner);
-            return no === ns || (no.startsWith(ns) && /(?:impl|handler|handlers|server|grpc|service|controller|stub|client)$/.test(no));
-        });
-        const uniqueOwner = pickUniqueNode(ownerHits);
+        const uniqueOwner = pickUniqueNode(cands.filter((c) => isForService(c.owner, serviceName)));
         if (uniqueOwner) return uniqueOwner;
     }
     return isCompoundIdentifierName(rpcName) ? pickUniqueNode(cands) : null;

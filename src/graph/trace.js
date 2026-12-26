@@ -328,6 +328,16 @@ export function traceExecutionFlow(graph, rawTarget, {
     return { ok: true, query: rawTarget, direction, depth: maxDepth, matches };
 }
 
+function flowLines(title, flows, none) {
+    const lines = [`  ${title} · ${flows.length} flow${flows.length === 1 ? '' : 's'}):`];
+    if (!flows.length) lines.push(`    (${none})`);
+    for (const { steps, milestones, terminalRole } of flows) {
+        const via = milestones?.length ? ` (via ${milestones.map(({ name }) => name).join(', ')})` : '';
+        lines.push(`    [${terminalRole}] ${steps.map(({ label }) => label).join(' → ')}${via}`);
+    }
+    return lines;
+}
+
 /**
  * Format `traceExecutionFlow()` output into concise, scannable ASCII flow chains.
  */
@@ -336,30 +346,8 @@ export function formatTraceText(res) {
     const lines = [];
     for (const m of res.matches) {
         lines.push(`trace — ${m.target.label} (${res.direction}, depth ${res.depth})`);
-        if (res.direction !== 'down') {
-            lines.push(`  UP (entrypoints -> target · ${m.upstream.length} flow${m.upstream.length === 1 ? '' : 's'}):`);
-            if (m.upstream.length === 0) {
-                lines.push('    (no incoming callers — top-level entrypoint or unreferenced)');
-            } else {
-                for (const flow of m.upstream) {
-                    const chain = flow.steps.map((s) => s.label).join(' → ');
-                    const via = flow.milestones?.length ? ` (via ${flow.milestones.map((ms) => ms.name).join(', ')})` : '';
-                    lines.push(`    [${flow.terminalRole}] ${chain}${via}`);
-                }
-            }
-        }
-        if (res.direction !== 'up') {
-            lines.push(`  DOWN (target -> sinks/artifacts · ${m.downstream.length} flow${m.downstream.length === 1 ? '' : 's'}):`);
-            if (m.downstream.length === 0) {
-                lines.push('    (no outgoing callees — leaf symbol)');
-            } else {
-                for (const flow of m.downstream) {
-                    const chain = flow.steps.map((s) => s.label).join(' → ');
-                    const via = flow.milestones?.length ? ` (via ${flow.milestones.map((ms) => ms.name).join(', ')})` : '';
-                    lines.push(`    [${flow.terminalRole}] ${chain}${via}`);
-                }
-            }
-        }
+        if (res.direction !== 'down') lines.push(...flowLines('UP (entrypoints -> target', m.upstream, 'no incoming callers — top-level entrypoint or unreferenced'));
+        if (res.direction !== 'up') lines.push(...flowLines('DOWN (target -> sinks/artifacts', m.downstream, 'no outgoing callees — leaf symbol'));
     }
     return lines.join('\n');
 }
