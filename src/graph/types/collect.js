@@ -867,7 +867,7 @@ export function readUses(root, lang, language, definitions, imports) {
     try { types = collectTypes(root, collector); }
     catch (error) { [types, warning] = [failed, `${path}: indexed without its uses — ${error.message}`]; }
     const spaces = language.visibleSpaces ? { namespace: collector.namespace, namespaces: collector.namespaces() } : {};
-    return { edge: { source: path, relation: "uses", file: path, lang, types: { ...spaces, ...types, packageName: language.packageName?.(root), imports: Object.fromEntries(imports) } }, ...(warning ? { warning } : {}) };
+    return { edge: { source: path, relation: "uses", file: path, lang, types: { ...spaces, ...types, ...(language.packageName ? { packageName: language.packageName(root) ?? null } : {}), imports: Object.fromEntries(imports) } }, ...(warning ? { warning } : {}) };
 }
 
 function collectTypes(root, collector) {
