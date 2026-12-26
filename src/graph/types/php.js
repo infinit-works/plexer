@@ -18,6 +18,17 @@ const inner = (node, t) => t.of(node.namedChildren.at(-1));
 const right = (node, t) => t.of(field(node, "right"));
 const either = (node, t) => t.any([t.of(field(node, "left")), right(node, t)]);
 const listOf = (item, t) => (item == null ? null : t.with(t.literal(), [item]));
+
+/** An array whose keys are known, as pairs of a key and a value: each has a type of its own. */
+function arrayOf(pairs, t) {
+    const known = pairs.filter(([key, value]) => key != null && value != null);
+    return known.length ? t.with(t.object(known), [t.any(known.map(([, value]) => value))]) : null;
+}
+
+/** The text of a key such as `'user'`, or undefined. */
+const keyOf = (node) => (/string$/.test(node?.type) ? node.text.slice(1, -1) : undefined);
+const valueAt = (of, index, t) => (index?.type === "integer" ? t.at(of, Number(index.text)) : keyOf(index) === undefined ? t.item(of) : t.at(of, keyOf(index)));
+
 const argumentsOf = (call) => named(field(call, "arguments"));
 /** `save(...)` is the function itself, not a call of it. */
 const isReference = (call) => argumentsOf(call)[0]?.type === "variadic_placeholder";
@@ -50,12 +61,17 @@ function tags(comment, tag) {
 /** The same for the comment before a definition or a statement. */
 const documented = (node, tag, name) => tags(node.previousSibling, tag).find((one) => !name || one.name === name || (tag === "var" && !one.name));
 
+/** A part of `array{user: User, role?: Role}`. Parts without a name go by their position. */
+const SHAPE_PART = /^[\s*]*(?:["']?([\w-]+)["']?\??:)?(.+)$/s;
+
 function documentedType({ type: text, comment }, t) {
     const parts = (of, separator) => of.match(new RegExp(`(?:[^${separator}<({]|${INSIDE_BRACKETS})+`, "g")) ?? [];
     const read = (part) => documentedType({ type: part.trim(), comment }, t), union = parts(text, "|");
     if (union.length > 1) return t.any(union.map(read));
     if (text.endsWith("[]")) return listOf(read(text.slice(0, -2)), t);
     if (text.startsWith("(")) return read(text.slice(1, -1));
+    const [, shape] = /^\??(?:array|list)\{(.*)\}$/s.exec(text) ?? [];
+    if (shape !== undefined) return arrayOf(parts(shape, ",").map((part) => SHAPE_PART.exec(part)).filter(Boolean).map(([, key, type], i) => [key ?? String(i), read(type)]), t);
     const [, name, inside] = /^\??(\$this|[\w\\-]+)(?:<(.+)>)?$/s.exec(text) ?? [];
     const types = inside ? parts(inside, ",").map(read) : [];
     if (!name || WITHOUT_MEMBERS.test(name)) return listOf(types.at(-1), t);
@@ -92,13 +108,16 @@ function bind(target, value, declare, after) {
         case "member_access_expression": if (first.text === "$this") declare.field(`$${field(target, "name").text}`, value); break;
         case "scoped_property_access_expression": if (/^(?:self|static)$/.test(first.text)) declare.field(field(target, "name").text, value); break;
         case "subscript_expression": { // `$users[] = $user`
-            const list = (t) => listOf(value(t), t);
-            bind(first, first.type === "variable_name" ? (t) => t.first([t.of(first), list(t)]) : list, declare, after);
+            const key = keyOf(target.namedChildren[1]), list = (t) => (key === undefined ? listOf(value(t), t) : arrayOf([[key, value(t)]], t));
+            const both = (t) => { const values = [t.of(first), list(t)]; return key === undefined ? t.first(values) : t.any(values); };
+            bind(first, first.type === "variable_name" ? both : list, declare, after);
             break;
         }
         case "list_literal": {
-            const hasKeys = target.children.some(({ type }) => type === "=>");
-            for (const one of target.namedChildren) bind(one, (t) => (hasKeys ? t.item(value(t)) : t.at(value(t), positionOf(one))), declare, after);
+            for (const one of target.namedChildren) {
+                const sign = one.previousSibling, hasKey = sign?.type === "=>";
+                bind(one, (t) => (hasKey ? valueAt(value(t), sign.previousSibling, t) : t.at(value(t), positionOf(one))), declare, after);
+            }
         }
     }
 }
@@ -132,7 +151,9 @@ const namesIn = (node) => named(node).filter(({ type }) => NAME.test(type));
 function declareClass(node, declare) {
     const { scope } = declare, extended = namesIn(child(node, "base_clause"));
     const traits = named(field(node, "body")).filter(({ type }) => type === "use_declaration").flatMap(namesIn);
-    const declareParents = (names, relation) => { for (const name of names) declare.parent(name, (t) => t.of(name), relation); };
+    // A comment can tell what the values of a parent are: `@implements \IteratorAggregate<int, User>`.
+    const documented = tags(node.previousSibling, "(?:extends|implements|use)"), typeOf = (name) => documented.find(({ type }) => type.startsWith(`${name.text}<`));
+    const declareParents = (names, relation) => { for (const name of names) declare.parent(name, (t) => (typeOf(name) ? documentedType(typeOf(name), t) : t.of(name)), relation); };
     declareParents(traits, USE.IMPLEMENTS);
     declareParents(extended, USE.EXTENDS);
     declareParents(namesIn(child(node, "class_interface_clause")), USE.IMPLEMENTS);
@@ -271,7 +292,8 @@ export const php = {
         static_variable_declaration: (node, declare) => declare.variable(field(node, "name"), (t) => t.of(field(node, "value"))),
         foreach_statement(node, declare) {
             const [list, target] = node.namedChildren, one = target.type === "pair" ? target.namedChildren[1] : target, found = documented(node, "var", one.text);
-            bind(one, (t) => (found ? typeFrom(null, found, t) : t.item(t.of(list))), declare);
+            const each = (t) => t.first([t.item(t.call(t.get(t.of(list), "getIterator"))), t.item(t.of(list))]);
+            bind(one, (t) => (found ? typeFrom(null, found, t) : each(t)), declare);
         },
         catch_clause: (node, declare) => { if (field(node, "name")) declare.variable(field(node, "name"), (t) => t.any(named(field(node, "type")).map((type) => t.type(type)))); },
         comment(node, declare) { // `/** @var User $user */` at the top of a template.
@@ -334,15 +356,15 @@ export const php = {
         anonymous_function: (node, t) => t.definition(node),
         arrow_function: (node, t) => t.definition(node),
         array_creation_expression(node, t) {
-            const items = node.namedChildren.map((one) => t.of(one)), hasKeys = node.namedChildren.some((one) => one.namedChildren.length > 1);
+            const items = node.namedChildren.map((one) => t.of(one)), keys = node.namedChildren.map(({ namedChildren: [key, value] }) => value && key);
             if (new Set(items).size < 2) return listOf(items[0], t);
-            return hasKeys ? null : t.tuple(items);
+            return keys.some(Boolean) ? arrayOf(items.map((item, i) => [keyOf(keys[i]), item]), t) : t.tuple(items);
         },
         array_element_initializer: inner,
         variadic_unpacking: (node, t) => t.item(inner(node, t)),
         subscript_expression(node, t) {
             const [of, index] = node.namedChildren;
-            return index?.type === "integer" ? t.at(t.of(of), Number(index.text)) : t.item(t.of(of));
+            return valueAt(t.of(of), index, t);
         },
         argument: inner,
         by_ref: inner,

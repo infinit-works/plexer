@@ -505,3 +505,35 @@ class Reply { public function answer(): string { return ''; } }
 Fault::of(404)->answer();    // -> Fault, Fault.of, HttpFault.answer
 Fault::of(404)->getTrace();    // -> Fault, Fault.of
 Fault::answer();    // -> Fault
+-- src/Shop/Rack.php --
+<?php
+namespace App\Shop;
+
+/** @extends \IteratorAggregate<int, Part> */
+interface Parts extends \IteratorAggregate {}
+
+/** @implements \ArrayAccess<string, Sink> */
+abstract class Rack implements \IteratorAggregate, \ArrayAccess {
+    /** @var list<array{first: Part, sinks?: Sink[], size: int}> */
+    private array $rows = [];
+    /** @return \ArrayIterator<int, Part> */
+    public function getIterator(): \ArrayIterator { return new \ArrayIterator([]); }
+
+    public function shapes(): void {
+        foreach ($this->rows as $row) $row['first']->go();    // -> Part.go
+        $this->rows[0]['sinks'][1]->write(1);    // -> Sink.write
+        $this->rows[0]['size']->go();
+        ['first' => $first, 'sinks' => [$sink]] = $this->rows[0];
+        $first->go();    // -> Part.go
+        $sink->write(1);    // -> Sink.write
+        $both = ['a' => new Part(), 'b' => new Sink()];    // -> Part, Sink
+        $both['a']->go();    // -> Part.go
+        $both['b']->write(1);    // -> Sink.write
+        foreach ($both as $one) $one->write(1);    // -> Sink.write
+    }
+}
+function parts(Parts $parts, Rack $rack): void {    // -> Parts, Rack
+    foreach ($parts as $part) $part->go();    // -> Part.go
+    foreach ($rack as $part) $part->go();    // -> Part.go
+    $rack['x']->write(1);    // -> Sink.write
+}
