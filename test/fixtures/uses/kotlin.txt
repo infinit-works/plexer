@@ -356,7 +356,7 @@ fun each(times: Int = 1, step: (Dog, Int) -> Unit) {}  // -> Dog
 fun generics(dogs: List<Puppy>) {  // -> Puppy
     loudest(dogs).id()  // -> Puppy.id, loudest
     once { Dog("a") }.name()  // -> Dog, Dog.name, once
-    Dog("b").also2 { speak() }.name()  // -> Dog, Dog.name, T.also2
+    Dog("b").also2 { speak() }.name()  // -> Dog, Dog.name, Dog.speak, T.also2
     build { clean(); rooms.size }.clean()  // -> Home.clean, Home.rooms, build
     each { dog, i -> dog.name() }  // -> Dog.name, each
     each(3) { dog, _ -> dog.name() }  // -> Dog.name, each
@@ -601,3 +601,28 @@ class Tick { fun show() {} }
 fun read(meter: Meter, name: String) = meter.ticks().show()  // -> Meter, Meter.ticks~2, Tick.show
 fun name() = Tick()  // -> Tick
 fun named(name: String) = name().show()  // -> Tick.show, src/app/Names.kt#name
+-- src/app/Generic.kt --
+package app
+
+class Handle {
+    fun size() = 1
+    fun next() = Handle()  // -> Handle
+}
+fun <T, R> T.useIt(block: (T) -> R): R = block(this)
+fun <T, R> pass(value: T, block: (T) -> R): R = block(value)
+fun <T> visit(all: List<T>, block: (T) -> Unit) {}
+class Holder<T>(val value: T) {
+    fun <R> map(f: (T) -> R): Holder<R> = Holder(f(value))  // -> Holder, Holder.value
+    fun open(f: T.() -> Unit) {}
+}
+fun generic(handle: Handle, all: List<Handle>, holder: Holder<Handle>) {  // -> Handle, Holder
+    handle.useIt { it.size() }  // -> Handle.size, T.useIt
+    handle.useIt { one -> one.next() }.size()  // -> Handle.next, Handle.size, T.useIt
+    pass(handle) { it.next() }.size()  // -> Handle.next, Handle.size, pass
+    pass(block = { one -> one.size() }, value = handle)  // -> Handle.size, pass
+    visit(all) { it.size() }  // -> Handle.size, visit
+    holder.map { it.next() }.map { it.size() }  // -> Handle.next, Handle.size, Holder.map
+    holder.open { size() }  // -> Handle.size, Holder.open
+    val made = Holder(handle)  // -> Holder
+    made.map { it.size() }  // -> Handle.size, Holder.map
+}

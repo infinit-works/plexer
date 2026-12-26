@@ -108,10 +108,10 @@ function argumentsOf(call) {
     return [...named(child(suffixOf(innerCall(call)), "value_arguments")), ...(lambda ? [lambda] : [])];
 }
 
-/** What is called together with the arguments, for the choice between overloads. */
-function given(call, of, t) {
+/** What is called together with the arguments, for the choice between overloads. What a lambda gets depends on the other arguments. */
+function given(call, of, t, isForLambda = false) {
     const all = argumentsOf(call), values = all.map(valueOf), isConstant = (one) => /^(?:integer|hex|bin)_literal$/.test((one?.type === "prefix_expression" ? last(one) : one)?.type);
-    return t.given(of, values.map((one) => (isConstant(one) ? t.literal("Int", true) : t.of(one))), all.some(isNamed) ? all.map((one) => (isNamed(one) ? one.namedChildren[0].text : null)) : undefined);
+    return t.given(of, values.map((one) => (isForLambda && one?.type === "lambda_literal" ? null : isConstant(one) ? t.literal("Int", true) : t.of(one))), all.some(isNamed) ? all.map((one) => (isNamed(one) ? one.namedChildren[0].text : null)) : undefined);
 }
 
 /** The value that a function of the standard library is called on. For `with` that is its first argument. */
@@ -148,7 +148,7 @@ function expected(node, t) {
 /** What a function gets for a parameter without a type, or for `this`, from the place where it is written. */
 function askedFor(node, position, t) {
     const place = passedTo(node);
-    return place ? t.parameter(calledBy(place.call, t), place.at, position) : t.parameter(expected(node, t), position);
+    return place ? t.parameter(given(place.call, calledBy(place.call, t), t, true), place.at, position) : t.parameter(expected(node, t), position);
 }
 
 function declareLambda(node, declare) {

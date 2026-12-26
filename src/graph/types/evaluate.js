@@ -8,7 +8,8 @@
  *   { isOutside }             something from outside the repository, with its `name` where that is known
  *   { space, file }           a namespace, as `file` sees it, with a `node` where it has a definition
  *   { param, bound }          a type parameter, or a value of it with `isInstance`
- *   { signature, file }       a function type or a function without a definition of its own
+ *   { signature, file }       a function type or a function without a definition of its own, with the `owner` or the function (`passedTo`)
+ *                             whose type arguments it uses
  *   { tuple }, { members }    values inside values
  *   { anyOf }                 one of several values
  *   { node, called }          a definition, and a function for what a call of the same name means if that is something else
@@ -234,7 +235,7 @@ export class Evaluator {
             const found = argument(called) ?? argument(owner) ?? argument(owner?.owner) ?? value;
             return value.isInstance ? this.instance(found) : found;
         }
-        if (value.signature && owner && !value.owner) return { ...value, owner, receiver };
+        if (value.signature && !value.owner && !value.passedTo) return { ...value, owner, receiver, passedTo: called };
         // A class inside a generic class knows the type arguments of the outer one.
         if (value.node && value.owner && value.owner.node === owner?.node && isClass(value.node)) value = { ...value, owner };
         return this.hasParameter(value) ? { ...value, args: value.args.map((arg) => this.substitute(arg, { owner, called })) } : value;
@@ -315,11 +316,11 @@ export class Evaluator {
 
     /** A generic function or class with the type arguments that a call asks for: `twice { User() }` for `fun <T> twice(block: () -> T)`. */
     inferred(value) {
-        const { given } = value ?? {}, names = given && value.node && !value.args ? this.facts(value.node)?.typeParams : null;
+        const { given } = value ?? {}, names = given && value.node && !value.args?.every(Boolean) ? this.facts(value.node)?.typeParams : null;
         const [signature] = names ? this.signaturesOf(this.meant(value)) : [], places = signature && this.places(signature, given);
         if (!places) return value;
         const pairs = places.map((place, i) => [this.evaluate(signature.file, signature.params[place]), this.evaluate(given.file, given.args[i])]);
-        const args = names.map((name) => this.firstOf(pairs.map(([asked, one]) => this.matching(name, asked, one))));
+        const args = names.map((name, i) => value.args?.[i] ?? this.firstOf(pairs.map(([asked, one]) => this.matching(name, asked, one))));
         return args.some(Boolean) ? { ...value, args } : value;
     }
 
@@ -736,13 +737,13 @@ export class Evaluator {
 
     /** The position of the parameter that takes each argument, or null when the label of one fits nowhere. */
     places({ file, params = [], names, labels = params.map(() => "_") }, given) {
+        // A function that is passed last can come after parameters that were left out.
+        const placeOf = (arg, i) => (i === given.args.length - 1 && this.evaluate(given.file, arg)?.signature ? params.length - 1 : i);
         if (given.labels && names) {
-            const places = given.labels.map((label, i) => (label === null ? i : names.indexOf(label)));
+            const places = given.labels.map((label, i) => (label === null ? placeOf(given.args[i], i) : names.indexOf(label)));
             return places.includes(-1) ? null : places;
         }
-        const isLastFunction = (arg, i) => i === given.args.length - 1 && this.evaluate(given.file, arg)?.signature;
-        // A function that is passed last can come after parameters that were left out.
-        if (!given.labels) return given.args.map((arg, i) => (isLastFunction(arg, i) ? params.length - 1 : i));
+        if (!given.labels) return given.args.map(placeOf);
         const places = [], isRest = (i) => Boolean(labels[i]?.endsWith("..."));
         for (const label of given.labels) {
             const last = places.at(-1) ?? -1, isNext = (i) => i > last || (i === last && isRest(i));
@@ -799,7 +800,7 @@ export class Evaluator {
         const signatures = isFunction ? this.definitions(value).flatMap((node) => this.signaturesOf({ ...value, node })) : this.signaturesOf(value);
         if (!signatures.length) signatures.push(...this.signaturesOf(this.onlyMethod(value)));
         for (const { file, params, names, labels, self, ...context } of signatures) {
-            const at = value.given?.labels ? this.places({ file, params, labels }, value.given)?.[position] : position;
+            const at = value.given?.labels && position >= 0 ? this.places({ file, params, labels }, value.given)?.[position] : position;
             const term = at === undefined ? null : parameterAt(at, params, names, self);
             if (term == null) continue;
             const type = this.substitute(this.evaluate(file, term), context);
@@ -819,7 +820,7 @@ export class Evaluator {
             const start = this.receiverCount(type.node, type.owner), params = facts?.params?.slice(start) ?? [], names = facts?.names?.slice(start);
             return facts ? [{ file: facts.file, params, names, labels: facts.labels, result: facts.type, owner: type.owner, receiver: type.receiver, called: type }] : [];
         }
-        if (type?.signature) return [{ ...type.signature, file: type.file, owner: type.owner, receiver: type.receiver }];
+        if (type?.signature) return [{ ...type.signature, file: type.file, owner: type.owner, receiver: type.receiver, called: type.passedTo }];
         if (type?.param !== undefined) return depth < MAX_NESTING ? this.signaturesOf(type.bound, depth + 1) : [];
         const inside = type?.anyOf ?? type?.tuple ?? (type?.isOutside ? type.args : null);
         if (inside) return depth < MAX_NESTING ? inside.flatMap((part) => this.signaturesOf(part, depth + 1)) : [];
