@@ -1,0 +1,29 @@
+-- pets/__init__.py --
+-- pets/subprocess.py --
+def run(): pass
+class Popen:
+    def wait(self): pass
+-- pets/fork.py --
+class Popen:
+    def wait(self): pass
+-- pets/start.py --
+import subprocess
+from pets import subprocess as own
+
+def start(kind):
+    subprocess.run()
+    own.run()    # -> run
+
+def by_fork():
+    from .fork import Popen
+    Popen().wait()    # -> pets/fork.py#Popen, pets/fork.py#Popen.wait
+
+def by_name(Popen=None):
+    if Popen is None:
+        from .subprocess import Popen
+    Popen().wait()    # -> pets/subprocess.py#Popen, pets/subprocess.py#Popen.wait
+-- scripts/helper.py --
+def help_me(): pass
+-- scripts/run.py --
+import helper
+helper.help_me()    # -> help_me

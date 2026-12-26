@@ -174,8 +174,8 @@ class Declare {
         scope.bind(name.text, { start, end, value, isTyped, isTypeParameter, isData, isInitial, scope, suffix: this.collector.definitions.byName.get(name) });
     }
 
-    /** The name for a definition of another file, as an import gives it. */
-    imported(name, value) { this.scope.bind(name, { start: 0, value, isAlias: true, scope: this.scope }); }
+    /** The name for a definition of another file, as an import gives it. What follows the node `after` sees it. */
+    imported(name, value, { after = null } = {}) { this.scope.bind(name, { start: after?.endIndex ?? 0, value, isAlias: true, scope: this.scope }); }
 
     /** The rest of the scope is in this namespace. */
     namespace(name) { this.scope.namespace = name; }

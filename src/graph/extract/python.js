@@ -1,34 +1,16 @@
 /** The definitions and imports of Python files. */
 import { emitExtractedDefNode } from "./core.js";
-import { typeAliasName } from "../types/python.js";
+import { importsOf, moduleOf, namesIn, typeAliasName } from "../types/python.js";
 import { field, named } from "../types/nodes.js";
 import * as H from "./lang-helpers.js";
 
 const IMPORTS = ["import_statement", "import_from_statement"];
 const isConstant = (name) => /^[A-Z][A-Z0-9_]*$/.test(name);
-/** The text of a dotted name. It can continue on the next line after a backslash. */
-const dotted = (node) => node?.text.replace(/[\\\s]+/g, "");
-const moduleOf = (node) => dotted(field(node, "module_name") ?? H.findChild(node, "dotted_name"));
 
 /** The text of a string without its quotes, or null when a part of it is computed. */
 const stringIn = (node) => (node?.type === "string" && !H.findChild(node, "interpolation") ? (H.childText(node, "string_content") ?? "").trim() : null);
 
-/** `a` and `b as c` in an import, with the name that the file uses. */
-function* namesIn(node) {
-    const source = field(node, "module_name");
-    for (const one of node.namedChildren) {
-        if (one === source || one.type === "wildcard_import") continue;
-        const name = dotted(field(one, "name") ?? one), alias = field(one, "alias")?.text;
-        yield { name, alias, local: alias ?? name };
-    }
-}
-
-const collectImportedSymbols = (root) => H.collectImports(root, IMPORTS, (node, out) => {
-    for (const { name, alias, local } of namesIn(node)) {
-        if (node.type === "import_from_statement") out.set(local, { name, specifier: moduleOf(node) });
-        else out.set(alias ?? name.split(".")[0], { specifier: alias ? name : name.split(".")[0], isNamespace: true });
-    }
-});
+const collectImportedSymbols = (root) => H.collectImports(root, IMPORTS, (node, out) => { for (const [local, imported] of importsOf(node)) out.set(local, imported); });
 
 /** The names in `__all__ = [...]` and `__all__ += [...]`. */
 function collectFileExtras(root) {

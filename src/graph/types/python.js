@@ -1,5 +1,5 @@
 /** How Python names, types and calls things. */
-import { named } from "./nodes.js";
+import { field, named } from "./nodes.js";
 
 const SEQUENCES = new Set(["pattern_list", "tuple_pattern", "list_pattern", "tuple", "list", "expression_list"]);
 const PARTS_OF_TYPES = new Set(["subscript", "generic_type", "attribute", "type_parameter", "tuple", "list", "binary_operator", "union_type"]);
@@ -7,6 +7,37 @@ const PARTS_OF_TYPES = new Set(["subscript", "generic_type", "attribute", "type_
 const WRAPPERS = /(?:^|\.)(?:Annotated|ClassVar|Final|NotRequired|Optional|Required|Type|type)$/;
 const DOTTED_NAME = /[A-Za-z_][\w.]*/g;
 const TYPE_NAME = /(?:^|\.)_*[A-Z]\w*[a-z]\w*$/;
+
+/** The text of a dotted name. It can continue on the next line after a backslash. */
+const dottedText = (node) => node?.text.replace(/[\\\s]+/g, "");
+export const moduleOf = (node) => dottedText(field(node, "module_name") ?? named(node).find(({ type }) => type === "dotted_name"));
+
+/** `a` and `b as c` in an import, with the name that the file uses. */
+export function* namesIn(node) {
+    const source = field(node, "module_name");
+    for (const one of node.namedChildren) {
+        if (one === source || one.type === "wildcard_import") continue;
+        const name = dottedText(field(one, "name") ?? one), alias = field(one, "alias")?.text;
+        yield { name, alias, local: alias ?? name };
+    }
+}
+
+/** The names that an import adds to the file, each with what it stands for. */
+export function* importsOf(node) {
+    for (const { name, alias, local } of namesIn(node)) {
+        if (node.type === "import_from_statement") yield [local, { name, specifier: moduleOf(node) }];
+        else yield [alias ?? name.split(".")[0], { specifier: alias ? name : name.split(".")[0], isNamespace: true }];
+    }
+}
+
+/** Two functions can each import something else by the same name. The file only knows the last one. */
+function declareImport(node, declare) {
+    if (declare.scope.enclosingFunction.kind !== "function") return;
+    for (const [local, { name, specifier }] of importsOf(node)) {
+        const known = declare.collector.imports.get(local);
+        if (known?.specifier !== specifier || known.name !== name || declare.scope.names.has(local)) declare.imported(local, (t) => (name ? t.get(t.module(specifier), name) : t.module(specifier)), { after: node });
+    }
+}
 
 /** Whether an expression stands for a type: in an annotation, among the parents of a class, or by the case of its name. */
 function isTypeExpression(node) {
@@ -100,6 +131,8 @@ export const python = {
     submodule: (specifier, name) => (specifier.endsWith(".") ? `${specifier}${name}` : `${specifier}.${name}`),
 
     declare: {
+        import_statement: declareImport,
+        import_from_statement: declareImport,
         class_definition(node, declare) {
             for (const parent of named(node.childForFieldName("superclasses"))) {
                 if (parent.type === "keyword_argument") continue;

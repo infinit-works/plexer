@@ -153,7 +153,9 @@ function probePackageTargets(pkgDir, targets, byId) {
 function resolvePythonImportSpec(spec, posixFile, byId, opts) {
     const dir = posix.dirname(posixFile), [, dots, name] = /^(\.*)([^]*)$/.exec(spec), path = name.replaceAll(".", "/");
     if (dots) return probeImportPath(posix.join(dir, "../".repeat(dots.length - 1), path), byId, true) ?? spec;
-    const roots = ["", "src", dir, ...(opts.scopes ?? []).flatMap(({ prefix }) => [prefix, posix.join(prefix, "src")]), ...(opts.pythonRoots ?? []).map((root) => root.replace(/^\/+/, ""))];
+    let around = dir; // An absolute import does not see the files of its own package, only what lies beside that.
+    while (around !== "." && byId.has(`${around}/__init__.py`)) around = posix.dirname(around);
+    const roots = ["", "src", around, ...(opts.scopes ?? []).flatMap(({ prefix }) => [prefix, posix.join(prefix, "src")]), ...(opts.pythonRoots ?? []).map((root) => root.replace(/^\/+/, ""))];
     for (const root of roots) { const hit = probeImportPath(posix.join(root, path), byId, true); if (hit) return hit; }
     return spec;
 }
