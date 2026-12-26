@@ -27,6 +27,7 @@ import {
     stripQuotes,
     tryResolveWithSuffixes,
     unquoteMatching,
+    unquotedChars,
 } from "./artifact-shared.js";
 
 const GENERIC_PATH_KEYS = new Set([
@@ -119,52 +120,21 @@ function resolveSiteConfigTarget(state, relPath, baseDir, rawVal, refKind, lineN
 // Lightweight TOML & YAML parsers (prototype-pollution safe)
 // ---------------------------------------------------------------------------
 
-function scanQuoted(str, onOpen = null) {
-    let quote = null;
+/** How much deeper in lists and tables a character outside quotes leads. */
+const depthOf = (ch) => (ch === "[" || ch === "{" ? 1 : ch === "]" || ch === "}" ? -1 : 0);
+
+/** How many lists and tables a text leaves open. */
+function openBrackets(text) {
     let depth = 0;
-    for (let i = 0; i < str.length; i++) {
-        const ch = str[i];
-        if (quote) {
-            if (ch === "\\" && quote === '"') i++;
-            else if (ch === quote) quote = null;
-            continue;
-        }
-        if (ch === '"' || ch === "'") { quote = ch; continue; }
-        if (ch === "[" || ch === "{") depth++;
-        else if (ch === "]" || ch === "}") depth--;
-        if (onOpen && onOpen(ch, i, depth) === false) return i;
-    }
+    for (const [ch] of unquotedChars(text)) depth += depthOf(ch);
     return depth;
 }
 
 function stripUnquotedComment(line, requireWhitespaceBeforeHash = true) {
-    let cut = line.length;
-    scanQuoted(line, (ch, i) => {
-        if (ch === "#" && (!requireWhitespaceBeforeHash || i === 0 || /\s/.test(line[i - 1]))) { cut = i; return false; }
-    });
-    return cut < line.length ? line.slice(0, cut) : line;
-}
-
-function splitQuotedDottedKey(raw) {
-    const out = [];
-    let quote = null, start = 0;
-    for (let i = 0; i < raw.length; i++) {
-        const ch = raw[i];
-        if (quote) {
-            if (ch === "\\" && quote === '"') i++;
-            else if (ch === quote) quote = null;
-            continue;
-        }
-        if (ch === '"' || ch === "'") { quote = ch; continue; }
-        if (ch === ".") {
-            const part = unquoteScalar(raw.slice(start, i));
-            if (part) out.push(part);
-            start = i + 1;
-        }
+    for (const [ch, i] of unquotedChars(line)) {
+        if (ch === "#" && (!requireWhitespaceBeforeHash || i === 0 || /\s/.test(line[i - 1]))) return line.slice(0, i);
     }
-    const tail = unquoteScalar(raw.slice(start));
-    if (tail) out.push(tail);
-    return out;
+    return line;
 }
 
 function countTripleQuoteToggles(line, delim) {
@@ -178,16 +148,17 @@ function countTripleQuoteToggles(line, delim) {
 
 const unquoteScalar = (raw) => unquoteMatching(raw.trim());
 
-function splitTopLevelItems(raw) {
+function splitTopLevelItems(raw, separator = ",") {
     const out = [];
-    let start = 0;
-    scanQuoted(raw, (ch, i, depth) => {
-        if (ch === "," && depth <= 0) {
+    let start = 0, depth = 0;
+    for (const [ch, i] of unquotedChars(raw)) {
+        depth += depthOf(ch);
+        if (ch === separator && depth <= 0) {
             const part = raw.slice(start, i).trim();
             if (part) out.push(part);
             start = i + 1;
         }
-    });
+    }
     const tail = raw.slice(start).trim();
     if (tail) out.push(tail);
     return out;
@@ -224,7 +195,7 @@ export function parseLightweightToml(content) {
     const handleSectionHeader = (line) => {
         const secM = /^(\[\[?)([^\]]+)(\]\]?)$/.exec(line);
         if (!secM || secM[1].length !== secM[3].length) return false;
-        const parts = splitQuotedDottedKey(secM[2].trim()).filter(Boolean);
+        const parts = splitTopLevelItems(secM[2], ".").map(unquoteScalar).filter(Boolean);
         const isArr = secM[1].length === 2;
         let cur = root;
         for (let i = 0; i < parts.length; i++) {
@@ -259,7 +230,7 @@ export function parseLightweightToml(content) {
                 continue;
             }
             pendingBuf += ` ${line}`;
-            pendingDepth += scanQuoted(line);
+            pendingDepth += openBrackets(line);
             if (pendingDepth <= 0) {
                 if (curTarget && isSafeKey(pendingKey)) curTarget[pendingKey] = parseLightweightValue(pendingBuf, "=");
                 pendingKey = null; pendingBuf = ""; pendingDepth = 0;
@@ -276,7 +247,7 @@ export function parseLightweightToml(content) {
             if (countTripleQuoteToggles(rhs.slice(3), delim) % 2 === 0) tripleQuote = delim;
             continue;
         }
-        const depth = scanQuoted(rhs);
+        const depth = openBrackets(rhs);
         if ((rhs.startsWith("[") || rhs.startsWith("{")) && depth > 0) {
             pendingKey = key; pendingBuf = rhs; pendingDepth = depth;
         }

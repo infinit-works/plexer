@@ -379,17 +379,23 @@ const FILE_COPY_OR_READ_CMDS = new Set(["tee", "cp", "mv", "cat", "grep"]);
 const FILE_WRITE_CMDS = new Set(["tee", "cp", "mv"]);
 const SHELL_REDIR_RE = /(?:^|\s)(?:>>?|<<?)\s*["']?([^\s"';&|<>]+)["']?/g;
 
-export function stripShellComment(cmdLine) {
+/** The characters outside quotes, each with its place. In a shell, a backslash there takes the next one with it. */
+export function* unquotedChars(text, isShell = false) {
     let quote = null;
-    for (let i = 0; i < cmdLine.length; i++) {
-        const ch = cmdLine[i];
+    for (let i = 0; i < text.length; i++) {
+        const ch = text[i];
         if (quote) {
             if (ch === "\\" && quote === '"') i++;
             else if (ch === quote) quote = null;
-            continue;
         }
-        if (ch === "\\") { i++; continue; }
-        if (ch === "'" || ch === '"') { quote = ch; continue; }
+        else if (ch === "\\" && isShell) i++;
+        else if (ch === "'" || ch === '"') quote = ch;
+        else yield [ch, i];
+    }
+}
+
+export function stripShellComment(cmdLine) {
+    for (const [ch, i] of unquotedChars(cmdLine, true)) {
         if (ch === "#" && (i === 0 || /\s/.test(cmdLine[i - 1]))) return cmdLine.slice(0, i);
     }
     return cmdLine;
@@ -397,31 +403,15 @@ export function stripShellComment(cmdLine) {
 
 function splitShellSegments(line) {
     const segs = [];
-    let quote = null, start = 0;
-    for (let i = 0; i < line.length; i++) {
-        const ch = line[i];
-        if (quote) {
-            if (ch === "\\" && quote === '"') i++;
-            else if (ch === quote) quote = null;
-            continue;
-        }
-        if (ch === "\\") { i++; continue; }
-        if (ch === "'" || ch === '"') { quote = ch; continue; }
-        if (ch === ";" || ch === "|") {
-            const seg = line.slice(start, i);
-            if (seg.trim()) segs.push(seg);
-            if (ch === "|" && line[i + 1] === "|") i++;
-            start = i + 1;
-        } else if (ch === "&" && line[i + 1] === "&") {
-            const seg = line.slice(start, i);
-            if (seg.trim()) segs.push(seg);
-            i++;
-            start = i + 1;
-        }
+    let start = 0;
+    for (const [ch, i] of unquotedChars(line, true)) {
+        const isPair = (ch === "|" || ch === "&") && line[i + 1] === ch;
+        if (i < start || !(isPair || ch === ";" || ch === "|")) continue;
+        segs.push(line.slice(start, i));
+        start = i + (isPair ? 2 : 1);
     }
-    const tail = line.slice(start);
-    if (tail.trim()) segs.push(tail);
-    return segs;
+    segs.push(line.slice(start));
+    return segs.filter((seg) => seg.trim());
 }
 
 function unwrapCommandSubstitutions(cmdLine) {

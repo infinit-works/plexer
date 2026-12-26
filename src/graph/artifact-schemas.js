@@ -10,7 +10,7 @@ import { compareUtf16, isTestPath, pushMap } from "../util/paths.js";
 import { resolvePreferredOwners } from "./artifact-code-links.js";
 import { normalizeRoutePath, routeMethodKey } from "./contract-facts.js";
 import { parseLightweightYaml } from "./artifact-manifests.js";
-import { findValueLine, recordLink } from "./artifact-shared.js";
+import { findValueLine, recordLink, unquotedChars } from "./artifact-shared.js";
 
 const SCHEMA_CODE_EXT_RE = /\.(?:sql|prisma|graphql|gql|proto)$/i;
 const GRAPHQL_EXT_RE = /\.(?:graphql|gql)$/i;
@@ -138,31 +138,15 @@ function extractOpenApiLinks(state, relPath, content, symIdx) {
     }
 }
 
-function countBracesOutsideComments(line, commentChar) {
-    let delta = 0, quote = null;
-    for (let i = 0; i < line.length; i++) {
-        const ch = line[i];
-        if (quote) {
-            if (ch === "\\" && quote === '"') i++;
-            else if (ch === quote) quote = null;
-            continue;
-        }
-        if (commentChar && line.startsWith(commentChar, i)) break;
-        if (ch === '"' || ch === "'") { quote = ch; continue; }
+/** A line without its comment, and how many more braces it opens than it closes. */
+function countBracesOutsideComments(line, commentStart) {
+    let delta = 0;
+    for (const [ch, i] of unquotedChars(line)) {
+        if (line.startsWith(commentStart, i)) return { body: line.slice(0, i), delta };
         if (ch === "{") delta++;
         else if (ch === "}") delta--;
     }
-    const body = commentChar ? line.replace(commentChar === "//" ? /\/\/.*$/ : /#.*$/, (m, off) => {
-        // Return original when comment token appeared inside a quote by slicing safely below.
-        let q = null;
-        for (let k = 0; k < off; k++) {
-            const c = line[k];
-            if (q) { if (c === "\\" && q === '"') k++; else if (c === q) q = null; }
-            else if (c === '"' || c === "'") q = c;
-        }
-        return q ? m : "";
-    }) : line;
-    return { body, delta };
+    return { body: line, delta };
 }
 
 function emitGraphQlRootField(state, relPath, lineNum, fieldText, symIdx) {
