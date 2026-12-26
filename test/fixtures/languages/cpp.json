@@ -51,7 +51,15 @@
     { "relation": "calls", "source": { "path": "src/app.cpp", "name": "run_app" }, "target": { "path": "src/app.cpp", "name": "apply_fn" }, "callSiteLines": [11] },
     { "relation": "calls", "source": { "path": "src/app.cpp", "name": "run_app" }, "target": { "path": "src/app.cpp", "name": "format_code" }, "callSiteLines": [11] },
     { "relation": "calls", "source": { "path": "src/app.cpp", "name": "run_app" }, "target": { "path": "include/contracts.hpp", "name": "send", "owner": "Transport" }, "callSiteLines": [12] },
-    { "relation": "calls", "source": { "path": "src/app.cpp", "name": "run_app" }, "target": { "path": "src/http_transport.cpp", "name": "send", "owner": "HttpTransport" }, "callSiteLines": [12] }
+    { "relation": "calls", "source": { "path": "src/app.cpp", "name": "run_app" }, "target": { "path": "src/http_transport.cpp", "name": "send", "owner": "HttpTransport" }, "callSiteLines": [12] },
+    { "relation": "references", "source": { "path": "include/http_transport.hpp", "name": "build", "owner": "Builder" }, "target": { "path": "include/http_transport.hpp", "name": "FluentTarget" } },
+    { "relation": "references", "source": { "path": "include/http_transport.hpp", "name": "create", "owner": "Builder" }, "target": { "path": "include/http_transport.hpp", "name": "Builder" } },
+    { "relation": "references", "source": { "path": "include/http_transport.hpp", "name": "with_retry", "owner": "Builder" }, "target": { "path": "include/http_transport.hpp", "name": "Builder" } },
+    { "relation": "references", "source": { "path": "src/app.cpp", "name": "run_app" }, "target": { "path": "include/contracts.hpp", "name": "Box" } },
+    { "relation": "references", "source": { "path": "src/app.cpp", "name": "run_app" }, "target": { "path": "include/contracts.hpp", "name": "BoxTarget" } },
+    { "relation": "references", "source": { "path": "src/app.cpp", "name": "run_app" }, "target": { "path": "include/contracts.hpp", "name": "Transport" } },
+    { "relation": "references", "source": { "path": "src/app.cpp", "name": "run_app" }, "target": { "path": "include/http_transport.hpp", "name": "Builder" } },
+    { "relation": "references", "source": { "path": "src/http_transport.cpp", "name": "with_retry", "owner": "Builder" }, "target": { "path": "include/http_transport.hpp", "name": "Builder" } }
   ],
   "forbidden": [
     { "relation": "calls", "source": { "path": "src/app.cpp", "name": "run_app" }, "target": { "path": "src/decoy.hpp", "name": "send", "owner": "DecoyTransport" }, "reason": "unrelated DecoyTransport::send must not link" },

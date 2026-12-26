@@ -1,0 +1,64 @@
+-- tree.h --
+#pragma once
+#include <string>
+#define API __attribute__((visibility("default")))
+struct Node { int line; template<typename T> T* as() { return static_cast<T*>(this); } };
+struct Call : Node {};  // -> Node
+struct Name : Node {};  // -> Node
+struct Visitor {
+  virtual bool visit(Node* node) { return true; }  // -> Node
+  virtual bool visit(Call* node) { return visit(static_cast<Node*>(node)); }  // -> Call, Node, Visitor.visit
+  virtual bool visit(Name* node) { return visit(static_cast<Node*>(node)); }  // -> Name, Node, Visitor.visit
+};
+class API Printer : public Visitor {  // -> Visitor, ? API
+ public:
+  bool visit(Call* node) override;  // -> Call
+  void write(std::string_view text);
+  void write(char c);
+  void report(int line, const char* format, va_list values);
+  void report(int line, const char* format, ...);
+  static Printer* open(const char* path, int mode, Name name = Name());  // -> Name, Printer
+  Printer* open(unsigned int depth = 0);  // -> Printer
+};
+-- tree.cpp --
+#include "tree.h"
+API bool Printer::visit(Call* node) {  // -> Call, ? API
+  write('('); write("call"); write(std::to_string(node->line));  // -> tree.cpp#Printer.write, tree.cpp#Printer.write~2
+  report(node->line, "wrong"); report(node->line, "%s %s", "a", "b");  // -> tree.cpp#Printer.report~2
+  open()->write(')');  // -> tree.cpp#Printer.open~2, tree.cpp#Printer.write~2
+  if (auto* name = node->as<Name>()) Visitor::visit(name);  // -> Name, Node.as, Visitor, Visitor.visit~3
+  return true;
+}
+void Printer::write(std::string_view text) {}
+void Printer::write(char c) {}
+void Printer::report(int line, const char* format, va_list values) {}
+void Printer::report(int line, const char* format, ...) {}
+Printer* Printer::open(const char* path, int mode, Name name) { return nullptr; }  // -> Name, Printer
+Printer* Printer::open(unsigned int depth) { return this; }  // -> Printer
+void walk(Visitor& visitor, Call& call, Name* name, Node* node) {  // -> Call, Name, Node, Visitor
+  visitor.visit(&call);  // -> Visitor.visit~2, tree.cpp#Printer.visit
+  visitor.visit(name);  // -> Visitor.visit~3
+  visitor.visit(node);  // -> Visitor.visit
+}
+-- lists.h --
+#pragma once
+template<typename K> struct Table {
+  class iterator {
+   public:
+    iterator(const Table* table) : table(table) {}  // -> Table
+    iterator next() { iterator result = *this; return result; }  // -> iterator
+    const Table* table;  // -> Table
+  };
+  iterator begin() { return iterator(this); }  // -> iterator
+};
+struct Bits {
+  class iterator {
+   public:
+    iterator(const Bits* bits) : bits(bits) {}  // -> Bits
+    iterator step() { iterator result = *this; return result; }  // -> iterator~2
+    const Bits* bits;  // -> Bits
+  };
+  iterator begin() const { return iterator(this); }  // -> iterator~2
+};
+namespace std { template<> struct hash<Bits> { int operator()(const Bits& bits) const { return bits.begin().step().value(); } }; }  // -> Bits, Bits.begin, iterator.step
+inline void go(Table<int>& table, std::vector<Bits>& all) { table.begin().next(); all[0].begin().step(); }  // -> Bits, Bits.begin, Table, Table.begin, iterator.next, iterator.step

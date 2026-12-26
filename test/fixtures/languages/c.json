@@ -27,7 +27,15 @@
     { "relation": "calls", "source": { "path": "src/main.c", "name": "run_app" }, "target": { "path": "src/store.c", "name": "create_store" }, "callSiteLines": [5] },
     { "relation": "calls", "source": { "path": "src/main.c", "name": "run_app" }, "target": { "path": "src/store.c", "name": "apply_cb" }, "callSiteLines": [6] },
     { "relation": "references", "source": { "path": "src/main.c", "name": "run_app" }, "target": { "path": "src/main.c", "name": "double_val" } },
-    { "relation": "calls", "source": { "path": "src/main.c", "name": "run_app" }, "target": { "path": "src/store.c", "name": "store_put" }, "callSiteLines": [7] }
+    { "relation": "calls", "source": { "path": "src/main.c", "name": "run_app" }, "target": { "path": "src/store.c", "name": "store_put" }, "callSiteLines": [7] },
+    { "relation": "references", "source": { "path": "src/main.c", "name": "run_app" }, "target": { "path": "src/store.h", "name": "MemStore" } },
+    { "relation": "references", "source": { "path": "src/store.c", "name": "apply_cb" }, "target": { "path": "src/store.h", "name": "TransformFn" } },
+    { "relation": "references", "source": { "path": "src/store.c", "name": "create_store" }, "target": { "path": "src/store.h", "name": "MemStore" } },
+    { "relation": "references", "source": { "path": "src/store.c", "name": "store_put" }, "target": { "path": "src/store.h", "name": "MemStore" } },
+    { "relation": "references", "source": { "path": "src/store.h", "name": "MemStore" }, "target": { "path": "src/store.h", "name": "MemStore" } },
+    { "relation": "references", "source": { "path": "src/store.h", "name": "apply_cb" }, "target": { "path": "src/store.h", "name": "TransformFn" } },
+    { "relation": "references", "source": { "path": "src/store.h", "name": "create_store" }, "target": { "path": "src/store.h", "name": "MemStore" } },
+    { "relation": "references", "source": { "path": "src/store.h", "name": "store_put" }, "target": { "path": "src/store.h", "name": "MemStore" } }
   ],
   "forbidden": [
     { "relation": "calls", "source": { "path": "src/main.c", "name": "run_app" }, "target": { "path": "src/decoy.c", "name": "decoy_put" }, "reason": "comment mention decoy_put must not link" },

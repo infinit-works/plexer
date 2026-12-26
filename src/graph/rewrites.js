@@ -9,22 +9,32 @@ const CONDITIONS = [/^[ \t]*#[ \t]*(?:if|elif|elseif|else|endif)\b.*$/gm, blank]
 /** A member of a type can end without a mark, but the grammar can't tell when the next line starts with "<". */
 const TYPE_MEMBERS = [/[ \t](?=<)(?<=\n[ \t]*)/g, ";"];
 
-/** A macro before a declaration, as in `LUA_API int lua_type(lua_State* L);` */
-const MACRO = [/(?<=^[ \t]*(?:(?:static|extern|inline|typedef|const)[ \t]+)*)[A-Z][A-Z0-9]*_[A-Z0-9_]+(?=[ \t]+[a-zA-Z_][\w:]*(?:<[^\n;{]*>)?[ \t*&]+[(\w])/gm, blank];
+/**
+ * `NOINLINE Lexeme next()`, `static _Thread_local state_t state` and `class API Lexer {` mislead the parser, which takes the
+ * first word for a type. Spaces take its place, unless it is the type itself, as in `HANDLE file`. The parser also gives up
+ * on a macro between the parameters and the body, as in `void print(char *format, ...) PRINTF_LIKE(1, 2) {`.
+ */
+const TYPE = String.raw`(?!const\b|volatile\b)[A-Za-z_]\w*(?:::\w+)*(?:<(?:[^<>;{}()]|<[^<>;{}()]*>)*>)?`;
+const BEFORE_TYPE = String.raw`\b(?:[A-Z][A-Z\d_]{2,}|_Thread_local|__[a-z]+(?:__)?)(?=\s+(?:(?:const|volatile)\s+)*${TYPE}(?:\s+const)?[\s*&]+[A-Za-z_~])`;
+const BEFORE_CLASS_NAME = String.raw`(?<=\b(?:class|struct|union)\s+)[A-Z][A-Z\d_]{2,}(?=\s+\w+(?:\s+final)?\s*[:{])`;
+const BEFORE_BODY = String.raw`(?<=\)\s*)[A-Z][A-Z\d_]{2,}\([^(){};]*\)(?=\s*\{)`;
+const NO_CODE = String.raw`^[ \t]*#(?:.*\\\r?\n)*.*|\/\*[^]*?\*\/|\/\/.*|"(?:\\[^]|[^"\\\n])*"`;
+const MACROS = [new RegExp(`${NO_CODE}|(${BEFORE_TYPE}|${BEFORE_CLASS_NAME}|${BEFORE_BODY})`, "gm"), (all, macro) => (macro ? blank(macro) : all)];
 
 /** `@Inject constructor` on a line of its own, in Kotlin. */
 const CONSTRUCTOR_BELOW = /(\bclass\s+\w+(?:<[^{}()]*>)?)(\s*\n(?:\s|@[\w.]+(?:\([^()]*\))?|\/\*(?:(?!\*\/)[^])*\*\/|\/\/.*|\b(?:actual|internal|private|protected|public)\b)*\bconstructor)(?=\s*\()/g;
 
 /** What a grammar reads as something else, without an error. */
 const MISREAD = {
+    c: [MACROS],
+    cpp: [MACROS],
+    cuda: [MACROS],
     // The start of a class up to `by api`. Otherwise `class Cache(api: Api) : Api by api { … }` has a call `api { … }`.
     kotlin: [[/((?:\bclass\s+\w+|\bobject\b)(?:(?!\b(?:val|var|fun)\b)[^{}()]|\((?:[^()]|\([^()]*\))*\))*\bby\s+[\w.]+(?:\([^()]*\))?)\s(?=\s*\{)/g, "$1,"]],
 };
 
 /** What a grammar can't read. This only counts when fewer lines are left that can't be parsed. */
 const REWRITES = {
-    c: [MACRO],
-    cpp: [MACRO],
     c_sharp: [CONDITIONS],
     kotlin: [
         [/\bfun(?=\s+interface\s+\w)|\b(?:actual|expect)(?=\s+(?:\w+\s+)*(?:val|var|constructor)\b)/g, blank],

@@ -96,3 +96,20 @@ test("r: a package of the repository is known by the name in its manifest", asyn
     assert.deepEqual(await calls(files, "pkg/tests/testthat/test-price.R#check"), ["make_order", "price"]);
     assert.deepEqual(await calls(files, "scripts/other.R#check"), ["price"]);
 });
+
+test("c: only a definition that a file includes, or the one behind a declaration", async () => {
+    const files = {
+        "include/store.h": "int store_open(int mode);\nint store_close(void);\n",
+        "src/store.c": "#include \"../include/store.h\"\nstatic int check_mode(int mode) { return mode; }\nint store_open(int mode) { return check_mode(mode); }\nint store_close(void) { return 0; }\nint open(int mode) { return mode; }\n",
+        "test/store.c": "int store_open(int mode) { return 0; }\nint check_mode(int mode) { return 0; }\n",
+        "src/main.c": "#include \"../include/store.h\"\n#include <fcntl.h>\nint run(void) { return store_open(1) + open(1); }\nint guess(void) { return only_there(); }\n",
+        "src/other.c": "int only_there(void) { return 1; }\nstatic int hidden_there(void) { return 1; }\n",
+        "src/last.c": "int last(void) { return hidden_there(); }\n",
+    };
+    assert.deepEqual(await calls(files, "src/store.c#store_open"), ["check_mode"]);
+    const { edges } = readGraphFromSqlite(join(roots.at(-1), "plexer")).graph;
+    const from = (source) => edges.filter((e) => e.relation === "calls" && e.source === source).map((e) => [e.target, e.confidence]);
+    assert.deepEqual(from("src/main.c#run"), [["src/store.c#store_open", "extracted"]]);
+    assert.deepEqual(from("src/main.c#guess"), [["src/other.c#only_there", "inferred"]]);
+    assert.deepEqual(from("src/last.c#last"), []);
+});

@@ -627,6 +627,25 @@ test("6. Go (0-import same-package, go.work, go:embed dir), Rust (Cargo bins/lib
     }
 });
 
+test("c++: the class of a function, declarations without a body, and headers named .h", async () => {
+    await warmGenericGrammars(["c", "cpp"]);
+    const nodes = (path, source, language = "cpp") => extractGeneric(path, source, language).nodes.filter((node) => node.kind !== "file");
+    const owners = (source) => nodes("src/a.cpp", source).filter((node) => node.name === "weight").map((node) => node.owner);
+    assert.deepEqual(owners("int garage::core::Wheel::weight() const { return 1; }"), ["Wheel"]);
+    assert.deepEqual(owners("NOINLINE Lexeme Wheel::weight() { return {}; }"), ["Wheel"]);
+    assert.deepEqual(owners("template<class T> int Wheel<T>::weight() { return 1; }"), ["Wheel"]);
+    assert.deepEqual(owners("class API Wheel { int weight() { return 1; } };"), ["Wheel"]);
+
+    assert.deepEqual(owners("struct Wheel { void print(const char* format, ...) PRINTF_LIKE(2, 3)\n{ }\nint weight() { return 1; } };"), ["Wheel"]);
+    assert.equal(nodes("src/a.cpp", "/** Writes JSON for the pages. */\nvoid write() {}")[0].summary, "Writes JSON for the pages.");
+
+    const declared = nodes("src/a.cpp", "struct Part { virtual int stop() = 0; };\nvoid run() { Part part(1); }");
+    assert.deepEqual(declared.map((node) => [node.name, Boolean(node.declaration)]).sort(), [["Part", false], ["run", false], ["stop", true]]);
+
+    assert.equal(nodes("src/a.h", "namespace shop { class Cart { void add(); }; }", "c").find((node) => node.name === "add")?.owner, "Cart");
+    assert.deepEqual(nodes("src/b.h", "// class Cart: public Base\nstruct cart { int size; };\nstatic _Thread_local cart_t current;\nint add(struct cart *cart);", "c").map((node) => node.name), ["cart", "add"]);
+});
+
 test("7. C/C++ angle includes + CMakeLists, SQL/GraphQL/HCL/Bash breadth, expanded CI workflows, and Code I/O -> health topology", async () => {
     const root = makeTempRepo("breadth-workflows-io");
     try {

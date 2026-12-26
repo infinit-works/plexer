@@ -1,0 +1,168 @@
+/** How C names, types and calls things. `cpp.js` adds the rest of C++. */
+import { field, named } from "./nodes.js";
+
+const LITERALS = { string_literal: "char", concatenated_string: "char", char_literal: "char", number_literal: "int", true: "bool", false: "bool", null: undefined, sizeof_expression: "size_t" };
+const BLOCKS = ["compound_statement", "for_statement", "while_statement", "switch_statement", "case_statement"];
+const NAME = /^(?:(?:field_|type_|qualified_)?identifier|operator_name|operator_cast|destructor_name|template_function|structured_binding_declarator)$/;
+const TOKENS = /"(?:\\[^]|[^"\\])*"|'(?:\\.|[^'\\])+'|\/\*[^]*?\*\/|\/\/.*|(?:\.|->|#)\s*\w+|\b\d\w*|([A-Za-z_]\w*)(\s*\()?/g;
+
+export const inner = (node, t) => t.of(node.namedChildren[0]);
+const hasBody = (type) => /_specifier$/.test(type?.type) && Boolean(field(type, "body"));
+
+/** From `*(*run)(int)` over `(*run)(int)` and `*run` to `run`. */
+function declarators(declarator) {
+    const parts = [];
+    for (let part = declarator; part; part = field(part, "declarator") ?? named(part).find((child) => /(?:declarator|identifier)$/.test(child.type))) {
+        parts.push(part);
+        if (NAME.test(part.type)) break;
+    }
+    return parts;
+}
+
+/** The node of the name that a declarator introduces. */
+export const nameIn = (declarator) => declarators(declarator).find((part) => NAME.test(part.type)) ?? null;
+
+/** The declarator with the parameters of a function or a lambda, but not of a pointer to a function. */
+export const functionIn = (declarator) => declarators(declarator).find(({ type }, i, parts) => type === "abstract_function_declarator" || (type === "function_declarator" && NAME.test(parts[i + 1]?.type))) ?? null;
+
+/** In a function, `Wheel spare(size);` declares a variable. */
+const isFunction = (node) => node.type === "function_definition" || (node.parent.type !== "compound_statement" && Boolean(functionIn(field(node, "declarator"))));
+
+/** The definition of a type also covers the `typedef` or the variables that it is written in. */
+function definitionOf(node) {
+    while (/^(?:template_declaration|type_definition|declaration|field_declaration)$/.test(node.parent?.type)) node = node.parent;
+    return node;
+}
+
+/** The declarator that gives a `typedef` its definition. The other names in it are only types. */
+const typedefIn = (node) => node.childrenForFieldName("declarator").find(({ type }) => type === "type_identifier" || type === "function_declarator");
+
+function nameOf(node) {
+    if (node.type === "type_definition") return nameIn(typedefIn(node));
+    if (/_specifier$/.test(node.type)) return field(node, "name") ?? (node.parent.type === "type_definition" ? nameOf(node.parent) : null);
+    return nameIn(field(node, "declarator"));
+}
+
+/** `struct store` names a type. The members of a struct without a name belong to the one around it. */
+export function specifier(node, t) {
+    if (!hasBody(node)) return t.of(field(node, "name"));
+    return nameOf(node) ? t.definition(node) : t.class(node.scope);
+}
+
+/** The type of a declared name. A pointer counts as what it points to, and `Item items[2]` is a list of items. */
+export function declaredType(type, declarator, t) {
+    let of = t.of(type);
+    for (const part of declarators(declarator)) {
+        if (/array_declarator$/.test(part.type)) of = t.with(t.literal(), [of]);
+        else if (/function_declarator$/.test(part.type)) of = t.function(named(field(part, "parameters")).map((node) => t.of(field(node, "type"))), t.instance(of));
+    }
+    return of;
+}
+
+/** A value of a declared type. Without a pointer or a reference it is of no subtype. */
+export function declaredValue(type, declarator, t) {
+    const of = declaredType(type, declarator, t);
+    return declarators(declarator).some((part) => /^(?:abstract_)?(?:pointer|reference)_declarator$/.test(part.type)) ? t.instance(of) : t.exactly(of);
+}
+
+/** The body of a macro is plain text to the parser. */
+function declareMacro(node, declare) {
+    const body = field(node, "value"), parameters = new Set(named(field(node, "parameters")).map((name) => name.text));
+    declare.label(field(node, "name"));
+    for (const name of named(field(node, "parameters"))) declare.label(name);
+    for (const { index, 1: name, 2: isCall } of body?.text.matchAll(TOKENS) ?? []) {
+        if (name && !parameters.has(name)) declare.useInText(body, index, name, Boolean(isCall));
+    }
+}
+
+function declareVariables(node, declare) {
+    const type = field(node, "type");
+    for (const declarator of node.childrenForFieldName("declarator")) declare.variable(nameIn(declarator), (t) => declaredValue(type, declarator, t), { isTyped: true });
+}
+
+export const c = {
+    scopes: {
+        function_definition: "function", declaration: (node) => (isFunction(node) ? "function" : null),
+        ...Object.fromEntries(["struct_specifier", "union_specifier", "enum_specifier"].map((type) => [type, (node) => (hasBody(node) && nameOf(node) ? "class" : null)])),
+        type_definition: (node) => (!hasBody(field(node, "type")) && typedefIn(node) ? "class" : null),
+        ...Object.fromEntries(BLOCKS.map((type) => [type, "block"])),
+    },
+    names: new Set(["identifier", "type_identifier"]),
+    typeNames: new Set(["type_identifier"]),
+    access: { field_expression: ["argument", "field"] },
+    calls: { call_expression: "function" },
+    carriers: { parenthesized_expression: 0 },
+    skip: new Set(["comment", "string_literal", "attribute_specifier", "attribute_declaration", "ms_declspec_modifier", "preproc_call", "statement_identifier"]),
+    builtins: new Set(["NULL", "bool", "true", "false"]),
+    isGlobal: new Set(["preproc_def", "preproc_function_def"]),
+    definitionOf, nameOf,
+    isType: (node) => node.fieldName === "type" && /^(?:optional_)?parameter_declaration$|^function_definition$/.test(node.parent.type),
+    resultOf: (node) => field(node, "type"),
+    argumentsOf: (call) => named(field(call, "arguments")).filter((argument) => argument.type !== "comment"),
+    visibleSpaces: () => [""],
+    headers: /\.(?:h|hh|hpp|hxx|h\+\+|inl|ipp|tpp|cuh)$/i,
+
+    declare: {
+        preproc_include(node, declare) {
+            const path = field(node, "path");
+            if (/^(?:string_literal|system_lib_string)$/.test(path?.type)) declare.includeFile(path.text.slice(1, -1).trim());
+        },
+        preproc_def: declareMacro,
+        preproc_function_def: declareMacro,
+        preproc_ifdef(node, declare) {
+            const [name, first] = node.namedChildren;
+            if (first?.type === "preproc_def" && field(first, "name").text === name.text) declare.label(name); // The guard of a header.
+        },
+        struct_specifier(node, declare) {
+            const isForward = !hasBody(node) && (node.fieldName !== "type" || (node.parent.type === "field_declaration" && !field(node.parent, "declarator")));
+            if (isForward) declare.label(field(node, "name")); // `struct store;`
+        },
+        declaration: (node, declare) => { if (!isFunction(node)) declareVariables(node, declare); },
+        parameter_declaration(node, declare) {
+            const declarator = field(node, "declarator"), name = nameIn(declarator), type = field(node, "type");
+            const isOwn = node.parent.parent === functionIn(field(declare.scope.node, "declarator"));
+            if (!isOwn) { if (name) declare.label(name); }
+            else if (declarator || type.text !== "void") declare.parameter(name, (t) => declaredValue(type, declarator, t), { isOptional: Boolean(field(node, "default_value")) });
+        },
+        parameter_list(node, declare) {
+            if (node.parent === functionIn(field(declare.scope.node, "declarator")) && /\.\.\.\s*\)$/.test(node.text)) declare.scope.hasRest = true;
+        },
+        field_declaration(node, declare) {
+            const type = field(node, "type");
+            for (const declarator of node.childrenForFieldName("declarator")) declare.field(nameIn(declarator).text, (t) => declaredValue(type, declarator, t));
+        },
+        type_definition(node, declare) {
+            const type = field(node, "type"), own = hasBody(type) ? nameOf(type) : nameOf(node);
+            for (const declarator of node.childrenForFieldName("declarator")) {
+                const name = nameIn(declarator);
+                if (!name) continue;
+                if (name.text !== own?.text) declare.variable(name, (t) => declaredType(type, declarator, t));
+                else if (!hasBody(type)) declare.alias((t) => declaredType(type, declarator, t));
+                declare.label(name);
+            }
+        },
+        enumerator: (node, declare) => declare.label(field(node, "name")),
+    },
+
+    terms: {
+        ...Object.fromEntries(Object.entries(LITERALS).map(([literal, type]) => [literal, (_node, t) => t.literal(type)])),
+        ...Object.fromEntries(["primitive_type", "sized_type_specifier"].map((type) => [type, (node, t) => t.literal(node.text)])),
+        ...Object.fromEntries(["struct_specifier", "union_specifier", "enum_specifier"].map((type) => [type, specifier])),
+        parenthesized_expression: inner,
+        call_expression: (node, t) => t.call(t.of(field(node, "function")), c.argumentsOf(node).length),
+        type_descriptor: (node, t) => declaredType(field(node, "type"), field(node, "declarator"), t),
+        cast_expression: (node, t) => t.type(field(node, "type")),
+        compound_literal_expression: (node, t) => t.exactly(t.of(field(node, "type"))),
+        pointer_expression(node, t) {
+            const of = t.of(field(node, "argument"));
+            return node.children[0].type === "*" ? t.first([of, t.item(of)]) : of;
+        },
+        subscript_expression(node, t) {
+            const of = t.of(field(node, "argument"));
+            return t.first([t.item(of), of]);
+        },
+        assignment_expression: (node, t) => t.of(field(node, "left")),
+        conditional_expression: (node, t) => t.any([t.of(field(node, "consequence")), t.of(field(node, "alternative"))]),
+        comma_expression: (node, t) => t.of(field(node, "right")),
+    },
+};

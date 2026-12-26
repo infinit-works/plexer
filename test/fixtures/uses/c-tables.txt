@@ -1,0 +1,37 @@
+-- include/store.h --
+#ifndef STORE_H
+#define STORE_H
+typedef struct store store;  // -> src/store.c#store
+struct ops { int (*put)(store *s, int v); int (*get)(store *s); };  // -> src/store.c#store
+int store_put(store *s, int v);  // -> src/store.c#store
+int store_get(store *s);  // -> src/store.c#store
+store *store_open(void);  // -> src/store.c#store
+#endif
+-- src/store.c --
+#include "../include/store.h"
+#define TWICE(x) store_scale((x), 2)  // -> store_scale
+struct item { int size; };
+struct store { struct item items[4]; struct item *last; const struct ops *ops; };  // -> item, ops
+static int store_scale(int v, int by) { return v * by; }
+static int helper(int v) { return TWICE(v); }  // -> TWICE
+int store_put(store *s, int v) { s->items[0].size = helper(v); s->last->size = 1; return s->ops->put(s, v); }  // -> src/store.c#helper, src/store.c#store
+int store_get(store *s) { return s->last->size; }  // -> src/store.c#store
+static const struct ops table = { .put = store_put, .get = store_get };  // -> ops, src/store.c#store_get, src/store.c#store_put
+static struct ops *all[] = { &table };  // -> ops
+int run_all(store *s) { return all[0]->get(s) + table.put(s, 1); }  // -> src/store.c#store
+store *store_open(void) { return 0; }  // -> src/store.c#store
+-- src/other.c --
+#include <stdio.h>
+#include "../include/store.h"
+static int helper(int v) { return v; }
+int open(int a) { return a; }
+void go(void) { store *s = store_open(); helper(store_get(s)); s->last; printf("x"); }  // -> src/other.c#helper, src/store.c#store, src/store.c#store_get, src/store.c#store_open
+-- src/lost.c --
+int main(void) { go(); store_put(0, 1); helper(1); open(1); read(2); return memcpy(0, 0); }  // -> src/store.c#store_put
+-- src/reg.c --
+#include "../include/store.h"
+void reg(void (*f)(void));
+static void help(void) {}
+static void later(void);
+void setup(void) { reg(help); reg(later); later(); int store_get = 1; int x = store_get; }  // -> help, later
+static void later(void) {}

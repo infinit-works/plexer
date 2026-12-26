@@ -1,16 +1,27 @@
 /** Turns the uses that `collect.js` recorded into links between definitions. */
+import { posix } from "node:path";
 import { containerLangOf, reachable } from "../languages.js";
 import { ARGUMENTS_SHIFT, USE } from "./collect.js";
-import { CLASS_KINDS, Evaluator, HOLDER_KINDS, OUTSIDE } from "./evaluate.js";
+import { Evaluator, HOLDER_KINDS, isClass, OUTSIDE } from "./evaluate.js";
 import { Subtypes } from "./subtypes.js";
 import { TYPE_LANGUAGES } from "./languages.js";
 import { resolveImportTargetForFile } from "../resolve/imports.js";
-import { pushMap } from "../../util/paths.js";
+import { isCompoundIdentifierName } from "../../util/id.js";
+import { isTestPath, pushMap } from "../../util/paths.js";
 
 /** A Vue, Svelte or Astro file is itself the thing that others use. */
 const isComponent = (path) => Boolean(containerLangOf(path));
 
 const outside = (name) => ({ isOutside: true, name });
+
+/** The definitions of the file that belongs to a declaration: `src/store.c` for `include/store.h`. */
+function closestTo({ path }, nodes) {
+    const stem = (of) => posix.basename(of, posix.extname(of)), shared = (of) => { let i = 0; while (path[i] === of[i]) i++; return path.lastIndexOf("/", i); };
+    const rank = (of) => [isTestPath(of) === isTestPath(path), stem(of) === stem(path), shared(of)].map(Number);
+    const isBetter = (one, other) => { const [a, b] = [rank(one), rank(other)], i = a.findIndex((value, at) => value !== b[at]); return i >= 0 && a[i] > b[i]; };
+    const file = nodes.map((node) => node.path).reduce((best, one) => (isBetter(one, best) ? one : best));
+    return nodes.filter((node) => node.path === file);
+}
 
 /** The definitions of the repository and what each file says about them. */
 class Repository {
@@ -41,7 +52,7 @@ class Repository {
             for (const [generic, methods] of Object.entries(file.methods ?? {})) {
                 for (const [suffix, of] of methods) pushMap(this.methodsOf, generic, { node: this.node(`${file.path}#${suffix}`), file, of });
             }
-            for (const name of file.language.sharesVariables ? Object.keys(file.defs[""]?.fields ?? {}) : []) pushMap(this.variables, name, file);
+            for (const name of file.language.sharesVariables || file.language.headers ? Object.keys(file.defs[""]?.fields ?? {}) : []) pushMap(this.variables, name, file);
         }
     }
 
@@ -86,7 +97,7 @@ class Repository {
 
     /** What a full name such as `com.acme.User` means in a file. */
     global(evaluator, file, path) {
-        const known = this.inSpace(file, "", path);
+        const known = this.inSpace(evaluator, file, "", path);
         if (known) return known;
         const names = path.split(".");
         let at = names.length;
@@ -94,17 +105,80 @@ class Repository {
         const space = names.slice(0, at).join(".");
         if (at === names.length) return { space, file };
         // A library can share the start of its name with the repository: `com.google`.
-        const first = this.inSpace(file, space, names[at]) ?? outside(names.at(-1));
+        const first = this.inSpace(evaluator, file, space, names[at]) ?? outside(names.at(-1));
         return names.slice(at + 1).reduce((value, name) => evaluator.each(value, (one) => evaluator.member(one, name)), first);
     }
 
     /** A definition of a namespace, or a namespace inside it. */
-    inSpace(file, space, name) {
-        const path = space ? `${space}.${name}` : name, all = this.byFullName.get(path) ?? [], node = this.closest(file, all);
+    inSpace(evaluator, file, space, name, isType) {
+        const path = space ? `${space}.${name}` : name, all = this.byFullName.get(path) ?? [];
+        if (file.language.headers) return this.inHeaders(evaluator, file, path, all, isType);
+        const node = this.closest(file, all);
         if (!node) return this.spaces.has(path) ? { space: path, file } : this.facades.has(path) ? { node: this.node(this.facades.get(path)) } : null;
         // In Kotlin, a function can have the name of the interface that it returns, and overloads can be in several files.
         const maker = node.kind === "interface" && all.find(({ kind }) => kind === "function");
         return { node: this.whole(node), ...(maker ? { called: () => ({ node: maker }) } : all.length > 1 ? { others: all } : {}) };
+    }
+
+    /** The same in a language where a file only sees what it includes. */
+    inHeaders(evaluator, file, path, nodes, isType) {
+        const found = this.declared(evaluator, file, nodes, isType);
+        // A namespace that several files add to has no definition of its own.
+        if (this.spaces.has(path)) return { ...(nodes.length === 1 ? found : null), space: path, file };
+        const variable = found ? null : this.variables.get(path)?.find((one) => this.includes(file, one.path));
+        return found ?? (variable ? evaluator.field(variable, "", path) : null);
+    }
+
+    /** Whether other files can mean a definition by its name, also without seeing it. */
+    isShared({ path, exported, declaration }) { return !declaration && (exported || this.file(path)?.language.headers?.test(path)); }
+
+    /** What `space::name` means. A namespace can also have names from outside the repository. */
+    fromSpace(evaluator, { file, space }, name) {
+        const found = this.inSpace(evaluator, file, space, name);
+        return found ?? (file.language.headers ? this.unseen(file, this.byFullName.get(space ? `${space}.${name}` : name)) ?? outside(name) : null);
+    }
+
+    /** Whether a file includes another one, directly or through others. */
+    includes(file, path) {
+        if (!file.included) {
+            file.included = new Set([file.path]);
+            for (const from of file.included) {
+                for (const specifier of this.file(from).includes ?? []) {
+                    const target = this.target(this.file(from), specifier);
+                    if (target) file.included.add(target.path);
+                }
+            }
+        }
+        return file.included.has(path);
+    }
+
+    /** What a name means in a file with includes: a definition that the file sees, or the one that a declaration it sees stands for. */
+    declared(evaluator, file, nodes, isType) {
+        const seen = nodes.filter((node) => this.includes(file, node.path)), fitting = seen.filter((node) => isClass(node) === Boolean(isType));
+        const found = fitting.length ? fitting : seen, bodies = found.filter((node) => !node.declaration), all = [...bodies];
+        for (const node of found) {
+            if (!node.declaration || evaluator.declares(node, bodies)) continue;
+            const others = nodes.filter((other) => !seen.includes(other) && this.isShared(other) && isClass(other) === isClass(node) && evaluator.declares(node, [other]));
+            all.push(...(others.length ? closestTo(node, others) : [node]));
+        }
+        const node = all.find(({ path }) => path === file.path) ?? all[0];
+        return all.length > 1 && !isClass(node) ? { node, overloads: [...new Set(all)] } : node ? { node } : null;
+    }
+
+    /** What a file can only mean although it sees no declaration, such as a type that it declares without a body. */
+    unseen(file, nodes = []) {
+        const found = nodes.filter((node) => this.isShared(node) && reachable(file.path, node.path));
+        return found.length === 1 ? { node: found[0], isInferred: true } : null;
+    }
+
+    /** The same for a bare name. The names of the C library are single words. */
+    unseenName(file, name, isType, spaces) {
+        if (!isType) return isCompoundIdentifierName(name) ? this.unseen(file, this.named(name).filter((node) => node.kind === "function")) : null;
+        for (const space of spaces) {
+            const found = this.unseen(file, this.byFullName.get(space ? `${space}.${name}` : name)?.filter(isClass));
+            if (found) return found;
+        }
+        return null;
     }
 
     /** Whether a file sees the names of another without an import. */
@@ -181,7 +255,7 @@ class Repository {
     file(path) { return this.files.get(path); }
 
     /** Everything that can have a parent, such as a class or a constant of an enum with its own methods. */
-    classes() { return this.nodes().filter((node) => CLASS_KINDS.has(node.kind) || this.file(node.path).defs[node.id.slice(node.path.length + 1)]?.parents); }
+    classes() { return this.nodes().filter((node) => isClass(node) || this.file(node.path).defs[node.id.slice(node.path.length + 1)]?.parents); }
     members(owner) { return this.nodes(owner.path).filter((node) => node.id.startsWith(`${owner.id}.`) && !node.id.includes(".", owner.id.length + 1)); }
 
     /** The method of an interface that has no other, which a lambda can stand for. */
@@ -262,9 +336,9 @@ class Repository {
     }
 
     /** A name of a namespace that is visible in `namespace`, by default that of the file. */
-    fromSpaces(file, name, isType, namespace = file.namespace) {
+    fromSpaces(evaluator, file, name, isType, namespace = file.namespace) {
         for (const space of file.language.visibleSpaces(namespace, isType)) {
-            const found = this.inSpace(file, space, name);
+            const found = this.inSpace(evaluator, file, space, name, isType);
             if (found) return found;
         }
         return null;
@@ -308,8 +382,11 @@ class Repository {
 
     /** What a name stands for that its file does not define. */
     free(evaluator, file, name, isType, namespace) {
-        if (file.language.visibleSpaces) {
-            return this.fromSpaces(file, name, isType, namespace) ?? this.variable(evaluator, file, name) ?? this.fromStars(evaluator, file, name) ?? (this.spaces.has(name) ? { space: name, file } : outside(name));
+        const { visibleSpaces, headers } = file.language;
+        if (visibleSpaces) {
+            const found = this.fromSpaces(evaluator, file, name, isType, namespace) ?? (headers ? null : this.variable(evaluator, file, name))
+                ?? this.fromStars(evaluator, file, name) ?? (this.spaces.has(name) ? { space: name, file } : null);
+            return found ?? (headers ? this.unseenName(file, name, isType, visibleSpaces(namespace ?? file.namespace)) : null) ?? outside(name);
         }
         const imported = file.imports.get(name);
         if (imported) return this.imported(evaluator, file, imported);
@@ -389,8 +466,11 @@ class Repository {
     }
 }
 
-/** The term of a member without its type arguments: `user.find` in `user.find<Admin>()`. */
-const withoutTypes = (file, term) => (file.terms[term][0] === "with" ? withoutTypes(file, file.terms[term][1]) : file.terms[term]);
+/** The term of a called member without what the call adds to it: `user.find` in `user.find<Admin>(id)`. */
+function calledTerm(file, term) {
+    const [op, of] = file.terms[term];
+    return op === "with" || op === "chosen" ? calledTerm(file, of) : op === "first" ? calledTerm(file, of[0]) : file.terms[term];
+}
 
 /** `User.create()` runs the method of that class. `Shape.area(x)` runs that of another type when `Shape` is an interface or a protocol. */
 const reachesOverrides = ({ node, isInstance, isSelf, isExact, skipsOwn }) => !isExact && !skipsOwn && Boolean(isInstance || isSelf || ["interface", "trait", "module"].includes(node?.kind));
@@ -410,18 +490,19 @@ export function linkUses(records, resolution, options, { emit, guess }) {
             parents.add(node.id);
             emit(source, node.id, flags & USE.EXTENDS ? "extends" : "implements", "extracted", false, line);
         } else if (node) {
+            if (value.isInferred && node.kind === "function" && !isCall) return;
             if ((node.kind === "file" && !isComponent(node.path)) || (!isCall && node.id === source) || parents.has(node.id)) return;
-            const targets = CLASS_KINDS.has(node.kind) ? repository.parts(node) : evaluator.overloads(value, count);
+            const targets = isClass(node) ? repository.parts(node) : evaluator.overloads(value, count);
             // Of several overloads that fit, only one is called.
-            const confidence = count !== undefined && targets.length > 1 && !CLASS_KINDS.has(node.kind) ? "inferred" : "extracted";
+            const confidence = value.isInferred || (count !== undefined && targets.length > 1 && !isClass(node)) ? "inferred" : "extracted";
             for (const { id } of targets) emit(source, id, isCall ? "calls" : "references", confidence, isType, line);
             const inside = isCall && HOLDER_KINDS.has(node.kind) && !value.isAccessor ? evaluator.callMember(value) : null;
             if (inside) link(inside, { path, source, flags, line, parents, file, term });
             if (!isCall || !value.receiver || !reachesOverrides(value.receiver)) return;
-            for (const { id } of subtypes.overrides(value, count, path)) emit(source, id, "calls", "interface_dispatch", isType, line);
+            for (const { id } of subtypes.overrides(value, targets, count, path)) emit(source, id, "calls", "interface_dispatch", isType, line);
         } else if (!value && isCall && flags & USE.MEMBER) {
-            const [op, of, name] = withoutTypes(file, term), receiver = op === "get" ? evaluator.valueOf(file, of) : null, isOpen = evaluator.isOpen(receiver);
-            const found = isOpen ? subtypes.overrides({ node: { name }, receiver }, count, path) : op === "get" ? [guess(name, path, source)] : [];
+            const [op, of, name] = calledTerm(file, term), receiver = op === "get" ? evaluator.valueOf(file, of) : null, isOpen = evaluator.isOpen(receiver);
+            const found = isOpen ? subtypes.overrides({ node: { name }, receiver }, [], count, path) : op === "get" ? [guess(name, path, source)] : [];
             for (const target of found) if (target) emit(source, target.id, "calls", isOpen ? "interface_dispatch" : "inferred", isType, line);
         }
     }

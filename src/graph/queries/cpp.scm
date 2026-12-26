@@ -29,21 +29,4 @@
 
 (enum_specifier name: (type_identifier) @name body: (_)) @definition.enum
 
-(class_specifier name: (type_identifier) @name) @definition.class
-
-(call_expression
-  function: [
-    (identifier) @name
-    (field_expression field: (field_identifier) @name)
-    (qualified_identifier name: (identifier) @name)
-    (qualified_identifier name: (qualified_identifier name: (identifier) @name))
-  ]) @reference.call
-
-(new_expression
-  type: [
-    (type_identifier) @name
-    (qualified_identifier name: (type_identifier) @name)
-    (qualified_identifier name: (identifier) @name)
-    (template_type name: (type_identifier) @name)
-    (qualified_identifier name: (template_type name: (type_identifier) @name))
-  ]) @reference.call
+(class_specifier name: (type_identifier) @name body: (_)) @definition.class

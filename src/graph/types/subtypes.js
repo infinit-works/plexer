@@ -44,8 +44,18 @@ export class Subtypes {
         return [...new Set([...this.repository.members(node).filter((m) => m.kind === "method").map((m) => m.name), ...inherited])];
     }
 
-    /** The overrides that a call of a member can reach, except the member itself. */
-    overrides({ node: member, receiver }, count, caller) {
+    /** Whether subclasses can replace a member. Where that must be said, a parent can have said it. */
+    isOpen({ node: member, receiver }) {
+        if (!this.repository.file(receiver.node.path).language.hasVirtual) return true;
+        if (!receiver.isInstance) return false; // `Base::run()`
+        const isVirtual = ({ virtual }) => virtual?.includes(member.name);
+        return Boolean(this.evaluator.inherited(receiver, (type) => this.evaluator.allFacts(type.node).some(isVirtual) || undefined));
+    }
+
+    /** The overrides that a call of a member can reach, except the member itself. `overloads` are the ones that the call means. */
+    overrides(value, overloads, count, caller) {
+        if (!this.isOpen(value)) return [];
+        const { node: member, receiver } = value, { choosesByTypes } = this.repository.file(receiver.node.path).language;
         const targets = new Set(), queue = [receiver.node], seen = new Set(queue);
         for (const type of queue) {
             for (const child of this.children.get(type.id) ?? []) {
@@ -53,7 +63,9 @@ export class Subtypes {
                 seen.add(child);
                 queue.push(child);
                 const methods = this.evaluator.ownMembers(child, member.name);
-                for (const method of methods) if (method !== member && (count === undefined || this.evaluator.accepts(method, count))) targets.add(method);
+                const replacing = choosesByTypes ? overloads.flatMap((one) => this.evaluator.withParametersOf(one, methods))
+                    : methods.filter((method) => count === undefined || this.evaluator.accepts(method, count));
+                for (const method of replacing) if (method !== member) targets.add(method);
             }
         }
         const inProduct = [...targets].filter((node) => isTestPath(caller) || !isTestPath(node.path));

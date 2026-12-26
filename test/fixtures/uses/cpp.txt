@@ -1,0 +1,251 @@
+-- include/garage/part.hpp --
+#pragma once
+#include <string>
+#include <utility>
+#define RATE 3
+
+namespace garage::core {
+enum class Gear { Low, High };
+
+class Part {
+public:
+    explicit Part(std::string name) : name_(std::move(name)) {}
+    virtual ~Part() = default;
+    virtual int weight() const = 0;
+    virtual void reset();
+    const std::string& title() const { return name_; }
+    int price() const { return weight() * RATE; }    // -> Part.weight, RATE, Turbo.weight, src/engine.cpp#Engine.weight, src/wheel.cpp#Wheel.weight
+protected:
+    void log(const std::string& text) const;
+private:
+    std::string name_;
+};
+}
+-- include/garage/engine.hpp --
+#pragma once
+#include "part.hpp"
+
+namespace garage::core {
+class Engine : public Part {    // -> Part
+public:
+    struct Options { int power = 1; Gear gear = Gear::Low; };    // -> Gear
+    explicit Engine(Options options);    // -> Options
+    static Engine basic();    // -> Engine
+    int weight() const override;
+    void reset() override;
+    void start();
+    void start(Gear gear);    // -> Gear
+private:
+    Options options_;    // -> Options
+};
+struct Turbo final : Engine {    // -> Engine
+    Turbo() : Engine(Options{ 9 }) {}    // -> Engine, Options
+    int weight() const override { return Engine::weight() + 1; }    // -> Engine, src/engine.cpp#Engine.weight
+};
+}
+-- include/garage/wheel.hpp --
+#pragma once
+#include "garage/part.hpp"
+
+namespace garage::core {
+struct Wheel : public Part {    // -> Part
+    explicit Wheel(int size) : Part("wheel"), size_(size) {}    // -> Part
+    int weight() const override;
+    Wheel& widen(int by) { size_ += by; return *this; }    // -> Wheel
+    void turn() { turn(1); }    // -> Wheel.turn~2
+    void turn(int times) { size_ -= times; }
+private:
+    int size_;
+};
+}
+-- include/garage/pool.hpp --
+#pragma once
+#include <functional>
+#include <vector>
+
+namespace garage::core {
+template <typename T>
+class Pool {
+public:
+    void add(T item) { items_.push_back(std::move(item)); }
+    T& first() { return items_.front(); }
+    void each(const std::function<void(T&)>& visit) { for (auto& item : items_) visit(item); }
+private:
+    std::vector<T> items_;
+};
+template <typename T>
+T& put(Pool<T>& pool, T item) {    // -> Pool
+    pool.add(std::move(item));    // -> Pool.add
+    return pool.first();    // -> Pool.first
+}
+}
+-- include/garage/garage.hpp --
+#pragma once
+#include <map>
+#include <memory>
+#include <optional>
+#include <vector>
+#include "engine.hpp"
+#include "wheel.hpp"
+
+namespace garage::app {
+class Report;
+using PartPtr = std::unique_ptr<core::Part>;    // -> Part
+
+struct Listener { virtual void changed(const core::Part& part) = 0; };    // -> Part
+struct Named { void notify(int code) { code_ = code; } int code_ = 0; };
+
+class Garage : public Listener, public Named {    // -> Listener, Named
+public:
+    void add(PartPtr part) { parts_.push_back(std::move(part)); }
+    void changed(const core::Part& part) override;    // -> Part
+    void service(Listener& listener);    // -> Listener
+    void write(Report& report) const;    // -> src/report.hpp#Report
+    core::Wheel& spare() { return *spare_; }    // -> Wheel
+    std::optional<core::Wheel> find(const std::string& name) const;    // -> Wheel
+private:
+    std::unique_ptr<core::Engine> engine_ = std::make_unique<core::Turbo>();    // -> Engine, Turbo
+    std::shared_ptr<core::Wheel> spare_ = std::make_shared<core::Wheel>(4);    // -> Wheel
+    std::vector<PartPtr> parts_;
+    std::map<std::string, core::Wheel> wheels_;    // -> Wheel
+};
+}
+-- src/audit.hpp --
+#pragma once
+#include <string>
+
+namespace audit {
+inline int log(int code) { return code; }
+
+template <typename T>
+struct Entry { T kept; const T& value() const { return kept; } };
+
+struct Report {
+    Report& line(const std::string& text) { text_ += text; return *this; }    // -> src/audit.hpp#Report
+    void print() const {}
+    std::string text_;
+};
+}
+-- src/report.hpp --
+#pragma once
+namespace garage::app {
+class Report { public: void print() const {} };
+}
+-- src/part.cpp --
+#include "garage/part.hpp"
+#include <iostream>
+
+namespace garage::core {
+void Part::reset() { log("reset"); }    // -> src/part.cpp#Part.log
+void Part::log(const std::string& text) const { std::cout << title() << text << "\n"; }    // -> Part.title
+}
+-- src/wheel.cpp --
+#include "garage/wheel.hpp"
+
+namespace garage::core {
+static int clamp(int value) { return value < 0 ? 0 : value; }
+int Wheel::weight() const { return clamp(size_); }    // -> src/wheel.cpp#clamp
+}
+-- src/engine.cpp --
+#include "garage/engine.hpp"
+#include "audit.hpp"
+
+namespace garage::core {
+namespace {
+int clamp(int value) { return value > RATE ? RATE : value; }    // -> RATE
+}
+Engine::Engine(Options options) : Part("engine"), options_(options) {}    // -> Options, Part
+Engine Engine::basic() { return Engine(Options{ 2 }); }    // -> Engine, Options
+int Engine::weight() const { return clamp(options_.power); }    // -> src/engine.cpp#clamp
+void Engine::reset() {
+    Part::reset();    // -> Part, src/part.cpp#Part.reset
+    start(Gear::Low);    // -> Gear, src/engine.cpp#Engine.start~2
+}
+void Engine::start() {
+    log("start");    // -> src/part.cpp#Part.log
+    audit::log(1);    // -> audit, log
+}
+void Engine::start(Gear gear) { this->start(); }    // -> Gear, src/engine.cpp#Engine.start
+}
+-- src/garage.cpp --
+#include "garage/garage.hpp"
+#include "report.hpp"
+#include <algorithm>
+
+namespace garage::app {
+using core::Wheel;
+
+static int notify(int code) { return code; }
+static int describe(const core::Part& part) { return notify(part.price()); }    // -> Part, Part.price, notify
+
+void Garage::changed(const core::Part& part) { notify(describe(part)); }    // -> Named.notify, Part, describe
+void Garage::service(Listener& listener) {    // -> Listener
+    engine_->reset();    // -> src/engine.cpp#Engine.reset
+    engine_->start(core::Gear::High);    // -> Gear, src/engine.cpp#Engine.start~2
+    this->spare_->turn();    // -> Wheel.turn
+    for (const auto& part : parts_) listener.changed(*part);    // -> Listener.changed, src/garage.cpp#Garage.changed
+    for (auto& [name, wheel] : wheels_) wheel.turn(2);    // -> Wheel.turn~2
+    std::sort(parts_.begin(), parts_.end(), [](const auto& a, const auto& b) {
+        return a->price() < b->price();    // -> Part.price
+    });
+    if (!parts_.empty()) parts_[0]->reset();    // -> src/engine.cpp#Engine.reset, src/part.cpp#Part.reset
+    engine_.reset();
+}
+void Garage::write(Report& report) const { report.print(); }    // -> src/report.hpp#Report, src/report.hpp#Report.print
+std::optional<Wheel> Garage::find(const std::string& name) const {    // -> Wheel
+    if (!wheels_.count(name)) return std::nullopt;
+    return wheels_.at(name);
+}
+}
+-- src/main.cpp --
+#include <algorithm>
+#include <iostream>
+#include <vendor/ui.hpp>
+#include "garage/garage.hpp"
+#include "garage/pool.hpp"
+#include "audit.hpp"
+#include "report.hpp"
+
+using namespace garage::core;
+using garage::app::Garage;
+
+static void show(Engine& engine) { std::cout << engine.title().size(); }    // -> Engine, Part.title
+
+int main() {
+    Garage shop;    // -> Garage
+    shop.add(std::make_unique<Turbo>());    // -> Garage.add, Turbo
+    shop.service(shop);    // -> src/garage.cpp#Garage.service
+    shop.spare().widen(2).turn();    // -> Garage.spare, Wheel.turn, Wheel.widen
+    if (auto wheel = shop.find("left")) wheel->turn();    // -> Wheel.turn, src/garage.cpp#Garage.find
+
+    Engine::Options options{ 3 };    // -> Engine, Options
+    auto engine = std::make_unique<Engine>(options);    // -> Engine
+    engine->weight();    // -> Turbo.weight, src/engine.cpp#Engine.weight
+    engine.reset();
+    Engine motor(options);    // -> Engine
+    motor.weight();    // -> src/engine.cpp#Engine.weight
+
+    Part* part = new Wheel(1);    // -> Part, Wheel
+    part->reset();    // -> src/engine.cpp#Engine.reset, src/part.cpp#Part.reset
+    if (auto* wheel = dynamic_cast<Wheel*>(part)) wheel->turn(2);    // -> Wheel, Wheel.turn~2
+
+    Pool<Engine> engines;    // -> Engine, Pool
+    engines.add(Engine::basic());    // -> Engine, Pool.add, src/engine.cpp#Engine.basic
+    engines.first().start();    // -> Pool.first, src/engine.cpp#Engine.start
+    engines.each([](auto& one) { one.start(); });    // -> Pool.each, src/engine.cpp#Engine.start
+    engines.each(show);    // -> Pool.each, show
+    put(engines, motor).price();    // -> Part.price, put
+
+    std::vector<Wheel> wheels{ Wheel(1), Wheel(2) };    // -> Wheel
+    for (auto& engine : wheels) engine.turn();    // -> Wheel.turn
+    auto heavy = [](const Wheel& wheel) { return wheel.weight() > 1; };    // -> Wheel, src/wheel.cpp#Wheel.weight
+    std::count_if(wheels.begin(), wheels.end(), heavy);
+    ui::Wheel outside;
+    outside.turn();
+
+    auto* entry = new audit::Entry<int>();    // -> Entry, audit
+    std::cout << entry->value() << std::optional<int>(2).value();    // -> Entry.value
+    audit::Report().line("a").line("b").print();    // -> Report.line, audit, src/audit.hpp#Report, src/audit.hpp#Report.print
+    garage::app::Report report;    // -> src/report.hpp#Report
+    shop.write(report);    // -> src/garage.cpp#Garage.write
+}

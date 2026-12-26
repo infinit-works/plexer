@@ -1,0 +1,58 @@
+-- core.h --
+#pragma once
+#include <memory>
+#include <vector>
+namespace garage::core {
+class Part;
+enum class Gear { Low, High };
+struct Base { virtual ~Base() = default; virtual int run(); int id() const; };
+struct Mid : Base { };  // -> Base
+struct Leaf : Mid { int run() override; };  // -> Mid
+struct Other { int run(); };
+class Wheel { public: int weight() const; static Wheel make(); void turn(int by = 1); void turn(const Other& o); Wheel* next; std::shared_ptr<Other> o_; };  // -> Other, Wheel
+class LUAU_API Exported : public Base { public: void ping(); };  // -> Base
+template<typename T> class Box { public: T& get(); T* operator->(); void put(T v) { items.push_back(v); } std::vector<T> items; };
+namespace detail { inline int hidden(int v) { return v; } }
+int helper(int a, int b = 2);
+int helper(const Wheel& w);  // -> Wheel
+}
+-- core.cpp --
+#include "core.h"
+namespace { int only_here() { return 1; } struct Local { void go() {} }; }
+namespace gc = garage::core;
+int garage::core::Wheel::weight() const { return helper(1) + helper(*this) + detail::hidden(2) + only_here(); }  // -> core.cpp#helper, core.cpp#helper~2, detail, hidden, only_here
+LUAU_NOINLINE garage::core::Wheel garage::core::Wheel::make() { return Wheel(); }  // -> Wheel
+namespace garage::core {
+int Base::run() { return id(); }  // -> core.cpp#Base.id
+int Base::id() const { return 0; }
+int Leaf::run() { return Mid::run(); }  // -> Mid, core.cpp#Base.run
+int Other::run() { return 2; }
+void Wheel::turn(int by) { next->next->turn(); this->o_->run(); Local l; l.go(); }  // -> Local, Local.go, core.cpp#Other.run, core.cpp#Wheel.turn
+void Wheel::turn(const Other& o) { o.run(); }  // -> Other, core.cpp#Other.run
+void Exported::ping() { run(); }  // -> core.cpp#Base.run
+int helper(int a, int b) { return a; }
+int helper(const Wheel& w) { return w.weight(); }  // -> Wheel, core.cpp#Wheel.weight
+}
+-- use.cpp --
+#include "core.h"
+using garage::core::Wheel;
+using namespace garage;
+namespace gc = garage::core;
+static void visit(gc::Base& b, gc::Base* p, gc::Leaf leaf) {  // -> Base, Leaf
+  b.run(); p->run(); leaf.run();  // -> core.cpp#Base.run, core.cpp#Leaf.run
+  gc::Leaf exact; exact.run();  // -> Leaf, core.cpp#Leaf.run
+}
+int main() {
+  Wheel w; w.turn(); w.turn(3); w.turn(gc::Other());  // -> Other, Wheel, core.cpp#Wheel.turn, core.cpp#Wheel.turn~2
+  auto made = Wheel::make(); made.weight();  // -> Wheel, core.cpp#Wheel.make, core.cpp#Wheel.weight
+  auto u = std::make_unique<gc::Leaf>(); u->run(); u.reset();  // -> Leaf, core.cpp#Leaf.run
+  std::vector<std::unique_ptr<gc::Base>> all; for (const auto& one : all) one->run(); all[0]->run(); all.front()->id();  // -> Base, core.cpp#Base.id, core.cpp#Base.run, core.cpp#Leaf.run
+  gc::Box<Wheel> box; box.get().weight(); box->turn(); box.items[0].weight(); box.put(w);  // -> Box, Box.get, Box.put, Wheel, core.cpp#Wheel.turn, core.cpp#Wheel.weight
+  auto f = [&](const gc::Other& o) { return o.run(); }; f(gc::Other{});  // -> Other, core.cpp#Other.run
+  if (auto* l = dynamic_cast<gc::Leaf*>(all[0].get())) l->run();  // -> Leaf, core.cpp#Leaf.run
+  switch (gc::Gear::Low) { case gc::Gear::High: break; }  // -> Gear
+  Wheel* raw = new Wheel(); raw->weight(); delete raw;  // -> Wheel, core.cpp#Wheel.weight
+  int (Wheel::*pm)() const = &Wheel::weight; only_here(); core::helper(1);  // -> Wheel, core.cpp#Wheel.weight, core.cpp#helper
+  std::function<void(Wheel&)> cb = [](Wheel& w) { w.turn(); }; auto [a, b] = std::pair<Wheel, int>(); a.weight();  // -> Wheel, core.cpp#Wheel.turn, core.cpp#Wheel.weight
+  gc::Wheel k(3), m = w; k.turn(); m.turn(); (*raw).turn(); static_cast<gc::Base*>(u.get())->id();  // -> Base, Wheel, core.cpp#Base.id, core.cpp#Wheel.turn
+}

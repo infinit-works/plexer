@@ -1,0 +1,43 @@
+-- a.hpp --
+#pragma once
+namespace n {
+struct S { S(int a); S(int a, int b); ~S(); int v; S& operator+=(const S& o); static int count; int f(); };
+template<class T> T largest(T a, T b) { return a > b ? a : b; }
+template<class T, class A = int> struct Vec { T& operator[](int i); T* begin(); T* end(); T& back(); };
+struct Node { Node* next; S value; S* ptr() { return &value; } };  // -> S
+using Nodes = Vec<Node>;  // -> Node, Vec
+typedef S Alias;  // -> S
+struct Outer { struct Inner { int deep(); }; Inner inner; class Hidden; };  // -> Inner
+struct Iface { virtual void go() = 0; virtual void go(int n) {} };
+struct ImplA : Iface { void go() override {} };  // -> Iface
+struct ImplB final : public virtual Iface { void go() override {} void go(int n) override {} };  // -> Iface
+struct Multi : ImplA, Node { using Node::ptr; };  // -> ImplA, Node
+constexpr int kMax = 3;
+extern int counter;
+#define CHECK(x) do { if (!(x)) fail_now(#x); } while (0)  // -> n.fail_now
+void fail_now(const char* m);
+}
+-- b.cpp --
+#include "a.hpp"
+int n::S::count = kStart();  // -> S, n
+int n::S::f() { return count + v; }
+int n::Outer::Inner::deep() { return 1; }
+void n::fail_now(const char* m) {}
+static n::S make(int a) { return {a}; }  // -> S, n
+struct Holder : n::S { n::Nodes nodes; Holder() : n::S(1), nodes() {} int all() { return nodes[0].value.f() + nodes.back().next->ptr()->f(); } };  // -> Node.ptr, S, Vec, Vec.back, b.cpp#S.f, n
+class n::Outer::Hidden { public: int secret() { return 1; } };  // -> Outer, n
+void run(n::Iface* i, n::Multi& m, n::Outer o) {  // -> Iface, Multi, Outer, n
+  i->go(); i->go(1); m.go(); m.ptr()->f(); o.inner.deep();  // -> Iface.go, Iface.go~2, ImplA.go, ImplB.go, ImplB.go~2, Node.ptr, b.cpp#Inner.deep, b.cpp#S.f
+  n::Alias s(1); s.f(); n::S list[] = {n::S(1), {2}}; list[0].f();  // -> Alias, S, b.cpp#S.f, n
+  for (n::Node& x : n::Nodes()) x.ptr();  // -> Node, Node.ptr, Vec, n
+  auto big = n::largest(s, make(2)); big.f(); n::largest<n::S>(s, s).f();  // -> S, b.cpp#S.f, largest, make, n
+  CHECK(s.f()); int k = n::kMax; n::counter++;  // -> CHECK, b.cpp#S.f, n
+  if (n::S q = make(1); q.f()) { q.f(); } while (n::Node* z = o.nothing()) z->ptr();  // -> Node, Node.ptr, S, b.cpp#S.f, make, n
+  auto l = [this_ = &s](int run) { return this_->f() + run; }; l(1);  // -> b.cpp#S.f
+  std::sort(a, b, [](const n::S& x, const n::S& y) { return x.f() < y.f(); });  // -> S, b.cpp#S.f, n
+  struct Here { int m() { return 1; } } here; here.m();  // -> Here.m
+  try { run(i, m, o); } catch (const n::S& e) { e.f(); }  // -> S, b.cpp#S.f, n, run
+  const auto& [p1, p2] = std::make_pair(1, 2); (void)sizeof(n::S); decltype(s) t = s; t.f();  // -> S, b.cpp#S.f, n
+  n::S* arr = new n::S[3]; arr[1].f(); auto* p = &s; p->f(); (&s)->f(); (cond ? s : t).f();  // -> S, b.cpp#S.f, n
+  unknown.reset(); unknown->only_deep(); s.missing(); std::swap(s, t); swap(s, t);
+}

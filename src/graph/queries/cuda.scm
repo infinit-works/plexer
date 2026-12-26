@@ -10,11 +10,10 @@
 
 (function_declarator declarator: (identifier) @name) @definition.function
 (function_declarator declarator: (field_identifier) @name) @definition.method
-(function_declarator declarator: (qualified_identifier name: (identifier) @name)) @definition.method
-
-(call_expression
-  function: [
-    (identifier) @name
-    (field_expression field: (field_identifier) @name)
-    (qualified_identifier name: (identifier) @name)
-  ]) @reference.call
+(function_declarator
+  declarator: (qualified_identifier
+    name: [
+      (identifier) @name
+      (qualified_identifier name: (identifier) @name)
+      (qualified_identifier name: (qualified_identifier name: (identifier) @name))
+    ])) @definition.method

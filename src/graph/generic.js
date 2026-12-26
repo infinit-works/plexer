@@ -15,7 +15,7 @@ import { collectTypes, Definitions } from "./types/collect.js";
 import { TYPE_LANGUAGES } from "./types/languages.js";
 import { rewrite } from "./rewrites.js";
 import { parseMacroCalls } from "./types/rust.js";
-import { classifyCCppFnNode, cppEnclosingOwner, createCppCallResolver, createCppExtractorContext, extractCppExtras, extractIncludes } from "./breadth/cpp.js";
+import { classifyCCppFnNode, cppEnclosingOwner, extractIncludes, isCppHeader, isForwardTypedef } from "./breadth/cpp.js";
 import { extractCSharpImports } from "./breadth/csharp.js";
 import { collectRubyVisibility, createRubyCallResolver, createRubyExtractorContext, extractRubyExtras, extractRubyImports, rubyNodeConstName } from "./breadth/ruby.js";
 import { extractElixirImports, extractElixirStructs } from "./breadth/elixir.js";
@@ -92,7 +92,9 @@ export async function loadWasmLanguage(wasm) {
 }
 
 export async function warmGenericGrammars(langNames = GENERIC_LANGS.map((l) => l.name)) {
-    const need = [...new Set(langNames)].filter((n) => !loaded.has(n) && GENERIC_LANGS.some((l) => l.name === n));
+    const names = new Set(langNames);
+    if (names.has("c")) names.add("cpp"); // A file that ends in ".h" can be C++.
+    const need = [...names].filter((n) => !loaded.has(n) && GENERIC_LANGS.some((l) => l.name === n));
     if (!need.length) return;
     await ensureWasmInit();
     await Promise.all(need.map(async (name) => {
@@ -351,6 +353,7 @@ const DART_CONTAINERS = new Set(["class_definition", "enum_declaration", "extens
 const ELIXIR_MODS = new Set(["defmodule", "defprotocol", "defimpl"]);
 const FIELD_QUAL_LANGS = new Set(["zig", "gleam", "scala"]);
 const BASH_BUILTINS = new Set([".", "source", "echo", "printf", "exit", "return", "set", "unset", "cd", "pwd", "export", "local", "declare", "readonly", "typeset", "test", "[", "[[", "true", "false", "shift", "eval", "exec", "trap", "wait", "read", "command", "builtin", "type", "hash"]);
+const C_LANGS = new Set(["c", "cpp", "cuda"]);
 const TAG_REF_KEYS = ["reference.class", "reference.interface", "reference.implementation", "reference.module"];
 const HCL_LABEL_KINDS = { module: "module", variable: "variable", output: "constant" };
 
@@ -378,7 +381,7 @@ function genericEnclosingOwner(langName, defKind, scopeNode, defNode) {
         return null;
     }
     if (!MEMBER_DEF_KINDS.has(defKind)) return null;
-    if (langName === "cpp" || langName === "cuda") return cppEnclosingOwner(defKind, defNode, scopeNode);
+    if (langName === "cpp" || langName === "cuda") return cppEnclosingOwner(defNode, scopeNode);
     const simple = SIMPLE_OWNER_CONTAINERS[langName];
     const step = simple
         ? (cur) => (FN_BOUNDARY_NODES.has(cur.type) ? false : simple.has(cur.type) ? (cur.childForFieldName?.("name")?.text?.trim() ?? null) : undefined)
@@ -422,11 +425,12 @@ function recordTagDefCapture(cap, ctx, defNameAt) {
     if (!defKey || !cap.name) return;
     const defKind = KIND[defKey.slice(11)] ?? "function";
     let isDecl = ctx.langName === "objc" && cap[defKey]?.type === "method_declaration";
-    if ((ctx.langName === "c" || ctx.langName === "cpp" || ctx.langName === "cuda") && (defKind === "function" || defKind === "method")) {
+    if (C_LANGS.has(ctx.langName) && (defKind === "function" || defKind === "method")) {
         const role = classifyCCppFnNode(cap[defKey]);
         if (role === null || (role === "proto" && !ctx.isHeaderFile)) return;
-        if (role === "proto") isDecl = true;
+        isDecl = role !== "def";
     }
+    if (defKind === "type" && isForwardTypedef(cap[defKey])) isDecl = true;
     defNameAt.add(cap.name.startIndex);
     const scopeNode = defScope(cap[defKey], ctx.langName);
     ctx.mkDef(cap.name.text, defKind, scopeNode, genericEnclosingOwner(ctx.langName, defKind, scopeNode, cap[defKey]), { declaration: isDecl, nameNode: cap.name });
@@ -470,8 +474,7 @@ function tagsExtract(ctx) {
         }
         return false;
     };
-    const callResolver = contexts.cppCtx ? createCppCallResolver(contexts.cppCtx)
-            : contexts.rubyCtx ? createRubyCallResolver(contexts.rubyCtx) : null;
+    const callResolver = contexts.rubyCtx ? createRubyCallResolver(contexts.rubyCtx) : null;
     for (const c of calls) {
         if (defNameAt.has(c.at) || isIgnored(c.at, c.end)) continue;
         const meta = callResolver ? callResolver(c.node) : extractGenericCallQualifier(langName, c.node, importAliases);
@@ -573,6 +576,7 @@ export function extractGeneric(rel, source, langName = genericLangOf(rel)?.name,
         origin: "generic", body_hash: contentHash(source), chars: source.length,
         summary_state: "pending", summary: null, crux: null,
     }];
+    if (langName === "c" && loaded.has("cpp") && isCppHeader(rel, source)) langName = "cpp";
     const rawEdges = [], entry = loaded.get(langName);
     if (!entry || !tsMod) return { nodes, rawEdges };
     const failure = {};
@@ -583,14 +587,13 @@ export function extractGeneric(rel, source, langName = genericLangOf(rel)?.name,
     if (failure.timeoutMs) return { nodes, rawEdges, warning: formatParseTimeoutWarning(rel, failure.timeoutMs) };
     if (!root) return { nodes, rawEdges };
     const lines = source.split("\n"), defs = [], minted = new Set([rel]), spanSeen = new Set();
-    const isHeader = /\.(?:h|hh|hpp|hxx|h\+\+|cuh)$/i.test(rel), isCpp = langName === "c" || langName === "cpp" || langName === "cuda";
+    const isHeader = /\.(?:h|hh|hpp|hxx|h\+\+|cuh)$/i.test(rel), isCpp = C_LANGS.has(langName);
     const typeLanguage = TYPE_LANGUAGES[langName], definitions = typeLanguage ? new Definitions() : null;
     const visibilityCtx = langName === "ruby" ? collectRubyVisibility(root) : null;
     const contexts = {
-        cppCtx: isCpp ? createCppExtractorContext(root) : null,
         rubyCtx: langName === "ruby" ? createRubyExtractorContext(root) : null,
     };
-    const activeCtx = contexts.cppCtx ?? contexts.rubyCtx;
+    const activeCtx = contexts.rubyCtx;
     const mkDef = (name, kind, whole, owner = null, extraMeta = null) => {
         if (spanSeen.has(whole.startIndex)) return;
         spanSeen.add(whole.startIndex);
@@ -623,7 +626,6 @@ export function extractGeneric(rel, source, langName = genericLangOf(rel)?.name,
     if (langName === "elixir") extractElixirStructs(root, defs, mkDef);
     if (definitions) rawEdges.push({ source: rel, relation: "uses", file: rel, lang: langName, types: collectTypes(root, typeLanguage, definitions, new Map()) });
     if (langName === "ruby") extractRubyExtras(root, rel, defs, mkDef, rawEdges);
-    else if (isCpp) extractCppExtras(root, rel, defs, rawEdges);
     else if (["hcl", "solidity", "objc", "scala", "dart", "graphql"].includes(langName)) extractTreeExtras(langName, root, rel, defs, mkDef, rawEdges);
     return { nodes, rawEdges };
 }

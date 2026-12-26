@@ -16,10 +16,3 @@
       (pointer_declarator declarator: (type_identifier) @name)))) @definition.type
 
 (enum_specifier name: (type_identifier) @name body: (_)) @definition.type
-
-; plexer: call sites (direct and function-pointer struct member calls)
-(call_expression
-  function: [
-    (identifier) @name
-    (field_expression field: (field_identifier) @name)
-  ]) @reference.call

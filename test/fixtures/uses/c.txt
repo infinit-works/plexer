@@ -1,0 +1,196 @@
+-- include/store/item.h --
+#pragma once
+#include <stddef.h>
+
+#define NAME_SIZE 32
+#define TWICE(n) ((n) * 2)
+
+typedef enum { KIND_FOOD, KIND_TOOL } Kind;
+typedef struct { int width, height; } Size;
+typedef struct Item {
+    char name[NAME_SIZE];    // -> NAME_SIZE
+    Kind kind;    // -> Kind
+    Size size;    // -> Size
+    struct Item *next;
+} Item;
+typedef void (*Visitor)(const Item *item, void *data);    // -> Item
+
+Item *item_new(const char *name, Kind kind);    // -> Item, Kind
+void item_free(Item *item);    // -> Item
+int item_area(const Item *item);    // -> Item
+static inline int size_area(Size size) { return size.width * size.height; }    // -> Size
+-- include/store/store.h --
+#pragma once
+#include "item.h"
+
+typedef struct store Store;    // -> store
+struct store_stats { int count; Size total; };    // -> Size
+extern const Size store_limit;    // -> Size
+
+Store *store_new(Visitor on_add);    // -> Store, Visitor
+void store_free(Store *store);    // -> Store
+void store_add(Store *store, Item *item);    // -> Item, Store
+Item *store_find(const Store *store, const char *name);    // -> Item, Store
+void store_each(const Store *store, Visitor visit, void *data);    // -> Store, Visitor
+struct store_stats store_stats(const Store *store);    // -> Store, include/store/store.h#store_stats
+-- src/log.h --
+#pragma once
+enum level { LEVEL_INFO, LEVEL_WARN };
+void log_write(enum level level, const char *text);    // -> level
+#define WARN(text) log_write(LEVEL_WARN, text)    // -> src/log.c#log_write
+-- src/log.c --
+#include "log.h"
+#include <stdio.h>
+
+static int written;
+static const char *label(enum level level) { return level == LEVEL_WARN ? "warn" : "info"; }    // -> level
+
+void log_write(enum level level, const char *text) {    // -> level
+    written++;
+    fprintf(stderr, "%s: %s\n", label(level), text);    // -> src/log.c#label
+}
+void log_reset(void) { written = 0; }
+-- src/item.c --
+#include "store/item.h"
+#include <stdlib.h>
+#include <string.h>
+
+Item *item_new(const char *name, Kind kind) {    // -> Item, Kind
+    Item *item = calloc(1, sizeof(Item));    // -> Item
+    strncpy(item->name, name, NAME_SIZE - 1);    // -> NAME_SIZE
+    item->kind = kind;
+    item->size = (Size){ .width = 1, .height = TWICE(1) };    // -> Size, TWICE
+    return item;
+}
+void item_free(Item *item) {    // -> Item
+    if (item) item_free(item->next);    // -> src/item.c#item_free
+    free(item);
+}
+int item_area(const Item *item) { return size_area(item->size); }    // -> Item, size_area
+-- src/store.c --
+#include "store/store.h"
+#include "log.h"
+#include <stdlib.h>
+#include <string.h>
+
+struct store {
+    Item *head;    // -> Item
+    int count;
+    Visitor on_add;    // -> Visitor
+};
+const Size store_limit = { 10, 10 };    // -> Size
+
+static Item *last(const Store *store);    // -> Item, Store
+static int check(const Store *store) { return store != NULL && store->count > 0; }    // -> Store
+static void remove(Store *store) { item_free(store->head); }    // -> Store, src/item.c#item_free
+
+Store *store_new(Visitor on_add) {    // -> Store, Visitor
+    struct store *store = calloc(1, sizeof *store);    // -> store
+    store->on_add = on_add;
+    return store;
+}
+void store_free(Store *store) {    // -> Store
+    if (check(store)) remove(store);    // -> remove, src/store.c#check
+    free(store);
+}
+void store_add(Store *store, Item *item) {    // -> Item, Store
+    Item *tail = last(store);    // -> Item, last
+    if (tail) tail->next = item; else store->head = item;
+    store->count++;
+    if (store->on_add) store->on_add(item, NULL);
+    if (item_area(item) > size_area(store_limit)) WARN("too large");    // -> WARN, size_area, src/item.c#item_area
+}
+static Item *last(const Store *store) {    // -> Item, Store
+    Item *item = store->head;    // -> Item
+    while (item && item->next) item = item->next;
+    return item;
+}
+Item *store_find(const Store *store, const char *name) {    // -> Item, Store
+    for (Item *item = store->head; item; item = item->next)    // -> Item
+        if (strcmp(item->name, name) == 0) return item;
+    return NULL;
+}
+void store_each(const Store *store, Visitor visit, void *data) {    // -> Store, Visitor
+    for (Item *item = store->head; item; item = item->next) visit(item, data);    // -> Item
+}
+static void sum(const Item *item, void *data) {    // -> Item
+    struct store_stats *stats = data;    // -> include/store/store.h#store_stats
+    stats->total.width += item->size.width;
+}
+struct store_stats store_stats(const Store *store) {    // -> Store, include/store/store.h#store_stats
+    struct store_stats stats = { store->count };    // -> include/store/store.h#store_stats
+    store_each(store, sum, &stats);    // -> src/store.c#store_each, sum
+    return stats;
+}
+-- src/main.c --
+#include "store/store.h"
+#include "log.h"
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#define COUNT(list) (sizeof(list) / sizeof((list)[0]))
+
+typedef struct {
+    const char *name;
+    int (*run)(Store *store, const char *argument);    // -> Store
+} Command;
+
+static const char *label(const Item *item) { return item->kind == KIND_TOOL ? "tool" : "food"; }    // -> Item
+static void visit(const Item *item, void *data) { puts(label(item)); }    // -> Item, src/main.c#label
+static void quiet(const Item *item, void *data) {}    // -> Item
+static Visitor pick(int loud) { return loud ? visit : quiet; }    // -> Visitor, quiet, visit
+
+static int add(Store *store, const char *argument) {    // -> Store
+    store_add(store, item_new(argument, KIND_FOOD));    // -> src/item.c#item_new, src/store.c#store_add
+    return 0;
+}
+static int list(Store *store, const char *argument) {    // -> Store
+    Visitor print = pick(argument == NULL);    // -> Visitor, pick
+    store_each(store, print, NULL);    // -> src/store.c#store_each
+    print = quiet;    // -> quiet
+    print(store_find(store, "saw"), NULL);    // -> src/store.c#store_find
+    return store_stats(store).count;    // -> src/store.c#store_stats
+}
+static const Command commands[] = {    // -> Command
+    { "add", add },    // -> add
+    { .name = "list", .run = &list },    // -> list
+};
+
+static int run(Store *store, const char *name, const char *argument) {    // -> Store
+    for (size_t i = 0; i < COUNT(commands); i++) {    // -> COUNT
+        const Command *command = &commands[i];    // -> Command
+        if (strcmp(command->name, name) == 0) return command->run(store, argument);
+    }
+    return -1;
+}
+static int by_name(const void *left, const void *right) {
+    return strcmp(((const Item *)left)->name, ((const Item *)right)->name);    // -> Item
+}
+
+int main(void) {
+    Store *store = store_new(visit);    // -> Store, src/store.c#store_new, visit
+    Item items[2] = { { .name = "saw" }, { .name = "axe" } };    // -> Item
+    qsort(items, COUNT(items), sizeof(Item), by_name);    // -> COUNT, Item, by_name
+    int code = run(store, "add", items[0].name);    // -> run
+    code += run(store, "list", NULL);    // -> run
+    int add = TWICE(code);    // -> TWICE
+    if (add > 2) log_write(LEVEL_INFO, "done");    // -> src/log.c#log_write
+    log_reset();    // -> log_reset
+    remove("store.lock");
+    store_free(store);    // -> src/store.c#store_free
+    return add;
+}
+-- tests/store_test.c --
+#include <store/store.h>
+#include <assert.h>
+
+static int seen;
+static void check(const Item *item, void *data) { seen++; }    // -> Item
+
+int main(void) {
+    Store *store = store_new(check);    // -> Store, src/store.c#store_new, tests/store_test.c#check
+    store_add(store, item_new("nail", KIND_TOOL));    // -> src/item.c#item_new, src/store.c#store_add
+    assert(item_area(store_find(store, "nail")) == 2);    // -> src/item.c#item_area, src/store.c#store_find
+    return seen == 1 ? 0 : 1;
+}
