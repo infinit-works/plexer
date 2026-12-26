@@ -121,9 +121,10 @@ test("c: only a definition that a file includes, or the one behind a declaration
 
 test("c++: a type that a header only declares is certain for code that includes its definition", async () => {
     const files = {
-        "renderer.h": "#include <memory>\nclass Shader;\nnamespace gl { class Buffer; }\nclass Renderer {\npublic:\n  void draw();\n  void hold(Shader* other) { shader_ = other; }\n  Shader* get() { return shader_; }\n  Shader* shader_;\n  std::unique_ptr<gl::Buffer> buffer_;\n};\n",
-        "shader.h": "class Shader { public: void bind(); };\nnamespace gl { class Buffer { public: void fill(); }; }\n",
-        "renderer.cpp": "#include \"renderer.h\"\n#include \"shader.h\"\nvoid Renderer::draw() { shader_->bind(); buffer_->fill(); }\nvoid twice(Renderer& one) { one.get()->bind(); }\n",
+        "renderer.h": "#include <memory>\nclass Shader;\nclass Pen;\nnamespace gl { class Buffer; struct Page { Pen* pen; }; }\nclass Renderer {\npublic:\n  void draw();\n  void hold(Shader* other) { shader_ = other; }\n  Shader* get() { return shader_; }\n  Shader* shader_;\n  std::unique_ptr<gl::Buffer> buffer_;\n};\n",
+        "shader.h": "class Shader { public: void bind(); };\nnamespace gl { class Buffer { public: void fill(); }; class Pen { public: void draw(); }; }\n",
+        "pen.h": "class Pen { public: void draw(); };\n",
+        "renderer.cpp": "#include \"renderer.h\"\n#include \"shader.h\"\nvoid Renderer::draw() { shader_->bind(); buffer_->fill(); }\nvoid twice(Renderer& one) { one.get()->bind(); }\nvoid either(gl::Page& page) { page.pen->draw(); }\n",
         "blind.cpp": "#include \"renderer.h\"\nvoid blind(Renderer& one) { one.get()->bind(); }\n",
     };
     const root = project(files);
@@ -132,6 +133,7 @@ test("c++: a type that a header only declares is certain for code that includes 
     const from = (source) => edges.filter((e) => /^(?:calls|references)$/.test(e.relation) && e.source === source && e.target.startsWith("shader.h")).map((e) => `${e.target.split("#")[1]} ${e.confidence}`).sort();
     assert.deepEqual(from("renderer.cpp#Renderer.draw"), ["Buffer.fill extracted", "Shader.bind extracted"]);
     assert.deepEqual(from("renderer.cpp#twice"), ["Shader.bind extracted"]);
+    assert.deepEqual(from("renderer.cpp#either"), ["Pen.draw inferred"]);
     assert.deepEqual(from("blind.cpp#blind"), ["Shader.bind inferred"]);
     assert.deepEqual(from("renderer.h#Renderer.hold"), ["Shader inferred"]);
 });

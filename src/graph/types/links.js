@@ -293,11 +293,9 @@ class Repository {
     /** The same for a bare name. The names of the C library are single words, or start like their header: `pthread_create`. */
     unseenName(file, name, isType, spaces) {
         if (!isType) return isCompoundIdentifierName(name) && !this.includesOf(file).outside.has(name.split("_")[0]) ? this.unseen(file, this.named(name).filter((node) => node.kind === "function")) : null;
-        for (const space of spaces) {
-            const found = this.unseen(file, this.byFullName.get(space ? `${space}.${name}` : name)?.filter(isClass));
-            if (found) return found;
-        }
-        return null;
+        const known = spaces.map((space) => this.byFullName.get(space ? `${space}.${name}` : name)?.filter(isClass)).filter((nodes) => nodes?.length);
+        const found = known.map((nodes) => this.unseen(file, nodes)).find(Boolean);
+        return found ? { ...found, isGuess: known.length > 1 } : null; // Each namespace around the code can have one.
     }
 
     /** Whether a file sees the names of another without an import. */
