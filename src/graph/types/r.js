@@ -35,7 +35,7 @@ const values = (list) => list.map(({ value }) => value);
 /** The name of the called function, without its package. */
 export function calledName(call) {
     const called = call?.type === "call" ? field(call, "function") : null;
-    return called?.type === "namespace_operator" ? field(called, "rhs").text : called?.type === "identifier" ? called.text : null;
+    return called?.type === "namespace_operator" ? field(called, "rhs")?.text : called?.type === "identifier" ? called.text : null;
 }
 
 export const argumentsOf = (call) => named(field(call, "arguments")).filter((node) => node.type === "argument").map((node) => ({ name: field(node, "name")?.text, value: field(node, "value") }));
@@ -89,7 +89,7 @@ export const splitsOf = (name) => [...name.matchAll(/(?<=.)\.(?=.)/g)].map(({ in
 
 /** The collection whose elements a function gets when it is passed to `lapply` or `map`. */
 function mappedBy(fn) {
-    const call = callAround(fn), name = calledName(call), given = call ? values(allArguments(call)) : [];
+    const call = callAround(fn), name = calledName(call), given = name ? values(allArguments(call)) : [];
     return MAPS_LIST.test(name) ? given[0] : MAPS_FUNCTION.test(name) ? given[1] : null;
 }
 
@@ -268,7 +268,7 @@ export const r = {
     terms: {
         ...Object.fromEntries(["string", "float", "integer", "complex", "true", "false", "unary_operator"].map((type) => [type, literal])),
         extract_operator: (node, t) => (isNew(node) ? t.of(field(node, "lhs")) : t.get(t.of(field(node, "lhs")), textOf(field(node, "rhs")) ?? field(node, "rhs")?.text)),
-        namespace_operator: (node, t) => t.get(t.package(field(node, "lhs").text), field(node, "rhs").text),
+        namespace_operator: (node, t) => t.get(t.package(field(node, "lhs").text), field(node, "rhs")?.text),
         call: valueOfCall,
         subset: (node, t) => t.of(field(node, "function")),
         subset2(node, t) {
@@ -291,7 +291,7 @@ export const r = {
 function valueOfCall(node, t) {
     const called = field(node, "function"), name = calledName(node), args = argumentsOf(node), given = values(allArguments(node));
     if (called.type === "return") return t.of(args[0]?.value);
-    if (called.type === "extract_operator" && field(called, "rhs").text === "clone") return t.of(field(called, "lhs"));
+    if (called.type === "extract_operator" && field(called, "rhs")?.text === "clone") return t.of(field(called, "lhs"));
     if (isClass(node)) return t.definition(node);
     if (name === "new") return instanceOf(textOf(argument(node, "Class", 0)), t);
     if (name === "structure") return instanceOf(textOf(strings(argument(node, "class"))[0]), t) ?? t.of(given[0]);
