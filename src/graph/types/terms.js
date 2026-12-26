@@ -50,6 +50,16 @@ export const NO_CALL = -1;
 /** The name for what a file exports as a whole. An `export default` is only one of its exports. */
 export const WHOLE = "module.exports";
 
+/** Where the plain numbers of a term start, such as the count of a call. All numbers before them are other terms. */
+const PLAIN = { def: 1, name: 1, self: 1, super: 1, literal: 1, call: 2, at: 2, parameter: 2, shaped: 2, first: 2, new: 2, guess: 2, object: 2 };
+
+/** A copy of a term with something else in place of each other term in it, and of each text that is a name. */
+export function mapTerm([op, ...parts], ofTerm, ofText = (text) => text) {
+    const map = (part) => (typeof part === "number" ? ofTerm(part) : typeof part === "string" ? ofText(part) : Array.isArray(part) ? part.map(map)
+        : part && typeof part === "object" ? Object.entries(part).map(([key, one]) => [ofText(key), key === "least" ? one : map(one)]) : part);
+    return [op, ...parts.map((part, i) => (typeof part === "number" && i + 1 >= PLAIN[op] ? part : map(part)))];
+}
+
 export class Terms {
     constructor() {
         this.list = [];

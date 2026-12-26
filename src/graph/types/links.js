@@ -8,7 +8,7 @@ import { Subtypes } from "./subtypes.js";
 import { WHOLE } from "./terms.js";
 import { TYPE_LANGUAGES } from "./languages.js";
 import { resolveImportTargetForFile } from "../resolve/imports.js";
-import { isCompoundIdentifierName } from "../../util/id.js";
+import { ensureMapSet, isCompoundIdentifierName } from "../../util/id.js";
 import { isTestPath, pushMap } from "../../util/paths.js";
 
 /** A Vue, Svelte or Astro file is itself the thing that others use. */
@@ -680,9 +680,9 @@ export class Linker {
         const repository = this.repository = new Repository(records, resolution, options), evaluator = this.evaluator = new Evaluator(repository);
         repository.readImplementations(evaluator);
         this.subtypes = evaluator.subtypes = new Subtypes(repository, evaluator);
-        /** The calls on values that nothing is known about, and the names of members that values of outside types have. */
+        /** The calls on values that nothing is known about, and by file the names of members that values of outside types have. */
         this.unknown = [];
-        this.outsideNames = new Set();
+        this.outsideNames = new Map();
     }
 
     /** The uses in a file, each with the values that it can mean. */
@@ -735,18 +735,23 @@ export class Linker {
             // A method that no class of the repository above this one has can still be one of a subclass.
             if (evaluator.isOpen(receiver) && (!value || reachesOverrides(receiver))) {
                 for (const { id } of subtypes.overrides({ node: { name }, receiver }, [], count, path)) emit(source, id, "calls", "interface_dispatch", isType, line);
-            } else if (value) { if (receiver?.isOutside && receiver.name && !receiver.isPassedOn && !receiver.from) this.outsideNames.add(name); }
+            } else if (value) { if (receiver?.isOutside && receiver.name && !receiver.isPassedOn && !receiver.from) ensureMapSet(this.outsideNames, path).add(name); }
             else if (op === "get") this.unknown.push({ ...use, name });
         }
     }
 }
 
-/** Links all uses. `guess(name, file, source)` can say what a member of an unknown value likely is. */
-export function linkUses(records, resolution, options, { emit, guess }) {
+/**
+ * Links the uses of all files, or of `files`. `guess(name, file, source)` can say what a member of an unknown value likely is, unless values from
+ * outside have one with this name, as those in `outsideNames`. Returns these names by file.
+ */
+export function linkUses(records, resolution, options, { emit, guess, files, outsideNames = new Set() }) {
     const linker = new Linker(records, resolution, options);
-    for (const { file } of records) for (const use of linker.usesIn(file)) for (const value of use.values) linker.link(value, use, emit);
+    for (const { file } of records) if (!files || files.has(file)) for (const use of linker.usesIn(file)) for (const value of use.values) linker.link(value, use, emit);
+    const known = new Set([...outsideNames, ...[...linker.outsideNames.values()].flatMap((names) => [...names])]);
     for (const { name, ...use } of linker.unknown) {
-        const node = linker.outsideNames.has(name) ? null : guess(name, use.path, use.source);
+        const node = known.has(name) ? null : guess(name, use.path, use.source);
         if (node) linker.link({ node, isInferred: true }, use, emit);
     }
+    return Object.fromEntries([...linker.outsideNames].map(([file, names]) => [file, [...names]]));
 }

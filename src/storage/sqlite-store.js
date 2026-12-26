@@ -700,52 +700,37 @@ export function writeGraphToSqlite(store, graph) {
 
 const NON_CODE_KINDS_SQL = "'doc', 'manifest', 'workflow', 'web', 'asset', 'config', 'other'";
 
-export function queryCodeAssetEdgesFromSqlite(store) {
-    if (!store) return [];
-    return runTargetedEdgeQuery(
-        store,
-        `SELECT ${EDGE_COLS_SQL} FROM graph_edges WHERE relation IN ('asset_link', 'manifest_link') AND source NOT IN (SELECT id FROM graph_nodes WHERE kind IN (${NON_CODE_KINDS_SQL}))`,
-        [],
-    );
+const placeholders = (values) => values.map(() => "?").join(", ");
+
+function insertInto(store, nodes, edges) {
+    const batch = createBatchInserter(store, REPLACE_NODES_PREFIX, 12, 256);
+    for (const node of nodes) pushNodeCols(batch.push, node);
+    batch.flush();
+    writeGraphEdgesBatch(store, REPLACE_EDGES_PREFIX, edges, 256);
 }
 
-export function replaceArtifactsInSqlite(store, artifactNodes, artifactEdges) {
-    const prevArtRows = prepareStmt(store, `SELECT id FROM graph_nodes WHERE kind IN (${NON_CODE_KINDS_SQL})`).all();
-    const nodesList = Array.isArray(artifactNodes) ? artifactNodes : [];
-    const edgesList = Array.isArray(artifactEdges) ? artifactEdges : [];
-    const nextArtIds = new Set(nodesList.map((n) => n.id));
-    const removedArtIds = prevArtRows.map((r) => r.id).filter((id) => !nextArtIds.has(id));
-    store.db.exec(`
-        DELETE FROM graph_edges WHERE relation IN ('workflow_link', 'mount_link');
-        DELETE FROM graph_edges WHERE relation IN ('doc_link', 'manifest_link', 'asset_link') AND source IN (SELECT id FROM graph_nodes WHERE kind IN (${NON_CODE_KINDS_SQL}));
-        DELETE FROM graph_edges WHERE relation = 'schema_link' AND (
-            meta_json LIKE '%"refKind":"%'
-            OR source IN (SELECT id FROM graph_nodes WHERE kind IN (${NON_CODE_KINDS_SQL}))
-        );
-        DELETE FROM graph_edges WHERE relation IN ('asset_link', 'doc_link') AND (
-            meta_json LIKE '%"refKind":"code_io"%' OR meta_json LIKE '%"refKind":"code_dir_io"%'
-            OR meta_json LIKE '%"refKind":"code_path_join"%'
-            OR meta_json LIKE '%"refKind":"rust_include"%' OR meta_json LIKE '%"refKind":"go_embed"%'
-            OR meta_json LIKE '%"refKind":"dynamic_loader"%' OR meta_json LIKE '%"refKind":"dynamic_loader_recursive"%'
-            OR meta_json LIKE '%"refKind":"doc_comment%'
-        );
-        DELETE FROM graph_nodes WHERE kind IN (${NON_CODE_KINDS_SQL});
-    `);
-    if (removedArtIds.length > 0) {
-        const delTgt = prepareStmt(store, "DELETE FROM graph_edges WHERE relation IN ('asset_link', 'manifest_link', 'doc_link', 'mount_link', 'schema_link') AND target = ?");
-        for (const id of removedArtIds) delTgt.run(id);
-    }
-    if (nodesList.length > 0) {
-        const nodeBatch = createBatchInserter(store, REPLACE_NODES_PREFIX, 12, Math.min(256, nodesList.length));
-        for (const n of nodesList) pushNodeCols(nodeBatch.push, n, "asset");
-        nodeBatch.flush();
-    }
-    writeGraphEdgesBatch(store, REPLACE_EDGES_PREFIX, edgesList, 256);
-    const curVersion = Number(getSqliteMeta(store, "graph_version") ?? 0);
-    setSqliteMetaMany(store, {
-        ...(curVersion > 0 ? { graph_version: String(curVersion + 1) } : {}),
-    });
-    notifySqliteMutation(store.outDir);
+/** Stores the meta data of the graph with its new size, after a change of a part of it. Returns the new version and the counts. */
+function commitUpdate(store) {
+    const counts = readGraphCountsFromSqlite(store), { nodeCount, edgeCount } = counts;
+    return { ...counts, version: commitGraphMetaVersion(store, { ...readGraphMetaFromSqlite(store), nodeCount, edgeCount }) };
+}
+
+/** Replaces the definitions of the files `paths`, and all links with these relations that start in one of `files`. */
+export function replaceCodeInSqlite(store, { paths, files, relations, nodes, edges }) {
+    const removeNodes = prepareStmt(store, "DELETE FROM graph_nodes WHERE path = ?");
+    const removeEdges = prepareStmt(store, `DELETE FROM graph_edges WHERE (source = ? OR (source >= ? || '#' AND source < ? || '$')) AND relation IN (${placeholders(relations)})`);
+    for (const path of paths) removeNodes.run(path);
+    for (const path of files) removeEdges.run(path, path, path, ...relations);
+    insertInto(store, nodes, edges);
+    return commitUpdate(store);
+}
+
+/** Replaces everything that is not code, and all links but those with the relations `kept`. */
+export function replaceDocsInSqlite(store, { kept, nodes, edges }) {
+    prepareStmt(store, `DELETE FROM graph_edges WHERE relation NOT IN (${placeholders(kept)})`).run(...kept);
+    store.db.exec(`DELETE FROM graph_nodes WHERE kind IN (${NON_CODE_KINDS_SQL})`);
+    insertInto(store, nodes, edges);
+    return commitUpdate(store);
 }
 
 export function flushWiringJsonIfDirty(outDir) {

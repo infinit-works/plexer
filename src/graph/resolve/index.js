@@ -6,7 +6,7 @@ import { buildImportedFilesClosure, C_EXT, isLuauModeEdge, packageOf } from "./i
 const LUA_EXT = /\.luau?$/;
 /** The languages that find a file by the end of its path. */
 const SUFFIX_EXT = /\.(?!(?:[cm]?[jt]sx?|pyi?|r|vue|svelte|astro|go|rs|luau)$)\w+(?:\+\+)?$/i;
-const SCHEMA_NODE_EXT_RE = /\.(?:proto|graphql|gql|sql)$/i;
+export const SCHEMA_NODE_EXT_RE = /\.(?:proto|graphql|gql|sql)$/i;
 const FIXTURE_PATH_RE = /(?:^|\/)(?:__fixtures__|fixtures|testdata|__testdata__|__mocks__)\//i;
 const BENCH_PATH_RE = /(?:^|\/)(?:bench|benchmarks)\//i;
 const SQL_TYPE_SUFFIXES = ["repository", "repo", "store", "dao", "model", "entity", "table"];

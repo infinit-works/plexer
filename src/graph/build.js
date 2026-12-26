@@ -12,7 +12,7 @@ import { lap } from "../util/lap.js";
 import { compareUtf16, isDependencyPath, pathUnderPrefix, relPosix } from "../util/paths.js";
 import { acquireLockIn, patchStats, readJson, releaseLockIn, resolveGitExcludePath } from "../util/state.js";
 import { readWalkConfig } from "./walk-config.js";
-import { readExtraction, readKnownFiles, writeExtraction, writeResolveOptions } from "./extract-cache.js";
+import { readExtraction, readKnownFiles, readResolveOptions, writeExtraction, writeResolveOptions } from "./extract-cache.js";
 import { extractSourceFiles, luauMode } from "./extract-files.js";
 import { languageLabelOf } from "./languages.js";
 import {
@@ -22,10 +22,11 @@ import {
 export { collectResolverConfigPaths, isResolverConfigFilename };
 import { resolveGitDirs, seedGraph } from "./seed.js";
 import { filterByOnlyDirs, listSourceStats } from "./source-files.js";
-import { resolveEdges } from "./resolve.js";
+import { linkCode } from "./resolve.js";
 import { isTsOrJsConfigName, readPackageConfigs, readTsConfigs } from "./resolve/configs.js";
 import { edgeOrder, writeGraphStreaming } from "../storage/wiring-io.js";
 import { extractAndResolveArtifactLinks, readArtifactFilesBundle } from "./artifact-links.js";
+import { CODE_RELATIONS, findUpdate } from "./update.js";
 import { buildSearchIndex } from "../ask/build-index.js";
 import { collectMarkdownDocFiles } from "../ask/docs-md.js";
 import { hasGitRepo, syncGitHistoryIndex } from "../storage/git-history.js";
@@ -35,9 +36,9 @@ import { discoverScopes } from "./scope-discovery.js";
 import {
     checkpointSqliteStore, cleanupLegacyCacheFiles, computeNormalizedShingles,
     createAstShinglesBatchWriter, deleteAstShinglesOfFiles, getSqliteMeta,
-    openSqliteStore, queryCodeAssetEdgesFromSqlite,
+    openSqliteStore,
     readGraphCountsFromSqlite, readGraphEdgesFromSqlite, readGraphMetaFromSqlite, readGraphNodesFromSqlite,
-    replaceArtifactsInSqlite, setSqliteMetaMany, sqliteHasGraph, withSqliteTransaction, writeGraphToSqlite,
+    replaceCodeInSqlite, replaceDocsInSqlite, setSqliteMetaMany, sqliteHasGraph, withSqliteTransaction, writeGraphToSqlite,
 } from "../storage/sqlite-store.js";
 import { prepareWorktreeDeltaIndex } from "../storage/worktree.js";
 
@@ -61,6 +62,8 @@ function applyMinSubstanceGuard(scopes, nodes) {
     if (kept.length === 0) return [{ prefix: "", label: "", markers: [] }];
     return kept.length === 1 && kept[0].prefix === "" ? [{ prefix: "", label: "", markers: kept[0].markers }] : kept;
 }
+
+const isSameScopes = (one, other) => one.length === other.length && one.every(({ prefix }, i) => prefix === other[i].prefix);
 
 // ── Manifest / Resolver Config Readers ───────────────────────────────────────
 
@@ -458,7 +461,7 @@ function saveBuildFingerprint(ctx, entries, { configBundle = ctx.configBundle, c
 
 function tryWriteSearchIndex(ctx, graph, opts) {
     try {
-        buildSearchIndex(ctx.outDir, graph, { root: ctx.root, docsDigest: ctx.docsBundle.docsDigest, markdownDocs: ctx.docsBundle.markdownDocs, ...opts });
+        buildSearchIndex(ctx.outDir, graph, { root: ctx.root, ...ctx.docsBundle, ...opts });
     } catch (err) {
         // The rollback restored the previous word index, which no longer matches the graph. The next build rewrites it.
         try { setSqliteMetaMany(ctx.sqliteStore, { docs_hash: "", search_ready: "0" }); } catch { /* ignore */ }
@@ -562,7 +565,15 @@ function scanShingleTargets(root, targets, emit) {
     }
 }
 
-// ── Fast Paths: Unchanged & Artifact-Only Refresh ────────────────────────────
+/** Replaces the shingles of the files `paths`, or of all files. */
+function replaceShingles({ root, sqliteStore }, codeNodes, paths) {
+    if (paths) deleteAstShinglesOfFiles(sqliteStore, paths);
+    const writer = createAstShinglesBatchWriter(sqliteStore, { clearAll: !paths }), targets = groupShingleTargetsByPath(codeNodes, paths && new Set(paths));
+    scanShingleTargets(root, targets, (rel, node, start, end, tokenCount, hashes) => writer.push(rel, node.id, node.kind, start, end, tokenCount, hashes));
+    writer.flush();
+}
+
+// ── Nothing Changed ──────────────────────────────────────────────────────────
 
 function runUnchangedSqliteBuild(ctx) {
     const { prior, sqliteStore, dbMeta, exportWiring, outDir, docsDirty, statUpdates, configHash, extensions } = ctx;
@@ -592,41 +603,6 @@ function runUnchangedSqliteBuild(ctx) {
         return { nodes: prior.nodes, edges: null, ...counts, graph: prior, graphPath: wiringPath(outDir) };
     }
     return { nodes: prior.nodes, edges: prior.edges, graph: prior, graphPath: wiringPath(outDir) };
-}
-
-function runArtifactOnlyRefreshBuild(ctx) {
-    const { prior, sqliteStore, dbMeta, exportWiring, outDir, root, docsDirty, statUpdates, artifactBundle } = ctx;
-    const codeNodes = prior.nodes.filter((n) => !isArtifactNode(n));
-    const art = extractAndResolveArtifactLinks(root, codeNodes, {
-        artifactFiles: artifactBundle.files, repoFileSet: artifactBundle.repoFileSet,
-        repoDirSet: artifactBundle.repoDirSet, adapters: artifactBundle.adapters,
-        existingEdges: queryCodeAssetEdgesFromSqlite(sqliteStore), outDir,
-    });
-    const nodes = art.nodes.length > 0 ? [...codeNodes, ...art.nodes].sort((a, b) => compareUtf16(a.id, b.id)) : codeNodes;
-    let counts = null, nextGraphVersion = dbMeta.graphVersion, nextMeta = { ...prior.meta, nodeCount: nodes.length };
-    withSqliteTransaction(sqliteStore, () => {
-        replaceArtifactsInSqlite(sqliteStore, art.nodes, art.edges);
-        counts = readGraphCountsFromSqlite(sqliteStore);
-        nextMeta = { ...prior.meta, nodeCount: counts.nodeCount, edgeCount: counts.edgeCount };
-        nextGraphVersion = Number(getSqliteMeta(sqliteStore, "graph_version") ?? 0) + 1;
-        setSqliteMetaMany(sqliteStore, {
-            graph_meta_json: JSON.stringify(nextMeta), graph_version: String(nextGraphVersion),
-            artifacts_hash: artifactBundle.artifactsDigest, wiring_dirty: "1", graph_hash: "",
-            git_head: ctx.gitHead ?? "",
-        });
-        if (docsDirty) tryWriteSearchIndex(ctx, { meta: nextMeta, nodes, edges: [] }, { dirtyPaths: [], deletedPaths: [] });
-    });
-    if (statUpdates.length) writeExtraction(sqliteStore, { statUpdates });
-    const edges = (exportWiring || !ctx.graphOnly) ? (readGraphEdgesFromSqlite(sqliteStore) ?? []) : null;
-    const graph = { meta: nextMeta, nodes, edges: edges ?? [] };
-    finalizeBuildPostCommit(ctx, {
-        graph, checkpoint: true, nextGraphVersion, nodes,
-        fpEntries: withStatUpdates(readFingerprint(outDir), statUpdates),
-    });
-    return {
-        nodes, edges, nodeCount: counts?.nodeCount ?? nodes.length, edgeCount: counts?.edgeCount ?? (edges?.length ?? 0),
-        byKind: counts?.byKind ?? null, byRelation: counts?.byRelation ?? null, graph, graphPath: wiringPath(outDir),
-    };
 }
 
 function stampDependencyNodes(nodes, manifestMounts) {
@@ -668,10 +644,7 @@ function persistToSqlite(ctx, graph, codeNodes, entries, finalConfigHash) {
         for (const path of Object.keys(entries)) delete entries[path];
         nextGraphVersion = writeGraphToSqlite(sqliteStore, graph);
         if (ctx.graphOnly && !ctx.exportWiring) edges.length = 0;
-        if (isIncremental) deleteAstShinglesOfFiles(sqliteStore, [...dirtyPaths, ...deletedPaths]);
-        const writer = createAstShinglesBatchWriter(sqliteStore, { clearAll: !isIncremental });
-        scanShingleTargets(ctx.root, groupShingleTargetsByPath(codeNodes, isIncremental ? dirtyPaths : null), (rel, n, start, end, tokenCount, hashes) => writer.push(rel, n.id, n.kind, start, end, tokenCount, hashes));
-        writer.flush();
+        replaceShingles(ctx, codeNodes, isIncremental ? [...dirtyPaths, ...deletedPaths] : null);
         tryExecSqlitePragma(sqliteStore.db, "PRAGMA shrink_memory;");
         const canUpdateWords = isIncremental && dbMeta.searchReady;
         tryWriteSearchIndex(ctx, graph, {
@@ -681,11 +654,70 @@ function persistToSqlite(ctx, graph, codeNodes, entries, finalConfigHash) {
         });
         setSqliteMetaMany(sqliteStore, {
             config_hash: finalConfigHash, artifacts_hash: artifactBundle.artifactsDigest, wiring_dirty: "1", graph_hash: "",
-            luau_key: ctx.luauKey, git_head: ctx.gitHead ?? "",
+            luau_key: ctx.luauKey, outside_names: JSON.stringify(ctx.outsideNames), git_head: ctx.gitHead ?? "",
         });
         writeResolveOptions(sqliteStore, ctx.resolveOptions);
     });
     return nextGraphVersion;
+}
+
+// ── Build From a Few Changed Files ───────────────────────────────────────────
+
+/** Links that a change of docs or settings can't change, because they are between definitions. */
+const BETWEEN_DEFINITIONS = ["calls", "references", "extends", "implements", "contains"];
+
+function commitPartOfGraph(ctx, write, { dirtyPaths, markdownDocs, docsDigest, artifactsDigest }) {
+    const { sqliteStore, statUpdates, extraction: { entries, nodes, words } } = ctx;
+    return withSqliteTransaction(sqliteStore, () => {
+        writeExtraction(sqliteStore, { entries, statUpdates });
+        const built = write(sqliteStore);
+        replaceShingles(ctx, nodes, dirtyPaths);
+        tryWriteSearchIndex(ctx, null, { words, dirtyPaths, dirtyNodes: nodes, markdownDocs, docsDigest });
+        setSqliteMetaMany(sqliteStore, { artifacts_hash: artifactsDigest, wiring_dirty: "1", graph_hash: "", git_head: ctx.gitHead ?? "" });
+        return built;
+    });
+}
+
+/** After an edit of files, with the same settings and docs. Null when it can matter to the whole project. */
+function runEditBuild(ctx) {
+    const { root, outDir, sqliteStore, extraction, clean, dirtyPaths, manifestMounts, dbMeta, statUpdates } = ctx, seen = readFingerprint(outDir);
+    if (!seen || !dbMeta.searchReady) return null;
+    stampDependencyNodes(extraction.nodes, manifestMounts);
+    const hasSameScopes = (nodes, { discoveredScopes, scopes }) => isSameScopes(applyMinSubstanceGuard(discoveredScopes, nodes), scopes);
+    const update = findUpdate({ root, store: sqliteStore, edited: new Map(Object.entries(extraction.entries)), clean, artifacts: Object.keys({ ...seen.docs, ...seen.artifacts }), hasSameScopes });
+    lap("link what the edit can affect");
+    if (!update) return null;
+    const { outsideNames, ...part } = update;
+    const built = commitPartOfGraph(ctx, (store) => {
+        setSqliteMetaMany(store, { outside_names: JSON.stringify(outsideNames) });
+        return replaceCodeInSqlite(store, { paths: dirtyPaths, relations: CODE_RELATIONS, ...part });
+    }, { dirtyPaths, docsDigest: dbMeta.docsHash, artifactsDigest: dbMeta.artifactsHash });
+    lap("write the changes");
+    const changed = [...Object.entries(extraction.entries).map(([rel, entry]) => ({ rel, ...entry })), ...statUpdates];
+    writeFingerprint(outDir, withStatUpdates(seen, changed), { ...seen, root, dirMtimes: ctx.preWalkDirMtimes });
+    priorNodesCache.delete(resolve(outDir));
+    const env = resolvedEnvCache.get(resolve(outDir));
+    if (env?.graphVersion === dbMeta.graphVersion) env.graphVersion = built.version;
+    return { ...built, edges: null, graphPath: wiringPath(outDir) };
+}
+
+/** After a change of settings or docs that does not matter to how imports are found. */
+function runDocsBuild(ctx) {
+    const { root, outDir, sqliteStore, prior, docsBundle, artifactBundle, exportWiring } = ctx;
+    const { codeNodes, rawEdges, mentions, fpEntries } = gatherExtraction(ctx);
+    const { edges: codeEdges } = linkCode(codeNodes, rawEdges.filter(({ types }) => !types), { ...readResolveOptions(sqliteStore, root), repoFileSet: artifactBundle.repoFileSet });
+    const art = linkArtifacts(ctx, codeNodes, codeEdges, mentions), edges = dedupeAndSortEdges(codeEdges, art.edges).filter(({ relation }) => !BETWEEN_DEFINITIONS.includes(relation));
+    const built = commitPartOfGraph(ctx, (store) => replaceDocsInSqlite(store, { kept: BETWEEN_DEFINITIONS, nodes: art.nodes, edges }), { dirtyPaths: [], ...docsBundle, ...artifactBundle });
+    const nodes = [...codeNodes, ...art.nodes].sort((a, b) => compareUtf16(a.id, b.id));
+    const graph = { meta: { ...prior.meta, nodeCount: built.nodeCount, edgeCount: built.edgeCount }, nodes, edges: exportWiring || !ctx.graphOnly ? readGraphEdgesFromSqlite(sqliteStore) : null };
+    finalizeBuildPostCommit(ctx, { graph, checkpoint: true, nextGraphVersion: built.version, nodes, fpEntries: withStatUpdates({ files: fpEntries }, ctx.statUpdates) });
+    return { ...built, nodes, edges: graph.edges, graph, graphPath: wiringPath(outDir) };
+}
+
+// ── Build Everything ─────────────────────────────────────────────────────────
+
+function linkArtifacts({ root, artifactBundle: { files, repoFileSet, repoDirSet, adapters }, outDir }, codeNodes, codeEdges, mentions) {
+    return extractAndResolveArtifactLinks(root, codeNodes, { artifactFiles: files, repoFileSet, repoDirSet, adapters, existingEdges: codeEdges, mentions, outDir });
 }
 
 function runResolutionBuild(ctx) {
@@ -695,23 +727,21 @@ function runResolutionBuild(ctx) {
     lap("read facts of unchanged files");
     stampDependencyNodes(codeNodes, manifestMounts);
     const finalScopes = applyMinSubstanceGuard(discoveredScopes, codeNodes);
-    const sameScopes = finalScopes.length === ctx.scopes.length && finalScopes.every((s, i) => s.prefix === ctx.scopes[i].prefix);
+    const sameScopes = isSameScopes(finalScopes, ctx.scopes);
     const finalBundle = sameScopes ? configBundle : readResolverConfigBundle(root, walked, finalScopes, outDir, configBundle);
     const finalConfigHash = sameScopes ? ctx.configHash : resolverConfigHash(root, walked, finalScopes, goModules, { bundle: finalBundle, outDir });
     if (finalBundle?.configContents instanceof Map) finalBundle.configContents = new Map();
 
     ctx.resolveOptions = {
-        goModules, root, scopes: finalScopes, tsConfigs, packageConfigs, configFiles: finalBundle.configFiles,
+        goModules, root, scopes: finalScopes, discoveredScopes, tsConfigs, packageConfigs, configFiles: finalBundle.configFiles,
         dependencyPrefixes: manifestMounts?.dependencyPrefixes, ...ecoManifests,
     };
-    const codeEdges = resolveEdges(codeNodes, rawEdges, { ...ctx.resolveOptions, repoFileSet: artifactBundle?.repoFileSet, adapters: artifactBundle?.adapters }).sort(edgeOrder);
+    const { edges: codeEdges, outsideNames } = linkCode(codeNodes, rawEdges, { ...ctx.resolveOptions, repoFileSet: artifactBundle?.repoFileSet, adapters: artifactBundle?.adapters });
+    codeEdges.sort(edgeOrder);
+    ctx.outsideNames = outsideNames;
     lap("link code");
 
-    const art = extractAndResolveArtifactLinks(root, codeNodes, {
-        artifactFiles: artifactBundle.files, repoFileSet: artifactBundle.repoFileSet,
-        repoDirSet: artifactBundle.repoDirSet, adapters: artifactBundle.adapters,
-        existingEdges: codeEdges, mentions, outDir,
-    });
+    const art = linkArtifacts(ctx, codeNodes, codeEdges, mentions);
     lap("link docs, settings and routes");
     const nodes = art.nodes.length > 0 ? [...codeNodes, ...art.nodes].sort((a, b) => compareUtf16(a.id, b.id)) : codeNodes;
     const edges = art.edges.length > 0 ? dedupeAndSortEdges(codeEdges, art.edges) : codeEdges;
@@ -858,10 +888,14 @@ function createWalkController(root, walkCfg, onlyDirs, opts) {
     return { ensureWalked, getWalked: () => walked, leftOut };
 }
 
-function selectAndRunBuildPath(buildCtx, isCodeUnchanged, artifactsDirty) {
-    if (isCodeUnchanged && !artifactsDirty) return runUnchangedSqliteBuild(buildCtx);
-    if (isCodeUnchanged && artifactsDirty) return runArtifactOnlyRefreshBuild(buildCtx);
-    return runResolutionBuild(buildCtx);
+function runBuildWithSettings(ctx, readEnv) {
+    const { isIncremental, outDir, sqliteStore, dbMeta, dirtyPaths, deletedPaths } = ctx;
+    const prior = isIncremental ? loadPriorGraphSummary(outDir, sqliteStore, dbMeta) : null, env = readEnv(prior);
+    lap("read settings and docs");
+    const full = { ...ctx, ...env, prior, walked: env.walked ?? ctx.walked, docsDirty: dbMeta.docsHash !== env.docsBundle.docsDigest };
+    const isCodeUnchanged = prior && !dirtyPaths.size && !deletedPaths.length && dbMeta.searchReady && prior.meta?.config_hash === env.configHash;
+    if (!isCodeUnchanged) return runResolutionBuild(full);
+    return dbMeta.artifactsHash === env.artifactBundle.artifactsDigest ? runUnchangedSqliteBuild(full) : runDocsBuild(full);
 }
 
 export async function buildGraph(dir, opts = {}) {
@@ -910,20 +944,16 @@ export async function buildGraph(dir, opts = {}) {
         const { errors, clean, statUpdates } = extraction, paths = new Set(files.map(({ rel }) => rel));
         errors.push(...walker.leftOut.map(([abs, message]) => `${relPosix(root, abs)}: ${message}`));
         const dirtyPaths = new Set(Object.keys(extraction.entries)), deletedPaths = [...known?.keys() ?? []].filter((path) => !paths.has(path));
-        const prior = isIncremental ? loadPriorGraphSummary(outDir, sqliteStore, dbMeta) : null;
         const sortedLanguages = [...new Set(files.map(({ rel }) => languageLabelOf(rel)).filter(Boolean))].sort(compareUtf16);
-        const env = resolveBuildEnvInputs(root, outDir, opts, prior, dbMeta, extraction, walker.ensureWalked, pre);
-        lap("read settings and docs");
-        const artifactsDirty = dbMeta.artifactsHash !== env.artifactBundle.artifactsDigest;
-        const isCodeUnchanged = isIncremental && dirtyPaths.size === 0 && deletedPaths.length === 0 && dbMeta.searchReady && prior !== null && prior.meta?.config_hash === env.configHash;
-        const buildCtx = {
-            root, outDir, gitHead: readGitHeadSha(root), walked: env.walked ?? walker.getWalked(), ensureWalked: walker.ensureWalked,
-            files, ...env, preWalkDirMtimes, extraction, clean, statUpdates, luauKey, sortedLanguages, prior, sqliteStore, dbMeta,
-            isIncremental, docsDirty: dbMeta.docsHash !== env.docsBundle.docsDigest, artifactsDirty, dirtyPaths, deletedPaths,
-            graphOnly: Boolean(opts.graphOnly), exportWiring: Boolean(opts.exportWiring),
+        const ctx = {
+            root, outDir, gitHead: readGitHeadSha(root), ensureWalked: walker.ensureWalked, files, preWalkDirMtimes, extraction, clean, statUpdates, luauKey, sortedLanguages,
+            sqliteStore, dbMeta, isIncremental, dirtyPaths, deletedPaths, graphOnly: Boolean(opts.graphOnly), exportWiring: Boolean(opts.exportWiring),
             manifestMounts: walkCfg.manifestMounts, onlyDirs, extensions: opts.extensions, errors,
         };
-        const built = selectAndRunBuildPath(buildCtx, isCodeUnchanged, artifactsDirty);
+        const isEditOnly = isIncremental && dirtyPaths.size > 0 && !deletedPaths.length && opts.graphOnly && !opts.exportWiring
+            && opts.configsUnchanged && opts.docsUnchanged && opts.artifactsUnchanged && opts.noFileAddRemove;
+        const readEnv = (prior) => resolveBuildEnvInputs(root, outDir, opts, prior, dbMeta, extraction, walker.ensureWalked, pre);
+        const built = (isEditOnly && runEditBuild(ctx)) || runBuildWithSettings({ ...ctx, walked: walker.getWalked() }, readEnv);
         const { cardsWritten, byKind, byRelation } = await finalizeGraphBuildOutput(root, outDir, opts, built, sortedLanguages);
         lap("finish");
         return {

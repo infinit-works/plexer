@@ -233,13 +233,20 @@ function resolveNonLuauRawEdge(e, resIdx, emit, opts) {
     else if (e.relation === "calls") resolveCallEdge(e, resIdx, emit, opts, line);
 }
 
-export function resolveEdges(nodes, rawEdges, opts = {}) {
+/**
+ * The links of the code. With `files`, only those of some files, which are not Luau, and `outsideNames` has the names that the others found. It
+ * returns such names by file: those of members that values from outside the repository have.
+ */
+export function linkCode(nodes, rawEdges, opts = {}, { files, outsideNames } = {}) {
     const resIdx = buildResolutionIndex(nodes, rawEdges, opts), { hasLua } = resIdx;
     const edges = new Edges(), emit = edges.add.bind(edges);
-    if (hasLua) resolveLuauEdges(nodes, rawEdges, emit, opts);
-    for (const e of rawEdges) if (!hasLua || !isLuauModeEdge(e, resIdx.byId)) resolveNonLuauRawEdge(e, resIdx, emit, opts);
+    if (hasLua && !files) resolveLuauEdges(nodes, rawEdges, emit, opts);
+    for (const e of rawEdges) if ((!files || files.has(e.file)) && (!hasLua || !isLuauModeEdge(e, resIdx.byId))) resolveNonLuauRawEdge(e, resIdx, emit, opts);
     const uses = rawEdges.filter((e) => e.types).sort((a, b) => compareUtf16(a.file, b.file)); // An update gets the edited files first.
-    if (uses.length) linkUses(uses, resIdx, opts, { emit, guess: (name, file, source) => resolveUniqueUntypedMember(name, file, source, resIdx) });
-    emitUnambiguousSchemaLinks(nodes, resIdx.schemaNodes, emit);
-    return edges.finish();
+    const guess = (name, file, source) => resolveUniqueUntypedMember(name, file, source, resIdx);
+    const found = uses.length ? linkUses(uses, resIdx, opts, { emit, guess, files, outsideNames }) : {};
+    if (!files) emitUnambiguousSchemaLinks(nodes, resIdx.schemaNodes, emit);
+    return { edges: edges.finish(), outsideNames: found };
 }
+
+export const resolveEdges = (nodes, rawEdges, opts) => linkCode(nodes, rawEdges, opts).edges;

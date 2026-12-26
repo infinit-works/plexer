@@ -1,14 +1,17 @@
 /**
- * An index that is updated after an edit equals one that is built from nothing: the same definitions, links, lines and confidence.
+ * An index that is updated after an edit equals one that is built from nothing: the same definitions, links, lines, confidence, words to
+ * search for, and pieces of code to compare.
  * For more edits than `npm test` makes: `ROUNDS=500 SEED=7 node --test test/graph/updates.test.js`
  */
 import { after, test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { buildGraph } from "../../src/graph/build.js";
-import { closeSqliteStores, readGraphFromSqlite } from "../../src/storage/sqlite-store.js";
+import { ensureFreshGraph } from "../../src/graph/refresh.js";
+import { readPairs, readSearchDocs } from "../../src/ask/search-index.js";
+import { closeSqliteStores, getSqliteMeta, openSqliteStore, queryAstShingles, readGraphFromSqlite } from "../../src/storage/sqlite-store.js";
 import { readFixture } from "../helpers/fixture.js";
 import { damaged, randomNumbers, readProjects } from "../helpers/uses.js";
 
@@ -53,16 +56,32 @@ const EDITS = {
 
 function write(root, change) {
     for (const [path, text] of Object.entries(change)) {
-        if (text === null) { rmSync(join(root, path), { force: true }); continue; }
+        if (text === null) {
+            rmSync(join(root, path), { force: true });
+            for (let dir = dirname(join(root, path)); dir !== root && existsSync(dir) && !readdirSync(dir).length; dir = dirname(dir)) rmdirSync(dir);
+            continue;
+        }
         mkdirSync(dirname(join(root, path)), { recursive: true });
         writeFileSync(join(root, path), text);
     }
 }
 
-async function index(root) {
-    await buildGraph(root, { graphOnly: true });
-    const { nodes, edges } = readGraphFromSqlite(join(root, "plexer")).graph;
-    return [...nodes, ...edges].map((row) => JSON.stringify(row)).sort();
+/** Settings of an index that depend on the project alone. */
+const SETTINGS = ["docs_hash", "artifacts_hash", "config_hash", "luau_key", "resolve_options"];
+
+/** All that an index says about a project, as one text for each fact. */
+async function index(root, update = buildGraph) {
+    await update(root, { graphOnly: true });
+    const outDir = join(root, "plexer"), { nodes, edges, meta } = readGraphFromSqlite(outDir).graph, store = openSqliteStore(outDir, { create: false });
+    const { nodeIds, lengths } = readSearchDocs(store), texts = store.db.prepare("SELECT path, content_hash FROM files").all();
+    const words = store.db.prepare("SELECT term FROM search_terms").all().flatMap(({ term }) => {
+        const pairs = readPairs(store, term, nodeIds);
+        return pairs.flatMap((id, i) => (i % 2 ? [] : { term, id: nodeIds.get(id), weight: pairs[i + 1] }));
+    });
+    const outside = Object.entries(JSON.parse(getSqliteMeta(store, "outside_names"))).map(([path, names]) => ({ path, names: names.sort() }));
+    const counts = { nodes: meta.nodeCount, edges: meta.edgeCount, scopes: meta.scopes, languages: meta.languages };
+    const facts = [...nodes, ...edges, ...queryAstShingles(store), ...[...nodeIds].map(([id, name]) => ({ name, length: lengths.get(id) })), ...texts, ...words, ...outside, counts];
+    return [...facts, ...SETTINGS.map((key) => ({ [key]: getSqliteMeta(store, key) }))].map((fact) => JSON.stringify(fact)).sort();
 }
 
 const linkedFiles = { name: "links to docs and settings", files: new Map(Object.entries(readFixture("linked-files"))) };
@@ -81,7 +100,7 @@ for (const [i, { name, files: original }] of [...readProjects(), linkedFiles].en
             files = new Map([...new Map([...files, ...Object.entries(change)])].filter(([, text]) => text !== null));
             const fresh = mkdtempSync(join(parent, "new-"));
             write(fresh, Object.fromEntries(files));
-            const updated = await index(root), built = await index(fresh);
+            const updated = await index(root, ensureFreshGraph), built = await index(fresh);
             closeSqliteStores();
             rmSync(fresh, { recursive: true, force: true });
             const has = new Set(updated), wants = new Set(built);
