@@ -45,11 +45,13 @@
  *                    A call names all of them, or its arguments tell them.
  *   infersExactly    whether a type parameter takes exactly the type of the argument, and so fits better than a parent of that type
  *   takesNull        (type) → whether a value of the type can be null without `?`. By default, none can.
+ *   hasExactTypes    whether an argument of another type is an error, so that a call never means a function that asks for one
  *   hasVirtual       whether subclasses can only replace the methods that `declare.virtual` names
  *   replaces         (node) → what a method can stand for: that of a parent "class", an "interface", or "nothing" but itself. With
  *                    "interface only", a value of the class does not have it.
  *   extension        the kind of definitions that add members to the type in their `alias`
- *   outsideMembers   name → (value) → what a member with this name of an outside value gives, or null
+ *   outsideMembers   name → (value) → what a member with this name of an outside value gives, or null. That can have a function
+ *                    `byArgument`, for a call whose first argument decides.
  *   hasNamedConstructors   whether a constructor has the name of its class, and so is no member
  *   hasExactArity    whether functions with another number of arguments are other functions, so that a call never means them
  *   implicitSelf     whether a bare name can be a member of the enclosing class, or (name) → whether also of the classes around that
@@ -187,7 +189,7 @@ class Declare {
         if (this.collector.language.hasNamedArguments) (scope.paramNames ??= []).push(name?.text ?? null);
         if (label) (scope.labels ??= []).push(label);
         if (!isOptional && !isRest) scope.required = (scope.required ?? 0) + 1;
-        if (isRest) scope.hasRest = true;
+        if (isRest) Object.assign(scope, { hasRest: true, rest: scope.params.length - 1 });
     }
 
     /** A new value for a variable. Its declared type stays, and a closure changes the variable of the outer function. */
@@ -452,8 +454,17 @@ class Collector extends Terms {
         const binding = this.lookup(name, scope, position, { isCall: Boolean(call), isNarrowed }), value = this.meaning(name, binding, scope, isType, Boolean(call));
         if (!this.language.implicitSelf) return value;
         const count = call?.type ? this.language.argumentsOf?.(call).length : !call && this.language.readsNoFunctions ? NO_CALL : undefined;
-        return this.first([...this.implicit(name, scope, binding, position, isType), value], { count, isType });
+        return this.first([...this.implicit(name, scope, binding, position, isType), value, this.outer(name, binding, position, call)], { count, isType });
     }
+
+    /** What the call of a local variable means if its value can't be called, where functions have names of their own. */
+    outer(name, binding, position, call) {
+        if (!call || !this.language.callMember || !this.isLocal(binding)) return null;
+        const { scope } = binding, own = this.implicit(name, scope, { scope: scope.parent }, position), outside = this.named(name, scope.parent, position, false, call);
+        return this.first([...own, outside], { count: this.language.argumentsOf(call).length });
+    }
+
+    isLocal(binding) { return Boolean(binding) && binding.suffix === undefined && binding.scope.kind !== "module" && !binding.isAlias; }
 
     meaning(name, binding, scope, isType, isCall) {
         // In Rust, a module and an imported function can have the same name.
@@ -588,7 +599,7 @@ class Collector extends Terms {
         for (const scope of known.filter((s) => s.kind === "function")) {
             set(scope.suffix, "type", this.result(scope));
             if (scope.params.length) set(scope.suffix, "params", this.params(scope));
-            if (scope.hasRest || (scope.required ?? 0) < scope.params.length) set(scope.suffix, "arity", [scope.required ?? 0, scope.hasRest ? null : scope.params.length]);
+            if (scope.hasRest || (scope.required ?? 0) < scope.params.length) set(scope.suffix, "arity", [scope.required ?? 0, ...(scope.hasRest ? [null, scope.rest] : [scope.params.length])]);
             if (scope.labels?.some((label) => label !== "_")) set(scope.suffix, "labels", scope.labels);
             set(scope.suffix, "home", scope.home?.(this));
             set(scope.suffix, "takesReceiver", scope.takesReceiver || null);
@@ -678,9 +689,10 @@ class Collector extends Terms {
             const isSend = this.language.sends?.[node.type] && !value, isMember = isSend ? Boolean(this.accessOf(node).of) : node !== name;
             if (!isMember && !value) {
                 const binding = this.lookup(name.text, node.scope, node.startIndex, { isCall: Boolean(this.callOf(node)), isNarrowed: false });
-                if (binding && binding.suffix === undefined && binding.scope.kind !== "module" && !binding.isAlias) {
-                    const { callMember } = this.language, call = callMember && this.callOf(node), term = call && this.get(this.of(node), callMember);
-                    if (term != null) add(source, name.startPosition.row + 1, this.callFlags(call), term);
+                if (this.isLocal(binding)) {
+                    const call = this.language.callMember && this.callOf(node), count = call && this.language.argumentsOf(call).length;
+                    const term = call && this.first([this.instance(this.bound(binding)), this.outer(name.text, binding, node.startIndex, call)], { count });
+                    if (term != null) add(source, name.startPosition.row + 1, this.callFlags(call, count), this.calledWith(term, call));
                     continue;
                 }
             }

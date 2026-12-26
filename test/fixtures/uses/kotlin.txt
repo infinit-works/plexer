@@ -463,3 +463,211 @@ class Pipe {
     }
 }
 fun drain(pipe: Pipe) = pipe.source.buffer().again()  // -> Buffered.again, Pipe, Pipe.source, Source.buffer
+-- src/app/Overloads.kt --
+package app
+
+interface Sink {
+    fun put(text: String): Sink  // -> Sink
+    fun put(text: String, from: Int): Sink  // -> Sink
+    fun flush(isLast: Boolean = false, times: Int)
+}
+open class Memory : Sink {  // -> Sink
+    override fun put(text: String): Memory = this  // -> Memory
+    override fun put(text: String, from: Int): Memory = this  // -> Memory
+    override fun flush(isLast: Boolean, times: Int) {}
+    fun flush() {}
+}
+class Counted : Memory() { override fun flush(last: Boolean, count: Int) {} }  // -> Memory
+fun fill(memory: Memory, counted: Counted) {  // -> Counted, Memory
+    memory.put("x")  // -> Memory.put
+    memory.put("y", 1)  // -> Memory.put~2
+    val sink: Sink = counted  // -> Sink
+    sink.flush(times = 2)  // -> Counted.flush, Memory.flush, Sink.flush
+    counted.flush(times = 2)  // -> Counted.flush
+    counted.flush()  // -> Memory.flush~2
+}
+-- src/app/Choice.kt --
+package app
+
+open class Text(val size: Int) : Comparable<Text> {
+    override fun compareTo(other: Text) = size - other.size  // -> Text, Text.size
+}
+class Line(size: Int) : Text(size)  // -> Text
+class Page {
+    fun put(text: Text) {}  // -> Text
+    fun put(text: String) {}
+    fun put(bytes: ByteArray, from: Int = 0) {}
+    fun put(lines: List<Line>) {}  // -> Line
+    fun mark(at: Int) {}
+    fun mark(at: Long) {}
+    fun mark(at: Int, name: String) {}
+    fun mark(at: Int, text: Text) {}  // -> Text
+    fun cut(from: Text) {}  // -> Text
+}
+infix fun Int.join(other: Long): Long = toLong() join other  // -> Long.join
+infix fun Long.join(other: Long): Long = other
+fun least(a: Long, b: Int): Long = least(b, a)  // -> least~2
+fun least(a: Int, b: Long): Long = b
+fun Page.cut(from: String) {}  // -> Page
+fun Page.cut(from: Int, to: Int) {}  // -> Page
+class Cell : java.io.Serializable
+fun row(line: Line) {}  // -> Line
+fun row(at: Byte) {}
+fun row(cell: Cell) {}  // -> Cell
+fun choose(page: Page, text: Text, line: Line, bytes: ByteArray, long: Long) {  // -> Line, Page, Text
+    page.put(text)  // -> Page.put
+    page.put(line)  // -> Page.put
+    page.put("x")  // -> Page.put~2
+    page.put(bytes)  // -> Page.put~3
+    page.put(listOf(line))  // -> Page.put~4
+    page.put("x".repeat(2))  // -> Page.put~2
+    page.put(unknown())  // -> Page.put, Page.put~2, Page.put~3, Page.put~4
+    page.mark(1)  // -> Page.mark
+    page.mark(long)  // -> Page.mark~2
+    page.mark(name = "x", at = 1)  // -> Page.mark~3
+    page.mark(1, text = text)  // -> Page.mark~4
+    page.cut(text)  // -> Page.cut
+    page.cut("x")  // -> Page.cut~2
+    page.cut(1, 2)  // -> Page.cut~3
+    1 join long  // -> Int.join
+    least(long, 1)  // -> least
+    least(long, long)
+    if (text is Line) page.put(text)  // -> Line, Page.put
+    if (unknown(text is Line)) row(text)  // -> Line, row
+    row(1)  // -> row~2
+}
+fun Int.odd() = this % 2 == 1
+fun Byte.hex() = "x"
+infix fun Byte.mask(other: Int) = toInt() and other
+infix fun Int.and(other: Long) = toLong() and other
+class Bits(val data: ByteArray) : Comparable<Bits> {
+    operator fun get(at: Int) = data[at]  // -> Bits.data
+    override fun compareTo(other: Bits) = data.size  // -> Bits, Bits.data
+    fun low(at: Int) = this[at] mask 0xff  // -> Bits.get, Byte.mask
+}
+fun pick(vararg bytes: Byte) {}
+fun pick(first: Text, vararg rest: Text, done: () -> Unit) {}  // -> Text
+fun pick(buffer: java.nio.ByteBuffer) {}
+fun pick(bytes: ByteArray, from: Int, to: Int) {}
+fun varied(bytes: ByteArray, byte: Byte, text: Text, line: Line) {  // -> Line, Text
+    pick(*bytes)  // -> pick
+    pick(1, byte)  // -> pick
+    pick(1, 2, 3)  // -> pick
+    pick(text, line, text) { }  // -> pick~2
+}
+fun outsideTypes(text: String, bytes: ByteArray, long: Long, int: Int) {
+    text.length.odd()  // -> Int.odd
+    long.toInt().odd()  // -> Int.odd
+    val sum = text.length + 1
+    sum.odd()  // -> Int.odd
+    val longSum = 1 + long
+    longSum.odd()
+    bytes[0].hex()  // -> Byte.hex
+    for (one in bytes) one.hex()  // -> Byte.hex
+    bytes.forEach { it.hex() }  // -> Byte.hex
+    maxOf(int, 2).odd()  // -> Int.odd
+    least(1, long).odd()  // -> least~2
+    int and 3
+    int and int
+    int and long  // -> Int.and
+}
+fun lists(texts: List<Text>, other: Text) {  // -> Text
+    texts.toMutableList().size
+    texts.filter { it.size > 1 }.size  // -> Text.size
+    texts.reversed()[0].size  // -> Text.size
+}
+open class Reader { open fun read(text: Text) {}; open fun read(text: String) {} }  // -> Text
+class Loud : Reader() { override fun read(text: Text) {}; override fun read(text: String) {} }  // -> Reader, Text
+fun read(reader: Reader) = reader.read("x")  // -> Loud.read~2, Reader, Reader.read~2
+-- src/app/Names.kt --
+package app
+
+class Meter {
+    private var ticks = 0L
+    fun ticks() = Tick()  // -> Tick
+    val step = 2
+    fun step(size: Int) = Tick()  // -> Tick
+    val listener: (Int) -> Unit = {}
+    fun run(ticks: Long, action: () -> Tick) {  // -> Tick
+        ticks().show()  // -> Meter.ticks~2, Tick.show
+        step(1).show()  // -> Meter.step~2, Tick.show
+        val step = step(step)  // -> Meter.step, Meter.step~2
+        step(3).show()  // -> Meter.step~2, Tick.show
+        action().show()  // -> Tick.show
+        listener(1)  // -> Meter.listener
+    }
+}
+class Tick { fun show() {} }
+fun read(meter: Meter, name: String) = meter.ticks().show()  // -> Meter, Meter.ticks~2, Tick.show
+fun Meter.shown(ticks: Long) = ticks().show()  // -> Meter, Meter.ticks~2, Tick.show
+fun name() = Tick()  // -> Tick
+fun named(name: String) = name().show()  // -> Tick.show, src/app/Names.kt#name
+-- src/app/Generic.kt --
+package app
+
+class Handle {
+    fun size() = 1
+    fun next() = Handle()  // -> Handle
+}
+fun <T, R> T.useIt(block: (T) -> R): R = block(this)
+fun <T, R> pass(value: T, block: (T) -> R): R = block(value)
+fun <T> visit(all: List<T>, block: (T) -> Unit) {}
+class Holder<T>(val value: T) {
+    fun <R> map(f: (T) -> R): Holder<R> = Holder(f(value))  // -> Holder, Holder.value
+    fun open(f: T.() -> Unit) {}
+}
+fun generic(handle: Handle, all: List<Handle>, holder: Holder<Handle>) {  // -> Handle, Holder
+    handle.useIt { it.size() }  // -> Handle.size, T.useIt
+    handle.useIt { one -> one.next() }.size()  // -> Handle.next, Handle.size, T.useIt
+    pass(handle) { it.next() }.size()  // -> Handle.next, Handle.size, pass
+    pass(block = { one -> one.size() }, value = handle)  // -> Handle.size, pass
+    visit(all) { it.size() }  // -> Handle.size, visit
+    holder.map { it.next() }.map { it.size() }  // -> Handle.next, Handle.size, Holder.map
+    holder.open { size() }  // -> Handle.size, Holder.open
+    val made = Holder(handle)  // -> Holder
+    made.map { it.size() }  // -> Handle.size, Holder.map
+}
+-- src/app/Contracts.kt --
+package app
+
+import java.util.concurrent.locks.ReentrantLock
+import kotlin.concurrent.withLock
+
+open class Figure
+class Round : Figure() {  // -> Figure
+    val radius = 1
+}
+fun required(figure: Figure): Int {  // -> Figure
+    require(figure is Round && figure.radius > 0) { "not round" }  // -> Round, Round.radius
+    return figure.radius  // -> Round.radius
+}
+fun checked(figure: Figure): Int {  // -> Figure
+    check(figure is Round)  // -> Round
+    return figure.radius  // -> Round.radius
+}
+fun cast(figure: Figure): Int {  // -> Figure
+    figure as Round  // -> Round
+    return figure.radius  // -> Round.radius
+}
+fun repeated(start: Figure) {  // -> Figure
+    var figure = start
+    while (figure is Round) {  // -> Round
+        figure.radius  // -> Round.radius
+    }
+}
+fun optional(figure: Figure) {  // -> Figure
+    if (figure is Round || check(figure is Round) == Unit) {}  // -> Round
+    figure.radius
+}
+class Waiter(private val lock: ReentrantLock) {
+    fun outside() = lock.withLock { 1 }  // -> Waiter.lock
+}
+-- src/app/Locks.kt --
+package app
+
+import java.util.concurrent.locks.ReentrantLock
+
+fun <T> ReentrantLock.withLock(action: () -> T): T = action()
+class Keeper(private val lock: ReentrantLock) {
+    fun inside() = lock.withLock { 1 }  // -> Keeper.lock, ReentrantLock.withLock
+}

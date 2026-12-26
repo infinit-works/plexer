@@ -320,22 +320,28 @@ class Repository {
     }
 
     /**
-     * A function that a file sees as a member of a value, for its own type or else the nearest parent. Null means unknown:
-     * there are some for outside types, and the value can be of one of these.
+     * A function that a file sees as a member of a value, for its own type or else the nearest parent. A value of an unknown
+     * outside type likely has the type that the only one is for. When there are several, the result can still be known. Null means unknown.
      */
     added(evaluator, file, value, name) {
         const imported = file.imports.get(name), starred = (file.stars ?? []).map((star) => file.terms[star][1]);
-        const isSeen = ({ node, home }) => {
-            if (node.path === file.path) return true;
-            const isInScope = home === file.namespace || starred.includes(home) || imported?.specifier === `${home}.${node.name}`;
-            return isInScope && !evaluator.facts(node).isPrivate && reachable(file.path, node.path);
+        const all = this.additionsNamed(imported?.name ?? name), isImported = ({ node, home }) => imported?.specifier === `${home}.${node.name}`;
+        const isFromOutside = imported && !all.some(isImported);
+        const isSeen = (one) => {
+            if (one.node.path === file.path) return true;
+            const isInScope = isImported(one) || (!isFromOutside && (one.home === file.namespace || starred.includes(one.home)));
+            return isInScope && !evaluator.facts(one.node).isPrivate && reachable(file.path, one.node.path);
         };
-        const seen = this.additionsNamed(imported?.name ?? name).filter(isSeen).map(({ node }) => node);
+        const seen = all.filter(isSeen).map(({ node }) => node);
         if (!seen.length) return undefined;
         const types = evaluator.lineage(value), { outsideTypes } = file.language, distances = new Map(seen.map((node) => [node, evaluator.distance(types, node)]));
         const least = Math.min(...distances.values()), nearest = seen.filter((node) => distances.get(node) === least);
         if (least < Infinity) return evaluator.extending(value, this.closest(file, nearest), nearest);
-        return types.some((type) => type.isOutside && !Object.hasOwn(outsideTypes, type.name ?? "")) && seen.some((node) => evaluator.extendedType(node)?.isOutside) ? null : undefined;
+        if (!types.some((type) => type.isOutside && !Object.hasOwn(outsideTypes, type.name ?? ""))) return undefined;
+        const possible = seen.filter((node) => evaluator.extendedType(node)?.isOutside), node = this.closest(file, possible);
+        if (node && new Set(possible.map((one) => evaluator.extendedType(one).name)).size === 1) return { node, others: possible, isInferred: true };
+        const results = possible.map((one) => evaluator.result({ node: one })), [first] = results;
+        return first?.node && results.every((one) => one?.node === first.node) ? { isOutside: true, result: first } : null;
     }
 
     /** Reads the parents that types get outside their own file, before anything asks for the members of a type. */
@@ -617,7 +623,8 @@ export function linkUses(records, resolution, options, { emit, guess }) {
             const source = suffix ? `${path}#${suffix}` : path, parents = new Set();
             for (let i = 0; i < uses.length; i += 3) {
                 const [line, flags, term] = uses.slice(i, i + 3), value = evaluator.valueOf(file, term);
-                for (const one of value?.anyOf ?? [(flags & USE.CALL && value?.called?.()) || value]) link(one, { path, source, flags, line, parents, file, term });
+                const args = flags >> ARGUMENTS_SHIFT, called = evaluator.each(value, (one) => (flags & USE.CALL && one?.called?.(one, args ? args - 1 : undefined)) || one);
+                for (const one of called?.anyOf ?? [called]) link(one, { path, source, flags, line, parents, file, term });
             }
         }
     }
