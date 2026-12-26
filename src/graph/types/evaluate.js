@@ -70,6 +70,7 @@ export class Evaluator {
         this.wholes = new Map();
         this.homes = new Map();
         this.outsides = new Map();
+        this.others = new Map();
     }
 
     /** The value of a use, or null when it is unknown or too deep to follow. */
@@ -728,10 +729,12 @@ export class Evaluator {
 
     /** The other definitions of the same function: a declaration in C, or in Kotlin the `expect` of an `actual` and what a method overrides. */
     twins(node) {
-        const declaration = this.declarations.get(node), names = this.facts(node)?.names, owner = names && this.index.container(node);
-        if (declaration) return [declaration];
+        const declaration = this.declarations.get(node), known = declaration ? [declaration] : this.others.get(node);
+        if (known) return known;
+        const names = this.facts(node)?.names, owner = names && this.index.container(node);
         const twins = names ? this.index.parts(node).filter((one) => one !== node && String(this.facts(one)?.names) === String(names)) : [];
         if (owner) this.inherited({ node: owner, isInstance: true, skipsOwn: true }, (type) => { twins.push(...this.withParametersOf(node, this.membersOf(type, node.name))); });
+        this.others.set(node, twins);
         return twins;
     }
 
