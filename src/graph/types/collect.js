@@ -11,7 +11,7 @@
  *   sends       node type → the same for a node that also is the call. Without an object it calls the bare name.
  *   calls       node type → field of the called expression
  *   carriers    node type → field of the expression that is called when the node is, as in `Box[int](1)`
- *               A child without a field name goes by its position among the named children.
+ *               A child without a field name goes by its position among the named children, or by a function of the node.
  *   declare     node type → (node, declare) for nodes that introduce names, fields or parents
  *   terms       node type → (node, terms) for other expressions and types
  *   isType      (node) → whether everything below is a type annotation, which has no effect at run time
