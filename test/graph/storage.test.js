@@ -647,10 +647,9 @@ describe("storage, state, context caches, dirty cone, refresh, extractors and wo
         assert.equal(enclosingDef(defs, 45)?.id, "fn2");
         assert.equal(enclosingDef(defs, 59)?.id, "outer");
 
-        // 7. Elixir @ignore and Nix apply_expression dedup
-        const exExt = extractGeneric("lib/app.ex", "defmodule App do\n  def run(x) do\n    if x do\n      work(x)\n    end\n  end\nend\n");
-        assert.equal(exExt.rawEdges.some((e) => e.relation === "calls" && (e.name === "if" || e.name === "def")), false, "Elixir @ignore must suppress keyword false calls");
-        assert.equal(exExt.rawEdges.some((e) => e.relation === "calls" && e.name === "work"), true);
+        // 7. Elixir keywords and Nix apply_expression dedup
+        const exExt = extractGeneric("lib/app.ex", "defmodule App do\n  def run(x) do\n    if x do\n      work(x)\n    end\n  end\n  def work(x), do: x\nend\n");
+        assert.deepEqual(resolveEdges(exExt.nodes, exExt.rawEdges).filter((e) => e.relation === "calls").map((e) => e.target), ["lib/app.ex#App.work"], "Elixir keywords are no calls");
 
         const nixExt = extractGeneric("default.nix", "{ pkgs }: let res = helper a b; in res\n");
         const nixCalls = nixExt.rawEdges.filter((e) => e.relation === "calls" && e.name === "helper");

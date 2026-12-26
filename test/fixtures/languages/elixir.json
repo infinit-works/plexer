@@ -23,12 +23,12 @@
 
     { "relation": "imports", "source": { "path": "lib/app/runner.ex" }, "target": { "path": "lib/app/mem_store.ex" } },
     { "relation": "imports", "source": { "path": "lib/app/runner.ex" }, "target": { "path": "lib/app/store.ex" } },
-    { "relation": "references", "source": { "path": "lib/app/runner.ex", "name": "App.Runner", "kind": "module" }, "target": { "path": "lib/app/mem_store.ex", "name": "App.MemStore", "kind": "module" } },
-    { "relation": "references", "source": { "path": "lib/app/runner.ex", "name": "App.Runner", "kind": "module" }, "target": { "path": "lib/app/store.ex", "name": "App.Store", "kind": "module" } },
     { "relation": "calls", "source": { "path": "lib/app/runner.ex", "name": "run", "owner": "App.Runner" }, "target": { "path": "lib/app/mem_store.ex", "name": "with_tag", "owner": "App.MemStore" }, "callSiteLines": [7] },
     { "relation": "calls", "source": { "path": "lib/app/runner.ex", "name": "run", "owner": "App.Runner" }, "target": { "path": "lib/app/mem_store.ex", "name": "commit", "owner": "App.MemStore" }, "callSiteLines": [8] },
     { "relation": "calls", "source": { "path": "lib/app/runner.ex", "name": "run", "owner": "App.Runner" }, "target": { "path": "lib/app/store.ex", "name": "format_key", "owner": "App.Store" }, "callSiteLines": [9] },
-    { "relation": "calls", "source": { "path": "lib/app/runner.ex", "name": "run", "owner": "App.Runner" }, "target": { "path": "lib/app/mem_store.ex", "name": "put", "owner": "App.MemStore" }, "callSiteLines": [10] }
+    { "relation": "calls", "source": { "path": "lib/app/runner.ex", "name": "run", "owner": "App.Runner" }, "target": { "path": "lib/app/mem_store.ex", "name": "put", "owner": "App.MemStore" }, "callSiteLines": [10] },
+    { "relation": "references", "source": { "path": "lib/app/runner.ex", "name": "run", "owner": "App.Runner" }, "target": { "path": "lib/app/mem_store.ex", "name": "App.MemStore" } },
+    { "relation": "references", "source": { "path": "lib/app/runner.ex", "name": "run", "owner": "App.Runner" }, "target": { "path": "lib/app/store.ex", "name": "App.Store" } }
   ],
   "forbidden": [
     { "relation": "calls", "source": { "path": "lib/app/runner.ex", "name": "run", "owner": "App.Runner" }, "target": { "path": "lib/app/decoy.ex", "name": "put", "owner": "App.Decoy" }, "reason": "unrelated App.Decoy.put must not link" },

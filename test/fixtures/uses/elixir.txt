@@ -1,0 +1,375 @@
+-- mix.exs --
+defmodule App.MixProject do
+  use Mix.Project
+
+  def project, do: [app: :app, version: "0.1.0", deps: deps()]    # -> App.MixProject.deps
+  def application, do: [mod: {App.Application, []}]    # -> App.Application
+  defp deps, do: [{:ecto_sql, "~> 3.11"}]
+end
+-- lib/app/application.ex --
+defmodule App.Application do
+  use Application
+
+  @impl true
+  def start(_type, _args) do
+    children = [App.Repo, {App.Worker, []}]    # -> App.Repo, App.Worker
+    Supervisor.start_link([App.Cache | children], strategy: :one_for_one)    # -> App.Cache
+  end
+end
+-- lib/app/repo.ex --
+defmodule App.Repo do
+  use Ecto.Repo, otp_app: :app, adapter: Ecto.Adapters.Postgres
+end
+-- lib/app/user.ex --
+defmodule App.User do
+  defmodule Address do
+    defstruct [:city]
+    def new(city), do: %__MODULE__{city: city}    # -> Address.struct
+    def name(address), do: address.city
+  end
+
+  defstruct [:id, :name, :address, vip: false]
+  @type t :: %__MODULE__{}    # -> App.User.struct
+
+  defguard is_vip(user) when is_struct(user) and user.vip
+
+  def new(name), do: %__MODULE__{name: name}    # -> App.User.struct
+  def new(name, city), do: %{new(name) | address: Address.new(city)}    # -> Address, Address.new, App.User.new
+
+  def name(%{name: nil}), do: "?"
+  def name(%{name: name}), do: trim(name)    # -> App.User.trim
+
+  def city(%{address: %Address{} = address}), do: Address.name(address)    # -> Address, Address.name, Address.struct
+
+  defp trim(name), do: String.trim(name)
+end
+-- lib/app/priced.ex --
+defprotocol App.Priced do
+  def price(item)
+end
+
+defimpl App.Priced, for: App.Order do    # -> App.Priced
+  def price(order), do: App.Order.total(order)    # -> App.Order, App.Order.total
+end
+
+defimpl App.Priced, for: Integer do    # -> App.Priced
+  def price(cents), do: cents
+end
+-- lib/app/format.ex --
+defmodule App.Format do
+  def money(cents), do: money(cents, "EUR")    # -> App.Format.money~2
+  def money(cents, currency), do: "#{div(cents, 100)} #{currency}"
+  def names(users), do: Enum.map(users, &upcase/1)    # -> App.Format.upcase
+  def upcase(user), do: String.upcase(user.name)
+end
+-- lib/app/order.ex --
+defmodule App.Order do
+  alias App.{Priced, User}
+  import App.Format, only: [money: 1]
+  import App.User, only: [is_vip: 1]
+
+  defstruct items: [], user: nil
+  @type t :: %__MODULE__{user: User.t()}    # -> App.Order.struct, App.User
+
+  @spec new(User.t()) :: t()    # -> App.User
+  def new(%User{} = user), do: %__MODULE__{user: user}    # -> App.Order.struct, App.User, App.User.struct
+
+  def add(order, item), do: %{order | items: [item | order.items]}
+
+  def total(%__MODULE__{items: items, user: user}) do    # -> App.Order.struct
+    sum = items |> Enum.map(&Priced.price/1) |> Enum.sum()    # -> App.Priced, App.Priced.price, App.Priced.price~2, App.Priced.price~3
+    discount(user, sum)    # -> App.Order.discount, App.Order.discount~2
+  end
+  def total(order, rate), do: total(order) * rate    # -> App.Order.total
+
+  defp discount(user, sum) when is_vip(user), do: div(sum, 2)    # -> App.User.is_vip
+  defp discount(_user, sum), do: sum
+
+  def receipt(order) do
+    total = total(order)    # -> App.Order.total
+    "Total: #{money(total)}"    # -> App.Format.money
+  end
+end
+-- lib/app/store.ex --
+defmodule App.Store do
+  @callback decode(map) :: struct
+
+  defmacro __using__(opts) do
+    quote do
+      @behaviour App.Store    # -> App.Store
+      def all, do: App.Store.list(unquote(opts[:table]))    # -> App.Store, App.Store.list
+    end
+  end
+
+  def list(table), do: list(table, limit: 100)    # -> App.Store.list~2
+  def list(table, opts), do: table |> rows() |> Enum.take(opts[:limit])    # -> App.Store.rows
+  def save(record), do: {:ok, record}
+  defp rows(table), do: :ets.tab2list(table)
+end
+-- lib/app/users.ex --
+defmodule App.Users do
+  use App.Store, table: :users    # -> App.Store, App.Store.__using__
+  alias App.User
+
+  @impl App.Store    # -> App.Store
+  def decode(%{name: name}), do: User.new(name)    # -> App.User, App.User.new
+
+  def fetch(id) when is_integer(id), do: fetch(id, [])    # -> App.Users.fetch~3
+  def fetch(name), do: Enum.find(all(), &(User.name(&1) == name))    # -> App.Store.all, App.User, App.User.name, App.User.name~2
+  def fetch(id, _opts), do: all() |> Enum.at(id) |> check()    # -> App.Store.all, App.Users.check, App.Users.check~2
+
+  defp check(nil), do: {:error, :missing}
+  defp check(%User{} = user), do: {:ok, user}    # -> App.User, App.User.struct
+end
+-- lib/app/admin/user.ex --
+defmodule App.Admin.User do
+  use Ecto.Schema
+
+  schema "admins" do
+    field :name, :string
+  end
+
+  def name(admin), do: admin.name <> " (admin)"
+end
+-- lib/app/admin.ex --
+defmodule App.Admin do
+  import Ecto.Query
+  alias App.Admin.User
+  alias App.{Mailer, Repo}
+
+  def names(limit) do
+    query = from u in User, limit: ^limit    # -> App.Admin.User
+    query |> Repo.all() |> Enum.map(&User.name/1)    # -> App.Admin.User, App.Admin.User.name, App.Repo
+  end
+
+  def mail(%User{name: name}), do: Mailer.from(name)    # -> App.Admin.User, App.Mailer, App.Mailer.from
+end
+-- lib/app/mailer.ex --
+defmodule App.Mailer do
+  def from(name), do: "#{name}@example.com"
+end
+-- lib/app/logger.ex --
+defmodule App.Logger do
+  defmacro trace(message) do
+    quote do: App.Logger.info(unquote(message))    # -> App.Logger, App.Logger.info
+  end
+
+  def info(text), do: IO.puts("[app] " <> text)
+end
+-- lib/app/cache.ex --
+defmodule App.Cache do
+  use GenServer
+  alias App.User
+
+  def start_link(opts), do: GenServer.start_link(__MODULE__, opts, name: __MODULE__)
+  def get(key), do: GenServer.call(__MODULE__, {:get, key})
+  def put(key, value), do: GenServer.cast(__MODULE__, {:put, key, value})
+
+  @impl true
+  def init(opts), do: {:ok, load(opts)}    # -> App.Cache.load
+
+  @impl true
+  def handle_call({:get, key}, _from, state), do: {:reply, Map.get(state, key), state}
+
+  @impl true
+  def handle_cast({:put, key, %User{} = user}, state) do    # -> App.User, App.User.struct
+    {:noreply, Map.put(state, key, user)}
+  end
+  def handle_cast(_message, state), do: {:noreply, state}
+
+  defp load(opts), do: Map.new(opts)
+end
+-- lib/app/worker.ex --
+defmodule App.Worker do
+  use Task
+  alias App.{Cache, Format, Order, Users}
+  alias App.Store, as: DB
+  require App.Logger
+  require Logger
+
+  def start_link(_arg), do: Task.start_link(&run/0)    # -> App.Worker.run
+
+  def run do
+    Logger.info("start")
+    App.Logger.trace("start")    # -> App.Logger, App.Logger.trace
+    Enum.each(Users.all(), fn user -> Cache.put(user.id, user) end)    # -> App.Cache, App.Cache.put, App.Store.all, App.Users
+    order(1)    # -> App.Worker.order
+  end
+
+  def order(id) do
+    with {:ok, user} <- Users.fetch(id) do    # -> App.Users, App.Users.fetch, App.Users.fetch~2
+      user
+      |> Order.new()    # -> App.Order, App.Order.new
+      |> Order.add(500)    # -> App.Order, App.Order.add
+      |> DB.save()    # -> App.Store, App.Store.save
+    end
+  end
+
+  def report(orders) do
+    format = &Format.money/1    # -> App.Format, App.Format.money
+    for order <- orders, do: format.(Order.total(order))    # -> App.Order, App.Order.total
+    Enum.map(orders, &Order.total(&1, 2))    # -> App.Order, App.Order.total~2
+  end
+
+  def describe(item) do
+    case item do
+      %Order{user: user} -> App.User.city(user)    # -> App.Order, App.Order.struct, App.User, App.User.city
+      %App.User{} -> describe(item.name)    # -> App.User, App.User.struct, App.Worker.describe
+      other -> inspect(other)
+    end
+  end
+end
+-- test/order_test.exs --
+defmodule App.OrderTest do
+  use ExUnit.Case, async: true
+  alias App.{Order, User}
+  import App.Order, except: [new: 1]
+
+  setup do
+    {:ok, user: User.new("Ann", "Oslo")}    # -> App.User, App.User.new~2
+  end
+
+  test "adds up", %{user: user} do
+    order = Order.new(user) |> add(100)    # -> App.Order, App.Order.add, App.Order.new
+    assert total(order) == 100    # -> App.Order.total
+    assert Enum.count(order.items) == 1
+  end
+end
+-- lib/web.ex --
+defmodule Web do
+  def controller do
+    quote do
+      use Phoenix.Controller, namespace: Web    # -> Web
+      import Web.Helpers
+      alias Web.Routes, as: Paths
+      unquote(shared())    # -> Web.shared
+    end
+  end
+
+  defp shared do
+    quote do
+      import Web.Texts, only: [translate: 1]
+      def assign_user(conn), do: conn
+    end
+  end
+
+  defmacro __using__(which) when is_atom(which), do: apply(__MODULE__, which, [])
+end
+-- lib/web/helpers.ex --
+defmodule Web.Helpers do
+  def link(text), do: text
+  def link(text, opts), do: {text, opts}
+end
+defmodule Web.Texts do
+  def translate(text), do: text
+  def escape(text), do: text
+end
+defmodule Web.Routes do
+  def page_path(conn, action), do: {conn, action}
+end
+-- lib/web/page_controller.ex --
+defmodule Web.PageController do
+  use Web, :controller    # -> Web, Web.__using__, Web.controller
+  alias __MODULE__.Cache
+  @repo Application.compile_env(:web, :repo, Web.Repo)    # -> Web.Repo
+  @timeout 5
+
+  def index(conn, %{"module" => module}) do
+    link("home")    # -> Web.Helpers.link
+    link("home", 1, 2)
+    translate("home") |> link(to: Paths.page_path(conn, :index), method: :get)    # -> Web.Helpers.link~2, Web.Routes, Web.Routes.page_path, Web.Texts.translate
+    escape("home")
+    assign_user(conn)    # -> Web.assign_user
+    __MODULE__.assign_user(conn)    # -> Web.assign_user
+    @repo.all(@timeout)    # -> Web.Repo.all
+    module.all(1)
+    conn.private.all(1)
+    :mnesia.all(1)
+    repo = Web.Repo    # -> Web.Repo
+    repo.all(1)    # -> Web.Repo.all
+    Cache.start()    # -> Cache, Cache.start
+    link = 5
+    link(link)    # -> Web.Helpers.link
+  end
+
+  defp count(repo \\ Web.Repo), do: repo.all(1)    # -> Web.Repo, Web.Repo.all
+
+  defmodule Cache do
+    def start, do: spawn(__MODULE__, :run, [1])    # -> Cache.run
+    def run(count), do: count
+    def run(count, step), do: count + step
+  end
+end
+-- lib/web/repo.ex --
+defmodule Web.Repo do
+  use Ecto.Repo, otp_app: :web
+  def all(query, opts \\ []), do: {query, opts}
+  def store(record), do: insert(record)
+end
+-- lib/web/accounts.ex --
+defmodule Web.Accounts do
+  @behaviour App.Store    # -> App.Store
+
+  def list(opts \\ [])
+  def list(limit: limit), do: limit
+  def list(opts) when is_list(opts), do: Web.Repo.all(opts)    # -> Web.Repo, Web.Repo.all
+
+  defdelegate find(id), to: Web.Finder    # -> Web.Finder, Web.Finder.find
+  defdelegate fetch(id), to: Web.Finder, as: :find    # -> Web.Finder, Web.Finder.find
+
+  def refresh do
+    list()    # -> Web.Accounts.list, Web.Accounts.list~2, Web.Accounts.list~3
+    list(1, 2)
+    __MODULE__.save(1)
+    Task.async(Web.Finder, :find, [1, 2])    # -> Web.Finder, Web.Finder.find~2
+    raise Web.NotFound, "nothing"    # -> Web.NotFound
+  end
+end
+-- lib/web/finder.ex --
+defmodule Web.Finder do
+  def find(id), do: id
+  def find(id, opts), do: {id, opts}
+
+  defmacro cached(name, do: block) do
+    quote do
+      unquote(__MODULE__).find(unquote(name))    # -> Web.Finder.find
+      unquote(block)
+    end
+  end
+end
+defmodule Web.NotFound do
+  defexception [:message]
+end
+-- lib/web/sized.ex --
+defprotocol Web.Sized do
+  def size(item)
+end
+-- lib/web/sizes.ex --
+defimpl Web.Sized, for: Web.Basket do    # -> lib/web/sized.ex#Web.Sized
+  def size(basket), do: Web.Sized.size(basket.items)    # -> lib/web/sized.ex#Web.Sized, lib/web/sized.ex#Web.Sized.size, lib/web/sizes.ex#Web.Sized.size
+end
+-- test/support/case.ex --
+defmodule Web.Case do
+  use ExUnit.CaseTemplate
+
+  using do
+    quote do
+      alias Web.Repo
+      import Web.Case
+    end
+  end
+
+  def fixture(name), do: name
+end
+-- test/finder_test.exs --
+defmodule Web.FinderTest do
+  use Web.Case, async: true    # -> Web.Case
+  require Web.Finder
+
+  test "finds" do
+    Repo.all(fixture("a"))    # -> Web.Case.fixture, Web.Repo, Web.Repo.all
+    Web.Finder.cached "a" do    # -> Web.Finder, Web.Finder.cached
+      1
+    end
+  end
+end

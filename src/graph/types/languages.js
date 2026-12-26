@@ -1,5 +1,6 @@
 /** The languages whose types and uses `collect.js` reads, by the name that `../languages.js` gives them. */
 import { csharp } from "./csharp.js";
+import { elixir } from "./elixir.js";
 import { go } from "./go.js";
 import { java } from "./java.js";
 import { php } from "./php.js";
@@ -9,5 +10,5 @@ import { rust } from "./rust.js";
 import { typescript } from "./typescript.js";
 
 export const TYPE_LANGUAGES = {
-    c_sharp: csharp, go, java, php, python, r, rust, typescript, tsx: typescript, javascript: typescript,
+    c_sharp: csharp, elixir, go, java, php, python, r, rust, typescript, tsx: typescript, javascript: typescript,
 };

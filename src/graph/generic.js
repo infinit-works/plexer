@@ -18,7 +18,7 @@ import { parseMacroCalls } from "./types/rust.js";
 import { classifyCCppFnNode, cppEnclosingOwner, createCppCallResolver, createCppExtractorContext, extractCppExtras, extractIncludes } from "./breadth/cpp.js";
 import { extractCSharpImports } from "./breadth/csharp.js";
 import { collectRubyVisibility, createRubyCallResolver, createRubyExtractorContext, extractRubyExtras, extractRubyImports, rubyNodeConstName } from "./breadth/ruby.js";
-import { extractElixirExtras, extractElixirImports } from "./breadth/elixir.js";
+import { extractElixirImports, extractElixirStructs } from "./breadth/elixir.js";
 
 export { GENERIC_LANGS, genericExtensions, genericLangOf };
 
@@ -397,7 +397,6 @@ function extractGenericCallQualifier(langName, nameNode, importAliases) {
     if (!p) return null;
     let rawQual = null;
     if (p.type === "qualified_identifier") rawQual = p.childForFieldName?.("scope")?.text?.replace(/<[^>]*>/g, "").trim();
-    else if (p.type === "dot" && langName === "elixir") rawQual = p.childForFieldName?.("left")?.text?.trim();
     else if (p.type === "sym_lit" && langName === "clojure") rawQual = p.childForFieldName?.("namespace")?.text?.trim();
     else if ((p.type === "field_expression" || p.type === "field_access") && FIELD_QUAL_LANGS.has(langName)) {
         const recv = p.childForFieldName?.("value") ?? p.childForFieldName?.("record") ?? p.namedChild?.(0);
@@ -621,9 +620,9 @@ export function extractGeneric(rel, source, langName = genericLangOf(rel)?.name,
     else extractBreadthImports(langName, root, rel, rawEdges, importAliases, source);
     if (entry.query) tagsExtract({ root, rel, mkDef, defs, rawEdges, langName, isHeaderFile: isHeader, importAliases, contexts, definitions });
     else walkExtract(root, mkDef);
+    if (langName === "elixir") extractElixirStructs(root, defs, mkDef);
     if (definitions) rawEdges.push({ source: rel, relation: "uses", file: rel, lang: langName, types: collectTypes(root, typeLanguage, definitions, new Map()) });
-    if (langName === "elixir") extractElixirExtras(root, rel, defs, mkDef, rawEdges);
-    else if (langName === "ruby") extractRubyExtras(root, rel, defs, mkDef, rawEdges);
+    if (langName === "ruby") extractRubyExtras(root, rel, defs, mkDef, rawEdges);
     else if (isCpp) extractCppExtras(root, rel, defs, rawEdges);
     else if (["hcl", "solidity", "objc", "scala", "dart", "graphql"].includes(langName)) extractTreeExtras(langName, root, rel, defs, mkDef, rawEdges);
     return { nodes, rawEdges };
