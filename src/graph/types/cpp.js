@@ -2,7 +2,7 @@
 import { NO_CODE } from "../rewrites.js";
 import { c, declaredType, declaredValue, functionIn, inner, isConst, nameIn, specifier } from "./c.js";
 import { isMacroMember } from "../breadth/cpp.js";
-import { field, named, positionOf } from "./nodes.js";
+import { field, named, positionOf, returnedIn } from "./nodes.js";
 import { each, key, same } from "./outside.js";
 
 const CLASSES = ["class_specifier", "struct_specifier", "union_specifier"];
@@ -152,14 +152,6 @@ function lambdaParameter(lambda, position, t) {
     const call = lambda.parent.parent, called = field(call, "function"), args = named(lambda.parent);
     if (lambda.parent.type !== "argument_list" || !called) return null;
     return /^std::/.test(called.text) ? t.item(t.of(args[0]), "pair") : t.parameter(t.of(called), args.indexOf(lambda), position);
-}
-
-function returnedIn(node, found = []) {
-    for (const child of named(node)) {
-        if (child.type === "return_statement") found.push(child.namedChildren[0]);
-        else if (child.type !== "lambda_expression") returnedIn(child, found);
-    }
-    return found;
 }
 
 const trailingType = (node) => named(functionIn(field(node, "declarator"))).find((child) => child.type === "trailing_return_type")?.namedChildren[0];

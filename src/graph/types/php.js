@@ -1,6 +1,6 @@
 /** How PHP names, types and calls things. Variables and properties keep their `$`, which tells them from functions and methods. */
 import { USE } from "./collect.js";
-import { field, named, positionOf } from "./nodes.js";
+import { field, named, positionOf, returnedIn } from "./nodes.js";
 import { COMMON_MEMBERS, each, elements } from "./outside.js";
 
 const NAME = /^(?:qualified_|relative_)?name$/;
@@ -204,18 +204,6 @@ function declareTest(node, declare) {
     narrow(condition, false, field(node, "alternative") ?? (leaves(body) ? restOfBlock(node) : null), declare);
 }
 
-/** The values after `return`, not those of functions inside. */
-function returnedValues(node) {
-    if (node.type === "arrow_function") return [field(node, "body")];
-    const values = [], pending = [...named(field(node, "body"))];
-    for (const one of pending) {
-        if (one.type === "yield_expression") return [];
-        if (one.type === "return_statement") values.push(...one.namedChildren);
-        else if (!/function|^anonymous_class$/.test(one.type)) pending.push(...one.namedChildren);
-    }
-    return values;
-}
-
 function send(node, t) {
     const name = methodName(node)?.text, of = field(node, "scope") ?? field(node, "object");
     if (/^\\?Closure$/.test(of.text) && /^(?:bind|fromCallable)$/.test(name)) return t.of(argumentsOf(node)[0]);
@@ -253,7 +241,7 @@ export const php = {
         const type = field(node, "return_type"), found = documented(node, "return");
         return isInComment(type, found) ? found.comment : type;
     },
-    returned: returnedValues,
+    returned: (node) => (node.type === "arrow_function" ? [field(node, "body")] : returnedIn(field(node, "body"))),
     /** A function that the namespace does not have is one of the top level. That does not go for a class. */
     outsideMembers: { ...COMMON_MEMBERS, ...each("all getArrayCopy getIterator toArray", elements) },
     visibleSpaces: (namespace, isType) => (isType || !namespace ? [namespace] : [namespace, ""]),

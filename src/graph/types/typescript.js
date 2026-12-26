@@ -1,6 +1,6 @@
 /** How TypeScript and JavaScript name, type and call things. */
 import { USE } from "./collect.js";
-import { field, named, positionOf } from "./nodes.js";
+import { field, named, positionOf, returnedIn } from "./nodes.js";
 import { COMMON_MEMBERS, each, mapped } from "./outside.js";
 
 const FUNCTIONS = ["function_declaration", "generator_function_declaration", "method_definition", "arrow_function", "function_expression", "generator_function", "function_signature", "method_signature", "abstract_method_signature", "call_signature", "construct_signature", "function_type", "constructor_type"];
@@ -150,17 +150,10 @@ function parameterOf(node, at, t) {
     return t.parameter(t.of(field(parent.parent, "function") ?? field(parent.parent, "constructor")), parent.namedChildren.indexOf(node), at);
 }
 
-/** The values after `return`, not those of functions inside. */
-function returnedValues(node) {
-    const body = field(node, "body"), values = [];
-    if (!body || /^generator/.test(node.type)) return values;
-    if (body.type !== "statement_block") return [body];
-    const pending = [...named(body)];
-    for (const child of pending) {
-        if (child.type === "return_statement") { if (child.namedChildren[0]) values.push(child.namedChildren[0]); }
-        else if (/statement|clause|switch|^else|^finally/.test(child.type)) pending.push(...child.namedChildren);
-    }
-    return values;
+function returned(node) {
+    const body = field(node, "body");
+    if (!body || /^generator/.test(node.type)) return [];
+    return body.type === "statement_block" ? returnedIn(body) : [body];
 }
 
 /** The members that `{ … }` lists, for a value as well as for a type. */
@@ -217,7 +210,7 @@ export const typescript = {
         const definition = definitionOf(node);
         return definition === node ? null : field(definition, "type");
     },
-    returned: returnedValues,
+    returned,
 
     declare: {
         variable_declarator(node, declare) {

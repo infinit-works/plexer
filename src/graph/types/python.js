@@ -1,5 +1,5 @@
 /** How Python names, types and calls things. */
-import { field, named } from "./nodes.js";
+import { field, named, returnedIn } from "./nodes.js";
 import { COMMON_MEMBERS, each, element } from "./outside.js";
 
 const SEQUENCES = new Set(["pattern_list", "tuple_pattern", "list_pattern", "tuple", "list", "expression_list"]);
@@ -167,18 +167,6 @@ function builtIn(node, t) {
 /** An element of a collection. `sorted(ages.items())` has the same pairs as `ages.items()`. */
 const elementOf = (node, t) => (SAME_ELEMENTS.test(builtIn(node, t)) ? elementOf(positional(node)[0], t) : t.item(t.of(node), "key"));
 
-/** The values after `return`, not those of functions inside. */
-function returnedValues(node) {
-    if (node.type === "lambda") return [node.childForFieldName("body")];
-    const values = [], pending = [...named(node.childForFieldName("body"))];
-    for (const child of pending) {
-        if (child.type === "yield") return [];
-        if (child.type === "return_statement") { if (child.namedChildren[0]) values.push(child.namedChildren[0]); }
-        else if (!/^(?:function|class)_definition$|^lambda$/.test(child.type)) pending.push(...child.namedChildren);
-    }
-    return values;
-}
-
 const either = (node, t) => t.any(node.namedChildren.map((part) => t.of(part)));
 const collection = (value) => (node, t) => t.with(t.literal(), [t.of(value(node))]);
 const inner = (node, t) => t.of(node.namedChildren[0]);
@@ -199,7 +187,7 @@ export const python = {
     sourceOf: (node) => (node.type === "decorated_definition" ? node.childForFieldName("definition") : null),
     resultOf,
     nameOf: (node) => (node.type === "type_alias_statement" ? typeAliasName(node) : node.childForFieldName("name")),
-    returned: returnedValues,
+    returned: (node) => (node.type === "lambda" ? [field(node, "body")] : returnedIn(field(node, "body"))),
     outsideMembers: { ...COMMON_MEMBERS, ...each("popleft setdefault", element) },
     submodule: (specifier, name) => (specifier.endsWith(".") ? `${specifier}${name}` : `${specifier}.${name}`),
 
