@@ -547,10 +547,11 @@ export class Evaluator {
         });
     }
 
-    /** A mixin can call the members of the classes that use it. */
-    memberOfUsers({ node, isInstance }, name) {
-        const users = this.index.file(node.path).language.mixins === node.kind ? [...this.subtypes?.children.get(node.id) ?? []] : [];
-        return users.length <= MAX_USERS ? this.anyOf(users.map((user) => this.memberOfClass({ node: user, isInstance }, name))) : null;
+    /** A mixin can call the members of the classes that use it, and a parent those of its subclasses. */
+    memberOfUsers({ node, isInstance }, name, depth = 0) {
+        const users = this.index.file(node.path).language.mixins && depth < MAX_NESTING ? [...this.subtypes?.children.get(node.id) ?? []] : [];
+        const memberOf = (type) => this.memberOfClass(type, name) ?? this.memberOfUsers(type, name, depth + 1);
+        return users.length <= MAX_USERS ? this.anyOf(users.map((user) => memberOf({ node: user, isInstance }))) : null;
     }
 
     /** The first result of `find` for a class and then its parents, or undefined. */

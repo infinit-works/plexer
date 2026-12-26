@@ -172,3 +172,33 @@ class Walker
     odd(3).finish    # -> Options.finish, Walker.odd
   end
 end
+-- lib/step.rb --
+class Step
+  def show
+    parts.size    # -> CopyStep.parts, LinkStep.parts
+    self.title    # -> CopyStep.title
+    puts "done"
+  end
+
+  def self.build = make    # -> CopyStep.make
+
+  def self.named(text) = title
+end
+
+class CopyStep < Step    # -> Step
+  def parts = []
+
+  def title = "copy"
+
+  def self.make = new
+end
+
+class DiskStep < Step    # -> Step
+  def run = sources    # -> LinkStep.sources
+end
+
+class LinkStep < DiskStep    # -> DiskStep
+  def parts = [1]
+
+  def sources = parts    # -> LinkStep.parts
+end
