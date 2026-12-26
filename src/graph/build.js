@@ -899,14 +899,15 @@ async function finalizeGraphBuildOutput(root, outDir, opts, built, sortedLanguag
 function createWalkController(root, walkCfg, onlyDirs, opts) {
     let walked = Array.isArray(opts.walked) && (opts.artifactsUnchanged !== false || opts.knownDrift?._walkedFull === true) ? opts.walked : null;
     let repoFiles = walked ? filterByOnlyDirs(walked, root, onlyDirs) : null;
+    const leftOut = [];
     const ensureWalked = () => {
         if (!walked) {
-            walked = walkDir(root, walkCfg.includeDirs, { followSubmodules: walkCfg.followSubmodules, followNestedRepos: walkCfg.followNestedRepos });
+            walked = walkDir(root, walkCfg.includeDirs, { followSubmodules: walkCfg.followSubmodules, followNestedRepos: walkCfg.followNestedRepos, leftOut });
             repoFiles = filterByOnlyDirs(walked, root, onlyDirs);
         }
         return { walked, repoFiles };
     };
-    return { ensureWalked, getWalked: () => walked };
+    return { ensureWalked, getWalked: () => walked, leftOut };
 }
 
 function selectAndRunBuildPath(buildCtx, isCodeUnchanged, artifactsDirty) {
@@ -967,6 +968,7 @@ export async function buildGraph(dir, opts = {}) {
         if (workerInitErr) throw workerInitErr;
         if (extractRes.workerInitError) throw new Error(extractRes.workerInitError);
         const { langs, errors, parsed, reused, mtimeDirty, dirtyPaths, deletedPaths, cleanPaths, mtimeUpdates } = extractRes;
+        errors.push(...walker.leftOut.map(([abs, message]) => `${relPosix(root, abs)}: ${message}`));
         if (!sqliteStore) { sqliteStore = openSqliteStore(outDir, { create: true }); dbMeta = readBuildDbMeta(sqliteStore); }
         if (!dbMeta) throw new Error("Failed to read SQLite build metadata");
         const prior = loadPriorGraphSummary({ outDir, sqliteStore, dbMeta, extractRes, langs, reuse: opts.reuse, seedFrom: seed.from, allowSeededPrior: Boolean(seed.worktreeSqliteSeed) });

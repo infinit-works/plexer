@@ -8,7 +8,7 @@ import { collectMarkdownDocFiles } from "../ask/docs-md.js";
 import { registerGraphCacheClearer, statOf } from "../context/graph-store.js";
 import { CACHE_DIR, envTruthy } from "../context/node-file.js";
 import { SQLITE_SCHEMA_VERSION, getSqliteMeta, openSqliteStore, prepareStmt } from "../storage/sqlite-store.js";
-import { createGitignoreMatcher, dirVisitMode, tryStatSync, tryUnlinkSync, walkDir } from "../util/fs.js";
+import { createGitignoreMatcher, dirVisitMode, isIndexableFile, tryStatSync, tryUnlinkSync, walkDir } from "../util/fs.js";
 import { resolveGitDirs } from "../util/git.js";
 import { contentHash } from "../util/id.js";
 import { parseJsonc } from "../util/jsonc.js";
@@ -668,7 +668,8 @@ function scanSingleChangedDir(cd, fp, absOut, extSet, onlyDirs, isGitignored, in
         }
         if (!isIndexedSourceName(item.name, extSet)) continue;
         if (onlyDirs && !onlyDirs.some((d) => pathUnderPrefix(relPath, d))) continue;
-        filesInDir.set(relPath, join(cd.absDir, item.name));
+        const abs = join(cd.absDir, item.name);
+        if (isIndexableFile(abs)) filesInDir.set(relPath, abs);
     }
     return { filesInDir, docsDirTouched, artifactsTouched };
 }
