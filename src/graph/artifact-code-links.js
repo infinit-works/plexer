@@ -7,6 +7,7 @@ import { compareUtf16, globToRegExp, isTestPath } from "../util/paths.js";
 import { ensureMapSet } from "../util/id.js";
 import {
     buildConstantIndex,
+    CODE_ENV_EXPR_RE,
     collectMountedRouterPrefixes,
     extractArtifactEnvKeys,
     extractArtifactTopicRefs,
@@ -43,7 +44,6 @@ const IMPORT_META_URL_RE = /\bnew\s+URL\s*\(\s*["'](\.\.?\/[^"'\n]+)["']\s*,\s*i
 const MULTI_ARG_PATH_JOIN_RE = /\b(?:(?:os\.)?path\.(?:join|resolve)|filepath\.Join|join|resolve)\s*\(([^()\n]{4,200})\)/g;
 const PATH_JOIN_BASE_IDENT_RE = /^(?:__dirname|__filename|import\.meta\.dirname|process\.cwd\(\)|root|repoRoot|baseDir|pkgRoot|workDir|cwd|dir|base|absRoot|outDir|ctxDir|BASE_DIR|ROOT_DIR|PROJECT_ROOT|REPO_ROOT)$/;
 const CODE_ENV_VAR_RE = /\b(?:process\.env\.([A-Z][A-Z0-9_]{3,})|import\.meta\.env\.([A-Z][A-Z0-9_]{3,})|env\?\.([A-Z][A-Z0-9_]{3,})|process\.env\[["']([A-Z][A-Z0-9_]{3,})["']\]|os\.environ(?:\.get)?\s*[\[(]\s*["']([A-Z][A-Z0-9_]{3,})["']|os\.(?:getenv|Getenv|LookupEnv)\s*\(\s*["']([A-Z][A-Z0-9_]{3,})["']|env::var\s*\(\s*["']([A-Z][A-Z0-9_]{3,})["'])/g;
-const CODE_ENV_EXPR_RE = /\b(?:process\.env|import\.meta\.env|env\?\.|env)\s*\[\s*([A-Za-z_]\w*(?:\(\))?)\s*\]|\b(?:os\.environ(?:\.get)?\s*[\[(]|os\.(?:getenv|Getenv|LookupEnv)\s*\(|env::var\s*\()\s*([A-Za-z_]\w*(?:\(\))?)/g;
 export const GENERIC_ENV_VARS = new Set([
     "NODE_ENV", "PATH", "HOME", "USER", "PORT", "HOST", "DEBUG", "TMPDIR", "SHELL", "TERM", "LANG",
     "LOG_LEVEL", "API_KEY", "DATABASE_URL", "SECRET_KEY", "PUBLIC_URL", "BASE_URL", "AUTH_TOKEN",

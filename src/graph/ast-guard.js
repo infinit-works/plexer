@@ -32,22 +32,6 @@ const PROPERTY_FIELD_PARENT_TYPES = new Map([
     ["method_signature", "name"],
     ["field_declaration", "name"],
 ]);
-const SCOPE_TYPES = new Set([
-    "program", "source_file", "module", "chunk", "compilation_unit",
-    "statement_block", "compound_statement", "block",
-    "function_declaration", "generator_function_declaration", "function_expression",
-    "generator_function", "arrow_function", "function_definition", "function",
-    "local_function", "method_definition", "method_declaration", "constructor_declaration",
-    "func_literal", "function_item", "closure_expression", "lambda", "lambda_expression",
-    "method", "singleton_method",
-    "class_declaration", "class_definition", "class",
-    "catch_clause", "except_clause", "with_statement",
-    "for_statement", "for_in_statement", "for_of_statement", "enhanced_for_statement",
-    "foreach_statement", "for_expression", "for_generic_clause", "for_numeric_clause",
-    "range_clause", "if_let_expression", "while_let_expression", "match_arm",
-    "list_comprehension", "dictionary_comprehension", "set_comprehension", "generator_expression",
-    "do_statement", "repeat_statement", "if_statement", "while_statement", "type_switch_statement",
-]);
 const FN_SCOPE_TYPES = new Set([
     "program", "source_file", "module", "chunk", "compilation_unit",
     "function_declaration", "generator_function_declaration", "function_expression",
@@ -55,6 +39,17 @@ const FN_SCOPE_TYPES = new Set([
     "local_function", "method_definition", "method_declaration", "constructor_declaration",
     "func_literal", "function_item", "closure_expression", "lambda", "lambda_expression",
     "method", "singleton_method",
+]);
+const SCOPE_TYPES = new Set([
+    ...FN_SCOPE_TYPES,
+    "statement_block", "compound_statement", "block",
+    "class_declaration", "class_definition", "class",
+    "catch_clause", "except_clause", "with_statement",
+    "for_statement", "for_in_statement", "for_of_statement", "enhanced_for_statement",
+    "foreach_statement", "for_expression", "for_generic_clause", "for_numeric_clause",
+    "range_clause", "if_let_expression", "while_let_expression", "match_arm",
+    "list_comprehension", "dictionary_comprehension", "set_comprehension", "generator_expression",
+    "do_statement", "repeat_statement", "if_statement", "while_statement", "type_switch_statement",
 ]);
 const JS_PATTERN_CONTAINERS = new Set(["object_pattern", "array_pattern", "rest_pattern", "tuple_pattern", "list_pattern", "pattern_list"]);
 const PARAM_CONTAINER_TYPES = new Set(["parameters", "formal_parameters", "parameter_list", "lambda_parameters"]);

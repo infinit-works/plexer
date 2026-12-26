@@ -16,19 +16,18 @@ import { isLexicallyWithin, pathUnderPrefix, relPosix, toPosixPath } from "../ut
 import { readSourceFile } from "../util/source.js";
 import { acquireLockIn, buildConfigPath, readJson, releaseLockIn, resolveGitExcludePath, writeJsonAtomic } from "../util/state.js";
 import { collectArtifactFiles } from "./artifact-links.js";
-import { MAX_ARTIFACT_BYTES } from "./artifact-shared.js";
+import { BINARY_ASSET_EXT_RE, MAX_ARTIFACT_BYTES } from "./artifact-shared.js";
 import { extractorStamp, pruneSidecars } from "./extractor-stamp.js";
 import { discoverManifestMounts } from "./manifest-mounts.js";
 import { isTsOrJsConfigName, resolveExtendedTsConfigTarget } from "./resolve/configs.js";
 import { isCodeSourceFile, listSourceStats } from "./source-files.js";
 import { readWalkConfig } from "./walk-config.js";
 
-const BINARY_ARTIFACT_EXT_RE = /\.(?:png|jpe?g|gif|webp|avif|ico|bmp|tiff?|woff2?|ttf|otf|eot|mp4|webm|mov|mp3|wav|ogg|flac|pdf|wasm|gresources|glb|fbx|zip|gz|tar|tgz|br|zst|exe|dll|so|dylib|o|a|class|jar|pyc|sqlite|db)$/i;
 const MAX_CONFIG_READ_BYTES = 2 * 1024 * 1024;
 
 function hashSnapshotFile(absPath, rel, st, isArtifact = false) {
     if (isArtifact) {
-        if (BINARY_ARTIFACT_EXT_RE.test(rel) || st.size > MAX_ARTIFACT_BYTES) {
+        if (BINARY_ASSET_EXT_RE.test(rel) || st.size > MAX_ARTIFACT_BYTES) {
             return contentHash(`${rel}:${st.size}:${st.mtimeMs}`);
         }
         const buf = readFileSync(absPath);

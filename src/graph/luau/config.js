@@ -355,6 +355,23 @@ function resolveSelfOrRelative(spec, file, baseDir, rojoMounts, probeFn) {
     return probeWithRojoMounts(baseDir && baseDir !== "." ? posix.join(baseDir, spec) : spec, rojoMounts, probeFn);
 }
 
+/** `@pkg/rest` is where `.luaurc` says, or else in one of the usual folders. */
+function probeAlias(spec, file, luaurcAliases, luaurcByDir, rojoMounts, probe) {
+    const slash = spec.indexOf("/"), alias = slash >= 0 ? spec.slice(1, slash) : spec.slice(1), rest = slash >= 0 ? spec.slice(slash + 1) : "";
+    const target = lookupLuaurcAlias(file, alias, luaurcByDir, luaurcAliases);
+    const cands = [
+        ...(target ? [rest ? `${target}/${rest}` : target] : []),
+        rest ? `${alias}/src/${rest}` : `${alias}/src`,
+        rest ? `src/${rest}` : "src",
+        rest ? `${alias}/${rest}` : alias,
+    ];
+    for (const c of cands) {
+        const hit = probeWithRojoMounts(c, rojoMounts, probe);
+        if (hit) return hit;
+    }
+    return null;
+}
+
 export function resolveLuauSpecifier(spec, file, byId, luaurcAliases, rojoMounts, barrelInstancePaths = null, luaurcByDir = null, specCache = null) {
     const cacheKey = specCache ? `${file}\0${spec}\0${barrelInstancePaths ? 1 : 0}` : null;
     if (cacheKey && specCache.has(cacheKey)) return specCache.get(cacheKey);
@@ -372,15 +389,7 @@ export function resolveLuauSpecifier(spec, file, byId, luaurcAliases, rojoMounts
     } else if (spec.startsWith("@self/") || spec === "." || spec === ".." || spec.startsWith("./") || spec.startsWith("../")) {
         resolved = resolveSelfOrRelative(spec, file, baseDir, rojoMounts, probe);
     } else if (spec.startsWith("@")) {
-        const slash = spec.indexOf("/"), alias = slash >= 0 ? spec.slice(1, slash) : spec.slice(1), rest = slash >= 0 ? spec.slice(slash + 1) : "";
-        const target = lookupLuaurcAlias(file, alias, luaurcByDir, luaurcAliases);
-        const cands = [
-            ...(target ? [rest ? `${target}/${rest}` : target] : []),
-            rest ? `${alias}/src/${rest}` : `${alias}/src`,
-            rest ? `src/${rest}` : "src",
-            rest ? `${alias}/${rest}` : alias,
-        ];
-        for (const c of cands) { resolved = probeWithRojoMounts(c, rojoMounts, probe); if (resolved) break; }
+        resolved = probeAlias(spec, file, luaurcAliases, luaurcByDir, rojoMounts, probe);
     } else {
         resolved = probeWithRojoMounts(spec, rojoMounts, probe);
     }
@@ -401,17 +410,6 @@ export function resolveLuauDirSpecifier(spec, file, allDirs, rojoMounts, barrelI
     if (spec.startsWith("@self/") || spec === "." || spec === ".." || spec.startsWith("./") || spec.startsWith("../")) {
         return resolveSelfOrRelative(spec, file, baseDir, rojoMounts, probeDir);
     }
-    if (spec.startsWith("@")) {
-        const slash = spec.indexOf("/"), alias = slash >= 0 ? spec.slice(1, slash) : spec.slice(1), rest = slash >= 0 ? spec.slice(slash + 1) : "";
-        const target = lookupLuaurcAlias(file, alias, luaurcByDir, luaurcAliases);
-        const cands = [
-            ...(target ? [rest ? `${target}/${rest}` : target] : []),
-            rest ? `${alias}/src/${rest}` : `${alias}/src`,
-            rest ? `src/${rest}` : "src",
-            rest ? `${alias}/${rest}` : alias,
-        ];
-        for (const c of cands) { const hit = probeWithRojoMounts(c, rojoMounts, probeDir); if (hit) return hit; }
-        return null;
-    }
+    if (spec.startsWith("@")) return probeAlias(spec, file, luaurcAliases, luaurcByDir, rojoMounts, probeDir);
     return probeWithRojoMounts(spec, rojoMounts, probeDir);
 }

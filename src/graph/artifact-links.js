@@ -19,6 +19,7 @@ import {
 import { extractManifestLinks, parseLightweightToml } from "./artifact-manifests.js";
 import { extractSchemaAndI18nArtifactLinks } from "./artifact-schemas.js";
 import {
+    BINARY_ASSET_EXT_RE,
     createGitignoreMatcher,
     detectDocsSites,
     detectSelfRepoSlugs,
@@ -35,7 +36,6 @@ export const ARTIFACT_RELATION_PRECEDENCE = Object.freeze({
     manifest_link: 4, workflow_link: 3, doc_link: 2, asset_link: 1,
 });
 
-const BINARY_ASSET_EXT_RE = /\.(?:png|jpe?g|gif|webp|avif|ico|bmp|tiff?|woff2?|ttf|otf|eot|mp4|webm|mov|mp3|wav|ogg|flac|pdf|wasm|gresources|glb|fbx|zip|gz|tar|tgz|br|zst|exe|dll|so|dylib|o|a|class|jar|pyc|sqlite|db)$/i;
 const INSPECT_RELATIONS = ["manifest_link", "workflow_link", "doc_link", "asset_link", "mount_link", "schema_link"];
 const INSPECT_RELATION_SET = new Set(INSPECT_RELATIONS);
 const SCRIPT_PATH_RE = /(?:^|\/)(?:scripts|bin)\/[^/]+$/i;

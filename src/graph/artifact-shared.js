@@ -27,6 +27,7 @@ export const MAX_ARTIFACT_BYTES = 512_000;
 export const KNOWN_FILE_EXT_RE = /\.(?:[cm]?[jt]sx?|d\.ts|pyi?|go|rs|luau?|sh|bash|zsh|json|jsonc|json5|toml|ya?ml|md|mdx|rst|adoc|asciidoc|css|scss|sass|less|styl|pcss|html?|astro|vue|svelte|sql|proto|graphql|gql|rb|java|kts?|swift|php|c|h|cc|cpp|cxx|hpp|cs|zig|nix|exs?|dart|scala|ml|mli|tf|tfvars|hcl|svg|png|jpe?g|gif|webp|avif|ico|woff2?|ttf|otf|eot|wasm|txt|xml|csv|cfg|ini|conf|env|lock|gresources|cmake)$/i;
 const SCRIPT_FILE_EXT_RE = /\.(?:[cm]?[jt]sx?|py|sh|bash|zsh|rb|pl|lua|luau|php|ps1)$/i;
 export const STATIC_ASSET_EXT_RE = /\.(?:svg|png|jpe?g|gif|webp|avif|ico|woff2?|ttf|otf|eot|css|scss|sass|less|styl|pcss|wasm|mp4|webm|mp3|wav|ogg|pdf|gresources)$/i;
+export const BINARY_ASSET_EXT_RE = /\.(?:png|jpe?g|gif|webp|avif|ico|bmp|tiff?|woff2?|ttf|otf|eot|mp4|webm|mov|mp3|wav|ogg|flac|pdf|wasm|gresources|glb|fbx|zip|gz|tar|tgz|br|zst|exe|dll|so|dylib|o|a|class|jar|pyc|sqlite|db)$/i;
 const EPHEMERAL_EXT_RE = /\.(?:rbxm|rbxmx|rbxl|rbxlx|zip|tar|tgz|gz|bz2|xz|whl|deb|rpm|dmg|exe|bin|out|log|tmp|bak|pid)$/i;
 
 const ARTIFACT_DOT_ROOTS = new Set([

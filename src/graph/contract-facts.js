@@ -114,58 +114,40 @@ function resolveImportFile(fromRel, spec, fileSet) {
     return null;
 }
 
+/** The names in `limit, type Key as Name`, each with the one it gets in the file. */
+function importedNames(list) {
+    return list.split(",").map((part) => {
+        const text = part.trim().replace(/^type\s+/, ""), [, name = text, local = text] = /^([A-Za-z_]\w*)\s+as\s+([A-Za-z_]\w*)$/.exec(text) ?? [];
+        return [name, local];
+    });
+}
+
 function parseFileImports(relPath, content, fileSet) {
     const imports = new Map(); // localName -> { file, importedName }
-    const lines = content.split(/\r?\n/);
-    for (const line of lines) {
-        let m = JS_NAMED_IMPORT_RE.exec(line);
-        if (m) {
-            const target = resolveImportFile(relPath, m[2], fileSet);
-            if (!target) continue;
-            for (const part of m[1].split(",")) {
-                const seg = part.trim().replace(/^type\s+/, "");
-                if (!seg) continue;
-                const asM = /^([A-Za-z_]\w*)\s+as\s+([A-Za-z_]\w*)$/.exec(seg);
-                const importedName = asM ? asM[1] : seg;
-                const localName = asM ? asM[2] : seg;
-                if (/^[A-Za-z_]\w*$/.test(localName)) imports.set(localName, { file: target, importedName });
-            }
-            continue;
-        }
-        m = JS_DEFAULT_IMPORT_RE.exec(line);
-        if (m) {
-            const target = resolveImportFile(relPath, m[2], fileSet);
-            if (target) imports.set(m[1], { file: target, importedName: "default" });
-            continue;
-        }
-        m = PY_FROM_IMPORT_RE.exec(line);
-        if (m) {
-            const target = resolveImportFile(relPath, m[1], fileSet);
-            if (!target) continue;
-            for (const part of m[2].replace(/[()]/g, "").split(",")) {
-                const seg = part.trim();
-                if (!seg) continue;
-                const asM = /^([A-Za-z_]\w*)\s+as\s+([A-Za-z_]\w*)$/.exec(seg);
-                const importedName = asM ? asM[1] : seg;
-                const localName = asM ? asM[2] : seg;
-                if (/^[A-Za-z_]\w*$/.test(localName)) imports.set(localName, { file: target, importedName });
-            }
-        }
+    const add = (spec, names) => {
+        const file = resolveImportFile(relPath, spec, fileSet);
+        for (const [importedName, local] of file ? names : []) if (/^[A-Za-z_]\w*$/.test(local)) imports.set(local, { file, importedName });
+    };
+    for (const line of content.split(/\r?\n/)) {
+        const named = JS_NAMED_IMPORT_RE.exec(line), whole = JS_DEFAULT_IMPORT_RE.exec(line), python = PY_FROM_IMPORT_RE.exec(line);
+        if (named) add(named[2], importedNames(named[1]));
+        else if (whole) add(whole[2], [["default", whole[1]]]);
+        else if (python) add(python[1], importedNames(python[2].replace(/[()]/g, "")));
     }
     return imports;
 }
 
-function interpolateTemplate(raw, localMap, isPython = false) {
+const JS_HOLE_RE = /\$\{([A-Za-z_]\w*)\}/g, PY_HOLE_RE = /\{([A-Za-z_]\w*)\}/g;
+
+/** A template with the values of its names. A name without a value can only be a part of a path: `/users/:param`. */
+function interpolateTemplate(raw, consts, holes) {
     let unresolved = false;
-    const re = isPython ? /\{([A-Za-z_]\w*)\}/g : /\$\{([A-Za-z_]\w*)\}/g;
-    const out = raw.replace(re, (_, name) => {
-        if (localMap.has(name)) return localMap.get(name);
+    const out = raw.replace(holes, (_, name) => {
+        if (consts?.has(name.trim())) return consts.get(name.trim());
         unresolved = true;
         return ":param";
     });
-    if (!unresolved) return out;
-    if (out.startsWith("/") && !/^\/:param(?:\/:param)*$/.test(out)) return out;
-    return null;
+    return !unresolved || (out.startsWith("/") && !/^\/:param(?:\/:param)*$/.test(out)) ? out : null;
 }
 
 function extractFileConstantEntries(relPath, content) {
@@ -220,7 +202,7 @@ function resolvePendingConstants(constsByFile, pendingByFile) {
         for (const item of pending) {
             if (consts.has(item.name)) continue;
             if (item.kind === "tmpl") {
-                const val = interpolateTemplate(item.raw, consts, item.isPy);
+                const val = interpolateTemplate(item.raw, consts, item.isPy ? PY_HOLE_RE : JS_HOLE_RE);
                 if (val !== null) consts.set(item.name, val);
             } else if (item.kind === "concat" && consts.has(item.lhs)) {
                 consts.set(item.name, `${consts.get(item.lhs)}${item.rhs}`);
@@ -263,22 +245,10 @@ export function resolveExprValue(rawExpr, consts, isPy = false) {
     if (litM) return litM[1];
     if (/^[A-Za-z_]\w*(?:\(\))?$/.test(expr) && consts?.has(expr)) return consts.get(expr);
     if (!isPy && expr.startsWith("`") && expr.endsWith("`")) {
-        const inner = expr.slice(1, -1);
-        // Replace unresolved dynamic path segments like ${entryId} with :param for URLs when leading var resolves
-        let unresolved = false;
-        const out = inner.replace(/\$\{([^}]+)\}/g, (_, name) => {
-            const k = name.trim();
-            if (consts?.has(k)) return consts.get(k);
-            unresolved = true;
-            return ":param";
-        });
-        if (!unresolved) return out;
-        if (out.startsWith("/") && !/^\/:param(?:\/:param)*$/.test(out)) return out;
-        return null;
+        return interpolateTemplate(expr.slice(1, -1), consts, /\$\{([^}]+)\}/g);
     }
     if (isPy && expr.length >= 3 && (expr[0] === "f" || expr[0] === "F") && (expr[1] === '"' || expr[1] === "'") && expr[expr.length - 1] === expr[1]) {
-        const inner = expr.slice(2, -1);
-        return interpolateTemplate(inner, consts ?? new Map(), true);
+        return interpolateTemplate(expr.slice(2, -1), consts, PY_HOLE_RE);
     }
     const concatM = /^([A-Za-z_]\w*)\s*\+\s*["']([^"'\n]+)["']$/.exec(expr);
     if (concatM && consts?.has(concatM[1])) return `${consts.get(concatM[1])}${concatM[2]}`;
@@ -387,15 +357,8 @@ function readSafeRepoDep(rootDir, relCandidates) {
     return null;
 }
 
-function copyImportedBindings(rawSpecList, depConsts, consts, stripType = false) {
-    for (const part of rawSpecList.split(",")) {
-        const cleaned = part.trim();
-        const seg = stripType ? cleaned.replace(/^type\s+/, "") : cleaned;
-        const asM = /^([A-Za-z_]\w*)\s+as\s+([A-Za-z_]\w*)$/.exec(seg);
-        const impName = asM ? asM[1] : seg;
-        const locName = asM ? asM[2] : seg;
-        if (depConsts.has(impName) && !consts.has(locName)) consts.set(locName, depConsts.get(impName));
-    }
+function copyImportedBindings(list, depConsts, consts) {
+    for (const [name, local] of importedNames(list)) if (depConsts.has(name) && !consts.has(local)) consts.set(local, depConsts.get(name));
 }
 
 function parseDepLiteralConsts(depSrc, re) {
@@ -455,19 +418,20 @@ function loadSnapshotOneHopConsts(rootDir, baseDir, lines, isPy, consts) {
             const depSrc = readSafeRepoDep(rootDir, JS_MODULE_SUFFIXES.map((suffix) => joined + suffix));
             if (!depSrc) continue;
             loaded++;
-            copyImportedBindings(jm[1], parseDepLiteralConsts(depSrc, JS_CONST_LIT_RE), consts, true);
+            copyImportedBindings(jm[1], parseDepLiteralConsts(depSrc, JS_CONST_LIT_RE), consts);
         } else {
             const pm = /^\s*from\s+(\.{1,3}[A-Za-z0-9_.]*|[A-Za-z_][\w.]*)\s+import\s+([^\n#]+)/.exec(line);
             if (!pm) continue;
             const depSrc = readSafeRepoDep(rootDir, resolvePyImportCandidates(pm[1], baseDir));
             if (!depSrc) continue;
             loaded++;
-            copyImportedBindings(pm[2].replace(/[()]/g, ""), parseDepLiteralConsts(depSrc, PY_CONST_LIT_RE), consts, false);
+            copyImportedBindings(pm[2].replace(/[()]/g, ""), parseDepLiteralConsts(depSrc, PY_CONST_LIT_RE), consts);
         }
     }
 }
 
-const ENV_EXPR_LOOKUP_RE = /\b(?:process\.env|import\.meta\.env|env\?\.|env)\s*\[\s*([A-Za-z_]\w*(?:\(\))?)\s*\]|\b(?:os\.environ(?:\.get)?\s*[\[(]|os\.(?:getenv|Getenv|LookupEnv)\s*\(|env::var\s*\()\s*([A-Za-z_]\w*(?:\(\))?)/g;
+/** An environment variable whose name is in a constant or comes from a function. */
+export const CODE_ENV_EXPR_RE = /\b(?:process\.env|import\.meta\.env|env\?\.|env)\s*\[\s*([A-Za-z_]\w*(?:\(\))?)\s*\]|\b(?:os\.environ(?:\.get)?\s*[\[(]|os\.(?:getenv|Getenv|LookupEnv)\s*\(|env::var\s*\()\s*([A-Za-z_]\w*(?:\(\))?)/g;
 
 function collectSnapshotEnvKeys(src, consts, isPy = false) {
     const envKeys = new Set();
@@ -478,7 +442,7 @@ function collectSnapshotEnvKeys(src, consts, isPy = false) {
         if (m[1].includes("_")) envKeys.add(m[1]);
     }
     if (consts?.size > 0) {
-        for (const m of src.matchAll(ENV_EXPR_LOOKUP_RE)) {
+        for (const m of src.matchAll(CODE_ENV_EXPR_RE)) {
             const expr = m[1] || m[2];
             const val = resolveExprValue(expr, consts, isPy);
             if (val && /^[A-Z][A-Z0-9_]{3,}$/.test(val) && val.includes("_")) envKeys.add(val);
@@ -551,13 +515,13 @@ export function extractCodeContractSnapshot(text, relPath = "", opts = null) {
     for (const line of lines) {
         const tm = isPy ? PY_CONST_FSTR_RE.exec(line) : JS_CONST_TMPL_RE.exec(line);
         if (!tm) continue;
-        const v = interpolateTemplate(tm[2], consts, isPy);
+        const v = interpolateTemplate(tm[2], consts, isPy ? PY_HOLE_RE : JS_HOLE_RE);
         if (v) consts.set(tm[1], v);
     }
     if (!isPy && src.includes("return")) {
         let fm;
         for (const fm of src.matchAll(JS_FN_RETURN_TMPL_RE)) {
-            const v = interpolateTemplate(fm[2], consts, false);
+            const v = interpolateTemplate(fm[2], consts, JS_HOLE_RE);
             if (v) consts.set(`${fm[1]}()`, v);
         }
     }
