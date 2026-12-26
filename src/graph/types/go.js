@@ -38,10 +38,7 @@ const namesType = ({ text }) => /^\*|^(?:\w+\.)?\p{Lu}/u.test(text);
 const IN_INDEX = new Set(["generic_type", "pointer_type", "qualified_type", "type_arguments", "type_elem"]);
 
 /** Whether a name is in `handlers[r.kind](r)`, which looks like the conversion to a generic type. */
-function canBeValue({ parent }) {
-    while (IN_INDEX.has(parent.type)) parent = parent.parent;
-    return parent.type === "type_conversion_expression";
-}
+const canBeValue = ({ parent }) => (IN_INDEX.has(parent.type) ? canBeValue(parent) : parent.type === "type_conversion_expression");
 
 export const go = {
     scopes: {

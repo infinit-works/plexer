@@ -1,7 +1,6 @@
 /**
  * Go depth-tier extraction module.
  */
-import { contentHash } from "../../util/id.js";
 import { emitExtractedDefNode } from "./core.js";
 import * as H from "./lang-helpers.js";
 
@@ -24,34 +23,18 @@ function receiverType(node) {
     return type?.text ?? null;
 }
 
-function describeGo(node, ctx) {
-    const t = node.type;
-    if (t === "function_declaration" || t === "method_declaration") {
-        const name = node.childForFieldName("name")?.text;
-        if (!name) return null;
-        const headerEnd = H.bodyStartOrEnd(node);
-        if (t === "function_declaration") return { name, kind: "function", headerEnd, hashNode: node };
+function describeGo(node) {
+    const t = node.type, name = t === "method_elem" ? H.childText(node, "field_identifier") : node.childForFieldName("name")?.text;
+    if (!name) return null;
+    if (t === "function_declaration") return { name, kind: "function", headerEnd: H.bodyStartOrEnd(node), hashNode: node };
+    if (t === "method_elem") return { name, kind: "method", headerEnd: node.endIndex, hashNode: node };
+    if (t === "method_declaration") {
         const recv = receiverType(node);
-        return { name, idName: recv ? `${recv}.${name}` : name, ...(recv ? { owner: recv } : {}), kind: "method", headerEnd, hashNode: node };
+        return { name, idName: recv ? `${recv}.${name}` : name, ...(recv ? { owner: recv } : {}), kind: "method", headerEnd: H.bodyStartOrEnd(node), hashNode: node };
     }
     if (t === "type_spec" || t === "type_alias") {
-        const name = node.childForFieldName("name")?.text;
-        const type = name ? node.childForFieldName("type") : null;
-        if (!name) return null;
-        const kind = type?.type === "struct_type" ? "struct" : type?.type === "interface_type" ? "interface" : "type";
+        const type = node.childForFieldName("type"), kind = type?.type === "struct_type" ? "struct" : type?.type === "interface_type" ? "interface" : "type";
         return { name, kind, headerEnd: type && kind !== "type" ? type.startIndex : node.endIndex, hashNode: node };
-    }
-    if (t === "method_elem") {
-        const name = H.childText(node, "field_identifier");
-        return name ? { name, kind: "method", headerEnd: node.endIndex, hashNode: node } : null;
-    }
-    if (t === "field_declaration" && ctx.enclosingKind === "struct") {
-        const name = node.childForFieldName("name")?.text;
-        return name ? { name, kind: "field", headerEnd: node.endIndex, hashNode: node, owner: ctx.enclosingClass } : null;
-    }
-    if ((t === "const_spec" || t === "var_spec") && ctx.enclosingKind === null) {
-        const name = node.childForFieldName("name")?.text;
-        return name && name !== "_" ? { name, kind: t === "const_spec" ? "constant" : "variable", headerEnd: node.endIndex, hashNode: node } : null;
     }
     return null;
 }
@@ -62,27 +45,12 @@ export const goSpec = H.buildSpec({
     importSpec: goImportSpecifier,
     describe: describeGo,
     collectImportedSymbols: collectGoImportedPackages,
-    handleCustomWalk: (node, ctx, out, edges, minted) => {
-        const t = node.type;
-        const isStructField = t === "field_declaration" && ctx.enclosingKind === "struct";
-        const isPkgVar = (t === "const_spec" || t === "var_spec") && ctx.enclosingKind === null;
-        if (!isStructField && !isPkgVar) return false;
-        const names = node.childrenForFieldName("name").filter((n) => n?.text && n.text !== "_");
-        if (names.length <= 1) return false;
-        const kind = isStructField ? "field" : (t === "const_spec" ? "constant" : "variable");
-        emitExtractedDefNode(node, {
-            name: names[0].text, kind, headerEnd: node.endIndex, hashNode: node,
-            ...(isStructField ? { owner: ctx.enclosingClass } : {}),
-        }, ctx, out, edges, minted, goSpec);
-        const raw = node.text;
-        const bh = contentHash(raw);
-        for (let i = 1; i < names.length; i++) {
-            H.pushSyntheticNode(out, edges, minted, ctx, {
-                name: names[i].text, nameNode: names[i], kind, node, signature: raw.replace(/\s+/g, " ").trim(),
-                exported: /^\p{Lu}/u.test(names[i].text), bodyHash: bh,
-                ...(isStructField ? { owner: ctx.enclosingClass } : {}),
-            });
-        }
-        return true;
+    /** A declaration can have several names: `X, Y int`. */
+    handleCustomWalk(node, ctx, out, edges, minted) {
+        const isField = node.type === "field_declaration" && ctx.enclosingKind === "struct";
+        if (!isField && (!/^(?:const|var)_spec$/.test(node.type) || ctx.enclosingKind !== null)) return false;
+        const names = node.childrenForFieldName("name").filter(({ text }) => text !== "_"), kind = isField ? "field" : node.type === "const_spec" ? "constant" : "variable";
+        for (const name of names) emitExtractedDefNode(node, { name: name.text, nameNode: name, kind, headerEnd: node.endIndex, hashNode: node }, ctx, out, edges, minted, goSpec);
+        return names.length > 0;
     },
 });
