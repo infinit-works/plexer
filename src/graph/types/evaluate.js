@@ -16,7 +16,7 @@
  *
  * Classes and outside types can carry `args`, their type arguments, and what is called can carry `given`, the arguments of the
  * call. A member of an outside value has `from`, that value, and `isResult` when it is known what a call of the member gives.
- * One that can be any of several functions with the same result has that as `result`.
+ * One that can be any of several functions with the same result has that as `result`. The value of a field has `isField`.
  *
  * Where a language tells them apart, a value has `pointers`, the number of pointers to it, and `isConst` when it can't be changed.
  *
@@ -48,6 +48,9 @@ export const own = (object, key) => (object && Object.hasOwn(object, key) ? obje
 
 /** What a list, a map or a promise from outside gives can be a value of one of its type arguments. */
 const passedOn = (value) => (value.args ? { ...value, isPassedOn: true } : value);
+
+/** A field or variable of the repository with a value from outside, such as `int width;`. It hides other things with that name. */
+const asField = (value) => (value?.isOutside ? { ...value, isField: true } : value);
 
 /** The same with the pointers of another value too. What a pointer points to can be changed, also when the pointer can't. */
 function reshaped(value, { pointers, isConst, reference } = {}) {
@@ -206,11 +209,12 @@ export class Evaluator {
     /** The same for a name in the place of a type, which is no member with the name of its type: `Tag Tag { get; }`. */
     firstType(values) {
         const types = values.filter((value) => value && !value.isInstance && (!value.node || isClass(value.node)));
-        return types.find((type) => !type.isOutside) ?? types.at(-1) ?? null;
+        return types.find((type) => !type.isOutside || type.isField) ?? types.at(-1) ?? null;
     }
 
     firstOf(values, count) {
-        const fitting = values.filter((value) => value && !this.refuses(value, count));
+        const all = values.filter((value) => value && !this.refuses(value, count)), hiding = all.findIndex((value) => value.isField);
+        const fitting = hiding < 0 ? all : all.slice(0, hiding + 1);
         return fitting.find((v) => !v.isOutside) ?? fitting.find((v) => v.name || v.from?.args?.some((arg) => arg && !arg.isOutside)) ?? fitting.find((v) => v.args) ?? fitting[0] ?? values.find((v) => v) ?? null;
     }
 
@@ -234,7 +238,7 @@ export class Evaluator {
     /** A variable of a module or a field of a class, without a definition of its own. */
     field(file, suffix, name) {
         const term = own(own(file.defs, suffix)?.fields, name);
-        return term === undefined ? null : this.evaluate(file, term);
+        return term === undefined ? null : asField(this.evaluate(file, term));
     }
 
     /** The terms that the parts of a type give for a role, such as its parents, or for one of its fields. */
@@ -490,7 +494,7 @@ export class Evaluator {
     }
 
     definedOutside(of, name, file) {
-        const held = { ...this.instance(of), called: undefined };
+        const held = { ...this.instance(of), called: undefined, isField: undefined };
         const inside = held.isPassedOn && this.memberOfArgs(held, name);
         if (inside) return inside;
         const { outsideMembers, outsideTypes, hasExactTypes } = file?.language ?? {}, result = own(outsideMembers, name)?.(held);
@@ -536,7 +540,7 @@ export class Evaluator {
         const stored = this.inherited(type, (owner) => {
             const [field] = this.termsOf(owner.node, "fields", name), value = field && this.substitute(this.evaluate(field.file, field.term), { owner, receiver: type });
             // Another name for a method is on the same side of the class as the method.
-            return value?.node && !value.isInstance && FUNCTION_KINDS.has(value.node.kind) && !this.isOnSide(value.node, type) ? undefined : reshaped(value, { isConst: type.isConst });
+            return value?.node && !value.isInstance && FUNCTION_KINDS.has(value.node.kind) && !this.isOnSide(value.node, type) ? undefined : asField(reshaped(value, { isConst: type.isConst }));
         });
         if (stored !== undefined) return stored;
         const ofUsers = type.isSelf ? this.memberOfUsers(type, name) : null;
@@ -653,6 +657,7 @@ export class Evaluator {
     defined(nodes) {
         const bodies = nodes.filter((node) => !node.declaration);
         if (!bodies.length || !nodes.some((node) => this.index.file(node.path)?.language.headers)) return bodies.length ? bodies : nodes;
+        if (bodies.every(isClass) && new Set(bodies.map(({ path }) => path)).size > 1) return []; // `struct Window::Impl { … }` for each platform.
         return [...bodies, ...nodes.filter((node) => node.declaration && !this.choice.declares(node, bodies))];
     }
 
@@ -754,10 +759,9 @@ export class Evaluator {
 
     /** What `val (id, name) = user` takes from a class, a pair or a tuple, or undefined. */
     component(value, position) {
-        const of = this.unaliased(this.held(value));
-        if (of?.tuple || of?.args?.length === 2) return this.instance((of.tuple ?? of.args)[position]);
-        const facts = of?.node && isClass(of.node) ? this.facts(of.node) : null;
-        return facts?.params ? this.substitute(this.evaluate(facts.file, facts.params[position]), { owner: of }) : undefined;
+        const of = this.unaliased(this.held(value)), facts = of?.node && isClass(of.node) ? this.facts(of.node) : null;
+        if (facts?.params) return this.substitute(this.evaluate(facts.file, facts.params[position]), { owner: of });
+        return of?.tuple || of?.args?.length === 2 ? this.instance((of.tuple ?? of.args)[position]) : undefined;
     }
 
     /** Parameter `position` of a function, or parameter `inner` of the function that is passed there. */

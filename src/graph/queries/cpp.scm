@@ -1,5 +1,13 @@
 (struct_specifier name: (type_identifier) @name body:(_)) @definition.class
 
+; `class Window::Impl { … }`, outside the class that it belongs to
+(_ name: (qualified_identifier
+    name: [
+      (type_identifier) @name
+      (qualified_identifier name: (type_identifier) @name)
+      (qualified_identifier name: (qualified_identifier name: (type_identifier) @name))
+    ]) body: (field_declaration_list)) @definition.class
+
 (union_specifier name: (type_identifier) @name body: (_)) @definition.class
 
 (namespace_definition name: (namespace_identifier) @name) @definition.module

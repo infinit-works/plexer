@@ -1,6 +1,6 @@
 /** How Java names, types and calls things. */
 import { USE } from "./collect.js";
-import { field, named, part } from "./nodes.js";
+import { field, named, part, positionOf } from "./nodes.js";
 
 const LITERALS = { string_literal: "String", character_literal: "char", decimal_integer_literal: "int", decimal_floating_point_literal: "double", true: "boolean", false: "boolean" };
 const isAnonymous = (node) => node.type === "class_body" && (node.parent.type === "object_creation_expression" || node.parent.type === "enum_constant");
@@ -32,6 +32,16 @@ const parents = (relation) => (node, declare) => {
     for (const parent of node.namedChildren.flatMap((child) => (child.type === "type_list" ? child.namedChildren : [child]))) declare.parent(parent, (t) => t.of(parent), relation);
 };
 
+const isLeaving = (body) => /^(?:return|throw|break|continue|yield)_statement$/.test((body?.type === "block" ? named(body).at(-1) : body)?.type);
+
+/** A variable of a pattern. After the `if` around it, it is gone, unless the code there only runs for a match: `if (!(shape instanceof Circle c)) return;`. */
+function declarePattern(node, name, value, declare) {
+    let around = node, isMatch = true;
+    for (; !/_(?:statement|declaration|rule)$/.test(around.type); around = around.parent) if (field(around, "operator")?.type === "!") isMatch = !isMatch;
+    const isGone = around.type === "if_statement" && !isLeaving(field(around, isMatch ? "alternative" : "consequence"));
+    declare.variable(name, value, { isTyped: true, end: isGone ? around.endIndex : undefined });
+}
+
 const switchAround = (label) => { let node = label; while (node.type !== "switch_expression") node = node.parent; return node; };
 const isInferred = (type) => type?.type === "type_identifier" && type.text === "var";
 const inner = (node, t) => t.of(node.namedChildren[0]);
@@ -41,7 +51,7 @@ export const java = {
         class_declaration: "class", interface_declaration: "class", enum_declaration: "class", record_declaration: "class", annotation_type_declaration: "class",
         class_body: bodyOfClass, method_declaration: "function", constructor_declaration: "function", annotation_type_element_declaration: "function", lambda_expression: "function",
         block: "block", constructor_body: "block", for_statement: "block", enhanced_for_statement: "block", try_with_resources_statement: "block", catch_clause: "block",
-        if_statement: "block", switch_rule: "block", switch_block_statement_group: "block",
+        switch_rule: "block", switch_block_statement_group: "block",
     },
     names: new Set(["identifier", "type_identifier"]),
     access: { field_access: ["object", "field"], scoped_type_identifier: [0, -1], scoped_identifier: ["scope", "name"], method_reference: [0, -1] },
@@ -55,6 +65,7 @@ export const java = {
     sourceOf: (node) => (node.type === "field_declaration" ? field(node, "declarator") : node),
     isType: (node) => node.fieldName === "type" && node.parent.type !== "object_creation_expression" && node.parent.type !== "cast_expression",
     resultOf: (node) => (node.type === "constructor_declaration" ? null : field(node, "type")),
+    bodyOf: (node) => field(node, node.type === "record_declaration" ? "parameters" : "body") ?? node,
     returned: (node) => (node.type === "lambda_expression" && field(node, "body")?.type !== "block" ? [field(node, "body")] : []),
     argumentsOf: (call) => named(field(call, "arguments")),
     visibleSpaces: (namespace) => [namespace],
@@ -106,6 +117,7 @@ export const java = {
             if (node.parent.parent.type !== "record_declaration") { declare.parameter(field(node, "name"), value); return; }
             declare.label(field(node, "name"));
             declare.field(field(node, "name").text, (t) => t.function([], value(t)));
+            declare.parameter(null, value);
         },
         spread_parameter(node, declare) {
             const [type, name] = named(node).filter((child) => child.type !== "modifiers");
@@ -120,9 +132,12 @@ export const java = {
             const types = node.namedChildren.find((child) => child.type === "catch_type");
             declare.variable(field(node, "name"), (t) => t.any(named(types).map((type) => t.type(type))), { isTyped: true });
         },
-        instanceof_expression: (node, declare) => { if (field(node, "name")) declare.variable(field(node, "name"), (t) => t.type(field(node, "right")), { isTyped: true }); },
-        type_pattern: (node, declare) => declare.variable(node.namedChildren[1], (t) => t.type(node.namedChildren[0]), { isTyped: true }),
-        record_pattern_component: (node, declare) => java.declare.type_pattern(node, declare),
+        instanceof_expression: (node, declare) => { if (field(node, "name")) declarePattern(node, field(node, "name"), (t) => t.type(field(node, "right")), declare); },
+        type_pattern: (node, declare) => declarePattern(node, node.namedChildren[1], (t) => t.type(node.namedChildren[0]), declare),
+        record_pattern_component(node, declare) {
+            const [type, name] = node.namedChildren, record = node.parent.parent.namedChildren[0];
+            declarePattern(node, name, (t) => (isInferred(type) ? t.at(t.type(record), positionOf(node)) : t.type(type)), declare);
+        },
         element_value_pair: (node, declare) => declare.label(field(node, "key")),
         switch_label(node, declare) {
             const of = field(switchAround(node), "condition");

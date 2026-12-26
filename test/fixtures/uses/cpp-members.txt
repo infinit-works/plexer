@@ -1,0 +1,80 @@
+-- widget.h --
+#pragma once
+#include <memory>
+#include <string>
+#include <vector>
+struct Part { void go() {} };
+struct Helper { void help() {} };
+int width(const char* text);
+int depth(const char* text);
+class Base {
+ public:
+  virtual void draw() {}
+  int depth = 0;
+};
+class Widget : public Base {  // -> Base
+ public:
+  struct Conf { void check(); static Conf load(); int next(); };  // -> Conf
+  using Ptr = std::shared_ptr<Part>;  // -> Part
+  using List = std::vector<Part>;  // -> Part
+  Widget();
+  ~Widget();
+  void draw() override;
+  void grow(int by);
+  void walk(Ptr one) { left->go(); one->go(); Ptr two; two->go(); for (auto& part : all) part->go(); for (auto& part : list) part.go(); }  // -> Part.go
+  int width = 0;
+  std::string name;
+  Ptr left;
+  std::vector<Ptr> all;
+  List list;
+ private:
+  class Impl;
+  struct State;
+  std::unique_ptr<Impl> impl_;  // -> Impl
+  std::unique_ptr<State> state_;  // -> State
+};
+-- widget.cpp --
+#include "widget.h"
+int width(const char* text) { return 1; }
+int depth(const char* text) { return width(text); }  // -> widget.cpp#width
+std::string name(int id) { return ""; }
+class Widget::Impl {  // -> Widget
+ public:
+  Impl(int size) : size(size) {}
+  void paint() { helper.help(); Conf conf; conf.check(); touch(); }  // -> Helper.help, Conf, widget.cpp#Conf.check, Impl.touch
+  void touch();
+  Helper helper;  // -> Helper
+  int size;
+};
+struct Widget::State { void reset() {} };  // -> Widget
+void Widget::Impl::touch() { paint(); }  // -> Impl.paint
+Widget::Widget() : width(0), name("w"), impl_(std::make_unique<Impl>(1)) { state_->reset(); }  // -> Impl, State.reset
+Widget::~Widget() = default;
+void Widget::grow(int by) { width += by; depth = width; name.clear(); ::depth("a"); }  // -> widget.cpp#depth
+void Widget::draw() { impl_->paint(); this->Base::draw(); Base::draw(); }  // -> Impl.paint, Base, Base.draw
+void Widget::Conf::check() { next(); }  // -> widget.cpp#Conf.next
+Widget::Conf Widget::Conf::load() { Conf made; made.check(); return made; }  // -> Conf, Widget, widget.cpp#Conf.check
+int Widget::Conf::next() { return 0; }
+-- names.h --
+#pragma once
+#include "widget.h"
+namespace only { using PartPtr = std::shared_ptr<Part>; }  // -> Part
+namespace both { struct Local {}; using PartPtr = std::unique_ptr<Part>; }  // -> Part
+struct Sink { void put(int one) {} void put(double one) {} void put(unsigned long one) {} };
+-- use.cpp --
+#include "names.h"
+void outer(Widget& widget, Widget* other) {  // -> Widget
+  widget.Base::draw(); other->Base::draw(); widget.draw();  // -> Base, Base.draw, widget.cpp#Widget.draw
+  Widget::Conf::load().check();  // -> Conf, Widget, widget.cpp#Conf.check, widget.cpp#Conf.load
+}
+void named(only::PartPtr one) { one->go(); }  // -> Part.go, only
+using namespace both;
+void starred(PartPtr one) { one->go(); }  // -> Part.go
+void numbers(Sink& sink, bool is) {  // -> Sink
+  sink.put(1); sink.put(0x1E);  // -> Sink.put
+  sink.put(1.5);  // -> Sink.put~2
+  sink.put(-1e3);  // -> Sink.put~2
+  sink.put(is ? 1. : 2.0);  // -> Sink.put~2
+  sink.put(0x1p3);  // -> Sink.put~2
+  sink.put(3UL);  // -> Sink.put~3
+}
