@@ -1,0 +1,60 @@
+-- include/port.h --
+#pragma once
+#include <pthread.h>
+#include <stddef.h>
+#ifdef _WIN32
+typedef struct { void *handle; } gate_t;
+typedef int link_t;
+#define PATH_MARK ';'
+#define shut(s) close_link(s)
+char *copy_text(const char *text, size_t size);
+#else
+typedef struct { int number; } gate_t;
+typedef long link_t;
+#define PATH_MARK ':'
+#define shut(s) close(s)
+#define copy_text strndup
+#endif
+void gate_open(gate_t *gate);    // -> gate_t, gate_t~2
+typedef struct wire wire_t;    // -> wire, wire~2
+void wire_test(const struct wire *wire);    // -> wire, wire~2
+int native_open(const char *path);
+int native_close(int number);
+-- src/port.c --
+#include "port.h"
+#ifdef _WIN32
+char *copy_text(const char *text, size_t size) { return 0; }
+#endif
+int pthread_mutex_lock(pthread_mutex_t *mutex) { return 0; }
+int stat(const char *path, struct stat *out) { return 0; }
+int is_file(const char *path) { struct stat info; return stat(path, &info); }    // -> stat
+-- src/wire.c --
+#include "port.h"
+#ifdef _WIN32
+struct wire { void *handle; };
+#else
+struct wire { int number; };
+#endif
+void wire_test(const struct wire *wire) {}    // -> wire, wire~2
+-- src/main.c --
+#include "port.h"
+struct bag { gate_t gate; link_t link; };    // -> gate_t, gate_t~2, link_t, link_t~2
+int use(struct bag *bag) {    // -> bag
+    shut(bag->link);    // -> shut, shut~2
+    copy_text("one", 3);    // -> copy_text~2, src/port.c#copy_text
+    wire_test(0);    // -> src/wire.c#wire_test
+    return PATH_MARK;    // -> PATH_MARK, PATH_MARK~2
+}
+int both(void) { return native_close(native_open("a")); }    // -> src/native_posix.c#native_close, src/native_posix.c#native_open, src/native_windows.c#native_close, src/native_windows.c#native_open
+-- src/native_posix.c --
+#ifndef _WIN32
+#include "port.h"
+int native_open(const char *path) { return 1; }
+int native_close(int number) { return 0; }
+#endif
+-- src/native_windows.c --
+#ifdef _WIN32
+#include "port.h"
+int native_open(const char *path) { return 2; }
+int native_close(int number) { return 0; }
+#endif

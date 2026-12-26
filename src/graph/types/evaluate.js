@@ -655,12 +655,13 @@ export class Evaluator {
         if (facts?.generic) return [node, ...this.index.methods(facts.file, facts.generic).map((method) => method.node)];
         if (!this.index.file(node.path)?.language.argumentsOf) return receiver ? all : [node];
         // In Java a field and a method can have the same name.
-        if (count === undefined) return receiver ? all.filter((one) => FUNCTION_KINDS.has(one.kind) === FUNCTION_KINDS.has(node.kind)) : [node];
+        if (count === undefined) return receiver ? all.filter((one) => FUNCTION_KINDS.has(one.kind) === FUNCTION_KINDS.has(node.kind)) : value.overloads ?? [node];
         // `user.save(on: db)` can mean the `save(on:)` of a base class from a library, although `User` has a `save()`.
         const canBeOutside = value.given?.labels && receiver && FUNCTION_KINDS.has(node.kind) && this.outsideParents(value.owner).length;
         const { hasExactArity, hasExactTypes } = this.index.file(node.path).language;
         const isRefused = () => canBeOutside || hasExactArity || (hasExactTypes && value.given && this.accepting({ ...value, given: null }, count));
-        return this.accepting(value, count) ?? (isRefused() ? [] : all);
+        // In C, a name can be a function on one platform and a macro for another function on the next.
+        return this.accepting(value, count)?.concat(value.overloads?.filter((one) => HOLDER_KINDS.has(one.kind)) ?? []) ?? (isRefused() ? [] : all);
     }
 
     definitions({ node, owner, receiver, overloads }) { return overloads ?? (receiver ? this.membersOf(owner, node.name) : [...new Set(this.index.parts(node).flatMap((part) => this.index.variants(part)))]); }

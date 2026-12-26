@@ -43,9 +43,10 @@ function nameOf(node) {
     return nameIn(field(node, "declarator"));
 }
 
-/** `struct store` names a type. The members of a struct without a name belong to the one around it. */
+/** `struct stat` names a type and never the function `stat`. The members of a struct without a name belong to the one around it. */
 export function specifier(node, t) {
-    if (!hasBody(node)) return t.of(field(node, "name"));
+    const name = field(node, "name"), named = hasBody(node) ? null : t.of(name);
+    if (!hasBody(node)) return named === null ? null : t.first([t.literal(name.text), named], { isType: true });
     return nameOf(node) ? t.definition(node) : t.class(node.scope);
 }
 
@@ -122,8 +123,10 @@ export const c = {
             if (first?.type === "preproc_def" && field(first, "name").text === name.text) declare.label(name); // The guard of a header.
         },
         struct_specifier(node, declare) {
-            const isForward = !hasBody(node) && (node.fieldName !== "type" || (node.parent.type === "field_declaration" && !field(node.parent, "declarator")));
-            if (isForward) declare.label(field(node, "name")); // `struct store;`
+            const isForward = node.fieldName !== "type" || (node.parent.type === "field_declaration" && !field(node.parent, "declarator")), name = field(node, "name");
+            if (hasBody(node) || name?.type !== "type_identifier") return;
+            declare.label(name);
+            if (!isForward) declare.use(name, (t) => specifier(node, t)); // Not in `struct store;`.
         },
         declaration: (node, declare) => { if (!isFunction(node)) declareVariables(node, declare); },
         parameter_declaration(node, declare) {
