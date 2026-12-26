@@ -158,7 +158,7 @@ function declareLambda(node, declare) {
     const asked = (position) => (t) => ((position === 0 && WITH_IT.has(name)) || (position === "this" && isStandard) ? t.otherwise(askedFor(node, position, t), receiverOf(call, t)) : askedFor(node, position, t));
     if (!WITH_IT.has(name) && passedTo(node)) declare.receiver(asked("this"), { isCertain: isStandard && calleeOf(call).type === "navigation_expression" });
     named(parameters).forEach((one, i) => (one.type === "multi_variable_declaration" ? destructure(one, asked(i), declare) : declare.parameter(child(one, "simple_identifier"), typeIn(one) ? (t) => t.type(typeIn(one)) : asked(i))));
-    if (!parameters && !WITHOUT_IT.has(name)) declare.parameter({ text: "it", startIndex: node.startIndex }, asked(0));
+    if (!parameters && !WITHOUT_IT.has(name)) declare.parameter({ text: "it", startIndex: node.startIndex }, asked(0), { isOptional: true });
 }
 
 /** The variables in `val (id, name) = user`. */
@@ -433,7 +433,7 @@ export const kotlin = {
         user_type: (node, t) => t.with(pathOf(node, t).at(-1)[1], projections(child(node, "type_arguments"), t)),
         function_type(node, t) {
             const receiver = child(node, "type_identifier"), parameters = named(child(node, "function_type_parameters")).map((one) => (TYPES.has(one.type) ? one : typeIn(one)));
-            return t.function(parameters.map((type) => t.of(type)), t.type(last(node)), { self: receiver && t.with(t.of(receiver), projections(child(node, "type_arguments"), t)) });
+            return t.function(parameters.map((type) => t.of(type)), t.type(last(node)), receiver && { self: t.with(t.of(receiver), projections(child(node, "type_arguments"), t)) });
         },
         navigation_expression(node, t) {
             const name = memberName(node);

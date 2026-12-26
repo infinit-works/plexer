@@ -34,7 +34,7 @@
  *   ["parameter", of, j, i]     parameter j of the function `of`, or parameter i of the function that is passed there. A name can
  *                               stand for the position, and -1 is the last one. "this" is the receiver of `(User) -> Unit`.
  *   ["module", path, isDefault] another file, or what it exports as a whole: `require("./a")`
- *   ["function", [params], result, { self, labels }], ["tuple", [terms], [names]], ["object", { name: term }]
+ *   ["function", [params], result, { self, labels, least }], ["tuple", [terms], [names]], ["object", { name: term }]
  */
 export const NO_CALL = -1;
 
@@ -86,7 +86,7 @@ export class Terms {
     module(specifier, isDefault) { return this.add(["module", specifier, isDefault]); }
     tuple(terms, names) { return this.add(names ? ["tuple", terms, names] : ["tuple", terms]); }
     /** `self` is the receiver of the function, and `labels` are what a call can or must name its arguments. */
-    function(params, result, { self, labels } = {}) { return this.add(self == null && !labels ? ["function", params, result] : ["function", params, result, { self, labels }]); }
+    function(params, result, more) { return this.add(more ? ["function", params, result, more] : ["function", params, result]); }
     object(members) { return this.add(["object", Object.fromEntries(members)]); }
 
     otherwise(of, instead) { return of == null || instead == null ? of ?? instead : this.add(["otherwise", of, instead]); }

@@ -586,7 +586,11 @@ class Collector extends Terms {
         return suffix === undefined ? node.opens?.kind === "function" ? this.signature(node.opens) : null : this.def(suffix);
     }
 
-    signature(scope) { return this.function(this.params(scope), this.result(scope)); }
+    /** `least` is the number of arguments that it needs, as for a lambda with an `it` that nobody has to mention. */
+    signature(scope) {
+        const params = this.params(scope), least = scope.required ?? 0;
+        return this.function(params, this.result(scope), this.language.choosesByTypes && least < params.length ? { least } : undefined);
+    }
 
     params(scope) { return scope.params.map((value) => this.ask(value, this)); }
 

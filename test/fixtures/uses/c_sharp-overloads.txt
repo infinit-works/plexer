@@ -83,8 +83,8 @@ public class Use
         Say("a", new object[] { 1 });    // -> Use.Say~2
         "a".Join("b");    // -> Joins.Join
         "a".Join(1);    // -> Joins.Join~2
-        Of(1, today.Month);    // -> Use.Of, Use.Of~2
-        Of(today, TimeSpan.FromDays(1));    // -> Use.Of, Use.Of~2
+        Of(1, today.Month);    // -> Use.Of~2
+        Of(today, new TimeSpan(1));    // -> Use.Of
         Set(Convert.ToInt32(any));    // -> Use.Set, Use.Set~2
         Read(reader);    // -> Use.Read~2
         Pick(new Card()).Title = "t";    // -> Card, Sheet.Title, Use.Pick

@@ -64,8 +64,8 @@ export class Subtypes {
                 seen.add(child);
                 queue.push(child);
                 const methods = this.evaluator.membersOf({ node: child, isInstance: !this.evaluator.isStatic(member) }, member.name, true).filter(canReplace);
-                const replacing = choosesByTypes ? overloads.flatMap((one) => this.evaluator.withParametersOf(one, methods))
-                    : methods.filter((method) => count === undefined || this.evaluator.accepts(method, count, given));
+                const replacing = choosesByTypes ? overloads.flatMap((one) => this.evaluator.choice.withParametersOf(one, methods))
+                    : methods.filter((method) => count === undefined || this.evaluator.choice.accepts(method, count, given));
                 for (const method of replacing) if (method !== member) targets.add(method);
             }
         }

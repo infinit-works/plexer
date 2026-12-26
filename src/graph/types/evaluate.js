@@ -23,6 +23,7 @@
  * `null` means unknown: a caller may still guess by name, but not for something from outside the repository.
  */
 import { pushMap } from "../../util/paths.js";
+import { Overloads } from "./overloads.js";
 import { NO_CALL } from "./terms.js";
 
 export const OUTSIDE = Object.freeze({ isOutside: true });
@@ -30,30 +31,19 @@ const ACTIVE = Symbol("active");
 const TOO_DEEP = Symbol("too deep");
 const MAX_DEPTH = 200;
 export const CLASS_KINDS = new Set(["class", "struct", "interface", "trait", "enum", "type", "object", "module"]);
-const FUNCTION_KINDS = new Set(["function", "method"]);
+export const FUNCTION_KINDS = new Set(["function", "method"]);
 export const HOLDER_KINDS = new Set(["field", "variable", "constant"]);
 const MAX_ALIAS_STEPS = 8;
 /** How far to look inside types such as `Promise<Result<User>[]>`. A type can also contain itself. */
-const MAX_NESTING = 4;
+export const MAX_NESTING = 4;
 /** What a mixin of very many classes expects from them says nothing about who is called. */
 const MAX_USERS = 24;
-
-/** The label of a closure after the parentheses of a call. It goes to the next parameter that takes a function. */
-export const TRAILING = "{}";
 
 /** What a type can have other types for. See `Declare.parent`. */
 const ROLES = ["parents", "wrappers", "metatypes", "userMetatypes"];
 
-/** How well a value fits a parameter. Even another type can fit, as something that is converted. A nearer parent fits better. */
-const FIT = Object.freeze({ NONE: -1000, OTHER: 0, OTHER_OUTSIDE: 100, UNKNOWN: 200, SUBTYPE: 300, INFERRED: 390, SAME: 400 });
-const nearer = (steps) => FIT.SUBTYPE + Math.max(0, 50 - steps);
-/** What makes a parameter fit a bit worse: that the call has to make a list for it, or a value that can be missing. */
-const IN_LIST = 1, AS_CONST = 1, AS_NULLABLE = 5;
-/** Types that all others belong to. */
-const ANY = new Set(["Any", "Object", "object"]);
-
 export const isClass = (node) => CLASS_KINDS.has(node.kind);
-const own = (object, key) => (object && Object.hasOwn(object, key) ? object[key] : undefined);
+export const own = (object, key) => (object && Object.hasOwn(object, key) ? object[key] : undefined);
 
 /** What a list, a map or a promise from outside gives can be a value of one of its type arguments. */
 const passedOn = (value) => (value.args ? { ...value, isPassedOn: true } : value);
@@ -79,13 +69,12 @@ export class Evaluator {
         this.cycle = Infinity;
         this.expanding = new Set();
         this.members = new Map();
-        this.declarations = new Map();
         this.wholes = new Map();
         this.homes = new Map();
         this.outsides = new Map();
         this.known = new Map();
         this.factsOf = new Map();
-        this.others = new Map();
+        this.choice = new Overloads(this);
     }
 
     /** The value of a use, or null when it is unknown or too deep to follow. */
@@ -355,7 +344,7 @@ export class Evaluator {
     /** A generic function or class with the type arguments that a call asks for: `twice { User() }` for `fun <T> twice(block: () -> T)`. */
     inferred(value) {
         const { given } = value ?? {}, names = given && value.node && !value.args?.every(Boolean) ? this.facts(value.node)?.typeParams : null;
-        const [signature] = names ? this.signaturesOf(this.meant(value)) : [], places = signature && this.places(signature, given);
+        const [signature] = names ? this.signaturesOf(this.meant(value)) : [], places = signature && this.choice.places(signature, given);
         if (!places) return value;
         const pairs = places.map((place, i) => [this.evaluate(signature.file, signature.params[place]), this.evaluate(given.file, given.args[i])]);
         const args = names.map((name, i) => value.args?.[i] ?? this.firstOf(pairs.map(([asked, one]) => this.matching(name, asked, one))));
@@ -382,7 +371,7 @@ export class Evaluator {
         }
         const type = this.unaliased(value);
         const found = type?.node && this.inherited(type, (owner) => {
-            const [node] = this.fitting(this.withHome(owner.node.name).get(owner.node) ?? [], { owner, given }, given.labels.length) ?? [];
+            const [node] = this.choice.fitting(this.withHome(owner.node.name).get(owner.node) ?? [], { owner, given }, given.labels.length) ?? [];
             return node && { node, owner };
         });
         const facts = type?.node ? this.facts(type.node) : null;
@@ -616,9 +605,6 @@ export class Evaluator {
         return (type?.param === undefined ? type : type.bound)?.node ?? null;
     }
 
-    /** Whether a method adds a member to the type of a value from outside. */
-    takesReceiver(method, { name, args }) { return this.fit(this.homeType(method), { isOutside: true, name, args }, this.index.file(method.path).language) > FIT.UNKNOWN; }
-
     homeType(method) {
         const facts = this.facts(method);
         return facts?.home == null ? null : this.evaluate(facts.file, facts.home);
@@ -647,28 +633,9 @@ export class Evaluator {
     defined(nodes) {
         const bodies = nodes.filter((node) => !node.declaration);
         if (!bodies.length || !nodes.some((node) => this.index.file(node.path)?.language.headers)) return bodies.length ? bodies : nodes;
-        return [...bodies, ...nodes.filter((node) => node.declaration && !this.declares(node, bodies))];
+        return [...bodies, ...nodes.filter((node) => node.declaration && !this.choice.declares(node, bodies))];
     }
 
-    /** Whether a declaration is for one of the definitions. Its default arguments then count for the definition too. */
-    declares(declaration, bodies) {
-        const same = this.withParametersOf(declaration, bodies);
-        for (const node of same) this.declarations.set(node, declaration);
-        return same.length > 0;
-    }
-
-    /** The functions with the same parameters as `node`. Types from outside can have several names, so they only matter for a choice. */
-    withParametersOf(node, functions) {
-        const { file, params = [], labels, isConst } = this.facts(node) ?? {}, { choosesByTypes, countsTypes } = this.index.file(node.path)?.language ?? {};
-        const fits = (facts) => (facts?.params?.length ?? 0) === params.length && String(facts?.labels) === String(labels) && facts?.isConst === isConst;
-        const all = functions.filter((one) => fits(this.facts(one)) && (!countsTypes || this.sizeOf(one) === this.sizeOf(node)));
-        if (!choosesByTypes) return all;
-        const isSame = (one, other) => { const fit = this.fit(one, other, file.language); return [FIT.SAME, FIT.UNKNOWN, FIT.INFERRED].includes(fit) || (fit === FIT.OTHER_OUTSIDE && all.length === 1); };
-        return all.filter((one) => {
-            const other = this.facts(one), pairs = params.map((param, i) => [this.evaluate(other.file, other.params[i]), this.evaluate(file, param)]);
-            return pairs.every(([a, b]) => isSame(a, b) && isSame(b, a));
-        });
-    }
     /** The members that a class has itself, or those that its instances have, where a language tells them apart. */
     membersOf({ node, isInstance }, name, isAny) {
         return this.ownMembers(node, name).filter((member) => this.isOnSide(member, { isInstance }) && (isAny || this.facts(member)?.replaces !== "interface only"));
@@ -699,7 +666,7 @@ export class Evaluator {
 
     /** The overloads that take `count` arguments, of the class and its parents, or else of another file. */
     accepting(value, count) {
-        return this.fitting(this.candidates(value), value, count) ?? this.fitting(value.others ?? [], value, count);
+        return this.choice.fitting(this.candidates(value), value, count) ?? this.choice.fitting(value.others ?? [], value, count);
     }
 
     /** The definitions of a function, also those of the parents that no nearer class replaces. */
@@ -709,44 +676,16 @@ export class Evaluator {
         const key = [receiver.node.id, value.owner.node.id, receiver.isInstance, receiver.skipsOwn, node.name].join();
         if (!this.known.has(key)) {
             const all = [...this.definitions(value)];
-            this.inherited(receiver, (type) => { all.push(...this.membersOf(type, node.name).filter((one) => !all.includes(one) && !this.withParametersOf(one, all).length)); });
+            this.inherited(receiver, (type) => { all.push(...this.membersOf(type, node.name).filter((one) => !all.includes(one) && !this.choice.withParametersOf(one, all).length)); });
             this.known.set(key, all);
         }
         return this.known.get(key);
     }
 
-    /** The functions that a call can mean, or undefined: those that fit the types of its arguments best, and of these the ones with the fewest parameters. */
-    fitting(nodes, { owner, given, typeCount }, count) {
-        const fit = nodes.filter((node) => FUNCTION_KINDS.has(node.kind) && this.accepts(node, count + this.receiverCount(node, owner), given) && this.acceptsTypes(node, typeCount));
-        if (!fit.length) return undefined;
-        const { choosesByTypes, hasExactTypes, isConst } = this.index.file(fit[0].path).language;
-        if (!choosesByTypes || (hasExactTypes ? !given : fit.length < 2)) return fit;
-        const fits = fit.map((node) => (given ? this.fitOf(node, owner, given) : 0) + (isConst ? this.fitOfReceiver(node, owner) : 0));
-        const most = Math.max(...fits), best = fit.filter((_node, i) => fits[i] === most);
-        if (hasExactTypes && most < (given.isSure ? FIT.SUBTYPE * count : 0)) return undefined;
-        if (hasExactTypes && most <= FIT.UNKNOWN * count) return best;
-        // In a library for several platforms, only one of them can have the overload with fewer parameters.
-        const size = (node) => this.facts(node).params?.length ?? 0;
-        return best.filter((node) => !best.some((other) => size(other) < size(node) && (other.path === node.path || !hasExactTypes)));
-    }
-
-    /** Whether a call names all type parameters of a function, or none and its arguments tell them. */
-    acceptsTypes(node, count) {
-        const { file, typeParams = [], params = [] } = this.facts(node);
-        if (!file.language.countsTypes || count === null) return true;
-        return count === undefined ? typeParams.every((name) => params.some((param) => this.mentions(this.evaluate(file, param), name))) : typeParams.length === count;
-    }
-
-    mentions(type, name, depth = 0) {
-        if (!type || depth > MAX_NESTING) return false;
-        const { file, signature } = type, inside = signature ? [...signature.params, signature.result].map((term) => this.evaluate(file, term)) : type.args ?? type.tuple ?? [];
-        return type.param === name || inside.some((one) => this.mentions(one, name, depth + 1));
-    }
-
     /** Whether a call with `count` arguments, or a use without a call, can't mean this function or property. */
     refuses(value, count) {
         const { node, isInstance, owner } = value;
-        if (node && owner && this.receiverCount(node, owner)) return true; // `Slug()` never means `this.Slug()` for a function that takes `this`.
+        if (node && owner && this.choice.receiverCount(node, owner)) return true; // `Slug()` never means `this.Slug()` for a function that takes `this`.
         if (count == null || !node) return false;
         if (isInstance) return count !== NO_CALL && Boolean(this.index.file(node.path).language.callMember) && !this.callMember(value);
         if (count === NO_CALL) return FUNCTION_KINDS.has(node.kind);
@@ -754,143 +693,6 @@ export class Evaluator {
         if (instead) return Boolean(instead.isOutside);
         if (HOLDER_KINDS.has(node.kind)) return Boolean(this.index.file(node.path).language.callMember) && !this.isCallable(value) && !this.accepting(use, count);
         return FUNCTION_KINDS.has(node.kind) && !this.accepting(use, count);
-    }
-
-    /** 1 when the value that a method is called on fills its first parameter, as with `this User user` in C#. */
-    receiverCount(node, owner) { return this.facts(node)?.takesReceiver && (!owner || this.home(node) === owner.node) ? 1 : 0; }
-
-    /** A method that can change its receiver is not for one that can't be changed, and comes first for others. */
-    fitOfReceiver(node, owner) {
-        const { isConst } = this.facts(node);
-        return Boolean(isConst) === Boolean(owner?.isConst) ? FIT.SAME : isConst ? FIT.SUBTYPE : FIT.OTHER;
-    }
-
-    /** How well the arguments of a call fit the parameters of a function. */
-    fitOf(node, owner, given) {
-        const { file, params = [], arity, ...facts } = this.facts(node), { language } = file, start = this.receiverCount(node, owner), own = params.slice(start), last = own.length - 1;
-        // The labels can be those of another definition of the function.
-        const pairs = (this.places({ ...facts, file, params: own }, given) ?? []).map((place, i) => {
-            const rest = arity?.[2] ?? last, isRest = arity?.[1] === null && place >= rest && (rest === last || i < given.args.length - 1);
-            return { isRest, param: this.evaluate(file, own[isRest ? rest : place]), value: this.evaluate(given.file, given.args[i]) };
-        });
-        if (language.hasExactTypes) return pairs.reduce((sum, { isRest, param, value }) => sum + this.exactFit(isRest ? param?.args?.[0] : param, value, language.outsideTypes), 0);
-        const fit = (param, value) => this.fit(param, value, language), inferred = new Map();
-        /** A type parameter stands for the type of the argument that the others fit best, or for nothing known. */
-        const typeFor = ({ param: name }) => {
-            const values = pairs.filter(({ param }) => param?.param === name).map(({ value }) => value), least = (type) => Math.min(...values.map((value) => fit(type, value)));
-            const best = values.reduce((one, other) => (least(other) > least(one) ? other : one));
-            return least(best) === FIT.UNKNOWN ? null : best;
-        };
-        return pairs.reduce((sum, { isRest, param, value }) => {
-            const direct = fit(param, value);
-            if (isRest && param?.args) return sum + Math.max(direct, fit(this.instance(param.args[0]), value) - IN_LIST);
-            if (direct !== FIT.INFERRED) return sum + direct;
-            if (!inferred.has(param.param)) inferred.set(param.param, typeFor(param));
-            const type = inferred.get(param.param);
-            return sum + (type ? fit(type, value) + FIT.INFERRED - FIT.SAME : FIT.UNKNOWN);
-        }, 0);
-    }
-
-    /** The same where nothing is converted: -Infinity for a value that surely has another type. When it has a less specific one, a test can have told more. */
-    exactFit(param, value, outsideTypes, depth = 0) {
-        const kin = (of) => (of ? this.lineage(of) : []).flatMap((one) => one.node ?? (one.isPassedOn ? null : [one.name, ...own(outsideTypes, one.name) ?? [null]]));
-        const [asked, given] = [kin(param), kin(value)];
-        if (asked[0] == null || given[0] == null) return FIT.UNKNOWN;
-        if (asked[0] === given[0]) {
-            const isOther = depth < MAX_NESTING && param.args?.some((arg, i) => this.exactFit(arg, value.args?.[i], outsideTypes, depth + 1) === -Infinity);
-            return isOther ? -Infinity : FIT.SAME;
-        }
-        if (asked[0] === "Any" || given.includes(asked[0])) return FIT.SUBTYPE;
-        if (value.isConstant && asked.includes(given[1])) return FIT.OTHER_OUTSIDE; // Both are numbers.
-        return given[0] === "Any" || asked.includes(given[0]) || (param.isOutside && asked.includes(null)) || given.includes(null) ? FIT.UNKNOWN : -Infinity;
-    }
-
-    /** A pointer is no value, and what can't be changed only goes to a copy or where nothing changes it. */
-    fitsShape(type, given) {
-        const isKnown = (type.node || type.name) && (given.node || given.name) && !(given.pointers < 0);
-        if (isKnown && (type.pointers || 0) !== (given.pointers || 0)) return type.node ? !given.node : type.name !== given.name;
-        return !isKnown || !given.isConst || type.isConst || Boolean(type.isExact);
-    }
-
-    fit(param, value, language, depth = 0) {
-        const [type, given] = [param, value].map((of) => this.unaliased(this.held(of))), { outsideTypes, takesNull, infersExactly, converts } = language;
-        if (!type || !given || given.isPassedOn || (given.from && !given.isResult) || (given.isOutside && !given.name)) return FIT.UNKNOWN;
-        if (!this.fitsShape(type, given)) return FIT.OTHER;
-        if (type.param !== undefined) {
-            const bound = type.bound ? this.fit(this.instance(type.bound), given, language, depth) : FIT.SAME;
-            return bound <= FIT.OTHER ? bound : infersExactly ? FIT.INFERRED : FIT.UNKNOWN;
-        }
-        if (Boolean(type.isNullable) !== Boolean(given.isNullable) && !takesNull?.(type)) {
-            return given.isNullable ? FIT.NONE : this.fit({ ...type, isNullable: false }, given, language, depth) - AS_NULLABLE;
-        }
-        if (type.node && given.node) {
-            const steps = type.node === given.node ? 0 : this.lineage(given).findIndex((parent) => parent.node === type.node);
-            return steps ? (steps > 0 ? nearer(steps) : FIT.OTHER) : FIT.SAME - (type.isConst && !type.isExact && !given.isConst ? AS_CONST : 0);
-        }
-        // A lambda only fits a function type, and one with as many parameters.
-        const size = given.signature?.params.length, asked = size ? this.signaturesOf(type)[0] : null;
-        if (size && (asked ? asked.params.length !== size : own(outsideTypes, type.name))) return FIT.NONE;
-        if (type.isOutside && given.isOutside) {
-            const parents = own(outsideTypes, given.name);
-            if (!type.name) return FIT.UNKNOWN;
-            if (type.args && given.args && depth < MAX_NESTING) {
-                const worst = Math.min(...type.args.map((arg, i) => this.fit(arg, given.args[i], language, depth + 1)));
-                if (worst <= FIT.OTHER) return worst;
-            }
-            if (type.name === given.name) return FIT.SAME - (given.args && !type.args ? 1 : 0);
-            if (ANY.has(type.name)) return parents ? FIT.UNKNOWN : FIT.OTHER_OUTSIDE;
-            if (parents?.includes(type.name)) return nearer(parents.indexOf(type.name)) - (given.args && !type.args ? 1 : 0);
-            return parents && own(outsideTypes, type.name) ? FIT.NONE : takesNull && !takesNull(type) ? FIT.OTHER : FIT.OTHER_OUTSIDE;
-        }
-        const [inside, outside] = type.node ? [type, given] : [given, type];
-        // A class can convert to a `list<User>`, but it does not say what `T` is in a `list<T>`.
-        const canConvert = outside.args && (inside === type || (converts && !this.hasParameter(outside)));
-        if (!inside.node || !outside.name || canConvert || ANY.has(type.name)) return FIT.UNKNOWN;
-        // An outside type can have an interface of the repository, and a class of the repository an outside parent.
-        return inside === type ? (type.node.kind === "interface" ? FIT.UNKNOWN : FIT.OTHER) : this.outsideParents(given).length ? FIT.UNKNOWN : FIT.OTHER;
-    }
-
-    /** Whether a function takes these arguments. Its default values can be at another definition of it. */
-    accepts(node, count, given) {
-        const takes = (one) => this.takes(this.facts(one), count, given);
-        return takes(node) || this.twins(node).some(takes);
-    }
-
-    takes(facts, count, given) {
-        const size = facts?.params?.length ?? 0, [min, max] = facts?.arity ?? [size, size];
-        return count >= min && (max === null || count <= max) && (!given?.labels || this.places(facts, given) !== null);
-    }
-
-    /** The other definitions of the same function: a declaration in C, or in Kotlin the `expect` of an `actual` and what a method overrides. */
-    twins(node) {
-        const declaration = this.declarations.get(node), known = declaration ? [declaration] : this.others.get(node);
-        if (known) return known;
-        const names = this.facts(node)?.names, owner = names && this.index.container(node);
-        const twins = names ? this.index.parts(node).filter((one) => one !== node && String(this.facts(one)?.names) === String(names)) : [];
-        if (owner) this.inherited({ node: owner, isInstance: true, skipsOwn: true }, (type) => { twins.push(...this.withParametersOf(node, this.membersOf(type, node.name))); });
-        this.others.set(node, twins);
-        return twins;
-    }
-
-    /** The position of the parameter that takes each argument, or null when the label of one fits nowhere. */
-    places({ file, params = [], names, labels = params.map(() => "_") }, given) {
-        // A function that is passed last can come after parameters that were left out.
-        const placeOf = (arg, i) => (i === given.args.length - 1 && this.evaluate(given.file, arg)?.signature ? params.length - 1 : i);
-        if (given.labels && names) {
-            const places = given.labels.map((label, i) => (label === null ? placeOf(given.args[i], i) : names.indexOf(label)));
-            return places.includes(-1) ? null : places;
-        }
-        if (!given.labels) return given.args.map(placeOf);
-        const places = [], isRest = (i) => Boolean(labels[i]?.endsWith("..."));
-        for (const label of given.labels) {
-            const last = places.at(-1) ?? -1, isNext = (i) => i > last || (i === last && isRest(i));
-            const at = labels.findIndex((own, i) => (label === TRAILING ? i > last && this.signaturesOf(this.evaluate(file, params[i])).length > 0
-                : (i > last && own.replace("...", "") === label) || (label === "_" && i === last && isRest(i))));
-            const place = at < 0 && label === TRAILING ? labels.length - 1 : at;
-            if (!isNext(place)) return null;
-            places.push(place);
-        }
-        return places;
     }
 
     item(value, file) {
@@ -941,7 +743,7 @@ export class Evaluator {
         const signatures = isFunction ? this.definitions(value).flatMap((node) => this.signaturesOf({ ...value, node })) : this.signaturesOf(value);
         if (!signatures.length) signatures.push(...this.signaturesOf(this.onlyMethod(value)));
         for (const { file, params, names, labels, self, ...context } of signatures) {
-            const at = value.given?.labels && position >= 0 ? this.places({ file, params, labels }, value.given)?.[position] : position;
+            const at = value.given?.labels && position >= 0 ? this.choice.places({ file, params, labels }, value.given)?.[position] : position;
             const term = at === undefined ? null : parameterAt(at, params, names, self);
             if (term == null) continue;
             const type = this.substitute(this.evaluate(file, term), context);
@@ -958,7 +760,7 @@ export class Evaluator {
         if (isFunction(type)) {
             const facts = this.facts(type.node), declared = facts?.signature === undefined ? [] : this.signaturesOf(this.evaluate(facts.file, facts.signature), depth + 1);
             if (declared.length) return declared;
-            const start = this.receiverCount(type.node, type.owner), params = facts?.params?.slice(start) ?? [], names = facts?.names?.slice(start);
+            const start = this.choice.receiverCount(type.node, type.owner), params = facts?.params?.slice(start) ?? [], names = facts?.names?.slice(start);
             return facts ? [{ file: facts.file, params, names, labels: facts.labels, result: facts.type, owner: type.owner, receiver: type.receiver, called: type }] : [];
         }
         if (type?.signature) return [{ ...type.signature, file: type.file, owner: type.owner, receiver: type.receiver, called: type.passedTo }];

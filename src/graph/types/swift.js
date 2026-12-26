@@ -1,6 +1,6 @@
 /** How Swift names, types and calls things. */
 import { USE } from "./collect.js";
-import { TRAILING } from "./evaluate.js";
+import { TRAILING } from "./overloads.js";
 import { field, named } from "./nodes.js";
 import { isTestPath } from "../../util/paths.js";
 

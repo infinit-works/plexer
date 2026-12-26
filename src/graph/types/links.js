@@ -233,8 +233,8 @@ class Repository {
         const seen = nodes.filter((node) => this.includes(file, node.path)), fitting = seen.filter((node) => isClass(node) === Boolean(isType));
         const found = fitting.length ? fitting : seen, bodies = found.filter((node) => !node.declaration), all = [...bodies];
         for (const node of found) {
-            if (!node.declaration || evaluator.declares(node, bodies)) continue;
-            const others = nodes.filter((other) => !seen.includes(other) && this.isShared(other) && isClass(other) === isClass(node) && evaluator.declares(node, [other]));
+            if (!node.declaration || evaluator.choice.declares(node, bodies)) continue;
+            const others = nodes.filter((other) => !seen.includes(other) && this.isShared(other) && isClass(other) === isClass(node) && evaluator.choice.declares(node, [other]));
             all.push(...(others.length ? closestTo(node, others) : [node]));
         }
         const node = all.find(({ path }) => path === file.path) ?? all[0];
@@ -276,7 +276,7 @@ class Repository {
         const { name: type } = receiver, extended = type && this.outsideExtensions.size ? this.extended(evaluator, receiver, name, file) : undefined;
         if (extended !== undefined) return extended;
         const all = receiver.isInstance === false ? [] : this.named(name).filter((node) => evaluator.homeType(node)?.isOutside); // `string.Join` has no receiver.
-        const isKnown = type && (!receiver.from || receiver.isResult || receiver.args), overloads = isKnown ? all.filter((one) => evaluator.takesReceiver(one, receiver)) : [];
+        const isKnown = type && (!receiver.from || receiver.isResult || receiver.args), overloads = isKnown ? all.filter((one) => evaluator.choice.takesReceiver(one, receiver)) : [];
         if (overloads.length) return { ...evaluator.with({ node: overloads[0], overloads }, evaluator.typesOfReceiver(overloads[0], receiver)), isAdded: true };
         const [reopened] = (type && this.byFullName.get(type)?.filter(({ path }) => this.file(path).language.openTypes?.has(type))) || [];
         return (reopened && evaluator.memberOfClass({ node: this.whole(reopened), isInstance: true }, name)) || (all.length && !(isKnown && Object.hasOwn(file?.language.outsideTypes ?? {}, type)) ? null : undefined);
