@@ -561,7 +561,7 @@ class Repository {
         if (visibleSpaces) {
             const found = this.fromSpaces(evaluator, file, name, isType, namespace) ?? (headers ? null : this.variable(evaluator, file, name))
                 ?? this.fromStars(evaluator, file, name) ?? (this.spaces.has(name) && !this.byFullName.has(name) ? { space: name, file } : null);
-            return found ?? (headers ? this.unseenName(file, name, isType, visibleSpaces(namespace ?? file.namespace)) : null) ?? { ...outside(name), isInstance: false };
+            return found ?? (headers ? this.unseenName(file, name, isType, visibleSpaces(namespace ?? file.namespace)) : null) ?? { ...outside(name), isInstance: false, isType };
         }
         const imported = file.imports.get(name);
         if (imported) return this.imported(evaluator, file, imported);

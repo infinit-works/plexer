@@ -53,6 +53,11 @@ public class Main {
         lead.forEach((t, u) -> u.save());  // -> Main.lead, User.save
         users.stream().max(User::compareTo).get().save();  // -> User, User.compareTo, User.save
     }
+    void written(java.util.Map<Team, User> by, java.util.List<Map.Entry<Team, User>> all) {  // -> Team, User
+        by.get(null).name();  // -> User.name
+        by.forEach((team, user) -> user.name());  // -> User.name
+        all.get(0).getValue().name();  // -> User.name
+    }
     long outside(List<User> users, Map<String, List<User>> m, User u) {  // -> User
         users.stream().map(User::getName).filter(n -> n.isEmpty());  // -> User, User.getName
         for (var e : lead.entrySet()) e.getKey();  // -> Main.lead

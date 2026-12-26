@@ -14,6 +14,7 @@
  *   { anyOf }                 one of several values
  *   { node, called }          a definition, and a function for what a call of the same name means if that is something else
  *
+ * An outside type that is written as a type has `isType`: a member of it is a type inside it, or of the package that it names.
  * Classes and outside types can carry `args`, their type arguments, and what is called can carry `given`, the arguments of the
  * call. A member of an outside value has `from`, that value, and `isResult` when it is known what a call of the member gives.
  * One that can be any of several functions with the same result has that as `result`. The value of a field has `isField`.
@@ -586,6 +587,7 @@ export class Evaluator {
 
     /** The members of a list are not those of its elements. Only what an unknown member gives can be an element, or a list again. */
     definedOutside(of, name, file) {
+        if (of.isType && of.isInstance === false) return { ...of, name }; // `java.util.Map` is a `Map`.
         const held = { ...singled(this.instance(of)), called: undefined, isField: undefined, takes: undefined, isRead: undefined, typeCount: undefined };
         const { outsideMembers, outsideTypes, hasExactTypes } = file?.language ?? {}, known = own(outsideMembers, name)?.(held);
         const inside = of.isRead || !known ? this.memberOfArgs(held, name) : null, read = { isRead: true, isGetter: /^get\p{Lu}/u.test(name) };
