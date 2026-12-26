@@ -129,7 +129,7 @@ function driftTables(jobs) {
 }
 
 function speedTable(jobs) {
-    const steps = { build: "first index", ask: "one question, from the shell", fresh: "answer correct after an edit", served: "question to a running server*", hook: "hook after adding a function", rename: "hook after renaming one" };
+    const steps = { build: "first index", ask: "one question, from the shell", fresh: "answer correct after an edit", served: "question to a running server*", hook: "hook after adding a function", inside: "hook after an edit inside one", rename: "hook after renaming one", large: "hook after adding one to the largest file" };
     return `### Speed: typical time (slowest run)\n\n${table(["project", "tool", ...Object.values(steps), "peak memory while indexing"], jobs.flatMap(({ project, result }) => Object.entries(result).map(([tool, r]) => [project, label(tool), ...Object.keys(steps).map((step) => (r[step] ? `${time(r[step].p50)} (${time(r[step].slowest)})` : "–")), `${r.build.mb} MB`])))}\n\nRuns per cell: 5 first indexes, 10 questions, 5 edits, 20 hooks of each kind. The slowest run varies a lot, even between two copies of the same Plexer.\n\n- **From the shell**, Plexer and codegraph start without their background service. codebase-memory's is running, and its client takes about half a second per command whatever the project.\n- **After an edit**, Plexer runs \`callers\`, which refreshes the index. codegraph runs \`sync\` and \`callers\`; codebase-memory \`index_repository\` and \`trace_path\`. In a session their servers can also watch the files themselves.\n- **\\* Running server:** Plexer runs \`explore\`; its older version has only \`ask\` there, a shorter answer. codegraph runs \`codegraph_explore\` and codebase-memory \`search_graph\`.`;
 }
 

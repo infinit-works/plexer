@@ -5,15 +5,17 @@
  *   ask      one command-line question on an up-to-date index
  *   fresh    from saving a file with a new call until the tool's own commands list that call
  *   served   one question to the tool's running MCP server
- *   hook     Plexer's post-edit hook, as registered (no other tool here has one)
+ *   hook     Plexer's post-edit hook, as registered (no other tool here has one): after adding a function, after an edit inside
+ *            one, after renaming one, and after adding one to the largest source file
  *
- * Peak memory is the sum over every process with the tool's own home folder, because some index in a background process.
+ * Peak memory is what a build adds, summed over every process with the tool's own home folder, because some index in a
+ * background process.
  *
  * Times depend on the machine, so they are only compared within one run. Tools take turns, so a slow moment hits all.
  */
 import { spawn, spawnSync } from "node:child_process";
-import { existsSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { isAbsolute, join } from "node:path";
+import { existsSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { extname, isAbsolute, join } from "node:path";
 import { setTimeout as timer } from "node:timers";
 import { setTimeout } from "node:timers/promises";
 import { checkout, CORPUS } from "./corpus.js";
@@ -38,26 +40,27 @@ function timed(command, { cwd, env, input, mayFindNothing = false }) {
 
 const summarize = (runs) => ({ p50: quantile(runs.map((r) => r.ms), 0.5), slowest: Math.max(...runs.map((r) => r.ms)), runs: runs.length });
 
-/** Resident memory in MB of all processes whose HOME is the tool's, Linux only. */
-function residentMemory(home) {
-    let total = 0;
-    for (const pid of readdirSync("/proc").filter((name) => /^\d+$/.test(name))) {
-        try {
-            if (!readFileSync(`/proc/${pid}/environ`, "utf8").split("\0").includes(`HOME=${home}`)) continue;
-            total += Number(/^VmRSS:\s+(\d+)/m.exec(readFileSync(`/proc/${pid}/status`, "utf8"))?.[1] ?? 0);
-        } catch { /* the process ended */ }
-    }
-    return Math.round(total / 1024);
+/** The processes whose HOME is the tool's, Linux only. */
+const processesOf = (home) => readdirSync("/proc").filter((name) => {
+    try { return /^\d+$/.test(name) && readFileSync(`/proc/${name}/environ`, "utf8").split("\0").includes(`HOME=${home}`); } catch { return false; } // it ended
+});
+
+function residentMemory(pid) {
+    try { return Number(/^VmRSS:\s+(\d+)/m.exec(readFileSync(`/proc/${pid}/status`, "utf8"))?.[1] ?? 0) / 1024; } catch { return 0; }
 }
 
-/** Runs one more build, untimed, and samples its memory. */
+/** Runs one more build, untimed, and samples the memory in MB that it adds, in its own processes and in ones that ran already. */
 async function peakMemory({ tool, root }) {
     if (!existsSync("/proc/self/environ")) return null;
+    const { HOME } = tool.env, earlier = new Map(processesOf(HOME).map((pid) => [pid, residentMemory(pid)]));
     const [command, ...args] = [...tool.speed.command, ...tool.speed.build(root)], child = spawn(command, args, { cwd: root, env: tool.env, stdio: "ignore" });
     let peak = 0, done = false;
     child.on("exit", () => { done = true; });
-    while (!done) { peak = Math.max(peak, residentMemory(tool.env.HOME)); await setTimeout(10); }
-    return peak;
+    while (!done) {
+        peak = Math.max(peak, processesOf(HOME).reduce((sum, pid) => sum + Math.max(0, residentMemory(pid) - (earlier.get(pid) ?? 0)), 0));
+        await setTimeout(10);
+    }
+    return Math.round(peak);
 }
 
 /** Calls one tool of a running MCP server and returns the time of each call. */
@@ -102,7 +105,7 @@ const CALL = {
 export async function measureSpeed(name, { tools = ["plexer"], rounds = 5 } = {}) {
     const { lang } = CORPUS[name], questions = loadQuestions(name).slice(0, rounds * 2).map((q) => q.question);
     const state = tools.map((id) => ({ id, tool: TOOLS[id], root: checkout(name, `${id}-speed`), build: [], ask: [], fresh: [], hook: [] }));
-    const [file, called] = localCall(loadAnswers(name), state[0].root);
+    const answers = loadAnswers(name), [file, called] = localCall(answers, state[0].root), { files } = answers;
     const exec = ({ tool, root }, args, input, mayFindNothing) => timed([...tool.speed.command, ...args], { cwd: root, env: tool.env, input, mayFindNothing });
     const clear = (s) => { for (const path of s.tool.speed.remove) rmSync(isAbsolute(path) ? path : join(s.root, path), { recursive: true, force: true }); };
     for (let round = 0; round < rounds; round++) for (const s of state) { clear(s); s.build.push(exec(s, s.tool.speed.build(s.root))); }
@@ -124,7 +127,7 @@ export async function measureSpeed(name, { tools = ["plexer"], rounds = 5 } = {}
     for (const s of state) if (s.tool.speed.after) exec(s, s.tool.speed.after);
     const out = {};
     for (const s of state) {
-        out[s.id] = { build: { ...summarize(s.build), mb: s.mb }, ask: summarize(s.ask), fresh: summarize(s.fresh), served: summarize(await served(s.tool, s.root, questions)), ...(s.tool.speed.hook ? hookTimes(s, file, lang, called, rounds * 4) : {}) };
+        out[s.id] = { build: { ...summarize(s.build), mb: s.mb }, ask: summarize(s.ask), fresh: summarize(s.fresh), served: summarize(await served(s.tool, s.root, questions)), ...(s.tool.speed.hook ? hookTimes(s, file, lang, called, files) : {}) };
     }
     return out;
 }
@@ -143,13 +146,19 @@ function localCall({ definitions, refs, files, names, functions }, root) {
     throw new Error("no function to call");
 }
 
-function hookTimes(state, file, lang, called, count) {
+function hookTimes(state, file, lang, called, files) {
     const added = (text, n) => [text.slice(-60), text.slice(-60) + CALL[lang](called, 100 + n)];
     const renamed = (text, n) => {
         const now = `${called}${n}`, line = text.split("\n").find((one) => new RegExp(`(?:function|def|func|fn|const) (?:${called}|${called}\\d+)\\b`).test(one));
         return [line, line.replace(new RegExp(`\\b${called}\\d*\\b`), now)];
     };
-    return { hook: summarize(hookRuns(state, file, added, count)), rename: summarize(hookRuns(state, file, renamed, count)) };
+    // One more call at the start of the function that the first added edit left behind.
+    const [, head, call] = CALL[lang](called, 100).trimStart().split(/^(.+)\n(.+)$/m), again = `${head}\n${call.replace("return ", "")}`;
+    const inside = () => [head, again];
+    const isSource = (path) => path.endsWith(extname(file)) && !isTest(path) && existsSync(join(state.root, path));
+    const largest = files.filter(isSource).sort((a, b) => statSync(join(state.root, b)).size - statSync(join(state.root, a)).size)[0];
+    return Object.fromEntries(Object.entries({ hook: [file, added], inside: [file, inside], rename: [file, renamed], large: [largest, added] })
+        .map(([name, [path, edit]]) => [name, summarize(hookRuns(state, path, edit, 20))]));
 }
 
 /** Edits a file repeatedly and times the registered hook command, with the background service it starts by itself. */
