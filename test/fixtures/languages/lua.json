@@ -6,6 +6,8 @@
   ],
   "edges": [
     { "relation": "imports", "source": { "path": "main.lua" }, "target": { "path": "lib/util.lua" } },
+    { "relation": "imports", "source": { "path": "main.lua" }, "target": { "path": "lib/setup.lua" } },
+    { "relation": "imports", "source": { "path": "main.lua" }, "target": { "path": "lib/start.lua" } },
     { "relation": "calls", "source": { "path": "main.lua", "name": "boot_app" }, "target": { "path": "lib/util.lua", "name": "format_id" }, "callSiteLines": [5] }
   ],
   "forbidden": [
