@@ -80,11 +80,12 @@ class Scope {
  * Finds the binding of a name for a use at `position`. A closure can run later, so it sees the last value. With
  * `sharesNames`, a use before the first value still means that variable.
  */
-function lookup(name, from, position, { sharesNames, seesClassBody }) {
+function lookup(name, from, position, { sharesNames, seesClassBody }, isCall) {
     let isOuter = false;
     for (let scope = from; scope; scope = scope.parent) {
         let bindings = scope.names.get(name);
         if (bindings && scope.kind === "class" && (scope !== from || !seesClassBody)) bindings = bindings.filter((b) => b.isTypeParameter);
+        if (isCall) bindings = bindings?.filter((b) => !b.isData);
         if (bindings?.length) {
             const known = isOuter ? bindings.at(-1) : bindings.findLast((b) => b.start <= position);
             if (known) return known;
@@ -101,14 +102,14 @@ class Declare {
 
     /**
      * `value` gets the terms of the file and returns the term of the variable. Up to the end of `after`, the name still means
-     * what it did before, as in `let x = x.trim()`.
+     * what it did before, as in `let x = x.trim()`. With `isData`, a call of the name looks further outwards for a function.
      */
-    variable(name, value = UNKNOWN, { isTyped = false, isTypeParameter = false, after = null } = {}) {
+    variable(name, value = UNKNOWN, { isTyped = false, isTypeParameter = false, isData = false, after = null } = {}) {
         if (!name) return;
         this.collector.declared.add(name);
         const scope = this.scope.enclosingFunction.outerNames?.has(name.text) ? this.collector.scopes[0] : this.scope;
         const start = isTypeParameter ? 0 : after ? after.endIndex : name.startIndex; // `T Make<T>()` uses a type parameter before it is declared.
-        scope.bind(name.text, { start, value, isTyped, isTypeParameter, scope, suffix: this.collector.definitions.byName.get(name) });
+        scope.bind(name.text, { start, value, isTyped, isTypeParameter, isData, scope, suffix: this.collector.definitions.byName.get(name) });
     }
 
     /** The name for a definition of another file, as an import gives it. */
@@ -133,12 +134,12 @@ class Declare {
     }
 
     /** A new value for a variable. Its declared type stays, and a closure changes the variable of the outer function. */
-    assign(name, value, { after = null } = {}) {
+    assign(name, value, { after = null, isData = false } = {}) {
         const known = this.collector.lookup(name.text, this.scope, name.startIndex);
-        if (!known) { this.variable(name, value, { after }); return; }
+        if (!known) { this.variable(name, value, { after, isData }); return; }
         if (known.isTyped || known.suffix !== undefined) return;
         const isLocal = known.scope.enclosingFunction === this.scope.enclosingFunction;
-        (isLocal ? this.scope : known.scope).bind(name.text, { ...known, start: after ? after.endIndex : name.startIndex, value });
+        (isLocal ? this.scope : known.scope).bind(name.text, { ...known, start: after ? after.endIndex : name.startIndex, value, isData });
     }
 
     typeParameter(name, bound = UNKNOWN) {
@@ -217,7 +218,7 @@ class Collector extends Terms {
         this.declare = new Declare(this);
     }
 
-    lookup(name, scope, position) { return lookup(name, scope, position, this.language); }
+    lookup(name, scope, position, isCall) { return lookup(name, scope, position, this.language, isCall); }
 
     open(kind, parent, suffix) {
         const scope = new Scope(kind, parent, suffix);
@@ -308,7 +309,7 @@ class Collector extends Terms {
     type(node) { return this.instance(this.of(node)); }
 
     named(name, scope, position, isType, isCall) {
-        const binding = this.lookup(name, scope, position), value = this.meaning(name, binding, scope, isType, isCall);
+        const binding = this.lookup(name, scope, position, isCall), value = this.meaning(name, binding, scope, isType, isCall);
         return this.language.implicitSelf ? this.first([...this.implicit(name, scope, binding, position), value], isType) : value;
     }
 
@@ -488,7 +489,7 @@ class Collector extends Terms {
         for (const { node, name, value, source, isType } of this.pending) {
             const isSend = this.language.sends?.[node.type] && !value, isMember = isSend ? Boolean(this.accessOf(node).of) : node !== name;
             if (!isMember && !value) {
-                const binding = this.lookup(name.text, node.scope, node.startIndex);
+                const binding = this.lookup(name.text, node.scope, node.startIndex, this.isCalled(node));
                 if (binding && binding.suffix === undefined && binding.scope.kind !== "module" && !binding.isAlias) continue;
             }
             const call = this.callOf(node), term = value ? value(this) : isSend ? this.called(node) : this.of(node);
