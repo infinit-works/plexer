@@ -598,8 +598,10 @@ export function linkUses(records, resolution, options, { emit, guess }) {
             for (const { id } of subtypes.overrides(value, targets, count, path)) emit(source, id, "calls", "interface_dispatch", isType, line);
         } else if (isCall && flags & USE.MEMBER) {
             const [op, of, name] = calledTerm(file, term), receiver = op === "get" ? evaluator.valueOf(file, of) : null;
-            if (value) { if (receiver?.isOutside && receiver.name && !receiver.isPassedOn && !receiver.from) outsideNames.add(name); }
-            else if (evaluator.isOpen(receiver)) for (const { id } of subtypes.overrides({ node: { name }, receiver }, [], count, path)) emit(source, id, "calls", "interface_dispatch", isType, line);
+            // A method that no class of the repository above this one has can still be one of a subclass.
+            if (evaluator.isOpen(receiver) && (!value || reachesOverrides(receiver))) {
+                for (const { id } of subtypes.overrides({ node: { name }, receiver }, [], count, path)) emit(source, id, "calls", "interface_dispatch", isType, line);
+            } else if (value) { if (receiver?.isOutside && receiver.name && !receiver.isPassedOn && !receiver.from) outsideNames.add(name); }
             else if (op === "get") unknown.push({ name, path, source, flags, line, parents, file, term });
         }
     }

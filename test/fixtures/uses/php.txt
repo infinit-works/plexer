@@ -479,3 +479,18 @@ class Watch extends \PHPUnit\Framework\TestCase {
         $kept->go();
     }
 }
+-- src/Shop/Fault.php --
+<?php
+namespace App\Shop;
+
+class Fault extends \RuntimeException {
+    public static function of(int $code): self { return new HttpFault('x', $code); }    // -> HttpFault
+}
+class HttpFault extends Fault {    // -> Fault
+    public function answer(): string { return $this->getMessage() . parent::getFile(); }
+    public function getFile(): string { return ''; }
+}
+class Reply { public function answer(): string { return ''; } }
+Fault::of(404)->answer();    // -> Fault, Fault.of, HttpFault.answer
+Fault::of(404)->getTrace();    // -> Fault, Fault.of
+Fault::answer();    // -> Fault
