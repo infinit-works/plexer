@@ -577,15 +577,16 @@ class Collector extends Terms {
     implicit(name, scope, binding, position, isType) {
         const members = [], { hasExtensions, extension, isInner, implicitSelf } = this.language;
         const isLexical = typeof implicitSelf === "function" && implicitSelf(name);
+        const self = (...at) => (isType ? this.classOf(this.self(...at)) : this.self(...at)); // A type belongs to the class itself.
         let hasInstance = true, from = scope;
         for (let owner = scope; owner && owner !== binding?.scope; owner = owner.parent) {
             if (owner.kind !== "class") {
                 if (owner.self && !isType && !isLexical) members.push(this.get(this.ask(owner.self, this), name));
-                else if (position >= owner.membersFrom) members.push(this.get(this.self(owner), name));
+                else if (position >= owner.membersFrom) members.push(this.get(self(owner), name));
                 continue;
             }
             if (!hasInstance || position < owner.bodyStart) members.push(...(isInner ? this.statics(owner, name) : []));
-            else if (owner.isPart || extension || (hasExtensions && !isType) || owner.parents || owner.has(name)) members.push(this.get(this.self(owner, from), name));
+            else if (owner.isPart || extension || (hasExtensions && !isType) || owner.parents || owner.has(name)) members.push(this.get(self(owner, from), name));
             hasInstance &&= !isInner || isInner(owner.node);
             if (implicitSelf !== true && !isLexical) break;
             from = owner.parent;
