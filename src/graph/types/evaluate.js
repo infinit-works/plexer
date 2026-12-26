@@ -478,7 +478,9 @@ export class Evaluator {
         if (at >= 0) return this.memberOutside(outside[at], name, file);
         if (all.includes(null) || !outside.length) return this.orForAll(all.length || this.isOpen(held) ? null : OUTSIDE, held, name);
         const member = this.memberOutside(outside[0], name, file);
-        return this.orForAll(member, held, name);
+        // What a class has from an outside parent, such as `User.find(1)` or `User.where(…)`, likely gives values of the class.
+        const isMaker = !held.isInstance && member?.isOutside && !member.isResult;
+        return this.orForAll(isMaker ? { result: passedOn({ isOutside: true, args: [{ ...this.instance(held), isInferred: true }] }), ...member } : member, held, name);
     }
 
     /** A member that is not in the repository, or for a call that fits it a function that adds one to every type: `Also<T>(this T value)`. */

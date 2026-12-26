@@ -583,3 +583,18 @@ class Shelves {
         $coll->first()->go();    // -> Coll.first, Part.go
     }
 }
+-- src/Shop/Guest.php --
+<?php
+namespace App\Shop;
+
+use Illuminate\Database\Eloquent\Model;
+
+class Guest extends Model { public function tidy(): void {} }
+class Janitor {
+    public function tidy(): void {}
+    public function run(): void {
+        Guest::find(1)->tidy();    // -> Guest, Guest.tidy
+        Guest::where('paid', true)->first()?->tidy();    // -> Guest, Guest.tidy
+        foreach (Guest::all() as $guest) $guest->tidy();    // -> Guest, Guest.tidy
+    }
+}
