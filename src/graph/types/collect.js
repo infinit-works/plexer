@@ -113,13 +113,14 @@ class Scope {
 
 /**
  * Finds the binding of a name for a use at `position`. A closure can run later, so it sees the last value. With
- * `sharesNames`, a use before the first value still means that variable.
+ * `sharesNames`, a use before the first value still means that variable. A test such as `x is User` can narrow its type.
  */
-function lookup(name, from, position, { sharesNames, seesClassBody, callsOnlyMethods, isClosed }, isCall) {
+function lookup(name, from, position, { sharesNames, seesClassBody, callsOnlyMethods, isClosed }, { isCall, isNarrowed }) {
     let isOuter = false, isMember = false, isOutOfSight = false;
     const holds = ({ start, end }) => (end ? start <= position && position < end : isOuter || start <= position);
     for (let scope = from; scope; scope = scope.parent) {
         let bindings = scope.names.get(name);
+        if (!isNarrowed) bindings = bindings?.filter((b) => !b.isNarrowed);
         if (bindings && scope.kind === "class" && (scope !== from || !seesClassBody)) bindings = bindings.filter((b) => b.isTypeParameter || (b.isInitial && !isMember));
         if (isCall) bindings = bindings?.filter((b) => (callsOnlyMethods ? b.isDefinition || b.isAlias : !b.isData));
         if (isOutOfSight) bindings = bindings?.filter((b) => b.isDefinition || b.isAlias);
@@ -184,15 +185,15 @@ class Declare {
 
     /** A new value for a variable. Its declared type stays, and a closure changes the variable of the outer function. */
     assign(name, value, { after = null, isData = false } = {}) {
-        const known = this.collector.lookup(name.text, this.scope, name.startIndex);
+        const known = this.collector.lookup(name.text, this.scope, name.startIndex, { isNarrowed: false });
         if (!known) { this.variable(name, value, { after, isData }); return; }
         if (known.isTyped || known.suffix !== undefined) return;
         const isLocal = known.scope.enclosingFunction === this.scope.enclosingFunction;
         (isLocal ? this.scope : known.scope).bind(name.text, { ...known, start: after ? after.endIndex : name.startIndex, value, isData });
     }
 
-    /** Within `place`, or from there on when it has no end, a test such as `x instanceof User` gives a variable another type. */
-    narrow(name, value, { startIndex: start, endIndex: end = Infinity }) { this.scope.bind(name.text, { start, end, value, scope: this.scope }); }
+    /** In this scope, between `startIndex` and `endIndex`, a test such as `x instanceof User` gives a variable a more specific type. */
+    narrow(name, value, { startIndex: start = 0, endIndex: end = Infinity } = {}) { this.scope.bind(name, { start, end, value, isNarrowed: true, scope: this.scope }); }
 
     typeParameter(name, bound = UNKNOWN) {
         if (!name) return;
@@ -280,12 +281,6 @@ class Declare {
         if (owner) owner.companion = this.scope;
     }
 
-    /** A variable has a more specific type from `start` on, as after `if (shape !is Circle) return`. */
-    refine(name, value, start = 0) {
-        (this.scope.refined ??= []).push({ name, value, start });
-        this.collector.hasRefined = true;
-    }
-
     /** The use of a name that `terms` can't work out from its place in the tree, such as a key in a literal. With `count`, a call. */
     use(name, value, { isType = this.isType, count } = {}) {
         this.collector.pending.push({ node: name, name, value, source: this.source, isType, count });
@@ -332,7 +327,7 @@ class Collector extends Terms {
         this.declare = new Declare(this);
     }
 
-    lookup(name, scope, position, isCall) { return lookup(name, scope, position, this.language, isCall); }
+    lookup(name, scope, position, { isCall = false, isNarrowed = true } = {}) { return lookup(name, scope, position, this.language, { isCall, isNarrowed }); }
 
     open(kind, parent, suffix) {
         const scope = new Scope(kind, parent, suffix);
@@ -421,26 +416,16 @@ class Collector extends Terms {
     read(node) {
         const { language } = this;
         if (language.terms[node.type]) return language.terms[node.type](node, this) ?? null;
-        if (language.names.has(node.type)) return this.refined(node) ?? this.meant(node);
+        if (language.names.has(node.type)) return this.meant(node);
         if (language.sends?.[node.type]) return this.call(this.called(node), language.argumentsOf?.(node).length);
         const access = this.accessOf(node);
         return access && this.get(this.of(access.of), access.name?.text);
     }
 
-    /** What a bare name names. */
-    meant(node) {
+    /** What a bare name names, or the more specific value that it has at that place. */
+    meant(node, isNarrowed = true) {
         const { isTypeName, typeNames } = this.language;
-        return this.named(node.text, node.scope, node.startIndex, isTypeName?.(node) ?? typeNames?.has(node.type), this.callOf(node));
-    }
-
-    /** The more specific value that a variable has at a place. */
-    refined(node) {
-        for (let { scope } = node; scope && this.hasRefined; scope = scope.parent) {
-            const known = scope.refined?.findLast(({ name, start }) => name === node.text && start <= node.startIndex);
-            if (known) return known.value(this);
-            if (scope.names.has(node.text)) return null;
-        }
-        return null;
+        return this.named(node.text, node.scope, node.startIndex, isTypeName?.(node) ?? typeNames?.has(node.type), this.callOf(node), isNarrowed);
     }
 
     /** What a node of `sends` calls. */
@@ -454,8 +439,8 @@ class Collector extends Terms {
     type(node) { return this.instance(this.of(node)); }
 
     /** What a name means at a place. `call` is the node that calls it, or true for a call whose arguments nobody can count. */
-    named(name, scope, position, isType, call) {
-        const binding = this.lookup(name, scope, position, Boolean(call)), value = this.meaning(name, binding, scope, isType, Boolean(call));
+    named(name, scope, position, isType, call, isNarrowed) {
+        const binding = this.lookup(name, scope, position, { isCall: Boolean(call), isNarrowed }), value = this.meaning(name, binding, scope, isType, Boolean(call));
         if (!this.language.implicitSelf) return value;
         const count = call?.type ? this.language.argumentsOf?.(call).length : !call && this.language.readsNoFunctions ? NO_CALL : undefined;
         return this.first([...this.implicit(name, scope, binding, position, isType), value], { count, isType });
@@ -643,9 +628,9 @@ class Collector extends Terms {
      */
     nameFacts(scope, set, of, functions) {
         const suffix = scope.suffix ?? "", space = scope.kind === "namespace" && scope.namespace ? `${scope.namespace}.` : "";
-        for (const [name, bindings] of scope.names) {
-            const binding = bindings.findLast((b) => b.isTyped || b.isAlias) ?? bindings.at(-1);
-            if (binding.isInitial || (binding.isAlias && this.language.visibleSpaces && !this.language.headers)) continue; // An import of a file is not visible to others.
+        for (const [name, all] of scope.names) {
+            const bindings = all.filter((b) => !b.isNarrowed), binding = bindings.findLast((b) => b.isTyped || b.isAlias) ?? bindings.at(-1);
+            if (!binding || binding.isInitial || (binding.isAlias && this.language.visibleSpaces && !this.language.headers)) continue; // An import of a file is not visible to others.
             if (binding.isDefinition) continue;
             const term = binding.value(this);
             if (binding.suffix !== undefined) { if (!functions.has(binding.suffix)) set(binding.suffix, "type", term); }
@@ -682,14 +667,15 @@ class Collector extends Terms {
         for (const { node, name, value, source, isType, isCall, count } of this.pending) {
             const isSend = this.language.sends?.[node.type] && !value, isMember = isSend ? Boolean(this.accessOf(node).of) : node !== name;
             if (!isMember && !value) {
-                const binding = this.lookup(name.text, node.scope, node.startIndex, Boolean(this.callOf(node)));
+                const binding = this.lookup(name.text, node.scope, node.startIndex, { isCall: Boolean(this.callOf(node)), isNarrowed: false });
                 if (binding && binding.suffix === undefined && binding.scope.kind !== "module" && !binding.isAlias) {
                     const { callMember } = this.language, call = callMember && this.callOf(node), term = call && this.get(this.of(node), callMember);
                     if (term != null) add(source, name.startPosition.row + 1, this.callFlags(call), term);
                     continue;
                 }
             }
-            const call = node.type ? this.callOf(node) : null, term = value ? value(this) : isSend ? this.called(node) : !isMember && this.refined(node) != null ? this.meant(node) : this.of(node);
+            const call = node.type ? this.callOf(node) : null, isNarrowed = !isMember && !value && this.lookup(name.text, node.scope, node.startIndex)?.isNarrowed;
+            const term = value ? value(this) : isSend ? this.called(node) : isNarrowed ? this.meant(node, false) : this.of(node);
             // An unknown receiver still leaves the name of the called method to go by.
             const named = term ?? (isMember && call ? this.add(["get", null, name.text]) : null), known = call ? this.calledWith(named, call) : named;
             if (known == null || (this.reopened.has(name) && this.isOwn(known))) continue;

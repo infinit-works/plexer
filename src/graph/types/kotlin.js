@@ -161,7 +161,7 @@ function tested(condition, isMet) {
 }
 
 function narrow(condition, isMet, declare, start) {
-    for (const [name, type] of tested(condition, isMet)) declare.refine(name, (t) => t.type(type), start);
+    for (const [name, type] of tested(condition, isMet)) declare.narrow(name, (t) => t.type(type), { startIndex: start });
 }
 
 const isLeaving = (body) => (last(body)?.type === "statements" ? last(last(body)) : last(body))?.type === "jump_expression";
@@ -349,7 +349,7 @@ export const kotlin = {
             const conditions = named(node).filter(({ type }) => type === "when_condition").map((one) => one.namedChildren[0]), subject = child(node.parent, "when_subject");
             const name = child(child(subject, "variable_declaration") ?? subject, "simple_identifier")?.text, types = conditions.filter((one) => one.type === "type_test" && hasToken(one, "is")).map(typeIn);
             if (!subject && conditions.length === 1) narrow(conditions[0], true, declare);
-            else if (name && types.length && types.length === conditions.length) declare.refine(name, (t) => t.any(types.map((type) => t.type(type))));
+            else if (name && types.length && types.length === conditions.length) declare.narrow(name, (t) => t.any(types.map((type) => t.type(type))));
         },
         control_structure_body(node, declare) {
             if (node.parent.type === "if_expression") narrow(node.parent.namedChildren[0], node === child(node.parent, "control_structure_body"), declare);

@@ -104,10 +104,7 @@ function assign(target, value, node, declare) {
 /** In this part of the code the variable is known to be of a type, as after `when User`. */
 function narrow(variable, types, part, declare) {
     if (variable?.type !== "identifier" || !part || !types.length) return;
-    const { scope } = declare, known = declare.collector.lookup(variable.text, scope, variable.startIndex);
-    if (!isVariable(variable, scope, declare.collector)) return;
-    scope.bind(variable.text, { ...known, term: undefined, start: part.startIndex, value: (t) => t.any(types.map((type) => t.type(type))) });
-    scope.bind(variable.text, { ...known, start: part.endIndex });
+    if (isVariable(variable, declare.scope, declare.collector)) declare.narrow(variable.text, (t) => t.any(types.map((type) => t.type(type))), part);
 }
 
 /** The module in `include Loggable`. It can't be one that the class only has through the same mixins. */

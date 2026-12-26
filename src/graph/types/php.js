@@ -142,7 +142,7 @@ function* tested(condition, holds) {
 }
 
 function narrow(condition, holds, place, declare) {
-    if (place) for (const [name, type] of tested(condition, holds)) declare.narrow(name, (t) => t.narrowed(t.of(type), t.of(name)), place);
+    if (place) for (const [name, type] of tested(condition, holds)) declare.narrow(name.text, (t) => t.narrowed(t.of(type), t.of(name)), place);
 }
 
 /** The code after a statement, to the end of its block. */
@@ -251,7 +251,7 @@ export const php = {
         },
         catch_clause: (node, declare) => { if (field(node, "name")) declare.variable(field(node, "name"), (t) => t.any(named(field(node, "type")).map((type) => t.type(type)))); },
         comment(node, declare) { // `/** @var User $user */` at the top of a template.
-            for (const found of tags(node, "var")) if (found.name) declare.narrow({ text: found.name }, (t) => typeFrom(null, found, t), { startIndex: node.endIndex });
+            for (const found of tags(node, "var")) if (found.name) declare.narrow(found.name, (t) => typeFrom(null, found, t), { startIndex: node.endIndex });
         },
         if_statement: declareTest, else_if_clause: declareTest, while_statement: declareTest, conditional_expression: declareTest,
         binary_expression: (node, declare) => narrow(field(node, "left"), !/^(?:\|\||or)$/.test(node.children[1].type), field(node, "right"), declare),
