@@ -1,0 +1,38 @@
+-- lib/a.rb --
+class User
+  def save; end
+  def first; end
+  def name; end
+end
+class Team
+  def name; end
+end
+class Shop
+  def initialize
+    @by = { "a" => User.new }    # -> User
+    @users = [User.new]    # -> User
+    @all = Hash.new { |h, k| h[k] = User.new }    # -> User
+  end
+  def go
+    @by.each { |k, u| u.save }    # -> User.save
+    @by.each { |k, u| k.save }
+    @by.each_value { |u| u.save }    # -> User.save
+    @by.values.each { |u| u.save }    # -> User.save
+    @by.values.first.save    # -> User.save
+    @by["a"].save    # -> User.save
+    @by.fetch("a").save    # -> User.save
+    @all["a"].save    # -> User.save
+    @users.first.save    # -> User.save
+    @users.each { |u| u.save }    # -> User.save
+    @users.each_with_index { |u, i| u.save }    # -> User.save
+    @users.select { |u| u.name }.each { |u| u.save }    # -> User.name, User.save
+    @users.select { |u| u.name }.first.save    # -> User.name, User.save
+    @users.find { |u| u.name }.save    # -> User.name, User.save
+    @users.sort_by { |u| u.name }.last.save    # -> User.name, User.save
+    @users.map { |u| Team.new }.each { |t| t.name }    # -> Team, Team.name
+    @users.map { |u| Team.new }.first.name    # -> Team, Team.name
+    @users.group_by { |u| u.name }.each { |k, v| v.first }    # -> User.name
+    @by.map { |k, u| u.save }    # -> User.save
+    @by.select { |k, u| u.save }.each { |k, u| u.save }    # -> User.save
+  end
+end

@@ -148,7 +148,7 @@ export const go = {
             const fields = named(node.namedChildren[0]).map((field) => [field.childrenForFieldName("name"), t.type(field.childForFieldName("type"))]);
             return t.object(fields.flatMap(([names, type]) => names.map((name) => [name.text, type])));
         },
-        index_expression: (node, t) => t.item(t.of(node.childForFieldName("operand")), t.of(node.childForFieldName("index"))),
+        index_expression: (node, t) => t.item(t.of(node.childForFieldName("operand")), null, t.of(node.childForFieldName("index"))),
         slice_expression: (node, t) => t.of(node.childForFieldName("operand")),
         generic_type(node, t) {
             const type = node.childForFieldName("type"), types = named(node.childForFieldName("type_arguments")).map((one) => t.of(one));

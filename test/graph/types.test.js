@@ -319,3 +319,15 @@ test("a call on an unknown value means the only definition of the repository wit
     assert.deepEqual(await calls(files, "lib/node.rb#Node.path"), []); // Both classes have a `full_name`.
     assert.deepEqual(await calls(files, "src/send.php#send"), ["Request.wasRetried"]); // Values of an outside type have a `getHeader` too.
 });
+
+test("what an unknown member of an outside type gives is at most a guess, and so is all that comes out of it", async () => {
+    const files = {
+        "user.ts": "export class Lead {\n  sign() {}\n}\nexport class User {\n  lead() { return new Lead(); }\n  clear() {}\n  save() {}\n}\n",
+        "app.ts": "import type { Repository } from \"lib\";\nimport { User } from \"./user\";\nexport function guessed(repo: Repository<User>) {\n  repo.clear();\n  repo.load(1).lead().sign();\n}\nexport function known(all: User[]) {\n  all.find((user) => user.save()).lead().sign();\n}\n",
+    };
+    await calls(files, "app.ts#known");
+    const { edges } = readGraphFromSqlite(join(roots.at(-1), "plexer")).graph;
+    const from = (source) => edges.filter((e) => e.relation === "calls" && e.source === source).map((e) => `${e.target.split("#")[1]} ${e.confidence}`).sort();
+    assert.deepEqual(from("app.ts#guessed"), ["Lead.sign inferred", "User.lead inferred"]);
+    assert.deepEqual(from("app.ts#known"), ["Lead.sign extracted", "User.lead extracted", "User.save extracted"]);
+});

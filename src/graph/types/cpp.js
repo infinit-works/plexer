@@ -3,6 +3,7 @@ import { NO_CODE } from "../rewrites.js";
 import { c, declaredType, declaredValue, functionIn, inner, isConst, nameIn, specifier } from "./c.js";
 import { isMacroMember } from "../breadth/cpp.js";
 import { field, named, positionOf } from "./nodes.js";
+import { each, key, same } from "./outside.js";
 
 const CLASSES = ["class_specifier", "struct_specifier", "union_specifier"];
 const LITERALS = ["raw_string_literal", "user_defined_literal", "nullptr"];
@@ -16,9 +17,12 @@ const MAKES_STRING = /^(?:to_)?(string(?:_view)?)$/;
 /** Calls that give a pointer or an optional, whose own members are not those of the value in it. */
 const MAKES_HOLDER = /^(?:make_(?:unique|shared|optional)|(?:static|dynamic)_pointer_cast)$/;
 
-const element = ({ args, isPassedOn }) => (isPassedOn ? null : args?.at(-1)), size = () => ({ isOutside: true, name: "size_t" }), text = () => ({ isOutside: true, name: "char", pointers: 1, isConst: true });
+const element = ({ args }) => args?.at(-1), size = () => ({ isOutside: true, name: "size_t" }), text = () => ({ isOutside: true, name: "char", pointers: 1, isConst: true });
 /** What members of the standard types give, where these are not only passed on. */
-const OUTSIDE_MEMBERS = { at: element, back: element, front: element, top: element, c_str: text, count: size, empty: size, length: size, size };
+const OUTSIDE_MEMBERS = {
+    ...each("begin cbegin crbegin end find lock lower_bound rbegin upper_bound", same), ...each("first", key),
+    at: element, back: element, front: element, second: element, top: element, value: element, value_or: element, c_str: text, count: size, empty: size, length: size, size,
+};
 
 /** In the body of a macro: a class with a parent, a call that is all of it, and the arguments of that. */
 const PARENT = /\b(?:class|struct)\s+[\w#\s]+:\s*(?:(?:public|protected|private|virtual)\s+)*(\w+)\s*[{,]/;
@@ -236,7 +240,7 @@ export const cpp = {
         variadic_parameter_declaration: (node, declare) => { declare.variable(nameIn(field(node, "declarator"))); declare.scope.hasRest = true; },
         for_range_loop(node, declare) {
             const declarator = field(node, "declarator");
-            declareValue(declarator, valueOf(node, declarator, (t) => t.item(t.of(field(node, "right")))), declare);
+            declareValue(declarator, valueOf(node, declarator, (t) => t.item(t.of(field(node, "right")), "pair")), declare);
         },
         lambda_capture_initializer: (node, declare) => declare.variable(field(node, "left"), (t) => t.of(field(node, "right"))),
         type_parameter_declaration: (node, declare) => { for (const child of node.namedChildren) if (child.type === "type_identifier") declare.label(child); },

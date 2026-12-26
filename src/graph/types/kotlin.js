@@ -1,6 +1,7 @@
 /** How Kotlin names, types and calls things. */
 import { USE } from "./collect.js";
 import { named } from "./nodes.js";
+import { COMMON_MEMBERS, each, element, key, same } from "./outside.js";
 
 const LITERALS = {
     string_literal: "String", character_literal: "Char", integer_literal: "Int", hex_literal: "Int", bin_literal: "Int", long_literal: "Long", unsigned_literal: "UInt", real_literal: "Double",
@@ -21,6 +22,9 @@ const itemOf = ({ name, args }) => { const [, item] = /^(\w+)Array$/.exec(name) 
 const calculated = (one) => (other) => (isNumber(other ?? {}) ? outside(NUMBERS[Math.max(NUMBERS.indexOf("Int"), NUMBERS.indexOf(one.name), NUMBERS.indexOf(other.name))]) : { isOutside: true });
 /** What common members of numbers, strings and lists give. */
 const OUTSIDE_MEMBERS = {
+    ...COMMON_MEMBERS,
+    ...each("await firstOrNull getAndSet getOrElse getOrNull getOrPut getOrThrow getValue lastOrNull maxBy maxByOrNull minBy minByOrNull random removeAt removeFirst removeLast second single singleOrNull", element),
+    ...each("asIterable asReversed asSequence toMutableMap toMutableSet toSet", same), ...each("first", (value) => (value.args.length === 2 ? key(value) : element(value))),
     ...table([...NUMBERS, "ByteArray", "Char", "String"].map((name) => `to${name}`), (name) => () => outside(name.slice(2))),
     ...table(["code", "compareTo", "hashCode", "length"], () => () => outside("Int")),
     ...table(["count", "indexOf", "lastIndex", "lastIndexOf", "size"], () => ({ name }) => (Object.hasOwn(OUTSIDE_TYPES, name) ? outside("Int") : null)),
@@ -28,7 +32,7 @@ const OUTSIDE_MEMBERS = {
     ...table(["inc", "dec", "coerceAtLeast", "coerceAtMost", "coerceIn"], () => (one) => (isNumber(one) ? outside(one.name) : null)),
     ...table(["plus", "minus", "times", "div", "rem"], () => (one) => (isNumber(one) ? { isOutside: true, byArgument: calculated(one) } : one.name === "String" ? one : null)),
     ...table(["drop", "dropLast", "lowercase", "repeat", "replace", "substring", "take", "takeLast", "trim", "trimEnd", "trimStart", "uppercase"], () => (one) => (one.name === "String" ? one : null)),
-    ...table(["drop", "dropLast", "distinct", "filter", "filterNot", "reversed", "sorted", "sortedBy", "subList", "take", "takeLast", "toList", "toMutableList"], () => (one) => (one.name === "String" ? one : one.args?.length === 1 && !one.isPassedOn ? outside("List", ...one.args) : null)),
+    ...table(["distinct", "distinctBy", "drop", "dropLast", "dropWhile", "filter", "filterNot", "filterNotNull", "reversed", "shuffled", "sorted", "sortedBy", "sortedByDescending", "sortedWith", "subList", "take", "takeLast", "takeWhile", "toList", "toMutableList"], () => (one) => (one.name === "String" ? one : one.args?.length === 1 ? outside("List", ...one.args) : one.args ? same(one) : null)),
     get: itemOf,
 };
 const TYPES = new Set(["user_type", "nullable_type", "parenthesized_type", "function_type"]);
@@ -371,7 +375,7 @@ export const kotlin = {
         lambda_literal: declareLambda,
         for_statement(node, declare) {
             const [variable, of] = named(node);
-            declareVariable(variable, (t) => t.item(t.of(of)), declare, { after: of });
+            declareVariable(variable, (t) => t.item(t.of(of), "pair"), declare, { after: of });
         },
         when_subject(node, declare) {
             const variable = child(node, "variable_declaration");

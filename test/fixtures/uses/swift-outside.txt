@@ -1,0 +1,29 @@
+-- Sources/A/User.swift --
+final class Team { func title() -> String { "" } }
+final class User {
+    let team = Team()    // -> Team
+    func title() -> String { "" }
+    func save() {}
+    func first() {}
+    func append(_ u: User) {}    // -> User
+}
+func go(users: [User], by: [String: User], lead: [Team: User], repo: Repo<User>) {    // -> User, Team
+    users[0].save()    // -> User.save
+    users.first?.save()    // -> User.save
+    users.first { $0.title() == "" }?.save()    // -> User.title, User.save
+    users.filter { $0.title() == "" }.forEach { $0.save() }    // -> User.title, User.save
+    users.sorted { $0.title() < $1.title() }.first?.save()    // -> User.title, User.save
+    users.map { $0.team }.forEach { $0.title() }    // -> User.team, Team.title
+    for u in users { u.save() }    // -> User.save
+    for (_, u) in by { u.save() }    // -> User.save
+    by["a"]?.save()    // -> User.save
+    by.values.forEach { $0.save() }    // -> User.save
+    by.forEach { key, value in value.save() }    // -> User.save
+    by.forEach { $0.value.save() }    // -> User.save
+    by.mapValues { $0.title() }    // -> User.title
+    lead.keys.forEach { $0.title() }    // -> Team.title
+    var x = [User]()    // -> User
+    x.append(User())    // -> User
+    repo.fetch().save()    // -> User.save
+    repo.query().first()
+}

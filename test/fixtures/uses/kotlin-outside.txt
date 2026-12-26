@@ -1,0 +1,45 @@
+-- src/a/User.kt --
+package a
+class Team { fun title(): String = "" }
+class User {
+    fun team(): Team = Team()  // -> Team
+    fun title(): String = ""
+    fun save() {}
+    fun add(u: User) {}  // -> User
+    fun count(): Int = 0
+    fun clear() {}
+    fun first(): User = this  // -> User
+}
+fun f(users: List<User>, by: Map<String, User>, lead: Map<Team, User>, box: org.lib.Lib<User>) {  // -> User, Team
+    users.first().save()  // -> User.save
+    users.firstOrNull { it.title() == "" }?.save()  // -> User.title, User.save
+    users.sortedBy { it.title() }.forEach { it.save() }  // -> User.title, User.save
+    users.sortedByDescending { it.title() }.last().save()  // -> User.title, User.save
+    users.asSequence().filter { it.title() == "" }.forEach { it.save() }  // -> User.title, User.save
+    users.map { it.team() }.forEach { it.title() }  // -> User.team, Team.title
+    users.associateBy { it.title() }  // -> User.title
+    users.maxByOrNull { it.title() }?.save()  // -> User.title, User.save
+    by["a"]?.save()  // -> User.save
+    by.get("a")?.save()  // -> User.save
+    by.getValue("a").save()  // -> User.save
+    by.values.forEach { it.save() }  // -> User.save
+    by.values.first().save()  // -> User.save
+    by.forEach { (k, u) -> u.save() }  // -> User.save
+    by.forEach { it.value.save() }  // -> User.save
+    by.entries.forEach { it.value.save() }  // -> User.save
+    for ((k, u) in by) u.save()  // -> User.save
+    for (e in by) { e.value.save() }  // -> User.save
+    lead.forEach { (t, u) -> t.title() }  // -> Team.title
+    lead.forEach { it.key.title() }  // -> Team.title
+    lead.keys.forEach { it.title() }  // -> Team.title
+    lead.filter { it.value.title() == "" }.keys.first().title()  // -> User.title, Team.title
+    val x = ArrayList<User>()  // -> User
+    x.add(User())  // -> User
+    x[0].save()  // -> User.save
+    HashMap<String, User>().clear()  // -> User
+    users.asSequence().count()
+    by.getOrPut("a") { User() }.save()  // -> User, User.save
+    users.toMutableList().add(User())  // -> User
+    box.unwrapIt().save()  // -> User.save
+    box.save()
+}

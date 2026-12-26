@@ -1,0 +1,44 @@
+-- src/a.cpp --
+#include <map>
+#include <memory>
+#include <optional>
+#include <string>
+#include <vector>
+struct Team { void title() const {} };
+struct User {
+    void save() {}
+    int size() { return 0; }
+    void clear() {}
+    void push_back(int) {}
+    User* get() { return this; }    // -> User
+    bool has_value() { return true; }
+    void reset() {}
+    Team team() const { return {}; }    // -> Team
+};
+void go(std::vector<User>& v, std::map<std::string, User>& m, std::map<int, std::vector<User>>& mm, std::unique_ptr<User> p, std::optional<User> o, std::weak_ptr<User> w) {    // -> User
+    v[0].save();    // -> User.save
+    v.at(0).save();    // -> User.save
+    v.back().save();    // -> User.save
+    v.begin()->save();    // -> User.save
+    for (auto& u : v) u.save();    // -> User.save
+    for (auto it = v.begin(); it != v.end(); ++it) it->save();    // -> User.save
+    for (auto& [k, u] : m) u.save();    // -> User.save
+    for (auto& kv : m) kv.second.save();    // -> User.save
+    m["a"].save();    // -> User.save
+    m.at("a").save();    // -> User.save
+    m.find("a")->second.save();    // -> User.save
+    auto it = m.find("a");
+    if (it != m.end()) it->second.save();    // -> User.save
+    p->save();    // -> User.save
+    p.get()->save();    // -> User.save
+    (*p).save();    // -> User.save
+    o->save();    // -> User.save
+    o.value().save();    // -> User.save
+    w.lock()->save();    // -> User.save
+    p.reset();
+    o.has_value();
+    mm[1].size();
+    mm.at(1).push_back({});
+    m.clear();
+    m.begin()->second.clear();    // -> User.clear
+}

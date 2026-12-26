@@ -1,0 +1,77 @@
+-- src/a.ts --
+export class Team { name() { return ""; } }
+export class Line {
+    delete() {}
+    get(k: string) { return this; }
+    has(k: string) {}
+    set(k: string) {}
+    clear() {}
+    forEach() {}
+    map() {}
+    toString() { return ""; }
+    then() {}
+    name() { return ""; }
+    save() {}
+    team() { return new Team(); }    // -> Team
+    lines(): Line[] { return []; }    // -> Line
+}
+-- src/b.ts --
+import { Line, Team } from "./a";
+const registry = new Map<string, Line>();    // -> Line
+class Cart {
+    lines = new Map<string, Line>();    // -> Line
+    lead = new Map<Team, Line>();    // -> Team, Line
+    own(id: string) {
+        this.lines.delete(id);    // -> Cart.lines
+        this.lines.has(id);    // -> Cart.lines
+        this.lines.clear();    // -> Cart.lines
+        this.lines.get(id);    // -> Cart.lines
+    }
+    known(id: string, all: Line[], p: Promise<Line>, set: Set<Line>) {    // -> Line
+        this.lines.get(id)?.save();    // -> Cart.lines, Line.save
+        registry.get(id)!.save();    // -> Line.save
+        const one = registry.get(id);
+        one?.save();    // -> Line.save
+        for (const x of this.lines.values()) x.save();    // -> Cart.lines, Line.save
+        for (const [k, x] of this.lines) x.save();    // -> Cart.lines, Line.save
+        for (const [t, x] of this.lead) t.name();    // -> Cart.lead, Team.name
+        for (const [k, x] of this.lines.entries()) x.save();    // -> Cart.lines, Line.save
+        this.lines.forEach((x, k) => x.save());    // -> Cart.lines, Line.save
+        all.filter((x) => x.name()).forEach((x) => x.save());    // -> Line.name, Line.save
+        all.find((x) => x.name())?.save();    // -> Line.name, Line.save
+        all[0].save();    // -> Line.save
+        p.then((x) => x.save());    // -> Line.save
+        set.forEach((x) => x.save());    // -> Line.save
+        [...set].map((x) => x.save());    // -> ?Line.save
+        Array.from(this.lines.values()).map((x) => x.save());    // -> Cart.lines, ?Line.save
+        all.pop()!.save();    // -> Line.save
+        all.reduce((sum, x) => sum + x.name(), "");    // -> Line.name
+        all.sort((a, b) => a.name().localeCompare(b.name()));    // -> Line.name
+        all.map((x) => x.team()).map((t) => t.name());    // -> Line.team, Team.name
+        const teams = all.map((x) => x.team());    // -> Line.team
+        for (const t of teams) t.name();    // -> Team.name
+        all.flatMap((x) => x.lines()).map((x) => x.save());    // -> Line.lines, Line.save
+        all.filter((x) => x.save()).map((x) => x.team()).forEach((t) => t.name());    // -> Line.save, Line.team, Team.name
+        p.then((x) => x.team()).then((t) => t.name());    // -> Line.team, ?Team.name
+    }
+    keys() {
+        this.lead.forEach((x, t) => t.name());    // -> Cart.lead, Team.name
+        for (const t of this.lead.keys()) t.name();    // -> Cart.lead, Team.name
+    }
+    chains(all: Line[]) {    // -> Line
+        this.lines.entries().toString();    // -> Cart.lines
+        all.map((x) => 1).toString();
+        all.filter((x) => x).map((x) => 1);
+        new Set<Line>().forEach(() => {});    // -> Line
+        new Promise<Line>(() => {}).then(() => {});    // -> Line
+    }
+}
+-- src/c.ts --
+import type { Repository } from "typeorm";
+import { Line } from "./a";
+export async function f(repo: Repository<Line>) {    // -> Line
+    repo.createQueryBuilder().delete();
+    const one = await repo.findOne("x");
+    one.save();    // -> Line.save
+    repo.save(one);
+}

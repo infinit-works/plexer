@@ -1,6 +1,7 @@
 /** How TypeScript and JavaScript name, type and call things. */
 import { USE } from "./collect.js";
 import { field, named, positionOf } from "./nodes.js";
+import { COMMON_MEMBERS, each, mapped } from "./outside.js";
 
 const FUNCTIONS = ["function_declaration", "generator_function_declaration", "method_definition", "arrow_function", "function_expression", "generator_function", "function_signature", "method_signature", "abstract_method_signature", "call_signature", "construct_signature", "function_type", "constructor_type"];
 const CLASSES = ["class_declaration", "abstract_class_declaration", "class", "interface_declaration", "enum_declaration", "type_alias_declaration"];
@@ -10,7 +11,7 @@ const FUNCTION_VALUES = new Set(["arrow_function", "function_expression", "gener
 /** Types of the language that have the members of their first argument. */
 const WRAPPERS = /^(?:Awaited|NonNullable|Omit|Partial|Pick|Readonly|Required)$/;
 const FUNCTION_WRAPPERS = /(?:^|\.)(?:memo|forwardRef)$/;
-/** The functions of React whose type argument is what their first argument holds or returns. */
+/** The functions of React whose type argument is what their first argument is or returns, or for `useContext` what it holds. */
 const HOOKS = /^(?:React\.)?(?:createContext|useContext|useMemo|useRef|useState)$/;
 const kindsOf = (kind, types) => types.map((type) => [type, kind]);
 const inner = (node, t) => t.of(node.namedChildren[0]);
@@ -196,6 +197,12 @@ export const typescript = {
     calls: { call_expression: "function", new_expression: "constructor" },
     skip: new Set(["import_statement", "jsx_closing_element"]),
     builtins: new Set(),
+    outsideMembers: {
+        ...COMMON_MEMBERS,
+        ...each("forEach", ({ args }) => ({ isOutside: true, takes: args.length === 2 ? args.toReversed() : args })),
+        ...each("catch finally", (value) => ({ ...value, takes: [] })),
+        ...each("then", ({ args }) => ({ isOutside: true, isPromise: true, args: [null], takes: args })),
+    },
     hasExports: true,
     isType: (node) => TYPES.has(node.type),
     definitionOf,
@@ -305,8 +312,7 @@ export const typescript = {
         predefined_type: (node, t) => (/^(?:any|unknown)$/.test(node.text) ? null : t.literal()),
         generic_type(node, t) {
             const name = field(node, "name"), args = named(field(node, "type_arguments"));
-            if (WRAPPERS.test(name.text)) return t.of(args[0]);
-            return /^Promise/.test(name.text) ? t.promise(t.of(args[0])) : t.with(t.of(name), args.map((type) => t.of(type)));
+            return WRAPPERS.test(name.text) ? t.of(args[0]) : typed(name, args, t);
         },
         member_expression(node, t) {
             const of = t.of(field(node, "object")), name = field(node, "property").text;
@@ -318,7 +324,7 @@ export const typescript = {
         ternary_expression: (node, t) => t.any([t.of(field(node, "consequence")), t.of(field(node, "alternative"))]),
         lookup_type: (node, t) => (node.namedChildren[1]?.type === "literal_type" ? t.get(inner(node, t), unquoted(node.namedChildren[1].text)) : null),
         assignment_expression: (node, t) => t.of(field(node, "right")),
-        new_expression: (node, t) => t.made(t.with(t.of(field(node, "constructor")), named(field(node, "type_arguments")).map((type) => t.of(type))), named(field(node, "arguments")).length),
+        new_expression: (node, t) => t.exactly(t.made(typed(field(node, "constructor"), named(field(node, "type_arguments")), t), named(field(node, "arguments")).length)),
         binary_expression(node, t) {
             const operator = field(node, "operator").text;
             if (!/^(?:\?\?|\|\||&&)$/.test(operator)) return t.literal();
@@ -333,10 +339,15 @@ export const typescript = {
             if (specifier !== null) return of.text === "require" ? t.module(specifier, true) : isPromise(node) ? t.promise(t.itself(t.module(specifier))) : t.module(specifier);
             const called = t.of(of), args = named(field(node, "arguments")), types = named(field(node, "type_arguments")).map((type) => t.of(type));
             const result = t.call(t.with(called, types), args.length), [value] = !types.length && HOOKS.test(of.text) ? args.map((arg) => t.of(arg)) : [];
-            return value == null ? result : t.otherwise(result, t.call(t.with(called, [t.otherwise(t.call(value, 0), value)]), args.length));
+            if (value == null) return mapped(result, field(of, "property")?.text, args[0], t);
+            const held = /useContext$/.test(of.text) ? t.item(value) : t.otherwise(t.call(value, 0), value);
+            return t.otherwise(result, t.call(t.with(called, [held]), args.length));
         },
     }))),
 };
+
+/** A type with type arguments. */
+const typed = (name, args, t) => (args.length && /^Promise/.test(name.text) ? t.promise(t.of(args[0])) : t.with(t.of(name), args.map((type) => t.of(type))));
 
 /** A name in `{ name: value }` is a use of that member of the type that the code expects there. */
 function key(name, object, declare) {

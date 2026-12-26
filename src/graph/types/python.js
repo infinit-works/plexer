@@ -1,5 +1,6 @@
 /** How Python names, types and calls things. */
 import { field, named } from "./nodes.js";
+import { COMMON_MEMBERS, each, element } from "./outside.js";
 
 const SEQUENCES = new Set(["pattern_list", "tuple_pattern", "list_pattern", "tuple", "list", "expression_list"]);
 const PARTS_OF_TYPES = new Set(["subscript", "generic_type", "attribute", "type_parameter", "tuple", "list", "binary_operator", "union_type"]);
@@ -111,7 +112,7 @@ function declareParameter(node, declare) {
 /** The declared result of a function. That of a `@contextmanager` is what `with` gives. */
 function resultOf(node, t) {
     const type = field(node, "return_type"), [, isAsync] = decorators(node).map((mark) => /^@(?:\w+\.)*(async)?contextmanager$/.exec(mark)).find(Boolean) ?? [null, null];
-    return type && isAsync !== null ? t.object([[isAsync ? "__aenter__" : "__enter__", t.function([], t.item(t.type(type)))]]) : type;
+    return type && isAsync !== null ? t.object([[isAsync ? "__aenter__" : "__enter__", t.function([], t.item(t.type(type), "key"))]]) : type;
 }
 
 /** The arguments without a name. In `next(x for x in users)` there are no parentheses around the only one. */
@@ -164,7 +165,7 @@ function builtIn(node, t) {
 }
 
 /** An element of a collection. `sorted(ages.items())` has the same pairs as `ages.items()`. */
-const elementOf = (node, t) => (SAME_ELEMENTS.test(builtIn(node, t)) ? elementOf(positional(node)[0], t) : t.item(t.of(node)));
+const elementOf = (node, t) => (SAME_ELEMENTS.test(builtIn(node, t)) ? elementOf(positional(node)[0], t) : t.item(t.of(node), "key"));
 
 /** The values after `return`, not those of functions inside. */
 function returnedValues(node) {
@@ -199,6 +200,7 @@ export const python = {
     resultOf,
     nameOf: (node) => (node.type === "type_alias_statement" ? typeAliasName(node) : node.childForFieldName("name")),
     returned: returnedValues,
+    outsideMembers: { ...COMMON_MEMBERS, ...each("popleft setdefault", element) },
     submodule: (specifier, name) => (specifier.endsWith(".") ? `${specifier}${name}` : `${specifier}.${name}`),
 
     declare: {

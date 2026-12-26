@@ -70,7 +70,7 @@ export async function run(named: Named, tag: Tag) {    // -> Named, Tag
     let current;
     current = new Square(2);    // -> Square
     current.title();    // -> Square.title
-    [1, 2].map((side) => new Square(side)).forEach((square) => square.title());    // -> Square
+    [1, 2].map((side) => new Square(side)).forEach((square) => square.title());    // -> Square, Square.title
     const handlers = { onOpen: (square: Square) => square.title() };    // -> Square, Square.title
     handlers.onOpen(current);
     const tag2 = tag ?? current.tag;

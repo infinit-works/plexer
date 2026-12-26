@@ -1,8 +1,19 @@
 /** How Java names, types and calls things. */
 import { USE } from "./collect.js";
 import { field, named, part, positionOf } from "./nodes.js";
+import { COMMON_MEMBERS, each, element, key, mapped, pairs, same } from "./outside.js";
 
 const LITERALS = { string_literal: "String", character_literal: "char", decimal_integer_literal: "int", decimal_floating_point_literal: "double", true: "boolean", false: "boolean" };
+/** What members of lists, maps and optional values have here beside the common names. */
+const OUTSIDE_MEMBERS = {
+    ...COMMON_MEMBERS,
+    ...each("element getAndSet getFirst getLast getNow getValue join orElse orElseGet orElseThrow peekFirst peekLast poll pollFirst pollLast putIfAbsent removeFirst removeLast", element),
+    ...each("boxed descendingIterator dropWhile findAny findFirst listIterator max min or parallel parallelStream sequential subList takeWhile toArray unordered whenComplete", same),
+    ...each("entrySet", pairs), ...each("keySet", COMMON_MEMBERS.keys), ...each("getKey", key),
+    ...each("peek", (value) => (/(?:Deque|List|Queue|Stack)$/.test(value.name) ? element(value) : same(value))),
+    // The function that a map gets has parameters for the key and the value.
+    ...each("compute computeIfAbsent computeIfPresent forEach replaceAll", (value) => ({ ...element(value), takes: value.args })),
+};
 const isAnonymous = (node) => node.type === "class_body" && (node.parent.type === "object_creation_expression" || node.parent.type === "enum_constant");
 const bodyOfClass = (node) => (isAnonymous(node) ? "class" : null);
 
@@ -69,6 +80,7 @@ export const java = {
     returned: (node) => (node.type === "lambda_expression" && field(node, "body")?.type !== "block" ? [field(node, "body")] : []),
     argumentsOf: (call) => named(field(call, "arguments")),
     visibleSpaces: (namespace) => [namespace],
+    outsideMembers: OUTSIDE_MEMBERS,
     implicitSelf: true,
     hasNamedConstructors: true,
     callsOnlyMethods: true,
@@ -152,6 +164,7 @@ export const java = {
     terms: {
         ...Object.fromEntries(Object.entries(LITERALS).map(([type, name]) => [type, (_node, t) => t.literal(name)])),
         object_creation_expression: (node, t) => t.call(t.of(field(node, "type")), java.argumentsOf(node).length),
+        method_invocation: (node, t) => mapped(t.call(t.called(node), java.argumentsOf(node).length), field(node, "name").text, java.argumentsOf(node)[0], t),
         this: (node, t) => t.self(node.scope),
         super: (node, t) => t.super(node.scope),
         field_access(node, t) {

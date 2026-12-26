@@ -56,7 +56,8 @@
  *                    "interface only", a value of the class does not have it.
  *   extension        the kind of definitions that add members to the type in their `alias`
  *   outsideMembers   name → (value) → what a member with this name of an outside value gives, or null. That can have a function
- *                    `byArgument`, for a call whose first argument decides.
+ *                    `byArgument`, for a call whose first argument decides, or `takes`: what the function gets that is passed to
+ *                    the member. `result: null` says that nothing is known, and `canBeElement` that it can stand for what is in it.
  *   hasNamedConstructors   whether a constructor has the name of its class, and so is no member
  *   hasExactArity    whether functions with another number of arguments are other functions, so that a call never means them
  *   implicitSelf     whether a bare name can be a member of the enclosing class, or (name) → whether it goes by the place in the code:

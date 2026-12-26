@@ -1,0 +1,64 @@
+-- src/lib.rs --
+pub mod own;
+use std::collections::HashMap;
+pub struct Team;
+impl Team { pub fn name(&self) -> usize { 1 } }
+pub struct MyErr;
+impl MyErr { pub fn name(&self) -> usize { 2 } }
+pub struct User;
+impl User {
+    pub fn name(&self) -> usize { 1 }
+    pub fn save(&self) {}
+    pub fn len(&self) -> usize { 0 }
+    pub fn push(&self, _u: usize) {}
+    pub fn is_some(&self) -> bool { true }
+    pub fn count(&self) -> usize { 0 }
+    pub fn team(&self) -> Team { Team }    // -> Team
+    pub fn maybe(&self) -> Option<Team> { None }    // -> Team
+}
+fn load() -> Result<User, MyErr> { Ok(User) }    // -> User, MyErr
+pub fn known(v: Vec<User>, m: HashMap<String, User>, mm: HashMap<String, Vec<User>>, lead: HashMap<Team, User>) -> Result<(), MyErr> {    // -> User, Team, MyErr
+    v.first().unwrap().save();    // -> User.save
+    v[0].save();    // -> User.save
+    v.iter().for_each(|u| u.save());    // -> User.save
+    v.iter().filter(|u| u.name() > 1).for_each(|u| u.save());    // -> User.name, User.save
+    if let Some(u) = m.get("a") { u.save(); }    // -> User.save
+    m.get("a").unwrap().save();    // -> User.save
+    mm.get("a").unwrap()[0].save();    // -> User.save
+    for u in v.iter() { u.save(); }    // -> User.save
+    for (_, u) in &m { u.save(); }    // -> User.save
+    for (_, u) in m.iter() { u.save(); }    // -> User.save
+    for u in m.values() { u.save(); }    // -> User.save
+    m.iter().for_each(|(_, u)| u.save());    // -> User.save
+    load()?.save();    // -> load, User.save
+    load().map(|u| u.save());    // -> load, User.save
+    v.iter().next().unwrap().save();    // -> User.save
+    v.iter().map(|u| u.team()).map(|t| t.name()).count();    // -> User.team, Team.name
+    v.iter().map(|u| u.team()).next().unwrap().name();    // -> User.team, Team.name
+    v.first().and_then(|u| u.maybe()).unwrap().name();    // -> User.maybe, Team.name
+    v.iter().filter_map(|u| u.maybe()).for_each(|t| { t.name(); });    // -> User.maybe, Team.name
+    lead.keys().for_each(|t| { t.name(); });    // -> Team.name
+    load().map_err(|e| e.name());    // -> load, MyErr.name
+    Ok(())
+}
+pub fn outside(v: Vec<User>, mut mm: HashMap<String, Vec<User>>) {    // -> User
+    v.iter().count();
+    v.first().is_some();
+    mm.get("x").unwrap().len();
+    mm.entry("x".to_string()).or_default().push(User);    // -> User
+    Vec::<User>::with_capacity(3).len();    // -> User
+}
+-- src/own.rs --
+use std::collections::HashMap;
+use crate::{MyErr, Team};
+pub type Result<T, E = MyErr> = core::result::Result<T, E>;    // -> MyErr
+fn find() -> Result<Team, MyErr> { Ok(Team) }    // -> Result, Team, MyErr
+fn pair() -> Result<(Team, usize), MyErr> { Ok((Team, 1)) }    // -> Result, Team, MyErr
+pub fn own(lead: HashMap<Team, MyErr>) -> Result<()> {    // -> Result, Team, MyErr
+    if let Ok((t, _)) = pair() { t.name(); }    // -> pair, Team.name
+    for (t, e) in &lead { t.name(); e.name(); }    // -> Team.name, MyErr.name
+    if let Some((t, _)) = lead.iter().next() { t.name(); }    // -> Team.name
+    find()?.name();    // -> find, Team.name
+    find().map_err(|e| e.name()).ok();    // -> find, MyErr.name
+    Ok(())
+}
