@@ -189,9 +189,11 @@ function declareClassBody(node, declare) {
 
 /** What decides where a method belongs. */
 function holderOf(node) {
-    while (node && !/^(?:singleton_method|singleton_class|class|module)$/.test(node.type)) node = node.parent;
+    while (node && !/^(?:singleton_method|singleton_class|class|module)$/.test(node.type) && !isForClasses(node)) node = node.parent;
     return node;
 }
+/** `class_methods do … end` in a module of Rails has what the classes that include it have themselves. */
+const isForClasses = (node) => node?.type === "call" && methodName(node) === "class_methods";
 
 /** `def User.load` and the methods in `class << User` belong to `User`, wherever they are. */
 function declareMethod(node, declare) {
@@ -261,9 +263,10 @@ export const ruby = {
     resultOf: () => null,
     returned: returnedValues,
     mergesValues: true,
-    isStatic: (node) => /^singleton/.test(holderOf(node)?.type),
+    isStatic: (node) => (isForClasses(holderOf(node)) ? "users" : /^singleton/.test(holderOf(node)?.type)),
     bodyIsStatic: true,
     mixins: "module",
+    runsOnNew: /Mailer$/,
     isClosed: (node) => /class|method|module/.test(node.type),
     visibleSpaces: (space) => [space],
     isVisible: (from, to) => isTestPath(from) || !isTestPath(to),

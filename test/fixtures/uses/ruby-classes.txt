@@ -332,3 +332,46 @@ class Checkout
     Service.new.call    # -> Service, Service.call~2
   end
 end
+-- app/rails.rb --
+class ApplicationMailer < ActionMailer::Base
+  def self.preview = new
+  def signature(user) = user
+end
+class UserMailer < ApplicationMailer    # -> ApplicationMailer
+  def welcome(user)
+    signature(user)    # -> ApplicationMailer.signature
+  end
+  def preview = nil
+end
+module Sweeps
+  extend ActiveSupport::Concern
+
+  class_methods do
+    def sweep = pick(1)    # -> Sweeps.pick
+    def pick(count) = count
+    def rest = nil
+  end
+
+  def self.setup = nil
+  def rest = self.class.sweep    # -> Sweeps.sweep
+  def tidy = nil
+end
+class Team < ApplicationRecord
+  include Sweeps    # -> Sweeps
+  has_many :users
+
+  def go
+    Team.sweep    # -> Sweeps.sweep, Team
+    self.class.sweep    # -> Sweeps.sweep
+    rest    # -> Sweeps.rest~2
+    Team.rest    # -> Sweeps.rest, Team
+    Team.tidy    # -> Team
+    Team.setup    # -> Team
+    Team.go    # -> Team
+    UserMailer.welcome(self).deliver_later    # -> UserMailer, UserMailer.welcome
+    UserMailer.with(user: self).welcome    # -> UserMailer, UserMailer.welcome
+    UserMailer.signature(self)    # -> ApplicationMailer.signature, UserMailer
+    UserMailer.preview    # -> ApplicationMailer.preview, UserMailer
+    UserMailer.goodbye    # -> UserMailer
+  end
+end

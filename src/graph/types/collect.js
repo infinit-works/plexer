@@ -75,8 +75,9 @@
  *   accessors        (name) → other names of a member that is defined in another language
  *   indexer          the member that `items[0]` calls
  *   isStatic         (node) → whether a definition belongs to its class itself. With this, a class and its instances have
- *                    different members.
+ *                    different members. In a mixin it can be "users": the classes with the mixin have it themselves.
  *   mixins           the kind of types that give members to the instances of a class, and none to the class itself
+ *   runsOnNew        the outside parents whose classes pass a call of an unknown member on to a new instance
  *   bodyIsStatic     whether code in the body of a class, outside its methods, runs on the class itself
  *   isClosed         (node) → whether a function or class does not see the local variables around it
  *   seesClassBody    whether code in the body of a class, outside its methods, sees the members by their bare names
@@ -471,7 +472,8 @@ class Collector extends Terms {
 
     /** Notes on which side of its class a member is, and its class if its id names another one of the same name. */
     place(suffix, node, { kind, suffix: owner }) {
-        if (this.language.isStatic?.(node)) this.placed.push([suffix, "isStatic", 1]);
+        const isStatic = this.language.isStatic?.(node);
+        if (isStatic) this.placed.push([suffix, "isStatic", isStatic === true ? 1 : isStatic]);
         if (kind !== "class" || owner === undefined) return;
         if (this.language.replaces) this.placed.push([suffix, "replaces", this.language.replaces(node)]);
         if (!suffix.startsWith(`${owner}.`)) this.placed.push([suffix, "home", this.add(["self", owner])]);

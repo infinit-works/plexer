@@ -529,6 +529,9 @@ export class Evaluator {
         if (held.isNullable) return own(file?.language.outsideMembers, name)?.(held) ?? OUTSIDE;
         const outside = this.outsideParents(held), all = added(), at = all.findIndex(Boolean);
         if (at >= 0) return this.memberOutside(outside[at], name, file);
+        const { runsOnNew } = this.index.file(held.node.path).language; // `UserMailer.welcome(user)`
+        const ofNew = !held.isInstance && outside.some((type) => runsOnNew?.test(type.name)) ? this.definitionOf({ ...held, isInstance: true }, name) : null;
+        if (ofNew) return guessed(ofNew, true);
         // What a function makes can get members from anywhere.
         if (all.includes(null) || !outside.length) return this.orForAll(all.length || FUNCTION_KINDS.has(held.node.kind) || this.isOpen(held) ? null : OUTSIDE, held, name);
         const member = this.memberOutside(outside[0], name, file);
@@ -600,7 +603,7 @@ export class Evaluator {
         const { isDefined, isStored } = this.index.namesOfMembers(name), definition = isDefined || isStored ? this.definitionOf(type, name) : null;
         if (definition) return definition;
         const stored = !isStored ? undefined : this.inherited(type, (owner) => {
-            const [field] = this.termsOf(owner.node, "fields", name), value = field && this.substitute(this.evaluate(field.file, field.term), { owner, receiver: type });
+            const [field] = owner.isForUsers ? [] : this.termsOf(owner.node, "fields", name), value = field && this.substitute(this.evaluate(field.file, field.term), { owner, receiver: type });
             // Another name for a method is on the same side of the class as the method.
             return value?.node && !value.isInstance && FUNCTION_KINDS.has(value.node.kind) && !this.isOnSide(value.node, type) ? undefined : asField(reshaped(value, { isConst: type.isConst }));
         });
@@ -644,7 +647,7 @@ export class Evaluator {
             for (const parent of parents) {
                 const base = reshaped(this.unaliased(this.substitute(parent, { owner: type })), type);
                 if (!base?.node || !isClass(base.node)) continue;
-                const value = !isInstance && base.node.kind === mixins ? through(this.related(base.node, "userMetatypes"), true, new Set())
+                const value = !isInstance && base.node.kind === mixins ? find({ ...base, isForUsers: true }) ?? through(this.related(base.node, "userMetatypes"), true, new Set())
                     : this.inherited({ ...base, isInstance, skipsOwn: false }, find, seen);
                 if (value !== undefined) return value;
             }
@@ -741,8 +744,8 @@ export class Evaluator {
     }
 
     /** The members that a class has itself, or those that its instances have, where a language tells them apart. */
-    membersOf({ node, isInstance, args }, name, isAny) {
-        const all = this.ownMembers(node, name).filter((member) => this.isOnSide(member, { isInstance }) && (isAny || this.facts(member)?.replaces !== "interface only"));
+    membersOf({ node, args, ...type }, name, isAny) {
+        const all = this.ownMembers(node, name).filter((member) => this.isOnSide(member, type) && (isAny || this.facts(member)?.replaces !== "interface only"));
         return args && all.length > 1 ? this.choice.fittingConditions(all, args) : all;
     }
 
@@ -753,7 +756,8 @@ export class Evaluator {
     }
 
     /** Whether a member belongs to an instance, or to the class itself. Not every language keeps them apart. */
-    isOnSide(member, { isInstance }) {
+    isOnSide(member, { isInstance, isForUsers }) {
+        if (isForUsers) return this.facts(member)?.isStatic === "users";
         return !this.index.file(member.path)?.language.isStatic || isClass(member) || this.isStatic(member) === !isInstance;
     }
 
