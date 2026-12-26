@@ -219,6 +219,7 @@ function testedAt(node, t) {
 const property = (node, t) => testedAt(node, t) ?? (methodName(node) ? t.get(t.of(field(node, "object")), `$${field(node, "name").text}`) : null);
 
 export const php = {
+    catchAll: ["__call", "__callStatic", "__get"],
     scopes: {
         namespace_definition: (node) => (field(node, "body") ? "namespace" : null),
         class_declaration: "class", interface_declaration: "class", trait_declaration: "class", enum_declaration: "class",

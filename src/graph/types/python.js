@@ -206,6 +206,7 @@ const COMPREHENSIONS = always("dictionary_comprehension generator_expression lis
 const collection = (...path) => (node, t) => t.with(t.literal(), [t.of(path.reduce(part, node))]);
 
 export const python = {
+    catchAll: ["__getattr__", "__getattribute__"],
     scopes: { class_definition: "class", type_alias_statement: "class", function_definition: "function", lambda: "function", ...COMPREHENSIONS },
     names: new Set(["identifier"]),
     access: { attribute: ["object", "attribute"] },

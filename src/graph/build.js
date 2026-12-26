@@ -11,7 +11,7 @@ import { contentHash } from "../util/id.js";
 import { compareUtf16, isDependencyPath, pathUnderPrefix, relPosix } from "../util/paths.js";
 import { acquireLockIn, patchStats, readJson, releaseLockIn, resolveGitExcludePath } from "../util/state.js";
 import { readWalkConfig } from "./walk-config.js";
-import { readExtraction, readKnownFiles, writeExtraction } from "./extract-cache.js";
+import { readExtraction, readKnownFiles, writeExtraction, writeResolveOptions } from "./extract-cache.js";
 import { extractSourceFiles, luauMode } from "./extract-files.js";
 import { languageLabelOf } from "./languages.js";
 import {
@@ -683,6 +683,7 @@ function persistToSqlite(ctx, graph, codeNodes, entries, finalConfigHash, shingl
             config_hash: finalConfigHash, artifacts_hash: artifactBundle.artifactsDigest, wiring_dirty: "1", graph_hash: "",
             luau_key: ctx.luauKey, git_head: ctx.gitHead ?? "",
         });
+        writeResolveOptions(sqliteStore, ctx.resolveOptions);
     });
     return nextGraphVersion;
 }
@@ -698,11 +699,11 @@ function runResolutionBuild(ctx) {
     const finalConfigHash = sameScopes ? ctx.configHash : resolverConfigHash(root, walked, finalScopes, goModules, { bundle: finalBundle, outDir });
     if (finalBundle?.configContents instanceof Map) finalBundle.configContents = new Map();
 
-    const codeEdges = resolveEdges(codeNodes, rawEdges, {
+    ctx.resolveOptions = {
         goModules, root, scopes: finalScopes, tsConfigs, packageConfigs, configFiles: finalBundle.configFiles,
-        dependencyPrefixes: manifestMounts?.dependencyPrefixes, repoFileSet: artifactBundle?.repoFileSet,
-        adapters: artifactBundle?.adapters, ...ecoManifests,
-    }).sort(edgeOrder);
+        dependencyPrefixes: manifestMounts?.dependencyPrefixes, ...ecoManifests,
+    };
+    const codeEdges = resolveEdges(codeNodes, rawEdges, { ...ctx.resolveOptions, repoFileSet: artifactBundle?.repoFileSet, adapters: artifactBundle?.adapters }).sort(edgeOrder);
 
     // Reuse decoded source while scanning links. Files outside that scan's size
     // limit or beyond the buffer allowance still stream into SQLite directly.

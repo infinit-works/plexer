@@ -9,6 +9,7 @@ import { isExported } from "./extract/visibility.js";
 import { compileQuery, loadGrammar, parsePlain } from "./grammars.js";
 import { GENERIC_LANGS, genericLangOf } from "./languages.js";
 import { extractLuau } from "./luau/extract-calls.js";
+import { normalizeLuauForParse } from "./luau/normalize.js";
 import { formatParseTimeoutWarning } from "./parse-timeout.js";
 import { Definitions, readUses } from "./types/collect.js";
 import { nameIn } from "./types/c.js";
@@ -27,6 +28,13 @@ export async function warmGenericGrammars(names = GENERIC_LANGS.map(({ name }) =
         const language = await loadGrammar(name);
         if (language) loaded.set(name, { language });
     }));
+}
+
+/** The syntax tree of a file in one of these languages, or null. */
+export function genericTree(path, source) {
+    const { name } = genericLangOf(path) ?? {}, grammar = loaded.get(name);
+    const parse = (text) => parsePlain(grammar.language, text, { name });
+    return !grammar ? null : name === "rust" ? parseMacroCalls(parse, source) : parse(name === "luau" ? normalizeLuauForParse(source) : source);
 }
 
 /** A grammar with its query. To compile one takes up to 60 ms, so only a file that needs it does that. */
@@ -192,9 +200,9 @@ function importsOf(root, language, source, rel, edges) {
 }
 
 export function extractGeneric(rel, source, language = genericLangOf(rel)?.name, options = null) {
-    if (language === "luau") return extractLuau(rel, source, grammarOf("luau"));
+    if (language === "luau") return extractLuau(rel, source, grammarOf("luau"), options ?? {});
     if (language === "lua" && options?.luauMode && loaded.has("luau")) {
-        const result = extractLuau(rel, source, grammarOf("luau"));
+        const result = extractLuau(rel, source, grammarOf("luau"), options ?? {});
         result.nodes[0].luauMode = true;
         return result;
     }
@@ -205,6 +213,7 @@ export function extractGeneric(rel, source, language = genericLangOf(rel)?.name,
     const root = !grammar ? null : language === "rust" ? parseMacroCalls(parse, source) : parse(source);
     const warning = failure.timeoutMs ? formatParseTimeoutWarning(rel, failure.timeoutMs) : failure.error ? `${rel}: ${failure.error}` : null;
     if (warning || !root) return { nodes, rawEdges: edges, ...(warning ? { warning } : {}) };
+    options?.onTree?.(root);
 
     const types = TYPE_LANGUAGES[language], definitions = new Definitions(rel), defs = [], ids = new Set([rel]), starts = new Set();
     const define = (name, kind, whole, owner, { declaration, nameNode } = {}) => {

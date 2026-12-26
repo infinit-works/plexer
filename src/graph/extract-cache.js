@@ -1,4 +1,6 @@
-/** What the last build extracted from each file, in the table `files` of the index. */
+/** What the last build extracted from each file, in the table `files` of the index, and what else it needed to link them. */
+import { join, relative } from "node:path";
+import { deserialize, serialize } from "node:v8";
 import {
     createBatchInserter, decodeRawEdges, encodeRawEdges, getSqliteMeta, prepareStmt, queryNodesByPathFromSqlite, setSqliteMeta, withSqliteTransaction,
 } from "../storage/sqlite-store.js";
@@ -25,6 +27,19 @@ export function readExtraction(store, paths) {
         }
     }
     return found;
+}
+
+/** Stores the options of `resolveEdges`. The project can be in another folder when they are read. */
+export function writeResolveOptions(store, { root, configFiles, ...options }) {
+    const value = { ...options, configFiles: configFiles.map((path) => relative(root, path)) };
+    setSqliteMeta(store, "resolve_options", serialize(value).toString("base64"));
+}
+
+export function readResolveOptions(store, root) {
+    const stored = getSqliteMeta(store, "resolve_options");
+    if (!stored) return null;
+    const { configFiles, ...options } = deserialize(Buffer.from(stored, "base64"));
+    return { ...options, root, configFiles: configFiles.map((path) => join(root, path)) };
 }
 
 /** Stores `entries` as they come from `extractSourceFiles`. The nodes are in the table `graph_nodes`. With `replaceAll`, nothing else stays. */

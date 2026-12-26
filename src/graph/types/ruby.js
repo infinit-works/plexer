@@ -247,6 +247,7 @@ function call(node, t) {
 }
 
 export const ruby = {
+    catchAll: ["method_missing"],
     scopes: { class: "class", module: "class", method: "function", singleton_method: "function", lambda: "function", block: blockScope, do_block: blockScope },
     names: new Set(["identifier", "constant"]),
     access: { scope_resolution: ["scope", "name"] },

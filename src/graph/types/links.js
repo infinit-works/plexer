@@ -62,7 +62,7 @@ class Repository {
         this.conforming = new Map();
         for (const record of records) {
             this.files.set(record.file, {
-                ...record.types, path: record.file, language: TYPE_LANGUAGES[record.lang],
+                ...record.types, path: record.file, lang: record.lang, language: TYPE_LANGUAGES[record.lang],
                 imports: new Map(Object.entries(record.types.imports)), values: [], depths: [],
             });
         }
@@ -584,6 +584,9 @@ class Repository {
         return steps === 0 || steps === Infinity ? file : null;
     }
 
+    /** Whether a chain of `mod` leads to a file, in a language that has one. */
+    isInTree(file) { return Boolean(file?.language.isModuleTree) && (this.above ??= this.modulesAbove()).has(file); }
+
     modulesAbove() {
         const above = new Map();
         for (const file of this.files.values()) {
@@ -668,23 +671,44 @@ function calledTerm(file, term) {
 const isMacro = (node) => node.signature?.startsWith("macro_rules!");
 const reachesOverrides = ({ node, isInstance, isSelf, isExact, skipsOwn }) => !isExact && !skipsOwn && Boolean(isInstance || isSelf || ["interface", "trait", "module"].includes(node?.kind));
 
-/** `emit(source, target, relation, confidence, isTypeOnly, line)` gets each link. */
-export function linkUses(records, resolution, options, { emit, guess }) {
-    const repository = new Repository(records, resolution, options), evaluator = new Evaluator(repository);
-    repository.readImplementations(evaluator);
-    const subtypes = evaluator.subtypes = new Subtypes(repository, evaluator);
-    /** The calls on values that nothing is known about, and the names of members that values of outside types have. */
-    const unknown = [], outsideNames = new Set();
+/** Links the uses of files, one file at a time. `emit(source, target, relation, confidence, isTypeOnly, line)` gets each link. */
+export class Linker {
+    constructor(records, resolution, options) {
+        const repository = this.repository = new Repository(records, resolution, options), evaluator = this.evaluator = new Evaluator(repository);
+        repository.readImplementations(evaluator);
+        this.subtypes = evaluator.subtypes = new Subtypes(repository, evaluator);
+        /** The calls on values that nothing is known about, and the names of members that values of outside types have. */
+        this.unknown = [];
+        this.outsideNames = new Set();
+    }
+
+    /** The uses in a file, each with the values that it can mean. */
+    *usesIn(path) {
+        const { evaluator } = this, file = this.repository.file(path);
+        for (const [suffix, uses] of Object.entries(file?.uses ?? {})) {
+            const source = suffix ? `${path}#${suffix}` : path, parents = new Set();
+            for (let i = 0; i < uses.length; i += 3) {
+                const [line, flags, term] = uses.slice(i, i + 3), value = evaluator.evaluate(file, term);
+                // Its line in `impl Show for Top` can be in a module that has the type from around it.
+                const [type] = (!suffix && flags & USE.IMPLEMENTS && file.parents.find(([, parent, at]) => parent === term && at === line)) || [];
+                const owner = type === undefined ? null : evaluator.evaluate(file, type)?.node, from = owner?.path === path ? owner.id : source;
+                const args = flags >> ARGUMENTS_SHIFT, called = evaluator.each(value, (one) => (flags & USE.CALL && one?.called?.(one, args ? args - 1 : undefined)) || one);
+                const isOneOfField = value?.anyOf && value.isField && !(flags & (USE.CALL | USE.EXTENDS)); // One of several that a variable holds.
+                yield { path, source: from, flags, line, parents, file, term, values: isOneOfField ? [] : called?.anyOf ?? [called] };
+            }
+        }
+    }
 
     /** A type that a header declares without a body is certain for code that also sees the body. */
-    const isGuess = (value, file) => value?.isInferred && (value.isGuess || !value.isUnseen || !repository.includes(file, value.node.path));
+    isGuess(value, file) { return value?.isInferred && (value.isGuess || !value.isUnseen || !this.repository.includes(file, value.node.path)); }
 
-    /** The parents come first in `uses`, so a call of a parent such as `Base()` adds nothing to them. */
-    function link(value, { path, source, flags, line, parents, file, term }) {
+    /** The parents come first in the uses of a file, so a call of a parent such as `Base()` adds nothing to them. */
+    link(value, use, emit) {
+        const { repository, evaluator, subtypes } = this, { path, source, flags, line, parents, file, term } = use;
         const node = value?.isInstance || value?.isResult ? null : value?.node, isCall = Boolean(flags & USE.CALL), isType = Boolean(flags & USE.TYPE);
         const args = flags >> ARGUMENTS_SHIFT, count = args ? args - 1 : undefined;
         const inside = isCall && (value?.isInstance || (HOLDER_KINDS.has(node?.kind) && !value.isAccessor)) ? evaluator.callMember(value) : null;
-        if (inside) link(inside, { path, source, flags, line, parents, file, term });
+        if (inside) this.link(inside, use, emit);
         if (flags & (USE.EXTENDS | USE.IMPLEMENTS)) {
             if (!node || node.id === source) return;
             parents.add(node.id);
@@ -699,7 +723,7 @@ export function linkUses(records, resolution, options, { emit, guess }) {
             // Of several overloads that fit, only one is called.
             const { hasExactArity, replacesByName } = file.language, isOne = count !== undefined || hasExactArity || replacesByName;
             const isUnclear = targets.length > 1 && (value.overloads || (isOne && !isClass(node)));
-            const confidence = isGuess(value, file) || isGuess(value.receiver, file) || isUnclear ? "inferred" : "extracted";
+            const confidence = this.isGuess(value, file) || this.isGuess(value.receiver, file) || isUnclear ? "inferred" : "extracted";
             for (const { id } of targets) emit(source, id, isCall ? "calls" : "references", confidence, isType, line);
             if (!isCall || !value.receiver || !reachesOverrides(value.receiver) || (evaluator.isStatic(node) && !value.receiver.isSelf)) return;
             for (const { id } of subtypes.overrides(value, targets, count, path)) emit(source, id, "calls", "interface_dispatch", isType, line);
@@ -708,28 +732,18 @@ export function linkUses(records, resolution, options, { emit, guess }) {
             // A method that no class of the repository above this one has can still be one of a subclass.
             if (evaluator.isOpen(receiver) && (!value || reachesOverrides(receiver))) {
                 for (const { id } of subtypes.overrides({ node: { name }, receiver }, [], count, path)) emit(source, id, "calls", "interface_dispatch", isType, line);
-            } else if (value) { if (receiver?.isOutside && receiver.name && !receiver.isPassedOn && !receiver.from) outsideNames.add(name); }
-            else if (op === "get") unknown.push({ name, path, source, flags, line, parents, file, term });
+            } else if (value) { if (receiver?.isOutside && receiver.name && !receiver.isPassedOn && !receiver.from) this.outsideNames.add(name); }
+            else if (op === "get") this.unknown.push({ ...use, name });
         }
     }
+}
 
-    for (const { file: path } of records) {
-        const file = repository.file(path);
-        for (const [suffix, uses] of Object.entries(file.uses)) {
-            const source = suffix ? `${path}#${suffix}` : path, parents = new Set();
-            for (let i = 0; i < uses.length; i += 3) {
-                const [line, flags, term] = uses.slice(i, i + 3), value = evaluator.evaluate(file, term);
-                // Its line in `impl Show for Top` can be in a module that has the type from around it.
-                const [type] = (!suffix && flags & USE.IMPLEMENTS && file.parents.find(([, parent, at]) => parent === term && at === line)) || [];
-                const owner = type === undefined ? null : evaluator.evaluate(file, type)?.node, from = owner?.path === path ? owner.id : source;
-                const args = flags >> ARGUMENTS_SHIFT, called = evaluator.each(value, (one) => (flags & USE.CALL && one?.called?.(one, args ? args - 1 : undefined)) || one);
-                if (value?.anyOf && value.isField && !(flags & (USE.CALL | USE.EXTENDS))) continue; // One of several that a variable holds.
-                for (const one of called?.anyOf ?? [called]) link(one, { path, source: from, flags, line, parents, file, term });
-            }
-        }
-    }
-    for (const { name, ...use } of unknown) {
-        const node = outsideNames.has(name) ? null : guess(name, use.path, use.source);
-        if (node) link({ node, isInferred: true }, use);
+/** Links all uses. `guess(name, file, source)` can say what a member of an unknown value likely is. */
+export function linkUses(records, resolution, options, { emit, guess }) {
+    const linker = new Linker(records, resolution, options);
+    for (const { file } of records) for (const use of linker.usesIn(file)) for (const value of use.values) linker.link(value, use, emit);
+    for (const { name, ...use } of linker.unknown) {
+        const node = linker.outsideNames.has(name) ? null : guess(name, use.path, use.source);
+        if (node) linker.link({ node, isInferred: true }, use, emit);
     }
 }

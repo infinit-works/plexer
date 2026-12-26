@@ -463,13 +463,14 @@ function finalizeLuauRawEdges(luauCtx) {
     }
 }
 
-export function extractLuau(rel, rawSource, entry) {
+export function extractLuau(rel, rawSource, entry, { onTree } = {}) {
     const lines = rawSource.split("\n");
     const nodes = [fileNode(rel, rawSource)], [file] = nodes, rawEdges = [];
     if (!entry) return { nodes, rawEdges };
     const masked = maskLuauProtectedSpans(rawSource), typeofReqs = extractTypeofRequires(masked.text, masked.saved, masked.re), failure = {};
     const root = parsePlain(entry.language, normalizeLuauForParse(rawSource, masked), { query: entry.query, failure });
     if (!root) return { nodes, rawEdges, ...(failure.timeoutMs ? { warning: formatParseTimeoutWarning(rel, failure.timeoutMs) } : {}) };
+    onTree?.(root);
     const luauCtx = buildLuauExtractContext(rel, lines, file, nodes, rawEdges, root);
     extractLuauQueryDefs(luauCtx, root);
     scanLuauExtraDefs(root, luauCtx);

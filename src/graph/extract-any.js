@@ -5,8 +5,8 @@ import { readSourceFileUncached } from "../util/read-cache.js";
 import { readAstCasEntry } from "./ast-cas.js";
 import { extractContainer, warmContainerGrammars } from "./container.js";
 import { extractFile } from "./extract.js";
-import { warmDepthGrammars } from "./extract/core.js";
-import { extractGeneric, warmGenericGrammars } from "./generic.js";
+import { depthTree, warmDepthGrammars } from "./extract/core.js";
+import { extractGeneric, genericTree, warmGenericGrammars } from "./generic.js";
 import { containerLangOf, genericLangOf, languageOf } from "./languages.js";
 
 /** Loads what `extractAnyFile` needs for these files. Without it, a file of a language that is not loaded yet has no definitions. */
@@ -25,13 +25,16 @@ export async function warmGrammarsFor(paths, isLuau = false) {
     ]);
 }
 
-/** The nodes and raw edges of a file, or null when no grammar covers it. With `isLuau`, a `.lua` file is Luau. */
-export function extractAnyFile(path, source, { hash, isLuau } = {}) {
+/** The nodes and raw edges of a file, or null when no grammar covers it. With `isLuau`, a `.lua` file is Luau. `onTree` gets the syntax tree. */
+export function extractAnyFile(path, source, { hash, isLuau, onTree } = {}) {
     if (containerLangOf(path)) return extractContainer(path, source);
-    if (languageOf(path)) return extractFile(path, source, languageOf(path), hash ? { bodyHash: hash } : null);
-    if (genericLangOf(path)) return extractGeneric(path, source, genericLangOf(path).name, isLuau ? { luauMode: true } : null);
+    if (languageOf(path)) return extractFile(path, source, languageOf(path), { bodyHash: hash, onTree });
+    if (genericLangOf(path)) return extractGeneric(path, source, genericLangOf(path).name, { luauMode: isLuau, onTree });
     return null;
 }
+
+/** The syntax tree of a file whose grammar is loaded, or null. */
+export const syntaxTree = (path, source) => (containerLangOf(path) ? null : languageOf(path) ? depthTree(path, source) : genericTree(path, source));
 
 /** Starts the hash of a file that did not go well, as after a timeout on a busy machine. The next build tries it once more. */
 export const AGAIN = "again:";

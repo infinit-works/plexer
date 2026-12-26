@@ -22,6 +22,9 @@ export async function warmDepthGrammars(langs = EXTENSIONS.map((e) => e.grammar)
     }));
 }
 
+/** The syntax tree of a file in one of these languages, or null. */
+export const depthTree = (path, source) => { const name = languageOf(path), grammar = DEPTH_GRAMMARS.get(name); return grammar ? parsePlain(grammar, source, { name }) : null; };
+
 export const astLine = (node) => (node?.startPosition ? node.startPosition.row + 1 : undefined);
 
 export function withSite(edge, nodeOrLine) {
@@ -146,6 +149,7 @@ export function createDepthExtractor(specsByLang) {
                 ...(failure.error ? { warning: `${rel}: ${failure.error}` } : {}),
             };
         }
+        opts?.onTree?.(root);
         const definitions = new Definitions(rel);
         const importedSymbols = spec.collectImportedSymbols(root, lang, source);
         const nodes = [fileNode(rel, source, opts?.bodyHash)];

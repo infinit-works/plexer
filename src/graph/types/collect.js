@@ -90,6 +90,7 @@
  *   runsAlone        (path) → whether no other file sees what this one defines, as for a file of tests
  *   isLoadedWith     (path, other) → whether both files are loaded into one namespace, in the order of their names
  *   seesMember       (path, node) → whether a file sees a member, where it does not see all
+ *   catchAll         the members that run for a name that a class, or in Python a module, does not have
  *   packageName      (root) → what a file calls its package. An import without another name has this one, whatever its path is.
  *   sharesVariables  whether other files see variables of the file that are no definitions
  */
@@ -924,5 +925,5 @@ function collectTypes(root, collector) {
         parents: parents.map((one) => one.slice(0, 3)), stars, globalStars, shared, methods,
         names: collector.names, includes: [...collector.includes],
     };
-    return { terms: collector.list, defs, uses, ...Object.fromEntries(Object.entries(some).filter(([, values]) => Object.keys(values).length)) };
+    return { terms: collector.list, defs, uses, ...(root.hasError ? { hasErrors: true } : {}), ...Object.fromEntries(Object.entries(some).filter(([, values]) => Object.keys(values).length)) };
 }
