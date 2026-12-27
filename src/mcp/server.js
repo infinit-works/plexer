@@ -181,7 +181,8 @@ function createLineSplitter(onLine, onOversized) {
         bufBytes = 0,
         droppingOversized = false;
     const takeLine = () => {
-        const line = buf;
+        // Ending the decoder drops the first half of a character that a cut left there.
+        const line = buf + decoder.end();
         buf = "";
         bufBytes = 0;
         return line;
@@ -207,7 +208,7 @@ function createLineSplitter(onLine, onOversized) {
             }
         },
         end() {
-            const rest = takeLine() + decoder.end();
+            const rest = takeLine();
             if (!droppingOversized) onLine(rest);
         },
     };

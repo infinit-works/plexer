@@ -349,4 +349,14 @@ describe("MCP Stdio Server (`bin/plexer.js mcp`)", () => {
             assert.equal(exitCode, 0, `expected MCP stdio server exit 0, stderr: ${client.stderr}`);
         }
     });
+
+    it("answers the request after one that is too large", async () => {
+        const client = new McpStdioClient(makeTempRepo());
+        try {
+            client.child.stdin.write(`a${"é".repeat(5_000_000)}\n`);
+            assert.deepEqual(await client.request("ping"), {});
+        } finally {
+            await client.close();
+        }
+    });
 });
