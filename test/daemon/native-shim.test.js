@@ -44,6 +44,8 @@ function spawnAsync(cmd, args, opts = {}) {
         child.stdout.on('data', (d) => { stdout += d; });
         child.stderr.on('data', (d) => { stderr += d; });
         child.on('error', rejectProc);
+        // A program may exit before it reads its input.
+        child.stdin.on('error', (err) => { if (err.code !== 'EPIPE') rejectProc(err); });
         child.on('close', (status, signal) => resolveProc({ status, signal, stdout, stderr }));
         if (opts.input !== undefined) child.stdin.end(opts.input);
         else child.stdin.end();
