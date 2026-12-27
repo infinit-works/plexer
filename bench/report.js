@@ -334,7 +334,7 @@ function driftTables(jobs) {
                 ["real", isReal],
                 ["generated", isMade],
             ].flatMap(([kind, keep]) =>
-                WAYS.map((by) =>
+                WAYS.filter((by) => byAnyWay.some((r) => r.by === by)).map((by) =>
                     line(
                         byAnyWay.filter((r) => r.by === by && keep(r)),
                         "claimed",

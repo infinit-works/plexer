@@ -223,7 +223,7 @@ async function editByScript(send, path, after, meanwhile) {
 }
 
 /** Runs a share of one project's edits and returns a row per edit and way. */
-export async function runDrift(name, { tool = "plexer", part = 0, parts = 1, limit } = {}) {
+export async function runDrift(name, { tool = "plexer", part = 0, parts = 1, limit, ways = WAYS } = {}) {
     const plexer = TOOLS[tool];
     const edits = limit ? sampleOf(loadEdits(name), limit) : loadEdits(name);
     // Forget the caller's environment, so no language server or user setting reaches the hooks.
@@ -300,7 +300,7 @@ export async function runDrift(name, { tool = "plexer", part = 0, parts = 1, lim
         const texts = edit.commit
             ? stepsOf(before, after, git(root, "diff", "-U0", `${edit.commit}^`, edit.commit, "--", edit.file))
             : [before, after];
-        for (const by of WAYS) {
+        for (const by of ways) {
             // Every edit starts from a graph of the unedited code. Plexer rebuilds in the background when a turn ends, so
             // wait for that.
             await buildGraph(root, { quiet: true, lockTimeoutMs: 120_000 });

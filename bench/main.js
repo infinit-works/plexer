@@ -26,7 +26,7 @@ const self = fileURLToPath(import.meta.url),
 /** Seconds the everyday run may take before it fails. */
 const LIMIT = 150;
 /** Everyday sample per project. The full run uses everything. */
-const SAMPLE = { questions: 20, edits: 40 };
+const SAMPLE = { questions: 20, edits: 22, ways: ["tool", "script and tests"] };
 
 const { values: options } = parseArgs({
     options: {
@@ -69,9 +69,9 @@ const JOBS = {
         const { answerPlain } = await import("./retrieval.js");
         return answerPlain(project, tool, { search });
     },
-    async drift({ project, tool, part, parts, limit }) {
+    async drift({ project, tool, part, parts, limit, ways }) {
         const { runDrift } = await import("./drift.js");
-        return runDrift(project, { tool, part, parts, limit });
+        return runDrift(project, { tool, part, parts, limit, ways });
     },
     async speed({ project, tools, rounds }) {
         const { measureSpeed } = await import("./speed.js");
@@ -175,7 +175,7 @@ async function main() {
         for (const project of chosen.filter((p) => has(p, "drift")))
             for (const tool of tools.filter((t) => ["plexer", "baseline"].includes(t))) {
                 for (let part = 0; part < parts; part++)
-                    jobs.push({ suite: "drift", project, tool, part, parts, limit: limit.edits });
+                    jobs.push({ suite: "drift", project, tool, part, parts, limit: limit.edits, ways: limit.ways });
             }
     if (suites.includes("retrieval"))
         for (const project of chosen.filter((p) => has(p, "retrieval")))
