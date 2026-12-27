@@ -37,6 +37,7 @@ export function storeWithRetry(file, attempts) {
     'src/util/backoff.js': 'export function backoffDelay(attempt) {\n    return 100 * 2 ** attempt;\n}\n',
     'src/banner.js': `export function drawBanner() {\n    return "${'#'.repeat(60_000)}";\n}\n`,
     'src/routes.js': "const unrelatedLine = 1;\n\n\n\n\n// list the warehouse pallets\napp.get('/warehouse/pallets', (req, res) => res.send([]));\n",
+    'docs/operations.md': '# Operations\n\n## Quarantine\nOperators follow the quarantine policy for broken shipments.\n',
     'src/turbine.js': "import { drawBanner } from './banner.js';\ndrawBanner();\n",
     'src/settings.js': `export default { ${Array.from({ length: 60 }, (_, i) => `setting${i}: ${i}`).join(', ')}, harbourCranes: 4 };\n`,
     'src/billing/tax.js': 'export function computeTax(amount) {\n    return amount * 0.2;\n}\n',
@@ -223,6 +224,19 @@ describe('plexer explore', () => {
     it('shows every symbol with exactly the given name', () => {
         const { text } = explore(repo, 'src/shapes.js:render');
         for (const line of [2, 7, 12]) assert.match(text, new RegExp(`src/shapes\\.js:L${line}-L${line + 2} `));
+    });
+
+    it('points to the documentation when it matches better than any code', () => {
+        assert.match(explore(repo, 'which quarantine policy do the operators follow').text, /^In the documentation: docs\/operations\.md:L3-L5 "Quarantine"/m);
+        assert.doesNotMatch(explore(repo, 'how is an upload stored and retried').text, /In the documentation/);
+        assert.doesNotMatch(explore(repo, 'which quarantine policy do the operators follow', { isHint: true }).text, /In the documentation/);
+    });
+
+    it('keeps to the given paths, for names and for questions', () => {
+        assert.match(explore(repo, 'handleUpload', { in: 'test' }).text, /Nothing in the index matches|upload\.test\.js/);
+        const { symbols } = explore(repo, 'how is an upload stored and retried', { in: 'src/upload/' });
+        assert.ok(symbols.length > 0 && symbols.every(({ file }) => file.startsWith('src/upload/')), JSON.stringify(symbols));
+        assert.throws(() => explore(repo, 'handleUpload', { in: 'src/nothing' }), /nothing indexed under/);
     });
 
     it('runs from the CLI and inside a batch', () => {

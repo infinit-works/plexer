@@ -1,5 +1,5 @@
 /**
- * Ranks symbols for a question. One ranking serves `explore`, `ask` and the prompt hook.
+ * Ranks symbols for a question. One ranking serves `explore` and the prompt hook.
  *
  * The score is BM25 over each symbol's words (words.js). Code that runs counts more than declarations, and tests,
  * generated files and vendored files count less. A symbol the question names gets a bonus, or its many short callers
@@ -8,6 +8,7 @@
  */
 import { isFileLikeNode } from "../util/fs.js";
 import { isDependencyPath, isGeneratedPath, isTestPath, pathUnderPrefix } from "../util/paths.js";
+import { sectionFromId } from "./docs-md.js";
 import { MAX_QUESTION, wordsOfQuestion } from "./relevance.js";
 import { closestWord, openSearchIndex, readPairs, readSearchDocs } from "./search-index.js";
 import { codeNames, searchWords } from "./words.js";
@@ -71,6 +72,14 @@ function scoreWords(store, { telling, everyday, exact }, nodeOf, within, aboutTe
     return { found, rarity, corrected, size: docs.nodeIds.size };
 }
 
+/** Takes the sections of documents out, and returns those that match better than any code, best first. */
+function takeSections(found) {
+    const sections = [...found].filter(([, { node }]) => node.kind === "doc");
+    for (const [id] of sections) found.delete(id);
+    const best = bestScore(found);
+    return sections.map(([, entry]) => entry).filter(({ score }) => score > best).sort((a, b) => b.score - a.score);
+}
+
 const bestScore = (found) => [...found.values()].reduce((max, { score }) => Math.max(max, score), 0);
 
 /** Symbols that share a name share its bonus. Returns the names in the question that a symbol has. */
@@ -104,17 +113,18 @@ function lendAlongLinks(found, idx, nodeOf, within) {
  * @param {string} outDir The index folder.
  * @param {string} question
  * @param {{ nodeOf: (id: string) => object | undefined, idx: { outEdges: Map, inEdges: Map }, within?: string | string[] }} graph
- * @returns {{ ranked: { node: object, score: number, matched: Set<string> }[], rarity: Map<string, number>, corrected: Map<string, string>, isVague: boolean, named: string[], size: number } | null}
- *   Best first, with the weight of each word searched for, and the words taken for typos. Null when the index has to be built first.
+ * @returns {{ ranked: { node: object, score: number, matched: Set<string> }[], rarity: Map<string, number>, corrected: Map<string, string>, isVague: boolean, named: string[], sections: { node: object, score: number, matched: Set<string> }[], size: number } | null}
+ *   Best first, with the weight of each word searched for, and the words taken for typos. `sections` are places in documents that match better than any code. Null when the index has to be built first.
  */
 export function rank(outDir, question, { nodeOf, idx, within }) {
     const store = openSearchIndex(outDir);
     if (!store) return null;
     const text = question.slice(0, MAX_QUESTION), words = wordsOfQuestion(text), aboutTests = ABOUT_TESTS.test(text);
-    const { found, rarity, corrected, size } = scoreWords(store, words, nodeOf, within, aboutTests);
+    const { found, rarity, corrected, size } = scoreWords(store, words, (id) => nodeOf(id) ?? sectionFromId(id), within, aboutTests);
+    const sections = takeSections(found);
     const named = favorNamed(found, text, aboutTests);
     lendAlongLinks(found, idx, nodeOf, within);
     const asWritten = (word) => text.match(/\w+/g).find((written) => searchWords(written).includes(word)) ?? word;
     const ranked = [...found.values()].sort((a, b) => b.score - a.score || (a.node.id < b.node.id ? -1 : 1));
-    return { ranked, rarity, corrected: new Map([...corrected].map(([asked, word]) => [asWritten(asked), word])), isVague: words.isVague, named, size };
+    return { ranked, rarity, corrected: new Map([...corrected].map(([asked, word]) => [asWritten(asked), word])), isVague: words.isVague, named, sections, size };
 }

@@ -6,11 +6,11 @@
  */
 import { resolve } from "node:path";
 import { loadGraphCached } from "../context/graph-store.js";
-import { getGraphIndex } from "./trace.js";
+import { assertPrefixIndexed } from "../context/scopes.js";
 import { describeSymbol } from "./about.js";
 import { isFileLikeNode, tryRealpath } from "../util/fs.js";
 import { isArtifactNode, qualifiedName } from "../util/graph-types.js";
-import { contextDirFor, isTestPath } from "../util/paths.js";
+import { contextDirFor, isTestPath, normalizePathPrefix, pathUnderPrefix } from "../util/paths.js";
 import { fileReader, normalizeRelFile, parseNodeSpan, parseSpanSpec } from "../util/spans.js";
 import { truncateUtf8Bytes } from "../util/truncate.js";
 import { rank, relationWeight } from "../ask/rank.js";
@@ -34,7 +34,7 @@ const HINT_BYTES = 2000, HINT_BYTES_WITH_SOURCE = 4000;
 const MAX_SIGNATURE = 60;
 /** Longer lines are cut: they hold data. */
 const MAX_LINE = 300;
-const MAX_TITLE = 120;
+const MAX_TITLE = 120, MAX_SECTIONS = 2;
 /** Lines shown of the code that is outside every function and class of a file. */
 const MAX_TOP_LEVEL_LINES = 8;
 /** Overrides of one method look alike, so the list names the others. */
@@ -49,7 +49,7 @@ const clip = (text, max) => (text.length > max ? `${text.slice(0, max - 1)}…` 
 const pointerOf = (node) => `${node.path}:${node.span}`;
 
 /** Symbols the question names outright, in the order it names them. */
-function namedSymbols(graph, query) {
+function namedSymbols(graph, query, within) {
     const words = query.split(/[\s,;"'`()?]+/).map((w) => w.replace(/^[.:]+|[.:!]+$/g, "")).filter(Boolean);
     const code = codeNames(query), content = words.filter((w) => code.has(w) || !LOOKUP_WORDS.has(w.toLowerCase()));
     const found = [];
@@ -61,7 +61,7 @@ function namedSymbols(graph, query) {
         const bare = name.split(/[.#]|::/).pop();
         const looksLikeCode = file || code.has(bare) || /[.#]|::/.test(word);
         const matches = (looksLikeCode || content.length === 1 ? graph.nodes : [])
-            .filter((n) => isSymbol(n) && (n.name === name || (n.name === bare && qualifiedName(n).endsWith(name)))
+            .filter((n) => isSymbol(n) && (!within || pathUnderPrefix(n.path, within)) && (n.name === name || (n.name === bare && qualifiedName(n).endsWith(name)))
                 && (!file || n.path === file || n.path.endsWith(`/${file}`)));
         const production = matches.filter((n) => !isTestish(n));
         const nodes = production.length ? production : matches;
@@ -359,12 +359,19 @@ function answerPath({ root, graph, idx, budget, title }, named) {
     return { mode: "path", symbols: describe(rows.map(({ node }) => node)), text: assemble({ root, idx, title, heading, rows, notes, budget }) };
 }
 
+function documentLine(ranking) {
+    const sections = ranking.sections.slice(0, MAX_SECTIONS);
+    if (!relevance(ranking, sections).isRelevant) return "";
+    return `In the documentation: ${sections.map(({ node }) => `${pointerOf(node)} "${clip(node.name, MAX_SIGNATURE)}"`).join(", ")}`;
+}
+
 /** A question: source of the best places, then a list of further ones. Only a short list when nothing matches well. */
 function answerQuestion({ root, graph, idx, budget, title, isHint }, ranking) {
     const places = ranking.ranked.filter(({ node }) => isSymbol(node) || (isWholeFile(node) && !isArtifactNode(node)));
-    if (!places.length) return null;
+    const documents = isHint ? "" : documentLine(ranking);
+    if (!places.length) return documents ? { mode: "flow", symbols: [], score: ranking.sections[0].score, confident: false, text: `${title}\n\n${documents}\n` } : null;
     const { rarity } = ranking, read = fileReader(root), view = { idx, read, rarity, topLevel: topLevelFinder(graph, read, rarity) };
-    const head = [title, correctionNote(ranking)].filter(Boolean).join("\n"), score = places[0].score;
+    const head = [title, correctionNote(ranking), documents].filter(Boolean).join("\n"), score = places[0].score;
     const { isRelevant, isClear } = relevance(ranking, places);
     if (isHint && !isClear) return null;
     if (!isRelevant) {
@@ -380,7 +387,7 @@ function answerQuestion({ root, graph, idx, budget, title, isHint }, ranking) {
 /**
  * @param {string} dir Repository root.
  * @param {string} query A question, one symbol, or several symbols to connect.
- * @param {{ budgetBytes?: number, contextDir?: string, isHint?: boolean }} [opts] A hint goes to someone who did not ask Plexer.
+ * @param {{ budgetBytes?: number, contextDir?: string, in?: string | string[], isHint?: boolean }} [opts] `in` keeps to these paths. A hint goes to someone who did not ask Plexer.
  *   It is short, and empty unless the question is clearly about this code.
  * @returns {{ ok: boolean, mode: "symbol" | "path" | "flow" | "empty", query: string, symbols: object[], score: number, confident: boolean, text: string }}
  *   `confident` means that the text has source that matches the question.
@@ -394,17 +401,19 @@ export function explore(dir, query, opts = {}) {
     if (opts.isHint && /^[a-z]+$/.test(question)) return empty("One plain word is a reply, not a question.");
     if (!question) return empty("Pass a question or symbol names, for example: plexer explore \"how does login refresh tokens\".");
 
-    const isHint = Boolean(opts.isHint), idx = getGraphIndex(graph), context = {
+    const isHint = Boolean(opts.isHint), idx = { nodeById: graph._byId, inEdges: graph._inEdges, outEdges: graph._outEdges }, context = {
         root: tryRealpath(resolve(dir)) ?? resolve(dir), contextDir: outDir, graph, idx,
         isHint, budget: opts.budgetBytes ?? (isHint ? HINT_BYTES_WITH_SOURCE : DEFAULT_EXPLORE_BUDGET_BYTES), title: `# explore: ${asked}`,
     };
-    const { found, leftover } = namedSymbols(graph, question.slice(0, MAX_QUESTION));
+    const within = opts.in?.length ? normalizePathPrefix(opts.in) : undefined;
+    if (within) assertPrefixIndexed(graph, within);
+    const { found, leftover } = namedSymbols(graph, question.slice(0, MAX_QUESTION), within);
     const span = !found.length && leftover.length === 1 ? parseSpanSpec(leftover[0]) : null, file = span && fileNode(graph, idx, span.file);
     if (file) return answer(answerSymbol(context, [file], span.hasExplicitRange ? span : null));
     if (found.length === 1 && !leftover.length) return answer(answerSymbol(context, found[0].nodes));
     if (found.length > 1 && leftover.length <= 1) return answer(answerPath(context, found));
 
-    const ranking = rank(outDir, question, { nodeOf: (id) => idx.nodeById.get(id), idx });
+    const ranking = rank(outDir, question, { nodeOf: (id) => idx.nodeById.get(id), idx, within });
     if (!ranking) return empty(NO_INDEX);
     const places = answerQuestion(context, ranking);
     return places ? answer(places) : empty(`Nothing in the index matches "${asked}". Try a symbol name, or \`plexer grep\` for literal text.`);
