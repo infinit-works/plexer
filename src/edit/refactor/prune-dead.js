@@ -17,7 +17,6 @@ import {
     PURE_INIT_NODE_TYPES,
     applyByteEdits,
     collectImportAttributesClause,
-    computeDiffSummary,
     decodeStrictUtf8,
     expandLeadingDocComment,
     finalizeRefactorPlan,
@@ -522,7 +521,6 @@ export async function runPruneDead(absRoot, realRoot, ctxDir, opts) {
                 originalBytes: originalBytesByRel.get(f.rel),
                 before,
                 after,
-                diffSummary: computeDiffSummary(f.rel, before, after),
             });
         }
     }

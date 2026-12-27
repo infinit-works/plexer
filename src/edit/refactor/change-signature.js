@@ -15,7 +15,6 @@ import {
     applyByteEdits,
     buildSpecifierVariants,
     collectBarrelReexportChain,
-    computeDiffSummary,
     computeLineOffsets,
     decodeStrictUtf8,
     defaultOmittedExpr,
@@ -29,6 +28,7 @@ import {
     offsetToLine,
     scanBalancedBrace,
     splitTopLevelDelimited,
+    withAst,
 } from "./shared.js";
 
 // ============================================================================
@@ -233,12 +233,12 @@ function findFunctionParamSpan(content, rel, startLine, endLine, symName, lang) 
     return { openIdx, closeIdx, bodyStart, bodyEnd };
 }
 
-function collectJsCallerForms(content, bareName, defRel, callerRel, targetFiles) {
+function collectJsCallerForms(content, bareName, callerRel, targetFiles) {
     const forms = [];
     const masked = maskCodePreservingLayout(content, "js");
     const escaped = escapeRegExp(bareName);
     const allowedSpecs = new Set();
-    for (const tf of targetFiles && targetFiles.size > 0 ? targetFiles : [defRel]) {
+    for (const tf of targetFiles) {
         for (const variant of buildSpecifierVariants(callerRel, tf)) allowedSpecs.add(variant);
     }
     const specResolvesToTarget = (spec) => allowedSpecs.has(String(spec || "").trim());
@@ -365,16 +365,11 @@ function collectPyCallerForms(content, callerRel, bareName, symName, hasPyImplic
     return forms;
 }
 
-function collectCallerLocalForms(
-    content,
-    symName,
-    defRel,
-    callerRel,
-    lang,
-    { targetFiles = null, hasPyImplicitReceiver = false } = {},
-) {
+function collectCallerLocalForms(content, callerRel, signature, targetFiles) {
+    const { name: symName, hasPyImplicitReceiver } = signature;
+    const lang = langOfFile(callerRel);
     const bareName = symName.split(/[.#]/).pop() || symName;
-    if (callerRel === defRel) {
+    if (callerRel === signature.rel) {
         const selfForms = [{ kind: "direct", ident: bareName }];
         if (symName.includes(".")) selfForms.push({ kind: "member", owner: "this", ident: bareName });
         if ((lang === "py" && (hasPyImplicitReceiver || symName.includes("."))) || lang === "luau") {
@@ -384,7 +379,7 @@ function collectCallerLocalForms(
     }
     const forms =
         lang === "js"
-            ? collectJsCallerForms(content, bareName, defRel, callerRel, targetFiles)
+            ? collectJsCallerForms(content, bareName, callerRel, targetFiles)
             : lang === "py"
               ? collectPyCallerForms(content, callerRel, bareName, symName, hasPyImplicitReceiver)
               : [
@@ -561,198 +556,139 @@ function matchAstCallTarget(fnNode, forms, lang, defOwnerName) {
     return null;
 }
 
-function tryBuildAstCallSiteEdit(node, forms, rel, defRel, defParamOpenIdx, lang, offsets, defOwnerName, seenOpens) {
-    if (node.type !== "call_expression" && node.type !== "call") return null;
-    const fnNode = node.childForFieldName?.("function");
-    const argsNode = node.childForFieldName?.("arguments");
-    if (!fnNode || !argsNode || !argsNode.text?.startsWith("(") || !argsNode.text?.endsWith(")")) return null;
-    const p = argsNode.startIndex;
-    if ((rel === defRel && p === defParamOpenIdx) || seenOpens.has(p)) return null;
-    const hit = matchAstCallTarget(fnNode, forms, lang, defOwnerName);
-    if (!hit) return null;
-    seenOpens.add(p);
-    return {
-        start: p + 1,
-        end: argsNode.endIndex - 1,
-        lineNum: offsetToLine(offsets, p),
-        isUnboundPyClassCall: hit.isUnboundPyClassCall,
-    };
-}
-
-function collectAstCallSites(content, rel, forms, defRel, defParamOpenIdx, lang, offsets, defOwnerName) {
-    if (lang === "luau") return null;
-    const parsed = parseAstSync(rel, content);
-    if (!parsed?.root) return null;
-    const edits = [];
-    const seenOpens = new Set();
-    try {
-        const stack = [parsed.root];
-        while (stack.length > 0) {
-            const node = stack.pop();
-            if (!node) continue;
-            const edit = tryBuildAstCallSiteEdit(
-                node,
-                forms,
-                rel,
-                defRel,
-                defParamOpenIdx,
-                lang,
-                offsets,
-                defOwnerName,
-                seenOpens,
-            );
-            if (edit) edits.push(edit);
-            for (let i = (node.namedChildCount || 0) - 1; i >= 0; i--) stack.push(node.namedChild(i));
-        }
-    } finally {
-        parsed.root._tree?.delete?.();
+function collectAstCallSites(root, forms, lang, ownerName, defOpenIdx) {
+    const calls = [];
+    const stack = [root];
+    while (stack.length > 0) {
+        const node = stack.pop();
+        for (const child of node.namedChildren) stack.push(child);
+        if (node.type !== "call_expression" && node.type !== "call") continue;
+        const fnNode = node.childForFieldName("function");
+        const argsNode = node.childForFieldName("arguments");
+        if (!fnNode || !argsNode?.text.startsWith("(") || !argsNode.text.endsWith(")")) continue;
+        if (argsNode.startIndex === defOpenIdx) continue;
+        const hit = matchAstCallTarget(fnNode, forms, lang, ownerName);
+        if (hit) calls.push({ start: argsNode.startIndex + 1, end: argsNode.endIndex - 1, ...hit });
     }
-    return edits;
+    return calls;
 }
 
-function findAndRewriteCallSitesInFile(
-    content,
-    rel,
-    defRel,
-    defParamOpenIdx,
-    symName,
-    slots,
-    lang,
-    warnings,
-    callOpts = {},
-) {
-    const { targetFiles = null, hasPyImplicitReceiver = false, defOwnerName = "" } = callOpts;
-    const forms = collectCallerLocalForms(content, symName, defRel, rel, lang, { targetFiles, hasPyImplicitReceiver });
-    if (forms.length === 0) return [];
-    const offsets = computeLineOffsets(content);
+function callFormRegex(form, lang) {
+    const memberSep = lang === "luau" ? "[.:]" : "\\.";
+    const lead = {
+        direct: "(?<![A-Za-z0-9_$.])",
+        member: `(?<![A-Za-z0-9_$])${escapeRegExp(form.owner ?? "")}\\s*${memberSep}\\s*`,
+        anyMember: `${memberSep}\\s*`,
+    }[form.kind];
+    return new RegExp(`${lead}${escapeRegExp(form.ident)}(?![A-Za-z0-9_$])`, "g");
+}
 
-    let edits = collectAstCallSites(content, rel, forms, defRel, defParamOpenIdx, lang, offsets, defOwnerName);
-    if (edits === null) {
-        const masked = maskCodePreservingLayout(content, lang);
-        edits = [];
-        const seenOpens = new Set();
-        const memberSep = lang === "luau" ? "[.:]" : "\\.";
+/** Index of the `(` of the call whose name ends at `nameEnd`, or -1 when no call follows. */
+function findCallOpenIdx(content, masked, nameEnd, lang) {
+    const skipSpace = (i) => {
+        while (i < masked.length && /\s/.test(masked[i])) i++;
+        return i;
+    };
+    let p = skipSpace(nameEnd);
+    // Skip TS generic type args only when content inside `<...>` cannot be boolean/statement expressions (RA-023)
+    if (lang === "js" && masked[p] === "<") {
+        const closeAngle = findBalancedClose(content, p, "<", ">", lang, masked);
+        if (closeAngle > p && !/(?:&&|\|\||[;{}])/.test(masked.slice(p + 1, closeAngle))) p = skipSpace(closeAngle + 1);
+    }
+    return masked[p] === "(" ? p : -1;
+}
 
-        for (const form of forms) {
-            let re;
-            if (form.kind === "direct") {
-                re = new RegExp(`(?<![A-Za-z0-9_$.])${escapeRegExp(form.ident)}(?![A-Za-z0-9_$])`, "g");
-            } else if (form.kind === "member") {
-                re = new RegExp(
-                    `(?<![A-Za-z0-9_$])${escapeRegExp(form.owner)}\\s*${memberSep}\\s*${escapeRegExp(form.ident)}(?![A-Za-z0-9_$])`,
-                    "g",
-                );
-            } else {
-                re = new RegExp(`${memberSep}\\s*${escapeRegExp(form.ident)}(?![A-Za-z0-9_$])`, "g");
-            }
-            let m;
-            while ((m = re.exec(masked)) !== null) {
-                const matchStart = m.index;
-                const matchEnd = matchStart + m[0].length;
-                const beforeSlice = masked.slice(Math.max(0, matchStart - 40), matchStart);
-                if (/\b(?:function\*?|def|class)\s+$/.test(beforeSlice)) continue;
-                if (lang === "luau" && /\bfunction\s+[A-Za-z_][A-Za-z0-9_.]*\s*$/.test(beforeSlice)) continue;
-                if (
-                    form.kind === "direct" &&
-                    (lang === "luau" ? /(?:\?\.|\.|->|:)\s*$/ : /(?:\?\.|\.|->)\s*$/).test(beforeSlice)
-                )
-                    continue;
+function collectTextCallSites(content, forms, lang, ownerName, defOpenIdx) {
+    const masked = maskCodePreservingLayout(content, lang);
+    const calls = [];
+    const seenOpens = new Set([defOpenIdx]);
+    const memberLeadRe = lang === "luau" ? /(?:\?\.|\.|->|:)\s*$/ : /(?:\?\.|\.|->)\s*$/;
+    const ownerLeadRe = new RegExp(`(?<![A-Za-z0-9_])${escapeRegExp(ownerName)}\\s*\\.\\s*$`);
 
-                let p = matchEnd;
-                while (p < masked.length && /\s/.test(masked[p])) p++;
-                // Skip TS generic type args only when content inside `<...>` cannot be boolean/statement expressions (RA-023)
-                if (lang === "js" && masked[p] === "<") {
-                    const closeAngle = findBalancedClose(content, p, "<", ">", lang, masked);
-                    if (closeAngle > p && !/(?:&&|\|\||[;{}])/.test(masked.slice(p + 1, closeAngle))) {
-                        let q = closeAngle + 1;
-                        while (q < masked.length && /\s/.test(masked[q])) q++;
-                        if (masked[q] === "(") p = q;
-                    }
-                }
-                if (masked[p] !== "(") continue;
-                if (rel === defRel && p === defParamOpenIdx) continue;
-                if (seenOpens.has(p)) continue;
+    for (const form of forms) {
+        for (const m of masked.matchAll(callFormRegex(form, lang))) {
+            const before = masked.slice(Math.max(0, m.index - 40), m.index);
+            if (/\b(?:function\*?|def|class)\s+$/.test(before)) continue;
+            if (lang === "luau" && /\bfunction\s+[A-Za-z_][A-Za-z0-9_.]*\s*$/.test(before)) continue;
+            if (form.kind === "direct" && memberLeadRe.test(before)) continue;
 
-                const closeIdx = findBalancedClose(content, p, "(", ")", lang, masked);
-                if (closeIdx < 0) continue;
-                const afterClose = masked.slice(closeIdx + 1, Math.min(masked.length, closeIdx + 48)).trimStart();
-                if (afterClose.startsWith("{") || afterClose.startsWith("=>")) continue;
-                if (
-                    lang === "js" &&
-                    afterClose.startsWith(":") &&
-                    isTsMethodOrInterfaceReturnTypeDecl(masked, matchStart, closeIdx)
-                )
-                    continue;
+            const openIdx = findCallOpenIdx(content, masked, m.index + m[0].length, lang);
+            if (openIdx < 0 || seenOpens.has(openIdx)) continue;
+            const closeIdx = findBalancedClose(content, openIdx, "(", ")", lang, masked);
+            if (closeIdx < 0) continue;
+            const afterClose = masked.slice(closeIdx + 1, closeIdx + 48).trimStart();
+            if (afterClose.startsWith("{") || afterClose.startsWith("=>")) continue;
+            if (
+                lang === "js" &&
+                afterClose.startsWith(":") &&
+                isTsMethodOrInterfaceReturnTypeDecl(masked, m.index, closeIdx)
+            )
+                continue;
 
-                const isUnboundPyClassCall =
+            seenOpens.add(openIdx);
+            calls.push({
+                start: openIdx + 1,
+                end: closeIdx,
+                isUnboundPyClassCall:
                     lang === "py" &&
-                    Boolean(defOwnerName) &&
-                    new RegExp(`(?<![A-Za-z0-9_])${escapeRegExp(defOwnerName)}\\s*\\.\\s*$`).test(
-                        beforeSlice + m[0].slice(0, m[0].indexOf(".") + 1),
-                    );
-                seenOpens.add(p);
-                edits.push({
-                    start: p + 1,
-                    end: closeIdx,
-                    lineNum: offsetToLine(offsets, p),
-                    isUnboundPyClassCall,
-                });
-            }
+                    Boolean(ownerName) &&
+                    ownerLeadRe.test(before + m[0].slice(0, m[0].indexOf(".") + 1)),
+            });
         }
     }
-    if (edits.length === 0) return [];
+    return calls;
+}
 
-    // O(E log E) nesting tree via start-ascending sort + stack (RA-082)
-    edits.sort((a, b) => a.start - b.start || b.end - a.end);
-    const childrenByIdx = edits.map(() => []);
-    const isChild = new Array(edits.length).fill(false);
-    const stack = [];
-    for (let i = 0; i < edits.length; i++) {
-        while (stack.length > 0 && edits[stack[stack.length - 1]].end < edits[i].start) stack.pop();
-        if (stack.length > 0 && edits[stack[stack.length - 1]].end >= edits[i].end) {
-            childrenByIdx[stack[stack.length - 1]].push(i);
-            isChild[i] = true;
-        }
-        stack.push(i);
+/** Puts calls that lie in the arguments of another call into its `children`. Returns the outermost calls. */
+function nestCalls(calls) {
+    const top = [];
+    const open = [];
+    for (const call of calls.sort((a, b) => a.start - b.start || b.end - a.end)) {
+        call.children = [];
+        while (open.length > 0 && open.at(-1).end < call.start) open.pop();
+        const parent = open.at(-1);
+        (parent?.end >= call.end ? parent.children : top).push(call);
+        open.push(call);
     }
+    return top;
+}
 
-    const resolveNode = (idx) => {
-        const node = edits[idx];
-        const childEdits = [];
-        for (const childIdx of childrenByIdx[idx]) {
-            const c = resolveNode(childIdx);
-            if (c) childEdits.push(c);
-        }
-        let inner = content.slice(node.start, node.end);
-        if (childEdits.length > 0) {
-            const relEdits = childEdits.map((c) => ({
-                start: c.start - node.start,
-                end: c.end - node.start,
-                replacement: c.replacement,
-            }));
-            inner = applyByteEdits(inner, relEdits);
-        }
+/** Rewrites the calls inside the arguments first, then the arguments. Returns null when nothing changes. */
+function rewriteCall(content, call, rewriteArgs) {
+    const { start, end } = call;
+    const childEdits = call.children
+        .map((child) => rewriteCall(content, child, rewriteArgs))
+        .filter(Boolean)
+        .map((c) => ({ ...c, start: c.start - start, end: c.end - start }));
+    const inner = applyByteEdits(content.slice(start, end), childEdits);
+    const rewritten = rewriteArgs(inner, call);
+    if (rewritten !== null && rewritten !== inner.trim()) return { start, end, replacement: rewritten };
+    return childEdits.length > 0 ? { start, end, replacement: inner } : null;
+}
+
+function buildCallSiteEdits(content, rel, signature, targetFiles, warnings) {
+    const { slots, ownerName, hasPyImplicitReceiver } = signature;
+    const lang = langOfFile(rel);
+    const defOpenIdx = rel === signature.rel ? signature.openIdx : -1;
+    const forms = collectCallerLocalForms(content, rel, signature, targetFiles);
+    if (forms.length === 0) return [];
+    const calls =
+        (lang !== "luau" &&
+            withAst(rel, content, (root) => collectAstCallSites(root, forms, lang, ownerName, defOpenIdx))) ||
+        collectTextCallSites(content, forms, lang, ownerName, defOpenIdx);
+
+    const offsets = computeLineOffsets(content);
+    const rewriteArgs = (inner, call) => {
         const rawArgs = splitTopLevelDelimited(inner, { isParamList: false, lang });
-        const rewritten = transformCallArgList(rawArgs, slots, lang, `${rel}:L${node.lineNum}`, warnings, {
+        const siteLabel = `${rel}:L${offsetToLine(offsets, call.start - 1)}`;
+        return transformCallArgList(rawArgs, slots, lang, siteLabel, warnings, {
             skipImplicitSelf: hasPyImplicitReceiver,
-            isUnboundPyClassCall: Boolean(node.isUnboundPyClassCall),
+            isUnboundPyClassCall: call.isUnboundPyClassCall,
         });
-        if (rewritten !== null && rewritten !== inner.trim()) {
-            return { start: node.start, end: node.end, replacement: rewritten };
-        }
-        if (childEdits.length > 0) {
-            return { start: node.start, end: node.end, replacement: inner };
-        }
-        return null;
     };
-
-    const topEdits = [];
-    for (let i = 0; i < edits.length; i++) {
-        if (isChild[i]) continue;
-        const resolved = resolveNode(i);
-        if (resolved) topEdits.push(resolved);
-    }
-    return topEdits;
+    return nestCalls(calls)
+        .map((call) => rewriteCall(content, call, rewriteArgs))
+        .filter(Boolean);
 }
 
 /**
@@ -779,8 +715,7 @@ function applyParamRenames(slots, renameSpecs, label) {
         slot.raw = slot.raw.replace(new RegExp(`(?<![A-Za-z0-9_$])${escapeRegExp(oldP)}(?![A-Za-z0-9_$])`), newP);
         slot.name = newP;
     }
-    const bodyRenames = plannedUpdates.map(({ oldP, newP }) => ({ oldP, newP }));
-    return { bodyRenames, renameMap };
+    return { renameMap };
 }
 
 function applyRemoveAndReorderSlots(slots, rawRemoves, rawReorder, label) {
@@ -806,7 +741,7 @@ function applyRemoveAndReorderSlots(slots, rawRemoves, rawReorder, label) {
         return null;
     };
     const applyReorder = () => {
-        if (!rawReorder || rawReorder.length === 0) return null;
+        if (rawReorder.length === 0) return null;
         const used = new Set();
         const next = [];
         for (const item of rawReorder) {
@@ -829,7 +764,7 @@ function applyRemoveAndReorderSlots(slots, rawRemoves, rawReorder, label) {
     };
 
     const removeSet = new Set(rawRemoves.map((r) => String(r).trim()));
-    const reorderFirst = Boolean(rawReorder && rawReorder.some((r) => removeSet.has(r)));
+    const reorderFirst = rawReorder.some((r) => removeSet.has(r));
     const firstErr = reorderFirst ? applyReorder() : applyRemove();
     if (firstErr) return { error: firstErr };
     const secondErr = reorderFirst ? applyRemove() : applyReorder();
@@ -911,139 +846,113 @@ function classifyJsObjectShorthand(bodyMasked, startIdx, endIdx) {
     return "rename";
 }
 
-function buildSignatureBodyRenameEdits(defBefore, rel, paramSpan, renameMap, bodyRenames, lang) {
-    const edits = [];
-    if (bodyRenames.length === 0 || paramSpan.bodyEnd <= paramSpan.bodyStart) return edits;
+const PROPERTY_NAME_FIELDS = {
+    member_expression: "property",
+    optional_chain_expression: "property",
+    attribute: "attribute",
+    pair: "key",
+    keyword_argument: "name",
+    pair_pattern: "key",
+};
+const SHORTHAND_TYPES = new Set(["shorthand_property_identifier", "shorthand_property_identifier_pattern"]);
+const NESTED_FN_TYPES = new Set([
+    "function_declaration",
+    "function_expression",
+    "arrow_function",
+    "function_definition",
+]);
 
-    // Single-pass simultaneous rename via AST (or combined regex fallback) so swaps `a<->b` work cleanly!
-    const parsed = parseAstSync(rel, defBefore);
-    try {
-        if (parsed?.root) {
-            const shadowedStack = [];
-            const walk = (node, shadowedSet) => {
-                if (!node || node.endIndex <= paramSpan.bodyStart || node.startIndex >= paramSpan.bodyEnd) return;
-                if (node.type === "comment" || node.type === "string_fragment") return;
-                let nextShadowed = shadowedSet;
-                // Track inner scope bindings matching any renamed param
-                if (node.type === "variable_declarator") {
-                    const nm = node.childForFieldName?.("name");
-                    if (nm?.type === "identifier" && renameMap.has(nm.text)) {
-                        nextShadowed = new Set(nextShadowed);
-                        nextShadowed.add(nm.text);
-                    }
-                } else if (
-                    !(node.startIndex === paramSpan.fnStartIndex && node.endIndex === paramSpan.fnEndIndex) &&
-                    (node.type === "function_declaration" ||
-                        node.type === "function_expression" ||
-                        node.type === "arrow_function" ||
-                        node.type === "function_definition")
-                ) {
-                    const params = node.childForFieldName?.("parameters") ?? node.childForFieldName?.("parameter");
-                    if (params) {
-                        for (const pName of renameMap.keys()) {
-                            if (
-                                new RegExp(`(?<![A-Za-z0-9_$])${escapeRegExp(pName)}(?![A-Za-z0-9_$])`).test(
-                                    params.text || "",
-                                )
-                            ) {
-                                nextShadowed = new Set(nextShadowed);
-                                nextShadowed.add(pName);
-                            }
-                        }
-                    }
-                }
-                if (
-                    node.startIndex >= paramSpan.bodyStart &&
-                    node.endIndex <= paramSpan.bodyEnd &&
-                    (node.type === "identifier" ||
-                        node.type === "shorthand_property_identifier" ||
-                        node.type === "shorthand_property_identifier_pattern")
-                ) {
-                    const oldP = node.text;
-                    if (renameMap.has(oldP) && !nextShadowed.has(oldP)) {
-                        const p = node.parent;
-                        const isMemberProp =
-                            p &&
-                            (((p.type === "member_expression" || p.type === "optional_chain_expression") &&
-                                p.childForFieldName?.("property")?.id === node.id) ||
-                                (p.type === "attribute" && p.childForFieldName?.("attribute")?.id === node.id) ||
-                                (p.type === "pair" && p.childForFieldName?.("key")?.id === node.id) ||
-                                (p.type === "keyword_argument" && p.childForFieldName?.("name")?.id === node.id) ||
-                                (p.type === "pair_pattern" && p.childForFieldName?.("key")?.id === node.id));
-                        if (!isMemberProp) {
-                            const newP = renameMap.get(oldP);
-                            if (
-                                node.type === "shorthand_property_identifier" ||
-                                node.type === "shorthand_property_identifier_pattern"
-                            ) {
-                                edits.push({
-                                    start: node.startIndex,
-                                    end: node.endIndex,
-                                    replacement: `${oldP}: ${newP}`,
-                                });
-                            } else {
-                                edits.push({ start: node.startIndex, end: node.endIndex, replacement: newP });
-                            }
-                        }
-                    }
-                    return;
-                }
-                for (let i = 0; i < (node.namedChildCount || 0); i++) {
-                    walk(node.namedChild(i), nextShadowed);
-                }
-            };
-            walk(parsed.root, new Set());
-            void shadowedStack;
-            return edits;
-        }
-    } finally {
-        parsed?.root?._tree?.delete?.();
+function isPropertyName(node) {
+    const field = PROPERTY_NAME_FIELDS[node.parent.type];
+    return field !== undefined && node.parent.childForFieldName(field)?.id === node.id;
+}
+
+/** Those of `names` that `node` binds again, so that uses inside it mean something else. */
+function namesShadowedBy(node, names, paramSpan) {
+    if (node.type === "variable_declarator") {
+        const nameNode = node.childForFieldName("name");
+        return nameNode?.type === "identifier" ? names.filter((name) => name === nameNode.text) : [];
     }
+    const isOwnFn = node.startIndex === paramSpan.fnStartIndex && node.endIndex === paramSpan.fnEndIndex;
+    if (isOwnFn || !NESTED_FN_TYPES.has(node.type)) return [];
+    const params = node.childForFieldName("parameters") ?? node.childForFieldName("parameter");
+    return names.filter((name) =>
+        new RegExp(`(?<![A-Za-z0-9_$])${escapeRegExp(name)}(?![A-Za-z0-9_$])`).test(params?.text ?? ""),
+    );
+}
 
-    const bodyRaw = defBefore.slice(paramSpan.bodyStart, paramSpan.bodyEnd);
-    const bodyMasked = maskCodePreservingLayout(bodyRaw, lang);
-    const alt = bodyRenames
-        .map(({ oldP }) => escapeRegExp(oldP))
+function collectAstBodyRenames(root, paramSpan, renameMap) {
+    const { bodyStart, bodyEnd } = paramSpan;
+    const names = [...renameMap.keys()];
+    const edits = [];
+    const walk = (node, outerShadowed) => {
+        if (node.endIndex <= bodyStart || node.startIndex >= bodyEnd) return;
+        const shadowed = [...outerShadowed, ...namesShadowedBy(node, names, paramSpan)];
+        const isShorthand = SHORTHAND_TYPES.has(node.type);
+        if (isShorthand || node.type === "identifier") {
+            const { text, startIndex: start, endIndex: end } = node;
+            const inBody = start >= bodyStart && end <= bodyEnd;
+            if (!inBody || !renameMap.has(text) || shadowed.includes(text) || isPropertyName(node)) return;
+            const newName = renameMap.get(text);
+            edits.push({ start, end, replacement: isShorthand ? `${text}: ${newName}` : newName });
+            return;
+        }
+        for (const child of node.namedChildren) walk(child, shadowed);
+    };
+    walk(root, []);
+    return edits;
+}
+
+/** True when a name outside JS is a key: `{ name: ... }`, a type annotation, or a Python keyword argument. */
+function isTextKey(bodyMasked, start, end, lang) {
+    let p = start - 1;
+    while (p >= 0 && (bodyMasked[p] === " " || bodyMasked[p] === "\t")) p--;
+    let q = end;
+    while (bodyMasked[q] === " " || bodyMasked[q] === "\t") q++;
+    if (bodyMasked[q] === ":" && bodyMasked[q + 1] !== ":" && (p < 0 || "{,\n".includes(bodyMasked[p]))) return true;
+    return lang === "py" && bodyMasked[q] === "=" && bodyMasked[q + 1] !== "=";
+}
+
+function collectTextBodyRenames(content, paramSpan, renameMap, lang) {
+    const edits = [];
+    const bodyMasked = maskCodePreservingLayout(content.slice(paramSpan.bodyStart, paramSpan.bodyEnd), lang);
+    const alt = [...renameMap.keys()]
+        .map(escapeRegExp)
         .sort((a, b) => b.length - a.length)
         .join("|");
-    const combinedRe = new RegExp(`(?<![A-Za-z0-9_$.])(${alt})(?![A-Za-z0-9_$])`, "g");
-    let m;
-    while ((m = combinedRe.exec(bodyMasked)) !== null) {
+    for (const m of bodyMasked.matchAll(new RegExp(`(?<![A-Za-z0-9_$.])(${alt})(?![A-Za-z0-9_$])`, "g"))) {
         const oldP = m[1];
         const newP = renameMap.get(oldP);
-        if (!newP) continue;
-        const absStart = paramSpan.bodyStart + m.index;
-        const absEnd = absStart + oldP.length;
-        if (lang === "js") {
-            const action = classifyJsObjectShorthand(bodyMasked, m.index, m.index + oldP.length);
-            if (action === "skip") continue;
-            if (action === "shorthand" || action === "destr-default") {
-                edits.push({ start: absStart, end: absEnd, replacement: `${oldP}: ${newP}` });
-                continue;
-            }
-        } else {
-            let p = m.index - 1;
-            while (p >= 0 && (bodyMasked[p] === " " || bodyMasked[p] === "\t")) p--;
-            let q = m.index + oldP.length;
-            while (q < bodyMasked.length && (bodyMasked[q] === " " || bodyMasked[q] === "\t")) q++;
-            if (
-                bodyMasked[q] === ":" &&
-                bodyMasked[q + 1] !== ":" &&
-                (p < 0 || bodyMasked[p] === "{" || bodyMasked[p] === "," || bodyMasked[p] === "\n")
-            ) {
-                continue;
-            }
-            if (lang === "py" && bodyMasked[q] === "=" && bodyMasked[q + 1] !== "=") continue;
-        }
-        edits.push({ start: absStart, end: absEnd, replacement: newP });
+        const end = m.index + oldP.length;
+        const action =
+            lang === "js"
+                ? classifyJsObjectShorthand(bodyMasked, m.index, end)
+                : isTextKey(bodyMasked, m.index, end, lang)
+                  ? "skip"
+                  : "rename";
+        if (action === "skip") continue;
+        edits.push({
+            start: paramSpan.bodyStart + m.index,
+            end: paramSpan.bodyStart + end,
+            replacement: action === "rename" ? newP : `${oldP}: ${newP}`,
+        });
     }
     return edits;
 }
 
-function collectSignatureCandidateFiles(graph, defRel, defNodes) {
+/** Renames all parameters in one pass, so that swaps like `a<->b` work. */
+function buildSignatureBodyRenameEdits(content, rel, paramSpan, renameMap, lang) {
+    if (renameMap.size === 0 || paramSpan.bodyEnd <= paramSpan.bodyStart) return [];
+    return (
+        withAst(rel, content, (root) => collectAstBodyRenames(root, paramSpan, renameMap)) ??
+        collectTextBodyRenames(content, paramSpan, renameMap, lang)
+    );
+}
+
+function collectSignatureCandidateFiles(graph, defRel, defId) {
     const candidateFiles = new Set([defRel]);
     if (!graph?.edges?.length) return { candidateFiles, barrelFiles: new Set([defRel]) };
-    const defIds = new Set(defNodes.map((n) => n.id));
+    const defIds = new Set([defId]);
     const { nodeById, barrelIds, barrelFiles } = collectBarrelReexportChain(graph, defIds, new Set([defRel]), {
         excludeInterfaceDispatch: true,
     });
@@ -1067,263 +976,168 @@ function collectSignatureCandidateFiles(graph, defRel, defNodes) {
     return { candidateFiles, barrelFiles };
 }
 
-export async function runChangeSignature(absRoot, realRoot, ctxDir, posArgs, opts) {
-    const spec = String(posArgs[0] || opts.target || "").trim();
-    if (!spec) {
+function matchesSymbol(n, qLower) {
+    const nm = String(n.name || "").toLowerCase();
+    const qual = String(qualifiedName(n) || n.name || "").toLowerCase();
+    const ownerQual = n.owner ? `${n.owner}.${n.name}`.toLowerCase() : "";
+    return nm === qLower || qual === qLower || ownerQual === qLower || qual.endsWith(`.${qLower}`);
+}
+
+const CALLABLE_KINDS = new Set(["function", "method", "constructor", "arrow_function"]);
+
+/** Finds the one node that `<file:symbol>` or `<symbol>` means, and its file. */
+function resolveSignatureTarget(absRoot, realRoot, graph, spec) {
+    const nodes = (graph?.nodes ?? []).filter((n) => !isFileLikeNode(n));
+    const colon = spec.lastIndexOf(":");
+    const symbol = spec.slice(colon + 1).trim();
+    const qLower = symbol.toLowerCase();
+
+    if (colon > 0) {
+        if (!symbol) return { error: `Missing symbol name in "${spec}".` };
+        const file = resolvePatchTargetFile(absRoot, realRoot, graph, spec.slice(0, colon).trim());
+        if (file.error) return file;
+        const matches = nodes.filter((n) => normalizeRel(n.path || n.file) === file.rel && matchesSymbol(n, qLower));
+        if (matches.length === 0) return { error: `Symbol "${symbol}" not found in ${file.rel}.` };
+        if (matches.length > 1) {
+            const choices = matches.map((n) => `${n.name} (${n.span})`).join(", ");
+            return { error: `Symbol "${symbol}" is ambiguous in ${file.rel}: ${choices}.` };
+        }
+        return { symbol, node: matches[0], ...file };
+    }
+
+    const all = nodes.filter((n) => CODE_EXT_RE.test(normalizeRel(n.path || n.file)) && matchesSymbol(n, qLower));
+    const callable = all.filter((n) => CALLABLE_KINDS.has(String(n.kind || "").toLowerCase()));
+    const matches = callable.length > 0 ? callable : all;
+    if (matches.length === 0) {
         return {
-            ok: false,
-            op: "change-signature",
-            error: "Missing target. Expected <file:symbol> or unambiguous <symbol>.",
+            error: `Symbol "${symbol}" not found in graph. Expected <file:symbol> or unambiguous <symbol>.`,
         };
     }
-    const colon = spec.lastIndexOf(":");
-    if (colon === 0) {
+    if (matches.length > 1) {
+        const choices = matches
+            .slice(0, 8)
+            .map((n) => `${normalizeRel(n.path || n.file)}:${n.name}${n.span ? ` (${n.span})` : ""}`)
+            .join(", ");
         return {
-            ok: false,
-            op: "change-signature",
-            error: `Invalid target "${spec}". Expected <file:symbol> or unambiguous <symbol>.`,
+            error: `Symbol "${symbol}" is ambiguous (${matches.length} matches). Specify <file:symbol>: ${choices}.`,
         };
+    }
+    const file = resolvePatchTargetFile(absRoot, realRoot, graph, normalizeRel(matches[0].path || matches[0].file));
+    return file.error ? file : { symbol, node: matches[0], ...file };
+}
+
+const toList = (value) => (value ? [].concat(value) : []);
+
+/** Renames, removes, reorders and adds parameters. `callsChange` tells if callers have to follow. */
+function changeParams(origSlots, opts, lang, label, warnings) {
+    const renamed = applyParamRenames(origSlots, toList(opts.renameParam), label);
+    if (renamed.error) return renamed;
+
+    // `0` is a valid index here.
+    const removes = [].concat(opts.removeParam ?? []);
+    const reorder = Array.isArray(opts.reorder)
+        ? opts.reorder
+        : String(opts.reorder || "")
+              .split(",")
+              .map((s) => s.trim())
+              .filter(Boolean);
+    const { slots, error } = applyRemoveAndReorderSlots(origSlots, removes, reorder, label);
+    if (error) return { error };
+
+    const added = applyParamAdditions(slots, toList(opts.addParam), opts, { lang, warnings });
+    if (added.error) return added;
+    return {
+        slots,
+        renameMap: renamed.renameMap,
+        callsChange:
+            removes.length > 0 ||
+            reorder.length > 0 ||
+            added.addedNeedsCallUpdate ||
+            (lang === "py" && renamed.renameMap.size > 0),
+    };
+}
+
+export async function runChangeSignature(absRoot, realRoot, ctxDir, posArgs, opts) {
+    const op = "change-signature";
+    const spec = String(posArgs[0] || opts.target || "").trim();
+    if (!spec) return { ok: false, op, error: "Missing target. Expected <file:symbol> or unambiguous <symbol>." };
+    if (spec.lastIndexOf(":") === 0) {
+        return { ok: false, op, error: `Invalid target "${spec}". Expected <file:symbol> or unambiguous <symbol>.` };
     }
 
     const warnings = [];
+    const fail = (error) => ({ ok: false, op, error, warnings });
     const graph = await loadOrBuildGraph(absRoot, ctxDir, opts, warnings);
-    const matchNodeName = (n, qLower) => {
-        const nm = String(n.name || "").toLowerCase();
-        const qual = String(qualifiedName(n) || n.name || "").toLowerCase();
-        const ownerQual = n.owner ? `${n.owner}.${n.name}`.toLowerCase() : "";
-        return nm === qLower || qual === qLower || ownerQual === qLower || qual.endsWith(`.${qLower}`);
-    };
-
-    let symSpec = "";
-    let defRel = "";
-    let defAbs = "";
-    let defNodes = [];
-
-    if (colon > 0) {
-        const filePart = spec.slice(0, colon).trim();
-        symSpec = spec.slice(colon + 1).trim();
-        if (!symSpec) {
-            return { ok: false, op: "change-signature", error: `Missing symbol name in "${spec}".`, warnings };
-        }
-        const fileRes = resolvePatchTargetFile(absRoot, realRoot, graph, filePart);
-        if (fileRes.error) return { ok: false, op: "change-signature", error: fileRes.error, warnings };
-        defRel = fileRes.rel;
-        defAbs = fileRes.abs;
-        const qLower = symSpec.toLowerCase();
-        defNodes = (graph?.nodes ?? []).filter(
-            (n) => normalizeRel(n.path || n.file) === defRel && !isFileLikeNode(n) && matchNodeName(n, qLower),
-        );
-        if (defNodes.length === 0) {
-            return {
-                ok: false,
-                op: "change-signature",
-                error: `Symbol "${symSpec}" not found in ${defRel}.`,
-                warnings,
-            };
-        }
-        if (defNodes.length > 1) {
-            return {
-                ok: false,
-                op: "change-signature",
-                error: `Symbol "${symSpec}" is ambiguous in ${defRel}: ${defNodes.map((n) => `${n.name} (${n.span})`).join(", ")}.`,
-                warnings,
-            };
-        }
-    } else {
-        symSpec = spec;
-        const qLower = symSpec.toLowerCase();
-        const callableKinds = new Set(["function", "method", "constructor", "arrow_function"]);
-        const allMatches = (graph?.nodes ?? []).filter((n) => {
-            if (isFileLikeNode(n)) return false;
-            const rel = normalizeRel(n.path || n.file);
-            return Boolean(rel && CODE_EXT_RE.test(rel) && matchNodeName(n, qLower));
-        });
-        const preferred = allMatches.filter((n) => callableKinds.has(String(n.kind || "").toLowerCase()));
-        defNodes = preferred.length > 0 ? preferred : allMatches;
-        if (defNodes.length === 0) {
-            return {
-                ok: false,
-                op: "change-signature",
-                error: `Symbol "${symSpec}" not found in graph. Expected <file:symbol> or unambiguous <symbol>.`,
-                warnings,
-            };
-        }
-        if (defNodes.length > 1) {
-            const choices = defNodes
-                .slice(0, 8)
-                .map((n) => `${normalizeRel(n.path || n.file)}:${n.name}${n.span ? ` (${n.span})` : ""}`)
-                .join(", ");
-            return {
-                ok: false,
-                op: "change-signature",
-                error: `Symbol "${symSpec}" is ambiguous (${defNodes.length} matches). Specify <file:symbol>: ${choices}.`,
-                warnings,
-            };
-        }
-        const fileRes = resolvePatchTargetFile(
-            absRoot,
-            realRoot,
-            graph,
-            normalizeRel(defNodes[0].path || defNodes[0].file),
-        );
-        if (fileRes.error) return { ok: false, op: "change-signature", error: fileRes.error, warnings };
-        defRel = fileRes.rel;
-        defAbs = fileRes.abs;
-    }
-
+    const target = resolveSignatureTarget(absRoot, realRoot, graph, spec);
+    if (target.error) return fail(target.error);
+    const { rel: defRel, abs: defAbs, node: defNode } = target;
+    const label = `${defRel}:${defNode.name}`;
     const lang = langOfFile(defRel);
-    const defOriginalBytes = readFileSync(defAbs);
-    const defDecoded = decodeStrictUtf8(defOriginalBytes, defRel);
-    if (defDecoded.error) return { ok: false, op: "change-signature", error: defDecoded.error, warnings };
+
+    const defBytes = readFileSync(defAbs);
+    const defDecoded = decodeStrictUtf8(defBytes, defRel);
+    if (defDecoded.error) return fail(defDecoded.error);
     const defBefore = defDecoded.text;
 
     await warmGrammars([defAbs]);
 
-    const defNode = defNodes[0];
     const span = parseNodeSpan(defNode);
-    if (!span)
-        return {
-            ok: false,
-            op: "change-signature",
-            error: `Symbol "${symSpec}" in ${defRel} has no line span.`,
-            warnings,
-        };
-
+    if (!span) return fail(`Symbol "${target.symbol}" in ${defRel} has no line span.`);
     const paramSpan = findFunctionParamSpan(defBefore, defRel, span.start, span.end, defNode.name, lang);
-    if (!paramSpan) {
-        return {
-            ok: false,
-            op: "change-signature",
-            error: `Could not locate parameter list for ${defRel}:${defNode.name}.`,
-            warnings,
-        };
-    }
+    if (!paramSpan) return fail(`Could not locate parameter list for ${label}.`);
 
     const origInner = defBefore.slice(paramSpan.openIdx + 1, paramSpan.closeIdx);
-    const origItems = splitTopLevelDelimited(origInner, { isParamList: true, lang });
-    let slots = origItems.map((it, idx) => ({ ...extractParamMeta(it.raw, idx, lang), origName: null }));
-    for (const s of slots) s.origName = s.name;
-    const hasPyImplicitReceiver =
-        lang === "py" && slots.length > 0 && (slots[0].name === "self" || slots[0].name === "cls");
-    const defOwnerName = defNode.owner || (defNode.name?.includes(".") ? defNode.name.split(".")[0] : "");
-    const label = `${defRel}:${defNode.name}`;
+    const origSlots = splitTopLevelDelimited(origInner, { isParamList: true, lang }).map((it, idx) => {
+        const meta = extractParamMeta(it.raw, idx, lang);
+        return { ...meta, origName: meta.name };
+    });
+    const hasPyImplicitReceiver = lang === "py" && ["self", "cls"].includes(origSlots[0]?.name);
+    const change = changeParams(origSlots, opts, lang, label, warnings);
+    if (change.error) return fail(change.error);
 
-    const renameSpecs = opts.renameParam
-        ? Array.isArray(opts.renameParam)
-            ? opts.renameParam
-            : [opts.renameParam]
-        : [];
-    const renameRes = applyParamRenames(slots, renameSpecs, label);
-    if (renameRes.error) return { ok: false, op: "change-signature", error: renameRes.error, warnings };
-
-    const rawRemoves =
-        opts.removeParam !== undefined && opts.removeParam !== null
-            ? Array.isArray(opts.removeParam)
-                ? opts.removeParam
-                : [opts.removeParam]
-            : [];
-    const rawReorder = opts.reorder
-        ? Array.isArray(opts.reorder)
-            ? opts.reorder
-            : String(opts.reorder)
-                  .split(",")
-                  .map((s) => s.trim())
-                  .filter(Boolean)
-        : null;
-    const slotRes = applyRemoveAndReorderSlots(slots, rawRemoves, rawReorder, label);
-    if (slotRes.error) return { ok: false, op: "change-signature", error: slotRes.error, warnings };
-    slots = slotRes.slots;
-
-    const addSpecs = opts.addParam ? (Array.isArray(opts.addParam) ? opts.addParam : [opts.addParam]) : [];
-    const addRes = applyParamAdditions(slots, addSpecs, opts, { lang, warnings });
-    if (addRes.error) return { ok: false, op: "change-signature", error: addRes.error, warnings };
-    const addedNeedsCallUpdate = addRes.addedNeedsCallUpdate;
-
-    const newParamInner = slots.map((s) => s.raw).join(", ");
-    const orderOrCountChanged =
-        rawRemoves.length > 0 ||
-        Boolean(rawReorder?.length) ||
-        addedNeedsCallUpdate ||
-        (lang === "py" && renameRes.bodyRenames.length > 0);
-
-    const defEdits = [];
+    const newParamInner = change.slots.map((s) => s.raw).join(", ");
+    const defEdits = buildSignatureBodyRenameEdits(defBefore, defRel, paramSpan, change.renameMap, lang);
     if (newParamInner !== origInner) {
         defEdits.push({ start: paramSpan.openIdx + 1, end: paramSpan.closeIdx, replacement: newParamInner });
     }
-    defEdits.push(
-        ...buildSignatureBodyRenameEdits(
-            defBefore,
-            defRel,
-            paramSpan,
-            renameRes.renameMap,
-            renameRes.bodyRenames,
-            lang,
-        ),
-    );
 
-    const sigCandidates = orderOrCountChanged
-        ? collectSignatureCandidateFiles(graph, defRel, defNodes)
-        : { candidateFiles: new Set([defRel]), barrelFiles: new Set([defRel]) };
-    const { candidateFiles, barrelFiles } = sigCandidates;
-
-    const candidateAbsList = [];
-    for (const rel of candidateFiles) {
-        const safe = resolveSafeRepoFile(absRoot, realRoot, rel, { noSymlinks: true });
-        if (safe) candidateAbsList.push(safe.realFile);
-    }
-    if (candidateAbsList.length > 0) await warmGrammars(candidateAbsList);
+    const signature = {
+        rel: defRel,
+        openIdx: paramSpan.openIdx,
+        name: defNode.name,
+        ownerName: defNode.owner || (defNode.name.includes(".") ? defNode.name.split(".")[0] : ""),
+        slots: change.slots,
+        hasPyImplicitReceiver,
+    };
+    const { candidateFiles, barrelFiles } = change.callsChange
+        ? collectSignatureCandidateFiles(graph, defRel, defNode.id)
+        : { candidateFiles: new Set([defRel]) };
+    const files = [...candidateFiles]
+        .sort()
+        .map((rel) => ({ rel, safe: resolveSafeRepoFile(absRoot, realRoot, rel, { noSymlinks: true }) }))
+        .filter((f) => f.safe);
+    await warmGrammars(files.map((f) => f.safe.realFile));
 
     const plannedRaw = [];
     let callSitesUpdated = 0;
-
-    for (const rel of [...candidateFiles].sort()) {
-        const safe = resolveSafeRepoFile(absRoot, realRoot, rel, { noSymlinks: true });
-        if (!safe) continue;
-        const originalBytes = rel === defRel ? defOriginalBytes : readFileSync(safe.realFile);
-        const decoded = rel === defRel ? { text: defBefore, error: null } : decodeStrictUtf8(originalBytes, rel);
+    for (const { rel, safe } of files) {
+        const originalBytes = rel === defRel ? defBytes : readFileSync(safe.realFile);
+        const decoded = decodeStrictUtf8(originalBytes, rel);
         if (decoded.error) {
             warnings.push(`Skipped ${rel}: non-UTF-8 content.`);
             continue;
         }
         const before = decoded.text;
-        let after = rel === defRel && defEdits.length > 0 ? applyByteEdits(before, defEdits) : before;
-        if (orderOrCountChanged) {
-            const shiftedOpenIdx = rel === defRel ? paramSpan.openIdx : -1;
-            const callEdits = findAndRewriteCallSitesInFile(
-                after,
-                rel,
-                defRel,
-                shiftedOpenIdx,
-                defNode.name,
-                slots,
-                langOfFile(rel),
-                warnings,
-                { targetFiles: barrelFiles, hasPyImplicitReceiver, defOwnerName },
-            );
+        let after = rel === defRel ? applyByteEdits(before, defEdits) : before;
+        if (change.callsChange) {
+            const callEdits = buildCallSiteEdits(after, rel, signature, barrelFiles, warnings);
             callSitesUpdated += callEdits.length;
-            if (callEdits.length > 0) after = applyByteEdits(after, callEdits);
+            after = applyByteEdits(after, callEdits);
         }
-        if (after !== before) {
-            plannedRaw.push({
-                file: rel,
-                abs: safe.realFile,
-                originalBytes,
-                before,
-                after,
-                diffSummary: computeDiffSummary(rel, before, after),
-            });
-        }
+        if (after !== before) plannedRaw.push({ file: rel, abs: safe.realFile, originalBytes, before, after });
     }
 
-    const summary = `change-signature ${defRel}:${defNode.name}(${origInner.trim()}) -> (${newParamInner}) across ${plannedRaw.length} file(s), ${callSitesUpdated} call site(s) updated`;
-    return finalizeRefactorPlan(
-        absRoot,
-        ctxDir,
-        "change-signature",
-        plannedRaw,
-        warnings,
-        summary,
-        { symbol: `${defRel}:${defNode.name}`, callSitesUpdated, newSignature: `${defNode.name}(${newParamInner})` },
-        opts,
-    );
+    const summary = `change-signature ${label}(${origInner.trim()}) -> (${newParamInner}) across ${plannedRaw.length} file(s), ${callSitesUpdated} call site(s) updated`;
+    const extra = { symbol: label, callSitesUpdated, newSignature: `${defNode.name}(${newParamInner})` };
+    return finalizeRefactorPlan(absRoot, ctxDir, op, plannedRaw, warnings, summary, extra, opts);
 }

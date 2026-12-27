@@ -7,6 +7,7 @@ import { invalidateGraphCaches, loadGraphCached } from "../../context/graph-stor
 import { checkSyntaxDeltaSync } from "../../graph/ast-guard.js";
 import { warmGrammars } from "../../graph/grammars.js";
 import { ensureFreshGraph } from "../../graph/refresh.js";
+import { parseAstSync } from "../../health/ast-slop.js";
 import { formatImpactTestResult, runImpactTests } from "../../test-runner/impact-test.js";
 import { tryLstatSync, tryRealpath, tryUnlinkSync, writeFileAtomic } from "../../util/fs.js";
 import { lineDiff } from "../../util/line-diff.js";
@@ -347,6 +348,17 @@ export const OP_ALIASES = new Map([
 ]);
 
 const UTF8_DECODER = new TextDecoder("utf-8", { fatal: true });
+
+/** Runs `use` on the syntax tree and frees the tree after it. Returns null when the file can't be parsed. */
+export function withAst(rel, content, use) {
+    const parsed = parseAstSync(rel, content);
+    if (!parsed) return null;
+    try {
+        return use(parsed.root);
+    } finally {
+        parsed.root._tree.delete();
+    }
+}
 
 export function decodeStrictUtf8(buf, label = "file") {
     try {
@@ -1373,50 +1385,60 @@ export function pruneEmptyDirs(dirs) {
     }
 }
 
-function restoreStagedSnapshots(staged, createdDirs = [], absRoot = null, lspPool = null) {
+/** Permission bits of a regular file, `undefined` for anything else. */
+export function fileMode(abs) {
+    const st = tryLstatSync(abs);
+    return st?.isFile() ? st.mode & 0o777 : undefined;
+}
+
+/** Tells a running language server about new file text. The edit counts even if the server fails. */
+export function notifyLsp(lspPool, absRoot, rel, text) {
+    if (typeof lspPool?.notifyFileChanged !== "function") return;
+    try {
+        lspPool.notifyFileChanged(absRoot, rel, text, { save: true });
+    } catch {
+        /* best effort */
+    }
+}
+
+function restoreStagedSnapshots(staged, createdDirs, absRoot, lspPool) {
     const errors = [];
     for (let i = staged.length - 1; i >= 0; i--) {
         const entry = staged[i];
         try {
-            const expectedAfter = Buffer.isBuffer(entry.afterBytes)
-                ? entry.afterBytes
-                : Buffer.from(entry.after, "utf8");
-            const lst = tryLstatSync(entry.abs);
-            if (!lst) {
-                if (entry.isNewFile) continue;
-                errors.push(`${entry.file}: missing on disk during rollback`);
+            if (!tryLstatSync(entry.abs)) {
+                if (!entry.isNewFile) errors.push(`${entry.file}: missing on disk during rollback`);
                 continue;
             }
-            const currentBytes = readFileSync(entry.abs);
-            if (!currentBytes.equals(expectedAfter)) {
+            if (!readFileSync(entry.abs).equals(entry.afterBytes)) {
                 errors.push(`${entry.file}: modified concurrently after write; skipped rollback`);
                 continue;
             }
             if (entry.isNewFile) {
-                const unlinked = tryUnlinkSync(entry.abs);
-                if (!unlinked && tryLstatSync(entry.abs)) {
+                if (!tryUnlinkSync(entry.abs) && tryLstatSync(entry.abs)) {
                     errors.push(`${entry.file}: failed to unlink newly created file during rollback`);
                 }
             } else {
-                writeFileAtomic(
-                    entry.abs,
-                    entry.originalBytes,
-                    entry.originalMode !== undefined ? { mode: entry.originalMode } : undefined,
-                );
-                if (lspPool && absRoot && typeof lspPool.notifyFileChanged === "function") {
-                    try {
-                        lspPool.notifyFileChanged(absRoot, entry.file, entry.before, { save: true });
-                    } catch {
-                        /* best effort */
-                    }
-                }
+                writeFileAtomic(entry.abs, entry.originalBytes, { mode: entry.originalMode });
+                notifyLsp(lspPool, absRoot, entry.file, entry.before);
             }
         } catch (err) {
             errors.push(`${entry.file}: ${err instanceof Error ? err.message : String(err)}`);
         }
     }
-    if (createdDirs.length > 0) pruneEmptyDirs(createdDirs);
+    pruneEmptyDirs(createdDirs);
     return errors;
+}
+
+async function refreshGraph(absRoot, ctxDir, opts) {
+    if (opts.noRefresh || !existsSync(ctxDir)) return null;
+    try {
+        invalidateGraphCaches(ctxDir);
+        await ensureFreshGraph(absRoot, { contextDir: ctxDir });
+        return null;
+    } catch (err) {
+        return err instanceof Error ? err.message : String(err);
+    }
 }
 
 /**
@@ -1466,15 +1488,7 @@ export async function runTestsAndMaybeRollback({ absRoot, ctxDir, targets, opts 
     }
     const rb = rollbackFn ? await rollbackFn() : { restoreErrors: [] };
     const restoreErrors = Array.isArray(rb) ? rb : (rb?.restoreErrors ?? []);
-    let refreshWarning = null;
-    if (!opts.noRefresh && existsSync(ctxDir)) {
-        try {
-            invalidateGraphCaches(ctxDir);
-            await ensureFreshGraph(absRoot, { contextDir: ctxDir });
-        } catch (err) {
-            refreshWarning = err instanceof Error ? err.message : String(err);
-        }
-    }
+    const refreshWarning = await refreshGraph(absRoot, ctxDir, opts);
     const rolledBack = restoreErrors.length === 0;
     const restoredCount = Math.max(0, targets.length - restoreErrors.length);
     return {
@@ -1487,6 +1501,76 @@ export async function runTestsAndMaybeRollback({ absRoot, ctxDir, targets, opts 
     };
 }
 
+/** `syntaxChecked` is false as soon as one file could not be parsed. */
+function checkEditSyntax(edits, warnings) {
+    let syntaxChecked = true;
+    const syntaxFailures = [];
+    for (const e of edits) {
+        const guard = checkSyntaxDeltaSync(e.abs, e.isNewFile ? "" : e.before, e.after);
+        if (!guard) {
+            syntaxChecked = false;
+            warnings.push(`Syntax guard skipped for ${e.file}: grammar unavailable.`);
+        } else if (!guard.ok) {
+            syntaxFailures.push({
+                file: e.file,
+                delta: guard.delta,
+                firstErrorLine: guard.firstErrorLine,
+                firstErrorSnippet: guard.firstErrorSnippet ?? "",
+                syntaxGuard: guard,
+            });
+        }
+    }
+    return { syntaxChecked, syntaxFailures };
+}
+
+/** Checks that the disk still looks as it did when the edits were planned, before the first write. */
+function stageEdits(edits) {
+    const staged = [];
+    for (const { file, abs, before, after, isNewFile, originalBytes } of edits) {
+        const entry = { file, abs, before, after, isNewFile, originalBytes, afterBytes: Buffer.from(after, "utf8") };
+        if (isNewFile) {
+            if (tryLstatSync(abs)) return { conflict: `Destination appeared concurrently before write: ${file}` };
+        } else {
+            entry.originalMode = fileMode(abs);
+            const conflict = checkCasUnchanged(abs, originalBytes, file);
+            if (conflict) return { conflict };
+        }
+        staged.push(entry);
+    }
+    return { staged };
+}
+
+/** Writes all files, or restores the written ones when one write fails. */
+function writeStagedEdits(absRoot, staged, lspPool) {
+    const written = [];
+    const createdDirs = [];
+    for (const s of staged) {
+        try {
+            if (s.isNewFile) {
+                const missing = collectMissingParentDirs(s.abs);
+                mkdirSync(dirname(s.abs), { recursive: true });
+                createdDirs.push(...missing);
+            } else {
+                const casErr = checkCasUnchanged(s.abs, s.originalBytes, s.file);
+                if (casErr) throw new Error(casErr);
+            }
+            writeFileAtomic(s.abs, s.afterBytes, { mode: s.originalMode });
+            written.push(s);
+            notifyLsp(lspPool, absRoot, s.file, s.after);
+        } catch (err) {
+            const rollbackErrors = restoreStagedSnapshots(written, createdDirs, absRoot, lspPool);
+            const hasErrors = rollbackErrors.length > 0;
+            return {
+                failure: {
+                    rollback: { rolledBack: !hasErrors, ...(hasErrors ? { rollbackErrors } : {}) },
+                    error: `Atomic write failed on ${s.file} (${err instanceof Error ? err.message : String(err)}); rolled back ${written.length - rollbackErrors.length}/${written.length} file(s).${hasErrors ? ` Restore errors: ${rollbackErrors.join("; ")}` : ""}`,
+                },
+            };
+        }
+    }
+    return { createdDirs };
+}
+
 /**
  * Universal Safety Contract:
  * 1. Tree-sitter syntax guard on every modified/new file (aborts with 0 writes on ANY new error)
@@ -1495,15 +1579,13 @@ export async function runTestsAndMaybeRollback({ absRoot, ctxDir, targets, opts 
  */
 export async function finalizeRefactorPlan(absRoot, ctxDir, op, rawEdits, warnings, summary, extra, opts = {}) {
     const apply = opts.apply === true;
+    const state = { op, applied: false, dryRun: !apply, rolledBack: false };
     const edits = rawEdits.filter((e) => e.isNewFile || e.after !== e.before);
 
     if (edits.length === 0) {
         return {
             ok: true,
-            op,
-            applied: false,
-            dryRun: !apply,
-            rolledBack: false,
+            ...state,
             plannedEdits: [],
             warnings,
             summary: summary || `No changes required for ${op}.`,
@@ -1511,31 +1593,13 @@ export async function finalizeRefactorPlan(absRoot, ctxDir, op, rawEdits, warnin
         };
     }
 
-    // 1. Tree-sitter post-parse syntax guard on EVERY planned edit
-    let syntaxChecked = !opts.skipSyntaxGuard;
+    let syntaxChecked = false;
     if (!opts.skipSyntaxGuard) {
         await warmGrammars(edits.map((e) => e.abs));
-        const syntaxFailures = [];
-        for (const e of edits) {
-            const beforeText = e.isNewFile ? "" : e.before;
-            const guard = checkSyntaxDeltaSync(e.abs, beforeText, e.after);
-            if (!guard) {
-                syntaxChecked = false;
-                warnings.push(`Syntax guard skipped for ${e.file}: grammar unavailable.`);
-                continue;
-            }
-            if (!guard.ok) {
-                syntaxFailures.push({
-                    file: e.file,
-                    delta: guard.delta,
-                    firstErrorLine: guard.firstErrorLine,
-                    firstErrorSnippet: guard.firstErrorSnippet ?? "",
-                    syntaxGuard: guard,
-                });
-            }
-        }
-        if (syntaxFailures.length > 0) {
-            const detail = syntaxFailures
+        const guard = checkEditSyntax(edits, warnings);
+        syntaxChecked = guard.syntaxChecked;
+        if (guard.syntaxFailures.length > 0) {
+            const detail = guard.syntaxFailures
                 .map(
                     (s) =>
                         `${s.file}:L${s.firstErrorLine ?? 1}${s.firstErrorSnippet ? ` ("${s.firstErrorSnippet}")` : ""}`,
@@ -1543,12 +1607,8 @@ export async function finalizeRefactorPlan(absRoot, ctxDir, op, rawEdits, warnin
                 .join(", ");
             return {
                 ok: false,
-                op,
-                applied: false,
-                dryRun: !apply,
-                rolledBack: false,
-                syntaxChecked,
-                syntaxFailures,
+                ...state,
+                ...guard,
                 plannedEdits: [],
                 warnings,
                 error: `syntax guard aborted ${op}: introduced syntax error(s) in ${detail}. Zero files were written.`,
@@ -1560,133 +1620,28 @@ export async function finalizeRefactorPlan(absRoot, ctxDir, op, rawEdits, warnin
         file: e.file,
         before: e.before,
         after: e.after,
-        diffSummary: e.diffSummary ?? computeDiffSummary(e.file, e.before, e.after, e.isNewFile),
+        diffSummary: computeDiffSummary(e.file, e.before, e.after, e.isNewFile),
         ...(e.isNewFile ? { isNewFile: true } : {}),
     }));
+    if (!apply) return { ok: true, ...state, syntaxChecked, plannedEdits, warnings, summary, ...extra };
 
-    // 2. Dry-run by default
-    if (!apply) {
+    const { staged, conflict } = stageEdits(edits);
+    if (conflict) {
+        return { ok: false, ...state, conflict: true, syntaxChecked, plannedEdits, warnings, error: conflict };
+    }
+    const { createdDirs, failure } = writeStagedEdits(absRoot, staged, opts.lspPool);
+    if (failure)
         return {
-            ok: true,
-            op,
-            applied: false,
-            dryRun: true,
-            rolledBack: false,
+            ok: false,
+            ...state,
+            ...failure.rollback,
             syntaxChecked,
             plannedEdits,
             warnings,
-            summary,
-            ...extra,
+            error: failure.error,
         };
-    }
 
-    // 3. Thread initial Buffer snapshots & run pre-write CAS verification
-    const staged = [];
-    for (const e of edits) {
-        let originalBytes = null;
-        let originalMode;
-        if (!e.isNewFile) {
-            originalBytes = Buffer.isBuffer(e.originalBytes) ? e.originalBytes : readFileSync(e.abs);
-            const lst = tryLstatSync(e.abs);
-            if (lst?.isFile()) originalMode = lst.mode & 0o777;
-            const casErr = checkCasUnchanged(e.abs, originalBytes, e.file);
-            if (casErr) {
-                return {
-                    ok: false,
-                    op,
-                    applied: false,
-                    dryRun: false,
-                    rolledBack: false,
-                    conflict: true,
-                    syntaxChecked,
-                    plannedEdits,
-                    warnings,
-                    error: casErr,
-                };
-            }
-        } else {
-            const dstLst = tryLstatSync(e.abs);
-            if (dstLst) {
-                return {
-                    ok: false,
-                    op,
-                    applied: false,
-                    dryRun: false,
-                    rolledBack: false,
-                    conflict: true,
-                    syntaxChecked,
-                    plannedEdits,
-                    warnings,
-                    error: `Destination appeared concurrently before write: ${e.file}`,
-                };
-            }
-        }
-        staged.push({
-            file: e.file,
-            abs: e.abs,
-            isNewFile: Boolean(e.isNewFile),
-            originalBytes,
-            originalMode,
-            before: e.before,
-            after: e.after,
-            afterBytes: Buffer.from(e.after, "utf8"),
-        });
-    }
-
-    const written = [];
-    const createdDirs = [];
-    const createdDirSet = new Set();
-    for (const s of staged) {
-        try {
-            if (!s.isNewFile) {
-                const casErr = checkCasUnchanged(s.abs, s.originalBytes, s.file);
-                if (casErr) throw new Error(casErr);
-            } else {
-                const missing = collectMissingParentDirs(s.abs);
-                mkdirSync(dirname(s.abs), { recursive: true });
-                for (const d of missing) {
-                    if (!createdDirSet.has(d)) {
-                        createdDirSet.add(d);
-                        createdDirs.push(d);
-                    }
-                }
-            }
-            writeFileAtomic(s.abs, s.afterBytes, s.originalMode !== undefined ? { mode: s.originalMode } : undefined);
-            written.push(s);
-            if (opts.lspPool && typeof opts.lspPool.notifyFileChanged === "function") {
-                try {
-                    opts.lspPool.notifyFileChanged(absRoot, s.file, s.after, { save: true });
-                } catch {
-                    /* best effort */
-                }
-            }
-        } catch (err) {
-            const restoreErrors = restoreStagedSnapshots(written, createdDirs, absRoot, opts.lspPool);
-            const rolledBack = restoreErrors.length === 0;
-            return {
-                ok: false,
-                op,
-                applied: false,
-                dryRun: false,
-                rolledBack,
-                ...(restoreErrors.length ? { rollbackErrors: restoreErrors } : {}),
-                syntaxChecked,
-                plannedEdits,
-                warnings,
-                error: `Atomic write failed on ${s.file} (${err instanceof Error ? err.message : String(err)}); rolled back ${Math.max(0, written.length - restoreErrors.length)}/${written.length} file(s).${restoreErrors.length ? ` Restore errors: ${restoreErrors.join("; ")}` : ""}`,
-            };
-        }
-    }
-
-    let refreshWarning = null;
-    if (!opts.noRefresh && existsSync(ctxDir)) {
-        try {
-            invalidateGraphCaches(ctxDir);
-            await ensureFreshGraph(absRoot, { contextDir: ctxDir });
-        } catch (err) {
-            refreshWarning = err instanceof Error ? err.message : String(err);
-        }
-    }
+    const refreshWarning = await refreshGraph(absRoot, ctxDir, opts);
 
     const testOutcome = await runTestsAndMaybeRollback({
         absRoot,
@@ -1696,6 +1651,7 @@ export async function finalizeRefactorPlan(absRoot, ctxDir, op, rawEdits, warnin
         label: op,
         rollbackFn: () => restoreStagedSnapshots(staged, createdDirs, absRoot, opts.lspPool),
     });
+    const { testResult } = testOutcome;
     if (testOutcome.testsFailed) {
         const finalRefreshWarn = testOutcome.refreshWarning ?? refreshWarning;
         return {
@@ -1706,8 +1662,8 @@ export async function finalizeRefactorPlan(absRoot, ctxDir, op, rawEdits, warnin
             rolledBack: testOutcome.rolledBack,
             ...(testOutcome.rollbackErrors.length ? { rollbackErrors: testOutcome.rollbackErrors } : {}),
             testsFailed: true,
-            testResult: testOutcome.testResult,
-            testSummary: formatImpactTestResult(testOutcome.testResult),
+            testResult,
+            testSummary: formatImpactTestResult(testResult),
             ...(finalRefreshWarn ? { refreshWarning: finalRefreshWarn } : {}),
             syntaxChecked,
             plannedEdits,
@@ -1720,17 +1676,13 @@ export async function finalizeRefactorPlan(absRoot, ctxDir, op, rawEdits, warnin
 
     return {
         ok: true,
-        op,
+        ...state,
         applied: true,
-        dryRun: false,
-        rolledBack: false,
         syntaxChecked,
         plannedEdits,
         warnings,
         summary,
-        ...(testOutcome.testResult
-            ? { testResult: testOutcome.testResult, testSummary: formatImpactTestResult(testOutcome.testResult) }
-            : {}),
+        ...(testResult ? { testResult, testSummary: formatImpactTestResult(testResult) } : {}),
         ...(refreshWarning ? { refreshWarning } : {}),
         ...extra,
     };
