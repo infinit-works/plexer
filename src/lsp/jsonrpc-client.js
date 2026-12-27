@@ -14,7 +14,17 @@ export { killChildProcessTree };
 
 const HEADER_SEP = Buffer.from("\r\n\r\n", "ascii");
 const MAX_FRAME_BYTES = 32 * 1024 * 1024;
-const MAX_STDERR_BYTES = 4096;
+const EXIT_FLUSH_MS = 150;
+const CLIENT_CAPABILITIES = {
+    textDocument: {
+        synchronization: { dynamicRegistration: false, willSave: false, willSaveWaitUntil: false, didSave: true },
+        publishDiagnostics: { relatedInformation: true, versionSupport: true },
+        references: { dynamicRegistration: false },
+        implementation: { dynamicRegistration: false },
+    },
+    workspace: { workspaceFolders: true, configuration: true },
+};
+
 let cachedClientVersion = null;
 function getClientVersion() {
     if (cachedClientVersion !== null) return cachedClientVersion;
@@ -183,13 +193,17 @@ function mapLspSeverity(num) {
     return "info";
 }
 
-function normalizeLspDiagnostic(diag, uri, fallbackSource = "lsp") {
-    const start = diag?.range?.start || {};
-    const end = diag?.range?.end || start;
+/** Turns a 0-based LSP range into 1-based positions. Bad or missing numbers count as the start. */
+function toOneBasedRange({ start, end = start }) {
     const line = Math.max(1, (Number.isInteger(start.line) ? start.line : 0) + 1);
     const col = Math.max(1, (Number.isInteger(start.character) ? start.character : 0) + 1);
-    const endLine = Math.max(line, (Number.isInteger(end.line) ? end.line : line - 1) + 1);
-    const code = diag?.code != null ? String(diag.code) : null;
+    const endLine = Math.max(line, (Number.isInteger(end?.line) ? end.line : line - 1) + 1);
+    const endCol = Math.max(1, (Number.isInteger(end?.character) ? end.character : col - 1) + 1);
+    return { line, col, endLine, endCol };
+}
+
+function normalizeLspDiagnostic(diag, uri, fallbackSource) {
+    const { line, col, endLine } = toOneBasedRange({ start: diag?.range?.start || {}, end: diag?.range?.end });
     return {
         uri,
         file: uriToFilePath(uri),
@@ -197,7 +211,7 @@ function normalizeLspDiagnostic(diag, uri, fallbackSource = "lsp") {
         col,
         endLine,
         severity: mapLspSeverity(diag?.severity),
-        code,
+        code: diag?.code != null ? String(diag.code) : null,
         message: String(diag?.message || "")
             .replace(/\s+/g, " ")
             .trim(),
@@ -207,609 +221,385 @@ function normalizeLspDiagnostic(diag, uri, fallbackSource = "lsp") {
 
 function normalizeLocations(result) {
     if (!result) return [];
-    const items = Array.isArray(result) ? result : [result];
     const out = [];
-    for (const item of items) {
+    for (const item of Array.isArray(result) ? result : [result]) {
         if (!item || typeof item !== "object") continue;
         // Support both Location ({ uri, range }) and LocationLink ({ targetUri, targetSelectionRange, targetRange })
         const uri = item.uri || item.targetUri;
         const range = item.range || item.targetSelectionRange || item.targetRange;
         if (!uri || !range?.start) continue;
-        const start = range.start;
-        const end = range.end || start;
-        const line = Math.max(1, (Number.isInteger(start.line) ? start.line : 0) + 1);
-        const col = Math.max(1, (Number.isInteger(start.character) ? start.character : 0) + 1);
-        const endLine = Math.max(line, (Number.isInteger(end.line) ? end.line : line - 1) + 1);
-        const endCol = Math.max(1, (Number.isInteger(end.character) ? end.character : col - 1) + 1);
-        out.push({
-            uri,
-            file: uriToFilePath(uri),
-            line,
-            col,
-            endLine,
-            endCol,
-        });
+        out.push({ uri, file: uriToFilePath(uri), ...toOneBasedRange(range) });
     }
     return out;
 }
 
-/**
- * Create a JSON-RPC 2.0 LSP client bound to a spawned language server process.
- */
-export function createJsonRpcLspClient({
-    bin,
-    args = [],
-    cwd = process.cwd(),
-    env = process.env,
-    langId = "lsp",
-    onExit = null,
-    onDiagnostics = null,
-} = {}) {
-    if (!bin) throw new Error("createJsonRpcLspClient requires a `bin` executable");
+const docKeyOf = (absFile) => canonicalUriKey(filePathToUri(absFile));
 
-    const useDetachedGroup = process.platform !== "win32";
-    const childEnv = buildLspChildEnv(bin, env);
-    const child = spawn(bin, args, {
-        cwd,
-        env: childEnv,
-        stdio: ["pipe", "pipe", "pipe"],
-        windowsHide: true,
-        detached: useDetachedGroup,
-    });
+/** The last published diagnostics of each file, and the callers that wait for newer ones. */
+class DiagnosticStore {
+    #records = new Map(); // docKey -> { uri, diagnostics, updatedAt, version, seq }
+    #waiters = new Map(); // docKey -> Set<{ minVersion, sinceSeq, finish }>
+    #seq = 0;
 
-    const onParentExit = () => {
-        killChildProcessTree(child, "SIGKILL", { detached: useDetachedGroup });
-    };
-    process.once("exit", onParentExit);
+    get size() {
+        return this.#records.size;
+    }
 
-    let nextId = 1;
-    let diagSeq = 0;
-    let initialized = false;
-    let exited = false;
-    let closing = false;
-    let exitInfo = null;
-    let shutdownPromise = null;
-    let serverCapabilities = null;
-    let stderrTail = "";
+    get(key) {
+        return this.#records.get(key) || null;
+    }
 
-    const pending = new Map(); // id -> { resolve, reject, timer, method }
-    const docVersions = new Map(); // canonicalKey -> version
-    const docTexts = new Map(); // canonicalKey -> last-sent text
-    const diagnosticsByKey = new Map(); // canonicalKey -> { uri, diagnostics, updatedAt, version, seq }
-    const diagWaiters = new Map(); // canonicalKey -> Set<{ minVersion, sinceSeq, resolve, timer }>
+    all() {
+        return [...this.#records.values()].flatMap((rec) => rec.diagnostics);
+    }
 
-    let resolveExitWait;
-    const exitPromise = new Promise((res) => {
-        resolveExitWait = res;
-    });
-
-    function sendRaw(payload, { allowClosing = false } = {}) {
-        if (exited || (closing && !allowClosing) || !child.stdin || child.stdin.destroyed || !child.stdin.writable) {
-            return false;
-        }
-        try {
-            child.stdin.write(encodeJsonRpcMessage(payload));
-            return true;
-        } catch (err) {
-            if (err instanceof Error || typeof err?.code === "string") {
-                return false;
-            }
-            throw err;
+    publish(uri, diagnostics, version) {
+        const key = canonicalUriKey(uri);
+        this.#records.set(key, { uri, diagnostics, updatedAt: Date.now(), version, seq: ++this.#seq });
+        for (const waiter of this.#waiters.get(key) ?? []) {
+            if (this.#isFresh(key, waiter)) waiter.finish(false);
         }
     }
 
-    function rejectAllPending(err) {
-        for (const [id, entry] of pending) {
+    /** Resolves with the first diagnostics that are fresh enough, or with the latest known ones after `timeoutMs`. 0 means do not wait. */
+    wait(key, { timeoutMs, minVersion, sinceSeq }) {
+        if (this.#isFresh(key, { minVersion, sinceSeq })) return Promise.resolve(this.#result(key, false));
+        if (timeoutMs === 0) return Promise.resolve(this.#result(key, true));
+        return new Promise((res) => {
+            if (!this.#waiters.has(key)) this.#waiters.set(key, new Set());
+            const waiters = this.#waiters.get(key);
+            const finish = (timedOut) => {
+                clearTimeout(timer);
+                waiters.delete(waiter);
+                if (waiters.size === 0) this.#waiters.delete(key);
+                res(this.#result(key, timedOut));
+            };
+            const timer = unrefTimer(setTimeout(finish, timeoutMs, true));
+            const waiter = { minVersion, sinceSeq, finish };
+            waiters.add(waiter);
+        });
+    }
+
+    releaseWaiters() {
+        for (const waiters of this.#waiters.values()) {
+            for (const waiter of waiters) waiter.finish(true);
+        }
+    }
+
+    #isFresh(key, { minVersion, sinceSeq }) {
+        const rec = this.#records.get(key);
+        if (!rec || rec.seq <= sinceSeq) return false;
+        return minVersion <= 0 || rec.version == null || rec.version >= minVersion;
+    }
+
+    #result(key, timedOut) {
+        const { diagnostics = [], updatedAt = 0, version = null, seq = 0 } = this.#records.get(key) ?? {};
+        return { diagnostics, updatedAt, version, seq, timedOut };
+    }
+}
+
+/** A JSON-RPC 2.0 LSP client bound to a spawned language server process. */
+class JsonRpcLspClient {
+    #child;
+    #langId;
+    #onExit;
+    #nextId = 1;
+    #pending = new Map(); // id -> { resolve, reject, timer, method }
+    #documents = new Map(); // docKey -> { version, text }
+    #diagnostics = new DiagnosticStore();
+    #capabilities = null;
+    #initialized = false;
+    #closing = false;
+    #exitInfo = null;
+    #closed = false;
+    #closeGraceTimer = null;
+    #closePromise;
+    #resolveClosed;
+    #shutdownPromise = null;
+    #onParentExit = () => this.#kill("SIGKILL");
+
+    constructor({ bin, args = [], cwd = process.cwd(), langId = "lsp", onExit = null }) {
+        this.#langId = langId;
+        this.#onExit = onExit;
+        this.#closePromise = new Promise((res) => {
+            this.#resolveClosed = res;
+        });
+        this.#child = spawn(bin, args, {
+            cwd,
+            env: buildLspChildEnv(bin),
+            stdio: ["pipe", "pipe", "pipe"],
+            windowsHide: true,
+            detached: process.platform !== "win32",
+        });
+        process.once("exit", this.#onParentExit);
+        this.#listen();
+    }
+
+    get pid() {
+        return this.#child.pid ?? null;
+    }
+    get initialized() {
+        return this.#initialized;
+    }
+    get exited() {
+        return this.#exitInfo !== null;
+    }
+    get capabilities() {
+        return this.#capabilities;
+    }
+    get cachedFileCount() {
+        return this.#diagnostics.size;
+    }
+
+    #listen() {
+        const child = this.#child;
+        const parser = createJsonRpcParser((msg) => this.#handleMessage(msg));
+        child.stdout?.on("data", (chunk) => parser.push(chunk));
+        // Nobody reads stderr, but a full pipe would block the server.
+        child.stderr?.resume();
+        // Swallow EPIPE on stdin if child exits mid-write
+        child.stdin?.on("error", () => {});
+
+        child.once("error", (error) => this.#finalizeExit({ code: null, signal: null, error }));
+        child.once("exit", (code, signal) => {
+            this.#exitInfo = { code, signal, error: null };
+            process.off("exit", this.#onParentExit);
+            if (this.#closed) return;
+            // Wait briefly for 'close' so buffered stdout diagnostics flush cleanly before teardown.
+            this.#closeGraceTimer = unrefTimer(
+                setTimeout(() => {
+                    this.#killGroup();
+                    this.#finalizeExit(this.#exitInfo);
+                }, EXIT_FLUSH_MS),
+            );
+        });
+        child.once("close", (code, signal) => this.#finalizeExit(this.#exitInfo ?? { code, signal, error: null }));
+    }
+
+    #kill(signal) {
+        killChildProcessTree(this.#child, signal, { detached: true });
+    }
+
+    #killGroup() {
+        killChildProcessTree(this.#child, "SIGKILL", { detached: true, groupOnly: true });
+    }
+
+    #finalizeExit(info) {
+        if (this.#closed) return;
+        this.#closed = true;
+        this.#exitInfo = info;
+        clearTimeout(this.#closeGraceTimer);
+        process.off("exit", this.#onParentExit);
+        const err =
+            info.error ?? new Error(`LSP server (${this.#langId}) exited (code=${info.code}, signal=${info.signal})`);
+        for (const entry of this.#pending.values()) {
             clearTimeout(entry.timer);
-            pending.delete(id);
             entry.reject(err);
         }
-        for (const [key, set] of diagWaiters) {
-            for (const waiter of set) {
-                clearTimeout(waiter.timer);
-                const cached = diagnosticsByKey.get(key);
-                waiter.resolve({
-                    diagnostics: cached ? cached.diagnostics : [],
-                    updatedAt: cached ? cached.updatedAt : 0,
-                    version: cached ? cached.version : null,
-                    timedOut: true,
-                });
-            }
-            diagWaiters.delete(key);
+        this.#pending.clear();
+        this.#diagnostics.releaseWaiters();
+        const { stdin, stdout, stderr } = this.#child;
+        for (const stream of [stdin, stdout, stderr]) stream?.destroy();
+        this.#resolveClosed();
+        this.#onExit?.();
+    }
+
+    #send(payload) {
+        if (this.exited || !this.#child.stdin?.writable) return false;
+        try {
+            this.#child.stdin.write(encodeJsonRpcMessage(payload));
+            return true;
+        } catch {
+            return false;
         }
     }
 
-    function handleServerRequest(msg) {
-        const { id, method, params } = msg;
-        if (method === "workspace/configuration") {
-            const items = Array.isArray(params?.items) ? params.items : [];
-            sendRaw({ jsonrpc: "2.0", id, result: items.map(() => ({})) });
-            return;
-        }
-        sendRaw({ jsonrpc: "2.0", id, result: null });
-    }
-
-    function handleNotification(msg) {
-        if (msg.method !== "textDocument/publishDiagnostics") return;
-        const params = msg.params;
-        if (!params || !params.uri) return;
-
-        const uri = String(params.uri);
-        const key = canonicalUriKey(uri);
-        const rawList = Array.isArray(params.diagnostics) ? params.diagnostics : [];
-        const normalized = rawList.map((d) => normalizeLspDiagnostic(d, uri, langId));
-        const version = Number.isInteger(params.version) ? params.version : null;
-        const seq = ++diagSeq;
-        const record = {
-            uri,
-            diagnostics: normalized,
-            updatedAt: Date.now(),
-            version,
-            seq,
-        };
-        diagnosticsByKey.set(key, record);
-
-        const waiters = diagWaiters.get(key);
-        if (waiters && waiters.size > 0) {
-            for (const waiter of [...waiters]) {
-                const versionOk =
-                    waiter.minVersion <= 0 || (version != null ? version >= waiter.minVersion : seq > waiter.sinceSeq);
-                const seqOk = seq > waiter.sinceSeq;
-                if (versionOk && seqOk) {
-                    clearTimeout(waiter.timer);
-                    waiters.delete(waiter);
-                    waiter.resolve({
-                        diagnostics: record.diagnostics,
-                        updatedAt: record.updatedAt,
-                        version: record.version,
-                        seq: record.seq,
-                        timedOut: false,
-                    });
-                }
-            }
-            if (waiters.size === 0) diagWaiters.delete(key);
-        }
-
-        if (typeof onDiagnostics === "function") {
-            try {
-                onDiagnostics(record);
-            } catch {
-                /* ignore listener errors */
-            }
-        }
-    }
-
-    function handleMessage(msg) {
+    #handleMessage(msg) {
         if (!msg || typeof msg !== "object") return;
-        const hasId = Object.prototype.hasOwnProperty.call(msg, "id") && msg.id !== undefined && msg.id !== null;
-        const hasMethod = typeof msg.method === "string";
-
-        if (hasId && !hasMethod) {
-            const entry = pending.get(msg.id);
-            if (!entry) return;
-            clearTimeout(entry.timer);
-            pending.delete(msg.id);
-            if (msg.error) {
-                const err = new Error(msg.error.message || `LSP error on ${entry.method}`);
-                err.code = msg.error.code;
-                err.data = msg.error.data;
-                entry.reject(err);
-            } else {
-                entry.resolve(msg.result);
-            }
-            return;
-        }
-
-        if (hasId && hasMethod) {
-            handleServerRequest(msg);
-            return;
-        }
-
-        if (hasMethod) {
-            handleNotification(msg);
+        const hasId = msg.id != null;
+        if (typeof msg.method !== "string") {
+            if (hasId) this.#handleResponse(msg);
+        } else if (hasId) {
+            this.#handleServerRequest(msg);
+        } else if (msg.method === "textDocument/publishDiagnostics" && msg.params?.uri) {
+            const { uri: rawUri, diagnostics, version } = msg.params;
+            const uri = String(rawUri);
+            this.#diagnostics.publish(
+                uri,
+                (Array.isArray(diagnostics) ? diagnostics : []).map((d) =>
+                    normalizeLspDiagnostic(d, uri, this.#langId),
+                ),
+                Number.isInteger(version) ? version : null,
+            );
         }
     }
 
-    const appendStderr = (text) => {
-        stderrTail += text;
-        if (stderrTail.length > MAX_STDERR_BYTES) stderrTail = stderrTail.slice(-MAX_STDERR_BYTES);
-    };
-    const parser = createJsonRpcParser(handleMessage, (err) => {
-        appendStderr(`\n[jsonrpc parse error] ${err?.message || err}`);
-    });
-
-    child.stdout?.on("data", (chunk) => {
-        parser.push(chunk);
-    });
-
-    child.stderr?.on("data", (chunk) => {
-        appendStderr(chunk.toString("utf8"));
-    });
-
-    // Swallow EPIPE on stdin if child exits mid-write
-    child.stdin?.on("error", () => {});
-
-    let closed = false;
-    let closeGraceTimer = null;
-    function finalizeExited(info, killGroup = false) {
-        if (closed) return;
-        closed = true;
-        exited = true;
-        exitInfo = info;
-        if (closeGraceTimer) {
-            clearTimeout(closeGraceTimer);
-            closeGraceTimer = null;
+    #handleResponse({ id, result, error }) {
+        const entry = this.#pending.get(id);
+        if (!entry) return;
+        clearTimeout(entry.timer);
+        this.#pending.delete(id);
+        if (!error) {
+            entry.resolve(result);
+            return;
         }
-        process.off("exit", onParentExit);
-        if (killGroup && useDetachedGroup) {
-            killChildProcessTree(child, "SIGKILL", { detached: true, groupOnly: true });
-        }
-        const err =
-            info.error instanceof Error
-                ? info.error
-                : new Error(`LSP server (${langId}) exited (code=${info.code}, signal=${info.signal})`);
-        rejectAllPending(err);
-        try {
-            child.stdin?.destroy();
-        } catch {
-            /* ignore */
-        }
-        try {
-            child.stdout?.destroy();
-        } catch {
-            /* ignore */
-        }
-        try {
-            child.stderr?.destroy();
-        } catch {
-            /* ignore */
-        }
-        resolveExitWait(info);
-        if (typeof onExit === "function") {
-            try {
-                onExit(info);
-            } catch {
-                /* ignore */
-            }
-        }
+        const err = new Error(error.message || `LSP error on ${entry.method}`);
+        err.code = error.code;
+        err.data = error.data;
+        entry.reject(err);
     }
 
-    child.once("error", (error) => {
-        finalizeExited({ code: null, signal: null, error }, false);
-    });
+    #handleServerRequest({ id, method, params }) {
+        const items = Array.isArray(params?.items) ? params.items : [];
+        const result = method === "workspace/configuration" ? items.map(() => ({})) : null;
+        if (!this.#closing) this.#send({ jsonrpc: "2.0", id, result });
+    }
 
-    child.once("exit", (code, signal) => {
-        exited = true;
-        exitInfo = { code, signal, error: null };
-        process.off("exit", onParentExit);
-        // Wait briefly for 'close' so buffered stdout diagnostics flush cleanly before teardown.
-        if (!closed && !closeGraceTimer) {
-            closeGraceTimer = unrefTimer(
-                setTimeout(() => {
-                    finalizeExited(exitInfo, true);
-                }, 150),
-            );
+    #request(method, params, { timeoutMs = 5000, allowClosing = false } = {}) {
+        if (this.exited || (this.#closing && !allowClosing)) {
+            return Promise.reject(new Error(`LSP server (${this.#langId}) unavailable before ${method}`));
         }
-    });
-
-    child.once("close", (code, signal) => {
-        finalizeExited(exitInfo ?? { code, signal, error: null }, false);
-    });
-
-    function request(method, params, { timeoutMs = 5000, allowClosing = false } = {}) {
-        if (exited || (closing && !allowClosing)) {
-            return Promise.reject(new Error(`LSP server (${langId}) unavailable before ${method}`));
-        }
-        const id = nextId++;
-        return new Promise((res, rej) => {
-            const timer = unrefTimer(
-                setTimeout(() => {
-                    if (!pending.has(id)) return;
-                    pending.delete(id);
-                    rej(new Error(`LSP request ${method} timed out after ${timeoutMs}ms`));
-                }, timeoutMs),
-            );
-
-            pending.set(id, { resolve: res, reject: rej, timer, method });
-            const ok = sendRaw({ jsonrpc: "2.0", id, method, params }, { allowClosing });
-            if (!ok) {
+        const id = this.#nextId++;
+        return new Promise((resolve, reject) => {
+            const fail = (message) => {
                 clearTimeout(timer);
-                pending.delete(id);
-                rej(new Error(`Failed to write LSP request ${method} to stdin`));
+                this.#pending.delete(id);
+                reject(new Error(message));
+            };
+            const timer = unrefTimer(
+                setTimeout(fail, timeoutMs, `LSP request ${method} timed out after ${timeoutMs}ms`),
+            );
+            this.#pending.set(id, { resolve, reject, timer, method });
+            if (!this.#send({ jsonrpc: "2.0", id, method, params })) {
+                fail(`Failed to write LSP request ${method} to stdin`);
             }
         });
     }
 
-    function notify(method, params, { allowClosing = false } = {}) {
-        return sendRaw({ jsonrpc: "2.0", method, params }, { allowClosing });
+    #notify(method, params) {
+        if (!this.#closing) this.#send({ jsonrpc: "2.0", method, params });
     }
 
-    async function initialize(rootUriOrPath, { timeoutMs = 15_000, initializationOptions = undefined } = {}) {
+    async initialize(rootUriOrPath, { timeoutMs = 15_000 } = {}) {
         const rootUri = filePathToUri(rootUriOrPath);
         const rootPath = uriToFilePath(rootUri);
-        const result = await request(
-            "initialize",
-            {
-                processId: process.pid,
-                clientInfo: { name: "plexer", version: getClientVersion() },
-                rootUri,
-                rootPath,
-                workspaceFolders: [{ uri: rootUri, name: basename(rootPath) || "workspace" }],
-                capabilities: {
-                    textDocument: {
-                        synchronization: {
-                            dynamicRegistration: false,
-                            willSave: false,
-                            willSaveWaitUntil: false,
-                            didSave: true,
-                        },
-                        publishDiagnostics: {
-                            relatedInformation: true,
-                            versionSupport: true,
-                        },
-                        references: { dynamicRegistration: false },
-                        implementation: { dynamicRegistration: false },
-                    },
-                    workspace: {
-                        workspaceFolders: true,
-                        configuration: true,
-                    },
-                },
-                ...(initializationOptions !== undefined ? { initializationOptions } : {}),
-            },
-            { timeoutMs },
-        );
-
-        serverCapabilities = result?.capabilities || {};
-        initialized = true;
-        notify("initialized", {});
+        const params = {
+            processId: process.pid,
+            clientInfo: { name: "plexer", version: getClientVersion() },
+            rootUri,
+            rootPath,
+            workspaceFolders: [{ uri: rootUri, name: basename(rootPath) || "workspace" }],
+            capabilities: CLIENT_CAPABILITIES,
+        };
+        const result = await this.#request("initialize", params, { timeoutMs });
+        this.#capabilities = result?.capabilities || {};
+        this.#initialized = true;
+        this.#notify("initialized", {});
         return result;
     }
 
-    function openOrUpdateDocument(absFile, text, languageId = langId) {
+    openOrUpdateDocument(absFile, text, languageId = this.#langId) {
         const uri = filePathToUri(absFile);
         const key = canonicalUriKey(uri);
         const content = String(text ?? "");
-        const prev = docVersions.get(key) || 0;
+        const prev = this.#documents.get(key);
+        if (prev?.text === content) return { uri, version: prev.version, opened: false, unchanged: true };
 
-        if (prev === 0) {
-            const version = 1;
-            docVersions.set(key, version);
-            docTexts.set(key, content);
-            notify("textDocument/didOpen", {
-                textDocument: { uri, languageId, version, text: content },
-            });
-            return { uri, version, opened: true, unchanged: false };
+        const version = (prev?.version ?? 0) + 1;
+        this.#documents.set(key, { version, text: content });
+        if (prev) {
+            const contentChanges = [{ text: content }];
+            this.#notify("textDocument/didChange", { textDocument: { uri, version }, contentChanges });
+        } else {
+            this.#notify("textDocument/didOpen", { textDocument: { uri, languageId, version, text: content } });
         }
+        return { uri, version, opened: !prev, unchanged: false };
+    }
 
-        if (docTexts.get(key) === content) {
-            return { uri, version: prev, opened: false, unchanged: true };
+    saveDocument(absFile, text) {
+        this.#notify("textDocument/didSave", { textDocument: { uri: filePathToUri(absFile) }, text });
+    }
+
+    hasDocument(absFile) {
+        return this.#documents.has(docKeyOf(absFile));
+    }
+
+    /** The last record of one file, or the diagnostics of all files. */
+    getDiagnostics(absFile = null) {
+        return absFile ? this.#diagnostics.get(docKeyOf(absFile)) : this.#diagnostics.all();
+    }
+
+    getDiagSeq(absFile) {
+        return this.getDiagnostics(absFile)?.seq || 0;
+    }
+
+    waitForDiagnostics(absFile, { timeoutMs = 400, minVersion = 0, sinceSeq = 0 } = {}) {
+        const isUp = !this.exited && !this.#closing;
+        return this.#diagnostics.wait(docKeyOf(absFile), { timeoutMs: isUp ? timeoutMs : 0, minVersion, sinceSeq });
+    }
+
+    async #locate(method, absFile, { line, character }, { timeoutMs = 600, context } = {}) {
+        const params = {
+            textDocument: { uri: filePathToUri(absFile) },
+            position: { line: Math.max(0, line | 0), character: Math.max(0, character | 0) },
+            context,
+        };
+        return normalizeLocations(await this.#request(method, params, { timeoutMs }));
+    }
+
+    references(absFile, line, character, { timeoutMs } = {}) {
+        const context = { includeDeclaration: false };
+        return this.#locate("textDocument/references", absFile, { line, character }, { timeoutMs, context });
+    }
+
+    implementation(absFile, line, character, { timeoutMs } = {}) {
+        return this.#locate("textDocument/implementation", absFile, { line, character }, { timeoutMs });
+    }
+
+    shutdown({ timeoutMs = 1500 } = {}) {
+        return (this.#shutdownPromise ??= this.#stop(timeoutMs));
+    }
+
+    async #stop(timeoutMs) {
+        this.#closing = true;
+        if (this.exited) return;
+        if (this.#initialized) {
+            try {
+                await this.#request("shutdown", null, { timeoutMs: Math.min(timeoutMs, 700), allowClosing: true });
+            } catch {
+                /* proceed to exit/kill */
+            }
+            this.#send({ jsonrpc: "2.0", method: "exit", params: null });
+        } else {
+            this.#kill("SIGTERM");
         }
+        if (this.exited) return;
 
-        const version = prev + 1;
-        docVersions.set(key, version);
-        docTexts.set(key, content);
-        notify("textDocument/didChange", {
-            textDocument: { uri, version },
-            contentChanges: [{ text: content }],
-        });
-        return { uri, version, opened: false, unchanged: false };
-    }
-
-    function saveDocument(absFile, text) {
-        const uri = filePathToUri(absFile);
-        const params = { textDocument: { uri } };
-        if (typeof text === "string") params.text = text;
-        notify("textDocument/didSave", params);
-        return { uri };
-    }
-
-    function getDiagnostics(absFile = null) {
-        if (absFile) {
-            const key = canonicalUriKey(filePathToUri(absFile));
-            return diagnosticsByKey.get(key) || null;
-        }
-        const all = [];
-        for (const rec of diagnosticsByKey.values()) {
-            for (const d of rec.diagnostics) all.push(d);
-        }
-        return all;
-    }
-
-    function getDiagSeq(absFile) {
-        const key = canonicalUriKey(filePathToUri(absFile));
-        return diagnosticsByKey.get(key)?.seq || 0;
-    }
-
-    function hasDocument(absFile) {
-        const key = canonicalUriKey(filePathToUri(absFile));
-        return docVersions.has(key);
-    }
-
-    function waitForDiagnostics(absFile, { timeoutMs = 400, minVersion = 0, sinceSeq = 0 } = {}) {
-        const uri = filePathToUri(absFile);
-        const key = canonicalUriKey(uri);
-        const existing = diagnosticsByKey.get(key);
-
-        if (existing) {
-            const versionOk =
-                minVersion <= 0 ||
-                (existing.version != null ? existing.version >= minVersion : existing.seq > sinceSeq);
-            const seqOk = sinceSeq <= 0 || existing.seq > sinceSeq;
-            if (versionOk && seqOk) {
-                return Promise.resolve({
-                    diagnostics: existing.diagnostics,
-                    updatedAt: existing.updatedAt,
-                    version: existing.version,
-                    seq: existing.seq,
-                    timedOut: false,
-                });
+        if (!(await this.#closesWithin(Math.max(100, Math.min(timeoutMs, 600))))) {
+            if (!this.exited) this.#kill("SIGTERM");
+            await this.#closesWithin(300);
+            if (!this.exited) {
+                this.#kill("SIGKILL");
+                await this.#closesWithin(200);
             }
         }
-
-        if (exited || closing) {
-            return Promise.resolve({
-                diagnostics: existing ? existing.diagnostics : [],
-                updatedAt: existing ? existing.updatedAt : 0,
-                version: existing ? existing.version : null,
-                seq: existing ? existing.seq : 0,
-                timedOut: true,
-            });
-        }
-
-        return new Promise((res) => {
-            let set = diagWaiters.get(key);
-            if (!set) {
-                set = new Set();
-                diagWaiters.set(key, set);
-            }
-            const waiter = {
-                minVersion,
-                sinceSeq,
-                resolve: res,
-                timer: null,
-            };
-            waiter.timer = unrefTimer(
-                setTimeout(() => {
-                    set.delete(waiter);
-                    if (set.size === 0) diagWaiters.delete(key);
-                    const latest = diagnosticsByKey.get(key);
-                    res({
-                        diagnostics: latest ? latest.diagnostics : [],
-                        updatedAt: latest ? latest.updatedAt : 0,
-                        version: latest ? latest.version : null,
-                        seq: latest ? latest.seq : 0,
-                        timedOut: true,
-                    });
-                }, timeoutMs),
-            );
-            set.add(waiter);
-        });
+        this.#killGroup();
     }
 
-    async function references(absFile, line0, col0, { timeoutMs = 600, includeDeclaration = false } = {}) {
-        const uri = filePathToUri(absFile);
-        const result = await request(
-            "textDocument/references",
-            {
-                textDocument: { uri },
-                position: { line: Math.max(0, line0 | 0), character: Math.max(0, col0 | 0) },
-                context: { includeDeclaration: Boolean(includeDeclaration) },
-            },
-            { timeoutMs },
-        );
-        return normalizeLocations(result);
+    async #closesWithin(ms) {
+        let timer;
+        await Promise.race([
+            this.#closePromise,
+            new Promise((res) => {
+                timer = unrefTimer(setTimeout(res, ms));
+            }),
+        ]);
+        clearTimeout(timer);
+        return this.#closed;
     }
+}
 
-    async function implementation(absFile, line0, col0, { timeoutMs = 600 } = {}) {
-        const uri = filePathToUri(absFile);
-        const result = await request(
-            "textDocument/implementation",
-            {
-                textDocument: { uri },
-                position: { line: Math.max(0, line0 | 0), character: Math.max(0, col0 | 0) },
-            },
-            { timeoutMs },
-        );
-        return normalizeLocations(result);
-    }
-
-    function shutdown({ timeoutMs = 1500 } = {}) {
-        if (shutdownPromise) return shutdownPromise;
-        closing = true;
-
-        shutdownPromise = (async () => {
-            if (exited) return exitInfo;
-
-            if (initialized) {
-                try {
-                    await request("shutdown", null, { timeoutMs: Math.min(timeoutMs, 700), allowClosing: true });
-                } catch {
-                    /* proceed to exit/kill */
-                }
-                notify("exit", null, { allowClosing: true });
-            } else {
-                killChildProcessTree(child, "SIGTERM", { detached: useDetachedGroup });
-            }
-
-            if (exited) return exitInfo;
-
-            const graceMs = Math.max(100, Math.min(timeoutMs, 600));
-            let termTimer = null;
-            let killTimer = null;
-
-            await Promise.race([
-                exitPromise,
-                new Promise((res) => {
-                    termTimer = unrefTimer(
-                        setTimeout(() => {
-                            if (!exited) {
-                                killChildProcessTree(child, "SIGTERM", { detached: useDetachedGroup });
-                            }
-                            killTimer = unrefTimer(
-                                setTimeout(() => {
-                                    if (!exited) {
-                                        killChildProcessTree(child, "SIGKILL", { detached: useDetachedGroup });
-                                    }
-                                    res();
-                                }, 300),
-                            );
-                        }, graceMs),
-                    );
-                }),
-            ]);
-
-            if (termTimer) clearTimeout(termTimer);
-            if (killTimer) clearTimeout(killTimer);
-
-            if (!exited) {
-                killChildProcessTree(child, "SIGKILL", { detached: useDetachedGroup });
-                await Promise.race([
-                    exitPromise,
-                    new Promise((res) => {
-                        unrefTimer(setTimeout(res, 200));
-                    }),
-                ]);
-            }
-            if (useDetachedGroup) {
-                killChildProcessTree(child, "SIGKILL", { detached: true, groupOnly: true });
-            }
-            return exitInfo;
-        })();
-
-        return shutdownPromise;
-    }
-
-    return {
-        get pid() {
-            return child.pid ?? null;
-        },
-        get initialized() {
-            return initialized;
-        },
-        get exited() {
-            return exited;
-        },
-        get capabilities() {
-            return serverCapabilities;
-        },
-        get stderr() {
-            return stderrTail;
-        },
-        get cachedFileCount() {
-            return diagnosticsByKey.size;
-        },
-        request,
-        notify,
-        initialize,
-        openOrUpdateDocument,
-        saveDocument,
-        getDiagnostics,
-        getDiagSeq,
-        hasDocument,
-        waitForDiagnostics,
-        references,
-        implementation,
-        shutdown,
-    };
+export function createJsonRpcLspClient(options) {
+    if (!options?.bin) throw new Error("createJsonRpcLspClient requires a `bin` executable");
+    return new JsonRpcLspClient(options);
 }
