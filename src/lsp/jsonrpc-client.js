@@ -338,9 +338,6 @@ class JsonRpcLspClient {
     get pid() {
         return this.#child.pid ?? null;
     }
-    get initialized() {
-        return this.#initialized;
-    }
     get exited() {
         return this.#exitInfo !== null;
     }
