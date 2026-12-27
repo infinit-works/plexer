@@ -5,13 +5,14 @@ import { compareUtf16, normalizePathPrefix, pathUnderPrefix } from "../util/path
 import { spanStart } from "../util/spans.js";
 import {
     SQLITE_SCHEMA_VERSION,
-    decodeEdgeRow,
-    decodeNodeRow,
+    EDGE_COLS_SQL,
+    NODE_COLS_SQL,
     getSqliteMeta,
     openSqliteStore,
     padBucketArgs,
     prepareStmt,
-    queryDecodedRows,
+    queryDecodedEdges,
+    queryDecodedNodes,
     readGraphMetaFromSqlite,
     registerSqliteQueryCacheInvalidator,
     sameWalRevision,
@@ -27,8 +28,6 @@ const MAX_NODE_BY_ID_CACHE = 1024;
 const MAX_IN_DEGREE_CACHE = 512;
 const VALID_MEMO_TTL_MS = 25;
 
-const NODE_COLS_SQL = "id, path, kind, name, span, signature, exported, owner, body_hash, chars, summary, extra_json";
-const EDGE_COLS_SQL = "source, relation, target, confidence, type_only, sites_blob, meta_json";
 const WALK_NO_DISPATCH_RELATIONS_SQL =
     "'calls','references','imports','dynamic_load','implements','extends','reexports','schema_link'";
 const WALK_ALL_RELATIONS_SQL =
@@ -42,39 +41,6 @@ const clearDirCache = (outDir) => {
 };
 registerGraphCacheClearer(clearDirCache);
 registerSqliteQueryCacheInvalidator(clearDirCache);
-
-const decodeNodeObj = (r) =>
-    decodeNodeRow(
-        r.id,
-        r.path,
-        r.kind,
-        r.name,
-        r.span,
-        r.signature,
-        r.exported,
-        r.owner,
-        r.body_hash,
-        r.chars,
-        r.summary,
-        r.extra_json,
-    );
-
-const queryDecodedNodes = (store, sql, args) =>
-    queryDecodedRows(
-        store,
-        sql,
-        args,
-        (r) => decodeNodeRow(r[0], r[1], r[2], r[3], r[4], r[5], r[6], r[7], r[8], r[9], r[10], r[11], r[12]),
-        decodeNodeObj,
-    );
-const queryDecodedEdges = (store, sql, args) =>
-    queryDecodedRows(
-        store,
-        sql,
-        args,
-        (r) => decodeEdgeRow(r[0], r[1], r[2], r[3], r[4], r[5], r[6]),
-        (r) => decodeEdgeRow(r.source, r.relation, r.target, r.confidence, r.type_only, r.sites_blob, r.meta_json),
-    );
 
 function sortFileNodes(nodes) {
     return nodes.sort(

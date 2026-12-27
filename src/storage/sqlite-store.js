@@ -721,8 +721,9 @@ export function readGraphMetaFromSqlite(store) {
     return parseJsonSafe(getSqliteMeta(store, "graph_meta_json"), null);
 }
 
-const NODE_COLS_SQL = "id, path, kind, name, span, signature, exported, owner, body_hash, chars, summary, extra_json";
-const EDGE_COLS_SQL = "source, relation, target, confidence, type_only, sites_blob, meta_json";
+export const NODE_COLS_SQL =
+    "id, path, kind, name, span, signature, exported, owner, body_hash, chars, summary, extra_json";
+export const EDGE_COLS_SQL = "source, relation, target, confidence, type_only, sites_blob, meta_json";
 const SELECT_GRAPH_NODES_SQL = `SELECT ${NODE_COLS_SQL} FROM graph_nodes ORDER BY id`;
 const SELECT_GRAPH_EDGES_SQL = `SELECT ${EDGE_COLS_SQL} FROM graph_edges ORDER BY source, relation, target`;
 
@@ -775,10 +776,12 @@ export const readGraphNodesFromSqlite = (store) =>
     iterateDecodedRows(store, SELECT_GRAPH_NODES_SQL, decodeNodeArrayRow, decodeNodeObjectRow);
 export const readGraphEdgesFromSqlite = (store) =>
     iterateDecodedRows(store, SELECT_GRAPH_EDGES_SQL, decodeEdgeArrayRow, decodeEdgeObjectRow);
-const runTargetedNodeQuery = (store, sql, args) =>
+export const queryDecodedNodes = (store, sql, args) =>
     queryDecodedRows(store, sql, args, decodeNodeArrayRow, decodeNodeObjectRow);
+export const queryDecodedEdges = (store, sql, args) =>
+    queryDecodedRows(store, sql, args, decodeEdgeArrayRow, decodeEdgeObjectRow);
 export const queryNodesByPathFromSqlite = (store, path) =>
-    store && path ? runTargetedNodeQuery(store, `SELECT ${NODE_COLS_SQL} FROM graph_nodes WHERE path = ?`, [path]) : [];
+    store && path ? queryDecodedNodes(store, `SELECT ${NODE_COLS_SQL} FROM graph_nodes WHERE path = ?`, [path]) : [];
 
 export function padBucketArgs(slice, bucketSize) {
     if (slice.length === bucketSize) return slice;

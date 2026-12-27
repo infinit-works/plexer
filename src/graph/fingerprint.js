@@ -121,7 +121,7 @@ export function readFingerprint(outDir) {
     return parsed?.files && typeof parsed.files === "object" ? cacheFingerprint(fpPath, st, parsed) : null;
 }
 
-export function isResolverConfigFilename(b) {
+function isResolverConfigFilename(b) {
     return (
         b === ".luaurc" ||
         isTsOrJsConfigName(b) ||

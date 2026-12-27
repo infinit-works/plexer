@@ -1052,7 +1052,7 @@ export function openInspector(id, pushHistory = true, scrollOutline = true) {
     renderPathBox();
     if (previewNode) {
         if (changed) renderSourceStatus(id, "Loading source…", false);
-        fetchAndRenderSource(previewNode, null, false, id);
+        void fetchAndRenderSource(previewNode, null, false, id);
     } else hideAndClear(el.inspSourceBox);
     el.inspSections.innerHTML = (
         isMissing
