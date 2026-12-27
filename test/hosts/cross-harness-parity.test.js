@@ -260,7 +260,7 @@ describe("Cross-Harness Parity & Compound plexer exec Safety", () => {
 
             // Verify generated instruction files include the unified CLI commands
             const agentsMd = readFileSync(join(repo, "AGENTS.md"), "utf8");
-            assert.ok(agentsMd.includes("plexer grep") && agentsMd.includes("batch"));
+            assert.ok(agentsMd.includes("plexer explore") && agentsMd.includes("plexer batch"));
             assert.ok(
                 agentsMd.includes("patch") &&
                     agentsMd.includes("rename") &&

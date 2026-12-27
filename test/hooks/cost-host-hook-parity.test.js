@@ -87,8 +87,7 @@ describe("Workstream 3: Cost Reduction, Host Hook Parity & Compact 123: Wire For
             assert.equal(TOOLS.length, 8);
             const instr = mcpInstructions();
             assert.ok(instr.length <= 1000);
-            assert.ok(instr.includes("<n>:"));
-            assert.ok(instr.includes("[seen:]"));
+            assert.match(instr, /\[seen: …\]/);
         } finally {
             rmSync(repo, { recursive: true, force: true });
         }

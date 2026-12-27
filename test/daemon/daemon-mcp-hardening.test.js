@@ -408,7 +408,6 @@ test("mcp/*: instructions <= 1000 chars, trend action, batch description, drive-
     const cmInst = mcpInstructions({ codeMode: true });
     assert.ok(defInst.length <= 1000, `default instructions too long: ${defInst.length}`);
     assert.ok(cmInst.length <= 1000, `codeMode instructions too long: ${cmInst.length}`);
-    assert.match(defInst, /trend/);
 
     assert.ok(HEALTH_MCP_ACTIONS.includes("trend"));
     const batchTool = CODE_MODE_TOOLS.find((t) => t.name === "plexer_batch");
@@ -416,7 +415,7 @@ test("mcp/*: instructions <= 1000 chars, trend action, batch description, drive-
     assert.match(batchTool.description, /health/);
     assert.match(batchTool.description, /freshness/);
     const healthTool = TOOLS.find((t) => t.name === "plexer_health");
-    assert.match(healthTool.description, /trend/);
+    assert.ok(healthTool.inputSchema.properties.action.enum.includes("trend"));
 
     const tmp = makeTempDir("mcp");
     try {

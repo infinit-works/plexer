@@ -210,7 +210,7 @@ const MAX_BATCH_OPS = 12;
 export const CODE_MODE_TOOLS = [
     mkTool(
         "plexer_batch",
-        "Several requests in one call, up to 14 KB: explore(query), read(spans: ['file:symbol','file:L1-L9'], skeleton: true for signatures), callers/callees(symbol), grep(pattern), map, blast, health, freshness. Each is {op, ...arguments}.",
+        "Up to 14 KB of answers to {op,...args}: explore(query), read(spans: ['file:symbol','file:L1-L9'], skeleton: true for signatures), callers/callees(symbol), grep(pattern), map, blast, health, freshness.",
         {
             ops: prop("array", null, { minItems: 1, maxItems: MAX_BATCH_OPS, items: { type: "object" } }),
             dir: STR,
@@ -219,10 +219,10 @@ export const CODE_MODE_TOOLS = [
     ),
     mkTool(
         "plexer_edit",
-        "Change code: patch a symbol or lines, rename a symbol everywhere, or move a file. Refuses code that does not parse.",
+        "Patch a symbol or lines, rename a symbol everywhere, or move a file.",
         {
             action: prop("string", null, { enum: ["patch", "rename", "move"] }),
-            target: prop("string", "file:symbol or file:L10-L40 (patch)"),
+            target: prop("string", "file:symbol or file:L1-L9"),
             body: prop("string", "new source (patch)"),
             mode: prop("string", null, { enum: ["replace", "insert_before", "insert_after", "delete"] }),
             insert_before: BOOL,
@@ -232,7 +232,7 @@ export const CODE_MODE_TOOLS = [
             strict_lsp: BOOL,
             old_name: prop("string", "file:symbol to rename"),
             new_name: prop("string", "new name"),
-            from: prop("string", "file or folder to move"),
+            from: prop("string", "file to move"),
             to: prop("string", "where to"),
             in: prop("string", "only paths under this folder"),
             dry_run: BOOL,
