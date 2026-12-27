@@ -1,0 +1,1 @@
+{"project":"flask","commit":"438edcdf01c392619449a6bdbb18f6cf72ef7bb9","setup":"plexer","technical":false,"passed":true,"timedOut":false,"usd":0.1918308,"tokens":{"input":8,"output":434,"cacheRead":65874,"cacheWrite5m":0,"cacheWrite1h":18258},"turns":7,"seconds":18,"calls":6,"toolUses":0,"setupSeconds":5.5,"outside":[]}

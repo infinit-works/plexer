@@ -14,7 +14,7 @@ const MINUTES = 20,
 const OUTSIDE =
     /https?:\/\/|\b(?:curl|wget|gh)\s|git (?:clone|fetch|pull)|(?:npm|pnpm|yarn) (?:pack|view|i|install|add)\b|pip3? (?:download|install)|\buv (?:pip|add|sync)|go (?:get|mod download)|cargo (?:install|add|update)/;
 /** List prices per million tokens, for sessions that end without a total. */
-const PRICE = { input: 5, output: 25, cacheRead: 0.5, cacheWrite5m: 6.25, cacheWrite1h: 10 };
+const PRICE = { input: 4, output: 20, cacheRead: 0.2, cacheWrite5m: 5, cacheWrite1h: 8 };
 
 /** Installs the tool and builds its index, as a user does once per project. */
 export async function setUp(run, task, name) {
@@ -37,13 +37,20 @@ export async function setUp(run, task, name) {
     return { seconds, changed: stdout.trim() };
 }
 
-/** Tokens by kind, from the messages themselves. Several events can repeat one message. */
-function tokensOf(events) {
-    const usages = new Map(
-        events.filter((event) => event.type === "assistant").map(({ message }) => [message.id, message.usage]),
-    );
+/**
+ * Tokens by kind. A session that was stopped has no total, so its messages are added up. Several events can repeat one
+ * message, and their output is estimated from the text, because they are sent before it is counted.
+ */
+function tokensOf(events, result) {
+    const messages = events.filter((event) => event.type === "assistant").map((event) => event.message);
+    const usages = result
+        ? [result.usage]
+        : [
+              ...new Map(messages.map(({ id, usage }) => [id, { ...usage, output_tokens: 0 }])).values(),
+              { input_tokens: 0, output_tokens: Math.round(JSON.stringify(messages.map((m) => m.content)).length / 4) },
+          ];
     const total = { input: 0, output: 0, cacheRead: 0, cacheWrite5m: 0, cacheWrite1h: 0 };
-    for (const usage of usages.values()) {
+    for (const usage of usages) {
         const hour = usage.cache_creation?.ephemeral_1h_input_tokens ?? 0;
         total.input += usage.input_tokens;
         total.output += usage.output_tokens;
@@ -67,12 +74,22 @@ function readEvents(stdout) {
     });
 }
 
+/** What hooks added to the conversation. */
+const notesOf = (events) =>
+    events
+        .filter((event) => event.subtype === "hook_response" && event.stdout?.startsWith("{"))
+        .flatMap((event) => {
+            const { hookSpecificOutput, decision, reason } = JSON.parse(event.stdout);
+            return hookSpecificOutput?.additionalContext ?? (decision === "block" ? reason : []);
+        });
+
 export async function solve({ task, setup, model, effort }) {
     const run = newRun(),
         { layers, options } = sandboxFor(task);
     const { seconds: setupSeconds } = await setUp(run, task, setup);
     const claude = [
-        ...["claude", "-p", `${INSTRUCTIONS}\n\n${task.request}`, "--model", model, "--effort", effort],
+        ...["claude", "-p", task.request, "--append-system-prompt", INSTRUCTIONS],
+        ...["--model", model, "--effort", effort],
         ...["--output-format", "stream-json", "--verbose", "--include-hook-events", "--no-session-persistence"],
         ...["--permission-mode", "acceptEdits", "--tools", TOOLS, "--allowedTools", TOOLS],
     ];
@@ -86,7 +103,8 @@ export async function solve({ task, setup, model, effort }) {
         calls = events
             .filter((event) => event.type === "assistant")
             .flatMap(({ message }) => message.content.filter((part) => part.type === "tool_use"));
-    const { passed, output } = await testsPass(task, run);
+    const notes = notesOf(events),
+        { passed, output } = await testsPass(task, run);
     const name = `${task.project}-${task.commit.slice(0, 8)}-${setup}`,
         logs = join(CACHE, "live", "sessions");
     mkdirSync(logs, { recursive: true });
@@ -94,9 +112,9 @@ export async function solve({ task, setup, model, effort }) {
     const diff = await inSandbox(run, layers, ["sh", "-c", 'git add -AN; git diff "$(cat .git/start)"'], options);
     writeFileSync(join(logs, `${name}.txt`), `${diff.stdout}\n${output}\n${stderr}`);
     endRun(run);
-    const tokens = tokensOf(events),
+    const tokens = tokensOf(events, result),
         own = Object.keys(result?.modelUsage ?? {}).filter((id) => !/haiku/.test(id));
-    return {
+    const row = {
         project: task.project,
         commit: task.commit,
         setup,
@@ -110,9 +128,13 @@ export async function solve({ task, setup, model, effort }) {
         seconds: Math.round((result?.duration_ms ?? MINUTES * 60_000) / 1000),
         calls: calls.length,
         toolUses: calls.filter(SETUPS[setup].isUse).length,
+        notes: notes.length,
+        noteBytes: notes.reduce((sum, note) => sum + Buffer.byteLength(note), 0),
         setupSeconds: Math.round(setupSeconds * 10) / 10,
         outside: calls
             .filter(({ name, input }) => name === "Bash" && OUTSIDE.test(input.command))
             .map(({ input }) => input.command),
     };
+    const limits = events.flatMap((event) => event.rate_limit_info?.utilization ?? []);
+    return { row, planUsed: Math.max(0, ...limits) };
 }

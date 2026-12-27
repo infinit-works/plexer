@@ -50,6 +50,7 @@ function usage(items, setup) {
         thousand(({ tokens }) => tokens.input + tokens.cacheWrite5m + tokens.cacheWrite1h),
         thousand(({ tokens }) => tokens.output),
         hasTool ? `${items.filter((item) => item[setup].toolUses).length}/${items.length}` : "–",
+        hasTool ? `${items.filter((item) => item[setup].notes).length}/${items.length}` : "–",
         hasTool ? average((run) => run.setupSeconds).toFixed(1) : "–",
     ];
 }
@@ -73,7 +74,18 @@ export function reportLive(tasks, runs, setups = ["none", "plexer", "codegraph"]
     return [
         table([["Setup", "Solved", "Against none", "Cost", "Against none", "Typical task"], ...main]),
         table([
-            ["Setup", "Turns", "Calls", "Seconds", "From cache", "New input", "Output", "Used the tool", "Setup, s"],
+            [
+                "Setup",
+                "Turns",
+                "Calls",
+                "Seconds",
+                "From cache",
+                "New input",
+                "Output",
+                "Called the tool",
+                "Got its notes",
+                "Setup, s",
+            ],
             ...setups.map((setup) => usage(items, setup)),
         ]),
         table([["Project", ...setups], ...projects]),

@@ -34,7 +34,9 @@ const { values: options } = parseArgs({
 });
 const AT_ONCE = 3,
     /** Technical errors that may be repeated. */
-    REPEATS = 4;
+    REPEATS = 4,
+    /** Stop at this share of the plan's usage, so that the rest stays for other work. */
+    PLAN_LIMIT = 0.95;
 const file = (name) => new URL(`./live/${name}`, import.meta.url);
 const TASKS = file("tasks.json"),
     CHECK_TASKS = file("check-tasks.json"),
@@ -64,7 +66,7 @@ const describe = (row) =>
     [
         `${row.project} ${row.commit.slice(0, 8)} ${row.setup.padEnd(9)}`,
         row.technical ? "TECHNICAL ERROR" : row.passed ? "solved" : "not solved",
-        `$${row.usd.toFixed(2)}, ${row.calls} calls (${row.toolUses} of the tool), ${row.seconds} s`,
+        `$${row.usd.toFixed(2)}, ${row.calls} calls (${row.toolUses} of the tool), ${row.notes} notes, ${row.seconds} s`,
         row.outside.length ? "READ: did it look outside?" : "",
     ].join("  ");
 
@@ -81,9 +83,10 @@ async function runSessions(tasks, path, limit) {
             left -= 1;
             const next = queue.shift();
             await prepareTask(next.task);
-            const row = await solve({ ...next, model: options.model, effort: options.effort });
+            const { row, planUsed } = await solve({ ...next, model: options.model, effort: options.effort });
             appendFileSync(path, `${JSON.stringify(row)}\n`);
-            console.log(describe(row));
+            console.log(describe(row), planUsed ? ` (${Math.round(planUsed * 100)}% of the plan used)` : "");
+            if (planUsed >= PLAN_LIMIT) left = 0;
             if (!row.technical) continue;
             failures += 1;
             queue.push(next);
