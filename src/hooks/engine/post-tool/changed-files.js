@@ -3,7 +3,7 @@
  * files are looked at after it, so it does not matter how the command changed them.
  */
 import { createHash } from "node:crypto";
-import { readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { readFingerprint } from "../../../graph/fingerprint.js";
 import { readJson, tryFsCall } from "../../../util/fs.js";
@@ -20,7 +20,7 @@ const noteFile = (sid, input) => {
 
 function indexedFiles(root) {
     const print = readFingerprint(contextDirFor(root));
-    return print ? [...Object.keys(print.files), ...Object.keys(print.artifacts ?? {})] : [];
+    return print ? Object.keys({ ...print.files, ...print.artifacts }) : [];
 }
 
 /** When a file changed last, by a time that no program can set. Null when there is none. */
@@ -39,7 +39,7 @@ function timeAt(root) {
 }
 
 function writeNote(file, root, running) {
-    const files = indexedFiles(root).filter((rel) => changeTime(join(root, rel)) !== null);
+    const files = indexedFiles(root).filter((rel) => existsSync(`${root}/${rel}`));
     writeFileSync(file, JSON.stringify({ root, start: timeAt(root), files, running }));
 }
 
@@ -69,8 +69,8 @@ export function changesOfCommand(sid, input, endRoot) {
     const look = (root, files, isGone) => {
         const changed = [],
             gone = [];
-        for (const rel of new Set(files)) {
-            const time = changeTime(join(root, rel));
+        for (const rel of files) {
+            const time = changeTime(`${root}/${rel}`);
             if (time === null) isGone(rel) && gone.push(rel);
             else if (isSince(time)) changed.push(rel);
         }

@@ -42,7 +42,7 @@ chain.go:L36-L49  chain  ← Middlewares.Handler, line 13
 …
 ````
 
-Then the agent gives `chain` another parameter and updates the calls in the same file. One call elsewhere is left, and this comes back with the edit, followed by the tests that reach it. It works for the edit tools and for commands such as `sed -i`, not yet for files changed by a script:
+Then the agent gives `chain` another parameter and updates the calls in the same file. One call elsewhere is left, and this comes back with the edit, followed by the tests that reach it. It works the same when a shell command made the change, be it `sed`, a script or a patch. Plexer looks at the files after each command. It misses changes that the same command also commits, files that were never committed, and what a background command does later:
 
 ```text
 ⚠ contract break: chain needs `endpoint` -> mux.go:L526
@@ -81,7 +81,7 @@ The figures above say how well Plexer knows a codebase. Here Claude Code did 36 
 | Total cost | $31.79 | $29.70 | $35.01 |
 | Against no tool, 95% interval | | −13% to +1% | +4% to +17% |
 
-**Plexer is not shown to save money.** It cost 7% less, which can still be chance. codegraph cost 10% more. The warnings after an edit hardly played a part, because Claude edits mostly with Python scripts in the shell and Plexer does not notice those yet.
+**Plexer is not shown to save money.** It cost 7% less, which can still be chance. codegraph cost 10% more. The warnings after an edit hardly played a part, because Claude edits mostly with Python scripts in the shell and Plexer did not notice those then. It does now, and that has not been tried in whole tasks yet.
 
 [Details of the 108 sessions](https://github.com/infinit-works/plexer/blob/main/bench/RESULTS.md#live-whole-tasks-with-claude-code) · [How it is measured](https://github.com/infinit-works/plexer/blob/main/bench/README.md) · [All results on the projects kept aside](https://github.com/infinit-works/plexer/blob/main/bench/sealed-looks.md) · [On the projects used for tuning](https://github.com/infinit-works/plexer/blob/main/bench/RESULTS.md)
 
