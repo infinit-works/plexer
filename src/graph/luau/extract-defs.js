@@ -182,7 +182,7 @@ export function buildLuauExtractContext(rel, lines, fileNode, nodes, rawEdges, r
         typeAliases: new Map(),
         fnReturnInfo: new Map(),
         remoteVars: new Map(),
-        submodules: {},
+        submodules: Object.create(null), // A module can be called `toString`.
         barrelExports: {},
         instanceExports: {},
         delegateTargets: [],

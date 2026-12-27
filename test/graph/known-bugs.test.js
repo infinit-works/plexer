@@ -426,3 +426,10 @@ test('typescript: members that start with "<" do not hide the types after them',
     const { graph } = readGraphFromSqlite(join(root, "plexer"));
     assert.equal(graph.nodes.find((n) => n.id === "types.ts#Result")?.span, "L19-L19");
 });
+
+test("a Swift type can have a name that every JavaScript object has", async () => {
+    const code = "struct constructor<T> { func one() {} }\nextension constructor { func two() { one() } }\n";
+    const { result, edges } = await buildEdges(makeRepo({ "a.swift": code }));
+    assert.deepEqual(result.errors, []);
+    assert.ok(edges.some((e) => e.relation === "calls" && e.target === "a.swift#constructor.one"));
+});

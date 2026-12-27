@@ -397,7 +397,8 @@ function scopeHeaderBindsName(scopeNode, targetName, rootId) {
     if (LOOP_TYPES.has(t)) return binds(field("left") ?? field("pattern") ?? field("name"));
     if (COMPREHENSION_TYPES.has(t))
         return scopeNode.namedChildren.some((c) => c.type === "for_in_clause" && binds(c.childForFieldName("left")));
-    if (t === "arrow_function") return binds(field("parameter"));
+    if (t === "arrow_function")
+        return binds(field("parameter")) || Boolean(field("parameters")?.namedChildren.some(binds));
     if (t === "catch_clause") return binds(field("parameter") ?? scopeNode.namedChild(0));
     if (t === "except_clause") {
         const pattern = scopeNode.namedChildren.find((c) => c.type === "as_pattern");

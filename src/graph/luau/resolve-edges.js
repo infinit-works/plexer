@@ -266,7 +266,7 @@ function findLuauSubmoduleTarget(curFile, subKey, idx) {
     for (let d = 0; d < 4; d++) {
         const fn = idx.byId.get(cur);
         if (!fn) break;
-        if (fn.submodules?.[subKey]) return { fromFile: cur, ...fn.submodules[subKey] };
+        if (Object.hasOwn(fn.submodules ?? {}, subKey)) return { fromFile: cur, ...fn.submodules[subKey] };
         const nxt = advanceDelegateFile(fn, cur, idx);
         if (!nxt || nxt === cur) break;
         cur = nxt;

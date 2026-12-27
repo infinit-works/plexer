@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { describe, it } from "node:test";
 import { applyMultiFilePatch } from "../../src/edit/patch.js";
 import { runStructuralRefactor } from "../../src/edit/refactor.js";
+import { findAstIdentifierRanges } from "../../src/graph/ast-guard.js";
 import { buildGraph } from "../../src/graph/build.js";
 import { writeFiles } from "../helpers/fixture.js";
 import { CLI_PATH, makeTrackedTempDir } from "../helpers/git-fixture.js";
@@ -86,5 +87,14 @@ describe("edits put text in the right place", () => {
         });
         assert.equal(run.status, 0, run.stdout + run.stderr);
         assert.match(read("c.jsx"), /require\("\.\/z"\)/);
+    });
+
+    it("does not take the parameter of an arrow function for the variable outside it", async () => {
+        const text = "const x = 1;\nconst f = (x) => x + 1;\nconst g = ({ x }, y = x) => x;\nuse(x);\n";
+        const ranges = await findAstIdentifierRanges("a.ts", text, "x");
+        assert.deepEqual(
+            ranges.map(({ line }) => line),
+            [1, 4],
+        );
     });
 });

@@ -1280,7 +1280,7 @@ export function extractManifestLinks(state, relPath, content, opts = {}) {
     if (LOCKFILE_BASENAMES.has(lower)) return;
     const lines = content.split(/\r?\n/);
 
-    const exact = EXACT_MANIFEST_EXTRACTORS[lower];
+    const exact = Object.hasOwn(EXACT_MANIFEST_EXTRACTORS, lower) && EXACT_MANIFEST_EXTRACTORS[lower];
     if (exact) {
         exact(state, relPath, content, lines);
         return;

@@ -52,11 +52,11 @@ const OUTSIDE_TYPES = {
     ExpressibleByDictionaryLiteral: ["Dictionary"],
 };
 /** The names that an extension has for the type arguments of these types. */
-const OUTSIDE_PARAMETERS = {
-    ...Object.fromEntries(["Array", "Set", "Collection", "Sequence"].map((name) => [name, ["Element"]])),
-    Dictionary: ["Key", "Value"],
-    Result: ["Success", "Failure"],
-};
+const OUTSIDE_PARAMETERS = new Map([
+    ...["Array", "Set", "Collection", "Sequence"].map((name) => [name, ["Element"]]),
+    ["Dictionary", ["Key", "Value"]],
+    ["Result", ["Success", "Failure"]],
+]);
 const elementOf = ({ args }) => (args?.length === 1 ? args[0] : null);
 /** What common members of lists, maps and strings give. */
 const OUTSIDE_MEMBERS = {
@@ -379,7 +379,7 @@ const bounds = (node, name, t) =>
 
 /** The type arguments that an extension has names for: all those of a type from outside, or the ones in its conditions. */
 const parametersOf = (node) =>
-    OUTSIDE_PARAMETERS[field(node, "name").text] ?? [
+    OUTSIDE_PARAMETERS.get(field(node, "name").text) ?? [
         ...new Set(constrained(node).map((one) => field(one, "constrained_type").text)),
     ];
 
