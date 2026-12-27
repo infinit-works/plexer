@@ -1,0 +1,488 @@
+[
+ {
+  "project": "zod",
+  "commit": "4c2fdb5d3ece6b22f29054d899fd3386b4d226ef",
+  "time": 1797281481,
+  "request": "perf(v4): collect a failed compiled parse's issues in a second compiled pass",
+  "files": [
+   "packages/zod/src/v4/core/compile.ts",
+   "packages/zod/src/v4/core/schemas.ts"
+  ],
+  "tests": [
+   "packages/zod/src/v4/core/tests/compile-differential.test.ts",
+   "packages/zod/src/v4/core/tests/compile.test.ts"
+  ]
+ },
+ {
+  "project": "zod",
+  "commit": "3202cedf255f9cb1df1b790ae481b8aa04009813",
+  "time": 1797235289,
+  "request": "fix(v4): keep validate's when checks off unfinished values, and order tuple issues by path\n\nA container `z.validate` stops early now marks its value unfinished, so a `.refine(fn, { when })` never runs on its half-built value; validate used to throw there where safeParse returned an issue. The mark carries through unions, intersections and memoized repeat visits. Records keep walking, so their `when` checks still run.\n\nA tuple now reports its fixed items' issues before its rest elements', so the issue order follows the path.\n\nA generative test checks that validate agrees with safeParse across the compile corpus.",
+  "files": [
+   "packages/zod/src/v4/core/memoizer.ts",
+   "packages/zod/src/v4/core/schemas.ts"
+  ],
+  "tests": [
+   "packages/zod/src/v4/classic/tests/tuple.test.ts",
+   "packages/zod/src/v4/classic/tests/validate.test.ts",
+   "packages/zod/src/v4/core/tests/compile-generative.test.ts"
+  ]
+ },
+ {
+  "project": "zod",
+  "commit": "6547554142c45b14ced0eb45b2ea1d32a2dec17d",
+  "time": 1797214031,
+  "request": "feat(v4): let the error formatters take a failed safeParse result\n\nflattenError, formatError and treeifyError accept any object carrying issues,\nso z.flattenError(result) works on a failed result as well as on\nresult.error, with the same typed output. They already read only .issues;\nprettifyError already took any { issues }.",
+  "files": [
+   "packages/zod/src/v4/core/errors.ts"
+  ],
+  "tests": [
+   "packages/zod/src/v4/classic/tests/error-utils.test.ts"
+  ]
+ },
+ {
+  "project": "zod",
+  "commit": "4690a905c2364ec0be6293ff663bc61a903b6184",
+  "time": 1797112838,
+  "request": "perf(v4): close z.compile codegen gaps on defaults, optional keys and unions\n\nOptional keys, union branches, tuple tails and catch no longer run in a closure created per parse: a failure leaves a labelled block instead. A default reads `defaultValue` once, as the runtime does, so a factory's value is no longer copied (the runtime returns it as is), and a primitive constant default is emitted inline. Number and boolean checks drop a redundant `typeof`, a discriminated union checks object-ness once, and the validator no longer builds union outputs. The URL check skips its tab/newline `replace` when there is nothing to strip.\n\nThe differential and generative compile tests now also compare references: a node the runtime hands back unchanged across parses must be the same reference compiled, and one it rebuilds must be rebuilt.",
+  "files": [
+   "packages/zod/src/v4/classic/schemas.ts",
+   "packages/zod/src/v4/core/api.ts",
+   "packages/zod/src/v4/core/compile.ts",
+   "packages/zod/src/v4/core/schemas.ts",
+   "packages/zod/src/v4/core/util.ts",
+   "packages/zod/src/v4/mini/schemas.ts"
+  ],
+  "tests": [
+   "packages/zod/src/v4/core/tests/compile-differential.test.ts",
+   "packages/zod/src/v4/core/tests/compile-generative.test.ts"
+  ]
+ },
+ {
+  "project": "zod",
+  "commit": "9120e97787bbcdf35ad4508c973ad297fa85aeed",
+  "time": 1797109100,
+  "request": "perf(v4): compile an object's fast path on its third parse, from smaller code\n\nAn object schema now interprets its first two synchronous parses and\ncompiles on the third, so a schema built and parsed once never pays for\ncodegen. The interpreted and compiled paths share one normalization per\ndef. Per-key failure handling moves into two shared helpers, cutting the\ngenerated source by about 60%. A new eager-jit test project re-runs the\nclassic tests with every object compiling on its first parse.",
+  "files": [
+   "packages/zod/src/v4/core/core.ts",
+   "packages/zod/src/v4/core/schemas.ts",
+   "scripts/eager-jit.ts",
+   "vitest.config.ts"
+  ],
+  "tests": [
+   "packages/zod/src/v4/classic/tests/object.test.ts"
+  ]
+ },
+ {
+  "project": "zod",
+  "commit": "8ec9df612f4cd26ee4892eaacda49c0b5ebaed85",
+  "time": 1797108424,
+  "request": "perf(v4): cheaper schema construction at startup\n\nBuild an error class's Definition only for error constructors, point a\ncheck-less schema's run at its parse in the constructor instead of a\nper-instance deferred closure, and merge plain-data defs with a spread.",
+  "files": [
+   "packages/zod/src/v4/core/core.ts",
+   "packages/zod/src/v4/core/memoizer.ts",
+   "packages/zod/src/v4/core/schemas.ts",
+   "packages/zod/src/v4/core/util.ts"
+  ],
+  "tests": [
+   "packages/zod/src/v4/classic/tests/instance-footprint.test.ts"
+  ]
+ },
+ {
+  "project": "zod",
+  "commit": "d40c329910436e528d3c26cb1b9179e05abebf05",
+  "time": 1795380461,
+  "request": "fix(v4): unwind the memoizer's stack when a parse throws",
+  "files": [
+   "packages/zod/src/v4/core/memoizer.ts"
+  ],
+  "tests": [
+   "packages/zod/src/v4/classic/tests/cyclic-data.test.ts"
+  ]
+ },
+ {
+  "project": "zod",
+  "commit": "43f0ef43ff7ce8042f02ed92f21a6420ebe47aaa",
+  "time": 1795380221,
+  "request": "fix(v4): report an issue every union option shares once, beside the union\n\n* fix(v4): report an issue every union option shares once, beside the union\n\nWhen every option of a union failed, each option's issue list went into `invalid_union.errors` in full. Options that parse the same child each carried the child's whole error, so a recursive union failing at every level built an error that doubles per level: 348 bytes of JSON produced a 466 MB `error.message`, and `JSON.stringify(error.issues)` or `.format()` walked every path.\n\nAn issue every option reports identically is now reported once, at its own path, beside the union. An option left with no issues of its own is the closest match, so the union then reports only the shared issues. Options that word an issue differently keep their own copies.\n\n* perf(v4): keep the union's shared-issue matching linear and off the common path\n\n* docs: point zod/mini recursive unions at the memoizer or z.discriminatedUnion",
+  "files": [
+   "packages/zod/src/v4/core/schemas.ts"
+  ],
+  "tests": [
+   "packages/zod/src/v4/classic/tests/cyclic-data.test.ts",
+   "packages/zod/src/v4/classic/tests/union.test.ts"
+  ]
+ },
+ {
+  "project": "zod",
+  "commit": "c5ce5f60c1313d685ad20a2d86ef5db25aafd6fb",
+  "time": 1794794723,
+  "request": "fix(v4): hand an intersection's rejection back to the runtime in compiled code\n\nA compiled intersection returns INVALID whenever a child rejects or the merge fails, but the runtime drops a key issue only one side raises and throws on an unmergeable merge, so that INVALID can stand for input the runtime accepts. A compiled union then answered with a later option, an optional or an absent object key or tuple slot substituted undefined, and a record key's numeric retry or loose pass-through kept going. Codegen now tracks that per subtree, and each of those constructs passes a bailing child's INVALID up to the runtime fallback instead of consuming it. Generated code is unchanged for any schema without an intersection.",
+  "files": [
+   "packages/zod/src/v4/core/compile.ts"
+  ],
+  "tests": [
+   "packages/zod/src/v4/core/tests/compile-differential.test.ts"
+  ]
+ },
+ {
+  "project": "click",
+  "commit": "7a81527cb44fad28614e214b9c1089a6b0757659",
+  "time": 1796841036,
+  "request": "Apply patches, add tests, fix typos to get branch to mergeable state\n\n- Note _base_utils use for unwinding core.py circular imports.\n- Remove empty _parser.py and note better parse error messages.\n- Test negative integers as option values.\n- Note Context.protected_args is removed.\n- Restore invalid start character error for option names.\n- Test suggestions with token_normalize_func.\n- Suggest names using the normalized token, show the typed token.\n- Raise error when option declared more than once.\n- Deprecate Parameter.consume_value.\n- Hide handle_parse_result implementation.\n- Ensure _consume_value only gets list for multiple.\n- Restore shell completion action to pre parser rewrite.\n- Disallow optional arguments before variadatics unless both are optional.\n- Update CHANGES.md\n- Apply patch to use old parser behavior for arguments after variadic.",
+  "files": [
+   "src/click/_base_utils.py",
+   "src/click/_parser.py",
+   "src/click/_utils.py",
+   "src/click/core.py"
+  ],
+  "tests": [
+   "tests/test_arguments.py",
+   "tests/test_custom_classes.py",
+   "tests/test_deprecations.py",
+   "tests/test_normalization.py",
+   "tests/test_options.py",
+   "tests/test_shell_completion.py"
+  ]
+ },
+ {
+  "project": "click",
+  "commit": "9016a2b6766da05538b22f44ca3d82b863024676",
+  "time": 1795075139,
+  "request": "Factor command parser into function. Unwind circular imports a bit.",
+  "files": [
+   "src/click/_base_utils.py",
+   "src/click/_parser.py",
+   "src/click/core.py",
+   "src/click/formatting.py"
+  ],
+  "tests": [
+   "tests/test_options.py"
+  ]
+ },
+ {
+  "project": "click",
+  "commit": "7996a89c5a4ce1c451e2e1c9c5a00eb0c844d4ce",
+  "time": 1794474057,
+  "request": "Help pages no longer break a line within a hyphenated word\n\n reverts part of an earlier change.",
+  "files": [
+   "src/click/_textwrap.py",
+   "src/click/formatting.py"
+  ],
+  "tests": [
+   "tests/test_compat.py",
+   "tests/test_formatting.py"
+  ]
+ },
+ {
+  "project": "click",
+  "commit": "c4dd0cd968f61d0ee7a163af810bd695ed893ec3",
+  "time": 1793450625,
+  "request": "Stop passing a deprecated command's help text through `gettext`",
+  "files": [
+   "src/click/core.py"
+  ],
+  "tests": [
+   "tests/test_commands.py"
+  ]
+ },
+ {
+  "project": "click",
+  "commit": "c53d3732b98c764932e146c007146ad402acb229",
+  "time": 1791294878,
+  "request": "Fix `show_envvar` output for a sequence or an empty `envvar`",
+  "files": [
+   "src/click/core.py"
+  ],
+  "tests": [
+   "tests/test_options.py"
+  ]
+ },
+ {
+  "project": "click",
+  "commit": "f8c5a8efc17d01a9fb10bba961def4c3215ce369",
+  "time": 1791200655,
+  "request": "Print `\\x04` and `\\x1a` input bytes as `^D` and `^Z` in `CliRunner`",
+  "files": [
+   "src/click/testing.py"
+  ],
+  "tests": [
+   "tests/test_testing.py"
+  ]
+ },
+ {
+  "project": "click",
+  "commit": "b90faad1788bc030bb3320938f07c9189f42d7d0",
+  "time": 1790059198,
+  "request": "Deprecate a parameter name that Click 9.0 will refuse or lower case\n\nPrepares the ground for an earlier change",
+  "files": [
+   "src/click/core.py"
+  ],
+  "tests": [
+   "tests/test_arguments.py",
+   "tests/test_deprecations.py",
+   "tests/test_options.py"
+  ]
+ },
+ {
+  "project": "click",
+  "commit": "7a0a3447f6ddd2c15438c5d098e289323f9f9556",
+  "time": 1784242206,
+  "request": "Mark clearly functions private status. Deprecated Python 2 utilities.",
+  "files": [
+   "src/click/__init__.py",
+   "src/click/_termui_impl.py",
+   "src/click/core.py",
+   "src/click/termui.py",
+   "src/click/types.py",
+   "src/click/utils.py"
+  ],
+  "tests": [
+   "tests/test_testing.py",
+   "tests/test_utils/test_KeepOpenFile.py",
+   "tests/test_utils/test_LazyFile.py",
+   "tests/test_utils/test_make_default_short_help.py"
+  ]
+ },
+ {
+  "project": "click",
+  "commit": "051bb0f30b545cf7426deef819811815297c2798",
+  "time": 1780487092,
+  "request": "Do not let the GC close a borrowed `stdout`\n\nComplete the \"I/O operation on closed file\" fix from an earlier change, and definitely addresses an earlier change.",
+  "files": [
+   "src/click/_termui_impl.py",
+   "src/click/utils.py"
+  ],
+  "tests": [
+   "tests/test_termui.py"
+  ]
+ },
+ {
+  "project": "cobra",
+  "commit": "746ef07158728502482cea9f880a6f4b21ef29a9",
+  "time": 1777063317,
+  "request": "fix: prevent completions from mutating os.Args via append side effect\n\nWhen getCompletions() checks for interspersed flags, it calls\nappend(finalArgs, \"--\") to temporarily add a \"--\" sentinel. However,\nfinalArgs is a sub-slice of the original args (ultimately derived from\nos.Args[1:] or SetArgs), and if the sub-slice has spare capacity in its\nbacking array, append writes \"--\" into the shared array, corrupting\nthe caller's data.\n\nThis is particularly visible when TraverseChildren is enabled: the\nTraverse method returns sub-slices that share the original backing\narray. A user's ValidArgsFunction inspecting os.Args would then see\n\"--\" where a real argument should be.\n\nCopy trimmedArgs at the top of getCompletions to prevent any future\nappend from accidentally mutating the caller's backing array.",
+  "files": [
+   "completions.go"
+  ],
+  "tests": [
+   "completions_test.go"
+  ]
+ },
+ {
+  "project": "cobra",
+  "commit": "6dec1ae26659a130bdb4c985768d1853b0e1bc06",
+  "time": 1748694964,
+  "request": "The default ShellCompDirective can be customized for a command and its subcommands",
+  "files": [
+   "completions.go"
+  ],
+  "tests": [
+   "completions_test.go"
+  ]
+ },
+ {
+  "project": "cobra",
+  "commit": "24ada7fe71e3a3a8741dd52e0a7fc3b97450535a",
+  "time": 1739642822,
+  "request": "Remove the default \"completion\" cmd if it is alone\n\nWhen a program has no sub-commands, its root command can accept\narguments.  If we add the default \"completion\" command to such programs\nthey will now have a sub-command and will no longer accept arguments.\n\nWhat we do instead for this special case, is only add the \"completion\"\ncommand if it is being called, or if it is being completed itself.\n\nWe want to have the \"completion\" command for such programs because it\nwill allow the completion of flags and of arguments (if provided\nby the program).",
+  "files": [
+   "command.go",
+   "completions.go"
+  ],
+  "tests": [
+   "completions_test.go"
+  ]
+ },
+ {
+  "project": "cobra",
+  "commit": "8cb30f9ca53a004a6fe88c5cfcc79ac7b24fc638",
+  "time": 1739117167,
+  "request": "feat: add CompletionWithDesc helper\n\nThe code has also been refactored to use a type alias for completion and a completion helper\n\nUsing a type alias is a non-breaking change and it makes the code more readable and easier to understand.",
+  "files": [
+   "active_help.go",
+   "command.go",
+   "completions.go"
+  ],
+  "tests": [
+   "completions_test.go"
+  ]
+ },
+ {
+  "project": "cobra",
+  "commit": "611e16c322e3b0413a9ba4e489fcd98ef904e406",
+  "time": 1737989023,
+  "request": "Allow linker to perform deadcode elimination for program using Cobra\n\n* Restructure code to let linker perform deadcode elimination step\n\nCobra, in its default configuration, will execute a template to generate\nhelp, usage and version outputs. Text/template execution calls MethodByName\nand MethodByName disables dead code elimination in the Go linker, therefore\nall programs that make use of cobra will be linked with dead code\nelimination disabled, even if they end up replacing the default usage, help\nand version formatters with a custom function and no actual text/template\nevaluations are ever made at runtime.\n\nDead code elimination in the linker helps reduce disk space and memory\nutilization of programs. For example, for the simple example program used by\nTestDeadcodeElimination 40% of the final executable size is dead code. For a\nmore realistic example, 12% of the size of Delve's executable is deadcode.\n\nThis PR changes Cobra so that, in its default configuration, it does not\nautomatically inhibit deadcode elimination by:\n\n1. changing Cobra's default behavior to emit output for usage and help using\n   simple Go functions instead of template execution\n2. quarantining all calls to template execution into SetUsageTemplate,\n   SetHelpTemplate and SetVersionTemplate so that the linker can statically\n   determine if they are reachable",
+  "files": [
+   "cobra.go",
+   "command.go",
+   "completions.go"
+  ],
+  "tests": [
+   "cobra_test.go",
+   "command_test.go"
+  ]
+ },
+ {
+  "project": "cobra",
+  "commit": "0745e5576205cd05fada5bb2e01500d97e1a04be",
+  "time": 1735425703,
+  "request": "completion: improve detection for flags that accept multiple values\n\nThe completion code attempts to detect whether a flag can be specified\nmore than once, and therefore should provide completion even if already\nset.\n\nCurrently, this code depends on conventions used in the pflag package,\nwhich uses an \"Array\" or \"Slice\" suffix or for some types a \"stringTo\"\nprefix.\n\nCobra allows custom value types to be used, which may not use the same\nconvention for naming, and therefore currently aren't detected to allow\nmultiple values.\n\nThe pflag module defines a [SliceValue] interface, which is implemented\nby the Slice and Array value types it provides (unfortunately, it's not\ncurrently implemented by the \"stringTo\" values).\n\nThis patch adds a reduced interface based on the [SliceValue] interface\nmentioned above to allow detecting Value-types that accept multiple values.\nCustom types can implement this interface to make completion work for\nthose values.\n\nI deliberately used a reduced interface to keep the requirements for this\ndetection as low as possible, without enforcing the other methods defined\nin the interface (Append, Replace) which may not apply to all custom types.\n\nFuture improvements can likely still be made, considering either implementing\nthe SliceValue interface for the \"stringTo\" values or defining a separate\n\"MapValue\" interface for those types.\n\nPossibly providing the reduced interface as part of the pflag module and\nto export it.\n\n[SliceValue]: an earlier change",
+  "files": [
+   "completions.go"
+  ],
+  "tests": [
+   "completions_test.go"
+  ]
+ },
+ {
+  "project": "cobra",
+  "commit": "5bef9d8d87ad1a1c73e74361bad9e38b3469a58e",
+  "time": 1728749307,
+  "request": "Fix --version help and output for plugins\n\n* Fix --version help with CommandDisplayNameAnnotation\n\nWhen setting Command.Version, a --version option is added. The help\nmessage for the --version command did not consider the command display\nname:\n\n    Flags:\n      -h, --help      help for kubectl plugin\n      -v, --version   version for kubectl-plugin\n\nWith this change the help test is consistent with other flags:\n\n    Flags:\n      -h, --help      help for kubectl plugin\n      -v, --version   version for kubectl plugin\n\n* Make command DisplayName() public\n\nThis allows using the display name in templates or other code that want\nto use the same value.\n\n* Use display name in version template\n\nThe version template used `{{.Name}}` but for plugins you want to use\n`{{.DisplayName}}` to be consistent with other help output.\n\nWith this change will show:\n\n    $ kubectl plugin --version\n    kubectl plugin version 1.0.0",
+  "files": [
+   "command.go"
+  ],
+  "tests": [
+   "command_test.go"
+  ]
+ },
+ {
+  "project": "cobra",
+  "commit": "e63925d3216142ba2c8d7641d729c6c15f4433e7",
+  "time": 1702839059,
+  "request": "Add env variable to suppress completion descriptions on create\n\nCOBRA_COMPLETION_DESCRIPTIONS=0\nor\n<PROGRAM>_COMPLETION_DESCRIPTIONS=0\ncan now be used to disable shell completion descriptions.",
+  "files": [
+   "active_help.go",
+   "completions.go"
+  ],
+  "tests": [
+   "completions_test.go"
+  ]
+ },
+ {
+  "project": "cobra",
+  "commit": "4cafa37bc4bb85633b4245aa118280fe5a9edcd5",
+  "time": 1697934972,
+  "request": "Allow running persistent run hooks of all parents\n\nCurrently, only one of the persistent pre-runs and post-runs is executed.\nIt is always the first one found in the parents chain, starting at this command.\nExpected behavior is to execute all parents' persistent pre-runs and post-runs.\n\nDependent projects implemented various workarounds for this:\n- manually building persistent hook chains (in every hook).\n- applying some kind of monkey-patching on top of Cobra.\n\nThis change eliminates the necessity for such workarounds\nby allowing to set a global variable EnableTraverseRunHooks.\n\nTickets:\n- an earlier change\n- an earlier change",
+  "files": [
+   "cobra.go",
+   "command.go"
+  ],
+  "tests": [
+   "command_test.go"
+  ]
+ },
+ {
+  "project": "clap",
+  "commit": "78d70f3c68b9f99dcdd1b28b846a8e824ea7d497",
+  "time": 1789260760,
+  "request": "feat(derive): Defer enum subcommand initialization\n\nAdd an explicit boolean defer attribute on Parser and Subcommand enums.\nKeep variant metadata eager while delaying argument augmentation until\nits subcommand is built. Default to eager in v4 and deferred under\nunstable-v5, with an explicit opt-out.\n\nDocument the enum-only scope, including delayed Args metadata and the\nindependent settings of flattened and nested enums. Reject unsupported\nattribute locations and preserve raw defer(callback) syntax.\n\nPart of an earlier change",
+  "files": [
+   "clap_derive/src/attr.rs",
+   "clap_derive/src/derives/subcommand.rs",
+   "clap_derive/src/item.rs",
+   "src/_derive/mod.rs"
+  ],
+  "tests": [
+   "tests/derive/defer.rs"
+  ]
+ },
+ {
+  "project": "clap",
+  "commit": "1ca55413c8e79c3b437054c0d9dc7e4691bd3e71",
+  "time": 1785515033,
+  "request": "fix(help): Bracket values past the minimum\n\nAn option declared with a value-count range, like `num_args(1..=2)` with\ntwo value names, rendered as\n\n    --example <FOO> <BAR>\n\nwhile the parser accepts `--example FOO`, so the help contradicted what\nthe parser would take. Render the value names past the minimum as\noptional instead\n\n    --example <FOO> [BAR]\n\nAn option whose value is optional as a whole is bracketed by\n`stylize_arg_suffix`, so its names stay unbracketed to avoid `[[name]]`.",
+  "files": [
+   "clap_builder/src/builder/arg.rs"
+  ],
+  "tests": [
+   "tests/builder/help.rs"
+  ]
+ },
+ {
+  "project": "clap",
+  "commit": "144e5cb46d946f97e51b7122eadd3134ee127bef",
+  "time": 1771279234,
+  "request": "fix(parser): Allow --help to propagate up through subcommands with ignore_erros",
+  "files": [
+   "clap_builder/src/parser/parser.rs"
+  ],
+  "tests": [
+   "tests/builder/ignore_errors.rs"
+  ]
+ },
+ {
+  "project": "clap",
+  "commit": "3604b13117cbb652c10bb44b228b300d543dcc80",
+  "time": 1769489764,
+  "request": "fix(parser): Honor positional value_terminator\n\nThe value terminator should be able to consume --\neven when it is the first argument, instead of forcing\ntrailing values.",
+  "files": [
+   "clap_builder/src/parser/parser.rs"
+  ],
+  "tests": [
+   "tests/builder/multiple_values.rs"
+  ]
+ },
+ {
+  "project": "clap",
+  "commit": "a062eaf7f5c7b4a510ebc02f991efc1ea0f4e754",
+  "time": 1767275669,
+  "request": "fix: Default vals on new line if possible values",
+  "files": [
+   "clap_builder/src/output/help_template.rs"
+  ],
+  "tests": [
+   "tests/builder/help.rs"
+  ]
+ },
+ {
+  "project": "clap",
+  "commit": "c2ced1aed1f30d468dfaa6ddbd53403fc667450b",
+  "time": 1763555563,
+  "request": "feat: Add default_values_if and default_values_ifs to match default_values",
+  "files": [
+   "clap_builder/src/builder/arg.rs",
+   "clap_builder/src/parser/parser.rs"
+  ],
+  "tests": [
+   "tests/builder/default_vals.rs"
+  ]
+ },
+ {
+  "project": "clap",
+  "commit": "c758212a472e1181bd49402e74c2069aba0a225e",
+  "time": 1748241180,
+  "request": "feat(help): Merge lists of short and long aliases",
+  "files": [
+   "clap_builder/src/output/help_template.rs"
+  ],
+  "tests": [
+   "tests/builder/arg_aliases_short.rs"
+  ]
+ },
+ {
+  "project": "clap",
+  "commit": "da2cc8d04401cbe8383b624b3535f5fe28e07f94",
+  "time": 1746886456,
+  "request": "feat(help): Prefix argument short aliases in output with `-`",
+  "files": [
+   "clap_builder/src/output/help_template.rs"
+  ],
+  "tests": [
+   "tests/builder/arg_aliases_short.rs"
+  ]
+ },
+ {
+  "project": "clap",
+  "commit": "21b0a302b60aaf9da0d05e2e48963928f1333414",
+  "time": 1743034934,
+  "request": "fix(help): Don't add \\n when a flat subcommand has no args",
+  "files": [
+   "clap_builder/src/output/help_template.rs"
+  ],
+  "tests": [
+   "tests/builder/help.rs"
+  ]
+ }
+]

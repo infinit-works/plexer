@@ -97,7 +97,7 @@ node bench/live.js --report
 
 Sessions cost money or plan usage, so nothing starts them by itself. It needs Linux and root, because every session gets its own file system.
 
-**Tasks.** Nine commits each from zod, click, cobra and clap, which Plexer was not tuned on. A script takes the newest ones whose tests fail before the commit and pass after it, twice. Five of the nine change several files, or as many as a project has. The prompt is the whole commit message without links, issue numbers and signatures. The list is in [live/tasks.json](live/tasks.json) and was committed before the first session that counts.
+**Tasks.** Nine commits each from zod, click, cobra and clap, which Plexer was not tuned on. A script takes the newest ones whose tests fail before the commit and pass after it, twice. Five of the nine change several files, or as many as a project has. The prompt is the whole commit message without links, issue numbers and signatures. The list is in [live/tasks.json](live/tasks.json) and was committed before the first session that counts. Two parts of the projects' tests are left out: cobra's `TestFailGen`, which fails for root, and clap's `unicode` feature, whose packages are not downloaded here.
 
 **Setups.** Each tool is installed as its own instructions say, with the index built beforehand:
 
