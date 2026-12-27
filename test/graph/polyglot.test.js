@@ -349,7 +349,7 @@ describe("Polyglot CHA, TS/Go/Python/Svelte/Astro/Vue Extraction, Grep Escapes, 
         assert.equal(disabledHook.status, 0);
         assert.deepEqual(JSON.parse(disabledHook.stdout), { decision: "allow" });
 
-        const cliStillWorks = spawnSync(process.execPath, [CLI_PATH, "ask", "handleGatewayRequest", repo, "--no-refresh"], {
+        const cliStillWorks = spawnSync(process.execPath, [CLI_PATH, "explore", "handleGatewayRequest", repo, "--no-refresh"], {
             encoding: "utf8",
             env: { ...process.env, PLEXER_DISABLE_HOOKS: "1", PLEXER_NO_DAEMON: "1" },
         });

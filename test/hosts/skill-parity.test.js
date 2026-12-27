@@ -89,7 +89,7 @@ describe("skill, rule, MCP & guardrail parity", () => {
 
         const runHelp = (...args) => execFileSync(process.execPath, [CLI_BIN, ...args, "--help"], { encoding: "utf8" });
         const rootHelp = runHelp();
-        for (const sub of ["read", "ask", "callers", "callees", "impact", "blast", "skeleton", "grep", "map", "health"]) {
+        for (const sub of ["read", "explore", "callers", "callees", "impact", "blast", "grep", "map", "health"]) {
             assert.ok(rootHelp.includes(sub), `CLI --help must expose ${sub}`);
         }
         const grepHelp = runHelp("grep");

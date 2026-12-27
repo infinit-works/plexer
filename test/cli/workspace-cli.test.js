@@ -11,7 +11,7 @@ const { makeTempDir, cleanup } = createTempTracker("plexer-ws-cli-");
 after(cleanup);
 
 describe("Multi-repo Workspace CLI Federation (`plexer/workspace.json` + `.code-workspace`)", () => {
-    it("runs build, check, ask, callers, grep, and map across child git repos via CLI", async () => {
+    it("runs build, check, explore, callers, grep, and map across child git repos via CLI", async () => {
         const wsRoot = makeTempDir();
         writeFileSync(
             join(wsRoot, "project.code-workspace"),
@@ -59,17 +59,15 @@ describe("Multi-repo Workspace CLI Federation (`plexer/workspace.json` + `.code-
         assert.equal(checkJson.ok, true);
         assert.equal(checkJson.missing.length, 0);
 
-        // 3. ask fuses across both repos cleanly & honors --in <child>
-        const askBoth = runCli(wsRoot, ["ask", "verifyBearerJwt settleMonthlyInvoice"]);
-        assert.equal(askBoth.status, 0, askBoth.stderr);
-        assert.match(askBoth.stdout, /auth-svc\//);
-        assert.match(askBoth.stdout, /billing-svc\//);
-
-        const askScoped = runCli(wsRoot, ["ask", "settleMonthlyInvoice", "--in", "billing-svc", "--json"]);
-        assert.equal(askScoped.status, 0, askScoped.stderr);
-        const askJson = JSON.parse(askScoped.stdout);
-        assert.ok(askJson.hits.length >= 1);
-        assert.ok(askJson.hits.every((h) => h.pointer.startsWith("billing-svc/")));
+        // 3. explore looks in every repository, or only in the one named with --in
+        const both = runCli(wsRoot, ["explore", "verifyBearerJwt settleMonthlyInvoice"]);
+        assert.equal(both.status, 0, both.stderr);
+        assert.match(both.stdout, /auth-svc\//);
+        assert.match(both.stdout, /Also matches in: billing-svc\. Look there with --in/);
+        const scoped = runCli(wsRoot, ["explore", "settleMonthlyInvoice", "--in", "billing-svc"]);
+        assert.equal(scoped.status, 0, scoped.stderr);
+        assert.match(scoped.stdout, /^## billing-svc\/[\s\S]*Math\.max/);
+        assert.doesNotMatch(scoped.stdout, /auth-svc/);
 
         // explore answers from the repository that matches and never leaves an answer to another one unsaid
         const explored = runCli(wsRoot, ["explore", "how is a bearer jwt token verified"]);
@@ -80,11 +78,6 @@ describe("Multi-repo Workspace CLI Federation (`plexer/workspace.json` + `.code-
         assert.equal(overMcp.isError, false, overMcp.text);
         assert.match(overMcp.text, /^## auth-svc\/[\s\S]*verifyBearerJwt/);
         assert.equal((await callTool(wsRoot, "plexer_explore", { query: "zzqx wvvk" })).isError, false, "finding nothing is an answer");
-
-        // a question that matches weakly still gets the closest places, without their source
-        const weak = JSON.parse(runCli(wsRoot, ["ask", "send the settle letters for the marathon runners to the post office in the village", "--json"]).stdout);
-        assert.equal(weak.confidenceTier, "exploratory");
-        assert.ok(weak.hits.length > 0 && weak.hits.every((h) => !h.code), JSON.stringify(weak.hits));
 
         // 4. callers finds workspace callers & exits 1 on unknown symbol
         const callersOk = runCli(wsRoot, ["callers", "verifyBearerJwt"]);

@@ -385,7 +385,7 @@ export async function executeBatchAction(ctx, payloadArgs, opts = {}, isInternal
     const capAt8800 = Boolean(ctx.io.antigravityPipeCap) || Boolean(isInternalBatch);
     const maxLines = parseNonNegIntOption(opts.maxLines, "--max-lines", ctx, 1);
     let stdinText = ctx.io.stdinText ?? "";
-    const hasFlagOps = ["read", "view", "grep", "skeleton", "callers", "ask", "blast", "files"].some((k) => opts[k]?.length);
+    const hasFlagOps = ["read", "view", "grep", "callers", "blast", "files"].some((k) => opts[k]?.length);
     if ((opts.stdin || (!payloadArgs?.length && !hasFlagOps && !process.stdin.isTTY)) && !stdinText) {
         try { stdinText = readFileSync(0, "utf8"); } catch { stdinText = ""; }
     }

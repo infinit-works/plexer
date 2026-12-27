@@ -10,7 +10,7 @@ import { extractFile } from '../../src/graph/extract.js';
 import { warmGrammars } from '../../src/graph/grammars.js';
 import { languageOf } from '../../src/graph/languages.js';
 import { formatBlastRadius } from '../../src/hooks/format.js';
-import { ask } from '../../src/ask/ask.js';
+import { explore } from '../../src/graph/explore.js';
 import { resolveBudgetTier } from '../../src/hooks/prompt/budget.js';
 import { handleAgyPreInvocation } from '../../src/hooks/engine/agy-prompt.js';
 import { handleSessionStartHook } from '../../src/hooks/engine/prompt.js';
@@ -81,28 +81,6 @@ describe('Track A Regressions & Large-Repo Fixes', () => {
         assert.equal(methodNode.owner, 'SocketUser.reset');
         assert.equal(methodNode.kind, 'method');
 
-    });
-
-    it('emits contiguous verbatim slices on editEnvelope without mid-body omitted gaps', async () => {
-        await warmGrammars([languageOf('a.ts')]);
-        const tmp = mkdtempSync(join(tmpdir(), 'plexer-edit-slice-'));
-        try {
-            mkdirSync(join(tmp, 'src'), { recursive: true });
-            const lines = ['export function longMigrate(input: string) {'];
-            for (let i = 1; i <= 75; i++) {
-                lines.push(i === 58 ? '    const targetEncryptionKey = input.trim();' : `    const step_${i} = ${i};`);
-            }
-            lines.push('    return targetEncryptionKey;', '}');
-            writeFileSync(join(tmp, 'src', 'migrate.ts'), lines.join('\n') + '\n');
-            await buildGraph(tmp);
-
-            const res = ask(tmp, 'Update longMigrate targetEncryptionKey trimming', { source: true, editEnvelope: true });
-            assert.ok(res.hits.length > 0 && res.hits[0].code);
-            assert.equal(res.hits[0].code.includes('omitted)'), false, 'editEnvelope must not emit gapped omitted markers');
-            assert.ok(res.hits[0].code.includes('targetEncryptionKey'));
-        } finally {
-            rmSync(tmp, { recursive: true, force: true });
-        }
     });
 
     it('resolves compact, default, and high capability-tier budgets', () => {
@@ -181,7 +159,7 @@ describe('Track A Regressions & Large-Repo Fixes', () => {
             writeFileSync(join(tmp, 'src', 'a.js'), 'export function parseInvoice(text) { return text.trim(); }\n');
             writeFileSync(join(tmp, 'src', 'b.js'), "import { parseInvoice as read } from './a.js';\n\nexport function nightly(text) { return read(text); }\n");
             await buildGraph(tmp);
-            assert.ok(ask(tmp, 'parse invoice').hits.some((h) => h.id === 'src/b.js#nightly'), 'ask must also list the caller of a matching function');
+            assert.ok(/^src\/b\.js:L3-L3 {2}nightly/m.test(explore(tmp, 'how is an invoice parsed').text), 'explore must also list the caller of a matching function');
         } finally {
             rmSync(tmp, { recursive: true, force: true });
         }

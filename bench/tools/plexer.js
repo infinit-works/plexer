@@ -46,7 +46,6 @@ function promptHook(root, prompt) {
 /** SKILL.md tells agents to start with `explore`. */
 export const searches = {
     "explore": (root, question) => search(run, root, ["explore", question]),
-    "ask": (root, question) => search(run, root, ["ask", question]),
     "prompt hook": promptHook,
 };
 export const defaultSearch = "explore";

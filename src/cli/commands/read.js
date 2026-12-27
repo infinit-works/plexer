@@ -1,5 +1,5 @@
 /**
- * Unified `read` / `view`, `skeleton`, and `ask` CLI command handlers (`src/cli/commands/read.js`).
+ * `read` and `view` CLI command handlers (`src/cli/commands/read.js`).
  */
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { isAbsolute, relative, resolve } from "node:path";
@@ -48,116 +48,6 @@ async function extractOnDiskSkeleton(ctx, rootDir, rawFile) {
     } catch { return null; }
 }
 
-let cachedAskMod = null;
-const loadAskMod = async () => (cachedAskMod ??= await import("../../ask/ask.js"));
-
-function splitAskQueries(rawList) {
-    return rawList.flatMap((q) => {
-        const str = String(q).trim();
-        if (!str.includes(";")) return [str];
-        const parts = str.split(";").map((s) => s.trim()).filter(Boolean);
-        return parts.length >= 2 && parts.every((p) => p.split(/\s+/).length >= 2) ? parts : [str];
-    });
-}
-
-export async function executeAskAction(ctx, queriesArg, opts) {
-    const { rawList, dirArg } = ctx.splitTrailingDir(queriesArg, { requirePlexerDir: false });
-    const queries = splitAskQueries(rawList);
-    const dir = ctx.queryRoot(dirArg), askGlobalDir = ctx.getGlobalDir();
-    await ctx.refreshBefore(dir, opts, { bounded: true });
-    const limitOpt = parseNonNegIntOption(opts.limit, "--limit", ctx, 1);
-    const useSource = opts.full ? true : opts.source !== false;
-    const inOpt = Array.isArray(opts.in) && opts.in.length === 1 ? opts.in[0] : opts.in;
-
-    if ((await import("../../context/workspace-path.js")).readWorkspaceMeta(dir, askGlobalDir)) {
-        const { runWorkspaceAsk } = await import("../../workspace/workspace-cli.js");
-        const sessionId = ctx.getSessionId();
-        const { readEngineSession, saveAgyContext } = await loadSessionStoreHelpers(dir);
-        const agyState = !opts.full && sessionId && !opts.json ? readEngineSession(sessionId, { sessionCache: ctx.io.sessionCache }) : null;
-        if (opts.json && queries.length > 1) {
-            const { federateAsk } = await import("../../workspace/workspace.js");
-            const out = [];
-            try {
-                for (const query of queries) {
-                    out.push(federateAsk(dir, askGlobalDir, query, {
-                        limit: limitOpt, source: useSource, full: opts.full, in: inOpt,
-                    }));
-                }
-            } catch (err) {
-                const msg = err instanceof Error ? err.message : String(err);
-                ctx.outLine(JSON.stringify({ error: msg }, null, 2));
-                ctx.exit(1);
-                return;
-            }
-            ctx.outLine(JSON.stringify(out, null, 2));
-            return;
-        }
-        await ctx.runExternal(() => {
-            for (const query of queries) {
-                runWorkspaceAsk(dir, askGlobalDir, query, {
-                    limit: limitOpt, source: useSource, full: opts.full, in: inOpt, json: opts.json, seenSpans: agyState?.seenSpans ?? null,
-                });
-            }
-        });
-        if (agyState && sessionId) saveAgyContext(sessionId, agyState, { sessionCache: ctx.io.sessionCache });
-        return;
-    }
-
-    const askMod = await loadAskMod();
-    const perQueryLimit = limitOpt ?? (queries.length > 1 ? 3 : undefined);
-    const seenPointers = queries.length > 1 ? new Set() : undefined;
-    const results = [];
-    try {
-        for (const q of queries) {
-            results.push(askMod.ask(dir, q, {
-                limit: perQueryLimit, source: useSource, full: opts.full, in: inOpt,
-                seenPointers, maxHitsToInline: queries.length > 1 ? 1 : undefined,
-                maxSourceBytes: queries.length > 1 ? (opts.full ? 2800 : Math.max(950, Math.min(2100, Math.floor(7200 / queries.length)))) : undefined,
-                contextDir: askGlobalDir,
-            }));
-        }
-    } catch (err) { ctx.errLine(`✗ ${err instanceof Error ? err.message : String(err)}`); ctx.exit(1); return; }
-
-    if (opts.json) return ctx.outLine(JSON.stringify(results.length === 1 ? results[0] : results, null, 2));
-    const sessionId = ctx.getSessionId();
-    let renderResults = results, commitSeen;
-    if (sessionId) {
-        const [{ readEngineSession, saveAgyContext }, { applySeenSpansFilter, recordRetrievalSpans }] = await Promise.all([loadSessionStoreHelpers(dir), import("../../util/spans.js")]);
-        const agyState = readEngineSession(sessionId, { sessionCache: ctx.io.sessionCache });
-        const hadSeenSpans = Boolean(agyState.seenSpans && typeof agyState.seenSpans === "object");
-        const seen = hadSeenSpans ? agyState.seenSpans : {};
-        // Deduplicate within a query list without committing excerpts the budget may drop.
-        const pending = queries.length > 1 && !opts.full ? { ...seen } : seen;
-        let spansChanged = !hadSeenSpans;
-        renderResults = results.map((r) => {
-            const { ask: filtered } = !opts.full ? applySeenSpansFilter(r, pending) : { ask: r };
-            if (recordRetrievalSpans(pending, r)) spansChanged = true;
-            return filtered;
-        });
-        if (spansChanged) commitSeen = (kept) => {
-            if (kept < results.length) {
-                for (let i = 0; i < kept; i++) recordRetrievalSpans(seen, results[i]);
-                agyState.seenSpans = seen;
-            } else agyState.seenSpans = pending;
-            saveAgyContext(sessionId, agyState, { sessionCache: ctx.io.sessionCache });
-        };
-    }
-    const rendered = renderResults.map((r) => askMod.formatAsk(r).trimEnd());
-    let kept = rendered.length;
-    if (queries.length > 1 && !opts.full) {
-        let bytes = rendered.reduce((sum, text) => sum + Buffer.byteLength(text) + 2, -2);
-        while (kept > 1 && bytes > 7800) {
-            const i = --kept;
-            bytes -= Buffer.byteLength(rendered[i]);
-            for (const h of renderResults[i].hits ?? []) delete h.code;
-            rendered[i] = askMod.formatAsk(renderResults[i]).trimEnd();
-            bytes += Buffer.byteLength(rendered[i]);
-        }
-    }
-    commitSeen?.(kept);
-    ctx.writeOut(`${rendered.join("\n\n")}\n`);
-}
-
 function formatBatchedSkeletons(rawResults, formatSkeleton) {
     const results = rawResults.flatMap((r) =>
         Array.isArray(r.files) && r.files.length > 1
@@ -184,13 +74,13 @@ function formatBatchedSkeletons(rawResults, formatSkeleton) {
             blocks[i] = null; dropped++;
         }
         const kept = blocks.filter(Boolean);
-        if (dropped > 0) kept.push(`… (+${dropped} more files — narrow directory or run \`plexer skeleton <file>\`)`);
+        if (dropped > 0) kept.push(`… (+${dropped} more files — narrow directory or run \`plexer read --skeleton <file>\`)`);
         return `${kept.join("\n\n")}\n`;
     }
     return `${blocks.join("\n\n")}\n`;
 }
 
-export async function executeSkeletonAction(ctx, filesArg, opts) {
+async function printSkeletons(ctx, filesArg, opts) {
     const { rawList, dirArg } = ctx.splitTrailingDir(filesArg);
     const files = rawList.flatMap((f) => String(f).split(",").map((x) => x.trim()).filter(Boolean));
     const dir = ctx.queryRoot(dirArg), globalDir = ctx.getGlobalDir();
@@ -198,7 +88,7 @@ export async function executeSkeletonAction(ctx, filesArg, opts) {
     const limit = parseNonNegIntOption(opts.limit, "--limit", ctx, 1);
     await ctx.refreshBefore(dir, opts, { bounded: true, targetPaths: mappedFiles });
     const [{ skeleton, formatSkeleton }, { readWorkspaceMeta }] = await Promise.all([import("../../ask/skeleton.js"), import("../../context/workspace-path.js")]);
-    const skelOpts = { allMatches: Boolean(opts.allMatches), contextDir: globalDir };
+    const skelOpts = { contextDir: globalDir };
     const isWs = Boolean(readWorkspaceMeta(dir, globalDir));
     const federateSkeleton = isWs ? (await import("../../workspace/workspace.js")).federateSkeleton : null;
     const runOne = isWs ? (f) => federateSkeleton(dir, globalDir, f, skelOpts) : (f) => skeleton(dir, f, skelOpts);
@@ -213,7 +103,7 @@ export async function executeSkeletonAction(ctx, filesArg, opts) {
         results.push(cap(res));
     }
     if (opts.json) ctx.outLine(JSON.stringify(files.length === 1 ? results[0] : results, null, 2));
-    else if (files.length === 1 && !(Array.isArray(results[0].files) && results[0].files.length > 1 && !opts.allMatches)) ctx.writeOut(formatSkeleton(results[0]));
+    else if (files.length === 1 && !(Array.isArray(results[0].files) && results[0].files.length > 1)) ctx.writeOut(formatSkeleton(results[0]));
     else ctx.writeOut(formatBatchedSkeletons(results, formatSkeleton));
     if (results.every((r) => !r.entries?.length && (r.note || r.error))) ctx.exit(1);
 }
@@ -327,7 +217,7 @@ export async function executeReadOrViewAction(ctx, spansArg, opts, isViewAlias =
     }
     if (opts.skeleton) {
         const files = (Array.isArray(spansArg) ? spansArg : [spansArg]).flatMap((s) => String(s).split(",")).map((s) => parseSpanSpec(s)?.file || s.trim()).filter(Boolean);
-        return executeSkeletonAction(ctx, files, opts);
+        return printSkeletons(ctx, files, opts);
     }
     const limit = parseNonNegIntOption(opts.limit, "--limit", ctx, 1);
     const maxBytes = parseNonNegIntOption(opts.maxBytes, "--max-bytes", ctx, 128) ?? (ctx.io.batchMaxBytes || undefined);

@@ -46,9 +46,9 @@ const REFRESH_COOLDOWN_WINDOW_MS = 3000;
 const REFRESH_COOLDOWN_RESET_MS = 5000;
 const REFRESH_DEBOUNCE_MAX_MS = 4000;
 const EXEC_SPILL_RE = /plexer-exec-logs-|full output saved to/i;
-const READ_ONLY_CLI_SUBS = new Set(['read', 'view', 'explore', 'ask', 'callers', 'callees', 'impact', 'skeleton', 'grep', 'map', 'tree', 'ls', 'files', 'overview', 'outline', 'symbols', 'trace', 'blast', 'diff', 'pack', 'diag', 'dossier', '_batch', 'batch', 'status', 'check', 'health']);
+const READ_ONLY_CLI_SUBS = new Set(['read', 'view', 'explore', 'callers', 'callees', 'impact', 'grep', 'map', 'tree', 'ls', 'files', 'overview', 'blast', 'diff', 'diag', '_batch', 'batch', 'status', 'check', 'health']);
 const SPAN_WRITING_CLI_SUBS = new Set(['read', 'view', 'callers', 'callees', 'impact', 'grep', '_batch', 'batch']);
-const BATCH_VALUE_FLAGS = new Set(['--session', '--dir', '--max-bytes', '--max-lines', '--read', '--view', '--grep', '--skeleton', '--callers', '--ask', '--blast', '--files']);
+const BATCH_VALUE_FLAGS = new Set(['--session', '--dir', '--max-bytes', '--max-lines', '--read', '--view', '--grep', '--callers', '--blast', '--files']);
 const GLOBAL_VALUE_FLAGS = new Set(['--session', '--dir']);
 const BATCH_BOOL_FLAGS = new Set(['--no-refresh', '--refresh', '--json', '--stdin', '--no-daemon', '--daemon', '--full']);
 

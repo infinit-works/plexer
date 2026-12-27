@@ -19,9 +19,7 @@ const EXPECTED_CODE_MODE_TOOLS = [
 
 const EXPECTED_LEGACY_TOOLS = [
     "plexer_explore",
-    "plexer_find_code",
     "plexer_read",
-    "plexer_file_api",
     "plexer_check_freshness",
     "plexer_trace_calls",
     "plexer_find_all",
@@ -211,7 +209,7 @@ describe("MCP Stdio Server (`bin/plexer.js mcp`)", () => {
                 arguments: {
                     ops: [
                         { op: "explore", query: "calculateLedgerBalance" },
-                        { op: "ask", query: "calculateLedgerBalance" },
+                        { op: "explore", query: "calculateLedgerBalance" },
                         { op: "callers", symbol: "calculateLedgerBalance" },
                     ],
                 },
@@ -248,7 +246,7 @@ describe("MCP Stdio Server (`bin/plexer.js mcp`)", () => {
 
             // 3. Root-validated workspace works from cwd=/tmp WITHOUT passing explicit dir
             const findRes = await client.request("tools/call", {
-                name: "plexer_find_code",
+                name: "plexer_explore",
                 arguments: { query: "calculateLedgerBalance" },
             });
             assert.equal(findRes.isError, false, findRes.content[0].text);
@@ -261,7 +259,7 @@ describe("MCP Stdio Server (`bin/plexer.js mcp`)", () => {
 
             // 4. Reject filesystem root "/" traversal when not authorized
             const rootReject = await client.request("tools/call", {
-                name: "plexer_find_code",
+                name: "plexer_explore",
                 arguments: { query: "anything", dir: "/" },
             });
             assert.equal(rootReject.isError, true, 'dir="/" traversal must be rejected with isError: true');
@@ -274,7 +272,7 @@ describe("MCP Stdio Server (`bin/plexer.js mcp`)", () => {
             });
             assert.equal(unauthReject.isError, true, "unauthorized unindexed outside directory must be rejected");
 
-            // 6. Per-connection seenSpans dedup across plexer_find_code -> plexer_read
+            // 6. Per-connection seenSpans dedup across plexer_explore -> plexer_read
             const readDedup = await client.request("tools/call", {
                 name: "plexer_read",
                 arguments: { spans: "src/ledger.ts:L1-L3" },
@@ -289,10 +287,10 @@ describe("MCP Stdio Server (`bin/plexer.js mcp`)", () => {
             assert.equal(readFull.isError, false);
             assert.match(readFull.content[0].text, /calculateLedgerBalance/);
 
-            // 7. Remaining 7 tools over real stdio connection
+            // 7. The other tools over real stdio connection
             const fileApi = await client.request("tools/call", {
-                name: "plexer_file_api",
-                arguments: { file: "src/service.ts" },
+                name: "plexer_read",
+                arguments: { spans: "src/service.ts", skeleton: true },
             });
             assert.equal(fileApi.isError, false);
             assert.match(fileApi.content[0].text, /settleAccount/);

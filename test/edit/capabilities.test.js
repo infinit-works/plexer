@@ -5,8 +5,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { buildGraph } from "../../src/graph/build.js";
-import { formatTraceText, resolveTraceTargetNodes, traceExecutionFlow } from "../../src/graph/trace.js";
-import { compileTaskPack, formatTaskPack } from "../../src/graph/pack.js";
+import { explore } from "../../src/graph/explore.js";
 import { buildFoldedFileView } from "../../src/ask/fold.js";
 import { computeGuardedReadDelta, recordReadSnapshot } from "../../src/ask/read-delta.js";
 import { formatReadSpans } from "../../src/ask/read-spans.js";
@@ -37,7 +36,7 @@ import { parseCliArgv } from "../../src/cli/argv.js";
 import { recheckRuntimeArtifactDrift } from "../../src/blast/oracle/recheck.js";
 import { executePatchAction } from "../../src/cli/commands/edit.js";
 
-describe("capabilities: core trace, pack, read and workspace", () => {
+describe("capabilities: core read and workspace", () => {
 async function withTempDirAsync(fn) {
     const dir = mkdtempSync(join(tmpdir(), "plexer-peak-core-"));
     try {
@@ -85,7 +84,7 @@ function makeIndexedGraph(nodes, edges) {
 }
 
 describe("Phase 1 Peak Core Fixes", () => {
-    it("1. qualifiedName schema drift works across trace, blast, confidence, and fold without .qualified field", async () => {
+    it("1. qualifiedName schema drift works across explore, blast, confidence, and fold without .qualified field", async () => {
         await withTempDirAsync(async (dir) => {
             writeFiles(dir, {
                 "src/auth.js": [
@@ -110,13 +109,7 @@ describe("Phase 1 Peak Core Fixes", () => {
             // Strip any .qualified properties to simulate canonical SQLite-decoded nodes
             for (const n of graph.nodes) delete n.qualified;
 
-            const traceTargets = resolveTraceTargetNodes(graph, "AuthService.verify");
-            assert.ok(traceTargets.length >= 1, "trace must resolve Owner.method via qualifiedName(node)");
-            assert.equal(traceTargets[0].name, "verify");
-
-            const tr = traceExecutionFlow(graph, "AuthService.verify");
-            assert.equal(tr.ok, true);
-            assert.equal(tr.matches[0].target.name, "AuthService.verify");
+            assert.match(explore(dir, "AuthService.verify").text, /src\/auth\.js:L2-L5/);
 
             const tiers = buildConfidenceTiers({
                 impacted: [{ node: { owner: "AuthService", name: "verify", path: "src/auth.js" }, depth: 1, relation: "calls" }],
@@ -133,74 +126,6 @@ describe("Phase 1 Peak Core Fixes", () => {
             assert.ok(!folded.error, folded.error);
             assert.match(folded.text, /const ok = Boolean\(token\)/, "fold must expand focused Owner.method");
         });
-    });
-
-    it("2. trace.js: reuses _byId, does not stop prematurely on hop-1 entrypoint/sink, keeps tests separate, and bounds dense graphs", () => {
-        const nodes = [
-            { id: "src/cli/entry.js#main", path: "src/cli/entry.js", name: "main", kind: "function", exported: true },
-            { id: "src/api/handler.js#handleOrder", path: "src/api/handler.js", name: "handleOrder", kind: "function", exported: true },
-            { id: "src/domain/order.js#validate", path: "src/domain/order.js", name: "validate", kind: "function", exported: true },
-            { id: "src/domain/price.js#computeTotal", path: "src/domain/price.js", name: "computeTotal", kind: "function", exported: true },
-            { id: "src/store/cache.js#saveCache", path: "src/store/cache.js", name: "saveCache", kind: "function", exported: true },
-            { id: "src/db/driver.js#writeRow", path: "src/db/driver.js", name: "writeRow", kind: "function", exported: true },
-            { id: "src/io/fs.js#flushDisk", path: "src/io/fs.js", name: "flushDisk", kind: "function", exported: true },
-        ];
-        const edges = [
-            { source: "src/cli/entry.js#main", target: "src/api/handler.js#handleOrder", relation: "calls" },
-            { source: "src/api/handler.js#handleOrder", target: "src/domain/order.js#validate", relation: "calls" },
-            { source: "src/domain/order.js#validate", target: "src/domain/price.js#computeTotal", relation: "calls" },
-            { source: "src/domain/price.js#computeTotal", target: "src/store/cache.js#saveCache", relation: "calls" },
-            { source: "src/store/cache.js#saveCache", target: "src/db/driver.js#writeRow", relation: "calls" },
-            { source: "src/db/driver.js#writeRow", target: "src/io/fs.js#flushDisk", relation: "calls" },
-        ];
-        // Add 20 direct test callers to try to starve the production upstream chain
-        for (let i = 0; i < 20; i++) {
-            const tid = `test/price_${i}.test.js#testPrice${i}`;
-            nodes.push({ id: tid, path: `test/price_${i}.test.js`, name: `testPrice${i}`, kind: "function" });
-            edges.push({ source: tid, target: "src/domain/price.js#computeTotal", relation: "calls" });
-        }
-
-        const graph = makeIndexedGraph(nodes, edges);
-        // Verify _byId is reused (getter on _byId works without rebuilding from nodes)
-        let byIdGets = 0;
-        const origGet = graph._byId.get.bind(graph._byId);
-        graph._byId.get = (k) => { byIdGets++; return origGet(k); };
-
-        const tr = traceExecutionFlow(graph, "computeTotal", { direction: "both", depth: 6, maxPaths: 4 });
-        assert.equal(tr.ok, true);
-        assert.ok(byIdGets > 0, "trace should use graph._byId directly");
-
-        const up = tr.matches[0].upstream;
-        assert.ok(up.length >= 1, "must find upstream chain");
-        // Production chain must come first despite 20 direct test callers, and must reach main (3 hops) past handleOrder!
-        assert.equal(up[0].terminalRole, "entrypoint");
-        assert.equal(up[0].hops, 3, "must traverse past intermediate entrypoint handleOrder to main");
-        assert.equal(up[0].steps[0].name, "main");
-        assert.ok(up[0].milestones?.some((m) => m.name === "handleOrder"), "should record intermediate entrypoint milestone");
-
-        const down = tr.matches[0].downstream;
-        assert.ok(down.length >= 1, "must find downstream chain");
-        assert.equal(down[0].terminalRole, "sink");
-        assert.equal(down[0].hops, 3, "must traverse past intermediate sinks saveCache/writeRow to flushDisk");
-        assert.equal(down[0].steps[down[0].steps.length - 1].name, "flushDisk");
-        assert.ok(down[0].milestones?.some((m) => m.name === "saveCache"), "should record intermediate sink milestone");
-
-        // Dense cyclic graph bounded by visit cap and maxExpanded
-        const denseNodes = [];
-        const denseEdges = [];
-        for (let i = 0; i < 60; i++) {
-            denseNodes.push({ id: `src/m${i}.js#fn${i}`, path: `src/m${i}.js`, name: `fn${i}`, kind: "function" });
-        }
-        for (let i = 0; i < 60; i++) {
-            for (let j = 1; j <= 6; j++) {
-                denseEdges.push({ source: `src/m${i}.js#fn${i}`, target: `src/m${(i + j) % 60}.js#fn${(i + j) % 60}`, relation: "calls" });
-            }
-        }
-        const denseGraph = makeIndexedGraph(denseNodes, denseEdges);
-        const t0 = Date.now();
-        const denseRes = traceExecutionFlow(denseGraph, "fn0", { direction: "down", depth: 6, maxPaths: 8 });
-        assert.equal(denseRes.ok, true);
-        assert.ok(Date.now() - t0 < 2000, "dense cyclic trace must finish quickly within expansion budget");
     });
 
     it("3a. read-delta: exact diff-projected coverage prevents hiding unseen lines, deletes stale >128KB snaps, preserves ranges, and scales maxD", () => {
@@ -338,14 +263,10 @@ describe("Phase 1 Peak Core Fixes", () => {
 
             const graph = loadGraphCached(contextDirFor(dir));
 
-            // 4b. Pre-slice confidenceTiers in computeSymbolPostEditImpact and compileTaskPack
+            // 4b. Pre-slice confidenceTiers in computeSymbolPostEditImpact
             const impact = computeSymbolPostEditImpact(graph, dir, { file: "src/api.js", limit: 2 });
             assert.equal(impact.callers.length, 2, "displayed callers respect limit");
             assert.ok(impact.confidenceTiers.counts.likely >= 5, `confidenceTiers must count all callers before slice (got ${impact.confidenceTiers.counts.likely})`);
-
-            const pack = compileTaskPack(dir, "src/api.js:charge", { mode: "edit", maxCallers: 2 });
-            assert.equal(pack.callers.length, 2, "pack callers respect maxCallers");
-            assert.ok(pack.confidenceTiers.counts.likely >= 5, `pack confidenceTiers must count all callers before slice (got ${pack.confidenceTiers.counts.likely})`);
 
             // 4c. Breaking contract (arity break) lands in WILL BREAK via blastRadiusIn
             writeFileSync(join(dir, "src/api.js"), "export function charge(amount, currency) { return `${amount}${currency}`; }\n", "utf8");
@@ -376,49 +297,7 @@ describe("Phase 1 Peak Core Fixes", () => {
         });
     });
 
-    it("5. pack.js: respects explicit startLine..endLine, renders [truncated at Lx], ranks >2 symbol matches by exported+inDegree, and keeps monorepo git history", async () => {
-        await withTempDirAsync(async (root) => {
-            const sub = join(root, "packages/sub");
-            const longLines = Array.from({ length: 200 }, (_, i) => `export const v${i + 1} = ${i + 1};`);
-            writeFiles(sub, {
-                "src/long.js": `${longLines.join("\n")}\n`,
-                "src/canon.js": "export function targetFn() { return 1; }\n",
-                "src/u1.js": "import { targetFn } from './canon.js';\nexport const a = () => targetFn();\n",
-                "src/u2.js": "import { targetFn } from './canon.js';\nexport const b = () => targetFn();\n",
-                "src/p1.js": "function targetFn() { return 2; }\nexport const x1 = () => targetFn();\n",
-                "src/p2.js": "function targetFn() { return 3; }\nexport const x2 = () => targetFn();\n",
-                "src/p3.js": "function targetFn() { return 4; }\nexport const x3 = () => targetFn();\n",
-            });
-            // Git repo lives at monorepo root, NOT packages/sub
-            gitRun(root, ["init"]);
-            gitRun(root, ["add", "."]);
-            gitRun(root, ["commit", "-m", "monorepo initial commit"]);
-            await buildGraph(sub, { force: true });
-
-            // 5a. Explicit startLine..endLine (L1-L160 > MAX_WHOLE_FILE_LINES 80) is respected
-            const spanPack = compileTaskPack(sub, "src/long.js:L1-L160", { mode: "edit", budgetBytes: 20_000 });
-            assert.equal(spanPack.targets[0].startLine, 1);
-            assert.equal(spanPack.targets[0].endLine, 160);
-            assert.equal(spanPack.targets[0].truncated, false);
-            assert.match(spanPack.targets[0].code, /160: export const v160 = 160;/);
-
-            // 5b. Whole-file target truncated at L80 renders [truncated at L80]
-            const wholePack = compileTaskPack(sub, "src/long.js", { mode: "edit", budgetBytes: 20_000 });
-            assert.equal(wholePack.targets[0].truncated, true);
-            assert.match(formatTaskPack(wholePack, { maxBytes: 20_000 }), /\[truncated at L80\]/);
-
-            // 5c. >2 symbol matches ranked by exported + inDegree (resolves exact_symbol, top target is src/canon.js)
-            const symPack = compileTaskPack(sub, "targetFn", { mode: "edit", maxTargets: 1 });
-            assert.equal(symPack.resolution, "exact_symbol");
-            assert.equal(symPack.targets[0].file, "src/canon.js");
-
-            // 5d. Monorepo sub-package retains git history via ancestor resolveGitDirs
-            assert.ok(symPack.recentHistory.length >= 1, "monorepo sub-package must retain git history");
-            assert.match(symPack.recentHistory[0].subject, /monorepo initial commit/);
-        });
-    });
-
-    it("6a. workspace: lightweight listWorkspaceRepos skips graph hydration, federateReadRepos pools budgets, and CLI pack/trace/diff/test/diag/blast work at workspace root", async () => {
+    it("6a. workspace: lightweight listWorkspaceRepos skips graph hydration, federateReadRepos pools budgets, and CLI explore/diff/test/diag/blast work at workspace root", async () => {
         await withTempDirAsync(async (wsRoot) => {
             const repoA = join(wsRoot, "svc-a");
             const repoB = join(wsRoot, "svc-b");
@@ -480,15 +359,10 @@ describe("Phase 1 Peak Core Fixes", () => {
                 return { out: out.join(""), err: err.join(""), exitCode };
             };
 
-            // pack
-            const packRes = await runWsCli(["pack", "svc-a/src/orders.js:handleOrder", "--json"]);
-            assert.equal(packRes.exitCode, 0, packRes.err);
-            assert.equal(JSON.parse(packRes.out).repo, "svc-a");
-
-            // trace (prefixed & unprefixed)
-            const traceRes = await runWsCli(["trace", "handleOrder", "--json"]);
-            assert.equal(traceRes.exitCode, 0, traceRes.err);
-            assert.equal(JSON.parse(traceRes.out).ok, true);
+            // explore
+            const about = await runWsCli(["explore", "handleOrder", "--json"]);
+            assert.equal(about.exitCode, 0, about.err);
+            assert.equal(JSON.parse(about.out).repo, "svc-a");
 
             // diff
             const diffRes = await runWsCli(["diff", "--json"]);
@@ -893,7 +767,7 @@ describe("v5 Capabilities (LSP Fusion, Upgraded Edit, Confidence Tiers, Trace)",
         }
     });
 
-    it("Confidence tiers & bidirectional plexer trace across blast, pack, CLI, and MCP", async () => {
+    it("Confidence tiers in blast, and call paths in explore over CLI and MCP", async () => {
         const dir = makeTempRepo({
             "src/cli/main.js": "import { handleOrder } from '../service/orders.js';\nexport function main(req) { return handleOrder(req); }\n",
             "src/service/orders.js": "import { saveRow } from '../storage/db.js';\nexport function handleOrder(req) { return saveRow(req); }\n",
@@ -904,7 +778,7 @@ describe("v5 Capabilities (LSP Fusion, Upgraded Edit, Confidence Tiers, Trace)",
             await buildGraph(dir, { noGitignore: true, noIgnore: true });
             const graph = loadGraphCached(join(dir, "plexer"));
 
-            // Confidence tiers unit + blast + pack
+            // Confidence tiers unit + blast
             const tiers = buildConfidenceTiers({
                 impacted: [
                     { node: { id: "a", name: "fnA", path: "src/a.js" }, depth: 1, lspVerified: true, via: "lsp_reference" },
@@ -925,31 +799,12 @@ describe("v5 Capabilities (LSP Fusion, Upgraded Edit, Confidence Tiers, Trace)",
             assert.ok(blast.confidenceTiers.counts.likely >= 1);
             assert.match(textReport(blast), /LIKELY \(/);
 
-            const pack = compileTaskPack(dir, "src/service/orders.js:handleOrder", { mode: "edit" });
-            assert.ok(pack.confidenceTiers);
-            assert.match(formatTaskPack(pack), /Impact Confidence|LIKELY/);
-
-            // Bidirectional trace
-            const tr = traceExecutionFlow(graph, "handleOrder", { direction: "both", depth: 4 });
-            assert.equal(tr.ok, true);
-            assert.ok(tr.matches[0].upstream.length >= 1);
-            assert.ok(tr.matches[0].downstream.length >= 1);
-            const txt = formatTraceText(tr);
-            assert.match(txt, /UP \(entrypoints -> target/);
-            assert.match(txt, /DOWN \(target -> sinks\/artifacts/);
-            assert.match(txt, /src\/cli\/main\.js:main/);
-            assert.match(txt, /src\/storage\/db\.js:saveRow/);
-
-            // CLI trace + MCP batch trace + MCP edit alias
+            // The path from the command line to the database, over CLI and MCP
             const cliOut = [];
-            await runCli(["node", "plexer", "trace", "handleOrder", "--json"], {
-                cwd: dir, writeOut: (s) => cliOut.push(s), writeErr: () => {},
-            });
-            assert.equal(JSON.parse(cliOut.join("")).ok, true);
-
-            const mcpTrace = await callTool(dir, "plexer_batch", { ops: [{ op: "trace", target: "handleOrder" }] });
-            assert.equal(mcpTrace.isError, false);
-            assert.match(mcpTrace.text, /src\/storage\/db\.js:saveRow/);
+            await runCli(["node", "plexer", "explore", "main saveRow"], { cwd: dir, writeOut: (s) => cliOut.push(s), writeErr: () => {} });
+            const viaMcp = await callTool(dir, "plexer_batch", { ops: [{ op: "explore", query: "main saveRow" }] });
+            assert.equal(viaMcp.isError, false);
+            for (const text of [cliOut.join(""), viaMcp.text]) assert.match(text, /main[\s\S]*handleOrder[\s\S]*saveRow/);
 
             const mcpEdit = await callTool(dir, "plexer_edit", {
                 action: "edit", target: "src/storage/db.js:saveRow", mode: "insert_after",

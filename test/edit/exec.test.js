@@ -77,7 +77,7 @@ describe('Middleware Config & plexer exec Deterministic Output Compressor', () =
 
         // Safety bypasses
         assert.equal(shouldAutoCompressCommand('npm run dev', { isDaemon: true }), false);
-        assert.equal(shouldAutoCompressCommand('plexer ask "foo"'), false);
+        assert.equal(shouldAutoCompressCommand('plexer explore "foo"'), false);
         assert.equal(shouldAutoCompressCommand('TMPDIR=/var/tmp PLEXER_NO_DAEMON=1 node bin/plexer.js exec -- ls'), false);
         assert.equal(shouldAutoCompressCommand('echo hello'), false);
         assert.equal(shouldAutoCompressCommand('git commit -m "wip"'), false);

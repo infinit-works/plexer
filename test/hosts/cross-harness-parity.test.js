@@ -232,7 +232,7 @@ describe('Cross-Harness Parity & Compound plexer exec Safety', () => {
 
             // Verify generated instruction files include the unified CLI commands
             const agentsMd = readFileSync(join(repo, 'AGENTS.md'), 'utf8');
-            assert.ok(agentsMd.includes('plexer grep') && agentsMd.includes('batch') && agentsMd.includes('pack'));
+            assert.ok(agentsMd.includes('plexer grep') && agentsMd.includes('batch'));
             assert.ok(agentsMd.includes('patch') && agentsMd.includes('rename') && agentsMd.includes('move') && agentsMd.includes('refactor'));
 
             // Verify Gemini settings.json includes run_shell_command in AfterTool

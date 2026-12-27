@@ -1,3 +1,4 @@
+import { projectCommands } from "../context/commands.js";
 import { scopeLabel, scopeOf, scopesOfGraph } from "../context/scopes.js";
 import { computeInDegree } from "../context/symbol-query.js";
 import { isFileLikeNode } from "../util/fs.js";
@@ -137,7 +138,10 @@ function computeStructuralCoupling(graph, fileNodes) {
         .slice(0, MAX_COUPLING_PAIRS);
 }
 
-export function buildRepoMap(graph, opts = {}) {
+/** With `root`, the map also says how to test, build and lint the project. */
+export const buildRepoMap = (graph, opts = {}) => ({ ...layoutOf(graph, opts), ...(opts.root ? { commands: projectCommands(opts.root) } : {}) });
+
+function layoutOf(graph, opts) {
     const maxDirs = opts.maxDirs ?? DEFAULT_MAX_DIRS;
     const hubsPerDir = opts.hubsPerDir ?? DEFAULT_HUBS_PER_DIR;
     const hotspotsN = opts.hotspots ?? DEFAULT_HOTSPOTS;
@@ -207,7 +211,8 @@ function renderRepoMapDirs(dirs, dropped, maxDirsPerGroup, lines) {
 }
 
 function renderRepoMapBody(map, header, maxDirsPerGroup) {
-    const lines = [header, ""];
+    const commands = Object.entries(map.commands ?? {}).map(([kind, command]) => `${kind}=\`${command}\``);
+    const lines = [header, ...(commands.length ? [`commands: ${commands.join(" · ")}`] : []), ""];
     if (map.scopes) {
         for (const sg of map.scopes) {
             lines.push(`## ${sg.scope}`);

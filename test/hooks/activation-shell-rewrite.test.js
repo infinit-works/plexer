@@ -339,8 +339,8 @@ describe("Activation, BRE->ERE, Lossless Shell Rewrite & Guardrails", () => {
     it("supports multi-arg plexer batch (including zero-arg & ;; segments), positional plexer blast <file>, and synced instructions", async () => {
         // 1. decodeBatchPayload multi-arg ergonomics
         assert.deepEqual(
-            decodeBatchPayload(["read src/auth.js:L1-L4", "skeleton src/app.js"]),
-            [["read", "src/auth.js:L1-L4"], ["skeleton", "src/app.js"]],
+            decodeBatchPayload(["read src/auth.js:L1-L4", "read --skeleton src/app.js"]),
+            [["read", "src/auth.js:L1-L4"], ["read", "--skeleton", "src/app.js"]],
         );
         assert.deepEqual(
             decodeBatchPayload(["map", "read src/auth.js:L1-L4"]),

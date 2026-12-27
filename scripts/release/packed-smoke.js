@@ -53,7 +53,7 @@ function smoke({ repo, config, env, run, setup }, version) {
     git('add', '.');
     git('-c', 'user.name=Smoke Test', '-c', 'user.email=smoke@example.com', '-c', 'commit.gpgsign=false', 'commit', '-qm', 'init');
     run(['init', '--no-global', '--no-hooks', '--no-mcp', repo]);
-    assert.match(run(['ask', 'hello', '--source']), /src\/hello\.js/);
+    assert.match(run(['explore', 'hello']), /src\/hello\.js/);
     assert.match(run(['read', windows ? 'src\\hello.js:L1' : 'src/hello.js:L1']), /function hello/);
     run(['health', 'scan']);
     run(setup);

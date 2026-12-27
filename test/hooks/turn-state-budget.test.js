@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { readSpans } from '../../src/ask/read-spans.js';
-import { ask as askRepo } from '../../src/ask/ask.js';
+import { explore } from '../../src/graph/explore.js';
 import { buildGraph } from '../../src/graph/build.js';
 import { loadGraphCached } from '../../src/context/graph-store.js';
 import { ensureFreshGraph } from '../../src/graph/refresh.js';
@@ -21,7 +21,7 @@ import { refreshWorkspaceDirs } from '../../src/hooks/prompt/refresh.js';
 import { agySessionPath, emptyAgySession, readAgySession, resetSessionForCompaction } from '../../src/hooks/session.js';
 import { closeSqliteStores, getSqliteMeta, openSqliteStore, setSqliteMeta } from '../../src/storage/sqlite-store.js';
 import { registerCleanRepoChecker } from '../../src/util/read-cache.js';
-import { applySeenSpansFilter, stampSeenMtime } from '../../src/util/spans.js';
+import { stampSeenMtime } from '../../src/util/spans.js';
 
 function fixture(t) {
     const repo = mkdtempSync(join(tmpdir(), 'plexer-turn-'));
@@ -94,7 +94,7 @@ test('a concurrent graph refresh can finish before the prompt acquires the lock'
     }
 });
 
-test('same-size replacements with restored timestamps refresh code and documentation in a warm session', async (t) => {
+test('same-size replacements with restored timestamps are what explore prints in a warm session', async (t) => {
     const repo = fixture(t);
     const key = 'src/quota.js';
     const replace = (name, text) => {
@@ -105,16 +105,14 @@ test('same-size replacements with restored timestamps refresh code and documenta
     };
     const source = (limit) => `export function normalizeQuota(value) { return Math.min(value, ${limit}); }\n`;
     replace(key, source(41));
-    replace('README.md', '# Quota before\n\nLimit 41.\n');
     await buildGraph(repo);
-    const readme = () => askRepo(repo, 'What is the quota limit?', { source: true }).hits.find((h) => h.pointer.startsWith('README.md:'))?.code;
-    assert.match(readme(), /Quota before[^]*Limit 41/);
+    const shown = () => explore(repo, 'normalizeQuota').text;
+    assert.match(shown(), /Math\.min\(value, 41\)/);
     // Simulate an edit before the watcher delivers its change event.
     registerCleanRepoChecker(() => true);
     t.after(() => registerCleanRepoChecker(null));
     replace(key, source(93));
-    replace('README.md', '# Quota update\n\nLimit 93.\n');
-    assert.match(readme(), /Quota update[^]*Limit 93/);
+    assert.match(shown(), /Math\.min\(value, 93\)/);
 });
 
 test('one unseen line survives span deduplication, direct reads and plan handoff', async (t) => {
@@ -125,15 +123,12 @@ test('one unseen line survives span deduplication, direct reads and plan handoff
     await buildGraph(repo);
     const state = { seenSpans: { [key]: [[1, 9], [11, 20]] }, injectedPointers: [pointer] };
     stampSeenMtime(state, key, [repo]);
-    const code = lines.map((l, i) => `${i + 1}: ${l}`).join('\n');
-    const ask = { hits: [{ pointer, code, pinned: true, title: 'limits' }] };
-    assert.equal(applySeenSpansFilter(ask, state.seenSpans).dedupedCount, 0);
     const block = readSpans(repo, [pointer], { seenSpans: state.seenSpans, allowSeenStub: true }).blocks[0];
     assert.match(block.code, /limit9 = 9/);
     const handoff = buildPlanExecutionHandoff([repo], 'Update `src/limits.js:L1-L20`.', state);
     assert.match(handoff?.text, /limit9 = 9/);
     state.seenSpans[key] = [[1, 20]];
-    assert.equal(applySeenSpansFilter(ask, state.seenSpans).dedupedCount, 1);
+    assert.equal(readSpans(repo, [pointer], { seenSpans: state.seenSpans, allowSeenStub: true }).blocks[0].alreadySeen, true);
 });
 
 test('Codex reuses a spaced path until an external edit changes its source', async (t) => {

@@ -15,7 +15,6 @@ import { MAX_COMMITS_INDEXED, MAX_FILES_PER_COMMIT, MIN_COCHANGE_COMMITS, MIN_CO
 import { contextDirFor } from "../../src/context/node-file.js";
 import { formatRefactorResult, runStructuralRefactor } from "../../src/edit/refactor.js";
 import { closeSqliteStores, recordFrictionEvent } from "../../src/storage/sqlite-store.js";
-import { callTool } from "../../src/mcp/tools.js";
 import { readSpans } from "../../src/ask/read-spans.js";
 import { computeSymbolPostEditImpact } from "../../src/blast/blast.js";
 import { decodeBatchPayload } from "../../src/cli/batch.js";
@@ -857,25 +856,6 @@ test('applyPlexerPatch and applyMultiFilePatch resolve live symbol spans even wh
     assert.match(afterMulti, /return x \* 2;/);
 });
 
-test('MCP truncated multi-query plexer_find_code records intact delivered prefix blocks in seenSpans', async () => {
-    const session = {};
-    const args = { queries: ['ensureFreshGraph', 'resolveEdges', 'buildGraph', 'probeDrift', 'callTool', 'computeRepoExecStamp'] };
-    const first = await callTool(ROOT, 'plexer_find_code', args, undefined, session);
-    assert.equal(first.isError, false);
-    const second = await callTool(ROOT, 'plexer_find_code', args, undefined, session);
-    assert.equal(second.isError, false);
-    assert.match(second.text, /\[seen:/, 'second call should deduplicate intact blocks delivered in the first call');
-    // Each call delivers more of the truncated tail. Once every query has been delivered, a repeat is all stubs.
-    const third = await callTool(ROOT, 'plexer_find_code', args, undefined, session);
-    assert.equal(third.isError, false);
-    const settled = await callTool(ROOT, 'plexer_find_code', args, undefined, session);
-    assert.equal(settled.isError, false);
-    assert.equal(settled.text.match(/\[seen:/g)?.length, args.queries.length, 'every delivered block should be a stub');
-    assert.ok(
-        Buffer.byteLength(settled.text) < Buffer.byteLength(first.text) * 0.7,
-        `expected settled repeated MCP call to shrink sharply: first=${Buffer.byteLength(first.text)}B, settled=${Buffer.byteLength(settled.text)}B`,
-    );
-});
 });
 
 describe("refactor: CLI edit commands", () => {

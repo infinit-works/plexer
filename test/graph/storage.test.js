@@ -18,14 +18,14 @@ import { probeDrift, readFingerprint } from "../../src/graph/fingerprint.js";
 import { readKnownFiles } from "../../src/graph/extract-cache.js";
 import { extractorStamp } from "../../src/graph/extractor-stamp.js";
 import { seedGraph } from "../../src/graph/seed.js";
-import { federateAsk, federateCallers, federateGrep, writeWorkspace } from "../../src/workspace/workspace.js";
+import { federateCallers, federateExplore, federateGrep, writeWorkspace } from "../../src/workspace/workspace.js";
 import { edgeOrder } from "../../src/storage/wiring-io.js";
 import { createTempTracker, initGitCommit } from "../helpers/git-fixture.js";
 import { ensureFreshChildren, refreshNote } from "../../src/graph/refresh.js";
 import { resolveEdges } from "../../src/graph/resolve.js";
 import { isSecretFile, isWithinRoot, SKIP_DIRS, walkDir } from "../../src/util/fs.js";
 import { CACHE_DIR, contextDirFor, isSensitivePath as isSensitivePathFromPaths, SENSITIVE_DIR_SEGMENTS } from "../../src/util/paths.js";
-import { ask, formatAsk } from "../../src/ask/ask.js";
+import { pointersFor } from "../helpers/rank.js";
 import { poolReadBlocksToBudget, readSpans } from "../../src/ask/read-spans.js";
 import { buildSearchIndex } from "../../src/ask/build-index.js";
 import * as contractFacts from "../../src/graph/contract-facts.js";
@@ -685,12 +685,11 @@ describe("storage, state, context caches, dirty cone, refresh, extractors and wo
         assert.equal(mapRes.repos.length, 2);
 
         // --in src/auth must search across repos without throwing `no workspace repo "src"`
-        const askRes = plexer.ask(cwFile, "authenticateUserToken", { in: "src/auth" });
-        assert.ok(askRes.hits.length > 0);
-        assert.ok(askRes.hits[0].pointer.startsWith("repo-a/"));
-        assert.ok(askRes.confidenceTier, "confidenceTier must be populated from hits[0] repo");
+        const found = plexer.explore(cwFile, "authenticateUserToken", { in: "src/auth" });
+        assert.ok(found.ok);
+        assert.equal(found.repo, "repo-a");
 
-        // Also test workspace.json federation for map/check/ask --in
+        // Also test workspace.json federation for map/check/explore --in
         const dirWs = makeTempDir("dir-ws-");
         mkdirSync(join(dirWs, "svc-a", "src", "auth"), { recursive: true });
         writeFileSync(join(dirWs, "svc-a", "src", "auth", "check.ts"), "export function verifyAuthHeader() { return true; }\n");
@@ -703,8 +702,7 @@ describe("storage, state, context caches, dirty cone, refresh, extractors and wo
         assert.equal(wsCheck.ok, true);
         const wsMap = dirPlexer.map(dirWs, { json: true });
         assert.equal(wsMap.repos.length, 1);
-        const wsAsk = dirPlexer.ask(dirWs, "verifyAuthHeader", { in: "src/auth" });
-        assert.ok(wsAsk.hits.some((h) => h.pointer.startsWith("svc-a/")));
+        assert.equal(dirPlexer.explore(dirWs, "verifyAuthHeader", { in: "src/auth" }).repo, "svc-a");
     });
 });
 });
@@ -1047,10 +1045,10 @@ test("workspace multi-prefix opts.in stripping and renderFederatedCallersChild l
         assert.ok(grepPaths.has("repoB/lib/mod.js"), "federateGrep matches repoB/lib");
         assert.equal(grepPaths.has("repoC/src/mod.js"), false, "federateGrep excludes unmentioned repoC");
 
-        const askRes = federateAsk(ws, undefined, "targetFn", { in: ["repoA/src", "repoB/lib"] });
-        assert.ok(askRes.hits.some((h) => String(h.pointer ?? h.id ?? "").startsWith("repoA/src/")));
-        assert.ok(askRes.hits.some((h) => String(h.pointer ?? h.id ?? "").startsWith("repoB/lib/")));
-        assert.equal(askRes.hits.some((h) => String(h.pointer ?? h.id ?? "").startsWith("repoC/")), false);
+        const explored = federateExplore(ws, undefined, "targetFn", { in: ["repoA/src", "repoB/lib"] }).text;
+        assert.match(explored, /repoA\/[\s\S]*src\/mod\.js/);
+        assert.match(explored, /Also matches in: repoB\./);
+        assert.doesNotMatch(explored, /repoC/);
 
         // federateCallers forwards links: true and honors child-prefixed seenSpans
         const shownTargetSpans = [];
@@ -1352,12 +1350,12 @@ describe("graph, storage, retrieval and secret paths", () => {
 
             // Indexing a graph that still names the vanished file must not throw ENOENT
             buildSearchIndex(ctxDir, graph, { root, docsDigest: "" });
-            assert.equal(ask(root, "keep alive", { source: true }).hits[0]?.title, "keepAlive · function");
-            assert.equal(ask(root, "vanish soon", { source: true }).hits[0]?.title, "vanishSoon · function");
+            assert.equal(pointersFor(root, "keep alive")[0], "src/kept.js:L1-L1");
+            assert.equal(pointersFor(root, "vanish soon")[0], "src/gone.js:L1-L1");
         });
     });
 
-    it("buildGraph wires SQLite git history, ask() accepts several folders, and git history evicts syncedHeadCache on cache clear", async () => {
+    it("buildGraph wires SQLite git history, a question may keep to several folders, and git history evicts syncedHeadCache on cache clear", async () => {
         await withTmpDirAsync("plexer-git-wired-", async (root) => {
             mkdirSync(join(root, "src", "net"), { recursive: true });
             mkdirSync(join(root, "src", "db"), { recursive: true });
@@ -1390,12 +1388,10 @@ describe("graph, storage, retrieval and secret paths", () => {
             assert.equal(partners[0].file, "src/db/migration.js");
 
             // Several folders exclude out-of-scope src/other/extra.js
-            assert.ok(ask(root, "max wait schema").hits.some((h) => h.pointer.startsWith("src/other/")));
-            const askRes = ask(root, "max wait schema", { in: ["src/net", "src/db"] });
-            const files = new Set(askRes.hits.map((h) => h.pointer.split(":")[0]));
+            assert.ok(pointersFor(root, "max wait schema").some((pointer) => pointer.startsWith("src/other/")));
+            const files = new Set(pointersFor(root, "max wait schema", ["src/net", "src/db"]).map((pointer) => pointer.split(":")[0]));
             assert.ok(files.has("src/net/socket.js") && files.has("src/db/schema.js"), [...files].join(", "));
             assert.equal([...files].some((file) => file.startsWith("src/other/")), false);
-            assert.doesNotMatch(formatAsk(askRes), /\bundefined\b/);
 
             // Evicting caches via invalidateGraphCaches clears syncedHeadCache so recreated DB rebuilds tables at same HEAD
             invalidateGraphCaches(ctxDir);

@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { ask, buildGraph, grepGraph } from "../../src/index.js";
+import { buildGraph, explore, grepGraph } from "../../src/index.js";
 import { loadGraphCached } from "../../src/context/graph-store.js";
 import { contextDirFor, normalizePathPrefix } from "../../src/util/paths.js";
 import { emptyAgySession, readAgySession, writeAgySession } from "../../src/hooks/session.js";
@@ -260,7 +260,7 @@ describe("Wave 2 Hooks & Plan-Handoff Overhaul", () => {
         }
     });
 
-    it("normalizes root '.' and './.' prefixes so ask and grep --in . search the repo root", async () => {
+    it("normalizes root '.' and './.' prefixes so explore and grep --in . search the repo root", async () => {
         assert.equal(normalizePathPrefix("."), "");
         assert.equal(normalizePathPrefix("./."), "");
         assert.equal(normalizePathPrefix("./"), "");
@@ -274,8 +274,7 @@ describe("Wave 2 Hooks & Plan-Handoff Overhaul", () => {
             );
             await buildGraph(dir, { force: true });
 
-            const askRes = ask(dir, "normalizeToken", { in: ".", noRefresh: true });
-            assert.ok(askRes.hits?.some((h) => h.pointer?.startsWith("src/token.js:")), "ask --in . must return repo-root hits");
+            assert.match(explore(dir, "normalizeToken", { in: "." }).text, /src\/token\.js/);
 
             const g = loadGraphCached(contextDirFor(dir));
             const grepRes = grepGraph(g, dir, "normalizeToken", { in: "." });

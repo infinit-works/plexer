@@ -4,7 +4,8 @@ import { execFileSync } from "node:child_process";
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { ask, buildGraph, checkGraph } from "../../src/index.js";
+import { buildGraph, checkGraph, explore } from "../../src/index.js";
+import { rankPlaces } from "../helpers/rank.js";
 import { loadGraphCached } from "../../src/context/graph-store.js";
 import { ensureFreshGraph } from "../../src/graph/refresh.js";
 import { extractFile } from "../../src/graph/extract.js";
@@ -21,7 +22,6 @@ import { acquireLock, readSession, readStats, releaseLock, sessionPath } from ".
 import { makeShortSocketDir } from "../helpers/git-fixture.js";
 import { readSourceFile } from "../../src/util/source.js";
 import { createGitignoreMatcher, isWithinRoot, tryRealpath, walkDir } from "../../src/util/fs.js";
-import { MAX_SPAN_LINES, sliceSpan } from "../../src/ask/crux.js";
 import { stemToken, tokenize, tokenizeExact } from "../../src/ask/tokenize.js";
 import { parseCliArgv } from "../../src/cli/argv.js";
 import { moveFileOrDir } from "../../src/edit/move.js";
@@ -243,7 +243,7 @@ describe("Fuzzing & Concurrency Stress Suite", () => {
                     ? ["check"]
                     : i % 5 === 1
                         ? ["grep", "computeUnit_0"]
-                        : ["ask", `computeUnit_${i % 6}`, "--source"];
+                        : ["explore", `computeUnit_${i % 6}`];
                 rpcTasks.push(
                     sendDaemonRpc(
                         sock,
@@ -268,7 +268,7 @@ describe("Fuzzing & Concurrency Stress Suite", () => {
                             "utf8"
                         );
                         await ensureFreshGraph(repo, { contextDir: outDir });
-                        ask(repo, `computeUnit_${w}`, { contextDir: outDir });
+                        explore(repo, `computeUnit_${w}`, { contextDir: outDir });
                     })()
                 );
             }
@@ -916,17 +916,11 @@ describe("Property-Based Historical Bug Regression Suite (Seeded PBT)", () => {
         );
     });
 
-    test("Bug Class 8: Tokenizer, stemmer prefix stability, and Crux sliceSpan line bounds", async () => {
+    test("Bug Class 8: Tokenizer and stemmer", async () => {
         await forAll(
-            "tokenize-stem-and-sliceSpan-properties",
-            (rng) => ({
-                ident: genCamelIdent(rng),
-                lineCount: rng.int(5, 120),
-                from: rng.int(-5, 100),
-                spanLen: rng.int(1, 100),
-                maxLines: rng.int(5, MAX_SPAN_LINES),
-            }),
-            ({ ident, lineCount, from, spanLen, maxLines }) => {
+            "tokenize-stem-properties",
+            (rng) => genCamelIdent(rng),
+            (ident) => {
                 const toks = tokenize(ident);
                 const exact = tokenizeExact(ident);
                 assert.ok(exact.length >= toks.length, "tokenizeExact must be a superset of tokenize");
@@ -935,19 +929,7 @@ describe("Property-Based Historical Bug Regression Suite (Seeded PBT)", () => {
                     assert.ok(exact.includes(t), `tokenizeExact missed token ${t}`);
                     const st = stemToken(t);
                     assert.ok(typeof st === "string" && st.length > 0);
-                    // Crucial invariant relied upon by crux.js stemPrefix2 optimization:
-                    if (t.length >= 4 && st.length >= 4) {
-                        assert.equal(st.slice(0, 2), t.slice(0, 2), `stemToken altered 2-char prefix: ${t} -> ${st}`);
-                    }
                 }
-
-                const lines = Array.from({ length: lineCount }, (_, i) => `const line_${i + 1} = ${i + 1};`);
-                const to = Math.max(from, from + spanLen);
-                const sliced = sliceSpan(lines, "src/demo.js", from, to, maxLines);
-                assert.equal(typeof sliced, "string");
-                const outLines = sliced ? sliced.split("\n") : [];
-                // At most maxLines + 1 truncation footer line
-                assert.ok(outLines.length <= maxLines + 1, `sliceSpan exceeded maxLines+1: ${outLines.length} > ${maxLines + 1}`);
             },
             { trials: 50 },
         );
@@ -1889,32 +1871,26 @@ describe("Invariant 6: Cross-Artifact Drift Soundness & 0-FP", () => {
 // 7. Ask Ranking
 // ---------------------------------------------------------------------------
 
-describe("Invariant 7: Ask Ranking", () => {
+describe("Invariant 7: Ranking", () => {
     /**
      * Proof sketch: a word of the question adds weight > 0 to every symbol that uses it, and the BM25 term
      * weight / (weight + k1 * norm) is strictly increasing in weight ≥ 0.
      */
-    test("7a: ask determinism and score monotonicity under matching term addition", async () => {
+    test("7a: the same question gets the same scores, and score monotonicity under matching term addition", async () => {
         await withTempDirAsync("plexer-inv-ask-", async (dir) => {
             writeFileSync(join(dir, "a.js"), "export function alphaWidget() { return 1; }\n");
             writeFileSync(join(dir, "b.js"), "export function betaWidget() { return 2; }\n");
             await buildGraph(dir);
 
-            const q1 = ask(dir, "quantumFlux");
-            const q2 = ask(dir, "quantumFlux");
-            assert.deepEqual(
-                (q1.hits ?? []).map((h) => [h.pointer, h.title, h.score]),
-                (q2.hits ?? []).map((h) => [h.pointer, h.title, h.score]),
-                "ask() must be deterministic",
-            );
-            const scoreBefore = (q1.hits ?? []).find((h) => h.title?.includes("alphaWidget"))?.score ?? 0;
+            const scores = () => rankPlaces(dir, "quantumFlux").ranked.map(({ node, score }) => [node.name, score]);
+            const scoreOf = (list) => list.find(([name]) => name === "alphaWidget")?.[1] ?? 0;
+            const before = scores();
+            assert.deepEqual(scores(), before);
 
             // Add matching term to alphaWidget body -> score must strictly increase
             writeFileSync(join(dir, "a.js"), "export function alphaWidget() { const quantumFlux = 42; return quantumFlux; }\n");
             await ensureFreshGraph(dir);
-            const qAfter = ask(dir, "quantumFlux");
-            const scoreAfter = (qAfter.hits ?? []).find((h) => h.title?.includes("alphaWidget"))?.score ?? 0;
-            assert.ok(scoreAfter > scoreBefore, `Expected score to increase after adding matching term: ${scoreBefore} -> ${scoreAfter}`);
+            assert.ok(scoreOf(scores()) > scoreOf(before), "a matching word in the body raises the score");
         });
     });
 

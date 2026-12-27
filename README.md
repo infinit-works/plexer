@@ -88,7 +88,6 @@ Your agent invokes Plexer's search, span-read, batching, and refactoring command
 | `plexer health` | Audit dead code, duplication, architecture, AI slop, and integrity (`check`, `fix`, `trend`) |
 | `plexer viz` | Open the local interactive graph and treemap explorer (`--export <dir>` for static HTML) |
 | `plexer blast --base main` | List confidence-tiered callers (`WILL BREAK` / `LIKELY` / `MAY`), tests, and coupled docs for a diff |
-| `plexer trace <sym\|file>` | Trace bidirectional execution flows from entrypoints to downstream sinks and artifacts |
 | `plexer config` | Toggle individual background hook layers on or off |
 | `plexer uninstall --yes` | Remove host wiring and local index files |
 

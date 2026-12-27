@@ -3,7 +3,8 @@ import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { ask, buildGraph } from "../../src/index.js";
+import { buildGraph } from "../../src/index.js";
+import { rankPlaces } from "../helpers/rank.js";
 import { contextDirFor } from "../../src/context/node-file.js";
 import { probeDrift, readFingerprint } from "../../src/graph/fingerprint.js";
 import { TOOLS } from "../../src/mcp/tools.js";
@@ -27,7 +28,7 @@ import { getSqliteNodeCount, LARGE_REPO_HYDRATION_THRESHOLD, queryFileNodesSqlit
 import { skeleton } from "../../src/ask/skeleton.js";
 import { readSpans } from "../../src/ask/read-spans.js";
 import { runGrepCommand } from "../../src/search/grep-cli.js";
-import { executeSkeletonAction } from "../../src/cli/commands/read.js";
+import { executeReadOrViewAction } from "../../src/cli/commands/read.js";
 import { runCallersAction } from "../../src/cli/commands/callers.js";
 import { normalizePathPrefix, pathUnderPrefix } from "../../src/util/paths.js";
 
@@ -73,27 +74,27 @@ describe("Performance, Caching, & Token Reduction Contracts", () => {
         const repo = makeTempRepo("plexer-rebuild-");
         try {
             const aPath = join(repo, "src", "svc.js");
-            const names = (question) => ask(repo, question).hits.map((hit) => hit.title);
+            const names = (question) => rankPlaces(repo, question).ranked.map(({ node }) => node.name);
             writeFileSync(aPath, "export function alphaToken() { return 1; }\n", "utf8");
             await buildGraph(repo, { force: true });
-            assert.deepEqual(names("alpha"), ["alphaToken · function"]);
+            assert.deepEqual(names("alpha"), ["alphaToken"]);
 
             writeFileSync(aPath, "export function zebraSignalToken() { return 2; }\n", "utf8");
             await buildGraph(repo, { force: true });
             assert.deepEqual(names("alpha"), []);
-            assert.deepEqual(names("zebra"), ["zebraSignalToken · function"]);
+            assert.deepEqual(names("zebra"), ["zebraSignalToken"]);
         } finally {
             rmSync(repo, { recursive: true, force: true });
         }
     });
 
-    it("keeps compressed MCP TOOLS schema under 5.2 KB with all 10 tools and required fields intact", () => {
-        assert.equal(TOOLS.length, 10);
+    it("keeps compressed MCP TOOLS schema under 5.2 KB with all 8 tools and required fields intact", () => {
+        assert.equal(TOOLS.length, 8);
         const bytes = Buffer.byteLength(JSON.stringify(TOOLS), "utf8");
         assert.ok(bytes <= 5200, `expected MCP TOOLS <= 5200B, got ${bytes}B`);
         const byName = new Map(TOOLS.map((t) => [t.name, t]));
         for (const name of [
-            "plexer_explore", "plexer_find_code", "plexer_read", "plexer_file_api", "plexer_check_freshness",
+            "plexer_explore", "plexer_read", "plexer_check_freshness",
             "plexer_trace_calls", "plexer_find_all", "plexer_repo_map", "plexer_blast", "plexer_health",
         ]) {
             const tool = byName.get(name);
@@ -101,9 +102,7 @@ describe("Performance, Caching, & Token Reduction Contracts", () => {
             assert.equal(tool.annotations?.readOnlyHint, name !== "plexer_health");
         }
         assert.deepEqual(byName.get("plexer_explore").inputSchema.required, ["query"]);
-        assert.deepEqual(byName.get("plexer_find_code").inputSchema.required, ["query"]);
         assert.deepEqual(byName.get("plexer_read").inputSchema.required, ["spans"]);
-        assert.deepEqual(byName.get("plexer_file_api").inputSchema.required, ["file"]);
         assert.deepEqual(byName.get("plexer_trace_calls").inputSchema.required, ["symbol"]);
         assert.deepEqual(byName.get("plexer_find_all").inputSchema.required, ["pattern"]);
     });
@@ -331,7 +330,7 @@ describe("Performance, Caching, & Token Reduction Contracts", () => {
 
         const help = await capCli(["--help"]);
         assert.equal(help.exitCode, 0);
-        assert.match(help.stdout, /\bask\b/);
+        assert.match(help.stdout, /\bexplore\b/);
         assert.match(help.stdout, /\bread\b/);
         assert.match(help.stdout, /\bhealth\b/);
         assert.match(help.stdout, /\bcallers\b/);
@@ -881,7 +880,7 @@ describe("Wave 6 Track #1a: Zero-Hydration SQLite Query Layer", () => {
             const coldSkelSuffix = skeleton(repo, "math.js");
             const coldSkelDir = skeleton(repo, "src/app/");
             const skelCliCtx = makeFakeCliCtx(repo);
-            await executeSkeletonAction(skelCliCtx, ["src/core/math.js"], { json: true, refresh: false });
+            await executeReadOrViewAction(skelCliCtx, ["src/core/math.js"], { skeleton: true, json: true, refresh: false });
             const coldSkelCliJson = JSON.parse(skelCliCtx.getOutput());
 
             const coldReadSym = readSpans(repo, "src/core/math.js:compute_total");
@@ -928,7 +927,7 @@ describe("Wave 6 Track #1a: Zero-Hydration SQLite Query Layer", () => {
             const warmSkelSuffix = skeleton(repo, "math.js");
             const warmSkelDir = skeleton(repo, "src/app/");
             const warmSkelCliCtx = makeFakeCliCtx(repo);
-            await executeSkeletonAction(warmSkelCliCtx, ["src/core/math.js"], { json: true, refresh: false });
+            await executeReadOrViewAction(warmSkelCliCtx, ["src/core/math.js"], { skeleton: true, json: true, refresh: false });
             const warmSkelCliJson = JSON.parse(warmSkelCliCtx.getOutput());
 
             const warmReadSym = readSpans(repo, "src/core/math.js:compute_total");

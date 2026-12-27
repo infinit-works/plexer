@@ -9,7 +9,6 @@ import { describe, it } from 'node:test';
 import { createRequire } from 'node:module';
 
 import { buildGraph } from '../../src/graph/build.js';
-import { loadGraphCached } from '../../src/context/graph-store.js';
 import { startDaemon } from '../../src/daemon/plexerd.js';
 import { sendDaemonRpc } from '../../src/util/socket-path.js';
 import { classifyExecFilterKind, compressCommandOutput } from '../../src/exec/compress.js';
@@ -34,7 +33,6 @@ import { handleAgyPostEdit, handleAgyPostTool, handleHostPostTool } from '../../
 import { globalSetupTargets, runGlobalSetup } from '../../src/hosts/setup.js';
 import { installAntigravitySkill } from '../../src/hosts/antigravity.js';
 import { codeModeMcpInstructions, mcpInstructions } from '../../src/mcp/instructions.js';
-import { inlineSource } from '../../src/ask/source-inline.js';
 
 const require = createRequire(import.meta.url);
 const ipc = require('../../src/util/ipc.cjs');
@@ -317,31 +315,13 @@ describe('cost, daemon, exec, search rewrite and Luau', () => {
         }
     });
 
-    it('fixes antiDoublePay on a truncated second excerpt, bounds pinned formatRetrieval cap, and caps handleTurn0Hook outer output', async () => {
+    it('caps handleTurn0Hook outer output', async () => {
         const repo = makeTempDir('plexer-adp-');
         try {
             mkdirSync(join(repo, 'src'), { recursive: true });
             const bigBody = Array.from({ length: 130 }, (_, i) => `  const step_${i} = x + ${i};`).join('\n');
             writeFileSync(join(repo, 'src', 'a.js'), `export function primaryFn(x) {\n  return x + 1;\n}\nexport function secondaryBig(x) {\n${bigBody}\n  return step_129;\n}\n`);
             await buildGraph(repo, { force: true });
-            const graph = loadGraphCached(join(repo, 'plexer'));
-
-            const makeHits = () => [
-                { kind: 'function', title: 'primaryFn · function', pointer: 'src/a.js:L1-L3', score: 0.95 },
-                { kind: 'function', title: 'secondaryBig · function', pointer: 'src/a.js:L4-L136', score: 0.9 },
-            ];
-            const hitsOn = makeHits();
-            inlineSource(repo, hitsOn, graph, false, 'primaryFn secondaryBig', {
-                editEnvelope: true, maxHitsToInline: 3, maxSourceBytes: 1200, antiDoublePay: true,
-            });
-            assert.equal(hitsOn[1].code, undefined, 'antiDoublePay must drop heavily truncated secondary excerpt');
-
-            const hitsOff = makeHits();
-            inlineSource(repo, hitsOff, graph, false, 'primaryFn secondaryBig', {
-                editEnvelope: true, maxHitsToInline: 3, maxSourceBytes: 1200, antiDoublePay: false,
-            });
-            assert.ok(typeof hitsOff[1].code === 'string' && hitsOff[1].code.length > 0, 'disabling antiDoublePay preserves secondary excerpt');
-
             // handleTurn0Hook enforces a 12KB outer cap across Claude/Codex/Gemini/Cursor
             const sidCap = `cap-${process.pid}-${Date.now()}`;
             try {
@@ -368,7 +348,7 @@ describe('cost, daemon, exec, search rewrite and Luau', () => {
         const sid = 'sess-view-batch';
         const rwView = rewriteSingleNpxPlexerCommand('plexer view src/a.js', sid);
         assert.match(String(rwView || ''), /--session sess-view-batch/);
-        const rwBatch = rewriteSingleNpxPlexerCommand('plexer batch "ask foo ;; read src/a.js:L1-L5"', sid);
+        const rwBatch = rewriteSingleNpxPlexerCommand('plexer batch "explore foo ;; read src/a.js:L1-L5"', sid);
         assert.match(String(rwBatch || ''), /--session sess-view-batch/);
         const chained = rewriteChainedPlexerCommand('plexer view src/a.js && plexer callers foo', sid);
         assert.match(String(chained || ''), /_batch/);
@@ -640,7 +620,7 @@ describe('AGY unification, multi-harness parity and output size', () => {
             assert.equal(cmInstr, codeModeMcpInstructions());
             assert.match(cmInstr, /plexer_batch/);
             assert.match(cmInstr, /plexer_edit/);
-            assert.doesNotMatch(cmInstr, /plexer_find_code/);
+            assert.doesNotMatch(cmInstr, /plexer_explore/);
             assert.ok(cmInstr.length < 500);
 
             // Verify MCP server initialize emits code-mode instructions when started with --code-mode
@@ -664,7 +644,7 @@ describe('AGY unification, multi-harness parity and output size', () => {
                 mcpProc.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2024-11-05', capabilities: {} } })}\n`);
             });
             assert.match(String(initReply?.result?.instructions || ''), /plexer_batch/);
-            assert.doesNotMatch(String(initReply?.result?.instructions || ''), /plexer_find_code/);
+            assert.doesNotMatch(String(initReply?.result?.instructions || ''), /plexer_explore/);
 
             // 7. Shared fence-safe truncation + cleanups
             const fenced = 'header\n```js\n' + Array.from({ length: 40 }, (_, i) => `const x${i} = ${i};`).join('\n') + '\n```';

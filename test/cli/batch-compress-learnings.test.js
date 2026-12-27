@@ -9,7 +9,7 @@ import { loadGraphCached } from "../../src/context/graph-store.js";
 import { resolveEdges } from "../../src/graph/resolve.js";
 import { checkSyntaxDeltaSync } from "../../src/graph/ast-guard.js";
 import { warmGrammars } from "../../src/graph/grammars.js";
-import { compileTaskPack } from "../../src/graph/pack.js";
+import { explore } from "../../src/graph/explore.js";
 import { readSpans } from "../../src/ask/read-spans.js";
 import { applyPlexerPatch, applyMultiFilePatch } from "../../src/edit/patch.js";
 import { shouldAutoCompressCommand } from "../../src/exec/compress.js";
@@ -30,7 +30,6 @@ import { assertCacheTarget, isGeneratedIndex } from "../../src/util/cache-target
 import { applyByteEdits, maskCodePreservingLayout, splitTopLevelDelimited } from "../../src/edit/refactor/shared.js";
 import { runStructuralRefactor } from "../../src/edit/refactor.js";
 import { createSpeculativeOracle } from "../../src/blast/oracle/speculative.js";
-import { inlineSource } from "../../src/ask/source-inline.js";
 import { handleHostPostTool, isPureCommentOrWhitespaceEdit } from "../../src/hooks/engine/post-tool.js";
 
 async function withTmpRepo(files, fn) {
@@ -68,7 +67,7 @@ test("Wave 1A: executeDagBatch runs ready read-only steps in parallel waves and 
         { id: "r2", cmd: "read b.js:L1-L5", argv: ["read", "b.js:L1-L5"], after: [], on: "ok" },
         { id: "r3", cmd: "grep foo", argv: ["grep", "foo"], after: [], on: "ok" },
         { id: "m1", cmd: "patch a.js:L1", argv: ["patch", "a.js:L1"], after: ["r1", "r2"], on: "ok" },
-        { id: "r4", cmd: "skeleton a.js", argv: ["skeleton", "a.js"], after: ["m1"], on: "ok" },
+        { id: "r4", cmd: "read --skeleton a.js", argv: ["read", "--skeleton", "a.js"], after: ["m1"], on: "ok" },
     ];
     let mutatingOverlap = false;
     const res = await executeDagBatch(steps, async (argv) => {
@@ -91,7 +90,7 @@ test("Wave 1A: executeDagBatch runs ready read-only steps in parallel waves and 
         "out:read b.js:L1-L5",
         "out:grep foo",
         "out:patch a.js:L1",
-        "out:skeleton a.js",
+        "out:read --skeleton a.js",
     ]);
 });
 
@@ -241,7 +240,7 @@ test("Wave 2B: extracts event-bus/Roblox channel edges and SQL/ORM schema-to-que
     });
 });
 
-test("Wave 2C: local SQLite graph-anchored learnings CRUD, CLI, scoped pack & Turn-0 injection (0B unrelated)", async () => {
+test("Wave 2C: local SQLite graph-anchored learnings CRUD, CLI, explore & Turn-0 injection (0B unrelated)", async () => {
     await withTmpRepo({
         "src/auth/tokens.js": "export function refreshAuthToken(userId) {\n  return `tok_${userId}`;\n}\n",
         "src/billing/calc.js": "export function computeTax(amount) {\n  return amount * 0.1;\n}\n",
@@ -263,14 +262,13 @@ test("Wave 2C: local SQLite graph-anchored learnings CRUD, CLI, scoped pack & Tu
         assert.equal(listed.length, 1);
         assert.equal(listed[0].symbol, "refreshAuthToken");
 
-        // Matching pack includes ## Learnings; unrelated pack omits it completely
-        const authPack = compileTaskPack(dir, "src/auth/tokens.js:refreshAuthToken");
-        assert.equal(authPack.learnings?.length, 1);
+        // The answer for this symbol has ## Learnings; another symbol's answer omits it completely
+        const authPack = explore(dir, "src/auth/tokens.js:refreshAuthToken");
+        assert.equal(authPack.text.match(/Always rotate/g)?.length, 1);
         assert.match(authPack.text, /## Learnings/);
         assert.match(authPack.text, /Always rotate signing key/);
 
-        const billingPack = compileTaskPack(dir, "src/billing/calc.js:computeTax");
-        assert.equal(billingPack.learnings, undefined);
+        const billingPack = explore(dir, "src/billing/calc.js:computeTax");
         assert.doesNotMatch(billingPack.text, /## Learnings/);
 
         // Turn-0 injects learning ONLY on matching prompt
@@ -301,7 +299,6 @@ test("Wave 2C: local SQLite graph-anchored learnings CRUD, CLI, scoped pack & Tu
 test("Wave 3: split module facades and shared utility hubs preserve contracts", async () => {
     assert.equal(typeof runStructuralRefactor, "function");
     assert.equal(typeof createSpeculativeOracle, "function");
-    assert.equal(typeof inlineSource, "function");
     assert.equal(typeof handleHostPostTool, "function");
     assert.equal(typeof isPureCommentOrWhitespaceEdit, "function");
 

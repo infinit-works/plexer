@@ -30,6 +30,7 @@ export const EXTRACTOR_FILES = [
 ];
 /** Reached by the build's imports, but unable to change what it stores. */
 export const NOT_EXTRACTOR_FILES = new Map([
+    ["context/commands.js", "test and build commands, read when someone asks for the map"],
     ["util/lap.js", "times for developers"],
     ["util/session.js", "hook session state, re-exported by util/spans.js"],
 ]);

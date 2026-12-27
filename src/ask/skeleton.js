@@ -1,10 +1,10 @@
-/** Lightweight `plexer skeleton` implementation isolated from full `ask.js`. */
+/** The signatures of a file: `plexer read --skeleton`. */
 import { isAbsolute, resolve } from "node:path";
 import { resolveFastQueryMode } from "../context/graph-store.js";
 import { contextDirFor } from "../context/node-file.js";
 import { queryFileNodesSqlite, queryIndexedFilesSqlite } from "../storage/sqlite-query.js";
 import { isTestPath, resolveModuleIndexPath } from "../util/paths.js";
-import { spanStart } from "../util/spans.js";
+import { plural, spanStart } from "../util/spans.js";
 import { graphCacheMatches, graphCacheStamp, setHiddenProps } from "./graph-cache.js";
 import { suggestClosestFiles } from "./text-helpers.js";
 
@@ -34,13 +34,11 @@ const singleResult = (p, getDefs) => {
     return defs.length ? { file: p, entries: defs.map(toEntry) } : { file: p, entries: [], note: "no definitions indexed for this file" };
 };
 
-function multiResult(file, map, allMatches, stemErr = false) {
-    const files = [...map.keys()].sort();
-    if (allMatches) return { files, entries: files.flatMap((f) => [...(map.get(f) ?? [])].sort(sortBySpan).map(toEntry)) };
-    return {
-        file, entries: [], note: `ambiguous — matches: ${files.join(", ")}`,
-        error: stemErr ? `ambiguous path "${file}" — did you mean: ${files.join(", ")}?` : `ambiguous path "${file}" — matches: ${files.join(", ")}`,
-    };
+const listFiles = (files, getDefs) => ({ files, entries: files.flatMap((path) => (getDefs(path) ?? []).map(toEntry)) });
+
+function ambiguousPath(file, paths, question = "matches") {
+    const list = [...paths].sort().join(", ");
+    return { file, entries: [], note: `ambiguous — matches: ${list}`, error: `ambiguous path "${file}" — ${question}: ${list}${question === "matches" ? "" : "?"}` };
 }
 
 function resolveDirPrefix(file, normFile, getDefs, allPaths) {
@@ -52,7 +50,7 @@ function resolveDirPrefix(file, normFile, getDefs, allPaths) {
     if (!dirPaths.length) return null;
     const nonTest = dirPaths.filter((p) => !isTestPath(p));
     const eligible = nonTest.length ? nonTest : dirPaths;
-    const res = multiResult(file, new Map(eligible.slice(0, 12).map((p) => [p, getDefs(p) ?? []])), true);
+    const res = listFiles(eligible.slice(0, 12).sort(), getDefs);
     if (eligible.length > 12) {
         res.omittedFiles = eligible.length - 12;
         res.note = `showing 12 of ${eligible.length} files (${res.omittedFiles} omitted — narrow directory path)`;
@@ -60,7 +58,7 @@ function resolveDirPrefix(file, normFile, getDefs, allPaths) {
     return res;
 }
 
-function resolveStemFallback(file, normFile, getDefs, allPaths, allMatches) {
+function resolveStemFallback(file, normFile, getDefs, allPaths) {
     let dirResult;
     const tryDir = () => (dirResult !== undefined ? dirResult : (dirResult = resolveDirPrefix(file, normFile, getDefs, allPaths)));
     if ((String(file ?? "").endsWith("/") || normFile.endsWith("/")) && tryDir()) return dirResult;
@@ -76,7 +74,7 @@ function resolveStemFallback(file, normFile, getDefs, allPaths, allMatches) {
         let stemPaths = matchStem(false);
         if (!stemPaths.length) stemPaths = matchStem(true);
         if (stemPaths.length === 1) return singleResult(stemPaths[0], getDefs);
-        if (stemPaths.length > 1) return multiResult(file, new Map(stemPaths.map((p) => [p, allMatches ? (getDefs(p) ?? []) : []])), allMatches, true);
+        if (stemPaths.length > 1) return ambiguousPath(file, stemPaths, "did you mean");
     }
     if (tryDir()) return dirResult;
     const suggestions = suggestClosestFiles(normFile || file, allPaths, 3);
@@ -102,7 +100,7 @@ function findMatchingPaths(allPaths, file, normFile, ci) {
     return exact.length ? exact : suffix;
 }
 
-function skeletonFromSqlite(outDir, file, normFile, opts) {
+function skeletonFromSqlite(outDir, file, normFile) {
     const rawExact = file && file !== normFile ? queryFileNodesSqlite(outDir, file) : [];
     const exactNodes = rawExact.length ? rawExact : (normFile ? queryFileNodesSqlite(outDir, normFile) : []);
     if (exactNodes.length > 0) {
@@ -116,11 +114,9 @@ function skeletonFromSqlite(outDir, file, normFile, opts) {
     if (modIdx) return singleResult(modIdx, getDefs);
     let chosen = findMatchingPaths(allPaths, file, normFile, false);
     if (!chosen.length) chosen = findMatchingPaths(allPaths, file, normFile, true);
-    if (chosen.length > 1) {
-        return multiResult(file, new Map(chosen.map((p) => [p, opts.allMatches ? getDefs(p) : []])), opts.allMatches);
-    }
+    if (chosen.length > 1) return ambiguousPath(file, chosen);
     if (chosen.length === 1) return singleResult(chosen[0], getDefs);
-    return resolveStemFallback(file, normFile, getDefs, allPaths, opts.allMatches);
+    return resolveStemFallback(file, normFile, getDefs, allPaths);
 }
 
 export function skeleton(dir, file, opts = {}) {
@@ -137,7 +133,7 @@ export function skeleton(dir, file, opts = {}) {
         normFile = rawStr.replace(/^\.\//, "");
     }
     const fast = resolveFastQueryMode(contextDirFor(absDir, opts.contextDir), opts);
-    if (fast.mode === "sqlite") return skeletonFromSqlite(fast.outDir, file, normFile, opts);
+    if (fast.mode === "sqlite") return skeletonFromSqlite(fast.outDir, file, normFile);
     const graph = fast.graph;
     if (!graph) return { file, entries: [], note: "no wiring graph — run `plexer build` first" };
     const byPath = ensureByPathIndex(graph);
@@ -149,9 +145,9 @@ export function skeleton(dir, file, opts = {}) {
     if (modIdx) return singleResult(modIdx, getDefs);
     let chosen = findMatchingPaths(allPaths, file, normFile, false);
     if (!chosen.length) chosen = findMatchingPaths(allPaths, file, normFile, true);
-    if (chosen.length > 1) return multiResult(file, new Map(chosen.map((p) => [p, getDefs(p)])), opts.allMatches);
+    if (chosen.length > 1) return ambiguousPath(file, chosen);
     if (chosen.length === 1) return singleResult(chosen[0], getDefs);
-    return resolveStemFallback(file, normFile, getDefs, allPaths, opts.allMatches);
+    return resolveStemFallback(file, normFile, getDefs, allPaths);
 }
 
 function sigContainsName(sig, name) {
@@ -188,6 +184,8 @@ function fitLinesWithinBytes(lines, startBytes, maxBytes, requireOne) {
     return { kept, bytes };
 }
 
+const titleOf = (file, entries) => `# ${file}: ${plural(entries.length, "signature")}`;
+
 export function formatSkeleton(r, opts = {}) {
     if (Array.isArray(r.files)) {
         const byFile = new Map();
@@ -199,7 +197,7 @@ export function formatSkeleton(r, opts = {}) {
         const buildMulti = (compact) => {
             const sections = r.files.map((file) => {
                 const list = byFile.get(file) ?? [];
-                return { secHead: `${file} — skeleton (${list.length} symbols)`, lines: renderEntryLines(list, compact) };
+                return { secHead: titleOf(file, list), lines: renderEntryLines(list, compact) };
             });
             return { sections, text: `${sections.map((s) => [s.secHead, ...s.lines].join("\n")).join("\n\n")}${r.omittedFiles > 0 ? `\n\n… (${r.note})` : ""}\n` };
         };
@@ -225,13 +223,13 @@ export function formatSkeleton(r, opts = {}) {
             }
         }
         const notices = [droppedSyms > 0 && `+${droppedSyms} more symbols`, droppedFiles > 0 && `+${droppedFiles} more files`].filter(Boolean);
-        return `${keptSections.join("\n\n")}${notices.length ? `\n\n… (truncated: ${notices.join(", ")} — narrow path or run \`plexer skeleton <file>\`)` : ""}\n`;
+        return `${keptSections.join("\n\n")}${notices.length ? `\n\n… (truncated: ${notices.join(", ")} — narrow path or run \`plexer read --skeleton <file>\`)` : ""}\n`;
     }
-    const head = `plexer skeleton — ${r.file}`;
+    const head = titleOf(r.file, r.entries ?? []);
     if (!r.entries?.length) return `${head}\n\n${r.note ?? r.error ?? "no definitions."}\n`;
     if (opts.summaryOnly) {
         const preview = r.entries.slice(0, 8).map((e) => `${e.name}(${e.span})`).join(", ");
-        return `${head} (${r.entries.length} symbols: ${preview}${r.entries.length > 8 ? `, +${r.entries.length - 8} more` : ""} — run \`plexer skeleton ${r.file}\` for full signatures)\n`;
+        return `${head} (${preview}${r.entries.length > 8 ? `, +${r.entries.length - 8} more` : ""} — run \`plexer read --skeleton ${r.file}\` for full signatures)\n`;
     }
     let lines = renderEntryLines(r.entries, Boolean(opts.compact));
     let out = `${head}\n${lines.join("\n")}\n`;

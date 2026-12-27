@@ -2090,7 +2090,7 @@ describe("2. Unbounded unseen read_file cap (>80L) + advisory hint", () => {
             assert.equal(resBig.decision, "allow");
             assert.equal(resBig.overwrite?.StartLine, 1);
             assert.ok(resBig.overwrite?.EndLine >= 80 && resBig.overwrite?.EndLine <= 120, "caps unseen >80L code reads cleanly");
-            assert.match(resBig.additionalContext || "", /plexer skeleton src\/big\.js/);
+            assert.match(resBig.additionalContext || "", /plexer read --skeleton src\/big\.js/);
 
             // Distinct second large unseen file is also capped with hint
             const resBig2 = evaluateAgyPreTool(
@@ -2099,7 +2099,7 @@ describe("2. Unbounded unseen read_file cap (>80L) + advisory hint", () => {
             );
             assert.equal(resBig2.overwrite?.StartLine, 1);
             assert.ok(resBig2.overwrite?.EndLine >= 80 && resBig2.overwrite?.EndLine <= 120);
-            assert.match(resBig2.additionalContext || "", /plexer skeleton src\/big2\.js/);
+            assert.match(resBig2.additionalContext || "", /plexer read --skeleton src\/big2\.js/);
         } finally {
             rmSync(repo, { recursive: true, force: true });
         }

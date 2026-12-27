@@ -352,8 +352,8 @@ function scanTextLinesForOutputs(lines, subcommand, state) {
     };
 
     const LOC_FRAME_RE = /^\s*#\d+\s+([^\s:]+):(\d+)(?:\s+in\s+([A-Za-z_$][A-Za-z0-9_$.]*))?(?:\s+\([^)]*\b(L\d+(?:-L?\d+)?)\))?/;
-    const ASK_NUM_HIT_RE = /^\s*\d+\.\s+(?:\[[^\]]+\]\s+)?(.+?)\s+[—–-]\s+([^\s:]+):(L\d+(?:-L?\d+)?)\b/;
-    const ASK_STRUCT_HIT_RE = /^\s*-\s+([A-Za-z_$][A-Za-z0-9_$.]*)\s+([^\s:]+):(L\d+(?:-L?\d+)?)\b/;
+    /** A place in an `explore` answer: `src/a.js:L3-L9  Owner.name  (excerpt)`. */
+    const EXPLORE_PLACE_RE = /^([^\s:]+):(L\d+(?:-L?\d+)?) {2}([A-Za-z_$][\w$.#]*)/;
     const GREP_GROUP_RE = /^([A-Za-z_$][A-Za-z0-9_$.]*)\s+·\s+[a-z_]+\s+·\s+([^\s:]+):(L\d+(?:-L?\d+)?)/;
     const CALLER_PARENS_RE = /\b([A-Za-z_$][A-Za-z0-9_$.]*)\s+\(([^\s:()]+):(L?\d+(?:-L?\d+)?)\)/g;
     const PTR_SPAN_RE = /(?:^|[\s([{'",])([A-Za-z0-9_@.-]+(?:\/[A-Za-z0-9_@.-]+)*\.[A-Za-z][A-Za-z0-9]{0,7}):(L\d+(?:-L?\d+)?|\d+-\d+)(?=$|[\s)\]}'",.;])/g;
@@ -380,20 +380,11 @@ function scanTextLinesForOutputs(lines, subcommand, state) {
             continue;
         }
 
-        m = ASK_NUM_HIT_RE.exec(line);
+        m = EXPLORE_PLACE_RE.exec(line);
         if (m) {
-            const titleHead = m[1].split(/\s+·\s+/)[0]?.trim() ?? "";
-            const sym = cleanSymbolCandidate(titleHead);
-            if (sym && !isPlausibleRepoPath(sym)) pushBoundedUnique(state.symbols, state.seenSymbols, sym);
-            recordPointer(m[2], m[3]);
-            continue;
-        }
-
-        m = ASK_STRUCT_HIT_RE.exec(line);
-        if (m) {
-            const sym = cleanSymbolCandidate(m[1]);
+            const sym = cleanSymbolCandidate(m[3]);
             if (sym) pushBoundedUnique(state.symbols, state.seenSymbols, sym);
-            recordPointer(m[2], m[3]);
+            recordPointer(m[1], m[2]);
             continue;
         }
 

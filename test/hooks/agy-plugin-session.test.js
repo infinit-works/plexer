@@ -19,13 +19,11 @@ import { installAntigravitySkill } from "../../src/hosts/antigravity.js";
 import { rewriteChainedPlexerCommand } from "../../src/hooks/engine/pre-tool.js";
 import {
     AGY_READ_MAX_BYTES,
-    applySeenSpansFilter,
     computeBoundedLinesEndLine,
     isSpanCovered,
     mergeSpan,
     normalizeRelFile,
     parsePointerSpan,
-    recordRetrievalSpans,
 } from "../../src/util/spans.js";
 import { buildSidecarSummary } from "../../sidecars/viz/main.mjs";
 
@@ -222,7 +220,7 @@ describe("Antigravity-First Plugin, PreToolUse Overwrite, Session State & Daemon
             assert.ok(Buffer.byteLength(outSmallBatch, "utf8") <= 9000);
 
             const bigBatchCmd = rewriteChainedPlexerCommand(
-                "plexer read src/ledger.js:1-500 && plexer read src/small.js:1-80 && plexer skeleton src/ledger.js src/small.js src/consumer.js",
+                "plexer read src/ledger.js:1-500 && plexer read src/small.js:1-80 && plexer read --skeleton src/ledger.js src/small.js src/consumer.js",
             );
             const bigMatch = String(bigBatchCmd || "").match(BATCH_CMD_RE);
             assert.ok(bigMatch, `expected _batch rewrite, got: ${bigBatchCmd}`);
@@ -307,25 +305,17 @@ describe("Antigravity-First Plugin, PreToolUse Overwrite, Session State & Daemon
             const leanSeen = readAgySession(sidMatched).seenSpans?.["src/small.js"] ?? [];
             assert.ok(isSpanCovered({ "src/small.js": leanSeen }, "src/small.js", 7, 11, 0), "lean Turn-0 must record the inlined settleCustomerBilling span");
             assert.equal(leanSeen.some(([start]) => start <= 3), false, "lean Turn-0 must not record the omitted helper lines (L3)");
-            const askSession = () => execFileSync(
-                process.execPath,
-                [CLI_BIN, "ask", "settleCustomerBilling", "--session", sidMatched],
-                { cwd: repo, encoding: "utf8", env: { ...process.env, PLEXER_NO_DAEMON: "1" } },
-            );
-            const cliAskFirst = askSession();
-            assert.match(cliAskFirst, /same-file helper: formatCurrencyAmount/, "first session-bound ask delivers the helper lean Turn-0 omitted");
-            const cliAskSeen = askSession();
-            assert.match(cliAskSeen, /\[seen: src\/small\.js:/);
-
-            // Simulate agent reading src/small.js:1-80, then asking about formatCurrencyAmount (not yet in injectedPointers)
-            handleAgyPostTool(
-                {
-                    conversationId: sidMatched,
-                    workspacePaths: [repo],
-                    toolCall: { name: "read_file", args: { Path: join(repo, "src", "small.js"), StartLine: 1, EndLine: 80 } },
-                },
-                { captureStdout: true },
-            );
+            // The agent reads the function and its caller, then asks about the function
+            for (const file of ["small.js", "consumer.js"]) {
+                handleAgyPostTool(
+                    {
+                        conversationId: sidMatched,
+                        workspacePaths: [repo],
+                        toolCall: { name: "read_file", args: { Path: join(repo, "src", file), StartLine: 1, EndLine: 80 } },
+                    },
+                    { captureStdout: true },
+                );
+            }
             const turn2 = JSON.parse(
                 await handleAgyPreInvocation(
                     {
@@ -547,31 +537,8 @@ describe("Antigravity-First Plugin, PreToolUse Overwrite, Session State & Daemon
         assert.equal(isSpanCovered(seenSpans, "src/a.js", 10, 30), true);
         assert.equal(isSpanCovered(seenSpans, "src/a.js", 10, 45), false);
 
-        const spansFromHits = {};
-        const askResult = {
-            hits: [
-                {
-                    pointer: "src/a.js:L10-L15",
-                    code: "L10: const a = 1;\nL11: const b = 2;\nL12: return a + b;",
-                },
-                {
-                    pointer: "src/b.js:L1-L5",
-                    code: "L1: export const x = 1;",
-                },
-            ],
-        };
-        recordRetrievalSpans(spansFromHits, { hits: [askResult.hits[0]] });
-        assert.deepEqual(spansFromHits["src/a.js"], [[10, 12]]);
-
-        const filtered = applySeenSpansFilter(askResult, spansFromHits);
-        assert.equal(filtered.dedupedCount, 1);
-        assert.equal(filtered.ask.hits[0].alreadySeen, true);
-        assert.equal(filtered.ask.hits[0].code, "// [seen: src/a.js:L10-L12]");
-        assert.equal(filtered.ask.hits[1].alreadySeen, undefined);
-        assert.equal(filtered.ask.hits[1].code, "L1: export const x = 1;");
-
         const agyState = {
-            seenSpans: spansFromHits,
+            seenSpans: { "src/a.js": [[10, 12]] },
             fileSliceCounts: { "src/a.js": 2 },
         };
         assert.equal(detectCompactionReset(agyState, { initialNumSteps: 10 }), false);

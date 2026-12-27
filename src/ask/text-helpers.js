@@ -6,36 +6,6 @@ import { stemToken, tokenize } from "./tokenize.js";
 
 const flatAlnum = (s) => String(s ?? "").toLowerCase().replace(/[^a-z0-9]/g, "");
 const tokStemSet = (text) => new Set(tokenize(text).flatMap((t) => [t, stemToken(t)]));
-const matchesPrefix = (a, b) => Boolean(a && (a.startsWith(b) || b.startsWith(a)));
-
-export function isRepeatedCaller(relation, callSites) {
-    if (!callSites?.length || !relation?.startsWith("← ") || !relation.endsWith(")")) return false;
-    const label = relation.slice(2);
-    return callSites.some((cs) => cs === label || cs.startsWith(label + " → ") || cs.startsWith(label + " ["));
-}
-
-export function isRedundantSnippet(snippet, code, pointer = null) {
-    const snip = snippet && code ? snippet.trim() : "";
-    if (!snip) return false;
-    const codeLines = code.split("\n");
-    const ptrMatch = typeof pointer === "string" ? /:L?(\d+)(?:-L?\d+)?$/.exec(pointer) : null;
-    if (ptrMatch) {
-        const bare = `${ptrMatch[1]}:`;
-        const legacy = `L${ptrMatch[1]}:`;
-        const target = codeLines.find((l) => l.startsWith(bare) || l.startsWith(legacy));
-        if (target) {
-            return matchesPrefix(target.slice(target.startsWith(legacy) ? legacy.length : bare.length).trim(), snip);
-        }
-    }
-    for (const raw of codeLines) {
-        const t = raw.trim();
-        if (!t || t.startsWith("//") || t.startsWith("…")) continue;
-        const cleaned = t.replace(/^L?\d+(?:#[0-9a-f]{2})?:\s*/, "").trim();
-        if (cleaned) return matchesPrefix(cleaned, snip);
-    }
-    return false;
-}
-
 function boundedEditDistance(a, b, maxDist) {
     const la = a.length, lb = b.length;
     if (Math.abs(la - lb) > maxDist) return maxDist + 1;

@@ -9,13 +9,13 @@ describe('CLI dag-batch security regressions (CD-011)', () => {
         let downstreamCalled = false;
         const poisoned = JSON.stringify({
             steps: [
-                { id: 's1', cmd: 'ask target --json' },
+                { id: 's1', cmd: 'explore target --json' },
                 { id: 's2', after: ['s1'], cmd: 'read $s1.top' },
                 { id: 's3', after: ['s1'], cmd: 'callers $s1.symbols[0]' },
             ],
         });
         const res = await executeDagBatch(poisoned, async (argv) => {
-            if (argv[0] === 'ask') {
+            if (argv[0] === 'explore') {
                 return {
                     ok: true,
                     exitCode: 0,
@@ -40,13 +40,13 @@ describe('CLI dag-batch security regressions (CD-011)', () => {
         const seen = [];
         const clean = JSON.stringify({
             steps: [
-                { id: 's1', cmd: 'ask target --json' },
+                { id: 's1', cmd: 'explore target --json' },
                 { id: 's2', after: ['s1'], cmd: 'read $s1.top' },
             ],
         });
         const okRes = await executeDagBatch(clean, async (argv) => {
             seen.push(argv);
-            if (argv[0] === 'ask') {
+            if (argv[0] === 'explore') {
                 return { ok: true, exitCode: 0, stdout: JSON.stringify({ hits: [{ pointer: 'src/a.js:L1-L4', name: 'target', kind: 'function' }] }), stderr: '' };
             }
             return { ok: true, exitCode: 0, stdout: 'ok', stderr: '' };
@@ -60,7 +60,7 @@ describe('CLI dag-batch security regressions (CD-011)', () => {
         const seenA = [];
         const payloadA = JSON.stringify({
             steps: [
-                { id: 's1', cmd: 'ask target' },
+                { id: 's1', cmd: 'explore target' },
                 { id: 's2', after: ['s1'], cmd: 'read $s1.text' },
             ],
         });
@@ -75,7 +75,7 @@ describe('CLI dag-batch security regressions (CD-011)', () => {
         let s2Called = false;
         const payloadB = JSON.stringify({
             steps: [
-                { id: 's1', cmd: 'ask target' },
+                { id: 's1', cmd: 'explore target' },
                 { id: 's2', after: ['s1'], cmd: 'read $s1.text --json' },
             ],
         });

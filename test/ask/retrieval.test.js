@@ -4,9 +4,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { after, describe, it } from "node:test";
 import { execFileSync } from "node:child_process";
-import { MAX_CONTIGUOUS_SECONDARY_LINES } from "../../src/ask/crux.js";
 import { canFastSliceExplicitSpans, readSpans } from "../../src/ask/read-spans.js";
-import { inlineSource } from "../../src/ask/source-inline.js";
 import { blastRadius, blastRadiusIn, importSpecMatchesPath } from "../../src/blast/blast.js";
 import { textReport } from "../../src/blast/render.js";
 import { scoreBlastRisk } from "../../src/blast/risk.js";
@@ -18,22 +16,21 @@ import { formatGrepResult, runGrepCommand, runGrepWithRegexFallback, zeroHitNote
 import { tryRealpath } from "../../src/util/fs.js";
 import { fileReader, isHiddenDotPath, isSensitiveOrDotPath, isSensitivePath, resolveSafeRepoFile } from "../../src/util/spans.js";
 import { buildFoldedFileView } from "../../src/ask/fold.js";
-import { ask, formatAsk } from "../../src/ask/ask.js";
 import { contextDirFor } from "../../src/context/node-file.js";
 import { grepGraph, grepGraphMany } from "../../src/search/grep.js";
 import { compileSafeUserRegex } from "../../src/search/user-regexp.js";
 import { closeSqliteStores } from "../../src/storage/sqlite-store.js";
 import { extractLiterals, stemCounts, stemToken, tokenize } from "../../src/ask/tokenize.js";
-import { isRedundantSnippet } from "../../src/ask/text-helpers.js";
 import { formatSkeleton, skeleton } from "../../src/ask/skeleton.js";
 import { readSourceFile } from "../../src/util/source.js";
 import { edgeWalk, impactOfMany, MAX_CLOSURE_NODES } from "../../src/graph/traverse.js";
 import { buildRepoMap, formatRepoMap } from "../../src/graph/map.js";
 import { applyHunks, readPreImageFile, readPreImageFilesBatch } from "../../src/blast/diff.js";
 import { ownersFor } from "../../src/blast/owners.js";
+import { pointersFor } from "../helpers/rank.js";
 import { createTempTracker, runPlexerCli, writeFilesAndCommit } from "../helpers/git-fixture.js";
 
-describe("retrieval: ask, search, blast and edit surface", () => {
+describe("retrieval: search, blast and edit surface", () => {
 function withTempDir(prefix, fn) {
     const dir = mkdtempSync(join(tmpdir(), prefix));
     try {
@@ -333,130 +330,6 @@ describe("grep-cli subdirectory diversification & zeroHitNote", () => {
     });
 });
 
-describe("source-inline class+module dedupe, secondary cap 48, and large-file sibling preference", () => {
-    it("does not duplicate a class starting at L1 inside a module span starting at L1", () => {
-        withTempDir("plexer-inline-dedupe-", (repo) => {
-            mkdirSync(join(repo, "src"), { recursive: true });
-            const code = [
-                "export class LedgerEngine {",
-                "    constructor(store) {",
-                "        this.store = store;",
-                "    }",
-                "    post(entry) {",
-                "        return this.store.save(entry);",
-                "    }",
-                "}",
-            ].join("\n") + "\n";
-            writeFileSync(join(repo, "src", "ledger.js"), code, "utf8");
-
-            const modNode = { id: "src/ledger.js#LedgerModule", name: "LedgerModule", kind: "module", path: "src/ledger.js", span: "L1-L8", exported: true };
-            const clsNode = { id: "src/ledger.js#LedgerEngine", name: "LedgerEngine", kind: "class", path: "src/ledger.js", span: "L1-L8", exported: true };
-            const graph = {
-                nodes: [
-                    { id: "src/ledger.js", name: "ledger.js", kind: "file", path: "src/ledger.js", span: "L1-L8" },
-                    modNode,
-                    clsNode,
-                ],
-                edges: [
-                    { source: modNode.id, target: clsNode.id, relation: "calls" },
-                ],
-            };
-            const askRes = {
-                hits: [
-                    { kind: "symbol", title: "LedgerModule · module", pointer: "src/ledger.js:L1-L8", score: 1.0 },
-                ],
-            };
-            inlineSource(repo, askRes.hits, graph, false, "LedgerEngine post", { editEnvelope: false });
-            const inlined = askRes.hits[0].code ?? "";
-            assert.ok(inlined.includes("export class LedgerEngine"), "primary hit should include class body");
-            assert.ok(!inlined.includes("// same-file helper: LedgerEngine"), `must not duplicate L1 class as helper:\n${inlined}`);
-        });
-    });
-
-    it("uses MAX_CONTIGUOUS_SECONDARY_LINES = 48 so small secondary files inline without crux truncation", () => {
-        assert.equal(MAX_CONTIGUOUS_SECONDARY_LINES, 48);
-        withTempDir("plexer-inline-sec48-", (repo) => {
-            mkdirSync(join(repo, "src"), { recursive: true });
-            writeFileSync(join(repo, "src", "primary.js"), "export function entryPoint(x) {\n    return x + 1;\n}\n", "utf8");
-            const secLines = ["export function writeJournal(entries) {"];
-            for (let i = 1; i <= 36; i++) secLines.push(`    const step${i} = entries.length + ${i};`);
-            secLines.push("    return step36;");
-            secLines.push("}");
-            writeFileSync(join(repo, "src", "journal.js"), secLines.join("\n") + "\n", "utf8");
-
-            const graph = {
-                nodes: [
-                    { id: "src/primary.js", name: "primary.js", kind: "file", path: "src/primary.js", span: "L1-L3" },
-                    { id: "src/primary.js#entryPoint", name: "entryPoint", kind: "function", path: "src/primary.js", span: "L1-L3", exported: true },
-                    { id: "src/journal.js", name: "journal.js", kind: "file", path: "src/journal.js", span: "L1-L39" },
-                    { id: "src/journal.js#writeJournal", name: "writeJournal", kind: "function", path: "src/journal.js", span: "L1-L39", exported: true },
-                ],
-                edges: [],
-            };
-            const askRes = {
-                hits: [
-                    { kind: "symbol", title: "entryPoint · function", pointer: "src/primary.js:L1-L3", score: 1.0 },
-                    { kind: "symbol", title: "writeJournal · function", pointer: "src/journal.js:L1-L39", score: 0.9 },
-                ],
-            };
-            inlineSource(repo, askRes.hits, graph, false, "entryPoint writeJournal", { maxSourceBytes: 6000 });
-            const secCode = askRes.hits[1].code ?? "";
-            assert.ok(secCode.includes("const step36 = entries.length + 36;"), `expected full 39L secondary hit:\n${secCode}`);
-            assert.ok(!secCode.includes("… ("), `secondary <48L file should not be crux-truncated:\n${secCode}`);
-        });
-    });
-
-    it("prefers direct same-file logic method (>=6L) over 1-line interface/property snippet in >200L files", () => {
-        withTempDir("plexer-inline-large-", (repo) => {
-            mkdirSync(join(repo, "src"), { recursive: true });
-            const lines = [
-                "export interface SettlementProp { settlementFlag: boolean; }",
-                "",
-                "export function settleOrder(order) {",
-                "    const valid = validateSettlement(order);",
-                "    return valid ? order.amount : 0;",
-                "}",
-                "",
-                "function validateSettlement(order) {",
-                "    if (!order) return false;",
-                "    if (order.amount <= 0) return false;",
-                "    if (order.cancelled) return false;",
-                "    const limit = 10000;",
-                "    if (order.amount > limit) return false;",
-                "    return order.currency === 'USD';",
-                "}",
-            ];
-            while (lines.length < 220) lines.push(`// filler line ${lines.length + 1}`);
-            writeFileSync(join(repo, "src", "big-engine.ts"), lines.join("\n") + "\n", "utf8");
-
-            const propNode = { id: "src/big-engine.ts#SettlementProp", name: "SettlementProp", kind: "interface", path: "src/big-engine.ts", span: "L1-L1", exported: true };
-            const primaryNode = { id: "src/big-engine.ts#settleOrder", name: "settleOrder", kind: "function", path: "src/big-engine.ts", span: "L3-L6", exported: true };
-            const calleeNode = { id: "src/big-engine.ts#validateSettlement", name: "validateSettlement", kind: "function", path: "src/big-engine.ts", span: "L8-L15", exported: false };
-            const graph = {
-                nodes: [
-                    { id: "src/big-engine.ts", name: "big-engine.ts", kind: "file", path: "src/big-engine.ts", span: "L1-L220" },
-                    propNode,
-                    primaryNode,
-                    calleeNode,
-                ],
-                edges: [
-                    { source: primaryNode.id, target: propNode.id, relation: "calls" },
-                    { source: primaryNode.id, target: calleeNode.id, relation: "calls" },
-                ],
-            };
-            const askRes = {
-                hits: [
-                    { kind: "symbol", title: "settleOrder · function", pointer: "src/big-engine.ts:L3-L6", score: 1.0 },
-                ],
-            };
-            inlineSource(repo, askRes.hits, graph, false, "settleOrder settlement", { editEnvelope: true });
-            const code = askRes.hits[0].code ?? "";
-            assert.ok(code.includes("validateSettlement"), `expected 8L logic callee to be inlined:\n${code}`);
-            assert.ok(!code.includes("// same-file helper: SettlementProp"), `must prefer logic method over 1L interface:\n${code}`);
-        });
-    });
-});
-
 describe("blast artifact seeds, top-of-report coupled summary, and read --callers artifact links", () => {
     it("treats changed artifact nodes as valid blast seeds (not unindexed) and captures outgoing artifact/schema links", () => {
         const graph = {
@@ -592,7 +465,7 @@ after(() => {
     }
 });
 
-describe("ask, search and blast", () => {
+describe("search and blast", () => {
     it("buildFoldedFileView rejects out-of-root, traversal, .env, outbound symlink, and directory paths cleanly", () => {
         const parent = makeTmpDir("plexer-fold-sec-");
         const repo = join(parent, "repo");
@@ -636,7 +509,7 @@ describe("ask, search and blast", () => {
         mkdirSync(join(repo, "src"), { recursive: true });
         mkdirSync(join(repo, "docs"), { recursive: true });
         const words = (prefix) => Array.from({ length: 45 }, (_, i) => `${prefix}${String(i).padStart(2, "0")}`);
-        const pointers = (question) => ask(repo, question).hits.map((hit) => hit.pointer);
+        const pointers = (question) => pointersFor(repo, question);
         writeFileSync(join(repo, "src", "a.js"), "export function alphaWorker() { return 1; }\n");
         writeFileSync(join(repo, "src", "b.js"), "export function betaWorker() { return 2; }\n");
         writeFileSync(join(repo, "docs", "guide.md"), `# Guide\n\n${words("initdocterm").join(" ")}\n`);
@@ -869,7 +742,7 @@ function commitRepo(root, files, message = "update") {
     execFileSync("git", ["-c", "commit.gpgsign=false", "commit", "-qm", message], { cwd: root });
 }
 
-describe("tokenize, index, ask, spans, search, traverse, map and blast", () => {
+describe("tokenize, index, spans, search, traverse, map and blast", () => {
     it("tokenize handles double-consonant -er/-or, compound stems, and tightened structured literals", () => {
         assert.equal(stemToken("logger"), "log");
         assert.equal(stemToken("wrapper"), "wrap");
@@ -914,7 +787,7 @@ describe("tokenize, index, ask, spans, search, traverse, map and blast", () => {
             "src/alpha.js": "export function computeOrder() { return fromHelper(); }\n",
             "src/beta.js": "export function otherFn() { return 1; }\n",
         });
-        const pointers = (question) => ask(repo, question).hits.map((hit) => hit.pointer);
+        const pointers = (question) => pointersFor(repo, question);
         await buildGraph(repo);
         assert.deepEqual(pointers("otherFn"), ["src/beta.js:L1-L1"]);
 
@@ -925,50 +798,11 @@ describe("tokenize, index, ask, spans, search, traverse, map and blast", () => {
         assert.deepEqual(pointers("payment settlement"), ["docs/guide.md:L1-L3"]);
     });
 
-    it("ask finds a function whose name is a common word", async () => {
+    it("finds a function whose name is a common word", async () => {
         const repo = tracker.makeTempDir("common-");
         writeFilesAndCommit(repo, { "src/list.js": "export function from(items) { return items; }\nexport function otherFn() { return 1; }\n" });
         await buildGraph(repo);
-        assert.equal(ask(repo, "from").hits[0]?.title, "from · function");
-    });
-
-    it("ask scores the best hit 1 and formats it compactly", async () => {
-        const repo = tracker.makeTempDir("ask-");
-        writeFilesAndCommit(repo, {
-            "src/sub/billing.js": [
-                "export const TAX_RATE = 0.08;",
-                "export function computeInvoiceTotal(items) {",
-                "  return items.reduce((s, x) => s + x.price * (1 + TAX_RATE), 0);",
-                "}",
-            ].join("\n"),
-            "src/other/unrelated.js": [
-                "export function renderBadge() { return 'ok'; }",
-            ].join("\n"),
-        });
-        await buildGraph(repo);
-
-        const singleScope = ask(repo, "computeInvoiceTotal", { in: "src/sub", source: true });
-        assert.ok(singleScope.hits.length >= 1);
-        assert.ok(singleScope.hits[0].title.includes("computeInvoiceTotal"));
-        assert.equal(singleScope.hits[0].score, 1);
-        const txt = formatAsk(singleScope);
-        // 1-line title + pointer without [symbol] tag
-        assert.ok(!txt.includes("[symbol]"));
-        assert.ok(/1\. computeInvoiceTotal · function — src\/sub\/billing\.js:L2-L4/.test(txt));
-
-        // isRedundantSnippet inspects L<start>: line when pointer is passed
-        const withConst = [
-            "L1: export const TAX_RATE = 0.08;",
-            "L2: export function computeInvoiceTotal(items) {",
-        ].join("\n");
-        assert.equal(
-            isRedundantSnippet("export function computeInvoiceTotal(items) {", withConst, "src/sub/billing.js:L2-L4"),
-            true,
-        );
-        assert.equal(
-            isRedundantSnippet("export const DIFFERENT = 1;", withConst, "src/sub/billing.js:L2-L4"),
-            false,
-        );
+        assert.equal(pointersFor(repo, "from")[0], "src/list.js:L1-L1");
     });
 
     it("source, span, read-spans, and skeleton strip BOM/trailing-newline, qualify methods, coalesce transitively, and enforce caps", async () => {

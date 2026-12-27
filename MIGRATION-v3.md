@@ -48,7 +48,7 @@ In the programmatic API, pass `{ exportWiring: true }` to `buildGraph`.
 
 ### Exact AST call-site lines (`sites_blob` / `EdgeV1.sites`)
 
-Edges now carry 1-based AST call-site line numbers in `sites_blob` and `EdgeV1.sites`. Commands such as `plexer ask`, `plexer callers`, and `plexer blast` use these line numbers to pinpoint exact call sites and compute confidence-weighted risk scores.
+Edges now carry 1-based AST call-site line numbers in `sites_blob` and `EdgeV1.sites`. Commands such as `plexer callers` and `plexer blast` use these line numbers to pinpoint exact call sites and compute confidence-weighted risk scores.
 
 ### 19-language depth promotion
 
@@ -91,6 +91,20 @@ The interactive viewer in `src/viewer/` now runs as zero-bundler native ESM modu
 - `CheckGraphResult` drops the permanently empty `pending` and `pendingIds` fields (`src/index.d.ts`).
 - `runCallersCommand` and `runGrepCommand` throw structured errors (with `exitCode`) on failure instead of terminating the host process directly.
 - `addGraphLearning` now defaults `kind` to `"note"` (previously `"invariant"` in `src/storage/learnings.js`, aligning with CLI `argv.js`).
+- Commands that did the same as another one are gone. The old names stop with a line that says what to use:
+
+  | Gone | Use |
+  | :--- | :--- |
+  | `plexer ask "<question>"`, `plexer pack <symbol>`, `plexer pack --for-bug "<symptom>"` | `plexer explore "<question or symbol>"` |
+  | `plexer trace <symbol>` | `plexer explore "<from> <to>"` for the path between two symbols, or `plexer callers <symbol> --depth 3` |
+  | `plexer skeleton <file>` (`outline`, `symbols`) | `plexer read --skeleton <file>` |
+  | `plexer dossier` | `plexer map`, which now also says how to test, build and lint |
+  | `plexer batch --ask`, `--skeleton` | `plexer batch "explore <question>" "read --skeleton <file>"` |
+  | MCP `plexer_find_code`, `plexer_file_api` | `plexer_explore`, `plexer_read` with `skeleton: true` |
+  | MCP batch operations `ask`, `find`, `trace`, `dossier`, `skeleton` | `explore`, `map`, and `read` with `skeleton: true` |
+  | JS `ask`, `formatAsk`, `federateAsk`, `traceExecutionFlow`, `formatTraceText`, `Plexer#ask` | `explore`, `federateExplore`, `Plexer#explore` |
+
+- `plexer explore` takes `--in <path>` to look only there, and names a section of the documentation when one matches better than any code. `skeleton` in the JS API no longer takes `allMatches`: an ambiguous name lists the matching paths.
 - Semantic search is gone: it found no more code than the word ranking. This removes `askAsync`, the `semantic*` options, `--semantic`, `--semantic-model` and `--semantic-endpoint`. `--graph-rank` and `--no-graph-rank` are gone too, because links between symbols always count.
 - The context that comes with a prompt is now the short form of `plexer explore`: up to 2,000 bytes of places, or 4,000 with source when the prompt names a symbol. It stays silent unless the index clearly has what the prompt asks for. The repository map, the project summary, hints between model calls and the exploration guard are gone. So are their settings `dossier`, `turn2Starvation`, `antiDoublePayTurn0`, `exploreEditStage1At`, `midLoop` and `exploreGuard`, with their environment variables.
 - The note that asks for short answers is off by default. `plexer config set terse true` turns it on.

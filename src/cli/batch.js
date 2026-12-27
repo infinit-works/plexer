@@ -1,23 +1,26 @@
 /**
  * Batched CLI query runner (`plexer batch` / `plexer _batch`) with a shared ~9 KB water-fill cap.
  */
+import { replacedCommand } from "../util/replaced.js";
 import { BATCH_MAX_BYTES, poolTextBlocks } from "../util/truncate.js";
 
 export { BATCH_MAX_BYTES };
 export const BATCH_READ_MAX_BYTES = 16000;
 export const BATCH_SUBCOMMAND_ALIASES = {
-    search: "grep", refs: "callers", deps: "callees", outline: "skeleton", symbols: "skeleton",
+    search: "grep", refs: "callers", deps: "callees",
     tree: "map", ls: "map", files: "map", overview: "map", edit: "patch",
 };
 export const BATCHABLE_SUBCOMMANDS = new Set([
-    "read", "view", "ask", "callers", "callees", "impact", "skeleton",
-    "grep", "map", "blast", "diff", "dossier", "status", "patch", "edit", "rename", "move",
-    "test", "explore", "pack", "diag", "health", "refactor", "trace",
+    "read", "view", "callers", "callees", "impact",
+    "grep", "map", "blast", "diff", "status", "patch", "edit", "rename", "move",
+    "test", "explore", "diag", "health", "refactor",
 ]);
+/** A replaced name runs too: it prints what to use instead, and the other commands still answer. */
+const isBatchable = (name) => BATCHABLE_SUBCOMMANDS.has(name) || replacedCommand(name) !== null;
 export const MUTATING_BATCH_OPS = new Set(["patch", "edit", "rename", "move", "refactor"]);
 export const isMutatingBatchSub = (sub) => MUTATING_BATCH_OPS.has(sub) || sub === "health" || sub === "test";
-const ZERO_ARG_BATCH_SUBCOMMANDS = new Set(["map", "status", "dossier", "blast", "diff", "test", "diag"]);
-const FLAG_OP_KEYS = ["read", "view", "grep", "skeleton", "callers", "ask", "blast"];
+const ZERO_ARG_BATCH_SUBCOMMANDS = new Set(["map", "status", "blast", "diff", "test", "diag"]);
+const FLAG_OP_KEYS = ["read", "view", "grep", "callers", "blast"];
 const IMPLICIT_FILE_EXT_RE = /\.(?:[cm]?[jt]sx?|luau?|pyi?|rs|go|rb|php|java|kt|swift|c|cc|cpp|h|hpp|cs|sh|bash|zsh|css|scss|less|html?|svelte|vue|astro|md|mdx|jsonc?|ya?ml|toml|sql|xml|svg)$/i;
 const WIN_DRIVE_PREFIX_RE = /^[A-Za-z]:[\\/]/;
 
@@ -30,7 +33,7 @@ function tryParseShorthandBatchItem(raw) {
         const prefix = s.slice(0, colonIdx);
         const mapped = BATCH_SUBCOMMAND_ALIASES[prefix] ?? prefix;
         const rest = s.slice(colonIdx + 1).trim();
-        if (BATCHABLE_SUBCOMMANDS.has(mapped) && rest) {
+        if (isBatchable(mapped) && rest) {
             const preserveBackslashes = mapped === "grep" || WIN_DRIVE_PREFIX_RE.test(rest);
             return normalizeBatchArgv([mapped, ...tokenizeBatchSegment(rest, { preserveBackslashes })]);
         }
@@ -50,7 +53,7 @@ function tryParseShorthandBatchItem(raw) {
 function normalizeBatchArgv(argv) {
     if (!Array.isArray(argv) || argv.length === 0) return null;
     const mapped = BATCH_SUBCOMMAND_ALIASES[argv[0]] ?? argv[0];
-    if (BATCHABLE_SUBCOMMANDS.has(mapped)) {
+    if (isBatchable(mapped)) {
         return mapped === argv[0] ? argv : [mapped, ...argv.slice(1)];
     }
     if (argv.length === 1) return tryParseShorthandBatchItem(argv[0]);
@@ -190,7 +193,7 @@ function tryParseJsonArray(text) {
 function isStandaloneBatchSegment(seg) {
     const head = seg.split(/\s+/)[0];
     const mapped = BATCH_SUBCOMMAND_ALIASES[head] ?? head;
-    if (BATCHABLE_SUBCOMMANDS.has(mapped) && (/\s/.test(seg) || ZERO_ARG_BATCH_SUBCOMMANDS.has(mapped))) return true;
+    if (isBatchable(mapped) && (/\s/.test(seg) || ZERO_ARG_BATCH_SUBCOMMANDS.has(mapped) || replacedCommand(mapped))) return true;
     return Boolean(tryParseShorthandBatchItem(seg));
 }
 

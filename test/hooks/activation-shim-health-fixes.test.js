@@ -377,10 +377,10 @@ describe("Phase 3 — Native Shim, Daemon & Admin CLI P0 fixes", () => {
         }
     });
 
-    it("recognizes read-only aliases and isolates trace operations from batch edits", async () => {
+    it("recognizes read-only aliases and isolates reading operations from batch edits", async () => {
         const daemonSrc = readFileSync(join(REPO_ROOT, "src", "daemon", "plexerd.js"), "utf8");
         const roLine = /const READ_ONLY_CLI_SUBS = new Set\(\[([^\]]+)\]\)/.exec(daemonSrc)?.[1] ?? "";
-        for (const sub of ["trace", "tree", "ls", "files", "outline", "symbols"]) {
+        for (const sub of ["tree", "ls", "files", "callers"]) {
             assert.ok(roLine.includes(`'${sub}'`), `READ_ONLY_CLI_SUBS must include '${sub}'`);
         }
 
@@ -394,8 +394,8 @@ describe("Phase 3 — Native Shim, Daemon & Admin CLI P0 fixes", () => {
                 observations.push([argv[2], io.checkedGraphs?.has("repo")]);
                 io.checkedGraphs?.add("repo");
             },
-        }, ["trace alpha ;; trace beta ;; edit lib.js:L1 ;; trace gamma"]);
-        assert.deepEqual(observations, [["trace", false], ["trace", true], ["patch", undefined], ["trace", false]]);
+        }, ["callers alpha ;; callers beta ;; edit lib.js:L1 ;; callers gamma"]);
+        assert.deepEqual(observations, [["callers", false], ["callers", true], ["patch", undefined], ["callers", false]]);
     });
 });
 
@@ -406,8 +406,7 @@ describe("Phase 3 — Autonomous Activation, Hooks & LSP fixes", () => {
         const core = canonicalCoreRules();
         for (const phrase of [
             "plexer explore",
-            'plexer pack --for-bug "<symptom>"',
-            "trace <sym> [--depth <n>]",
+            "plexer callers <symbol>",
             "JSON DAG",
             "plexer test",
             "plexer diag [file]",
@@ -609,12 +608,12 @@ describe("Phase 3 — Autonomous Activation, Hooks & LSP fixes", () => {
 });
 
 describe("Phase 3 — MCP & Types fixes", () => {
-    it("wires trace in workspace MCP batch/handlers, passes readSnapshots/sessionTurn in plexer_read, keeps mcpInstructions <= 1000 chars, and syncs src/index.d.ts", async () => {
-        // 1. Instructions length & trace op
+    it("wires explore in workspace MCP batch/handlers, passes readSnapshots/sessionTurn in plexer_read, keeps mcpInstructions <= 1000 chars, and syncs src/index.d.ts", async () => {
+        // 1. Instructions length & explore op
         assert.ok(mcpInstructions().length <= 1000);
         assert.ok(mcpInstructions({ codeMode: true }).length <= 1000);
-        assert.ok(mcpInstructions({ codeMode: true }).includes("trace"));
-        assert.equal(WORKSPACE_BATCH_OP_TO_TOOL.trace, "plexer_trace");
+        assert.ok(mcpInstructions({ codeMode: true }).includes("explore"));
+        assert.equal(WORKSPACE_BATCH_OP_TO_TOOL.explore, "plexer_explore");
 
         // 2. src/index.d.ts ReadOptions & ReadSpanBlock sync
         const dts = readFileSync(join(REPO_ROOT, "src", "index.d.ts"), "utf8");
@@ -627,7 +626,7 @@ describe("Phase 3 — MCP & Types fixes", () => {
             assert.ok(readBlockDef.includes(`${field}?:`), `ReadSpanBlock must declare ${field}`);
         }
 
-        // 3. Workspace MCP plexer_batch with op: "trace" + MCP plexer_read read-delta
+        // 3. Workspace MCP plexer_batch with op: "explore" + MCP plexer_read read-delta
         const base = makeTempDir("plexer-mcp-peak-");
         const child = join(base, "svc");
         try {
@@ -644,11 +643,11 @@ describe("Phase 3 — MCP & Types fixes", () => {
             mkdirSync(join(base, "plexer"), { recursive: true });
             writeFileSync(join(base, "plexer", "workspace.json"), JSON.stringify({ version: 1, children: ["svc"] }), "utf8");
 
-            const traceBatch = await callTool(base, "plexer_batch", {
-                ops: [{ op: "trace", target: "entryCalc" }],
+            const batch = await callTool(base, "plexer_batch", {
+                ops: [{ op: "explore", query: "entryCalc" }],
             }, undefined, {});
-            assert.equal(traceBatch.isError, false, `workspace plexer_batch trace should succeed: ${traceBatch.text}`);
-            assert.ok(traceBatch.text.includes("entryCalc") && traceBatch.text.includes("leafCalc"));
+            assert.equal(batch.isError, false, `workspace plexer_batch explore should succeed: ${batch.text}`);
+            assert.ok(batch.text.includes("entryCalc") && batch.text.includes("leafCalc"));
 
             // MCP plexer_read read-delta (single-repo): read once -> edit 1 line -> read again -> compact diff!
             const singleRepo = makeTempDir("plexer-mcp-delta-");

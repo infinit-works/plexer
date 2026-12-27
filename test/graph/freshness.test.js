@@ -38,19 +38,19 @@ test('per-call directory takes precedence for graph and queries', async t => {
     assert.equal(graph.contextDir, join(root, opts.contextDir));
     assert.equal(existsSync(join(root, 'constructor-index')), false);
     assert.ok((await p.check(root, opts)).ok);
-    assert.ok(p.ask(root, 'oldName', opts).hits.length);
+    assert.ok(p.explore(root, 'oldName', opts).ok);
     assert.match(JSON.stringify(p.skeleton(root, 'a.js', opts)), /oldName/);
     assert.match(JSON.stringify(p.read(root, ['a.js:oldName'], opts)), /return 1/);
 });
 
-test('MCP batch trace revalidates a completed request after external rename', async t => {
+test('MCP batch explore revalidates a completed request after external rename', async t => {
     const root = fixture(t);
     await buildGraph(root);
-    const trace = target => callTool(root, 'plexer_batch', { ops: [{ op: 'trace', target }] });
-    assert.match((await trace('oldName')).text, /a.js:oldName/);
+    const about = query => callTool(root, 'plexer_batch', { ops: [{ op: 'explore', query }] });
+    assert.match((await about('oldName')).text, /function oldName\(\)/);
     writeFileSync(join(root, 'a.js'), 'export function renamedNow(){return 1}');
-    assert.equal((await trace('oldName')).isError, true);
-    assert.match((await trace('renamedNow')).text, /a.js:renamedNow/);
+    assert.match((await about('oldName')).text, /Nothing in the index matches/);
+    assert.match((await about('renamedNow')).text, /function renamedNow\(\)/);
 });
 
 test('workspace refresh honors relative child index and reports failed probes', async t => {

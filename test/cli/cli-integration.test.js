@@ -59,22 +59,22 @@ async function runCliCaptured(argv, cwd, extraIo = {}) {
     return { stdout, stderr, exitCode };
 }
 
-test("Wave 6 CLI integration: pack, DAG batch, refactor dry-run, diag, and post-edit LSP+radar", async () => {
+test("Wave 6 CLI integration: explore, DAG batch, refactor dry-run, diag, and post-edit LSP+radar", async () => {
     const root = makeTempRepo();
     try {
         await buildGraph(root);
 
-        // 1. plexer pack --for-edit
-        const packRes = await runCliCaptured(["pack", "--for-edit", "src/math.js:computeTotal", "--no-refresh"], root);
-        assert.equal(packRes.exitCode, 0, packRes.stderr);
-        assert.match(packRes.stdout, /## Target/);
-        assert.match(packRes.stdout, /computeTotal/);
-        assert.match(packRes.stdout, /src\/app\.js/);
+        // 1. plexer explore <symbol>
+        const aboutRes = await runCliCaptured(["explore", "src/math.js:computeTotal", "--no-refresh"], root);
+        assert.equal(aboutRes.exitCode, 0, aboutRes.stderr);
+        assert.match(aboutRes.stdout, /## Target/);
+        assert.match(aboutRes.stdout, /computeTotal/);
+        assert.match(aboutRes.stdout, /src\/app\.js/);
 
         // 2. plexer batch declarative DAG payload
         const dagPayload = JSON.stringify([
             { id: "find", cmd: "grep computeTotal --in src" },
-            { id: "inspect", after: "find", on: "ok", cmd: ["skeleton", "$find.files[0]"] },
+            { id: "inspect", after: "find", on: "ok", cmd: ["read", "--skeleton", "$find.files[0]"] },
         ]);
         const dagRes = await runCliCaptured(["batch", dagPayload], root);
         assert.equal(dagRes.exitCode, 0, dagRes.stderr);

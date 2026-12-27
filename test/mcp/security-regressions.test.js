@@ -15,13 +15,13 @@ describe('MCP security regressions (CD-007)', () => {
         await buildGraph(repo, { force: true });
 
         await withEnv({ PLEXER_MCP_TRUST_INDEXED: undefined }, async () => {
-            const denied = await callTool('/', 'plexer_find_code', { query: 'secretToken', dir: repo }, undefined, { roots: [] });
+            const denied = await callTool('/', 'plexer_explore', { query: 'secretToken', dir: repo }, undefined, { roots: [] });
             assert.equal(denied.isError, true, 'must deny untrusted indexed dir when roots are empty');
             assert.doesNotMatch(denied.text, /SECRET_CANARY_42/);
         });
 
         await withEnv({ PLEXER_MCP_TRUST_INDEXED: '1' }, async () => {
-            const allowed = await callTool('/', 'plexer_find_code', { query: 'secretToken', dir: repo }, undefined, { roots: [] });
+            const allowed = await callTool('/', 'plexer_explore', { query: 'secretToken', dir: repo }, undefined, { roots: [] });
             assert.notEqual(allowed.isError, true, 'explicit PLEXER_MCP_TRUST_INDEXED=1 opt-in must permit indexed repo');
             assert.match(allowed.text, /secretToken/);
         });

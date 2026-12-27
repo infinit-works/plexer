@@ -125,15 +125,14 @@ async function withCapturedExternalCli(io, fn) {
     }
 }
 
-function splitTrailingDirFromArg(io, getGlobalDir, arg, { requirePlexerDir = true } = {}) {
+function splitTrailingDirFromArg(io, getGlobalDir, arg) {
     const rawList = Array.isArray(arg) ? [...arg] : [arg];
     let dirArg;
     if (rawList.length >= 2) {
         try {
             const absCand = resolve(io.cwd, rawList[rawList.length - 1]);
             if (existsSync(absCand) && statSync(absCand).isDirectory()) {
-                const hasIdx = hasPlexerIndex(absCand) || existsSync(join(absCand, "plexer")) || Boolean(getGlobalDir());
-                if (hasIdx || (!requirePlexerDir && isAutoBuildableRepo(absCand))) dirArg = rawList.pop();
+                if (hasPlexerIndex(absCand) || existsSync(join(absCand, "plexer")) || getGlobalDir()) dirArg = rawList.pop();
             }
         } catch { /* treat as argument */ }
     }
@@ -253,7 +252,7 @@ export function createCliContext(globalOpts, currentVersion, ioCtx = null, expli
         cwd: io.cwd, writeOut: io.writeOut, writeErr: io.writeErr, outLine: io.outLine, errLine: io.errLine, exit: io.exit,
         runExternal: (fn) => withCapturedExternalCli(io, fn),
         getGlobalDir, getSessionId, cliConfig: () => ({ contextDir: getGlobalDir() }),
-        splitTrailingDir: (arg, opts) => splitTrailingDirFromArg(io, getGlobalDir, arg, opts),
+        splitTrailingDir: (arg) => splitTrailingDirFromArg(io, getGlobalDir, arg),
         queryRoot: (dir) => resolveQueryRootDir(io, getGlobalDir, dir),
         isBlastRepoDir,
         refreshBefore: (dir, opts, refOpts) => refreshGraphBeforeCommand(io, getGlobalDir, dir, opts, { ...refOpts, force: explicitOpts.has("refresh") }),

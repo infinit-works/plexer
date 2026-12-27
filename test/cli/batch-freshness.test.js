@@ -53,14 +53,14 @@ test('malformed batches fail before any command runs, including JSON and encoded
 test('a raw span read cannot suppress a later graph refresh after an external rename', async (t) => {
     const root = await fixture(t);
     writeFileSync(join(root, 'lib.js'), 'export function calculateTaxTotal() {}\n');
-    const res = await batch(root, 'read lib.js:L1-L1 ;; skeleton lib.js');
+    const res = await batch(root, 'read lib.js:L1-L1 ;; read --skeleton lib.js');
     assert.equal(res.exit, 0, res.err);
-    assert.match(res.out, /skeleton[\s\S]+calculateTaxTotal/);
+    assert.match(res.out, /lib\.js: 1 signature[\s\S]+calculateTaxTotal/);
     assert.doesNotMatch(res.out, /oldName/);
-    const clean = await batch(root, 'skeleton lib.js ;; callers calculateTaxTotal');
+    const clean = await batch(root, 'read --skeleton lib.js ;; callers calculateTaxTotal');
     assert.equal(clean.exit, 0, clean.err);
     assert.equal(clean.probes, 1);
-    const forced = await batch(root, 'skeleton lib.js ;; skeleton lib.js --refresh');
+    const forced = await batch(root, 'read --skeleton lib.js ;; read --skeleton lib.js --refresh');
     assert.equal(forced.exit, 0, forced.err);
     assert.equal(forced.probes, 2);
 });
@@ -90,7 +90,7 @@ test('custom indexes refresh after more than three external changes', async (t) 
 test('mixed CLI and MCP batches retain successful results and report failed steps', async (t) => {
     const root = await fixture(t);
     for (const flags of [[], ['--json']]) {
-        const res = await batch(root, 'skeleton lib.js ;; read missing.js:L1-L2', ...flags);
+        const res = await batch(root, 'read --skeleton lib.js ;; read missing.js:L1-L2', ...flags);
         assert.equal(res.exit, 1);
         assert.match(res.out, /oldName/);
         assert.match(res.out, /missing.js/);

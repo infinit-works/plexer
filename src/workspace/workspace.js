@@ -11,9 +11,9 @@ import { resolveSymbol } from "../context/symbol-query.js";
 import { edgeWalk, parseWalkDepth } from "../graph/traverse.js";
 import { linkTestsForGraph } from "../context/test-links.js";
 import { sqliteHasGraph } from "../storage/sqlite-store.js";
-import { ask, readSpans, skeleton } from "../ask/ask.js";
 import { getReadSnapshot } from "../ask/read-delta.js";
-import { poolReadBlocksToBudget } from "../ask/read-spans.js";
+import { poolReadBlocksToBudget, readSpans } from "../ask/read-spans.js";
+import { skeleton } from "../ask/skeleton.js";
 import { grepGraph } from "../search/grep.js";
 import { fileReader } from "../util/spans.js";
 import { compareUtf16, normalizePathPrefix } from "../util/paths.js";
@@ -70,8 +70,6 @@ function coverageNote(g) {
 }
 
 const wgToRepos = (root, wg) => ({ repos: wg.loaded.map(({ child, graph }) => ({ label: child, dir: join(root, child), graph })), missing: wg.missing });
-const prefixPointer = (label, ptr) => ptr.split(",").map((part) => { const t = part.trim(); return !t || t.includes(" ") || t.startsWith(`${label}/`) ? part : `${label}/${t}`; }).join(", ");
-const qualifyHit = (label, hit, score = hit.score, scope = hit.scope ? `${label}/${hit.scope}` : label) => ({ ...hit, score, scope, pointer: prefixPointer(label, hit.pointer) });
 
 export function matchRepoLabelPrefix(norm, labels) {
     for (const label of [...labels].sort((a, b) => b.length - a.length)) {
@@ -150,46 +148,14 @@ export function forEachScopedRepo(repos, missing, rawIn, fn) {
     return scope;
 }
 
-/** Asks every repository and merges the answers. A repository that matches more of the question comes first. */
-export function federateAskRepos(repos, missing, query, opts = {}, { contextDir, includeRepoMeta = false } = {}) {
-    const limit = opts.limit ?? 8, multiRoot = repos.length + missing.length > 1, federatedRepos = repos.map(({ label }) => label);
-    const meta = includeRepoMeta ? { multiRoot, federatedRepos } : {};
-    if (includeRepoMeta && !repos.length) return { query, mode: "empty", hits: [], ...meta, note: "no built graphs found for workspace — run `plexer build` in its folders" };
-    const answers = [];
-    const { onlyChild } = forEachScopedRepo(repos, missing, opts.in, ({ label, dir }, { childIn }) => {
-        const answer = ask(dir, query, { ...opts, limit, seenPointers: undefined, contextDir, in: childIn });
-        if (answer.hits.length) answers.push({ label, dir, answer });
-    });
-    const relevant = answers.filter(({ answer }) => onlyChild || answer.confidenceTier === "high"), used = relevant.length ? relevant : answers;
-    const hits = used.flatMap(({ label, dir, answer }) => answer.hits.map((hit) => ({
-        ...(includeRepoMeta && !multiRoot ? { ...hit, scope: label } : qualifyHit(label, hit, (hit.score ?? 1) * (answer.coverage ?? 1))),
-        ...(includeRepoMeta ? { repoLabel: label, repoDir: dir } : {}),
-    }))).sort((a, b) => b.score - a.score).slice(0, limit);
-
-    const result = { query, mode: hits.length ? used[0].answer.mode : "empty", hits, confidenceTier: used.some(({ answer }) => answer.confidenceTier === "high") ? "high" : "exploratory", ...meta };
-    for (const key of ["coverage", "coverageStrong"]) result[key] = Math.max(0, ...answers.map(({ answer }) => answer[key] ?? 0));
-    if (hits.length) {
-        const shown = new Set(hits.map(({ scope }) => scope));
-        const others = answers.map(({ label, answer }) => ({ scope: label, bestId: prefixPointer(label, answer.hits[0].pointer) }));
-        result.scopes = { federated: [...shown], alsoMatched: others.filter(({ scope }) => ![...shown].some((name) => name === scope || name.startsWith(`${scope}/`))) };
-    }
-    const nothing = `no matching nodes across ${repos.length} workspace repo(s)${includeRepoMeta ? "" : " — try different words, or `plexer build` at a child"}`;
-    const note = [hits.length ? "" : nothing, coverageNote({ loaded: repos, missing })].filter(Boolean).join("\n");
-    return note ? { ...result, note } : result;
-}
-
-export function federateAsk(root, override, query, opts = {}) {
-    const { repos, missing } = listWorkspaceRepos(root, override);
-    return federateAskRepos(repos, missing, query, opts);
-}
-
 /** Answers from the repository that matches best and names the others that match too. One repository needs no heading. */
 export function exploreRepos(repos, query, opts = {}) {
-    const answers = repos.map(({ label, dir }) => ({ repo: label, ...explore(dir, query, opts) })).filter(({ ok }) => ok)
-        .sort((a, b) => Number(b.mode !== "flow") - Number(a.mode !== "flow") || Number(b.confident) - Number(a.confident) || b.score - a.score);
+    const asked = [];
+    forEachScopedRepo(repos, [], opts.in, ({ label, dir }, { childIn }) => asked.push({ repo: label, ...explore(dir, query, { ...opts, in: childIn }) }));
+    const answers = asked.filter(({ ok }) => ok).sort((a, b) => Number(b.mode !== "flow") - Number(a.mode !== "flow") || Number(b.confident) - Number(a.confident) || b.score - a.score);
     if (!answers.length) return { ok: false, mode: "empty", query, symbols: [], score: 0, confident: false, otherRepos: [], text: "" };
     const [best, ...others] = answers, otherRepos = others.filter(({ confident }) => confident).map(({ repo }) => repo);
-    const elsewhere = otherRepos.length ? `\nAlso matches in: ${otherRepos.join(", ")}. Run explore from that repo to see it.\n` : "";
+    const elsewhere = otherRepos.length ? `\nAlso matches in: ${otherRepos.join(", ")}. Look there with --in <repo>.\n` : "";
     return { ...best, otherRepos, text: `${best.repo ? `## ${best.repo}/\n` : ""}${best.text}${elsewhere}` };
 }
 
@@ -230,7 +196,7 @@ export function federateMapRepos(repos, missing, opts = {}, childCtxDir = undefi
         const gitHistory = opts.churn && !opts.gitHistory && typeof opts.analyzeGitHistory === "function"
             ? opts.analyzeGitHistory(dir, contextDirFor(dir, childCtxDir), opts.since ? { since: opts.since } : undefined)
             : opts.gitHistory;
-        const map = buildRepoMap(graph, { ...opts, ...(perChild !== undefined ? { maxDirs: perChild } : {}), ...(gitHistory ? { gitHistory } : {}) });
+        const map = buildRepoMap(graph, { ...opts, root: dir, ...(perChild !== undefined ? { maxDirs: perChild } : {}), ...(gitHistory ? { gitHistory } : {}) });
         outRepos.push({ repo: label, ...map });
         return `## ${label}/\n${formatRepoMap(map).trimEnd()}`;
     });
@@ -301,10 +267,6 @@ export function federateSkeletonRepos(repos, missing, file, opts = {}, contextDi
         return { ...r, file: `${label}/${r.file}`, entries: r.entries.map((e) => (e.file ? { ...e, file: `${label}/${e.file}` } : e)) };
     }
     if (matches.length === 0 && ambig.length === 0) return { file, entries: [], note: "no definitions indexed for this file" };
-    if (opts.allMatches && ambig.length === 0) {
-        const sorted = [...matches].sort((a, b) => compareUtf16(`${a.label}/${a.r.file}`, `${b.label}/${b.r.file}`));
-        return { files: sorted.map(({ label, r }) => `${label}/${r.file}`), entries: sorted.flatMap(({ label, r }) => r.entries.map((e) => ({ ...e, file: `${label}/${e.file ?? r.file}` }))) };
-    }
     const allPaths = [...matches.map(({ label, r }) => `${label}/${r.file}`), ...ambig].sort(compareUtf16);
     return { file, entries: [], note: `ambiguous — matches: ${allPaths.join(", ")}`, error: `ambiguous path "${file}" — matches: ${allPaths.join(", ")}` };
 }

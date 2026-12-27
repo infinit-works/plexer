@@ -10,7 +10,7 @@ import { isFileLikeNode } from '../../util/fs.js';
 import { GENERIC_MEMBER_NAMES } from '../../util/id.js';
 import { contextDirFor } from '../../util/paths.js';
 import {
-    extractInlinedSpansByFile, fileReader, fmtLine, invalidateSpanIfModified,
+    fileReader, fmtLine, invalidateSpanIfModified,
     isOutsideRelativePath, isSpanCovered, normalizeRelFile, parseNodeSpan,
 } from '../../util/spans.js';
 import { truncateFenceSafeBytes } from '../../util/truncate.js';
@@ -194,12 +194,24 @@ function appendBlockForRangeOrSym(kind, item, label, multiRoot, agyState, readLi
     return true;
 }
 
+/** The ranges of consecutive line numbers in source printed as `12: code`. */
+function numberedRuns(lines) {
+    const runs = [];
+    for (const line of lines) {
+        const number = Number(/^\s*L?(\d+):/.exec(line)?.[1]), last = runs.at(-1);
+        if (!number) continue;
+        if (last && number === last[1] + 1) last[1] = number;
+        else runs.push([number, number]);
+    }
+    return runs;
+}
+
 function extractSurvivingHandoffSpans(fitText) {
     const spans = [];
     let curFile = '', inFence = false, codeBuf = [];
     const flush = () => {
         if (curFile && codeBuf.length) {
-            for (const r of extractInlinedSpansByFile(codeBuf.join('\n'), curFile)) spans.push({ key: r.file, start: r.start, end: r.end });
+            for (const [start, end] of numberedRuns(codeBuf)) spans.push({ key: curFile, start, end });
         }
         codeBuf = [];
     };

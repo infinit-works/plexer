@@ -101,7 +101,7 @@ test('the daemon upgrades an outdated index in the worker process', { skip: proc
     subscribe('child_process', onChild);
     const daemon = await startDaemon({ socketPath, idleTimeoutMs: 15_000 });
     try {
-        const res = await sendDaemonRpc(socketPath, { id: 1, type: 'cli', argv: ['symbols', 'src/tax.js'], cwd: repo }, { connectTimeoutMs: 1000, rpcTimeoutMs: 30_000 });
+        const res = await sendDaemonRpc(socketPath, { id: 1, type: 'cli', argv: ['read', '--skeleton', 'src/tax.js'], cwd: repo }, { connectTimeoutMs: 1000, rpcTimeoutMs: 30_000 });
         assert.equal(res.ok, true, res.stderr);
         assert.match(res.stdout, /estimateTax/);
         assert.equal(stampOf(out), current);

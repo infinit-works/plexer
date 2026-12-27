@@ -11,7 +11,7 @@ describe('Code-mode MCP (--code-mode) and folded plexer_read', () => {
     it('reduces MCP schema prefix by >=65% in --code-mode while keeping the standard TOOLS <=5.2KB', () => {
         const stdBytes = Buffer.byteLength(JSON.stringify(TOOLS), 'utf8');
         const cmBytes = Buffer.byteLength(JSON.stringify(CODE_MODE_TOOLS), 'utf8');
-        assert.equal(TOOLS.length, 10);
+        assert.equal(TOOLS.length, 8);
         assert.ok(stdBytes <= 5200);
         assert.equal(CODE_MODE_TOOLS.length, 2);
         assert.ok(cmBytes <= stdBytes * 0.35, `Expected >=65% schema reduction: ${cmBytes} vs ${stdBytes}`);
@@ -38,16 +38,16 @@ describe('Code-mode MCP (--code-mode) and folded plexer_read', () => {
             assert.match(folded.text, /return x \* 3;/);
             assert.match(folded.text, /\[folded/);
 
-            // 2. plexer_batch collapses ask + view + dossier + callers into 1 tool call
+            // 2. plexer_batch collapses map + view + callers into 1 tool call
             const batch = await callTool(repo, 'plexer_batch', {
                 ops: [
-                    { op: 'dossier' },
+                    { op: 'map' },
                     { op: 'view', spans: ['src/rates.js:computeRate'] },
                     { op: 'callers', symbol: 'computeRate' },
                 ],
             }, undefined, {});
             assert.equal(batch.isError, false);
-            assert.match(batch.text, /\[plexer dossier\]/);
+            assert.match(batch.text, /commands: test=`npm test`/);
             assert.match(batch.text, /AST-folded/);
             assert.match(batch.text, /use\.js/);
 

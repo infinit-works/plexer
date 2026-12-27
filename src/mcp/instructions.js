@@ -13,7 +13,7 @@ export function toolSearchQuery(codeMode = false) {
 export function codeModeMcpInstructions() {
     return [
         'Start with plexer_batch {"ops":[{"op":"explore","query":"how X works"}]}. Group reads: [{"op":"read","spans":["src/a.js:run"]},{"op":"callers","symbol":"run"}].',
-        'Use trace for paths, blast for impact. Reuse [seen:] source or pass full:true to recover it.',
+        'Use blast for impact. Reuse [seen:] source or pass full:true to recover it.',
         'Use plexer_edit (patch | rename | move) for authorized edits.',
     ].join("\n");
 }
@@ -24,12 +24,10 @@ export function mcpInstructions(opts = {}) {
         "Repo indexed by plexer (spans + edges; auto-refreshes). Query first; skip [seen:].",
         `Load all if deferred: ToolSearch "${toolSearchQuery()}"`,
         "- plexer_explore: how X works or connects (<n>: source). Start here.",
-        "- plexer_find_code: short ranked list (`in`).",
-        "- plexer_read: exact <file:sym|Lx-Ly> (`include_callers`).",
+        "- plexer_read: exact <file:sym|Lx-Ly> (`include_callers`; `skeleton`: signatures only).",
         "- plexer_trace_calls: callers/callees (direction, depth).",
         "- plexer_find_all: regex/literal grep (fixed:true).",
-        "- plexer_file_api: file signatures (~200 tok).",
-        "- plexer_repo_map: dir hubs/hotspots.",
+        "- plexer_repo_map: directories, hotspots, test/build commands.",
         "- plexer_blast: git diff impact (base, depth, format).",
         "- plexer_health: scan, check, tree, fix, review, trend, next.",
         "- plexer_check_freshness: graph sync status.",

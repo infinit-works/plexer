@@ -5,8 +5,8 @@ const REPO_HELPERS = `${PROJECT_DIR}/.claude/helpers`;
 const SL_CMD = formatPlexerHookCommand(`${REPO_HELPERS}/plexer-statusline.cjs`, '', { fallbackJson: '' });
 const FOOTER = 'plexer/[\\w./-]+\\.md';
 // Pre-approve only commands that cannot write files, run programs, or send data elsewhere.
-// `ask` accepts an endpoint URL and `blast --export-viz` writes a file, so neither gets a wildcard.
-const READ_ONLY_COMMANDS = ['explore', 'read', 'grep', 'callers', 'trace', 'skeleton', 'map', 'status'];
+// `blast --export-viz` writes a file, so `blast` gets no wildcard.
+const READ_ONLY_COMMANDS = ['explore', 'read', 'grep', 'callers', 'map', 'status'];
 const ALLOW_ENTRIES = [...READ_ONLY_COMMANDS.map((name) => `Bash(plexer ${name}:*)`), 'Bash(plexer blast --diff)'];
 const LEGACY_ALLOW_RE = /^Bash\((?:plexer|npx (?:plexer|@plexer\/cli))(?::|\))/;
 

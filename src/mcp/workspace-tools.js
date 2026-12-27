@@ -13,11 +13,10 @@ const getWorkspaceMod = () => (workspaceModPromise ??= import("../workspace/work
 
 export const WORKSPACE_BATCH_OP_TO_TOOL = {
     explore: "plexer_explore",
-    ask: "plexer_find_code", find: "plexer_find_code", read: "plexer_read", view: "plexer_read",
-    skeleton: "plexer_file_api", callers: "plexer_trace_calls", callees: "plexer_trace_calls",
-    trace: "plexer_trace",
+    read: "plexer_read", view: "plexer_read",
+    callers: "plexer_trace_calls", callees: "plexer_trace_calls",
     grep: "plexer_find_all", map: "plexer_repo_map", blast: "plexer_blast",
-    health: "plexer_health", dossier: "plexer_dossier", freshness: "plexer_check_freshness",
+    health: "plexer_health", freshness: "plexer_check_freshness",
 };
 
 function resolveMatchedChildPath(ws, rawTarget) {
@@ -76,6 +75,7 @@ async function tryWorkspaceFoldRead(root, dirOverride, specs, args, seenSpans, d
 async function workspaceRead(root, dirOverride, args, seenSpans, deps) {
     const specs = deps.parseCommaOrArrayList(args.spans ?? args.file);
     if (specs.length === 0) return { text: "plexer_read requires spans", isError: true };
+    if (args.skeleton === true) return workspaceSkeleton(root, dirOverride, deps.filesOf(args), deps);
     const folded = await tryWorkspaceFoldRead(root, dirOverride, specs, args, seenSpans, deps);
     if (folded) return folded;
     const [{ federateRead }, { formatReadSpans }, { suggestClosestFiles }] = await Promise.all([getWorkspaceMod(), deps.importMod("readSpans"), deps.importMod("textHelpers")]);
@@ -97,11 +97,9 @@ async function workspaceRead(root, dirOverride, args, seenSpans, deps) {
     return deps.finishRead(r, formatReadSpans, seenSpans, isFull, root, snapshots);
 }
 
-async function workspaceFileApi(root, dirOverride, args, _seenSpans, deps) {
-    const files = deps.parseCommaOrArrayList(args.file);
-    if (files.length === 0) return { text: "plexer_file_api requires a file", isError: true };
+async function workspaceSkeleton(root, dirOverride, files, deps) {
     const [{ federateSkeleton }, { formatSkeleton }, { suggestClosestFiles }] = await Promise.all([getWorkspaceMod(), deps.importMod("skeleton"), deps.importMod("textHelpers")]);
-    const results = files.map((f) => federateSkeleton(root, dirOverride, f, { allMatches: Boolean(args.all_matches) }));
+    const results = files.map((f) => federateSkeleton(root, dirOverride, f));
     const needsHints = (r) => !r.entries?.length && r.note && !r.note.includes("ambiguous") && !r.note.includes("did you mean:");
     if (results.some(needsHints)) {
         const wsPaths = await collectWorkspacePaths(root, dirOverride);
@@ -248,43 +246,13 @@ async function workspaceEdit(root, dirOverride, args, seenSpans, deps) {
     return res;
 }
 
-async function workspaceTrace(root, dirOverride, args, _seenSpans, deps) {
-    const target = String(args.target ?? args.symbol ?? "").trim();
-    if (!target) return { text: "plexer_trace requires `target`", isError: true };
-    const wg = (await getWorkspaceMod()).loadWorkspaceGraphs(root, dirOverride);
-    if (wg.loaded.length === 0) return { text: deps.NO_GRAPH, isError: true };
-    const { traceExecutionFlow, formatTraceText } = await import("../graph/trace.js");
-    const direction = args.up === true ? "up" : (args.down === true ? "down" : String(args.direction || "both"));
-    const traceOpts = { direction, depth: args.depth, maxPaths: args.max_paths ?? args.maxPaths ?? args.limit };
-    const matchedChild = resolveMatchedChildPath(readWorkspaceMeta(root, dirOverride), target);
-    const candidates = matchedChild
-        ? wg.loaded.filter((l) => l.child === matchedChild)
-        : wg.loaded;
-    const chunks = [];
-    let lastErr = null;
-    for (const { child, graph } of candidates) {
-        const innerTarget = matchedChild && target.startsWith(`${child}/`) ? target.slice(child.length + 1) : target;
-        const res = traceExecutionFlow(graph, innerTarget, traceOpts);
-        if (res.ok) chunks.push(`## ${child}/\n${formatTraceText(res).trimEnd()}`);
-        else lastErr = res;
-    }
-    if (chunks.length > 0) return { text: deps.capMcpText(`${chunks.join("\n\n")}\n`), isError: false };
-    return { text: lastErr ? formatTraceText(lastErr) : `symbol "${target}" not found in workspace`, isError: true };
-}
-
 const WORKSPACE_TOOL_HANDLERS = {
     plexer_explore: async (root, dirOverride, args, _seenSpans, deps) => {
-        const result = (await getWorkspaceMod()).federateExplore(root, dirOverride, args.query);
+        const result = (await getWorkspaceMod()).federateExplore(root, dirOverride, args.query, { in: deps.optIn(args) });
         return { text: deps.capMcpText(result.text), isError: false };
     },
-    plexer_find_code: async (root, dirOverride, args, seenSpans, deps) => {
-        const { federateAsk } = await getWorkspaceMod();
-        return deps.runAskBatch(root, args, seenSpans, (q, opts) => federateAsk(root, dirOverride, q, opts));
-    },
     plexer_read: workspaceRead,
-    plexer_file_api: workspaceFileApi,
     plexer_trace_calls: workspaceTraceCalls,
-    plexer_trace: workspaceTrace,
     plexer_find_all: async (root, dirOverride, args, seenSpans, deps) => {
         const { federateGrep } = await getWorkspaceMod();
         return deps.runGrepBatch(root, args, seenSpans, (pat, opts) => federateGrep(root, dirOverride, pat, opts));
@@ -305,18 +273,6 @@ const WORKSPACE_TOOL_HANDLERS = {
     },
     plexer_health: workspaceHealth,
     plexer_check_freshness: async (root, dirOverride) => ({ text: (await (await getWorkspaceMod()).federateCheck(root, dirOverride)).text, isError: false }),
-    plexer_dossier: async (root, dirOverride, _args, _s, deps) => {
-        const children = await resolveWorkspaceChildren(root, dirOverride);
-        if (children.length === 0) return { text: deps.NO_GRAPH, isError: true };
-        const { getOrBuildRepoDossier, formatRepoDossier } = await import("../context/dossier.js");
-        const chunks = [];
-        for (const child of children) {
-            const p = typeof child === "string" ? child : child.path, name = typeof child === "string" ? child : (child.name ?? child.path);
-            const rendered = formatRepoDossier(getOrBuildRepoDossier(join(root, p), { contextDir: childCtxDir(dirOverride) })).trimEnd();
-            if (rendered) chunks.push(`## ${name}/\n${rendered}`);
-        }
-        return chunks.length ? { text: deps.capMcpText(`${chunks.join("\n\n")}\n`), isError: false } : { text: deps.NO_GRAPH, isError: true };
-    },
     plexer_batch: (root, dirOverride, args, seenSpans, deps) => deps.runBatchOps(args, {
         opMap: WORKSPACE_BATCH_OP_TO_TOOL, unsupportedText: "unsupported workspace batch op",
         dispatch: (_op, mapped, subArgs) => callWorkspaceTool(root, dirOverride, mapped, subArgs, seenSpans, deps),

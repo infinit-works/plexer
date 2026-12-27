@@ -6,7 +6,7 @@ import { mkdtempSync, mkdirSync, readdirSync, rmSync, unlinkSync, writeFileSync 
 import { createConnection } from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { canFastSliceExplicitSpans, formatReadSpans, readSpans } from "../../src/ask/ask.js";
+import { canFastSliceExplicitSpans, formatReadSpans, readSpans } from "../../src/ask/read-spans.js";
 import { buildGraph } from "../../src/index.js";
 import { runCli } from "../../src/cli/cli-main.js";
 import { startDaemon } from "../../src/daemon/plexerd.js";
@@ -15,7 +15,7 @@ import { locateSwarmRoster } from "../../src/hooks/agy/context-graph.js";
 import { linkTestsForGraph } from "../../src/context/test-links.js";
 import { fitAgyEphemeral } from "../../src/hooks/agy-context.js";
 import { agySessionPath, emptyAgySession, readAgySession, writeAgySession } from "../../src/hooks/session.js";
-import { applySeenSpansFilter, extractInlinedSpansByFile, invalidateEditedSpans, recordRetrievalSpans } from "../../src/util/spans.js";
+import { invalidateEditedSpans } from "../../src/util/spans.js";
 import { checkSwarmEditCollision, seedForkedSwarmSession } from "../../src/hooks/agy/swarm-sync.js";
 import { parseAgyTranscript } from "../../src/hooks/agy-transcript.js";
 import { buildPlanExecutionHandoff } from "../../src/hooks/agy/plan-handoff.js";
@@ -360,7 +360,7 @@ describe("Antigravity perf, concurrency, PreTool/PostTool & CLI contracts", () =
             );
             assert.match(callersZero, /unlinked scan: 0 unlinked references across \d+ reachable files/);
 
-            const skelDirOut = execFileSync(process.execPath, [CLI_BIN, "skeleton", "src", "--no-daemon"], {
+            const skelDirOut = execFileSync(process.execPath, [CLI_BIN, "read", "--skeleton", "src", "--no-daemon"], {
                 cwd: repo,
                 encoding: "utf8",
             });
@@ -379,36 +379,8 @@ describe("Antigravity perf, concurrency, PreTool/PostTool & CLI contracts", () =
         }
     });
 
-    it("tracks exact contiguous per-file seenSpans across gaps/callees and invalidates spans on edit", () => {
-        const hitCode = [
-            "L10: function checkZero(schema, elem) {",
-            "L11:     return helperCheck(elem);",
-            "  … (200 lines omitted)",
-            "L212: }",
-            "// cross-file callee: helperCheck (src/model.js:L50-L55)",
-            "L50: function helperCheck(elem) {",
-            "L51:     return elem === 0;",
-            "L52: }",
-        ].join("\n");
-        const runs = extractInlinedSpansByFile(hitCode, "src/resolve.js");
-        assert.deepEqual(runs, [
-            { file: "src/resolve.js", start: 10, end: 11 },
-            { file: "src/resolve.js", start: 212, end: 212 },
-            { file: "src/model.js", start: 50, end: 52 },
-        ]);
-
-        const seen = {};
-        recordRetrievalSpans(seen, { hits: [{ pointer: "src/resolve.js:L10-L212", code: hitCode }] });
-        assert.deepEqual(seen["src/resolve.js"], [[10, 11], [212, 212]]);
-        assert.deepEqual(seen["src/model.js"], [[50, 52]]);
-
-        // If an unseen crux middle or callee appears, applySeenSpansFilter must NOT suppress the hit.
-        const unseenCalleeHit = {
-            pointer: "src/resolve.js:L10-L11",
-            code: "L10: function checkZero() {}\n// cross-file callee: unseenFn (src/other.js:L1-L5)\nL1: function unseenFn() {}",
-        };
-        assert.equal(applySeenSpansFilter({ hits: [unseenCalleeHit] }, seen).dedupedCount, 0);
-
+    it("invalidates the seen spans after an edited line", () => {
+        const seen = { "src/resolve.js": [[10, 11], [212, 212]] };
         invalidateEditedSpans(seen, "src/resolve.js", 200);
         assert.deepEqual(seen["src/resolve.js"], [[10, 11]]);
     });
@@ -497,7 +469,7 @@ describe("Antigravity perf, concurrency, PreTool/PostTool & CLI contracts", () =
             assert.deepEqual(readAgySession(sid).seenSpans?.["src/big680.js"], [[1, 49], [51, capEnd]]);
 
             // Coalesce echo dividers between >=2 plexer commands, leave bare echo untouched
-            const echoBatch = rewriteChainedPlexerCommand('plexer skeleton src && echo "---" && plexer grep "targetMethod" src');
+            const echoBatch = rewriteChainedPlexerCommand('plexer read --skeleton src && echo "---" && plexer grep "targetMethod" src');
             assert.match(String(echoBatch || ""), /(?:^plexer|plexer\.js['"]?) _batch [A-Za-z0-9_-]+$/);
             assert.equal(rewriteChainedPlexerCommand('"echo a" && "echo b"'), null);
         } finally {
@@ -1263,8 +1235,8 @@ describe("Antigravity perf, concurrency, PreTool/PostTool & CLI contracts", () =
             );
 
             await buildGraph(repo, { force: true });
-            const graph = JSON.parse(execFileSync(process.execPath, [CLI_BIN, "ask", "AlphaNetworkClient", "--json"], { cwd: repo, encoding: "utf8", env: { ...process.env, PLEXER_NO_DAEMON: "1" } }));
-            assert.ok(graph.hits.length >= 1);
+            const graph = JSON.parse(execFileSync(process.execPath, [CLI_BIN, "explore", "AlphaNetworkClient", "--json"], { cwd: repo, encoding: "utf8", env: { ...process.env, PLEXER_NO_DAEMON: "1" } }));
+            assert.equal(graph.symbols[0].name, "AlphaNetworkClient");
 
             // 2. fitAgyEphemeral 12KB preservation + numbered-block clean drop
             const hitBlock1 = ` 1. alphaFn · function: src/net/client.js:L1-L4\n\`\`\`\nL1: a\nL2: b\nL3: c\nL4: d\n\`\`\``;

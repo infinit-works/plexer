@@ -1,11 +1,8 @@
 import '../helpers/surface-helpers.js';
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { describe, it } from 'node:test';
-import { buildGraph } from '../../src/graph/build.js';
-import { formatRepoDossier, getOrBuildRepoDossier } from '../../src/context/dossier.js';
 import {
     formatWorkingSetAnchor,
     recordWorkingSetCheck,
@@ -15,30 +12,7 @@ import { resetCompactSessionState } from '../../src/hooks/engine/prompt.js';
 
 const REPO_ROOT = resolve(import.meta.dirname, '..', '..');
 
-describe('Long-Session Lifecycle Middleware: Dossier, Working-Set Anchor, Turn-2+ Starvation, Terse Mode, & Rule Cap', () => {
-    it('builds a compact <=450B cached Repo Dossier from manifests and graph hubs', async () => {
-        const repo = mkdtempSync(join(tmpdir(), 'plexer-dossier-'));
-        try {
-            mkdirSync(join(repo, 'src'), { recursive: true });
-            writeFileSync(
-                join(repo, 'package.json'),
-                JSON.stringify({ name: 'demo-svc', type: 'module', scripts: { test: 'node --test', lint: 'eslint .' } }),
-                'utf8',
-            );
-            writeFileSync(join(repo, 'src', 'index.js'), 'export function startService() { return true; }\n', 'utf8');
-            await buildGraph(repo, { force: true });
-
-            const d = getOrBuildRepoDossier(repo);
-            assert.match(d.commands.test, /npm test/);
-            assert.equal(d.commands.lint, 'npm run lint');
-            const formatted = formatRepoDossier(d);
-            assert.ok(Buffer.byteLength(formatted, 'utf8') <= 450);
-            assert.match(formatted, /\[plexer dossier\]/);
-        } finally {
-            rmSync(repo, { recursive: true, force: true });
-        }
-    });
-
+describe('Long-Session Lifecycle Middleware: Working-Set Anchor, Turn-2+ Starvation, Terse Mode, & Rule Cap', () => {
     it('preserves Working-Set Anchor across compaction reset without emitting proactive /compact notices', () => {
         const agyState = { seenSpans: { 'src/app.js': [[1, 50]] } };
         recordWorkingSetEdit(agyState, 'src/app.js', 'handleAuth');

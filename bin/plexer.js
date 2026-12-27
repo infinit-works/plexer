@@ -19,8 +19,8 @@ for (const s of [process.stdout, process.stderr]) {
 const writeStreamAndFlush = (stream, text) => (!text ? Promise.resolve() : new Promise((r) => { try { stream.write(text, () => r()); } catch { r(); } }));
 
 const BATCH_DAEMON_BYPASS_SUBS = new Set(["patch", "edit", "rename", "move", "refactor", "test", "health"]);
-const BATCH_VALUE_FLAGS = new Set(["--max-bytes", "--max-lines", "--session", "--dir", "--read", "--view", "--grep", "--skeleton", "--callers", "--ask", "--blast", "--files"]);
-const BATCH_FLAG_OP_FLAGS = new Set(["--read", "--view", "--grep", "--skeleton", "--callers", "--ask", "--blast", "--files"]);
+const BATCH_VALUE_FLAGS = new Set(["--max-bytes", "--max-lines", "--session", "--dir", "--read", "--view", "--grep", "--callers", "--blast", "--files"]);
+const BATCH_FLAG_OP_FLAGS = new Set(["--read", "--view", "--grep", "--callers", "--blast", "--files"]);
 
 function isBatchFlagEquals(tok, set) {
     const eq = tok.indexOf("=");
@@ -214,7 +214,7 @@ if (sub === "_daemon") {
         process.exit((await runExecCommand(process.argv.slice(3), io)).exitCode);
     }
 
-    const READ_FAST_SUBCOMMANDS = new Set(["read", "view", "explore", "ask", "callers", "callees", "impact", "skeleton", "grep", "map", "tree", "ls", "files", "overview", "outline", "symbols", "trace", "blast", "diff", "dossier", "batch", "_batch", "status", "check", "health", "pack", "diag"]);
+    const READ_FAST_SUBCOMMANDS = new Set(["read", "view", "explore", "callers", "callees", "impact", "grep", "map", "tree", "ls", "files", "overview", "blast", "diff", "batch", "_batch", "status", "check", "health", "diag"]);
     const isMutatingHealth = sub === "health" && isMutatingHealthArgs(process.argv);
     const hasDirArg = (() => {
         for (let i = 2; i < process.argv.length; i++) {

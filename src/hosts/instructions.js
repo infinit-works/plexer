@@ -3,14 +3,14 @@ export function canonicalCoreRules({ hooks = false } = {}) {
         return [
             'Use Turn-0 `[plexer]` context first; never reread unchanged spans already shown.',
             '',
-            '- **Find & Read** Read trivial single-file, doc, or config edits directly (skip plexer). To learn how code works or connects, run `plexer explore "<question or symbols>"` once. Group known reads/greps into ONE `plexer batch "read f:L1-L40" "grep pat"`, and use `plexer grep` or `plexer pack --for-bug "<symptom>"` instead of serial calls.',
+            '- **Find & Read** Read trivial single-file, doc, or config edits directly (skip plexer). To learn how code works or connects, run `plexer explore "<question or symbols>"` once. Group known reads/greps into ONE `plexer batch "read f:L1-L40" "grep pat"`, and use `plexer grep` instead of serial greps.',
             '- **Trace & After Edits** Batch edits in one turn; act on `[plexer]` post-edit notices (`plexer blast --diff` only for gaps), run targeted tests (`plexer test` or repo test cmd) once, then stop.',
             '- **Refactors & Health** Apply `plexer rename`/`move` (`--test` to verify; `--dry-run` only if ambiguous) or `patch --batch` directly for 4+ file updates. Use `plexer health` (`fix --apply`, `check`) for audits. If CLI fails, use MCP/local tools and report unchecked work.',
         ].join('\n');
     }
     return [
-        '- **Find & Read:** Read trivial single-file, doc, or config edits directly (skip plexer). To learn how code works or connects, run `plexer explore "<question or symbols>"` once. Combine known reads/greps into ONE `plexer batch` (JSON DAGs supported), and use `plexer grep` or `plexer pack --for-bug "<symptom>"` instead of serial calls.',
-        '- **Trace & After Edits** For contract changes, check affected callers and linked files with `plexer blast --diff` or `trace <sym> [--depth <n>]`. Run the relevant check once with `plexer test` or `plexer diag [file]`.',
+        '- **Find & Read:** Read trivial single-file, doc, or config edits directly (skip plexer). To learn how code works or connects, run `plexer explore "<question or symbols>"` once. Combine known reads/greps into ONE `plexer batch` (JSON DAGs supported), and use `plexer grep` instead of serial greps.',
+        '- **Trace & After Edits** For contract changes, check affected callers and linked files with `plexer blast --diff` or `plexer callers <symbol>`. Run the relevant check once with `plexer test` or `plexer diag [file]`.',
         '- **Refactors** Preview multi-file changes with `plexer rename`, `move` or `refactor <change-signature|extract|prune-dead|split-file>` and `--dry-run`.',
     ].join('\n');
 }

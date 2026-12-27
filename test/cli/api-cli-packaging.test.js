@@ -9,7 +9,7 @@ import { describe, it } from "node:test";
 import * as plexerPublicApi from "../../src/index.js";
 import { Plexer, buildGraph, edgeWalk, federateCallers } from "../../src/index.js";
 import { parseCliArgv } from "../../src/cli/argv.js";
-import { runCli } from "../../src/cli/cli-main.js";
+import { captureRunCli } from "../helpers/cli.js";
 import { runHealthCli } from "../../src/health/cli.js";
 import { antigravityPluginRules, canonicalCoreRules, instructionBody, kiroSteering, windsurfRule } from "../../src/hosts/instructions.js";
 import { runRetract } from "../../src/hosts/retract.js";
@@ -32,30 +32,6 @@ function initGitRepo(dir) {
 function gitCommitAll(dir, message) {
     execFileSync("git", ["add", "."], { cwd: dir });
     execFileSync("git", ["-c", "commit.gpgsign=false", "commit", "-q", "-m", message], { cwd: dir });
-}
-
-async function captureRunCli(args, cwd, extraIo = {}) {
-    let stdout = "";
-    let stderr = "";
-    let exitCode = 0;
-    try {
-        await runCli(["node", "plexer", ...args], {
-            isCaptured: true,
-            cwd,
-            writeOut: (s) => { stdout += String(s); },
-            writeErr: (s) => { stderr += String(s); },
-            exit: (code = 0) => {
-                const err = new Error(`EXIT:${code}`);
-                err.exitCode = Number(code) || 0;
-                throw err;
-            },
-            ...extraIo,
-        });
-    } catch (err) {
-        if (err && typeof err.exitCode === "number") exitCode = err.exitCode;
-        else throw err;
-    }
-    return { exitCode, stdout, stderr };
 }
 
 describe("Public API, DTS parity, edgeWalk defaults, and federateCallers depth", () => {
@@ -93,7 +69,6 @@ describe("Public API, DTS parity, edgeWalk defaults, and federateCallers depth",
             "lockTimeoutMs?: number;",
             "followNestedRepos?: boolean",
             "in?: string | string[];",
-            "suppressExploratorySource?: boolean;",
             "pattern: string | string[]",
             "query: string | string[]",
             "shownTargetSpans?: Array<",
@@ -150,7 +125,7 @@ describe("Public API, DTS parity, edgeWalk defaults, and federateCallers depth",
     });
 });
 
-describe("CLI argv flags, hints, health help, map --depth, dossier/status --refresh, blast --lsp/tiers, and viz", () => {
+describe("CLI argv flags, hints, health help, map --depth, status --refresh, blast --lsp/tiers, and viz", () => {
     it("supports repeatable change-signature flags, --apply aliases, clean refactor/health help, and --no-reuse health hints", async () => {
         const refParsed = parseCliArgv([
             "node", "plexer", "refactor", "change-signature", "src/a.js:fn",
@@ -198,7 +173,7 @@ describe("CLI argv flags, hints, health help, map --depth, dossier/status --refr
         assert.equal(errOut.includes("plexer build --force"), false);
     });
 
-    it("wires --depth in map, --refresh/--no-refresh in dossier & status, and --lsp + confidenceTiers in blast --diff/--file", async () => {
+    it("wires --depth in map, --refresh/--no-refresh in status, and --lsp + confidenceTiers in blast --diff/--file", async () => {
         const repo = makeTempDir("plexer-cli-wiring-");
         try {
             initGitRepo(repo);
@@ -224,7 +199,7 @@ describe("CLI argv flags, hints, health help, map --depth, dossier/status --refr
             assert.equal(m2.depth, 2);
             assert.ok(m2.dirs.some((d) => d.path === "src/alpha") && m2.dirs.some((d) => d.path === "src/beta"));
 
-            // Edit core.js and add a new file to test blast --diff / --file + LSP + confidence tiers and status/dossier refresh
+            // Edit core.js and add a new file to test blast --diff / --file + LSP + confidence tiers and status refresh
             writeFileSync(join(repo, "src", "alpha", "deep", "core.js"), "export function computeRate(v) { return v * 3; }\n", "utf8");
 
             // Mock LSP pool returning an extra reference in src/beta/deep/caller.js
@@ -246,7 +221,7 @@ describe("CLI argv flags, hints, health help, map --depth, dossier/status --refr
             const blastFileJson = JSON.parse(blastFile.stdout);
             assert.ok(blastFileJson.confidenceTiers && blastFileJson.confidenceTiers.counts, "blast --file must include confidenceTiers");
 
-            // status/dossier --no-refresh vs --refresh
+            // status --no-refresh vs --refresh
             const beforeStatus = JSON.parse((await captureRunCli(["status", "--no-refresh", "--json"], repo)).stdout);
             writeFileSync(join(repo, "src", "beta", "deep", "added.js"), "export function newlyAddedFn() { return 42; }\n", "utf8");
 
@@ -255,12 +230,6 @@ describe("CLI argv flags, hints, health help, map --depth, dossier/status --refr
 
             const refreshedStatus = JSON.parse((await captureRunCli(["status", "--refresh", "--json"], repo)).stdout);
             assert.equal(refreshedStatus.counts.codeFiles, beforeStatus.counts.codeFiles + 1, "status --refresh must refresh index");
-
-            const dossierNoRef = await captureRunCli(["dossier", "--no-refresh", "--json"], repo);
-            assert.equal(dossierNoRef.exitCode, 0, dossierNoRef.stderr);
-            const dossierRef = await captureRunCli(["dossier", "--refresh", "--json"], repo);
-            assert.equal(dossierRef.exitCode, 0, dossierRef.stderr);
-            assert.ok(JSON.parse(dossierRef.stdout).files >= refreshedStatus.counts.codeFiles);
         } finally {
             rmSync(repo, { recursive: true, force: true });
         }
@@ -286,12 +255,11 @@ describe("CLI argv flags, hints, health help, map --depth, dossier/status --refr
 });
 
 describe("Rules, host instructions, setup/retract shim wiring, docs, packaging, and CI", () => {
-    it("keeps rules/AGENTS.md synced, fixes pack syntax, and omits hook phrases on hookless hosts", () => {
+    it("keeps rules/AGENTS.md synced, and omits hook phrases on hookless hosts", () => {
         const agentsMd = readFileSync(join(REPO_ROOT, "rules", "AGENTS.md"), "utf8").trim();
         assert.equal(agentsMd, antigravityPluginRules().trim());
         assert.match(agentsMd, /Trace & After Edits/);
-        assert.match(agentsMd, /plexer explore "<question or symbols>"`[\s\S]*`plexer pack --for-bug "<symptom>"`/);
-        assert.equal(agentsMd.includes("plexer pack <sym> [--for-bug]"), false);
+        assert.match(agentsMd, /plexer explore "<question or symbols>"`/);
 
         for (const [label, text] of [
             ["canonicalCoreRules()", canonicalCoreRules()],
@@ -301,7 +269,7 @@ describe("Rules, host instructions, setup/retract shim wiring, docs, packaging, 
         ]) {
             assert.equal(text.includes("Use Turn-0 `[plexer]` context first"), false, `${label} must omit Turn-0 hook phrase`);
             assert.equal(text.includes("Check `[plexer]` impact/drift first"), false, `${label} must omit impact/drift hook phrase`);
-            assert.match(text, /plexer explore "<question or symbols>"`[\s\S]*`plexer pack --for-bug "<symptom>"`/);
+            assert.match(text, /plexer explore "<question or symbols>"`/);
         }
     });
 

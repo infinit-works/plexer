@@ -7,7 +7,7 @@ import { dirname, join, resolve } from "node:path";
 import { describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
 
-import { runCli } from "../../src/cli/cli-main.js";
+import { captureRunCli } from "../helpers/cli.js";
 import { loadGraphCached } from "../../src/context/graph-store.js";
 import { contextDirFor } from "../../src/context/node-file.js";
 import { buildGraph } from "../../src/index.js";
@@ -54,29 +54,6 @@ function initGitRepo(dir) {
     gitRun(dir, ["init"]);
     gitRun(dir, ["config", "user.email", "test@example.com"]);
     gitRun(dir, ["config", "user.name", "Test User"]);
-}
-
-async function captureRunCli(args, cwd) {
-    let stdout = "";
-    let stderr = "";
-    let exitCode = 0;
-    try {
-        await runCli(["node", "plexer", ...args], {
-            isCaptured: true,
-            cwd,
-            writeOut: (s) => { stdout += String(s); },
-            writeErr: (s) => { stderr += String(s); },
-            exit: (code = 0) => {
-                const err = new Error(`EXIT:${code}`);
-                err.exitCode = Number(code) || 0;
-                throw err;
-            },
-        });
-    } catch (err) {
-        if (err && typeof err.exitCode === "number") exitCode = err.exitCode;
-        else throw err;
-    }
-    return { exitCode, stdout, stderr };
 }
 
 describe("Approved decisions Q5, Q6, Q7, Q14, Q18b, Q20", () => {

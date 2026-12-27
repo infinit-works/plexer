@@ -5,12 +5,9 @@ import { join } from 'node:path';
 import { describe, test } from 'node:test';
 import { computeGuardedReadDelta, recordReadSnapshot } from '../../src/ask/read-delta.js';
 import { formatReadSpans, readSpans } from '../../src/ask/read-spans.js';
-import { loadGraphCached } from '../../src/context/graph-store.js';
-import { contextDirFor } from '../../src/context/node-file.js';
 import { buildGraph } from '../../src/graph/build.js';
-import { compileTaskPack, formatTaskPack } from '../../src/graph/pack.js';
-import { formatTraceText, traceExecutionFlow } from '../../src/graph/trace.js';
-import { federateAsk, federateCallers, federateRead, writeWorkspace } from '../../src/workspace/workspace.js';
+import { explore } from '../../src/graph/explore.js';
+import { federateCallers, federateExplore, federateRead, writeWorkspace } from '../../src/workspace/workspace.js';
 import { writeFiles } from '../helpers/fixture.js';
 import { CLI_PATH, initGitCommit, makeTrackedTempDir } from '../helpers/git-fixture.js';
 
@@ -24,19 +21,15 @@ test('a chain of calls through six files', async (t) => {
     })));
     writeFiles(root, { 'test/order.test.js': 'import { commitOrder } from "../src/step5/commitOrder.js";\ncommitOrder({});\n' });
     await buildGraph(root);
-    const graph = loadGraphCached(contextDirFor(root));
-
-    await t.test('trace follows it to the end', () => {
-        const trace = traceExecutionFlow(graph, 'handleRoute', { direction: 'down', depth: 6 });
-        const text = formatTraceText(trace);
+    await t.test('explore shows the whole path between its ends', () => {
+        const { text } = explore(root, 'handleRoute commitOrder');
         for (const name of chain) assert.ok(text.includes(name), `${name} in ${text}`);
-        assert.ok(text.includes('src/step5/commitOrder.js'), text);
     });
-    await t.test('a task pack names the caller and the test of its target and keeps to its byte budget', () => {
-        const pack = formatTaskPack(compileTaskPack(root, 'commitOrder', { budgetBytes: 4000, graph }));
-        assert.ok(pack.includes('processOrder'), pack);
-        assert.ok(pack.includes('test/order.test.js'), pack);
-        assert.ok(Buffer.byteLength(pack) <= 4000);
+    await t.test('explore names the caller and the test of a symbol and keeps to its budget', () => {
+        const { text } = explore(root, 'commitOrder', { budgetBytes: 4000 });
+        assert.match(text, /processOrder/);
+        assert.match(text, /test\/order\.test\.js/);
+        assert.ok(Buffer.byteLength(text) <= 4000);
     });
 });
 
@@ -66,9 +59,9 @@ test('a workspace of JavaScript, Python and Luau repositories that define the sa
     const reposOf = (paths) => [...new Set(paths.map((path) => path.split('/')[0]))].sort();
     const cli = (...args) => execFileSync(process.execPath, [CLI_PATH, ...args], { cwd: root, encoding: 'utf8', stdio: 'pipe' });
 
-    await t.test('ask finds it in every repository', () => {
-        const { hits } = federateAsk(root, undefined, 'mintNonce', { limit: 12 });
-        assert.deepEqual(reposOf(hits.map((hit) => hit.pointer)), names);
+    await t.test('explore answers from one repository and names the others', () => {
+        const { repo, otherRepos } = federateExplore(root, undefined, 'mintNonce');
+        assert.deepEqual([repo, ...otherRepos].sort(), names);
     });
     await t.test('read returns the source from every repository', () => {
         const { blocks } = federateRead(root, undefined, ['gateway-js/src/nonce.js', 'risk-py/src/nonce.py', 'hud-luau/src/nonce.luau'].map((path) => `${path}:mintNonce`));
@@ -78,11 +71,6 @@ test('a workspace of JavaScript, Python and Luau repositories that define the sa
     await t.test('callers finds the call in every repository', () => {
         const { text } = federateCallers(root, undefined, 'mintNonce');
         for (const caller of ['openChannel', 'evaluate_risk', 'render']) assert.ok(text.includes(caller), `${caller} in ${text}`);
-    });
-    await t.test('trace from the workspace root finds the caller in every repository', () => {
-        const { matches } = JSON.parse(cli('trace', 'mintNonce', '--json'));
-        const callers = matches.map(({ repo, upstream }) => [repo, upstream[0]?.steps[0].name]).sort();
-        assert.deepEqual(callers, [['gateway-js', 'openChannel'], ['hud-luau', 'render'], ['risk-py', 'evaluate_risk']]);
     });
     await t.test('blast reports the repository with an uncommitted change', () => {
         writeFiles(join(root, 'gateway-js'), { 'src/nonce.js': repos['gateway-js']['src/nonce.js'].replace(':gw', ':gw2') });

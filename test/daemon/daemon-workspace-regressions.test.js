@@ -216,7 +216,7 @@ test(
             // 2) Mutating/long-running batch forms MUST bypass daemon in both JS and C shim
             const bypassCases = [
                 [";; chain with test", ["batch", "map ;; test --dry-run"]],
-                ["positional JSON DAG array", ["batch", '[{"id":"a","cmd":"ask foo"},{"id":"b","cmd":"test --dry-run","after":"a"}]']],
+                ["positional JSON DAG array", ["batch", '[{"id":"a","cmd":"explore foo"},{"id":"b","cmd":"test --dry-run","after":"a"}]']],
                 ["positional JSON object with ;; health", ["batch", '{"steps":[{"id":"a","cmd":"map ;; health"}]}']],
                 ["patch: shorthand", ["batch", "patch:src/a.js:foo --dry-run"]],
                 ["edit: shorthand", ["batch", "edit:src/a.js:foo --dry-run"]],
@@ -372,23 +372,12 @@ test("Findings #13 + #28 + Q10: custom --dir workspace fan-out uses child defaul
         assert.equal(singleBlast.exitCode, 0, singleBlast.stderr);
         assert.equal(JSON.parse(singleBlast.stdout).file, "repoA/src/a.js");
 
-        const packRes = await runCliCaptured(
-            ["--dir", wsMetaDir, "pack", "repoA/src/a.js:alphaHelper", "--json", "--no-refresh"],
+        const exploreRes = await runCliCaptured(
+            ["--dir", wsMetaDir, "explore", "alphaHelper", "--in", "repoA", "--no-refresh"],
             { cwd: wsRoot },
         );
-        assert.equal(packRes.exitCode, 0, packRes.stderr);
-        const packJson = JSON.parse(packRes.stdout);
-        assert.equal(packJson.repo, "repoA");
-        assert.ok((packJson.targets?.length ?? 0) > 0, "pack must resolve target from child default plexer/ dir");
-
-        const traceRes = await runCliCaptured(
-            ["--dir", wsMetaDir, "trace", "repoA/src/a.js:alphaHelper", "--json", "--no-refresh"],
-            { cwd: wsRoot },
-        );
-        assert.equal(traceRes.exitCode, 0, traceRes.stderr);
-        const traceJson = JSON.parse(traceRes.stdout);
-        assert.equal(traceJson.repo, "repoA");
-        assert.equal(traceJson.ok, true, "trace must load child graph from default plexer/ dir");
+        assert.equal(exploreRes.exitCode, 0, exploreRes.stderr);
+        assert.match(exploreRes.stdout, /^## repoA\/[\s\S]*src\/a\.js/, "explore must load the child graph from its default plexer/ dir");
 
         const testRes = await runCliCaptured(
             ["--dir", wsMetaDir, "test", "repoA/src/a.js", "--dry-run", "--json", "--no-refresh"],
@@ -429,7 +418,7 @@ test("Findings #13 + #28 + Q10: custom --dir workspace fan-out uses child defaul
     }
 });
 
-test("Finding #29: workspace ask under captured daemon/batch does not swallow exit signal or emit spurious cli exit 1", async () => {
+test("Finding #29: workspace explore under captured daemon/batch does not swallow exit signal or emit spurious cli exit 1", async () => {
     const tmp = makeTempDir("ws-ask-exit");
     const wsRoot = join(tmp, "ws");
     const wsMetaDir = join(wsRoot, "plexer");
@@ -437,7 +426,7 @@ test("Finding #29: workspace ask under captured daemon/batch does not swallow ex
         await createWorkspaceFixture(wsRoot, wsMetaDir);
 
         // 1) Captured daemon-style run (io.exit throws CliExitSignal)
-        const daemonAsk = await runCliCaptured(["ask", "alphaHelper", "--in", "nonexistent/", "--no-refresh"], {
+        const daemonAsk = await runCliCaptured(["explore", "alphaHelper", "--in", "nonexistent/", "--no-refresh"], {
             cwd: wsRoot,
             inDaemon: true,
         });
@@ -446,7 +435,7 @@ test("Finding #29: workspace ask under captured daemon/batch does not swallow ex
         assert.doesNotMatch(daemonAsk.stderr, /✗\s*(?:CLI|cli) exit 1/i, `unexpected duplicate exit error: ${daemonAsk.stderr}`);
 
         // 2) Inside plexer batch (io.exit throws BatchExitSignal)
-        const batchAsk = await runCliCaptured(["batch", "ask alphaHelper --in nonexistent/ --no-refresh"], {
+        const batchAsk = await runCliCaptured(["batch", "explore alphaHelper --in nonexistent/ --no-refresh"], {
             cwd: wsRoot,
         });
         assert.doesNotMatch(batchAsk.stdout + batchAsk.stderr, /✗\s*batch subcommand exit 1/i, `unexpected duplicate batch exit error:\n${batchAsk.stdout}\n${batchAsk.stderr}`);
@@ -503,14 +492,14 @@ test("daemon RPC timeout hardening: adaptive refresh backoff, non-blocking lockW
 
         // 4) Out-of-process refresh worker refreshes dirty repo while daemon stays responsive to ping/CLI RPC
         daemon = await startDaemon({ socketPath: sockPath, idleTimeoutMs: 15_000 });
-        const warmRes = await sendDaemonRpc(sockPath, { id: 1, type: "cli", argv: ["symbols", "src/a.js"], cwd: repo }, { connectTimeoutMs: 500, rpcTimeoutMs: 10_000 });
+        const warmRes = await sendDaemonRpc(sockPath, { id: 1, type: "cli", argv: ["read", "--skeleton", "src/a.js"], cwd: repo }, { connectTimeoutMs: 500, rpcTimeoutMs: 10_000 });
         assert.equal(warmRes.ok, true, warmRes.stderr);
 
         writeFileSync(join(repo, "src", "a.js"), "export function alpha() { return 3; }\nexport function beta() { return 4; }\n", "utf8");
         const pingRes = await sendDaemonRpc(sockPath, { id: 2, type: "ping" }, { connectTimeoutMs: 500, rpcTimeoutMs: 2000 });
         assert.equal(pingRes.ok, true);
 
-        const afterRes = await sendDaemonRpc(sockPath, { id: 3, type: "cli", argv: ["symbols", "src/a.js"], cwd: repo }, { connectTimeoutMs: 500, rpcTimeoutMs: 10_000 });
+        const afterRes = await sendDaemonRpc(sockPath, { id: 3, type: "cli", argv: ["read", "--skeleton", "src/a.js"], cwd: repo }, { connectTimeoutMs: 500, rpcTimeoutMs: 10_000 });
         assert.equal(afterRes.ok, true, afterRes.stderr);
         assert.match(afterRes.stdout, /beta/);
     } finally {

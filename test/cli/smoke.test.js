@@ -400,7 +400,7 @@ describe("Antigravity Hooks, Retraction & Global Setup", () => {
                     execFileSync("git", ["init", "-q"], { cwd: coldMcpRepo });
                     mkdirSync(join(coldMcpRepo, "src"), { recursive: true });
                     writeFileSync(join(coldMcpRepo, "src", "app.py"), "def start_server(port):\n    return port\n");
-                    const mcpRes = await callTool(tmpdir(), "plexer_find_code", {
+                    const mcpRes = await callTool(tmpdir(), "plexer_explore", {
                         query: "start_server",
                         dir: coldMcpRepo,
                     });

@@ -1271,9 +1271,9 @@ static void exec_node_cli(const char *pkg_root, int argc, char **argv) {
 
 static bool is_read_fast_sub(const char *sub) {
     static const char *const subs[] = {
-        "read", "view", "ask", "callers", "callees", "impact", "skeleton",
-        "grep", "map", "tree", "ls", "files", "overview", "outline", "symbols", "trace",
-        "blast", "diff", "explore", "pack", "diag", "dossier", "batch", "_batch", "status",
+        "read", "view", "callers", "callees", "impact",
+        "grep", "map", "tree", "ls", "files", "overview",
+        "blast", "diff", "explore", "diag", "batch", "_batch", "status",
         "check", "health"
     };
     for (size_t i = 0; i < sizeof(subs) / sizeof(subs[0]); i++) {
@@ -1335,7 +1335,7 @@ static bool is_flag_in_list(const char *tok, const char *const *list, size_t cou
 
 static bool is_batch_flag_op(const char *tok, bool match_eq) {
     static const char *const ops[] = {
-        "--read", "--view", "--grep", "--skeleton", "--callers", "--ask", "--blast", "--files"
+        "--read", "--view", "--grep", "--callers", "--blast", "--files"
     };
     return is_flag_in_list(tok, ops, sizeof(ops) / sizeof(ops[0]), match_eq);
 }
@@ -1343,7 +1343,7 @@ static bool is_batch_flag_op(const char *tok, bool match_eq) {
 static bool is_batch_value_flag(const char *tok, bool match_eq) {
     static const char *const flags[] = {
         "--max-bytes", "--max-lines", "--session", "--dir",
-        "--read", "--view", "--grep", "--skeleton", "--callers", "--ask", "--blast", "--files"
+        "--read", "--view", "--grep", "--callers", "--blast", "--files"
     };
     return is_flag_in_list(tok, flags, sizeof(flags) / sizeof(flags[0]), match_eq);
 }

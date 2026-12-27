@@ -6,8 +6,8 @@ import { tmpdir } from "node:os";
 import { dirname, isAbsolute, parse, resolve } from "node:path";
 import { isFileLikeNode, isWithinRoot, tryRealpath } from "../util/fs.js";
 import {
-    applySeenSpansFilter, invalidateEditedSpans, invalidateSpanIfModified,
-    isSpanCovered, mergeSpan, parsePointerSpan, recordRetrievalSpans, stampSeenMtime,
+    invalidateEditedSpans, invalidateSpanIfModified,
+    isSpanCovered, mergeSpan, parsePointerSpan, parseSpanSpec, recordShownSource, stampSeenMtime,
 } from "../util/spans.js";
 import { resolveAgyWorkspaceDirs } from "../hooks/agy/workspace-paths.js";
 import { loadGraphCached } from "../context/graph-store.js";
@@ -21,10 +21,10 @@ import { readAgyLastRepo } from "../hooks/session.js";
 import { isPlexerMcpTool } from "./tool-names.js";
 import { capMcpBytes, HEALTH_MCP_ACTIONS, HEALTH_MCP_FORMATS, runSingleHealthTool, validateReadOnlyBatchHealthOp } from "./health-tool.js";
 import { callWorkspaceTool } from "./workspace-tools.js";
+import { replacedMcpName } from "../util/replaced.js";
 import { poolTextBlocks } from "../util/truncate.js";
 
 const MOD_PATHS = {
-    ask: "../ask/ask.js",
     readSpans: "../ask/read-spans.js",
     skeleton: "../ask/skeleton.js",
     textHelpers: "../ask/text-helpers.js",
@@ -77,20 +77,13 @@ const mkTool = (name, description, properties, required = null, annotations = RE
 
 export const TOOLS = [
     mkTool("plexer_explore", "Start here. How X works, how X reaches Y, or everything about one symbol: source, call paths, further places.", {
-        query: prop("string", "question or symbol names"), dir: STR,
-    }, ["query"]),
-    mkTool("plexer_find_code", "Short ranked list of symbols with <n>: source.", {
-        query: prop(null, 'query, ";"-split, or string[]'), limit: NUM,
-        full: prop("boolean", "80L/hit"), in: prop("string", "path prefix"), dir: STR,
+        query: prop("string", "question or symbol names"), in: prop("string", "path prefix"), dir: STR,
     }, ["query"]),
     mkTool("plexer_read", "Read file:Lx-Ly, file:symbol, or file spans (<n>: lines).", {
         spans: prop(null, "file:Lx-Ly|Lx|symbol|file (csv/array)"), full: prop("boolean", "repeat source, up to 24 KB"),
-        fold: prop("boolean", "AST-fold siblings"), include_callers: prop("boolean", "cross-file callers"),
+        fold: prop("boolean", "AST-fold siblings"), skeleton: prop("boolean", "signatures only"), include_callers: prop("boolean", "cross-file callers"),
         hashes: prop("boolean", "prefix lines with 2-hex content hash anchors"), dir: STR,
     }, ["spans"]),
-    mkTool("plexer_file_api", "Signatures + spans for file(s).", {
-        file: prop(null, "path(s) or basename(s) (csv/array)"), all_matches: BOOL, dir: STR,
-    }, ["file"]),
     mkTool("plexer_check_freshness", "Check graph sync with working tree.", { dir: STR }),
     mkTool("plexer_trace_calls", 'Call/ref/import edges (depth 2|"all" for renames).', {
         symbol: prop(null, "name, Type.method, path:sym, or path (csv/array)"),
@@ -102,7 +95,7 @@ export const TOOLS = [
         pattern: prop(null, "pattern(s) or literal(s)"), in: STR, ignore_case: BOOL,
         fixed: prop("boolean", "literal"), context: NUM, source: BOOL, full: BOOL, dir: STR,
     }, ["pattern"]),
-    mkTool("plexer_repo_map", "Directory hubs and hotspots.", { max_dirs: NUM, churn: BOOL, dir: STR }),
+    mkTool("plexer_repo_map", "Directories, hotspots, and how to test, build and lint.", { max_dirs: NUM, churn: BOOL, dir: STR }),
     mkTool("plexer_blast", "Git diff blast radius: callers and tests.", {
         base: prop("string", "git ref"), depth: prop(null, 'hops or "all"'),
         format: prop("string", null, { enum: ["text", "markdown", "mermaid"] }), dir: STR,
@@ -118,7 +111,7 @@ export const TOOLS = [
 
 const MAX_BATCH_OPS = 12;
 export const CODE_MODE_TOOLS = [
-    mkTool("plexer_batch", "Batch reads within 14 KB. Use {op,...args}: explore(query), ask(query), read/view(spans: ['file:sym','file:L1-L9']), skeleton(file), callers/callees(symbol), trace(target), grep(pattern), map, blast, dossier, health, freshness.", {
+    mkTool("plexer_batch", "Batch reads within 14 KB. Use {op,...args}: explore(query), read/view(spans: ['file:sym','file:L1-L9'], skeleton: true for signatures), callers/callees(symbol), grep(pattern), map, blast, health, freshness.", {
         ops: prop("array", null, { minItems: 1, maxItems: MAX_BATCH_OPS, items: { type: "object" } }), dir: STR,
     }, ["ops"]),
     mkTool("plexer_edit", "AST-guarded patch, rename, or move.", {
@@ -139,20 +132,10 @@ const resolveTraceDepth = (raw, def = 1) => {
     return Number.isNaN(d) ? { error: `invalid depth "${raw}" — expected a positive integer or "all"` } : { depth: d };
 };
 const parseMaxDirs = (args) => (typeof args.max_dirs === "number" && Number.isFinite(args.max_dirs) && args.max_dirs > 0 ? args.max_dirs : undefined);
-const parsePositiveLimit = (raw, fallback) => {
-    if (raw == null) return { limit: fallback };
-    const n = Number(raw);
-    return Number.isInteger(n) && n >= 1 ? { limit: Math.min(n, 100) } : { error: "limit must be a positive integer" };
-};
 const toArray = (raw) => (Array.isArray(raw) ? raw : raw != null ? [raw] : []);
-const parseQueriesList = (raw) => toArray(raw).flatMap((q) => {
-    const str = String(q ?? "").trim();
-    if (!str) return [];
-    if (!str.includes(";")) return [str];
-    const parts = str.split(";").map((s) => s.trim()).filter(Boolean);
-    return parts.length >= 2 && parts.every((p) => p.split(/\s+/).length >= 2) ? parts : [str];
-}).filter(Boolean);
 const parseCommaOrArrayList = (raw) => toArray(raw).flatMap((x) => String(x ?? "").split(",").map((s) => s.trim()).filter(Boolean));
+/** Files of the requested spans. A signature list always covers the whole file. */
+const filesOf = (args) => [...new Set(parseCommaOrArrayList(args.spans ?? args.file).map((spec) => parseSpanSpec(spec)?.file).filter(Boolean))];
 const parsePatternList = (raw) => toArray(raw).map((p) => String(p ?? "")).filter(Boolean);
 
 function ensureSeenMtimeState(seenSpans) {
@@ -194,16 +177,6 @@ function commitShownTargetSpans(seenSpans, shownTargetSpans, root) {
     for (const sp of shownTargetSpans) {
         recordMergedSpan(seenSpans, sp.file, sp.start, sp.end, root);
     }
-}
-
-function computeAskQueryBudgets(queryCount, isFull) {
-    return {
-        seenPointers: queryCount > 1 ? new Set() : undefined,
-        maxHitsToInline: !isFull && queryCount > 1 ? 1 : undefined,
-        maxSourceBytes: isFull
-            ? (queryCount > 1 ? Math.max(800, Math.floor(6000 / queryCount)) : undefined)
-            : (queryCount > 2 ? Math.max(420, Math.floor(3600 / queryCount)) : (queryCount > 1 ? 1800 : 3800)),
-    };
 }
 
 function resolveGrepOptions(args, patternCount) {
@@ -282,18 +255,6 @@ async function runBlastOnRepo(root, dirOverride, args) {
     return { text: capMcpText(fmt === "markdown" ? markdownReport(report, { root }) : textReport(report)), isError: false };
 }
 
-function recordSurvivingAskSpans(seenSpans, askResults, rootDir) {
-    if (!seenSpans || !Array.isArray(askResults)) return;
-    const surviving = [];
-    for (const r of askResults) for (const h of r?.hits ?? []) {
-        if (h?.code && !h.alreadySeen) surviving.push(h);
-    }
-    if (surviving.length === 0) return;
-    recordRetrievalSpans(seenSpans, { hits: surviving });
-    const st = ensureSeenMtimeState(seenSpans);
-    if (st && rootDir) for (const h of surviving) { const p = parsePointerSpan(h.pointer); if (p) stampSeenMtime(st, p.file, [rootDir]); }
-}
-
 function applyReadSeenSpans(readResult, seenSpans, forceFull = false, rootDir = null) {
     if (!seenSpans || !Array.isArray(readResult?.blocks)) return;
     const st = ensureSeenMtimeState(seenSpans);
@@ -340,32 +301,6 @@ function intactPrefixBlockCount(blocks, deliveredText, sep = "\n\n") {
     return count;
 }
 
-async function runAskBatch(root, args, seenSpans, runQuery, formatOpts) {
-    const queries = parseQueriesList(args.query ?? args.queries);
-    if (queries.length === 0) return { text: "plexer_find_code requires a query", isError: true };
-    const defaultLimit = queries.length >= 4 ? 1 : (queries.length > 1 ? 3 : 5);
-    const parsedLimit = parsePositiveLimit(args.limit, defaultLimit);
-    if (parsedLimit.error) return { text: parsedLimit.error, isError: true };
-    const { formatAsk } = await importMod("ask");
-    const isFull = args.full === true, budgets = computeAskQueryBudgets(queries.length, isFull), results = [];
-    const blocks = queries.map((q) => {
-        const r = runQuery(q, { limit: parsedLimit.limit, source: true, full: isFull, in: optIn(args), ...budgets });
-        const filtered = seenSpans && !isFull ? (applySeenSpansFilter(r, seenSpans)?.ask ?? r) : r;
-        results.push(filtered);
-        return formatAsk(filtered, formatOpts).trimEnd();
-    });
-    const raw = `${blocks.join("\n\n")}\n`;
-    const text = capMcpText(raw, MCP_HARD_MAX_BYTES);
-    const deliveredCount = text === raw ? results.length : intactPrefixBlockCount(blocks, text, "\n\n");
-    return {
-        text,
-        isError: false,
-        onDelivered: deliveredCount > 0
-            ? () => recordSurvivingAskSpans(seenSpans, results.slice(0, deliveredCount), root)
-            : undefined,
-    };
-}
-
 async function runGrepBatch(root, args, seenSpans, runPattern) {
     const patterns = parsePatternList(args.pattern);
     if (patterns.length === 0) return { text: "plexer_find_all requires a pattern", isError: true };
@@ -402,7 +337,7 @@ async function runBatchOps(args, { opMap, dispatch, unsupportedText }) {
         const op = String(item?.op || "").toLowerCase();
         const mapped = Object.hasOwn(opMap, op) && opMap[op];
         const reject = (text) => { failed.push(parts.length + 1); parts.push(text); };
-        if (!mapped) { reject(`[${op}] ${unsupportedText}`); continue; }
+        if (!mapped) { reject(`[${op}] ${replacedMcpName(op) ?? unsupportedText}`); continue; }
         let subArgs = { ...item };
         if (op === "health") {
             const guard = validateReadOnlyBatchHealthOp(subArgs);
@@ -498,12 +433,12 @@ async function refreshMcpGraphBounded(targetRoot, ws, dirOverride, seenSpans) {
 
 const WORKSPACE_TOOL_DEPS = {
     NO_GRAPH, capMcpText, optIn, parseCommaOrArrayList, parseMaxDirs, resolveTraceDepth,
-    cappedResult, singleRead, finishRead, commitShownTargetSpans, runAskBatch, runGrepBatch,
+    cappedResult, filesOf, singleRead, finishRead, commitShownTargetSpans, runGrepBatch,
     runBatchOps, runBlastOnRepo, callSingleTool, invalidateFreshness: invalidateMcpFreshnessCache, importMod,
 };
 
 export async function callTool(root, name, args, dirOverride, sessionState = null) {
-    if (!isPlexerMcpTool(name)) return { text: `unknown tool: ${name}`, isError: true };
+    if (!isPlexerMcpTool(name)) return { text: replacedMcpName(name) ?? `unknown tool: ${name}`, isError: true };
     try {
         if (sessionState?.pendingRoots) await sessionState.pendingRoots;
         let cachedAgyRoots = null;
@@ -571,6 +506,7 @@ function finishRead(r, formatReadSpans, seenSpans, isFull, root, snapshots) {
 async function singleRead(root, args, dirOverride, seenSpans, child = "") {
     const specs = parseCommaOrArrayList(args.spans ?? args.file);
     if (specs.length === 0) return { text: "plexer_read requires spans", isError: true };
+    if (args.skeleton === true) return singleSkeleton(root, filesOf(args), dirOverride);
     if (args.fold === true) {
         const { buildFoldedFileView } = await import("../ask/fold.js");
         const splitTarget = (s) => {
@@ -604,11 +540,9 @@ async function singleRead(root, args, dirOverride, seenSpans, child = "") {
     return finishRead(r, formatReadSpans, seenSpans, isFull, root, snapshots);
 }
 
-async function singleFileApi(root, args, dirOverride) {
-    const files = parseCommaOrArrayList(args.file);
-    if (files.length === 0) return { text: "plexer_file_api requires a file", isError: true };
+async function singleSkeleton(root, files, dirOverride) {
     const { skeleton, formatSkeleton } = await importMod("skeleton");
-    const results = files.map((f) => skeleton(root, f, { contextDir: dirOverride, allMatches: Boolean(args.all_matches) }));
+    const results = files.map((f) => skeleton(root, f, { contextDir: dirOverride }));
     const text = results.length === 1 ? formatSkeleton(results[0]) : `${results.map((r) => formatSkeleton(r).trimEnd()).join("\n\n")}\n`;
     return { text: capMcpText(text), isError: results.every((r) => !r.entries?.length && Boolean(r.note || r.error)) };
 }
@@ -682,39 +616,26 @@ async function singleEdit(root, args, dirOverride, seenSpans = null) {
 
 const SINGLE_BATCH_OP_TO_TOOL = {
     explore: "plexer_explore",
-    ask: "plexer_find_code", find: "plexer_find_code", read: "plexer_read", view: "plexer_read",
-    skeleton: "plexer_file_api", callers: "plexer_trace_calls", callees: "plexer_trace_calls",
-    trace: "plexer_trace",
+    read: "plexer_read", view: "plexer_read",
+    callers: "plexer_trace_calls", callees: "plexer_trace_calls",
     grep: "plexer_find_all", map: "plexer_repo_map", blast: "plexer_blast", health: "plexer_health",
-    dossier: "dossier", freshness: "plexer_check_freshness",
+    freshness: "plexer_check_freshness",
 };
 
 const SINGLE_TOOL_HANDLERS = {
-    plexer_explore: async (root, args, dirOverride) => {
-        const { explore } = await importMod("explore"), result = explore(root, args.query, { contextDir: dirOverride });
-        return { text: capMcpText(result.text, MCP_HARD_MAX_BYTES), isError: false };
-    },
-    plexer_find_code: async (root, args, dirOverride, seenSpans) => {
-        const { ask } = await importMod("ask");
-        return runAskBatch(root, args, seenSpans, (q, opts) => ask(root, q, { contextDir: dirOverride, ...opts }), { mcpMode: true });
+    plexer_explore: async (root, args, dirOverride, seenSpans) => {
+        const { explore } = await importMod("explore"), { text } = explore(root, args.query, { contextDir: dirOverride, in: optIn(args) });
+        return cappedResult(text, MCP_HARD_MAX_BYTES, false, () => {
+            const st = seenSpans && ensureSeenMtimeState(seenSpans);
+            if (st) for (const file of recordShownSource(seenSpans, text)) stampSeenMtime(st, file, [root]);
+        });
     },
     plexer_read: singleRead,
-    plexer_file_api: singleFileApi,
     plexer_check_freshness: async (root, _args, dirOverride) => {
         const { checkGraph, formatGraphCheckReport } = await importMod("check");
         return { text: formatGraphCheckReport(await checkGraph(root, { contextDir: dirOverride })), isError: false };
     },
     plexer_trace_calls: singleTraceCalls,
-    plexer_trace: async (root, args, dirOverride) => {
-        const w = loadGraphCached(contextDirFor(root, dirOverride));
-        if (!w) return { text: NO_GRAPH, isError: true };
-        const { traceExecutionFlow, formatTraceText } = await import("../graph/trace.js");
-        const target = String(args.target ?? args.symbol ?? "").trim();
-        if (!target) return { text: "plexer_trace requires `target`", isError: true };
-        const direction = args.up === true ? "up" : (args.down === true ? "down" : String(args.direction || "both"));
-        const res = traceExecutionFlow(w, target, { direction, depth: args.depth, maxPaths: args.max_paths ?? args.maxPaths ?? args.limit });
-        return { text: formatTraceText(res), isError: !res.ok };
-    },
     plexer_find_all: async (root, args, dirOverride, seenSpans) => {
         const w = loadGraphCached(contextDirFor(root, dirOverride));
         if (!w) return { text: NO_GRAPH, isError: true };
@@ -725,19 +646,13 @@ const SINGLE_TOOL_HANDLERS = {
         const w = loadGraphCached(contextDirFor(root, dirOverride));
         if (!w) return { text: NO_GRAPH, isError: true };
         const [{ buildRepoMap, formatRepoMap }, { analyzeGitHistory }] = await Promise.all([importMod("map"), args.churn === true ? importMod("history") : Promise.resolve({})]);
-        return { text: formatRepoMap(buildRepoMap(w, { maxDirs: parseMaxDirs(args), gitHistory: args.churn === true ? analyzeGitHistory(root, contextDirFor(root, dirOverride)) : undefined })), isError: false };
+        return { text: formatRepoMap(buildRepoMap(w, { root, maxDirs: parseMaxDirs(args), gitHistory: args.churn === true ? analyzeGitHistory(root, contextDirFor(root, dirOverride)) : undefined })), isError: false };
     },
     plexer_blast: (root, args, dirOverride) => runBlastOnRepo(root, dirOverride, args),
     plexer_health: (root, args, dirOverride) => runSingleHealthTool(root, args, dirOverride, { noGraphMessage: NO_GRAPH, onMutate: invalidateMcpFreshnessCache }),
     plexer_batch: (root, args, dirOverride, seenSpans) => runBatchOps(args, {
         opMap: SINGLE_BATCH_OP_TO_TOOL, unsupportedText: "unsupported batch op",
-        dispatch: async (op, mapped, subArgs) => {
-            if (op === "dossier") {
-                const { getOrBuildRepoDossier, formatRepoDossier } = await import("../context/dossier.js");
-                return { text: formatRepoDossier(getOrBuildRepoDossier(root, { contextDir: dirOverride })), isError: false };
-            }
-            return callSingleTool(root, mapped, subArgs, dirOverride, seenSpans);
-        },
+        dispatch: (_op, mapped, subArgs) => callSingleTool(root, mapped, subArgs, dirOverride, seenSpans),
     }),
     plexer_edit: singleEdit,
 };

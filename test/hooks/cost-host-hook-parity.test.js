@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { buildGraph } from "../../src/index.js";
 import { agySessionPath, emptyAgySession, readAgySession, writeAgySession } from "../../src/hooks/session.js";
-import { fmtLine, hasInlinedLine, LINE_PREFIX_RE, stampSeenMtime } from "../../src/util/spans.js";
+import { fmtLine, hasInlinedLine, stampSeenMtime } from "../../src/util/spans.js";
 import { checkSwarmEditCollision } from "../../src/hooks/agy/swarm-sync.js";
 import { readSpans, formatReadSpans } from "../../src/ask/read-spans.js";
 import { installCodexHooks, installGeminiHooks } from "../../src/hosts/codex-hooks.js";
@@ -25,10 +25,8 @@ function makeTempDir(prefix = "plexer-cost-v3-") {
 }
 
 describe("Workstream 3: Cost Reduction, Host Hook Parity & Compact 123: Wire Format", () => {
-    it("exports fmtLine, tolerant LINE_PREFIX_RE, and boundary-safe hasInlinedLine", () => {
+    it("exports fmtLine and boundary-safe hasInlinedLine", () => {
         assert.equal(fmtLine(42, "const x = 1;"), "42: const x = 1;");
-        assert.equal(LINE_PREFIX_RE.exec("42: const x = 1;")?.[1], "42");
-        assert.equal(LINE_PREFIX_RE.exec("L42: const x = 1;")?.[1], "42");
         assert.equal(hasInlinedLine("10: a\n110: b", 1), false, "10:/110: must never false-match line 1");
         assert.equal(hasInlinedLine("10: a\n110: b", 10), true);
         assert.equal(hasInlinedLine("L7: legacy", 7), true);
@@ -70,7 +68,7 @@ describe("Workstream 3: Cost Reduction, Host Hook Parity & Compact 123: Wire For
             assert.equal(trace2.isError, false);
             assert.match(trace2.text, /\[seen: src\/service\.js:L1-L19/);
 
-            assert.equal(TOOLS.length, 10);
+            assert.equal(TOOLS.length, 8);
             const instr = mcpInstructions();
             assert.ok(instr.length <= 1000);
             assert.ok(instr.includes("<n>:"));

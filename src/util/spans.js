@@ -14,7 +14,6 @@ const MAX_SEEN_FILES = 60;
 const MAX_INTERVALS_PER_FILE = 16;
 
 export const plural = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
-export const LINE_PREFIX_RE = /^L?(\d+)(?:#[0-9a-f]{2})?:/;
 export const fmtLine = (n, text) => `${n}: ${text}`;
 export function lineAnchorHash(text) {
     let h = 0x811c9dc5;
@@ -322,55 +321,7 @@ export function mergeSpan(seenSpans, relFile, startLine, endLine) {
     return changed;
 }
 
-const SECTION_HDR_RES = [
-    /^\/\/ (?:same-file (?:helper|caller)|cross-file (?:callee|caller)|exported type): .+ \(([^():]+):L?\d+/,
-    /^\/\/ module (?:context|return) \(([^():]+)(?::L?\d+[^)]*)?\):/,
-    /^\/\/ (?:caller|delegator|constructor) in ([^:]+):L?\d+/,
-];
-export function extractInlinedSpansByFile(code, primaryFile = "") {
-    if (!code || typeof code !== "string") return [];
-    let currentFile = normalizeRelFile(primaryFile), activeRun = null;
-    const runs = [];
-    const flush = () => { if (activeRun?.file) runs.push(activeRun); activeRun = null; };
-    for (const line of code.split(/\r?\n/)) {
-        let hdrFile = null;
-        for (const re of SECTION_HDR_RES) { const m = re.exec(line); if (m?.[1]) { hdrFile = normalizeRelFile(m[1]); break; } }
-        if (hdrFile) { flush(); currentFile = hdrFile; continue; }
-        const lm = LINE_PREFIX_RE.exec(line);
-        if (lm) {
-            const ln = Number(lm[1]);
-            if (activeRun && activeRun.file === currentFile && ln >= activeRun.start && ln <= activeRun.end + 1) {
-                if (ln > activeRun.end) activeRun.end = ln;
-            } else {
-                flush();
-                if (currentFile) activeRun = { file: currentFile, start: ln, end: ln };
-            }
-        } else {
-            flush();
-        }
-    }
-    flush();
-    return runs;
-}
-
 const prefixSpanKey = (file, relPrefix = "") => (!relPrefix || file.startsWith(relPrefix) ? file : `${relPrefix}${file}`);
-
-export function recordRetrievalSpans(seenSpans, askResult, relPrefix = "") {
-    if (!seenSpans || !Array.isArray(askResult?.hits)) return false;
-    let changed = false;
-    for (const h of askResult.hits) {
-        if (!h?.code) continue;
-        const parsed = parsePointerSpan(h.pointer);
-        const runs = extractInlinedSpansByFile(h.code, parsed?.file || "");
-        if (runs.length > 0) {
-            for (const r of runs) if (mergeSpan(seenSpans, prefixSpanKey(r.file, relPrefix), r.start, r.end)) changed = true;
-        } else if (parsed) {
-            if (mergeSpan(seenSpans, prefixSpanKey(parsed.file, relPrefix), parsed.start, parsed.end)) changed = true;
-        }
-    }
-    return changed;
-}
-
 const SOURCE_HEADING_RE = /^(?:.* — )?(.+):L\d+(?:-L?\d+)?(?:\s|$)/, SOURCE_LINE_RE = /^(\d+): /;
 
 /** Records the numbered source lines of an `explore` answer as seen. Returns the files they come from. */
@@ -481,35 +432,6 @@ export function clearReadWarnings(state, key) {
         if (Array.isArray(state[list])) state[list] = state[list].filter(k => !k.startsWith(prefix));
         if (typeof state[last] === 'string' && state[last].startsWith(prefix)) state[last] = null;
     }
-}
-
-export function applySeenSpansFilter(askResult, seenSpans, relPrefix = "", revalidate = null) {
-    if (!Array.isArray(askResult?.hits) || !seenSpans) return { ask: askResult, dedupedCount: 0 };
-    let dedupedCount = 0;
-    const hits = askResult.hits.map((h) => {
-        const parsed = parsePointerSpan(h?.pointer);
-        if (!parsed) return h;
-        revalidate?.(parsed.file);
-        if (!h.code || h.alreadySeen) return h;
-        const runs = extractInlinedSpansByFile(h.code, parsed.file);
-        if (runs.length === 0) return h;
-        // Validate every embedded file before recording any newly delivered spans.
-        let covered = true;
-        for (const { file, start, end } of runs) {
-            if (file !== parsed.file) revalidate?.(file);
-            const pref = prefixSpanKey(file, relPrefix);
-            if (pref !== file) revalidate?.(pref);
-            if (!isSpanCovered(seenSpans, file, start, end, 1)
-                && (pref === file || !isSpanCovered(seenSpans, pref, start, end, 1))) covered = false;
-        }
-        if (!covered) return h;
-        const primaryRuns = runs.filter((r) => r.file === parsed.file);
-        const sStart = (primaryRuns[0] ?? runs[0]).start;
-        const sEnd = (primaryRuns[primaryRuns.length - 1] ?? runs[runs.length - 1]).end;
-        dedupedCount++;
-        return { ...h, code: `// [seen: ${parsed.file}:L${sStart}-L${sEnd}]`, alreadySeen: true };
-    });
-    return dedupedCount === 0 ? { ask: askResult, dedupedCount: 0 } : { ask: { ...askResult, hits }, dedupedCount };
 }
 
 export function invalidateEditedSpans(seenSpans, relFile, firstChangedLine = 1, lastChangedLine = null, opts = {}) {

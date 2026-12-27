@@ -139,7 +139,7 @@ describe("Real-session audit fixes (Pillars 1-4)", () => {
             assert.match(ov.stdout, /src/);
 
             // 4. skeleton --full accepted cleanly
-            const skFull = await runCliCaptured(["skeleton", "--full", "src/Extra.luau"], repo);
+            const skFull = await runCliCaptured(["read", "--skeleton", "--full", "src/Extra.luau"], repo);
             assert.equal(skFull.exitCode, 0);
             assert.match(skFull.stdout, /helperOne/);
 
@@ -166,7 +166,7 @@ describe("Real-session audit fixes (Pillars 1-4)", () => {
             const initRead = await runCliCaptured(["read", "src/UI/Theme.luau:L1-L5"], repo);
             assert.equal(initRead.exitCode, 0, `stderr: ${initRead.stderr}`);
             assert.match(initRead.stdout, /applyPalette/);
-            const initSkel = await runCliCaptured(["skeleton", "src/UI/Theme.luau"], repo);
+            const initSkel = await runCliCaptured(["read", "--skeleton", "src/UI/Theme.luau"], repo);
             assert.equal(initSkel.exitCode, 0, `stderr: ${initSkel.stderr}`);
             assert.match(initSkel.stdout, /applyPalette/);
 
@@ -175,7 +175,7 @@ describe("Real-session audit fixes (Pillars 1-4)", () => {
             const pkgRead = await runCliCaptured(["read", "src/WindowManager.luau:L1-L5"], pkgDir);
             assert.equal(pkgRead.exitCode, 0, `stderr: ${pkgRead.stderr}`);
             assert.match(pkgRead.stdout, /focusWindow/);
-            const pkgSkel = await runCliCaptured(["skeleton", "src/WindowManager.luau"], pkgDir);
+            const pkgSkel = await runCliCaptured(["read", "--skeleton", "src/WindowManager.luau"], pkgDir);
             assert.equal(pkgSkel.exitCode, 0, `stderr: ${pkgSkel.stderr}`);
             assert.match(pkgSkel.stdout, /focusWindow/);
         } finally {
@@ -233,11 +233,11 @@ describe("Real-session audit fixes (Pillars 1-4)", () => {
 
             const st = emptyAgySession();
             const r1 = evaluateAgyPreTool({ toolCall: { name: "read_file", args: { Path: f1 } } }, { repoRoot: repo, agyState: st });
-            assert.match(r1?.additionalContext || "", /plexer skeleton/);
+            assert.match(r1?.additionalContext || "", /plexer read --skeleton/);
 
             // Second distinct >=350L file ALSO gets the tip (not locked out after first file)
             const r2 = evaluateAgyPreTool({ toolCall: { name: "read_file", args: { Path: f2 } } }, { repoRoot: repo, agyState: st });
-            assert.match(r2?.additionalContext || "", /plexer skeleton/);
+            assert.match(r2?.additionalContext || "", /plexer read --skeleton/);
         } finally {
             rmSync(repo, { recursive: true, force: true });
         }

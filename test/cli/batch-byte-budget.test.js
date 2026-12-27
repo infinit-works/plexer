@@ -8,7 +8,8 @@ import { BATCH_MAX_BYTES, poolBatchOutputs } from "../../src/cli/batch.js";
 import { runCli } from "../../src/cli/cli-main.js";
 import { executeBatchAction } from "../../src/cli/commands/admin.js";
 import { invalidateSessionFilesAfterEdit } from "../../src/cli/commands/context.js";
-import { executeAskAction, executeReadOrViewAction } from "../../src/cli/commands/read.js";
+import { executeReadOrViewAction } from "../../src/cli/commands/read.js";
+import { executeExploreAction } from "../../src/cli/commands/search.js";
 import { executeDagBatch } from "../../src/cli/dag-batch.js";
 import { buildGraph } from "../../src/graph/build.js";
 import { closeSqliteStores } from "../../src/storage/sqlite-store.js";
@@ -72,18 +73,22 @@ test("truncating a mixed batch preserves edit invalidation", async (t) => {
     assert.deepEqual(ctx.io.sessionCache.get("test").seenSpans, {});
 });
 
-test("multi-query ask only remembers excerpts that survived its byte budget", async (t) => {
+test("a read does not repeat what explore printed in the same session, until the file changes", async (t) => {
     const { ctx, root, session } = sessionFixture(t);
-    const names = Array.from({ length: 12 }, (_, i) => `quantity${i}Value`);
-    for (const name of names) {
-        const body = `    // ${"x".repeat(60)}\n`.repeat(10);
-        writeFileSync(join(root, name + ".js"), `export function ${name}() {\n${body}    return 0;\n}\n`);
-    }
+    Object.assign(ctx, { cwd: root, exit: (code) => assert.fail(`exit ${code}: ${ctx.output}`), errLine: (text) => { ctx.output = text; } });
+    const source = (value) => `export function quantityValue() {\n${"    // step\n".repeat(20)}    return ${value};\n}\n`;
+    const readBoth = () => executeReadOrViewAction(ctx, ["demo.js:L1-L23", "other.js:L1-L1"], {});
+    writeFileSync(join(root, "demo.js"), source(1));
+    writeFileSync(join(root, "other.js"), "export const other = 1;\n");
     await buildGraph(root, { force: true });
-    await executeAskAction(ctx, names, { limit: 1 });
-    const visible = names.filter((name) => ctx.output.includes("export function " + name));
-    assert.ok(visible.length > 0 && visible.length < names.length);
-    assert.deepEqual(Object.keys(session.seenSpans).sort(), visible.map((name) => name + ".js").sort());
+    await executeExploreAction(ctx, ["quantityValue"], {});
+    assert.match(ctx.output, /return 1;/);
+    assert.deepEqual(session.seenSpans["demo.js"], [[1, 23]]);
+    await readBoth();
+    assert.match(ctx.output, /\[seen: demo\.js:L1-L23/);
+    writeFileSync(join(root, "demo.js"), source(20));
+    await readBoth();
+    assert.match(ctx.output, /return 20;/);
 });
 
 test("folded reads only mark complete output as seen", async (t) => {

@@ -10,7 +10,7 @@ import {
     Plexer,
     buildGraph,
     checkGraph,
-    ask,
+    explore,
     skeleton,
     grepGraph,
     resolveSymbol,
@@ -92,7 +92,7 @@ describe("WASM Tree-Sitter Extraction (Depth + Breadth + Luau)", () => {
 });
 
 describe("Luau / Roblox Graph Indexing, Querying, Viz & MCP", () => {
-    it("indexes a Rojo + .luaurc Luau repository (barrels, DI loaders, :GetChildren() factories) and answers ask, grep, callers, skeleton, map, viz, and MCP", async () => {
+    it("indexes a Rojo + .luaurc Luau repository (barrels, DI loaders, :GetChildren() factories) and answers explore, grep, callers, skeleton, map, viz, and MCP", async () => {
         const tmp = mkdtempSync(join(tmpdir(), "plexer-luau-test-"));
         try {
             execFileSync("git", ["init", "-q"], { cwd: tmp });
@@ -232,11 +232,8 @@ describe("Luau / Roblox Graph Indexing, Querying, Viz & MCP", () => {
             const chk = await checkGraph(tmp);
             assert.equal(chk.ok, true);
 
-            // Ask
-            const askRes = ask(tmp, "Validate check", { source: true });
-            assert.ok(askRes.hits.length > 0);
-            assert.ok(askRes.hits.some((h) => h.pointer.includes("Validate.luau")));
-            assert.ok(askRes.hits[0].code);
+            // Explore
+            assert.match(explore(tmp, "Validate check").text, /Validate\.luau:L\d+/);
 
             // Skeleton
             const skel = skeleton(tmp, "Validate.luau");
@@ -409,11 +406,11 @@ describe("Luau / Roblox Graph Indexing, Querying, Viz & MCP", () => {
                 await srv.close();
             }
 
-            // MCP tool calls (10-tool parity + annotations + multi-item batching)
+            // MCP tool calls (8-tool parity + annotations + multi-item batching)
             const { TOOLS } = await import("../../src/mcp/tools.js");
             const { PLEXER_MCP_TOOL_CANONICAL } = await import("../../src/mcp/tool-names.js");
             const { mcpInstructions, toolSearchQuery } = await import("../../src/mcp/instructions.js");
-            assert.equal(TOOLS.length, 10);
+            assert.equal(TOOLS.length, 8);
             assert.deepEqual(
                 TOOLS.map((t) => t.name).sort(),
                 [...PLEXER_MCP_TOOL_CANONICAL].sort(),
@@ -454,13 +451,6 @@ describe("Luau / Roblox Graph Indexing, Querying, Viz & MCP", () => {
             });
             assert.equal(mcpAbsRead.isError, false);
             assert.ok(mcpAbsRead.text.includes("Validate.luau:L1-"));
-
-            const mcpMultiAsk = await callTool(tmp, "plexer_find_code", {
-                query: ["validate permission check", "kick player"],
-            });
-            assert.equal(mcpMultiAsk.isError, false);
-            assert.ok(mcpMultiAsk.text.includes("Validate.luau"));
-            assert.ok(mcpMultiAsk.text.includes("Kick.luau"));
 
             const mcpMultiGrep = await callTool(tmp, "plexer_find_all", {
                 pattern: ["Validate.check", "Kick"],
@@ -550,8 +540,8 @@ describe("Tokenization, Stemming, Doc Summaries, Crux Synthesis & Symbol Resolut
         assert.ok(luauFn?.summary?.includes("Checks whether the player has admin rank permission"));
     });
 
-    it("inlines contiguous source for <=35-line top hits, emits explicit omitted-line markers on >35-line symbols, supports --full, and deduplicates formatSkeleton", async () => {
-        const { formatSkeleton } = await import("../../src/ask/ask.js");
+    it("formatSkeleton lists each export once, and grep caps the hits per symbol", async () => {
+        const { formatSkeleton } = await import("../../src/ask/skeleton.js");
         const tmp = mkdtempSync(join(tmpdir(), "plexer-opt-test-"));
         try {
             execFileSync("git", ["init", "-q"], { cwd: tmp });
@@ -580,24 +570,7 @@ describe("Tokenization, Stemming, Doc Summaries, Crux Synthesis & Symbol Resolut
 
             await buildGraph(tmp);
 
-            // 1. Short function (<=35 lines) is inlined 100% contiguously
-            const shortAsk = ask(tmp, "verifyShortToken", { source: true });
-            assert.ok(shortAsk.hits[0].code.includes("1: export function verifyShortToken"));
-            assert.ok(shortAsk.hits[0].code.includes("15: }"));
-            assert.ok(!shortAsk.hits[0].code.includes("omitted"), "short <=35-line function must not omit interior lines");
-
-            // 2. Long function (>35 lines) emits windowed excerpt with explicit omitted-line markers
-            const compact = ask(tmp, "validating cryptographic hmac signature", { source: true });
-            assert.ok(compact.hits.length > 0);
-            assert.ok(compact.hits[0].code.includes("verifyCryptographicHmac"));
-            assert.ok(compact.hits[0].code.includes("omitted)"), "long function excerpt must include explicit omitted-line markers");
-            assert.ok(compact.hits[0].code.includes("excerpt of"));
-
-            const full = ask(tmp, "validating cryptographic hmac signature", { source: true, full: true });
-            const fullLines = full.hits[0].code.split("\n");
-            assert.ok(fullLines.length >= 45, `expected full span >=45 lines, got ${fullLines.length}`);
-
-            // 3. formatSkeleton does not emit duplicate exports (N): header
+            // formatSkeleton does not emit duplicate exports (N): header
             const skelText = formatSkeleton(skeleton(tmp, "src/tx.ts"));
             assert.ok(!skelText.includes("exports ("), "formatSkeleton must not duplicate exported names in a top header");
             assert.ok(skelText.includes("processTransaction"));
@@ -918,11 +891,11 @@ describe("Regressions: Cards, Build Config, Diff Parsing, Extensions, Programmat
             await buildGraph(pkgB);
             writeWorkspace(tmp, { version: 1, children: ["pkg-a", "pkg-b"] });
 
-            // Federated skeleton + MCP plexer_file_api + MCP plexer_read
+            // Federated skeleton + MCP plexer_read
             const skel = federateSkeleton(tmp, undefined, "pkg-a/src/onlyA/a.ts");
             assert.equal(skel.file, "pkg-a/src/onlyA/a.ts");
             assert.equal(skel.entries.length, 1);
-            const mcpSkel = await callTool(tmp, "plexer_file_api", { file: ["pkg-a/src/onlyA/a.ts", "pkg-b/src/b.ts"] });
+            const mcpSkel = await callTool(tmp, "plexer_read", { spans: ["pkg-a/src/onlyA/a.ts", "pkg-b/src/b.ts"], skeleton: true });
             assert.equal(mcpSkel.isError, false);
             assert.ok(mcpSkel.text.includes("alpha"));
             assert.ok(mcpSkel.text.includes("beta"));
@@ -1050,8 +1023,8 @@ describe("Regressions: Cards, Build Config, Diff Parsing, Extensions, Programmat
         assert.equal(isPlexerAllowEntry("Bash(npx @plexer/cli:*)"), true);
     });
 
-    it("supports skeleton multi-match mode (opts.allMatches, formatSkeleton, and CLI --all-matches)", async () => {
-        const { formatSkeleton } = await import("../../src/ask/ask.js");
+    it("lists the matching paths for an ambiguous file name, and the signatures of a whole directory", async () => {
+        const { formatSkeleton } = await import("../../src/ask/skeleton.js");
         const cliPath = fileURLToPath(new URL("../../bin/plexer.js", import.meta.url));
         const tmp = mkdtempSync(join(tmpdir(), "plexer-skel-multi-"));
         try {
@@ -1086,53 +1059,25 @@ describe("Regressions: Cards, Build Config, Diff Parsing, Extensions, Programmat
 
             await buildGraph(tmp);
 
-            // Default (allMatches falsy) returns error when ambiguous
             const ambig = skeleton(tmp, "handler.ts");
             assert.ok(ambig.error?.includes('ambiguous path "handler.ts"'));
             assert.ok(ambig.error?.includes("src/alpha/handler.ts"));
             assert.ok(ambig.error?.includes("src/beta/handler.ts"));
 
-            // allMatches truthy on ambiguous query returns { files, entries }
-            const multi = skeleton(tmp, "handler.ts", { allMatches: true });
-            assert.deepEqual(multi.files, ["src/alpha/handler.ts", "src/beta/handler.ts"]);
-            assert.equal(multi.file, undefined);
-            assert.deepEqual(
-                multi.entries.map((e) => `${e.file}:${e.name}`),
-                [
-                    "src/alpha/handler.ts:handleAlphaFirst",
-                    "src/alpha/handler.ts:handleAlphaSecond",
-                    "src/beta/handler.ts:handleBeta",
-                ],
-            );
-
-            // Single match with allMatches truthy preserves { file, entries }
-            const single = skeleton(tmp, "solo.ts", { allMatches: true });
+            const single = skeleton(tmp, "solo.ts");
             assert.equal(single.file, "src/unique/solo.ts");
-            assert.equal(single.files, undefined);
             assert.equal(single.entries.length, 1);
-            assert.equal(single.entries[0].file, "src/unique/solo.ts");
 
-            // formatSkeleton formats multi-file result with per-file headers separated by blank line
-            const formatted = formatSkeleton(multi);
-            assert.ok(formatted.includes("src/alpha/handler.ts — skeleton (2 symbols)"));
-            assert.ok(formatted.includes("src/beta/handler.ts — skeleton (1 symbols)"));
-            assert.ok(formatted.includes("\n\nsrc/beta/handler.ts — skeleton (1 symbols)\n"));
-
-            // CLI --all-matches
-            const cliOut = execFileSync(
-                process.execPath,
-                [cliPath, "skeleton", "handler.ts", tmp, "--all-matches", "--no-refresh"],
-                { encoding: "utf8" },
-            );
-            assert.ok(cliOut.includes("src/alpha/handler.ts — skeleton (2 symbols)"));
-            assert.ok(cliOut.includes("src/beta/handler.ts — skeleton (1 symbols)"));
+            // A directory lists each of its files under a header of its own
+            const formatted = formatSkeleton(skeleton(tmp, "src"));
+            assert.match(formatted, /^# src\/alpha\/handler\.ts: 2 signatures$/m);
+            assert.match(formatted, /\n\n# src\/beta\/handler\.ts: 1 signature\n/);
         } finally {
             rmSync(tmp, { recursive: true, force: true });
         }
     });
 
-    it("supports callers --source, multi-symbol callers, depth-2 via provenance, grep -C, and ask --source helper/constant inlining", async () => {
-        const { formatAsk } = await import("../../src/ask/ask.js");
+    it("supports callers --source, multi-symbol callers, depth-2 via provenance and grep -C", async () => {
         const cliPath = fileURLToPath(new URL("../../bin/plexer.js", import.meta.url));
         const tmp = mkdtempSync(join(tmpdir(), "plexer-oneshot-test-"));
         try {
@@ -1199,13 +1144,6 @@ describe("Regressions: Cards, Build Config, Diff Parsing, Extensions, Programmat
             assert.ok(lexCallersOut.includes("references ← checkGuard"), "lexical caller fallback should attribute MAX_RERUNS reference to enclosing checkGuard");
             assert.ok(lexCallersOut.includes("scheduler.ts · file · src/scheduler.ts"), "filename scheduler.ts should resolve to file node rather than symbol named ts");
 
-            // ask --source prepends MAX_RERUNS and appends same-file helpers
-            const askRes = ask(tmp, "runaway loop guard during flush", { source: true });
-            const askText = formatAsk(askRes);
-            assert.ok(askText.includes("MAX_RERUNS = 100"), "ask --source should include referenced module-level constant");
-            assert.ok(askText.includes("checkGuard"), "ask --source should include checkGuard");
-            assert.ok(askText.includes("reportRunaway"), "ask --source should include reportRunaway");
-
             // callers --depth 2 --source and multi-symbol callers
             const callersOut = execFileSync(
                 process.execPath,
@@ -1225,43 +1163,14 @@ describe("Regressions: Cards, Build Config, Diff Parsing, Extensions, Programmat
             );
             assert.ok(grepOut.includes("if (count > MAX_RERUNS)"), "grep -C 1 should include surrounding context line");
 
-            // CLI ask defaults to --source ON, while --no-source omits inline source blocks
-            const cliAskDefault = execFileSync(
-                process.execPath,
-                [cliPath, "ask", "runaway loop guard during flush", tmp, "--no-refresh"],
-                { encoding: "utf8" },
-            );
-            assert.ok(cliAskDefault.includes("```"), "CLI plexer ask should inline source blocks by default");
-            const cliAskNoSource = execFileSync(
-                process.execPath,
-                [cliPath, "ask", "runaway loop guard during flush", tmp, "--no-source", "--no-refresh"],
-                { encoding: "utf8" },
-            );
-            assert.ok(!cliAskNoSource.includes("```"), "CLI plexer ask --no-source should omit inline source blocks");
-
-            // Programmatic ask() without opts.source remains source: false by default
-            const progAskDefault = ask(tmp, "runaway loop guard during flush");
-            assert.equal(progAskDefault.hits[0].source, undefined, "programmatic ask() defaults to source: false");
-
-            // Variadic CLI skeleton <f1> <f2>
+            // Signatures of several files
             const multiSkelOut = execFileSync(
                 process.execPath,
-                [cliPath, "skeleton", "src/scheduler.ts", "src/consumer.ts", tmp, "--no-refresh"],
+                [cliPath, "read", "--skeleton", "src/scheduler.ts", "src/consumer.ts", tmp, "--no-refresh"],
                 { encoding: "utf8" },
             );
-            assert.ok(multiSkelOut.includes("plexer skeleton — src/scheduler.ts"), "variadic skeleton should include first file");
-            assert.ok(multiSkelOut.includes("plexer skeleton — src/consumer.ts"), "variadic skeleton should include second file");
-
-            // Variadic and semicolon-separated CLI ask <q1> <q2> with cross-query deduplication
-            const multiAskOut = execFileSync(
-                process.execPath,
-                [cliPath, "ask", "runaway infinite effect loop guard; consumer tick flushQueue", tmp, "--no-refresh"],
-                { encoding: "utf8" },
-            );
-            assert.ok(multiAskOut.includes('plexer ask — "runaway infinite effect loop guard"'), "multi-ask should include first query section");
-            assert.ok(multiAskOut.includes('plexer ask — "consumer tick flushQueue"'), "multi-ask should include second query section");
-            assert.ok(multiAskOut.includes("runTick"), "multi-ask second query should surface runTick");
-            assert.ok(multiAskOut.includes("call sites ("), "ask should fuse quoted call sites onto top hits");
+            assert.ok(multiSkelOut.includes("# src/scheduler.ts: 3 signatures"), "variadic skeleton should include first file");
+            assert.ok(multiSkelOut.includes("# src/consumer.ts: 2 signatures"), "variadic skeleton should include second file");
 
             // CLI read <file:Lx-Ly> and <file:symbol> [...]
             const readOut = execFileSync(
@@ -1691,7 +1600,7 @@ describe("Regressions: Cards, Build Config, Diff Parsing, Extensions, Programmat
             assert.ok(mapViaSdk.churnHotspots?.length > 0, "px.map({ churn: true }) populates churnHotspots");
 
             // 6. readSpans path traversal / dot-path guard & upsertSection orphan <!-- plexer:start --> preservation
-            const { readSpans } = await import("../../src/ask/ask.js");
+            const { readSpans } = await import("../../src/ask/read-spans.js");
             const traversalRes = readSpans(tmp, ["../../../etc/hosts:L1-L5", ".env:L1-L5", ".git/config:L1-L5"]);
             assert.equal(traversalRes.blocks.length, 3);
             for (const blk of traversalRes.blocks) {
@@ -1728,7 +1637,7 @@ describe("Regressions: Cards, Build Config, Diff Parsing, Extensions, Programmat
 
     it("covers stemToken protected roots, Turn-0 gating/dedup, near-match hints, multi-lang exports/shadowing/typeOnly, and SDK parity", async () => {
         const { stemToken } = await import("../../src/ask/tokenize.js");
-        const { readSpans } = await import("../../src/ask/ask.js");
+        const { readSpans } = await import("../../src/ask/read-spans.js");
         const { formatRepoMap } = await import("../../src/graph/map.js");
         const { runHealthScan } = await import("../../src/index.js");
 
@@ -2002,11 +1911,10 @@ describe("Regressions: Cards, Build Config, Diff Parsing, Extensions, Programmat
                 writeFileSync(join(subRoot, ".git"), `gitdir: .git-sub\n`);
                 assert.equal(resolveGitExcludePath(subRoot), join(subGitDir, "info", "exclude"));
 
-                // 9. ask() on an unbuilt directory returns empty AskResult without throwing
-                const emptyAsk = ask(wtTmp, "where is main");
-                assert.equal(emptyAsk.mode, "empty");
-                assert.deepEqual(emptyAsk.hits, []);
-                assert.ok(emptyAsk.note?.includes("no wiring graph"));
+                // 9. An unbuilt directory gives an empty answer without throwing
+                const unbuilt = explore(wtTmp, "where is main");
+                assert.equal(unbuilt.mode, "empty");
+                assert.match(unbuilt.text, /plexer build/);
             } finally {
                 rmSync(wtTmp, { recursive: true, force: true });
             }
@@ -2020,7 +1928,7 @@ describe("Pooled Span Budgets, Untyped Member Resolution, & Turn-0 Hook Gates", 
     const cliPath = join(packageRootDir(), "bin", "plexer.js");
 
     it("coalesces overlapping spans and pools readSpans up to 9 KB without 45-line chopping", async () => {
-        const { readSpans, formatReadSpans } = await import("../../src/ask/ask.js");
+        const { readSpans, formatReadSpans } = await import("../../src/ask/read-spans.js");
         const tmp = mkdtempSync(join(tmpdir(), "plexer-readpool-"));
         try {
             mkdirSync(join(tmp, "src"), { recursive: true });

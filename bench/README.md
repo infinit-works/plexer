@@ -53,7 +53,7 @@ All are pinned in [corpus.lock.json](corpus.lock.json) and downloaded to `~/.cac
 
 | Tool | Version | Index | Main search | Also measured | Why |
 | :-- | :-- | :-- | :-- | :-- | :-- |
-| Plexer | this checkout | `plexer build` | `plexer explore "<request>"` | `plexer ask`, and what the prompt hook adds before Claude Code reads the request | `SKILL.md` tells agents to start with `explore` |
+| Plexer | this checkout | `plexer build` | `plexer explore "<request>"` | what the prompt hook adds before Claude Code reads the request | `SKILL.md` tells agents to start with `explore` |
 | Plexer `0e05d44` | the commit before this benchmark | same | same | same | shows what changed since |
 | codegraph | 1.6.7 | `codegraph init .`, `sync` after edits | `codegraph explore "<request>"` | `query --limit 50`, `context` | README: "Reach for `codegraph_explore` for almost anything", and `context` is "for a task description" |
 | codebase-memory | 0.13.0 | `cli index_repository` | `cli search_graph --query "<request>"` | `--max-output-tokens 8000 --limit 200` | README: every tool "can be invoked as a local, one-shot command"; semantic search takes keywords, so sentences go to `--query` |

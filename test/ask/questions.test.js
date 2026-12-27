@@ -4,8 +4,9 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { before, describe, test } from 'node:test';
 import { promptHint } from '../../src/hooks/prompt/hint.js';
-import { ask, buildGraph } from '../../src/index.js';
+import { buildGraph } from '../../src/index.js';
 import { readFixture, writeFiles } from '../helpers/fixture.js';
+import { pointersFor } from '../helpers/rank.js';
 import { makeTempDir } from '../helpers/surface-helpers.js';
 
 const { unanswered, ...answered } = JSON.parse(readFileSync(join(import.meta.dirname, '../fixtures/questions.json'), 'utf8'));
@@ -20,7 +21,7 @@ for (const [topic, questions] of Object.entries(answered)) {
     describe(`the file that answers is among the first three hits: ${topic}`, () => {
         for (const [question, path] of Object.entries(questions)) {
             test(question, () => {
-                const files = ask(root, question, { limit: 3 }).hits.map((hit) => hit.pointer.split(':')[0]);
+                const files = pointersFor(root, question).slice(0, 3).map((pointer) => pointer.split(':')[0]);
                 assert.ok(files.includes(path), files.join(', '));
             });
         }

@@ -302,7 +302,7 @@ describe("Wave 2: Health precision, incremental cache, Blast v4 risk, MCP dedup,
 
             const buildOut = execFileSync("node", [bin, "build", tmp], { encoding: "utf8" });
             assert.match(buildOut, /wiring:/);
-            const askOut = execFileSync("node", [bin, "ask", "alphaService", tmp, "--no-refresh"], { encoding: "utf8" });
+            const askOut = execFileSync("node", [bin, "explore", "alphaService", tmp, "--no-refresh"], { encoding: "utf8" });
             assert.match(askOut, /alphaService/);
 
             const px = new Plexer();

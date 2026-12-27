@@ -184,7 +184,7 @@ describe('v3.4 daemon, exec, CLI, prompt context, and cycle-break regressions', 
         }
     });
 
-    it('plexer batch resolves search/refs/deps aliases, supports dossier, and invalidates seenSpans after patch', async () => {
+    it('plexer batch resolves search/refs/deps aliases, supports map, and invalidates seenSpans after patch', async () => {
         assert.deepEqual(
             decodeBatchPayload(['search foo ;; refs bar ;; deps baz']),
             [['grep', 'foo'], ['callers', 'bar'], ['callees', 'baz']],
@@ -204,9 +204,9 @@ describe('v3.4 daemon, exec, CLI, prompt context, and cycle-break regressions', 
             );
             await buildGraph(repo, { force: true });
 
-            // Batch with search/refs/deps aliases + dossier (no --no-refresh error!)
+            // Batch with search/refs/deps aliases + map (no --no-refresh error!)
             const aliasRes = await runCliCaptured(
-                ['batch', 'search helperAdd ;; refs helperAdd ;; deps computeTotal ;; dossier'],
+                ['batch', 'search helperAdd ;; refs helperAdd ;; deps computeTotal ;; map'],
                 { cwd: repo },
             );
             assert.equal(aliasRes.exitCode, 0, `batch failed: ${aliasRes.stderr}`);

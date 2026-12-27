@@ -10,7 +10,7 @@ import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import test from "node:test";
-import { ask } from "../../src/ask/ask.js";
+import { pointersFor } from "../helpers/rank.js";
 import { buildFoldedFileView } from "../../src/ask/fold.js";
 import { canFastSliceExplicitSpans, formatReadSpans, readSpans } from "../../src/ask/read-spans.js";
 import { loadGraphCached } from "../../src/context/graph-store.js";
@@ -215,20 +215,20 @@ test("sidecars/viz/main.mjs: resolveSidecarRepo ignores broken symlink in lastTo
     }
 });
 
-test("ask finds Markdown sections after a doc edit and after a full rebuild with unchanged docs", async () => {
+test("explore finds Markdown sections after a doc edit and after a full rebuild with unchanged docs", async () => {
     const tmp = makeTempDir("md");
     try {
         writeFileSync(join(tmp, "a.js"), "export function one() { return 1; }\n", "utf8");
         writeFileSync(join(tmp, "GUIDE.md"), "# Setup\nInstall and run tests.\n", "utf8");
         await buildGraph(tmp);
-        assert.equal(ask(tmp, "install and run tests").hits[0]?.pointer, "GUIDE.md:L1-L3");
+        assert.equal(pointersFor(tmp, "install and run tests")[0], "GUIDE.md:L1-L3");
 
         writeFileSync(join(tmp, "GUIDE.md"), "# Setup\nInstall and run tests.\n\n# Rollback\nRevert the deployment.\n", "utf8");
         await buildGraph(tmp);
-        assert.equal(ask(tmp, "revert the deployment").hits[0]?.pointer, "GUIDE.md:L4-L6");
+        assert.equal(pointersFor(tmp, "revert the deployment")[0], "GUIDE.md:L4-L6");
 
         await buildGraph(tmp, { reuse: false });
-        assert.equal(ask(tmp, "revert the deployment").hits[0]?.pointer, "GUIDE.md:L4-L6", "a full rebuild must keep unchanged docs");
+        assert.equal(pointersFor(tmp, "revert the deployment")[0], "GUIDE.md:L4-L6", "a full rebuild must keep unchanged docs");
     } finally {
         closeSqliteStores();
         rmSync(tmp, { recursive: true, force: true });
@@ -291,9 +291,9 @@ test("the word index stays compact and correct after many edits of one file", as
 
         const { last, count } = openSqliteStore(contextDirFor(tmp), { create: false, readOnly: true }).db.prepare("SELECT MAX(id) AS last, COUNT(*) AS count FROM search_docs").get();
         assert.equal(last, count, `symbols should be numbered 1..${count}, got max=${last}`);
-        assert.equal(ask(tmp, "parse invoice").hits[0]?.pointer, "src/b.js:L1-L1", "an untouched file must still be found");
-        assert.match(ask(tmp, "edition5").hits[0]?.title ?? "", /^edition5 /);
-        assert.equal(ask(tmp, "edition0").hits.length, 0, "a removed function must not be found");
+        assert.equal(pointersFor(tmp, "parse invoice")[0], "src/b.js:L1-L1", "an untouched file must still be found");
+        assert.deepEqual(pointersFor(tmp, "edition5"), ["src/a.js:L2-L2"]);
+        assert.equal(pointersFor(tmp, "edition0").length, 0, "a removed function must not be found");
     } finally {
         closeSqliteStores();
         rmSync(tmp, { recursive: true, force: true });

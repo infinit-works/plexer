@@ -294,13 +294,13 @@ describe('Phase 3: PostToolUse decoupled cross-artifact drift nudge', () => {
 });
 
 describe('H9, L3 & Phase 3: MCP tools & workspace federation', () => {
-    it('exports unified tool names, supports trace_calls links (1-hop & 2-hop), edit missing-body guard, all-failed batch isError, workspace dossier/freshness & multi-child fold', async () => {
+    it('exports unified tool names, supports trace_calls links (1-hop & 2-hop), edit missing-body guard, all-failed batch isError, workspace map/freshness & multi-child fold', async () => {
         // L3: single source of truth
         assert.deepEqual(PLEXER_CODE_MODE_TOOL_NAMES, ['plexer_batch', 'plexer_edit']);
         assert.equal(isPlexerMcpTool('plexer_batch'), true);
-        assert.equal(isPlexerMcpTool('plexer_find_code'), true);
+        assert.equal(isPlexerMcpTool('plexer_explore'), true);
         assert.equal(isPlexerMcpTool('nonexistent_tool'), false);
-        assert.equal(WORKSPACE_BATCH_OP_TO_TOOL.dossier, 'plexer_dossier');
+        assert.equal(WORKSPACE_BATCH_OP_TO_TOOL.map, 'plexer_repo_map');
         assert.equal(WORKSPACE_BATCH_OP_TO_TOOL.freshness, 'plexer_check_freshness');
 
         // Single-repo MCP checks
@@ -358,7 +358,7 @@ describe('H9, L3 & Phase 3: MCP tools & workspace federation', () => {
             rmSync(repo, { recursive: true, force: true });
         }
 
-        // Workspace-federated MCP checks (dossier, freshness, all-failed batch, multi-child folded read + longest-prefix sort)
+        // Workspace-federated MCP checks (map, freshness, all-failed batch, multi-child folded read + longest-prefix sort)
         const wsRoot = makeTempDir('plexer-ws-mcp-v34-');
         try {
             const childA = join(wsRoot, 'pkg');
@@ -374,12 +374,12 @@ describe('H9, L3 & Phase 3: MCP tools & workspace federation', () => {
             writeFileSync(join(childB, 'src', 'b.js'), 'export function betaFn() {\n  return 4;\n}\nexport function otherB() {\n  return 5;\n}\n');
             await splitWorkspace(wsRoot, undefined, (childDir) => buildGraph(childDir));
 
-            // Workspace batch with dossier & freshness
+            // Workspace batch with map & freshness
             const wsBatchOk = await callTool(wsRoot, 'plexer_batch', {
-                ops: [{ op: 'dossier' }, { op: 'freshness' }],
+                ops: [{ op: 'map' }, { op: 'freshness' }],
             });
             assert.equal(wsBatchOk.isError, false, wsBatchOk.text);
-            assert.ok(wsBatchOk.text.includes('pkg/'), `Expected workspace dossier output:\n${wsBatchOk.text}`);
+            assert.ok(wsBatchOk.text.includes('pkg/'), `Expected workspace map output:\n${wsBatchOk.text}`);
 
             // Workspace batch where ALL ops fail -> isError: true
             const wsBatchFail = await callTool(wsRoot, 'plexer_batch', {

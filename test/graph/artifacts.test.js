@@ -16,7 +16,7 @@ import { invalidateGraphCaches, loadGraphCached, readWiring } from "../../src/co
 import { ARTIFACT_LINK_RELATIONS, isArtifactNode, resolveSymbol, WALK_RELATIONS } from "../../src/context/symbol-query.js";
 import { closeSqliteStores } from "../../src/storage/sqlite-store.js";
 import { fileReader } from "../../src/util/spans.js";
-import { ask } from "../../src/ask/ask.js";
+import { pointersFor, rankPlaces } from "../helpers/rank.js";
 import { reachable } from "../../src/graph/languages.js";
 import { discoverManifestMounts } from "../../src/graph/manifest-mounts.js";
 import { runHealthScan } from "../../src/health/index.js";
@@ -427,7 +427,7 @@ test("Turn-0 segregation, callers --links, blast doc/config footer, cards, check
         assert.ok(graph);
 
         // 1. Answers name code and Markdown sections, never a manifest, workflow, asset or whole document
-        const found = ask(root, "engine skill demo hooks command", { limit: 20 }).hits.map((h) => h.id);
+        const found = (({ sections, ranked }) => [...sections, ...ranked].map(({ node }) => node.id))(rankPlaces(root, "engine skill demo hooks command"));
         assert.ok(found.includes("src/engine.js#runEngine") && found.some((id) => id.startsWith("doc:SKILL.md#")), found.join(", "));
         assert.equal(found.some((id) => ["README.md", "SKILL.md", "hooks.json"].includes(id)), false, found.join(", "));
 
@@ -1395,14 +1395,12 @@ describe("Manifest-Driven Local Dependency Auto-Inclusion & Luau/Lua Wiring", ()
         );
 
         // Ranking: generic tie prefers first-party src/ over vendor/; explicit Flux query surfaces vendor/flux
-        const genericAns = await ask(root, "renderBadge");
-        const genericPtrs = (genericAns.hits ?? []).map((h) => String(h.pointer || ""));
+        const genericPtrs = pointersFor(root, "renderBadge");
         const firstSrcIdx = genericPtrs.findIndex((p) => p.startsWith("src/Shared/BadgeRenderer.luau"));
         const firstVenIdx = genericPtrs.findIndex((p) => p.startsWith("vendor/flux/src/SharedHelper.luau"));
         assert.ok(firstSrcIdx !== -1 && (firstVenIdx === -1 || firstSrcIdx < firstVenIdx));
 
-        const explicitFluxAns = await ask(root, "Flux.computed");
-        const explicitPtrs = (explicitFluxAns.hits ?? []).map((h) => String(h.pointer || ""));
+        const explicitPtrs = pointersFor(root, "Flux.computed");
         assert.ok(explicitPtrs.some((p) => p.startsWith("vendor/flux/src/Graph.luau")));
 
         // Health isolation: zero vendor issues, while vendor incoming edge keeps ExposedToVendor.pingFromVendor alive

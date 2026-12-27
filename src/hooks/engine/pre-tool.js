@@ -37,7 +37,7 @@ const AST_SNAP_MAX_EXTRA_LINES = 45;
 const AST_SNAP_MAX_EXTRA_RATIO = 0.25;
 const ENCLOSING_SMALL_SYMBOL_MAX_LINES = 60;
 const BRAIN_ARTIFACT_PATH_RE = /(?:^|[\\/])(?:\.gemini[\\/]antigravity[\\/])?brain[\\/][^\\/]+[\\/].+\.md$/i;
-const SESSION_ELIGIBLE_SUBCOMMANDS = new Set(['ask', 'view', 'batch', 'callers', 'callees', 'impact', 'grep']);
+const SESSION_ELIGIBLE_SUBCOMMANDS = new Set(['view', 'batch', 'callers', 'callees', 'impact', 'grep']);
 
 function guardExistingPlexerCommands(cmd) {
     if (hasPlexerOnPath() || !cmd?.includes('plexer ') || cmd.endsWith('\\')) return null;
@@ -332,7 +332,7 @@ function handleUnboundedReadWidening(ctx) {
         const nudged = Array.isArray(agyState.largeReadNudgedFiles) ? agyState.largeReadNudgedFiles : [];
         const hint = (nudged.length < 6 && !nudged.includes(spanKey) && !nudged.includes(relNorm))
             ? (agyState.largeReadNudgedFiles = [...nudged, spanKey].slice(-16),
-                `[plexer] Capped unbounded read to L1-L${capEnd} of ${totalLines}L; use \`plexer skeleton ${quoteShellToken(relNorm)}\` or \`plexer read ${quoteShellToken(relNorm + ':symbol')}\` for targeted spans.`)
+                `[plexer] Capped unbounded read to L1-L${capEnd} of ${totalLines}L; use \`plexer read --skeleton ${quoteShellToken(relNorm)}\` or \`plexer read ${quoteShellToken(relNorm + ':symbol')}\` for targeted spans.`)
             : undefined;
         return {
             relNorm, startLine: 1, endLine: capEnd, limit: capEnd,

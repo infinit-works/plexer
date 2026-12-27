@@ -10,7 +10,7 @@ import { fileURLToPath } from "node:url";
 
 import { parseCliArgv } from "../../src/cli/argv.js";
 import { decodeBatchPayload } from "../../src/cli/batch.js";
-import { runCli } from "../../src/cli/cli-main.js";
+import { captureRunCli } from "../helpers/cli.js";
 import { loadGraphCached } from "../../src/context/graph-store.js";
 import {
     isMutatingBatchCli,
@@ -49,29 +49,6 @@ async function withTmpDirAsync(prefix, fn) {
     } finally {
         rmSync(dir, { recursive: true, force: true });
     }
-}
-
-async function captureRunCli(args, cwd) {
-    let stdout = "";
-    let stderr = "";
-    let exitCode = 0;
-    try {
-        await runCli(["node", "plexer", ...args], {
-            isCaptured: true,
-            cwd,
-            writeOut: (s) => { stdout += String(s); },
-            writeErr: (s) => { stderr += String(s); },
-            exit: (code = 0) => {
-                const err = new Error(`EXIT:${code}`);
-                err.exitCode = Number(code) || 0;
-                throw err;
-            },
-        });
-    } catch (err) {
-        if (err && typeof err.exitCode === "number") exitCode = err.exitCode;
-        else throw err;
-    }
-    return { exitCode, stdout, stderr };
 }
 
 describe("Review fixes: CLI argv, health, batch, edit, exec, daemon & hook client", () => {
@@ -468,7 +445,7 @@ describe("Review fixes: CLI argv, health, batch, edit, exec, daemon & hook clien
         assert.equal(isMutatingBatchCli(rt, "batch", ["batch", "--json", "patch src/a.js:foo --body x"]), true);
         assert.equal(isMutatingBatchCli(rt, "batch", ["batch", "--max-bytes", "4096", "--json", "rename foo bar"]), true);
         assert.equal(isMutatingBatchCli(rt, "batch", ["batch", "--stdin"], "move src/a.js src/b.js\n"), true);
-        assert.equal(isMutatingBatchCli(rt, "batch", ["batch", "--json", "ask foo ;; grep bar"]), false);
+        assert.equal(isMutatingBatchCli(rt, "batch", ["batch", "--json", "explore foo ;; grep bar"]), false);
     });
 
     it("#10 & #51 plexer-hook-client.cjs: TURN0_EVENTS includes 'prompt' and forwards all PLEXER_* enable overrides + TTL", () => {
@@ -598,7 +575,7 @@ describe("Review fixes: CLI argv, health, batch, edit, exec, daemon & hook clien
                     {
                         cwd: repo,
                         env: daemonEnv,
-                        input: "ask helloBatch\ngrep SENTINEL_END\n",
+                        input: "explore helloBatch\ngrep SENTINEL_END\n",
                         encoding: "utf8",
                     },
                 );
@@ -613,7 +590,7 @@ describe("Review fixes: CLI argv, health, batch, edit, exec, daemon & hook clien
                     {
                         cwd: repo,
                         env: daemonEnv,
-                        input: "ask helloBatch\n",
+                        input: "explore helloBatch\n",
                         encoding: "utf8",
                     },
                 );

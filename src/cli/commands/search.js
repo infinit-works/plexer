@@ -1,5 +1,5 @@
 /**
- * `grep`, `map`, `dossier`, and `status` CLI command handlers (`src/cli/commands/search.js`).
+ * `explore`, `grep`, `map` and `status` CLI command handlers (`src/cli/commands/search.js`).
  */
 import { existsSync, statSync } from "node:fs";
 import { isAbsolute, join, relative, resolve } from "node:path";
@@ -7,6 +7,40 @@ import { contextDirFor } from "../../context/node-file.js";
 import { hasPlexerIndex } from "../../graph/root.js";
 import { normalizePathPrefix, pathUnderPrefix, toPosixPath } from "../../util/paths.js";
 import { cachedNearestPlexerRoot, loadSessionStoreHelpers, parseNonNegIntOption } from "./context.js";
+
+/** A later `read` in the same session does not repeat source that `explore` printed. */
+async function rememberShownSource(ctx, root, text, relPrefix) {
+    const sessionId = ctx.getSessionId();
+    if (!sessionId) return;
+    const [{ readEngineSession, saveAgyContext }, { recordShownSource, stampSeenMtime }] = await Promise.all([loadSessionStoreHelpers(root), import("../../util/spans.js")]);
+    const cache = { sessionCache: ctx.io.sessionCache }, session = readEngineSession(sessionId, cache);
+    const files = recordShownSource(session.seenSpans ??= {}, text, relPrefix);
+    for (const file of files) stampSeenMtime(session, file, [root]);
+    if (files.size) saveAgyContext(sessionId, session, cache);
+}
+
+export async function executeExploreAction(ctx, queryArgs, opts) {
+    const dir = ctx.queryRoot("."), root = resolve(ctx.cwd, dir), contextDir = ctx.getGlobalDir();
+    const query = (Array.isArray(queryArgs) ? queryArgs : [queryArgs]).filter(Boolean).join(" ");
+    await ctx.refreshBefore(dir, opts, { bounded: true });
+    const [{ DEFAULT_EXPLORE_BUDGET_BYTES, explore }, { readWorkspaceMeta }] = await Promise.all([
+        import("../../graph/explore.js"), import("../../context/workspace-path.js"),
+    ]);
+    const budget = parseNonNegIntOption(opts.budget ?? opts.maxBytes, "--budget", ctx, 1000) ?? DEFAULT_EXPLORE_BUDGET_BYTES;
+    const asked = { budgetBytes: Math.min(budget, ctx.io.batchMaxBytes ?? budget), in: opts.in };
+    let answer;
+    try {
+        answer = readWorkspaceMeta(root, contextDir)
+            ? (await import("../../workspace/workspace.js")).federateExplore(root, contextDir, query, asked)
+            : explore(root, query, { ...asked, contextDir });
+    } catch (err) { ctx.errLine(`✗ ${err instanceof Error ? err.message : String(err)}`); ctx.exit(1); return; }
+    if (opts.json) ctx.outLine(JSON.stringify(answer, null, 2));
+    else {
+        ctx.writeOut(answer.text);
+        await rememberShownSource(ctx, root, answer.text, answer.repo ? `${answer.repo}/` : "");
+    }
+    if (!answer.ok) ctx.exit(1);
+}
 
 function resolveGrepArgsAndDir(ctx, patternsArg) {
     const globalDir = ctx.getGlobalDir();
@@ -226,7 +260,7 @@ export async function executeMapAction(ctx, pathOrDir, opts) {
         if (scopedNodes.length === 0) { ctx.errLine(`✗ no indexed nodes under "${scopes.join(", ")}"`); ctx.exit(1); return; }
         mapGraph = { ...graph, nodes: scopedNodes, _inDegree: computeInDegree(graph), _inDegreeEdgeLen: graph.edges?.length ?? 0 };
     }
-    const map = buildRepoMap(mapGraph, { maxDirs: maxDirsW, ...(opts.clusters ? { includeClusters: true } : {}), ...(gitHistory ? { gitHistory } : {}) });
+    const map = buildRepoMap(mapGraph, { root, maxDirs: maxDirsW, ...(opts.clusters ? { includeClusters: true } : {}), ...(gitHistory ? { gitHistory } : {}) });
     if (depthW !== undefined) {
         const inDeg = mapGraph._inDegree ?? computeInDegree(graph);
         const grouped = computeDepthGroupedEntries(mapGraph.nodes ?? [], inDeg, depthW, maxDirsW, languageLabelOf);
@@ -238,17 +272,6 @@ export async function executeMapAction(ctx, pathOrDir, opts) {
     if (scopes.length > 0) map.scope = scopes.length === 1 ? scopes[0] : scopes;
     if (opts.json) ctx.outLine(JSON.stringify(map, null, 2));
     else ctx.writeOut(formatRepoMap(map));
-}
-
-export async function executeDossierAction(ctx, dirArg, opts) {
-    const dir = ctx.queryRoot(dirArg);
-    const explicitRefresh = Boolean(ctx.explicitOpts?.has("refresh") && opts.refresh === true);
-    if (opts.refresh !== false) {
-        await ctx.refreshBefore(dir, opts, { bounded: !explicitRefresh });
-    }
-    const { getOrBuildRepoDossier, formatRepoDossier } = await import("../../context/dossier.js");
-    const d = getOrBuildRepoDossier(dir, { contextDir: ctx.getGlobalDir(), force: Boolean(opts.force || explicitRefresh) });
-    ctx.outLine(opts.json ? JSON.stringify(d, null, 2) : formatRepoDossier(d));
 }
 
 async function probeDaemonStatus(daemonFlag) {

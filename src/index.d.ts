@@ -148,66 +148,8 @@ export interface CheckGraphResult {
     nodes: number;
 }
 
-/** Options controlling symbol retrieval, ranking, and source inlining. */
-export interface AskOptions {
-    contextDir?: string;
-    limit?: number;
-    source?: boolean;
-    full?: boolean;
-    in?: string | string[];
-    seenPointers?: Set<string>;
-    maxSourceBytes?: number;
-    maxHitsToInline?: number;
-    /** Leave out source when the question hardly matches. Default true. */
-    suppressExploratorySource?: boolean;
-}
-
-export interface AskHit {
-    kind: "symbol" | "caller" | "callee";
-    title: string;
-    pointer: string;
-    snippet?: string;
-    relation?: EdgeRelation;
-    code?: string;
-    score?: number;
-    scope?: string;
-    related?: string[];
-    callSites?: string[];
-    wantsCallSites?: boolean;
-    otherSymbols?: string;
-    pinned?: boolean;
-    alreadySeen?: boolean;
-    repoLabel?: string;
-    repoDir?: string;
-    literals?: string[];
-    callerCount?: number;
-    calleeCount?: number;
-}
-
-export interface AskResult {
-    query: string;
-    mode: "lexical" | "structural" | "empty";
-    hits: AskHit[];
-    coverage?: number;
-    coverageStrong?: number;
-    usedSourceBytes?: number;
-    scopes?: {
-        federated: string[];
-        alsoMatched: Array<{ scope: string; bestId?: string; topScore?: number }>;
-    };
-    coEditPointers?: string[];
-    isEditPrompt?: boolean;
-    editEnvelope?: boolean;
-    multiRoot?: boolean;
-    federatedRepos?: string[];
-    confidenceTier?: "high" | "exploratory";
-    candidateMap?: AskHit[];
-    note?: string;
-}
-
 export interface SkeletonOptions {
     contextDir?: string;
-    allMatches?: boolean;
 }
 
 export interface SkeletonEntry {
@@ -363,6 +305,8 @@ export interface RepoMapOptions {
     includeCoupling?: boolean;
     includeClusters?: boolean;
     gitHistory?: Record<string, unknown>;
+    /** Project directory. With it, the map also has `commands`. */
+    root?: string;
 }
 
 export interface SubsystemCommunity {
@@ -425,6 +369,8 @@ export interface RepoMapResult {
     churnHotspots?: Array<{ path: string; commits: number; churnCommits: number; churnScore: number; inDegree: number; score: number }>;
     coupling?: Array<{ a: string; b: string; weight: number }>;
     communities?: SubsystemCommunitiesResult;
+    /** How to test, build and check the project, from its own files. */
+    commands?: Partial<Record<"test" | "build" | "lint" | "typecheck" | "check", string>>;
 }
 
 export type LayerRuleInput =
@@ -958,9 +904,7 @@ export class Plexer {
     check(dir: string, opts?: CheckGraphOptions): Promise<CheckGraphResult | FederatedCheckResult>;
     checkGraph(dir: string, opts?: CheckGraphOptions): Promise<CheckGraphResult | FederatedCheckResult>;
     graph(dir: string, opts?: BuildGraphOptions): Promise<BuildGraphResult>;
-    ask(dir: string, query: string, opts?: AskOptions): AskResult;
-    ask(dir: string, query: string[], opts?: AskOptions): AskResult[];
-    ask(dir: string, query: string | string[], opts?: AskOptions): AskResult | AskResult[];
+    explore(dir: string, query: string, opts?: ExploreOptions): ExploreResult;
     skeleton(dir: string, file: string, opts?: SkeletonOptions): SkeletonResult;
     skeleton(dir: string, file: string[], opts?: SkeletonOptions): SkeletonResult[];
     skeleton(dir: string, file: string | string[], opts?: SkeletonOptions): SkeletonResult | SkeletonResult[];
@@ -986,7 +930,7 @@ export function formatGraphCheckReport(report: CheckGraphResult): string;
 export function readCodeWorkspace(dirOrFile: string): CodeWorkspaceSpec | null;
 export function readWorkspace(root: string, override?: string): WorkspaceSpec | null;
 export function loadWorkspaceGraphs(root: string, override?: string): LoadedWorkspaceGraphs;
-export function federateAsk(root: string, override: string | undefined, query: string, opts?: AskOptions): AskResult;
+export function federateExplore(root: string, override: string | undefined, query: string, opts?: Omit<ExploreOptions, "contextDir">): ExploreResult;
 export function federateSkeleton(root: string, override: string | undefined, file: string, opts?: SkeletonOptions): SkeletonResult;
 export function federateGrep(root: string, override: string | undefined, pattern: string, opts?: GrepOptions): { result: GrepResult; coverage: string };
 export function federateCallers(root: string, override: string | undefined, symbol: string | string[], opts?: CallersOptions & { source?: boolean; full?: boolean }): { text: string; found: boolean; matches: Array<Record<string, unknown>>; coverage: string };
@@ -994,14 +938,12 @@ export function federateRead(root: string, override: string | undefined, spanSpe
 export function federateMap(root: string, override: string | undefined, opts?: RepoMapOptions & { json?: false; analyzeGitHistory?: (root: string, contextDir?: string, opts?: { since?: string }) => Record<string, unknown> }): string;
 export function federateMap(root: string, override: string | undefined, opts: RepoMapOptions & { json: true; analyzeGitHistory?: (root: string, contextDir?: string, opts?: { since?: string }) => Record<string, unknown> }): FederatedMapJsonResult;
 export function federateCheck(root: string, override?: string, opts?: CheckGraphOptions): Promise<FederatedCheckResult>;
-/** Synchronously retrieves ranked symbol hits and optional inline source for a query. */
-export function ask(dir: string, query: string, opts?: AskOptions): AskResult;
 export interface ExploreOptions {
     /** Hard cap on `text`, in UTF-8 bytes. Defaults to 8000. */
     budgetBytes?: number;
     /** Index directory. Defaults to `<dir>/plexer`. */
     contextDir?: string;
-    /** Limits question matching to these path prefixes. */
+    /** Looks only under these path prefixes. */
     in?: string | string[];
 }
 export interface ExploreResult {
@@ -1023,7 +965,6 @@ export interface ExploreResult {
  * @example explore(".", "how does an upload get retried").text
  */
 export function explore(dir: string, query: string, opts?: ExploreOptions): ExploreResult;
-export function formatAsk(result: AskResult): string;
 /** Returns the indexed symbol outline for a file path or filename query. */
 export function skeleton(dir: string, file: string, opts?: SkeletonOptions): SkeletonResult;
 export function formatSkeleton(result: SkeletonResult, opts?: { compact?: boolean; summaryOnly?: boolean }): string;
@@ -1045,41 +986,6 @@ export function computeSubsystemCommunities(
     graph: WiringGraph,
     opts?: { maxClusters?: number; maxIterations?: number; minFiles?: number },
 ): SubsystemCommunitiesResult;
-export interface TraceFlowStep {
-    id: string;
-    name: string;
-    kind: string;
-    path: string;
-    span: string | null;
-    label: string;
-}
-export interface TraceFlowChain {
-    terminalRole: string;
-    hops: number;
-    relations: string[];
-    steps: TraceFlowStep[];
-}
-export interface TraceFlowMatch {
-    target: TraceFlowStep;
-    upstream: TraceFlowChain[];
-    downstream: TraceFlowChain[];
-}
-export interface TraceFlowResult {
-    ok: boolean;
-    query: string;
-    direction: "both" | "up" | "down" | string;
-    depth: number;
-    matches: TraceFlowMatch[];
-    error?: string;
-}
-/** Traces bidirectional execution flows from upstream entrypoints through a symbol or file to downstream sinks. */
-export function traceExecutionFlow(
-    graph: WiringGraph,
-    rawTarget: string,
-    opts?: { direction?: "both" | "up" | "down"; depth?: number; maxPaths?: number },
-): TraceFlowResult;
-/** Formats a `TraceFlowResult` as indented text chains. */
-export function formatTraceText(res: TraceFlowResult): string;
 export interface ConfidenceTierEntry {
     tier: "WILL BREAK" | "LIKELY" | "MAY";
     target: string;

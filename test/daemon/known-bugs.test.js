@@ -197,7 +197,7 @@ test('a query during a rebuild is fresh or names the stale file', { skip, todo: 
     const { repo, out, sock } = tempRepo(t, { 'src/bill.js': 'export function total() { return 0; }\n' });
     await buildGraph(repo);
     const { query } = await inProcessDaemon(t, repo, sock);
-    assert.doesNotMatch(await query('ask', 'invoice sum'), /invoiceSum/, 'control: the function does not exist yet');
+    assert.doesNotMatch(await query('explore', 'invoice sum'), /invoiceSum/, 'control: the function does not exist yet');
 
     const cache = join(out, '.cache');
     const token = acquireLockIn(cache);
@@ -206,9 +206,9 @@ test('a query during a rebuild is fresh or names the stale file', { skip, todo: 
     try {
         write(repo, { 'src/bill.js': 'export function invoiceSum() { return 1; }\n' });
         await new Promise((r) => setTimeout(r, 400));
-        during = await query('ask', 'invoice sum');
+        during = await query('explore', 'invoice sum');
     } finally { releaseLockIn(cache, process.pid, token); }
-    assert.ok(await waitFor(async () => /invoiceSum/.test(await query('ask', 'invoice sum'))), 'control: the function is found after the rebuild');
+    assert.ok(await waitFor(async () => /invoiceSum/.test(await query('explore', 'invoice sum'))), 'control: the function is found after the rebuild');
 
     assert.match(during, /src\/bill\.js/);
 });

@@ -2,10 +2,9 @@ import { relative } from "node:path";
 import { buildGraph } from "../graph/build.js";
 import { contextDirFor, ensureGitignored } from "../context/node-file.js";
 import { patchBuildConfig } from "../util/state.js";
-import { applySeenSpansFilter, mergeSpan, recordRetrievalSpans } from "../util/spans.js";
-import { formatAsk } from "../ask/ask.js";
+import { mergeSpan } from "../util/spans.js";
 import { formatGrepResult, runGrepWithRegexFallback, zeroHitNote } from "../search/grep-cli.js";
-import { federateAsk, federateCallers, federateCheck, federateGrep, federateMap, splitWorkspace, workspacePath } from "./workspace.js";
+import { federateCallers, federateCheck, federateGrep, federateMap, splitWorkspace, workspacePath } from "./workspace.js";
 
 const WORKSPACE_CALLERS_SEEN_CAP_BYTES = 9500;
 
@@ -29,16 +28,6 @@ export async function runWorkspaceBuild(root, opts) {
     ensureGitignored(root, contextDirFor(root, opts.override));
     console.log(`✓ workspace: ${children.length} repos federated → ${wsRel}`);
     console.log(`  plexer/ is git-ignored — each teammate runs \`plexer build\` to regenerate it locally.`);
-}
-
-export function runWorkspaceAsk(root, override, query, opts) {
-    let r;
-    try { r = federateAsk(root, override, query, { limit: opts.limit, source: opts.source, full: opts.full, in: opts.in }); }
-    catch (err) { failCli(err); return; }
-    if (opts.json) { console.log(JSON.stringify(r, null, 2)); return; }
-    const toRender = opts.seenSpans && !opts.full ? (applySeenSpansFilter(r, opts.seenSpans)?.ask ?? r) : r;
-    if (opts.seenSpans) recordRetrievalSpans(opts.seenSpans, toRender);
-    process.stdout.write(formatAsk(toRender));
 }
 
 export function runWorkspaceGrep(root, override, pattern, opts) {

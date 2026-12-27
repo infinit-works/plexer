@@ -1,13 +1,13 @@
 import test, { after, describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
 import { buildGraph } from "../../src/index.js";
-import { ask } from "../../src/ask/ask.js";
+import { pointersFor, rankPlaces } from "../helpers/rank.js";
 import { checkGraph } from "../../src/graph/check.js";
 import { seedGraph } from "../../src/graph/seed.js";
 import { closeSqliteStores, computeNormalizedShingles, createBatchInserter, DatabaseSync, decodeRawEdges, decodeShingleHashes, encodeRawEdges, encodeShingleHashes, flushWiringJsonIfDirty, FRICTION_EVENTS_RING_CAP, getHealthFindings, getLatestHealthRun, getRepoCounts, getSqliteMeta, insertHealthFindingsBatch, insertHealthRun, isSqliteWiringDirty, listFrictionEvents, openSqliteStore, prepareStmt, queryAstShingles, recordFrictionEvent, sqliteHasGraph, sqliteStoreExists, sqliteStorePath } from "../../src/storage/sqlite-store.js";
@@ -93,8 +93,8 @@ describe("SQLite WAL Persistence, Update Parity, & Drift/Seed Edge Cases", () =>
         assert.equal(extractJsonFiles.length, 0, "legacy extract.*.json files must not exist when index.sqlite is active");
 
         // A question in plain words finds the functions whose names hold them
-        const found = ask(incRepo, "compute discount and charge order").hits.map((h) => h.title);
-        assert.ok(found.includes("computeDiscount · function") && found.includes("chargeOrder · function"), found.join(", "));
+        const found = rankPlaces(incRepo, "compute discount and charge order").ranked.map(({ node }) => node.name);
+        assert.ok(found.includes("computeDiscount") && found.includes("chargeOrder"), found.join(", "));
 
         // .md-only doc update refreshes docs index WITHOUT touching wiring.json
         const wiringFile = join(incRepo, "plexer", ".graph", "wiring.json");
@@ -109,11 +109,7 @@ describe("SQLite WAL Persistence, Update Parity, & Drift/Seed Edge Cases", () =>
         const statAfterMd = statSync(wiringFile);
         assert.equal(statAfterMd.mtimeMs, statBeforeMd.mtimeMs, ".md-only doc change must NOT rewrite wiring.json");
         assert.equal(statAfterMd.ino, statBeforeMd.ino, ".md-only doc change must preserve wiring.json inode");
-        const docAsk = ask(incRepo, "quantum reconciliation architecture");
-        assert.ok(
-            docAsk.hits.some((h) => h.pointer?.startsWith("README.md:")),
-            "ask must pick up updated markdown docs",
-        );
+        assert.match(pointersFor(incRepo, "quantum reconciliation architecture")[0], /^README\.md:/, "updated Markdown must be found");
 
         // Update parity vs cold build: modify 1 file, add 1 file, delete 1 file
         const updatedFiles = {
@@ -303,15 +299,14 @@ describe("SQLite v3 Packing, Streaming, Worker Determinism & Daemon Perf", () =>
         try {
             writeSyntheticRepo(root, 8);
             await buildGraph(root, { graphOnly: true });
-            const search = () => ask(root, "computing quota shared helpers", { source: true }).hits
-                .map(({ pointer, score }) => [pointer, score]);
+            const search = () => rankPlaces(root, "computing quota shared helpers").ranked.map(({ node, score }) => [node.id, score]);
             assert.ok(search().length);
             writeSyntheticRepo(root, 380);
             await buildGraph(root, { graphOnly: true, force: true });
             const first = search();
             assert.ok(first.length && first.every(([, score]) => Number.isFinite(score)));
-            ask(root, "verifyLimit commonSharedToken", { source: true });
-            ask(root, "sharedHelper_1", { source: true });
+            rankPlaces(root, "verifyLimit commonSharedToken");
+            rankPlaces(root, "sharedHelper_1");
             assert.deepEqual(search(), first);
         } finally {
             closeSqliteStores();
@@ -490,16 +485,15 @@ describe("SQLite v3 Packing, Streaming, Worker Determinism & Daemon Perf", () =>
             writeFileSync(join(repoFull, f2Rel), nextPy, "utf8");
             await buildGraph(repoFull, { force: true });
 
-            const answer = (repo, question) => ask(repo, question, { source: true, limit: 20 }).hits
-                .map(({ pointer, title, score, code }) => ({ pointer, title, score: Number(score.toFixed(6)), code }));
+            const answer = (repo, question) => rankPlaces(repo, question).ranked.map(({ node, score }) => [node.name, node.path, node.span, Number(score.toFixed(6))]);
             for (const question of ["uniqueBrandNewTarget", "common shared token quota", "brand new alpha signal", "internal step", "python limit"]) {
                 const incremental = answer(repoInc, question);
                 assert.ok(incremental.length, question);
                 assert.deepEqual(incremental, answer(repoFull, question), question);
             }
-            const titles = answer(repoInc, "uniqueBrandNewTarget").map(({ title }) => title);
-            assert.equal(titles[0], "uniqueBrandNewTarget · function");
-            assert.ok(titles.includes("computeQuota_0 · function"), "the function it calls is listed too");
+            const names = answer(repoInc, "uniqueBrandNewTarget").map(([name]) => name);
+            assert.equal(names[0], "uniqueBrandNewTarget");
+            assert.ok(names.includes("computeQuota_0"), "the function it calls is listed too");
         }
         finally {
             closeSqliteStores(contextDirFor(join(tmp, "repo-inc")));
@@ -531,12 +525,12 @@ describe("SQLite v3 Packing, Streaming, Worker Determinism & Daemon Perf", () =>
                 type: "cli",
                 version: daemon.version,
                 codeStamp: daemon.codeStamp,
-                argv: ["ask", "computeQuota_1", "--json", "--no-refresh"],
+                argv: ["explore", "computeQuota_1", "--json", "--no-refresh"],
                 cwd: tmp,
             });
             assert.equal(rpcAsk.ok, true);
             const parsedAsk = JSON.parse(rpcAsk.stdout);
-            assert.ok(parsedAsk.hits.some((h) => h.title?.startsWith("computeQuota_1")));
+            assert.ok(parsedAsk.text.includes("computeQuota_1"));
 
             let fastOut = "";
             await runCli(["node", "plexer", "callers", "sharedHelper_1", "--json", "--no-refresh"], {
@@ -734,7 +728,7 @@ test("Task 2b: new SQLite tables (ast_shingles, health_runs, health_findings, fr
         for (let i = 0; i < FRICTION_EVENTS_RING_CAP + 25; i++) {
             recordFrictionEvent(store, {
                 kind: "cli_error",
-                command: `ask q${i}`,
+                command: `explore q${i}`,
                 durationMs: 10 + i,
                 detail: `err-${i}`,
             });

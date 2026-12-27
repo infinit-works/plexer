@@ -4,7 +4,6 @@ import { mkdirSync, mkdtempSync, rmSync, unlinkSync, writeFileSync } from 'node:
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, it } from 'node:test';
-import { ask } from '../../src/ask/ask.js';
 import { explore } from '../../src/graph/explore.js';
 import { filesUsingName } from '../../src/graph/traverse-cli.js';
 import { rank } from '../../src/ask/rank.js';
@@ -12,17 +11,14 @@ import { updateSearchIndex, writeSearchIndex } from '../../src/ask/search-index.
 import { wordsOfFile } from '../../src/ask/words.js';
 import { loadGraphCached } from '../../src/context/graph-store.js';
 import { buildGraph } from '../../src/graph/build.js';
-import { getGraphIndex } from '../../src/graph/trace.js';
+import { pointersFor, rankPlaces } from '../helpers/rank.js';
 import { closeSqliteStores, openSqliteStore, prepareStmt, setSqliteMeta, withSqliteTransaction } from '../../src/storage/sqlite-store.js';
 
 describe('word index', () => {
     let repo;
     const write = (path, text) => { mkdirSync(join(repo, path, '..'), { recursive: true }); writeFileSync(join(repo, path), text); };
     const outDir = () => join(repo, 'plexer');
-    const rankIn = (question) => {
-        const idx = getGraphIndex(loadGraphCached(outDir()));
-        return rank(outDir(), question, { idx, nodeOf: (id) => idx.nodeById.get(id) }).ranked.map(({ node, score }) => [node.id, Number(score.toFixed(9))]);
-    };
+    const rankIn = (question) => rankPlaces(repo, question).ranked.map(({ node, score }) => [node.id, Number(score.toFixed(9))]);
     const best = (question) => rankIn(question)[0]?.[0];
     beforeEach(() => {
         repo = mkdtempSync(join(tmpdir(), 'plexer-words-'));
@@ -40,11 +36,11 @@ describe('word index', () => {
     });
 
     it('keeps the documentation when everything is indexed again', async () => {
-        const inDocs = async () => (await ask(repo, 'where do broken jobs wait')).hits.some(({ pointer }) => pointer.startsWith('docs/guide.md'));
+        const inDocs = () => pointersFor(repo, 'where do broken jobs wait')[0].startsWith('docs/guide.md');
         await buildGraph(repo, { graphOnly: true });
-        assert.ok(await inDocs());
+        assert.ok(inDocs());
         await buildGraph(repo, { graphOnly: true, reuse: false });
-        assert.ok(await inDocs());
+        assert.ok(inDocs());
     });
 
     it('puts a named function above its many short callers', async () => {
@@ -78,7 +74,6 @@ describe('word index', () => {
         write('src/tracing.js', 'export function trace(span) {\n    return span.id;\n}\n');
         await buildGraph(repo, { graphOnly: true });
         for (const question of ['trace', 'trace()', 'how does trace work', 'what is `trace` for']) {
-            assert.equal(ask(repo, question).confidenceTier, 'high', question);
             assert.match(explore(repo, question).text, /1: export function trace/, question);
         }
     });
@@ -96,10 +91,9 @@ describe('word index', () => {
     it('says which word it read as a typo, and is not sure when nothing else matches', async () => {
         write('src/plugins.js', 'export function unloadPlugin(plugin) {\n    return plugin.stop();\n}\n');
         await buildGraph(repo, { graphOnly: true });
-        for (const answer of [ask(repo, 'where do we upload it'), explore(repo, 'where do we upload it')]) {
-            assert.match(answer.note ?? answer.text, /"upload".*"unload"/);
-            assert.ok(answer.confidenceTier === 'exploratory' || answer.confident === false);
-        }
+        const answer = explore(repo, 'where do we upload it');
+        assert.match(answer.text, /"upload".*"unload"/);
+        assert.equal(answer.confident, false);
         assert.ok(explore(repo, 'which plugin do we upload').confident);
     });
 
@@ -132,7 +126,6 @@ describe('word index', () => {
         const store = openSqliteStore(outDir(), { create: true });
         store.db.exec("UPDATE meta SET value = '5' WHERE key = 'schema_version'; DROP TABLE search_docs; DROP TABLE search_terms;");
         closeSqliteStores();
-        assert.match(ask(repo, 'receipt').note, /plexer build/);
         assert.match(explore(repo, 'receipt').text, /plexer build/);
         assert.equal(filesUsingName(Array(20).fill({ path: 'src/store.js' }), 'save', outDir()).length, 20);
     });

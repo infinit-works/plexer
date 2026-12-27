@@ -348,7 +348,7 @@ describe('Workstream 3: Empirical API Cost & Wall-Time Reduction + Heuristic Cle
         }
     });
 
-    it('defaults MCP server & host configs to --code-mode (2 tools) with --legacy-tools (10 tools) escape hatch', async () => {
+    it('defaults MCP server & host configs to --code-mode (2 tools) with --legacy-tools (8 tools) escape hatch', async () => {
         // Host MCP configs default to --code-mode and support legacyTools escape hatch
         assert.deepEqual(BIN_LAUNCH.args, ['mcp', '--code-mode']);
         const repo = mkdtempSync(join(tmpdir(), 'plexer-mcp-w3-'));
@@ -381,8 +381,8 @@ describe('Workstream 3: Empirical API Cost & Wall-Time Reduction + Heuristic Cle
             assert.deepEqual(defaultTools.map((t) => t.name), ['plexer_batch', 'plexer_edit']);
 
             const legacyTools = await queryServerTools('{ legacyTools: true }');
-            assert.equal(legacyTools.length, 10);
-            assert.ok(legacyTools.some((t) => t.name === 'plexer_find_code'));
+            assert.equal(legacyTools.length, 8);
+            assert.ok(legacyTools.some((t) => t.name === 'plexer_explore'));
         } finally {
             rmSync(repo, { recursive: true, force: true });
         }

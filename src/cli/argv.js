@@ -3,6 +3,7 @@
  */
 import { existsSync, statSync } from "node:fs";
 import { resolve } from "node:path";
+import { replacedCommand } from "../util/replaced.js";
 
 const b = (key, long, desc, extra = {}) => ({ key, long, type: "bool", ...extra, desc });
 const bf = (key, long, desc, extra = {}) => b(key, long, desc, { default: false, ...extra });
@@ -44,15 +45,6 @@ const COMMAND_SPECS = [
         nb("gitignore", "--no-gitignore", "skip adding plexer/ to .gitignore"), nb("ignore", "--no-ignore", "skip writing .ignore"),
     ], { aliases: ["index", "sync"] }),
     cmd("check", "Fail if plexer/ is stale relative to the code (for CI)", [pos("dir", { optional: true })], [OPT_EXT, bf("strict", "--strict", "fail on missing or stale workspace repositories"), OPT_JSON]),
-    cmd("ask", "Query the plexer/ graph — returns ranked nodes + exact file:line with source excerpts ($0, offline)", [pos("queries", { variadic: true, required: true })], [
-        s("limit", "--limit", "max results", { short: "-n" }), ...OPT_SOURCE, ...OPT_FULL, OPT_IN, OPT_JSON,
-        ...OPT_REFRESH,
-    ], { allowDashPositionals: true }),
-    cmd("skeleton", "Signatures-only view of one or more files from the wiring graph", [pos("files", { variadic: true, required: true })], [
-        bf("allMatches", "--all-matches", "return skeletons for all matching files"),
-        ...OPT_FULL,
-        s("limit", "--limit", "max symbols/files to show", { short: "-n" }), OPT_JSON, ...OPT_REFRESH,
-    ], { aliases: ["outline", "symbols"] }),
     cmd("read", "Read exact file:L1-L2, file:1-2, or file:symbol spans (supports --fold, --skeleton, --full/--raw, --limit, --max-bytes)", [pos("spans", { variadic: true, required: true })], [
         ...OPT_FULL, bf("fold", "--fold", "AST-fold file keeping focused symbol(s) verbatim"),
         bf("skeleton", "--skeleton", "show signatures-only skeleton instead of body lines"),
@@ -68,7 +60,7 @@ const COMMAND_SPECS = [
         bf("stdin", "--stdin", "read batch commands or JSON payload from stdin"), s("maxBytes", "--max-bytes", "stdout water-fill cap in bytes (default 8800)"),
         s("maxLines", "--max-lines", "max lines per read span (forwarded to read ops)"),
         bf("full", "--full", "forward --full to read/view ops and widen batch cap"),
-        ...["read", "view", "grep", "skeleton", "callers", "ask", "blast"].map((k) => r(k, `--${k}`, `add a ${k} op to the batch`, { default: [], noSplitCommas: true })),
+        ...["read", "view", "grep", "callers", "blast"].map((k) => r(k, `--${k}`, `add a ${k} op to the batch`, { default: [], noSplitCommas: true })),
         r("files", "--files", "add file or file:span read targets to the batch", { default: [], noSplitCommas: true }),
         OPT_JSON,
     ], { aliases: ["_batch"] }),
@@ -107,14 +99,6 @@ const COMMAND_SPECS = [
         ...pair("lsp", "--lsp", "--no-lsp", "fuse live LSP references (auto-warms if cold)", "skip opportunistic warm LSP fusion", undefined),
         OPT_JSON, ...OPT_REFRESH,
     ], { aliases: ["callees", "impact"] }),
-    cmd("trace", "Trace bidirectional execution flows: entrypoints -> target -> downstream sinks & artifacts", [pos("target", { required: true })], [
-        bf("up", "--up", "trace upstream entrypoints -> target only"),
-        bf("down", "--down", "trace downstream target -> sinks/artifacts only"),
-        s("depth", "--depth", "max hop depth (default 4, max 8)", { short: "-d" }),
-        s("maxPaths", "--max-paths", "max flow paths per direction (default 8)"),
-        s("limit", "--limit", "alias for --max-paths", { short: "-n" }),
-        OPT_JSON, ...OPT_REFRESH,
-    ]),
     cmd("blast", "Blast radius of file(s) or diff: edited symbols -> direct callers, tests, and drift links ($0, offline)", [pos("targets", { variadic: true, optional: true })], [
         s("file", "--file", "symbol-scoped post-edit impact for a single file"),
         { key: "diff", long: "--diff", type: "optionalString", desc: "symbol-scoped post-edit impact for git diff (optional base ref)" },
@@ -139,15 +123,7 @@ const COMMAND_SPECS = [
         s("timeout", "--timeout", "test runner timeout in ms (default 60000)"), OPT_JSON, ...OPT_REFRESH,
     ]),
     cmd("explore", "Start here: how X works, how X reaches Y, or everything about one symbol, with source, call paths, and impact", [pos("query", { variadic: true, optional: true })], [
-        s("budget", "--budget", "max output bytes (default 8000)"),
-        s("maxBytes", "--max-bytes", "alias for --budget"),
-        OPT_JSON, ...OPT_REFRESH,
-    ]),
-    cmd("pack", "One-shot deterministic task context bundle: target body, contracts, callers, coupled tests, history & artifacts", [pos("target", { variadic: true, optional: true })], [
-        s("forEdit", "--for-edit", "target file:symbol or file:Lx-Ly span to edit"),
-        s("forBug", "--for-bug", "bug symptom or error message to diagnose"),
-        s("query", "--query", "natural-language query to pack"),
-        s("budget", "--budget", "max output bytes (default 6000)"),
+        OPT_IN, s("budget", "--budget", "max output bytes (default 8000)"),
         s("maxBytes", "--max-bytes", "alias for --budget"),
         OPT_JSON, ...OPT_REFRESH,
     ]),
@@ -193,13 +169,12 @@ const COMMAND_SPECS = [
         s("maxLines", "--max-lines", "cap rendered output lines"), s("maxBytes", "--max-bytes", "cap rendered output bytes"),
         ...OPT_SOURCE, ...OPT_FULL, OPT_IN, OPT_JSON, ...OPT_REFRESH,
     ], { allowDashPositionals: true }),
-    cmd("map", "Token-budgeted repo orientation — directory clusters and hubs (optionally scoped to [path])", [pos("pathOrDir", { optional: true })], [
+    cmd("map", "Directories, most used symbols, and how to test, build and lint (optionally for one [path])", [pos("pathOrDir", { optional: true })], [
         OPT_IN, s("maxDirs", "--max-dirs", "max directory entries shown (default 16)"), s("limit", "--limit", "alias for --max-dirs", { short: "-n" }),
         s("maxLines", "--max-lines", "alias for --max-dirs"), s("depth", "--depth", "directory grouping depth hint"),
         bf("clusters", "--clusters", "include subsystem community clusters and cross-cluster bridges"),
         bf("churn", "--churn", "include git commit churn hotspots"), s("since", "--since", "git history window for --churn"), OPT_JSON, ...OPT_REFRESH,
     ], { aliases: ["tree", "ls", "files", "overview"] }),
-    cmd("dossier", "Compact verified repo dossier: test/build/lint commands, ecosystems, top dirs, and hub files", [pos("dir", { optional: true })], [bf("force", "--force", "rebuild dossier from disk"), OPT_JSON, ...OPT_REFRESH]),
     cmd("status", "Canonical summary of repo root/worktree, daemon, SQLite graph_version, counts, and friction events", [pos("dir", { optional: true })], [
         bf("friction", "--friction", "show recent CLI/hook friction events"), s("limit", "--limit", "max friction events to display (default 20)", { short: "-n" }),
         s("kind", "--kind", "filter friction events by kind"), OPT_JSON, ...OPT_REFRESH,
@@ -469,7 +444,7 @@ export function parseCliArgv(rawArgv = process.argv, { cwd = process.cwd(), vers
     }
     if (cmdIdx === -1) return { type: "help", command: null, text: formatRootHelp(version) };
     const invokedName = args[cmdIdx], spec = COMMAND_BY_NAME.get(invokedName);
-    if (!spec) return { type: "error", code: 1, message: `✗ unknown command '${invokedName}'` };
+    if (!spec) return { type: "error", code: 1, message: `✗ ${replacedCommand(invokedName) ?? `unknown command '${invokedName}'`}` };
 
     const restArgs = args.slice(cmdIdx + 1);
     if (spec.rawPassthrough) return parseRawPassthrough(spec, invokedName, restArgs, globalOpts);

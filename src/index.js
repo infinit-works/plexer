@@ -9,11 +9,13 @@ import { resolveSymbol } from "./context/symbol-query.js";
 import { buildGraph } from "./graph/build.js";
 import { checkGraph } from "./graph/check.js";
 import {
-    federateAsk, federateAskRepos, federateCheck, federateCheckRepos, federateGrepRepos,
+    exploreRepos, federateCheck, federateCheckRepos, federateExplore, federateGrepRepos,
     federateMap, federateMapRepos, federateRead, federateReadRepos, federateSkeleton, federateSkeletonRepos,
     forEachScopedRepo, loadWorkspaceGraphs, readWorkspace,
 } from "./workspace/workspace.js";
-import { ask, skeleton, readSpans } from "./ask/ask.js";
+import { readSpans } from "./ask/read-spans.js";
+import { skeleton } from "./ask/skeleton.js";
+import { explore } from "./graph/explore.js";
 import { isTestPath } from "./util/paths.js";
 import { grepGraph } from "./search/grep.js";
 import { edgeWalk, parseWalkDepth } from "./graph/traverse.js";
@@ -65,16 +67,6 @@ export function readCodeWorkspace(dirOrFile) {
     const candidates = entries.filter((n) => n.toLowerCase().endsWith(".code-workspace")).sort();
     if (candidates.length === 0) return null;
     return parseCodeWorkspaceFile(join(abs, candidates.find((c) => c === `${basename(abs)}.code-workspace`) ?? candidates[0]));
-}
-
-function dedupeAskSeenPointers(result, seenPointers, trackSeen) {
-    if (!seenPointers || !result?.hits) return result;
-    for (const hit of result.hits) {
-        if (!hit?.pointer) continue;
-        if (seenPointers.has(hit.pointer)) { if (trackSeen && hit.code) { delete hit.code; hit.alreadySeen = true; } }
-        else seenPointers.add(hit.pointer);
-    }
-    return result;
 }
 
 function callersInGraph(graph, queries, direction, depth, inPrefix, includeTests, repoLabel) {
@@ -173,22 +165,13 @@ export class Plexer {
             includeFixtures: opts.includeFixtures, includeDocs: opts.includeDocs, lockTimeoutMs: opts.lockTimeoutMs,
         });
     }
-    /** Retrieves ranked symbol hits and optional inline source excerpts for one or more queries. */
-    ask(dir, query, opts = {}) {
+    /** Answers how something works, how one symbol reaches another, or what a symbol is. */
+    explore(dir, query, opts = {}) {
         const override = opts.contextDir ?? this.cfg.contextDir;
         const t = resolvePlexerTarget(dir, override);
-        const runOne = (q, o) => {
-            if (t.kind === "single") return ask(t.root, q, { ...o, contextDir: override });
-            if (t.kind === "workspace") return dedupeAskSeenPointers(federateAsk(t.root, override, q, o), o.seenPointers, Boolean(o.source));
-            const { loaded, missing } = loadReposForTarget(t, override, false);
-            return dedupeAskSeenPointers(federateAskRepos(loaded, missing, q, o, { contextDir: childCtx(override), includeRepoMeta: true }), o.seenPointers, Boolean(o.source));
-        };
-        if (Array.isArray(query)) {
-            const seenPointers = opts.seenPointers ?? (opts.source ? new Set() : undefined);
-            const batchOpts = seenPointers ? { ...opts, seenPointers } : opts;
-            return query.map((q) => runOne(String(q), batchOpts));
-        }
-        return runOne(String(query), opts);
+        if (t.kind === "single") return explore(t.root, query, { ...opts, contextDir: override });
+        if (t.kind === "workspace") return federateExplore(t.root, override, query, opts);
+        return exploreRepos(loadReposForTarget(t, override, false).loaded, query, { ...opts, contextDir: childCtx(override) });
     }
     /** Returns indexed symbol outlines for one or more repository files. */
     skeleton(dir, file, opts = {}) {
@@ -245,7 +228,7 @@ export class Plexer {
         const t = resolvePlexerTarget(dir, override);
         if (t.kind === "single") {
             const { root, contextDir, graph } = requireSingleGraph(t.root, override);
-            return buildRepoMap(graph, opts.churn && !opts.gitHistory ? { ...opts, gitHistory: analyzeGitHistory(root, contextDir, { since: opts.since }) } : opts);
+            return buildRepoMap(graph, opts.churn && !opts.gitHistory ? { ...opts, root, gitHistory: analyzeGitHistory(root, contextDir, { since: opts.since }) } : { ...opts, root });
         }
         if (t.kind === "workspace") return federateMap(t.root, override, { ...opts, analyzeGitHistory, childCtxDir: childCtx(override) });
         const { loaded, missing } = loadReposForTarget(t, override, true);
@@ -260,8 +243,9 @@ export class Plexer {
 export { buildGraph } from "./graph/build.js";
 export { listSourceFiles } from "./graph/source-files.js";
 export { checkGraph, formatGraphCheckReport } from "./graph/check.js";
-export { readWorkspace, loadWorkspaceGraphs, federateAsk, federateSkeleton, federateGrep, federateCallers, federateRead, federateMap, federateCheck } from "./workspace/workspace.js";
-export { ask, formatAsk, skeleton, formatSkeleton, readSpans, formatReadSpans } from "./ask/ask.js";
+export { readWorkspace, loadWorkspaceGraphs, federateExplore, federateSkeleton, federateGrep, federateCallers, federateRead, federateMap, federateCheck } from "./workspace/workspace.js";
+export { skeleton, formatSkeleton } from "./ask/skeleton.js";
+export { readSpans, formatReadSpans } from "./ask/read-spans.js";
 export { explore } from "./graph/explore.js";
 export { grepGraph } from "./search/grep.js";
 export { formatGrepResult, runGrepCommand } from "./search/grep-cli.js";
@@ -270,7 +254,6 @@ export { edgeWalk } from "./graph/traverse.js";
 export { runCallersCommand } from "./graph/traverse-cli.js";
 export { buildRepoMap, formatRepoMap } from "./graph/map.js";
 export { computeSubsystemCommunities } from "./graph/communities.js";
-export { traceExecutionFlow, formatTraceText } from "./graph/trace.js";
 export { blastRadius, blastRadiusIn } from "./blast/blast.js";
 export { buildConfidenceTiers, formatConfidenceTiersText } from "./util/confidence.js";
 export { fuseLspReferencesForSymbol, mergeLspHitsIntoCallers } from "./lsp/fuse.js";

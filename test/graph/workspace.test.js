@@ -468,7 +468,7 @@ describe("plexerd live end-to-end watcher + RAM cache integration", () => {
                 : makeShortSocketDir(t, { prefix: "pxuw-", sockName: "d.sock" }).sockPath;
             const daemon = await startDaemon({ socketPath, idleTimeoutMs: 60_000, codeStamp: "unwatched" });
             const query = () => sendDaemonRpc(socketPath, {
-                type: "cli", argv: ["skeleton", "calc.js"], cwd: repo, codeStamp: "unwatched", close: true,
+                type: "cli", argv: ["read", "--skeleton", "calc.js"], cwd: repo, codeStamp: "unwatched", close: true,
             }, { timeoutMs: 8000 });
             try {
                 assert.match((await query()).stdout, /addNumbers/);
@@ -559,7 +559,7 @@ describe("plexerd live end-to-end watcher + RAM cache integration", () => {
                 let synced = false;
                 const deadline = Date.now() + 3000;
                 while (Date.now() < deadline) {
-                    const skel = await rpc(["skeleton", "src/math.js", "--no-refresh"]);
+                    const skel = await rpc(["read", "--skeleton", "src/math.js", "--no-refresh"]);
                     if (skel.ok && skel.stdout.includes("multiplyNumbers")) {
                         synced = true;
                         break;
