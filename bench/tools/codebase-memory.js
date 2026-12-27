@@ -38,7 +38,7 @@ export function graph(root) {
     const db = database(root);
     const rows = db.prepare(`SELECT t.name, t.file_path file, t.start_line start, t.end_line end, s.file_path user, s.start_line userStart, s.end_line userEnd,
         json_extract(e.properties, '$.line') line, e.type FROM edges e JOIN nodes t ON t.id = e.target_id JOIN nodes s ON s.id = e.source_id
-        WHERE e.type IN (${USES.map(() => "?").join()})`).all(...USES);
+        WHERE e.type IN (SELECT value FROM json_each(?))`).all(JSON.stringify(USES));
     const nodes = db.prepare("SELECT name, file_path file, start_line start, end_line end FROM nodes WHERE start_line > 0").all();
     db.close();
     const links = rows.map((row) => ({ name: row.name, file: row.file, start: row.start, end: row.end, by: { file: row.user, start: row.userStart, end: row.userEnd }, sites: row.line ? [row.line] : [], tier: row.type }));
