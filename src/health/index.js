@@ -18,21 +18,20 @@ import { readCheckoutHeadSha } from "../util/git.js";
 import { normalizePathPrefix, pathUnderPrefix } from "../util/paths.js";
 import { readSourceFileCached } from "../util/read-cache.js";
 import { fileReader } from "../util/spans.js";
-import { checkLuauRobloxFile, isRobloxAdapterActive } from "./adapters/luau-roblox.js";
+import { isRobloxAdapterActive } from "./adapters/luau-roblox.js";
 import {
     barePackageName,
-    checkFileAstSlop,
     checkSyntaxErrors,
     collectDeclaredNpmDeps,
-    extractJsTsImportSpecifiers,
     isCliOutputPath,
     isSidecarPath,
     isVirtualOrHostDep,
     parseAstSync,
 } from "./ast-slop.js";
 import { warmGrammars } from "../graph/grammars.js";
+import { analyzeFile } from "./analyze-file.js";
 import { applyHealthFixes } from "./autofix.js";
-import { detectAstClones, extractSubBlockShingles, findFastHelperReinvention } from "./clones.js";
+import { detectAstClones, findFastHelperReinvention } from "./clones.js";
 import {
     detectEnvVarDrift,
     detectFloatingPromises,
@@ -42,12 +41,7 @@ import {
 import { buildTreemapData } from "./format.js";
 import { isStrictExtractedEdge, runGraphMetrics } from "./graph-metrics.js";
 import { readHealthCasEntry, writeHealthCasEntry } from "./health-cas.js";
-import {
-    checkHollowTestsInFile,
-    checkMonolithAccretion,
-    makeBrokenArtifactFinding,
-    runIntegrityChecks,
-} from "./integrity.js";
+import { checkMonolithAccretion, makeBrokenArtifactFinding, runIntegrityChecks } from "./integrity.js";
 import { classifyDiffRegressions, evaluateRatchet } from "./regression.js";
 import { getLatestHealthReview, importHealthReview, prepareHealthReview } from "./review.js";
 import { computeHealthScore, dimensionForFinding, evaluateFailThreshold, extractDimScoresMap } from "./scoring.js";
@@ -186,7 +180,7 @@ function putMemAstEntry(key, entry) {
     memAstEntryCache.set(key, entry);
 }
 
-const toAstEntry = (disk, sbTyped = null) => ({ f: disk.f, im: disk.im, sb: disk.sb, sbTyped, disk });
+const toAstEntry = (disk) => ({ f: disk.f, im: disk.im, sb: disk.sb, sbTyped: null, disk });
 
 /** Finds the analysis of a file in memory, in the store or in the cache that checkouts share. */
 function findCachedAst({ relPath, h, z, memKey }, { prevAstCache, deltaUpserts, robloxActive }) {
@@ -303,37 +297,6 @@ const startAstWorkers = (uncached, robloxActive) =>
         ? analyzeUncachedFilesInWorkers(uncached, { repoRoot: null, robloxActive }).catch(() => null)
         : null;
 
-function analyzeFileInProcess(absRoot, { relPath, content, h, z }, robloxActive) {
-    const root = parseAstSync(relPath, content)?.root ?? null;
-    const f = [],
-        sb = [],
-        sbTyped = [];
-    let im = null;
-    try {
-        if (root && /\.(?:[cm]?js|jsx|[cm]?ts|tsx)$/i.test(relPath)) im = extractJsTsImportSpecifiers(root, content);
-        f.push(
-            ...checkFileAstSlop(relPath, content, {
-                root,
-                graph: null,
-                repoRoot: absRoot,
-                skipPhantomDeps: true,
-                fastGuard: false,
-            }),
-        );
-        if (root && z === "production") {
-            for (const b of extractSubBlockShingles(relPath, root, undefined, undefined, content)) {
-                sbTyped.push(b);
-                sb.push({ ...b, hashes: Array.from(b.hashes) });
-            }
-        }
-        if (root && z === "test") f.push(...checkHollowTestsInFile(relPath, content, { root }));
-        if (robloxActive) f.push(...checkLuauRobloxFile(relPath, content));
-    } finally {
-        root?._tree?.delete?.();
-    }
-    return toAstEntry({ h, f, im, sb }, sbTyped);
-}
-
 /** Yields `[item, entry]` for each file, from the workers if they ran, else analyzed here one by one. */
 async function analyzeUncachedFiles(absRoot, uncached, robloxActive, workerPromise) {
     const workerResults = await workerPromise;
@@ -342,7 +305,7 @@ async function analyzeUncachedFiles(absRoot, uncached, robloxActive, workerPromi
         return workerResults.map(({ relPath, h, f, im, sb }) => [byPath.get(relPath), toAstEntry({ h, f, im, sb })]);
     }
     if (uncached.length > 0) await warmGrammars(uncached.map((item) => item.relPath));
-    return uncached.values().map((item) => [item, analyzeFileInProcess(absRoot, item, robloxActive)]);
+    return uncached.values().map((item) => [item, toAstEntry(analyzeFile(absRoot, item, robloxActive))]);
 }
 
 const scanResultLru = new Map();
