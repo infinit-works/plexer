@@ -64,7 +64,9 @@
 	"scripts": {
 		"build:shim": "node scripts/build-shim.js",
 		"health:gate": "node bin/plexer.js health --no-daemon --fail-on high",
-		"test": "node --import ./test/helpers/env.js --test --test-concurrency=6 \"test/**/*.test.js\"",
+		"format": "biome check --write .",
+		"lint": "biome ci .",
+		"test": "npm run lint && node --import ./test/helpers/env.js --test --test-concurrency=6 \"test/**/*.test.js\"",
 		"test:packed": "node scripts/release/packed-smoke.js",
 		"test:discovery": "node scripts/release/packed-smoke.js --discovery",
 		"bench": "node --no-warnings bench/main.js",
@@ -78,5 +80,8 @@
 	},
 	"engines": {
 		"node": ">=22.13.0"
+	},
+	"devDependencies": {
+		"@biomejs/biome": "2.6.12"
 	}
 }
