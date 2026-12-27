@@ -126,6 +126,24 @@ function emitWorkflowUsesLink(wf, rawUses, lineNum) {
     else if (norm) emitWorkflowPath(wf, cleanUses, "workflow_uses", lineNum);
 }
 
+/** The directory a `working-directory:` line names, or null for any other line. */
+function readWorkingDirectory(line) {
+    const directory = /^(?:-\s+)?working-directory\s*:\s*['"]?([^'"#]+)['"]?/.exec(line)?.[1].trim();
+    if (!directory) return null;
+    return directory === "." || hasExternalSchemeOrPlaceholder(directory) ? "" : (normalizeRepoRelPath("", directory, true) ?? "");
+}
+
+/** The step that starts on line `start` may name its directory after the command that runs there. */
+function workingDirectoryOfStep(lines, start, indent) {
+    for (let i = start; i < lines.length; i++) {
+        const line = lines[i], own = line.length - line.trimStart().length;
+        if (i > start && line.trim() && own <= indent) break;
+        const directory = i === start || own === indent + 2 ? readWorkingDirectory(line.trim()) : null;
+        if (directory !== null) return directory;
+    }
+    return "";
+}
+
 function handleWorkflowStatementLine(wf, trimmed, indent, lineNum) {
     if (wf.jobsIndent >= 0 && indent <= wf.jobsIndent && !trimmed.startsWith("- ")) {
         wf.jobsIndent = -1; wf.jobIndent = -1; wf.jobWd = ""; wf.defaultsIndent = -1; wf.stepIndent = -1; wf.stepWd = "";
@@ -140,7 +158,7 @@ function handleWorkflowStatementLine(wf, trimmed, indent, lineNum) {
     }
     if (wf.defaultsIndent >= 0 && indent <= wf.defaultsIndent) wf.defaultsIndent = -1;
     if (/^defaults\s*:\s*$/.test(trimmed)) { wf.defaultsIndent = indent; return; }
-    if (trimmed.startsWith("- ") && (wf.stepIndent < 0 || indent <= wf.stepIndent)) { wf.stepWd = ""; wf.stepIndent = indent; }
+    if (trimmed.startsWith("- ") && (wf.stepIndent < 0 || indent <= wf.stepIndent)) { wf.stepWd = workingDirectoryOfStep(wf.lines, lineNum - 1, indent); wf.stepIndent = indent; }
     const pathsM = /^(?:paths|paths-ignore)\s*:\s*(.*)$/.exec(trimmed);
     if (pathsM) {
         const rest = pathsM[1].trim();
@@ -149,12 +167,9 @@ function handleWorkflowStatementLine(wf, trimmed, indent, lineNum) {
         return;
     }
     if (/^with\s*:\s*$/.test(trimmed)) { wf.block = { kind: "with", indent }; return; }
-    const wdM = /^(?:-\s+)?working-directory\s*:\s*['"]?([^'"#]+)['"]?/.exec(trimmed);
-    if (wdM) {
-        const wd = wdM[1].trim();
-        const normWd = !hasExternalSchemeOrPlaceholder(wd) ? (wd === "." ? "" : (normalizeRepoRelPath("", wd, true) ?? "")) : "";
-        if (wf.defaultsIndent >= 0 && indent > wf.defaultsIndent && wf.stepIndent < 0) wf.jobWd = normWd;
-        else wf.stepWd = normWd;
+    const directory = readWorkingDirectory(trimmed);
+    if (directory !== null) {
+        if (wf.defaultsIndent >= 0 && indent > wf.defaultsIndent && wf.stepIndent < 0) wf.jobWd = directory;
         return;
     }
     const usesM = /^(?:-\s+)?uses\s*:\s*['"]?(\.\/[^'"#\s]+)['"]?/.exec(trimmed);
@@ -169,7 +184,7 @@ function handleWorkflowStatementLine(wf, trimmed, indent, lineNum) {
 }
 
 function extractGithubWorkflowLinks(state, relPath, lines) {
-    const wf = { state, relPath, block: null, jobsIndent: -1, jobIndent: -1, defaultsIndent: -1, jobWd: "", stepWd: "", stepIndent: -1, ephemeral: new Set() };
+    const wf = { state, relPath, lines, block: null, jobsIndent: -1, jobIndent: -1, defaultsIndent: -1, jobWd: "", stepWd: "", stepIndent: -1, ephemeral: new Set() };
     for (let i = 0; i < lines.length; i++) {
         const rawLine = lines[i];
         const lineNum = i + 1;

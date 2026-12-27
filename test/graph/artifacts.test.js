@@ -27,6 +27,8 @@ import { computeSubsystemCommunities } from "../../src/graph/communities.js";
 import { buildRepoMap, formatRepoMap } from "../../src/graph/map.js";
 import { findRepoRoot, isBoundaryDir, nearestPlexerRoot } from "../../src/graph/root.js";
 import { findNearestRepoAncestor } from "../../src/hooks/agy/workspace-paths.js";
+import { writeFiles } from "../helpers/fixture.js";
+import { makeTrackedTempDir } from "../helpers/git-fixture.js";
 
 describe("artifacts: cross-artifact links", () => {
 function makeTempRepo(prefix) {
@@ -1575,4 +1577,24 @@ test('host and system temporary directories stay boundaries after a temp overrid
         assert.ok(isBoundaryDir('/var/tmp'));
     }
 });
+});
+
+test("a documentation root and a step's directory decide where a path starts", async (t) => {
+    const root = makeTrackedTempDir(t);
+    writeFiles(root, {
+        "docs/conf.py": "project = 'kit'\n",
+        "docs/guide/start.rst": "See :doc:`/guide/next` and :doc:`/gone`.\n",
+        "docs/guide/next.rst": "Next.\n",
+        "tools/size/scripts/measure.sh": "echo 1\n",
+        ".github/workflows/ci.yml": "jobs:\n  size:\n    steps:\n      - run: |\n          bash scripts/measure.sh\n        working-directory: tools/size\n      - run: bash scripts/lost.sh\n",
+    });
+    await buildGraph(root);
+    const links = loadGraphCached(join(root, "plexer")).edges.filter((e) => /_link$/.test(e.relation)).map((e) => `${e.source} ${e.target}${e.broken ? " broken" : ""}`);
+    assert.deepEqual(links.sort(), [
+        ".github/workflows/ci.yml scripts/lost.sh broken",
+        ".github/workflows/ci.yml tools/size",
+        ".github/workflows/ci.yml tools/size/scripts/measure.sh",
+        "docs/guide/start.rst docs/gone broken",
+        "docs/guide/start.rst docs/guide/next.rst",
+    ]);
 });

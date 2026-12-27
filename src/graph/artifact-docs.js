@@ -637,6 +637,12 @@ export function extractMarkdownLinks(state, sourceRel, content) {
     if (cleanMdxLines) extractMdxImports(mdCtx, cleanMdxLines.join("\n"));
 }
 
+/** The nearest directory with a Sphinx `conf.py`: a path like `/guide/intro` in its pages starts there. */
+function sphinxRootOf(state, sourceDir) {
+    for (let dir = sourceDir; dir; dir = dirnameRel(dir)) if (resolveDiskOrCodeTarget(state, `${dir}/conf.py`)) return dir;
+    return resolveDiskOrCodeTarget(state, "conf.py") ? "" : null;
+}
+
 function resolveSimpleTarget(state, sourceRel, sourceDir, rawRef, lineNum, opts = {}) {
     const trimmed = String(rawRef || "").trim();
     if (!trimmed || opts.skipPrefixes?.some((p) => trimmed.startsWith(p)) || hasExternalSchemeOrPlaceholder(trimmed)) return;
@@ -644,7 +650,10 @@ function resolveSimpleTarget(state, sourceRel, sourceDir, rawRef, lineNum, opts 
     if (!noHash || noHash === "/") return;
 
     const stripped = noHash.replace(/^\/+/, "");
-    const baseCands = noHash.startsWith("/")
+    const sphinxRoot = noHash.startsWith("/") && sourceRel.endsWith(".rst") ? sphinxRootOf(state, sourceDir) : null;
+    const baseCands = sphinxRoot !== null
+        ? [normalizeRepoRelPath(sphinxRoot, stripped, false)]
+        : noHash.startsWith("/")
         ? [stripped, `public/${stripped}`, `static/${stripped}`, ...(opts.trySourceDirOnRoot && sourceDir ? [normalizeRepoRelPath(sourceDir, stripped, false)] : [])]
         : [normalizeRepoRelPath(sourceDir, noHash, false), ...(sourceDir && opts.tryRepoRoot ? [normalizeRepoRelPath("", stripped, true)] : [])];
 
