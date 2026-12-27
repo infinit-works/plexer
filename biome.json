@@ -9,7 +9,9 @@
             "src/**",
             "test/**",
             "!**/*.json",
-            "!src/viewer/vendor"
+            "!src/viewer/vendor",
+            "!bench/RESULTS.md",
+            "!bench/sealed-looks.md"
         ]
     },
     "formatter": { "indentStyle": "space", "indentWidth": 4, "lineWidth": 120, "lineEnding": "auto" },
