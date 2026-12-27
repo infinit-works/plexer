@@ -1371,7 +1371,7 @@ function resolveIndexedTargetArg(rawArg, dirs, realRoot, indexedSet) {
     return !isIgnoredRepoSubpath(rel) && indexedSet.has(rel) ? rel : null;
 }
 
-function detectShellSourceEditInSegment(tokens, resTarget, includeRedirects = false) {
+function detectShellSourceEditInSegment(tokens, resTarget) {
     const prog = tokens?.[0];
     if (!prog) return [];
     if (prog === "sed" || prog === "perl") {
@@ -1401,14 +1401,6 @@ function detectShellSourceEditInSegment(tokens, resTarget, includeRedirects = fa
             }
         }
         return inPlace ? posArgs.map(resTarget).filter(Boolean) : [];
-    }
-    if (includeRedirects && prog === "tee") {
-        let afterDash = false;
-        return tokens
-            .slice(1)
-            .filter((t) => (t === "--" ? ((afterDash = true), false) : afterDash || !t.startsWith("-")))
-            .map(resTarget)
-            .filter(Boolean);
     }
     const isPy = prog === "python" || prog === "python3" || /\/python3?$/.test(prog);
     const isNode = !isPy && (prog === "node" || /\/node$/.test(prog));
@@ -1440,26 +1432,6 @@ function detectShellSourceEditInSegment(tokens, resTarget, includeRedirects = fa
     });
 }
 
-function extractUnquotedRedirectTargets(seg) {
-    const targets = [];
-    scanShellOutsideQuotes(
-        seg,
-        (_state, s, i, ch) => {
-            if (ch !== ">") return null;
-            const prev = i > 0 ? s[i - 1] : "";
-            if (prev === ">" || prev === "&") return null;
-            if (/[0-9]/.test(prev) && (i === 1 || /[\s|;&]/.test(s[i - 2]))) return null;
-            const m = /^>{1,2}\s*(?!&)(?:'([^']+)'|"([^"]+)"|([^\s;&|'"<>]+))/.exec(s.slice(i));
-            if (!m) return null;
-            const raw = m[1] ?? m[2] ?? m[3] ?? "";
-            if (raw && raw !== "/dev/null") targets.push(raw);
-            return i + m[0].length - 1;
-        },
-        { checkDquoteExpand: false },
-    );
-    return targets;
-}
-
 /**
  * Leaves out text that `cat` or `tee` only writes to a file and nothing runs, and joins lines that a backslash
  * continues.
@@ -1487,48 +1459,9 @@ function shellScriptArg(tokens) {
     return at > 1 && tokens.slice(1, at).some((token) => token.includes("c")) ? tokens[at] : null;
 }
 
-/**
- * The indexed files that `rm`, `mv`, `git rm` or `git mv` named, by themselves or by a folder or pattern, and that do
- * not exist any more.
- */
-function goneFilesOf(tokens, dirs, realRoot, indexedSet) {
-    const args = tokens[0] === "git" ? tokens.slice(1) : tokens;
-    if (args[0] !== "rm" && args[0] !== "mv") return [];
-    const starts = args
-        .slice(1)
-        .filter((arg) => arg && !arg.startsWith("-"))
-        .flatMap((arg) => {
-            const [start, ...pattern] = expandLeadingHomeTilde(arg).split(/[*?[{]/),
-                isWhole = !pattern.length;
-            const full = isWhole ? start.replace(/\/+$/, "") : start;
-            return dirs
-                .map((dir) =>
-                    normalizeRelFile(
-                        relative(realRoot, resolve(tryRealpath(dir) ?? dir, full)) + (full.endsWith("/") ? "/" : ""),
-                    ),
-                )
-                .map((path) => ({ path, isWhole }));
-        })
-        .filter(({ path }) => path && !path.startsWith(".."));
-    const isNamed = (file) =>
-        starts.some(({ path, isWhole }) =>
-            isWhole ? file === path || file.startsWith(`${path}/`) : file.startsWith(path),
-        );
-    return [...indexedSet].filter(
-        (file) => isNamed(file) && !isIgnoredRepoSubpath(file) && !existsSync(join(realRoot, file)),
-    );
-}
-
-export function detectShellSourceEdit(cmd, repoRoot, getGraph = null, opts = {}) {
-    const includeRedirects = Boolean(opts?.includeRedirects);
-    if (
-        typeof cmd !== "string" ||
-        !repoRoot ||
-        !(includeRedirects ? /\b(?:sed|perl|python3?|node|tee|rm|mv)\b|>{1,2}/ : /\b(?:sed|perl|python3?|node)\b/).test(
-            cmd,
-        )
-    )
-        return null;
+/** The indexed files that a command is about to write. What it wrote in the end, `changesOfCommand` finds. */
+export function detectShellSourceEdit(cmd, repoRoot, getGraph = null) {
+    if (typeof cmd !== "string" || !repoRoot || !/\b(?:sed|perl|python3?|node)\b/.test(cmd)) return null;
     const command = withoutWrittenText(cmd),
         segments = splitShellSegments(command, "strict") ?? splitShellSegments(command, "loose") ?? [];
     if (!segments.length) return null;
@@ -1542,16 +1475,14 @@ export function detectShellSourceEdit(cmd, repoRoot, getGraph = null, opts = {})
     const indexedSet = getIndexedPathLookup(graph)?.fileLike;
     if (!indexedSet?.size) return null;
     const hits = new Set(),
-        gone = new Set(),
-        realRoot = tryRealpath(root),
-        reported = resolve(opts.execCwd ?? root);
+        realRoot = tryRealpath(root);
     const enter = (dirs, rawDir) => {
         // An unknown directory leaves no place, so nothing is claimed about it.
         if (rawDir === "$(git rev-parse --show-toplevel)") return [root];
         const dir = expandLeadingHomeTilde(rawDir);
         if (isAbsolute(dir)) return [dir];
         if (!dirs.length || !dir || /^[-~+]|[$`]/.test(dir)) return [];
-        return [...dirs.map((from) => resolve(from, dir)), reported];
+        return [...dirs.map((from) => resolve(from, dir)), root];
     };
     const walk = (parts, dirs) => {
         const pushed = [],
@@ -1591,19 +1522,11 @@ export function detectShellSourceEdit(cmd, repoRoot, getGraph = null, opts = {})
             const script = rest.length ? shellScriptArg(rest) : null;
             if (script) walk(splitShellSegments(script, "loose") ?? [], segDirs);
             const resTarget = (raw) => resolveIndexedTargetArg(raw, segDirs, realRoot, indexedSet);
-            const redirects = includeRedirects
-                ? extractUnquotedRedirectTargets(seg).map(resTarget).filter(Boolean)
-                : [];
-            for (const rel of [...redirects, ...detectShellSourceEditInSegment(u?.rest, resTarget, includeRedirects)])
-                hits.add(rel);
-            if (includeRedirects) for (const rel of goneFilesOf(rest, segDirs, realRoot, indexedSet)) gone.add(rel);
+            for (const rel of detectShellSourceEditInSegment(u?.rest, resTarget)) hits.add(rel);
         }
     };
-    // The host may report the directory from before or after the command, so every place it may be in is kept.
-    walk(segments, [reported, root]);
-    return hits.size || gone.size
-        ? { repoKey: normalizeRelFile(root), files: [...hits].sort(), gone: [...gone].sort() }
-        : null;
+    walk(segments, [root]);
+    return hits.size ? { repoKey: normalizeRelFile(root), files: [...hits].sort() } : null;
 }
 
 export function detectShellSourceRead(cmd, repoRoot, execCwd = null) {
