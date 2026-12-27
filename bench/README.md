@@ -86,13 +86,38 @@ Nothing limits a tool except the size at which an answer is scored. The graph su
 
 ## The live suite
 
+Does Claude Code solve whole tasks for less? It does the same 36 tasks without a tool, with Plexer and with codegraph.
+
 ```bash
-node bench/live.js --prepare
-node bench/live.js --live --sessions 24
+node bench/live.js --prepare                            # chooses the tasks, no sessions
+node bench/live.js --dry                                # goes through all setups without Claude
+node bench/live.js --live --model <id> --sessions 108
 node bench/live.js --report
 ```
 
-It runs real Claude Code sessions, so it costs money or plan usage and never runs by itself. Tasks are recent commits whose tests fail before the change and pass after it. Claude sees the commit message, never the tests. The pilot runs each task twice without any code graph, to find tasks that Claude solves some of the time. It says nothing about Plexer. Claude may remember these public projects, which helps every tool equally.
+Sessions cost money or plan usage, so nothing starts them by itself. It needs Linux and root, because every session gets its own file system.
+
+**Tasks.** Nine commits each from zod, click, cobra and clap, which Plexer was not tuned on. A script takes the newest ones whose tests fail before the commit and pass after it, twice. Five of the nine change several files, or as many as a project has. The prompt is the whole commit message without links, issue numbers and signatures. The list is in [live/tasks.json](live/tasks.json) and was committed before the first session that counts.
+
+**Setups.** Each tool is installed as its own instructions say, with the index built beforehand:
+
+- none: Claude Code as it is
+- Plexer: the package from this repository, `plexer init`
+- codegraph 1.6.7: `codegraph install --target=claude --yes`, `codegraph init`
+
+**Same for all.** One exact Opus version at high effort, the same built-in tools, 20 minutes at most, and a new home folder. A task's three setups run close together in random order.
+
+**Kept apart.** A session sees only its own project. The benchmark, the solutions, other sessions and newer copies of the project do not exist there, and Git holds no later history. The internet is within reach, so commands that could fetch the answer are listed and read one by one.
+
+**Fixed before the first session:**
+
+- The main result is the total cost against no tool, over all tasks, solved or not. Its 95% interval comes from drawing whole tasks again.
+- A tool is called cheaper only if that whole interval is below zero and it does not clearly solve fewer tasks, meaning the 95% interval of that difference is not below zero either.
+- A session that hits the time limit counts, as not solved if the tests fail. Only technical errors are repeated, such as a usage limit or a lost connection, and at most four times.
+- 36 tasks show cost differences of roughly 10% or more. They do not show small differences in solved tasks.
+- Plexer does not change until the last session is done.
+
+A pilot of 24 sessions without a tool came first ([live/pilot-runs.jsonl](live/pilot-runs.jsonl)). Claude solved each task either both times or never, so cost says more than solved tasks. Six more sessions checked the three setups and do not count ([live/check-runs.jsonl](live/check-runs.jsonl)).
 
 ## Tools for `bench:truth`
 

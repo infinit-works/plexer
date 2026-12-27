@@ -1,0 +1,24 @@
+[
+ {
+  "project": "chi",
+  "commit": "a13852e080eae0ce6855d94aaab2a3e0ce92f23b",
+  "request": "make RouteHeaders selection deterministic. HeaderRouter.Handler ranged over the header map, so a request matching more than one header picked its handler from Go's randomized map order. Collect the header names and visit them in sorted order instead.",
+  "files": [
+   "middleware/route_headers.go"
+  ],
+  "tests": [
+   "middleware/route_headers_test.go"
+  ]
+ },
+ {
+  "project": "flask",
+  "commit": "438edcdf01c392619449a6bdbb18f6cf72ef7bb9",
+  "request": "Allow self as an argument to url_for. This makes the Flask.url_for self argument positional only (Flask supports Python 3.8+) thereby restoring the ability to pass self as a value argument to url_for.",
+  "files": [
+   "src/flask/app.py"
+  ],
+  "tests": [
+   "tests/test_helpers.py"
+  ]
+ }
+]
