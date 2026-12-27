@@ -131,6 +131,7 @@ export function readArtifactFilesBundle(repoRoot, opts = {}) {
         repoFileSet: catalog.fileSet,
         repoDirSet: catalog.dirSet,
         adapters: catalog.adapters,
+        leftOut: catalog.nonCodeLeftOut,
     };
 }
 

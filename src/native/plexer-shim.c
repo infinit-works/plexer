@@ -1,11 +1,8 @@
 /*
- * plexer-shim.c — Tiny zero-dependency C99 POSIX Unix-socket shim for Plexer.
+ * Asks the running background process for hooks and quick read commands, without starting Node.js.
+ * When that does not work, it starts Node.js with the same input.
  *
- * Accelerates Plexer CLI read-fast commands and coding-host hook RPCs against
- * a running `plexerd` daemon with 100% transparent Node.js fallback and
- * lossless stdin preservation.
- *
- * Strictly standard C99 + POSIX headers only.
+ * C99 and POSIX headers only.
  * Compiles cleanly with: cc -O2 -std=c99 -Wall -Wextra -Werror
  */
 

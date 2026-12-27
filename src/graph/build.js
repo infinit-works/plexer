@@ -30,6 +30,7 @@ import { filterByOnlyDirs, listSourceStats } from "./source-files.js";
 import { linkCode } from "./resolve.js";
 import { isTsOrJsConfigName, readPackageConfigs, readTsConfigs } from "./resolve/configs.js";
 import { edgeOrder, writeGraphStreaming } from "../storage/wiring-io.js";
+import { plural } from "../util/spans.js";
 import { extractAndResolveArtifactLinks, readArtifactFilesBundle } from "./artifact-links.js";
 import { BETWEEN_DEFINITIONS, CODE_RELATIONS, findUpdate } from "./update.js";
 import { buildSearchIndex } from "../ask/build-index.js";
@@ -1118,6 +1119,10 @@ function resolveBuildEnvInputs(root, outDir, opts, prior, dbMeta, extraction, en
     const discoveredScopes = pre.discoveredScopes ?? discoverScopes(root, w.repoFiles, opts.contextDir);
     const docsBundle = pre.docsBundle ?? readMarkdownDocsBundle(root, opts.includeDocs, { outDir, walked: w.walked });
     const artifactBundle = pre.artifactBundle ?? readArtifactFilesBundle(root, { outDir, walked: w.walked });
+    if (artifactBundle.leftOut)
+        extraction.errors.push(
+            `${plural(artifactBundle.leftOut, "document or settings file")} left out: only ${artifactBundle.files.length} are read for links to code`,
+        );
     const kept =
         discoveredScopes.length > 1
             ? (prior?.nodes ?? []).filter((n) => !isArtifactNode(n) && extraction.clean.has(n.path))

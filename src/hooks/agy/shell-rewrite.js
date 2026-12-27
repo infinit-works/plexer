@@ -1,7 +1,4 @@
-/**
- * Safe shell parsing, read/search/log rewriting, duplicate search/diff
- * deduplication, and Turn-6 pre-edit exploration gating shared across hosts.
- */
+/** Turns shell reads, searches and long logs into Plexer commands, and says when a search or diff was already shown. */
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, extname, isAbsolute, join, relative, resolve } from "node:path";

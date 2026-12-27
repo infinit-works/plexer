@@ -964,7 +964,7 @@ export async function executeConfigAction(ctx, action, key, value, opts) {
         return ctx.outLine(opts.json ? JSON.stringify(r, null, 2) : `Set ${r.key}=${r.value} (${r.path})`);
     }
     const cfg = mod.loadMiddlewareConfig(repoRoot, { overrideDir: ctx.getGlobalDir() });
-    const name = action === "get" ? key : action;
+    const name = action === "get" ? key : action === "list" ? undefined : action;
     if (name && !Object.hasOwn(cfg, name)) {
         ctx.errLine(`Unknown config key: ${name}`);
         ctx.exit(1);

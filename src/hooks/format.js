@@ -193,6 +193,7 @@ export function formatPostEditImpactAdvisory(relFile, impact = null, astFindings
         kept.push(ln);
         used += b;
     }
+    if (kept.length === 1 && bodyLines.length > 1) return astLine || null; // only the heading
     return [...kept, ...(astLine ? [astLine] : [])].join("\n") || null;
 }
 

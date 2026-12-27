@@ -310,7 +310,7 @@ export function listRepoFiles(root, opts = {}) {
         remaining -= slice.length;
     }
     nonCode.sort((a, b) => compareUtf16(a.relPath, b.relPath));
-    return { all, nonCode, nonCodeTruncated: totalNonCode > nonCode.length, byCategory, fileSet, dirSet, adapters };
+    return { all, nonCode, nonCodeLeftOut: totalNonCode - nonCode.length, byCategory, fileSet, dirSet, adapters };
 }
 
 export function listSourceFiles(root, outDir, repoFiles, onlyDirs, extensions, opts = {}) {

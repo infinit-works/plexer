@@ -227,10 +227,7 @@ export function formatDiagnostics(result, { maxItems = 25, maxBytes = 4000 } = {
     return Buffer.byteLength(output, "utf8") <= maxBytes ? output : truncateUtf8(output, maxBytes);
 }
 
-/**
- * Ultra-compact 1-2 line `[plexer lsp] ...` injection for `PostToolUse`.
- * Only emits errors or high-signal warnings on the edited file; returns `""` when clean.
- */
+/** The language server's errors in the edited file, for the note after an edit. Empty when there are none. */
 export function formatPostEditLspAdvisory(diagnostics, relFile, { maxItems = 3, maxBytes = 320 } = {}) {
     const rawList = Array.isArray(diagnostics)
         ? diagnostics

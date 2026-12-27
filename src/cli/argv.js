@@ -89,7 +89,7 @@ const COMMAND_SPECS = [
             r("onlyDir", "--only-dir", "index only this folder", { default: [] }),
             bf("cards", "--cards", "also write a Markdown file for each source file"),
             bf("exportWiring", "--export-wiring", "also write the graph as .graph/wiring.json"),
-            nb("gitignore", "--no-gitignore", "skip adding plexer/ to .gitignore"),
+            nb("gitignore", "--no-gitignore", "do not hide plexer/ from Git (in .git/info/exclude)"),
             nb("ignore", "--no-ignore", "skip writing .ignore"),
         ],
         { aliases: ["index", "sync"] },
@@ -239,7 +239,7 @@ const COMMAND_SPECS = [
                 key: "diff",
                 long: "--diff",
                 type: "optionalString",
-                desc: "the changes in the working tree, or since a ref",
+                desc: "the changes in the working tree, or since a ref. Nothing changed: the last commit",
             },
             s("base", "--base", "compare with where this branch left the ref"),
             s("depth", "--depth", "steps to follow, or all (default 2)", { short: "-d" }),
@@ -330,7 +330,7 @@ const COMMAND_SPECS = [
             r("removeParam", "--remove-param", "parameter to remove, by name or position from 0"),
             s("reorder", "--reorder", "new order of the parameters, such as 'b,a'"),
             r("renameParam", "--rename-param", "parameter to rename, as old:new"),
-            s("symbols", "--symbols", "symbols that split-file moves"),
+            s("symbols", "--symbols", "symbols that split-file moves (JavaScript, TypeScript and Python)"),
             s("to", "--to", "file that split-file moves them to"),
             bf("byCluster", "--by-cluster", "let split-file choose symbols that belong together"),
             bf("strict", "--strict", "fail when --test finds no test to run"),
@@ -456,11 +456,15 @@ const COMMAND_SPECS = [
         "setup",
         "Repair the connection to coding agents after an upgrade",
         [],
-        [...OPT_SETUP_COMMON, bf("check", "--check", "only report problems with Codex and Antigravity"), OPT_JSON],
+        [
+            ...OPT_SETUP_COMMON,
+            bf("check", "--check", "only report whether Codex, Antigravity, Claude Code and Gemini CLI are set up"),
+            OPT_JSON,
+        ],
     ),
     cmd(
         "uninstall",
-        "Remove everything that Plexer wrote",
+        "Remove what Plexer wrote here and in the settings of the agents",
         [pos("dir", { optional: true, default: "." })],
         [
             bf("yes", "--yes", "remove the files. Without it they are only listed", { short: "-y" }),
@@ -486,13 +490,27 @@ const COMMAND_SPECS = [
     ),
     cmd(
         "config",
-        "Turn single hooks on or off",
+        "Show or change the settings: get <key>, set <key> <value>, reset",
         [
             pos("action", { optional: true, default: "get" }),
             pos("key", { optional: true }),
             pos("value", { optional: true }),
         ],
         [bf("global", "--global", "for all repositories (~/.config/plexer/config.json)", { short: "-g" }), OPT_JSON],
+        {
+            more: [
+                "Settings:",
+                "  execCompress         shorten long output of tests, builds and Git (true)",
+                "  execMaxBytes         most bytes of such output (6000)",
+                "  execCache            answer a repeated read-only command from the last result (true)",
+                "  execCacheTtlMs       how long that result counts, in milliseconds (60000)",
+                "  syntaxGuard          say when an edit leaves code that does not parse (true)",
+                "  terse                ask the agent to keep its texts short (false)",
+                "  qualityProfile       how much hooks add: compact, default, high or auto, which follows the model (auto)",
+                "  extraPostShellWatch  more commands to look at, such as scripts that change files, separated by commas",
+                "  extraTestRunners     more commands whose output is that of tests, separated by commas",
+            ],
+        },
     ),
     cmd(
         "learn",
@@ -660,7 +678,8 @@ function formatCommandHelp(spec) {
                 ? opt.long
                 : `${opt.long} ${opt.type === "optionalString" ? `[${value}]` : `<${value}>`}`;
         const label = opt.short ? `${opt.short}, ${shown}` : `    ${shown}`;
-        if (seen.has(opt.long)) continue;
+        // `--no-open` says enough when opening is the default.
+        if (seen.has(opt.long) || (opt.type === "bool" && /\((?:default|always on)\)$/.test(opt.desc))) continue;
         seen.add(opt.long);
         optLines.push(`  ${label.padEnd(30)} ${opt.desc}`);
     }
@@ -672,6 +691,7 @@ function formatCommandHelp(spec) {
         "",
         "Options:",
         ...optLines,
+        ...(spec.more ? ["", ...spec.more] : []),
     ].join("\n")}\n`;
 }
 
