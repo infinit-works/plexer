@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
-import { mkdirSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
-import { findBreaks } from '../../blast/breaks.js';
+import { findBreaks, findBreaksOfGone } from '../../blast/breaks.js';
 import { extractRemovedCliFlags, recheckRuntimeArtifactDrift } from '../../blast/oracle/recheck.js';
 import { diffCodeContractSnapshots } from '../../graph/contract-facts.js';
 import { tryFsCall, tryStatSync } from '../../util/fs.js';
@@ -61,7 +61,9 @@ export function rememberBreaks(state, root, file, beforeText, breaks, task) {
 /** What the edits of a file still break, or null when that can't be known. */
 function recheckBreaks({ root, file, before, users }, edited) {
     const [beforeText, afterText] = [textFile(root, before), join(root, file)].map((path) => tryFsCall(null, () => readSourceFileUncached(path)));
-    return beforeText === null || afterText === null ? null : findBreaks(root, file, beforeText, afterText, { edited, users: [...users, ...edited] });
+    const options = { edited, users: [...users, ...edited] };
+    if (beforeText !== null && !existsSync(join(root, file))) return findBreaksOfGone(root, file, beforeText, options);
+    return beforeText === null || afterText === null ? null : findBreaks(root, file, beforeText, afterText, options);
 }
 
 /** The lines in which two texts differ, with one more around them. */
@@ -75,7 +77,7 @@ function changedLines(beforeText, afterText) {
 
 /** How the flags, env vars, routes, and columns a file defines differ after an edit. Null when they do not. All of them are strings, except for env vars. */
 export function contractDelta(root, file, beforeText, afterText, mountPrefixes = []) {
-    if (!/["'`]|env/i.test(changedLines(beforeText, afterText))) return null;
+    if (!/["'`]|env|required/i.test(changedLines(beforeText, afterText))) return null;
     return diffCodeContractSnapshots(beforeText, afterText, file, { rootDir: root, skipBeforeDiskDeps: true, mountPrefixes });
 }
 

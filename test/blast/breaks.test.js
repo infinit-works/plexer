@@ -84,6 +84,13 @@ test("a module that becomes a folder is still at its place", async () => {
     assert.deepEqual(breaksIn(root), []);
 });
 
+test("a file with another ending or a file for its folder is still at its place", async () => {
+    for (const name of ["price.tsx", "price/index.ts"]) {
+        const root = await projectAfter((folder) => { mkdirSync(join(folder, "price")); renameSync(join(folder, "price.ts"), join(folder, name)); });
+        assert.deepEqual(breaksIn(root), [], name);
+    }
+});
+
 test("changed settings and texts break no code", async () => {
     const root = await projectAfter((_, replace) => { replace("package.json", "shop", "store"); replace("notes.md", "Notes", "Plans"); });
     assert.deepEqual(breaksIn(root), []);

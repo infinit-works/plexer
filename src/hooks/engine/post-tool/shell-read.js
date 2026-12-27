@@ -19,7 +19,7 @@ import { isIgnoredTouchedPath } from '../../agy-transcript.js';
 import { labelPrefixForRepo, resolveHookMiddlewareCfg, unquoteArg } from '../../agy-context.js';
 import { PLAN_EXIT_TOOL_RE } from '../../tool-names.js';
 import {
-    buildPostEditGuardAdvisory, clearTurn0SeenKey, getFileNodes, markEditMutationOnState,
+    adviseOnGoneFiles, buildPostEditGuardAdvisory, clearTurn0SeenKey, getFileNodes, markEditMutationOnState,
     notifyFileEditedAsync, recordSessionEditedFiles, resolveRepoRel,
 } from './edit-blast.js';
 
@@ -251,14 +251,14 @@ export function applyShellPostToolEffects({ agyState, repoRoot, prefix = '', cmd
     const { isGitMut, shellEdit, shellRead, check } = effects;
     const invFiles = (rels) => { for (const r of rels) { invalidateEditedSpans(agyState.seenSpans, r, 1); clearTurn0SeenKey(agyState, r); delete agyState.seenMtimes?.[r]; delete agyState.seenVersions?.[r]; } };
     let msg = null;
-    if (shellEdit?.files?.length) {
-        invFiles(shellEdit.files.flatMap((rel) => (prefix ? [rel, `${prefix}${rel}`] : [rel])));
+    if (shellEdit) {
+        invFiles([...shellEdit.files, ...shellEdit.gone].flatMap((rel) => (prefix ? [rel, `${prefix}${rel}`] : [rel])));
         recordSessionEditedFiles(agyState, shellEdit.files, prefix, repoRoot);
         for (const rel of shellEdit.files) recordWorkingSetEdit(agyState, rel, null);
         markEditMutationOnState(agyState);
-        msg = shellEdit.files.slice(0, MAX_SHELL_EDITS_CHECKED)
-            .map((rel) => buildPostEditGuardAdvisory(repoRoot, resolve(repoRoot, rel), rel, agyState, null, { ...opts, prefix }).advisory)
-            .filter(Boolean).join('\n') || null;
+        const notes = shellEdit.files.slice(0, MAX_SHELL_EDITS_CHECKED)
+            .map((rel) => buildPostEditGuardAdvisory(repoRoot, resolve(repoRoot, rel), rel, agyState, null, { ...opts, prefix }).advisory);
+        msg = [...notes, adviseOnGoneFiles(repoRoot, shellEdit.gone, agyState, opts)].filter(Boolean).join('\n') || null;
         notifyFileEditedAsync(opts.onFileEdited, repoRoot);
     } else if (isGitMut) {
         let execDir = opts?.execCwd ? resolve(opts.execCwd) : resolve(repoRoot);

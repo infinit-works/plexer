@@ -424,7 +424,7 @@ function collectSnapshotSurface(src, isPy = false, mountPrefixes = []) {
     const schemaCols = new Set();
 
     for (const m of src.matchAll(/["'](--[a-z][a-z0-9-]{1,30})["']/g)) cliFlags.add(m[1]);
-    for (const m of src.matchAll(/add_argument\s*\(\s*["'](--[a-z][a-z0-9-]{1,30})["'][^)\n]{0,140}\brequired\s*=\s*True\b/g)) {
+    for (const m of src.matchAll(/add_argument\s*\(\s*(?:["']-\w["']\s*,\s*)?["'](--[a-z][a-z0-9-]{1,30})["'](?:[^()]|\([^()]*\)){0,300}?\brequired\s*=\s*True\b/g)) {
         cliFlags.add(m[1]);
         requiredCliFlags.add(m[1]);
     }

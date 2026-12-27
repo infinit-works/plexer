@@ -1084,16 +1084,29 @@ function shellScriptArg(tokens) {
     return at > 1 && tokens.slice(1, at).some((token) => token.includes('c')) ? tokens[at] : null;
 }
 
+/** The indexed files that `rm`, `mv`, `git rm` or `git mv` named, by themselves or by a folder or pattern, and that do not exist any more. */
+function goneFilesOf(tokens, dirs, realRoot, indexedSet) {
+    const args = tokens[0] === 'git' ? tokens.slice(1) : tokens;
+    if (args[0] !== 'rm' && args[0] !== 'mv') return [];
+    const starts = args.slice(1).filter((arg) => arg && !arg.startsWith('-')).flatMap((arg) => {
+        const [start, ...pattern] = expandLeadingHomeTilde(arg).split(/[*?[{]/), isWhole = !pattern.length;
+        const full = isWhole ? start.replace(/\/+$/, '') : start;
+        return dirs.map((dir) => normalizeRelFile(relative(realRoot, resolve(tryRealpath(dir) ?? dir, full)) + (full.endsWith('/') ? '/' : ''))).map((path) => ({ path, isWhole }));
+    }).filter(({ path }) => path && !path.startsWith('..'));
+    const isNamed = (file) => starts.some(({ path, isWhole }) => (isWhole ? file === path || file.startsWith(`${path}/`) : file.startsWith(path)));
+    return [...indexedSet].filter((file) => isNamed(file) && !isIgnoredRepoSubpath(file) && !existsSync(join(realRoot, file)));
+}
+
 export function detectShellSourceEdit(cmd, repoRoot, getGraph = null, opts = {}) {
     const includeRedirects = Boolean(opts?.includeRedirects);
-    if (typeof cmd !== 'string' || !repoRoot || !(includeRedirects ? /\b(?:sed|perl|python3?|node|tee)\b|>{1,2}/ : /\b(?:sed|perl|python3?|node)\b/).test(cmd)) return null;
+    if (typeof cmd !== 'string' || !repoRoot || !(includeRedirects ? /\b(?:sed|perl|python3?|node|tee|rm|mv)\b|>{1,2}/ : /\b(?:sed|perl|python3?|node)\b/).test(cmd)) return null;
     const command = withoutWrittenText(cmd), segments = splitShellSegments(command, 'strict') ?? splitShellSegments(command, 'loose') ?? [];
     if (!segments.length) return null;
     const root = resolve(repoRoot), contextDir = contextDirFor(root);
     const graph = !existsSync(contextDir) ? null : typeof getGraph === 'function' ? getGraph(root) : loadGraphCached(contextDir);
     const indexedSet = getIndexedPathLookup(graph)?.fileLike;
     if (!indexedSet?.size) return null;
-    const hits = new Set(), realRoot = tryRealpath(root), reported = resolve(opts.execCwd ?? root);
+    const hits = new Set(), gone = new Set(), realRoot = tryRealpath(root), reported = resolve(opts.execCwd ?? root);
     const enter = (dirs, rawDir) => { // An unknown directory leaves no place, so nothing is claimed about it.
         if (rawDir === '$(git rev-parse --show-toplevel)') return [root];
         const dir = expandLeadingHomeTilde(rawDir);
@@ -1120,11 +1133,12 @@ export function detectShellSourceEdit(cmd, repoRoot, getGraph = null, opts = {})
             const resTarget = (raw) => resolveIndexedTargetArg(raw, segDirs, realRoot, indexedSet);
             const redirects = includeRedirects ? extractUnquotedRedirectTargets(seg).map(resTarget).filter(Boolean) : [];
             for (const rel of [...redirects, ...detectShellSourceEditInSegment(u?.rest, resTarget, includeRedirects)]) hits.add(rel);
+            if (includeRedirects) for (const rel of goneFilesOf(rest, segDirs, realRoot, indexedSet)) gone.add(rel);
         }
     };
     // The host may report the directory from before or after the command, so every place it may be in is kept.
     walk(segments, [reported, root]);
-    return hits.size ? { repoKey: normalizeRelFile(root), files: [...hits].sort() } : null;
+    return hits.size || gone.size ? { repoKey: normalizeRelFile(root), files: [...hits].sort(), gone: [...gone].sort() } : null;
 }
 
 export function detectShellSourceRead(cmd, repoRoot, execCwd = null) {

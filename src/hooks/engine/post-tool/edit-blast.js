@@ -22,7 +22,8 @@ import { truncateUtf8Bytes } from '../../../util/truncate.js';
 import { isIgnoredTouchedPath } from '../../agy-transcript.js';
 import { labelPrefixForRepo, resolveHookMiddlewareCfg } from '../../agy-context.js';
 import { formatBlastRadius, formatPostEditImpactAdvisory } from '../../format.js';
-import { breaksOf, formatBreaks } from '../../../blast/breaks.js';
+import { breaksOf, findBreaksOfGone, formatBreaks } from '../../../blast/breaks.js';
+import { readPreImageFilesBatch } from '../../../blast/diff.js';
 import { readEdit } from '../../../blast/broken-uses.js';
 import { buildConstantIndex, collectMountedRouterPrefixes, constantsIn } from '../../../graph/contract-facts.js';
 import { contractDelta, editedInPrompt, findStaleLinks, formatStaleFindings, rememberBreaks, rememberUnfinished, wholeTextBefore } from '../contract-checks.js';
@@ -327,6 +328,9 @@ function runPostEditSyntaxAndSlopGuard({ repoRoot, editedFile, afterText, edit, 
     return runPostEditAstGuard(editedFile, afterText, { beforeText: edit.exact ? edit.beforeText : null, touchedLines, db: roDb, graph, repoRoot, checkFileAstSlop: opts.checkFileAstSlop });
 }
 
+/** How long the check of deleted and moved files can take, in milliseconds. */
+const GONE_FILES_LIMIT_MS = 1500;
+
 /** Tells whether a file was already changed in this session. */
 function editedInSession(agyState, prefix = '') {
     const edited = [...(agyState?.workingSet?.editedFiles ?? []), ...(agyState?.editedFilesInSession ?? [])];
@@ -414,6 +418,19 @@ export function buildPostEditGuardAdvisory(repoRoot, editedFile, rel, agyState, 
     const diskLines = readDiskLinesSafe(editedFile, repoRoot);
     const edit = resolveEdit({ repoRoot, rel, afterText: diskLines?.join('\n') ?? '', chunks: extractEditChunks(toolArgs), originalText: opts.originalText, isNewFile: opts.isNewFile });
     return analyzeEdit({ repoRoot, editedFile, rel, agyState, edit, diskLines, opts });
+}
+
+/** What the files broke that a command deleted or moved. Their text comes from the last commit, so one that was never committed is left out. */
+export function adviseOnGoneFiles(repoRoot, files, agyState, opts) {
+    if (!files.length) return null;
+    const root = resolve(repoRoot), edited = editedInPrompt(agyState, root), end = performance.now() + GONE_FILES_LIMIT_MS, breaks = [];
+    for (const [file, text] of readPreImageFilesBatch(root, 'HEAD', files)) {
+        if (!text || performance.now() > end) continue;
+        const found = findBreaksOfGone(root, file, text, { edited });
+        if (found.length && opts.contractTask) rememberBreaks(agyState, root, file, text, found, opts.contractTask);
+        breaks.push(...found);
+    }
+    return formatBreaks(breaks);
 }
 
 const ROUTE_DEFINITION_RE = /\.\s*(?:get|post|put|patch|delete|head|options|all|route)\s*\(\s*["'`](?:\/|["'`])/;

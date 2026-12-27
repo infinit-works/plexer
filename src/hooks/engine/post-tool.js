@@ -56,7 +56,7 @@ function resolveShellExecCwd(toolArgs, fallbackRoot) {
     return existsSync(resolved) ? resolved : fallbackRoot;
 }
 
-const shellEdits = (root, effects) => (effects?.shellEdit?.files ?? []).map((file) => ({ root, file }));
+const shellEdits = (root, effects) => [...(effects?.shellEdit?.files ?? []), ...(effects?.shellEdit?.gone ?? [])].map((file) => ({ root, file }));
 
 function readShellCall(toolArgs, repoRoot, opts) {
     const cmd = extractNormalizedShellCmd(toolArgs), shellOpts = { ...opts, execCwd: resolveShellExecCwd(toolArgs, repoRoot) };

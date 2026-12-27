@@ -1,4 +1,5 @@
 /** What an edit broke in other files, by its cause, for the notes after an edit, the check at the end of a turn, and the reports. */
+import { readdirSync } from "node:fs";
 import { extname, join, posix } from "node:path";
 import { areGrammarsLoaded, warmGrammars } from "../graph/grammars.js";
 import { readKnownFiles } from "../graph/extract-cache.js";
@@ -43,8 +44,18 @@ export function breaksOf(edit, options) {
 /** The same for an edit by its texts. */
 export const findBreaks = (root, file, beforeText, afterText, options) => breaksOf(readEdit(root, file, beforeText, afterText), options);
 
-/** Whether a module can be a folder now, with this file for what it offers: `store/index.ts` for `store.ts`. */
-const isFolderOf = (path, file) => posix.dirname(file) === path.replace(/\.\w+$/, "") && /^(?:index|__init__|mod|init)\./.test(posix.basename(file));
+/** Where others look for a module: `store` for `store.ts`, `store.tsx` and `store/index.ts`. */
+const placeOf = (path) => path.replace(/(?:\/(?:index|__init__|mod|init))?\.\w+$/, "");
+
+/** Tells for a file whether it can be there instead of one that is gone. */
+const replaces = (gone) => (path) => path !== gone && placeOf(path) === placeOf(gone) && reachable(path, gone);
+
+/** What a file broke that a command deleted or moved. When another file is in its place now, nothing is certain. */
+export function findBreaksOfGone(root, file, beforeText, options) {
+    const place = placeOf(file), folders = [posix.dirname(place), place];
+    const near = folders.flatMap((folder) => (tryFsCall([], () => readdirSync(join(root, folder)))).map((name) => posix.join(folder, name)));
+    return near.some(replaces(file)) ? [] : findBreaks(root, file, beforeText, "", options);
+}
 
 /** How long the check of a git diff can take, in milliseconds. A command has to answer within 15 seconds. */
 const TIME_LIMIT = 6000;
@@ -65,8 +76,8 @@ export function findDiffBreaks(root, changed, { baseRef = null, before = null, p
         if (!beforeText || (!text && status !== "deleted") || (text === beforeText && !oldPath)) continue;
         if (performance.now() > end) { unchecked.push(path); continue; }
         const findIn = (file, now) => breaksOf(readEdit(root, file, beforeText, now, project?.again), options);
-        const gone = oldPath ?? (status === "deleted" ? path : null), folder = gone && changed.find((one) => one.path && isFolderOf(gone, one.path))?.path;
-        breaks.push(...(folder ? findIn(folder, textOf(folder)) : [...(oldPath ? findIn(oldPath, "") : []), ...findIn(path, text)]));
+        const gone = oldPath ?? (status === "deleted" ? path : null), next = gone && changed.map((one) => one.path).filter(Boolean).find(replaces(gone));
+        breaks.push(...(next ? findIn(next, textOf(next)) : [...(oldPath ? findIn(oldPath, "") : []), ...findIn(path, text)]));
     }
     return { breaks, unchecked };
 }
