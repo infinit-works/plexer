@@ -15,8 +15,10 @@ import {
     collectBarrelReexportChain,
     computeLineOffsets,
     decodeStrictUtf8,
+    fileMode,
     maskCodePreservingLayout,
     normalizeRel,
+    notifyLsp,
     offsetToLine,
     runTestsAndMaybeRollback,
     scanBalancedBrace,
@@ -637,8 +639,6 @@ async function planSingleFileRename(absRoot, realRoot, rel, oldSym, newSym, rena
     const decoded = decodeStrictUtf8(originalBytes, rel);
     if (decoded.error) return { aborted: { ok: false, error: decoded.error, file: rel } };
     const beforeText = decoded.text;
-    const origLst = tryLstatSync(safe.realFile);
-    const originalMode = origLst?.isFile() ? origLst.mode & 0o777 : undefined;
     if (!beforeText.includes(oldSym)) return { skipped: true };
     if (
         !renameCtx.defFiles.has(rel) &&
@@ -692,7 +692,7 @@ async function planSingleFileRename(absRoot, realRoot, rel, oldSym, newSym, rena
             rel,
             abs: safe.realFile,
             originalBytes,
-            originalMode,
+            originalMode: fileMode(safe.realFile),
             beforeText,
             afterText,
             afterBytes: Buffer.from(afterText, "utf8"),
@@ -712,18 +712,8 @@ function rollbackRenameFiles(written, absRoot, lspPool) {
                 rollbackErrors.push(`${w.rel}: modified concurrently; skipped rollback`);
                 continue;
             }
-            writeFileAtomic(
-                w.abs,
-                w.originalBytes,
-                w.originalMode !== undefined ? { mode: w.originalMode } : undefined,
-            );
-            if (lspPool && typeof lspPool.notifyFileChanged === "function") {
-                try {
-                    lspPool.notifyFileChanged(absRoot, w.rel, w.beforeText, { save: true });
-                } catch {
-                    /* best effort */
-                }
-            }
+            writeFileAtomic(w.abs, w.originalBytes, { mode: w.originalMode });
+            notifyLsp(lspPool, absRoot, w.rel, w.beforeText);
         } catch (rbErr) {
             rollbackErrors.push(`${w.rel}: ${rbErr instanceof Error ? rbErr.message : String(rbErr)}`);
         }
@@ -741,15 +731,9 @@ async function commitPlannedRenames(planned, absRoot, ctxDir, opts) {
         for (const p of planned) {
             const casErr = checkCasUnchanged(p.abs, p.originalBytes, p.rel);
             if (casErr) throw new Error(casErr);
-            writeFileAtomic(p.abs, p.afterBytes, p.originalMode !== undefined ? { mode: p.originalMode } : undefined);
+            writeFileAtomic(p.abs, p.afterBytes, { mode: p.originalMode });
             written.push(p);
-            if (opts.lspPool && typeof opts.lspPool.notifyFileChanged === "function") {
-                try {
-                    opts.lspPool.notifyFileChanged(absRoot, p.rel, p.afterText, { save: true });
-                } catch {
-                    /* best effort */
-                }
-            }
+            notifyLsp(opts.lspPool, absRoot, p.rel, p.afterText);
         }
     } catch (err) {
         const rollbackErrors = rollbackRenameFiles(written, absRoot, opts.lspPool);
@@ -824,7 +808,7 @@ export async function applyPlexerRename(rootDir, oldName, newName, opts = {}) {
     const ctxDir = contextDirFor(absRoot, opts.contextDir);
     const graph = opts.graph ?? loadGraphCached(ctxDir);
     const targetSpec = parseRenameTargetSpec(oldName, absRoot, graph);
-    const oldSym = targetSpec.oldSym;
+    const { oldSym } = targetSpec;
     const newSym = String(newName || "").trim();
     if (!IDENT_VALID_RE.test(oldSym) || !IDENT_VALID_RE.test(newSym)) {
         return { ok: false, error: `Invalid identifier(s): "${targetSpec.raw}" -> "${newSym}".` };
@@ -832,7 +816,9 @@ export async function applyPlexerRename(rootDir, oldName, newName, opts = {}) {
     if (oldSym === newSym) return { ok: false, error: `Old and new symbol names are identical ("${oldSym}").` };
     if (!graph?.nodes?.length) return { ok: false, error: "No plexer graph found. Run `plexer build` first." };
 
-    const prefixes = (Array.isArray(opts.in) ? opts.in : opts.in ? [opts.in] : [])
+    const prefixes = []
+        .concat(opts.in || [])
+
         .map((p) => normalizeRel(p).replace(/\/$/, ""))
         .filter(Boolean);
     const inScope = (rel) => !prefixes.length || prefixes.some((p) => rel === p || rel.startsWith(`${p}/`));
@@ -840,10 +826,11 @@ export async function applyPlexerRename(rootDir, oldName, newName, opts = {}) {
     if (renameCtx.errorRes) return renameCtx.errorRes;
 
     const warnings = [];
-    if (prefixes.length > 0 && renameCtx.outOfScopeCallers?.size > 0) {
-        const list = [...renameCtx.outOfScopeCallers].sort().slice(0, 5).join(", ");
+    const outOfScope = [...renameCtx.outOfScopeCallers].sort();
+    if (prefixes.length > 0 && outOfScope.length > 0) {
+        const list = outOfScope.slice(0, 5).join(", ");
         warnings.push(
-            `Skipped ${renameCtx.outOfScopeCallers.size} caller file(s) outside --in scope: ${list}${renameCtx.outOfScopeCallers.size > 5 ? ", ..." : ""}.`,
+            `Skipped ${outOfScope.length} caller file(s) outside --in scope: ${list}${outOfScope.length > 5 ? ", ..." : ""}.`,
         );
     }
 
@@ -876,12 +863,13 @@ export async function applyPlexerRename(rootDir, oldName, newName, opts = {}) {
         };
     }
 
+    const files = planned.map((p) => ({ file: p.rel, sites: p.count, astScoped: p.astScoped }));
     let refreshWarning = null;
     let testResult = null;
     if (!opts.dryRun) {
         const writeRes = await commitPlannedRenames(planned, absRoot, ctxDir, opts);
         if (!writeRes.ok) return writeRes;
-        refreshWarning = writeRes.refreshWarning ?? null;
+        refreshWarning = writeRes.refreshWarning;
 
         const testOutcome = await runTestsAndMaybeRollback({
             absRoot,
@@ -901,7 +889,7 @@ export async function applyPlexerRename(rootDir, oldName, newName, opts = {}) {
                 testsFailed: true,
                 testResult,
                 filesChanged: planned.length,
-                files: planned.map((p) => ({ file: p.rel, sites: p.count, astScoped: p.astScoped })),
+                files,
                 ...(warnings.length ? { warnings } : {}),
                 ...(finalRefreshWarn ? { refreshWarning: finalRefreshWarn } : {}),
                 error: testOutcome.error,
@@ -918,7 +906,7 @@ export async function applyPlexerRename(rootDir, oldName, newName, opts = {}) {
         newName: newSym,
         filesChanged: planned.length,
         totalSites,
-        files: planned.map((p) => ({ file: p.rel, sites: p.count, astScoped: p.astScoped })),
+        files,
         summary: `${opts.dryRun ? "[dry-run] " : ""}renamed ${oldSym} -> ${newSym} across ${planned.length} file(s) (${totalSites} site(s)):\n${listed.join("\n")}`,
         ...(warnings.length ? { warnings } : {}),
         ...(lspUsed ? { lspUsed: true } : {}),
