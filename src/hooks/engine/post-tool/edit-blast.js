@@ -7,6 +7,7 @@ import { loadGraphCached } from "../../../context/graph-store.js";
 import { flushWiringJsonIfDirty, isSqliteWiringDirty, openSqliteStore } from "../../../storage/sqlite-store.js";
 import { checkSwarmEditCollision } from "../../agy/swarm-sync.js";
 import { recordWorkingSetEdit } from "../../agy/working-set.js";
+import { contentHash } from "../../../util/id.js";
 import { isFileLikeNode, isWithinRoot, tryRealpath } from "../../../util/fs.js";
 import { contextDirFor, isLexicallyWithin } from "../../../util/paths.js";
 import {
@@ -23,7 +24,7 @@ import { truncateUtf8Bytes } from "../../../util/truncate.js";
 import { isIgnoredTouchedPath } from "../../agy-transcript.js";
 import { labelPrefixForRepo, resolveHookMiddlewareCfg } from "../../agy-context.js";
 import { formatBlastRadius, formatPostEditImpactAdvisory } from "../../format.js";
-import { breaksOf, findBreaksOfGone, formatBreaks } from "../../../blast/breaks.js";
+import { breaksOf, findBreaksOfGone, findDiffBreaks, formatBreaks } from "../../../blast/breaks.js";
 import { readPreImageFilesBatch } from "../../../blast/diff.js";
 import { readEdit } from "../../../blast/broken-uses.js";
 import { buildConstantIndex, collectMountedRouterPrefixes, constantsIn } from "../../../graph/contract-facts.js";
@@ -425,7 +426,9 @@ function runPostEditSyntaxAndSlopGuard({ repoRoot, editedFile, afterText, edit, 
 }
 
 /** How long the check of deleted and moved files can take, in milliseconds. */
-const GONE_FILES_LIMIT_MS = 1500;
+const COMMAND_LIMIT_MS = 1500;
+/** Files that a command changed get a note each up to this number. More of them are checked together. */
+const MAX_NOTES = 8;
 
 /** Tells whether a file was already changed in this session. */
 function editedInSession(agyState, prefix = "") {
@@ -542,6 +545,7 @@ export function buildPostEditGuardAdvisory(repoRoot, editedFile, rel, agyState, 
         chunks: extractEditChunks(toolArgs),
         originalText: opts.originalText,
         isNewFile: opts.isNewFile,
+        committed: opts.committed,
     });
     return analyzeEdit({ repoRoot, editedFile, rel, agyState, edit, diskLines, opts });
 }
@@ -550,13 +554,13 @@ export function buildPostEditGuardAdvisory(repoRoot, editedFile, rel, agyState, 
  * What the files broke that a command deleted or moved. Their text comes from the last commit, so one that was never
  * committed is left out.
  */
-export function adviseOnGoneFiles(repoRoot, files, agyState, opts) {
-    if (!files.length) return null;
+function adviseOnGoneFiles(repoRoot, files, committed, agyState, opts) {
     const root = resolve(repoRoot),
         edited = editedInPrompt(agyState, root),
-        end = performance.now() + GONE_FILES_LIMIT_MS,
+        end = performance.now() + COMMAND_LIMIT_MS,
         breaks = [];
-    for (const [file, text] of readPreImageFilesBatch(root, "HEAD", files)) {
+    for (const file of files) {
+        const text = committed.get(file);
         if (!text || performance.now() > end) continue;
         const found = findBreaksOfGone(root, file, text, { edited });
         if (found.length && opts.contractTask) rememberBreaks(agyState, root, file, text, found, opts.contractTask);
@@ -568,6 +572,50 @@ export function adviseOnGoneFiles(repoRoot, files, agyState, opts) {
 const ROUTE_DEFINITION_RE = /\.\s*(?:get|post|put|patch|delete|head|options|all|route)\s*\(\s*["'`](?:\/|["'`])/;
 
 /** Router prefixes under which other files mount the routes this file defines. */
+function adviseOnManyFiles(repoRoot, files, committed, agyState, opts) {
+    const root = resolve(repoRoot),
+        changed = files.map((path) => ({ path, status: "modified" }));
+    const { breaks } = findDiffBreaks(root, changed, { before: committed, limitMs: COMMAND_LIMIT_MS });
+    if (opts.contractTask)
+        for (const [file, found] of Map.groupBy(breaks, (one) => one.file))
+            rememberBreaks(agyState, root, file, committed.get(file), found, opts.contractTask);
+    return formatBreaks(
+        onlyNew(agyState, opts.contractTask, root, breaks, ({ file, symbol, reason }) => `${file}:${symbol}:${reason}`),
+    );
+}
+
+/** False for a file that was checked with this text in the same task. `git stash pop` brings such files back. */
+function isNewText(agyState, task, path, text) {
+    const last = agyState.checkedTexts,
+        earlier = last && last.task === task ? last.hashes : {},
+        hash = contentHash(text);
+    agyState.checkedTexts = { task, hashes: { ...earlier, [path]: hash } };
+    return earlier[path] !== hash;
+}
+
+/** What a shell command broke. A file that is now as the last commit has it was not edited, but restored. */
+export function adviseOnCommand(repoRoot, { changed, gone }, agyState, opts) {
+    const committed = readPreImageFilesBatch(repoRoot, "HEAD", [...changed, ...gone]);
+    const edited = changed.filter((rel) => {
+        const text = readDiskLinesSafe(join(repoRoot, rel), repoRoot)?.join("\n") ?? "";
+        return (
+            committed.get(rel)?.replaceAll("\r\n", "\n") !== text &&
+            isNewText(agyState, opts.contractTask, resolve(repoRoot, rel), text)
+        );
+    });
+    recordSessionEditedFiles(agyState, edited, opts.prefix, repoRoot);
+    for (const rel of edited) recordWorkingSetEdit(agyState, rel, null);
+    const notes =
+        edited.length > MAX_NOTES
+            ? [adviseOnManyFiles(repoRoot, edited, committed, agyState, opts)]
+            : edited.map((rel) => {
+                  const options = { ...opts, committed: committed.get(rel) };
+                  return buildPostEditGuardAdvisory(repoRoot, resolve(repoRoot, rel), rel, agyState, null, options)
+                      .advisory;
+              });
+    return [...notes, adviseOnGoneFiles(repoRoot, gone, committed, agyState, opts)].filter(Boolean).join("\n") || null;
+}
+
 function mountPrefixesOf(graph, repoRoot, rel, beforeText) {
     if (!ROUTE_DEFINITION_RE.test(beforeText ?? "")) return [];
     const importers = new Set(
@@ -653,6 +701,7 @@ function findStale({ absRoot, rel, beforeText, afterText }, graph, edit, agyStat
 
 function analyzeEdit({ repoRoot, editedFile, rel, agyState, edit, opts, diskLines, trackEdit = false }) {
     const { chunks } = edit;
+    if (agyState) isNewText(agyState, opts.contractTask, resolve(repoRoot, rel), diskLines?.join("\n") ?? "");
     if (edit.noOp && edit.sinceCommit) return noFindings();
     const pureComment = isPureCommentOrWhitespaceEdit(chunks, editedFile);
     const touchesBlockDelim = pureComment && touchesBlockComment(chunks);

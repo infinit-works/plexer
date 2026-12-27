@@ -414,7 +414,8 @@ export function findBrokenUses(
         ...names,
         ...old.nodes.filter(takesChanged(old, texts[0], names)).map(({ id }) => suffixOf(id)),
     ]);
-    project.readUsers(path, all, near, isIndexed ? project.mentioning(path, all) : users);
+    const isKnown = isIndexed || project.has(path, texts[1]);
+    project.readUsers(path, all, near, isKnown ? [...users, ...project.mentioning(path, all)] : users);
     const [before, after] = texts.map((text) => project.with(path, text)),
         isLuau = LUAU.test(path);
     let isWritten = null;

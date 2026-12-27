@@ -148,6 +148,12 @@ export class Project {
         for (const path of paths) this.refresh(path);
     }
 
+    /** True when the index was made after this edit. It has no links to what the edit took away then. */
+    has(path, afterText) {
+        const hash = this.known.get(path)?.hash;
+        return afterText ? hash === contentHash(afterText) : !hash;
+    }
+
     /** The files that can use another one and have one of these names in their text. */
     mentioning(path, names) {
         const isNamed = inText(names);

@@ -166,7 +166,7 @@ describe("the prompt hook speaks only when the index clearly has the answer", ()
             context,
             /treat it as read[\s\S]*src\/parcel\.js:L1-L3 {2}weighParcel[\s\S]*2: {5}return parcel\.items/,
         );
-        assert.deepEqual(repo.opts.sessionStore.get("session").seenSpans["src/parcel.js"], [[1, 3]]);
+        assert.deepEqual(repo.opts.sessionStore.get(repo.claude.session_id).seenSpans["src/parcel.js"], [[1, 3]]);
     });
     test("a prompt with several headings gets the function of each", async (t) => {
         const prompt =

@@ -1,7 +1,8 @@
 import "../helpers/surface-helpers.js";
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { handleHostPreTool } from "../../src/hooks/adapters/claude.js";
 import { spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -410,16 +411,16 @@ describe("Phase 3: PostToolUse decoupled cross-artifact drift nudge", () => {
             shellStore.set("shell-drift", {
                 seenSpans: { "src/billing.js": [[1, 20]] },
             });
-            const shellRaw = handleHostPostTool(
-                "claude",
-                {
-                    session_id: "shell-drift",
-                    cwd: repo,
-                    tool_name: "Bash",
-                    tool_input: { command: 'echo "// note" >> src/billing.js' },
-                },
-                { captureStdout: true, sessionStore: shellStore, getGraph },
-            );
+            const shellCall = {
+                session_id: "shell-drift",
+                cwd: repo,
+                tool_name: "Bash",
+                tool_input: { command: 'echo "// note" >> src/billing.js' },
+            };
+            const shellOpts = { captureStdout: true, sessionStore: shellStore, getGraph };
+            handleHostPreTool("claude", shellCall, shellOpts);
+            appendFileSync(join(repo, "src/billing.js"), "// note\n");
+            const shellRaw = handleHostPostTool("claude", shellCall, shellOpts);
             const shellCtx = JSON.parse(shellRaw).hookSpecificOutput?.additionalContext || "";
             assert.match(
                 shellCtx,

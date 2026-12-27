@@ -1,7 +1,6 @@
 /** What the hooks say after a shell command took files away. */
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
 import { buildGraph } from "../../src/graph/build.js";
 import { makeRepo } from "../helpers/hook-repo.js";
 
@@ -15,8 +14,7 @@ const PROJECT = {
 async function repoAfter(t, command) {
     const repo = await makeRepo(t, PROJECT, { commit: true });
     repo.prompt("Clean up the prices");
-    execFileSync("bash", ["-c", command], { cwd: repo.root });
-    return { repo, note: repo.postTool("Bash", { command }, { stdout: "", stderr: "", interrupted: false }) };
+    return { repo, note: repo.shell(command) };
 }
 
 for (const command of [

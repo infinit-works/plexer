@@ -143,16 +143,13 @@ describe("Claude PreToolUse never changes, approves, or denies a call", () => {
         };
         const opts = { captureStdout: true, sessionStore: store, envFlags: {}, workingCapsule };
         const send = (prompt) => dispatchHostEvent("prompt", { ...session, prompt }, opts);
-        handleHostPostTool(
-            "claude",
-            {
-                ...session,
-                tool_name: "Bash",
-                tool_input: { command: "sed -i 's/sum/total/' src/billing.js" },
-                tool_response: {},
-            },
-            opts,
-        );
+        const file = join(repo, "src", "billing.js"),
+            original = readFileSync(file);
+        const call = { ...session, tool_name: "Bash", tool_input: { command: "sed -i 's/sum/total/' src/billing.js" } };
+        handleHostPreTool("claude", call, opts);
+        execFileSync("sh", ["-c", call.tool_input.command], { cwd: repo });
+        handleHostPostTool("claude", { ...call, tool_response: {} }, opts);
+        writeFileSync(file, original);
         await dispatchHostEvent("pre-compact", session, opts);
         await dispatchHostEvent("session-start", { ...session, source: "compact" }, opts);
         assert.doesNotMatch(await send("<task-notification>\n<task-id>b1</task-id>\n</task-notification>"), /billing/);
@@ -167,12 +164,11 @@ describe("Claude PreToolUse never changes, approves, or denies a call", () => {
             original = readFileSync(file);
         const noteFor = (host, command) => {
             writeFileSync(file, original);
+            const call = { session_id: "edit", cwd: repo, tool_name: "Bash", tool_input: { command } },
+                opts = { captureStdout: true, sessionStore: newStore(), envFlags: {} };
+            handleHostPreTool(host, call, opts);
             execFileSync("sh", ["-c", command], { cwd: repo });
-            const out = handleHostPostTool(
-                host,
-                { session_id: "edit", cwd: repo, tool_name: "Bash", tool_input: { command }, tool_response: {} },
-                { captureStdout: true, sessionStore: newStore(), envFlags: {} },
-            );
+            const out = handleHostPostTool(host, { ...call, tool_response: {} }, opts);
             return out.trim() ? (JSON.parse(out).hookSpecificOutput?.additionalContext ?? "") : "";
         };
         const unrelated = "sed -i 's/sum/total/' src/billing.js",

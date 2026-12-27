@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { buildGraph } from "../../src/graph/build.js";
 import { dispatchHostEvent } from "../../src/hooks/dispatch.js";
 import { patchStats } from "../../src/util/state.js";
@@ -29,7 +29,8 @@ export async function makeRepo(t, files, { commit = false } = {}) {
     await buildGraph(root, { quiet: true });
 
     const opts = { sessionStore: new Map(), captureStdout: true, warmContracts: false, envFlags: {} };
-    const claude = { session_id: "session", prompt_id: "prompt-1", cwd: root, permission_mode: "default" };
+    const claude = { session_id: basename(root), prompt_id: "prompt-1", cwd: root, permission_mode: "default" };
+    let calls = 0;
     const read = (file) => readFileSync(join(root, file), "utf8");
     const change = (file, before, after, all) => {
         const text = read(file);
@@ -51,6 +52,27 @@ export async function makeRepo(t, files, { commit = false } = {}) {
         );
         patchStats(root, { dirty: false });
         return out.trim() ? JSON.parse(out).hookSpecificOutput.additionalContext : "";
+    };
+    /** Runs a command in the session's directory, or in `cwd`, between the hooks before and after it. */
+    const shell = (command, { cwd = claude.cwd, during, isError = false } = {}) => {
+        const id = `call-${++calls}`,
+            call = { ...claude, tool_name: "Bash", tool_input: { command }, tool_use_id: id };
+        dispatchHostEvent("pre-tool-use", { ...call, cwd, hook_event_name: "PreToolUse" }, opts);
+        execFileSync("bash", ["-c", command], { cwd, stdio: "ignore" });
+        const finish = () => {
+            const event = isError ? "PostToolUseFailure" : "PostToolUse",
+                out = dispatchHostEvent(
+                    "post-tool-use",
+                    { ...call, cwd: claude.cwd, hook_event_name: event, tool_response: {} },
+                    opts,
+                );
+            patchStats(root, { dirty: false });
+            if (!out.trim() || out === "{}\n") return "";
+            const { hookEventName, additionalContext } = JSON.parse(out).hookSpecificOutput;
+            assert.equal(hookEventName, event);
+            return additionalContext;
+        };
+        return during ? during(finish) : finish();
     };
     return {
         root,
@@ -91,14 +113,8 @@ export async function makeRepo(t, files, { commit = false } = {}) {
                 { type: originalFile === null ? "create" : "update", filePath: path, content, originalFile },
             );
         },
-        sed(file, before, after) {
-            change(file, before, after, false);
-            return postTool(
-                "Bash",
-                { command: `sed -i 's/${before}/${after}/' ${file}` },
-                { stdout: "", stderr: "", interrupted: false },
-            );
-        },
+        shell,
+        sed: (file, before, after) => shell(`sed -i 's/${before}/${after}/' ${file}`),
         stop: (extra) =>
             dispatchHostEvent("stop", { ...claude, hook_event_name: "Stop", stop_hook_active: false, ...extra }, opts),
         agyEditAndStop(file, before, after) {

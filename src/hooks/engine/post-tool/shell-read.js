@@ -4,14 +4,13 @@ import { existsSync, openSync, readFileSync, readSync, statSync } from "node:fs"
 import { basename, join, relative, resolve } from "node:path";
 import { buildPlanExecutionHandoff, resolvePlanTargetFiles } from "../../agy/plan-handoff.js";
 import {
-    detectShellSourceEdit,
     detectShellSourceRead,
     resolveSafeCdTarget,
     splitSafeChainedCommands,
     tokenizeShellSegment,
 } from "../../agy/shell-rewrite.js";
 import { recordConfirmedCoverage } from "../../../ask/coverage.js";
-import { recordWorkingSetCheck, recordWorkingSetEdit } from "../../agy/working-set.js";
+import { recordWorkingSetCheck } from "../../agy/working-set.js";
 import { isLintOrBuildCommand } from "../../../exec/filters/lint.js";
 import { isTestRunnerCommand } from "../../../exec/filters/tests.js";
 import { isWithinRoot, tryCloseSync, tryRealpath, tryStatSync } from "../../../util/fs.js";
@@ -35,18 +34,15 @@ import { isIgnoredTouchedPath } from "../../agy-transcript.js";
 import { labelPrefixForRepo, resolveHookMiddlewareCfg } from "../../agy-context.js";
 import { PLAN_EXIT_TOOL_RE } from "../../tool-names.js";
 import {
-    adviseOnGoneFiles,
-    buildPostEditGuardAdvisory,
+    adviseOnCommand,
     clearTurn0SeenKey,
     markEditMutationOnState,
     notifyFileEditedAsync,
-    recordSessionEditedFiles,
     resolveRepoRel,
 } from "./edit-blast.js";
 
 const GIT_MUTATION_RE =
     /\bgit\s+(?:checkout|switch|pull|restore|reset|apply|am|cherry-pick|revert|merge|rebase|stash\s+(?:pop|apply))\b/;
-const MAX_SHELL_EDITS_CHECKED = 8;
 
 function computeEffectiveReadEndLine(absTarget, startLine, maxReqEnd = Infinity, repoRoot = null) {
     const reqCap =
@@ -380,12 +376,10 @@ export function extractNormalizedShellCmd(toolArgs) {
         : unquoteArg(raw);
 }
 
-export function inspectShellEffects(cmd, repoRoot, opts) {
+/** What a command did: `shellEdit` is what `changesOfCommand` found. */
+export function inspectShellEffects(cmd, repoRoot, opts, shellEdit = null) {
     if (!cmd) return null;
     const isGitMut = GIT_MUTATION_RE.test(cmd);
-    const shellEdit = !isGitMut
-        ? detectShellSourceEdit(cmd, repoRoot, opts.getGraph, { includeRedirects: true, execCwd: opts.execCwd })
-        : null;
     const shellRead = !isGitMut && !shellEdit ? detectShellSourceRead(cmd, repoRoot, opts.execCwd ?? repoRoot) : null;
     const inner = unwrapExecCommandForCheck(cmd);
     const extraTestRunners = resolveHookMiddlewareCfg(repoRoot, opts).extraTestRunners;
@@ -398,15 +392,7 @@ export function inspectShellEffects(cmd, repoRoot, opts) {
     return isGitMut || shellEdit || shellRead || check ? { isGitMut, shellEdit, shellRead, check } : null;
 }
 
-export function applyShellPostToolEffects({
-    agyState,
-    repoRoot,
-    prefix = "",
-    cmd,
-    input,
-    opts,
-    effects = inspectShellEffects(cmd, repoRoot, opts),
-}) {
+export function applyShellPostToolEffects({ agyState, repoRoot, prefix = "", cmd, input, opts, effects }) {
     if (!effects) return null;
     const { isGitMut, shellEdit, shellRead, check } = effects;
     const invFiles = (rels) => {
@@ -418,22 +404,7 @@ export function applyShellPostToolEffects({
         }
     };
     let msg = null;
-    if (shellEdit) {
-        invFiles([...shellEdit.files, ...shellEdit.gone].flatMap((rel) => (prefix ? [rel, `${prefix}${rel}`] : [rel])));
-        recordSessionEditedFiles(agyState, shellEdit.files, prefix, repoRoot);
-        for (const rel of shellEdit.files) recordWorkingSetEdit(agyState, rel, null);
-        markEditMutationOnState(agyState);
-        const notes = shellEdit.files.slice(0, MAX_SHELL_EDITS_CHECKED).map(
-            (rel) =>
-                buildPostEditGuardAdvisory(repoRoot, resolve(repoRoot, rel), rel, agyState, null, {
-                    ...opts,
-                    prefix,
-                }).advisory,
-        );
-        msg =
-            [...notes, adviseOnGoneFiles(repoRoot, shellEdit.gone, agyState, opts)].filter(Boolean).join("\n") || null;
-        notifyFileEditedAsync(opts.onFileEdited, repoRoot);
-    } else if (isGitMut) {
+    if (isGitMut) {
         let execDir = opts?.execCwd ? resolve(opts.execCwd) : resolve(repoRoot);
         const segs = splitSafeChainedCommands(cmd) ?? [];
         let gitSeg = cmd;
@@ -466,6 +437,13 @@ export function applyShellPostToolEffects({
             agyState.lastFileReadEnd = {};
             agyState.editedFilesInPrompt = [];
         }
+    }
+    if (shellEdit) {
+        const { changed, gone } = shellEdit;
+        invFiles([...changed, ...gone].flatMap((rel) => (prefix ? [rel, `${prefix}${rel}`] : [rel])));
+        msg = adviseOnCommand(repoRoot, shellEdit, agyState, { ...opts, prefix });
+    }
+    if (isGitMut || shellEdit) {
         markEditMutationOnState(agyState);
         notifyFileEditedAsync(opts.onFileEdited, repoRoot);
     }

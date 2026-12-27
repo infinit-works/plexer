@@ -87,7 +87,11 @@ const TIME_LIMIT = 6000;
  * large diff had no time for. `before` can give the old texts by path. With `postRef`, the new ones come from there and
  * not from the disk.
  */
-export function findDiffBreaks(root, changed, { baseRef = null, before = null, postRef = null } = {}) {
+export function findDiffBreaks(
+    root,
+    changed,
+    { baseRef = null, before = null, postRef = null, limitMs = TIME_LIMIT } = {},
+) {
     const files = changed
         .filter(({ path, status }) => path && status !== "added")
         .sort((a, b) => isTestPath(a.path) - isTestPath(b.path));
@@ -111,7 +115,7 @@ export function findDiffBreaks(root, changed, { baseRef = null, before = null, p
         project = Project.open(root);
     const breaks = [],
         unchecked = [],
-        end = performance.now() + TIME_LIMIT;
+        end = performance.now() + limitMs;
     for (const { path, oldPath, status } of files) {
         const beforeText = old.get(oldPath ?? path),
             text = status === "deleted" ? "" : textOf(path);

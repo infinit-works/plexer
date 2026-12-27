@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { setTimeout } from "node:timers/promises";
 import { describe, test } from "node:test";
 import { resolveEdit } from "../../src/hooks/engine/post-tool/before-text.js";
 import { makeRepo } from "../helpers/hook-repo.js";
@@ -21,11 +22,7 @@ const BROKEN = "⚠ contract break: cost is gone -> src/buyer.js:L1, src/buyer.j
 const RENAME = "sed -i 's/function cost/function total/'";
 const RENAME_BACK = "sed -i 's/function total/function cost/'";
 
-/** Runs a command in the session's directory, then the hook. */
-function shell(repo, command) {
-    execFileSync("bash", ["-c", command], { cwd: repo.claude.cwd, stdio: "ignore" });
-    return repo.postTool("Bash", { command }, { stdout: "", stderr: "", interrupted: false });
-}
+const shell = (repo, command) => repo.shell(command);
 
 const stopReason = (repo) => JSON.parse(repo.stop() || "{}").reason ?? "";
 
@@ -68,9 +65,8 @@ describe("shell edits from a subfolder", () => {
     test("a command is checked when the host reports the directory it ended in", async (t) => {
         const repo = await makeRepo(t, SHOP, { commit: true });
         const command = `cd src && ${RENAME} price.js`;
-        execFileSync("bash", ["-c", command], { cwd: repo.root });
         repo.claude.cwd = join(repo.root, "src");
-        assert.equal(repo.postTool("Bash", { command }, {}), BROKEN);
+        assert.equal(repo.shell(command, { cwd: repo.root }), BROKEN);
     });
 
     for (const [command, start, end] of [
@@ -106,9 +102,8 @@ describe("shell edits from a subfolder", () => {
                 { ...SHOP, "packages/web/src/price.js": "export const unrelated = 1;\n" },
                 { commit: true },
             );
-            execFileSync("bash", ["-c", command], { cwd: join(repo.root, start), stdio: "ignore" });
             repo.claude.cwd = join(repo.root, end);
-            assert.equal(repo.postTool("Bash", { command }, {}), BROKEN);
+            assert.equal(repo.shell(command, { cwd: join(repo.root, start) }), BROKEN);
             assert.match(stopReason(repo), /src\/buyer\.js:L1/);
         });
     }
@@ -165,6 +160,7 @@ describe("shell edits from a subfolder", () => {
         const nested = await makeRepo(t, SHOP);
         execFileSync("cp", ["-r", nested.root, join(repo.root, "nested")]);
         writeFileSync(join(repo.root, "src/price.js"), PRICE.replace("cost", "total"));
+        await setTimeout(20); // The clock of a disk is not exact.
         assert.equal(shell(repo, `cd nested && ${RENAME} src/price.js`), "");
     });
 });

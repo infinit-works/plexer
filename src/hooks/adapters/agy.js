@@ -14,6 +14,8 @@ import {
 } from "../agy-context.js";
 import { parseAgyTranscript } from "../agy-transcript.js";
 import { evaluateAgyPreTool } from "../engine/pre-tool.js";
+import { SHELL_TOOL_RE } from "../tool-names.js";
+import { noteCommand } from "../engine/post-tool/changed-files.js";
 import { appendPendingAdvisory } from "../engine/post-tool/edit-blast.js";
 
 export const handleAgyPreInvocation = async (...args) =>
@@ -63,6 +65,8 @@ export function handleAgyPreTool(input, opts = {}) {
             ? { overwrite: raw.overwrite }
             : {}),
     };
+    if (SHELL_TOOL_RE.test(String(input?.toolCall?.name ?? input?.tool_name ?? "")))
+        noteCommand(targetRepo, sid, input);
     saveAgyContext(sid, agyState, opts);
     return emitHookPayload(`${JSON.stringify(clean)}\n`, opts);
 }

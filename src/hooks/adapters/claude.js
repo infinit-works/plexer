@@ -20,6 +20,7 @@ import { READ_TOOL_RE, SEARCH_TOOL_RE, SHELL_TOOL_RE } from "../tool-names.js";
 import { checkSwarmEditCollision } from "../agy/swarm-sync.js";
 import { drainPendingLspDiagnostics } from "../engine/lsp-delta.js";
 import { evaluateAgyPreTool } from "../engine/pre-tool.js";
+import { noteCommand } from "../engine/post-tool/changed-files.js";
 
 const lazyPrompt =
     (fnName) =>
@@ -134,6 +135,7 @@ export function handleHostPreTool(hostKind, input, opts = {}) {
     const execCwd = [resolve(rawDir, shellWorkdir || "."), resolve(rawDir)].find((d) => existsSync(d)) ?? targetRepo;
 
     const sid = resolveHostSessionId(input, opts.envFlags);
+    if (SHELL_TOOL_RE.test(toolName)) noteCommand(targetRepo, sid, input);
     const agyState = readEngineSession(sid, opts);
     const isCodex = isCodexPreToolPayload(hostKind, input, opts);
     if (hostKind === "claude" && !isCodex) {

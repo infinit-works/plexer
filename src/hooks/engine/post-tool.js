@@ -41,6 +41,7 @@ import {
     recordSessionEditedFiles,
     resolveRepoRel,
 } from "./post-tool/edit-blast.js";
+import { changesOfCommand, forgetCommands } from "./post-tool/changed-files.js";
 import {
     applyShellPostToolEffects,
     checkExitCode,
@@ -58,16 +59,19 @@ function resolveShellExecCwd(toolArgs, fallbackRoot) {
     return existsSync(resolved) ? resolved : fallbackRoot;
 }
 
-const shellEdits = (root, effects) =>
-    [...(effects?.shellEdit?.files ?? []), ...(effects?.shellEdit?.gone ?? [])].map((file) => ({ root, file }));
+const shellEdits = ({ root, effects }) =>
+    [...(effects?.shellEdit?.changed ?? []), ...(effects?.shellEdit?.gone ?? [])].map((file) => ({ root, file }));
 
-function readShellCall(toolArgs, repoRoot, opts) {
+/** The command and what it did. `root` is the project that it changed, or else the one that it ran in. */
+function readShellCall({ toolArgs, input, sid, dir, repoRoot, opts }) {
+    const changes = changesOfCommand(sid, input),
+        root = changes?.root ?? repoRoot;
     const cmd = extractNormalizedShellCmd(toolArgs),
-        shellOpts = { ...opts, execCwd: resolveShellExecCwd(toolArgs, repoRoot) };
-    return { cmd, shellOpts, effects: cmd ? inspectShellEffects(cmd, repoRoot, shellOpts) : null };
+        shellOpts = { ...opts, execCwd: resolveShellExecCwd(toolArgs, dir) };
+    return { cmd, root, shellOpts, effects: inspectShellEffects(cmd, root, shellOpts, changes) };
 }
 
-function dispatchAgyShellTool({ agyState, repoRoot, labelDirsFor, input, shell: { cmd, shellOpts, effects } }) {
+function dispatchAgyShellTool({ agyState, labelDirsFor, input, shell: { cmd, root, shellOpts, effects } }) {
     if (
         !agyState.cliUnavailableReported &&
         cmd &&
@@ -81,11 +85,11 @@ function dispatchAgyShellTool({ agyState, repoRoot, labelDirsFor, input, shell: 
         );
     }
     if (cmd) {
-        const effRoot = effects?.shellRead?.repoRoot || repoRoot;
+        const effRoot = effects?.shellRead?.repoRoot || root;
         const prefix = labelPrefixForRepo(labelDirsFor(effRoot), effRoot);
         appendPendingAdvisory(
             agyState,
-            applyShellPostToolEffects({ agyState, repoRoot, prefix, cmd, input, opts: shellOpts, effects }),
+            applyShellPostToolEffects({ agyState, repoRoot: root, prefix, cmd, input, opts: shellOpts, effects }),
         );
     }
 }
@@ -217,9 +221,9 @@ export function handleAgyPostTool(input, opts = {}) {
             opts: callOpts,
         });
     } else if (SHELL_TOOL_RE.test(toolName)) {
-        const shell = readShellCall(toolArgs, repoRoot, callOpts);
-        return whenReady(shellEdits(repoRoot, shell.effects), () => {
-            dispatchAgyShellTool({ agyState, repoRoot, labelDirsFor, input, shell });
+        const shell = readShellCall({ toolArgs, input, sid, dir: repoRoot, repoRoot, opts: callOpts });
+        return whenReady(shellEdits(shell), () => {
+            dispatchAgyShellTool({ agyState, labelDirsFor, input, shell });
             return finish();
         });
     } else if (EDIT_TOOL_RE.test(toolName)) {
@@ -258,6 +262,7 @@ export function handleAgyStop(input, opts = {}) {
         }
     }
     const { sid, agyState, dir } = loadAgyContext(input, opts);
+    forgetCommands(sid);
     const roots = activeWorkspaceDirs(input, agyState, dir, opts);
     const hasChecks = hasPendingContractOrDriftChecks(agyState);
     return whenReady(pendingEdits(agyState), () => {
@@ -273,11 +278,11 @@ export function handleAgyStop(input, opts = {}) {
     });
 }
 
-const emitContextIfAny = (hostKind, ctx, opts) => {
+const emitContextIfAny = (hostKind, ctx, opts, event) => {
     const spec = HOST_KINDS[hostKind] ?? HOST_KINDS.claude;
     return emitHookPayload(
         ctx
-            ? `${JSON.stringify({ hookSpecificOutput: { hookEventName: spec.postToolEvent, additionalContext: ctx } })}\n`
+            ? `${JSON.stringify({ hookSpecificOutput: { hookEventName: event ?? spec.postToolEvent, additionalContext: ctx } })}\n`
             : spec.emptyPostTool,
         opts,
     );
@@ -320,16 +325,12 @@ function handleHostReadTool({ hostKind, root, targetPath, sid, toolInput, input,
 }
 
 function handleHostShellTool({ hostKind, rawDir, root, sid, toolInput, input, opts }) {
-    const cmd = extractNormalizedShellCmd(toolInput);
-    const shellOpts = { ...opts, execCwd: resolveShellExecCwd(toolInput, rawDir) };
-    const effects = inspectShellEffects(cmd, root, shellOpts);
-    if (!effects && !opts.lspPool) return emitContextIfAny(hostKind, "", opts);
-    return whenReady(shellEdits(root, effects), () =>
-        finishHostShellTool({ hostKind, root, sid, cmd, effects, shellOpts, input, opts }),
-    );
+    const shell = readShellCall({ toolArgs: toolInput, input, sid, dir: rawDir, repoRoot: root, opts });
+    if (!shell.effects && !opts.lspPool) return emitContextIfAny(hostKind, "", opts);
+    return whenReady(shellEdits(shell), () => finishHostShellTool({ hostKind, sid, shell, input, opts }));
 }
 
-function finishHostShellTool({ hostKind, root, sid, cmd, effects, shellOpts, input, opts }) {
+function finishHostShellTool({ hostKind, sid, shell: { cmd, root, effects, shellOpts }, input, opts }) {
     const agyState = readEngineSession(sid, opts);
     agyState.seenSpans = agyState.seenSpans && typeof agyState.seenSpans === "object" ? agyState.seenSpans : {};
     const effRoot = effects?.shellRead?.repoRoot || root;
@@ -345,7 +346,9 @@ function finishHostShellTool({ hostKind, root, sid, cmd, effects, shellOpts, inp
     const msg = applyShellPostToolEffects({ agyState, repoRoot: root, prefix, cmd, input, opts: editOpts, effects });
     const drainedLsp = drainPendingLspDiagnostics(agyState, opts);
     if (effects || drainedLsp.length) saveAgyContext(sid, agyState, opts);
-    return emitContextIfAny(hostKind, mergeHostPostContext(msg, drainedLsp), opts);
+    // Claude Code has an event of its own for a command that failed, and wants its name back.
+    const event = input.hook_event_name === "PostToolUseFailure" ? input.hook_event_name : undefined;
+    return emitContextIfAny(hostKind, mergeHostPostContext(msg, drainedLsp), opts, event);
 }
 
 function handleHostEditTools({ hostKind, rawDir, root, toolName, toolInput, targetPath, sid, input, opts }) {
@@ -498,9 +501,10 @@ export function handleHostStopHook(input, opts = {}) {
         root = nearestPlexerRoot(rawDir)?.root ?? rawDir;
     if (hooksAreOff(opts.envFlags)) return emitHookPayload("", opts);
     handleStop(input, root);
+    const sid = resolveHostSessionId(input, opts.envFlags);
+    forgetCommands(sid);
     if (contractTask(null, input, "claude")) {
-        const sid = resolveHostSessionId(input, opts.envFlags),
-            state = readEngineSession(sid, opts);
+        const state = readEngineSession(sid, opts);
         if (hasPendingContractOrDriftChecks(state)) {
             const activeRoots = [
                 ...new Set(

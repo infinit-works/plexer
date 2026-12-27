@@ -128,6 +128,8 @@ const sessionFields = new Set([
     "pendingContractChecks",
     "pendingDriftChecks",
     "unfinishedEdits",
+    "reportedSinceCommit",
+    "checkedTexts",
     "closedContractTask",
     "closedContractTasks",
     "envLinesBefore",

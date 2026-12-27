@@ -147,9 +147,9 @@ function readCommitted(repoRoot, rel) {
  * The file's text before an edit, from the best source available:
  * the original the host sent, the edit undone, or the last commit.
  * `exact` is false when only the set of removed lines is right, not their position.
- * `sinceCommit` is true when the text may be older than this one edit.
+ * `sinceCommit` is true when the text may be older than this one edit. `committed` is its text there, if known.
  */
-export function resolveEdit({ repoRoot, rel, afterText, chunks, originalText = null, isNewFile = false }) {
+export function resolveEdit({ repoRoot, rel, afterText, chunks, originalText = null, isNewFile = false, committed }) {
     const none = { chunks, beforeText: null, exact: false, noOp: false, sinceCommit: false };
     const found = (beforeText, extra = {}) => ({
         ...none,
@@ -165,6 +165,6 @@ export function resolveEdit({ repoRoot, rel, afterText, chunks, originalText = n
     if (chunks.length && !changed.length) return { ...none, beforeText: afterText, exact: true, noOp: true };
     const undone = changed.length ? undoChunks(afterText, changed) : null;
     if (undone) return found(undone.text, undone.exact ? {} : { exact: false, chunks });
-    const committed = isNewFile ? null : readCommitted(repoRoot, rel);
-    return committed === null ? none : found(committed.replace(/\r\n/g, "\n"), { sinceCommit: true });
+    const old = isNewFile ? null : (committed ?? readCommitted(repoRoot, rel));
+    return old === null ? none : found(old.replace(/\r\n/g, "\n"), { sinceCommit: true });
 }
