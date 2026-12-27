@@ -636,7 +636,7 @@ describe("capabilities: edit, trace and confidence tiers", () => {
                 });
                 assert.match(
                     out2.join(""),
-                    /Grouped by rule/,
+                    /\d+ findings? by rule:/,
                     "--group-by rule --summary must render grouped breakdown",
                 );
 
