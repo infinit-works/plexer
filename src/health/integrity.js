@@ -5,17 +5,22 @@ import { existsSync, readFileSync } from "node:fs";
 import { join, posix, resolve } from "node:path";
 import { inspectArtifactLinks, inspectManifestDependencies, inspectRepoScripts } from "../graph/artifact-links.js";
 import { linkTestsForGraph } from "../context/test-links.js";
-import { isTestPath } from "../util/paths.js";
+import { isTestPath, pushMap } from "../util/paths.js";
 import { walkTreeCursor } from "./ast-cursor.js";
 import { barePackageName, extractJsTsImportSpecifiers, isVirtualOrHostDep, parseAstSync } from "./ast-slop.js";
 import { isStrictExtractedEdge } from "./graph-metrics.js";
 import { classifyZone, normPath } from "./store.js";
 
-const ASSERTION_CALL_RE = /(?<![.\w$])(?:assert(?:\.\w+)*\s*\(|assert\s+\S|assert!|assert_eq!|assert_ne!|expect(?:TypeOf)?\s*\(|self\.assert\w*\s*\(|t\.(?:Error|Fatal|Fail|Equal|True|False|Helper)\w*\s*\(|pytest\.raises\s*\(|(?:rejects|throws|doesNotThrow|deepEqual|deepStrictEqual|strictEqual|notStrictEqual|equal|notEqual)\s*\(|\.\s*(?:rejects|throws|doesNotThrow|deepEqual|deepStrictEqual|strictEqual|notStrictEqual|equal|notEqual|ok|fail|match)\s*\(|\bshould\.(?:be|equal|have|exist|throw)\b)/;
-const COMMENT_OR_STR_STRIP_RE = /\/\/[^\n]*|\/\*[\s\S]*?\*\/|#[^\n]*|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'/g;
+/** A call, macro or type that can make a test fail. `ASSERTING_WORD` may be any part of the name, as in `checkResponse(` or `t.Errorf(`. */
+const ASSERTING_WORD = "assert|expect|check|verif|should|must|ensure|require|raises|throws|reject|resolves|fail|fatal|error|equal|match";
+const CAN_FAIL_RE = new RegExp(`\\b\\w*(?:${ASSERTING_WORD})\\w*!?\\s*[(<]|\\b(?:assert|throw|raise)\\s|\\bshould\\.|\\.(?:ok|toBe)\\s*\\(`, "i");
+const EXPECTED_TYPE_ERROR_RE = /@ts-expect-error/;
+const COMMENT_LINE_RE = /^\s*(?:\/\/|#|\*|\/\*).*$/gm;
 const COMMENT_ONLY_STRIP_RE = /\/\/[^\n]*|\/\*[\s\S]*?\*\/|#[^\n]*/g;
 const escapeDepRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 const TEST_WRAPPER_CALLEE_RE = /^(?:it|test|describe\.only|it\.only|test\.only|Deno\.test|Bun\.test)$/;
+/** Rust is left out: its integration tests run the built program. */
+const TEST_NAME_RE = /(?:test|spec).*\.(?!rs$)\w+$/i;
 const FIXTURE_PATH_RE = /(?:^|\/)(?:fixtures?|testdata|__fixtures__|goldens?)\/[^/]+$/i;
 const CODE_TEST_EXT_RE = /\.(?:[cm]?js|jsx|[cm]?ts|tsx|py|go|rs|luau|lua|rb|java|kt|cs|php|swift)$/i;
 
@@ -149,6 +154,20 @@ function checkScriptsAndFixtures(repoRoot, graph, fileFilter) {
     return findings;
 }
 
+/** Every file that a test uses, directly or through other files. A Rust file can hold its own tests. */
+function filesReachedByTests(graph, byId, testFiles, fileContents) {
+    const uses = new Map();
+    for (const e of graph.edges ?? []) {
+        if (!isStrictExtractedEdge(e) || e.relation === "contains") continue;
+        const from = byId.get(e.source)?.path, to = byId.get(e.target)?.path;
+        if (from && to && from !== to) pushMap(uses, normPath(from), normPath(to));
+    }
+    const reached = new Set(testFiles);
+    for (const [file, text] of fileContents ?? []) if (file.endsWith(".rs") && /#\[(?:cfg\(test\)|test)\]/.test(text)) reached.add(file);
+    for (const file of reached) for (const used of uses.get(file) ?? []) reached.add(used);
+    return reached;
+}
+
 function checkTestCoverageIntegrity(graph, fileContents, fileFilter) {
     const findings = [];
     if (!graph || !Array.isArray(graph.nodes)) return findings;
@@ -173,18 +192,19 @@ function checkTestCoverageIntegrity(graph, fileContents, fileFilter) {
             set.add(sp);
         }
     }
+    const tested = filesReachedByTests(graph, byId, allTestFiles, fileContents);
     for (const [f, importers] of prodImporters) {
-        if (importers.size < 4 || (fileFilter && !fileFilter(f)) || testLinks.testsForFile(f).length > 0) continue;
+        if (importers.size < 4 || (fileFilter && !fileFilter(f)) || tested.has(f) || testLinks.testsForFile(f).length > 0) continue;
         findings.push({
             rule: "untested_hub", category: "integrity_tests", severity: importers.size >= 8 ? "high" : "medium",
             file: f, line: 1, endLine: 1, symbol: posix.basename(f), blastRadius: importers.size,
-            message: `Untested production hub \`${f}\` is imported by ${importers.size} production modules but has 0 linked test files.`,
+            message: `Untested production hub \`${f}\` is imported by ${importers.size} production modules, but no test reaches it.`,
         });
     }
     const linkedTests = new Set();
     for (const testMap of testLinks.fileTests.values()) for (const tf of testMap.keys()) linkedTests.add(normPath(tf));
     for (const tf of allTestFiles) {
-        if (linkedTests.has(tf) || (fileFilter && !fileFilter(tf))) continue;
+        if (linkedTests.has(tf) || !TEST_NAME_RE.test(posix.basename(tf)) || (fileFilter && !fileFilter(tf))) continue;
         const codeNoComments = String(fileContents?.get?.(tf) ?? "").replace(COMMENT_ONLY_STRIP_RE, "");
         if (/\b(?:spawn|spawnSync|execFile|execFileSync|execSync|bin\/)\b|from\s+['"][^'"]*\/bench\//.test(codeNoComments)) continue;
         findings.push({
@@ -196,6 +216,11 @@ function checkTestCoverageIntegrity(graph, fileContents, fileFilter) {
     return findings;
 }
 
+function isInsideFunction(node) {
+    for (let cur = node.parent; cur; cur = cur.parent) if (cur.type === "function_definition") return true;
+    return false;
+}
+
 export function checkHollowTestsInFile(filePath, content, { root = null, touchedLines = null } = {}) {
     const normFile = normPath(filePath);
     if (!isTestPath(normFile) || typeof content !== "string") return [];
@@ -205,19 +230,21 @@ export function checkHollowTestsInFile(filePath, content, { root = null, touched
         if (!parsed) return [];
         astRoot = parsed.root; ownTree = true;
     }
-    const findings = [];
-    const maybeReport = (node, bodyNode, sym, label) => {
+    const tests = [], asserting = new Set(), bodies = new Map();
+    const bodyOf = (node) => (node ? content.slice(node.startIndex, node.endIndex) : "");
+    const canFail = (body) => {
+        const code = body.replace(COMMENT_LINE_RE, "");
+        return CAN_FAIL_RE.test(code) || EXPECTED_TYPE_ERROR_RE.test(body)
+            || [...code.matchAll(/\b(\w+)\s*\(/g)].some(([, name]) => asserting.has(name));
+    };
+    const addTest = (node, bodyNode, sym, label) => {
         const s = (node.startPosition?.row ?? 0) + 1, e = (node.endPosition?.row ?? s - 1) + 1;
         if (touchedLines?.size > 0 && ![...touchedLines].some((ln) => ln >= s && ln <= e)) return;
-        const bodyText = bodyNode ? content.slice(bodyNode.startIndex, bodyNode.endIndex) : "";
-        const strippedBody = bodyText.replace(COMMENT_OR_STR_STRIP_RE, " ");
-        if (bodyText.length > 0 && !ASSERTION_CALL_RE.test(strippedBody)) {
-            findings.push({
-                rule: "hollow_test", category: "integrity_tests", severity: "high",
-                file: normFile, line: s, endLine: e, symbol: sym,
-                message: `Hollow test \`${label}\` contains 0 assertions or error checks.`,
-            });
-        }
+        tests.push({ body: bodyOf(bodyNode), finding: {
+            rule: "hollow_test", category: "integrity_tests", severity: "medium",
+            file: normFile, line: s, endLine: e, symbol: sym,
+            message: `Test \`${label}\` checks nothing: neither it nor a helper it calls in this file can fail on a wrong result.`,
+        } });
     };
     try {
         walkTreeCursor(astRoot, (cursor) => {
@@ -233,20 +260,26 @@ export function checkHollowTestsInFile(filePath, content, { root = null, touched
                         if (i === 0 && (arg.type === "string" || arg.type === "template_string")) title = content.slice(arg.startIndex, arg.endIndex).replace(/^["'`]|["'`]$/g, "").slice(0, 60);
                         if (arg.type === "arrow_function" || arg.type === "function_expression" || arg.type === "function") cb = arg;
                     }
-                    if (cb) maybeReport(node, cb.childForFieldName?.("body"), title || `${mCall[1]}@L${(node.startPosition?.row ?? 0) + 1}`, title || mCall[1]);
+                    if (cb) addTest(node, cb.childForFieldName?.("body"), title || `${mCall[1]}@L${(node.startPosition?.row ?? 0) + 1}`, title || mCall[1]);
                 }
-            } else if ((type === "function_definition" || type === "function_declaration") && /\b(?:test_|Test[A-Z])/.test(content.slice(cursor.startIndex, Math.min(cursor.endIndex, cursor.startIndex + 40)))) {
+            } else if (type === "function_definition" || type === "function_declaration" || type === "variable_declarator") {
                 const node = cursor.currentNode;
-                const nameNode = node.childForFieldName?.("name");
-                const name = nameNode ? content.slice(nameNode.startIndex, nameNode.endIndex) : "";
-                if (/^(?:test_|Test[A-Z])/.test(name)) maybeReport(node, node.childForFieldName?.("body"), name, name);
+                const name = bodyOf(node.childForFieldName?.("name"));
+                const body = node.childForFieldName?.(type === "variable_declarator" ? "value" : "body");
+                if (type !== "variable_declarator" && /^(?:test_|Test[A-Z])/.test(name) && !isInsideFunction(node)) addTest(node, body, name, name);
+                else if (name) bodies.set(name, bodyOf(body));
             }
             return false;
         });
     } finally {
         if (ownTree) astRoot?._tree?.delete?.();
     }
-    return findings;
+    for (let known = -1; known !== asserting.size;) {
+        known = asserting.size;
+        for (const [name, body] of bodies) if (!asserting.has(name) && canFail(body)) asserting.add(name);
+    }
+    // A `test_…` function that yields is a pytest fixture.
+    return tests.filter(({ body }) => body && !/^\s*yield\b/m.test(body) && !canFail(body)).map(({ finding }) => finding);
 }
 
 export function checkMonolithAccretion(diffFiles, repoRoot) {

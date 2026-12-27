@@ -1,7 +1,7 @@
 /**
  * Tree-sitter WASM AST correctness, complexity, and Anti-AI-Slop detectors (`src/health/ast-slop.js`).
  */
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { builtinModules } from "node:module";
 import { dirname, join, resolve } from "node:path";
 import { grammarNameOf, grammarOf, parseWasm } from "../graph/grammars.js";
@@ -11,9 +11,9 @@ import {
     extractJsTsImportSpecifiers, FN_TYPES, getExecutableStatements, getFnName,
     IDENT_REF_TYPES, nodeSlice, recordCommentRange, spanTouchesLines, TERMINATOR_TYPES, walkTreeCursor,
 } from "./ast-cursor.js";
+import { parseJsonc } from "../util/jsonc.js";
 import { fileReader } from "../util/spans.js";
 import { findFastHelperReinvention } from "./clones.js";
-import { isStrictExtractedEdge } from "./graph-metrics.js";
 import { classifyZone, normPath } from "./store.js";
 
 export { COMMENT_TYPES, extractCommentOnlyLines, extractJsTsImportSpecifiers };
@@ -72,7 +72,6 @@ const DASH_COMMENT_LANGS = new Set(["lua", "luau", "sql", "haskell", "ada", "elm
 const DASH_COMMENT_EXT_RE = /\.(?:luau?|sql|hs|adb|ads|elm)$/i;
 const CATCH_TYPES = new Set(["catch_clause", "except_clause", "rescue", "catch"]);
 const CLI_OUTPUT_PATH_RE = /(?:^|\/|-|_)(?:cli|bin|scripts|format|render|print|cmd|bench|viz|serve|daemon|mcp|sidecar)(?:[./_-]|$)/i;
-const TYPE_DECL_FILE_RE = /\.d\.(?:[cm]?ts|luau)$/i;
 const DEBUG_CALL_QUICK_RE = /console\.(?:log|debug|trace)|pdb\.set_trace|breakpoint|dbg!/;
 const BLOCK_TERM_QUICK_RE = /\b(?:return|throw|break|continue|raise)\b/;
 const BIN_TAUTOLOGY_QUICK_RE = /===|==|&&|\|\|/;
@@ -113,6 +112,15 @@ export function normalizeAstNodeText(node, content = null) {
     return out.replace(/\s+/g, " ").trim();
 }
 
+/** Names that a `deno*.json` in `dir` maps to packages. */
+function readDenoImports(dir) {
+    if (!existsSync(dir)) return [];
+    return readdirSync(dir).filter((name) => /^deno.*\.jsonc?$/.test(name))
+        .flatMap((name) => {
+            try { return Object.keys(parseJsonc(readFileSync(join(dir, name), "utf8"))?.imports ?? {}); } catch { return []; /* being edited */ }
+        });
+}
+
 function readSinglePackageDeps(pkgPath) {
     if (!existsSync(pkgPath)) return null;
     const cached = PKG_DEPS_CACHE.get(pkgPath);
@@ -146,6 +154,7 @@ export function collectDeclaredNpmDeps(repoRoot, relFile = null) {
             if (!merged) merged = new Set(pkgDeps);
             else for (const d of pkgDeps) merged.add(d);
         }
+        for (const name of readDenoImports(cur)) (merged ??= new Set()).add(name);
         if (cur === absRoot) break;
         const parent = dirname(cur);
         if (parent === cur) break;
@@ -162,6 +171,8 @@ export function barePackageName(spec) {
 }
 
 function isKnownGrammarFalseSyntaxError(filePath, node, rawText) {
+    // tree-sitter-typescript does not know `export type * from "…"` (TypeScript 5.0).
+    if (rawText === "type" && node.parent?.type === "export_statement") return true;
     // tree-sitter-tsx rejects unescaped `&` in JSX text (e.g. `<h3>Date & Time</h3>`) even though React/Babel/Vite accept it.
     if (node.parent?.type === "jsx_element" && /^&\s*[^<{};]*$/.test(rawText)) return true;
     // tree-sitter-rust treats `&raw` as Rust 2024 `&raw const`/`&raw mut` even when `raw` is an ordinary variable name.
@@ -170,7 +181,7 @@ function isKnownGrammarFalseSyntaxError(filePath, node, rawText) {
 }
 
 export function checkSyntaxErrors(filePath, root, touchedSet, findings) {
-    if (!root?.hasError) return;
+    if (!root?.hasError || /\.zsh$/i.test(filePath || "")) return; // zsh is read with the grammar for bash
     const reported = new Set();
     const stack = [root];
     while (stack.length > 0) {
@@ -352,7 +363,7 @@ function checkCatchClause(filePath, catchNode, touchedSet, findings, { content =
     const tryBlock = catchNode.parent?.childForFieldName?.("body");
 
     if (stmts.length === 0 || (stmts.length === 1 && stmts[0].type === "pass_statement")) {
-        if (/\/\*|\/\/|#/.test(bodyText)) return;
+        if (/\/\*|\/\/|#/.test(nodeSlice(catchNode, content))) return;
         if (!fastGuard && zone === "test" && tryBlock && CLEANUP_TRY_RE.test(nodeSlice(tryBlock, content))) return;
         return emit(findings, "empty_catch", "slop_correctness", "high", filePath, startLine, endLine, null, "Empty catch block silently swallows errors with zero handling or explanation.");
     }
@@ -364,6 +375,7 @@ function checkCatchClause(filePath, catchNode, touchedSet, findings, { content =
         const catchHeader = typeof content === "string" ? content.slice(catchNode.startIndex, body.startIndex) : (catchNode.text || "").slice(0, Math.max(0, (body.startIndex ?? 0) - (catchNode.startIndex ?? 0)));
         const isNarrowPy = catchNode.type === "except_clause" && !/\b(?:Exception|BaseException)\b/.test(catchHeader) && /\bexcept\s+\w+/.test(catchHeader);
         if (TRIVIAL_FALLBACK_VALS.has(retVal) && !isNarrowPy && !ERROR_NARROW_RE.test(bodyText)) {
+            if (/\/\*|\/\/|#/.test(bodyText)) return;
             if (tryBlock && getExecutableStatements(tryBlock).length <= 5 && SAFE_PROBE_TRY_RE.test(nodeSlice(tryBlock, content))) return;
             emit(findings, "fallback_masking", "slop_correctness", "medium", filePath, startLine, endLine, null, `Broad catch masks all exceptions by returning \`${retVal}\` without narrowing error type or code.`);
         }
@@ -476,11 +488,18 @@ function checkPassthroughWrapper(filePath, fnNode, fnName, paramsInfo, findings)
     for (let i = 0; i < argCount; i++) if ((argsNode.namedChild(i)?.text?.trim() ?? "") !== paramsInfo.names[i]) return;
     const callee = (callExpr.childForFieldName?.("function") ?? callExpr.namedChild(0))?.text?.trim() ?? "";
     if (!callee || callee === fnName || callee.includes("().") || callee.includes("?.") || callee.startsWith("this.")) return;
+    // A name for a pattern test, or a method that a base class asks for, is not a needless wrapper.
+    if (callee.startsWith("/") || isInsideClass(fnNode)) return;
     const startLine = (fnNode.startPosition?.row ?? 0) + 1;
     emit(findings, "passthrough_wrapper", "slop_correctness", "low", filePath, startLine, (fnNode.endPosition?.row ?? startLine - 1) + 1, fnName, `Pass-through wrapper \`${fnName}(${paramsInfo.names.join(", ")})\` merely forwards arguments unchanged to \`${callee}\`.`);
 }
 
 const PLACEHOLDER_STUB_RE = /(?:throw\s+new\s+Error\s*\(\s*["'`][^"'`]*not\s+implemented|raise\s+NotImplementedError|\btodo!\s*\(|\bunimplemented!\s*\()/i;
+
+function isInsideClass(node) {
+    for (let cur = node.parent; cur; cur = cur.parent) if (cur.type === "class_definition") return true;
+    return false;
+}
 
 function checkPlaceholderStub(filePath, fnNode, fnName, content, findings) {
     const body = fnNode.childForFieldName?.("body");
@@ -490,6 +509,8 @@ function checkPlaceholderStub(filePath, fnNode, fnName, content, findings) {
         const n = stack.pop();
         if (!n || (n !== body && FN_TYPES.has(n.type))) continue;
         if ((n.type === "throw_statement" || n.type === "raise_statement" || n.type === "macro_invocation") && PLACEHOLDER_STUB_RE.test(nodeSlice(n, content))) {
+            // A Python method that raises NotImplementedError is how a base class leaves it to its subclasses.
+            if (n.type === "raise_statement" && isInsideClass(fnNode) && !/todo|not (?:yet )?implemented/i.test(nodeSlice(n, content))) return;
             const s = (fnNode.startPosition?.row ?? 0) + 1;
             return emit(findings, "placeholder_stub", "slop_correctness", "high", filePath, s, (fnNode.endPosition?.row ?? s - 1) + 1, fnName, `Placeholder stub \`${fnName || "anonymous"}\` throws NotImplemented / todo!().`);
         }
@@ -497,30 +518,18 @@ function checkPlaceholderStub(filePath, fnNode, fnName, content, findings) {
     }
 }
 
-function checkFunctionCommentBloat(filePath, fnNode, fnName, lines, findings) {
-    const startLine = (fnNode.startPosition?.row ?? 0) + 1;
-    const endLine = (fnNode.endPosition?.row ?? startLine - 1) + 1;
-    if (endLine - startLine + 1 < 12) return;
-    let commentLines = 0, codeLines = 0, inBlock = false;
-    for (let ln = startLine + 1; ln < endLine; ln++) {
-        const t = (lines[ln - 1] || "").trim();
-        if (!t) continue;
-        if (inBlock) { commentLines++; if (t.includes("*/")) inBlock = false; }
-        else if (t.startsWith("/*")) { commentLines++; if (!t.includes("*/")) inBlock = true; }
-        else if (t.startsWith("//") || t.startsWith("#") || t.startsWith("--")) commentLines++;
-        else codeLines++;
-    }
-    const total = commentLines + codeLines;
-    if (total >= 10 && commentLines / total > 0.40) {
-        emit(findings, "comment_bloat", "slop_correctness", "low", filePath, startLine, endLine, fnName, `Function \`${fnName || "anonymous"}\` has ${Math.round((commentLines / total) * 100)}% comment-to-code ratio (${commentLines}/${total} lines) — trim narrating comments.`);
-    }
-}
-
-const AI_SLOP_COMMENT_RE = /^\s*(?:\/\/|#|--)\s*(?:here we\b|helper function to\b|this function (?:is responsible for|handles|takes|returns)\b|let'?s\b|simply\b|note:\s*we\b|handle the case where\b|ensure that\b|rest of the (?:code|implementation|file)\b|\.{3}\s*existing code\b|unchanged code\b)/i;
+const AI_SLOP_COMMENT_RE = /^\s*(?:\/\/|#|--)\s*(?:here we\b|helper function to\b|this function (?:is responsible for|handles|takes|returns)\b|let'?s\b|rest of the (?:code|implementation|file)\b|\.{3}\s*existing code\b|unchanged code\b)/i;
 const COMMENT_STOPWORDS = new Set(["the", "and", "for", "with", "that", "this", "from", "into", "then", "else", "when", "have", "will", "onto", "over", "under", "each", "all", "any", "not", "are", "was", "were", "can", "get", "set"]);
 const CODE_LIKE_COMMENT_RE = /^(?:(?:const|let|var|function|return|if|else|for|while|switch|try|catch|import|export|class|def|func|fn|pub|struct|impl)\b|[A-Za-z_$][\w$.]*\s*(?:=|\(|\+=|-=)|[{}[\]();]+$)/;
 
 const extractNormWords = (str) => new Set((String(str || "").replace(/([a-z])([A-Z])/g, "$1 $2").toLowerCase().match(/[a-z]{3,}/g) ?? []).filter((w) => !COMMENT_STOPWORDS.has(w)));
+
+/** Whether line `i` belongs to the documentation of what follows, or is one line of a longer comment. */
+function isDocComment(filePath, lines, i) {
+    const isComment = (line) => /^\s*(?:\/\/|#|--)/.test(line ?? "");
+    if (/^\s*\/\/[/!]/.test(lines[i]) || isComment(lines[i - 1]) || isComment(lines[i + 1])) return true;
+    return filePath.endsWith(".go") && /^(?:func|type|var|const|package)\b/.test(lines[i + 1] ?? "");
+}
 
 function checkCommentsAndStubs(filePath, lines, touchedSet, findings, { root = null, wasm = null, precomputedCommentRanges = null, zone = "production" } = {}) {
     let runStart = -1, runCount = 0;
@@ -541,11 +550,11 @@ function checkCommentsAndStubs(filePath, lines, touchedSet, findings, { root = n
         if (CODE_LIKE_COMMENT_RE.test(body)) { if (runStart < 0) runStart = lineNum; runCount++; }
         else flushRun(lineNum - 1);
         if (touchedSet && !touchedSet.has(lineNum)) continue;
-        if (AI_SLOP_COMMENT_RE.test(trimmed)) {
+        if (AI_SLOP_COMMENT_RE.test(trimmed) && !isDocComment(filePath, lines, i)) {
             emit(findings, "ai_slop_comment", "slop_correctness", "low", filePath, lineNum, lineNum, null, `AI meta-prose comment narrates mechanics ("${body.slice(0, 60)}") — explain *why* or remove.`);
             continue;
         }
-        if (zone !== "production" || body.length < 12 || CODE_LIKE_COMMENT_RE.test(body)) continue;
+        if (zone !== "production" || isDocComment(filePath, lines, i) || body.length < 12 || CODE_LIKE_COMMENT_RE.test(body)) continue;
         const cWords = extractNormWords(body);
         if (cWords.size < 3 || cWords.size > 10) continue;
         const nextCode = [lines[i + 1] || "", lines[i + 2] || ""].filter((l) => l.trim() && !/^(?:\/\/|#|--|\/\*|\*)/.test(l.trim())).join(" ");
@@ -578,51 +587,6 @@ function checkDebugLogNode(filePath, node, zone, touchedSet, findings) {
     }
 }
 
-const GRAPH_ABSTRACTION_CACHE = new WeakMap();
-
-function getCachedGraphAbstractionIndex(graph) {
-    if (!graph || !Array.isArray(graph.nodes)) return null;
-    const edges = graph.edges ?? [];
-    const cached = GRAPH_ABSTRACTION_CACHE.get(graph);
-    if (cached && cached.nodeLen === graph.nodes.length && cached.edgeLen === edges.length) return cached;
-    const symsByFile = new Map(), symIdSet = new Set(), incomingCount = new Map(), implementersCount = new Map();
-    for (const n of graph.nodes) {
-        if (!n?.path || n.kind === "file") continue;
-        symIdSet.add(n.id);
-        let list = symsByFile.get(n.path);
-        if (!list) symsByFile.set(n.path, (list = []));
-        list.push(n);
-    }
-    for (const e of edges) {
-        if (!isStrictExtractedEdge(e) || !symIdSet.has(e.target)) continue;
-        if (e.relation === "implements" || e.relation === "extends") implementersCount.set(e.target, (implementersCount.get(e.target) || 0) + 1);
-        if (e.relation !== "contains") incomingCount.set(e.target, (incomingCount.get(e.target) || 0) + 1);
-    }
-    const entry = { nodeLen: graph.nodes.length, edgeLen: edges.length, symsByFile, incomingCount, implementersCount };
-    GRAPH_ABSTRACTION_CACHE.set(graph, entry);
-    return entry;
-}
-
-export function checkGraphFileAbstractions(filePath, lines, graph, findings) {
-    const normFile = normPath(filePath);
-    const gIdx = getCachedGraphAbstractionIndex(graph);
-    const fileSyms = gIdx?.symsByFile.get(normFile);
-    if (!fileSyms?.length) return;
-    for (const sym of fileSyms) {
-        const startLine = Number(/^L?(\d+)/.exec(String(sym.span || ""))?.[1] ?? 1);
-        if (!TYPE_DECL_FILE_RE.test(normFile) && (sym.kind === "interface" || sym.kind === "abstract_class") && (gIdx.implementersCount.get(sym.id) || 0) <= 1) {
-            const bodyLine = lines.slice(Math.max(0, startLine - 1), Math.min(lines.length, startLine + 15)).join("\n");
-            if (/\([^)]*\)\s*:/.test(bodyLine) || sym.kind === "abstract_class") {
-                emit(findings, "speculative_interface", "slop_correctness", "low", normFile, startLine, startLine, sym.name, `Speculative ${sym.kind} \`${sym.name}\` has <= 1 concrete implementer — simplify to a concrete type/class until polymorphic.`);
-            }
-        }
-        const prevSlice = lines.slice(Math.max(0, startLine - 6), Math.max(0, startLine - 1)).join("\n");
-        if (/@deprecated\b|#\[deprecated\b/i.test(prevSlice) && (gIdx.incomingCount.get(sym.id) || 0) === 0) {
-            emit(findings, "stale_deprecation", "dead_code", "medium", normFile, startLine, startLine, sym.name, `Deprecated symbol \`${sym.name}\` has 0 extracted callers — safe to delete legacy shim.`);
-        }
-    }
-}
-
 function checkFileLevelAbstractions(filePath, root, lines, findings) {
     let reexports = 0, logicStmts = 0;
     for (let i = 0, n = root.namedChildCount || 0; i < n; i++) {
@@ -641,11 +605,10 @@ function checkFileLevelAbstractions(filePath, root, lines, findings) {
 
 function analyzeFunctionSlop(normFile, node, nStart, nEnd, zone, content, lines, findings, privateHelperDecls) {
     const fnName = getFnName(node);
-    checkPlaceholderStub(normFile, node, fnName, content, findings);
     if (zone !== "production") return;
+    checkPlaceholderStub(normFile, node, fnName, content, findings);
     const paramsInfo = extractParamNames(node);
     checkPassthroughWrapper(normFile, node, fnName, paramsInfo, findings);
-    checkFunctionCommentBloat(normFile, node, fnName, lines, findings);
     const { complexity, maxNesting } = analyzeFunctionBodyMetrics(normFile, node, fnName, content, findings);
     if (complexity > 22) {
         emit(findings, "cognitive_complexity", "slop_correctness", complexity > 70 ? "high" : complexity > 40 ? "medium" : "low", normFile, nStart, nEnd, fnName, `High cognitive complexity (${complexity}) in \`${fnName || "anonymous"}\` (threshold: 22).`);

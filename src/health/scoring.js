@@ -15,7 +15,7 @@ const DIMENSION_BY_ID = new Map(HEALTH_DIMENSIONS.map((d) => [d.id, d]));
 const SEVERITY_WEIGHT = Object.freeze({ critical: 6.0, high: 3.0, medium: 1.2, low: 0.4, info: 0.1 });
 const ADVISORY_STYLE_RULES = new Set([
     "over_fragmentation", "passthrough_wrapper",
-    "restating_comment", "comment_bloat", "over_exported", "speculative_interface",
+    "restating_comment", "over_exported",
 ]);
 const SEVERITY_GATED_ADVISORY_RULES = new Set([
     "cognitive_complexity", "param_bloat", "low_cohesion", "deep_nesting",

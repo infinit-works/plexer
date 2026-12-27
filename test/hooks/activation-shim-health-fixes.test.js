@@ -82,56 +82,6 @@ describe("Phase 2B — Health v2 fixes", () => {
         assert.equal(kBarrel, kOtherBarrel, "two non-index files with identical content should share a CAS key");
     });
 
-    it("keeps checkGraphFileAbstractions outside per-file AST/CAS cache so cross-file graph changes take effect immediately", async () => {
-        const repo = makeTempDir("plexer-h-graph-abs-");
-        const casDir = makeTempDir("plexer-h-cas-");
-        const prevCasDir = process.env.PLEXER_HEALTH_CAS_DIR;
-        process.env.PLEXER_HEALTH_CAS_DIR = casDir;
-        process.env.PLEXER_NO_HEALTH_CAS = '0';
-        try {
-            initGitRepo(repo);
-            mkdirSync(join(repo, "src"), { recursive: true });
-            const ifaceSrc = "export interface Transport {\n    send(payload: string): void;\n}\n";
-            writeFileSync(join(repo, "src", "transport.ts"), ifaceSrc, "utf8");
-            gitCommitAll(repo, "init");
-            await buildGraph(repo, { graphOnly: true });
-
-            await warmGrammars(["src/transport.ts"]);
-            const rawAstOnly = checkFileAstSlop("src/transport.ts", ifaceSrc, {
-                graph: { nodes: [{ id: "src/transport.ts#Transport", path: "src/transport.ts", name: "Transport", kind: "interface", span: "L1-L3" }], edges: [] },
-            });
-            assert.equal(
-                rawAstOnly.some((f) => f.rule === "speculative_interface"),
-                false,
-                "checkFileAstSlop must remain pure file-local and not emit graph-dependent speculative_interface",
-            );
-
-            const scan1 = await runHealthScan(repo, { save: true, noGit: true });
-            assert.ok(
-                scan1.findings.some((f) => f.rule === "speculative_interface" && f.file === "src/transport.ts"),
-                "initial scan with 0 implementers should flag speculative_interface",
-            );
-
-            // Add 2 concrete implementers in separate files without touching src/transport.ts
-            writeFileSync(join(repo, "src", "http-transport.ts"), 'import { Transport } from "./transport.ts";\nexport class HttpTransport implements Transport { send(payload: string) { return payload; } }\n', "utf8");
-            writeFileSync(join(repo, "src", "ws-transport.ts"), 'import { Transport } from "./transport.ts";\nexport class WsTransport implements Transport { send(payload: string) { return payload; } }\n', "utf8");
-            await buildGraph(repo, { graphOnly: true, force: true });
-
-            const scan2 = await runHealthScan(repo, { save: false, noGit: true });
-            assert.equal(
-                scan2.findings.some((f) => f.rule === "speculative_interface" && f.file === "src/transport.ts"),
-                false,
-                "cached scan after adding 2 implementers must re-evaluate checkGraphFileAbstractions post-hydration",
-            );
-        } finally {
-            if (prevCasDir === undefined) delete process.env.PLEXER_HEALTH_CAS_DIR;
-            else process.env.PLEXER_HEALTH_CAS_DIR = prevCasDir;
-            process.env.PLEXER_NO_HEALTH_CAS = '1';
-            rmSync(repo, { recursive: true, force: true });
-            rmSync(casDir, { recursive: true, force: true });
-        }
-    });
-
     it("aligns pre-image file detectors and prevents apples-to-oranges diff ratchet failure & recomputes ratchet after triage filters", async () => {
         // 1. Unit check: diff-scoped evaluateRatchet must not fail against repo-scoped baseline when introducedCount === 0
         const diffRatchet = evaluateRatchet(

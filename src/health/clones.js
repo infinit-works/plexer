@@ -11,7 +11,6 @@ const DEFAULT_REINVENTION_THRESHOLD = 0.90;
 const MIN_FN_TOKENS = 52;
 const MIN_SUBBLOCK_TOKENS = 48;
 const MIN_SUBBLOCK_STATEMENTS = 10;
-const DRIFT_AGE_GAP_MS = 7 * 24 * 60 * 60 * 1000;
 const EPS = 1e-12;
 const DF_KEY_SCALE = 4294967296;
 const TYPE_DECL_CLONE_RE = /\.d\.(?:ts|mts|cts|luau)$/i;
@@ -31,9 +30,9 @@ function keptWords(text, name) {
     return counts;
 }
 
-/** Two pieces of code with the same shape are only copies if they also use the same names and values. */
-function isCopy(a, b) {
-    if (!a.text || !b.text) return false;
+/** How much of the names and values of two pieces of code is the same, from 0 to 1. The same shape alone does not make a copy. */
+function sharedWords(a, b) {
+    if (!a.text || !b.text) return 0;
     const other = keptWords(b.text, b.name), all = new Set(other.keys());
     let shared = 0, total = 0;
     const own = keptWords(a.text, a.name);
@@ -42,8 +41,9 @@ function isCopy(a, b) {
         shared += Math.min(own.get(word) ?? 0, other.get(word) ?? 0);
         total += Math.max(own.get(word) ?? 0, other.get(word) ?? 0);
     }
-    return shared >= total * MIN_SHARED_WORDS;
+    return total ? shared / total : 1;
 }
+const isCopy = (a, b) => sharedWords(a, b) >= MIN_SHARED_WORDS;
 
 const nameOf = (id) => symLabel(id).split(".").pop();
 const codeOf = (item, read) => ({ name: nameOf(item.symbolId), text: (read?.(item.file) ?? []).slice(item.startLine - 1, item.endLine).join("\n") });
@@ -242,12 +242,6 @@ export function findFastHelperReinvention(filePath, root, {
     return findings;
 }
 
-function pairHasCloneDrift(a, b, gitHistory) {
-    const stA = gitHistory?.files?.[a.file];
-    const stB = gitHistory?.files?.[b.file];
-    return Boolean(stA && stB && Math.abs((stA.lastAt || 0) - (stB.lastAt || 0)) >= DRIFT_AGE_GAP_MS && stA.commits !== stB.commits);
-}
-
 function collectCandidateIndices(index, i, threshold) {
     const ordered = index.orderedByItem[i];
     if (!ordered || ordered.length < 6) return null;
@@ -262,23 +256,20 @@ function collectCandidateIndices(index, i, threshold) {
     return candidates;
 }
 
-function buildCloneFinding(a, b, sim, ruleName, gitHistory) {
+function buildCloneFinding(a, b, sim, ruleName) {
     const pct = Math.round(sim * 100);
-    const drifted = pairHasCloneDrift(a, b, gitHistory);
     const symA = symLabel(a.symbolId), symB = symLabel(b.symbolId);
     const label = ruleName === "subblock_clone" ? "Duplicate code block" : "Copied function";
     return {
-        rule: drifted ? "clone_drift" : ruleName, category: "duplication",
-        severity: drifted || pct >= 92 ? "high" : "medium",
+        rule: ruleName, category: "duplication",
+        severity: pct >= 92 ? "high" : "medium",
         file: a.file, line: a.startLine, endLine: a.endLine, symbol: symA,
-        message: drifted
-            ? `Drifted clone (${pct}% similar): \`${symA}\` duplicates \`${symB}\` in ${b.file}:L${b.startLine}-L${b.endLine} and one copy evolved independently.`
-            : `${label} (${pct}% similar): \`${symA}\` duplicates \`${symB}\` in ${b.file}:L${b.startLine}-L${b.endLine}.`,
+        message: `${label} (${pct}% similar): \`${symA}\` duplicates \`${symB}\` in ${b.file}:L${b.startLine}-L${b.endLine}.`,
         meta: { similarity: pct, twinFile: b.file, twinLine: b.startLine, twinSymbol: symB },
     };
 }
 
-function findPairsViaPrefixIndex(items, threshold, ruleName, gitHistory, read) {
+function findPairsViaPrefixIndex(items, threshold, ruleName, read) {
     if (items.length < 2) return [];
     const index = buildShinglePrefixIndex(items, threshold, { skipUnique: true });
     const findings = [];
@@ -294,24 +285,30 @@ function findPairsViaPrefixIndex(items, threshold, ruleName, gitHistory, read) {
             const bLen = b.hashes.length;
             if (Math.min(aLen, bLen) + EPS < threshold * Math.max(aLen, bLen)) continue;
             const sim = jaccardSortedUint32(a.hashes, b.hashes, threshold);
-            if (sim + EPS < threshold || !isCopy(codeOf(a, read), codeOf(b, read))) continue;
+            if (sim + EPS < threshold) continue;
+            const words = sharedWords(codeOf(a, read), codeOf(b, read));
+            if (words < MIN_SHARED_WORDS) continue;
             reported.add(i);
             reported.add(j);
-            findings.push(buildCloneFinding(a, b, sim, ruleName, gitHistory));
+            findings.push(buildCloneFinding(a, b, Math.min(sim, words), ruleName));
         }
     }
     return findings;
 }
 
+const COPYABLE_KINDS = new Set(["function", "method", "macro"]);
+const isInlineRustTest = (item, read) => item.file.endsWith(".rs")
+    && (read?.(item.file) ?? []).slice(0, item.startLine).some((line) => line.trim() === "#[cfg(test)]");
+
 export function detectAstClones({
-    store = null, read = null, astRootsByFile = null, precomputedSubblocks = null, gitHistory = null,
+    store = null, read = null, astRootsByFile = null, precomputedSubblocks = null, 
     fileFilter = null, fnThreshold = DEFAULT_FN_THRESHOLD, subblockThreshold = DEFAULT_SUBBLOCK_THRESHOLD,
 } = {}) {
     const fnItems = [];
     const keepFile = (f) => !TYPE_DECL_CLONE_RE.test(f || "") && classifyZone(f) === "production" && (!fileFilter || fileFilter(f));
     if (store) {
         for (const r of queryAstShingles(store, null, { minTokens: MIN_FN_TOKENS })) {
-            if (keepFile(r.file) && (r.endLine - r.startLine + 1) >= MIN_CLONE_SPAN_LINES) fnItems.push(r);
+            if (COPYABLE_KINDS.has(r.kind) && keepFile(r.file) && !isInlineRustTest(r, read) && (r.endLine - r.startLine + 1) >= MIN_CLONE_SPAN_LINES) fnItems.push(r);
         }
     } else if (astRootsByFile) {
         for (const [filePath, root] of astRootsByFile) {
@@ -334,7 +331,7 @@ export function detectAstClones({
         }
     }
     return [
-        ...findPairsViaPrefixIndex(fnItems, fnThreshold, "ast_clone", gitHistory, read),
-        ...findPairsViaPrefixIndex(subblockItems, subblockThreshold, "subblock_clone", gitHistory, read),
+        ...findPairsViaPrefixIndex(fnItems, fnThreshold, "ast_clone", read),
+        ...findPairsViaPrefixIndex(subblockItems, subblockThreshold, "subblock_clone", read),
     ];
 }

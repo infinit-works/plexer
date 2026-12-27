@@ -17,6 +17,15 @@ const SKIP_DEAD_KINDS = new Set(["field", "property", "enum_member", "parameter"
 
 const ENTRYPOINT_BASENAME_RE = /^(?:index|main|cli|server|app|entry|mod|lib|__init__|__main__|init)\.[a-z0-9]+$/i;
 const LIFECYCLE_OR_FRAMEWORK_NAME_RE = /^(?:constructor|__[a-z0-9_]+__|toString|valueOf|toJSON|dispose|close|init|setup|teardown|beforeEach|afterEach|beforeAll|afterAll|render|mounted|created|connectedCallback|disconnectedCallback|attributeChangedCallback|default|main)$/i;
+const CODE_EXT_RE = /(?:\.d)?\.[cm]?[jt]sx?$/;
+const BUILD_DIR_RE = /^(?:dist|build|lib|out)\/(?:(?:esm?|cjs|types)\/)?/;
+/** Languages in which a file nobody imports is unused. A Go package or a Rust module is found by its place, and the compiler reports the rest. */
+const IMPORTED_BY_FILE_RE = /(?:^|\/)[^./][^/]*\.(?:[cm]?[jt]sx?|py|luau?)$/;
+/** An attribute or decorator above a declaration hands it to something else, such as a route or a test runner. */
+const DECORATED_RE = /^\s*(?:@\w|#\[)/;
+/** `import * as ns`, `import("…")` and `require("…")` hand over every export of a file. */
+const WHOLE_IMPORT_RE = /\bimport\s+(?:type\s+)?\*\s+as\b|\bimport\s*\(|=\s*require\s*\(/;
+const GO_MAIN_RE = /^package main\b/m;
 const HTTP_HANDLER_NAME_RE = /^(?:GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)$/;
 const TYPE_DECL_FILE_RE = /\.d\.(?:ts|mts|cts|luau)$/i;
 const DEFAULT_FOUNDATION_SEG_RE = /(?:^|\/)(?:util|utils|shared|common|types|constants|primitives)\//i;
@@ -29,17 +38,30 @@ export function isStrictExtractedEdge(e) {
 const dirOf = (p) => posix.dirname(normPath(p));
 const addSet = (map, k, v) => { let s = map.get(k); if (!s) map.set(k, (s = new Set())); s.add(v); };
 
-function collectPackageJsonEntrypoints(repoRoot) {
+/** The indexed files an entry of package.json stands for: itself, or for a built file like `dist/utils/*.js` its sources in `src`. */
+function sourcesOfEntry(dir, entry, codeFiles) {
+    if (codeFiles.has(posix.join(dir, entry))) return [posix.join(dir, entry)];
+    const source = globToRegExp(posix.join(dir, entry.replace(BUILD_DIR_RE, "src/").replace(CODE_EXT_RE, "").replace("*", "**")));
+    return [...codeFiles].filter((file) => source.test(file.replace(CODE_EXT_RE, "")));
+}
+
+/** The files that the packages of this repository offer to others. */
+function collectPackageEntrypoints(repoRoot, idx) {
     const entries = new Set();
-    if (!repoRoot) return entries;
-    const pkgPath = join(resolve(repoRoot), "package.json");
+    for (const dir of repoRoot ? idx.packageDirs : []) for (const file of entrypointsOfPackage(repoRoot, dir, idx.allCodeFiles)) entries.add(file);
+    return entries;
+}
+
+function entrypointsOfPackage(repoRoot, dir, codeFiles) {
+    const entries = new Set();
+    const pkgPath = join(resolve(repoRoot), dir, "package.json");
     if (!existsSync(pkgPath)) return entries;
     try {
         const pkg = JSON.parse(readFileSync(pkgPath, "utf8"));
         const addVal = (val) => {
             if (typeof val === "string") {
                 const cleaned = normPath(val);
-                if (cleaned && cleaned !== ".." && !cleaned.startsWith("../") && !cleaned.startsWith("..\\")) entries.add(cleaned);
+                if (cleaned && !cleaned.startsWith("..")) for (const file of sourcesOfEntry(dir, cleaned, codeFiles)) entries.add(file);
             } else if (val && typeof val === "object") {
                 for (const v of Object.values(val)) addVal(v);
             }
@@ -51,10 +73,11 @@ function collectPackageJsonEntrypoints(repoRoot) {
 
 function buildGraphIndices(graph) {
     const byId = new Map(), fileNodes = new Map(), symbolsByFile = new Map();
-    const prodFiles = new Set(), allCodeFiles = new Set();
+    const prodFiles = new Set(), allCodeFiles = new Set(), packageDirs = new Set(["."]);
     for (const n of graph?.nodes ?? []) {
         if (!n?.id) continue;
         byId.set(n.id, n);
+        if (posix.basename(n.path || "") === "package.json") packageDirs.add(posix.dirname(normPath(n.path)));
         if (n.kind === "file") {
             const p = normPath(n.path || n.id);
             fileNodes.set(p, n);
@@ -98,12 +121,12 @@ function buildGraphIndices(graph) {
             else if (e.source !== tgtNode.id) incomingSymbolIntra.set(tgtNode.id, (incomingSymbolIntra.get(tgtNode.id) || 0) + 1);
         }
     }
-    return { byId, fileNodes, symbolsByFile, prodFiles, allCodeFiles, fileAdjOut, fileImporters, fileReexportedBy, runtimeImportOut, runtimeImportIn, incomingSymbolCross, incomingSymbolIntra, artifactTargets, fileHasStaticEdge };
+    return { byId, packageDirs, fileNodes, symbolsByFile, prodFiles, allCodeFiles, fileAdjOut, fileImporters, fileReexportedBy, runtimeImportOut, runtimeImportIn, incomingSymbolCross, incomingSymbolIntra, artifactTargets, fileHasStaticEdge };
 }
 
 function collectEntrypoints(idx, repoRoot) {
     const entrypoints = new Set();
-    for (const p of collectPackageJsonEntrypoints(repoRoot)) if (idx.allCodeFiles.has(p)) entrypoints.add(p);
+    for (const p of collectPackageEntrypoints(repoRoot, idx)) entrypoints.add(p);
     const artifactDirPrefixes = [];
     for (const p of idx.artifactTargets) {
         if (idx.allCodeFiles.has(p)) entrypoints.add(p);
@@ -113,7 +136,7 @@ function collectEntrypoints(idx, repoRoot) {
         const zone = classifyZone(p);
         if (zone === "test" || zone === "script" || zone === "config" || zone === "vendor"
             || (artifactDirPrefixes.length > 0 && artifactDirPrefixes.some((pref) => p.startsWith(pref)))
-            || (p.split("/").length <= 2 && ENTRYPOINT_BASENAME_RE.test(posix.basename(p)))) {
+            || (p.split("/").length <= 2 && ENTRYPOINT_BASENAME_RE.test(posix.basename(p))) || p.endsWith("/__main__.py")) {
             entrypoints.add(p);
         }
     }
@@ -200,19 +223,20 @@ function isReferencedByAnyImporter(symName, importers, getIdentCounts) {
     return false;
 }
 
-function detectFileDeadSymbols(f, idx, publicApiFiles, getIdentCounts, findings) {
-    const isPublicApi = publicApiFiles.has(f);
+function detectFileDeadSymbols(f, idx, publicApiFiles, getIdentCounts, findings, fileText) {
+    const text = fileText(f);
+    // What a Go package exports is its public API, unless the package is a program or internal.
+    const isPublicApi = publicApiFiles.has(f) || (f.endsWith(".go") && !GO_MAIN_RE.test(text) && !/(?:^|\/)internal\//.test(f));
+    const lines = text.split("\n");
+    const isDecorated = (line) => DECORATED_RE.test(lines[line - 1] ?? "") || DECORATED_RE.test(lines[line - 2] ?? "");
     const importers = idx.fileImporters.get(f);
     const reexporters = idx.fileReexportedBy.get(f);
+    const stem = posix.basename(f).replace(/\.\w+$/, "");
+    const isTakenWhole = [...(importers ?? [])].some((file) => fileText(file).split("\n").some((line) => WHOLE_IMPORT_RE.test(line) && line.includes(stem)));
     const isPublicReexported = Boolean(reexporters && [...reexporters].some((rx) => publicApiFiles.has(rx)));
     const isImplicitExportLang = IMPLICIT_EXPORT_EXT_RE.test(f);
     const fileSyms = idx.symbolsByFile.get(f) ?? [];
-    const exportedContainerSpans = [];
-    for (const s of fileSyms) {
-        if (!s.exported || s.kind === "method" || s.kind === "function" || s.kind === "module") continue;
-        const sp = parseNodeSpan(s);
-        if (sp && sp.end > sp.start) exportedContainerSpans.push(sp);
-    }
+    const spans = fileSyms.map((s) => parseNodeSpan(s)).filter((s) => s && s.end > s.start);
 
     for (const sym of fileSyms) {
         if (!sym.name || sym.name.startsWith("_") || LIFECYCLE_OR_FRAMEWORK_NAME_RE.test(sym.name) || HTTP_HANDLER_NAME_RE.test(sym.name) || SKIP_DEAD_KINDS.has(sym.kind)) continue;
@@ -223,8 +247,10 @@ function detectFileDeadSymbols(f, idx, publicApiFiles, getIdentCounts, findings)
         const intraCallers = idx.incomingSymbolIntra.get(sym.id) ?? 0;
 
         if (sym.exported) {
-            if (isPublicApi || isPublicReexported || crossCallers > 0 || isReferencedByAnyImporter(sym.name, importers, getIdentCounts)) continue;
-            if (sym.kind === "method" && (sym.owner || exportedContainerSpans.some((cs) => span.start >= cs.start && span.end <= cs.end))) continue;
+            if (isPublicApi || isPublicReexported || isTakenWhole || crossCallers > 0 || isReferencedByAnyImporter(sym.name, importers, getIdentCounts)) continue;
+            // A member is used through what contains it.
+            if (sym.owner || spans.some((s) => s.start <= span.start && s.end >= span.end && s.end - s.start > span.end - span.start)) continue;
+            if (isDecorated(span.start)) continue;
             const ownCounts = getIdentCounts(f);
             const ownRefs = Math.max(ownCounts?.get(sym.name) || 0, bare ? (ownCounts?.get(bare) || 0) : 0);
             const overExported = intraCallers > 0 || ownRefs >= 2;
@@ -239,7 +265,7 @@ function detectFileDeadSymbols(f, idx, publicApiFiles, getIdentCounts, findings)
         } else if ((sym.kind === "function" || sym.kind === "class") && !sym.owner && crossCallers === 0 && intraCallers === 0) {
             const ownCounts = getIdentCounts(f);
             const ownRefs = Math.max(ownCounts?.get(sym.name) || 0, bare ? (ownCounts?.get(bare) || 0) : 0);
-            if (ownRefs >= 2) continue;
+            if (ownRefs >= 2 || isDecorated(span.start)) continue;
             findings.push({
                 rule: "dead_symbol", category: "dead_code", severity: "low",
                 file: f, line: span.start, endLine: span.end, symbol: sym.name,
@@ -255,7 +281,7 @@ function detectDeadCode(idx, repoRoot, fileFilter, fileContents = null) {
     const reachable = bfsReachable(collectEntrypoints(idx, repoRoot), idx.fileAdjOut);
     const deadModules = new Set();
     for (const f of idx.prodFiles) {
-        if (reachable.has(f)) continue;
+        if (reachable.has(f) || !IMPORTED_BY_FILE_RE.test(f)) continue;
         deadModules.add(f);
         if (fileFilter && !fileFilter(f)) continue;
         const span = parseNodeSpan(idx.fileNodes.get(f)) ?? { start: 1, end: 1 };
@@ -266,10 +292,11 @@ function detectDeadCode(idx, repoRoot, fileFilter, fileContents = null) {
         });
     }
 
-    const publicApiFiles = new Set(collectPackageJsonEntrypoints(repoRoot));
+    const publicApiFiles = collectPackageEntrypoints(repoRoot, idx);
     for (const p of idx.prodFiles) {
         if ((p.split("/").length <= 2 || /^sidecars?\//i.test(p)) && /^(?:index|main|lib|mod)\.[a-z0-9]+$/i.test(posix.basename(p))) publicApiFiles.add(p);
     }
+    const fileText = (file) => String(fileContents?.get(file) ?? "");
     const identCache = new Map();
     const getIdentCounts = (relPath) => {
         if (!fileContents?.has(relPath)) return null;
@@ -278,7 +305,10 @@ function detectDeadCode(idx, repoRoot, fileFilter, fileContents = null) {
         return map;
     };
     for (const f of idx.prodFiles) {
-        if (!deadModules.has(f) && (!fileFilter || fileFilter(f))) detectFileDeadSymbols(f, idx, publicApiFiles, getIdentCounts, findings);
+        // The Rust compiler reports unused code itself, and it sees the traits, macros and features that we do not.
+        // A shell script is sourced through a path that is often only known when it runs.
+        if (deadModules.has(f) || /\.(?:rs|sh|bash|zsh)$/.test(f) || (fileFilter && !fileFilter(f))) continue;
+        detectFileDeadSymbols(f, idx, publicApiFiles, getIdentCounts, findings, fileText);
     }
     return findings;
 }
@@ -358,7 +388,8 @@ function computeEdgeDensity(comp, adjOut) {
 
 function detectDepCycles(idx, fileFilter) {
     const findings = [];
-    const prodList = [...idx.prodFiles].sort();
+    // Rust modules of one crate are compiled together and refer to each other freely.
+    const prodList = [...idx.prodFiles].filter((file) => !file.endsWith(".rs")).sort();
     if (prodList.length < 2) return findings;
     const totalDirs = Math.max(1, new Set(prodList.map(dirOf)).size);
     const coveredDirCycles = new Set();

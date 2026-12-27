@@ -701,6 +701,8 @@ function isFloatingCallHandledOrExpr(codeLines, closing) {
 
 function detectFloatingPromiseOnLine(relPath, codeLines, i, ctx) {
     const line = codeLines[i];
+    // A failure in a script's own last call ends the program with an error, as it should.
+    if (/^\w/.test(line) && detectLang(relPath) !== "py") return null;
     const callM = FLOATING_CALL_RE.exec(line.trim());
     if (!callM || !isVerifiedAsyncCallTarget(callM[1], callM[2], callM[3], ctx)) return null;
     const openCol = (line.length - line.trimStart().length) + callM[0].length - 1;

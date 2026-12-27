@@ -20,7 +20,7 @@ import { readSourceFileCached } from "../util/read-cache.js";
 import { fileReader } from "../util/spans.js";
 import { checkLuauRobloxFile, isRobloxAdapterActive } from "./adapters/luau-roblox.js";
 import {
-    barePackageName, checkFileAstSlop, checkGraphFileAbstractions, checkSyntaxErrors,
+    barePackageName, checkFileAstSlop, checkSyntaxErrors,
     collectDeclaredNpmDeps, extractJsTsImportSpecifiers, isCliOutputPath, isSidecarPath,
     isVirtualOrHostDep, parseAstSync,
 } from "./ast-slop.js";
@@ -481,23 +481,20 @@ export async function runHealthScan(repoRoot, opts = {}) {
         }
     }
 
-    // Graph-dependent file abstractions and live package.json phantom_dep checks run strictly post-hydration so cross-file/manifest changes never return stale AST/CAS entries.
-    for (const [relPath, content] of fileContents) {
-        if (classifyZone(relPath) === "production" && typeof content === "string") {
-            checkGraphFileAbstractions(relPath, content.split(/\r?\n/), graph, state.rawFindings);
-        }
-    }
+    // Declared packages are read now and never cached, so a change to a manifest counts at once.
     for (const [relPath, im] of state.precomputedImports) {
         const declaredDeps = collectDeclaredNpmDeps(absRoot, relPath);
         if (declaredDeps) state.rawFindings.push(...collectLivePhantomDepsForFile(relPath, im, declaredDeps));
     }
 
     const store = openSqliteStore(contextDir, { create: false, readOnly: true });
-    state.rawFindings.push(...detectAstClones({ store, read: fileReader(absRoot), precomputedSubblocks: state.precomputedSubblocks, gitHistory, fileFilter }));
+    state.rawFindings.push(...detectAstClones({ store, read: fileReader(absRoot), precomputedSubblocks: state.precomputedSubblocks, fileFilter }));
     state.rawFindings.push(...runIntegrityChecks(absRoot, graph, { fileContents, precomputedImports: state.precomputedImports, skipHollowTests: true, skipPhantomDeps: true, fileFilter }));
     state.rawFindings.push(...runGraphHealthDetectors(absRoot, graph, fileContents, { fileFilter, diffMode: false, noCache: Boolean(opts.noCache) }));
 
-    const allFindings = applyWaivers(dedupeAndSortFindings(state.rawFindings), { repoRoot: absRoot, fileContents });
+    await warmGrammars(state.rawFindings.filter((f) => f.rule === "syntax_error").map((f) => f.file));
+    const rawFindings = opts.noGit ? state.rawFindings : dropSyntaxErrorsOfLastCommit(absRoot, state.rawFindings, fileContents);
+    const allFindings = applyWaivers(dedupeAndSortFindings(rawFindings), { repoRoot: absRoot, fileContents });
     const score = computeHealthScore(allFindings, { prodFileCount: Math.max(1, gm.prodFileCount || codePaths.length) });
     const findings = catFilter ? allFindings.filter(catFilter) : allFindings;
     const failCheck = evaluateFailThreshold(findings, opts.failOn);
@@ -525,6 +522,21 @@ export async function runHealthScan(repoRoot, opts = {}) {
         score, findings, review: getLatestHealthReview(contextDir), failCheck,
         ...(previousScore ? { previousScore } : {}),
     };
+}
+
+/** Text that the last commit has too and that our grammar cannot read is a limit of the grammar, not a mistake in the file. */
+function dropSyntaxErrorsOfLastCommit(absRoot, findings, fileContents) {
+    const isSyntax = (f) => f.rule === "syntax_error";
+    const files = [...new Set(findings.filter(isSyntax).map((f) => f.file))];
+    if (files.length === 0) return findings;
+    const committed = readPreImageFilesBatch(absRoot, "HEAD", files);
+    const knownLines = new Map();
+    for (const [file, text] of committed) {
+        const root = parseAstSync(file, text)?.root, found = [], lines = text.split("\n");
+        try { checkSyntaxErrors(file, root, null, found); } finally { root?._tree?.delete?.(); }
+        knownLines.set(file, new Set(found.map((f) => lines[f.line - 1])));
+    }
+    return findings.filter((f) => !isSyntax(f) || !knownLines.get(f.file)?.has(fileContents.get(f.file)?.split("\n")[f.line - 1]));
 }
 
 function checkChangedArtifactLinks(absRoot, graph, changedSet, rawFindings) {
@@ -645,19 +657,6 @@ function analyzeSingleCheckFile(absRoot, item, { robloxActive }) {
     return { f, im, sb, sbTyped };
 }
 
-function appendGraphCheckAbstractions(items, graph, byRel) {
-    if (!graph) return;
-    for (const item of items) {
-        if (item.z !== "production" || typeof item.content !== "string") continue;
-        const graphFindings = [];
-        checkGraphFileAbstractions(item.relPath, item.content.split(/\r?\n/), graph, graphFindings);
-        if (graphFindings.length > 0) {
-            const base = byRel.get(item.relPath) ?? [];
-            byRel.set(item.relPath, [...base, ...graphFindings]);
-        }
-    }
-}
-
 function appendLivePhantomDepsCheck(absRoot, items, importsByRel, byRel) {
     for (const item of items) {
         const im = importsByRel.get(item.relPath);
@@ -694,7 +693,6 @@ async function analyzeCheckFileSet(absRoot, items, { graph, robloxActive, noCach
         }
     }
     appendLivePhantomDepsCheck(absRoot, items, importsByRel, byRel);
-    appendGraphCheckAbstractions(items, graph, byRel);
     return byRel;
 }
 

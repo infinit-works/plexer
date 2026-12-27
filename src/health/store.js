@@ -14,7 +14,7 @@ import { resolveSafeRepoFile } from "../util/spans.js";
 
 const REVIEW_META_KEY = "health_review_v2_json";
 const HEALTH_AST_CACHE_META_KEY = "health_ast_cache_v1_json";
-export const HEALTH_AST_CACHE_VERSION = "health-cache-v10";
+export const HEALTH_AST_CACHE_VERSION = "health-cache-v12";
 const HEALTH_FILE_CACHE_VERSION = 1;
 const HEALTH_FILE_CACHE_DDL = "CREATE TABLE IF NOT EXISTS health_file_cache (path TEXT PRIMARY KEY, hash TEXT NOT NULL, version INTEGER NOT NULL, payload TEXT NOT NULL)";
 const ensuredHealthFileCacheDbs = new WeakSet();
@@ -25,12 +25,12 @@ export const VALID_SEVERITIES = new Set(["critical", "high", "medium", "low", "i
 const VALID_DIMENSIONS = new Set(["architecture", "dead_code", "duplication", "slop_correctness", "integrity_tests"]);
 const RULES_BY_DIMENSION = {
     architecture: ["dep_cycle", "layer_violation", "sdp_violation", "low_cohesion", "hidden_coupling"],
-    dead_code: ["dead_module", "dead_export", "over_exported", "dead_symbol", "unused_import", "unused_local", "stale_deprecation", "reexport_barrel"],
-    duplication: ["ast_clone", "subblock_clone", "helper_reinvention", "clone_drift"],
+    dead_code: ["dead_module", "dead_export", "over_exported", "dead_symbol", "unused_import", "unused_local", "reexport_barrel"],
+    duplication: ["ast_clone", "subblock_clone", "helper_reinvention"],
     slop_correctness: [
         "syntax_error", "empty_catch", "log_and_swallow", "fallback_masking", "unreachable_code",
-        "identical_branches", "tautological_guard", "passthrough_wrapper", "speculative_interface",
-        "cognitive_complexity", "deep_nesting", "over_fragmentation", "param_bloat", "comment_bloat",
+        "identical_branches", "tautological_guard", "passthrough_wrapper",
+        "cognitive_complexity", "deep_nesting", "over_fragmentation", "param_bloat",
         "restating_comment", "ai_slop_comment", "placeholder_stub", "debug_log", "commented_code",
         "luau_deprecated_wait", "luau_instance_new_parent", "luau_untracked_connect", "luau_pcall_swallow",
         "floating_promise", "unsafe_sink", "hardcoded_secret",
@@ -46,7 +46,7 @@ export const RULE_CATEGORY_MAP = Object.freeze(
 );
 
 const SCRIPT_PATH_RE = /(?:^|\/)(?:scripts|bin|tools|hack|bench|migrations)\/[^/]+$|^[^/]+\.sh$/i;
-const BENCH_SUBDIR_RE = /(?:^|\/)(?:bench|migrations)\//i;
+const BENCH_SUBDIR_RE = /(?:^|\/)(?:bench|benchmarks|_?examples|migrations)\//i;
 const ARCHIVE_OR_FIXTURE_RE = /(?:^|\/)(?:archive|archives|fixtures|__fixtures__|testdata|__snapshots__)\//i;
 const CONFIG_FILE_RE = /(?:^|\/)(?:package\.json|tsconfig(?:\.[^/]+)?\.json|jsconfig\.json|vite\.config\.[^/]+|vitest\.config\.[^/]+|jest\.config\.[^/]+|webpack\.config\.[^/]+|rollup\.config\.[^/]+|eslint\.config\.[^/]+|\.eslintrc(?:\.[^/]+)?|prettier\.config\.[^/]+|babel\.config\.[^/]+|postcss\.config\.[^/]+|tailwind\.config\.[^/]+|next\.config\.[^/]+|nuxt\.config\.[^/]+|svelte\.config\.[^/]+|astro\.config\.[^/]+|playwright\.config\.[^/]+|Cargo\.toml|pyproject\.toml|go\.mod|wally\.toml|flake\.nix|Makefile|Dockerfile|plexer\.json|\.plexer\.json)$/i;
 const INLINE_WAIVER_RE = /(?:\/\/|#|\/\*|--)\s*plexer-ignore(?:\[([^\]]+)\])?\s*:\s*([^*\n]+?)(?:\*\/\s*)?$/i;
