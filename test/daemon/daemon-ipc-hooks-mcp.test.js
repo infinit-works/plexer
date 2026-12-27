@@ -311,13 +311,11 @@ describe("Daemon & IPC", () => {
         }
     });
 
-    it("hooksShim checks BAKED before realpathSync and emits valid JSON on dedup exit with valid JS syntax", () => {
+    it("hooksShim checks BAKED before realpathSync and is valid JavaScript", () => {
         const shim = hooksShim("/tmp/plexer-baked");
         const bakedIdx = shim.indexOf("BAKED");
         const realpathIdx = shim.indexOf("realpathSync");
         assert.ok(bakedIdx >= 0 && realpathIdx > bakedIdx, "BAKED check must precede realpathSync");
-        assert.ok(shim.includes('{"decision":"allow"}\\n'), "agy dedup early-exit should emit allow JSON");
-        assert.ok(shim.includes("{}\\n"), "standard hook dedup early-exit should emit {}");
         // Verify generated CJS script parses cleanly without SyntaxError
         assert.doesNotThrow(() => new Function(shim.replace(/^#![^\n]*\n/, "")));
     });

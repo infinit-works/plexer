@@ -8,6 +8,7 @@
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
+const rules = require("../src/hooks/client-rules.cjs");
 
 let childProcMod = null;
 let ipcMod = null;
@@ -16,69 +17,13 @@ const getIpc = () => (ipcMod ??= require("../src/util/ipc.cjs"));
 const IS_BUN = Boolean(process.versions?.bun && typeof Bun !== "undefined" && typeof Bun.connect === "function");
 const resolveNodeRuntime = () => (IS_BUN ? process.env.PLEXER_NODE_BIN || "node" : process.execPath);
 const MAX_RPC_RESPONSE_BYTES = 16 * 1024 * 1024;
-const TURN0_EVENTS = new Set([
-    "prompt",
-    "codex-prompt",
-    "agy-pre-invocation",
-    "user-prompt-submit",
-    "gemini-before-agent",
-    "cursor-before-submit",
-]);
-const POST_BYPASS_EVENTS = new Set([
-    "agy-post-tool",
-    "post-tool-use",
-    "post-tool",
-    "codex-post-tool",
-    "codex-post-edit",
-    "gemini-after-tool",
-]);
-const PRE_BYPASS_EVENTS = new Set([
-    "agy-pre-tool",
-    "pre-tool-use",
-    "claude-pre-tool",
-    "codex-pre-tool",
-    "gemini-before-tool",
-]);
-const SHELL_TOOL_RE =
-    /^(?:run_command|Bash|run_shell_command|shell|exec_command|shell_command|execute_command|local_shell)$/i;
-const POST_WATCH_TOOL_RE =
-    /^(?:read_file|view_file|Read|read|edit_file|write_file|replace_file_content|multi_replace_file_content|write_to_file|sed_file|delete_file|Edit|Write|MultiEdit|NotebookEdit|apply_patch|replace|str_replace_editor|plexer_edit|run_command|Bash|run_shell_command|shell|exec_command|shell_command|execute_command|local_shell|enter_plan_mode|EnterPlanMode|exit_plan_mode|ExitPlanMode)$/i;
-const PRE_WATCH_TOOL_RE =
-    /^(?:read_file|view_file|Read|read|run_command|Bash|run_shell_command|shell|exec_command|shell_command|execute_command|local_shell|grep_search|Grep|find_by_name|Glob)$/i;
-const POST_SHELL_WATCH_RE =
-    /\bgit\s+(?:checkout|switch|pull|restore|reset|apply|am|cherry-pick|revert|merge|rebase|stash\s+(?:pop|apply))\b|(?:^|[\s;/\\"'`])(?:sed|perl)\s+(?:-[A-Za-z]*i|--in-place)\b|(?:^|[\s;/\\"'`])(?:cat|head|tail|nl|gawk|mawk|awk)\b|(?:^|[\s;/\\"'`])sed\s+(?:-[A-Za-z]*n|--quiet|--silent)\b|(?:^|[\s;/\\"'`])(?:e?grep|fgrep|rg)\b|\bgit\s+(?:-C\s+\S+\s+)?grep\b|\b(?:python3?|node)\s+-[ce]\b|\b(?:tee|mv|rm|cp)\s+|>{1,2}|\b(?:plexer\s+(?:exec|read|view)|node\s+--test|npm\s+(?:run\s+)?(?:test|build|lint|typecheck|check|install|ci)|pnpm\s+(?:test|build|lint|install)|yarn\s+(?:test|build|lint)|bun\s+test|pytest|python3?\s+-m\s+(?:pytest|unittest)|vitest|jest|mocha|ava|go\s+(?:test|build|vet)|cargo\s+(?:test|check|clippy|build)|tsc|eslint|biome|ruff|mypy|pyright|flake8|pylint|selene|stylua|luau-lsp|lune|make|cmake|mvn|gradle|dotnet)\b/i;
-const PRE_SHELL_WATCH_RE =
-    /(?:^|[\s;/\\"'`])(?:plexer|cat|head|tail|sed|nl|e?grep|fgrep|rg|find|fd|tree|node|npm|pnpm|yarn|bun|npx|pytest|python3?|vitest|jest|go|cargo|tsc|eslint|biome|ruff|mypy|pyright|selene|stylua|luau-lsp|luau|lune|flake8|gh|perl|ruby|tee|awk|gawk|mawk|set|make|cmake|mvn|gradle|dotnet|uv|poetry|docker|kubectl|terraform)\b|\bgit\s+(?:-C\s+\S+\s+)?(?:grep|diff|log|show|blame)\b|>{1,2}|\n/i;
-const MIDDLEWARE_ENV_KEYS = [
-    "PLEXER_NO_EXEC_COMPRESS",
-    "PLEXER_EXEC_COMPRESS",
-    "PLEXER_EXEC_MAX_BYTES",
-    "PLEXER_NO_EXEC_CACHE",
-    "PLEXER_EXEC_CACHE",
-    "PLEXER_EXEC_CACHE_TTL_MS",
-    "PLEXER_NO_SYNTAX_GUARD",
-    "PLEXER_SYNTAX_GUARD",
-    "PLEXER_NO_TERSE",
-    "PLEXER_TERSE",
-    "PLEXER_QUALITY_PROFILE",
-    "PLEXER_EXTRA_POST_SHELL_WATCH",
-    "PLEXER_EXTRA_TEST_RUNNERS",
-    "PLEXER_DEBUG",
-];
-
+/** The usual path, without loading `ipc.cjs`, which costs Bun time. */
 function resolveSocketPathFast(env = process.env) {
-    if (env.PLEXER_DAEMON_SOCK?.trim()) return env.PLEXER_DAEMON_SOCK.trim();
-    if (process.platform === "win32") return getIpc().resolveSocketPath(env);
-    const xdg = env.XDG_RUNTIME_DIR;
-    if (xdg && fs.existsSync(xdg)) {
-        try {
-            fs.accessSync(xdg, fs.constants.W_OK);
-            return path.join(xdg, "plexer-daemon.sock");
-        } catch {
-            /* fall through */
-        }
-    }
-    return env.HOME ? path.join(env.HOME, ".cache", "plexer", "daemon.sock") : getIpc().resolveSocketPath(env);
+    const given = env.PLEXER_DAEMON_SOCK?.trim();
+    if (given) return given;
+    const usual = process.platform !== "win32" && !env.XDG_RUNTIME_DIR && env.HOME;
+    const file = usual && path.join(usual, ".cache", "plexer", "daemon.sock");
+    return file && Buffer.byteLength(file) <= 100 ? file : getIpc().resolveSocketPath(env);
 }
 
 function sendRpcFastBun(sockPath, reqObj, opts = {}) {
@@ -172,8 +117,6 @@ function sendRpcFastBun(sockPath, reqObj, opts = {}) {
 }
 
 const SANDBOX_SOCKET_ERRS = new Set(["EPERM", "EACCES", "EROFS", "ENOTSUP"]);
-const defaultFallbackOut = (e) =>
-    e === "agy-pre-tool" || e === "agy-stop" || e === "agy-post-cascade-response" ? '{"decision":"allow"}\n' : "{}\n";
 const isConnectMiss = (err) =>
     Boolean(
         err &&
@@ -273,120 +216,6 @@ function withDaemonToken(sockPath, reqObj, env = process.env) {
     return token ? { ...reqObj, token } : reqObj;
 }
 
-function readExtraWatchEntriesFromFile(filePath) {
-    try {
-        if (!filePath || !fs.existsSync(filePath)) return [];
-        const parsed = JSON.parse(fs.readFileSync(filePath, "utf8"));
-        const out = [];
-        for (const key of ["extraPostShellWatch", "extraTestRunners", "testRunners"]) {
-            if (!Array.isArray(parsed?.[key])) continue;
-            for (const entry of parsed[key]) {
-                const s =
-                    typeof entry === "string"
-                        ? entry.trim()
-                        : entry && typeof entry === "object"
-                          ? String(entry.pattern ?? entry.match ?? entry.cmd ?? "").trim()
-                          : "";
-                if (s && s.length <= 160) out.push(s);
-            }
-        }
-        return out;
-    } catch {
-        return [];
-    }
-}
-
-function loadExtraPostShellWatchEntries(parsedInput, env = process.env) {
-    const out = [];
-    for (const envKey of ["PLEXER_EXTRA_POST_SHELL_WATCH", "PLEXER_EXTRA_TEST_RUNNERS"]) {
-        const raw = env[envKey]?.trim();
-        if (!raw) continue;
-        if (raw.startsWith("[")) {
-            try {
-                const arr = JSON.parse(raw);
-                if (Array.isArray(arr)) for (const x of arr) if (typeof x === "string" && x.trim()) out.push(x.trim());
-            } catch {
-                /* ignore */
-            }
-        } else {
-            for (const part of raw.split(",")) if (part.trim()) out.push(part.trim());
-        }
-    }
-    const cfgPath = env.XDG_CONFIG_HOME?.trim()
-        ? path.join(env.XDG_CONFIG_HOME.trim(), "plexer", "config.json")
-        : process.platform === "win32" && env.APPDATA?.trim()
-          ? path.join(env.APPDATA.trim(), "plexer", "config.json")
-          : path.join(env.HOME || os.homedir(), ".config", "plexer", "config.json");
-    out.push(...readExtraWatchEntriesFromFile(cfgPath));
-    const repoHint =
-        parsedInput?.cwd ||
-        parsedInput?.projectDir ||
-        parsedInput?.workspacePaths?.[0] ||
-        env.CODEX_PROJECT_DIR ||
-        env.GEMINI_PROJECT_DIR ||
-        env.CLAUDE_PROJECT_DIR ||
-        env.CURSOR_PROJECT_DIR ||
-        env.ANTIGRAVITY_PROJECT_DIR ||
-        "";
-    if (repoHint) {
-        const ctxDir = env.PLEXER_DIR?.trim() || "plexer";
-        const base = path.isAbsolute(ctxDir) ? ctxDir : path.join(repoHint, ctxDir);
-        out.push(...readExtraWatchEntriesFromFile(path.join(base, ".cache", "middleware.json")));
-    }
-    return out;
-}
-
-function matchesExtraShellWatch(cmd, parsedInput, env = process.env) {
-    const extras = loadExtraPostShellWatchEntries(parsedInput, env);
-    if (!extras.length) return false;
-    const lowerCmd = cmd.toLowerCase();
-    return extras.some((entry) => {
-        const pat = entry.toLowerCase();
-        const idx = lowerCmd.indexOf(pat);
-        if (idx < 0) return false;
-        const prev = idx === 0 ? " " : lowerCmd[idx - 1];
-        const next = idx + pat.length >= lowerCmd.length ? " " : lowerCmd[idx + pat.length];
-        return /[\s;/\\"'`]/.test(prev) && /[\s;/\\"'`|&<>]/.test(next);
-    });
-}
-
-function buildHookRequest({ event, parsedInput, version, pkgRoot, env = process.env }) {
-    const middlewareEnv = {};
-    let mwCount = 0;
-    for (const k of MIDDLEWARE_ENV_KEYS) {
-        if (env[k] !== undefined && env[k] !== "") {
-            middlewareEnv[k] = env[k];
-            mwCount++;
-        }
-    }
-    return {
-        id: 1,
-        type: "hook",
-        close: true,
-        event,
-        version,
-        input: parsedInput,
-        envFlags: {
-            disableHooks: env.PLEXER_DISABLE_HOOKS === "1" || env.PLEXER_DISABLED === "1" ? true : undefined,
-            antigravityWorkspacePaths: env.ANTIGRAVITY_WORKSPACE_PATHS || undefined,
-            middlewareEnv: mwCount > 0 ? middlewareEnv : undefined,
-            pluginRoot: env.PLUGIN_ROOT || pkgRoot,
-            callerCwd: process.cwd(),
-            claudeProjectDir: env.CLAUDE_PROJECT_DIR || undefined,
-            codexProjectDir: env.CODEX_PROJECT_DIR || undefined,
-            geminiProjectDir: env.GEMINI_PROJECT_DIR || undefined,
-            antigravityProjectDir: env.ANTIGRAVITY_PROJECT_DIR || undefined,
-            cursorProjectDir: env.CURSOR_PROJECT_DIR || undefined,
-            plexerSessionId: env.PLEXER_SESSION_ID || undefined,
-            antigravityConversationId: env.ANTIGRAVITY_CONVERSATION_ID || undefined,
-            claudeSessionId: env.CLAUDE_CODE_SESSION_ID || env.CLAUDE_SESSION_ID || undefined,
-            codexThreadId: env.CODEX_THREAD_ID || undefined,
-            codexSessionId: env.CODEX_SESSION_ID || undefined,
-            cursorTraceId: env.CURSOR_TRACE_ID || undefined,
-        },
-    };
-}
-
 async function tryExistingDaemon(ctx) {
     const { sockPath, req, version, connectTimeoutMs, rpcTimeoutMs, fallbackOut } = ctx;
     try {
@@ -448,87 +277,10 @@ async function spawnAndRetryDaemon(ctx) {
     return false;
 }
 
-function normalizeShellCommand(args) {
-    const raw = args?.CommandLine ?? args?.command ?? args?.cmd ?? "";
-    if (typeof raw === "string") return raw;
-    if (Array.isArray(raw)) {
-        if (raw.length === 3 && typeof raw[1] === "string" && /^-[a-z]*c$/i.test(raw[1])) return String(raw[2] ?? "");
-        return raw.map(String).join(" ");
-    }
-    return "";
-}
-
-function canFastBypassTool(event, parsedInput) {
-    const isPost = POST_BYPASS_EVENTS.has(event),
-        isPre = PRE_BYPASS_EVENTS.has(event);
-    if (!isPost && !isPre) return false;
-    const toolName = String(
-        parsedInput?.toolCall?.name ?? parsedInput?.tool_name ?? parsedInput?.toolName ?? "",
-    ).trim();
-    if (isPre && !toolName) return false;
-    if (toolName && !(isPost ? POST_WATCH_TOOL_RE : PRE_WATCH_TOOL_RE).test(toolName)) return true;
-    if (!SHELL_TOOL_RE.test(toolName)) return false;
-    const args = parsedInput?.toolCall?.args ?? parsedInput?.tool_input ?? parsedInput?.args ?? {};
-    const cmd = normalizeShellCommand(args);
-    if (isPost) {
-        if (
-            /(?:^|[\s;/\\"'`])plexer(?:\.js)?\s+(?:read|view|exec)\b/.test(cmd) ||
-            (event === "agy-post-tool" && /(?:^|[\s;/\\"'`])plexer\s/.test(cmd))
-        )
-            return false;
-        return !POST_SHELL_WATCH_RE.test(cmd) && !matchesExtraShellWatch(cmd, parsedInput);
-    }
-    if (/(?:^|[\s;/\\"'`])plexer\b/.test(cmd)) return false;
-    if (args?.IsDaemon) return true;
-    return !PRE_SHELL_WATCH_RE.test(cmd) && !matchesExtraShellWatch(cmd, parsedInput);
-}
-
-function isPlexerAgentsHookCommand(cmd) {
-    return (
-        typeof cmd === "string" &&
-        /(?:plexer-hook-client\.cjs|plexer-hook-run\.sh|plexer-hooks\.cjs|\bplexer\s+_hook\b)/.test(cmd)
-    );
-}
-
-function hasPlexerHookCommand(node, depth = 0) {
-    if (depth > 5 || !node) return false;
-    if (typeof node === "string") return isPlexerAgentsHookCommand(node);
-    if (Array.isArray(node)) return node.some((item) => hasPlexerHookCommand(item, depth + 1));
-    if (typeof node === "object") {
-        if (isPlexerAgentsHookCommand(node.command)) return true;
-        return Object.values(node).some((v) => hasPlexerHookCommand(v, depth + 1));
-    }
-    return false;
-}
-
-function hasRepoAgentsHooksJson(startDir) {
-    if (!startDir) return false;
-    const homeResolved = path.resolve(os.homedir());
-    for (let i = 0, cur = path.resolve(startDir); i < 25 && cur && cur !== homeResolved; i++) {
-        const cfg = path.join(cur, ".agents", "hooks.json");
-        try {
-            if (fs.existsSync(cfg)) {
-                const parsed = JSON.parse(fs.readFileSync(cfg, "utf8"));
-                if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
-                    if (Object.hasOwn(parsed, "plexer") && hasPlexerHookCommand(parsed.plexer)) return true;
-                    const hooks = parsed.hooks && typeof parsed.hooks === "object" ? parsed.hooks : null;
-                    if (hooks && hasPlexerHookCommand(hooks)) return true;
-                }
-            }
-        } catch (err) {
-            if (!(err instanceof SyntaxError) && (!err || typeof err !== "object" || !("code" in err))) throw err;
-        }
-        const parent = path.dirname(cur);
-        if (parent === cur) break;
-        cur = parent;
-    }
-    return false;
-}
-
-async function main() {
+async function main({ script = __filename } = {}) {
     const startedAt = Date.now();
     const event = process.argv[2] || "agy-pre-invocation";
-    const fallbackOut = defaultFallbackOut(event);
+    const fallbackOut = rules.neutralAnswer(event);
     if (process.env.PLEXER_DISABLE_HOOKS === "1" || process.env.PLEXER_DISABLED === "1") {
         writeAll(fallbackOut);
         return;
@@ -540,18 +292,11 @@ async function main() {
     } catch {
         /* default {} */
     }
-    const pluginNeedle = `${path.sep}.gemini${path.sep}config${path.sep}plugins${path.sep}`;
-    if (event.startsWith("agy-") && process.env.PLEXER_TEST_STDIN === undefined && __dirname.includes(pluginNeedle)) {
-        if (
-            hasRepoAgentsHooksJson(
-                process.env.ANTIGRAVITY_PROJECT_DIR || parsedInput?.workspacePaths?.[0] || process.cwd(),
-            )
-        ) {
-            writeAll(fallbackOut);
-            return;
-        }
-    }
-    if (canFastBypassTool(event, parsedInput)) {
+    const forTest = process.env.PLEXER_TEST_STDIN !== undefined;
+    if (
+        (!forTest && rules.isDuplicateSetup({ event, script, input: parsedInput })) ||
+        rules.isUnwatchedTool(event, parsedInput)
+    ) {
         writeAll(fallbackOut);
         return;
     }
@@ -559,9 +304,9 @@ async function main() {
     const connectTimeoutMs = Math.max(10, Number(process.env.PLEXER_HOOK_CONNECT_TIMEOUT_MS) || 120);
     const rpcTimeoutMs = Math.max(
         50,
-        Number(process.env.PLEXER_HOOK_RPC_TIMEOUT_MS) || (TURN0_EVENTS.has(event) ? 12000 : 7500),
+        Number(process.env.PLEXER_HOOK_RPC_TIMEOUT_MS) || (rules.PROMPT_EVENTS.has(event) ? 12000 : 7500),
     );
-    const totalBudgetMs = Math.max(rpcTimeoutMs + 500, TURN0_EVENTS.has(event) ? 14000 : 8500);
+    const totalBudgetMs = Math.max(rpcTimeoutMs + 500, rules.PROMPT_EVENTS.has(event) ? 14000 : 8500);
     if (process.env.PLEXER_NO_DAEMON === "1") {
         runDirectFallback({ event, rawStdin, pkgRoot, fallbackOut, timeoutMs: totalBudgetMs });
         return;
@@ -575,7 +320,7 @@ async function main() {
         pkgRoot,
         version,
         sockPath: resolveSocketPathFast(),
-        req: buildHookRequest({ event, parsedInput, version, pkgRoot }),
+        req: rules.buildHookRequest({ event, parsedInput, version, pkgRoot }),
         connectTimeoutMs,
         rpcTimeoutMs,
         totalBudgetMs,
@@ -602,15 +347,13 @@ if (require.main === module) {
     main().then(
         () => process.exit(0),
         () => {
-            writeAll(defaultFallbackOut(process.argv[2] || "agy-pre-invocation"));
+            writeAll(rules.neutralAnswer(process.argv[2] || "agy-pre-invocation"));
             process.exit(0);
         },
     );
 }
 
 module.exports = {
-    TURN0_EVENTS,
-    buildHookRequest,
     computeCodeStamp: (...a) => getIpc().computeCodeStamp(...a),
     main,
     readDaemonTokenFast,

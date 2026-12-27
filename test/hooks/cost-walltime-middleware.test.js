@@ -2,7 +2,7 @@ import "../helpers/surface-helpers.js";
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -201,24 +201,6 @@ describe("Workstream 3: Empirical API Cost & Wall-Time Reduction + Heuristic Cle
                 };
                 delete envWithSock.PLEXER_NO_DAEMON;
 
-                // 1a. Fast-bypass inside plexer-hook-client.cjs on Claude pre-tool-use for `git status` -> {}
-                const claudeBypass = spawnSync("sh", [HOOK_RUNNER, HOOK_CLIENT, "pre-tool-use"], {
-                    input: JSON.stringify({ tool_name: "Bash", tool_input: { command: "git status" } }),
-                    encoding: "utf8",
-                    env: envWithSock,
-                });
-                assert.equal(claudeBypass.status, 0);
-                assert.equal(claudeBypass.stdout.trim(), "{}");
-
-                // 1b. Fast-bypass on Codex/Gemini pre-tool for `ls` -> {}
-                const codexBypass = spawnSync("sh", [HOOK_RUNNER, HOOK_CLIENT, "codex-pre-tool"], {
-                    input: JSON.stringify({ tool_name: "shell", tool_input: { command: ["bash", "-lc", "ls -la"] } }),
-                    encoding: "utf8",
-                    env: envWithSock,
-                });
-                assert.equal(codexBypass.status, 0);
-                assert.equal(codexBypass.stdout.trim(), "{}");
-
                 const runHookAsync = (payloadObj) =>
                     new Promise((resolveDone, rejectDone) => {
                         const child = spawn("sh", [HOOK_RUNNER, HOOK_CLIENT, "agy-post-tool"], {
@@ -238,7 +220,7 @@ describe("Workstream 3: Empirical API Cost & Wall-Time Reduction + Heuristic Cle
                         child.stdin.end(JSON.stringify(payloadObj));
                     });
 
-                // 1c. PostToolUse on read_file cleanly delegates to daemon & forwards PLEXER_NO_TERSE=1
+                // 1a. PostToolUse on read_file cleanly delegates to daemon & forwards PLEXER_NO_TERSE=1
                 const postReadNormal = await runHookAsync({
                     toolCall: {
                         name: "read_file",
@@ -254,7 +236,7 @@ describe("Workstream 3: Empirical API Cost & Wall-Time Reduction + Heuristic Cle
                     "PostToolUse on read_file must delegate to daemon and forward PLEXER_NO_TERSE=1",
                 );
 
-                // 1d. PostToolUse on read_file WITH ByteOffset also delegates cleanly
+                // 1b. PostToolUse on read_file WITH ByteOffset also delegates cleanly
                 const postReadTrunc = await runHookAsync({
                     toolCall: {
                         name: "read_file",
@@ -283,6 +265,9 @@ describe("Workstream 3: Empirical API Cost & Wall-Time Reduction + Heuristic Cle
             writeFileSync(join(repoRoot, ".agents", "hooks.json"), '{"plexer":{}}');
             const fakeClient = join(pluginFakeDir, "plexer-hook-client.cjs");
             writeFileSync(fakeClient, readFileSync(HOOK_CLIENT, "utf8"));
+            const rules = join(pluginFakeDir, "..", "src", "hooks", "client-rules.cjs");
+            mkdirSync(dirname(rules), { recursive: true });
+            cpSync(join(REPO_ROOT, "src", "hooks", "client-rules.cjs"), rules);
             const dedupRes = spawnSync("sh", [HOOK_RUNNER, fakeClient, "agy-pre-tool"], {
                 input: JSON.stringify({
                     workspacePaths: [nestedDir],

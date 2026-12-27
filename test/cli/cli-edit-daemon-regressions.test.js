@@ -27,7 +27,7 @@ const require = createRequire(import.meta.url);
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const PKG_ROOT = resolve(__dirname, "..", "..");
 const BIN_PLEXER = join(PKG_ROOT, "bin", "plexer.js");
-const hookClient = require(join(PKG_ROOT, "bin", "plexer-hook-client.cjs"));
+const clientRules = require(join(PKG_ROOT, "src", "hooks", "client-rules.cjs"));
 
 async function withTmpDirAsync(prefix, fn) {
     const dir = mkdtempSync(join(tmpdir(), prefix));
@@ -438,16 +438,14 @@ describe("Review fixes: CLI argv, health, batch, edit, exec, daemon & hook clien
         assert.equal(isMutatingBatchCli(rt, "batch", ["batch", "--json", "explore foo ;; grep bar"]), false);
     });
 
-    it("#10 & #51 plexer-hook-client.cjs: TURN0_EVENTS includes 'prompt' and forwards all PLEXER_* enable overrides + TTL", () => {
-        assert.equal(hookClient.TURN0_EVENTS.has("prompt"), true);
-
+    it("#10 & #51 hook requests forward all PLEXER_* enable overrides + TTL", () => {
         const env = {
             PLEXER_EXEC_CACHE_TTL_MS: "15000",
             PLEXER_SYNTAX_GUARD: "1",
             PLEXER_NO_SYNTAX_GUARD: "1",
             HOME: "/x",
         };
-        const request = hookClient.buildHookRequest({
+        const request = clientRules.buildHookRequest({
             event: "prompt",
             parsedInput: { prompt: "hi" },
             version: "1.0.0",

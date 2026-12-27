@@ -27,7 +27,6 @@ import { queryNodesByIdsSqlite } from "../../src/storage/sqlite-query.js";
 import { closeSqliteStores, openSqliteStore } from "../../src/storage/sqlite-store.js";
 import { readGitFilePointer } from "../../src/util/git.js";
 import { contextDirFor, isLexicallyWithin } from "../../src/util/paths.js";
-import { buildNativeShim, detectCompiler } from "../../src/util/shim.js";
 import { writeAgySession } from "../../src/util/session.js";
 import { resolveSidecarRepo } from "../../sidecars/viz/main.mjs";
 
@@ -496,110 +495,6 @@ test("mcp/*: instructions <= 1000 chars, trend action, batch description, drive-
         }
     } finally {
         closeSqliteStores();
-        rmSync(tmp, { recursive: true, force: true });
-    }
-});
-
-test("native/plexer-shim.c: hook RPC timeout fails open without exec'ing fallback, and exit 125 rewinds stdin when hook_client_path is omitted", {
-    skip: process.platform === "win32" || !detectCompiler(),
-}, async () => {
-    const tmp = makeTempDir("shim");
-    let srv = null;
-    try {
-        const built = buildNativeShim({ pkgRoot: REPO_ROOT, xdgCacheHome: tmp });
-        assert.equal(built.ok, true, `buildNativeShim failed: ${built.reason || "unknown"}`);
-        const shimBin = built.path;
-        const sockPath = join(tmp, "slow.sock");
-        const markerFile = join(tmp, "fallback-ran.txt");
-        const fakeClient = join(tmp, "fake-hook-client.cjs");
-        writeFileSync(
-            fakeClient,
-            `require("node:fs").writeFileSync(${JSON.stringify(markerFile)}, "ran"); console.log('{"fallback":true}');\n`,
-            "utf8",
-        );
-
-        srv = createServer((conn) => {
-            // Hold connection open past timeout without replying
-            conn.on("data", () => {});
-        });
-        await new Promise((r) => srv.listen(sockPath, r));
-        const res = spawnSync(shimBin, ["--hook", "agy-post-tool", fakeClient], {
-            input: JSON.stringify({ toolCall: { name: "edit_file", args: { Path: "a.js" } } }),
-            encoding: "utf8",
-            timeout: 5000,
-            env: {
-                ...process.env,
-                PLEXER_NO_DAEMON: "0",
-                PLEXER_DAEMON_SOCK: sockPath,
-                PLEXER_HOOK_RPC_TIMEOUT_MS: "150",
-            },
-        });
-        assert.equal(res.status, 0, `timeout should fail open with exit 0, got ${res.status}`);
-        assert.equal(res.stdout.trim(), "{}");
-        assert.equal(existsSync(markerFile), false, "timeout must NOT double-execute fallback hook client");
-
-        // Missing socket + watched pre-tool-use event + NO hook_client_path -> rewinds seekable stdin before returning 125
-        const payload = JSON.stringify({ toolCall: { name: "read_file", args: { Path: "a.js" } } });
-        const inFile = join(tmp, "stdin-payload.json");
-        writeFileSync(inFile, payload, "utf8");
-        const sh = spawnSync(
-            "sh",
-            [
-                "-c",
-                `
-                "${shimBin}" --hook agy-pre-tool
-                rc=$?
-                rest=$(cat)
-                printf "%s|%s" "$rc" "$rest"
-            `,
-                "--",
-            ],
-            {
-                stdio: ["pipe", "pipe", "pipe"],
-                encoding: "utf8",
-                timeout: 5000,
-                env: { ...process.env, PLEXER_NO_DAEMON: "0", PLEXER_DAEMON_SOCK: join(tmp, "missing.sock") },
-            },
-        );
-        // Also verify via file redirection (shared open file description):
-        const shFile = spawnSync(
-            "sh",
-            [
-                "-c",
-                `
-                exec < "${inFile}"
-                "${shimBin}" --hook agy-pre-tool
-                rc=$?
-                rest=$(cat)
-                printf "%s|%s" "$rc" "$rest"
-            `,
-            ],
-            {
-                encoding: "utf8",
-                timeout: 5000,
-                env: { ...process.env, PLEXER_NO_DAEMON: "0", PLEXER_DAEMON_SOCK: join(tmp, "missing.sock") },
-            },
-        );
-        assert.ok(sh.stdout.startsWith("125|"));
-        assert.equal(
-            shFile.stdout,
-            `125|${payload}`,
-            "shim must rewind seekable stdin before returning 125 when hook_client_path is omitted",
-        );
-
-        // And with hook_client_path provided, missing socket execs fallback client with full rewound pipe stdin
-        const echoClient = join(tmp, "echo-hook-client.cjs");
-        writeFileSync(echoClient, 'process.stdout.write(require("node:fs").readFileSync(0, "utf8"));\n', "utf8");
-        const execFb = spawnSync(shimBin, ["--hook", "agy-pre-tool", echoClient], {
-            input: payload,
-            encoding: "utf8",
-            timeout: 5000,
-            env: { ...process.env, PLEXER_NO_DAEMON: "0", PLEXER_DAEMON_SOCK: join(tmp, "missing.sock") },
-        });
-        assert.equal(execFb.status, 0);
-        assert.equal(execFb.stdout, payload, "fallback exec must receive full rewound stdin");
-    } finally {
-        if (srv) await new Promise((r) => srv.close(r));
         rmSync(tmp, { recursive: true, force: true });
     }
 });

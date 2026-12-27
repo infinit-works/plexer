@@ -130,6 +130,7 @@ export function buildNativeShim(opts = {}) {
         "-Wextra",
         "-Werror",
         `-DPLEXER_PKG_ROOT=${escapeC99StringLiteral(pkgRoot)}`,
+        `-DPLEXER_CLIENT_HASH="${hash}"`,
         "-o",
         tmpBin,
         srcFile,

@@ -147,15 +147,11 @@ describe("cost, daemon, exec, search rewrite and Luau", () => {
                 PLEXER_EXEC_MAX_BYTES: "4096",
             });
 
-            // Trivial & non-auto-wrapped commands fast-bypass without touching daemon
-            for (const fastCmd of ["echo hello-world", "git status", "git branch", "ls -la src"]) {
-                const beforeFast = received.length;
-                const resFast = await runRunnerAsync(
-                    JSON.stringify({ toolCall: { name: "run_command", args: { CommandLine: fastCmd } } }),
-                );
-                assert.equal(resFast.status, 0, `fast cmd "${fastCmd}" failed: ${resFast.stderr}`);
-                assert.equal(received.length, beforeFast, `"${fastCmd}" should fast-bypass without touching daemon`);
-            }
+            // A tool that no hook looks at is answered without asking
+            const before = received.length;
+            const other = await runRunnerAsync(JSON.stringify({ toolCall: { name: "list_dir", args: {} } }));
+            assert.equal(other.stdout, '{"decision":"allow"}\n');
+            assert.equal(received.length, before);
         } finally {
             server.close();
             rmSync(tmp, { recursive: true, force: true });

@@ -10,6 +10,7 @@ import { dirname, extname, join, resolve } from "node:path";
 import { StringDecoder } from "node:string_decoder";
 import { fileURLToPath } from "node:url";
 import { MUTATING_BATCH_OPS } from "../cli/batch.js";
+import { isMutatingHealth } from "../cli/daemon-rules.js";
 import { keepLastTrees } from "../graph/last-trees.js";
 import { readCurrentVersion } from "../util/cli-meta.js";
 import {
@@ -29,6 +30,8 @@ import {
     resolveDaemonSocketPath,
 } from "../util/socket-path.js";
 import { createLspPool } from "../lsp/pool.js";
+import { computeShimHash } from "../util/shim.js";
+import { isNativeClient, serveNativeClient } from "./native-client.js";
 import { createWorkingCapsuleStore } from "./working-capsule.js";
 import { createWorkspaceWatcher } from "./workspace-cache.js";
 
@@ -41,7 +44,6 @@ const SESSION_CACHE_TTL_MS = 30 * 60 * 1000;
 const ROOT_CACHE_MAX_ENTRIES = 64;
 const ROOT_CACHE_TTL_MS = 5000;
 const DEV_CODE_STAMP_THROTTLE_MS = 15_000;
-const PROD_CODE_STAMP_THROTTLE_MS = 30_000;
 const DRIFT_STAMP_TTL_MS = 3000;
 const MAX_LINE_BYTES = 2 * 1024 * 1024;
 const MAX_CONN_PENDING = 16;
@@ -835,27 +837,10 @@ function findCliSubcommand(argv) {
     return argv[0];
 }
 
-function isMutatingHealthCli(sub, argv) {
-    if (sub !== "health") return false;
-    const subIdx = argv.indexOf("health");
-    const args = subIdx >= 0 ? argv.slice(subIdx + 1) : argv;
-    let verb = null;
-    let stateless = false;
-    for (let i = 0; i < args.length; i++) {
-        const tok = args[i];
-        if (tok === "--") break;
-        if (tok === "--apply" || tok === "--import" || tok.startsWith("--import=") || tok === "--save") return true;
-        if (tok === "--stateless" || tok === "--no-save") stateless = true;
-        if (!verb && !tok.startsWith("-")) verb = tok;
-    }
-    if (stateless || verb === "trend" || verb === "next") return false;
-    return true;
-}
-
 function isMutatingBatchOp(opArgv) {
     if (!Array.isArray(opArgv) || opArgv.length === 0) return false;
     const op = opArgv[0];
-    if (op === "health") return isMutatingHealthCli("health", opArgv);
+    if (op === "health") return isMutatingHealth(opArgv);
     const dd = opArgv.indexOf("--");
     const opts = dd >= 0 ? opArgv.slice(0, dd) : opArgv;
     if (op === "refactor") return opts.includes("--apply");
@@ -1117,7 +1102,8 @@ async function handleCliMessage(state, msg) {
     const targetRoot = resolveCachedRepoRoot(state, rt, cliDir ? resolve(baseCwd || process.cwd(), cliDir) : baseCwd);
     const sid = (globalFlagValue(argv, "--session") ?? String(msg.sessionId || "")) || null;
     const sub = findCliSubcommand(argv);
-    const isMutating = isMutatingBatchCli(rt, sub, argv, msg.stdinText) || isMutatingHealthCli(sub, argv);
+    const isMutating =
+        isMutatingBatchCli(rt, sub, argv, msg.stdinText) || isMutatingHealth(argv.slice(argv.indexOf(sub)));
     const isReadOnlyCli = READ_ONLY_CLI_SUBS.has(sub) && !isMutating;
     const refreshWait = await awaitPendingRepoBuildForCli(state, rt, targetRoot, isReadOnlyCli);
     if (targetRoot && !state.warmedRepos.has(resolve(targetRoot))) getHotGraphForState(state, targetRoot);
@@ -1262,41 +1248,25 @@ function readRootFastStamp(pkgRoot) {
         .join("|");
 }
 
-function refreshDaemonCodeStampIfDue(state, force = false) {
+/** True when the program changed on disk. The process then finishes its work and ends, so that a new one starts. */
+function programChanged(state, force = false) {
     if (state.fixedCodeStamp || state.draining) return false;
-    const now = Date.now();
-    if (!state.codeStamp) {
-        state.codeStamp = computeCodeStamp(state.pkgRoot);
-        state.rootFastStamp = readRootFastStamp(state.pkgRoot);
-        state.lastCodeStampCheckMs = now;
-        return false;
-    }
-    if (
-        !force &&
-        now - state.lastCodeStampCheckMs <
-            (state.isDevInstall ? DEV_CODE_STAMP_THROTTLE_MS : PROD_CODE_STAMP_THROTTLE_MS)
-    )
-        return false;
-    state.lastCodeStampCheckMs = now;
-    if (!force && !state.isDevInstall) {
-        const fastSig = readRootFastStamp(state.pkgRoot);
-        if (fastSig === state.rootFastStamp) return false;
-        state.rootFastStamp = fastSig;
-    }
-    const freshStamp = computeCodeStamp(state.pkgRoot);
-    if (freshStamp === state.codeStamp) return false;
-    state.codeStamp = freshStamp;
+    const rootStamp = readRootFastStamp(state.pkgRoot);
+    const due = force || (state.isDevInstall && Date.now() - state.lastCodeStampCheckMs >= DEV_CODE_STAMP_THROTTLE_MS);
+    if (state.codeStamp && !due && rootStamp === state.rootFastStamp) return false;
+    const before = state.codeStamp;
+    state.codeStamp = computeCodeStamp(state.pkgRoot);
+    state.rootFastStamp = rootStamp;
+    state.lastCodeStampCheckMs = Date.now();
+    if (!before || before === state.codeStamp) return false;
     beginDaemonDrain(state);
     return true;
 }
 
-async function processDaemonMessage(state, msg) {
-    if (!msg || typeof msg !== "object") {
-        return { id: null, ok: false, exitCode: 1, stdout: "", stderr: "invalid request" };
-    }
+/** Why a request is not answered, or null. */
+function refusal(state, msg) {
     if (!verifyDaemonToken(state.authToken, msg.token)) {
         return {
-            id: msg.id ?? null,
             ok: false,
             exitCode: 1,
             stdout: "",
@@ -1304,26 +1274,27 @@ async function processDaemonMessage(state, msg) {
             unauthorized: true,
         };
     }
-    if (refreshDaemonCodeStampIfDue(state)) {
-        return { id: msg.id, version: state.version, codeStamp: state.codeStamp, ok: false, restartRequired: true };
+    const outdated = () => ({ version: state.version, codeStamp: state.codeStamp, ok: false, restartRequired: true });
+    if (programChanged(state) || state.draining) return outdated();
+    const otherVersion = msg.version && msg.version !== state.version;
+    if (otherVersion && compareSemver(msg.version, state.version) > 0) {
+        beginDaemonDrain(state);
+        return outdated();
     }
+    if (!otherVersion && msg.codeStamp && msg.codeStamp !== state.codeStamp && programChanged(state, true))
+        return outdated();
+    return otherVersion || (msg.codeStamp && msg.codeStamp !== state.codeStamp)
+        ? { ...outdated(), restartRequired: false, reason: "version_mismatch" }
+        : null;
+}
+
+async function processDaemonMessage(state, msg) {
+    if (!msg || typeof msg !== "object") {
+        return { id: null, ok: false, exitCode: 1, stdout: "", stderr: "invalid request" };
+    }
+    const refused = refusal(state, msg);
+    if (refused) return { id: msg.id ?? null, ...refused };
     const meta = { id: msg.id, version: state.version, codeStamp: state.codeStamp };
-    if (state.draining) {
-        return { ...meta, ok: false, restartRequired: true };
-    }
-    if (msg.version && msg.version !== state.version) {
-        if (compareSemver(msg.version, state.version) > 0) {
-            beginDaemonDrain(state);
-            return { ...meta, ok: false, restartRequired: true };
-        }
-        return { ...meta, ok: false, restartRequired: false, reason: "version_mismatch" };
-    }
-    if (msg.codeStamp && msg.codeStamp !== state.codeStamp) {
-        if (refreshDaemonCodeStampIfDue(state, true)) {
-            return { id: msg.id, version: state.version, codeStamp: state.codeStamp, ok: false, restartRequired: true };
-        }
-        return { ...meta, ok: false, restartRequired: false, reason: "version_mismatch" };
-    }
     const handler = Object.hasOwn(DAEMON_MSG_HANDLERS, msg.type) ? DAEMON_MSG_HANDLERS[msg.type] : null;
     return handler
         ? handler(state, msg, meta)
@@ -1337,30 +1308,50 @@ function sendConnLine(conn, payload, close) {
     else conn.write(line);
 }
 
-function enqueueDaemonRequest(state, conn, msg, onDone = null) {
+/** The process does not end while this runs. */
+async function whileBusy(state, work) {
     resetDaemonIdleTimer(state);
     state.inFlight += 1;
+    try {
+        return await work();
+    } finally {
+        state.inFlight -= 1;
+        closeIfDrained(state);
+        resetDaemonIdleTimer(state);
+    }
+}
+
+/** Leaves time to send the last answer. */
+function closeIfDrained(state) {
+    if (state.draining && state.inFlight === 0) setImmediate(() => void closeDaemonServer(state));
+}
+
+function enqueueDaemonRequest(state, conn, msg, onDone = null) {
     const closeAfter = Boolean(msg?.close);
-    Promise.resolve()
-        .then(() => processDaemonMessage(state, msg))
-        .then((res) => sendConnLine(conn, res, closeAfter))
-        .catch((err) =>
-            sendConnLine(
-                conn,
-                { id: msg?.id ?? null, ok: false, exitCode: 1, stdout: "", stderr: errMsg(err) },
-                closeAfter,
-            ),
-        )
-        .finally(() => {
-            onDone?.();
-            state.inFlight -= 1;
-            if (state.draining && state.inFlight === 0) {
-                if (!conn.destroyed) conn.end();
-                void closeDaemonServer(state);
-            } else {
-                resetDaemonIdleTimer(state);
-            }
-        });
+    void whileBusy(state, async () => {
+        const res = await processDaemonMessage(state, msg).catch((err) => ({
+            id: msg?.id ?? null,
+            ok: false,
+            exitCode: 1,
+            stdout: "",
+            stderr: errMsg(err),
+        }));
+        sendConnLine(conn, res, closeAfter || state.draining);
+    }).finally(() => onDone?.());
+}
+
+function answerNativeClient(state, conn, chunk) {
+    void serveNativeClient(conn, chunk, {
+        version: state.version,
+        accepts: ({ token, root, hash }) =>
+            root === state.pkgRoot && hash === (state.shimHash ??= computeShimHash(root)) && !refusal(state, { token }),
+        answer: (msg) => whileBusy(state, () => DAEMON_MSG_HANDLERS[msg.type](state, msg)),
+    })
+        .catch((err) => {
+            debugDaemonError("native client", err);
+            conn.destroy();
+        })
+        .finally(() => closeIfDrained(state));
 }
 
 function handleDaemonRawLine(state, conn, rawLine, onStart = null, onDone = null) {
@@ -1419,9 +1410,14 @@ function attachDaemonConnection(state, conn) {
     conn.on("end", () => {
         if (connPending === 0 && !conn.destroyed) conn.end();
     });
-    conn.on("data", (chunk) => {
+    const onData = (chunk) => {
         if (tooBig || state.closing) return;
         const rawChunk = Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk), "utf8");
+        if (!buf && isNativeClient(rawChunk)) {
+            conn.off("data", onData);
+            answerNativeClient(state, conn, rawChunk);
+            return;
+        }
         let start = 0;
         while (start < rawChunk.length) {
             const nl = rawChunk.indexOf(0x0a, start);
@@ -1461,7 +1457,8 @@ function attachDaemonConnection(state, conn) {
                 );
             }
         }
-    });
+    };
+    conn.on("data", onData);
 }
 
 async function listenDaemonSocket(server, socketPath, onRuntimeError) {
@@ -1638,7 +1635,7 @@ export async function startDaemon(opts = {}) {
         activeWorkspaceWatchers.add(state.workspaceWatcher);
         syncGlobalCleanRepoChecker();
         resetDaemonIdleTimer(state);
-        refreshDaemonCodeStampIfDue(state);
+        programChanged(state);
         return {
             socketPath,
             version: state.version,

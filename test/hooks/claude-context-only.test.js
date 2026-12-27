@@ -2,8 +2,9 @@ import "../helpers/surface-helpers.js";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { join } from "node:path";
 import { after, before, describe, it } from "node:test";
 import { buildGraph } from "../../src/graph/build.js";
 import { rewriteChainedExplorationToBatch } from "../../src/hooks/agy/shell-rewrite.js";
@@ -13,7 +14,7 @@ import { handleHostPostTool } from "../../src/hooks/engine/post-tool.js";
 import { emptyAgySession } from "../../src/util/session.js";
 import { closeSqliteStores } from "../../src/storage/sqlite-store.js";
 
-const HOOK_CLIENT = resolve(import.meta.dirname, "..", "..", "bin", "plexer-hook-client.cjs");
+const { buildHookRequest } = createRequire(import.meta.url)("../../src/hooks/client-rules.cjs");
 
 describe("Claude PreToolUse never changes, approves, or denies a call", () => {
     let repo;
@@ -216,10 +217,9 @@ describe("Claude PreToolUse never changes, approves, or denies a call", () => {
     });
 
     it("uses the session id Claude Code exports", () => {
-        const env = { PATH: process.env.PATH, HOME: repo, CLAUDE_CODE_SESSION_ID: "from-claude-code" };
-        const script = `const c = require(${JSON.stringify(HOOK_CLIENT)}); process.stdout.write(JSON.stringify(c.buildHookRequest?.('pre-tool-use', '{}')?.envFlags ?? null));`;
-        const flags = JSON.parse(execFileSync(process.execPath, ["-e", script], { env, encoding: "utf8" }) || "null");
-        assert.equal(flags?.claudeSessionId, "from-claude-code");
+        const env = { CLAUDE_CODE_SESSION_ID: "from-claude-code" };
+        const { envFlags } = buildHookRequest({ event: "pre-tool-use", parsedInput: {}, env });
+        assert.equal(envFlags.claudeSessionId, "from-claude-code");
         const out = dispatchHostEvent(
             "codex-pre-tool",
             {

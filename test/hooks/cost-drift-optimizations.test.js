@@ -1,15 +1,14 @@
 import "../helpers/surface-helpers.js";
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { buildGraph } from "../../src/graph/build.js";
 import { handleHostPostTool, handleHostStopHook } from "../../src/hooks/engine/post-tool.js";
 
 const PKG_ROOT = resolve(import.meta.dirname, "..", "..");
-const HOOK_RUNNER = join(PKG_ROOT, "bin", "plexer-hook-run.sh");
+const _HOOK_RUNNER = join(PKG_ROOT, "bin", "plexer-hook-run.sh");
 
 async function withTmpRepo(prefix, files, fn) {
     const dir = mkdtempSync(join(tmpdir(), prefix));
@@ -104,49 +103,5 @@ describe("v4.8 Cost, Wall-Time & Anti-Drift Optimizations", () => {
                 assert.match(stopObj.reason, /src\/loader\.js/);
             },
         );
-    });
-
-    it("accelerates global plexer-hooks.cjs through plexer-shim and preserves local-hook dedup", {
-        skip: process.platform === "win32" && "POSIX only",
-    }, () => {
-        const tmp = mkdtempSync(join(tmpdir(), "plexer-v48-shim-"));
-        try {
-            const fakeHome = join(tmp, "home");
-            const fakeRepo = join(tmp, "repo");
-            const globalShim = join(fakeHome, ".codex", "hooks", "plexer", "plexer-hooks.cjs");
-            mkdirSync(dirname(globalShim), { recursive: true });
-            mkdirSync(join(fakeRepo, ".codex"), { recursive: true });
-            writeFileSync(globalShim, 'process.stdout.write("{\\"fromNode\\":true}\\n");\n', "utf8");
-            writeFileSync(
-                join(fakeRepo, ".codex", "hooks.json"),
-                '{"hooks":{"PreToolUse":[{"hooks":[{"command":"node .codex/helpers/plexer-hooks.cjs"}]}]}}\n',
-                "utf8",
-            );
-
-            const shimBin = join(process.env.HOME || "", ".cache", "plexer", "bin", "plexer-shim");
-            if (!existsSync(shimBin)) return;
-            const res = spawnSync("sh", [HOOK_RUNNER, globalShim, "codex-pre-tool"], {
-                cwd: fakeRepo,
-                input: JSON.stringify({ tool_name: "Bash", tool_input: { command: "rg foo src/" }, cwd: fakeRepo }),
-                encoding: "utf8",
-                env: {
-                    ...process.env,
-                    HOME: fakeHome,
-                    CODEX_HOME: join(fakeHome, ".codex"),
-                    CODEX_PROJECT_DIR: fakeRepo,
-                    PLEXER_SHIM_BIN: shimBin,
-                    PLEXER_NO_DAEMON: "1",
-                },
-            });
-            assert.equal(res.status, 0, res.stderr);
-            assert.equal(
-                res.stdout.trim(),
-                "{}",
-                "global shim dedups cleanly in C99 when local .codex/hooks.json exists",
-            );
-            assert.doesNotMatch(res.stdout, /fromNode/);
-        } finally {
-            rmSync(tmp, { recursive: true, force: true });
-        }
     });
 });

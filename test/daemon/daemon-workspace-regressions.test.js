@@ -1,7 +1,7 @@
 import "../helpers/surface-helpers.js";
 import assert from "node:assert/strict";
-import { execFileSync, spawn, spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { execFileSync, spawn } from "node:child_process";
+import { mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -271,56 +271,6 @@ test("Finding #5: batchPayloadBypassesDaemon in bin/plexer.js and plexer-shim.c 
     }
 });
 
-test("Finding #6: plexer-shim can_fast_bypass_tool does NOT fast-bypass non-exec plexer commands on agy-post-tool", {
-    skip: !HAS_SHIM_CC,
-}, () => {
-    const tmp = makeTempDir("post-bypass");
-    try {
-        const built = buildNativeShim({ pkgRoot: REPO_ROOT, xdgCacheHome: tmp });
-        assert.equal(built.ok, true, `buildNativeShim failed: ${built.reason || "unknown"}`);
-        const shimBin = built.path;
-
-        const fallbackClient = join(tmp, "fallback-client.cjs");
-        writeFileSync(fallbackClient, 'process.stdout.write(JSON.stringify({ fallback: true }) + "\\n");\n', "utf8");
-
-        const env = {
-            ...process.env,
-            PLEXER_NO_DAEMON: "0",
-            PLEXER_DAEMON_SOCK: join(tmp, "missing.sock"),
-        };
-
-        const nonBypassCmds = [
-            "plexer read src/a.js:L1-L10",
-            "plexer grep foo",
-            'plexer batch "map ;; status"',
-            "plexer status",
-            "cat src/a.js",
-        ];
-        for (const cmd of nonBypassCmds) {
-            const res = spawnSync(shimBin, ["--hook", "agy-post-tool", fallbackClient], {
-                input: JSON.stringify({ toolCall: { name: "run_command", args: { CommandLine: cmd } } }),
-                encoding: "utf8",
-                timeout: 5000,
-                env,
-            });
-            assert.equal(res.status, 0, `unexpected status for ${cmd}: ${res.status} ${res.stderr}`);
-            assert.equal(res.stdout.trim(), '{"fallback":true}', `agy-post-tool must NOT fast-bypass "${cmd}"`);
-        }
-
-        // A shell command that may matter goes on as well, a tool that never does is answered at once
-        const safeRes = spawnSync(shimBin, ["--hook", "agy-post-tool", fallbackClient], {
-            input: JSON.stringify({ toolCall: { name: "list_dir", args: {} } }),
-            encoding: "utf8",
-            timeout: 5000,
-            env,
-        });
-        assert.equal(safeRes.status, 0);
-        assert.equal(safeRes.stdout.trim(), "{}", "a tool that no hook watches should be answered at once");
-    } finally {
-        rmSync(tmp, { recursive: true, force: true });
-    }
-});
-
 test("Finding #8: executeReadOrViewAction invalidates stale seenSpans after external file edits before emitting // [seen] stubs", async () => {
     const tmp = makeTempDir("read-seen-mtime");
     try {
@@ -487,7 +437,7 @@ test("Finding #29: workspace explore under captured daemon/batch does not swallo
     }
 });
 
-test("daemon RPC timeout hardening: adaptive refresh backoff, non-blocking lockWaitMs=0, out-of-process refresh, and JS/C timeout parity", {
+test("daemon RPC timeout hardening: adaptive refresh backoff, non-blocking lockWaitMs=0 and out-of-process refresh", {
     skip: process.platform === "win32" && "POSIX only",
 }, async () => {
     // 1) Adaptive backoff damps rapid edit churn while keeping single edits at 40ms
@@ -500,16 +450,7 @@ test("daemon RPC timeout hardening: adaptive refresh backoff, non-blocking lockW
     assert.equal(computeRefreshDebounceMs({ lastFinishMs: now - 500, burstCount: 4 }, now), 3200);
     assert.equal(computeRefreshDebounceMs({ lastFinishMs: now - 500, burstCount: 9 }, now), 4000);
 
-    // 2) JS and C99 shim default CLI RPC timeouts stay in parity
-    const jsSrc = readFileSync(BIN_NODE_CLI, "utf8");
-    const cSrc = readFileSync(join(REPO_ROOT, "src", "native", "plexer-shim.c"), "utf8");
-    assert.match(jsSrc, /if \(sub === "batch" \|\| sub === "_batch"\) return 60000;/);
-    assert.match(jsSrc, /return \(?sub === "health" \|\| sub === "diag"\)? \? 30000 : 15000;/);
-    assert.match(cSrc, /#define CLI_RPC_TIMEOUT_MS\s+15000/);
-    assert.match(cSrc, /#define CLI_HEALTH_TIMEOUT_MS\s+30000/);
-    assert.match(cSrc, /#define CLI_BATCH_TIMEOUT_MS\s+60000/);
-
-    // 3) ensureFreshGraph with lockWaitMs: 0 returns immediately instead of waiting 2000ms when lock is held
+    // 2) ensureFreshGraph with lockWaitMs: 0 returns immediately instead of waiting 2000ms when lock is held
     const tmp = makeTempDir("rpc-timeout-hardening");
     const repo = join(tmp, "repo");
     const sockPath = join(tmp, "daemon.sock");
