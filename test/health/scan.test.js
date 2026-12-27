@@ -580,7 +580,7 @@ describe("scan: strict score and next targets", () => {
         assert.equal(next.items.length, 3);
         const formatted = formatHealthNext(next);
         assert.match(formatted, /plexer health next — Score /);
-        assert.match(formatted, /verify: plexer test /);
+        assert.match(formatted, /then: plexer test /);
         // Ranked by severity/ROI: the high-severity targets come before the low orphan script.
         assert.deepEqual(
             next.items.map((i) => i.maxSeverity),
@@ -868,7 +868,7 @@ describe("scan: regression format", () => {
             assert.equal(failNew.active, true);
             assert.equal(failNew.passed, false);
             assert.equal(failNew.introducedCount, 1);
-            assert.ok(failNew.reasons.some((r) => /1 newly introduced/i.test(r)));
+            assert.ok(failNew.reasons.some((r) => /1 new finding/.test(r)));
 
             // Ratchet FAIL on score drop below baseline (> 0.1) even with 0 introduced findings
             const failDrop = evaluateRatchet(
@@ -882,7 +882,7 @@ describe("scan: regression format", () => {
             assert.equal(failDrop.active, true);
             assert.equal(failDrop.passed, false);
             assert.equal(failDrop.scoreDelta, -0.8);
-            assert.ok(failDrop.reasons.some((r) => /score dropped/i.test(r)));
+            assert.ok(failDrop.reasons.some((r) => /score fell/.test(r)));
 
             // --new-only without --ratchet ignores pre-existing critical, fails only if introduced breaches failOn
             const newOnlyPass = evaluateRatchet(
@@ -911,7 +911,7 @@ describe("scan: regression format", () => {
             );
             assert.equal(newOnlyFail.active, true);
             assert.equal(newOnlyFail.passed, false);
-            assert.ok(newOnlyFail.reasons.some((r) => /--fail-on high/i.test(r)));
+            assert.ok(newOnlyFail.reasons.some((r) => /severity high or higher/.test(r)));
         });
     });
 
@@ -970,17 +970,15 @@ describe("scan: regression format", () => {
                 findings,
                 introducedCount: 2,
                 preExistingCount: 1,
-                ratchet: { active: true, passed: false, reasons: ["2 newly introduced finding(s)"] },
+                ratchet: { active: true, passed: false, reasons: ["2 new findings"] },
             };
 
             // Default check output collapses pre-existing findings
             const defaultOut = formatHealthText(checkResult);
-            assert.match(defaultOut, /^plexer health check \(HEAD, 2 file\(s\)\) — Score \d+(?:\.\d+)?\/100 \([A-F]\)/);
-            assert.match(
-                defaultOut,
-                /Triage: 2 introduced · 2 autofixable \(run `plexer health fix --apply`\) · 1 pre-existing/,
-            );
-            assert.match(defaultOut, /Top 2 of 2 introduced findings:/);
+            assert.match(defaultOut, /^plexer health check \(HEAD, 2 files\) — Score \d+(?:\.\d+)?\/100 \([A-F]\)/);
+            assert.match(defaultOut, /^2 new · 1 older · 2 can be fixed with `plexer health fix --apply`$/m);
+            assert.match(defaultOut, /^2 new findings:$/m);
+            assert.match(formatHealthText(checkResult, { top: 1 }), /^Worst 1 of 2 new findings:$/m);
             assert.match(
                 defaultOut,
                 /debug_log src\/app\.js:L14 \(boot\) — Remove leftover console\.log\. \[autofix\] \(callers=12 churn=5\)/,
@@ -994,12 +992,12 @@ describe("scan: regression format", () => {
                 false,
                 "pre-existing finding must be collapsed by default",
             );
-            assert.match(defaultOut, /… 1 pre-existing finding\(s\) collapsed \(pass --include-preexisting to show\)/);
-            assert.match(defaultOut, /Ratchet: FAIL — 2 newly introduced finding\(s\)/);
+            assert.match(defaultOut, /… and 1 older finding \(--include-preexisting lists them\)/);
+            assert.match(defaultOut, /Ratchet: failed, 2 new findings/);
 
             // --include-preexisting expands pre-existing findings after introduced findings
             const expandedOut = formatHealthText(checkResult, { includePreexisting: true });
-            assert.match(expandedOut, /Top 3 of 3 active findings:/);
+            assert.match(expandedOut, /^3 findings:$/m);
             assert.ok(
                 expandedOut.includes("src/legacy.js:L88-L90"),
                 "pre-existing finding must appear with includePreexisting",
@@ -1008,7 +1006,7 @@ describe("scan: regression format", () => {
                 expandedOut.indexOf("src/app.js:L14") < expandedOut.indexOf("src/legacy.js:L88-L90"),
                 "introduced findings must appear before pre-existing findings",
             );
-            assert.equal(expandedOut.includes("pre-existing finding(s) collapsed"), false);
+            assert.equal(expandedOut.includes("older finding ("), false);
 
             // Ratchet PASS footer when passing
             const passOut = formatHealthText({
@@ -1018,9 +1016,9 @@ describe("scan: regression format", () => {
                 preExistingCount: 1,
                 ratchet: { active: true, passed: true, reasons: [] },
             });
-            assert.match(passOut, /No introduced findings\./);
-            assert.match(passOut, /… 1 pre-existing finding\(s\) collapsed/);
-            assert.match(passOut, /Ratchet: PASS/);
+            assert.match(passOut, /Nothing new\./);
+            assert.match(passOut, /… and 1 older finding /);
+            assert.match(passOut, /Ratchet: passed/);
         });
 
         it("preserves backwards-compatible output format on mode: scan", () => {
@@ -1054,11 +1052,10 @@ describe("scan: regression format", () => {
                 score,
                 findings,
             });
-            assert.match(out, /^plexer health \(repo\) — Score \d+(?:\.\d+)?\/100 \([A-F]\) · 2 active · 18 ms/);
+            assert.match(out, /^plexer health \(repo\) — Score \d+(?:\.\d+)?\/100 \([A-F]\) · 2 findings · 18 ms/);
             assert.match(out, /Architecture\s+100\.0  0 findings/);
-            assert.equal(out.includes("Triage:"), false, "scan mode must not emit diff triage header");
-            assert.equal(out.includes("collapsed"), false, "scan mode must not collapse findings");
-            assert.match(out, /Top 2 of 2 active findings:/);
+            assert.doesNotMatch(out, / new · | older/, "a scan compares with nothing");
+            assert.match(out, /^2 findings:$/m);
             assert.match(out, /\[HIGH\s+\] empty_catch src\/a\.js:L5 \(run\) — Empty catch block\./);
             assert.match(out, /\[LOW\s+\] unused_import src\/a\.js:L1 \(foo\) — Unused import `foo`\. \[autofix\]/);
         });
@@ -1066,7 +1063,7 @@ describe("scan: regression format", () => {
         it("formats health trend across 0, 1, and 3 runs", () => {
             // 0 runs: empty-state hint
             const emptyOut = formatHealthTrend({ scope: "repo", runs: [], direction: "initial" });
-            assert.match(emptyOut, /no saved health runs/i);
+            assert.match(emptyOut, /no saved runs/);
             assert.match(emptyOut, /plexer health/);
 
             // 1 run: initial baseline
@@ -1088,10 +1085,10 @@ describe("scan: regression format", () => {
                 findingsDelta: null,
                 direction: "initial",
             });
-            assert.match(singleOut, /plexer health trend \(repo\) — initial · 1 run\(s\)/);
+            assert.match(singleOut, /plexer health trend \(repo\) — initial · 1 run/);
             assert.match(singleOut, /92\.4 \(initial\)/);
             assert.match(singleOut, /12 active \(baseline\)/);
-            assert.match(singleOut, /#1\s+2026-12-01\s+abc1234\s+\[[█░]{16}\]\s+92\.4/);
+            assert.match(singleOut, /#1\s+2026-12-01\s+abc1234\s+92\.4/);
 
             // 3 runs: improving trajectory
             const runs = [
@@ -1124,7 +1121,7 @@ describe("scan: regression format", () => {
                 findingsDelta: -3,
                 direction: "improving",
             });
-            assert.match(multiOut, /plexer health trend \(repo\) — improving · 3 run\(s\)/);
+            assert.match(multiOut, /plexer health trend \(repo\) — improving · 3 runs/);
             assert.match(multiOut, /92\.4 -> 94\.8 -> 96\.1 \(\+1\.3\)/);
             assert.match(multiOut, /5 active \(-3 vs previous\)/);
             assert.match(multiOut, /#1\s+2026-12-01\s+abc1234/);
@@ -1136,7 +1133,7 @@ describe("scan: regression format", () => {
                 scope: "src",
                 runs: [runs[1], runs[0]],
             });
-            assert.match(regOut, /plexer health trend \(src\) — regressing · 2 run\(s\)/);
+            assert.match(regOut, /plexer health trend \(src\) — regressing · 2 runs/);
             assert.match(regOut, /94\.8 -> 92\.4 \(-2\.4\)/);
             assert.match(regOut, /12 active \(\+4 vs previous\)/);
         });

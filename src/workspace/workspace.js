@@ -13,7 +13,7 @@ import { getReadSnapshot } from "../ask/read-delta.js";
 import { poolReadBlocksToBudget, readSpans } from "../ask/read-spans.js";
 import { skeleton } from "../ask/skeleton.js";
 import { grepGraph } from "../search/grep.js";
-import { fileReader } from "../util/spans.js";
+import { fileReader, plural } from "../util/spans.js";
 import { compareUtf16, normalizePathPrefix } from "../util/paths.js";
 import { writeJsonAtomic } from "../util/state.js";
 import { readWorkspaceMeta, workspacePath } from "../context/workspace-path.js";
@@ -278,8 +278,9 @@ export function federateMapRepos(repos, missing, opts = {}, childCtxDir = undefi
     const cov = coverageNote({ loaded: repos, missing });
     if (opts.json) return { repos: outRepos, missing, ...(cov ? { note: cov } : {}) };
     return (
-        [`workspace map — ${repos.length} repo(s)`, "", sections.join("\n\n"), ...(cov ? ["", cov] : [])].join("\n") +
-        "\n"
+        [`workspace map — ${plural(repos.length, "repo")}`, "", sections.join("\n\n"), ...(cov ? ["", cov] : [])].join(
+            "\n",
+        ) + "\n"
     );
 }
 
@@ -290,7 +291,7 @@ export function federateMap(root, override, opts = {}) {
 
 export async function federateCheckRepos(repoList, missing, opts = {}, childCtxDir = undefined) {
     const { checkGraph } = await import("../graph/check.js");
-    const lines = [`workspace check — ${repoList.length + missing.length} repo(s)`, ""];
+    const lines = [`workspace check — ${plural(repoList.length + missing.length, "repo")}`, ""];
     let ok = missing.length === 0;
     const repos = {},
         extraMissing = [...missing];

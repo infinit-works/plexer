@@ -32,42 +32,44 @@ const VALID_SORTS = new Set(["issues", "loc", "coupling", "churn"]);
 
 const HEALTH_HELP = `Usage: plexer health [verb] [options]
 
+Dead code, copies, tangled folders and likely bugs.
+
 Verbs:
-  [path] | scan [path]           Deterministic 5-dimension codebase health scan ($0)
-  check [base]                   Fast (<150ms) diff-scoped anti-slop & integrity gate
-  tree [dir]                     Directory/file hotspot tree (--depth, --sort, --detail)
-  fix [rule]                     Safe AST autofixers (--dry-run default, --apply to write, --test, --rollback-on-fail)
-  next [--limit n]               Highest-ROI remediation queue ordered by severity × blast × fixability
-  review [--prepare|--import f]  Decoupled 5-lens graph-verified qualitative review
-  trend                          Score & debt velocity across recent saved runs
+  [path] | scan [path]           Score and findings of the repository or a folder
+  check [base]                   Findings of the working tree, or since a ref
+  tree [dir]                     Findings by folder (--depth, --sort, --detail)
+  fix [rule]                     Show safe fixes. --apply writes them
+  next [--limit n]               What to fix first
+  review [--prepare|--import f]  Add your own findings beside the score
+  trend                          Score of the saved runs
 
 Options:
-  --diff [base]                  Scope scan/review to git diff
-  --new-only                     In check: evaluate --fail-on strictly against diff-introduced findings
-  --ratchet                      In check: fail if any new finding is introduced or score drops below baseline
-  --include-preexisting          In check: show collapsed pre-existing findings alongside introduced regressions
-  --test / --rollback-on-fail    In fix: run coupled plexer test after apply (and revert on failure)
-  --in, --path <paths...>        Restrict to one or more repo paths/prefixes
-  --only, --category <cats>      Filter by dimension or rule (comma-separated)
-  --rule <rules>                 Filter findings by rule ID(s) (comma-separated, repeatable)
-  --severity <sev>               Filter findings at or above severity (critical|high|medium|low|info)
-  --group-by <dim>               Group findings by rule | file | category (works with --summary)
-  --top, --limit <n>             Max active findings shown in text output (default 25)
-  --summary                      Show score & dimension bars only
-  --fail-on <sev>                Exit 1 if active findings >= severity (critical|high|medium|low|info)
-  -f, --format <fmt>             Output format: text | compact | json | sarif
-  --json                         Alias for --format json
-  --dir <path>                   Override plexer context directory
-  --save / --no-save             Persist (or skip persisting) snapshot to SQLite
-  --no-refresh                   Skip automatic graph refresh before scanning
-  --stateless                    Do not write snapshot to SQLite
-  --apply / --dry-run            Write (or preview) AST autofixes
-  --depth <n>                    Tree depth (default 2)
-  --sort <metric>                Tree sort: issues | loc | coupling | churn
-  --detail                       Show per-file issues inside tree output
-  --prepare                      Emit bounded 5-lens qualitative review prompt
-  --import <file|->              Graph-verify & import qualitative review JSON (file resolves relative to cwd, max 10 MB)
-  -h, --help                     Show this help
+  --diff [base]                  only what changed since a ref
+  --new-only                     with check: --fail-on counts only new findings
+  --ratchet                      with check: fail on a new finding or a lower score
+  --include-preexisting          with check: also list older findings
+  --test / --rollback-on-fail    with fix: run the tests it reaches, and undo when they fail
+  --in, --path <paths...>        only these folders or files
+  --only, --category <cats>      only these kinds or rules, separated by commas
+  --rule <rules>                 only these rules, separated by commas
+  --severity <sev>               only this severity or higher: critical, high, medium, low, info
+  --group-by <dim>               count by rule, file or category
+  --top, --limit <n>             most findings to list (default 25)
+  --summary                      score only
+  --fail-on <sev>                exit with 1 for this severity or higher
+  -f, --format <fmt>             text (default), compact, json or sarif
+  --json                         same as --format json
+  --dir <path>                   folder of the index (default: <repository>/plexer)
+  --save / --no-save             remember this run for trend, or do not
+  --no-refresh                   answer from the index as it is
+  --stateless                    write nothing
+  --apply / --dry-run            with fix: write the fixes, or only show them (default)
+  --depth <n>                    with tree: levels of folders (default 2)
+  --sort <metric>                with tree: issues (default), loc, coupling or churn
+  --detail                       with tree: list the findings of each file
+  --prepare                      with review: print the files to read and what to ask
+  --import <file|->              with review: read findings as JSON
+  -h, --help                     help
 `;
 
 function writeStream(stream, text, fallback) {

@@ -1095,7 +1095,7 @@ function analyzeFunctionSlop(normFile, node, content, findings, privateHelperDec
     }
 }
 
-function checkAntiGoodhart(normFile, privateHelperDecls, callNameCounts, findings) {
+function checkHelperShapes(normFile, privateHelperDecls, callNameCounts, findings) {
     const tiny = [];
     for (const h of privateHelperDecls) {
         const callers = callNameCounts.get(h.name) || 0;
@@ -1109,7 +1109,7 @@ function checkAntiGoodhart(normFile, privateHelperDecls, callNameCounts, finding
                 h.startLine,
                 h.endLine,
                 h.name,
-                `Single-caller helper \`${h.name}\` takes ${h.paramCount} positional parameters (Anti-Goodhart check — group options or keep cohesive logic inline).`,
+                `\`${h.name}\` has one caller and takes ${h.paramCount} parameters: pass an object, or put it back into its caller.`,
             );
         }
         if (h.loc <= 5 && callers === 1) tiny.push(h);
@@ -1128,7 +1128,7 @@ function checkAntiGoodhart(normFile, privateHelperDecls, callNameCounts, finding
             tiny[0].startLine,
             tiny[tiny.length - 1].endLine,
             preview,
-            `Over-fragmentation: ${tiny.length} tiny (<=5 LOC) single-caller private helpers in one file (${preview}) — inline trivial micro-helpers.`,
+            `${tiny.length} helpers of at most 5 lines have one caller each (${preview}): put them back into their callers.`,
         );
     }
 }
@@ -1240,7 +1240,7 @@ export function checkFileAstSlop(filePath, content, opts = {}) {
         });
         if (!fastGuard) {
             if (zone === "production")
-                checkAntiGoodhart(normFile, walked.privateHelperDecls, walked.callNameCounts, findings);
+                checkHelperShapes(normFile, walked.privateHelperDecls, walked.callNameCounts, findings);
             checkCommentsAndStubs(normFile, lines, touchedSet, findings, {
                 root,
                 wasm,

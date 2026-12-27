@@ -3,6 +3,7 @@
  */
 import { evaluateFailThreshold } from "./scoring.js";
 import { normPath } from "./store.js";
+import { plural } from "../util/spans.js";
 
 function finiteNum(val) {
     const n = Number(val);
@@ -190,18 +191,18 @@ export function evaluateRatchet(
 
     if (ratchet) {
         if (introducedCount > 0) {
-            reasons.push(`${introducedCount} newly introduced finding(s)`);
+            reasons.push(`${plural(introducedCount, "new finding")}`);
         }
         if (!scopesIncompatible && scoreDelta !== null && scoreDelta < -0.1) {
             reasons.push(
-                `objective score dropped by ${Math.abs(scoreDelta).toFixed(1)} (${baselineScore.toFixed(1)} -> ${currentScore.toFixed(1)})`,
+                `the score fell by ${Math.abs(scoreDelta).toFixed(1)} (${baselineScore.toFixed(1)} -> ${currentScore.toFixed(1)})`,
             );
         }
     } else if (newOnly) {
         const effectiveFailOn = failOn ?? currentResult?.failOn ?? currentResult?.failCheck?.threshold ?? null;
         failCheck = evaluateFailThreshold(activeIntroduced, effectiveFailOn);
         if (failCheck.failed) {
-            reasons.push(`${failCheck.breaches} introduced finding(s) at or above --fail-on ${failCheck.threshold}`);
+            reasons.push(`${plural(failCheck.breaches, "new finding")} of severity ${failCheck.threshold} or higher`);
         }
     }
 

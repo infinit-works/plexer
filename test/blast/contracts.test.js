@@ -916,7 +916,7 @@ describe("contracts: parity and coverage", () => {
             { ...r2, previousScore: { objective: 75, deltaScore: 15, activeCount: 5, deltaActive: -3 } },
             { compact: true },
         );
-        assert.match(compactText, /\[\+15 vs prev, -3 active\]/);
+        assert.match(compactText, /\[\+15 since the last run, -3 findings\]/);
         assert.doesNotMatch(compactText, /█/, "compact mode omits repeated ASCII score bars");
         const parsedCompact = parseHealthArgs(["--format", "compact"]);
         assert.equal(parsedCompact.opts.compact, true);

@@ -73,7 +73,7 @@ const TREEMAP_BADGE_DIMS = [
     ["Arch", "architecture"],
     ["Dead", "dead_code"],
     ["Dup", "duplication"],
-    ["Slop", "slop_correctness"],
+    ["Correctness", "slop_correctness"],
     ["Integ", "integrity_tests"],
 ];
 
@@ -529,12 +529,12 @@ function renderTreemapHeader(els, scores, meta, sum, filterActive) {
     const dims = scores?.dimensions || {},
         waived = Number(scores?.waived_count ?? meta?.waived_issues ?? 0);
     els.badges.innerHTML =
-        `<span class="ntm-badge">Objective <strong>${Number(scores?.objective ?? 100).toFixed(1)}</strong>${scores?.grade ? ` (${escapeHtml(scores.grade)})` : ""}</span>` +
+        `<span class="ntm-badge">Score <strong>${Number(scores?.objective ?? 100).toFixed(1)}</strong>${scores?.grade ? ` (${escapeHtml(scores.grade)})` : ""}</span>` +
         TREEMAP_BADGE_DIMS.map(
             ([lbl, key]) => `<span class="ntm-badge">${lbl} ${Number(dims[key] ?? 100).toFixed(0)}</span>`,
         ).join("") +
         (waived > 0
-            ? `<span class="ntm-badge ntm-badge-warn" title="Waived findings (never inflate Objective Score)">Waived ${waived}</span>`
+            ? `<span class="ntm-badge ntm-badge-warn" title="Waived findings do not raise the score">Waived ${waived}</span>`
             : "");
 }
 

@@ -1,5 +1,5 @@
 /**
- * Health output formatters (`text`, `json`, `sarif`, `tree`, `fix`, `review`, `trend`) and treemap builder (`src/health/format.js`).
+ * What `plexer health` prints, and the data of the treemap.
  */
 import { readFileSync } from "node:fs";
 import { posix } from "node:path";
@@ -54,10 +54,6 @@ const isAutofixableFinding = (f) =>
         f && (f.autofixable === true || f.meta?.autofixable === true || AUTOFIXABLE_RULES.has(String(f.rule || ""))),
     );
 
-const renderScoreBar = (score, width = 16) => {
-    const filled = Math.max(0, Math.min(width, Math.round((score / 100) * width)));
-    return `${"█".repeat(filled)}${"░".repeat(width - filled)}`;
-};
 const fmtSpan = (f) => {
     const s = Number(f.line || 1),
         e = Number(f.endLine || s);
@@ -112,9 +108,9 @@ function summarizeGroupedFindings(findings, groupBy, maxTop = 25) {
 function formatPreviousDeltaSuffix(prev) {
     if (!prev || typeof prev.deltaScore !== "number") return "";
     const parts = [];
-    if (prev.deltaScore !== 0) parts.push(`${prev.deltaScore > 0 ? "+" : ""}${prev.deltaScore} vs prev`);
+    if (prev.deltaScore !== 0) parts.push(`${prev.deltaScore > 0 ? "+" : ""}${prev.deltaScore} since the last run`);
     if (typeof prev.deltaActive === "number" && prev.deltaActive !== 0) {
-        parts.push(`${prev.deltaActive > 0 ? "+" : ""}${prev.deltaActive} active`);
+        parts.push(`${prev.deltaActive > 0 ? "+" : ""}${prev.deltaActive} findings`);
     }
     return parts.length ? ` [${parts.join(", ")}]` : "";
 }
@@ -123,7 +119,7 @@ function appendScoreHeaderLines(lines, result, { compact = false } = {}) {
     const sc = result.score ?? {};
     const modeLabel =
         result.mode === "check"
-            ? `plexer health check (${result.basis || "diff"}, ${result.changedFilesCount ?? 0} file(s))`
+            ? `plexer health check (${result.basis || "diff"}, ${plural(result.changedFilesCount ?? 0, "file")})`
             : `plexer health (${result.scope || "repo"})`;
     const waiverSuffix =
         (sc.waivedCount ?? 0) > 0 && typeof sc.lenient === "number" && sc.lenient > (sc.objective ?? 100)
@@ -131,7 +127,7 @@ function appendScoreHeaderLines(lines, result, { compact = false } = {}) {
             : "";
     const deltaSuffix = formatPreviousDeltaSuffix(result.previousScore);
     lines.push(
-        `${modeLabel} — Score ${sc.objective ?? 100}/100 (${sc.grade ?? "A"})${waiverSuffix}${deltaSuffix} · ${sc.activeCount ?? 0} active${sc.waivedCount ? ` · ${sc.waivedCount} waived` : ""} · ${result.durationMs ?? 0} ms`,
+        `${modeLabel} — Score ${sc.objective ?? 100}/100 (${sc.grade ?? "A"})${waiverSuffix}${deltaSuffix} · ${plural(sc.activeCount ?? 0, "finding")}${sc.waivedCount ? ` · ${sc.waivedCount} waived` : ""} · ${result.durationMs ?? 0} ms`,
     );
     if (compact || !sc.dimensions) return;
     lines.push("");
@@ -186,37 +182,39 @@ function computeCheckTriage(result, active, allFindings) {
     };
 }
 
+const listTitle = (shown, total, noun) =>
+    shown < total ? `Worst ${shown} of ${plural(total, noun)}:` : `${plural(total, noun)}:`;
+const olderNote = (count) => `  … and ${plural(count, "older finding")} (--include-preexisting lists them)`;
+
 function appendCheckTriageFindings(lines, triage, maxTop) {
     const { activeIntroduced, triagePreexisting } = triage;
     if (activeIntroduced.length === 0 && triagePreexisting === 0) {
-        lines.push("No active findings.");
+        lines.push("No findings.");
         return;
     }
     if (activeIntroduced.length === 0) {
-        lines.push("No introduced findings.");
-        lines.push(`  … ${triagePreexisting} pre-existing finding(s) collapsed (pass --include-preexisting to show)`);
+        lines.push("Nothing new.");
+        lines.push(olderNote(triagePreexisting));
         return;
     }
     const shown = activeIntroduced.slice(0, maxTop);
-    lines.push(`Top ${shown.length} of ${activeIntroduced.length} introduced findings:`);
+    lines.push(listTitle(shown.length, activeIntroduced.length, "new finding"));
     for (const f of shown) lines.push(formatFindingLine(f));
     if (activeIntroduced.length > shown.length) {
-        lines.push(
-            `  … ${activeIntroduced.length - shown.length} more introduced finding(s) (pass --top ${activeIntroduced.length} or --format json)`,
-        );
+        lines.push(`  … ${activeIntroduced.length - shown.length} more (--top ${activeIntroduced.length} lists all)`);
     }
     if (triagePreexisting > 0) {
-        lines.push(`  … ${triagePreexisting} pre-existing finding(s) collapsed (pass --include-preexisting to show)`);
+        lines.push(olderNote(triagePreexisting));
     }
 }
 
 function appendGroupedFindings(lines, active, groupBy, maxTop) {
     const groups = summarizeGroupedFindings(active, groupBy, maxTop);
     if (groups.length === 0) {
-        lines.push("No active findings.");
+        lines.push("No findings.");
         return;
     }
-    lines.push(`Grouped by ${groupBy} (${groups.length} groups, ${active.length} active findings):`);
+    lines.push(`${plural(active.length, "finding")} by ${groupBy}:`);
     for (const g of groups) {
         const sevParts = ["critical", "high", "medium", "low", "info"]
             .filter((s) => g.bySeverity[s])
@@ -229,42 +227,37 @@ function appendGroupedFindings(lines, active, groupBy, maxTop) {
 
 function appendActiveFindingsList(lines, ordered, maxTop) {
     if (ordered.length === 0) {
-        lines.push("No active findings.");
+        lines.push("No findings.");
         return;
     }
     const shown = ordered.slice(0, maxTop);
-    lines.push(`Top ${shown.length} of ${ordered.length} active findings:`);
+    lines.push(listTitle(shown.length, ordered.length, "finding"));
     for (const f of shown) lines.push(formatFindingLine(f));
     if (ordered.length > shown.length) {
-        lines.push(
-            `  … ${ordered.length - shown.length} more active finding(s) (pass --top ${ordered.length} or --format json)`,
-        );
+        lines.push(`  … ${ordered.length - shown.length} more (--top ${ordered.length} lists all)`);
     }
 }
 
 function appendHealthFooters(lines, result) {
     if (result.review?.present && result.review.acceptedCount > 0) {
-        lines.push(
-            "",
-            `Qualitative Review (decoupled, verified): ${result.review.acceptedCount} finding(s) across 5 lenses`,
-        );
+        lines.push("", `Review: ${plural(result.review.acceptedCount, "finding")}, not part of the score`);
         const lensSummary = Object.entries(result.review.byLens ?? {})
             .filter(([, n]) => n > 0)
             .map(([k, n]) => `${k}:${n}`)
             .join(", ");
-        if (lensSummary) lines.push(`  Lenses: ${lensSummary}`);
+        if (lensSummary) lines.push(`  ${lensSummary}`);
     }
     if (result.ratchet?.active) {
         const note = result.ratchet.scopeNote ? ` (${result.ratchet.scopeNote})` : "";
         const ratchetLine = result.ratchet.passed
-            ? `Ratchet: PASS${note}`
-            : `Ratchet: FAIL — ${(result.ratchet.reasons ?? []).join("; ") || "regression detected"}${note}`;
+            ? `Ratchet: passed${note}`
+            : `Ratchet: failed, ${(result.ratchet.reasons ?? []).join("; ") || "the code got worse"}${note}`;
         lines.push("", ratchetLine);
     }
     if (result.failCheck?.failed) {
         lines.push(
             "",
-            `FAIL: ${result.failCheck.breaches} active finding(s) at or above --fail-on ${result.failCheck.threshold}.`,
+            `Failed: ${plural(result.failCheck.breaches, "finding")} of severity ${result.failCheck.threshold} or higher.`,
         );
     }
 }
@@ -282,13 +275,8 @@ export function formatHealthText(
     if (triage.isCheckTriage) {
         const autofixableCount = active.filter(isAutofixableFinding).length;
         const autofixText =
-            autofixableCount > 0
-                ? `${autofixableCount} autofixable (run \`plexer health fix --apply\`)`
-                : "0 autofixable";
-        lines.push(
-            "",
-            `Triage: ${triage.triageIntroduced} introduced · ${autofixText} · ${triage.triagePreexisting} pre-existing`,
-        );
+            autofixableCount > 0 ? ` · ${autofixableCount} can be fixed with \`plexer health fix --apply\`` : "";
+        lines.push("", `${triage.triageIntroduced} new · ${triage.triagePreexisting} older${autofixText}`);
     } else {
         const autofixable = active.filter(isAutofixableFinding);
         if (autofixable.length > 0) {
@@ -301,7 +289,7 @@ export function formatHealthText(
                 .join(", ");
             lines.push(
                 "",
-                `Autofix: ${autofixable.length} finding(s) (${ruleBreakdown}) — run \`plexer health fix --apply\``,
+                `Plexer can fix ${autofixable.length} of them (${ruleBreakdown}): \`plexer health fix --apply\``,
             );
         }
         const splittableFiles = [
@@ -316,7 +304,7 @@ export function formatHealthText(
         if (splittableFiles.length > 0) {
             const sample = splittableFiles.slice(0, 3).join(", ");
             lines.push(
-                `${autofixable.length > 0 ? "" : "\n"}Split: ${splittableFiles.length} oversized module(s) (${sample}) — run \`plexer refactor split-file <file> --by-cluster --apply\``,
+                `${autofixable.length > 0 ? "" : "\n"}Too large: ${sample}${splittableFiles.length > 3 ? ` and ${splittableFiles.length - 3} more` : ""}. To split one: \`plexer refactor split-file <file> --by-cluster --apply\``,
             );
         }
     }
@@ -327,9 +315,7 @@ export function formatHealthText(
         const groupTarget = triage.isCheckTriage && !includePreexisting ? triage.activeIntroduced : active;
         appendGroupedFindings(lines, groupTarget, groupBy, maxTop);
         if (triage.isCheckTriage && !includePreexisting && triage.triagePreexisting > 0) {
-            lines.push(
-                `  … ${triage.triagePreexisting} pre-existing finding(s) collapsed (pass --include-preexisting to show)`,
-            );
+            lines.push(olderNote(triage.triagePreexisting));
         }
     } else if (!summary) {
         lines.push("");
@@ -601,29 +587,29 @@ export function formatHealthTree(treemapPayload, { depth = 2, sort = "issues", d
 
 export function formatHealthFix(fixResult) {
     if (!fixResult.ok && !fixResult.testsFailed) return `Error: ${fixResult.error}\n`;
-    const statusLabel = fixResult.rolledBack ? "ROLLED BACK" : fixResult.applied ? "APPLIED" : "DRY-RUN";
+    const statusLabel = fixResult.rolledBack ? "undone" : fixResult.applied ? "written" : "preview";
     const lines = [
-        `plexer health fix [${statusLabel}] (${(fixResult.fixers ?? []).join(", ")}) — ${fixResult.filesChanged} file(s), ${fixResult.totalEdits} edit(s)`,
+        `plexer health fix (${statusLabel}): ${plural(fixResult.filesChanged, "file")}, ${plural(fixResult.totalEdits, "edit")}`,
     ];
     for (const c of fixResult.changes ?? [])
-        lines.push(`  ${c.written ? "✓" : "~"} ${c.file} — ${c.edits} edit(s) [${c.rules.join(", ")}]`);
+        lines.push(`  ${c.written ? "✓" : "~"} ${c.file} — ${plural(c.edits, "edit")} [${c.rules.join(", ")}]`);
     if (fixResult.warnings?.length > 0) {
         lines.push("Warnings:");
         for (const w of fixResult.warnings) lines.push(`  ! ${w}`);
     }
     if (fixResult.skippedSyntaxErrors?.length > 0) {
-        lines.push(`Skipped ${fixResult.skippedSyntaxErrors.length} file(s) due to syntax guard:`);
+        lines.push(`Skipped ${plural(fixResult.skippedSyntaxErrors.length, "file")} where the result would not parse:`);
         for (const s of fixResult.skippedSyntaxErrors)
             lines.push(`  ! ${s.file}:L${s.line ?? "?"} (${s.rules.join(", ")})`);
     }
     if (fixResult.testSummary) lines.push(`Tests: ${fixResult.testSummary}`);
-    if (fixResult.testsFailed) lines.push(`Error: ${fixResult.error || "Coupled tests failed after autofix."}`);
+    if (fixResult.testsFailed) lines.push(`Error: ${fixResult.error || "The tests failed after the fix."}`);
     if (fixResult.restoreErrors?.length > 0) {
-        lines.push("Rollback errors:");
+        lines.push("Could not restore:");
         for (const re of fixResult.restoreErrors) lines.push(`  ! ${re.file}: ${re.error}`);
     }
     if (!fixResult.applied && !fixResult.rolledBack && fixResult.filesChanged > 0)
-        lines.push("Pass `--apply` to write these syntax-verified edits.");
+        lines.push("Add `--apply` to write them.");
     return `${lines.join("\n")}\n`;
 }
 
@@ -634,7 +620,7 @@ export function formatHealthReview(reviewResult) {
     if (reviewResult.mode === "prepare") return reviewResult.prompt;
     if (reviewResult.mode === "import") {
         const lines = [
-            `plexer health review --import — accepted ${reviewResult.acceptedCount} verified finding(s), rejected ${reviewResult.rejectedCount}`,
+            `plexer health review --import: ${reviewResult.acceptedCount} accepted, ${reviewResult.rejectedCount} rejected`,
         ];
         for (const r of reviewResult.rejected ?? []) lines.push(`  [rejected #${r.index}] ${r.reason}`);
         for (const f of reviewResult.findings ?? [])
@@ -644,12 +630,9 @@ export function formatHealthReview(reviewResult) {
         return `${lines.join("\n")}\n`;
     }
     if (!reviewResult.present) {
-        return "No qualitative review imported yet. Run `plexer health review --prepare` to generate a 5-lens review packet, then `plexer health review --import <file>`.\n";
+        return "No review yet. `plexer health review --prepare` prints what to look at, and `plexer health review --import <file>` takes the findings.\n";
     }
-    const lines = [
-        `plexer health review — ${reviewResult.acceptedCount} verified finding(s) across 5 orthogonal lenses (decoupled from Objective Score)`,
-        "",
-    ];
+    const lines = [`plexer health review: ${plural(reviewResult.acceptedCount, "finding")}, not part of the score`, ""];
     for (const f of reviewResult.findings ?? []) {
         lines.push(
             `  [${f.lens}/${f.severity}] ${f.file}:L${f.line}-L${f.endLine}${f.symbol ? ` (${f.symbol})` : ""} — ${f.message}`,
@@ -677,10 +660,8 @@ export function formatHealthTrend(trend) {
     const runs = Array.isArray(trend?.runs) ? trend.runs : [];
     if (runs.length === 0) {
         return (
-            [
-                `plexer health trend (${scope}) — no saved health runs yet.`,
-                "Run `plexer health` to record a baseline health snapshot.",
-            ].join("\n") + "\n"
+            [`plexer health trend (${scope}) — no saved runs yet.`, "Run `plexer health --save` first."].join("\n") +
+            "\n"
         );
     }
     const latest = trend.latest ?? runs[runs.length - 1];
@@ -711,11 +692,11 @@ export function formatHealthTrend(trend) {
             : `${latestActive} active (baseline)`;
 
     const lines = [
-        `plexer health trend (${scope}) — ${direction} · ${runs.length} run(s)`,
+        `plexer health trend (${scope}) — ${direction} · ${plural(runs.length, "run")}`,
         `  Score:    ${scoreSummary}`,
         `  Findings: ${findingsSummary}`,
         "",
-        "  Run    Date        Commit   Score                    Active  Waived",
+        "  Run    Date        Commit   Score  Findings  Waived",
     ];
     for (let i = 0; i < runs.length; i++) {
         const r = runs[i];
@@ -724,10 +705,9 @@ export function formatHealthTrend(trend) {
         const dateStr = Number.isFinite(ts) && ts > 0 ? new Date(ts).toISOString().slice(0, 10) : "-         ";
         const sha = (r?.gitSha ? String(r.gitSha).slice(0, 7) : "-").padEnd(7);
         const sc = Number(r?.objectiveScore ?? 0);
-        const bar = renderScoreBar(sc, 16);
-        const act = String(activeFindingsOfRun(r)).padStart(6);
+        const act = String(activeFindingsOfRun(r)).padStart(8);
         const wv = String(Number(r?.waivedCount ?? 0) || 0).padStart(7);
-        lines.push(`  ${runLabel} ${dateStr}  ${sha}  [${bar}] ${sc.toFixed(1).padStart(5)}  ${act} ${wv}`);
+        lines.push(`  ${runLabel} ${dateStr}  ${sha}  ${sc.toFixed(1).padStart(5)}  ${act} ${wv}`);
     }
     return `${lines.join("\n")}\n`;
 }
@@ -736,10 +716,10 @@ export function formatHealthNext(result) {
     const sc = result?.score ?? {};
     const items = result?.items ?? [];
     const lines = [
-        `plexer health next — Score ${sc.objective ?? 100}/100 (${sc.grade ?? "A"}) · ${items.length} priority target(s) of ${result?.totalActive ?? 0} active`,
+        `plexer health next — Score ${sc.objective ?? 100}/100 (${sc.grade ?? "A"}) · ${plural(result?.totalActive ?? 0, "finding")}, start with:`,
     ];
     if (items.length === 0) {
-        lines.push("  No actionable findings remain.");
+        lines.push("  Nothing to fix.");
         return `${lines.join("\n")}\n`;
     }
     lines.push("");
@@ -747,18 +727,18 @@ export function formatHealthNext(result) {
         const it = items[i];
         const fixHint =
             it.autofixable && (it.autofixRule || it.topRule)
-                ? ` · autofix: plexer health fix ${it.autofixRule || it.topRule} --apply`
+                ? ` · fix: plexer health fix ${it.autofixRule || it.topRule} --apply`
                 : SPLIT_RULES.has(it.topRule) && SPLITTABLE_FILE_RE.test(it.file)
                   ? ` · split: plexer refactor split-file ${it.file} --by-cluster --apply`
                   : "";
         lines.push(
-            `${i + 1}. [${String(it.maxSeverity || "medium").toUpperCase()}] ${it.file}:${it.span} (${it.count} finding(s), roi=${it.roi})${fixHint}`,
+            `${i + 1}. [${String(it.maxSeverity || "medium").toUpperCase()}] ${it.file}:${it.span} (${plural(it.count, "finding")})${fixHint}`,
         );
         for (const f of it.findings.slice(0, 3)) {
             lines.push(`   - ${f.rule}@${fmtSpan(f)}: ${f.message}`);
         }
         if (it.findings.length > 3) lines.push(`   - … (+${it.findings.length - 3} more in this file)`);
-        lines.push(`   verify: plexer test ${it.file}`);
+        lines.push(`   then: plexer test ${it.file}`);
     }
     return `${lines.join("\n")}\n`;
 }

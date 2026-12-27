@@ -47,11 +47,11 @@ describe("High-tier budget routing, CLI ergonomics, and anti-drift extractor upg
                 { rule: "file_bloat", severity: "medium", file: "src/big.py", line: 1, message: "Oversized module" },
             ],
         });
-        assert.match(txt, /Autofix: 2 finding\(s\)/);
+        assert.match(txt, /can fix 2 of them/);
         assert.match(txt, /plexer health fix --apply/);
         assert.match(
             txt,
-            /Split: 1 oversized module\(s\) \(src\/big\.py\) — run `plexer refactor split-file <file> --by-cluster --apply`/,
+            /Too large: src\/big\.py\. To split one: `plexer refactor split-file <file> --by-cluster --apply`/,
         );
 
         const refTxt = formatRefactorResult({

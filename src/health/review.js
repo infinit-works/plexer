@@ -1,5 +1,5 @@
 /**
- * Decoupled, finding-first qualitative code review (`src/health/review.js`).
+ * Findings of a person or model, checked against the graph and kept beside the score.
  */
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { resolve } from "node:path";
@@ -19,27 +19,27 @@ const REVIEW_LENSES = Object.freeze([
     {
         id: "architecture",
         label: "Architecture",
-        focus: "Module boundaries, layering violations, hidden coupling, and responsibility cohesion.",
+        focus: "Does each folder and file have one job? Does anything reach around the layer below it?",
     },
     {
         id: "abstractions",
         label: "Abstractions",
-        focus: "Speculative wrappers, premature indirection, leaky APIs, and naming clarity.",
+        focus: "Is there a wrapper, option or layer that nothing needs? Do names say what things do?",
     },
     {
         id: "contracts",
         label: "Contracts & Correctness",
-        focus: "Error semantics, edge-case invariants, concurrency/state races, and data contracts.",
+        focus: "What happens on errors, empty input and two calls at once? Do callers and data agree?",
     },
     {
         id: "security",
         label: "Security",
-        focus: "Untrusted input validation, command/SQL injection, path traversal, and secret handling.",
+        focus: "Can outside input reach a command, a query or a path? Can a secret leak?",
     },
     {
         id: "testing",
         label: "Testing",
-        focus: "Behavioral test coverage, failure-mode assertions, and brittle over-mocking.",
+        focus: "Would a test fail if the behavior broke? Are failures tested? Do mocks hide the real code?",
     },
 ]);
 const REVIEW_LENS_IDS = new Set(REVIEW_LENSES.map((l) => l.id));
@@ -89,8 +89,8 @@ export function prepareHealthReview(repoRoot, graph, { diffFiles = null, maxFile
                     line: 12,
                     endLine: 24,
                     symbol: targetFiles[0]?.symbols?.[0]?.name ?? "exampleFn",
-                    message: "Describe the concrete defect and its impact.",
-                    suggestion: "Describe the concrete minimal fix.",
+                    message: "What is wrong, and what it causes.",
+                    suggestion: "The smallest fix.",
                 },
             ],
         },
@@ -99,22 +99,21 @@ export function prepareHealthReview(repoRoot, graph, { diffFiles = null, maxFile
     );
 
     const promptLines = [
-        "# Plexer Qualitative Review (5 Orthogonal Lenses)",
+        "# Code review",
         "",
-        "Inspect the target files below and report ONLY concrete, evidence-backed findings.",
-        "Every finding MUST cite a real repo file, valid 1-based line span, and real symbol name (if applicable).",
-        "Qualitative findings are reported alongside — never blended into — the deterministic Objective Score.",
+        "Read the files below and answer the questions. Report only problems that you can show in the code.",
+        "Each finding names a file, its lines and, if there is one, the symbol. Plexer rejects places that do not exist.",
         "",
-        "## Lenses",
+        "## Questions",
         ...activeLenses.map((l) => `- **${l.id}**: ${l.focus}`),
         "",
-        `## Target Files (${targetFiles.length})`,
+        `## Files (${targetFiles.length})`,
         ...targetFiles.map((t) => {
             const syms = [...new Set(t.symbols.map((s) => s.name))].slice(0, 6).join(", ");
             return `- ${t.file}${t.loc ? ` (${t.loc}L, ←${t.fanIn ?? 0})` : ""}${syms ? ` — ${syms}` : ""}`;
         }),
         "",
-        "## Output JSON Schema (save and import via `plexer health review --import <file>`)",
+        "## Answer as JSON, then run `plexer health review --import <file>`",
         "```json",
         schemaExample,
         "```",
@@ -269,7 +268,7 @@ export function importHealthReview(
         return {
             ok: false,
             mode: "import",
-            error: `All ${rejected.length} review finding(s) were rejected during graph verification.`,
+            error: `No finding was accepted: none of the ${rejected.length} points at real code.`,
             ...snapshot,
             rejected,
         };

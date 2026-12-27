@@ -478,7 +478,7 @@ describe("review: health review fixes", () => {
                     0,
                     `valid --import - must exit 0; out=${goodIo.getOut()} err=${goodIo.getErr()}`,
                 );
-                assert.ok(goodIo.getOut().includes("accepted 2 verified finding(s), rejected 0"), goodIo.getOut());
+                assert.ok(goodIo.getOut().includes("2 accepted, 0 rejected"), goodIo.getOut());
 
                 // 3. 100%-rejected import returns ok: false (exit 1) and does not overwrite stored snapshot
                 const allBadPayload = JSON.stringify([
