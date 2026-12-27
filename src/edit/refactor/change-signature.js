@@ -37,6 +37,24 @@ import {
 // OP 1: change-signature <file:sym>
 // ============================================================================
 
+const FUNCTION_TYPES = new Set([
+    "function_declaration",
+    "generator_function_declaration",
+    "function_expression",
+    "generator_function",
+    "arrow_function",
+    "method_definition",
+    "method_declaration",
+    "method_signature",
+    "function_definition",
+    "function_item",
+    "function",
+    "local_function",
+]);
+/** Languages whose calls are found by the imports and names of a file. In others, only the index knows them. */
+const NAMED_CALLS_RE = /\.(?:[mc]?[jt]sx?|vue|svelte|astro|pyi?|luau?)$/i;
+const RUST_SELF_RE = /^(?:&\s*(?:'\w+\s+)?)?(?:mut\s+)?self\b/;
+
 function findFunctionParamSpanAst(root, startLine, endLine, symName, lang) {
     if (!root) return null;
     const bareName = symName.split(/[.#]/).pop() || symName;
@@ -48,20 +66,7 @@ function findFunctionParamSpanAst(root, startLine, endLine, symName, lang) {
         const s = (node.startPosition?.row ?? 0) + 1;
         const e = (node.endPosition?.row ?? s - 1) + 1;
         if (s > endLine || e < startLine) continue;
-        const t = node.type;
-        const isFnNode =
-            t === "function_declaration" ||
-            t === "generator_function_declaration" ||
-            t === "function_expression" ||
-            t === "generator_function" ||
-            t === "arrow_function" ||
-            t === "method_definition" ||
-            t === "method_declaration" ||
-            t === "method_signature" ||
-            t === "function_definition" ||
-            t === "function" ||
-            t === "local_function";
-        if (isFnNode) {
+        if (FUNCTION_TYPES.has(node.type)) {
             const nmNode = node.childForFieldName?.("name");
             const parentName =
                 node.parent?.type === "variable_declarator" ? node.parent.childForFieldName?.("name")?.text : "";
@@ -86,6 +91,7 @@ function findFunctionParamSpanAst(root, startLine, endLine, symName, lang) {
                             : node.endIndex,
                         fnStartIndex: node.startIndex,
                         fnEndIndex: node.endIndex,
+                        isAccessor: node.children.some((child) => child.type === "get" || child.type === "set"),
                         lang,
                     };
                     if (!best || Math.abs(s - startLine) < Math.abs(best.line - startLine)) {
@@ -201,6 +207,7 @@ function findFunctionParamSpan(content, rel, startLine, endLine, symName, lang) 
                     bodyEnd: astSpan.bodyEnd,
                     fnStartIndex: astSpan.fnStartIndex,
                     fnEndIndex: astSpan.fnEndIndex,
+                    isAccessor: astSpan.isAccessor,
                 };
             }
         }
@@ -323,7 +330,7 @@ function collectJsCallerForms(content, bareName, callerRel, targetFiles) {
     return forms;
 }
 
-function collectPyCallerForms(content, callerRel, bareName, symName, hasPyImplicitReceiver) {
+function collectPyCallerForms(content, callerRel, bareName, symName, hasReceiver) {
     const forms = [];
     const escaped = escapeRegExp(bareName);
     const parsed = parseAstSync(callerRel, content);
@@ -362,19 +369,19 @@ function collectPyCallerForms(content, callerRel, bareName, symName, hasPyImplic
             }
         }
     }
-    if (hasPyImplicitReceiver || symName.includes(".")) forms.push({ kind: "anyMember", ident: bareName });
+    if (hasReceiver || symName.includes(".")) forms.push({ kind: "anyMember", ident: bareName });
     if (forms.length === 0) forms.push({ kind: "direct", ident: bareName });
     return forms;
 }
 
 function collectCallerLocalForms(content, callerRel, signature, targetFiles) {
-    const { name: symName, hasPyImplicitReceiver } = signature;
+    const { name: symName, hasReceiver } = signature;
     const lang = langOfFile(callerRel);
     const bareName = symName.split(/[.#]/).pop() || symName;
     if (callerRel === signature.rel) {
         const selfForms = [{ kind: "direct", ident: bareName }];
         if (symName.includes(".")) selfForms.push({ kind: "member", owner: "this", ident: bareName });
-        if ((lang === "py" && (hasPyImplicitReceiver || symName.includes("."))) || lang === "luau") {
+        if ((lang === "py" && (hasReceiver || symName.includes("."))) || lang === "luau") {
             selfForms.push({ kind: "anyMember", ident: bareName });
         }
         return selfForms;
@@ -383,7 +390,7 @@ function collectCallerLocalForms(content, callerRel, signature, targetFiles) {
         lang === "js"
             ? collectJsCallerForms(content, bareName, callerRel, targetFiles)
             : lang === "py"
-              ? collectPyCallerForms(content, callerRel, bareName, symName, hasPyImplicitReceiver)
+              ? collectPyCallerForms(content, callerRel, bareName, symName, hasReceiver)
               : [
                     { kind: "direct", ident: bareName },
                     { kind: "anyMember", ident: bareName },
@@ -409,7 +416,7 @@ function transformCallArgList(
     lang,
     siteLabel,
     warnings,
-    { skipImplicitSelf = false, isUnboundPyClassCall = false } = {},
+    { skipImplicitSelf = false, isUnboundCall = false } = {},
 ) {
     for (const arg of rawArgs) {
         const t = arg.raw.trim();
@@ -419,7 +426,7 @@ function transformCallArgList(
         }
     }
 
-    const effectiveSkipSelf = skipImplicitSelf && !isUnboundPyClassCall;
+    const effectiveSkipSelf = skipImplicitSelf && !isUnboundCall;
     const positionalArgs = [];
     const kwArgs = new Map(); // origParamName -> rawValue
     const kwArgOrder = [];
@@ -452,7 +459,8 @@ function transformCallArgList(
                 continue;
             }
             const argIdx = effectiveSkipSelf ? slot.origIndex - 1 : slot.origIndex;
-            mappedPos.push(argIdx >= 0 && argIdx < positionalArgs.length ? positionalArgs[argIdx] : OMITTED);
+            if (slot.isRest) mappedPos.push(...(slot.raw.startsWith("**") ? [] : positionalArgs.slice(argIdx)));
+            else mappedPos.push(argIdx >= 0 && argIdx < positionalArgs.length ? positionalArgs[argIdx] : OMITTED);
         } else if (slot.kind === "added") {
             if (slot.passArg !== undefined && slot.passArg !== null) {
                 mappedPos.push(String(slot.passArg));
@@ -525,10 +533,10 @@ function isTsMethodOrInterfaceReturnTypeDecl(masked, matchStart, closeIdx) {
 
 function matchAstMemberCallForm(form, obj, prop, lang, defOwnerName) {
     if (prop?.text !== form.ident) return null;
-    if (form.kind === "member") return obj?.text === form.owner ? { isUnboundPyClassCall: false } : null;
+    if (form.kind === "member") return obj?.text === form.owner ? { isUnboundCall: false } : null;
     // Python unbound class call: `MyClass.method(inst, ...)`
     if (lang === "py" && obj?.type === "identifier" && defOwnerName && obj.text === defOwnerName) {
-        return { isUnboundPyClassCall: true };
+        return { isUnboundCall: true };
     }
     // Allow instance calls (`self.m()`, `c.m()`); skip unrelated capitalized class names (`OtherClass.m()`).
     const isOtherPyClass =
@@ -537,7 +545,7 @@ function matchAstMemberCallForm(form, obj, prop, lang, defOwnerName) {
         obj?.type === "identifier" &&
         /^[A-Z]/.test(obj.text) &&
         obj.text !== defOwnerName;
-    return isOtherPyClass ? null : { isUnboundPyClassCall: false };
+    return isOtherPyClass ? null : { isUnboundCall: false };
 }
 
 function matchAstCallTarget(fnNode, forms, lang, defOwnerName) {
@@ -548,7 +556,7 @@ function matchAstCallTarget(fnNode, forms, lang, defOwnerName) {
     const obj = isMemberFn ? fnNode.childForFieldName?.("object") : null;
     for (const form of forms) {
         if (form.kind === "direct" && fnNode.type === "identifier" && fnNode.text === form.ident) {
-            return { isUnboundPyClassCall: false };
+            return { isUnboundCall: false };
         }
         if ((form.kind === "member" || form.kind === "anyMember") && isMemberFn) {
             const hit = matchAstMemberCallForm(form, obj, prop, lang, defOwnerName);
@@ -558,18 +566,52 @@ function matchAstCallTarget(fnNode, forms, lang, defOwnerName) {
     return null;
 }
 
-function collectAstCallSites(root, forms, lang, ownerName, defOpenIdx) {
+const isOwner = (fnNode, ownerName) => Boolean(ownerName) && fnNode.childForFieldName("object")?.text === ownerName;
+
+/** Splits at the commas. The lifetime `'a` of Rust does not begin a string. */
+function splitArguments(text, rel, options) {
+    if (!rel.endsWith(".rs")) return splitTopLevelDelimited(text, options);
+    const hidden = text.replace(/'(?=[a-z_]\w*\b(?!'))/g, "\uE000");
+    return splitTopLevelDelimited(hidden, options).map((it) => ({ ...it, raw: it.raw.replaceAll("\uE000", "'") }));
+}
+
+/** Whether the callee is this name, or a member with it, on a line where the index has a call of it. */
+function isKnownCall(fnNode, argsNode, { bareName, lines, ownerName }) {
+    const name = fnNode.text
+        .replace(/(?:::)?<[^()]*>$/, "")
+        .split(/[^\p{L}\p{N}_$]+/u)
+        .pop();
+    if (name !== bareName) return false;
+    // `Other::new` can stand on the same line.
+    const owner = fnNode.type === "scoped_identifier" && ownerName && fnNode.childForFieldName("path")?.text;
+    if (owner && ![ownerName, "Self"].includes(owner.replace(/<.*/s, "").split("::").pop())) return false;
+    for (let row = fnNode.startPosition.row; row <= argsNode.startPosition.row; row++)
+        if (lines.has(row + 1)) return true;
+    return false;
+}
+
+function collectAstCallSites(root, forms, lang, ownerName, defOpenIdx, known) {
     const calls = [];
     const stack = [root];
     while (stack.length > 0) {
         const node = stack.pop();
         for (const child of node.namedChildren) stack.push(child);
-        if (node.type !== "call_expression" && node.type !== "call") continue;
-        const fnNode = node.childForFieldName("function");
-        const argsNode = node.childForFieldName("arguments");
+        // In a macro of Rust such as `assert!(set.has(1))` there are only words and brackets.
+        const isInMacro = node.type === "token_tree" && node.previousSibling?.type === "identifier";
+        const fnNode = isInMacro
+            ? node.previousSibling
+            : (node.childForFieldName("function") ?? node.childForFieldName("name"));
+        const argsNode = isInMacro ? node : node.childForFieldName("arguments");
         if (!fnNode || !argsNode?.text.startsWith("(") || !argsNode.text.endsWith(")")) continue;
         if (argsNode.startIndex === defOpenIdx) continue;
-        const hit = matchAstCallTarget(fnNode, forms, lang, ownerName);
+        const hit =
+            matchAstCallTarget(fnNode, forms, lang, ownerName) ??
+            (isKnownCall(fnNode, argsNode, known) && {
+                isUnboundCall:
+                    fnNode.type === "scoped_identifier" ||
+                    (isInMacro && fnNode.previousSibling?.type === "::") ||
+                    (lang === "py" && isOwner(fnNode, ownerName)),
+            });
         if (hit) calls.push({ start: argsNode.startIndex + 1, end: argsNode.endIndex - 1, ...hit });
     }
     return calls;
@@ -631,7 +673,7 @@ function collectTextCallSites(content, forms, lang, ownerName, defOpenIdx) {
             calls.push({
                 start: openIdx + 1,
                 end: closeIdx,
-                isUnboundPyClassCall:
+                isUnboundCall:
                     lang === "py" &&
                     Boolean(ownerName) &&
                     ownerLeadRe.test(before + m[0].slice(0, m[0].indexOf(".") + 1)),
@@ -668,29 +710,41 @@ function rewriteCall(content, call, rewriteArgs) {
     return childEdits.length > 0 ? { start, end, replacement: inner } : null;
 }
 
-function buildCallSiteEdits(content, rel, signature, targetFiles, warnings) {
-    const { slots, ownerName, hasPyImplicitReceiver } = signature;
+/**
+ * The edits for all calls in the file, and the `lines` of the index without a call that can be changed. On
+ * `sharedLines`, something else with the same name is called as well.
+ */
+function buildCallSiteEdits(content, rel, signature, targetFiles, { lines, sharedLines }, warnings) {
+    const { slots, ownerName, hasReceiver } = signature;
     const lang = langOfFile(rel);
     const defOpenIdx = rel === signature.rel ? signature.openIdx : -1;
-    const forms = collectCallerLocalForms(content, rel, signature, targetFiles);
-    if (forms.length === 0) return [];
+    const forms = NAMED_CALLS_RE.test(rel) ? collectCallerLocalForms(content, rel, signature, targetFiles) : [];
+    const known = { bareName: signature.name.split(/[.#]/).pop(), lines, ownerName };
+    if (forms.length === 0 && !lines.size) return { edits: [], count: 0, missed: [] };
     const calls =
         (lang !== "luau" &&
-            withAst(rel, content, (root) => collectAstCallSites(root, forms, lang, ownerName, defOpenIdx))) ||
+            withAst(rel, content, (root) => collectAstCallSites(root, forms, lang, ownerName, defOpenIdx, known))) ||
         collectTextCallSites(content, forms, lang, ownerName, defOpenIdx);
 
     const offsets = computeLineOffsets(content);
+    let count = 0;
     const rewriteArgs = (inner, call) => {
-        const rawArgs = splitTopLevelDelimited(inner, { isParamList: false, lang });
+        const rawArgs = splitArguments(inner, rel, { isParamList: false, lang });
         const siteLabel = `${rel}:L${offsetToLine(offsets, call.start - 1)}`;
-        return transformCallArgList(rawArgs, slots, lang, siteLabel, warnings, {
-            skipImplicitSelf: hasPyImplicitReceiver,
-            isUnboundPyClassCall: call.isUnboundPyClassCall,
+        const changed = transformCallArgList(rawArgs, slots, lang, siteLabel, warnings, {
+            skipImplicitSelf: hasReceiver,
+            isUnboundCall: call.isUnboundCall,
         });
+        if (changed !== null && changed !== inner.trim()) count++;
+        return changed;
     };
-    return nestCalls(calls)
+    const found = calls.map(({ start, end }) => [offsetToLine(offsets, start - 1), offsetToLine(offsets, end)]);
+    const foundAt = (line) => found.filter(([from, to]) => line >= from - 2 && line <= to).length;
+    const missed = [...lines].filter((line) => !foundAt(line) || (sharedLines.has(line) && foundAt(line) > 1));
+    const edits = nestCalls(calls)
         .map((call) => rewriteCall(content, call, rewriteArgs))
         .filter(Boolean);
+    return { edits, count, missed };
 }
 
 /**
@@ -980,27 +1034,65 @@ function collectSignatureCandidateFiles(graph, defRel, defId) {
     return { candidateFiles, barrelFiles };
 }
 
-function matchesSymbol(n, qLower) {
-    const nm = String(n.name || "").toLowerCase();
-    const qual = String(qualifiedName(n) || n.name || "").toLowerCase();
-    const ownerQual = n.owner ? `${n.owner}.${n.name}`.toLowerCase() : "";
-    return nm === qLower || qual === qLower || ownerQual === qLower || qual.endsWith(`.${qLower}`);
+/** The nodes with this name as it is written, or else those with another spelling. */
+function nodesNamed(nodes, symbol) {
+    const named = (asked, spell) =>
+        nodes.filter((n) => {
+            const names = [n.name, qualifiedName(n), n.owner && `${n.owner}.${n.name}`].map((x) =>
+                spell(String(x || "")),
+            );
+            return names.includes(asked) || names[1].endsWith(`.${asked}`);
+        });
+    const exact = named(symbol, (name) => name);
+    return exact.length ? exact : named(symbol.toLowerCase(), (name) => name.toLowerCase());
 }
 
 const CALLABLE_KINDS = new Set(["function", "method", "constructor", "arrow_function"]);
+
+/** The functions with this name, or anything else that has it when there is none. */
+function callablesNamed(nodes, symbol) {
+    const all = nodesNamed(nodes, symbol);
+    const callable = all.filter((n) => CALLABLE_KINDS.has(String(n.kind || "").toLowerCase()));
+    return callable.length ? callable : all;
+}
+
+/** The lines where the index has a link of this kind to the definitions, by file. */
+function linesOfLinks(graph, ids, relation) {
+    const pathOf = new Map(graph.nodes.map((node) => [node.id, normalizeRel(node.path || node.file)]));
+    const byFile = new Map();
+    for (const edge of graph.edges) {
+        if (!ids.has(edge.target) || edge.relation !== relation || edge.typeOnly) continue;
+        if (edge.confidence === "interface_dispatch") continue;
+        const rel = pathOf.get(edge.source);
+        byFile.set(rel, new Set([...(byFile.get(rel) ?? []), ...(edge.sites ?? [])]));
+    }
+    return byFile;
+}
+
+/** The methods with the same name that an interface asks for, as `path:line name`. */
+function interfacesWith(graph, method) {
+    const interfaces = new Set(
+        graph.nodes.filter((n) => /^(?:interface|trait|protocol)$/.test(n.kind)).map((n) => `${n.path} ${n.name}`),
+    );
+    return graph.nodes
+        .filter((n) => n.name === method.name && n.id !== method.id && interfaces.has(`${n.path} ${n.owner}`))
+        .map((n) => `${n.path}:L${parseNodeSpan(n)?.start} ${qualifiedName(n)}`);
+}
 
 /** Finds the one node that `<file:symbol>` or `<symbol>` means, and its file. */
 function resolveSignatureTarget(absRoot, realRoot, graph, spec) {
     const nodes = (graph?.nodes ?? []).filter((n) => !isFileLikeNode(n));
     const colon = spec.lastIndexOf(":");
     const symbol = spec.slice(colon + 1).trim();
-    const qLower = symbol.toLowerCase();
 
     if (colon > 0) {
         if (!symbol) return { error: `Missing symbol name in "${spec}".` };
         const file = resolvePatchTargetFile(absRoot, realRoot, graph, spec.slice(0, colon).trim());
         if (file.error) return file;
-        const matches = nodes.filter((n) => normalizeRel(n.path || n.file) === file.rel && matchesSymbol(n, qLower));
+        const matches = callablesNamed(
+            nodes.filter((n) => normalizeRel(n.path || n.file) === file.rel),
+            symbol,
+        );
         if (matches.length === 0) return { error: `Symbol "${symbol}" not found in ${file.rel}.` };
         if (matches.length > 1) {
             const choices = matches.map((n) => `${n.name} (${n.span})`).join(", ");
@@ -1009,9 +1101,7 @@ function resolveSignatureTarget(absRoot, realRoot, graph, spec) {
         return { symbol, node: matches[0], ...file };
     }
 
-    const all = nodes.filter((n) => CODE_EXT_RE.test(normalizeRel(n.path || n.file)) && matchesSymbol(n, qLower));
-    const callable = all.filter((n) => CALLABLE_KINDS.has(String(n.kind || "").toLowerCase()));
-    const matches = callable.length > 0 ? callable : all;
+    const matches = callablesNamed(nodes, symbol);
     if (matches.length === 0) {
         return {
             error: `Symbol "${symbol}" not found in graph. Expected <file:symbol> or unambiguous <symbol>.`,
@@ -1090,12 +1180,17 @@ export async function runChangeSignature(absRoot, realRoot, ctxDir, posArgs, opt
     const paramSpan = findFunctionParamSpan(defBefore, defRel, span.start, span.end, defNode.name, lang);
     if (!paramSpan) return fail(`Could not locate parameter list for ${label}.`);
 
+    if (paramSpan.isAccessor) return fail(`${label} is a getter or setter, whose parameters are fixed.`);
+
     const origInner = defBefore.slice(paramSpan.openIdx + 1, paramSpan.closeIdx);
-    const origSlots = splitTopLevelDelimited(origInner, { isParamList: true, lang }).map((it, idx) => {
+    const origSlots = splitArguments(origInner, defRel, { isParamList: true, lang }).map((it, idx) => {
         const meta = extractParamMeta(it.raw, idx, lang);
         return { ...meta, origName: meta.name };
     });
-    const hasPyImplicitReceiver = lang === "py" && ["self", "cls"].includes(origSlots[0]?.name);
+    const hasReceiver =
+        lang === "py"
+            ? ["self", "cls"].includes(origSlots[0]?.name)
+            : defRel.endsWith(".rs") && RUST_SELF_RE.test(origSlots[0]?.raw.trim());
     const change = changeParams(origSlots, opts, lang, label, warnings);
     if (change.error) return fail(change.error);
 
@@ -1111,19 +1206,38 @@ export async function runChangeSignature(absRoot, realRoot, ctxDir, posArgs, opt
         name: defNode.name,
         ownerName: defNode.owner || (defNode.name.includes(".") ? defNode.name.split(".")[0] : ""),
         slots: change.slots,
-        hasPyImplicitReceiver,
+        hasReceiver,
     };
+    const isNamed = NAMED_CALLS_RE.test(defRel);
+    const callLines = change.callsChange ? linesOfLinks(graph, new Set([defNode.id]), "calls") : new Map();
+    const others = graph.nodes.filter((n) => n.name === defNode.name && n.id !== defNode.id).map((n) => n.id);
+    const otherLines = change.callsChange ? linesOfLinks(graph, new Set(others), "calls") : new Map();
+    if (!isNamed && callLines.size && change.slots.some((slot) => slot.kind === "added" && slot.passArg == null))
+        return fail(`Say with --pass-arg what the callers of ${label} pass for the new parameter.`);
     const { candidateFiles, barrelFiles } = change.callsChange
         ? collectSignatureCandidateFiles(graph, defRel, defNode.id)
         : { candidateFiles: new Set([defRel]) };
-    const files = [...candidateFiles]
+    const files = [...new Set([...candidateFiles, ...callLines.keys()])]
         .sort()
         .map((rel) => ({ rel, safe: resolveSafeRepoFile(absRoot, realRoot, rel, { noSymlinks: true }) }))
         .filter((f) => f.safe);
     await warmGrammars(files.map((f) => f.safe.realFile));
 
+    const passedOn = change.callsChange ? [...linesOfLinks(graph, new Set([defNode.id]), "references")] : [];
+    if (passedOn.length) {
+        const places = passedOn.flatMap(([rel, lines]) => [...lines].map((line) => `${rel}:L${line}`));
+        warnings.push(`Used without a call, so check who calls it there: ${places.join(", ")}.`);
+    }
+
+    const asking = defNode.kind === "method" ? interfacesWith(graph, defNode) : [];
+    if (asking.length) warnings.push(`If one of these has to stay satisfied, change it as well: ${asking.join(", ")}.`);
+
     const plannedRaw = [];
     let callSitesUpdated = 0;
+    const missed = [];
+    const lineCount = (text) => text.split("\n").length;
+    const movedBy = lineCount(newParamInner) - lineCount(origInner);
+    const lastParamLine = offsetToLine(computeLineOffsets(defBefore), paramSpan.closeIdx);
     for (const { rel, safe } of files) {
         const originalBytes = rel === defRel ? defBytes : readFileSync(safe.realFile);
         const decoded = decodeStrictUtf8(originalBytes, rel);
@@ -1134,12 +1248,21 @@ export async function runChangeSignature(absRoot, realRoot, ctxDir, posArgs, opt
         const before = decoded.text;
         let after = rel === defRel ? applyByteEdits(before, defEdits) : before;
         if (change.callsChange) {
-            const callEdits = buildCallSiteEdits(after, rel, signature, barrelFiles, warnings);
-            callSitesUpdated += callEdits.length;
-            after = applyByteEdits(after, callEdits);
+            const move = (line) => (rel === defRel && line >= lastParamLine ? line + movedBy : line);
+            const lines = new Set([...(callLines.get(rel) ?? [])].map(move));
+            const sharedLines = new Set([...(otherLines.get(rel) ?? [])].map(move));
+            const calls = buildCallSiteEdits(after, rel, signature, barrelFiles, { lines, sharedLines }, warnings);
+            callSitesUpdated += calls.count;
+            missed.push(...calls.missed.map((line) => `${rel}:L${line}`));
+            after = applyByteEdits(after, calls.edits);
         }
         if (after !== before) plannedRaw.push({ file: rel, abs: safe.realFile, originalBytes, before, after });
     }
+
+    if (missed.length)
+        return fail(
+            `Nothing was changed, because these calls of ${label} have to be changed by hand: ${missed.join(", ")}.`,
+        );
 
     const summary = `change-signature ${label}(${origInner.trim()}) -> (${newParamInner}) across ${plural(plannedRaw.length, "file")}, ${plural(callSitesUpdated, "call site")} updated`;
     const extra = { symbol: label, callSitesUpdated, newSignature: `${defNode.name}(${newParamInner})` };

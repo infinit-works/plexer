@@ -1255,7 +1255,8 @@ function findTopLevelChar(text, targetChar, { lang = "js", skipArrow = true, pre
 
 export function extractParamMeta(rawParam, origIndex, lang = "js") {
     const raw = String(rawParam || "").trim();
-    const isRest = raw.startsWith("...") || (lang === "py" && /^\*{1,2}/.test(raw));
+    // `...rest`, `args ...any` in Go, `String... args` in Java, `*args` in Python.
+    const isRest = lang === "py" ? /^\*{1,2}/.test(raw) : /^[^(:=]*\.{3}/.test(raw);
     const masked = maskCodePreservingLayout(raw, lang);
     const eqIdx = findTopLevelChar(raw, "=", { lang, preMasked: masked });
     const hasDefault = eqIdx >= 0;

@@ -98,3 +98,121 @@ describe("edits put text in the right place", () => {
         );
     });
 });
+
+describe("change-signature changes every call that the index knows, or nothing", () => {
+    const changed = async (t, files, target, options = { addParam: "x int", passArg: "1" }) => {
+        const { repo, read } = await repoOf(t, files);
+        return {
+            ...(await runStructuralRefactor(repo, "change-signature", [target], { apply: true, ...options })),
+            read,
+        };
+    };
+
+    it("follows the method calls of Go", async (t) => {
+        const result = await changed(
+            t,
+            {
+                "go.mod": "module m\n",
+                "a.go": 'package m\n\ntype Mux struct{}\n\nfunc (mx *Mux) next(p string) string { return p }\n\nfunc use(mx *Mux) { mx.next(mx.next("a")) }\n',
+                "b.go": 'package m\n\ntype Other struct{}\n\nfunc (o *Other) next(p string) string { return p }\n\nfunc both(mx *Mux, o *Other) {\n\tmx.next("b")\n\to.next("b")\n}\n',
+            },
+            "a.go:Mux.next",
+        );
+        assert.equal(result.ok, true, result.error);
+        assert.match(result.read("a.go"), /next\(p string, x int\).*mx\.next\(mx\.next\("a", 1\), 1\)/s);
+        assert.match(result.read("b.go"), /mx\.next\("b", 1\)\n\to\.next\("b"\)/);
+    });
+
+    it("leaves out the receiver of a Rust method, also after type parameters", async (t) => {
+        const result = await changed(
+            t,
+            {
+                "Cargo.toml": '[package]\nname = "m"\n',
+                "src/lib.rs":
+                    "pub struct Set;\nimpl Set {\n    pub fn has<P: AsRef<str>>(&'a self, p: P) -> bool { true }\n}\npub fn both(s: Set) -> bool {\n    s.has(1) && Set::has(&s, 2)\n}\nfn all(s: Set) {\n    assert!(s.has(3));\n}\n",
+            },
+            "src/lib.rs:Set.has",
+            { addParam: "x: u8", passArg: "7" },
+        );
+        assert.equal(result.ok, true, result.error);
+        assert.match(result.read("src/lib.rs"), /\(&'a self, p: P, x: u8\)/);
+        assert.match(result.read("src/lib.rs"), /assert!\(s\.has\(3, 7\)\)/);
+        assert.match(result.read("src/lib.rs"), /s\.has\(1, 7\) && Set::has\(&s, 2, 7\)/);
+    });
+
+    it("changes nothing when it can't change a call", async (t) => {
+        const a = "export function cost(a) {\n    return a;\n}\n";
+        const result = await changed(
+            t,
+            {
+                "a.js": a,
+                "b.js": 'import { cost } from "./a.js";\nexport const all = (args) => cost.apply(null, args);\n',
+            },
+            "a.js:cost",
+            { addParam: "x", passArg: "1" },
+        );
+        if (result.ok)
+            assert.ok(
+                result.warnings.some((text) => text.includes("b.js:L2")),
+                JSON.stringify(result),
+            );
+        else assert.equal(result.read("a.js"), a);
+    });
+
+    it("refuses a getter, and a new parameter that no caller of Go would pass", async (t) => {
+        const getter = await changed(t, { "a.ts": "export class A {\n    get b() { return 1; }\n}\n" }, "a.ts:A.b", {
+            addParam: "x",
+        });
+        assert.equal(getter.ok, false);
+        assert.match(getter.error, /getter or setter/);
+        const go = "package m\n\nfunc one(a int) {}\n\nfunc two() { one(1) }\n";
+        const missing = await changed(t, { "go.mod": "module m\n", "a.go": go }, "a.go:one", { addParam: "x int" });
+        assert.equal(missing.ok, false);
+        assert.match(missing.error, /--pass-arg/);
+        assert.equal(missing.read("a.go"), go);
+    });
+
+    it("takes the name as it is written before another spelling", async (t) => {
+        const go = "package m\n\nfunc Chain(a int) {}\n\nfunc chain(a int) {}\n\nfunc two() { chain(1) }\n";
+        const result = await changed(t, { "go.mod": "module m\n", "a.go": go }, "a.go:chain");
+        assert.equal(result.ok, true, result.error);
+        assert.match(result.read("a.go"), /func Chain\(a int\) .*func chain\(a int, x int\).*chain\(1, 1\)/s);
+    });
+
+    it("keeps all arguments for a rest parameter, and puts the new one before it", async (t) => {
+        const js = await changed(
+            t,
+            { "a.js": "export function log(a, ...rest) {\n    return rest;\n}\nlog(1, 2, 3);\nlog(1);\n" },
+            "a.js:log",
+            { addParam: "x", passArg: "9" },
+        );
+        assert.equal(js.ok, true, js.error);
+        assert.match(js.read("a.js"), /log\(a, x, \.\.\.rest\).*log\(1, 9, 2, 3\);\nlog\(1, 9\);/s);
+        const go = "package m\n\nfunc cw(a int, args ...any) {}\n\nfunc two() {\n\tcw(1, 2, 3)\n\tcw(1)\n}\n";
+        const result = await changed(t, { "go.mod": "module m\n", "a.go": go }, "a.go:cw");
+        assert.equal(result.ok, true, result.error);
+        assert.match(result.read("a.go"), /cw\(a int, x int, args \.\.\.any\).*cw\(1, 1, 2, 3\)\n\tcw\(1, 1\)/s);
+    });
+
+    it("takes the function of two things with one name", async (t) => {
+        const go = "package m\n\ntype S struct{ chain int }\n\nfunc chain(a int) {}\n\nfunc two() { chain(1) }\n";
+        const result = await changed(t, { "go.mod": "module m\n", "a.go": go }, "a.go:chain");
+        assert.equal(result.ok, true, result.error);
+    });
+
+    it("names an interface that asks for the method", async (t) => {
+        const go = "package m\n\ntype R interface{ With(a int) }\n\ntype M struct{}\n\nfunc (m *M) With(a int) {}\n";
+        const result = await changed(t, { "go.mod": "module m\n", "a.go": go }, "a.go:M.With");
+        assert.equal(result.ok, true, result.error);
+        assert.match(result.warnings.join(), /a\.go:L3 R\.With/);
+    });
+
+    it("changes nothing when two methods with the name are called on one line", async (t) => {
+        const go =
+            "package m\n\ntype A struct{}\n\nfunc (a *A) next(p int) {}\n\ntype B struct{}\n\nfunc (b *B) next(p int) {}\n\nfunc two(a *A, b *B) { a.next(1); b.next(2) }\n";
+        const result = await changed(t, { "go.mod": "module m\n", "a.go": go }, "a.go:A.next");
+        assert.equal(result.ok, false);
+        assert.match(result.error, /by hand: a\.go:L11/);
+        assert.equal(result.read("a.go"), go);
+    });
+});
