@@ -12,7 +12,7 @@ const MINUTES = 20,
     TOOLS = "Bash,Read,Edit,Write,Grep,Glob,Skill";
 /** Commands that may fetch the answer. What they match is read by hand, because it may be harmless. */
 const OUTSIDE =
-    /https?:\/\/|\b(?:curl|wget|gh)\s|git (?:clone|fetch|pull)|(?:npm|pnpm|yarn) (?:pack|view|i|install|add)\b|pip3? (?:download|install)|\buv (?:pip|add|sync)|go (?:get|mod download)|cargo (?:install|add|update)/;
+    /\b(?:curl|wget|gh)\s|urllib|urlopen|requests\.get|\bfetch\(|git (?:clone|fetch|pull)|(?:npm|pnpm|yarn) (?:pack|view|i|install|add)\b|pip3? (?:download|install)|\buv (?:pip|add|sync)|go (?:get|mod download)|cargo (?:install|add|update)/;
 /** List prices per million tokens, for sessions that end without a total. */
 const PRICE = { input: 4, output: 20, cacheRead: 0.2, cacheWrite5m: 5, cacheWrite1h: 8 };
 
@@ -64,7 +64,7 @@ function tokensOf(events, result) {
 const priceOf = (tokens) =>
     Object.entries(PRICE).reduce((sum, [kind, price]) => sum + (tokens[kind] * price) / 1_000_000, 0);
 
-function readEvents(stdout) {
+export function readEvents(stdout) {
     return stdout.split("\n").flatMap((line) => {
         try {
             return line.startsWith("{") ? [JSON.parse(line)] : [];
@@ -74,14 +74,15 @@ function readEvents(stdout) {
     });
 }
 
-/** What hooks added to the conversation. */
-const notesOf = (events) =>
-    events
-        .filter((event) => event.subtype === "hook_response" && event.stdout?.startsWith("{"))
-        .flatMap((event) => {
-            const { hookSpecificOutput, decision, reason } = JSON.parse(event.stdout);
-            return hookSpecificOutput?.additionalContext ?? (decision === "block" ? reason : []);
-        });
+/** What hooks added to the conversation: a field of their JSON or, before the first answer, any other text. */
+export function notesOf(events) {
+    return events.flatMap(({ subtype, hook_event: event, stdout = "" }) => {
+        if (subtype !== "hook_response" || !stdout.trim()) return [];
+        if (!stdout.startsWith("{")) return ["UserPromptSubmit", "SessionStart"].includes(event) ? [stdout] : [];
+        const { hookSpecificOutput, decision, reason } = JSON.parse(stdout);
+        return hookSpecificOutput?.additionalContext ?? (decision === "block" ? reason : []);
+    });
+}
 
 export async function solve({ task, setup, model, effort }) {
     const run = newRun(),

@@ -274,16 +274,16 @@ export async function testsPass(task, run, { solved = false } = {}) {
     return { passed: result.status === 0, output: `${result.stdout}${result.stderr}`.slice(-4000) };
 }
 
-/** The tests fail before the commit and pass after it, twice. */
-async function isDecidable(task) {
+/** Why the tests cannot judge a task. They have to fail before the commit and pass after it, twice. */
+async function whyUndecidable(task) {
     await prepareTask(task);
     for (const solved of [false, true, false, true]) {
         const run = newRun();
         const { passed } = await testsPass(task, run, { solved });
         endRun(run);
-        if (passed !== solved) return false;
+        if (passed !== solved) return solved ? "its tests fail here even with the change" : "its tests pass without it";
     }
-    return true;
+    return null;
 }
 
 /** Newest first. Later commits to the same files within a week are follow-ups, not tasks of their own. */
@@ -300,11 +300,9 @@ export async function findTasks(project, log = () => {}) {
         for (const task of candidates) {
             if (count <= 0) return;
             if (chosen.includes(task) || refused.has(task) || isFollowUp(task)) continue;
-            const isGood = await isDecidable(task);
-            log(
-                `${project} ${task.commit.slice(0, 8)} ${task.files.length} files: ${isGood ? "chosen" : "tests do not tell"}`,
-            );
-            if (!isGood) {
+            const problem = await whyUndecidable(task);
+            log(`${project} ${task.commit.slice(0, 8)} ${task.files.length} files: ${problem ?? "chosen"}`);
+            if (problem) {
                 rmSync(homeOf(task), { recursive: true, force: true });
                 refused.add(task);
                 continue;
