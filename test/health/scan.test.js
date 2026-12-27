@@ -411,7 +411,7 @@ describe("plexer health CLI (5-verb runHealthCli, formats, exit codes, & top-lev
 });
 
 describe("scan: strict score and next targets", () => {
-test('computeHealthScore reports honest Strict vs Lenient score and waiverGap', () => {
+test('computeHealthScore counts waived findings and says what the score would be without them', () => {
     const findings = [
         { rule: 'empty_catch', category: 'slop_correctness', severity: 'high', file: 'src/a.js', waived: true },
         { rule: 'empty_catch', category: 'slop_correctness', severity: 'high', file: 'src/b.js', waived: true },
@@ -423,7 +423,7 @@ test('computeHealthScore reports honest Strict vs Lenient score and waiverGap', 
     assert.ok(score.waiverGap > 0, `expected positive waiverGap, got ${score.waiverGap}`);
 
     const txt = formatHealthText({ mode: 'scan', scope: 'repo', score, findings, durationMs: 5 }, { summary: true });
-    assert.match(txt, /Strict .*Lenient .*gap \+/);
+    assert.match(txt, /\([\d.]+ if waived findings did not count\)/);
 });
 
 test('runHealthNext returns ranked actionable targets and self-scan eliminates known false positives', async (t) => {
@@ -451,7 +451,7 @@ test('runHealthNext returns ranked actionable targets and self-scan eliminates k
     assert.equal(next.mode, 'next');
     assert.equal(next.items.length, 3);
     const formatted = formatHealthNext(next);
-    assert.match(formatted, /plexer health next — Strict /);
+    assert.match(formatted, /plexer health next — Score /);
     assert.match(formatted, /verify: plexer test /);
     // Ranked by severity/ROI: the high-severity targets come before the low orphan script.
     assert.deepEqual(next.items.map((i) => i.maxSeverity), ['high', 'high', 'low']);

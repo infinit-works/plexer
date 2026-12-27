@@ -105,7 +105,7 @@ function appendScoreHeaderLines(lines, result, { compact = false } = {}) {
         ? `plexer health check (${result.basis || "diff"}, ${result.changedFilesCount ?? 0} file(s))`
         : `plexer health (${result.scope || "repo"})`;
     const waiverSuffix = (sc.waivedCount ?? 0) > 0 && typeof sc.lenient === "number" && sc.lenient > (sc.objective ?? 100)
-        ? ` (Strict ${sc.objective ?? 100} · Lenient ${sc.lenient}, gap +${sc.waiverGap ?? 0})`
+        ? ` (${sc.lenient} if waived findings did not count)`
         : "";
     const deltaSuffix = formatPreviousDeltaSuffix(result.previousScore);
     lines.push(
@@ -526,7 +526,7 @@ export function formatHealthNext(result) {
     const sc = result?.score ?? {};
     const items = result?.items ?? [];
     const lines = [
-        `plexer health next — Strict ${sc.objective ?? 100}/100 (${sc.grade ?? "A"}) · ${items.length} priority target(s) of ${result?.totalActive ?? 0} active`,
+        `plexer health next — Score ${sc.objective ?? 100}/100 (${sc.grade ?? "A"}) · ${items.length} priority target(s) of ${result?.totalActive ?? 0} active`,
     ];
     if (items.length === 0) {
         lines.push("  No actionable findings remain.");
