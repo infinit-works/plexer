@@ -801,7 +801,6 @@ export interface HealthNextOptions {
     in?: string | string[];
     only?: string | string[];
     limit?: number;
-    noRefresh?: boolean;
     noCache?: boolean;
     noGit?: boolean;
 }

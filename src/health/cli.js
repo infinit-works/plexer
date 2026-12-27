@@ -370,6 +370,7 @@ export async function runHealthCli(args = [], ctx = {}) {
     const contextDir = opts.contextDir ?? ctx.contextDir;
 
     try {
+        if (!opts.noRefresh && opts.verb !== "trend") await ctx.refresh?.();
         if (opts.verb === "scan") {
             if (!opts.diff && (opts.ratchet || opts.newOnly)) {
                 const flags = [opts.ratchet && "--ratchet", opts.newOnly && "--new-only"].filter(Boolean).join(" / ");
@@ -379,7 +380,7 @@ export async function runHealthCli(args = [], ctx = {}) {
             const inList = [...opts.in, ...opts.positionals];
             return emitScanOrCheck(await runHealthScan(repoRoot, {
                 contextDir, diff: opts.diff, base: opts.base, in: inList.length > 0 ? inList : undefined,
-                only: opts.only, failOn: opts.failOn, save: opts.save, noRefresh: opts.noRefresh, stateless: opts.stateless,
+                only: opts.only, failOn: opts.failOn, save: opts.save, stateless: opts.stateless,
                 newOnly: opts.newOnly, ratchet: opts.ratchet,
             }), opts, stdout, stderr);
         }
@@ -387,7 +388,7 @@ export async function runHealthCli(args = [], ctx = {}) {
             const { base, inList } = resolveCheckPositionals(repoRoot, opts);
             return emitScanOrCheck(await runHealthCheck(repoRoot, {
                 contextDir, base, in: inList.length > 0 ? inList : undefined,
-                only: opts.only, failOn: opts.failOn, noRefresh: opts.noRefresh,
+                only: opts.only, failOn: opts.failOn,
                 newOnly: opts.newOnly, ratchet: opts.ratchet, stateless: opts.stateless || opts.save === false,
             }), opts, stdout, stderr);
         }
@@ -398,7 +399,7 @@ export async function runHealthCli(args = [], ctx = {}) {
         }
         if (opts.verb === "tree") {
             const res = await runHealthTree(repoRoot, {
-                contextDir, dir: opts.positionals[0] ?? opts.in[0] ?? "", noRefresh: opts.noRefresh, stateless: opts.stateless || opts.save === false,
+                contextDir, dir: opts.positionals[0] ?? opts.in[0] ?? "", stateless: opts.stateless || opts.save === false,
             });
             writeStream(stdout, opts.format === "json" ? formatHealthJson(res) : formatHealthTree(res, { depth: opts.depth, sort: opts.sort, detail: opts.detail }), process.stdout);
             return 0;
@@ -407,7 +408,7 @@ export async function runHealthCli(args = [], ctx = {}) {
             const inList = [...opts.in, ...opts.positionals];
             const res = await runHealthNext(repoRoot, {
                 contextDir, in: inList.length > 0 ? inList : undefined, only: opts.only,
-                limit: opts.top || 5, noRefresh: opts.noRefresh,
+                limit: opts.top || 5,
             });
             writeStream(stdout, opts.format === "json" ? formatHealthJson(res) : formatHealthNext(res), process.stdout);
             return 0;

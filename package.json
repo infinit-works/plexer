@@ -63,7 +63,7 @@
 	},
 	"scripts": {
 		"build:shim": "node scripts/build-shim.js",
-		"health:gate": "node bin/plexer.js health --no-daemon --no-refresh --fail-on high",
+		"health:gate": "node bin/plexer.js health --no-daemon --fail-on high",
 		"test": "node --import ./test/helpers/env.js --test --test-concurrency=6 \"test/**/*.test.js\"",
 		"test:packed": "node scripts/release/packed-smoke.js",
 		"test:discovery": "node scripts/release/packed-smoke.js --discovery",

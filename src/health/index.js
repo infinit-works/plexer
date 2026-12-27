@@ -893,7 +893,7 @@ export async function runHealthNext(repoRoot, opts = {}) {
     const limit = Number.isInteger(opts.limit) && opts.limit > 0 ? Math.min(opts.limit, 25) : 5;
     const scanRes = await runHealthScan(repoRoot, {
         contextDir: opts.contextDir, in: opts.in, only: opts.only,
-        stateless: true, noRefresh: opts.noRefresh,
+        stateless: true,
     });
     const active = (scanRes.findings ?? []).filter((f) => !f.waived);
     const nonNoise = active.filter((f) => !(f.rule === "cognitive_complexity" && (f.severity === "low" || f.severity === "info")));

@@ -17,6 +17,23 @@ import { formatHealthNext, formatHealthText, formatHealthTrend } from "../../src
 import { classifyDiffRegressions, evaluateRatchet, extractFindingNumericMetric, findingRegressionKey } from "../../src/health/regression.js";
 
 describe("scan: basics", () => {
+    it("reports what is on disk after an edit, unless told not to refresh", async () => {
+        const root = mkdtempSync(join(tmpdir(), "plexer-health-fresh-")), bin = fileURLToPath(new URL("../../bin/plexer.js", import.meta.url));
+        const circles = (...args) => (spawnSync(process.execPath, [bin, "health", "scan", ...args], { cwd: root, encoding: "utf8", env: { ...process.env, PLEXER_NO_DAEMON: "1" } }).stdout.match(/dep_cycle/g) ?? []).length;
+        try {
+            execFileSync("git", ["init", "-q", root]);
+            writeFileSync(join(root, "a.js"), 'import { b } from "./b.js";\nexport const a = () => b();\n');
+            writeFileSync(join(root, "b.js"), "export const b = () => 1;\n");
+            await buildGraph(root);
+            assert.equal(circles(), 0);
+            writeFileSync(join(root, "b.js"), 'import { a } from "./a.js";\nexport const b = () => a();\n');
+            assert.equal(circles("--no-refresh"), 0);
+            assert.equal(circles(), 1);
+        } finally {
+            rmSync(root, { recursive: true, force: true });
+        }
+    });
+
 describe("plexer health (Wave 4 objective engine, adapters, integrity, waivers, & move)", () => {
     it("isolates Roblox/Luau adapter to Roblox repos and autofixes legacy wait() -> task.wait()", async () => {
         const tmp = mkdtempSync(join(tmpdir(), "plexer-health-luau-"));

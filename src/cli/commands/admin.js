@@ -434,6 +434,7 @@ export async function executeHealthAction(ctx, restArgs, opts) {
     const code = await runHealthCli(restArgs, {
         repoRoot, contextDir: ctx.getGlobalDir(), cwd: ctx.cwd,
         stdout: { write: (s) => ctx.writeOut(s) }, stderr: { write: (s) => ctx.writeErr(s) }, json: Boolean(opts.json),
+        refresh: () => ctx.refreshBefore(repoRoot, {}, { bounded: true }),
     });
     if (typeof code === "number" && code !== 0) ctx.exit(code);
 }
