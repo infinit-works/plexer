@@ -303,6 +303,21 @@ function isInsideFunction(node) {
     return false;
 }
 
+/** Title and callback of a call like `test("title", () => {…})`. */
+function readTestCall(node, content) {
+    const args = node.childForFieldName?.("arguments")?.namedChildren ?? [];
+    const first = args[0];
+    const title =
+        first?.type === "string" || first?.type === "template_string"
+            ? content
+                  .slice(first.startIndex, first.endIndex)
+                  .replace(/^["'`]|["'`]$/g, "")
+                  .slice(0, 60)
+            : "";
+    const callback = args.findLast((a) => /^(?:arrow_function|function_expression|function)$/.test(a.type));
+    return { title, callback };
+}
+
 export function checkHollowTestsInFile(filePath, content, { root = null, touchedLines = null } = {}) {
     const normFile = normPath(filePath);
     if (!isTestPath(normFile) || typeof content !== "string") return [];
@@ -349,35 +364,16 @@ export function checkHollowTestsInFile(filePath, content, { root = null, touched
             if (!cursor.nodeIsNamed) return false;
             const type = cursor.nodeType;
             if (type === "call_expression") {
-                const mCall = /^([A-Za-z_$][\w$.]*)\s*\(/.exec(
+                const callee = /^([A-Za-z_$][\w$.]*)\s*\(/.exec(
                     content.slice(cursor.startIndex, Math.min(cursor.endIndex, cursor.startIndex + 24)),
-                );
-                if (mCall && TEST_WRAPPER_CALLEE_RE.test(mCall[1])) {
-                    const node = cursor.currentNode,
-                        args = node.childForFieldName?.("arguments");
-                    let title = "",
-                        cb = null;
-                    for (let i = 0, n = args?.namedChildCount || 0; i < n; i++) {
-                        const arg = args.namedChild(i);
-                        if (i === 0 && (arg.type === "string" || arg.type === "template_string"))
-                            title = content
-                                .slice(arg.startIndex, arg.endIndex)
-                                .replace(/^["'`]|["'`]$/g, "")
-                                .slice(0, 60);
-                        if (
-                            arg.type === "arrow_function" ||
-                            arg.type === "function_expression" ||
-                            arg.type === "function"
-                        )
-                            cb = arg;
+                )?.[1];
+                if (callee && TEST_WRAPPER_CALLEE_RE.test(callee)) {
+                    const node = cursor.currentNode;
+                    const { title, callback } = readTestCall(node, content);
+                    if (callback) {
+                        const symbol = title || `${callee}@L${node.startPosition.row + 1}`;
+                        addTest(node, callback.childForFieldName("body"), symbol, title || callee);
                     }
-                    if (cb)
-                        addTest(
-                            node,
-                            cb.childForFieldName?.("body"),
-                            title || `${mCall[1]}@L${(node.startPosition?.row ?? 0) + 1}`,
-                            title || mCall[1],
-                        );
                 }
             } else if (
                 type === "function_definition" ||

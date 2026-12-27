@@ -457,8 +457,31 @@ const makeDirNode = (name, path) => ({
     fan_out: 0,
     total_churn: 0,
     children: [],
-    _dirMap: new Map(),
 });
+
+const toTreemapIssue = (f) => ({
+    rule: f.rule,
+    category: f.category,
+    severity: f.severity,
+    span: fmtSpan(f),
+    line: f.line,
+    endLine: f.endLine,
+    symbol: f.symbol,
+    message: f.message,
+    detector: f.rule,
+    summary: f.message,
+});
+
+const ROLLUP_FIELDS = ["loc", "file_count", "open_issues", "waived_issues", "fan_in", "fan_out", "total_churn"];
+
+/** Adds the numbers of all files below a directory to it, and puts the files with the most issues first. */
+function rollUpDir(dir) {
+    for (const child of dir.children) {
+        if (child.kind === "dir") rollUpDir(child);
+        for (const k of ROLLUP_FIELDS) dir[k] += child[k];
+    }
+    dir.children.sort((a, b) => b.open_issues - a.open_issues || b.loc - a.loc);
+}
 
 export function buildTreemapData(
     graph,
@@ -466,31 +489,20 @@ export function buildTreemapData(
     scoreResult,
     { fanInByFile = new Map(), fanOutByFile = new Map(), gitHistory = null, scopeDir = "", scanned = true } = {},
 ) {
-    const activeByFile = new Map(),
-        waivedByFile = new Map();
-    for (const f of findings ?? []) {
-        const p = normPath(f.file);
-        if (!p) continue;
-        if (f.waived) {
-            waivedByFile.set(p, (waivedByFile.get(p) || 0) + 1);
-            continue;
-        }
-        let list = activeByFile.get(p);
-        if (!list) activeByFile.set(p, (list = []));
-        list.push(f);
-    }
+    const findingsByFile = Map.groupBy(findings ?? [], (f) => normPath(f.file));
     const rootDir = makeDirNode(scopeDir || ".", scopeDir || "");
-    const ensureDir = (dirPath) => {
-        if (!dirPath || dirPath === "." || dirPath === scopeDir) return rootDir;
+    const dirs = new Map();
+    const dirOf = (filePath) => {
+        const dirPath = posix.dirname(filePath);
+        if (dirPath === "." || dirPath === scopeDir) return rootDir;
         const rel = scopeDir && dirPath.startsWith(`${scopeDir}/`) ? dirPath.slice(scopeDir.length + 1) : dirPath;
-        let cur = rootDir,
-            acc = scopeDir;
+        let cur = rootDir;
         for (const seg of rel.split("/").filter(Boolean)) {
-            acc = acc ? `${acc}/${seg}` : seg;
-            let next = cur._dirMap.get(seg);
+            const path = cur.path ? `${cur.path}/${seg}` : seg;
+            let next = dirs.get(path);
             if (!next) {
-                next = makeDirNode(seg, acc);
-                cur._dirMap.set(seg, next);
+                next = makeDirNode(seg, path);
+                dirs.set(path, next);
                 cur.children.push(next);
             }
             cur = next;
@@ -498,61 +510,35 @@ export function buildTreemapData(
         return cur;
     };
 
-    const histFiles = gitHistory?.files ?? {};
     for (const n of graph?.nodes ?? []) {
         if (n.kind !== "file" || !n.path) continue;
         const p = normPath(n.path);
         if (scopeDir && p !== scopeDir && !p.startsWith(`${scopeDir}/`)) continue;
         const zone = classifyZone(p);
         if (zone === "vendor" || zone === "generated") continue;
-        const span = parseNodeSpan(n);
-        const loc = span ? span.end : Math.max(1, Math.round((n.chars || 40) / 40));
-        const fileFindings = (activeByFile.get(p) ?? []).sort(
-            (a, b) => (SEVERITY_ORDER[b.severity] ?? 0) - (SEVERITY_ORDER[a.severity] ?? 0) || a.line - b.line,
-        );
-        const churn = Number(histFiles[p]?.commits ?? 0);
-        const parentDir = posix.dirname(p);
-        ensureDir(parentDir === "." ? "" : parentDir).children.push({
+        const fileFindings = findingsByFile.get(p) ?? [];
+        const active = fileFindings
+            .filter((f) => !f.waived)
+            .sort((a, b) => (SEVERITY_ORDER[b.severity] ?? 0) - (SEVERITY_ORDER[a.severity] ?? 0) || a.line - b.line);
+        const churn = Number(gitHistory?.files?.[p]?.commits ?? 0);
+        dirOf(p).children.push({
             name: posix.basename(p),
             path: p,
             kind: "file",
             zone,
-            loc,
+            loc: parseNodeSpan(n)?.end ?? Math.max(1, Math.round((n.chars || 40) / 40)),
             file_count: 1,
-            open_issues: fileFindings.length,
-            waived_issues: waivedByFile.get(p) || 0,
+            open_issues: active.length,
+            waived_issues: fileFindings.length - active.length,
             fan_in: fanInByFile.get(p) || 0,
             fan_out: fanOutByFile.get(p) || 0,
             churn,
             total_churn: churn,
-            issues: fileFindings.slice(0, 50).map((f) => ({
-                rule: f.rule,
-                category: f.category,
-                severity: f.severity,
-                span: fmtSpan(f),
-                line: f.line,
-                endLine: f.endLine,
-                symbol: f.symbol,
-                message: f.message,
-                detector: f.rule,
-                summary: f.message,
-            })),
-            ...(fileFindings.length > 50 ? { issues_truncated: fileFindings.length - 50 } : {}),
+            issues: active.slice(0, 50).map(toTreemapIssue),
+            ...(active.length > 50 ? { issues_truncated: active.length - 50 } : {}),
         });
     }
-
-    const rollup = (node) => {
-        if (node.kind === "file") return node;
-        for (const ch of node.children) {
-            rollup(ch);
-            for (const k of ["loc", "file_count", "open_issues", "waived_issues", "fan_in", "fan_out", "total_churn"])
-                node[k] += ch[k] || 0;
-        }
-        node.children.sort((a, b) => (b.open_issues || 0) - (a.open_issues || 0) || (b.loc || 0) - (a.loc || 0));
-        delete node._dirMap;
-        return node;
-    };
-    rollup(rootDir);
+    rollUpDir(rootDir);
 
     const dimensions = Object.fromEntries(
         HEALTH_DIMENSIONS.map((d) => [d.id, scoreResult?.dimensions?.[d.id]?.score ?? 100]),

@@ -154,30 +154,11 @@ function parseReviewInput(absRoot, realRoot, rawInput, { fromStdin, isPayload })
     }
 }
 
-export function importHealthReview(
-    repoRoot,
-    contextDir,
-    graph,
-    rawInput,
-    { fromStdin = false, isPayload = false } = {},
-) {
-    const absRoot = resolve(repoRoot),
-        realRoot = tryRealpath(absRoot) || absRoot;
-    const { parsed, error } = parseReviewInput(absRoot, realRoot, rawInput, { fromStdin, isPayload });
-    if (error) return { ok: false, mode: "import", error, accepted: [], rejected: [] };
-    const rawList = Array.isArray(parsed) ? parsed : Array.isArray(parsed?.findings) ? parsed.findings : null;
-    if (!rawList)
-        return {
-            ok: false,
-            mode: "import",
-            error: "Review JSON must be an array or `{ findings: [...] }`.",
-            accepted: [],
-            rejected: [],
-        };
-
+/** What the graph and the files say, to check review findings against. */
+function buildReviewFacts(absRoot, realRoot, graph) {
     const indexedFiles = new Set(),
         symbolsByFile = new Map(),
-        lineCountCache = new Map();
+        lineCounts = new Map();
     for (const n of graph?.nodes ?? []) {
         if (!n?.path) continue;
         const p = normPath(n.path);
@@ -190,102 +171,91 @@ export function importHealthReview(
             if (n.id) set.add(n.id);
         }
     }
-    const getFileLineCount = (relFile) => {
-        if (lineCountCache.has(relFile)) return lineCountCache.get(relFile);
-        if (indexedFiles.size > 0 && !indexedFiles.has(relFile)) {
-            lineCountCache.set(relFile, null);
+    const countLines = (relFile) => {
+        if (indexedFiles.size > 0 && !indexedFiles.has(relFile)) return null;
+        const safe = resolveSafeRepoFile(absRoot, realRoot, relFile, {
+            allowDot: true,
+            noSymlinks: true,
+            maxBytes: MAX_REVIEW_FILE_BYTES,
+        });
+        if (!safe) return null;
+        try {
+            return readFileSync(safe.realFile, "utf8").split(/\r?\n/).length;
+        } catch {
             return null;
         }
-        const safe = resolveSafeRepoFile(absRoot, realRoot, relFile, { allowDot: true, noSymlinks: true });
-        let cnt = null;
-        try {
-            if (safe && existsSync(safe.realFile)) {
-                const st = statSync(safe.realFile);
-                if (st.isFile() && st.size <= MAX_REVIEW_FILE_BYTES)
-                    cnt = readFileSync(safe.realFile, "utf8").split(/\r?\n/).length;
-            }
-        } catch {
-            cnt = null;
-        }
-        lineCountCache.set(relFile, cnt);
-        return cnt;
     };
+    return {
+        hasSymbol: (file, symbol) => Boolean(symbolsByFile.get(file)?.has(symbol)),
+        lineCount: (file) => {
+            if (!lineCounts.has(file)) lineCounts.set(file, countLines(file));
+            return lineCounts.get(file);
+        },
+    };
+}
 
+/** Returns `{ finding }`, or `{ reason }` if the item is malformed or does not match the repository. */
+function verifyReviewItem(item, facts) {
+    if (!item || typeof item !== "object") return { reason: "Finding must be an object." };
+    const lens = String(item.lens || "")
+        .toLowerCase()
+        .trim();
+    if (!REVIEW_LENS_IDS.has(lens))
+        return { reason: `Invalid lens "${item.lens}" — must be one of: ${[...REVIEW_LENS_IDS].join(", ")}.` };
+    const severity = String(item.severity || "medium")
+        .toLowerCase()
+        .trim();
+    if (!VALID_SEVERITIES.has(severity)) return { reason: `Invalid severity "${item.severity}".` };
+
+    const file = normPath(item.file || "");
+    const maxLines = file ? facts.lineCount(file) : null;
+    if (maxLines === null) return { reason: `File "${file}" does not exist in repository.` };
+    const line = Number(item.line ?? item.startLine ?? 0),
+        endLine = Number(item.endLine ?? line);
+    if (!Number.isInteger(line) || !Number.isInteger(endLine) || line < 1 || endLine < line || endLine > maxLines)
+        return { reason: `Span L${line}-L${endLine} out of range for ${file} (1..${maxLines}).` };
+    const symbol = item.symbol ? String(item.symbol).trim() : null;
+    if (symbol && !facts.hasSymbol(file, symbol))
+        return { reason: `Symbol "${symbol}" not found in indexed graph_nodes for ${file}.` };
+
+    const message = String(item.message || "").trim();
+    if (message.length < 6) return { reason: "Finding message is missing or too short." };
+    const suggestion = item.suggestion ? String(item.suggestion).trim() : null;
+    return { finding: { lens, severity, file, line, endLine, symbol, message, suggestion, verified: true } };
+}
+
+export function importHealthReview(
+    repoRoot,
+    contextDir,
+    graph,
+    rawInput,
+    { fromStdin = false, isPayload = false } = {},
+) {
+    const absRoot = resolve(repoRoot),
+        realRoot = tryRealpath(absRoot) || absRoot;
+    const failed = (error) => ({ ok: false, mode: "import", error, accepted: [], rejected: [] });
+    const { parsed, error } = parseReviewInput(absRoot, realRoot, rawInput, { fromStdin, isPayload });
+    if (error) return failed(error);
+    const rawList = Array.isArray(parsed) ? parsed : parsed?.findings;
+    if (!Array.isArray(rawList)) return failed("Review JSON must be an array or `{ findings: [...] }`.");
+
+    const facts = buildReviewFacts(absRoot, realRoot, graph);
     const accepted = [],
         rejected = [];
-    for (let i = 0; i < rawList.length; i++) {
-        const item = rawList[i];
-        const reject = (reason) =>
-            rejected.push({ index: i, ...(item && typeof item === "object" ? { item } : {}), reason });
-        if (!item || typeof item !== "object") {
-            reject("Finding must be an object.");
-            continue;
-        }
-        const lens = String(item.lens || "")
-            .toLowerCase()
-            .trim();
-        if (!REVIEW_LENS_IDS.has(lens)) {
-            reject(`Invalid lens "${item.lens}" — must be one of: ${[...REVIEW_LENS_IDS].join(", ")}.`);
-            continue;
-        }
-        const severity = String(item.severity || "medium")
-            .toLowerCase()
-            .trim();
-        if (!VALID_SEVERITIES.has(severity)) {
-            reject(`Invalid severity "${item.severity}".`);
-            continue;
-        }
-        const file = normPath(item.file || "");
-        const maxLines = file ? getFileLineCount(file) : null;
-        if (!file || maxLines === null) {
-            reject(`File "${file}" does not exist in repository.`);
-            continue;
-        }
-        const line = Number(item.line ?? item.startLine ?? 0),
-            endLine = Number(item.endLine ?? line);
-        if (
-            !Number.isInteger(line) ||
-            line < 1 ||
-            line > maxLines ||
-            !Number.isInteger(endLine) ||
-            endLine < line ||
-            endLine > maxLines
-        ) {
-            reject(`Span L${line}-L${endLine} out of range for ${file} (1..${maxLines}).`);
-            continue;
-        }
-        const symbol = item.symbol ? String(item.symbol).trim() : null;
-        if (symbol && !symbolsByFile.get(file)?.has(symbol)) {
-            reject(`Symbol "${symbol}" not found in indexed graph_nodes for ${file}.`);
-            continue;
-        }
-        const message = String(item.message || "").trim();
-        if (message.length < 6) {
-            reject("Finding message is missing or too short.");
-            continue;
-        }
-        accepted.push({
-            lens,
-            severity,
-            file,
-            line,
-            endLine,
-            symbol,
-            message,
-            suggestion: item.suggestion ? String(item.suggestion).trim() : null,
-            verified: true,
-        });
+    for (const [index, item] of rawList.entries()) {
+        const { finding, reason } = verifyReviewItem(item, facts);
+        if (finding) accepted.push(finding);
+        else rejected.push({ index, ...(item && typeof item === "object" ? { item } : {}), reason });
     }
-
     accepted.sort(
         (a, b) =>
-            (SEVERITY_ORDER[b.severity] ?? 0) - (SEVERITY_ORDER[a.severity] ?? 0) ||
+            SEVERITY_ORDER[b.severity] - SEVERITY_ORDER[a.severity] ||
             a.lens.localeCompare(b.lens) ||
             a.file.localeCompare(b.file) ||
             a.line - b.line,
     );
     const byLens = Object.fromEntries(REVIEW_LENSES.map((l) => [l.id, 0]));
-    for (const f of accepted) byLens[f.lens] = (byLens[f.lens] || 0) + 1;
+    for (const f of accepted) byLens[f.lens]++;
     const snapshot = {
         createdAt: Date.now(),
         gitSha: currentGitSha(absRoot),
@@ -295,7 +265,7 @@ export function importHealthReview(
         byLens,
         findings: accepted,
     };
-    if (rawList.length > 0 && accepted.length === 0) {
+    if (rejected.length > 0 && accepted.length === 0) {
         return {
             ok: false,
             mode: "import",
@@ -304,7 +274,7 @@ export function importHealthReview(
             rejected,
         };
     }
-    if (contextDir && (accepted.length > 0 || rejected.length === 0)) saveReviewSnapshot(contextDir, snapshot);
+    if (contextDir) saveReviewSnapshot(contextDir, snapshot);
     return { ok: true, mode: "import", ...snapshot, rejected };
 }
 

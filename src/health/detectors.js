@@ -1138,6 +1138,38 @@ function isInsidePureSleepNewPromise(codeLines, lineIdx, matchCol) {
     return false;
 }
 
+/** Length in ms of the first `setTimeout` on the line that only sleeps for a second or more. */
+function findPromiseSleepMs(codeLines, i) {
+    for (const m of codeLines[i].matchAll(TEST_SETTIMEOUT_RE)) {
+        const delayMs = Number(m[2]);
+        if (
+            delayMs >= 1000 &&
+            !/=\s*$/.test(codeLines[i].slice(0, m.index)) &&
+            !/\b(?:reject\w*|abort\w*|throw|Error)\b|\.kill\s*\(/.test(m[1]) &&
+            isInsidePureSleepNewPromise(codeLines, i, m.index)
+        )
+            return delayMs;
+    }
+    return null;
+}
+
+const SLEEP_CALLS = {
+    py: { name: "time.sleep", re: TEST_PY_SLEEP_RE },
+    luau: { name: "task.wait", re: TEST_LUAU_WAIT_RE },
+};
+
+/** The assertion on the line that can never fail, as text, or null. */
+function findTautologicalAssert(codeLine, rawLine, lang) {
+    if (TAUTOLOGICAL_ASSERT_OK_RE.test(codeLine)) return "assert.ok(true)";
+    if (TAUTOLOGICAL_EXPECT_RE.test(codeLine)) return "expect(true).toBe(true)";
+    if (lang === "py" && TAUTOLOGICAL_PY_ASSERT_RE.test(codeLine)) return "assert True";
+    for (const m of codeLine.matchAll(ASSERT_EQ_START_RE)) {
+        const same = ASSERT_EQ_SAME_RE.exec(rawLine.slice(m.index));
+        if (same) return `${m[0].replace(/\s*\($/, "")}(${same[1]}, ${same[1]})`;
+    }
+    return null;
+}
+
 /**
  * Detector 2: High-precision test-suite trap detector (`.only`, diff-only `.skip`, hardcoded sleeps, tautological asserts).
  */
@@ -1150,110 +1182,45 @@ export function detectTestTrapsInFile(relPath, content, { touchedLines = null, d
     const { codeOnly, noComments } = buildCodeMask(content, lang);
     const codeLines = codeOnly.split(/\r?\n/);
     const rawLines = noComments.split(/\r?\n/);
+    const sleepCall = SLEEP_CALLS[lang];
     const findings = [];
 
-    for (let i = 0; i < codeLines.length; i++) {
+    for (const [i, codeLine] of codeLines.entries()) {
         const lineNum = i + 1;
-        if (touchedSet && !touchedSet.has(lineNum)) continue;
-        const codeLine = codeLines[i];
-        if (!codeLine.trim()) continue;
+        if ((touchedSet && !touchedSet.has(lineNum)) || !codeLine.trim()) continue;
+        const report = (rule, severity, symbol, message) =>
+            findings.push(makeFinding(rule, "integrity_tests", severity, normFile, lineNum, symbol, message));
 
-        const onlyM = TEST_ONLY_RE.exec(codeLine);
-        if (onlyM) {
-            findings.push(
-                makeFinding(
-                    "test_only",
-                    "integrity_tests",
-                    "critical",
-                    normFile,
-                    lineNum,
-                    onlyM[1],
-                    `Focused test trap \`${onlyM[1]}(...)\` silently skips the rest of the test suite.`,
-                ),
-            );
+        const only = TEST_ONLY_RE.exec(codeLine)?.[1];
+        if (only) {
+            const message = `Focused test trap \`${only}(...)\` silently skips the rest of the test suite.`;
+            report("test_only", "critical", only, message);
         }
 
         const skipM = TEST_SKIP_RE.exec(codeLine);
         if (skipM) {
             const sym = skipM[1] || skipM[2] || skipM[3];
-            const msg = diffMode ? `This diff skips a test with \`${sym}\`.` : `Skipped test \`${sym}\`.`;
-            findings.push(makeFinding("test_skip", "integrity_tests", "medium", normFile, lineNum, sym, msg));
+            const message = diffMode ? `This diff skips a test with \`${sym}\`.` : `Skipped test \`${sym}\`.`;
+            report("test_skip", "medium", sym, message);
         }
 
-        let m;
-        TEST_SETTIMEOUT_RE.lastIndex = 0;
-        while ((m = TEST_SETTIMEOUT_RE.exec(codeLine)) !== null) {
-            const delayMs = Number(m[2]);
-            if (
-                delayMs < 1000 ||
-                /=\s*$/.test(codeLine.slice(0, m.index)) ||
-                /\b(?:reject\w*|abort\w*|throw|Error)\b|\.kill\s*\(/.test(m[1])
-            )
-                continue;
-            if (isInsidePureSleepNewPromise(codeLines, i, m.index)) {
-                findings.push(
-                    makeFinding(
-                        "test_sleep",
-                        "integrity_tests",
-                        "medium",
-                        normFile,
-                        lineNum,
-                        "setTimeout",
-                        `Hardcoded ${delayMs}ms sleep inside \`new Promise\` slows tests and causes timing flakiness.`,
-                    ),
-                );
-                break;
-            }
+        const sleepMs = findPromiseSleepMs(codeLines, i);
+        if (sleepMs) {
+            const message = `Hardcoded ${sleepMs}ms sleep inside \`new Promise\` slows tests and causes timing flakiness.`;
+            report("test_sleep", "medium", "setTimeout", message);
         }
 
-        if (lang === "py" || lang === "luau") {
-            const re = lang === "py" ? TEST_PY_SLEEP_RE : TEST_LUAU_WAIT_RE;
-            const sym = lang === "py" ? "time.sleep" : "task.wait";
-            re.lastIndex = 0;
-            while ((m = re.exec(codeLine)) !== null) {
-                if (Number(m[1]) >= 1) {
-                    findings.push(
-                        makeFinding(
-                            "test_sleep",
-                            "integrity_tests",
-                            "medium",
-                            normFile,
-                            lineNum,
-                            sym,
-                            `Hardcoded ${Number(m[1])}s \`${sym}(${m[1]})\` in test slows CI and risks flakiness.`,
-                        ),
-                    );
-                    break;
-                }
-            }
+        const longSleep = sleepCall && codeLine.matchAll(sleepCall.re).find((m) => Number(m[1]) >= 1)?.[1];
+        if (longSleep) {
+            const call = `${sleepCall.name}(${longSleep})`;
+            const message = `Hardcoded ${Number(longSleep)}s \`${call}\` in test slows CI and risks flakiness.`;
+            report("test_sleep", "medium", sleepCall.name, message);
         }
 
-        let tautSym = null;
-        if (TAUTOLOGICAL_ASSERT_OK_RE.test(codeLine)) tautSym = "assert.ok(true)";
-        else if (TAUTOLOGICAL_EXPECT_RE.test(codeLine)) tautSym = "expect(true).toBe(true)";
-        else if (lang === "py" && TAUTOLOGICAL_PY_ASSERT_RE.test(codeLine)) tautSym = "assert True";
-        else {
-            ASSERT_EQ_START_RE.lastIndex = 0;
-            while ((m = ASSERT_EQ_START_RE.exec(codeLine)) !== null) {
-                const sameM = ASSERT_EQ_SAME_RE.exec(rawLines[i].slice(m.index));
-                if (sameM) {
-                    tautSym = `${m[0].replace(/\s*\($/, "")}(${sameM[1]}, ${sameM[1]})`;
-                    break;
-                }
-            }
-        }
-        if (tautSym) {
-            findings.push(
-                makeFinding(
-                    "tautological_assert",
-                    "integrity_tests",
-                    "high",
-                    normFile,
-                    lineNum,
-                    tautSym,
-                    `Tautological assertion \`${tautSym}\` always passes and verifies no real behavior.`,
-                ),
-            );
+        const tautology = findTautologicalAssert(codeLine, rawLines[i], lang);
+        if (tautology) {
+            const message = `Tautological assertion \`${tautology}\` always passes and verifies no real behavior.`;
+            report("tautological_assert", "high", tautology, message);
         }
     }
     return findings;
@@ -1587,11 +1554,83 @@ function isPureStaticStringArgList(argsText) {
     return true;
 }
 
+const DYNAMIC_EVAL_START_RE = /(?:(?<![.\w$])eval|\bnew\s+Function)\s*\(/g;
+
+/** Calls that `re` finds on a line: the callee as written and where in the file its "(" is. */
+const callsOnLine = (re, codeLine, lineOffset) =>
+    codeLine.matchAll(re).map((m) => ({
+        callee: m[0].replace(/\s*\($/, ""),
+        openIdx: lineOffset + m.index + m[0].length - 1,
+    }));
+
+const firstArgOf = (text, openIdx) => splitTopLevelArgs(extractParenBody(text, openIdx) ?? "")[0] ?? "";
+
+function isUnsafeSqlCall(text, openIdx, getSqlCtx) {
+    const tpl = readTemplateLiteralAt(text, openIdx + 1);
+    if (tpl?.hasInterpolation && SQL_VERB_RE.test(tpl.raw))
+        return tpl.expressions.some((e) => !isSafeSqlInterpolationExpr(e, tpl.raw, openIdx, text, getSqlCtx()));
+    const concat = CONCAT_SQL_ARG_RE.exec(firstArgOf(text, openIdx));
+    return Boolean(concat) && SQL_VERB_RE.test(concat[1] || concat[2] || "");
+}
+
+function reportJsSinks(codeLine, lineOffset, text, getSqlCtx, report) {
+    const shellCalls = new Set();
+    for (const { callee, openIdx } of callsOnLine(SHELL_EXEC_START_RE, codeLine, lineOffset)) {
+        const hasConcat = CONCAT_SHELL_ARG_RE.test(firstArgOf(text, openIdx));
+        if (!hasConcat && !readTemplateLiteralAt(text, openIdx + 1)?.hasInterpolation) continue;
+        shellCalls.add(openIdx);
+        const how = hasConcat ? "concatenates a command string" : "interpolates a template literal directly";
+        report(
+            callee,
+            `Unsafe shell sink: \`${callee}(...)\` ${how}; use \`execFile\` / \`spawn\` with an argument array.`,
+        );
+    }
+    for (const { callee, openIdx } of callsOnLine(SQL_CALL_START_RE, codeLine, lineOffset)) {
+        if (shellCalls.has(openIdx) || !isUnsafeSqlCall(text, openIdx, getSqlCtx)) continue;
+        report(
+            callee,
+            `Unsafe SQL sink: \`${callee}(...)\` interpolates or concatenates values into a SQL query; use parameterized placeholders.`,
+        );
+    }
+}
+
+function reportPySinks(codeLine, lineOffset, text, report) {
+    for (const { callee, openIdx } of callsOnLine(PY_SHELL_SINK_RE, codeLine, lineOffset)) {
+        const args = splitTopLevelArgs(extractParenBody(text, openIdx) ?? "");
+        if (!args[0] || STATIC_QUOTED_STR_RE.test(args[0])) continue;
+        if (callee === "os.system")
+            report(
+                callee,
+                `Unsafe Python shell sink: \`${callee}(...)\` passes a dynamic command string; use \`subprocess.run([...])\` with \`shell=False\`.`,
+            );
+        else if (args.some((a) => /\bshell\s*=\s*True\b/.test(a)))
+            report(
+                callee,
+                `Unsafe Python shell sink: \`${callee}(..., shell=True)\` passes a dynamic command string; pass an argument list with \`shell=False\`.`,
+            );
+    }
+}
+
+function reportEvalSinks(codeLine, lineOffset, text, report) {
+    for (const { callee, openIdx } of callsOnLine(DYNAMIC_EVAL_START_RE, codeLine, lineOffset)) {
+        const args = extractParenBody(text, openIdx);
+        if (args === null || isPureStaticStringArgList(args)) continue;
+        report(callee, `Unsafe dynamic code execution via \`${callee}(...)\` with non-static input.`);
+    }
+}
+
+function findSecretOnLine(rawLine, lineOffset, regexRanges) {
+    return SECRET_PATTERNS.find(({ re }) => {
+        const m = re.exec(rawLine);
+        if (!m || SECRET_IGNORE_LINE_RE.test(m[0])) return false;
+        const start = lineOffset + m.index;
+        return !isInsideRegexRange(regexRanges, start, start + m[0].length);
+    });
+}
+
 /**
  * Detector 3: High-precision production unsafe sink & live hardcoded secret detector.
  */
-const DYNAMIC_EVAL_START_RE = /(?:(?<![.\w$])eval|\bnew\s+Function)\s*\(/g;
-
 export function detectUnsafeSinksInFile(relPath, content, { touchedLines = null, zone = null } = {}) {
     const normFile = normPath(relPath);
     const effZone = zone ?? classifyZone(normFile);
@@ -1606,141 +1645,21 @@ export function detectUnsafeSinksInFile(relPath, content, { touchedLines = null,
     const lineStarts = computeLineStarts(noComments);
     const findings = [];
     let sqlCtx = null;
+    const getSqlCtx = () => (sqlCtx ??= buildLocalSqlSafetyContext(noComments));
 
-    for (let i = 0; i < codeLines.length; i++) {
+    for (const [i, codeLine] of codeLines.entries()) {
         const lineNum = i + 1;
-        if (touchedSet && !touchedSet.has(lineNum)) continue;
-        const codeLine = codeLines[i],
-            rawLine = rawLines[i];
-        if (!rawLine.trim()) continue;
-        const lineOffset = lineStarts[i];
+        if ((touchedSet && !touchedSet.has(lineNum)) || !rawLines[i].trim()) continue;
+        const reportSink = (callee, message) =>
+            findings.push(makeFinding("unsafe_sink", "slop_correctness", "high", normFile, lineNum, callee, message));
 
-        if (lang === "js") {
-            const flaggedOffsets = new Set();
-            let m;
-            SHELL_EXEC_START_RE.lastIndex = 0;
-            while ((m = SHELL_EXEC_START_RE.exec(codeLine)) !== null) {
-                const openAbs = lineOffset + m.index + m[0].length - 1;
-                const argsBody = extractParenBody(noComments, openAbs);
-                const firstArg = argsBody ? (splitTopLevelArgs(argsBody)[0] ?? "") : "";
-                const hasInterp = Boolean(readTemplateLiteralAt(noComments, openAbs + 1)?.hasInterpolation);
-                const hasConcat = CONCAT_SHELL_ARG_RE.test(firstArg);
-                if (!hasInterp && !hasConcat) continue;
-                flaggedOffsets.add(openAbs);
-                const callee = m[0].replace(/\s*\($/, "").trim();
-                findings.push(
-                    makeFinding(
-                        "unsafe_sink",
-                        "slop_correctness",
-                        "high",
-                        normFile,
-                        lineNum,
-                        callee,
-                        `Unsafe shell sink: \`${callee}(...)\` ${hasConcat ? "concatenates a command string" : "interpolates a template literal directly"}; use \`execFile\` / \`spawn\` with an argument array.`,
-                    ),
-                );
-            }
-            SQL_CALL_START_RE.lastIndex = 0;
-            while ((m = SQL_CALL_START_RE.exec(codeLine)) !== null) {
-                const openAbs = lineOffset + m.index + m[0].length - 1;
-                if (flaggedOffsets.has(openAbs)) continue;
-                const tpl = readTemplateLiteralAt(noComments, openAbs + 1);
-                let isUnsafeSql = false;
-                if (tpl?.hasInterpolation && SQL_VERB_RE.test(tpl.raw)) {
-                    sqlCtx ??= buildLocalSqlSafetyContext(noComments);
-                    isUnsafeSql = tpl.expressions.some(
-                        (e) => !isSafeSqlInterpolationExpr(e, tpl.raw, openAbs, noComments, sqlCtx),
-                    );
-                } else {
-                    const argsBody = extractParenBody(noComments, openAbs);
-                    const firstArg = argsBody ? (splitTopLevelArgs(argsBody)[0] ?? "") : "";
-                    const cm = CONCAT_SQL_ARG_RE.exec(firstArg);
-                    if (cm && SQL_VERB_RE.test(cm[1] || cm[2] || "")) isUnsafeSql = true;
-                }
-                if (!isUnsafeSql) continue;
-                flaggedOffsets.add(openAbs);
-                const callee = m[0].replace(/\s*\($/, "").trim();
-                findings.push(
-                    makeFinding(
-                        "unsafe_sink",
-                        "slop_correctness",
-                        "high",
-                        normFile,
-                        lineNum,
-                        callee,
-                        `Unsafe SQL sink: \`${callee}(...)\` interpolates or concatenates values into a SQL query; use parameterized placeholders.`,
-                    ),
-                );
-            }
-        }
-        if (lang === "py") {
-            PY_SHELL_SINK_RE.lastIndex = 0;
-            let m;
-            while ((m = PY_SHELL_SINK_RE.exec(codeLine)) !== null) {
-                const openAbs = lineOffset + m.index + m[0].length - 1;
-                const argsBody = extractParenBody(noComments, openAbs);
-                if (!argsBody) continue;
-                const args = splitTopLevelArgs(argsBody);
-                const firstArg = args[0] ?? "";
-                const callee = m[0].replace(/\s*\($/, "").trim();
-                if (callee === "os.system") {
-                    if (firstArg && !STATIC_QUOTED_STR_RE.test(firstArg)) {
-                        findings.push(
-                            makeFinding(
-                                "unsafe_sink",
-                                "slop_correctness",
-                                "high",
-                                normFile,
-                                lineNum,
-                                callee,
-                                `Unsafe Python shell sink: \`${callee}(...)\` passes a dynamic command string; use \`subprocess.run([...])\` with \`shell=False\`.`,
-                            ),
-                        );
-                    }
-                } else if (
-                    args.some((a) => /\bshell\s*=\s*True\b/.test(a)) &&
-                    firstArg &&
-                    !STATIC_QUOTED_STR_RE.test(firstArg)
-                ) {
-                    findings.push(
-                        makeFinding(
-                            "unsafe_sink",
-                            "slop_correctness",
-                            "high",
-                            normFile,
-                            lineNum,
-                            callee,
-                            `Unsafe Python shell sink: \`${callee}(..., shell=True)\` passes a dynamic command string; pass an argument list with \`shell=False\`.`,
-                        ),
-                    );
-                }
-            }
-        }
-        if (lang === "js" || lang === "py") {
-            DYNAMIC_EVAL_START_RE.lastIndex = 0;
-            let m;
-            while ((m = DYNAMIC_EVAL_START_RE.exec(codeLine)) !== null) {
-                const argsBody = extractParenBody(noComments, lineOffset + m.index + m[0].length - 1);
-                if (argsBody === null || isPureStaticStringArgList(argsBody)) continue;
-                const callee = m[0].replace(/\s*\($/, "").trim();
-                findings.push(
-                    makeFinding(
-                        "unsafe_sink",
-                        "slop_correctness",
-                        "high",
-                        normFile,
-                        lineNum,
-                        callee,
-                        `Unsafe dynamic code execution via \`${callee}(...)\` with non-static input.`,
-                    ),
-                );
-            }
-        }
+        if (lang === "js") reportJsSinks(codeLine, lineStarts[i], noComments, getSqlCtx, reportSink);
+        if (lang === "py") reportPySinks(codeLine, lineStarts[i], noComments, reportSink);
+        if (lang === "js" || lang === "py") reportEvalSinks(codeLine, lineStarts[i], noComments, reportSink);
 
-        for (const spec of SECRET_PATTERNS) {
-            const sm = spec.re.exec(rawLine);
-            if (!sm || SECRET_IGNORE_LINE_RE.test(sm[0])) continue;
-            if (isInsideRegexRange(regexRanges, lineOffset + sm.index, lineOffset + sm.index + sm[0].length)) continue;
+        const secret = findSecretOnLine(rawLines[i], lineStarts[i], regexRanges);
+        if (secret) {
+            const message = `Hardcoded ${secret.label} (\`${secret.prefix}\`) detected in production source; move credentials to environment variables.`;
             findings.push(
                 makeFinding(
                     "hardcoded_secret",
@@ -1748,11 +1667,10 @@ export function detectUnsafeSinksInFile(relPath, content, { touchedLines = null,
                     "critical",
                     normFile,
                     lineNum,
-                    spec.prefix,
-                    `Hardcoded ${spec.label} (\`${spec.prefix}\`) detected in production source; move credentials to environment variables.`,
+                    secret.prefix,
+                    message,
                 ),
             );
-            break;
         }
     }
     return findings;
