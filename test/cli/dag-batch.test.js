@@ -222,7 +222,10 @@ describe("Wave 6 Track #3: Declarative Safe DAG Pipelines (src/cli/dag-batch.js)
             /waits? for (each other|itself)/,
         );
 
-        assert.throws(() => parseDagSteps([{ id: "self", after: "self", cmd: "status" }]), /waits? for (each other|itself)/);
+        assert.throws(
+            () => parseDagSteps([{ id: "self", after: "self", cmd: "status" }]),
+            /waits? for (each other|itself)/,
+        );
 
         assert.throws(
             () => parseDagSteps([{ id: "a", after: "ghostStep", cmd: "status" }]),
