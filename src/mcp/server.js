@@ -146,6 +146,73 @@ const MCP_METHOD_HANDLERS = {
     },
 };
 
+function handleLine(rawLine, ctx) {
+    const { writer } = ctx;
+    const text = rawLine.trim();
+    if (!text) return;
+    let msg;
+    try {
+        msg = JSON.parse(text);
+    } catch {
+        return writer.replyError(null, -32700, "parse error");
+    }
+    if (!msg || typeof msg !== "object" || Array.isArray(msg))
+        return writer.replyError(null, -32600, "invalid request");
+    const { id, method, params } = msg;
+    if (method === undefined && id !== undefined) {
+        if (!Object.hasOwn(msg, "result") && !Object.hasOwn(msg, "error"))
+            return writer.replyError(id, -32600, "invalid request");
+        ctx.pendingClientReqs.get(id)?.(msg);
+        return;
+    }
+    try {
+        if (typeof method === "string" && Object.hasOwn(MCP_METHOD_HANDLERS, method))
+            MCP_METHOD_HANDLERS[method](id, params, ctx);
+        else if (id !== undefined) writer.replyError(id, -32601, `method not found: ${method}`);
+    } catch (err) {
+        if (id !== undefined) writer.replyError(id, -32603, err instanceof Error ? err.message : String(err));
+    }
+}
+
+/** Cuts a byte stream into lines, and drops a line that is too long to keep. */
+function createLineSplitter(onLine, onOversized) {
+    const decoder = new StringDecoder("utf8");
+    let buf = "",
+        bufBytes = 0,
+        droppingOversized = false;
+    const takeLine = () => {
+        const line = buf;
+        buf = "";
+        bufBytes = 0;
+        return line;
+    };
+    return {
+        push(chunk) {
+            let start = 0;
+            while (start < chunk.length) {
+                const nl = chunk.indexOf(0x0a, start);
+                const end = nl === -1 ? chunk.length : nl;
+                if (!droppingOversized) {
+                    bufBytes += end - start;
+                    if (bufBytes > MAX_MCP_LINE_BYTES) {
+                        droppingOversized = true;
+                        takeLine();
+                        onOversized();
+                    } else buf += decoder.write(chunk.subarray(start, end));
+                }
+                if (nl === -1) return;
+                start = nl + 1;
+                if (droppingOversized) droppingOversized = false;
+                else onLine(takeLine());
+            }
+        },
+        end() {
+            const rest = takeLine() + decoder.end();
+            if (!droppingOversized) onLine(rest);
+        },
+    };
+}
+
 export function startMcpServer(
     root = process.cwd(),
     dirOverride,
@@ -157,7 +224,6 @@ export function startMcpServer(
     lifecycle.onFlush = () => maybeExit(lifecycle, writer);
     writer.addFlushListener(lifecycle.onFlush);
     const sessionState = { seenSpans: {}, seenSpansByRepo: {}, roots: null, pendingRoots: null };
-    const { requestRoots, pendingClientReqs } = createMcpRootsRequester(sessionState, writer);
     const codeMode = opts?.legacyTools === true ? false : opts?.codeMode !== undefined ? Boolean(opts.codeMode) : true;
     const ctx = {
         root,
@@ -166,99 +232,22 @@ export function startMcpServer(
         codeMode,
         sessionState,
         lifecycle,
-        requestRoots,
-        pendingClientReqs,
+        ...createMcpRootsRequester(sessionState, writer),
         writer,
         callChain: Promise.resolve(),
     };
 
-    const handleLine = (rawLine) => {
-        const text = rawLine.trim();
-        if (!text) return;
-        let msg;
-        try {
-            msg = JSON.parse(text);
-        } catch {
-            return writer.replyError(null, -32700, "parse error");
-        }
-        if (!msg || typeof msg !== "object" || Array.isArray(msg))
-            return writer.replyError(null, -32600, "invalid request");
-        if (msg.method === undefined && msg.id !== undefined) {
-            if (!Object.hasOwn(msg, "result") && !Object.hasOwn(msg, "error")) {
-                return writer.replyError(msg.id, -32600, "invalid request");
-            }
-            pendingClientReqs.get(msg.id)?.(msg);
-            return;
-        }
-        const isNotif = msg.id === undefined;
-        try {
-            const h =
-                typeof msg.method === "string" && Object.hasOwn(MCP_METHOD_HANDLERS, msg.method)
-                    ? MCP_METHOD_HANDLERS[msg.method]
-                    : null;
-            if (h) h(msg.id, msg.params, ctx);
-            else if (!isNotif) writer.replyError(msg.id, -32601, `method not found: ${msg.method}`);
-        } catch (err) {
-            if (!isNotif) writer.replyError(msg.id ?? null, -32603, err instanceof Error ? err.message : String(err));
-        }
-    };
-
-    const decoder = new StringDecoder("utf8");
-    let buf = "",
-        bufBytes = 0,
-        droppingOversized = false,
-        ended = false;
+    const splitter = createLineSplitter(
+        (line) => handleLine(line, ctx),
+        () => writer.replyError(null, -32600, "request exceeds 8MB line limit"),
+    );
     const onEnd = () => {
-        if (ended) return;
-        ended = true;
-        buf += decoder.end();
-        if (!droppingOversized && buf.trim()) handleLine(buf);
-        buf = "";
-        bufBytes = 0;
+        if (lifecycle.stdinEnded) return;
+        splitter.end();
         lifecycle.stdinEnded = true;
         maybeExit(lifecycle, writer);
     };
-    process.stdin.on("data", (chunk) => {
-        const rawChunk = Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk), "utf8");
-        let start = 0;
-        while (start < rawChunk.length) {
-            const nl = rawChunk.indexOf(0x0a, start);
-            if (nl === -1) {
-                if (droppingOversized) return;
-                const rem = rawChunk.length - start;
-                bufBytes += rem;
-                if (bufBytes > MAX_MCP_LINE_BYTES) {
-                    droppingOversized = true;
-                    buf = "";
-                    bufBytes = 0;
-                    writer.replyError(null, -32600, "request exceeds 8MB line limit");
-                    return;
-                }
-                buf += decoder.write(rawChunk.subarray(start));
-                return;
-            }
-            if (droppingOversized) {
-                droppingOversized = false;
-                buf = "";
-                bufBytes = 0;
-                start = nl + 1;
-                continue;
-            }
-            const segLen = nl - start;
-            if (bufBytes + segLen > MAX_MCP_LINE_BYTES) {
-                buf = "";
-                bufBytes = 0;
-                writer.replyError(null, -32600, "request exceeds 8MB line limit");
-                start = nl + 1;
-                continue;
-            }
-            const line = buf + decoder.write(rawChunk.subarray(start, nl));
-            buf = "";
-            bufBytes = 0;
-            start = nl + 1;
-            handleLine(line);
-        }
-    });
+    process.stdin.on("data", splitter.push);
     process.stdin.on("end", onEnd);
     process.stdin.on("close", onEnd);
 }

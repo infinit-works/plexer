@@ -240,6 +240,30 @@ function buildHunkRanges(windowOps, contextLines) {
     return merged;
 }
 
+/** The part of the diff that changes the lines from `start` to `end`. */
+function opsInWindow(allOps, start, end, curLen) {
+    return allOps.filter((op) => {
+        // Lines deleted at the end of the file count as one after the last line.
+        const last = op.type === "delete" && end === curLen ? end + 1 : end;
+        return op.newLine >= start && op.newLine <= last;
+    });
+}
+
+const DELTA_PREFIX = { equal: " ", insert: "+", delete: "-" };
+
+function renderHunks(windowOps, contextLines, start, end) {
+    const hunks = buildHunkRanges(windowOps, contextLines).map(({ lo, hi }) => windowOps.slice(lo, hi + 1));
+    const lines = hunks.flatMap((ops) => {
+        const [first, last] = [ops[0], ops[ops.length - 1]].map((op) => Math.min(end, op.newLine));
+        const body = ops.map(
+            (op) => `${DELTA_PREFIX[op.type]}L${op.type === "delete" ? op.oldLine : op.newLine}: ${op.text}`,
+        );
+        const isWholeWindow = hunks.length === 1 && first <= start && last >= end;
+        return isWholeWindow ? body : [`@@ L${first}-L${last} @@`, ...body];
+    });
+    return { lines, hunkCount: hunks.length };
+}
+
 export function computeGuardedReadDelta(
     prevSnapshot,
     curLines,
@@ -257,102 +281,52 @@ export function computeGuardedReadDelta(
     if (full) return null;
     if (!prevSnapshot || !Array.isArray(prevSnapshot.lines) || !Array.isArray(curLines) || curLines.length === 0)
         return null;
+    const prevLines = prevSnapshot.lines;
     const prevTurn = Number(prevSnapshot.turn);
     const turn = Number(curTurn);
     if (!Number.isFinite(prevTurn) || !Number.isFinite(turn)) return null;
     if (turn < prevTurn || turn - prevTurn > maxTurnGap) return null;
 
-    const effStart = Math.max(1, Math.min(Math.floor(Number(startLine) || 1), curLines.length));
-    const effEnd = Math.max(effStart, Math.min(Math.floor(Number(endLine) || curLines.length), curLines.length));
+    const start = Math.max(1, Math.min(Math.floor(Number(startLine) || 1), curLines.length));
+    const end = Math.max(start, Math.min(Math.floor(Number(endLine) || curLines.length), curLines.length));
 
-    const effCurHash = typeof curHash === "string" && curHash ? curHash : contentHash(curLines.join("\n"));
-    const effPrevHash =
-        typeof prevSnapshot.hash === "string" && prevSnapshot.hash
-            ? prevSnapshot.hash
-            : contentHash(prevSnapshot.lines.join("\n"));
-    if (effPrevHash === effCurHash) return null;
+    const hashOf = (hash, lines) => (typeof hash === "string" && hash ? hash : contentHash(lines.join("\n")));
+    if (hashOf(prevSnapshot.hash, prevLines) === hashOf(curHash, curLines)) return null;
 
-    let fullSpanBytes = 0;
-    for (let ln = effStart; ln <= effEnd; ln++) {
-        fullSpanBytes += Buffer.byteLength(fmtLine(ln, curLines[ln - 1]), "utf8") + (ln < effEnd ? 1 : 0);
-    }
-    if (fullSpanBytes <= 0) return null;
-
-    const fileLen = Math.max(prevSnapshot.lines.length, curLines.length);
-    const lenDelta = Math.abs(curLines.length - prevSnapshot.lines.length);
+    const fileLen = Math.max(prevLines.length, curLines.length);
+    const lenDelta = Math.abs(curLines.length - prevLines.length);
     const maxD = Math.max(64, Math.min(1024, lenDelta + Math.ceil(fileLen * 0.35) + 64));
-    const allOps = lineDiff(prevSnapshot.lines, curLines, maxD);
+    const allOps = lineDiff(prevLines, curLines, maxD);
     if (!allOps) return null;
 
-    const prevRanges = getSnapshotRanges(prevSnapshot);
     const { projectedRanges, coversWindow } = projectRangesThroughDiffOps(
-        prevRanges,
+        getSnapshotRanges(prevSnapshot),
         allOps,
-        prevSnapshot.lines.length,
-        effStart,
-        effEnd,
+        prevLines.length,
+        start,
+        end,
     );
     if (!coversWindow) return null;
 
-    const includeTrailingDel = effEnd === curLines.length;
-    const windowOps = allOps.filter((op) => {
-        if (op.type === "delete") {
-            return (
-                op.newLine >= effStart && (op.newLine <= effEnd || (includeTrailingDel && op.newLine === effEnd + 1))
-            );
-        }
-        return op.newLine >= effStart && op.newLine <= effEnd;
-    });
-
+    const windowOps = opsInWindow(allOps, start, end, curLines.length);
+    const { lines, hunkCount } = renderHunks(windowOps, Math.max(0, Math.floor(contextLines)), start, end);
+    if (!hunkCount) lines.push(`// (no changes in L${start}-L${end} vs turn ${prevTurn})`);
     const footer = `[plexer delta vs turn ${prevTurn} — pass --full for complete span]`;
-    const hunks = buildHunkRanges(windowOps, Math.max(0, Math.floor(contextLines)));
-
-    let outLines;
-    let changedLines = 0;
-    if (hunks.length === 0) {
-        outLines = [`// (no changes in L${effStart}-L${effEnd} vs turn ${prevTurn})`, footer];
-    } else {
-        outLines = [];
-        for (let hi = 0; hi < hunks.length; hi++) {
-            const { lo, hi: endIdx } = hunks[hi];
-            const hunkOps = windowOps.slice(lo, endIdx + 1);
-            let minNew = Infinity;
-            let maxNew = 0;
-            for (const op of hunkOps) {
-                const ln = op.type === "delete" ? Math.min(effEnd, op.newLine) : op.newLine;
-                if (ln < minNew) minNew = ln;
-                if (ln > maxNew) maxNew = ln;
-            }
-            if (hunks.length > 1 || minNew > effStart || maxNew < effEnd) {
-                outLines.push(`@@ L${minNew}-L${maxNew} @@`);
-            }
-            for (const op of hunkOps) {
-                if (op.type === "equal") outLines.push(` L${op.newLine}: ${op.text}`);
-                else if (op.type === "delete") {
-                    outLines.push(`-L${op.oldLine}: ${op.text}`);
-                    changedLines++;
-                } else {
-                    outLines.push(`+L${op.newLine}: ${op.text}`);
-                    changedLines++;
-                }
-            }
-        }
-        outLines.push(footer);
-    }
-
-    const code = outLines.join("\n");
-    const deltaBytes = Buffer.byteLength(code, "utf8");
-    if (deltaBytes > fullSpanBytes * maxDeltaRatio) return null;
+    const code = [...lines, footer].join("\n");
+    const bytes = Buffer.byteLength(code, "utf8");
+    const fullSpan = curLines.slice(start - 1, end).map((line, i) => fmtLine(start + i, line));
+    const fullBytes = Buffer.byteLength(fullSpan.join("\n"), "utf8");
+    if (bytes > fullBytes * maxDeltaRatio) return null;
 
     return {
         code,
-        bytes: deltaBytes,
-        fullBytes: fullSpanBytes,
-        ratio: deltaBytes / fullSpanBytes,
+        bytes,
+        fullBytes,
+        ratio: bytes / fullBytes,
         prevTurn,
         curTurn: turn,
-        hunkCount: hunks.length,
-        changedLines,
+        hunkCount,
+        changedLines: windowOps.filter((op) => op.type !== "equal").length,
         footer,
         projectedRanges,
     };

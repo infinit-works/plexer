@@ -6,7 +6,6 @@ import { contextDirFor } from "../context/node-file.js";
 import { truncateFenceSafeBytes } from "../util/truncate.js";
 
 export const MCP_HEALTH_MAX_BYTES = 16000;
-export const HEALTH_MCP_ACTIONS = ["scan", "check", "tree", "fix", "review", "trend", "next"];
 export const HEALTH_MCP_FORMATS = ["text", "json", "sarif"];
 
 let healthModsPromise;
@@ -20,10 +19,17 @@ export const capMcpBytes = (text, maxBytes = MCP_HEALTH_MAX_BYTES) =>
         footer: `… (truncated to MCP ${Number((maxBytes / 1000).toFixed(1))} KB cap)\n`,
     });
 
+const mergeHealthArgs = (raw) => ({
+    ...(raw?.options && typeof raw.options === "object" ? raw.options : {}),
+    ...(raw ?? {}),
+});
+const healthActionOf = ({ action }) => (typeof action === "string" ? action.toLowerCase().trim() : "scan");
+const appliesFix = (args) => args.apply === true && args.dryRun !== true && args.dry_run !== true;
+
 export function validateReadOnlyBatchHealthOp(item) {
-    const merged = { ...(item?.options && typeof item.options === "object" ? item.options : {}), ...(item ?? {}) };
-    const action = typeof merged.action === "string" ? merged.action.toLowerCase().trim() : "scan";
-    if (action === "fix" && merged.apply === true && merged.dryRun !== true && merged.dry_run !== true) {
+    const merged = mergeHealthArgs(item);
+    const action = healthActionOf(merged);
+    if (action === "fix" && appliesFix(merged)) {
         return {
             ok: false,
             error: 'plexer_batch is read-only and rejects mutating health action "fix" with apply: true (use plexer_health or `plexer health fix --apply`)',
@@ -140,153 +146,122 @@ const parseInPaths = (args) =>
             ? [optStr(args.path)]
             : undefined;
 
+const diffBase = (args) => (args.diff === true ? (optStr(args.base) ?? true) : optStr(args.diff));
+const limitOr = (args, fallback) => optNum(args.top) ?? optNum(args.limit) ?? fallback;
+const findingFilters = (args) => ({
+    in: parseInPaths(args),
+    only: optStr(args.only),
+    failOn: optStr(args.failOn ?? args.fail_on),
+    newOnly: args.newOnly === true || args.new_only === true,
+    ratchet: args.ratchet === true,
+});
+const parseLenses = ({ lenses, lens }) => {
+    if (Array.isArray(lenses)) return lenses.map(String).filter(Boolean);
+    return optStr(lens)
+        ?.split(",")
+        .map((s) => s.trim())
+        .filter(Boolean);
+};
+const findingsText = (fmtApi, res, args) =>
+    args.format === "sarif"
+        ? fmtApi.formatHealthSarif(res)
+        : fmtApi.formatHealthText(res, { top: limitOr(args, 25), summary: args.summary === true });
+const thresholdFailed = (res) => Boolean(res.failCheck?.failed);
+const notOk = (res) => res.ok === false;
+
+/**
+ * Per action: `run` calls the health API with `options`, `text` formats its answer when it is not JSON,
+ * and `isError` tells whether the answer counts as a failure.
+ */
+const HEALTH_ACTIONS = {
+    scan: {
+        run: "runHealthScan",
+        options: (args) => ({
+            ...findingFilters(args),
+            diff: diffBase(args),
+            base: optStr(args.base),
+            save: args.save === true,
+            stateless: args.stateless === true,
+        }),
+        text: findingsText,
+        isError: thresholdFailed,
+        mutates: (_res, args) => !args.stateless,
+    },
+    check: {
+        run: "runHealthCheck",
+        options: (args) => ({ ...findingFilters(args), base: optStr(args.base) ?? optStr(args.target) }),
+        text: findingsText,
+        isError: thresholdFailed,
+    },
+    tree: {
+        run: "runHealthTree",
+        options: (args) => ({
+            dir: optStr(args.subdir) ?? optStr(args.target) ?? parseInPaths(args)?.[0] ?? "",
+            stateless: args.stateless === true,
+        }),
+        text: (fmtApi, res, args) =>
+            fmtApi.formatHealthTree(res, {
+                depth: optNum(args.depth) ?? 2,
+                sort: optStr(args.sort) ?? "issues",
+                detail: args.detail === true,
+            }),
+    },
+    fix: {
+        run: "runHealthFix",
+        options: (args) => ({
+            rule: optStr(args.rule) ?? optStr(args.target),
+            in: parseInPaths(args),
+            apply: appliesFix(args),
+        }),
+        text: (fmtApi, res) => fmtApi.formatHealthFix(res),
+        isError: notOk,
+        mutates: (res, args) => appliesFix(args) && res.filesChanged > 0,
+    },
+    review: {
+        run: "runHealthReview",
+        options: (args) => ({
+            diff: diffBase(args),
+            base: optStr(args.base),
+            prepare: args.prepare === true,
+            importFile: args.importFile ?? args.import ?? undefined,
+            lenses: parseLenses(args),
+            top: optNum(args.top) ?? 20,
+        }),
+        text: (fmtApi, res) => fmtApi.formatHealthReview(res),
+        isError: notOk,
+    },
+    trend: {
+        run: "runHealthTrend",
+        options: (args) => ({ scope: optStr(args.scope) ?? "repo", limit: limitOr(args, 10) }),
+        text: (fmtApi, res) => fmtApi.formatHealthTrend(res),
+    },
+    next: {
+        run: "runHealthNext",
+        options: (args) => ({ in: parseInPaths(args), only: optStr(args.only), limit: limitOr(args, 5) }),
+        text: (fmtApi, res) => fmtApi.formatHealthNext(res),
+    },
+};
+export const HEALTH_MCP_ACTIONS = Object.keys(HEALTH_ACTIONS);
+
 export async function runSingleHealthTool(root, rawArgs, dirOverride, { noGraphMessage, onMutate } = {}) {
-    const args = {
-        ...(rawArgs?.options && typeof rawArgs.options === "object" ? rawArgs.options : {}),
-        ...(rawArgs ?? {}),
-    };
-    const action = typeof args.action === "string" ? args.action.toLowerCase().trim() : "scan";
-    if (!HEALTH_MCP_ACTIONS.includes(action))
+    const args = mergeHealthArgs(rawArgs);
+    const action = healthActionOf(args);
+    if (!Object.hasOwn(HEALTH_ACTIONS, action))
         return { text: `invalid health action "${action}" — allowed: ${HEALTH_MCP_ACTIONS.join(", ")}`, isError: true };
     if (!loadGraphCached(contextDirFor(root, dirOverride)))
         return { text: noGraphMessage || "no graph found — run `plexer build` first", isError: true };
 
     const [healthApi, fmtApi] = await getHealthMods();
-    const fmt = args.format === "json" ? "json" : args.format === "sarif" ? "sarif" : "text";
-    const inPaths = parseInPaths(args);
-    const fmtScanCheck = (res) =>
-        fmt === "json"
-            ? fmtApi.formatHealthJson(res)
-            : fmt === "sarif"
-              ? fmtApi.formatHealthSarif(res)
-              : fmtApi.formatHealthText(res, {
-                    top: optNum(args.top) ?? optNum(args.limit) ?? 25,
-                    summary: args.summary === true,
-                });
-
+    const { run, options, text, isError, mutates } = HEALTH_ACTIONS[action];
     try {
-        if (action === "scan" || action === "check") {
-            const res =
-                action === "scan"
-                    ? await healthApi.runHealthScan(root, {
-                          contextDir: dirOverride,
-                          diff: args.diff === true ? (optStr(args.base) ?? true) : optStr(args.diff),
-                          base: optStr(args.base),
-                          in: inPaths,
-                          only: optStr(args.only),
-                          failOn: optStr(args.failOn ?? args.fail_on),
-                          newOnly: args.newOnly === true || args.new_only === true,
-                          ratchet: args.ratchet === true,
-                          save: args.save === true,
-                          stateless: args.stateless === true,
-                      })
-                    : await healthApi.runHealthCheck(root, {
-                          contextDir: dirOverride,
-                          base: optStr(args.base) ?? optStr(args.target),
-                          in: inPaths,
-                          only: optStr(args.only),
-                          failOn: optStr(args.failOn ?? args.fail_on),
-                          newOnly: args.newOnly === true || args.new_only === true,
-                          ratchet: args.ratchet === true,
-                      });
-            if (action === "scan" && !args.stateless) onMutate?.(root);
-            const failed = Boolean(res.failCheck?.failed);
-            return { text: capHealthOutput(res, fmt, fmtScanCheck(res)), isError: failed, thresholdFailed: failed };
-        }
-        if (action === "tree") {
-            const res = await healthApi.runHealthTree(root, {
-                contextDir: dirOverride,
-                dir: optStr(args.subdir) ?? optStr(args.target) ?? inPaths?.[0] ?? "",
-                stateless: args.stateless === true,
-            });
-            return {
-                text: capHealthOutput(
-                    res,
-                    fmt,
-                    fmt === "json"
-                        ? fmtApi.formatHealthJson(res)
-                        : fmtApi.formatHealthTree(res, {
-                              depth: optNum(args.depth) ?? 2,
-                              sort: optStr(args.sort) ?? "issues",
-                              detail: args.detail === true,
-                          }),
-                ),
-                isError: false,
-            };
-        }
-        if (action === "trend") {
-            const res = healthApi.runHealthTrend(root, {
-                contextDir: dirOverride,
-                scope: optStr(args.scope) ?? "repo",
-                limit: optNum(args.top) ?? optNum(args.limit) ?? 10,
-            });
-            return {
-                text: capHealthOutput(
-                    res,
-                    fmt,
-                    fmt === "json" ? fmtApi.formatHealthJson(res) : fmtApi.formatHealthTrend(res),
-                ),
-                isError: false,
-            };
-        }
-        if (action === "next") {
-            const res = await healthApi.runHealthNext(root, {
-                contextDir: dirOverride,
-                in: inPaths,
-                only: optStr(args.only),
-                limit: optNum(args.top) ?? optNum(args.limit) ?? 5,
-            });
-            return {
-                text: capHealthOutput(
-                    res,
-                    fmt,
-                    fmt === "json" ? fmtApi.formatHealthJson(res) : fmtApi.formatHealthNext(res),
-                ),
-                isError: false,
-            };
-        }
-        if (action === "fix") {
-            const apply = args.apply === true && args.dryRun !== true && args.dry_run !== true;
-            const res = await healthApi.runHealthFix(root, {
-                contextDir: dirOverride,
-                rule: optStr(args.rule) ?? optStr(args.target),
-                in: inPaths,
-                apply,
-            });
-            if (apply && res.filesChanged > 0) onMutate?.(root);
-            return {
-                text: capHealthOutput(
-                    res,
-                    fmt,
-                    fmt === "json" ? fmtApi.formatHealthJson(res) : fmtApi.formatHealthFix(res),
-                ),
-                isError: res.ok === false,
-            };
-        }
-        const lenses = Array.isArray(args.lenses)
-            ? args.lenses.map(String).filter(Boolean)
-            : optStr(args.lens)
-              ? optStr(args.lens)
-                    .split(",")
-                    .map((s) => s.trim())
-                    .filter(Boolean)
-              : undefined;
-        const res = await healthApi.runHealthReview(root, {
-            contextDir: dirOverride,
-            diff: args.diff === true ? (optStr(args.base) ?? true) : optStr(args.diff),
-            base: optStr(args.base),
-            prepare: args.prepare === true,
-            importFile: args.importFile ?? args.import ?? undefined,
-            lenses,
-            top: optNum(args.top) ?? 20,
-        });
+        const res = await healthApi[run](root, { contextDir: dirOverride, ...options(args) });
+        if (mutates?.(res, args)) onMutate?.(root);
+        const failed = isError?.(res) ?? false;
+        const raw = args.format === "json" ? fmtApi.formatHealthJson(res) : text(fmtApi, res, args);
         return {
-            text: capHealthOutput(
-                res,
-                fmt,
-                fmt === "json" ? fmtApi.formatHealthJson(res) : fmtApi.formatHealthReview(res),
-            ),
-            isError: res.ok === false,
+            text: capHealthOutput(res, args.format, raw),
+            isError: failed,
+            ...(isError === thresholdFailed ? { thresholdFailed: failed } : {}),
         };
     } catch (err) {
         return { text: `plexer health ${action}: ${err?.message || String(err)}`, isError: true };

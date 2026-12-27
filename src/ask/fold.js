@@ -98,21 +98,105 @@ function renderSlice(lines, s, e) {
     return out;
 }
 
-function buildResult(file, totalLines, expandedRanges, foldedCount, rawBytes, text, forceZero = false, warning = null) {
-    const renderedBytes = Buffer.byteLength(text, "utf8");
-    const savingsPct =
-        forceZero || rawBytes <= 0 ? 0 : Number((((rawBytes - renderedBytes) / rawBytes) * 100).toFixed(1));
-    return {
-        file,
-        totalLines,
-        expandedRanges,
-        foldedCount,
-        rawBytes,
-        renderedBytes,
-        savingsPct,
-        ...(warning ? { warning } : {}),
-        text,
-    };
+/** The symbols of a file in line order, with the ones nested in another as its children. */
+function fileSymbolTree(qctx, rel, totalLines) {
+    const nodes =
+        qctx.mode === "sqlite"
+            ? queryFileNodesSqlite(qctx.outDir, rel)
+            : (qctx.graph?.nodes ?? []).filter((n) => normalizeRel(n.path || n.file) === rel);
+    const symbols = nodes
+        .filter((n) => !isFileLikeNode(n))
+        .map((n) => {
+            const sp = parseNodeSpan(n),
+                s = sp?.start ?? n.lineStart ?? n.line ?? 0;
+            return { node: n, start: s, end: Math.max(s, sp?.end ?? n.lineEnd ?? s) };
+        })
+        .filter((x) => x.start >= 1 && x.start <= totalLines)
+        .sort((a, b) => a.start - b.start || b.end - a.end);
+    const topLevel = [];
+    for (const item of symbols) {
+        const parent = topLevel[topLevel.length - 1];
+        if (parent && item.start >= parent.start && item.end <= parent.end) parent.children.push(item);
+        else topLevel.push({ ...item, children: [] });
+    }
+    return topLevel;
+}
+
+class FoldedView {
+    outLines = [];
+    expandedRanges = [];
+    foldedCount = 0;
+
+    constructor(lines, lineRanges) {
+        this.lines = lines;
+        this.lineRanges = lineRanges;
+    }
+
+    show(s, e) {
+        if (e < s) return;
+        this.outLines.push(...renderSlice(this.lines, s, e));
+        this.expandedRanges.push([s, e]);
+    }
+
+    fold(summary) {
+        this.outLines.push(summary);
+        this.foldedCount++;
+    }
+
+    foldSymbol(sym, indent = "") {
+        this.fold(foldSummaryLine(indent, sym, this.lines[sym.start - 1]));
+    }
+
+    /** Shows the parts between two symbols that the caller asked for by line number. */
+    showRequested(gapStart, gapEnd) {
+        for (const [rs, re] of this.lineRanges) this.show(Math.max(gapStart, rs), Math.min(gapEnd, re));
+    }
+
+    header(end) {
+        const shownEnd = Math.min(end, 40);
+        this.show(1, shownEnd);
+        if (end <= shownEnd) return;
+        if (overlapsAny(shownEnd + 1, end, this.lineRanges)) this.showRequested(shownEnd + 1, end);
+        else this.fold(`// L${shownEnd + 1}-L${end}  [header folded ${end - shownEnd}L]`);
+    }
+
+    /** Folds a symbol except for its first line, its last line and the wanted children. */
+    symbolAroundChildren(sym, isWanted) {
+        this.show(sym.start, sym.start);
+        let cursor = sym.start + 1;
+        for (const ch of sym.children) {
+            if (ch.start < cursor) continue;
+            if (isWanted(ch) || ch.end - ch.start + 1 <= 4) this.show(ch.start, ch.end);
+            else this.foldSymbol(ch, "  ");
+            cursor = ch.end + 1;
+        }
+        if (sym.end - cursor <= 2) this.show(cursor, sym.end);
+        else {
+            this.fold(`  // L${cursor}-L${sym.end - 1}  [folded ${sym.end - cursor}L]`);
+            this.show(sym.end, sym.end);
+        }
+    }
+}
+
+function foldSymbols(lines, topLevel, focusList, lineRanges) {
+    const view = new FoldedView(lines, lineRanges);
+    const isWanted = (x) => matchesFocus(x.node, focusList) || overlapsAny(x.start, x.end, lineRanges);
+    let prevSymEnd = topLevel[0].start - 1;
+    view.header(prevSymEnd);
+    for (const sym of topLevel) {
+        view.showRequested(prevSymEnd + 1, sym.start - 1);
+        const spanLen = sym.end - sym.start + 1;
+        const childWanted = sym.children.some(isWanted);
+        const showWhole = childWanted
+            ? isWanted(sym) && spanLen <= 120
+            : isWanted(sym) || (spanLen <= 4 && topLevel.length <= 30);
+        if (showWhole) view.show(sym.start, sym.end);
+        else if (childWanted) view.symbolAroundChildren(sym, isWanted);
+        else view.foldSymbol(sym);
+        prevSymEnd = Math.max(prevSymEnd, sym.end);
+    }
+    view.showRequested(prevSymEnd + 1, lines.length);
+    return view;
 }
 
 export function buildFoldedFileView(rootDir, fileArg, opts = {}) {
@@ -126,7 +210,7 @@ export function buildFoldedFileView(rootDir, fileArg, opts = {}) {
             ? queryIndexedFilesSqlite(qctx.outDir).map(normalizeRel).filter(Boolean)
             : [...new Set((qctx.graph?.nodes ?? []).map((n) => normalizeRel(n.path || n.file)).filter(Boolean))];
     const target = resolveTargetFile(absRoot, realRoot, indexedFiles, fileArg);
-    if (!target || target.error) return errRes(target?.error ?? `File not found: ${fileArg}`);
+    if (target.error) return errRes(target.error);
 
     let rawText;
     try {
@@ -145,131 +229,44 @@ export function buildFoldedFileView(rootDir, fileArg, opts = {}) {
         .map((s) => s.trim())
         .filter(Boolean);
     const lineRanges = parseLineRanges(opts.lines);
-    const warnLine = target.warning ? `⚠ ${target.warning}\n` : "";
+
+    const result = (title, body, expandedRanges, foldedCount = 0) => {
+        const fence = markdownFence(body);
+        const text = `${target.warning ? `⚠ ${target.warning}\n` : ""}${target.rel}${title}\n${fence}\n${body}\n${fence}`;
+        const renderedBytes = Buffer.byteLength(text, "utf8");
+        return {
+            file: target.rel,
+            totalLines,
+            expandedRanges,
+            foldedCount,
+            rawBytes,
+            renderedBytes,
+            savingsPct: rawBytes <= 0 ? 0 : Number((((rawBytes - renderedBytes) / rawBytes) * 100).toFixed(1)),
+            ...(target.warning ? { warning: target.warning } : {}),
+            text,
+        };
+    };
+
     if (totalLines <= Number(opts.minFoldLines ?? 65) && !focusList.length && !lineRanges.length) {
         const body = renderSlice(lines, 1, totalLines).join("\n");
-        const fence = markdownFence(body);
-        const text = `${warnLine}${target.rel}:L1-L${totalLines} (${totalLines}L, verbatim)\n${fence}\n${body}\n${fence}`;
-        return buildResult(target.rel, totalLines, [[1, totalLines]], 0, rawBytes, text, true, target.warning);
+        return { ...result(`:L1-L${totalLines} (${totalLines}L, verbatim)`, body, [[1, totalLines]]), savingsPct: 0 };
     }
-    const rawFileNodes =
-        qctx.mode === "sqlite"
-            ? queryFileNodesSqlite(qctx.outDir, target.rel)
-            : (qctx.graph?.nodes ?? []).filter((n) => normalizeRel(n.path || n.file) === target.rel);
-    const fileNodes = rawFileNodes
-        .filter((n) => !isFileLikeNode(n))
-        .map((n) => {
-            const sp = parseNodeSpan(n),
-                s = sp?.start ?? n.lineStart ?? n.line ?? 0;
-            return { node: n, start: s, end: Math.max(s, sp?.end ?? n.lineEnd ?? s) };
-        })
-        .filter((x) => x.start >= 1 && x.start <= totalLines)
-        .sort((a, b) => a.start - b.start || b.end - a.end);
-
-    if (!fileNodes.length) {
+    const topLevel = fileSymbolTree(qctx, target.rel, totalLines);
+    if (!topLevel.length) {
         const ranges = lineRanges.length ? lineRanges : [[1, Math.min(totalLines, 80)]];
         const body = ranges.map(([s, e]) => renderSlice(lines, s, e).join("\n")).join("\n…\n");
-        const fence = markdownFence(body);
-        return buildResult(
-            target.rel,
-            totalLines,
-            ranges,
-            0,
-            rawBytes,
-            `${warnLine}${target.rel} (${totalLines}L, no indexed symbols)\n${fence}\n${body}\n${fence}`,
-            false,
-            target.warning,
-        );
+        return result(` (${totalLines}L, no indexed symbols)`, body, ranges);
     }
-    const topLevel = [];
-    for (const item of fileNodes) {
-        const parent = topLevel[topLevel.length - 1];
-        if (parent && item.start >= parent.start && item.end <= parent.end) parent.children.push(item);
-        else topLevel.push({ ...item, children: [] });
-    }
-    const outLines = [],
-        expandedRanges = [];
-    const pushRange = (s, e) => {
-        if (e < s) return;
-        outLines.push(...renderSlice(lines, s, e));
-        expandedRanges.push([s, e]);
-    };
-    const pushGapLineOverlaps = (gapStart, gapEnd) => {
-        if (!lineRanges.length || gapEnd < gapStart) return;
-        for (const [rs, re] of lineRanges) {
-            const s = Math.max(gapStart, rs),
-                e = Math.min(gapEnd, re);
-            if (s <= e) pushRange(s, e);
-        }
-    };
-    let foldedCount = 0;
-    const firstLine = topLevel[0].start;
-    if (firstLine > 1) {
-        const hdrEnd = Math.min(firstLine - 1, 40);
-        pushRange(1, hdrEnd);
-        if (firstLine - 1 > hdrEnd) {
-            if (lineRanges.length && overlapsAny(hdrEnd + 1, firstLine - 1, lineRanges)) {
-                pushGapLineOverlaps(hdrEnd + 1, firstLine - 1);
-            } else {
-                outLines.push(`// L${hdrEnd + 1}-L${firstLine - 1}  [header folded ${firstLine - 1 - hdrEnd}L]`);
-                foldedCount++;
-            }
-        }
-    }
-    const isHit = (x) => matchesFocus(x.node, focusList) || overlapsAny(x.start, x.end, lineRanges);
-    let prevSymEnd = firstLine - 1;
-    for (const sym of topLevel) {
-        if (sym.start > prevSymEnd + 1) pushGapLineOverlaps(prevSymEnd + 1, sym.start - 1);
-        const spanLen = sym.end - sym.start + 1;
-        const focusedChildren = sym.children.filter(isHit);
-        if (
-            (isHit(sym) && (!focusedChildren.length || spanLen <= 120)) ||
-            (!focusedChildren.length && spanLen <= 4 && topLevel.length <= 30)
-        ) {
-            pushRange(sym.start, sym.end);
-        } else if (focusedChildren.length) {
-            outLines.push(`${sym.start}: ${lines[sym.start - 1]}`);
-            expandedRanges.push([sym.start, sym.start]);
-            let cursor = sym.start + 1;
-            for (const ch of [...sym.children].sort((a, b) => a.start - b.start || b.end - a.end)) {
-                if (ch.start < cursor) continue;
-                if (focusedChildren.includes(ch) || ch.end - ch.start + 1 <= 4) pushRange(ch.start, ch.end);
-                else {
-                    outLines.push(foldSummaryLine("  ", ch, lines[ch.start - 1]));
-                    foldedCount++;
-                }
-                cursor = ch.end + 1;
-            }
-            if (cursor <= sym.end) {
-                if (sym.end - cursor <= 2) pushRange(cursor, sym.end);
-                else {
-                    outLines.push(`  // L${cursor}-L${sym.end - 1}  [folded ${sym.end - cursor}L]`);
-                    foldedCount++;
-                    pushRange(sym.end, sym.end);
-                }
-            }
-        } else {
-            outLines.push(foldSummaryLine("", sym, lines[sym.start - 1]));
-            foldedCount++;
-        }
-        prevSymEnd = Math.max(prevSymEnd, sym.end);
-    }
-    if (prevSymEnd < totalLines) pushGapLineOverlaps(prevSymEnd + 1, totalLines);
+    const { outLines, expandedRanges, foldedCount } = foldSymbols(lines, topLevel, focusList, lineRanges);
     const focusDesc = focusList.length
-        ? ` focus=[${focusList.join(", ")}]`
+        ? `focus=[${focusList.join(", ")}]`
         : lineRanges.length
-          ? ` lines=[${lineRanges.map(([s, e]) => `L${s}-L${e}`).join(",")}]`
-          : " outline";
-    const body = outLines.join("\n");
-    const fence = markdownFence(body);
-    return buildResult(
-        target.rel,
-        totalLines,
+          ? `lines=[${lineRanges.map(([s, e]) => `L${s}-L${e}`).join(",")}]`
+          : "outline";
+    return result(
+        ` (${totalLines}L · AST-folded ${focusDesc} · ${foldedCount} folded)`,
+        outLines.join("\n"),
         expandedRanges,
         foldedCount,
-        rawBytes,
-        `${warnLine}${target.rel} (${totalLines}L · AST-folded${focusDesc} · ${foldedCount} folded)\n${fence}\n${body}\n${fence}`,
-        false,
-        target.warning,
     );
 }

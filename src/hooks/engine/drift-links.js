@@ -87,144 +87,143 @@ function countDocOutgoingTargets(graph, docPath) {
     return targets.size;
 }
 
-export function collectCoupledArtifacts(graph, targetPaths = [], targetIds = [], opts = {}) {
-    if (!graph) return [];
-    const byId = graph._byId ?? new Map((graph.nodes ?? []).map((n) => [n.id, n]));
-    const targetSet = new Set();
+/** The edited files and symbols, as graph ids and as paths. */
+function resolveTargets(graph, targetPaths, targetIds) {
     const selfPaths = new Set();
-    for (const p of targetPaths ?? []) {
-        const norm = normalizeRelFile(p);
-        if (!norm) continue;
-        selfPaths.add(norm);
-        targetSet.add(norm);
-        for (const n of graph._nodesByPath?.get(norm) ?? []) if (n?.id) targetSet.add(n.id);
+    const targetSet = new Set();
+    for (const p of targetPaths) {
+        const path = normalizeRelFile(p);
+        if (!path) continue;
+        selfPaths.add(path);
+        targetSet.add(path);
+        for (const n of graph._nodesByPath?.get(path) ?? []) targetSet.add(n.id);
     }
-    for (const id of targetIds ?? []) if (id) targetSet.add(id);
-    if (!targetSet.size) return [];
+    for (const id of targetIds) if (id) targetSet.add(id);
+    return { selfPaths, targetSet };
+}
 
-    const allTargetsAreTests = selfPaths.size > 0 && [...selfPaths].every((p) => isTestPath(p));
-    const bestByPath = new Map(),
-        touchedPaths = new Set();
-    const flagChanged = CLI_FLAG_RE.test(opts.contextText ?? "");
-    const mergeCand = (cand) => {
-        const meta = COUPLED_RELATION_META[cand.relation];
-        if (
-            !meta ||
-            !cand.path ||
-            selfPaths.has(cand.path) ||
-            NON_CONTRACT_DATA_PATH_RE.test(cand.path) ||
-            NON_CONTRACT_DATA_FILE_RE.test(cand.path)
-        )
-            return;
-        if (isIgnoredTestLink(allTargetsAreTests, cand.relation, cand.refKind)) return;
-        if (typeof opts.excludePath === "function" && opts.excludePath(cand.path)) return;
-        // One doc can link the file and also name the edited symbol. Only the best link is kept, so note a match on any.
-        if (
-            REFERENCE_RELATIONS.has(cand.relation) &&
-            (flagChanged || docLinkMatchesContextText(cand, opts.contextText, selfPaths))
-        )
-            touchedPaths.add(cand.path);
-        const prev = bestByPath.get(cand.path);
-        const hop = cand.hop ?? 1;
-        const siteLine = Number.isInteger(cand.siteLine) && cand.siteLine > 0 ? cand.siteLine : null;
-        if (!prev || meta.rank < prev.rank || (meta.rank === prev.rank && hop < prev.hop)) {
-            bestByPath.set(cand.path, {
-                path: cand.path,
-                relation: cand.relation,
-                label: meta.label,
-                rank: meta.rank,
-                isRuntime: meta.isRuntime,
-                hop,
-                via: cand.via,
-                rawRef: cand.rawRef,
-                targetNode: cand.targetNode ?? null,
-                ...(siteLine ? { siteLine } : {}),
-            });
-        } else if (prev && !prev.siteLine && siteLine && meta.rank === prev.rank) {
-            prev.siteLine = siteLine;
-        }
-    };
-
-    for (const l of collectTransitiveIncomingArtifactLinks(graph, targetSet, byId)) {
+function* transitiveLinks(graph, targetSet) {
+    for (const l of collectTransitiveIncomingArtifactLinks(graph, targetSet)) {
         const isOut = l.direction === "out";
-        const peerNode = isOut ? l.targetNode : l.sourceNode;
-        const peerRaw = isOut ? l.target : l.source;
-        const peerPath = peerPathFromEdgeEndpoint(peerRaw, peerNode);
-        mergeCand({
-            path: peerPath,
+        yield {
+            path: peerPathFromEdgeEndpoint(isOut ? l.target : l.source, isOut ? l.targetNode : l.sourceNode),
             relation: l.relation,
             hop: l.hop ?? 1,
             via: l.via,
             rawRef: l.rawRef,
             refKind: l.refKind,
-            targetNode: isOut ? (l.sourceNode ?? null) : (l.targetNode ?? null),
-            siteLine: isOut ? null : (l.sites?.[0] ?? null),
-        });
+            targetNode: isOut ? l.sourceNode : l.targetNode,
+            siteLine: isOut ? null : l.sites?.[0],
+        };
     }
+}
 
-    const seenIncident = new Set();
-    const scanEdges = (edges) => {
-        for (const e of edges ?? []) {
-            if (!INCIDENT_RUNTIME_RELATIONS.has(e.relation) || e.broken) continue;
-            const isIncoming = targetSet.has(e.target);
-            const isOutgoing = !isIncoming && targetSet.has(e.source);
-            const peerId = isIncoming ? e.source : isOutgoing ? e.target : null;
-            if (!peerId || targetSet.has(peerId)) continue;
-            const refKind = String(e.refKind ?? e.meta?.refKind ?? "");
-            if (e.relation === "dynamic_load" && isOutgoing && refKind.startsWith("dynamic_import")) continue;
-            const peerNode = byId.get(peerId) ?? null;
-            const peerPath = peerPathFromEdgeEndpoint(peerId, peerNode);
-            const dedupeKey = `${e.relation}:${peerPath}`;
-            if (!peerPath || seenIncident.has(dedupeKey)) continue;
-            seenIncident.add(dedupeKey);
-            mergeCand({
-                path: peerPath,
-                relation: e.relation,
-                hop: 1,
-                rawRef: e.rawRef ?? e.meta?.mountAttr ?? e.meta?.specifier,
-                refKind,
-                targetNode: peerNode,
-                siteLine: isIncoming ? (e.sites?.[0] ?? null) : null,
+/** Runtime links that touch a target directly, in either direction. */
+function* incidentLinks(graph, targetSet) {
+    const byId = graph._byId ?? new Map((graph.nodes ?? []).map((n) => [n.id, n]));
+    const edges =
+        graph._inEdges || graph._outEdges
+            ? [...targetSet].flatMap((id) => [...(graph._inEdges?.get(id) ?? []), ...(graph._outEdges?.get(id) ?? [])])
+            : (graph.edges ?? []);
+    const seen = new Set();
+    for (const e of edges) {
+        if (!INCIDENT_RUNTIME_RELATIONS.has(e.relation) || e.broken) continue;
+        const isIncoming = targetSet.has(e.target);
+        const peerId = isIncoming ? e.source : targetSet.has(e.source) ? e.target : null;
+        if (!peerId || targetSet.has(peerId)) continue;
+        const refKind = String(e.refKind ?? e.meta?.refKind ?? "");
+        if (e.relation === "dynamic_load" && !isIncoming && refKind.startsWith("dynamic_import")) continue;
+        const peerNode = byId.get(peerId);
+        const path = peerPathFromEdgeEndpoint(peerId, peerNode);
+        const key = `${e.relation}:${path}`;
+        if (!path || seen.has(key)) continue;
+        seen.add(key);
+        yield {
+            path,
+            relation: e.relation,
+            hop: 1,
+            rawRef: e.rawRef ?? e.meta?.mountAttr ?? e.meta?.specifier,
+            refKind,
+            targetNode: peerNode,
+            siteLine: isIncoming ? e.sites?.[0] : null,
+        };
+    }
+}
+
+/** Keeps the best link for each path that depends on the edited files. */
+function bestLinkPerPath(links, selfPaths, { contextText, excludePath }) {
+    const allTargetsAreTests = selfPaths.size > 0 && [...selfPaths].every((p) => isTestPath(p));
+    const flagChanged = CLI_FLAG_RE.test(contextText ?? "");
+    const bestByPath = new Map(),
+        touchedPaths = new Set();
+    for (const link of links) {
+        const { path, relation, hop } = link;
+        const meta = COUPLED_RELATION_META[relation];
+        if (!meta || !path || selfPaths.has(path)) continue;
+        if (NON_CONTRACT_DATA_PATH_RE.test(path) || NON_CONTRACT_DATA_FILE_RE.test(path)) continue;
+        if (isIgnoredTestLink(allTargetsAreTests, relation, link.refKind) || excludePath?.(path)) continue;
+        // One doc can link the file and also name the edited symbol. Only the best link is kept, so note a match on any.
+        if (
+            REFERENCE_RELATIONS.has(relation) &&
+            (flagChanged || docLinkMatchesContextText(link, contextText, selfPaths))
+        )
+            touchedPaths.add(path);
+        const prev = bestByPath.get(path);
+        const siteLine = Number.isInteger(link.siteLine) && link.siteLine > 0 ? link.siteLine : null;
+        if (!prev || meta.rank < prev.rank || (meta.rank === prev.rank && hop < prev.hop)) {
+            bestByPath.set(path, {
+                path,
+                relation,
+                ...meta,
+                hop,
+                via: link.via,
+                rawRef: link.rawRef,
+                targetNode: link.targetNode ?? null,
+                ...(siteLine ? { siteLine } : {}),
             });
+        } else if (!prev.siteLine && siteLine && meta.rank === prev.rank) {
+            prev.siteLine = siteLine;
         }
-    };
-    if (graph._inEdges || graph._outEdges) {
-        for (const id of targetSet) {
-            scanEdges(graph._inEdges?.get(id));
-            scanEdges(graph._outEdges?.get(id));
-        }
-    } else scanEdges(graph.edges);
-
-    const sqlSortKey = (p) => {
-        if (!/\.sql$/i.test(p)) return 0;
-        const m = /(?:^|\/)migrations?\/(\d+)/i.exec(p);
-        if (!m) return -1_000_000; // views, rollups, seed scripts before historical init migrations
-        return -Number(m[1]); // newest migration number first
-    };
-    for (const path of touchedPaths) {
-        const item = bestByPath.get(path);
-        if (item) item.touched = true;
     }
-    const all = [...bestByPath.values()].sort(
-        (a, b) =>
-            a.rank - b.rank ||
-            a.hop - b.hop ||
-            (a.relation === "schema_link" && b.relation === "schema_link"
-                ? sqlSortKey(a.path) - sqlSortKey(b.path)
-                : 0) ||
-            (a.path < b.path ? -1 : a.path > b.path ? 1 : 0),
-    );
-    if (opts.everyLink) return all.slice(0, opts.maxItems);
-    const rawRuntime = all.filter((item) => item.isRuntime);
-    const seenMigDirs = new Set();
-    const runtime = rawRuntime.filter((item) => {
-        const m = /^((?:.*\/)?migrations?)\/\d+[^/]*\.sql$/i.exec(item.path);
-        if (!m) return true;
-        const key = m[1].toLowerCase();
-        if (seenMigDirs.has(key)) return false;
-        seenMigDirs.add(key);
+    for (const path of touchedPaths) bestByPath.get(path).touched = true;
+    return [...bestByPath.values()];
+}
+
+function sqlSortKey(path) {
+    if (!/\.sql$/i.test(path)) return 0;
+    const m = /(?:^|\/)migrations?\/(\d+)/i.exec(path);
+    if (!m) return -1_000_000; // views, rollups, seed scripts before historical init migrations
+    return -Number(m[1]); // newest migration number first
+}
+
+const compareLinks = (a, b) =>
+    a.rank - b.rank ||
+    a.hop - b.hop ||
+    (a.relation === "schema_link" ? sqlSortKey(a.path) - sqlSortKey(b.path) : 0) ||
+    (a.path < b.path ? -1 : a.path > b.path ? 1 : 0);
+
+/** Drops all but the first migration of each directory. */
+function firstMigrationPerDir(items) {
+    const seenDirs = new Set();
+    return items.filter((item) => {
+        const dir = /^((?:.*\/)?migrations?)\/\d+[^/]*\.sql$/i.exec(item.path)?.[1].toLowerCase();
+        if (dir === undefined) return true;
+        if (seenDirs.has(dir)) return false;
+        seenDirs.add(dir);
         return true;
     });
+}
+
+export function collectCoupledArtifacts(graph, targetPaths = [], targetIds = [], opts = {}) {
+    if (!graph) return [];
+    const { selfPaths, targetSet } = resolveTargets(graph, targetPaths, targetIds);
+    if (!targetSet.size) return [];
+
+    const links = [...transitiveLinks(graph, targetSet), ...incidentLinks(graph, targetSet)];
+    const all = bestLinkPerPath(links, selfPaths, opts).sort(compareLinks);
+    if (opts.everyLink) return all.slice(0, opts.maxItems);
+
+    const runtime = firstMigrationPerDir(all.filter((item) => item.isRuntime));
     const docs = all
         .filter((item) => !item.isRuntime)
         .map((d) => ({
@@ -237,11 +236,8 @@ export function collectCoupledArtifacts(graph, targetPaths = [], targetIds = [],
         runtime.length < 2
             ? docs.filter((d) => !GENERIC_ROOT_README_RE.test(d.path) || d.exactContract || d.matchesContext)
             : docs.filter((d) => d.matchesContext || (!d.broadDoc && d.hop === 2));
-    const kept = [...runtime, ...keptDocs];
-    return (opts.touchedOnly ? kept.filter((item) => !isUntouchedReference(item)) : kept).slice(
-        0,
-        Math.max(1, opts.maxItems ?? 3),
-    );
+    const kept = [...runtime, ...keptDocs].filter((item) => !opts.touchedOnly || !isUntouchedReference(item));
+    return kept.slice(0, Math.max(1, opts.maxItems ?? 3));
 }
 
 function fitPrefixedCoupledList(prefix, items, maxBytes, fallbackPrefix = null) {
