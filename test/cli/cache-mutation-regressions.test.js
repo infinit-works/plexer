@@ -56,27 +56,19 @@ test("workspace-cache: unwatched subdirectory never returns clean for statSync b
     }
 });
 
-test("plexerd: isMutatingBatchCli detects mutating DAG batches and health --apply", () => {
+test("plexerd: isMutatingBatchCli detects mutating batches and health --apply", () => {
     const rt = { decodeBatchPayload };
-    const dagMut = JSON.stringify({ steps: [{ id: "s1", cmd: "patch src/a.js --old a --new b" }] });
-    const dagDry = JSON.stringify({ steps: [{ id: "s1", cmd: "patch src/a.js --old a --new b --dry-run" }] });
-    const dagRead = JSON.stringify({ steps: [{ id: "s1", cmd: "read src/a.js:L1-L5" }] });
-    const dagRefactorApply = JSON.stringify({ steps: [{ id: "s1", cmd: "refactor prune-dead src/a.js --apply" }] });
-    const dagRefactorDry = JSON.stringify({ steps: [{ id: "s1", cmd: "refactor prune-dead src/a.js" }] });
+    const patch = JSON.stringify([{ cmd: "patch src/a.js --old a --new b" }]);
+    const patchDry = JSON.stringify([{ cmd: "patch src/a.js --old a --new b --dry-run" }]);
+    const read = JSON.stringify([{ cmd: "read src/a.js:L1-L5" }]);
+    const refactorApply = JSON.stringify([{ cmd: "refactor prune-dead src/a.js --apply" }]);
+    const refactorDry = JSON.stringify([{ cmd: "refactor prune-dead src/a.js" }]);
 
-    assert.equal(isMutatingBatchCli(rt, "batch", ["batch", dagMut]), true, "DAG patch must be mutating");
-    assert.equal(isMutatingBatchCli(rt, "batch", ["batch", dagDry]), false, "DAG patch --dry-run is read-only");
-    assert.equal(isMutatingBatchCli(rt, "batch", ["batch", dagRead]), false, "DAG read is read-only");
-    assert.equal(
-        isMutatingBatchCli(rt, "batch", ["batch", dagRefactorApply]),
-        true,
-        "DAG refactor --apply must be mutating",
-    );
-    assert.equal(
-        isMutatingBatchCli(rt, "batch", ["batch", dagRefactorDry]),
-        false,
-        "DAG refactor dry-run is read-only",
-    );
+    assert.equal(isMutatingBatchCli(rt, "batch", ["batch", patch]), true, "patch must be mutating");
+    assert.equal(isMutatingBatchCli(rt, "batch", ["batch", patchDry]), false, "patch --dry-run is read-only");
+    assert.equal(isMutatingBatchCli(rt, "batch", ["batch", read]), false, "read is read-only");
+    assert.equal(isMutatingBatchCli(rt, "batch", ["batch", refactorApply]), true, "refactor --apply must be mutating");
+    assert.equal(isMutatingBatchCli(rt, "batch", ["batch", refactorDry]), false, "refactor dry-run is read-only");
     assert.equal(
         isMutatingBatchCli(rt, "batch", ["batch", "health fix --apply"]),
         true,

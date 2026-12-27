@@ -5,7 +5,7 @@ import { replacedCommand } from "../util/replaced.js";
 import { BATCH_MAX_BYTES, poolTextBlocks } from "../util/truncate.js";
 
 export const BATCH_READ_MAX_BYTES = 16000;
-export const BATCH_SUBCOMMAND_ALIASES = {
+const BATCH_SUBCOMMAND_ALIASES = {
     search: "grep",
     refs: "callers",
     deps: "callees",
@@ -15,7 +15,7 @@ export const BATCH_SUBCOMMAND_ALIASES = {
     overview: "map",
     edit: "patch",
 };
-export const BATCHABLE_SUBCOMMANDS = new Set([
+const BATCHABLE_SUBCOMMANDS = new Set([
     "read",
     "view",
     "callers",
@@ -84,7 +84,7 @@ function normalizeBatchArgv(argv) {
     return null;
 }
 
-export function tokenizeBatchSegment(segment, { preserveBackslashes = false } = {}) {
+function tokenizeBatchSegment(segment, { preserveBackslashes = false } = {}) {
     const src = String(segment ?? "");
     const dqEscapes = preserveBackslashes ? '"\\' : '"\\$`';
     const tokens = [];
@@ -199,7 +199,7 @@ function splitBatchLinesAndSegments(text) {
     return segments;
 }
 
-export const OBJ_BOOL_FLAGS = [
+const OBJ_BOOL_FLAGS = [
     ["full", "--full"],
     ["raw", "--raw"],
     ["fold", "--fold"],
@@ -218,7 +218,7 @@ export const OBJ_BOOL_FLAGS = [
     ["friction", "--friction"],
     ["noRefresh", "--no-refresh"],
 ];
-export const OBJ_VAL_FLAGS = [
+const OBJ_VAL_FLAGS = [
     ["limit", "--limit"],
     ["depth", "--depth"],
     ["direction", "--direction"],
@@ -235,7 +235,7 @@ export const OBJ_VAL_FLAGS = [
     ["budget", "--budget"],
 ];
 
-export function tryParseJsonList(text, extraKeys = []) {
+function tryParseJsonList(text, extraKeys = []) {
     try {
         const parsed = JSON.parse(text);
         if (Array.isArray(parsed)) return parsed;
@@ -298,8 +298,12 @@ function objectItemToArgv(item) {
 }
 
 function normalizeDecodedList(parsed) {
-    const commands = parsed.map((item) => {
+    const commands = parsed.map((entry) => {
+        const isWholeCommand = Array.isArray(entry?.cmd) || /\s/.test(entry?.cmd ?? "");
+        const item = isWholeCommand && entry.after === undefined && entry.on === undefined ? entry.cmd : entry;
         if (Array.isArray(item)) return normalizeBatchArgv(item.map(String));
+        if (item?.after !== undefined || item?.on !== undefined)
+            throw new Error("a command cannot wait for another one here: run them one after another");
         if (item && typeof item === "object") return normalizeBatchArgv(objectItemToArgv(item));
         const raw = String(item ?? "")
             .trim()
@@ -309,10 +313,6 @@ function normalizeDecodedList(parsed) {
     const invalid = commands.indexOf(null);
     if (invalid >= 0) throw new Error(`invalid or unsupported command at item ${invalid + 1}`);
     return commands;
-}
-
-function tryParseJsonArray(text) {
-    return tryParseJsonList(text);
 }
 
 function isStandaloneBatchSegment(seg) {
@@ -378,10 +378,10 @@ export function decodeBatchPayload(rawArgs, opts = {}) {
 
     let decoded = null;
     if (!joined.includes(" ") && !joined.includes("\n")) {
-        decoded = tryParseJsonArray(Buffer.from(joined, "base64url").toString("utf8"));
+        decoded = tryParseJsonList(Buffer.from(joined, "base64url").toString("utf8"));
     }
     if (!decoded && (joined.startsWith("[") || joined.startsWith("{"))) {
-        decoded = tryParseJsonArray(joined);
+        decoded = tryParseJsonList(joined);
         if (!decoded) throw new Error("expected a JSON array of commands or an object with commands, ops or batch");
     }
     const rest = decoded

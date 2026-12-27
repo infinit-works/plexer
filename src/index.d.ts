@@ -387,20 +387,11 @@ export interface RepoMapResult {
     commands?: Partial<Record<"test" | "build" | "lint" | "typecheck" | "check", string>>;
 }
 
-export type LayerRuleInput =
-    | string
-    | {
-          from?: string;
-          source?: string;
-          to?: string | string[];
-          target?: string | string[];
-          forbid?: string | string[];
-          disallow?: string | string[];
-          allowTypeOnly?: boolean;
-          allow_type_only?: boolean;
-          reason?: string | null;
-          message?: string | null;
-      };
+export interface LayerRule {
+    from: string;
+    to: string | string[];
+    reason?: string;
+}
 
 export interface BlastOptions {
     contextDir?: string;
@@ -408,7 +399,7 @@ export interface BlastOptions {
     depth?: number | "all" | string;
     includeHistory?: boolean;
     since?: string;
-    layerRules?: LayerRuleInput[];
+    layerRules?: LayerRule[];
     gitHistory?: Record<string, unknown>;
 }
 
@@ -493,21 +484,6 @@ export interface BlastLayerViolation {
     reason: string | null;
 }
 
-export interface BlastHealthHotspot {
-    file: string;
-    role: "changed" | "impacted";
-    count: number;
-    max_tier: string;
-    issues: Array<{
-        id: string;
-        detector: string;
-        tier?: string;
-        severity?: string;
-        span?: string | null;
-        summary?: string;
-    }>;
-}
-
 export interface BlastRisk {
     score: number;
     level: "low" | "medium" | "high" | "critical";
@@ -542,7 +518,6 @@ export interface BlastResult {
     untouchedCoChanges?: BlastCoChange[];
     testLinks?: BlastTestLink[];
     layerViolations?: BlastLayerViolation[];
-    healthHotspots?: BlastHealthHotspot[];
     reviewers?: Array<{ name: string; email?: string; commits: number; score?: number }>;
     history?: Record<string, unknown>;
 }
@@ -1100,7 +1075,7 @@ export function blastRadius(
     opts?: {
         depth?: number | "all" | string;
         modules?: unknown;
-        layerRules?: LayerRuleInput[];
+        layerRules?: LayerRule[];
         gitHistory?: Record<string, unknown>;
         contractBreaks?: Array<Record<string, unknown>>;
     },
@@ -1112,7 +1087,7 @@ export interface BlastInOptions {
     rootDir?: string;
     baseRef?: string;
     contractBreaks?: Array<Record<string, unknown>>;
-    layerRules?: LayerRuleInput[];
+    layerRules?: LayerRule[];
     gitHistory?: Record<string, unknown>;
     includeHistory?: boolean;
     since?: string;

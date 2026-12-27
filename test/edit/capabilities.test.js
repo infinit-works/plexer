@@ -657,7 +657,7 @@ describe("capabilities: edit, trace and confidence tiers", () => {
             }
         });
 
-        it("Bug #11: runHealthScan cache invalidates when package.json or .plexerrc.json changes", async () => {
+        it("Bug #11: runHealthScan cache invalidates when package.json or plexer.json changes", async () => {
             const dir = makeTempRepo({
                 "src/a.js": "export function a() { return 1; }\n",
                 "package.json": '{"name":"demo","version":"1.0.0"}\n',
@@ -666,15 +666,15 @@ describe("capabilities: edit, trace and confidence tiers", () => {
                 await buildGraph(dir, { noGitignore: true, noIgnore: true });
                 const r1 = await runHealthScan(dir, { noRefresh: true, noSave: true, noGit: true });
                 writeFileSync(
-                    join(dir, ".plexerrc.json"),
-                    JSON.stringify({ layers: [{ from: "src", forbid: ["lib"] }] }),
+                    join(dir, "plexer.json"),
+                    JSON.stringify({ layerRules: [{ from: "src/**", to: "lib/**" }] }),
                     "utf8",
                 );
                 const r2 = await runHealthScan(dir, { noRefresh: true, noSave: true, noGit: true });
                 assert.notEqual(
                     r1,
                     r2,
-                    "scanResultLru must not return cached object reference after .plexerrc.json change",
+                    "scanResultLru must not return cached object reference after plexer.json change",
                 );
             } finally {
                 rmSync(dir, { recursive: true, force: true });

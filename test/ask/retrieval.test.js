@@ -1506,7 +1506,6 @@ describe("retrieval: tokenize, index, spans, traverse and blast", () => {
                 reviewers: [],
                 coChanges: [],
                 layerViolations: [],
-                healthHotspots: [],
                 truncated: false,
                 warnings: [],
             });

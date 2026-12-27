@@ -13,7 +13,6 @@ import { explore } from "../../src/graph/explore.js";
 import { readSpans } from "../../src/ask/read-spans.js";
 import { applyPlexerPatch, applyMultiFilePatch } from "../../src/edit/patch.js";
 import { shouldAutoCompressCommand } from "../../src/exec/compress.js";
-import { executeDagBatch } from "../../src/cli/dag-batch.js";
 import { runCli } from "../../src/cli/cli-main.js";
 import { runImpactTests } from "../../src/test-runner/impact-test.js";
 import {
@@ -64,41 +63,6 @@ async function runCliCaptured(cwd, args) {
     });
     return { stdout, stderr, exitCode };
 }
-
-test("Wave 1A: executeDagBatch runs ready read-only steps in parallel waves and isolates mutating steps", async () => {
-    const active = { count: 0, maxConcurrent: 0 };
-    const order = [];
-    const steps = [
-        { id: "r1", cmd: "read a.js:L1-L5", argv: ["read", "a.js:L1-L5"], after: [], on: "ok" },
-        { id: "r2", cmd: "read b.js:L1-L5", argv: ["read", "b.js:L1-L5"], after: [], on: "ok" },
-        { id: "r3", cmd: "grep foo", argv: ["grep", "foo"], after: [], on: "ok" },
-        { id: "m1", cmd: "patch a.js:L1", argv: ["patch", "a.js:L1"], after: ["r1", "r2"], on: "ok" },
-        { id: "r4", cmd: "read --skeleton a.js", argv: ["read", "--skeleton", "a.js"], after: ["m1"], on: "ok" },
-    ];
-    let mutatingOverlap = false;
-    const res = await executeDagBatch(steps, async (argv) => {
-        active.count++;
-        if (active.count > active.maxConcurrent) active.maxConcurrent = active.count;
-        if (argv[0] === "patch" && active.count > 1) mutatingOverlap = true;
-        order.push(`start:${argv[0]}`);
-        await new Promise((r) => setTimeout(r, 35));
-        active.count--;
-        order.push(`end:${argv[0]}`);
-        return { stdout: `out:${argv.join(" ")}`, stderr: "", exitCode: 0 };
-    });
-    assert.equal(res.ok, true);
-    assert.equal(res.ran, 5);
-    assert.ok(active.maxConcurrent >= 2, `expected parallel read wave, got maxConcurrent=${active.maxConcurrent}`);
-    assert.equal(mutatingOverlap, false, "mutating step must run in an isolated serial wave");
-    const outLines = res.output.split("\n").filter((l) => l.startsWith("out:"));
-    assert.deepEqual(outLines, [
-        "out:read a.js:L1-L5",
-        "out:read b.js:L1-L5",
-        "out:grep foo",
-        "out:patch a.js:L1",
-        "out:read --skeleton a.js",
-    ]);
-});
 
 test("Wave 1B: shouldAutoCompressCommand allows noisy passthrough pipes while preserving bounded pipes and git diff", () => {
     assert.equal(shouldAutoCompressCommand("npm test | cat"), true);

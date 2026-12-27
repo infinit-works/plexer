@@ -11,7 +11,6 @@ import { executeBatchAction } from "../../src/cli/commands/admin.js";
 import { invalidateSessionFilesAfterEdit } from "../../src/cli/commands/context.js";
 import { executeReadOrViewAction } from "../../src/cli/commands/read.js";
 import { executeExploreAction } from "../../src/cli/commands/search.js";
-import { executeDagBatch } from "../../src/cli/dag-batch.js";
 import { buildGraph } from "../../src/graph/build.js";
 import { closeSqliteStores } from "../../src/storage/sqlite-store.js";
 
@@ -46,24 +45,22 @@ function sessionFixture(t) {
     return { ctx, root, session: sessionCache.get("test") };
 }
 
-for (const dag of [false, true]) {
-    test(`${dag ? "DAG" : "flat"} batch only publishes session history after output fits`, async (t) => {
-        const { ctx, root, session } = sessionFixture(t);
-        ctx.cwd = root;
-        ctx.runCliFn = runCli;
-        session.seenSpans["old.js"] = [[1, 2]];
-        writeFileSync(join(root, "large.js"), "const item = 'abc';\n".repeat(40));
-        const cmd = "read large.js:L1-L40";
-        const payload = [dag ? JSON.stringify([{ id: "readSource", cmd }]) : cmd];
-        await executeBatchAction(ctx, payload, { maxBytes: 256 });
-        checkBudget(ctx.output, 256);
-        assert.match(ctx.output, /truncated/);
-        assert.deepEqual(ctx.io.sessionCache.get("test"), { seenSpans: { "old.js": [[1, 2]] } });
-        await executeBatchAction(ctx, payload, { maxBytes: 2000 });
-        assert.match(ctx.output, /40: const item/);
-        assert.deepEqual(ctx.io.sessionCache.get("test").seenSpans["large.js"], [[1, 40]]);
-    });
-}
+test("batch only publishes session history after output fits", async (t) => {
+    const { ctx, root, session } = sessionFixture(t);
+    ctx.cwd = root;
+    ctx.runCliFn = runCli;
+    session.seenSpans["old.js"] = [[1, 2]];
+    writeFileSync(join(root, "large.js"), "const item = 'abc';\n".repeat(40));
+    const cmd = "read large.js:L1-L40";
+    const payload = [cmd];
+    await executeBatchAction(ctx, payload, { maxBytes: 256 });
+    checkBudget(ctx.output, 256);
+    assert.match(ctx.output, /truncated/);
+    assert.deepEqual(ctx.io.sessionCache.get("test"), { seenSpans: { "old.js": [[1, 2]] } });
+    await executeBatchAction(ctx, payload, { maxBytes: 2000 });
+    assert.match(ctx.output, /40: const item/);
+    assert.deepEqual(ctx.io.sessionCache.get("test").seenSpans["large.js"], [[1, 40]]);
+});
 
 test("truncating a mixed batch preserves edit invalidation", async (t) => {
     const { ctx, session } = sessionFixture(t);
@@ -157,22 +154,4 @@ test("a minimum line count or oversized suffix cannot override a tiny UTF-8 cap"
         checkBudget(poolBatchOutputs([text, text], budget), budget);
     }
     assert.equal(truncateUtf8Bytes("ab🍐c", 5), "ab…");
-});
-
-test("DAG counts its summary and leaves complete fences around step output", async () => {
-    const steps = [
-        { id: "a", cmd: "read a.js" },
-        { id: "b", cmd: "read b.js" },
-    ];
-    const run = async () => ({ exitCode: 0, stdout: "```js\n" + "x\n".repeat(500) + "```", stderr: "" });
-    for (const maxBytes of [0, 2, 48, 256, 512]) {
-        const { output, ran } = await executeDagBatch(steps, run, { maxBytes });
-        assert.equal(ran, 2);
-        checkBudget(output, maxBytes);
-        if (maxBytes >= 256) {
-            assert.match(output, /^dag: 2 ran/);
-            assert.equal(output.match(/^```js/gm)?.length, 2);
-            assert.ok(output.endsWith("\n"));
-        }
-    }
 });

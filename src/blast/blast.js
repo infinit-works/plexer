@@ -3,9 +3,9 @@
  * graph edges (`traverse.js`) by seeding innermost changed symbols + file nodes.
  */
 import { existsSync } from "node:fs";
-import { basename, dirname, isAbsolute, join, posix, relative, resolve } from "node:path";
+import { basename, dirname, isAbsolute, posix, relative, resolve } from "node:path";
 import { loadGraphCached } from "../context/graph-store.js";
-import { contextDirFor, globToRegExp, isTestPath, pushMap, toPosixPath } from "../util/paths.js";
+import { contextDirFor, isTestPath, pushMap, toPosixPath } from "../util/paths.js";
 import { collectCoupledEdges, computeInDegree } from "../context/symbol-query.js";
 import { canonicalFileStem, closestToTest, graphStamp } from "../context/test-links.js";
 import { extractAnyFile } from "../graph/extract-any.js";
@@ -18,7 +18,7 @@ import {
     impactOfMany,
     parseWalkDepth,
 } from "../graph/traverse.js";
-import { isFileLikeNode, tryFsCall, tryRealpath, readJson } from "../util/fs.js";
+import { isFileLikeNode, tryFsCall, tryRealpath } from "../util/fs.js";
 import {
     isArtifactNode,
     NON_SCHEMA_ARTIFACT_LINK_RELATIONS,
@@ -33,7 +33,7 @@ import { readUtf8Cached } from "../util/read-cache.js";
 import { MAX_SOURCE_READ_BYTES, resolveSafeRepoFile, escapeRegExp, spanRange } from "../util/spans.js";
 import { findDiffBreaks } from "./breaks.js";
 import { changedFiles, readPreImageFile, readPreImageFilesBatch, refExists, resolveBaseRef } from "./diff.js";
-import { parseLayerRuleEntry } from "./layer-rules.js";
+import { compileLayerRules, loadLayerRules } from "./layer-rules.js";
 import { dirLabel, moduleIndex, parentDir, shortLabel } from "./modules.js";
 import { resolveEdgeEvidenceForHit, scoreBlastRisk } from "./risk.js";
 
@@ -1231,105 +1231,29 @@ function changedAreas(graph, changed, seedNodes, index, modules, blastIdx = null
     );
 }
 
-function collectBlastHealthHotspots(contextDir, changed, impacted) {
-    const stateFile = contextDir ? join(contextDir, ".health", "state.json") : "";
-    const state = stateFile && existsSync(stateFile) ? readJson(stateFile) : null;
-    if (!state || typeof state !== "object") return [];
-    const changedSet = new Set(changed.map((c) => c.path));
-    const impactedSet = new Set(impacted.filter((i) => i.depth === 1 && !changedSet.has(i.path)).map((i) => i.path));
-    const byFile = new Map();
-    const tierRank = (t) => Number.parseInt(String(t || "T1").replace(/^T/i, ""), 10) || 1;
-    for (const iss of Object.values(state.issues || {})) {
-        if (iss.status !== "open" || iss.suppressed || !iss.file) continue;
-        const role = changedSet.has(iss.file) ? "changed" : impactedSet.has(iss.file) ? "impacted" : null;
-        if (!role) continue;
-        let entry = byFile.get(iss.file);
-        if (!entry) byFile.set(iss.file, (entry = { file: iss.file, role, count: 0, max_tier: "T1", issues: [] }));
-        entry.count++;
-        if (tierRank(iss.tier) > tierRank(entry.max_tier)) entry.max_tier = iss.tier || "T2";
-        if (entry.issues.length < 5) {
-            entry.issues.push({
-                id: iss.id,
-                detector: iss.detector,
-                tier: iss.tier,
-                severity: iss.severity,
-                span: iss.span,
-                summary: iss.summary,
-            });
-        }
-    }
-    return [...byFile.values()].sort(
-        (a, b) =>
-            (a.role === "changed" ? 0 : 1) - (b.role === "changed" ? 0 : 1) ||
-            b.count - a.count ||
-            a.file.localeCompare(b.file),
-    );
-}
-
-function loadLayerRules(contextDir, opts = {}) {
-    if (Array.isArray(opts.layerRules)) return opts.layerRules.map(parseLayerRuleEntry).filter(Boolean);
-    if (Array.isArray(opts.layer_rules)) return opts.layer_rules.map(parseLayerRuleEntry).filter(Boolean);
-    if (!contextDir) return [];
-    const cfg = existsSync(join(contextDir, ".health", "config.json"))
-        ? readJson(join(contextDir, ".health", "config.json"))
-        : null;
-    const plan = existsSync(join(contextDir, ".health", "plan.json"))
-        ? readJson(join(contextDir, ".health", "plan.json"))
-        : null;
-    return [
-        ...(Array.isArray(cfg?.layer_rules) ? cfg.layer_rules : []),
-        ...(Array.isArray(cfg?.layerRules) ? cfg.layerRules : []),
-        ...(Array.isArray(plan?.policies) ? plan.policies : []),
-        ...(Array.isArray(cfg?.policies) ? cfg.policies : []),
-    ]
-        .map(parseLayerRuleEntry)
-        .filter(Boolean);
-}
-
 function collectLayerViolations(graph, changed, rules) {
-    if (!Array.isArray(rules) || !rules.length || !graph?.edges || !graph?.nodes) return [];
     const changedSet = new Set(changed.filter((c) => c.status !== "deleted").map((c) => c.path));
-    if (!changedSet.size) return [];
-    const compiled = [];
-    for (const raw of rules) {
-        const rule = parseLayerRuleEntry(raw);
-        const toList = rule ? (Array.isArray(rule.to) ? rule.to : rule.to ? [rule.to] : []) : [];
-        if (!rule?.from || !toList.length) continue;
-        compiled.push({
-            ruleFrom: rule.from,
-            fromRe: globToRegExp(rule.from),
-            toRes: toList.map((t) => ({ ruleTo: t, re: globToRegExp(t) })),
-            allowTypeOnly: Boolean(rule.allowTypeOnly),
-            reason: rule.reason,
-        });
-    }
-    if (!compiled.length) return [];
+    if (!rules.length || !changedSet.size) return [];
     const byId = graph._byId ?? new Map(graph.nodes.map((n) => [n.id, n]));
     const violations = [],
         seen = new Set();
     for (const e of graph.edges) {
-        if (!isBlastWalkEdge(e)) continue;
-        const src = byId.get(e.source)?.path ?? (byId.has(e.source) ? e.source : null);
-        const tgt = byId.get(e.target)?.path ?? (byId.has(e.target) ? e.target : null);
+        if (!isBlastWalkEdge(e) || e.typeOnly) continue;
+        const src = byId.get(e.source)?.path;
+        const tgt = byId.get(e.target)?.path;
         if (!src || !tgt || src === tgt || !changedSet.has(src)) continue;
-        const nSrc = toPosixPath(src).replace(/^\.\//, ""),
-            nTgt = toPosixPath(tgt).replace(/^\.\//, "");
-        for (const rule of compiled) {
-            if ((rule.allowTypeOnly && e.typeOnly) || !rule.fromRe.test(nSrc)) continue;
-            for (const { ruleTo, re } of rule.toRes) {
-                if (!re.test(nTgt)) continue;
-                const key = `${src}\0${tgt}\0${rule.ruleFrom}\0${ruleTo}`;
-                if (seen.has(key)) continue;
-                seen.add(key);
-                violations.push({
-                    sourceFile: src,
-                    targetFile: tgt,
-                    relation: e.relation,
-                    ruleFrom: rule.ruleFrom,
-                    ruleTo,
-                    reason: rule.reason ?? `${rule.ruleFrom} cannot depend on ${ruleTo}`,
-                });
-            }
+        for (const { from, to, reason, forbids } of rules) {
+            const key = `${src}\0${tgt}\0${from}\0${to}`;
+            if (seen.has(key) || !forbids(src, tgt)) continue;
+            seen.add(key);
+            violations.push({
+                sourceFile: src,
+                targetFile: tgt,
+                relation: e.relation,
+                ruleFrom: from,
+                ruleTo: to,
+                reason,
+            });
         }
     }
     return violations.sort(
@@ -1371,7 +1295,7 @@ function blastRadiusFromDir(dir, rawOpts) {
     return blastRadiusIn(loaded, contextDir, diff.files, diff.basis, parsedDepth, {
         rootDir: root,
         baseRef: diff.baseRef,
-        layerRules: dirOpts.layerRules ?? dirOpts.layer_rules,
+        layerRules: dirOpts.layerRules,
         gitHistory: dirOpts.gitHistory,
         includeHistory: dirOpts.includeHistory,
         since: dirOpts.since,
@@ -1452,11 +1376,8 @@ export function blastRadius(graph, changed, basis = "working tree", opts = { dep
         );
         if (coChanges.length) res.coChanges = coChanges;
     }
-    const directRules = opts?.layerRules ?? opts?.layer_rules;
-    if (Array.isArray(directRules) && directRules.length) {
-        const violations = collectLayerViolations(graph, changed, directRules);
-        if (violations.length) res.layerViolations = violations;
-    }
+    const violations = collectLayerViolations(graph, changed, compileLayerRules(opts?.layerRules));
+    if (violations.length) res.layerViolations = violations;
     if (!opts?.skipRisk) {
         res.risk = scoreBlastRisk({
             changed,
@@ -1501,8 +1422,6 @@ export function blastRadiusIn(graph, contextDir, changed, basisOrOpts, depthArg,
         ...(contractBreaks.length ? { contractBreaks } : {}),
     });
     if (unchecked.length) res.unchecked = unchecked;
-    const hotspots = collectBlastHealthHotspots(contextDir, changed, res.impacted);
-    if (hotspots.length) res.healthHotspots = hotspots;
     const history =
         opts.includeHistory === false
             ? null
@@ -1534,11 +1453,9 @@ export function blastRadiusIn(graph, contextDir, changed, basisOrOpts, depthArg,
             /* SQLite co-change lookup is best-effort */
         }
     }
-    const rules = loadLayerRules(contextDir, opts);
-    if (rules.length) {
-        const violations = collectLayerViolations(graph, changed, rules);
-        if (violations.length) res.layerViolations = violations;
-    }
+    const rules = opts.layerRules ? compileLayerRules(opts.layerRules) : rootDir ? loadLayerRules(rootDir) : [];
+    const violations = collectLayerViolations(graph, changed, rules);
+    if (violations.length) res.layerViolations = violations;
     res.risk = scoreBlastRisk({
         changed,
         impacted: res.impacted,

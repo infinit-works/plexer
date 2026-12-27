@@ -159,7 +159,6 @@ describe("cost and wall-time invariants", () => {
             artifactLinks: [],
             coChanges: [],
             layerViolations: [],
-            healthHotspots: [],
             reviewers: [],
             deleted: [],
             unindexed: [],

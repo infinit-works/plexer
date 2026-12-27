@@ -10,7 +10,6 @@ import { dirname, extname, join, resolve } from "node:path";
 import { StringDecoder } from "node:string_decoder";
 import { fileURLToPath } from "node:url";
 import { MUTATING_BATCH_OPS } from "../cli/batch.js";
-import { isDagBatchPayload, parseDagSteps } from "../cli/dag-batch.js";
 import { keepLastTrees } from "../graph/last-trees.js";
 import { readCurrentVersion } from "../util/cli-meta.js";
 import {
@@ -892,10 +891,6 @@ export function isMutatingBatchCli(rt, sub, argv, stdinText = "") {
     }
     try {
         const decodeOpts = typeof stdinText === "string" && stdinText ? { stdinText } : undefined;
-        if (isDagBatchPayload(payloadArgs, decodeOpts)) {
-            const steps = parseDagSteps(payloadArgs, decodeOpts);
-            return steps.some((step) => isMutatingBatchOp(step.argv));
-        }
         const ops = rt.decodeBatchPayload(payloadArgs, decodeOpts);
         return ops.some((opArgv) => isMutatingBatchOp(opArgv));
     } catch (err) {

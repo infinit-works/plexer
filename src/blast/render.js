@@ -163,21 +163,6 @@ function appendMarkdownExtraSections(out, r) {
             rows,
         );
     }
-    if (r.healthHotspots?.length) {
-        const totalIssues = r.healthHotspots.reduce((acc, h) => acc + h.count, 0);
-        const rows = r.healthHotspots.flatMap((h) => [
-            `- **\`${escapeHtml(h.file)}\`** (${escapeHtml(h.role)}, ${plural(h.count, "finding")}, max ${escapeHtml(h.max_tier)})`,
-            ...h.issues.map(
-                (iss) =>
-                    `  - \`[${escapeHtml(iss.tier)} · ${escapeHtml(iss.detector)}]\` \`${escapeHtml(iss.span || "L1")}\` — ${escapeHtml(iss.summary)}`,
-            ),
-        ]);
-        appendDetails(
-            out,
-            `<strong>Findings of plexer health in these files</strong> — ${plural(totalIssues, "finding")} in ${plural(r.healthHotspots.length, "file")}`,
-            rows,
-        );
-    }
 }
 
 function headline(r, symbols) {
@@ -464,8 +449,8 @@ function reviewerLines(reviewers) {
     return ["who to tag", ...rows, ""];
 }
 
-/** What else to look at: files that change together with these, layers and open findings. */
-function warningLines({ coChanges, layerViolations, healthHotspots }) {
+/** What else to look at: files that change together with these, and layers. */
+function warningLines({ coChanges, layerViolations }) {
     const lines = [];
     if (coChanges?.length) {
         const rows = coChanges.slice(0, 8).map((c) => {
@@ -480,17 +465,6 @@ function warningLines({ coChanges, layerViolations, healthHotspots }) {
             return `  ${v.sourceFile} → ${v.targetFile} (${v.relation}, rule ${v.ruleFrom} → ${v.ruleTo})${reason}`;
         });
         lines.push(`Layer boundary violations (${plural(layerViolations.length, "violation")})`, ...rows, "");
-    }
-    if (healthHotspots?.length) {
-        const findings = healthHotspots.reduce((sum, h) => sum + h.count, 0);
-        const rows = healthHotspots
-            .slice(0, 8)
-            .map((h) => `  ${h.file} [${h.role}] — ${plural(h.count, "finding")} (max ${h.max_tier})`);
-        lines.push(
-            `health hotspots (${plural(findings, "open finding")} in ${plural(healthHotspots.length, "file")})`,
-            ...rows,
-            "",
-        );
     }
     return lines;
 }
@@ -519,7 +493,7 @@ export function textReport(r) {
     const hasDetails =
         symbols > 0 ||
         caveats.length > 0 ||
-        [r.artifactLinks, r.coChanges, r.layerViolations, r.healthHotspots, r.reviewers, r.contractBreaks].some(
+        [r.artifactLinks, r.coChanges, r.layerViolations, r.reviewers, r.contractBreaks].some(
             (list) => list?.length > 0,
         ) ||
         r.risk?.untestedAreas > 0 ||

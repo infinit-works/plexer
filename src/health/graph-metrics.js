@@ -1,8 +1,7 @@
 /** Finds dead code, import circles and tangled folders. Uses only proven links. */
 import { existsSync, readFileSync } from "node:fs";
 import { join, posix, resolve } from "node:path";
-import { parseLayerRuleEntry } from "../blast/layer-rules.js";
-import { parseJsonc } from "../util/jsonc.js";
+import { loadLayerRules } from "../blast/layer-rules.js";
 import { globToRegExp, pushMap } from "../util/paths.js";
 import { parseNodeSpan } from "../util/spans.js";
 import { classifyZone, normPath } from "./store.js";
@@ -618,40 +617,15 @@ function detectDepCycles(idx, fileFilter) {
     return findings;
 }
 
-function loadConfiguredLayerRules(repoRoot) {
-    const rules = [];
-    if (!repoRoot) return rules;
-    for (const fname of ["plexer.json", ".plexer.json", ".plexerrc.json"]) {
-        const abs = join(resolve(repoRoot), fname);
-        if (!existsSync(abs)) continue;
-        try {
-            const cfg = parseJsonc(readFileSync(abs, "utf8"));
-            for (const entry of cfg?.layer_rules ?? cfg?.layerRules ?? cfg?.architecture?.layer_rules ?? []) {
-                const parsed = parseLayerRuleEntry(entry);
-                if (parsed) rules.push(parsed);
-            }
-        } catch {
-            /* malformed config */
-        }
-    }
-    return rules;
-}
-
 function detectLayerViolations(idx, repoRoot, fileFilter) {
     const findings = [];
-    const compiled = loadConfiguredLayerRules(repoRoot).map((r) => ({
-        fromRe: globToRegExp(r.from),
-        toRes: (Array.isArray(r.to) ? r.to : [r.to]).map(globToRegExp),
-        reason: r.reason || `Layer rule forbids ${r.from} -> ${Array.isArray(r.to) ? r.to.join(", ") : r.to}`,
-    }));
+    const rules = repoRoot ? loadLayerRules(repoRoot) : [];
     for (const [srcFile, targets] of idx.runtimeImportOut) {
         if (fileFilter && !fileFilter(srcFile)) continue;
         for (const tgtFile of targets) {
             const matched =
-                compiled.find((r) => r.fromRe.test(srcFile) && r.toRes.some((re) => re.test(tgtFile)))?.reason ??
-                (compiled.length === 0 &&
-                DEFAULT_FOUNDATION_SEG_RE.test(srcFile) &&
-                DEFAULT_TOP_LAYER_SEG_RE.test(tgtFile)
+                rules.find((rule) => rule.forbids(srcFile, tgtFile))?.reason ??
+                (rules.length === 0 && DEFAULT_FOUNDATION_SEG_RE.test(srcFile) && DEFAULT_TOP_LAYER_SEG_RE.test(tgtFile)
                     ? `Foundation module \`${srcFile}\` should not import top-level layer \`${tgtFile}\``
                     : null);
             if (matched) {

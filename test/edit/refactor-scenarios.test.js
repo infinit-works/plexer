@@ -179,21 +179,6 @@ describe("one batch call", () => {
             assert.ok(out.includes(part), `${part} in ${out}`);
         }
     });
-    test("passes the top search hit to a later read", async (t) => {
-        const repo = await checkout(t, "rates");
-        const out = await plexer(
-            repo,
-            ["batch"],
-            JSON.stringify([
-                { id: "find", cmd: ["grep", "sumRates"] },
-                { id: "source", cmd: ["read", "$find.top"], after: ["find"] },
-                { id: "users", cmd: ["callers", "sumRates"], after: ["find"] },
-            ]),
-        );
-        const [, source, users] = out.split(/^\[(?:find|source|users)\] .*$/m).slice(1);
-        assert.match(source, /total \+= computeRate\(item\.subtotal, tier\)/, out);
-        assert.match(users, /← .*test\/rate\.test\.js.*calls[\s\S]*sumRates\(/, out);
-    });
 });
 
 test("impact tests include a test that reaches the change through another module and skip the rest", async (t) => {

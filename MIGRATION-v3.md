@@ -101,6 +101,7 @@ The interactive viewer in `src/viewer/` now runs as zero-bundler native ESM modu
   | `plexer trace <symbol>` | `plexer explore "<from> <to>"` for the path between two symbols, or `plexer callers <symbol> --depth 3` |
   | `plexer skeleton <file>` (`outline`, `symbols`) | `plexer read --skeleton <file>` |
   | `plexer dossier` | `plexer map`, which now also says how to test, build and lint |
+  | `plexer batch` with steps that wait for each other (`after`, `on`, `$id.files`) | separate commands, one after another |
   | `plexer batch --ask`, `--skeleton` | `plexer batch "explore <question>" "read --skeleton <file>"` |
   | MCP `plexer_find_code`, `plexer_file_api` | `plexer_explore`, `plexer_read` with `skeleton: true` |
   | MCP batch operations `ask`, `find`, `trace`, `dossier`, `skeleton` | `explore`, `map`, and `read` with `skeleton: true` |

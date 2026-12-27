@@ -91,15 +91,14 @@ test("Wave 6 CLI integration: explore, DAG batch, refactor dry-run, diag, and po
         assert.match(aboutRes.stdout, /computeTotal/);
         assert.match(aboutRes.stdout, /src\/app\.js/);
 
-        // 2. plexer batch declarative DAG payload
-        const dagPayload = JSON.stringify([
-            { id: "find", cmd: "grep computeTotal --in src" },
-            { id: "inspect", after: "find", on: "ok", cmd: ["read", "--skeleton", "$find.files[0]"] },
+        // 2. a batch whose commands wait for each other is refused, as nothing would check the condition
+        const steps = JSON.stringify([
+            { cmd: "grep computeTotal --in src" },
+            { after: "find", on: "ok", cmd: "status" },
         ]);
-        const dagRes = await runCliCaptured(["batch", dagPayload], root);
-        assert.equal(dagRes.exitCode, 0, dagRes.stderr);
-        assert.match(dagRes.stdout, /dag: 2 ran, 0 skipped, 0 failed/);
-        assert.match(dagRes.stdout, /computeTotal/);
+        const refused = await runCliCaptured(["batch", steps], root);
+        assert.equal(refused.exitCode, 1);
+        assert.match(refused.stderr, /one after another/);
 
         // 3. plexer refactor change-signature (dry-run by default)
         const refRes = await runCliCaptured(

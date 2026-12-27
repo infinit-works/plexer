@@ -414,8 +414,7 @@ export function computeSidecarRev({ repoRoot, sid, appDataDirs, skipBrainScan } 
     const walRev = sqliteWalRevision(ctxDir);
     const graphMtime =
         (walRev ? Math.round(walRev.mtimeMs + walRev.walMtimeMs) : 0) +
-        statMtimeMs(join(ctxDir, ".graph", "wiring.json")) +
-        statMtimeMs(join(ctxDir, ".health", "state.json"));
+        statMtimeMs(join(ctxDir, ".graph", "wiring.json"));
     const sessMtime = sid
         ? statMtimeMs(agySessionPath(sid, { create: false }))
         : statMtimeMs(agyLastRepoPath({ create: false }));

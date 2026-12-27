@@ -476,35 +476,6 @@ function applyBatchReadFlags(argv, { maxLines, full }) {
     return extra.length ? [argv[0], ...extra, ...argv.slice(1)] : argv;
 }
 
-async function runBatchDagPayload(ctx, { payloadArgs, stdinText }, { runner, maxBytesFor, withReadFlags }, json) {
-    const { parseDagSteps, executeDagBatch } = await import("../dag-batch.js");
-    let steps;
-    try {
-        steps = parseDagSteps(payloadArgs, { stdinText });
-    } catch (err) {
-        ctx.errLine(`✗ batch dag: ${err instanceof Error ? err.message : String(err)}`);
-        ctx.exit(1);
-        return;
-    }
-    const maxBytes = maxBytesFor(steps.map((s) => s.argv));
-    const parentSessionId = ctx.getSessionId(),
-        parentDir = ctx.getGlobalDir();
-    const dagRes = await executeDagBatch(
-        steps,
-        (argv) => runner.run(buildSingleBatchQueueItem(withReadFlags(argv), parentSessionId, parentDir)),
-        { maxBytes, onTruncate: runner.sessions.onTruncate },
-    );
-    await runner.sessions.commit();
-    if (json) {
-        const { ok, summary, ran, skipped, failed, steps: stepResults } = dagRes;
-        ctx.outLine(JSON.stringify({ ok, summary, ran, skipped, failed, steps: stepResults }, null, 2));
-    } else {
-        if (dagRes.output) ctx.writeOut(dagRes.output);
-        if (dagRes.stderr) ctx.errLine(dagRes.stderr);
-    }
-    if (!dagRes.ok) ctx.exit(1);
-}
-
 async function runPartitionedBatchQueue(queue, runItem, concurrency = 4) {
     const results = new Array(queue.length);
     for (let i = 0; i < queue.length; ) {
@@ -584,15 +555,6 @@ export async function executeBatchAction(ctx, payloadArgs, opts = {}, isInternal
             stdinText = "";
         }
     }
-    const { isDagBatchPayload } = await import("../dag-batch.js");
-    if (!hasFlagOps && isDagBatchPayload(payloadArgs, { stdinText }))
-        return runBatchDagPayload(
-            ctx,
-            { payloadArgs, stdinText },
-            { runner, maxBytesFor, withReadFlags },
-            Boolean(opts.json),
-        );
-
     let rawCommands;
     try {
         rawCommands = decodeBatchPayload(payloadArgs, { ...opts, stdinText });

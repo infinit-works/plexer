@@ -120,14 +120,14 @@ test("the daemon refreshes an ordinary edit in its worker", {
     subscribe("child_process", onChild);
     cleanup(t, () => unsubscribe("child_process", onChild));
     const { query } = await inProcessDaemon(t, repo, sock);
-    await query("symbols", "src/tax.js");
+    await query("read", "--skeleton", "src/tax.js");
 
     write(repo, { "src/tax.js": "export function newName(x) { return x * 2; }\n" });
-    assert.match(await query("symbols", "src/tax.js"), /newName/, "control: the edit is picked up");
+    assert.match(await query("read", "--skeleton", "src/tax.js"), /newName/, "control: the edit is picked up");
     const editUsedWorker = usedWorker();
 
     setSqliteMeta(openSqliteStore(out, { create: false }), "extractor_stamp", "older-extractor");
-    await query("symbols", "src/tax.js");
+    await query("read", "--skeleton", "src/tax.js");
     assert.ok(usedWorker(), "control: a full rebuild uses the worker");
 
     assert.ok(editUsedWorker, "an ordinary edit was rebuilt on the daemon event loop");
@@ -278,8 +278,8 @@ test("a query during a rebuild is fresh or names the stale file", {
     await buildGraph(repo);
     const { query } = await inProcessDaemon(t, repo, sock);
     assert.doesNotMatch(
-        await query("explore", "invoice sum"),
-        /invoiceSum/,
+        await query("explore", "total of invoiceSum"),
+        /function invoiceSum/,
         "control: the function does not exist yet",
     );
 
@@ -290,12 +290,12 @@ test("a query during a rebuild is fresh or names the stale file", {
     try {
         write(repo, { "src/bill.js": "export function invoiceSum() { return 1; }\n" });
         await new Promise((r) => setTimeout(r, 400));
-        during = await query("explore", "invoice sum");
+        during = await query("explore", "total of invoiceSum");
     } finally {
         releaseLockIn(cache, process.pid, token);
     }
     assert.ok(
-        await waitFor(async () => /invoiceSum/.test(await query("explore", "invoice sum"))),
+        await waitFor(async () => /function invoiceSum/.test(await query("explore", "total of invoiceSum"))),
         "control: the function is found after the rebuild",
     );
 
@@ -364,7 +364,10 @@ process.on('exit', () => fs.writeFileSync(${JSON.stringify(result)}, String(seen
         .filter((entry) => entry.isFile()).length;
     assert.ok(packageFiles > 100, "control: the package has many files");
     const env = { ...process.env, PLEXER_NO_DAEMON: "0", PLEXER_DAEMON_SOCK: sock };
-    const res = await run(process.execPath, ["--require", counter, CLI, "symbols", "src/tax.js"], { cwd: repo, env });
+    const res = await run(process.execPath, ["--require", counter, CLI, "read", "--skeleton", "src/tax.js"], {
+        cwd: repo,
+        env,
+    });
     assert.match(res.stdout, /estimateTax/, "control: the request is answered");
     const stats = Number(readFileSync(result, "utf8"));
     assert.ok(stats < packageFiles / 2, `one request checked ${stats} paths; the package has ${packageFiles} files`);

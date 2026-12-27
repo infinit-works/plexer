@@ -1687,7 +1687,7 @@ describe("Regressions: Cards, Build Config, Diff Parsing, Extensions, Programmat
                 });
             }
 
-            // Now modify ONLY src/client/view.ts and add an illegal import to src/server/rpc.ts to test layer_rules
+            // Now modify ONLY src/client/view.ts and add an illegal import to src/server/rpc.ts to test layer rules
             writeFileSync(
                 join(tmp, "src", "client", "view.ts"),
                 'import { handleRpc } from "../server/rpc";\nexport function renderView(): number { return handleRpc() + 1; }\n',
@@ -1718,16 +1718,14 @@ describe("Regressions: Cards, Build Config, Diff Parsing, Extensions, Programmat
             assert.ok(rpcPartner, "untouchedCoChanges finds src/server/rpc.ts");
             assert.equal(rpcPartner.couplingRatio, 1);
 
-            // 4. Blast radius with co-changes, companion tests, and layer_rules
-            mkdirSync(join(tmp, "plexer", ".health"), { recursive: true });
+            // 4. Blast radius with co-changes, companion tests, and layer rules
             writeFileSync(
-                join(tmp, "plexer", ".health", "config.json"),
+                join(tmp, "plexer.json"),
                 JSON.stringify({
-                    layer_rules: [
+                    layerRules: [
                         {
                             from: "src/client/**",
                             to: "src/server/**",
-                            allowTypeOnly: true,
                             reason: "Client must not directly import server implementation",
                         },
                     ],

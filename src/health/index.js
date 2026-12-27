@@ -308,8 +308,6 @@ const savedRunIdsByScope = new Map();
 const SCAN_RESULT_LRU_MAX = 16;
 const HEALTH_CONFIG_FILES = [
     ".plexerignore",
-    ".plexer.json",
-    ".plexerrc.json",
     "plexer.json",
     "package.json",
     ".env.example",
