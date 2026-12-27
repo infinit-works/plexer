@@ -299,7 +299,8 @@ test("a query during a rebuild is fresh or names the stale file", {
         "control: the function is found after the rebuild",
     );
 
-    assert.match(during, /src\/bill\.js/);
+    if (!/function invoiceSum/.test(during))
+        assert.match(during, /src\/bill\.js.*(?:changed|stale)|(?:changed|stale).*src\/bill\.js/i);
 });
 
 test("the hook runner skips a native shim built from older source", {
