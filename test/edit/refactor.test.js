@@ -154,7 +154,9 @@ describe("refactor: AST fold edits", () => {
 
                 // Respects kill-switch
                 const agyStateOff = { seenSpans: {}, emittedBlastFiles: [] };
-                recordEditBlastForAgy([repo], repo, file, agyStateOff, { envFlags: { noSyntaxGuard: true } });
+                recordEditBlastForAgy([repo], repo, file, agyStateOff, {
+                    envFlags: { middlewareEnv: { PLEXER_NO_SYNTAX_GUARD: "1" } },
+                });
                 assert.equal(agyStateOff.pendingAdvisory, undefined);
             } finally {
                 rmSync(repo, { recursive: true, force: true });

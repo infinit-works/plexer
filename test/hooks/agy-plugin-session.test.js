@@ -281,7 +281,7 @@ describe("Antigravity-First Plugin, PreToolUse Overwrite, Session State & Daemon
                         workspacePaths: [repo],
                         toolCall: { name: "run_command", args: { CommandLine: "git status && npm test" } },
                     },
-                    { captureStdout: true, envFlags: { noExecCompress: true } },
+                    { captureStdout: true, envFlags: { middlewareEnv: { PLEXER_NO_EXEC_COMPRESS: "1" } } },
                 ),
             );
             assert.equal(disabledWrapRes.decision, "allow");

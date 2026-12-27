@@ -12,37 +12,10 @@ import { closeUnclosedFence } from "../util/truncate.js";
 import { isIgnoredTouchedPath, parseAgyTranscript } from "./agy-transcript.js";
 import { isValidConversationId } from "./tool-names.js";
 
-const ENV_DISABLE_FLAG_PAIRS = [
-    ["noExecCompress", "execCompress"],
-    ["noSyntaxGuard", "syntaxGuard"],
-    ["noExecCache", "execCache"],
-];
-
+/** The settings of `plexer config`. The calling process sends its environment along in `middlewareEnv`. */
 export function resolveHookMiddlewareCfg(repoRoot, opts) {
-    const ef = opts?.envFlags;
-    const loadOpts = {
-        ...(opts?.globalConfigPath ? { globalPath: opts.globalConfigPath } : {}),
-        ...(ef?.middlewareEnv ? { env: { ...process.env, ...ef.middlewareEnv } } : {}),
-    };
-    const cfg = loadMiddlewareConfig(repoRoot || null, Object.keys(loadOpts).length ? loadOpts : undefined);
-    if (!ef || typeof ef !== "object") return cfg;
-    for (const [envKey, cfgKey] of ENV_DISABLE_FLAG_PAIRS) if (ef[envKey] === true) cfg[cfgKey] = false;
-    for (const key of ["execCompress", "execCache", "syntaxGuard", "terse"]) {
-        if (typeof ef[key] === "boolean") cfg[key] = ef[key];
-    }
-    const clampInt = (raw, lo, hi) =>
-        raw !== undefined && raw !== null && raw !== "" && Number.isFinite(Number(raw))
-            ? Math.max(lo, Math.min(hi, Math.floor(Number(raw))))
-            : null;
-    const execMax = clampInt(ef.execMaxBytes, 1500, 32000);
-    if (execMax !== null) cfg.execMaxBytes = execMax;
-    const cacheTtl = clampInt(ef.execCacheTtlMs, 5000, 300_000);
-    if (cacheTtl !== null) cfg.execCacheTtlMs = cacheTtl;
-    if (typeof ef.qualityProfile === "string") {
-        const qp = ef.qualityProfile.trim().toLowerCase();
-        if (qp === "compact" || qp === "default" || qp === "high") cfg.qualityProfile = qp;
-    }
-    return cfg;
+    const env = { ...process.env, ...opts?.envFlags?.middlewareEnv };
+    return loadMiddlewareConfig(repoRoot || null, { env, globalPath: opts?.globalConfigPath });
 }
 
 const DEFAULT_PLUGIN_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");

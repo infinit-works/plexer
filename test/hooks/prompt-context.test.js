@@ -214,7 +214,7 @@ describe("the prompt hook speaks only when the index clearly has the answer", ()
     test("the terse note is off until someone turns it on", async (t) => {
         const repo = await makeRepo(t, PARCELS);
         assert.doesNotMatch(contextOf(await repo.prompt("fix `weighParcel`")), /terse/);
-        repo.opts.envFlags.terse = true;
+        repo.opts.envFlags.middlewareEnv = { PLEXER_TERSE: "1" };
         assert.match(contextOf(await repo.prompt("yes, both")), /^\[plexer terse\]/);
         assert.equal(await repo.prompt("go ahead"), "");
     });

@@ -183,7 +183,10 @@ describe("Workstream 3: Empirical API Cost & Wall-Time Reduction + Heuristic Cle
                         const req = JSON.parse(buf.split("\n")[0]);
                         const out = JSON.stringify({
                             ok: true,
-                            stdout: JSON.stringify({ decision: "allow", terse: req.envFlags?.terse }),
+                            stdout: JSON.stringify({
+                                decision: "allow",
+                                terse: req.envFlags?.middlewareEnv?.PLEXER_TERSE === "1",
+                            }),
                         });
                         conn.end(`${out}\n`);
                     }

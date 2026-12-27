@@ -116,7 +116,7 @@ describe("Cross-Harness Parity & Compound plexer exec Safety", () => {
                     session_id: claudeSid,
                     prompt: "Fix tax rounding in computeInvoiceTotal inside src/billing.js",
                 },
-                { captureStdout: true, envFlags: { terse: true } },
+                { captureStdout: true, envFlags: { middlewareEnv: { PLEXER_TERSE: "1" } } },
             );
             const t0Claude = JSON.parse(t0ClaudeRaw);
             const claudeCtx = t0Claude?.hookSpecificOutput?.additionalContext || "";

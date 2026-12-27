@@ -1865,20 +1865,6 @@ static int run_cli_mode(const char *pkg_root, int argc, char **argv) {
 /* Mode B — Hook fast-path (--hook <event> [hook-client-path])               */
 /* ------------------------------------------------------------------------- */
 
-static int parse_opt_bool(const char *raw) {
-    if (!raw || raw[0] == '\0') return -1;
-    const char *st = NULL;
-    size_t sl = 0;
-    trim_span(raw, &st, &sl);
-    if (sl == 0 || sl > 8) return -1;
-    char low[16];
-    for (size_t i = 0; i < sl; i++) low[i] = (char)tolower((unsigned char)st[i]);
-    low[sl] = '\0';
-    if (strcmp(low, "1") == 0 || strcmp(low, "true") == 0 || strcmp(low, "yes") == 0 || strcmp(low, "on") == 0) return 1;
-    if (strcmp(low, "0") == 0 || strcmp(low, "false") == 0 || strcmp(low, "no") == 0 || strcmp(low, "off") == 0) return 0;
-    return -1;
-}
-
 static bool parse_opt_int(const char *raw, long long *out) {
     if (!raw || raw[0] == '\0') return false;
     const char *st = NULL;
@@ -1901,36 +1887,12 @@ static bool parse_opt_int(const char *raw, long long *out) {
     return true;
 }
 
-static int strict_01(const char *v) {
-    if (!v) return -1;
-    if (strcmp(v, "1") == 0) return 1;
-    if (strcmp(v, "0") == 0) return 0;
-    return -1;
-}
-
-static int tri_state(const char *dis_key, const char *en_key) {
-    if (parse_opt_bool(getenv(dis_key)) == 1) return 0;
-    return parse_opt_bool(getenv(en_key));
-}
-
-static int no_flag(const char *key) {
-    return parse_opt_bool(getenv(key)) == 1 ? 1 : -1;
-}
-
 static bool append_env_bool_field(Buf *b, bool *first, const char *key, int val) {
     if (val < 0) return true;
     if (!*first && !buf_append_char(b, ',')) return false;
     *first = false;
     return buf_append_json_str(b, key) && buf_append_char(b, ':') &&
            buf_append_str(b, val ? "true" : "false");
-}
-
-static bool append_env_int_field(Buf *b, bool *first, const char *key, const char *env_key) {
-    long long v = 0;
-    if (!parse_opt_int(getenv(env_key), &v)) return true;
-    if (!*first && !buf_append_char(b, ',')) return false;
-    *first = false;
-    return buf_append_json_str(b, key) && buf_append_char(b, ':') && buf_append_ll(b, v);
 }
 
 static bool append_env_str_field(Buf *b, bool *first, const char *key, const char *val) {
@@ -2035,7 +1997,8 @@ static bool build_hook_request(Buf *req, const char *event, const char *version,
     static const char *const mw_keys[] = {
         "PLEXER_NO_EXEC_COMPRESS", "PLEXER_EXEC_COMPRESS", "PLEXER_EXEC_MAX_BYTES",
         "PLEXER_NO_EXEC_CACHE", "PLEXER_EXEC_CACHE", "PLEXER_EXEC_CACHE_TTL_MS",
-        "PLEXER_NO_SYNTAX_GUARD", "PLEXER_SYNTAX_GUARD", "PLEXER_NO_TERSE", "PLEXER_TERSE", "PLEXER_QUALITY_PROFILE"
+        "PLEXER_NO_SYNTAX_GUARD", "PLEXER_SYNTAX_GUARD", "PLEXER_NO_TERSE", "PLEXER_TERSE", "PLEXER_QUALITY_PROFILE",
+        "PLEXER_EXTRA_POST_SHELL_WATCH", "PLEXER_EXTRA_TEST_RUNNERS", "PLEXER_DEBUG"
     };
 
     if (!buf_append_str(req, "{\"id\":1,\"type\":\"hook\",\"close\":true,\"event\":") ||
@@ -2056,19 +2019,6 @@ static bool build_hook_request(Buf *req, const char *event, const char *version,
     bool first = true;
     int dis_hooks = (env_eq("PLEXER_DISABLE_HOOKS", "1") || env_eq("PLEXER_DISABLED", "1")) ? 1 : -1;
     if (!append_env_bool_field(req, &first, "disableHooks", dis_hooks)) return false;
-    if (!append_env_bool_field(req, &first, "antigravityAgent", strict_01(getenv("ANTIGRAVITY_AGENT")))) return false;
-    if (!append_env_bool_field(req, &first, "noCache", no_flag("PLEXER_NO_CACHE"))) return false;
-    if (!append_env_bool_field(req, &first, "noRefresh", no_flag("PLEXER_NO_REFRESH"))) return false;
-    if (!append_env_bool_field(req, &first, "noExecCompress", no_flag("PLEXER_NO_EXEC_COMPRESS"))) return false;
-    if (!append_env_bool_field(req, &first, "noSyntaxGuard", no_flag("PLEXER_NO_SYNTAX_GUARD"))) return false;
-    if (!append_env_bool_field(req, &first, "noExecCache", no_flag("PLEXER_NO_EXEC_CACHE"))) return false;
-    if (!append_env_bool_field(req, &first, "execCompress", tri_state("PLEXER_NO_EXEC_COMPRESS", "PLEXER_EXEC_COMPRESS"))) return false;
-    if (!append_env_bool_field(req, &first, "execCache", tri_state("PLEXER_NO_EXEC_CACHE", "PLEXER_EXEC_CACHE"))) return false;
-    if (!append_env_int_field(req, &first, "execCacheTtlMs", "PLEXER_EXEC_CACHE_TTL_MS")) return false;
-    if (!append_env_bool_field(req, &first, "syntaxGuard", tri_state("PLEXER_NO_SYNTAX_GUARD", "PLEXER_SYNTAX_GUARD"))) return false;
-    if (!append_env_bool_field(req, &first, "terse", tri_state("PLEXER_NO_TERSE", "PLEXER_TERSE"))) return false;
-    if (!append_env_int_field(req, &first, "execMaxBytes", "PLEXER_EXEC_MAX_BYTES")) return false;
-    if (!append_env_str_field(req, &first, "qualityProfile", env_nonempty("PLEXER_QUALITY_PROFILE"))) return false;
 
     /* middlewareEnv */
     size_t mw_count = 0;
@@ -2107,7 +2057,6 @@ static bool build_hook_request(Buf *req, const char *event, const char *version,
     if (!append_env_str_field(req, &first, "geminiProjectDir", env_nonempty("GEMINI_PROJECT_DIR"))) return false;
     if (!append_env_str_field(req, &first, "antigravityProjectDir", env_nonempty("ANTIGRAVITY_PROJECT_DIR"))) return false;
     if (!append_env_str_field(req, &first, "antigravityWorkspacePaths", env_nonempty("ANTIGRAVITY_WORKSPACE_PATHS"))) return false;
-    if (!append_env_str_field(req, &first, "plexerDir", env_nonempty("PLEXER_DIR"))) return false;
     if (!append_env_str_field(req, &first, "cursorProjectDir", env_nonempty("CURSOR_PROJECT_DIR"))) return false;
     if (!append_env_str_field(req, &first, "plexerSessionId", env_nonempty("PLEXER_SESSION_ID"))) return false;
     if (!append_env_str_field(req, &first, "antigravityConversationId", env_nonempty("ANTIGRAVITY_CONVERSATION_ID"))) return false;
@@ -2166,91 +2115,7 @@ static bool regex_match_icase(const char *pattern, const char *text) {
     return rc == 0;
 }
 
-static bool parse_cmd_value(JsonCur *c, Buf *cmd_out) {
-    json_skip_ws(c);
-    if (c->pos >= c->len) return false;
-    if (c->s[c->pos] == '"') return json_parse_string(c, cmd_out);
-    if (c->s[c->pos] != '[') return json_skip_value(c, 1);
-    c->pos++;
-    json_skip_ws(c);
-    if (c->pos < c->len && c->s[c->pos] == ']') { c->pos++; return true; }
-    Buf items[3];
-    for (int i = 0; i < 3; i++) buf_init(&items[i]);
-    Buf joined, cur;
-    buf_init(&joined);
-    buf_init(&cur);
-    int count = 0;
-    bool ok = false;
-    for (;;) {
-        json_skip_ws(c);
-        cur.len = 0;
-        if (c->pos < c->len && c->s[c->pos] == '"') {
-            if (!json_parse_string(c, &cur)) goto done;
-        } else {
-            if (!json_skip_value(c, 1)) goto done;
-        }
-        if (count < 3 && cur.data) (void)buf_append(&items[count], cur.data, cur.len);
-        if (count > 0) (void)buf_append_char(&joined, ' ');
-        if (cur.data && cur.len > 0) (void)buf_append(&joined, cur.data, cur.len);
-        count++;
-        json_skip_ws(c);
-        if (c->pos < c->len && c->s[c->pos] == ',') { c->pos++; continue; }
-        if (c->pos < c->len && c->s[c->pos] == ']') { c->pos++; ok = true; break; }
-        goto done;
-    }
-    if (ok) {
-        if (count == 3 && items[1].data && regex_match_icase("^-[a-z]*c$", items[1].data)) {
-            cmd_out->len = 0;
-            if (items[2].data) (void)buf_append(cmd_out, items[2].data, items[2].len);
-        } else {
-            cmd_out->len = 0;
-            if (joined.data) (void)buf_append(cmd_out, joined.data, joined.len);
-        }
-    }
-done:
-    for (int i = 0; i < 3; i++) buf_free(&items[i]);
-    buf_free(&joined);
-    buf_free(&cur);
-    return ok;
-}
-
-static bool parse_args_object(JsonCur *c, Buf *cmd_out, bool *is_daemon_out) {
-    json_skip_ws(c);
-    if (c->pos >= c->len || c->s[c->pos] != '{') return json_skip_value(c, 1);
-    c->pos++;
-    json_skip_ws(c);
-    if (c->pos < c->len && c->s[c->pos] == '}') { c->pos++; return true; }
-    Buf key;
-    buf_init(&key);
-    bool ok = false;
-    for (;;) {
-        json_skip_ws(c);
-        if (!json_parse_string(c, &key)) goto done;
-        json_skip_ws(c);
-        if (c->pos >= c->len || c->s[c->pos] != ':') goto done;
-        c->pos++;
-        json_skip_ws(c);
-        const char *k = key.data ? key.data : "";
-        if ((strcmp(k, "CommandLine") == 0 || strcmp(k, "command") == 0 || strcmp(k, "cmd") == 0) && cmd_out->len == 0) {
-            if (!parse_cmd_value(c, cmd_out)) goto done;
-        } else if (strcmp(k, "IsDaemon") == 0 && c->pos < c->len && (c->s[c->pos] == 't' || c->s[c->pos] == 'f')) {
-            bool b = false;
-            if (!parse_json_bool(c, &b)) goto done;
-            if (b) *is_daemon_out = true;
-        } else {
-            if (!json_skip_value(c, 1)) goto done;
-        }
-        json_skip_ws(c);
-        if (c->pos < c->len && c->s[c->pos] == ',') { c->pos++; continue; }
-        if (c->pos < c->len && c->s[c->pos] == '}') { c->pos++; ok = true; break; }
-        goto done;
-    }
-done:
-    buf_free(&key);
-    return ok;
-}
-
-static bool parse_tool_call_object(JsonCur *c, Buf *name_out, Buf *cmd_out, bool *is_daemon_out) {
+static bool parse_tool_call_object(JsonCur *c, Buf *name_out) {
     json_skip_ws(c);
     if (c->pos >= c->len || c->s[c->pos] != '{') return json_skip_value(c, 1);
     c->pos++;
@@ -2269,8 +2134,6 @@ static bool parse_tool_call_object(JsonCur *c, Buf *name_out, Buf *cmd_out, bool
         const char *k = key.data ? key.data : "";
         if (strcmp(k, "name") == 0 && c->pos < c->len && c->s[c->pos] == '"') {
             if (!json_parse_string(c, name_out)) goto done;
-        } else if (strcmp(k, "args") == 0 && c->pos < c->len && c->s[c->pos] == '{') {
-            if (!parse_args_object(c, cmd_out, is_daemon_out)) goto done;
         } else {
             if (!json_skip_value(c, 1)) goto done;
         }
@@ -2296,11 +2159,9 @@ static bool can_fast_bypass_tool(const char *event, const char *json, size_t len
     json_skip_ws(&c);
     if (c.pos < c.len && c.s[c.pos] == '}') return is_post;
 
-    Buf key, tool_name, cmd;
+    Buf key, tool_name;
     buf_init(&key);
     buf_init(&tool_name);
-    buf_init(&cmd);
-    bool is_daemon = false;
     bool parsed = false;
 
     for (;;) {
@@ -2312,13 +2173,10 @@ static bool can_fast_bypass_tool(const char *event, const char *json, size_t len
         json_skip_ws(&c);
         const char *k = key.data ? key.data : "";
         if (strcmp(k, "toolCall") == 0 && c.pos < c.len && c.s[c.pos] == '{') {
-            if (!parse_tool_call_object(&c, &tool_name, &cmd, &is_daemon)) goto done;
+            if (!parse_tool_call_object(&c, &tool_name)) goto done;
         } else if ((strcmp(k, "tool_name") == 0 || strcmp(k, "toolName") == 0) &&
                    tool_name.len == 0 && c.pos < c.len && c.s[c.pos] == '"') {
             if (!json_parse_string(&c, &tool_name)) goto done;
-        } else if ((strcmp(k, "tool_input") == 0 || strcmp(k, "args") == 0) &&
-                   cmd.len == 0 && c.pos < c.len && c.s[c.pos] == '{') {
-            if (!parse_args_object(&c, &cmd, &is_daemon)) goto done;
         } else {
             if (!json_skip_value(&c, 1)) goto done;
         }
@@ -2339,49 +2197,16 @@ done:
         buf_init(&trimmed_tn);
         if (tlen > 0) (void)buf_append(&trimmed_tn, tn, tlen);
         const char *tstr = trimmed_tn.data ? trimmed_tn.data : "";
-        const char *cstr = cmd.data ? cmd.data : "";
 
-        if (is_pre && tlen == 0) {
-            bypass = false;
-        } else if (tlen > 0 && !regex_match_icase(
+        /* Which shell commands matter, the background process decides. */
+        bypass = tlen > 0 && !regex_match_icase(
                        is_post
-                           ? "^(read_file|view_file|Read|edit_file|write_file|replace_file_content|multi_replace_file_content|write_to_file|Edit|Write|MultiEdit|apply_patch|replace|run_command|Bash|run_shell_command|shell|exec_command|shell_command|local_shell|enter_plan_mode|EnterPlanMode|exit_plan_mode|ExitPlanMode)$"
-                           : "^(read_file|view_file|Read|read|run_command|Bash|run_shell_command|shell|exec_command|shell_command|local_shell|grep_search|Grep|find_by_name|Glob)$",
-                       tstr)) {
-            bypass = true;
-        } else if (!regex_match_icase("^(run_command|Bash|run_shell_command|shell|exec_command|shell_command|local_shell)$", tstr)) {
-            bypass = false;
-        } else if (is_post) {
-            if ((strcmp(event, "agy-post-tool") == 0 && regex_match_icase("^plexer[[:space:]]", cstr)) ||
-                regex_match_icase("(^|[^[:alnum:]_])plexer[[:space:]]+(exec|patch|edit|rename|move|refactor|build|health|init|uninstall|batch|_batch)([^[:alnum:]_]|$)", cstr)) {
-                bypass = false;
-            } else {
-                bypass = !regex_match_icase(
-                    "(^|[^[:alnum:]_])git[[:space:]]+(checkout|switch|pull|restore|reset|apply|am|cherry-pick|revert|merge|rebase|stash[[:space:]]+(pop|apply))([^[:alnum:]_]|$)"
-                    "|(^|[[:space:];/\\\\\"'`])(sed|perl)[[:space:]]+-i"
-                    "|(^|[[:space:];/\\\\\"'`])(e?grep|fgrep|rg)([^[:alnum:]_]|$)"
-                    "|(^|[^[:alnum:]_])git[[:space:]]+(-C[[:space:]]+[^[:space:]]+[[:space:]]+)?grep([^[:alnum:]_]|$)"
-                    "|(^|[^[:alnum:]_])(python3?|node)[[:space:]]+-[ce]([^[:alnum:]_]|$)"
-                    "|(^|[^[:alnum:]_])(tee|mv|rm|cp)[[:space:]]+"
-                    "|>{1,2}"
-                    "|(^|[^[:alnum:]_])(node[[:space:]]+--test|npm[[:space:]]+(run[[:space:]]+)?(test|build|lint|typecheck|check|install|ci)|pnpm[[:space:]]+(test|build|lint|install)|yarn[[:space:]]+(test|build|lint)|bun[[:space:]]+test|pytest|python3?[[:space:]]+-m[[:space:]]+(pytest|unittest)|vitest|jest|mocha|ava|go[[:space:]]+(test|build|vet)|cargo[[:space:]]+(test|check|clippy|build)|tsc|eslint|biome|ruff|mypy|pyright|flake8|pylint|selene|stylua|luau-lsp|lune|make|cmake|mvn|gradle|dotnet)([^[:alnum:]_]|$)",
-                    cstr);
-            }
-        } else if (regex_match_icase("(^|[[:space:];/\\\\\"'`])plexer([^[:alnum:]_]|$)", cstr)) {
-            bypass = false;
-        } else if (is_daemon) {
-            bypass = true;
-        } else {
-            bypass = !regex_match_icase(
-                "(^|[[:space:];/\\\\\"'`])(plexer|cat|head|tail|sed|nl|e?grep|fgrep|rg|find|fd|tree|node|npm|pnpm|yarn|bun|npx|pytest|python3?|vitest|jest|go|cargo|tsc|eslint|biome|ruff|mypy|pyright|selene|stylua|luau-lsp|luau|lune|flake8|gh|perl|ruby|tee|awk|gawk|mawk|set|make|cmake|mvn|gradle|dotnet|uv|poetry|docker|kubectl|terraform)([^[:alnum:]_]|$)"
-                "|(^|[^[:alnum:]_])git[[:space:]]+(-C[[:space:]]+[^[:space:]]+[[:space:]]+)?(grep|diff|log|show|blame)([^[:alnum:]_]|$)"
-                "|>{1,2}|\n",
-                cstr);
-        }
+                           ? "^(read_file|view_file|Read|edit_file|write_file|replace_file_content|multi_replace_file_content|write_to_file|sed_file|delete_file|Edit|Write|MultiEdit|NotebookEdit|apply_patch|replace|str_replace_editor|plexer_edit|run_command|Bash|run_shell_command|shell|exec_command|shell_command|execute_command|local_shell|enter_plan_mode|EnterPlanMode|exit_plan_mode|ExitPlanMode)$"
+                           : "^(read_file|view_file|Read|read|run_command|Bash|run_shell_command|shell|exec_command|shell_command|execute_command|local_shell|grep_search|Grep|find_by_name|Glob)$",
+                       tstr);
         buf_free(&trimmed_tn);
     }
     buf_free(&tool_name);
-    buf_free(&cmd);
     return bypass;
 }
 

@@ -294,6 +294,7 @@ test("Finding #6: plexer-shim can_fast_bypass_tool does NOT fast-bypass non-exec
             "plexer grep foo",
             'plexer batch "map ;; status"',
             "plexer status",
+            "cat src/a.js",
         ];
         for (const cmd of nonBypassCmds) {
             const res = spawnSync(shimBin, ["--hook", "agy-post-tool", fallbackClient], {
@@ -306,15 +307,15 @@ test("Finding #6: plexer-shim can_fast_bypass_tool does NOT fast-bypass non-exec
             assert.equal(res.stdout.trim(), '{"fallback":true}', `agy-post-tool must NOT fast-bypass "${cmd}"`);
         }
 
-        // Unrelated safe shell command should still fast-bypass to {}
+        // A shell command that may matter goes on as well, a tool that never does is answered at once
         const safeRes = spawnSync(shimBin, ["--hook", "agy-post-tool", fallbackClient], {
-            input: JSON.stringify({ toolCall: { name: "run_command", args: { CommandLine: "echo hello" } } }),
+            input: JSON.stringify({ toolCall: { name: "list_dir", args: {} } }),
             encoding: "utf8",
             timeout: 5000,
             env,
         });
         assert.equal(safeRes.status, 0);
-        assert.equal(safeRes.stdout.trim(), "{}", "safe non-plexer shell command should still fast-bypass");
+        assert.equal(safeRes.stdout.trim(), "{}", "a tool that no hook watches should be answered at once");
     } finally {
         rmSync(tmp, { recursive: true, force: true });
     }

@@ -139,11 +139,13 @@ describe("cost, daemon, exec, search rewrite and Luau", () => {
 
             // Verify middleware env flags were forwarded over plexer-hook-client.cjs IPC
             const lastFlags = received[received.length - 1].envFlags;
-            assert.equal(lastFlags.noExecCompress, true);
-            assert.equal(lastFlags.noSyntaxGuard, true);
-            assert.equal(lastFlags.noExecCache, true);
-            assert.equal(lastFlags.terse, true);
-            assert.equal(lastFlags.execMaxBytes, 4096);
+            assert.deepEqual(lastFlags.middlewareEnv, {
+                PLEXER_NO_EXEC_COMPRESS: "1",
+                PLEXER_NO_SYNTAX_GUARD: "1",
+                PLEXER_NO_EXEC_CACHE: "1",
+                PLEXER_TERSE: "1",
+                PLEXER_EXEC_MAX_BYTES: "4096",
+            });
 
             // Trivial & non-auto-wrapped commands fast-bypass without touching daemon
             for (const fastCmd of ["echo hello-world", "git status", "git branch", "ls -la src"]) {

@@ -718,9 +718,6 @@ function maybeWrapExecCompressCommand(cmd, toolArgs, ctx) {
     if (!mwCfg.execCompress) return null;
     if (!shouldAutoCompressCommand(cmd, { isDaemon: Boolean(toolArgs?.IsDaemon) })) return null;
     const args = ["exec"];
-    const maxB = Number(ctx?.envFlags?.execMaxBytes ?? mwCfg.execMaxBytes);
-    if (Number.isFinite(maxB) && maxB >= 1500 && ctx?.envFlags?.execMaxBytes !== undefined)
-        args.push(`--max-bytes ${Math.floor(maxB)}`);
     if (!mwCfg.execCache) args.push("--no-cache");
     args.push("--b64", Buffer.from(cmd, "utf8").toString("base64"));
     return `${hasPlexerOnPath() ? "plexer" : resolvePlexerFallbackBin()} ${args.join(" ")}`;

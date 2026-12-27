@@ -118,7 +118,7 @@ test("Codex keeps shared guidance stable across fresh sessions while preserving 
         const raw = await handleTurn0Hook(
             "codex",
             { cwd: root, session_id: crypto.randomUUID(), prompt },
-            { captureStdout: true, envFlags: { terse: true } },
+            { captureStdout: true, envFlags: { middlewareEnv: { PLEXER_TERSE: "1" } } },
         );
         return JSON.parse(raw).hookSpecificOutput?.additionalContext || "";
     };
@@ -132,7 +132,7 @@ test("Codex keeps shared guidance stable across fresh sessions while preserving 
                 session_id: crypto.randomUUID(),
                 prompt: "In src/amount.js, update computeInvoiceAmount to accept a discount and preserve the default behavior.",
             },
-            { captureStdout: true, envFlags: { terse } },
+            { captureStdout: true, envFlags: { middlewareEnv: { PLEXER_TERSE: terse ? "1" : "0" } } },
         );
         return JSON.parse(raw).hookSpecificOutput.additionalContext;
     };

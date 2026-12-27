@@ -63,10 +63,7 @@ const MIDDLEWARE_ENV_KEYS = [
     "PLEXER_QUALITY_PROFILE",
     "PLEXER_EXTRA_POST_SHELL_WATCH",
     "PLEXER_EXTRA_TEST_RUNNERS",
-    "ANTIGRAVITY_WORKSPACE_PATHS",
-    "PLEXER_NO_REFRESH",
     "PLEXER_DEBUG",
-    "PLEXER_DIR",
 ];
 
 function resolveSocketPathFast(env = process.env) {
@@ -250,24 +247,6 @@ function spawnDaemonProcess(pkgRoot, sockPath) {
     return child;
 }
 
-const parseOptInt = (raw) =>
-    raw === undefined || raw === null || raw === ""
-        ? undefined
-        : Number.isFinite(Number(raw))
-          ? Math.floor(Number(raw))
-          : undefined;
-const parseOptBool = (raw) => {
-    if (raw === undefined || raw === null || raw === "") return undefined;
-    const s = String(raw).trim().toLowerCase();
-    return s === "1" || s === "true" || s === "yes" || s === "on"
-        ? true
-        : s === "0" || s === "false" || s === "no" || s === "off"
-          ? false
-          : undefined;
-};
-const triState = (dis, en, env) => (parseOptBool(env[dis]) === true ? false : parseOptBool(env[en]));
-const strict01 = (v) => (v === "1" ? true : v === "0" ? false : undefined);
-
 function readDaemonTokenFast(sockPath, env = process.env) {
     const isPipe = process.platform === "win32" || String(sockPath || "").startsWith("\\\\.\\pipe\\");
     const candidates = [];
@@ -380,7 +359,6 @@ function buildHookRequest({ event, parsedInput, version, pkgRoot, env = process.
             mwCount++;
         }
     }
-    const noFlag = (k) => (parseOptBool(env[k]) === true ? true : undefined);
     return {
         id: 1,
         type: "hook",
@@ -390,21 +368,7 @@ function buildHookRequest({ event, parsedInput, version, pkgRoot, env = process.
         input: parsedInput,
         envFlags: {
             disableHooks: env.PLEXER_DISABLE_HOOKS === "1" || env.PLEXER_DISABLED === "1" ? true : undefined,
-            antigravityAgent: strict01(env.ANTIGRAVITY_AGENT),
-            noExecCompress: noFlag("PLEXER_NO_EXEC_COMPRESS"),
-            noSyntaxGuard: noFlag("PLEXER_NO_SYNTAX_GUARD"),
-            noExecCache: noFlag("PLEXER_NO_EXEC_CACHE"),
-            noRefresh: noFlag("PLEXER_NO_REFRESH"),
-            debug: noFlag("PLEXER_DEBUG"),
-            plexerDir: env.PLEXER_DIR || undefined,
             antigravityWorkspacePaths: env.ANTIGRAVITY_WORKSPACE_PATHS || undefined,
-            execCompress: triState("PLEXER_NO_EXEC_COMPRESS", "PLEXER_EXEC_COMPRESS", env),
-            execCache: triState("PLEXER_NO_EXEC_CACHE", "PLEXER_EXEC_CACHE", env),
-            execCacheTtlMs: parseOptInt(env.PLEXER_EXEC_CACHE_TTL_MS),
-            syntaxGuard: triState("PLEXER_NO_SYNTAX_GUARD", "PLEXER_SYNTAX_GUARD", env),
-            terse: triState("PLEXER_NO_TERSE", "PLEXER_TERSE", env),
-            execMaxBytes: parseOptInt(env.PLEXER_EXEC_MAX_BYTES),
-            qualityProfile: env.PLEXER_QUALITY_PROFILE || undefined,
             middlewareEnv: mwCount > 0 ? middlewareEnv : undefined,
             pluginRoot: env.PLUGIN_ROOT || pkgRoot,
             callerCwd: process.cwd(),

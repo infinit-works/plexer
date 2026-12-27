@@ -209,12 +209,7 @@ export function readAgyLastRepo() {
     return typeof data?.repoDir === "string" && existsSync(data.repoDir) ? data.repoDir : null;
 }
 
-export function writeAgyLastRepo(repoDir, opts = {}) {
-    if (opts?.skipPersist || process.env.PLEXER_TEST_STDIN !== undefined) return;
-    if (!opts?.allowTestPaths) {
-        const norm = String(repoDir ?? "").replace(/\\/g, "/");
-        if (/\/plexer-(?:agy|test|ws|repo)-/.test(norm)) return;
-    }
+export function writeAgyLastRepo(repoDir) {
     try {
         writeJsonAtomic(agyLastRepoPath(), { repoDir, updatedAt: Date.now() }, true);
     } catch {

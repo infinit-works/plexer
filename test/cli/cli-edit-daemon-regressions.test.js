@@ -13,6 +13,7 @@ import { decodeBatchPayload, MUTATING_BATCH_OPS } from "../../src/cli/batch.js";
 import { captureRunCli } from "../helpers/cli.js";
 import { loadGraphCached } from "../../src/context/graph-store.js";
 import { isMutatingBatchCli, runSerializedForRepo, runSerializedForSession } from "../../src/daemon/plexerd.js";
+import { resolveHookMiddlewareCfg } from "../../src/hooks/agy-context.js";
 import { moveFileOrDir } from "../../src/edit/move.js";
 import { applyPlexerRename } from "../../src/edit/rename.js";
 import { compressExecOutput, FAILURE_BUDGET_FLOOR_BYTES } from "../../src/exec/compress.js";
@@ -440,40 +441,25 @@ describe("Review fixes: CLI argv, health, batch, edit, exec, daemon & hook clien
     it("#10 & #51 plexer-hook-client.cjs: TURN0_EVENTS includes 'prompt' and forwards all PLEXER_* enable overrides + TTL", () => {
         assert.equal(hookClient.TURN0_EVENTS.has("prompt"), true);
 
-        const reqEnable = hookClient.buildHookRequest({
+        const env = {
+            PLEXER_EXEC_CACHE_TTL_MS: "15000",
+            PLEXER_SYNTAX_GUARD: "1",
+            PLEXER_NO_SYNTAX_GUARD: "1",
+            HOME: "/x",
+        };
+        const request = hookClient.buildHookRequest({
             event: "prompt",
             parsedInput: { prompt: "hi" },
             version: "1.0.0",
             pkgRoot: PKG_ROOT,
-            env: {
-                PLEXER_EXEC_COMPRESS: "1",
-                PLEXER_EXEC_CACHE: "1",
-                PLEXER_EXEC_CACHE_TTL_MS: "15000",
-                PLEXER_SYNTAX_GUARD: "1",
-                PLEXER_TERSE: "0",
-            },
+            env,
         });
-        assert.equal(reqEnable.envFlags.execCompress, true);
-        assert.equal(reqEnable.envFlags.execCache, true);
-        assert.equal(reqEnable.envFlags.execCacheTtlMs, 15000);
-        assert.equal(reqEnable.envFlags.syntaxGuard, true);
-        assert.equal(reqEnable.envFlags.terse, false);
-        assert.equal(reqEnable.envFlags.middlewareEnv.PLEXER_SYNTAX_GUARD, "1");
-        assert.equal(reqEnable.envFlags.middlewareEnv.PLEXER_EXEC_CACHE_TTL_MS, "15000");
-
-        // Disable env takes precedence over enable env
-        const reqDisableWins = hookClient.buildHookRequest({
-            event: "prompt",
-            parsedInput: {},
-            version: "1.0.0",
-            pkgRoot: PKG_ROOT,
-            env: {
-                PLEXER_SYNTAX_GUARD: "1",
-                PLEXER_NO_SYNTAX_GUARD: "1",
-            },
-        });
-        assert.equal(reqDisableWins.envFlags.noSyntaxGuard, true);
-        assert.equal(reqDisableWins.envFlags.syntaxGuard, false);
+        const { HOME: _notASetting, ...settings } = env;
+        assert.deepEqual(request.envFlags.middlewareEnv, settings);
+        // Switching off wins over switching on
+        const cfg = resolveHookMiddlewareCfg(null, { envFlags: request.envFlags });
+        assert.equal(cfg.syntaxGuard, false);
+        assert.equal(cfg.execCacheTtlMs, 15000);
     });
 
     it("#60 admin.js & argv.js: plexer health forwards global --dir and strips trailing --no-daemon/--session", async () => {

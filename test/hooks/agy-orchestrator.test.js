@@ -296,7 +296,7 @@ describe("Antigravity orchestrator support", () => {
                         initialNumSteps: 3,
                         modelName: "claude-sonnet-5-5-low",
                     },
-                    { captureStdout: true, envFlags: { qualityProfile: "compact" } },
+                    { captureStdout: true, envFlags: { middlewareEnv: { PLEXER_QUALITY_PROFILE: "compact" } } },
                 ),
             );
             assert.match(compactExecMsg, /\[plexer\] execution handoff/);
