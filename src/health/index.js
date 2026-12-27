@@ -17,6 +17,7 @@ import { analyzeGitHistory } from "../storage/git-history.js";
 import { readCheckoutHeadSha } from "../util/git.js";
 import { normalizePathPrefix, pathUnderPrefix } from "../util/paths.js";
 import { readSourceFileCached } from "../util/read-cache.js";
+import { fileReader } from "../util/spans.js";
 import { checkLuauRobloxFile, isRobloxAdapterActive } from "./adapters/luau-roblox.js";
 import {
     barePackageName, checkFileAstSlop, checkGraphFileAbstractions, checkSyntaxErrors,
@@ -492,7 +493,7 @@ export async function runHealthScan(repoRoot, opts = {}) {
     }
 
     const store = openSqliteStore(contextDir, { create: false, readOnly: true });
-    state.rawFindings.push(...detectAstClones({ store, precomputedSubblocks: state.precomputedSubblocks, gitHistory, fileFilter }));
+    state.rawFindings.push(...detectAstClones({ store, read: fileReader(absRoot), precomputedSubblocks: state.precomputedSubblocks, gitHistory, fileFilter }));
     state.rawFindings.push(...runIntegrityChecks(absRoot, graph, { fileContents, precomputedImports: state.precomputedImports, skipHollowTests: true, skipPhantomDeps: true, fileFilter }));
     state.rawFindings.push(...runGraphHealthDetectors(absRoot, graph, fileContents, { fileFilter, diffMode: false, noCache: Boolean(opts.noCache) }));
 
@@ -781,14 +782,15 @@ function collectAnalyzedCheckFindings(activeItems, analyzedPost, rawFindings) {
     return reinventionItems;
 }
 
-async function runCheckReinventionPass(contextDir, reinventionItems, rawFindings) {
+async function runCheckReinventionPass(absRoot, contextDir, reinventionItems, rawFindings) {
     if (reinventionItems.length === 0 || reinventionItems.length > 32) return;
     await warmGrammars(reinventionItems.map((it) => it.relPath));
     const store = openSqliteStore(contextDir, { create: false, readOnly: true });
     if (!store) return;
+    const read = fileReader(absRoot);
     for (const item of reinventionItems) {
         const root = parseAstSync(item.relPath, item.content)?.root ?? null;
-        try { if (root) rawFindings.push(...findFastHelperReinvention(item.relPath, root, { store, touchedLines: item.lineScope, threshold: 0.85 })); }
+        try { if (root) rawFindings.push(...findFastHelperReinvention(item.relPath, root, { store, read, touchedLines: item.lineScope, threshold: 0.85 })); }
         finally { root?._tree?.delete?.(); }
     }
 }
@@ -854,7 +856,7 @@ export async function runHealthCheck(repoRoot, opts = {}) {
         graph, robloxActive, noCache: Boolean(opts.noCache), prevAstCache, deltaUpserts,
     });
     const reinventionItems = collectAnalyzedCheckFindings(activeItems, analyzedPost, rawFindings);
-    await runCheckReinventionPass(contextDir, reinventionItems, rawFindings);
+    await runCheckReinventionPass(absRoot, contextDir, reinventionItems, rawFindings);
 
     rawFindings.push(...runGraphHealthDetectors(absRoot, graph, fileContents, { touchedLinesByFile, diffMode: true, noCache: Boolean(opts.noCache) }));
     rawFindings.push(...checkMonolithAccretion(touchedFiles, absRoot));

@@ -17,7 +17,36 @@ const DF_KEY_SCALE = 4294967296;
 const TYPE_DECL_CLONE_RE = /\.d\.(?:ts|mts|cts|luau)$/i;
 const MIN_CLONE_SPAN_LINES = 8;
 
+const MIN_SHARED_WORDS = 0.9;
+const COMMENT_RE = /\/\*[\s\S]*?\*\/|(?:\/\/|^\s*(?:#|--)).*$/gm;
+/** What a renamed copy keeps: values, members, called names and constants. Parameters and local variables may differ. */
+const KEPT_WORD_RE = /"(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*'|`(?:[^`\\]|\\.)*`|(?<![\w$])\d[\w.]*|(?<=(?<!\.)\.|->|::)[A-Za-z_$][\w$]*|(?<![\w$])[A-Za-z_$][\w$]*(?=\s*\()|(?<![\w$])[A-Z][A-Z0-9_]{2,}(?![\w$])/g;
+const NOT_CALLED = new Set(["if", "for", "while", "switch", "return", "catch", "function", "func", "fn", "def", "elif", "match", "and", "or", "not", "in", "await", "typeof"]);
+
 const SUBBLOCK_TYPES = new Set(["statement_block", "block", "suite", "compound_statement", "block_expression"]);
+
+function keptWords(text, name) {
+    const counts = new Map();
+    for (const [word] of text.replace(COMMENT_RE, "").matchAll(KEPT_WORD_RE)) if (word !== name && !NOT_CALLED.has(word)) counts.set(word, (counts.get(word) ?? 0) + 1);
+    return counts;
+}
+
+/** Two pieces of code with the same shape are only copies if they also use the same names and values. */
+function isCopy(a, b) {
+    if (!a.text || !b.text) return false;
+    const other = keptWords(b.text, b.name), all = new Set(other.keys());
+    let shared = 0, total = 0;
+    const own = keptWords(a.text, a.name);
+    for (const word of own.keys()) all.add(word);
+    for (const word of all) {
+        shared += Math.min(own.get(word) ?? 0, other.get(word) ?? 0);
+        total += Math.max(own.get(word) ?? 0, other.get(word) ?? 0);
+    }
+    return shared >= total * MIN_SHARED_WORDS;
+}
+
+const nameOf = (id) => symLabel(id).split(".").pop();
+const codeOf = (item, read) => ({ name: nameOf(item.symbolId), text: (read?.(item.file) ?? []).slice(item.startLine - 1, item.endLine).join("\n") });
 
 /** Exact Jaccard similarity over two sorted `Uint32Array` hash sets in O(|A| + |B|), with optional upper-bound pruning. */
 export function jaccardSortedUint32(a, b, minThreshold = 0) {
@@ -86,7 +115,7 @@ export function buildShinglePrefixIndex(items, threshold, opts = null) {
     return { items, postings, df, orderedByItem, threshold };
 }
 
-export function queryPrefixIndex(index, queryHashes, threshold, skipFn = null) {
+export function queryPrefixIndex(index, queryHashes, threshold, isAccepted = () => true) {
     if (!index || !queryHashes || queryHashes.length < 4) return null;
     const effThreshold = Math.max(threshold, index.threshold);
     const ordered = sortHashesByDf(queryHashes, index.df);
@@ -100,9 +129,8 @@ export function queryPrefixIndex(index, queryHashes, threshold, skipFn = null) {
             if (seen.has(candIdx)) continue;
             seen.add(candIdx);
             const cand = index.items[candIdx];
-            if (skipFn && skipFn(cand)) continue;
             const sim = jaccardSortedUint32(queryHashes, cand.hashes, effThreshold);
-            if (sim + EPS >= effThreshold && (!best || sim > best.similarity)) best = { candidate: cand, similarity: sim };
+            if (sim + EPS >= effThreshold && (!best || sim > best.similarity) && isAccepted(cand)) best = { candidate: cand, similarity: sim };
         }
     }
     return best;
@@ -183,9 +211,9 @@ export function extractSubBlockShingles(filePath, root, minStatements = MIN_SUBB
 const symLabel = (id) => (id.includes("#") ? id.split("#")[1] : id);
 
 export function findFastHelperReinvention(filePath, root, {
-    store = null, touchedLines = null, threshold = DEFAULT_REINVENTION_THRESHOLD, minTokens = 28,
+    store = null, read = null, touchedLines = null, threshold = DEFAULT_REINVENTION_THRESHOLD, minTokens = 28,
 } = {}) {
-    if (!store || !root) return [];
+    if (!store || !root || !read) return [];
     const normFile = String(filePath ?? "").replace(/\\/g, "/").replace(/^\.\//, "");
     const zone = classifyZone(normFile);
     if (zone === "test" || zone === "generated" || zone === "vendor") return [];
@@ -199,16 +227,16 @@ export function findFastHelperReinvention(filePath, root, {
     if (!index || index.items.length === 0) return [];
 
     const findings = [];
-    const skipSelf = (cand) => cand.file === normFile || normFile.endsWith(`/${cand.file}`);
+    const isSelf = (cand) => cand.file === normFile || normFile.endsWith(`/${cand.file}`);
     for (const { sl, hashes } of queries) {
-        const match = queryPrefixIndex(index, hashes, threshold, skipSelf);
+        const match = queryPrefixIndex(index, hashes, threshold, (cand) => !isSelf(cand) && isCopy(sl, codeOf(cand, read)));
         if (!match) continue;
         const pct = Math.round(match.similarity * 100);
         const targetSym = symLabel(match.candidate.symbolId);
         findings.push({
             rule: "helper_reinvention", category: "duplication", severity: pct >= 95 ? "high" : "medium",
             file: filePath, line: sl.startLine, endLine: sl.endLine, symbol: sl.name,
-            message: `Function \`${sl.name}\` is a ${pct}% structural clone of existing helper \`${targetSym}\` in ${match.candidate.file}:L${match.candidate.startLine} — reuse it instead of reinventing.`,
+            message: `Function \`${sl.name}\` copies the existing helper \`${targetSym}\` in ${match.candidate.file}:L${match.candidate.startLine} (${pct}% the same). Use that one.`,
         });
     }
     return findings;
@@ -238,7 +266,7 @@ function buildCloneFinding(a, b, sim, ruleName, gitHistory) {
     const pct = Math.round(sim * 100);
     const drifted = pairHasCloneDrift(a, b, gitHistory);
     const symA = symLabel(a.symbolId), symB = symLabel(b.symbolId);
-    const label = ruleName === "subblock_clone" ? "Duplicate code block" : "Structural AST clone";
+    const label = ruleName === "subblock_clone" ? "Duplicate code block" : "Copied function";
     return {
         rule: drifted ? "clone_drift" : ruleName, category: "duplication",
         severity: drifted || pct >= 92 ? "high" : "medium",
@@ -250,7 +278,7 @@ function buildCloneFinding(a, b, sim, ruleName, gitHistory) {
     };
 }
 
-function findPairsViaPrefixIndex(items, threshold, ruleName, gitHistory) {
+function findPairsViaPrefixIndex(items, threshold, ruleName, gitHistory, read) {
     if (items.length < 2) return [];
     const index = buildShinglePrefixIndex(items, threshold, { skipUnique: true });
     const findings = [];
@@ -266,7 +294,7 @@ function findPairsViaPrefixIndex(items, threshold, ruleName, gitHistory) {
             const bLen = b.hashes.length;
             if (Math.min(aLen, bLen) + EPS < threshold * Math.max(aLen, bLen)) continue;
             const sim = jaccardSortedUint32(a.hashes, b.hashes, threshold);
-            if (sim + EPS < threshold) continue;
+            if (sim + EPS < threshold || !isCopy(codeOf(a, read), codeOf(b, read))) continue;
             reported.add(i);
             reported.add(j);
             findings.push(buildCloneFinding(a, b, sim, ruleName, gitHistory));
@@ -276,7 +304,7 @@ function findPairsViaPrefixIndex(items, threshold, ruleName, gitHistory) {
 }
 
 export function detectAstClones({
-    store = null, astRootsByFile = null, precomputedSubblocks = null, gitHistory = null,
+    store = null, read = null, astRootsByFile = null, precomputedSubblocks = null, gitHistory = null,
     fileFilter = null, fnThreshold = DEFAULT_FN_THRESHOLD, subblockThreshold = DEFAULT_SUBBLOCK_THRESHOLD,
 } = {}) {
     const fnItems = [];
@@ -306,7 +334,7 @@ export function detectAstClones({
         }
     }
     return [
-        ...findPairsViaPrefixIndex(fnItems, fnThreshold, "ast_clone", gitHistory),
-        ...findPairsViaPrefixIndex(subblockItems, subblockThreshold, "subblock_clone", gitHistory),
+        ...findPairsViaPrefixIndex(fnItems, fnThreshold, "ast_clone", gitHistory, read),
+        ...findPairsViaPrefixIndex(subblockItems, subblockThreshold, "subblock_clone", gitHistory, read),
     ];
 }

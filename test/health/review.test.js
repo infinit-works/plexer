@@ -8,7 +8,7 @@ import { performance } from "node:perf_hooks";
 import { buildGraph } from "../../src/index.js";
 import { loadGraphCached } from "../../src/context/graph-store.js";
 import { contextDirFor } from "../../src/context/node-file.js";
-import { getHealthFindings, openSqliteStore } from "../../src/storage/sqlite-store.js";
+import { closeSqliteStores, getHealthFindings, openSqliteStore } from "../../src/storage/sqlite-store.js";
 import { checkFileAstSlop, parseAstSync } from "../../src/health/ast-slop.js";
 import { warmGrammars } from "../../src/graph/grammars.js";
 import { applyHealthFixes, listAvailableFixers } from "../../src/health/autofix.js";
@@ -1139,6 +1139,7 @@ test("AST clones: detects sub-block duplicates (>=10 statements) and git clone_d
         const now = Date.now();
         const findings = detectAstClones({
             astRootsByFile: roots,
+            read: (path) => ({ "src/a.js": srcA, "src/b.js": srcB })[path].split("\n"),
             gitHistory: {
                 files: {
                     "src/a.js": { commits: 5, lastAt: now },
@@ -1151,6 +1152,38 @@ test("AST clones: detects sub-block duplicates (>=10 statements) and git clone_d
     } finally {
         pA.root._tree?.delete?.();
         pB.root._tree?.delete?.();
+    }
+});
+
+test("functions that only have the same shape are not reported as copies", async () => {
+    const root = makeTempDir("shape");
+    const body = (name, [first, second, third], limit) => [
+        `export function ${name}(input) {`, "    const result = [];", "    for (const entry of input) {",
+        `        if (!entry.${first} || entry.${second} > ${limit}) continue;`, `        const value = ${third}(entry.${first});`,
+        `        if (value !== null) result.push(value + entry.${second});`, "    }", `    return result.length > ${limit + 1} ? result : null;`, "}", "",
+    ].join("\n");
+    const priceOf = body("collectPrices", ["price", "discount", "roundPrice"], 40);
+    try {
+        writeFiles(root, {
+            "package.json": '{ "name": "shapes" }',
+            "src/prices.js": priceOf,
+            "src/names.js": body("collectNames", ["label", "position", "trimLabel"], 7),
+            "src/copy.js": priceOf.replace("collectPrices", "gatherPrices").replaceAll("entry", "row").replaceAll("result", "found"),
+        });
+        await buildGraph(root, { graphOnly: true });
+        const { findings } = await runHealthScan(root, { save: false, noGit: true });
+        const copies = findings.filter(({ rule }) => rule === "ast_clone").map(({ file, meta }) => [file, meta.twinFile].sort());
+        assert.deepEqual(copies, [["src/copy.js", "src/prices.js"]]);
+
+        const guard = (path) => checkFileAstSlop("src/new.js", readFileSync(join(root, path), "utf8").replace(/collect\w+/, "somethingNew"), {
+            touchedLines: new Set([1, 2, 3, 4, 5, 6, 7, 8, 9]), db: openSqliteStore(contextDirFor(root), { create: false }), repoRoot: root, fastGuard: true,
+        }).filter(({ rule }) => rule === "helper_reinvention");
+        assert.match(guard("src/prices.js")[0]?.message ?? "", /copies the existing helper `(?:collect|gather)Prices`/);
+        writeFiles(root, { "other.js": body("collectOther", ["weight", "height", "measure"], 99) });
+        assert.deepEqual(guard("other.js"), []);
+    } finally {
+        closeSqliteStores();
+        rmSync(root, { recursive: true, force: true });
     }
 });
 

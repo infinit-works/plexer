@@ -2009,7 +2009,7 @@ describe("Invariant 8: Health Engine Invariants", () => {
                 );
                 if (sim >= threshold && sim > bruteBest) bruteBest = sim;
             }
-            const res = queryPrefixIndex(idx, q, threshold, (cand) => cand.id === items[i].id);
+            const res = queryPrefixIndex(idx, q, threshold, (cand) => cand.id !== items[i].id);
             if (bruteBest >= threshold) {
                 assert.ok(res !== null, `queryPrefixIndex missed true clone for item_${i} (bruteBest=${bruteBest})`);
                 assert.ok(Math.abs(res.similarity - bruteBest) < 1e-12, `Prefix index similarity ${res.similarity} != bruteBest ${bruteBest}`);

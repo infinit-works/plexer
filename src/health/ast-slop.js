@@ -11,6 +11,7 @@ import {
     extractJsTsImportSpecifiers, FN_TYPES, getExecutableStatements, getFnName,
     IDENT_REF_TYPES, nodeSlice, recordCommentRange, spanTouchesLines, TERMINATOR_TYPES, walkTreeCursor,
 } from "./ast-cursor.js";
+import { fileReader } from "../util/spans.js";
 import { findFastHelperReinvention } from "./clones.js";
 import { isStrictExtractedEdge } from "./graph-metrics.js";
 import { classifyZone, normPath } from "./store.js";
@@ -753,7 +754,7 @@ export function checkFileAstSlop(filePath, content, opts = {}) {
             if (!touchedSet && zone === "production") checkFileLevelAbstractions(normFile, root, lines, findings);
         }
         if (fastGuard && opts.db) {
-            findings.push(...findFastHelperReinvention(normFile, root, { store: opts.db, touchedLines: touchedSet, threshold: 0.90 }));
+            findings.push(...findFastHelperReinvention(normFile, root, { store: opts.db, read: opts.repoRoot ? fileReader(opts.repoRoot) : null, touchedLines: touchedSet, threshold: 0.90 }));
         }
         return findings;
     } finally {
