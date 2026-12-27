@@ -1,11 +1,4 @@
-/**
- * Additive SQLite Graph-Anchored Local Learnings (`src/storage/learnings.js`).
- *
- * Stores concise architectural invariants, decisions, and pitfalls anchored to
- * repo-relative files or symbols in `<outDir>/.cache/index.sqlite` without
- * altering core schema migrations. Surfaced ONLY when Turn-0 or `plexer pack`
- * touches matching files/symbols (0 B on unrelated prompts).
- */
+/** Short notes about a file or symbol, kept in the index. Plexer shows one only with the code it is about. */
 import { existsSync } from "node:fs";
 import { openSqliteStore, prepareStmt, sqliteStorePath, withSqliteTransaction } from "./sqlite-store.js";
 import { normalizeRelFile } from "../util/spans.js";

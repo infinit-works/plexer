@@ -214,7 +214,7 @@ function topoSortSteps(steps) {
 
     if (ordered.length !== steps.length) {
         const cycleIds = steps.filter((s) => (inDegree.get(s.id) ?? 0) > 0).map((s) => s.id);
-        throw new Error(`DAG cycle detected involving step(s): ${cycleIds.join(", ")}`);
+        throw new Error(`Steps wait for each other: ${cycleIds.join(", ")}`);
     }
 
     return ordered;

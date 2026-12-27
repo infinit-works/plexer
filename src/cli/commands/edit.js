@@ -6,7 +6,7 @@ import { resolve } from "node:path";
 import { contextDirFor } from "../../context/node-file.js";
 import { formatImpactTestResult } from "../../test-runner/impact-test.js";
 import { tryStatSync } from "../../util/fs.js";
-import { isSensitivePath } from "../../util/spans.js";
+import { isSensitivePath, plural } from "../../util/spans.js";
 import { invalidateSessionFilesAfterEdit, parseNonNegIntOption } from "./context.js";
 
 const MAX_CLI_INPUT_BYTES = 4 * 1024 * 1024;
@@ -124,11 +124,11 @@ async function executeBatchPatchAction(ctx, rootDir, commonOpts, opts, applyMult
                       .slice(0, 2)
                       .map((f) => f.diff)
                       .filter(Boolean),
-                  `… (${files.length - 2} more file diff(s) omitted; pass --json for full diffs)`,
+                  `… (${plural(files.length - 2, "more file diff")} omitted; pass --json for full diffs)`,
               ]
             : files.map((f) => f.diff).filter(Boolean);
     const okText = [
-        `${r.dryRun ? "[dry-run] " : ""}patched ${files.length} file(s) atomically`,
+        `${r.dryRun ? "[dry-run] " : ""}patched ${plural(files.length, "file")} atomically`,
         ...diffLines,
         ...(formattedTest ? ["", formattedTest] : []),
         ...(lspLine ? [lspLine] : []),
@@ -311,7 +311,7 @@ export async function executeMoveAction(ctx, srcArg, dstArg, opts) {
         });
         res.testResult = testResult;
     }
-    const artSuffix = res.updated_artifacts?.length ? `, ${res.updated_artifacts.length} artifact(s)` : "";
+    const artSuffix = res.updated_artifacts?.length ? `, ${plural(res.updated_artifacts.length, "artifact")}` : "";
     const importers = res.updated_importers ?? [];
     const shownImporters = importers.slice(0, 10).join(", ");
     const extraImporters = importers.length > 10 ? ` (+${importers.length - 10} more; --json for all)` : "";
@@ -319,7 +319,7 @@ export async function executeMoveAction(ctx, srcArg, dstArg, opts) {
     const warnLine = res.refreshWarning ? `\n⚠ graph refresh warning: ${res.refreshWarning}` : "";
     const formattedTest = testResult ? `\n\n${testResult.formatted ?? formatImpactTestResult(testResult)}` : "";
     const testsFailed = Boolean(testResult && !testResult.ok && !testResult.skipped);
-    const summaryText = `${res.dry_run ? "[dry-run] " : ""}moved ${res.from} -> ${res.to} (${res.files_moved} file(s), ${importers.length} file(s) rewritten${artSuffix})${impList}${warnLine}`;
+    const summaryText = `${res.dry_run ? "[dry-run] " : ""}moved ${res.from} -> ${res.to} (${plural(res.files_moved, "file")}, ${plural(importers.length, "file")} rewritten${artSuffix})${impList}${warnLine}`;
     if (testsFailed) {
         if (!opts.json) ctx.outLine(summaryText);
         emitEditResult(

@@ -671,7 +671,7 @@ export function formatSemanticDiff(res, { maxBytes = 6000 } = {}) {
             })
             .join(", ");
         const more = res.driftLinks.length > 5 ? ` (+${res.driftLinks.length - 5} more)` : "";
-        footerLines.push(`drift links: ${shown}${more}`);
+        footerLines.push(`linked files: ${shown}${more}`);
     }
 
     const footerBytes = footerLines.reduce((acc, l) => acc + 1 + Buffer.byteLength(l, "utf8"), 0);

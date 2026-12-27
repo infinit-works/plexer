@@ -8,6 +8,7 @@ import { contextDirFor } from "../../context/node-file.js";
 import { fuseLspReferencesForSymbol } from "../../lsp/fuse.js";
 import { isTestPath, toPosixPath } from "../../util/paths.js";
 import { parseChoiceOption, parseDepthOption, parseNonNegIntOption } from "./context.js";
+import { plural } from "../../util/spans.js";
 
 function formatSymbolPostEditImpactBlock(res) {
     const { symbols, callers, tests, driftLinks, totals = {} } = res;
@@ -428,7 +429,8 @@ async function executeWorkspaceDiffBlast(ctx, repos, missing, opts, diffBase, li
             JSON.stringify({ workspace: true, repos: repoImpacts, ...(missing.length ? { missing } : {}) }, null, 2),
         );
     }
-    if (repoImpacts.length === 0) return ctx.outLine(`No changed files across ${repos.length} workspace repo(s).`);
+    if (repoImpacts.length === 0)
+        return ctx.outLine(`No changed files across ${plural(repos.length, "workspace repo")}.`);
     ctx.outLine(
         repoImpacts
             .map(

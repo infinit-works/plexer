@@ -9,7 +9,7 @@ import { expandLineRemoval } from "../../health/autofix.js";
 import { resolvePatchTargetFile } from "../patch.js";
 import { tryLstatSync } from "../../util/fs.js";
 import { toPosixPath } from "../../util/paths.js";
-import { resolveSafeRepoFile } from "../../util/spans.js";
+import { resolveSafeRepoFile, plural } from "../../util/spans.js";
 import {
     JS_TS_EXT_RE,
     VALID_IDENT_RE,
@@ -505,7 +505,7 @@ function selectSplitDeclarations(decls, opts, srcRel) {
         }
         const missing = rawSymbols.filter((s) => !foundNames.has(s));
         if (missing.length > 0) {
-            return { error: `Symbol(s) not found in ${srcRel}: ${missing.join(", ")}.` };
+            return { error: `Not found in ${srcRel}: ${missing.join(", ")}.` };
         }
     } else if (opts.byCluster) {
         const cluster = pickClusterDeclarations(decls);
@@ -1065,7 +1065,7 @@ export async function runSplitFile(absRoot, realRoot, ctxDir, posArgs, opts) {
 
     const movedSymbols = [...split.movedNames];
     const callersUpdated = callerPlans.length;
-    const effect = isPy ? `re-exported in ${srcRel}` : `rewrote ${callersUpdated} importer(s)`;
+    const effect = isPy ? `re-exported in ${srcRel}` : `rewrote ${plural(callersUpdated, "importer")}`;
     const summary = `split-file ${srcRel} -> ${dstRel}: moved [${movedSymbols.join(", ")}], ${effect}`;
     const extra = { sourceFile: srcRel, destinationFile: dstRel, movedSymbols, callersUpdated };
     return finalizeRefactorPlan(absRoot, ctxDir, op, plannedRaw, warnings, summary, extra, opts);

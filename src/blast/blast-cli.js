@@ -9,6 +9,7 @@ import { fuseLspReferencesForSymbol } from "../lsp/fuse.js";
 import { blastRadiusIn, regroupBlastReport, warmBlastGrammars } from "./blast.js";
 import { changedFiles, git, refExists } from "./diff.js";
 import { markdownReport, mermaidDiagram, textReport } from "./render.js";
+import { plural } from "../util/spans.js";
 
 const MAX_BLAST_LSP_SEEDS = 4;
 
@@ -139,7 +140,7 @@ async function runWorkspaceBlastCommand(root, format, depth, opts) {
     }
     if (results.length === 0) {
         if (format === "mermaid") console.log("%% no dependents to draw");
-        else process.stdout.write(`workspace blast — no changed files across ${repos.length} repo(s)\n`);
+        else process.stdout.write(`workspace blast — no changed files across ${plural(repos.length, "repo")}\n`);
         return;
     }
     if (format === "mermaid") {

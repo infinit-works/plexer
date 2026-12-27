@@ -91,14 +91,17 @@ export function formatConflictWarning({ direct, cone }) {
         return items.length > 0 && `${label}: ${items.slice(0, 3).map(describe).join(", ")}${extra}`;
     };
     const sections = [
-        section("direct", direct, (d) => {
+        section("same file", direct, (d) => {
             const symbols = (d.overlapSymbols.length > 0 ? d.overlapSymbols : d.symbols).slice(0, 2);
             return `${d.sessionId} on ${d.relFile}${symbols.length > 0 ? ` (${symbols.join(",")})` : ""}`;
         }),
-        section("1-hop", cone, (c) => `${c.sessionId} on ${c.relFile} (${c.direction})`),
+        section("linked", cone, (c) => `${c.sessionId} on ${c.relFile} (${c.direction})`),
     ].filter(Boolean);
     if (sections.length === 0) return "";
-    return truncateUtf8Bytes(`[plexer swarm-radar] ${sections.join(" | ")}`, MAX_CONFLICT_WARNING_BYTES);
+    return truncateUtf8Bytes(
+        `[plexer] other sessions are editing here: ${sections.join(" | ")}`,
+        MAX_CONFLICT_WARNING_BYTES,
+    );
 }
 
 const cleanInline = (s, maxLen = 160) => {
@@ -294,7 +297,7 @@ class WorkingCapsuleStore {
 
         const shown = edits.filter((e) => includeTests || !isTestOrScratchPath(e.relFile));
         const lines = [formatAlerts(edits), formatEdits(shown.length > 0 ? shown : edits)];
-        const header = "[plexer capsule]";
+        const header = "[plexer] recent edits";
         const text = joinWithinBytes(header, lines.filter(Boolean), maxBytes);
         return text === header ? null : text;
     }

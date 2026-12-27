@@ -278,6 +278,10 @@ export interface EdgeWalkHit {
     depth: number;
     via?: GraphNode | string;
     line?: number;
+    /** Lines of the use, when there are several. */
+    sites?: number[];
+    /** "extracted" for a proven link, "inferred" for a guess. */
+    confidence?: string;
 }
 
 /** Options for caller/callee graph traversal. */

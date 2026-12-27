@@ -145,7 +145,7 @@ test("Wave 6 CLI integration: explore, DAG batch, refactor dry-run, diag, and po
         );
         assert.match(guard.advisory || "", /\[plexer lsp\]/);
         assert.match(guard.advisory || "", /TS2322/);
-        assert.match(guard.advisory || "", /\[plexer swarm-radar\]/);
+        assert.match(guard.advisory || "", /\[plexer\] other sessions are editing here/);
         assert.match(guard.advisory || "", /agent-A/);
     } finally {
         rmSync(root, { recursive: true, force: true });

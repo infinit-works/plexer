@@ -9,7 +9,7 @@ import { fuseLspReferencesForSymbol } from "../lsp/fuse.js";
 import { isFileLikeNode, NON_CODE_FILE_NODE_KINDS, tryLstatSync, tryRealpath, writeFileAtomic } from "../util/fs.js";
 import { qualifiedName } from "../util/graph-types.js";
 import { contextDirFor } from "../util/paths.js";
-import { escapeRegExp, isOutsideRelativePath, resolveSafeRepoFile, spanRange } from "../util/spans.js";
+import { escapeRegExp, isOutsideRelativePath, resolveSafeRepoFile, spanRange, plural } from "../util/spans.js";
 import {
     checkCasUnchanged,
     collectBarrelReexportChain,
@@ -681,7 +681,7 @@ async function planSingleFileRename(absRoot, realRoot, rel, oldSym, newSym, rena
         return {
             aborted: {
                 ok: false,
-                error: `AST syntax guard aborted rename in ${rel} (introduced ${guard.delta} error(s) near L${guard.firstErrorLine ?? "?"}). Zero files were written.`,
+                error: `AST syntax guard aborted rename in ${rel} (introduced ${plural(guard.delta, "error")} near L${guard.firstErrorLine ?? "?"}). Zero files were written.`,
                 file: rel,
                 syntaxGuard: guard,
             },
@@ -743,7 +743,7 @@ async function commitPlannedRenames(planned, absRoot, ctxDir, opts) {
             ok: false,
             rolledBack,
             ...(rollbackErrors.length ? { rollbackErrors } : {}),
-            error: `Rename failed during write (${err.message}); rolled back ${restored}/${written.length} file(s)${rollbackErrors.length ? `; rollback failures: ${rollbackErrors.join(", ")}` : ""}.`,
+            error: `Rename failed during write (${err.message}); rolled back ${restored}/${plural(written.length, "file")}${rollbackErrors.length ? `; rollback failures: ${rollbackErrors.join(", ")}` : ""}.`,
         };
     }
     if (!opts.noRefresh && existsSync(ctxDir)) {
@@ -806,8 +806,9 @@ const countSites = (planned) => planned.reduce((sum, p) => sum + p.count, 0);
 
 function formatRenameSummary(oldSym, newSym, planned) {
     const listed = planned.slice(0, 12).map((p) => `  ${p.rel} (${p.count})`);
-    if (planned.length > 12) listed.push(`  … (+${planned.length - 12} more file(s); pass --json for full list)`);
-    return `renamed ${oldSym} -> ${newSym} across ${planned.length} file(s) (${countSites(planned)} site(s)):\n${listed.join("\n")}`;
+    if (planned.length > 12)
+        listed.push(`  … (+${plural(planned.length - 12, "more file")}; pass --json for full list)`);
+    return `renamed ${oldSym} -> ${newSym} across ${plural(planned.length, "file")} (${plural(countSites(planned), "site")}):\n${listed.join("\n")}`;
 }
 
 export async function applyPlexerRename(rootDir, oldName, newName, opts = {}) {
@@ -819,7 +820,7 @@ export async function applyPlexerRename(rootDir, oldName, newName, opts = {}) {
     const { oldSym } = targetSpec;
     const newSym = String(newName || "").trim();
     if (!IDENT_VALID_RE.test(oldSym) || !IDENT_VALID_RE.test(newSym)) {
-        return { ok: false, error: `Invalid identifier(s): "${targetSpec.raw}" -> "${newSym}".` };
+        return { ok: false, error: `Not a valid name: "${targetSpec.raw}" -> "${newSym}".` };
     }
     if (oldSym === newSym) return { ok: false, error: `Old and new symbol names are identical ("${oldSym}").` };
     if (!graph?.nodes?.length) return { ok: false, error: "No plexer graph found. Run `plexer build` first." };
@@ -835,7 +836,7 @@ export async function applyPlexerRename(rootDir, oldName, newName, opts = {}) {
     if (prefixes.length > 0 && outOfScope.length > 0) {
         const list = outOfScope.slice(0, 5).join(", ");
         warnings.push(
-            `Skipped ${outOfScope.length} caller file(s) outside --in scope: ${list}${outOfScope.length > 5 ? ", ..." : ""}.`,
+            `Skipped ${plural(outOfScope.length, "caller file")} outside --in scope: ${list}${outOfScope.length > 5 ? ", ..." : ""}.`,
         );
     }
 

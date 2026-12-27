@@ -271,7 +271,7 @@ describe("Pillar 1 — Turn-Count Assassins", () => {
                 assert.match(formatted, /sig: \(amount\) -> \(amount, rate = 0\.1\)/);
                 assert.match(formatted, /export: private -> exported/);
                 assert.match(formatted, /uncovered prod files \(0 coupled tests\): src\/orphan\.js/);
-                assert.match(formatted, /drift links:.*README\.md/);
+                assert.match(formatted, /linked files:.*README\.md/);
                 assert.ok(Buffer.byteLength(formatted, "utf8") <= 6000);
 
                 // Must be dramatically smaller than raw unified git diff

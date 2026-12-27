@@ -259,7 +259,7 @@ function renderRepoMapBody(map, header, maxDirsPerGroup) {
         lines.push(`most used: ${map.hotspots.map((h) => `${h.name} ${h.path}:${h.span} ${h.inDegree}←`).join(", ")}`);
     if (map.churnHotspots?.length) {
         lines.push(
-            `churn hotspots: ${map.churnHotspots.map((c) => `${c.path} (${c.commits ?? c.churnCommits ?? 0} commits, score ${c.score ?? c.churnScore ?? 0}, ${c.inDegree ?? 0}←)`).join("  ")}`,
+            `often changed: ${map.churnHotspots.map((c) => `${c.path} (${plural(c.commits ?? c.churnCommits ?? 0, "commit")}, ${c.inDegree ?? 0}←)`).join(", ")}`,
         );
     }
     if (map.coupling?.length)

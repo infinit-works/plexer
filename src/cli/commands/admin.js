@@ -12,6 +12,7 @@ import { nearestPlexerRoot } from "../../graph/root.js";
 import { normalizePathPrefix } from "../../util/paths.js";
 import { loadSessionStoreHelpers, parseNonNegIntOption, resolveQueryRootDir } from "./context.js";
 import { isMutatingBatchSub } from "../batch.js";
+import { plural } from "../../util/spans.js";
 
 const VIZ_TABS = ["context", "code", "files", "symbols", "outline", "treemap"];
 const KNOWN_AGENT_LIST =
@@ -144,7 +145,7 @@ export async function executeBuildCommand(ctx, dir, opts) {
                 .map(([k, n]) => `${n} ${k}`)
                 .join(", ");
         ctx.outLine(
-            `✓ wiring: ${g.nodes} nodes (${fmt(g.byKind)}), ${g.edges} edges, ${g.cards} cards [${g.languages.join(", ")}]`,
+            `✓ wiring: ${g.nodes} nodes (${fmt(g.byKind)}), ${g.edges} edges${g.cards ? `, ${plural(g.cards, "card")}` : ""} [${g.languages.join(", ")}]`,
         );
         ctx.outLine(`  parsed: ${g.parsed} of ${g.files} files (${g.reused} replayed from cache)`);
         if (g.seededFrom) ctx.outLine(`  seeded: copied a starting graph from ${g.seededFrom} (git worktree)`);
@@ -764,7 +765,7 @@ async function resolveValidatedAgentIds(ctx, rawAgents) {
     const { allHostIds } = await import("../../hosts/registry.js");
     const { ids, unknown } = parseAndNormalizeAgentIds(rawAgents, allHostIds());
     if (unknown.length > 0) {
-        ctx.errLine(`✗ unknown agent(s): ${unknown.join(", ")} (known: ${KNOWN_AGENT_LIST})`);
+        ctx.errLine(`✗ unknown agent: ${unknown.join(", ")} (known: ${KNOWN_AGENT_LIST})`);
         ctx.exit(1);
         return null;
     }
@@ -855,7 +856,7 @@ export async function executeInitCommand(ctx, dir, opts) {
         if (opts.allAgents) ignored.push("--all-agents");
         if (ctx.explicitOpts.has("build") && opts.build === false) ignored.push("--no-build");
         if (ctx.explicitOpts.has("statusline") && opts.statusline === false) ignored.push("--no-statusline");
-        if (ignored.length > 0) ctx.errLine(`⚠ --global ignores repo-only flag(s): ${ignored.join(", ")}`);
+        if (ignored.length > 0) ctx.errLine(`⚠ --global ignores flags for a single repository: ${ignored.join(", ")}`);
         return runGlobalOnlyInit(ctx, home, opts, explicitMcp);
     }
     const [{ planInit, selectedWrites }, { globalSetupTargets, runGlobalSetup }] = await Promise.all([

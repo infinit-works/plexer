@@ -1606,7 +1606,7 @@ class Scorer:
 
                 // Same session after /compact gets full capsule (and works through symlink!)
                 const postCompactCap = store.formatCapsule(linkA, { forSessionId: "sess-main", postCompact: true });
-                assert.ok(postCompactCap && postCompactCap.startsWith("[plexer capsule]"));
+                assert.ok(postCompactCap && postCompactCap.startsWith("[plexer] recent edits"));
                 assert.match(postCompactCap, /src\/auth\.ts/);
                 assert.match(postCompactCap, /verifyToken/);
                 assert.match(postCompactCap, /contract\(src\/auth\.ts\)/);
@@ -1644,7 +1644,7 @@ class Scorer:
                 }
 
                 const cap = store.formatCapsule(r1, { forSessionId: "s2", maxBytes: 1200 });
-                assert.ok(cap && cap.startsWith("[plexer capsule]"));
+                assert.ok(cap && cap.startsWith("[plexer] recent edits"));
                 assert.ok(
                     Buffer.byteLength(cap, "utf8") <= 1200,
                     `capsule must be <= 1200 B, got ${Buffer.byteLength(cap, "utf8")}`,

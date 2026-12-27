@@ -12,6 +12,7 @@ import {
     parseNonNegIntOption,
     rememberShownSource,
 } from "./context.js";
+import { plural } from "../../util/spans.js";
 
 export async function executeExploreAction(ctx, queryArgs, opts) {
     const dir = ctx.queryRoot("."),
@@ -463,7 +464,7 @@ export async function executeStatusAction(ctx, dirArg, opts) {
             ? `worktree: ${worktree.worktreeName || "(linked)"} (parent: ${worktree.parentRoot})`
             : "worktree: main checkout",
         `context: ${contextDir}${indexed ? "" : " (not built)"}`,
-        `daemon: ${daemon.state}${daemon.version ? ` v${daemon.version}` : ""}${daemon.state === "running" ? ` (${daemon.sessions} active session(s))` : ""}`,
+        `daemon: ${daemon.state}${daemon.version ? ` v${daemon.version}` : ""}${daemon.state === "running" ? ` (${plural(daemon.sessions, "active session")})` : ""}`,
         `graph: v${counts.graphVersion} · ${counts.files} files (${counts.codeFiles} code, ${counts.artifactFiles} artifact) · ${counts.symbols} symbols · ${counts.edges} edges`,
     ];
     if (Array.isArray(friction)) {

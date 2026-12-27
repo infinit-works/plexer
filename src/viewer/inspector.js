@@ -901,7 +901,7 @@ function buildContextInspectorSections(cNode, id) {
                             `<div class="insp-code-line${l.sign === "+" ? " add" : l.sign === "-" ? " del" : ""}"><span class="insp-line-num">${escapeHtml(l.n ?? "")}</span><span class="insp-line-sign">${escapeHtml(l.sign ?? " ")}</span><span>${highlightCodeLine(l.text ?? "")}</span></div>`,
                     )
                     .join("");
-                return `<div class="insp-evidence-block"><div class="insp-evidence-header"><span class="insp-evidence-label">${escapeHtml(ev.label ?? "")}</span>${ev.note ? `<span class="insp-evidence-note">${escapeHtml(ev.note)}</span>` : ""}</div><pre class="insp-evidence-code">${linesHtml}</pre>${ev.more ? `<div class="insp-evidence-more">… +${escapeHtml(ev.more)} more line(s)</div>` : ""}</div>`;
+                return `<div class="insp-evidence-block"><div class="insp-evidence-header"><span class="insp-evidence-label">${escapeHtml(ev.label ?? "")}</span>${ev.note ? `<span class="insp-evidence-note">${escapeHtml(ev.note)}</span>` : ""}</div><pre class="insp-evidence-code">${linesHtml}</pre>${ev.more ? `<div class="insp-evidence-more">… +${escapeHtml(ev.more)} more lines</div>` : ""}</div>`;
             })
             .join("");
         sections.push(

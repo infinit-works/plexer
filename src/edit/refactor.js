@@ -15,6 +15,7 @@ import { runChangeSignature } from "./refactor/change-signature.js";
 import { runExtract } from "./refactor/extract.js";
 import { runPruneDead } from "./refactor/prune-dead.js";
 import { runSplitFile } from "./refactor/split-file.js";
+import { plural } from "../util/spans.js";
 
 // ============================================================================
 // Public Entrypoints
@@ -111,7 +112,7 @@ export function formatRefactorResult(res) {
             }
         }
         if (edits.length > 20) {
-            lines.push(`  ... (+${edits.length - 20} more file(s))`);
+            lines.push(`  ... (+${plural(edits.length - 20, "more file")})`);
         }
     }
     if (Array.isArray(res.warnings) && res.warnings.length > 0) {

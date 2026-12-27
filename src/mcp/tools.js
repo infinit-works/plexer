@@ -15,6 +15,7 @@ import {
     parseSpanSpec,
     recordShownSource,
     stampSeenMtime,
+    plural,
 } from "../util/spans.js";
 import { resolveAgyWorkspaceDirs } from "../hooks/agy/workspace-paths.js";
 import { loadGraphCached } from "../context/graph-store.js";
@@ -830,7 +831,9 @@ async function editPatch(root, args, dirOverride, seenSpans, dryRun) {
         dryRun,
     });
     if (r.ok && !r.dryRun) invalidateAfterEdit(root, seenSpans, [r.file]);
-    const lspSuffix = r.lspDiagnostics?.length ? `\n[plexer lsp] ${r.lspDiagnostics.length} new diagnostic(s)` : "";
+    const lspSuffix = r.lspDiagnostics?.length
+        ? `\n[plexer lsp] ${plural(r.lspDiagnostics.length, "new diagnostic")}`
+        : "";
     return {
         text: r.ok ? `${r.dryRun ? "[dry-run] " : ""}patched ${r.file} (${r.oldSpan})\n${r.diff}${lspSuffix}` : r.error,
         isError: !r.ok,
@@ -861,10 +864,10 @@ async function editMove(root, args, dirOverride, seenSpans, dryRun) {
     }
     if (res._rebuildPromise) await res._rebuildPromise;
     if (!res.dry_run) invalidateAfterEdit(root, seenSpans, [res.from, res.to, ...(res.updated_importers ?? [])]);
-    const artSuffix = res.updated_artifacts?.length ? `, ${res.updated_artifacts.length} artifact(s)` : "";
+    const artSuffix = res.updated_artifacts?.length ? `, ${plural(res.updated_artifacts.length, "artifact")}` : "";
     const impList = res.updated_importers?.length ? `\n  updated: ${res.updated_importers.join(", ")}` : "";
     return {
-        text: `${res.dry_run ? "[dry-run] " : ""}moved ${res.from} -> ${res.to} (${res.files_moved} file(s), ${res.updated_importers.length} file(s) rewritten${artSuffix})${impList}`,
+        text: `${res.dry_run ? "[dry-run] " : ""}moved ${res.from} -> ${res.to} (${plural(res.files_moved, "file")}, ${plural(res.updated_importers.length, "file")} rewritten${artSuffix})${impList}`,
         isError: false,
     };
 }

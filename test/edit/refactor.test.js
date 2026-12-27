@@ -151,7 +151,7 @@ describe("refactor: AST fold edits", () => {
                 writeFileSync(file, "export function ok( { return (((1; }\n", "utf8");
                 const agyState = { seenSpans: {}, emittedBlastFiles: [] };
                 recordEditBlastForAgy([repo], repo, file, agyState, {});
-                assert.match(agyState.pendingAdvisory || "", /syntax guard: src\/broken\.js:L\d+ \d+ parse error\(s\)/);
+                assert.match(agyState.pendingAdvisory || "", /syntax guard: src\/broken\.js:L\d+ \d+ parse errors?/);
 
                 // Respects kill-switch
                 const agyStateOff = { seenSpans: {}, emittedBlastFiles: [] };

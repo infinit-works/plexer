@@ -7,7 +7,7 @@ import { warmGrammars } from "../../graph/grammars.js";
 import { resolvePatchTargetFile } from "../patch.js";
 import { isFileLikeNode, NON_CODE_FILE_NODE_KINDS } from "../../util/fs.js";
 import { qualifiedName } from "../../util/graph-types.js";
-import { escapeRegExp, parseNodeSpan, resolveSafeRepoFile } from "../../util/spans.js";
+import { escapeRegExp, parseNodeSpan, resolveSafeRepoFile, plural } from "../../util/spans.js";
 import {
     CALL_RELATIONS,
     CODE_EXT_RE,
@@ -1139,7 +1139,7 @@ export async function runChangeSignature(absRoot, realRoot, ctxDir, posArgs, opt
         if (after !== before) plannedRaw.push({ file: rel, abs: safe.realFile, originalBytes, before, after });
     }
 
-    const summary = `change-signature ${label}(${origInner.trim()}) -> (${newParamInner}) across ${plannedRaw.length} file(s), ${callSitesUpdated} call site(s) updated`;
+    const summary = `change-signature ${label}(${origInner.trim()}) -> (${newParamInner}) across ${plural(plannedRaw.length, "file")}, ${plural(callSitesUpdated, "call site")} updated`;
     const extra = { symbol: label, callSitesUpdated, newSignature: `${defNode.name}(${newParamInner})` };
     return finalizeRefactorPlan(absRoot, ctxDir, op, plannedRaw, warnings, summary, extra, opts);
 }

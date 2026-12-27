@@ -4,6 +4,7 @@
 import { extname, isAbsolute, relative, resolve } from "node:path";
 import { checkSyntaxDeltaSync } from "../../graph/ast-guard.js";
 import { grammarNameOf, grammarOf, warmGrammars } from "../../graph/grammars.js";
+import { plural } from "../../util/spans.js";
 
 const MAX_GUARD_FILE_BYTES = 2 * 1024 * 1024;
 const MAX_ADVISORY_FINDINGS = 4;
@@ -197,7 +198,7 @@ export function runPostEditAstGuard(filePath, content, opts = {}) {
                         severity: "critical",
                         line: ln,
                         endLine: ln,
-                        message: `${afterCheck.afterErrors} parse error(s)${snip} — fix syntax before running tests`,
+                        message: `${plural(afterCheck.afterErrors, "parse error")}${snip} — fix syntax before running tests`,
                     });
                 }
             }

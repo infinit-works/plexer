@@ -120,8 +120,8 @@ export function writeSession(d, id, s) {
 }
 
 /**
- * Read hook JSON payload from stdin (or explicit `opts.rawInput`).
- * Falls back to `PLEXER_TEST_STDIN` only for legacy test harness callers until migrated.
+ * The JSON that a hook gets: `opts.rawInput`, or else stdin. Tests that start a hook in their own process set
+ * `PLEXER_TEST_STDIN`.
  */
 export function readStdin(opts = {}) {
     let raw = opts?.rawInput !== undefined ? opts.rawInput : process.env.PLEXER_TEST_STDIN;

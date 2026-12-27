@@ -21,7 +21,7 @@ const clipText = (s) => (s.length > 140 ? `${s.slice(0, 137)}…` : s);
 const toOptNum = (raw) => (raw !== undefined ? Number(raw) : undefined);
 
 function groupHeader(g) {
-    const edgeSuffix = g.inDegree > 0 ? ` · ${g.inDegree} in-edges` : "";
+    const edgeSuffix = g.inDegree > 0 ? ` · used by ${g.inDegree}` : "";
     return g.symbol
         ? `${g.symbol.name} · ${g.symbol.kind} · ${g.symbol.path}:${g.symbol.span}${edgeSuffix}`
         : `${g.path} (module level)${edgeSuffix}`;

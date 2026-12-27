@@ -18,6 +18,7 @@ import {
     isOutsideRelativePath,
     isSensitivePath,
     offsetToLine,
+    plural,
 } from "../../util/spans.js";
 
 export { computeLineStarts as computeLineOffsets, offsetToLine };
@@ -1499,7 +1500,7 @@ export async function runTestsAndMaybeRollback({ absRoot, ctxDir, targets, opts 
         rolledBack,
         rollbackErrors: restoreErrors,
         refreshWarning,
-        error: `Tests failed after ${label} (exit ${testResult.exitCode}); rolled back ${restoredCount}/${targets.length} file(s).${restoreErrors.length ? ` Restore errors: ${restoreErrors.join("; ")}` : ""}`,
+        error: `Tests failed after ${label} (exit ${testResult.exitCode}); rolled back ${restoredCount}/${plural(targets.length, "file")}.${restoreErrors.length ? ` Restore errors: ${restoreErrors.join("; ")}` : ""}`,
     };
 }
 
@@ -1565,7 +1566,7 @@ function writeStagedEdits(absRoot, staged, lspPool) {
             return {
                 failure: {
                     rollback: { rolledBack: !hasErrors, ...(hasErrors ? { rollbackErrors } : {}) },
-                    error: `Atomic write failed on ${s.file} (${err instanceof Error ? err.message : String(err)}); rolled back ${written.length - rollbackErrors.length}/${written.length} file(s).${hasErrors ? ` Restore errors: ${rollbackErrors.join("; ")}` : ""}`,
+                    error: `Atomic write failed on ${s.file} (${err instanceof Error ? err.message : String(err)}); rolled back ${written.length - rollbackErrors.length}/${plural(written.length, "file")}.${hasErrors ? ` Restore errors: ${rollbackErrors.join("; ")}` : ""}`,
                 },
             };
         }
@@ -1613,7 +1614,7 @@ export async function finalizeRefactorPlan(absRoot, ctxDir, op, rawEdits, warnin
                 ...guard,
                 plannedEdits: [],
                 warnings,
-                error: `syntax guard aborted ${op}: introduced syntax error(s) in ${detail}. Zero files were written.`,
+                error: `syntax guard aborted ${op}: the result would not parse in ${detail}. Zero files were written.`,
             };
         }
     }

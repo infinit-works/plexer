@@ -171,7 +171,7 @@ function appendMarkdownExtraSections(out, r) {
         ]);
         appendDetails(
             out,
-            `<strong>Health hotspots on touched/impacted files</strong> — ${plural(totalIssues, "open finding")} across ${plural(r.healthHotspots.length, "file")}`,
+            `<strong>Findings of plexer health in these files</strong> — ${plural(totalIssues, "finding")} in ${plural(r.healthHotspots.length, "file")}`,
             rows,
         );
     }

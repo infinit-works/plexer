@@ -25,9 +25,7 @@ export async function runWorkspaceBuild(root, opts) {
                 extensions: opts.extensions,
                 exportWiring: Boolean(opts.exportWiring),
             });
-            console.log(
-                `✓ ${childName}/: ${g.nodes} nodes, ${g.edges} edges, ${g.cards} cards [${g.languages.join(", ")}]`,
-            );
+            console.log(`✓ ${childName}/: ${g.nodes} nodes, ${g.edges} edges [${g.languages.join(", ")}]`);
             for (const e of g.errors) console.error(`✗ ${childName}/: ${e}`);
         },
         ({ children: list }) => console.error(`building ${list.length} workspace repos: ${list.join(", ")}`),

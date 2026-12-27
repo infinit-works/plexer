@@ -1196,8 +1196,8 @@ describe("capabilities: recheck, coupled inline and edit CLI", () => {
                 // Actual apply via --batch - (stdin) + compact summary.
                 const applied = await runPatch({ batch: "-" }, JSON.stringify(ops));
                 assert.equal(applied.exitCode, 0, applied.err);
-                assert.match(applied.out, /patched 5 file\(s\) atomically/);
-                assert.match(applied.out, /3 more file diff\(s\) omitted/);
+                assert.match(applied.out, /patched 5 files atomically/);
+                assert.match(applied.out, /3 more file diffs omitted/);
                 assert.equal(readFileSync(join(root, "src/f5.js"), "utf8"), 'export const v5 = oldFn(1, "tag");\n');
 
                 // Actual apply via @ops2.json file path.

@@ -934,7 +934,7 @@ function validateAndResolveMovePaths(rootDir, srcArg, dstArg) {
 
     // Use lstatSync FIRST so dangling symlink sources report symlink refusal clearly (RA-003).
     const srcLst = tryLstatSync(absSrc);
-    if (!srcLst) throw new Error(`Source path does not exist: ${srcArg}`);
+    if (!srcLst) throw new Error(`source path does not exist: ${srcArg}`);
     if (srcLst.isSymbolicLink()) throw new Error("moveFileOrDir refuses to move symlinks");
     const srcStat = statSync(absSrc);
 

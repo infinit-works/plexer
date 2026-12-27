@@ -152,7 +152,7 @@ function advisoryMetadata(text) {
             /^\[plexer lsp\] ([^\n]*?(?::\d+| \([\dEW/]+\):)) .*?(?:\n  [^\n]*)?$/gm,
             "[plexer lsp] $1 Check diagnostics.",
         )
-        .replace(/(syntax guard: .*? parse error\(s\)).*$/gm, "$1")
+        .replace(/(syntax guard: .*? parse error(?:\(s\)|s)?).*$/gm, "$1")
         .replace(/(ast guard \(.*?\): [\w-]+@L\d+).*$/gm, "$1");
 }
 

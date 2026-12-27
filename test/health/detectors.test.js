@@ -920,7 +920,7 @@ describe("detectors: cached detectors, oracle and radar", () => {
                 );
 
                 const warning = store.formatConflictWarning(conflicts);
-                assert.ok(warning.startsWith("[plexer swarm-radar] "));
+                assert.ok(warning.startsWith("[plexer] other sessions are editing here: "));
                 assert.ok(!warning.includes("\n"), "warning must be single-line");
                 assert.match(warning, /worker-a on src\/auth\.js/);
                 assert.match(warning, /worker-b on src\/routes\.js \(caller\)/);

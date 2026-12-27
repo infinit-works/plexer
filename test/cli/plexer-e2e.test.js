@@ -1780,8 +1780,8 @@ describe("Regressions: Cards, Build Config, Diff Parsing, Extensions, Programmat
                 "buildRepoMap computes churnHotspots when gitHistory provided",
             );
             assert.ok(
-                formatRepoMap(repoMapWithChurn).includes("churn hotspots:"),
-                "formatRepoMap renders churn hotspots line",
+                formatRepoMap(repoMapWithChurn).includes("often changed:"),
+                "formatRepoMap renders the files that change often",
             );
 
             const px = new Plexer();

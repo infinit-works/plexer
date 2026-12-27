@@ -18,6 +18,7 @@ import {
     offsetToLine,
     parseNodeSpan,
     resolveSafeRepoFile,
+    plural,
 } from "../util/spans.js";
 import {
     checkCasUnchanged,
@@ -270,7 +271,7 @@ function maybeRollbackForLspGuard({ lspDiagnostics, lspUnavailableError }, files
         .trim();
     return {
         ok: false,
-        error: `LSP guard rejected edit (${errors.length} new error(s): ${first.file || "file"}:L${first.line || 1} ${msg}); rolled back ${restored.size}/${files.length} file(s).${warn}`,
+        error: `LSP guard rejected edit (${plural(errors.length, "new error")}: ${first.file || "file"}:L${first.line || 1} ${msg}); rolled back ${restored.size}/${plural(files.length, "file")}.${warn}`,
         lspDiagnostics,
         rolledBack,
         ...rollbackErrors,
@@ -546,7 +547,7 @@ export async function applyPlexerPatch(rootDir, targetSpec, opts = {}) {
         if (!guard.ok) {
             return {
                 ok: false,
-                error: `AST syntax guard rejected patch on ${file.rel}: introduced ${guard.delta} syntax error(s) near L${guard.firstErrorLine ?? plan.start}${guard.firstErrorSnippet ? ` ("${guard.firstErrorSnippet}")` : ""}.`,
+                error: `AST syntax guard rejected patch on ${file.rel}: introduced ${plural(guard.delta, "syntax error")} near L${guard.firstErrorLine ?? plan.start}${guard.firstErrorSnippet ? ` ("${guard.firstErrorSnippet}")` : ""}.`,
                 syntaxGuard: guard,
             };
         }
@@ -899,7 +900,7 @@ async function verifyPatchSyntaxGuards(stagedFiles) {
                 firstErrorLine: guard.firstErrorLine,
                 firstErrorSnippet: guard.firstErrorSnippet ?? "",
                 syntaxGuard: guard,
-                error: `AST syntax guard rejected patch on ${f.rel}: introduced ${guard.delta} syntax error(s) near L${guard.firstErrorLine ?? 1}${guard.firstErrorSnippet ? ` ("${guard.firstErrorSnippet}")` : ""}.`,
+                error: `AST syntax guard rejected patch on ${f.rel}: introduced ${plural(guard.delta, "syntax error")} near L${guard.firstErrorLine ?? 1}${guard.firstErrorSnippet ? ` ("${guard.firstErrorSnippet}")` : ""}.`,
             });
         }
     }
@@ -908,7 +909,7 @@ async function verifyPatchSyntaxGuards(stagedFiles) {
         ok: false,
         rolledBack: false,
         syntaxFailures,
-        error: `AST syntax guard rejected multi-file patch (${syntaxFailures.length} file(s)): ${syntaxFailures.map((s) => `${s.file}:L${s.firstErrorLine ?? 1}`).join(", ")}.`,
+        error: `AST syntax guard rejected multi-file patch (${plural(syntaxFailures.length, "file")}): ${syntaxFailures.map((s) => `${s.file}:L${s.firstErrorLine ?? 1}`).join(", ")}.`,
     };
 }
 
@@ -929,7 +930,7 @@ function commitStagedFiles(stagedFiles, writeFn) {
                 rolledBack,
                 ...(restoreErrors.length ? { rollbackErrors: restoreErrors } : {}),
                 failedFile: f.rel,
-                error: `${casErr}${written.length ? `; rolled back ${Math.max(0, written.length - restoreErrors.length)}/${written.length} file(s).` : ""}${restoreErrors.length ? ` Restore errors: ${restoreErrors.join("; ")}` : ""}`,
+                error: `${casErr}${written.length ? `; rolled back ${Math.max(0, written.length - restoreErrors.length)}/${plural(written.length, "file")}.` : ""}${restoreErrors.length ? ` Restore errors: ${restoreErrors.join("; ")}` : ""}`,
             };
         }
         try {
@@ -944,7 +945,7 @@ function commitStagedFiles(stagedFiles, writeFn) {
                 rolledBack,
                 ...(restoreErrors.length ? { rollbackErrors: restoreErrors } : {}),
                 failedFile: f.rel,
-                error: `Write failed on ${f.rel} (${msg}); rolled back ${Math.max(0, written.length - restoreErrors.length)}/${written.length} file(s).${restoreErrors.length ? ` Restore errors: ${restoreErrors.join("; ")}` : ""}`,
+                error: `Write failed on ${f.rel} (${msg}); rolled back ${Math.max(0, written.length - restoreErrors.length)}/${plural(written.length, "file")}.${restoreErrors.length ? ` Restore errors: ${restoreErrors.join("; ")}` : ""}`,
             };
         }
     }

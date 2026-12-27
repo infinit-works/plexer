@@ -6,7 +6,8 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { buildGraph } from "../../src/graph/build.js";
 import { runCli } from "../../src/cli/cli-main.js";
-import { handleAgyPostTool } from "../../src/hooks/engine/post-tool.js";
+import { warmGrammars } from "../../src/graph/grammars.js";
+import { handleAgyPostTool, recordEditBlastForAgy } from "../../src/hooks/engine/post-tool.js";
 import { agySessionPath, readAgySession, writeAgySession } from "../../src/hooks/session.js";
 import { readSessionState } from "../../src/util/spans.js";
 import { evaluateSearchAndGatePreTool } from "../../src/hooks/agy/shell-rewrite.js";
@@ -64,6 +65,24 @@ test("direct and artifact plans persist only resolved references, never plan or 
         assert.ok(!disk().includes(secret));
         assert.match(readAgySession(sid).pendingPlanText, /tax\.js:computeTax/);
         assert.equal(JSON.parse(disk()).pendingPlanText, undefined);
+    }
+});
+
+test("a syntax note reaches the session file without the source line it quotes", async (t) => {
+    const { dir, sid, disk } = fixture(t);
+    const file = join(dir, "tax.js");
+    writeFileSync(file, "export const rate = 2;\n");
+    await buildGraph(dir);
+    await warmGrammars([file]);
+    for (const code of [`const a = ((${secret};\n`, `const a = ((${secret};\nfunction ( {\nclass ( {\n`]) {
+        writeFileSync(file, code);
+        const state = readAgySession(sid);
+        state.pendingAdvisory = null;
+        recordEditBlastForAgy([dir], dir, file, state, {});
+        assert.match(state.pendingAdvisory, new RegExp(secret), state.pendingAdvisory);
+        writeAgySession(sid, state);
+        assert.ok(!disk().includes(secret), disk());
+        assert.match(readAgySession(sid).pendingAdvisory, /syntax guard: tax\.js:L\d+/);
     }
 });
 
