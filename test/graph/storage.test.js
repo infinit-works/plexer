@@ -44,7 +44,7 @@ import {
     writeGraphToSqlite,
 } from "../../src/storage/sqlite-store.js";
 import { acquireLockIn, releaseLockIn, sessionPath, writeSession } from "../../src/util/state.js";
-import { analyzeGitHistoryUnified, queryCochangePartners, syncGitHistoryIndex } from "../../src/storage/git-history.js";
+import { analyzeGitHistory, queryCochangePartners, syncGitHistoryIndex } from "../../src/storage/git-history.js";
 import { extractFile } from "../../src/graph/extract.js";
 import { extractGeneric } from "../../src/graph/generic.js";
 import { warmGrammars } from "../../src/graph/grammars.js";
@@ -74,7 +74,7 @@ import * as contractFacts from "../../src/graph/contract-facts.js";
 import { grepGraph } from "../../src/search/grep.js";
 import { prepareWorktreeDeltaIndex } from "../../src/storage/worktree.js";
 import * as worktreeMod from "../../src/storage/worktree.js";
-import { analyzeGitHistory, untouchedCoChanges } from "../../src/util/git-history.js";
+import { untouchedCoChanges } from "../../src/util/git-history.js";
 import { recordShownSource } from "../../src/util/spans.js";
 import { dirLabel, moduleIndex, parentDir, shortLabel } from "../../src/blast/modules.js";
 import { linkTestsForGraph } from "../../src/context/test-links.js";
@@ -349,7 +349,7 @@ describe("graph storage: locks, sessions, git history, schema and lock handoff",
             writeFileSync(join(gitRepo, "b.js"), "export const b = 2;\n");
             execFileSync("git", ["add", "."], { cwd: gitRepo });
             execFileSync("git", ["-c", "commit.gpgsign=false", "commit", "-qm", "second"], { cwd: gitRepo });
-            const hist = analyzeGitHistoryUnified(gitRepo, join(gitRepo, "plexer"));
+            const hist = analyzeGitHistory(gitRepo, join(gitRepo, "plexer"));
             assert.equal(hist.commitsScanned, 2);
             assert.match(hist.head, /^[0-9a-f]{40}$/);
             assert.equal(hist.files["a.js"]?.commits, 1);

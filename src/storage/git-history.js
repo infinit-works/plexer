@@ -1,9 +1,6 @@
 /**
- * Git commits and temporal co-change in SQLite (`src/storage/git-history.js`).
- *
- * Single source of truth for file churn decay (120-day half-life) and co-change coupling.
- * Uses additive SQLite tables (`git_history_meta`, `git_commit_docs`, `git_cochange_edges`)
- * inside Plexer's existing SQLite store.
+ * Git commits in the index: what each one says, how often a file changes, and which files change together.
+ * An old change counts less: half after 120 days.
  */
 import { resolve } from "node:path";
 import {
@@ -370,7 +367,7 @@ export function queryCochangePartners(
  * Falls back gracefully to a single safe `git log` scan when SQLite is absent, `noCache` is set,
  * or a caller requests a custom `--since` / larger commit window.
  */
-export function analyzeGitHistoryUnified(root, contextDir = null, opts = {}) {
+export function analyzeGitHistory(root, contextDir = null, opts = {}) {
     const absRoot = resolve(root);
     const maxCommits = opts.maxCommits ?? 200;
     const since = opts.since ?? "365.days";
@@ -413,5 +410,3 @@ export function analyzeGitHistoryUnified(root, contextDir = null, opts = {}) {
     }
     return buildHistorySummaryFromCommits(commits, head, opts);
 }
-
-export { analyzeGitHistoryUnified as analyzeGitHistory };

@@ -1,6 +1,6 @@
 /** Reads the git log: how often files change, and which change together. */
 import { dirname, resolve } from "node:path";
-import { git, readCheckoutHeadSha, resolveGitDirs } from "./git.js";
+import { git, resolveGitDirs } from "./git.js";
 
 /** @internal */
 export const MAX_COMMITS_INDEXED = 500;
@@ -73,7 +73,7 @@ function parseGitLogOutput(raw) {
     return commits;
 }
 
-function scanGitHistoryCommits(root, limit, since = null) {
+export function scanGitHistoryCommits(root, limit, since = null) {
     const sinceArg = validateSinceArg(since);
     const args = [
         "log",
@@ -92,8 +92,6 @@ function scanGitHistoryCommits(root, limit, since = null) {
     if (rawLog === null) return null;
     return parseGitLogOutput(rawLog);
 }
-
-export { scanGitHistoryCommits };
 
 export function buildRelevantStaticFilePairs(graph, changedSet, partnerSet) {
     const staticPairs = new Set();
@@ -184,28 +182,7 @@ export function buildHistorySummaryFromCommits(commits, head, opts = {}) {
 }
 
 /**
- * Pure git-log-backed history summary (no SQLite dependency). Production callers
- * should prefer `analyzeGitHistoryUnified` / `analyzeGitHistory` in `src/storage/git-history.js`.
- */
-export function analyzeGitHistory(root, _contextDir = null, opts = {}) {
-    const absRoot = resolve(root);
-    const maxCommits = opts.maxCommits ?? 200;
-    const since = opts.since ?? "365.days";
-    validateSinceArg(since);
-    const gitInfo = resolveGitRoot(absRoot);
-    const head = gitInfo ? readCheckoutHeadSha(gitInfo.gitRoot) : null;
-    if (!gitInfo || !head) {
-        return { version: 2, head: null, commitsScanned: 0, files: {}, coChanges: {} };
-    }
-    const commits = scanGitHistoryCommits(absRoot, maxCommits, since);
-    if (!commits || commits.length === 0) {
-        return { version: 2, head: null, commitsScanned: 0, files: {}, coChanges: {} };
-    }
-    return buildHistorySummaryFromCommits(commits, head, opts);
-}
-
-/**
- * Computes untouched co-change partners in canonical `BlastCoChange` schema.
+ * Files that usually change together with the changed ones, but did not this time.
  */
 export function untouchedCoChanges(history, changedPaths, graph = null) {
     if (!history?.coChanges) return [];

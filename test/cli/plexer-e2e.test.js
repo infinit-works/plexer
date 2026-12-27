@@ -1645,7 +1645,8 @@ describe("Regressions: Cards, Build Config, Diff Parsing, Extensions, Programmat
     it("guards grep against ReDoS, hints on git-ignored matches, and integrates temporal coupling, churn, companion tests, and layer rules", async () => {
         const { compileSafeUserRegex } = await import("../../src/search/user-regexp.js");
         const { zeroHitNote } = await import("../../src/search/grep-cli.js");
-        const { analyzeGitHistory, untouchedCoChanges } = await import("../../src/util/git-history.js");
+        const { analyzeGitHistory } = await import("../../src/storage/git-history.js");
+        const { untouchedCoChanges } = await import("../../src/util/git-history.js");
         const { linkTestsForGraph } = await import("../../src/context/test-links.js");
         const { blastRadiusIn } = await import("../../src/blast/blast.js");
         const { textReport, markdownReport } = await import("../../src/blast/render.js");
