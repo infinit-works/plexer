@@ -134,6 +134,46 @@ export function createHeadTailCapture(maxBytes = DEFAULT_MAX_CAPTURE_BYTES) {
     };
 }
 
+/** Passes a stream's text on to `onText`, or keeps its head and tail when there is no callback. */
+function createOutputSink(onText, maxCaptureBytes) {
+    const capture = onText ? null : createHeadTailCapture(maxCaptureBytes);
+    const decoder = onText ? new StringDecoder("utf8") : null;
+    let bytes = 0;
+    const emit = (text) => {
+        if (text) onText(text);
+    };
+    return {
+        write(buf) {
+            bytes += buf.length;
+            if (capture) capture.append(buf);
+            else emit(decoder.write(buf));
+        },
+        flush() {
+            if (decoder) emit(decoder.end());
+        },
+        text: () => capture?.toString() ?? "",
+        get bytes() {
+            return bytes;
+        },
+        get truncated() {
+            return Boolean(capture?.truncated);
+        },
+    };
+}
+
+/** Takes the child down with this process. Returns the function that stops doing so. */
+function killWithParent(killTree) {
+    const handlers = {
+        exit: () => killTree("SIGKILL"),
+        SIGINT: () => killTree("SIGINT"),
+        SIGTERM: () => killTree("SIGTERM"),
+    };
+    for (const [event, handler] of Object.entries(handlers)) process.on(event, handler);
+    return () => {
+        for (const [event, handler] of Object.entries(handlers)) process.off(event, handler);
+    };
+}
+
 export function spawnCaptured({
     shString = null,
     cmdArgv = [],
@@ -149,209 +189,93 @@ export function spawnCaptured({
 } = {}) {
     return new Promise((resolve) => {
         const startedAt = Date.now();
-        const isWin = process.platform === "win32";
-        const hasTimeout = Number.isFinite(Number(timeoutMs)) && Number(timeoutMs) > 0;
-        const useProcessGroup = !isWin && (Boolean(killOrphanGroup) || hasTimeout);
-        const spawnOpts = {
-            cwd,
-            env,
-            stdio: ["ignore", "pipe", "pipe"],
-            windowsHide: true,
-            ...(useProcessGroup ? { detached: true } : {}),
-        };
-        const launch = buildSpawnCommandArgs({ shString, cmdArgv });
-        let child;
-        try {
-            child = spawn(launch.cmd, launch.args, spawnOpts);
-        } catch (err) {
-            resolve({
-                exitCode: 127,
-                signal: null,
-                stdout: "",
-                stderr: err instanceof Error ? err.message : String(err),
-                stdoutBytes: 0,
-                stderrBytes: 0,
-                truncated: false,
-                timedOut: false,
-                orphanPipesClosed: false,
-                durationMs: Date.now() - startedAt,
-            });
-            return;
-        }
-
-        const outBuf = onStdout ? null : createHeadTailCapture(maxCaptureBytes);
-        const errBuf = onStderr ? null : createHeadTailCapture(maxCaptureBytes);
-        const outDec = onStdout ? new StringDecoder("utf8") : null;
-        const errDec = onStderr ? new StringDecoder("utf8") : null;
-        let stdoutBytes = 0;
-        let stderrBytes = 0;
-        let exited = false;
-        let timedOut = false;
-        let exitCode = 0;
-        let exitSignal = null;
+        const limitMs = Number(timeoutMs);
+        const hasTimeout = Number.isFinite(limitMs) && limitMs > 0;
+        const detached = process.platform !== "win32" && (Boolean(killOrphanGroup) || hasTimeout);
+        const out = createOutputSink(onStdout, maxCaptureBytes);
+        const err = createOutputSink(onStderr, maxCaptureBytes);
+        const timers = [];
         let settled = false;
-        let orphanTimer = null;
-        let timeoutTimer = null;
-        let killTimer = null;
-        let orphanPipesClosed = false;
+        let timedOut = false;
+        let child;
+        let releaseParent = () => {};
 
-        const killTree = (sig) => killChildProcessTree(child, sig, { detached: useProcessGroup });
-        const onParentExit = () => killTree("SIGKILL");
-        const onSigInt = () => killTree("SIGINT");
-        const onSigTerm = () => killTree("SIGTERM");
-        process.once("exit", onParentExit);
-        process.on("SIGINT", onSigInt);
-        process.on("SIGTERM", onSigTerm);
-
-        const clearTimers = () => {
-            if (orphanTimer) {
-                clearTimeout(orphanTimer);
-                orphanTimer = null;
-            }
-            if (timeoutTimer) {
-                clearTimeout(timeoutTimer);
-                timeoutTimer = null;
-            }
-            if (killTimer) {
-                clearTimeout(killTimer);
-                killTimer = null;
-            }
-        };
-        const flushDecoders = () => {
-            if (outDec) {
-                const tail = outDec.end();
-                if (tail) onStdout(tail);
-            }
-            if (errDec) {
-                const tail = errDec.end();
-                if (tail) onStderr(tail);
-            }
-        };
-        const finish = (result) => {
+        const finish = (exitCode, signal, { stdout, stderr, orphanPipesClosed = false } = {}) => {
             if (settled) return;
             settled = true;
-            clearTimers();
-            process.off("exit", onParentExit);
-            process.off("SIGINT", onSigInt);
-            process.off("SIGTERM", onSigTerm);
-            flushDecoders();
+            timers.forEach(clearTimeout);
+            releaseParent();
+            out.flush();
+            err.flush();
             resolve({
-                ...result,
-                stdoutBytes,
-                stderrBytes,
-                truncated: Boolean(outBuf?.truncated || errBuf?.truncated),
+                exitCode,
+                signal,
+                stdout: stdout ?? out.text(),
+                stderr: stderr ?? err.text(),
+                orphanPipesClosed,
+                stdoutBytes: out.bytes,
+                stderrBytes: err.bytes,
+                truncated: out.truncated || err.truncated,
                 timedOut,
                 durationMs: Date.now() - startedAt,
             });
         };
+        const fail = (error) => finish(127, null, { stdout: "", stderr: error.message });
+        const startTimer = (ms, fn) => timers.push(setTimeout(fn, ms).unref());
+        const killTree = (sig) => killChildProcessTree(child, sig, { detached });
+        // After a failed spawn the child may have no pipes at all.
+        const closePipes = () => {
+            child.stdout?.destroy();
+            child.stderr?.destroy();
+        };
+        const exitCodeOf = (code, signal) => (timedOut ? 124 : (code ?? (signal ? 128 : 1)));
 
-        child.stdout?.on("data", (d) => {
-            const buf = Buffer.isBuffer(d) ? d : Buffer.from(d);
-            stdoutBytes += buf.length;
-            if (onStdout) {
-                const text = outDec.write(buf);
-                if (text) onStdout(text);
-            } else outBuf.append(buf);
-        });
-        child.stderr?.on("data", (d) => {
-            const buf = Buffer.isBuffer(d) ? d : Buffer.from(d);
-            stderrBytes += buf.length;
-            if (onStderr) {
-                const text = errDec.write(buf);
-                if (text) onStderr(text);
-            } else errBuf.append(buf);
-        });
+        const launch = buildSpawnCommandArgs({ shString, cmdArgv });
+        try {
+            child = spawn(launch.cmd, launch.args, {
+                cwd,
+                env,
+                stdio: ["ignore", "pipe", "pipe"],
+                windowsHide: true,
+                detached,
+            });
+        } catch (error) {
+            fail(error);
+            return;
+        }
+        releaseParent = killWithParent(killTree);
+
+        child.stdout?.on("data", out.write);
+        child.stderr?.on("data", err.write);
         child.stdout?.on("error", () => {});
         child.stderr?.on("error", () => {});
-
-        child.on("error", (err) =>
-            finish({
-                exitCode: 127,
-                signal: null,
-                stdout: "",
-                stderr: err.message,
-                orphanPipesClosed: false,
-            }),
-        );
-
+        child.on("error", fail);
         child.on("exit", (code, signal) => {
-            exited = true;
-            exitCode = timedOut ? 124 : typeof code === "number" ? code : signal ? 128 : 1;
-            exitSignal = signal ?? null;
             if (settled) return;
+            const exitCode = exitCodeOf(code, signal);
             const graceMs =
                 Number.isFinite(orphanPipeGraceMs) && orphanPipeGraceMs >= 0
                     ? orphanPipeGraceMs
                     : DEFAULT_ORPHAN_PIPE_GRACE_MS;
-            orphanTimer = setTimeout(() => {
-                orphanTimer = null;
-                if (settled) return;
-                orphanPipesClosed = true;
-                if (useProcessGroup) killTree("SIGTERM");
-                try {
-                    child.stdout?.destroy();
-                } catch {
-                    /* ignore */
-                }
-                try {
-                    child.stderr?.destroy();
-                } catch {
-                    /* ignore */
-                }
-                finish({
-                    exitCode,
-                    signal: exitSignal,
-                    stdout: outBuf ? outBuf.toString() : "",
-                    stderr: errBuf ? errBuf.toString() : "",
-                    orphanPipesClosed: true,
-                });
-            }, graceMs);
-            if (typeof orphanTimer.unref === "function") orphanTimer.unref();
-        });
-
-        child.on("close", (code, signal) => {
-            const finalCode = timedOut ? 124 : exited ? exitCode : typeof code === "number" ? code : signal ? 128 : 1;
-            const finalSignal = exited ? exitSignal : (signal ?? null);
-            finish({
-                exitCode: finalCode,
-                signal: finalSignal,
-                stdout: outBuf ? outBuf.toString() : "",
-                stderr: errBuf ? errBuf.toString() : "",
-                orphanPipesClosed,
+            startTimer(graceMs, () => {
+                if (detached) killTree("SIGTERM");
+                closePipes();
+                finish(exitCode, signal, { orphanPipesClosed: true });
             });
         });
+        child.on("close", (code, signal) => finish(exitCodeOf(code, signal), signal));
 
-        if (hasTimeout) {
-            const limitMs = Math.max(100, Number(timeoutMs));
-            timeoutTimer = setTimeout(() => {
-                if (settled) return;
-                timedOut = true;
-                killTree("SIGTERM");
-                const escMs = Math.max(50, Number(killEscalationMs) || DEFAULT_KILL_ESCALATION_MS);
-                killTimer = setTimeout(() => {
-                    if (settled) return;
-                    killTree("SIGKILL");
-                    try {
-                        child.stdout?.destroy();
-                    } catch {
-                        /* ignore */
-                    }
-                    try {
-                        child.stderr?.destroy();
-                    } catch {
-                        /* ignore */
-                    }
-                    finish({
-                        exitCode: 124,
-                        signal: "SIGKILL",
-                        stdout: outBuf ? outBuf.toString() : "",
-                        stderr: errBuf ? errBuf.toString() : "",
-                        orphanPipesClosed: true,
-                    });
-                }, escMs);
-                if (typeof killTimer.unref === "function") killTimer.unref();
-            }, limitMs);
-            if (typeof timeoutTimer.unref === "function") timeoutTimer.unref();
-        }
+        if (!hasTimeout) return;
+        startTimer(Math.max(100, limitMs), () => {
+            timedOut = true;
+            killTree("SIGTERM");
+            // A failed kill can emit "error" and settle the call right here.
+            if (settled) return;
+            startTimer(Math.max(50, Number(killEscalationMs) || DEFAULT_KILL_ESCALATION_MS), () => {
+                killTree("SIGKILL");
+                closePipes();
+                finish(124, "SIGKILL", { orphanPipesClosed: true });
+            });
+        });
     });
 }
