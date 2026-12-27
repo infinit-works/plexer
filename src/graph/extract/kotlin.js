@@ -1,7 +1,6 @@
 /**
  * Kotlin depth-tier extraction module.
  */
-import { headerEndBeforeAssignOrBrace } from "./core.js";
 import { isExported } from "./visibility.js";
 import * as H from "./lang-helpers.js";
 
@@ -24,7 +23,7 @@ function describeKotlin(node, ctx) {
         if (!name) return null;
         return t === "object_declaration"
             ? { name, kind: "class", headerEnd: H.headerEndBefore(node, "class_body"), hashNode: node }
-            : { name, kind: "type", headerEnd: headerEndBeforeAssignOrBrace(node), hashNode: node };
+            : { name, kind: "type", headerEnd: H.headerEndBeforeAssignOrBrace(node), hashNode: node };
     }
     if (t === "function_declaration") {
         const name = H.childText(node, "simple_identifier");

@@ -2,7 +2,7 @@ import { existsSync } from "node:fs";
 import { join, posix } from "node:path";
 import { GENERIC_MEMBER_NAMES, isCompoundIdentifierName } from "../util/id.js";
 import { compareUtf16 } from "../util/paths.js";
-import { reachable } from "./languages.js";
+import { reachable } from "../util/languages.js";
 import { resolveLuauEdges } from "./luau/resolve-edges.js";
 import { linkUses } from "./types/links.js";
 import {

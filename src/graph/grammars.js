@@ -1,7 +1,7 @@
 /** Loads the grammars and parses with them. */
 import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
-import { CONTAINER_LANGS, containerLangOf, genericLangOf, languageOf } from "./languages.js";
+import { CONTAINER_LANGS, containerLangOf, genericLangOf, languageOf } from "../util/languages.js";
 import { rewrite } from "./rewrites.js";
 import { parseBest, parserFor, parseSyntax } from "./syntax-tree.js";
 

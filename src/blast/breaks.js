@@ -3,7 +3,7 @@ import { readdirSync } from "node:fs";
 import { extname, join, posix } from "node:path";
 import { areGrammarsLoaded, warmGrammars } from "../graph/grammars.js";
 import { readKnownFiles } from "../graph/extract-cache.js";
-import { reachable } from "../graph/languages.js";
+import { reachable } from "../util/languages.js";
 import { openSqliteStore } from "../storage/sqlite-store.js";
 import { tryFsCall } from "../util/fs.js";
 import { contextDirFor, isTestPath } from "../util/paths.js";

@@ -8,7 +8,7 @@ import { buildGraph } from '../../src/graph/build.js';
 import { loadGraphCached } from '../../src/context/graph-store.js';
 import { extractFile } from '../../src/graph/extract.js';
 import { warmGrammars } from '../../src/graph/grammars.js';
-import { languageOf } from '../../src/graph/languages.js';
+import { languageOf } from '../../src/util/languages.js';
 import { formatBlastRadius } from '../../src/hooks/format.js';
 import { explore } from '../../src/graph/explore.js';
 import { resolveBudgetTier } from '../../src/hooks/prompt/budget.js';

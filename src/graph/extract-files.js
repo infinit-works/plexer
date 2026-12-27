@@ -9,7 +9,7 @@ import { hasAstCasDir, isAstCasEnabled, shareExtraction } from "./ast-cas.js";
 import { AGAIN, extractFromDisk } from "./extract-any.js";
 import { warmGrammars } from "./grammars.js";
 import { extractorStamp } from "./extractor-stamp.js";
-import { languageLabelOf } from "./languages.js";
+import { languageLabelOf } from "../util/languages.js";
 
 const WORKER = fileURLToPath(new URL("./extract-worker.js", import.meta.url));
 const MIN_FILES_FOR_WORKERS = 64;

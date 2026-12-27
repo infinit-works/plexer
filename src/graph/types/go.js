@@ -1,9 +1,12 @@
 /** How Go names, types and calls things. */
 import { posix } from "node:path";
-import { goImportSpecifier } from "../extract/go.js";
 import { descendants } from "../extract/lang-helpers.js";
 import { child, field, inner, named } from "./nodes.js";
 import { always } from "./outside.js";
+
+/** What an import statement imports. */
+export const goImportSpecifier = (node) =>
+    (node.childForFieldName("path") ?? node.namedChildren.at(-1))?.text.replace(/^["`]|["`]$/g, "") ?? null;
 
 const RUNTIME_TYPES = new Set(["composite_literal", "type_conversion_expression", "type_assertion_expression", "keyed_element", "generic_type"]);
 

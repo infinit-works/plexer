@@ -1,7 +1,6 @@
 /**
  * R depth-tier extraction module (plain functions, S3 generics/methods, S4, R6, mixins).
  */
-import { firstParenLineEnd } from "./core.js";
 import * as H from "./lang-helpers.js";
 import { argument, argumentsOf, assignment, BASE_GENERICS, calledName, isClassWithMembers, MEMBER_LISTS, memberLists, pathOf, splitsOf, strings } from "../types/r.js";
 
@@ -22,7 +21,7 @@ function genericsOf(root) {
 
 function describeAssigned({ name, value }, node, ctx) {
     if (name.type !== "identifier") return null;
-    if (isClassWithMembers(value)) return { name: name.text, kind: "class", headerEnd: firstParenLineEnd(ctx.source, value), hashNode: value };
+    if (isClassWithMembers(value)) return { name: name.text, kind: "class", headerEnd: H.firstParenLineEnd(ctx.source, value), hashNode: value };
     if (value.type !== "function_definition") return null;
     const body = value.childForFieldName("body"), code = value === node ? body.childForFieldName("lhs") : body;
     const described = { headerEnd: code?.startIndex ?? value.endIndex, hashNode: value };
@@ -35,7 +34,7 @@ function describeAssigned({ name, value }, node, ctx) {
 /** `setClass("User", …)` and `setMethod("show", "User", function(object) …)`. */
 function describeS4(node, ctx) {
     const called = calledName(node), name = stringIn(argument(node, called === "setClass" ? "Class" : "f", 0));
-    if (called === "setClass") return name ? { name, kind: "class", headerEnd: firstParenLineEnd(ctx.source, node), hashNode: node } : null;
+    if (called === "setClass") return name ? { name, kind: "class", headerEnd: H.firstParenLineEnd(ctx.source, node), hashNode: node } : null;
     if (called !== "setMethod") return null;
     const owner = stringIn(strings(argument(node, "signature", 1))[0]), definition = argument(node, "definition", 2);
     return name && owner && definition?.type === "function_definition"

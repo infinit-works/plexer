@@ -1,11 +1,11 @@
 import { extractFile } from "./extract.js";
 import { fileNode } from "./extract/ast.js";
-import { astLine, withSite } from "./extract/core.js";
+import { astLine, withSite } from "./extract/lang-helpers.js";
 import { walkAst } from "./extract/lang-helpers.js";
 import { grammarOf, parsePlain } from "./grammars.js";
 import { USE } from "./types/collect.js";
 import { formatParseTimeoutWarning } from "./parse-timeout.js";
-import { CONTAINER_LANGS, containerLangOf } from "./languages.js";
+import { CONTAINER_LANGS, containerLangOf } from "../util/languages.js";
 
 const NON_JS_SCRIPT_TYPES = new Set(["application/ld+json", "application/json", "importmap", "speculationrules", "text/html", "text/template", "text/x-template", "text/plain", "text/css", "x-shader/x-vertex", "x-shader/x-fragment"]);
 const WEB_ASSET_EXT_RE = /\.(?:css|scss|sass|less|styl|pcss|svg|png|jpe?g|gif|webp|avif|ico|woff2?|ttf|otf|eot|mp4|webm|mp3|wav|wasm)$/i;

@@ -1,6 +1,5 @@
 /** The definitions, imports and exports of TypeScript and JavaScript files, with and without JSX. */
-import { withSite } from "./core.js";
-import { bodyStartOrEnd, findChild, pushSyntheticNode } from "./lang-helpers.js";
+import { bodyStartOrEnd, findChild, pushSyntheticNode, withSite } from "./lang-helpers.js";
 import { tsDefaultExported } from "./visibility.js";
 import { contentHash } from "../../util/id.js";
 import { field, named } from "../types/nodes.js";

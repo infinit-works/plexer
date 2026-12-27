@@ -14,7 +14,7 @@ import { acquireLockIn, patchStats, readJson, releaseLockIn, resolveGitExcludePa
 import { readWalkConfig } from "./walk-config.js";
 import { readExtraction, readKnownFiles, readResolveOptions, writeExtraction, writeResolveOptions } from "./extract-cache.js";
 import { extractSourceFiles, luauMode } from "./extract-files.js";
-import { languageLabelOf } from "./languages.js";
+import { languageLabelOf } from "../util/languages.js";
 import {
     collectResolverConfigPaths, isResolverConfigFilename, readFingerprint,
     snapshotDirMtimes, writeFingerprint,

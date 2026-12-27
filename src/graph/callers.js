@@ -6,7 +6,7 @@ import { qualifiedName } from "../util/graph-types.js";
 import { GENERIC_MEMBER_NAMES } from "../util/id.js";
 import { compareUtf16, isTestPath } from "../util/paths.js";
 import { escapeRegExp, fmtLine, isSpanCovered, spanRange } from "../util/spans.js";
-import { reachable } from "./languages.js";
+import { reachable } from "../util/languages.js";
 import { artifactLinksForTarget, edgeWalk } from "./traverse.js";
 
 export const CALLERS_BUDGET_BYTES = 4800;

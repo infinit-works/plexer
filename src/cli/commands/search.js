@@ -237,7 +237,7 @@ export async function executeMapAction(ctx, pathOrDir, opts) {
         }));
     }
     const [{ buildRepoMap, formatRepoMap }, { loadGraphCached }, { computeInDegree }, { languageLabelOf }] = await Promise.all([
-        import("../../graph/map.js"), import("../../context/graph-store.js"), import("../../context/symbol-query.js"), import("../../graph/languages.js"),
+        import("../../graph/map.js"), import("../../context/graph-store.js"), import("../../context/symbol-query.js"), import("../../util/languages.js"),
     ]);
     const contextDir = contextDirFor(root, globalDir);
     const gitHistory = (opts.churn || opts.since) ? (await import("../../storage/git-history.js")).analyzeGitHistory(root, contextDir, opts.since ? { since: opts.since } : {}) : null;

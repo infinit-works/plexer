@@ -18,7 +18,7 @@ import { NON_SCHEMA_ARTIFACT_LINK_RELATIONS } from "../../src/util/graph-types.j
 import { closeSqliteStores } from "../../src/storage/sqlite-store.js";
 import { fileReader } from "../../src/util/spans.js";
 import { pointersFor, rankPlaces } from "../helpers/rank.js";
-import { reachable } from "../../src/graph/languages.js";
+import { reachable } from "../../src/util/languages.js";
 import { discoverManifestMounts } from "../../src/graph/manifest-mounts.js";
 import { runHealthScan } from "../../src/health/index.js";
 import { walkDir } from "../../src/util/fs.js";

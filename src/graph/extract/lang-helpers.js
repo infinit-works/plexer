@@ -1,8 +1,34 @@
 /** What the extractors of several languages share. */
-import { headerEndBeforeAssignOrBrace, withSite } from "./core.js";
 import { mintId } from "../../util/id.js";
 
 export const MAX_AST_DEPTH = 256;
+const HEADER_STOP_TYPES = new Set([
+    "=", "{", "type_initializer", "computed_getter", "willset_didset_block", "property_delegate", "getter", "setter",
+]);
+
+export const astLine = (node) => (node?.startPosition ? node.startPosition.row + 1 : undefined);
+
+export function withSite(edge, nodeOrLine) {
+    const line = typeof nodeOrLine === "number" ? nodeOrLine : astLine(nodeOrLine);
+    if (typeof line === "number" && Number.isFinite(line) && line > 0) {
+        edge.line = line;
+    }
+    return edge;
+}
+
+export function firstParenLineEnd(source, node) {
+    const paren = source.indexOf("(", node.startIndex);
+    if (paren < 0 || paren >= node.endIndex) return node.endIndex;
+    const nl = source.indexOf("\n", paren);
+    return nl >= 0 && nl < node.endIndex ? nl : node.endIndex;
+}
+
+export function headerEndBeforeAssignOrBrace(node) {
+    for (const c of node.children ?? []) {
+        if (HEADER_STOP_TYPES.has(c.type)) return c.startIndex;
+    }
+    return node.endIndex;
+}
 
 export function findChild(node, ...types) {
     return node?.namedChildren.find(({ type }) => types.includes(type)) ?? null;

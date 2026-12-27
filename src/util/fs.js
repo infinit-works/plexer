@@ -1,6 +1,6 @@
 import { closeSync, constants as fsConstants, copyFileSync, existsSync, fchmodSync, fsyncSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readlinkSync, readSync, realpathSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync, writeSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
-import { languageLabelOf } from "../graph/languages.js";
+import { languageLabelOf } from "./languages.js";
 import { git } from "./git.js";
 import { SENSITIVE_DIR_SEGMENTS, isLexicallyWithin, isSensitivePath, matchGlob, toPosixPath } from "./paths.js";
 

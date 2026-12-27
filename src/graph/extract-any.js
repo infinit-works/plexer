@@ -9,7 +9,7 @@ import { extractContainer } from "./container.js";
 import { extractFile } from "./extract.js";
 import { depthTree } from "./extract/core.js";
 import { extractGeneric, genericTree } from "./generic.js";
-import { containerLangOf, genericLangOf, languageOf } from "./languages.js";
+import { containerLangOf, genericLangOf, languageOf } from "../util/languages.js";
 
 /** The nodes and raw edges of a file, or null when no grammar covers it. With `isLuau`, a `.lua` file is Luau. `onTree` gets the syntax tree. */
 export function extractAnyFile(path, source, { hash, isLuau, onTree } = {}) {

@@ -3,7 +3,7 @@ import { statSync } from "node:fs";
 import { join, posix } from "node:path";
 import { extractAnyFile, syntaxTree } from "../graph/extract-any.js";
 import { readExtraction, readKnownFiles, readResolveOptions } from "../graph/extract-cache.js";
-import { reachable } from "../graph/languages.js";
+import { reachable } from "../util/languages.js";
 import { resolveImportTargetForFile } from "../graph/resolve/imports.js";
 import { buildResolutionIndex } from "../graph/resolve/index.js";
 import { resolveLuauEdges } from "../graph/luau/resolve-edges.js";

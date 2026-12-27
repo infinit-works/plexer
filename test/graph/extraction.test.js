@@ -21,7 +21,7 @@ import { grammarOf, parseWasm, warmGrammars } from "../../src/graph/grammars.js"
 import { extractFile } from "../../src/graph/extract.js";
 import { extractContainer } from "../../src/graph/container.js";
 import { outsideNames } from "../../src/graph/types/names.js";
-import { languageLabelOf, languageOf } from "../../src/graph/languages.js";
+import { languageLabelOf, languageOf } from "../../src/util/languages.js";
 import { DEFAULT_PARSE_TIMEOUT_MS, formatParseTimeoutWarning, parseTreeWithTimeout, resolveParseTimeoutMs } from "../../src/graph/parse-timeout.js";
 import { normalizeLuauForParse } from "../../src/graph/luau/normalize.js";
 import { syntaxTree } from "../../src/graph/extract-any.js";

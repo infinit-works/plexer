@@ -7,7 +7,7 @@ import { defScope, enclosingDef, extractLeadingSummary, fileNode, KIND } from ".
 import { childText, descendants, findChild, findDescendant, unquote, walkAst } from "./extract/lang-helpers.js";
 import { isExported } from "./extract/visibility.js";
 import { compileQuery, grammarOf, parsePlain } from "./grammars.js";
-import { genericLangOf } from "./languages.js";
+import { genericLangOf } from "../util/languages.js";
 import { extractLuau } from "./luau/extract-calls.js";
 import { normalizeLuauForParse } from "./luau/normalize.js";
 import { formatParseTimeoutWarning } from "./parse-timeout.js";

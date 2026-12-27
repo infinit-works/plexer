@@ -9,7 +9,7 @@ import { detectActiveAdapters, isAdapterManifestFilename } from "./adapters.js";
 import {
     containerExtensions, containerLangOf, depthExtensions,
     genericExtensions, genericLangOf, languageOf,
-} from "./languages.js";
+} from "../util/languages.js";
 import { readWalkConfig } from "./walk-config.js";
 
 export { FILE_NODE_KINDS, NON_CODE_FILE_NODE_KINDS, isNestedFixtureSubprojectPath };

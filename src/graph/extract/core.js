@@ -3,41 +3,14 @@ import { Definitions, readUses } from "../types/collect.js";
 import { TYPE_LANGUAGES } from "../types/languages.js";
 import { contentHash, mintId } from "../../util/id.js";
 import { extractLeadingSummary, fileNode } from "./ast.js";
-import { MAX_AST_DEPTH } from "./lang-helpers.js";
+import { withSite, MAX_AST_DEPTH } from "./lang-helpers.js";
 import { isExported } from "./visibility.js";
-import { languageOf } from "../languages.js";
+import { languageOf } from "../../util/languages.js";
 import { grammarOf, parsePlain } from "../grammars.js";
 import { formatParseTimeoutWarning } from "../parse-timeout.js";
 
-const HEADER_STOP_TYPES = new Set([
-    "=", "{", "type_initializer", "computed_getter", "willset_didset_block", "property_delegate", "getter", "setter",
-]);
 /** The syntax tree of a file in one of these languages, or null. */
 export const depthTree = (path, source) => { const name = languageOf(path), grammar = grammarOf(name); return grammar && parsePlain(grammar, source, { name }); };
-
-export const astLine = (node) => (node?.startPosition ? node.startPosition.row + 1 : undefined);
-
-export function withSite(edge, nodeOrLine) {
-    const line = typeof nodeOrLine === "number" ? nodeOrLine : astLine(nodeOrLine);
-    if (typeof line === "number" && Number.isFinite(line) && line > 0) {
-        edge.line = line;
-    }
-    return edge;
-}
-
-export function firstParenLineEnd(source, node) {
-    const paren = source.indexOf("(", node.startIndex);
-    if (paren < 0 || paren >= node.endIndex) return node.endIndex;
-    const nl = source.indexOf("\n", paren);
-    return nl >= 0 && nl < node.endIndex ? nl : node.endIndex;
-}
-
-export function headerEndBeforeAssignOrBrace(node) {
-    for (const c of node.children ?? []) {
-        if (HEADER_STOP_TYPES.has(c.type)) return c.startIndex;
-    }
-    return node.endIndex;
-}
 
 function stripLeadingDecorators(raw) {
     let i = 0;

@@ -1,6 +1,6 @@
 /** Turns the uses that `collect.js` recorded into links between definitions. */
 import { posix } from "node:path";
-import { containerLangOf, reachable } from "../languages.js";
+import { containerLangOf, reachable } from "../../util/languages.js";
 import { ARGUMENTS_SHIFT, USE } from "./collect.js";
 import { Evaluator, FUNCTION_KINDS, HOLDER_KINDS, isClass, OUTSIDE, own } from "./evaluate.js";
 import { guessed, outside } from "./outside.js";

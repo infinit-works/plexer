@@ -3,9 +3,7 @@
  */
 import { emitExtractedDefNode } from "./core.js";
 import * as H from "./lang-helpers.js";
-
-export const goImportSpecifier = (node) =>
-    (node.childForFieldName("path") ?? node.namedChildren.at(-1))?.text.replace(/^["`]|["`]$/g, "") ?? null;
+import { goImportSpecifier } from "../types/go.js";
 
 function collectGoImportedPackages(root) {
     return H.collectImports(root, "import_spec", (node, out) => {

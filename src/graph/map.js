@@ -5,7 +5,7 @@ import { isFileLikeNode } from "../util/fs.js";
 import { isTestPath } from "../util/paths.js";
 import { plural } from "../util/spans.js";
 import { computeSubsystemCommunities } from "./communities.js";
-import { languageLabelOf } from "./languages.js";
+import { languageLabelOf } from "../util/languages.js";
 
 const DEFAULT_MAX_DIRS = 16;
 const DEFAULT_HUBS_PER_DIR = 3;

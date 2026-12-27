@@ -966,7 +966,7 @@ describe("Regressions: Cards, Build Config, Diff Parsing, Extensions, Programmat
     });
 
     it("enforces disjoint tier extensions, labels breadth/container languages in buildRepoMap, and resolves package version", async () => {
-        const { depthExtensions, languageLabelOf, genericExtensions, containerExtensions } = await import("../../src/graph/languages.js");
+        const { depthExtensions, languageLabelOf, genericExtensions, containerExtensions } = await import("../../src/util/languages.js");
         const { readCurrentVersion } = await import("../../src/util/cli-meta.js");
         const { isPlexerAllowEntry } = await import("../../src/claude/settings-merge.js");
 

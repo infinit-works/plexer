@@ -10,7 +10,7 @@ import { collectCoupledEdges, computeInDegree, isArtifactNode } from "../context
 import { canonicalFileStem } from "../context/test-links.js";
 import { extractAnyFile } from "../graph/extract-any.js";
 import { warmGrammars } from "../graph/grammars.js";
-import { reachable } from "../graph/languages.js";
+import { reachable } from "../util/languages.js";
 import { outsideNames } from "../graph/types/names.js";
 import { artifactLinksForTarget, collectTransitiveIncomingArtifactLinks, impactOfMany, parseWalkDepth } from "../graph/traverse.js";
 import { isFileLikeNode, tryFsCall, tryRealpath } from "../util/fs.js";
