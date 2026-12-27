@@ -167,7 +167,7 @@ export function writeFileAtomic(absPath, content, opts = {}) {
                 /* ignore on fs without chmod */
             }
         }
-        fsyncSync(fd);
+        if (opts?.flush !== false) fsyncSync(fd);
         closeSync(fd);
         fd = null;
         renameSync(tmp, absPath);

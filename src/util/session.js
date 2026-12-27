@@ -1,6 +1,6 @@
 import { join } from "node:path";
 import { createHash } from "node:crypto";
-import { agyTempDir, writeJsonAtomic } from "./state.js";
+import { agyTempDir, writeJsonCache } from "./state.js";
 import { readJson } from "./fs.js";
 
 const compactionResetFields = () => ({
@@ -178,7 +178,7 @@ export function writeAgySession(sessionId, state) {
         out.pendingPlanRefs = state.pendingPlanRefs;
     }
     try {
-        writeJsonAtomic(agySessionPath(sessionId), out);
+        writeJsonCache(agySessionPath(sessionId), out);
     } catch (err) {
         if (!err || typeof err !== "object" || !("code" in err)) throw err;
         if (err.code === "ENOSPC" || err.code === "EROFS" || process.env.PLEXER_DEBUG) {

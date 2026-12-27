@@ -53,9 +53,15 @@ export function writeJsonAtomic(p, value, compact = false) {
     writeFileAtomic(p, compact ? JSON.stringify(value) : JSON.stringify(value, null, 2));
 }
 
+/** For what can be lost in a power cut, such as counters. Waiting for the disk takes several milliseconds. */
+export function writeJsonCache(p, value) {
+    mkdirSync(dirname(p), { recursive: true });
+    writeFileAtomic(p, JSON.stringify(value), { flush: false });
+}
+
 export function patchStats(d, patch) {
     const next = { ...(readStats(d) ?? emptyStats()), ...patch };
-    writeJsonAtomic(join(cacheDir(d), "stats.json"), next);
+    writeJsonCache(join(cacheDir(d), "stats.json"), next);
     return next;
 }
 
@@ -211,7 +217,7 @@ export function readAgyLastRepo() {
 
 export function writeAgyLastRepo(repoDir) {
     try {
-        writeJsonAtomic(agyLastRepoPath(), { repoDir, updatedAt: Date.now() }, true);
+        writeJsonCache(agyLastRepoPath(), { repoDir, updatedAt: Date.now() });
     } catch {
         /* best-effort */
     }
