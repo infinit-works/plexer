@@ -67,10 +67,12 @@ function upsertTestTier(outerMap, key, testPath, kind) {
     keepBestTier(outerMap.get(key), testPath, kind);
 }
 
-function graphTestLinksStamp(graph) {
-    const nodes = graph.nodes ?? [];
-    const edges = graph.edges ?? [];
-    return `${nodes.length}\0${edges.length}\0${nodes[0]?.id ?? ""}\0${nodes[nodes.length - 1]?.id ?? ""}\0${edges[0]?.source ?? ""}\0${edges[edges.length - 1]?.target ?? ""}`;
+/** Tells whether a graph is still the one that something was worked out for. */
+export function graphStamp(graph) {
+    const nodes = graph.nodes ?? [],
+        edges = graph.edges ?? [];
+    const ends = [nodes[0]?.id, nodes.at(-1)?.id, edges[0]?.source, edges.at(-1)?.target];
+    return [nodes.length, edges.length, ...ends].join("\0");
 }
 
 /** Of files with the name that a test is for, those in the most similar folder, unless no folder is similar at all. */
@@ -83,7 +85,7 @@ export function closestToTest(candidates, testPath) {
 }
 
 export function linkTestsForGraph(graph) {
-    const stamp = graphTestLinksStamp(graph);
+    const stamp = graphStamp(graph);
     if (graph._testLinks && graph._testLinksStamp === stamp) {
         return graph._testLinks;
     }

@@ -531,7 +531,8 @@ export class Evaluator {
 
     instance(value) {
         if (value?.anyOf) return this.each(value, (one) => this.instance(one));
-        if (FUNCTION_KINDS.has(value?.node?.kind) && !value.owner) return value; // An element of `[open, close]` is a function.
+        // An element of `[open, close]` is a function.
+        if (FUNCTION_KINDS.has(value?.node?.kind) && !value.owner) return value;
         const type = this.held(value);
         if (type?.anyOf) return this.instance(type);
         if (type?.isOutside && type.isInstance === false) return { ...type, isInstance: undefined };
@@ -860,7 +861,8 @@ export class Evaluator {
                 name,
                 file,
             );
-        const member = { ...this.memberOutside(outside[0], name, file), isRead: false }; // Without a receiver, the name can also be that of a type.
+        // Without a receiver, the name can also be that of a type.
+        const member = { ...this.memberOutside(outside[0], name, file), isRead: false };
         // What a class has from an outside parent, such as `User.find(1)` or `User.where(…)`, likely gives values of the class.
         const isMaker = !held.isInstance && member.isOutside && !member.isResult;
         return this.orForAll(
@@ -903,7 +905,8 @@ export class Evaluator {
     memberOutside(held, name, file) {
         const extension = this.index.extension(this, held, name, file);
         const called = ({ given }, count) => this.choice.added(extension, given, count);
-        if (extension?.isAdded) return { ...this.definedOutside(held, name, file), called }; // `list.Count` is another member than `list.Count()`.
+        // `list.Count` is another member than `list.Count()`.
+        if (extension?.isAdded) return { ...this.definedOutside(held, name, file), called };
         if (extension && !extension.isInferred) return extension;
         return extension === undefined
             ? this.definedOutside(held, name, file)
@@ -960,7 +963,8 @@ export class Evaluator {
 
     /** The types from outside that a class builds on, as `List<User>` in `class Users : List<User>`. Those with type arguments say most. */
     outsideParents(type) {
-        if (type.isOfUsers && !type.isInstance) return [{ isOutside: true, name: type.node.name }]; // Those of the classes that take the mixin.
+        // Those of the classes that take the mixin.
+        if (type.isOfUsers && !type.isInstance) return [{ isOutside: true, name: type.node.name }];
         const outside =
             (type.args ? null : this.outsides.get(type.node)) ??
             this.lineage(type)
@@ -977,7 +981,8 @@ export class Evaluator {
             const held = this.instance(arg);
             return held?.param === undefined ? held : this.instance(held.bound);
         };
-        const isScope = ({ path }) => Boolean(this.index.file(path).language.mixins); // `User.active.search("a")` in Rails
+        // `User.active.search("a")` in Rails
+        const isScope = ({ path }) => Boolean(this.index.file(path).language.mixins);
         const ofClass = (type) =>
             this.memberOfClass(type, name) ??
             (isScope(type.node) && this.memberOfClass({ ...type, isInstance: false }, name));
@@ -1225,7 +1230,8 @@ export class Evaluator {
         const bodies = nodes.filter((node) => !node.declaration);
         if (!bodies.length || !nodes.some((node) => this.index.file(node.path)?.language.headers))
             return bodies.length ? bodies : nodes;
-        if (bodies.every(isClass) && new Set(bodies.map(({ path }) => path)).size > 1) return []; // `struct Window::Impl { … }` for each platform.
+        // `struct Window::Impl { … }` for each platform.
+        if (bodies.every(isClass) && new Set(bodies.map(({ path }) => path)).size > 1) return [];
         return [...bodies, ...nodes.filter((node) => node.declaration && !this.choice.declares(node, bodies))];
     }
 
@@ -1335,7 +1341,8 @@ export class Evaluator {
     /** Whether a call with `count` arguments, or a use without a call, can't mean this function or property. */
     refuses(value, count) {
         const { node, isInstance, owner } = value;
-        if (node && owner && this.choice.receiverCount(node, owner)) return true; // `Slug()` never means `this.Slug()` for a function that takes `this`.
+        // `Slug()` never means `this.Slug()` for a function that takes `this`.
+        if (node && owner && this.choice.receiverCount(node, owner)) return true;
         if (count == null || !node) return false;
         if (isInstance)
             return (
@@ -1417,7 +1424,8 @@ export class Evaluator {
             if (found) return found;
         }
         if (!value.isOutside || position === "this" || inner === "this") return null;
-        const taken = this.taken({ from: value }, position, inner); // In `Entity<Order>(it => …)`, that can also be something for orders.
+        // In `Entity<Order>(it => …)`, that can also be something for orders.
+        const taken = this.taken({ from: value }, position, inner);
         return taken?.node && inner !== null
             ? { ...taken, before: passedOn({ isOutside: true, args: value.args }) }
             : taken;

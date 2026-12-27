@@ -7,7 +7,7 @@ import { basename, dirname, isAbsolute, join, posix, relative, resolve } from "n
 import { loadGraphCached } from "../context/graph-store.js";
 import { contextDirFor } from "../context/node-file.js";
 import { collectCoupledEdges, computeInDegree, isArtifactNode } from "../context/symbol-query.js";
-import { canonicalFileStem, closestToTest } from "../context/test-links.js";
+import { canonicalFileStem, closestToTest, graphStamp } from "../context/test-links.js";
 import { extractAnyFile } from "../graph/extract-any.js";
 import { warmGrammars } from "../graph/grammars.js";
 import { reachable } from "../util/languages.js";
@@ -53,12 +53,6 @@ const POST_EDIT_REL_RANK = { calls: 0, reexports: 1, implements: 2, extends: 3, 
 const isBlastWalkEdge = (e) => e.relation !== "contains" && !NON_SCHEMA_ARTIFACT_LINK_RELATIONS.has(e.relation);
 const isTestOnly = (mod) => mod.files.length > 0 && mod.files.every((f) => isTestPath(f));
 const emptyIndex = () => ({ conceptOf: () => null });
-
-function blastGraphStamp(graph) {
-    const nodes = graph?.nodes ?? [];
-    const edges = graph?.edges ?? [];
-    return `${nodes.length}\0${edges.length}\0${nodes[0]?.id ?? ""}\0${nodes[nodes.length - 1]?.id ?? ""}\0${edges[0]?.source ?? ""}\0${edges[edges.length - 1]?.target ?? ""}`;
-}
 
 function seedsForFile(symbols, ranges) {
     if (!symbols?.length) return [];
@@ -226,7 +220,7 @@ function buildScanBlastGraphView(graph, byId) {
 }
 
 function indexBlastGraphNodes(graph) {
-    const stamp = blastGraphStamp(graph);
+    const stamp = graphStamp(graph);
     const cached = graph._blastIndex;
     if (cached && cached.stamp === stamp) return cached.idx;
     const byId = graph._byId ?? new Map(graph.nodes.map((n) => [n.id, n]));
@@ -895,7 +889,7 @@ function collectBlastArtifactLinks(graph, changed, seeds, impacted) {
 }
 
 function getBlastFileStemIndex(graph) {
-    const stamp = blastGraphStamp(graph);
+    const stamp = graphStamp(graph);
     const cached = graph._blastStemIndex;
     if (cached && cached.stamp === stamp) return cached.byStem;
     const byStem = new Map();
@@ -1060,7 +1054,7 @@ function collectBlastTestIncoming(graph, seedNodes, idx) {
         inDegree,
         incoming,
     });
-    const testStamp = blastGraphStamp(graph);
+    const testStamp = graphStamp(graph);
     if (
         graph._testLinks &&
         (graph._testLinksStamp === testStamp ||

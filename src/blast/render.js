@@ -99,8 +99,10 @@ function breaksList({ contractBreaks }) {
     ].join("\n");
 }
 
-function appendDetails(out, summaryHtml, rows) {
-    out.push("", "<details>", `<summary>${summaryHtml}</summary>`, "", ...rows, "", "</details>");
+const details = (summary, rows) => ["<details>", `<summary>${summary}</summary>`, "", ...rows, "</details>"];
+
+function appendDetails(out, summary, rows) {
+    out.push("", ...details(summary, [...rows, ""]));
 }
 
 function formatArtifactLinkSite(link) {
@@ -281,8 +283,6 @@ function ownerSection(r) {
     );
     return out;
 }
-
-const details = (summary, rows) => ["<details>", `<summary>${summary}</summary>`, "", ...rows, "</details>"];
 
 function dependentSymbols({ modules }, symbols, evidence) {
     if (symbols === 0) return [];
