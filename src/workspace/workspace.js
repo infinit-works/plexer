@@ -183,18 +183,22 @@ export function federateAsk(root, override, query, opts = {}) {
     return federateAskRepos(repos, missing, query, opts);
 }
 
-/** Answers from the repository that matches best and names the others that match too. */
-export function federateExplore(root, override, query, opts = {}) {
-    const { repos, missing } = listWorkspaceRepos(root, override), coverage = coverageNote({ loaded: repos, missing }), note = coverage ? `\n${coverage}\n` : "";
+/** Answers from the repository that matches best and names the others that match too. One repository needs no heading. */
+export function exploreRepos(repos, query, opts = {}) {
     const answers = repos.map(({ label, dir }) => ({ repo: label, ...explore(dir, query, opts) })).filter(({ ok }) => ok)
         .sort((a, b) => Number(b.mode !== "flow") - Number(a.mode !== "flow") || Number(b.confident) - Number(a.confident) || b.score - a.score);
-    if (!answers.length) {
-        const text = repos.length ? `Nothing in ${repos.length} workspace repos matches the question.\n` : "No built graphs in this workspace. Run `plexer build` first.\n";
-        return { ok: false, mode: "empty", query, symbols: [], score: 0, confident: false, text: text + note };
-    }
+    if (!answers.length) return { ok: false, mode: "empty", query, symbols: [], score: 0, confident: false, otherRepos: [], text: "" };
     const [best, ...others] = answers, otherRepos = others.filter(({ confident }) => confident).map(({ repo }) => repo);
     const elsewhere = otherRepos.length ? `\nAlso matches in: ${otherRepos.join(", ")}. Run explore from that repo to see it.\n` : "";
-    return { workspace: true, ...best, otherRepos, text: `## ${best.repo}/\n${best.text}${elsewhere}${note}` };
+    return { ...best, otherRepos, text: `${best.repo ? `## ${best.repo}/\n` : ""}${best.text}${elsewhere}` };
+}
+
+export function federateExplore(root, override, query, opts = {}) {
+    const { repos, missing } = listWorkspaceRepos(root, override), coverage = coverageNote({ loaded: repos, missing }), note = coverage ? `\n${coverage}\n` : "";
+    const answer = exploreRepos(repos, query, opts);
+    if (answer.ok) return { workspace: true, ...answer, text: answer.text + note };
+    const text = repos.length ? `Nothing in ${repos.length} workspace repos matches the question.\n` : "No built graphs in this workspace. Run `plexer build` first.\n";
+    return { ...answer, text: text + note };
 }
 
 export function federateGrepRepos(repos, missing, pattern, opts = {}) {

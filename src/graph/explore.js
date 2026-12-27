@@ -29,6 +29,8 @@ const WHOLE_ON_PATH = 26;
 const MAX_MISSES = 3;
 /** Of the budget, this share goes to source and the rest to the list of further places. */
 const SOURCE_SHARE = 0.5;
+/** A hint is cheap: a list of places, and source only when the question names a symbol. */
+const HINT_BYTES = 2000, HINT_BYTES_WITH_SOURCE = 4000;
 const MAX_SIGNATURE = 60;
 /** Longer lines are cut: they hold data. */
 const MAX_LINE = 300;
@@ -326,7 +328,7 @@ function furtherPlaces({ read, topLevel }, places, shown, budget) {
     for (const { node } of places) {
         if (shown.some((seen) => seen === node || contains(seen, node))) continue;
         const [at] = isWholeFile(node) ? best(topLevel(node.path), 1) : [], isKnown = byFile.has(node.path);
-        if (isWholeFile(node) && !at && isKnown) continue;
+        if (isWholeFile(node) && !at && (isKnown || shown.some((seen) => seen.path === node.path))) continue;
         const line = !isWholeFile(node) ? `  ${node.span.replaceAll("L", "")}  ${oneLine(node)}` : at ? `  ${at}  ${clip(read(node.path)[at - 1].trim(), MAX_SIGNATURE)}` : "";
         const bytes = (line && Buffer.byteLength(line) + 1) + (isKnown ? 0 : Buffer.byteLength(node.path) + 1);
         if (used + bytes > budget) break;
@@ -354,38 +356,43 @@ function answerPath({ root, graph, idx, budget, title }, named) {
 }
 
 /** A question: source of the best places, then a list of further ones. Only a short list when nothing matches well. */
-function answerQuestion({ root, graph, idx, budget, title }, ranking) {
+function answerQuestion({ root, graph, idx, budget, title, isHint }, ranking) {
     const places = ranking.ranked.filter(({ node }) => isSymbol(node) || (isWholeFile(node) && !isArtifactNode(node)));
     if (!places.length) return null;
     const { rarity } = ranking, read = fileReader(root), view = { idx, read, rarity, topLevel: topLevelFinder(graph, read, rarity) };
     const head = [title, correctionNote(ranking)].filter(Boolean).join("\n"), score = places[0].score;
-    if (!relevance(ranking, places).isRelevant) {
+    const { isRelevant, isClear } = relevance(ranking, places);
+    if (isHint && !isClear) return null;
+    if (!isRelevant) {
         return { mode: "flow", symbols: [], score, confident: false, text: `${head}\n\n${NO_GOOD_MATCH}\n${furtherPlaces(view, places, [], WEAK_ANSWER_BYTES - 200)}\n` };
     }
-    const { shown, source } = bestSources(view, places, budget * SOURCE_SHARE);
-    const list = furtherPlaces(view, places, shown, budget - Buffer.byteLength(head + source) - 40);
+    const { shown, source } = isHint && !ranking.named.length ? { shown: [], source: "" } : bestSources(view, places, budget * SOURCE_SHARE);
+    const total = isHint && !shown.length ? HINT_BYTES : budget;
+    const list = furtherPlaces(view, places, shown, total - Buffer.byteLength(head + source) - 40);
     const text = [head, source, list && `${shown.length ? "Further places" : "Places"}, best first:\n${list}`].filter(Boolean).join("\n\n");
-    return { mode: "flow", symbols: describe(shown), score, confident: shown.length > 0, text: `${text}\n` };
+    return { mode: "flow", symbols: describe(shown), score, confident: isHint || shown.length > 0, text: `${text}\n` };
 }
 
 /**
  * @param {string} dir Repository root.
  * @param {string} query A question, one symbol, or several symbols to connect.
- * @param {{ budgetBytes?: number, contextDir?: string }} [opts]
+ * @param {{ budgetBytes?: number, contextDir?: string, isHint?: boolean }} [opts] A hint goes to someone who did not ask Plexer.
+ *   It is short, and empty unless the question is clearly about this code.
  * @returns {{ ok: boolean, mode: "symbol" | "path" | "flow" | "empty", query: string, symbols: object[], score: number, confident: boolean, text: string }}
  *   `confident` means that the text has source that matches the question.
  */
 export function explore(dir, query, opts = {}) {
-    const question = String(query ?? "").trim(), asked = clip(question, MAX_TITLE);
+    const question = String(query ?? "").trim(), asked = clip(question.replace(/\s+/g, " "), MAX_TITLE);
     const answer = (found) => ({ ok: true, query: question, score: 1, confident: true, ...found });
     const empty = (message) => ({ ok: false, mode: "empty", query: question, symbols: [], score: 0, confident: false, text: `${message}\n` });
     const outDir = contextDirFor(resolve(dir), opts.contextDir), graph = loadGraphCached(outDir);
     if (!graph?.nodes?.length) return empty(NO_INDEX);
+    if (opts.isHint && /^[a-z]+$/.test(question)) return empty("One plain word is a reply, not a question.");
     if (!question) return empty("Pass a question or symbol names, for example: plexer explore \"how does login refresh tokens\".");
 
-    const idx = getGraphIndex(graph), context = {
+    const isHint = Boolean(opts.isHint), idx = getGraphIndex(graph), context = {
         dir: resolve(dir), root: tryRealpath(resolve(dir)) ?? resolve(dir), contextDir: opts.contextDir, graph, idx,
-        budget: opts.budgetBytes ?? DEFAULT_EXPLORE_BUDGET_BYTES, title: `# explore: ${asked}`,
+        isHint, budget: opts.budgetBytes ?? (isHint ? HINT_BYTES_WITH_SOURCE : DEFAULT_EXPLORE_BUDGET_BYTES), title: `# explore: ${asked}`,
     };
     const { found, leftover } = namedSymbols(graph, question.slice(0, MAX_QUESTION));
     const file = !found.length && leftover.length === 1 ? idx.nodeById.get(leftover[0].replace(/^\.\//, "")) : null;

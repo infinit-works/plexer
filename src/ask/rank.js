@@ -38,7 +38,7 @@ const MIN_CORRECTED = 6;
 /** An everyday word only decides between places that match the rest equally well. */
 const EVERYDAY = 0.2;
 
-/** @returns {{ found: Map<string, { node: object, score: number, matched: Set<string>, factor: number }>, rarity: Map<string, number>, corrected: Map<string, string> }} */
+/** @returns {{ found: Map<string, { node: object, score: number, matched: Set<string>, factor: number }>, rarity: Map<string, number>, corrected: Map<string, string>, size: number }} `size` counts the symbols searched. */
 function scoreWords(store, { telling, everyday, exact }, nodeOf, within, aboutTests) {
     const docs = readSearchDocs(store), found = new Map(), rarity = new Map(), corrected = new Map();
     const entryOf = (id) => {
@@ -68,18 +68,19 @@ function scoreWords(store, { telling, everyday, exact }, nodeOf, within, aboutTe
     }
     for (const word of everyday) addWord(word, readPairs(store, word, docs.nodeIds), EVERYDAY);
     for (const [id, entry] of found) if (!entry) found.delete(id);
-    return { found, rarity, corrected };
+    return { found, rarity, corrected, size: docs.nodeIds.size };
 }
 
 const bestScore = (found) => [...found.values()].reduce((max, { score }) => Math.max(max, score), 0);
 
-/** Symbols that share a name share its bonus. */
+/** Symbols that share a name share its bonus. Returns the names in the question that a symbol has. */
 function favorNamed(found, question, aboutTests) {
     const names = new Map([...codeNames(question)].map((name) => [name, []]));
-    if (!names.size) return;
+    if (!names.size) return [];
     for (const entry of found.values()) if (aboutTests || !isTestPath(entry.node.path)) names.get(entry.node.name)?.push(entry);
     const bonus = NAMED * bestScore(found);
     for (const entries of names.values()) for (const entry of entries) entry.score += bonus / entries.length;
+    return [...names].filter(([, entries]) => entries.length).map(([name]) => name);
 }
 
 /** Lends each symbol a share of its best caller's and best callee's score. */
@@ -103,17 +104,17 @@ function lendAlongLinks(found, idx, nodeOf, within) {
  * @param {string} outDir The index folder.
  * @param {string} question
  * @param {{ nodeOf: (id: string) => object | undefined, idx: { outEdges: Map, inEdges: Map }, within?: string | string[] }} graph
- * @returns {{ ranked: { node: object, score: number, matched: Set<string> }[], rarity: Map<string, number>, corrected: Map<string, string>, isVague: boolean } | null}
+ * @returns {{ ranked: { node: object, score: number, matched: Set<string> }[], rarity: Map<string, number>, corrected: Map<string, string>, isVague: boolean, named: string[], size: number } | null}
  *   Best first, with the weight of each word searched for, and the words taken for typos. Null when the index has to be built first.
  */
 export function rank(outDir, question, { nodeOf, idx, within }) {
     const store = openSearchIndex(outDir);
     if (!store) return null;
     const text = question.slice(0, MAX_QUESTION), words = wordsOfQuestion(text), aboutTests = ABOUT_TESTS.test(text);
-    const { found, rarity, corrected } = scoreWords(store, words, nodeOf, within, aboutTests);
-    favorNamed(found, text, aboutTests);
+    const { found, rarity, corrected, size } = scoreWords(store, words, nodeOf, within, aboutTests);
+    const named = favorNamed(found, text, aboutTests);
     lendAlongLinks(found, idx, nodeOf, within);
     const asWritten = (word) => text.match(/\w+/g).find((written) => searchWords(written).includes(word)) ?? word;
     const ranked = [...found.values()].sort((a, b) => b.score - a.score || (a.node.id < b.node.id ? -1 : 1));
-    return { ranked, rarity, corrected: new Map([...corrected].map(([asked, word]) => [asWritten(asked), word])), isVague: words.isVague };
+    return { ranked, rarity, corrected: new Map([...corrected].map(([asked, word]) => [asWritten(asked), word])), isVague: words.isVague, named, size };
 }

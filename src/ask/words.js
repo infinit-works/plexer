@@ -19,7 +19,7 @@ const COMMENT_LINE = /^\s*(?:\/\/|\/?\*|#(?!\[)|--)/;
 
 /** Marks a file with text that is not indexed. No word contains a space. */
 export const NOT_ALL_INDEXED = "not all indexed";
-const isCompound = (name) => /[a-z\d][A-Z]|[A-Z]{2}[a-z]|[A-Za-z\d]_+[A-Za-z\d]/.test(name);
+export const isCompound = (name) => /[a-z\d][A-Z]|[A-Z]{2}[a-z]|[A-Za-z\d]_+[A-Za-z\d]/.test(name);
 
 /** The words of a text, and each compound name also as a whole: `readFile` gives "read", "file" and "readfile". */
 export function searchWords(text) {

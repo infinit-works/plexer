@@ -1,5 +1,5 @@
 /** Which words of a question say what it is about, and whether the best matches have enough of them. */
-import { codeNames, nameWords, searchWords } from "./words.js";
+import { codeNames, isCompound, nameWords, searchWords } from "./words.js";
 
 /** Words of a lookup ("who calls", "how does"). They never name the thing looked for. */
 export const LOOKUP_WORDS = new Set("who what where which show explain find me calls call called callers callees uses users of used defined definition implementation work works flow path trace reach reaches between does do how is are the a an to from and".split(" "));
@@ -28,9 +28,6 @@ export function wordsOfQuestion(question) {
     return { telling, everyday: new Set(words.filter((word) => !telling.has(word))), exact, isVague: false };
 }
 
-/** Shares of the question the prompt hook asks for before it shows a place. */
-export const STRONG_FLOOR = 0.1, HIGH_FLOOR = 0.5;
-
 /** A question is about this code when one of the best places has this share of its words' weight, or half of that and several words. */
 const MUCH_WEIGHT = 0.3, SOME_WEIGHT = 0.15, SEVERAL_WORDS = 3, PLACES_CHECKED = 10;
 
@@ -43,25 +40,28 @@ export function correctionNote({ corrected }) {
 }
 
 /**
- * @param {{ ranked: object[], rarity: Map<string, number>, corrected: Map<string, string>, isVague: boolean }} ranking From `rank`.
+ * @param {{ ranked: object[], rarity: Map<string, number>, corrected: Map<string, string>, isVague: boolean, named: string[], size: number }} ranking From `rank`.
  * @param {{ node: object, matched: Set<string> }[]} [places] The ones to judge by, best first.
- * @returns {{ coverage: number, coverageStrong: number, isRelevant: boolean }} The largest share of the question's
- *   weight that one of the best places has anywhere, and in its name or path.
+ * @returns {{ coverage: number, coverageStrong: number, isRelevant: boolean, isClear: boolean }} The largest share of the
+ *   question's weight that one of the best places has anywhere, and in its name or path. A clear question names a symbol,
+ *   or the words it shares with one place are together so rare that they single it out. "Run the tests" is not clear.
  */
-export function relevance({ ranked, rarity, corrected, isVague }, places = ranked) {
+export function relevance({ ranked, rarity, corrected, isVague, named, size }, places = ranked) {
     const words = [...rarity], total = words.reduce((sum, [, weight]) => sum + weight, 0), guessed = new Set(corrected.values());
     const shareOf = (some) => some.reduce((sum, [, weight]) => sum + weight, 0) / total;
     const isEnough = (node, matched, shared) => {
+        if (isCompound(node.name) && named.includes(node.name)) return true;
         // Only everyday words: one of them has to be the name.
         if (isVague) return nameWords(node.name).every((word) => matched.has(word));
         return shared.some(([word]) => !guessed.has(word)) && shareOf(shared) >= (shared.length >= SEVERAL_WORDS ? SOME_WEIGHT : MUCH_WEIGHT);
     };
-    let coverage = 0, coverageStrong = 0, isRelevant = false;
+    let coverage = 0, coverageStrong = 0, isRelevant = false, isClear = false;
     for (const { node, matched } of total ? places.slice(0, PLACES_CHECKED) : []) {
         const naming = new Set(searchWords(`${node.name} ${node.owner ?? ""} ${node.path}`)), shared = words.filter(([word]) => matched.has(word));
         coverage = Math.max(coverage, shareOf(shared));
         coverageStrong = Math.max(coverageStrong, shareOf(shared.filter(([word]) => naming.has(word))));
         isRelevant ||= isEnough(node, matched, shared);
+        isClear ||= named.length > 0 || (!isVague && shareOf(shared) * total >= Math.log(size));
     }
-    return { coverage, coverageStrong, isRelevant };
+    return { coverage, coverageStrong, isRelevant, isClear: isRelevant && isClear };
 }

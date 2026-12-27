@@ -194,6 +194,12 @@ describe('plexer explore', () => {
         assert.ok(!explore(repo, 'Our nightly job that sends the monthly invoices to customers crashed again. It wrote half of the letters, then the mail server refused the connection and nobody noticed. Please add an alert and send a file with the missing letters to accounting.').confident);
     });
 
+    it('finds the function a request names among words that no code has', () => {
+        const request = 'Give `backoffDelay` a mandatory seventh parameter for telemetry consumers and migrate everybody accordingly, please.';
+        assert.match(explore(repo, request).text, /src\/util\/backoff\.js:L\d+-L\d+ {2}backoffDelay/);
+        assert.ok(explore(repo, request, { isHint: true }).ok);
+    });
+
     it('fails plainly instead of guessing', () => {
         assert.equal(explore(repo, 'zzqx wvvk').ok, false);
         assert.equal(explore(repo, '').mode, 'empty');
