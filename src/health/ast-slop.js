@@ -1041,9 +1041,10 @@ function checkFileLevelAbstractions(filePath, root, lines, findings) {
     }
 }
 
-function analyzeFunctionSlop(normFile, node, nStart, nEnd, zone, content, lines, findings, privateHelperDecls) {
+function analyzeFunctionSlop(normFile, node, content, findings, privateHelperDecls) {
+    const nStart = node.startPosition.row + 1,
+        nEnd = node.endPosition.row + 1;
     const fnName = getFnName(node);
-    if (zone !== "production") return;
     checkPlaceholderStub(normFile, node, fnName, content, findings);
     const paramsInfo = extractParamNames(node);
     checkPassthroughWrapper(normFile, node, fnName, paramsInfo, findings);
@@ -1132,6 +1133,82 @@ function checkAntiGoodhart(normFile, privateHelperDecls, callNameCounts, finding
     }
 }
 
+const CALL_TYPES = new Set(["call_expression", "call"]);
+const IMPORT_TYPES = new Set(["import_statement", "import_from_statement"]);
+const BRANCH_TYPES = new Set(["if_statement", "ternary_expression", "conditional_expression"]);
+
+/** Runs the check that fits the type of the node, if there is one. */
+function checkNodeByType(cursor, { normFile, content, zone, fastGuard }, touchedSet, findings) {
+    const type = cursor.nodeType;
+    const text = (maxLength = Infinity) =>
+        content.slice(cursor.startIndex, Math.min(cursor.endIndex, cursor.startIndex + maxLength));
+    if (CATCH_TYPES.has(type)) {
+        checkCatchClause(normFile, cursor.currentNode, touchedSet, findings, { content, zone, fastGuard });
+    } else if (BLOCK_TYPES.has(type) && BLOCK_TERM_QUICK_RE.test(text())) {
+        checkUnreachableInBlock(normFile, cursor.currentNode, touchedSet, findings);
+    } else if (
+        type === "debugger_statement" ||
+        ((CALL_TYPES.has(type) || type === "macro_invocation") && DEBUG_CALL_QUICK_RE.test(text(64)))
+    ) {
+        checkDebugLogNode(normFile, cursor.currentNode, zone, touchedSet, findings);
+    } else if (
+        !fastGuard &&
+        zone === "production" &&
+        (BRANCH_TYPES.has(type) || (type === "binary_expression" && BIN_TAUTOLOGY_QUICK_RE.test(text())))
+    ) {
+        checkIdenticalBranchesAndTautologies(normFile, cursor.currentNode, touchedSet, findings);
+    }
+}
+
+/** Checks every node in one walk. The result is for the checks of the whole file, which `fastGuard` skips. */
+function checkNodes(root, file, lines, touchedSet, findings) {
+    const { normFile, content, zone, fastGuard } = file;
+    const usedNames = fastGuard ? null : new Set();
+    const commentRangesByLine = fastGuard ? null : new Map();
+    const callNameCounts = new Map();
+    const privateHelperDecls = [];
+    const inspectFunctions = !fastGuard && zone === "production";
+    const touchedBounds =
+        fastGuard && touchedSet ? { min: Math.min(...touchedSet), max: Math.max(...touchedSet) } : null;
+    let importDepth = 0;
+
+    const onEnter = (cursor) => {
+        if (!cursor.nodeIsNamed) return false;
+        if (
+            touchedBounds &&
+            (cursor.endPosition.row + 1 < touchedBounds.min || cursor.startPosition.row + 1 > touchedBounds.max)
+        )
+            return true;
+        const type = cursor.nodeType;
+        if (!fastGuard) {
+            if (IMPORT_TYPES.has(type)) importDepth++;
+            else if (importDepth === 0) recordUsedName(cursor, type, content, usedNames);
+            if (COMMENT_TYPES.has(type)) {
+                recordCommentRange(cursor, lines, commentRangesByLine);
+                return true;
+            }
+        }
+        checkNodeByType(cursor, file, touchedSet, findings);
+        if (!inspectFunctions) return false;
+        if (CALL_TYPES.has(type)) {
+            const head = content.slice(cursor.startIndex, Math.min(cursor.endIndex, cursor.startIndex + 64));
+            const name = DIRECT_CALL_NAME_RE.exec(head)?.[1];
+            if (name) callNameCounts.set(name, (callNameCounts.get(name) || 0) + 1);
+        }
+        if (
+            FN_TYPES.has(type) &&
+            spanTouchesLines(cursor.startPosition.row + 1, cursor.endPosition.row + 1, touchedSet)
+        )
+            analyzeFunctionSlop(normFile, cursor.currentNode, content, findings, privateHelperDecls);
+        return false;
+    };
+    const onExit = (cursor) => {
+        if (importDepth > 0 && cursor.nodeIsNamed && IMPORT_TYPES.has(cursor.nodeType)) importDepth--;
+    };
+    walkTreeCursor(root, onEnter, onExit);
+    return { usedNames, commentRangesByLine, callNameCounts, privateHelperDecls };
+}
+
 export function checkFileAstSlop(filePath, content, opts = {}) {
     if (!filePath || typeof content !== "string" || content.length === 0) return [];
     const normFile = normPath(filePath);
@@ -1142,134 +1219,36 @@ export function checkFileAstSlop(filePath, content, opts = {}) {
     const touchedSet = normalizeTouchedLines(opts.touchedLines);
     const findings = [];
     const lines = content.split(/\r?\n/);
-    let ownTree = false,
-        root = opts.root ?? null,
-        wasm = resolveWasmName(normFile, opts.lang);
-    if (!root) {
-        const parsed = parseAstSync(normFile, content, opts.lang);
-        if (parsed) {
-            root = parsed.root;
-            wasm = parsed.wasm;
-            ownTree = true;
-        }
-    }
-
+    const parsed = opts.root ? null : parseAstSync(normFile, content, opts.lang);
+    const root = opts.root ?? parsed?.root ?? null;
+    const wasm = resolveWasmName(normFile, opts.lang);
     try {
         if (!root) {
             if (!fastGuard) checkCommentsAndStubs(normFile, lines, touchedSet, findings, { root: null, wasm });
             return findings;
         }
         checkSyntaxErrors(normFile, root, touchedSet, findings);
-
-        const callNameCounts = new Map();
-        const privateHelperDecls = [];
-        const pruneBounds =
-            fastGuard && touchedSet?.size ? { min: Math.min(...touchedSet), max: Math.max(...touchedSet) } : null;
-        const usedNames = fastGuard ? null : new Set();
-        const commentRangesByLine = fastGuard ? null : new Map();
-        let importDepth = 0;
-
-        walkTreeCursor(
-            root,
-            (cursor) => {
-                if (!cursor.nodeIsNamed) return false;
-                const type = cursor.nodeType;
-                const enteringImport = type === "import_statement" || type === "import_from_statement";
-                let nStart = 0,
-                    nEnd = 0;
-                if (pruneBounds) {
-                    nStart = (cursor.startPosition?.row ?? 0) + 1;
-                    nEnd = (cursor.endPosition?.row ?? nStart - 1) + 1;
-                    if (nEnd < pruneBounds.min || nStart > pruneBounds.max) return true;
-                }
-                if (usedNames && importDepth === 0 && !enteringImport) recordUsedName(cursor, type, content, usedNames);
-                if (commentRangesByLine && COMMENT_TYPES.has(type)) {
-                    recordCommentRange(cursor, lines, commentRangesByLine);
-                    return true;
-                }
-                if (enteringImport) importDepth += 1;
-
-                if (CATCH_TYPES.has(type))
-                    checkCatchClause(normFile, cursor.currentNode, touchedSet, findings, { content, zone, fastGuard });
-                else if (
-                    BLOCK_TYPES.has(type) &&
-                    BLOCK_TERM_QUICK_RE.test(content.slice(cursor.startIndex, cursor.endIndex))
-                )
-                    checkUnreachableInBlock(normFile, cursor.currentNode, touchedSet, findings);
-                else if (type === "debugger_statement")
-                    checkDebugLogNode(normFile, cursor.currentNode, zone, touchedSet, findings);
-                else if (type === "call_expression" || type === "call" || type === "macro_invocation") {
-                    const head = content.slice(cursor.startIndex, Math.min(cursor.endIndex, cursor.startIndex + 64));
-                    if (DEBUG_CALL_QUICK_RE.test(head))
-                        checkDebugLogNode(normFile, cursor.currentNode, zone, touchedSet, findings);
-                    if (!fastGuard && zone === "production" && type !== "macro_invocation") {
-                        const cm = DIRECT_CALL_NAME_RE.exec(head);
-                        if (cm) callNameCounts.set(cm[1], (callNameCounts.get(cm[1]) || 0) + 1);
-                    }
-                } else if (
-                    !fastGuard &&
-                    zone === "production" &&
-                    (type === "if_statement" ||
-                        type === "ternary_expression" ||
-                        type === "conditional_expression" ||
-                        (type === "binary_expression" &&
-                            BIN_TAUTOLOGY_QUICK_RE.test(content.slice(cursor.startIndex, cursor.endIndex))))
-                ) {
-                    checkIdenticalBranchesAndTautologies(normFile, cursor.currentNode, touchedSet, findings);
-                }
-
-                if (!fastGuard && FN_TYPES.has(type)) {
-                    if (!pruneBounds) {
-                        nStart = (cursor.startPosition?.row ?? 0) + 1;
-                        nEnd = (cursor.endPosition?.row ?? nStart - 1) + 1;
-                    }
-                    if (!touchedSet || spanTouchesLines(nStart, nEnd, touchedSet)) {
-                        analyzeFunctionSlop(
-                            normFile,
-                            cursor.currentNode,
-                            nStart,
-                            nEnd,
-                            zone,
-                            content,
-                            lines,
-                            findings,
-                            privateHelperDecls,
-                        );
-                    }
-                }
-                return false;
-            },
-            (cursor) => {
-                if (
-                    importDepth > 0 &&
-                    cursor.nodeIsNamed &&
-                    (cursor.nodeType === "import_statement" || cursor.nodeType === "import_from_statement")
-                )
-                    importDepth -= 1;
-            },
-        );
-
+        const walked = checkNodes(root, { normFile, content, zone, fastGuard }, lines, touchedSet, findings);
         checkImportsAndPhantomDeps(normFile, root, wasm, content, {
             touchedSet,
             fastGuard,
             repoRoot: opts.repoRoot ?? null,
             declaredDeps: opts.declaredDeps ?? null,
             skipPhantomDeps: Boolean(opts.skipPhantomDeps),
-            precomputedUsedNames: usedNames,
+            precomputedUsedNames: walked.usedNames,
             findings,
         });
-        if (!fastGuard && zone === "production")
-            checkAntiGoodhart(normFile, privateHelperDecls, callNameCounts, findings);
         if (!fastGuard) {
+            if (zone === "production")
+                checkAntiGoodhart(normFile, walked.privateHelperDecls, walked.callNameCounts, findings);
             checkCommentsAndStubs(normFile, lines, touchedSet, findings, {
                 root,
                 wasm,
-                precomputedCommentRanges: commentRangesByLine,
+                precomputedCommentRanges: walked.commentRangesByLine,
                 zone,
             });
             if (!touchedSet && zone === "production") checkFileLevelAbstractions(normFile, root, lines, findings);
-        }
-        if (fastGuard && opts.db) {
+        } else if (opts.db) {
             findings.push(
                 ...findFastHelperReinvention(normFile, root, {
                     store: opts.db,
@@ -1281,6 +1260,6 @@ export function checkFileAstSlop(filePath, content, opts = {}) {
         }
         return findings;
     } finally {
-        if (ownTree) root?._tree?.delete?.();
+        parsed?.root._tree?.delete?.();
     }
 }

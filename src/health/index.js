@@ -145,8 +145,7 @@ function readCodeFileTextBounded(absFile) {
 }
 
 function readIndexedCodeFiles(absRoot, graph, fileFilter) {
-    const fileContents = new Map(),
-        codePaths = [];
+    const fileContents = new Map();
     for (const n of graph.nodes ?? []) {
         if (n.kind !== "file" || !n.path) continue;
         const p = normPath(n.path),
@@ -158,9 +157,8 @@ function readIndexedCodeFiles(absRoot, graph, fileFilter) {
         const text = readCodeFileTextBounded(abs);
         if (text === null) continue;
         fileContents.set(p, text);
-        codePaths.push(p);
     }
-    return { fileContents, codePaths };
+    return fileContents;
 }
 
 function computeFileFanMaps(graph) {
@@ -188,15 +186,51 @@ function putMemAstEntry(key, entry) {
     memAstEntryCache.set(key, entry);
 }
 
-function hydrateCachedEntry(cached, rawFindings, precomputedImports, precomputedSubblocks, relPath) {
-    if (Array.isArray(cached.f)) rawFindings.push(...cached.f);
-    if (Array.isArray(cached.im)) precomputedImports.set(relPath, cached.im);
-    if (Array.isArray(cached.sbTyped)) {
-        precomputedSubblocks.push(...cached.sbTyped);
-    } else if (Array.isArray(cached.sb)) {
-        cached.sbTyped = cached.sb.map((s) => ({ ...s, hashes: Uint32Array.from(s.hashes) }));
-        precomputedSubblocks.push(...cached.sbTyped);
+const toAstEntry = (disk, sbTyped = null) => ({ f: disk.f, im: disk.im, sb: disk.sb, sbTyped, disk });
+
+/** Finds the analysis of a file in memory, in the store or in the cache that checkouts share. */
+function findCachedAst({ relPath, h, z, memKey }, { prevAstCache, deltaUpserts, robloxActive }) {
+    const memHit = memAstEntryCache.get(memKey);
+    if (memHit) return memHit;
+    let disk = prevAstCache[relPath];
+    if (disk?.h !== h) {
+        const casHit = readHealthCasEntry({
+            version: HEALTH_AST_CACHE_VERSION,
+            relPath,
+            zone: z,
+            robloxActive,
+            contentHash: h,
+        });
+        if (!casHit) return null;
+        disk = { h, f: casHit.findings, im: casHit.imports, sb: casHit.subblocks };
+        deltaUpserts[relPath] = disk;
     }
+    const entry = toAstEntry(disk);
+    putMemAstEntry(memKey, entry);
+    return entry;
+}
+
+function cacheAstEntry({ relPath, h, z, memKey }, entry, robloxActive) {
+    putMemAstEntry(memKey, entry);
+    writeHealthCasEntry({
+        version: HEALTH_AST_CACHE_VERSION,
+        relPath,
+        zone: z,
+        robloxActive,
+        contentHash: h,
+        findings: entry.f,
+        imports: entry.im,
+        subblocks: entry.sb,
+    });
+}
+
+/** Adds the file's analysis to what the scan has found so far. */
+function addAstEntry(state, relPath, entry) {
+    if (Array.isArray(entry.f)) state.rawFindings.push(...entry.f);
+    if (Array.isArray(entry.im)) state.precomputedImports.set(relPath, entry.im);
+    if (!Array.isArray(entry.sbTyped) && Array.isArray(entry.sb))
+        entry.sbTyped = entry.sb.map((s) => ({ ...s, hashes: Uint32Array.from(s.hashes) }));
+    if (Array.isArray(entry.sbTyped)) state.precomputedSubblocks.push(...entry.sbTyped);
 }
 
 const DEFAULT_AST_WORKER_TIMEOUT_MS = 30_000;
@@ -263,74 +297,21 @@ async function analyzeUncachedFilesInWorkers(
     }
 }
 
-function partitionCachedAstFiles(absRoot, fileContents, prevAstCache, { noCache, robloxActive }, state) {
-    const uncached = [];
-    for (const [relPath, content] of fileContents) {
-        const z = classifyZone(relPath);
-        const h = hashFileHealthKey(content, z, robloxActive, relPath);
-        const memKey = `${absRoot}\0${relPath}\0${h}`;
-        const memHit = noCache ? null : memAstEntryCache.get(memKey);
-        if (memHit) {
-            hydrateCachedEntry(
-                memHit,
-                state.rawFindings,
-                state.precomputedImports,
-                state.precomputedSubblocks,
-                relPath,
-            );
-            state.nextAstCache[relPath] = memHit.disk;
-            continue;
-        }
-        const cached = prevAstCache[relPath];
-        if (cached && cached.h === h) {
-            const entry = { f: cached.f, im: cached.im, sb: cached.sb, sbTyped: null, disk: cached };
-            hydrateCachedEntry(entry, state.rawFindings, state.precomputedImports, state.precomputedSubblocks, relPath);
-            if (!noCache) putMemAstEntry(memKey, entry);
-            state.nextAstCache[relPath] = cached;
-            continue;
-        }
-        if (!noCache) {
-            const casHit = readHealthCasEntry({
-                version: HEALTH_AST_CACHE_VERSION,
-                relPath,
-                zone: z,
-                robloxActive,
-                contentHash: h,
-            });
-            if (casHit) {
-                const disk = { h, f: casHit.findings, im: casHit.imports, sb: casHit.subblocks };
-                const entry = { f: casHit.findings, im: casHit.imports, sb: casHit.subblocks, sbTyped: null, disk };
-                hydrateCachedEntry(
-                    entry,
-                    state.rawFindings,
-                    state.precomputedImports,
-                    state.precomputedSubblocks,
-                    relPath,
-                );
-                putMemAstEntry(memKey, entry);
-                state.nextAstCache[relPath] = disk;
-                state.deltaUpserts[relPath] = disk;
-                continue;
-            }
-        }
-        uncached.push({ relPath, content, h, z, memKey });
-    }
-    return uncached;
-}
+/** Starts workers if there are enough files to be worth it. Resolves to null if they fail. */
+const startAstWorkers = (uncached, robloxActive) =>
+    uncached.length >= 24 && process.env.PLEXER_NO_WORKERS !== "1"
+        ? analyzeUncachedFilesInWorkers(uncached, { repoRoot: null, robloxActive }).catch(() => null)
+        : null;
 
-function analyzeSingleFileInProcess(item, { absRoot, robloxActive, noCache }, state) {
-    const { relPath, content, h, z, memKey } = item;
+function analyzeFileInProcess(absRoot, { relPath, content, h, z }, robloxActive) {
     const root = parseAstSync(relPath, content)?.root ?? null;
-    const fileFindings = [],
-        fileSubblocks = [],
-        fileSubblocksTyped = [];
-    let fileImports = null;
+    const f = [],
+        sb = [],
+        sbTyped = [];
+    let im = null;
     try {
-        if (root && /\.(?:[cm]?js|jsx|[cm]?ts|tsx)$/i.test(relPath)) {
-            fileImports = extractJsTsImportSpecifiers(root, content);
-            state.precomputedImports.set(relPath, fileImports);
-        }
-        fileFindings.push(
+        if (root && /\.(?:[cm]?js|jsx|[cm]?ts|tsx)$/i.test(relPath)) im = extractJsTsImportSpecifiers(root, content);
+        f.push(
             ...checkFileAstSlop(relPath, content, {
                 root,
                 graph: null,
@@ -339,32 +320,29 @@ function analyzeSingleFileInProcess(item, { absRoot, robloxActive, noCache }, st
                 fastGuard: false,
             }),
         );
-        if (root) {
-            if (z === "production") {
-                for (const b of extractSubBlockShingles(relPath, root, undefined, undefined, content)) {
-                    state.precomputedSubblocks.push(b);
-                    fileSubblocksTyped.push(b);
-                    fileSubblocks.push({ ...b, hashes: Array.from(b.hashes) });
-                }
-            } else if (z === "test") {
-                fileFindings.push(...checkHollowTestsInFile(relPath, content, { root }));
+        if (root && z === "production") {
+            for (const b of extractSubBlockShingles(relPath, root, undefined, undefined, content)) {
+                sbTyped.push(b);
+                sb.push({ ...b, hashes: Array.from(b.hashes) });
             }
         }
-        if (robloxActive) fileFindings.push(...checkLuauRobloxFile(relPath, content));
+        if (root && z === "test") f.push(...checkHollowTestsInFile(relPath, content, { root }));
+        if (robloxActive) f.push(...checkLuauRobloxFile(relPath, content));
     } finally {
         root?._tree?.delete?.();
     }
-    state.rawFindings.push(...fileFindings);
-    const diskEntry = { h, f: fileFindings, im: fileImports, sb: fileSubblocks };
-    state.nextAstCache[relPath] = diskEntry;
-    if (!noCache)
-        putMemAstEntry(memKey, {
-            f: fileFindings,
-            im: fileImports,
-            sb: fileSubblocks,
-            sbTyped: fileSubblocksTyped,
-            disk: diskEntry,
-        });
+    return toAstEntry({ h, f, im, sb }, sbTyped);
+}
+
+/** Yields `[item, entry]` for each file, from the workers if they ran, else analyzed here one by one. */
+async function analyzeUncachedFiles(absRoot, uncached, robloxActive, workerPromise) {
+    const workerResults = await workerPromise;
+    if (workerResults) {
+        const byPath = new Map(uncached.map((item) => [item.relPath, item]));
+        return workerResults.map(({ relPath, h, f, im, sb }) => [byPath.get(relPath), toAstEntry({ h, f, im, sb })]);
+    }
+    if (uncached.length > 0) await warmGrammars(uncached.map((item) => item.relPath));
+    return uncached.values().map((item) => [item, analyzeFileInProcess(absRoot, item, robloxActive)]);
 }
 
 const scanResultLru = new Map();
@@ -392,12 +370,18 @@ function statFpToken(absPath) {
     }
 }
 
-function computeScanStatFingerprint({ absRoot, contextDir, scopeLabel, robloxActive, noGit, graph, fileFilter }) {
-    const h = createHash("sha1");
-    h.update(
-        `stat|${HEALTH_AST_CACHE_VERSION}|${absRoot}|${contextDir}|${scopeLabel}|${robloxActive ? 1 : 0}|${noGit ? 1 : 0}|${graph?.nodes?.length ?? 0}|${graph?.edges?.length ?? 0}|${graph?.generated_at ?? ""}`,
+function startScanFingerprint({ absRoot, contextDir, scopeLabel, robloxActive, noGit, graph }) {
+    const graphId = `${graph.nodes?.length ?? 0}|${graph.edges?.length ?? 0}|${graph.generated_at ?? ""}`;
+    const h = createHash("sha1").update(
+        `${HEALTH_AST_CACHE_VERSION}|${absRoot}|${contextDir}|${scopeLabel}|${robloxActive}|${noGit}|${graphId}`,
     );
     if (!noGit) h.update("\0git\0").update(readCheckoutHeadSha(absRoot) ?? "");
+    return h;
+}
+
+function computeScanStatFingerprint(target) {
+    const { absRoot, graph, fileFilter } = target;
+    const h = startScanFingerprint(target);
     for (const cfgName of HEALTH_CONFIG_FILES) {
         const cfgPath = join(absRoot, cfgName);
         if (!existsSync(cfgPath)) {
@@ -433,16 +417,10 @@ function computeScanStatFingerprint({ absRoot, contextDir, scopeLabel, robloxAct
     return h.digest("base64url");
 }
 
-function computeScanContentFingerprint({ absRoot, contextDir, scopeLabel, robloxActive, noGit, graph, fileContents }) {
-    const h = createHash("sha1");
-    h.update(
-        `${HEALTH_AST_CACHE_VERSION}|${absRoot}|${contextDir}|${scopeLabel}|${robloxActive ? 1 : 0}|${noGit ? 1 : 0}|${graph?.nodes?.length ?? 0}|${graph?.edges?.length ?? 0}|${graph?.generated_at ?? ""}`,
-    );
-    if (!noGit) {
-        h.update("\0git\0").update(readCheckoutHeadSha(absRoot) ?? "");
-    }
+function computeScanContentFingerprint(target, fileContents) {
+    const h = startScanFingerprint(target);
     for (const cfgName of HEALTH_CONFIG_FILES) {
-        const cfgPath = join(absRoot, cfgName);
+        const cfgPath = join(target.absRoot, cfgName);
         if (existsSync(cfgPath)) {
             try {
                 h.update("\0").update(cfgName).update("\0").update(readFileSync(cfgPath, "utf8"));
@@ -477,39 +455,78 @@ function buildPreviousScoreDelta(contextDir, scopeLabel, score) {
     };
 }
 
-function tryReturnCachedHealthScan(
-    scanFp,
-    opts,
-    { absRoot, contextDir, scopeLabel, catFilter, shouldSave, t0 },
-    lruMap = scanResultLru,
-) {
-    const cachedScan = scanFp ? lruMap.get(scanFp) : null;
-    if (!cachedScan) return null;
-    const saveKey = `${contextDir}\0${scopeLabel}\0${cachedScan.contentFp ?? scanFp}`;
-    let savedRunId = savedRunIdsByScope.get(saveKey) ?? null;
-    if (shouldSave && (savedRunId === null || opts.save === true)) {
-        savedRunId = saveHealthRun(contextDir, {
-            gitSha: currentGitSha(absRoot),
-            scope: scopeLabel,
-            objectiveScore: cachedScan.score.objective,
-            dimScores: extractDimScoresMap(cachedScan.score),
-            findings: cachedScan.allFindings,
-            waivedCount: cachedScan.score.waivedCount,
-        }).runId;
-        if (savedRunId !== null) putSavedRunId(saveKey, savedRunId);
-    }
-    const findings = catFilter ? cachedScan.allFindings.filter(catFilter) : cachedScan.allFindings;
-    const failCheck = evaluateFailThreshold(findings, opts.failOn);
-    return {
-        mode: "scan",
+const saveScanRun = ({ absRoot, contextDir, scopeLabel }, { allFindings, score }) =>
+    saveHealthRun(contextDir, {
+        gitSha: currentGitSha(absRoot),
         scope: scopeLabel,
-        runId: shouldSave ? savedRunId : null,
-        durationMs: Math.round(performance.now() - t0),
-        score: cachedScan.score,
-        findings,
-        review: getLatestHealthReview(contextDir),
-        failCheck,
-    };
+        objectiveScore: score.objective,
+        dimScores: extractDimScoresMap(score),
+        findings: allFindings,
+        waivedCount: score.waivedCount,
+    }).runId;
+
+/** What the parsed files say. Also fills `deltaUpserts` with the analyses that the store does not have yet. */
+async function analyzeScanFiles(target, fileContents, { prevAstCache, noCache, deltaUpserts }) {
+    const { absRoot, contextDir, graph, fileFilter, robloxActive, noGit } = target;
+    const gitHistory = noGit ? null : analyzeGitHistory(absRoot, contextDir);
+    const state = { rawFindings: [], precomputedImports: new Map(), precomputedSubblocks: [] };
+    const uncached = [];
+    for (const [relPath, content] of fileContents) {
+        const item = toAstItem(absRoot, relPath, content, classifyZone(relPath), robloxActive);
+        const cached = noCache ? null : findCachedAst(item, { prevAstCache, deltaUpserts, robloxActive });
+        if (cached) addAstEntry(state, relPath, cached);
+        else uncached.push(item);
+    }
+    // Started before the graph metrics so that both run at the same time.
+    const workerPromise = startAstWorkers(uncached, robloxActive);
+    const { findings, prodFileCount } = runGraphMetrics(graph, {
+        repoRoot: absRoot,
+        gitHistory,
+        fileFilter,
+        fileContents,
+    });
+    state.rawFindings.push(...findings);
+    for (const [item, entry] of await analyzeUncachedFiles(absRoot, uncached, robloxActive, workerPromise)) {
+        addAstEntry(state, item.relPath, entry);
+        deltaUpserts[item.relPath] = entry.disk;
+        if (!noCache) cacheAstEntry(item, entry, robloxActive);
+    }
+    return { ...state, prodFileCount };
+}
+
+async function scanTarget(target, fileContents, astCache) {
+    const { absRoot, contextDir, graph, fileFilter } = target;
+    const { rawFindings, precomputedImports, precomputedSubblocks, prodFileCount } = await analyzeScanFiles(
+        target,
+        fileContents,
+        astCache,
+    );
+    // Declared packages are read now and never cached, so a change to a manifest counts at once.
+    for (const [relPath, im] of precomputedImports) {
+        const declaredDeps = collectDeclaredNpmDeps(absRoot, relPath);
+        if (declaredDeps) rawFindings.push(...collectLivePhantomDepsForFile(relPath, im, declaredDeps));
+    }
+    const store = openSqliteStore(contextDir, { create: false, readOnly: true });
+    rawFindings.push(
+        ...detectAstClones({ store, read: fileReader(absRoot), precomputedSubblocks, fileFilter }),
+        ...runIntegrityChecks(absRoot, graph, {
+            fileContents,
+            precomputedImports,
+            skipHollowTests: true,
+            skipPhantomDeps: true,
+            fileFilter,
+        }),
+        ...runGraphHealthDetectors(absRoot, graph, fileContents, {
+            fileFilter,
+            diffMode: false,
+            noCache: astCache.noCache,
+        }),
+    );
+    await warmGrammars(rawFindings.filter((f) => f.rule === "syntax_error").map((f) => f.file));
+    const kept = target.noGit ? rawFindings : dropSyntaxErrorsOfLastCommit(absRoot, rawFindings, fileContents);
+    const allFindings = applyWaivers(dedupeAndSortFindings(kept), { repoRoot: absRoot, fileContents });
+    const score = computeHealthScore(allFindings, { prodFileCount: Math.max(1, prodFileCount || fileContents.size) });
+    return { allFindings, score };
 }
 
 export async function runHealthScan(repoRoot, opts = {}) {
@@ -519,202 +536,70 @@ export async function runHealthScan(repoRoot, opts = {}) {
     const { absRoot, contextDir, graph } = resolveGraphOrThrow(repoRoot, opts.contextDir);
     const inScope = opts.in ?? (opts.path ? [opts.path] : null);
     const scopeLabel = inScope ? (Array.isArray(inScope) ? inScope.join(",") : String(inScope)) : "repo";
-    const fileFilter = buildPathFilter(inScope);
     const catFilter = buildCategoryFilter(opts.only);
     const shouldSave = !opts.stateless && opts.save !== false && (Boolean(opts.save) || (!inScope && !catFilter));
-    const robloxActive = isRobloxAdapterActive(absRoot);
-    const statFp = !opts.noCache
-        ? computeScanStatFingerprint({
-              absRoot,
-              contextDir,
-              scopeLabel,
-              robloxActive,
-              noGit: Boolean(opts.noGit),
-              graph,
-              fileFilter,
-          })
-        : null;
-    const statCached = tryReturnCachedHealthScan(
-        statFp,
-        opts,
-        { absRoot, contextDir, scopeLabel, catFilter, shouldSave, t0 },
-        scanStatResultLru,
-    );
-    if (statCached) return statCached;
-    const { fileContents, codePaths } = readIndexedCodeFiles(absRoot, graph, fileFilter);
-    const scanFp = !opts.noCache
-        ? computeScanContentFingerprint({
-              absRoot,
-              contextDir,
-              scopeLabel,
-              robloxActive,
-              noGit: Boolean(opts.noGit),
-              graph,
-              fileContents,
-          })
-        : null;
-    const cachedResult = tryReturnCachedHealthScan(scanFp, opts, {
+    const noCache = Boolean(opts.noCache);
+    const target = {
         absRoot,
         contextDir,
+        graph,
         scopeLabel,
-        catFilter,
-        shouldSave,
-        t0,
-    });
-    if (cachedResult) {
-        if (statFp) putScanStatResultLru(statFp, scanResultLru.get(scanFp));
-        return cachedResult;
-    }
-    const gitHistory = opts.noGit ? null : analyzeGitHistory(absRoot, contextDir);
-    const state = {
-        rawFindings: [],
-        precomputedImports: new Map(),
-        precomputedSubblocks: [],
-        nextAstCache: {},
-        deltaUpserts: {},
+        fileFilter: buildPathFilter(inScope),
+        robloxActive: isRobloxAdapterActive(absRoot),
+        noGit: Boolean(opts.noGit),
     };
-    const prevAstCache = opts.noCache ? {} : (loadHealthAstCache(contextDir) ?? {});
-    const uncached = partitionCachedAstFiles(
-        absRoot,
-        fileContents,
-        prevAstCache,
-        { noCache: Boolean(opts.noCache), robloxActive },
-        state,
-    );
-
-    const workerPromise =
-        uncached.length >= 24 && process.env.PLEXER_NO_WORKERS !== "1"
-            ? analyzeUncachedFilesInWorkers(uncached, { repoRoot: null, robloxActive }).catch(() => null)
-            : null;
-    const gm = runGraphMetrics(graph, { repoRoot: absRoot, gitHistory, fileFilter, fileContents });
-    state.rawFindings.push(...gm.findings);
-    const workerResults = workerPromise ? await workerPromise : null;
-
-    if (workerResults) {
-        for (const { relPath, h, f, im, sb } of workerResults) {
-            const z = classifyZone(relPath);
-            const diskEntry = { h, f, im, sb };
-            const memEntry = { f, im, sb, sbTyped: null, disk: diskEntry };
-            hydrateCachedEntry(
-                memEntry,
-                state.rawFindings,
-                state.precomputedImports,
-                state.precomputedSubblocks,
-                relPath,
-            );
-            state.nextAstCache[relPath] = diskEntry;
-            state.deltaUpserts[relPath] = diskEntry;
-            if (!opts.noCache) {
-                putMemAstEntry(`${absRoot}\0${relPath}\0${h}`, memEntry);
-                writeHealthCasEntry({
-                    version: HEALTH_AST_CACHE_VERSION,
-                    relPath,
-                    zone: z,
-                    robloxActive,
-                    contentHash: h,
-                    findings: f,
-                    imports: im,
-                    subblocks: sb,
-                });
-            }
-        }
-    } else if (uncached.length > 0) {
-        await warmGrammars(uncached.map((u) => u.relPath));
-        for (const item of uncached) {
-            analyzeSingleFileInProcess(item, { absRoot, robloxActive, noCache: Boolean(opts.noCache) }, state);
-            const diskEntry = state.nextAstCache[item.relPath];
-            if (diskEntry) {
-                state.deltaUpserts[item.relPath] = diskEntry;
-                if (!opts.noCache) {
-                    writeHealthCasEntry({
-                        version: HEALTH_AST_CACHE_VERSION,
-                        relPath: item.relPath,
-                        zone: item.z,
-                        robloxActive,
-                        contentHash: item.h,
-                        findings: diskEntry.f,
-                        imports: diskEntry.im,
-                        subblocks: diskEntry.sb,
-                    });
-                }
-            }
-        }
-    }
-
-    // Declared packages are read now and never cached, so a change to a manifest counts at once.
-    for (const [relPath, im] of state.precomputedImports) {
-        const declaredDeps = collectDeclaredNpmDeps(absRoot, relPath);
-        if (declaredDeps) state.rawFindings.push(...collectLivePhantomDepsForFile(relPath, im, declaredDeps));
-    }
-
-    const store = openSqliteStore(contextDir, { create: false, readOnly: true });
-    state.rawFindings.push(
-        ...detectAstClones({
-            store,
-            read: fileReader(absRoot),
-            precomputedSubblocks: state.precomputedSubblocks,
-            fileFilter,
-        }),
-    );
-    state.rawFindings.push(
-        ...runIntegrityChecks(absRoot, graph, {
-            fileContents,
-            precomputedImports: state.precomputedImports,
-            skipHollowTests: true,
-            skipPhantomDeps: true,
-            fileFilter,
-        }),
-    );
-    state.rawFindings.push(
-        ...runGraphHealthDetectors(absRoot, graph, fileContents, {
-            fileFilter,
-            diffMode: false,
-            noCache: Boolean(opts.noCache),
-        }),
-    );
-
-    await warmGrammars(state.rawFindings.filter((f) => f.rule === "syntax_error").map((f) => f.file));
-    const rawFindings = opts.noGit
-        ? state.rawFindings
-        : dropSyntaxErrorsOfLastCommit(absRoot, state.rawFindings, fileContents);
-    const allFindings = applyWaivers(dedupeAndSortFindings(rawFindings), { repoRoot: absRoot, fileContents });
-    const score = computeHealthScore(allFindings, { prodFileCount: Math.max(1, gm.prodFileCount || codePaths.length) });
-    const findings = catFilter ? allFindings.filter(catFilter) : allFindings;
-    const failCheck = evaluateFailThreshold(findings, opts.failOn);
-
-    const previousScore = buildPreviousScoreDelta(contextDir, scopeLabel, score);
-    let savedRunId = null;
-    if (shouldSave) {
-        if (!inScope) {
-            const deletedPaths = Object.keys(prevAstCache).filter((p) => !Object.hasOwn(state.nextAstCache, p));
-            if (Object.keys(state.deltaUpserts).length > 0 || deletedPaths.length > 0) {
-                saveHealthAstCacheDelta(contextDir, state.deltaUpserts, deletedPaths);
-            }
-        }
-        savedRunId = saveHealthRun(contextDir, {
-            gitSha: currentGitSha(absRoot),
+    const savedRunKey = (contentFp) => `${contextDir}\0${scopeLabel}\0${contentFp}`;
+    const toResult = ({ allFindings, score }, runId) => {
+        const findings = catFilter ? allFindings.filter(catFilter) : allFindings;
+        return {
+            mode: "scan",
             scope: scopeLabel,
-            objectiveScore: score.objective,
-            dimScores: extractDimScoresMap(score),
-            findings: allFindings,
-            waivedCount: score.waivedCount,
-        }).runId;
-    }
-    const cacheEntry = { allFindings, score, contentFp: scanFp };
-    if (scanFp && savedRunId !== null) putSavedRunId(`${contextDir}\0${scopeLabel}\0${scanFp}`, savedRunId);
-    if (scanFp) putScanResultLru(scanFp, cacheEntry);
-    if (statFp) putScanStatResultLru(statFp, cacheEntry);
-    return {
-        mode: "scan",
-        scope: scopeLabel,
-        runId: savedRunId,
-        durationMs: Math.round(performance.now() - t0),
-        score,
-        findings,
-        review: getLatestHealthReview(contextDir),
-        failCheck,
-        ...(previousScore ? { previousScore } : {}),
+            runId,
+            durationMs: Math.round(performance.now() - t0),
+            score,
+            findings,
+            review: getLatestHealthReview(contextDir),
+            failCheck: evaluateFailThreshold(findings, opts.failOn),
+        };
     };
+    const reuseScan = (scan) => {
+        const key = savedRunKey(scan.contentFp);
+        let runId = savedRunIdsByScope.get(key) ?? null;
+        if (shouldSave && (runId === null || opts.save === true)) {
+            runId = saveScanRun(target, scan);
+            if (runId !== null) putSavedRunId(key, runId);
+        }
+        return toResult(scan, shouldSave ? runId : null);
+    };
+
+    const statFp = noCache ? null : computeScanStatFingerprint(target);
+    const sameStats = statFp && scanStatResultLru.get(statFp);
+    if (sameStats) return reuseScan(sameStats);
+    const fileContents = readIndexedCodeFiles(absRoot, graph, target.fileFilter);
+    const contentFp = noCache ? null : computeScanContentFingerprint(target, fileContents);
+    const sameContent = contentFp && scanResultLru.get(contentFp);
+    if (sameContent) {
+        if (statFp) putScanStatResultLru(statFp, sameContent);
+        return reuseScan(sameContent);
+    }
+
+    const prevAstCache = noCache ? {} : (loadHealthAstCache(contextDir) ?? {});
+    const deltaUpserts = {};
+    const scan = { ...(await scanTarget(target, fileContents, { prevAstCache, noCache, deltaUpserts })), contentFp };
+    const previousScore = buildPreviousScoreDelta(contextDir, scopeLabel, scan.score);
+    let runId = null;
+    if (shouldSave) {
+        const deletedPaths = Object.keys(prevAstCache).filter((p) => !fileContents.has(p));
+        if (!inScope && (Object.keys(deltaUpserts).length > 0 || deletedPaths.length > 0))
+            saveHealthAstCacheDelta(contextDir, deltaUpserts, deletedPaths);
+        runId = saveScanRun(target, scan);
+    }
+    if (contentFp) {
+        if (runId !== null) putSavedRunId(savedRunKey(contentFp), runId);
+        putScanResultLru(contentFp, scan);
+    }
+    if (statFp) putScanStatResultLru(statFp, scan);
+    return { ...toResult(scan, runId), ...(previousScore ? { previousScore } : {}) };
 }
 
 /** Text that the last commit has too and that our grammar cannot read is a limit of the grammar, not a mistake in the file. */
@@ -770,6 +655,11 @@ function hashFileHealthKey(content, zone, robloxActive, relPath = "") {
         .slice(0, 16);
 }
 
+function toAstItem(absRoot, relPath, content, z, robloxActive) {
+    const h = hashFileHealthKey(content, z, robloxActive, relPath);
+    return { relPath, content, z, h, memKey: `${absRoot}\0${relPath}\0${h}` };
+}
+
 function collectLivePhantomDepsForFile(relPath, imports, declaredDeps) {
     if (!declaredDeps || !Array.isArray(imports) || imports.length === 0) return [];
     const zone = classifyZone(relPath);
@@ -801,104 +691,6 @@ function collectLivePhantomDepsForFile(relPath, imports, declaredDeps) {
     return out;
 }
 
-function lookupCachedCheckItem(item, { noCache, prevAstCache, deltaUpserts, canPersistCache, robloxActive }) {
-    if (noCache) return null;
-    const { relPath, h, z, memKey } = item;
-    const memHit = memAstEntryCache.get(memKey);
-    if (memHit) return { f: memHit.f, im: memHit.im ?? null };
-    const sqlHit = prevAstCache?.[relPath]?.h === h ? prevAstCache[relPath] : null;
-    if (sqlHit) {
-        putMemAstEntry(memKey, { f: sqlHit.f, im: sqlHit.im, sb: sqlHit.sb, sbTyped: null, disk: sqlHit });
-        return { f: sqlHit.f, im: sqlHit.im ?? null };
-    }
-    const casHit = readHealthCasEntry({
-        version: HEALTH_AST_CACHE_VERSION,
-        relPath,
-        zone: z,
-        robloxActive,
-        contentHash: h,
-    });
-    if (!casHit) return null;
-    const disk = { h, f: casHit.findings, im: casHit.imports, sb: casHit.subblocks };
-    putMemAstEntry(memKey, { f: casHit.findings, im: casHit.imports, sb: casHit.subblocks, sbTyped: null, disk });
-    if (deltaUpserts && canPersistCache) deltaUpserts[relPath] = disk;
-    return { f: casHit.findings, im: casHit.imports ?? null };
-}
-
-function persistCheckAstResult(item, result, ctx) {
-    const { relPath, h, z, memKey } = item;
-    const { f, im, sb, sbTyped = null } = result;
-    const disk = { h, f, im, sb };
-    if (ctx.canPersistCache) {
-        putMemAstEntry(memKey, { f, im, sb, sbTyped, disk });
-        writeHealthCasEntry({
-            version: HEALTH_AST_CACHE_VERSION,
-            relPath,
-            zone: z,
-            robloxActive: ctx.robloxActive,
-            contentHash: h,
-            findings: f,
-            imports: im,
-            subblocks: sb,
-        });
-    }
-    if (ctx.deltaUpserts && ctx.canPersistCache) ctx.deltaUpserts[relPath] = disk;
-    ctx.byRel.set(relPath, f);
-    if (Array.isArray(im)) ctx.importsByRel.set(relPath, im);
-}
-
-async function analyzeCheckFilesInWorkers(absRoot, uncached, ctx) {
-    if (uncached.length < 24 || process.env.PLEXER_NO_WORKERS === "1") return false;
-    const workerResults = await analyzeUncachedFilesInWorkers(uncached, {
-        repoRoot: null,
-        robloxActive: ctx.robloxActive,
-    }).catch(() => null);
-    if (!workerResults) return false;
-    const byPath = new Map(uncached.map((u) => [u.relPath, u]));
-    for (const { relPath, h, f, im, sb } of workerResults) {
-        const item = byPath.get(relPath) ?? {
-            relPath,
-            h,
-            z: classifyZone(relPath),
-            memKey: `${absRoot}\0${relPath}\0${h}`,
-        };
-        persistCheckAstResult(item, { f, im, sb }, ctx);
-    }
-    return true;
-}
-
-function analyzeSingleCheckFile(absRoot, item, { robloxActive }) {
-    const { relPath, content, z } = item;
-    const root = parseAstSync(relPath, content)?.root ?? null;
-    const f = [],
-        sb = [],
-        sbTyped = [];
-    let im = null;
-    try {
-        if (root && /\.(?:[cm]?js|jsx|[cm]?ts|tsx)$/i.test(relPath)) im = extractJsTsImportSpecifiers(root, content);
-        f.push(
-            ...checkFileAstSlop(relPath, content, {
-                root,
-                graph: null,
-                repoRoot: absRoot,
-                skipPhantomDeps: true,
-                fastGuard: false,
-            }),
-        );
-        if (root && z === "production") {
-            for (const b of extractSubBlockShingles(relPath, root, undefined, undefined, content)) {
-                sbTyped.push(b);
-                sb.push({ ...b, hashes: Array.from(b.hashes) });
-            }
-        }
-        if (root && z === "test") f.push(...checkHollowTestsInFile(relPath, content, { root }));
-        if (robloxActive) f.push(...checkLuauRobloxFile(relPath, content));
-    } finally {
-        root?._tree?.delete?.();
-    }
-    return { f, im, sb, sbTyped };
-}
-
 function appendLivePhantomDepsCheck(absRoot, items, importsByRel, byRel) {
     for (const item of items) {
         const im = importsByRel.get(item.relPath);
@@ -913,26 +705,27 @@ function appendLivePhantomDepsCheck(absRoot, items, importsByRel, byRel) {
     }
 }
 
-async function analyzeCheckFileSet(absRoot, items, { graph, robloxActive, noCache, prevAstCache, deltaUpserts }) {
-    const canPersistCache = !noCache && Boolean(graph);
+async function analyzeCheckFileSet(absRoot, items, { robloxActive, noCache, prevAstCache, deltaUpserts }) {
     const byRel = new Map();
     const importsByRel = new Map();
-    const ctx = { graph, robloxActive, noCache, prevAstCache, deltaUpserts, canPersistCache, byRel, importsByRel };
+    const addEntry = (relPath, entry) => {
+        byRel.set(relPath, entry.f);
+        if (Array.isArray(entry.im)) importsByRel.set(relPath, entry.im);
+    };
     const uncached = [];
-    for (const item of items) {
-        const h = hashFileHealthKey(item.content, item.z, robloxActive, item.relPath);
-        const enriched = { ...item, h, memKey: `${absRoot}\0${item.relPath}\0${h}` };
-        const cached = lookupCachedCheckItem(enriched, ctx);
-        if (cached) {
-            byRel.set(item.relPath, cached.f);
-            if (Array.isArray(cached.im)) importsByRel.set(item.relPath, cached.im);
-        } else uncached.push(enriched);
+    for (const { relPath, content, z } of items) {
+        const item = toAstItem(absRoot, relPath, content, z, robloxActive);
+        const cached = noCache ? null : findCachedAst(item, { prevAstCache, deltaUpserts, robloxActive });
+        if (cached) addEntry(relPath, cached);
+        else uncached.push(item);
     }
-    if (uncached.length > 0 && !(await analyzeCheckFilesInWorkers(absRoot, uncached, ctx))) {
-        await warmGrammars(uncached.map((u) => u.relPath));
-        for (const item of uncached) {
-            persistCheckAstResult(item, analyzeSingleCheckFile(absRoot, item, ctx), ctx);
+    const workerPromise = startAstWorkers(uncached, robloxActive);
+    for (const [item, entry] of await analyzeUncachedFiles(absRoot, uncached, robloxActive, workerPromise)) {
+        if (!noCache) {
+            cacheAstEntry(item, entry, robloxActive);
+            deltaUpserts[item.relPath] = entry.disk;
         }
+        addEntry(item.relPath, entry);
     }
     appendLivePhantomDepsCheck(absRoot, items, importsByRel, byRel);
     return byRel;
@@ -1072,13 +865,7 @@ async function collectCheckPreImageFindings(absRoot, modifiedPaths, rawFindings,
             }
         }
         if (preItems.length > 0) {
-            const analyzedPre = await analyzeCheckFileSet(absRoot, preItems, {
-                graph,
-                robloxActive,
-                noCache: true,
-                prevAstCache: null,
-                deltaUpserts: null,
-            });
+            const analyzedPre = await analyzeCheckFileSet(absRoot, preItems, { robloxActive, noCache: true });
             for (const list of analyzedPre.values()) out.push(...list);
             for (const item of preItems) {
                 if (item.z === "test" || item.z === "production") {
@@ -1133,7 +920,6 @@ export async function runHealthCheck(repoRoot, opts = {}) {
         rawFindings,
     );
     const analyzedPost = await analyzeCheckFileSet(absRoot, activeItems, {
-        graph,
         robloxActive,
         noCache: Boolean(opts.noCache),
         prevAstCache,
