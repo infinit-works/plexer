@@ -1,8 +1,8 @@
-Tuning projects. 1753 s (all processes together: drift 1813 s, retrieval 2783 s, plain 464 s, graph 72 s, speed 466 s).
+Tuning projects. 2401 s (all processes together: drift 3025 s, retrieval 3485 s, plain 636 s, graph 96 s, speed 589 s).
 
 How this is measured, and its limits: [README.md](README.md). A graph score combines how many of the listed uses are **right** and how many of the real ones were **found** (F1). Brackets and ± give the range that chance alone explains, 95% of the time. **Shown in 8 KB** is the share of the functions to change that appear in the first 8 KB of the answer, by name or line range, so a line in a list is enough: an answer can name dozens of places. **Source printed** is the share of their lines that can be read there; a list of places scores zero. A dash means there was nothing to score.
 
-Measured on 2026-12-27, Intel(R) Xeon(R) Processor @ 2.10GHz, 4 cores, with plexer 4.0.0, Plexer 0e05d44 (before this benchmark), codegraph 1.6.7, codebase-memory 0.13.0.
+Measured on 2026-12-27, Intel(R) Xeon(R) Processor @ 2.60GHz, 4 cores, with plexer 4.0.0, Plexer 0e05d44 (before this benchmark), codegraph 1.6.7, codebase-memory 0.13.0.
 
 ### Where Plexer loses, and where it wins
 
@@ -10,8 +10,8 @@ Measured on 2026-12-27, Intel(R) Xeon(R) Processor @ 2.10GHz, 4 cores, with plex
 | :-- | --: | --: |
 | Generated breaking edits that get a warning | 68% | 85%, search for names on changed declarations |
 | Code to change named or printed in 8 KB, request names it | 96% | 96%, no graph `word ranking` |
-| Source of the code to change printed in 8 KB, request does not name it | 41% | 41%, no graph `word ranking, with source` |
 | Real breaking edits that get a warning | 66% | 66%, search for names on changed declarations |
+| Source of the code to change printed in 8 KB, request does not name it | 41% | 41%, no graph `word ranking, with source` |
 | Code to change named or printed in 8 KB, request does not name it | 78% | 71%, no graph `word ranking` |
 | Files that use a definition | 100% | 89%, codegraph |
 | Files that use a definition, Luau | 94% | 77%, codebase-memory |
@@ -28,7 +28,7 @@ Measured on 2026-12-27, Intel(R) Xeon(R) Processor @ 2.10GHz, 4 cores, with plex
 | flask (python) | 100% (100% right, 100% found) ±0 | 89% (97% right, 83% found) ±4 | 88% (99% right, 79% found) ±4 | 84% (86% right, 82% found) ±5 | 12% (7% right, 100% found) ±3 |
 | chi (go) | 100% (100% right, 100% found) ±0 | 69% (79% right, 61% found) ±13 | 97% (100% right, 94% found) ±3 | 70% (66% right, 74% found) ±12 | 53% (36% right, 100% found) ±11 |
 | ripgrep (rust) | 100% (100% right, 99% found) ±0 | 60% (95% right, 43% found) ±4 | 87% (95% right, 80% found) ±2 | 69% (66% right, 73% found) ±4 | 13% (7% right, 100% found) ±1 |
-| ion (luau) | 94% (88% right, 100% found) ±3 | 93% (88% right, 99% found) ±3 | 62% (99% right, 45% found) ±11 | 77% (76% right, 79% found) ±7 | 37% (23% right, 100% found) ±7 |
+| ion (luau) | 94% (88% right, 100% found) ±3 | 93% (88% right, 99% found) ±3 | 62% (99% right, 45% found) ±11 | 77% (76% right, 79% found) ±8 | 37% (23% right, 100% found) ±7 |
 | **mean without Luau** | **100%** (99–100) | **73%** (64–84) | **89%** (85–95) | **73%** (69–80) | **32%** (13–52) |
 
 ### Graph: which functions use it?
@@ -56,7 +56,7 @@ Measured on 2026-12-27, Intel(R) Xeon(R) Processor @ 2.10GHz, 4 cores, with plex
 | tool | in 2 KB | in 4 KB | in 8 KB | hono, 8 KB | flask, 8 KB | chi, 8 KB | ripgrep, 8 KB | source printed, 8 KB | whole answer | answer size |
 | :-- | --: | --: | --: | --: | --: | --: | --: | --: | --: | --: |
 | Plexer `explore` | 36% (28–44) | 54% (46–62) | 78% (72–85) | 79% | 76% | 80% | 79% | 41% | 78% | 7.3 KB |
-| Plexer `prompt hook` (alternative) | 59% (51–67) | 63% (56–71) | 63% (56–71) | 63% | 60% | 69% | 63% | 2% | 63% | 1.8 KB |
+| Plexer `prompt hook` (alternative) | 59% (51–67) | 63% (55–70) | 63% (55–70) | 63% | 57% | 69% | 63% | 2% | 63% | 1.8 KB |
 | Plexer 0e05d44 `explore` | 27% (20–35) | 28% (22–36) | 35% (27–43) | 34% | 30% | 42% | 34% | 18% | 35% | 6.2 KB |
 | Plexer 0e05d44 `prompt hook` (alternative) | 14% (9–20) | 14% (9–20) | 14% (9–20) | 12% | 16% | 13% | 16% | 0% | 14% | 0.5 KB |
 | codegraph `explore` | 16% (10–22) | 20% (14–26) | 26% (19–33) | 22% | 32% | 42% | 13% | 15% | 37% | 15.1 KB |
@@ -103,15 +103,15 @@ Measured on 2026-12-27, Intel(R) Xeon(R) Processor @ 2.10GHz, 4 cores, with plex
 
 | tool | named no code | under 1 KB | code files named | answer size |
 | :-- | --: | --: | --: | --: |
-| Plexer `explore` | 0 of 32 | 29 of 32 | 7.2 | 1.5 KB |
-| Plexer `prompt hook` | 29 of 32 | 29 of 32 | 1.1 | 0.2 KB |
+| Plexer `explore` | 0 of 32 | 28 of 32 | 7.8 | 1.7 KB |
+| Plexer `prompt hook` | 28 of 32 | 28 of 32 | 1.5 | 0.2 KB |
 | Plexer 0e05d44 `explore` | 1 of 32 | 1 of 32 | 8.2 | 5.6 KB |
 | Plexer 0e05d44 `prompt hook` | 23 of 32 | 29 of 32 | 1.0 | 0.2 KB |
 | codegraph `explore` | 0 of 32 | 0 of 32 | 11.9 | 15.7 KB |
 | codegraph `query` | 0 of 32 | 0 of 32 | 21.2 | 5.1 KB |
 | codegraph `context` | 0 of 32 | 0 of 32 | 4.1 | 4.0 KB |
-| codebase-memory `search_graph` | 0 of 32 | 0 of 32 | 20.9 | 4.7 KB |
-| codebase-memory `search_graph, more rows` | 0 of 32 | 0 of 32 | 50.6 | 17.9 KB |
+| codebase-memory `search_graph` | 0 of 32 | 0 of 32 | 20.8 | 4.7 KB |
+| codebase-memory `search_graph, more rows` | 0 of 32 | 0 of 32 | 50.7 | 17.9 KB |
 | no graph `word ranking` | 0 of 32 | 0 of 32 | 54.1 | 16.7 KB |
 | no graph `word ranking, with source` | 0 of 32 | 0 of 32 | 11.3 | 29.4 KB |
 
@@ -137,14 +137,27 @@ Each changed file of a commit is applied alone to the code before it. "Broke" th
 | search for names on changed declarations | 171 of 202 (80–89%) | 11% (8–16%) | 77% | 34 of 66 | 40/50 | 23/27 | 42/45 | 35/45 | 31/35 |
 | Plexer 0e05d44, explicit warnings | 39 of 202 (14–25%) | 100% (100–100%) | 15% | 0 of 66 | 20/50 | 8/27 | 5/45 | 1/45 | 5/35 |
 
+### Drift: the same edits by a script in the shell
+
+Plexer's explicit warnings. "And tests" means that the command ran on until Plexer had read the new code.
+
+|  | breaking edits caught | named files that broke | broken files named | alarms on edits that broke nothing | caught, hono | caught, flask | caught, chi | caught, ripgrep | caught, ion |
+| :-- | --: | --: | --: | --: | --: | --: | --: | --: | --: |
+| real, by the edit tool | 79 of 119 (58–75%) | 99% (95–100%) | 48% | 0 of 137 | 19/40 | 26/33 | 6/6 | 28/40 | – |
+| real, by a script | 78 of 119 (57–73%) | 99% (95–100%) | 45% | 0 of 137 | 18/40 | 26/33 | 6/6 | 28/40 | – |
+| real, by a script and tests | 78 of 119 (57–73%) | 99% (95–100%) | 46% | 0 of 137 | 18/40 | 26/33 | 6/6 | 28/40 | – |
+| generated, by the edit tool | 138 of 202 (62–74%) | 87% (78–96%) | 49% | 0 of 66 | 37/50 | 17/27 | 32/45 | 29/45 | 23/35 |
+| generated, by a script | 138 of 202 (62–74%) | 87% (78–96%) | 49% | 0 of 66 | 37/50 | 17/27 | 32/45 | 29/45 | 23/35 |
+| generated, by a script and tests | 138 of 202 (62–74%) | 87% (78–96%) | 49% | 0 of 66 | 37/50 | 17/27 | 32/45 | 29/45 | 23/35 |
+
 ### Drift: 69 real edits to settings, flags, routes and names used in text
 
 |  | breaking edits caught | named files that broke | broken files named | alarms on edits that broke nothing | caught, hono | caught, flask | caught, chi | caught, ripgrep | caught, ion |
 | :-- | --: | --: | --: | --: | --: | --: | --: | --: | --: |
 | Plexer's explicit warnings | 0 of 19 (0–0%) | 0% (0–0%) | 0% | 2 of 39 | 0/4 | 0/15 | – | – | – |
-| Plexer, any file it lists | 2 of 19 (0–27%) | 21% (0–45%) | 11% | 10 of 39 | 0/4 | 2/15 | – | – | – |
-| search for names no longer declared | 2 of 19 (0–27%) | 12% (0–26%) | 8% | 5 of 39 | 1/4 | 1/15 | – | – | – |
-| search for names on changed declarations | 4 of 19 (5–42%) | 13% (3–25%) | 14% | 10 of 39 | 1/4 | 3/15 | – | – | – |
+| Plexer, any file it lists | 2 of 19 (0–29%) | 21% (0–50%) | 11% | 10 of 39 | 0/4 | 2/15 | – | – | – |
+| search for names no longer declared | 2 of 19 (0–25%) | 12% (0–26%) | 8% | 5 of 39 | 1/4 | 1/15 | – | – | – |
+| search for names on changed declarations | 4 of 19 (0–41%) | 13% (0–25%) | 14% | 10 of 39 | 1/4 | 3/15 | – | – | – |
 | Plexer 0e05d44, explicit warnings | 0 of 19 (0–0%) | 0% (0–0%) | 0% | 1 of 39 | 0/4 | 0/15 | – | – | – |
 
 ### Drift: explicit warnings by kind of edit
@@ -166,22 +179,22 @@ Each changed file of a commit is applied alone to the code before it. "Broke" th
 
 | project | tool | first index | one question, from the shell | answer correct after an edit | question to a running server* | hook after adding a function | hook after an edit inside one | hook after renaming one | hook after adding one to the largest file | peak memory while indexing |
 | :-- | --: | --: | --: | --: | --: | --: | --: | --: | --: | --: |
-| hono | Plexer | 2.8 s (2.9 s) | 135 ms (142 ms) | 933 ms (944 ms) | 14 ms (21 ms) | 57 ms (303 ms) | 51 ms (92 ms) | 123 ms (183 ms) | 184 ms (204 ms) | 508 MB |
-| hono | Plexer 0e05d44 | 3.2 s (3.3 s) | 218 ms (246 ms) | 1.0 s (1.1 s) | 18 ms (27 ms) | 52 ms (81 ms) | 49 ms (85 ms) | 45 ms (57 ms) | 257 ms (273 ms) | 575 MB |
-| hono | codegraph | 4.3 s (4.4 s) | 357 ms (400 ms) | 1.2 s (1.3 s) | 41 ms (69 ms) | – | – | – | – | 581 MB |
-| hono | codebase-memory | 2.5 s (2.5 s) | 503 ms (511 ms) | 2.8 s (2.8 s) | 16 ms (20 ms) | – | – | – | – | 194 MB |
-| flask | Plexer | 1.1 s (1.1 s) | 106 ms (113 ms) | 530 ms (567 ms) | 11 ms (17 ms) | 81 ms (109 ms) | 58 ms (67 ms) | 153 ms (180 ms) | 96 ms (109 ms) | 319 MB |
-| flask | Plexer 0e05d44 | 1.2 s (1.2 s) | 175 ms (185 ms) | 648 ms (677 ms) | 20 ms (28 ms) | 88 ms (119 ms) | 87 ms (109 ms) | 118 ms (126 ms) | 110 ms (134 ms) | 473 MB |
-| flask | codegraph | 1.6 s (1.6 s) | 343 ms (382 ms) | 972 ms (994 ms) | 52 ms (189 ms) | – | – | – | – | 351 MB |
-| flask | codebase-memory | 1.8 s (1.8 s) | 503 ms (513 ms) | 2.1 s (2.1 s) | 19 ms (26 ms) | – | – | – | – | 169 MB |
-| chi | Plexer | 792 ms (810 ms) | 94 ms (107 ms) | 352 ms (383 ms) | 10 ms (14 ms) | 43 ms (66 ms) | 36 ms (45 ms) | 44 ms (54 ms) | 50 ms (61 ms) | 271 MB |
-| chi | Plexer 0e05d44 | 890 ms (923 ms) | 155 ms (188 ms) | 407 ms (437 ms) | 18 ms (29 ms) | 43 ms (73 ms) | 37 ms (53 ms) | 36 ms (40 ms) | 55 ms (72 ms) | 268 MB |
-| chi | codegraph | 1.1 s (1.1 s) | 333 ms (361 ms) | 826 ms (879 ms) | 29 ms (183 ms) | – | – | – | – | 324 MB |
-| chi | codebase-memory | 1.5 s (1.5 s) | 513 ms (524 ms) | 1.9 s (1.9 s) | 14 ms (23 ms) | – | – | – | – | 153 MB |
-| ripgrep | Plexer | 2.2 s (2.3 s) | 134 ms (150 ms) | 825 ms (870 ms) | 16 ms (28 ms) | 72 ms (101 ms) | 40 ms (84 ms) | 57 ms (62 ms) | 237 ms (289 ms) | 481 MB |
-| ripgrep | Plexer 0e05d44 | 2.9 s (3.0 s) | 241 ms (269 ms) | 493 ms (522 ms) | 21 ms (34 ms) | 46 ms (90 ms) | 44 ms (74 ms) | 39 ms (44 ms) | 186 ms (210 ms) | 478 MB |
-| ripgrep | codegraph | 2.5 s (2.5 s) | 422 ms (478 ms) | 784 ms (807 ms) | 95 ms (356 ms) | – | – | – | – | 501 MB |
-| ripgrep | codebase-memory | 2.3 s (2.6 s) | 503 ms (514 ms) | 2.8 s (2.8 s) | 34 ms (65 ms) | – | – | – | – | 201 MB |
+| hono | Plexer | 3.5 s (3.6 s) | 164 ms (181 ms) | 1.2 s (1.3 s) | 19 ms (23 ms) | 66 ms (155 ms) | 61 ms (119 ms) | 156 ms (301 ms) | 237 ms (288 ms) | 515 MB |
+| hono | Plexer 0e05d44 | 4.1 s (4.3 s) | 260 ms (276 ms) | 1.2 s (1.4 s) | 21 ms (32 ms) | 57 ms (83 ms) | 57 ms (108 ms) | 55 ms (67 ms) | 304 ms (321 ms) | 569 MB |
+| hono | codegraph | 5.4 s (5.7 s) | 431 ms (451 ms) | 1.5 s (1.7 s) | 51 ms (92 ms) | – | – | – | – | 656 MB |
+| hono | codebase-memory | 3.2 s (3.4 s) | 678 ms (686 ms) | 3.7 s (3.7 s) | 18 ms (23 ms) | – | – | – | – | 194 MB |
+| flask | Plexer | 1.3 s (1.4 s) | 137 ms (151 ms) | 710 ms (786 ms) | 16 ms (25 ms) | 97 ms (114 ms) | 66 ms (79 ms) | 111 ms (138 ms) | 113 ms (157 ms) | 321 MB |
+| flask | Plexer 0e05d44 | 1.5 s (1.5 s) | 229 ms (260 ms) | 797 ms (895 ms) | 22 ms (35 ms) | 111 ms (158 ms) | 103 ms (120 ms) | 139 ms (153 ms) | 139 ms (181 ms) | 436 MB |
+| flask | codegraph | 2.0 s (2.0 s) | 446 ms (499 ms) | 1.3 s (1.4 s) | 60 ms (246 ms) | – | – | – | – | 340 MB |
+| flask | codebase-memory | 2.2 s (2.4 s) | 690 ms (779 ms) | 2.7 s (2.9 s) | 21 ms (29 ms) | – | – | – | – | 175 MB |
+| chi | Plexer | 1.0 s (1.0 s) | 122 ms (138 ms) | 463 ms (528 ms) | 13 ms (18 ms) | 58 ms (84 ms) | 46 ms (55 ms) | 53 ms (74 ms) | 68 ms (98 ms) | 275 MB |
+| chi | Plexer 0e05d44 | 1.1 s (1.1 s) | 201 ms (242 ms) | 532 ms (560 ms) | 21 ms (36 ms) | 53 ms (86 ms) | 44 ms (49 ms) | 46 ms (63 ms) | 64 ms (72 ms) | 268 MB |
+| chi | codegraph | 1.4 s (1.4 s) | 438 ms (483 ms) | 1.1 s (1.1 s) | 44 ms (230 ms) | – | – | – | – | 328 MB |
+| chi | codebase-memory | 1.9 s (2.2 s) | 693 ms (702 ms) | 2.5 s (2.5 s) | 15 ms (27 ms) | – | – | – | – | 155 MB |
+| ripgrep | Plexer | 3.1 s (3.4 s) | 158 ms (175 ms) | 966 ms (1.0 s) | 19 ms (32 ms) | 78 ms (97 ms) | 44 ms (102 ms) | 63 ms (74 ms) | 269 ms (359 ms) | 485 MB |
+| ripgrep | Plexer 0e05d44 | 4.4 s (4.8 s) | 283 ms (346 ms) | 541 ms (573 ms) | 27 ms (42 ms) | 53 ms (79 ms) | 46 ms (115 ms) | 45 ms (51 ms) | 214 ms (250 ms) | 476 MB |
+| ripgrep | codegraph | 3.6 s (3.8 s) | 508 ms (598 ms) | 930 ms (986 ms) | 118 ms (210 ms) | – | – | – | – | 496 MB |
+| ripgrep | codebase-memory | 3.7 s (4.5 s) | 679 ms (691 ms) | 3.4 s (3.4 s) | 36 ms (67 ms) | – | – | – | – | 201 MB |
 
 Runs per cell: 5 first indexes, 10 questions, 5 edits, 20 hooks of each kind. The slowest run varies a lot, even between two copies of the same Plexer.
 
