@@ -29,13 +29,6 @@ const EXPORT_PREFIX_RE =
     /^(?:export\s+default\s+|export\s+|pub(?:\s*\([^)]*\))?\s+|public\s+|private\s+|protected\s+)/i;
 const CONTAINER_KINDS = new Set(["class", "interface", "struct", "trait", "enum", "module", "impl"]);
 
-function extractSymbolsFromSource(relPath, source) {
-    if (!relPath || typeof source !== "string") return [];
-    const extracted = extractAnyFile(relPath, source);
-    if (!extracted?.nodes?.length) return [];
-    return extracted.nodes.filter((n) => n && n.kind !== "file" && !isFileLikeNode(n));
-}
-
 function localSymbolKey(node) {
     const id = String(node.id || "");
     const hash = id.indexOf("#");
@@ -88,117 +81,86 @@ function rangesOverlapSpan(ranges, span) {
     return ranges.some((h) => h.start <= r.end && h.end >= r.start);
 }
 
+function symbolsByKey(path, source) {
+    const nodes = typeof source === "string" ? (extractAnyFile(path, source)?.nodes ?? []) : [];
+    return new Map(nodes.filter((n) => !isFileLikeNode(n)).map((n) => [localSymbolKey(n), n]));
+}
+
+const describeSymbol = (key, node) => ({
+    id: node.id,
+    key,
+    name: displaySymbolName(node),
+    kind: node.kind,
+    span: node.span,
+    signature: node.signature || null,
+    exported: Boolean(node.exported),
+    defaultExport: Boolean(node.defaultExport),
+});
+
+/** What changed in a symbol that both versions have, or null. */
+function describeChange(file, key, before, after) {
+    const { signatureChanged, sigDelta, exportChanged, exportDelta } = computeSignatureAndExportDelta(before, after);
+    const bodyChanged =
+        before.body_hash && after.body_hash
+            ? before.body_hash !== after.body_hash
+            : rangesOverlapSpan(file.ranges, after.span) || rangesOverlapSpan(file.oldRanges, before.span);
+    if (!bodyChanged && !signatureChanged && !exportChanged && before.kind === after.kind) return null;
+    return {
+        id: after.id,
+        key,
+        name: displaySymbolName(after),
+        kind: after.kind,
+        span: after.span,
+        oldSpan: before.span,
+        signature: after.signature || null,
+        oldSignature: before.signature || null,
+        signatureChanged,
+        sigDelta,
+        exported: Boolean(after.exported),
+        oldExported: Boolean(before.exported),
+        exportChanged,
+        exportDelta,
+    };
+}
+
+/** Whether a class changed only in members that are listed by themselves. */
+function isChangedByMembersOnly(symbol, changed, ranges) {
+    if (!CONTAINER_KINDS.has(symbol.kind) || symbol.signatureChanged || symbol.exportChanged) return false;
+    const members = changed.filter(({ key }) => key.startsWith(`${symbol.key}.`)).map(({ span }) => spanRange(span));
+    const { start, end } = spanRange(symbol.span);
+    const isInMember = (hunk) => members.some((member) => hunk.start >= member.start && hunk.end <= member.end);
+    return members.length > 0 && !ranges?.some((hunk) => hunk.start <= end && hunk.end >= start && !isInMember(hunk));
+}
+
 function compareFileSymbols(file, preSource, postSource) {
-    const prePath = file.oldPath ?? file.path;
-    const beforeNodes =
-        file.status === "added" || preSource == null ? [] : extractSymbolsFromSource(prePath, preSource);
-    const afterNodes =
-        file.status === "deleted" || postSource == null ? [] : extractSymbolsFromSource(file.path, postSource);
-
-    const beforeMap = new Map();
-    for (const n of beforeNodes) beforeMap.set(localSymbolKey(n), n);
-    const afterMap = new Map();
-    for (const n of afterNodes) afterMap.set(localSymbolKey(n), n);
-
+    const before = symbolsByKey(file.oldPath ?? file.path, preSource);
+    const after = symbolsByKey(file.path, postSource);
     const added = [];
     const removed = [];
-    const modifiedRaw = [];
-    const changedKeys = new Set();
-
-    for (const [key, after] of afterMap) {
-        if (!beforeMap.has(key)) {
-            changedKeys.add(key);
-            added.push({
-                id: after.id,
-                key,
-                name: displaySymbolName(after),
-                kind: after.kind,
-                span: after.span || "L1-L1",
-                signature: after.signature || null,
-                exported: Boolean(after.exported),
-                defaultExport: Boolean(after.defaultExport),
-            });
-        }
+    const modified = [];
+    for (const [key, node] of after) {
+        const old = before.get(key);
+        const change = old && describeChange(file, key, old, node);
+        if (!old) added.push(describeSymbol(key, node));
+        else if (change) modified.push(change);
     }
+    for (const [key, node] of before) if (!after.has(key)) removed.push(describeSymbol(key, node));
 
-    for (const [key, before] of beforeMap) {
-        if (!afterMap.has(key)) {
-            changedKeys.add(key);
-            removed.push({
-                id: before.id,
-                key,
-                name: displaySymbolName(before),
-                kind: before.kind,
-                span: before.span || "L1-L1",
-                signature: before.signature || null,
-                exported: Boolean(before.exported),
-                defaultExport: Boolean(before.defaultExport),
-            });
-        }
-    }
-
-    for (const [key, after] of afterMap) {
-        const before = beforeMap.get(key);
-        if (!before) continue;
-        const { signatureChanged, sigDelta, exportChanged, exportDelta } = computeSignatureAndExportDelta(
-            before,
-            after,
-        );
-        const bodyChanged =
-            before.body_hash && after.body_hash
-                ? before.body_hash !== after.body_hash
-                : rangesOverlapSpan(file.ranges, after.span) || rangesOverlapSpan(file.oldRanges, before.span);
-        const kindChanged = before.kind !== after.kind;
-        if (!bodyChanged && !signatureChanged && !exportChanged && !kindChanged) continue;
-        changedKeys.add(key);
-        modifiedRaw.push({
-            id: after.id,
-            key,
-            name: displaySymbolName(after),
-            kind: after.kind,
-            span: after.span || "L1-L1",
-            oldSpan: before.span || "L1-L1",
-            signature: after.signature || null,
-            oldSignature: before.signature || null,
-            signatureChanged,
-            sigDelta,
-            exported: Boolean(after.exported),
-            oldExported: Boolean(before.exported),
-            exportChanged,
-            exportDelta,
-        });
-    }
-
-    // Drop redundant enclosing class/interface entry when only nested members changed
-    const childSpansByPrefix = (parentKey) => {
-        const prefix = `${parentKey}.`;
-        const spans = [];
-        for (const k of changedKeys) {
-            if (!k.startsWith(prefix)) continue;
-            const node = afterMap.get(k) ?? beforeMap.get(k);
-            const r = spanRange(node?.span);
-            if (r) spans.push(r);
-        }
-        return spans;
+    const changed = [...added, ...removed, ...modified];
+    const bySpanStart = (a, b) => spanRange(a.span).start - spanRange(b.span).start || a.name.localeCompare(b.name);
+    return {
+        added: added.sort(bySpanStart),
+        removed: removed.sort(bySpanStart),
+        modified: modified.filter((m) => !isChangedByMembersOnly(m, changed, file.ranges)).sort(bySpanStart),
     };
-
-    const modified = modifiedRaw.filter((m) => {
-        if (!CONTAINER_KINDS.has(m.kind) || m.signatureChanged || m.exportChanged) return true;
-        const childSpans = childSpansByPrefix(m.key);
-        if (childSpans.length === 0) return true;
-        const parentSpan = spanRange(m.span);
-        if (!parentSpan || !file.ranges?.length) return false;
-        const parentHunks = file.ranges.filter((h) => h.start <= parentSpan.end && h.end >= parentSpan.start);
-        return parentHunks.some((h) => !childSpans.some((c) => h.start >= c.start && h.end <= c.end));
-    });
-
-    const bySpanStart = (a, b) =>
-        (spanRange(a.span)?.start ?? 0) - (spanRange(b.span)?.start ?? 0) || a.name.localeCompare(b.name);
-    added.sort(bySpanStart);
-    removed.sort(bySpanStart);
-    modified.sort(bySpanStart);
-    return { added, removed, modified };
 }
+
+const relationRank = ({ relation }) => CALLER_REL_RANK[relation] ?? 9;
+const byCloseness = (a, b) =>
+    a.depth - b.depth ||
+    relationRank(a) - relationRank(b) ||
+    a.path.localeCompare(b.path) ||
+    a.name.localeCompare(b.name);
 
 function collectFileCallers(graph, blast, file, symDiff, textOf) {
     const filePath = file.path;
@@ -215,8 +177,7 @@ function collectFileCallers(graph, blast, file, symDiff, textOf) {
         if (!node?.path || changedIds.has(node.id)) return;
         if (isTestPath(node.path) || isArtifactNode(node)) return;
         const prev = directMap.get(node.id);
-        const rank = CALLER_REL_RANK[relation] ?? 9;
-        if (!prev || depth < prev.depth || (depth === prev.depth && rank < prev._rank)) {
+        if (!prev || (depth - prev.depth || relationRank({ relation }) - relationRank(prev)) < 0) {
             directMap.set(node.id, {
                 id: node.id,
                 name: node.name || basename(node.path),
@@ -226,7 +187,6 @@ function collectFileCallers(graph, blast, file, symDiff, textOf) {
                 relation,
                 depth,
                 ...(typeOnly ? { typeOnly: true } : {}),
-                _rank: rank,
             });
         }
     };
@@ -287,13 +247,8 @@ function collectFileCallers(graph, blast, file, symDiff, textOf) {
                     changedSyms.map(({ name }) => name.split(".").pop()),
                     textOf(c.path),
                 )));
-    const filtered = [...directMap.values()].filter((c) => !isOnlyImport(c));
-    const sorted = filtered.sort(
-        (a, b) =>
-            a.depth - b.depth || a._rank - b._rank || a.path.localeCompare(b.path) || a.name.localeCompare(b.name),
-    );
-    const directCallerCount = sorted.filter((c) => c.depth === 1).length;
-    const callers = sorted.map(({ _rank, ...rest }) => rest);
+    const callers = [...directMap.values()].filter((c) => !isOnlyImport(c)).sort(byCloseness);
+    const directCallerCount = callers.filter((c) => c.depth === 1).length;
     return { directCallerCount, totalCallerCount: callers.length, callers };
 }
 
@@ -372,47 +327,78 @@ function normalizeDriftLink(l) {
     };
 }
 
+/** The texts of the changed files before and after, by path. Without `isCommitted`, the files after are those on the disk. */
+function readImages(absRoot, files, baseRef, isCommitted, readFromDisk) {
+    const prePaths = files.filter(({ status }) => status !== "added").map((f) => f.oldPath ?? f.path);
+    const postPaths = files.filter(({ status }) => status !== "deleted").map((f) => f.path);
+    return {
+        before: baseRef ? readPreImageFilesBatch(absRoot, baseRef, prePaths) : new Map(),
+        after: isCommitted
+            ? readPreImageFilesBatch(absRoot, "HEAD", postPaths)
+            : new Map(postPaths.map((path) => [path, readFromDisk(path)])),
+    };
+}
+
+function describeFile(file, symbols, callers, coupledTests, driftLinks) {
+    const { path, oldPath, status } = file;
+    const isTest = isTestPath(path);
+    return {
+        path,
+        ...(oldPath ? { oldPath } : {}),
+        status,
+        isTest,
+        ...countHunkLines(file),
+        ...symbols,
+        ...callers,
+        callers: callers.callers.slice(0, 6),
+        coupledTests,
+        uncovered: !isTest && status !== "deleted" && isCodeSourceFile(path) && coupledTests.length === 0,
+        driftLinks: driftLinks.filter((l) => [path, oldPath ?? path].some((p) => l.target === p || l.source === p)),
+    };
+}
+
+function summarize(files, callers, coupledTests, driftLinks) {
+    const count = (itemsOf) => files.reduce((sum, file) => sum + itemsOf(file).length, 0);
+    return {
+        filesChanged: files.length,
+        addedSymbols: count((f) => f.added),
+        removedSymbols: count((f) => f.removed),
+        modifiedSymbols: count((f) => f.modified),
+        signatureChanges: count((f) => f.modified.filter((m) => m.signatureChanged)),
+        exportChanges: count((f) => f.modified.filter((m) => m.exportChanged)),
+        directCallers: callers.filter((c) => c.depth === 1).length,
+        totalImpacted: callers.length,
+        coupledTests: coupledTests.length,
+        uncoveredProdFiles: files.filter((f) => f.uncovered).length,
+        driftLinks: driftLinks.length,
+    };
+}
+
 export async function computeSemanticDiff(rootDir, { base, contextDir, depth = 1, graph } = {}) {
     const absRoot = resolve(rootDir);
     const realRoot = tryRealpath(absRoot) ?? absRoot;
     const ctxDir = contextDirFor(absRoot, contextDir);
     const parsedDepth = parseWalkDepth(depth, 1);
-    if (Number.isNaN(parsedDepth)) {
-        return { ok: false, error: "depth must be a positive integer or 'all'", files: [] };
-    }
-    if (base !== undefined && !refExists(absRoot, base)) {
-        return { ok: false, error: `base ref "${base}" is not in this checkout`, files: [] };
-    }
+    const failed = (error) => ({ ok: false, error, files: [] });
+    if (Number.isNaN(parsedDepth)) return failed("depth must be a positive integer or 'all'");
+    if (base !== undefined && !refExists(absRoot, base)) return failed(`base ref "${base}" is not in this checkout`);
     const diff = changedFiles(absRoot, base);
-    if (!diff) {
-        return { ok: false, error: `could not read a diff in ${absRoot} — is this a git repository?`, files: [] };
-    }
+    if (!diff) return failed(`could not read a diff in ${absRoot} — is this a git repository?`);
 
-    const effectiveBaseRef = diff.baseRef ?? (base ? resolveBaseRef(absRoot, base) : "HEAD");
+    const baseRef = diff.baseRef ?? (base ? resolveBaseRef(absRoot, base) : "HEAD");
     const activeGraph = graph ?? loadGraphCached(ctxDir);
-    const emptySummary = {
-        filesChanged: 0,
-        addedSymbols: 0,
-        removedSymbols: 0,
-        modifiedSymbols: 0,
-        signatureChanges: 0,
-        exportChanges: 0,
-        directCallers: 0,
-        totalImpacted: 0,
-        coupledTests: 0,
-        uncoveredProdFiles: 0,
-        driftLinks: 0,
+    const basics = {
+        ok: true,
+        basis: diff.basis,
+        baseRef,
+        depth: parsedDepth,
+        graphAvailable: Boolean(activeGraph),
     };
-
     if (diff.files.length === 0) {
         return {
-            ok: true,
-            basis: diff.basis,
-            baseRef: effectiveBaseRef,
-            depth: parsedDepth,
-            graphAvailable: Boolean(activeGraph),
+            ...basics,
             files: [],
-            summary: emptySummary,
+            summary: summarize([], [], [], []),
             topCallers: [],
             coupledTests: [],
             uncoveredProdFiles: [],
@@ -420,158 +406,59 @@ export async function computeSemanticDiff(rootDir, { base, contextDir, depth = 1
         };
     }
 
-    const allPaths = [];
-    const prePaths = [];
-    const postPaths = [];
-    for (const f of diff.files) {
-        if (f.path) allPaths.push(f.path);
-        if (f.oldPath) allPaths.push(f.oldPath);
-        if (f.status !== "added") prePaths.push(f.oldPath ?? f.path);
-        if (f.status !== "deleted") postPaths.push(f.path);
-    }
-
-    await warmGrammars(allPaths);
+    await warmGrammars(diff.files.flatMap((f) => [f.path, f.oldPath]).filter(Boolean));
     if (activeGraph) await warmBlastGrammars(diff.files, activeGraph);
-    const preImageMap = effectiveBaseRef ? readPreImageFilesBatch(absRoot, effectiveBaseRef, prePaths) : new Map();
-    const postImageMap = base !== undefined ? readPreImageFilesBatch(absRoot, "HEAD", postPaths) : null;
-
+    const readRepoFile = (path, read) => {
+        const safe = resolveSafeRepoFile(absRoot, realRoot, path, { maxBytes: MAX_SOURCE_READ_BYTES });
+        return safe ? tryFsCall(null, () => read(safe.realFile)) : null;
+    };
+    const images = readImages(absRoot, diff.files, baseRef, base !== undefined, (path) =>
+        readRepoFile(path, (file) => readFileSync(file, "utf8")),
+    );
     const blast = activeGraph
         ? blastRadiusIn(activeGraph, ctxDir, diff.files, diff.basis, parsedDepth, {
               rootDir: absRoot,
-              baseRef: effectiveBaseRef,
-              preImageByPath: preImageMap,
+              baseRef,
+              preImageByPath: images.before,
               postRef: base !== undefined ? "HEAD" : null,
               includeHistory: false,
           })
         : null;
     const testLinks = activeGraph ? linkTestsForGraph(activeGraph) : null;
+    const driftLinks = (blast?.artifactLinks ?? []).map(normalizeDriftLink);
+    const textOf = (path) => readRepoFile(path, readUtf8Cached) ?? "";
 
-    const allDriftLinks = (blast?.artifactLinks ?? []).map(normalizeDriftLink);
-    const aggregateCallerMap = new Map();
-    const aggregateTests = new Set();
-    const uncoveredProdFiles = [];
-    const fileEntries = [];
-
-    let addedSymbols = 0;
-    let removedSymbols = 0;
-    let modifiedSymbols = 0;
-    let signatureChanges = 0;
-    let exportChanges = 0;
-
-    const sortedFiles = [...diff.files].sort((a, b) => a.path.localeCompare(b.path));
-    for (const f of sortedFiles) {
-        const prePath = f.oldPath ?? f.path;
-        const preSource = f.status === "added" ? null : (preImageMap.get(prePath) ?? null);
-        let postSource = null;
-        if (f.status !== "deleted") {
-            if (postImageMap) {
-                postSource = postImageMap.get(f.path) ?? null;
-            } else {
-                const safe = resolveSafeRepoFile(absRoot, realRoot, f.path, { maxBytes: MAX_SOURCE_READ_BYTES });
-                if (safe) {
-                    try {
-                        postSource = readFileSync(safe.realFile, "utf8");
-                    } catch {
-                        postSource = null;
-                    }
-                }
-            }
-        }
-
-        const symDiff = compareFileSymbols(f, preSource, postSource);
-        addedSymbols += symDiff.added.length;
-        removedSymbols += symDiff.removed.length;
-        modifiedSymbols += symDiff.modified.length;
-        signatureChanges += symDiff.modified.filter((m) => m.signatureChanged).length;
-        exportChanges += symDiff.modified.filter((m) => m.exportChanged).length;
-
-        const { directCallerCount, totalCallerCount, callers } = collectFileCallers(
-            activeGraph,
-            blast,
-            f,
-            symDiff,
-            (path) => {
-                const safe = resolveSafeRepoFile(absRoot, realRoot, path, { maxBytes: MAX_SOURCE_READ_BYTES });
-                return safe ? tryFsCall("", () => readUtf8Cached(safe.realFile)) : "";
-            },
-        );
-        for (const c of callers) {
-            const prev = aggregateCallerMap.get(c.id);
-            if (!prev || c.depth < prev.depth) aggregateCallerMap.set(c.id, c);
-        }
-
-        const coupledTests = collectFileCoupledTests(activeGraph, blast, testLinks, f, absRoot);
-        for (const tf of coupledTests) aggregateTests.add(tf);
-        const isProdCode = !isTestPath(f.path) && f.status !== "deleted" && isCodeSourceFile(f.path);
-        const uncovered = Boolean(isProdCode && coupledTests.length === 0);
-        if (uncovered) uncoveredProdFiles.push(f.path);
-
-        const fileDriftLinks = allDriftLinks.filter(
-            (l) =>
-                l.target === f.path ||
-                l.source === f.path ||
-                (f.oldPath && (l.target === f.oldPath || l.source === f.oldPath)),
-        );
-        const { linesAdded, linesDeleted } = countHunkLines(f);
-
-        fileEntries.push({
-            path: f.path,
-            ...(f.oldPath ? { oldPath: f.oldPath } : {}),
-            status: f.status,
-            isTest: isTestPath(f.path),
-            linesAdded,
-            linesDeleted,
-            added: symDiff.added,
-            removed: symDiff.removed,
-            modified: symDiff.modified,
-            directCallerCount,
-            totalCallerCount,
-            callers: callers.slice(0, 6),
-            coupledTests,
-            uncovered,
-            driftLinks: fileDriftLinks,
+    const closestCallers = new Map();
+    const files = [...diff.files]
+        .sort((a, b) => a.path.localeCompare(b.path))
+        .map((file) => {
+            const symbols = compareFileSymbols(
+                file,
+                images.before.get(file.oldPath ?? file.path),
+                images.after.get(file.path),
+            );
+            const callers = collectFileCallers(activeGraph, blast, file, symbols, textOf);
+            for (const c of callers.callers)
+                if (!(closestCallers.get(c.id)?.depth <= c.depth)) closestCallers.set(c.id, c);
+            const tests = collectFileCoupledTests(activeGraph, blast, testLinks, file, absRoot);
+            return describeFile(file, symbols, callers, tests, driftLinks);
         });
-    }
 
-    const topCallers = [...aggregateCallerMap.values()].sort(
-        (a, b) =>
-            a.depth - b.depth ||
-            (CALLER_REL_RANK[a.relation] ?? 9) - (CALLER_REL_RANK[b.relation] ?? 9) ||
-            a.path.localeCompare(b.path) ||
-            a.name.localeCompare(b.name),
-    );
-    const coupledTests = [...aggregateTests].sort();
-    uncoveredProdFiles.sort();
-
-    const directCallers = topCallers.filter((c) => c.depth === 1).length;
-    const totalImpacted = topCallers.length;
-
+    const topCallers = [...closestCallers.values()].sort(byCloseness);
+    const coupledTests = [...new Set(files.flatMap((f) => f.coupledTests))].sort();
     return {
-        ok: true,
-        basis: diff.basis,
-        baseRef: effectiveBaseRef,
-        depth: parsedDepth,
-        graphAvailable: Boolean(activeGraph),
-        files: fileEntries,
-        summary: {
-            filesChanged: fileEntries.length,
-            addedSymbols,
-            removedSymbols,
-            modifiedSymbols,
-            signatureChanges,
-            exportChanges,
-            directCallers,
-            totalImpacted,
-            coupledTests: coupledTests.length,
-            uncoveredProdFiles: uncoveredProdFiles.length,
-            driftLinks: allDriftLinks.length,
-        },
+        ...basics,
+        files,
+        summary: summarize(files, topCallers, coupledTests, driftLinks),
         topCallers: topCallers.slice(0, 12),
         coupledTests,
-        uncoveredProdFiles,
+        uncoveredProdFiles: files
+            .filter((f) => f.uncovered)
+            .map((f) => f.path)
+            .sort(),
         contractBreaks: blast?.contractBreaks ?? [],
         unchecked: blast?.unchecked ?? [],
-        driftLinks: allDriftLinks,
+        driftLinks,
     };
 }
 

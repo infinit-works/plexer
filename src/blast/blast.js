@@ -7,7 +7,7 @@ import { basename, dirname, isAbsolute, join, posix, relative, resolve } from "n
 import { loadGraphCached } from "../context/graph-store.js";
 import { contextDirFor } from "../context/node-file.js";
 import { collectCoupledEdges, computeInDegree, isArtifactNode } from "../context/symbol-query.js";
-import { canonicalFileStem } from "../context/test-links.js";
+import { canonicalFileStem, closestToTest } from "../context/test-links.js";
 import { extractAnyFile } from "../graph/extract-any.js";
 import { warmGrammars } from "../graph/grammars.js";
 import { reachable } from "../util/languages.js";
@@ -833,88 +833,51 @@ function collectBlastSeedsAndImpacts(graph, changed, depth, opts = {}, basis = "
     return { seeds, unindexed, deleted, seedNodes, merged, idx };
 }
 
-function collectBlastArtifactLinks(graph, changed, seeds, impacted = []) {
-    if (!graph || (!changed?.length && !seeds?.length)) return [];
+/** The ids and paths of what changed, and those of them that are no code, such as a schema or a document. */
+function collectChangedIds(graph, changed, seeds) {
     const byId = graph._byId ?? new Map((graph.nodes ?? []).map((n) => [n.id, n]));
-    const targetIds = new Set(),
-        changedIds = new Set(),
-        changedArtifactIds = new Set();
-    const isArt = (n, p) =>
-        Boolean(
-            (n && (isArtifactNode(n) || /^(?:schema|table|model)$/.test(n.kind))) ||
-                (typeof p === "string" && ARTIFACT_OR_SCHEMA_PATH_RE.test(p)),
-        );
-    const addArt = (id, p) => {
-        if (!isArt(id ? byId.get(id) : null, p)) return;
-        if (id) changedArtifactIds.add(id);
-        if (p) changedArtifactIds.add(p);
+    const ids = new Set(),
+        artifactIds = new Set();
+    const add = (id, path) => {
+        const node = byId.get(id);
+        const isArtifact =
+            (node && (isArtifactNode(node) || /^(?:schema|table|model)$/.test(node.kind))) ||
+            ARTIFACT_OR_SCHEMA_PATH_RE.test(path);
+        for (const key of [id, path]) {
+            ids.add(key);
+            if (isArtifact) artifactIds.add(key);
+        }
     };
-    const addChangedPath = (p) => {
-        if (!p) return;
-        targetIds.add(p);
-        changedIds.add(p);
-        addArt(p, p);
-        for (const n of nodesForBlastPath(graph, p))
-            if (n?.id) {
-                targetIds.add(n.id);
-                changedIds.add(n.id);
-                addArt(n.id, n.path ?? p);
-            }
-    };
-    for (const c of changed ?? []) {
-        addChangedPath(c?.path);
-        addChangedPath(c?.oldPath);
+    for (const path of changed.flatMap((c) => [c.path, c.oldPath])) {
+        if (!path) continue;
+        add(path, path);
+        for (const n of nodesForBlastPath(graph, path)) if (n?.id) add(n.id, n.path ?? path);
     }
-    for (const s of seeds ?? []) {
-        if (s?.id) {
-            targetIds.add(s.id);
-            changedIds.add(s.id);
-        }
-        if (s?.path) {
-            targetIds.add(s.path);
-            changedIds.add(s.path);
-        }
-        addArt(s?.id, s?.path);
-    }
-    for (const h of impacted ?? []) {
-        if (h?.id) targetIds.add(h.id);
-        if (h?.path) targetIds.add(h.path);
-    }
-    if (!targetIds.size) return [];
-    const rawLinks = artifactLinksForTarget(graph, targetIds, {
-        direction: "in",
-        includeBroken: false,
-        transitive: true,
-        includeSchema: true,
-    });
-    if (changedArtifactIds.size) {
-        for (const l of artifactLinksForTarget(graph, changedArtifactIds, {
-            direction: "out",
-            includeBroken: false,
-            includeSchema: true,
-        })) {
-            rawLinks.push({ ...l, direction: "out" });
-        }
-    }
-    const changedCodeIds = new Set([...changedIds].filter((id) => !changedArtifactIds.has(id)));
-    if (changedCodeIds.size) {
-        for (const l of artifactLinksForTarget(graph, changedCodeIds, {
-            direction: "out",
-            includeBroken: false,
-            includeSchema: true,
-        })) {
-            if (l.relation === "schema_link" || l.relation === "mount_link") {
-                rawLinks.push({ ...l, direction: "out" });
-            }
-        }
-    }
-    const out = [],
-        seen = new Map();
-    for (const l of rawLinks) {
+    for (const s of seeds) add(s.id, s.path);
+    return { ids, artifactIds };
+}
+
+function collectBlastArtifactLinks(graph, changed, seeds, impacted) {
+    if (!changed.length) return [];
+    const { ids, artifactIds } = collectChangedIds(graph, changed, seeds);
+    const targetIds = new Set(ids);
+    for (const h of impacted) targetIds.add(h.id).add(h.path);
+    const codeIds = [...ids].filter((id) => !artifactIds.has(id));
+    const linksOut = (from) => artifactLinksForTarget(graph, from, { direction: "out", includeBroken: false });
+    const links = [
+        ...artifactLinksForTarget(graph, targetIds, { direction: "in", includeBroken: false, transitive: true }),
+        ...linksOut(artifactIds),
+        ...linksOut(codeIds).filter(({ relation }) => relation === "schema_link" || relation === "mount_link"),
+    ];
+
+    const byPaths = new Map();
+    for (const l of links) {
         const sourcePath = l.sourceNode?.path ?? l.source;
         const targetPath = l.targetNode?.path ?? l.target;
         if (!sourcePath || sourcePath === targetPath) continue;
-        const entry = {
+        const key = `${sourcePath}\0${targetPath}\0${l.relation}`;
+        if (byPaths.get(key)?.hop <= l.hop) continue;
+        byPaths.set(key, {
             source: l.source,
             sourcePath,
             target: l.target,
@@ -923,20 +886,12 @@ function collectBlastArtifactLinks(graph, changed, seeds, impacted = []) {
             ...(l.sites ? { sites: l.sites } : {}),
             ...(l.rawRef ? { rawRef: l.rawRef } : {}),
             ...(l.refKind ? { refKind: l.refKind } : {}),
-            ...(l.hop ? { hop: l.hop } : {}),
+            hop: l.hop,
             ...(l.via ? { via: l.via } : {}),
             ...(l.direction ? { direction: l.direction } : {}),
-        };
-        const key = `${sourcePath}\0${targetPath}\0${l.relation}`;
-        const prevIdx = seen.get(key);
-        if (prevIdx !== undefined) {
-            if ((entry.hop ?? 1) < (out[prevIdx].hop ?? 1)) out[prevIdx] = entry;
-            continue;
-        }
-        seen.set(key, out.length);
-        out.push(entry);
+        });
     }
-    return out;
+    return [...byPaths.values()];
 }
 
 function getBlastFileStemIndex(graph) {
@@ -969,31 +924,6 @@ function getBlastFileStemIndex(graph) {
         writable: true,
     });
     return byStem;
-}
-
-function rankBestStemCandidates(candidates, tPath) {
-    if (!candidates?.length) return [];
-    if (candidates.length === 1) return candidates;
-    const testSegs = toPosixPath(posix.dirname(tPath))
-        .split("/")
-        .filter((s) => s && s !== "." && !/^(?:__tests__|tests?|specs?|bench|benchmarks?)$/i.test(s));
-    let bestSim = -1,
-        matched = [];
-    for (const c of candidates) {
-        const srcSegs = toPosixPath(posix.dirname(c))
-            .split("/")
-            .filter((s) => s && s !== "." && !/^(?:src|lib|app|pkg)$/.test(s));
-        let sim = 0;
-        for (let i = 0; i < Math.min(srcSegs.length, testSegs.length); i++) {
-            if (srcSegs[srcSegs.length - 1 - i] === testSegs[testSegs.length - 1 - i]) sim++;
-            else break;
-        }
-        if (sim > bestSim) {
-            bestSim = sim;
-            matched = [c];
-        } else if (sim === bestSim) matched.push(c);
-    }
-    return matched.length === 1 || bestSim >= 1 ? matched : [];
 }
 
 function recordRankedTestLink(table, key, prodPath, testPath, kind) {
@@ -1105,7 +1035,7 @@ function collectStemCompanionTestLinks(graph, seedProdPaths, fileTests) {
         const bucket = byStem.get(stem);
         if (!bucket?.tests.length) continue;
         for (const tPath of bucket.tests) {
-            for (const c of rankBestStemCandidates(bucket.prod, tPath)) {
+            for (const c of closestToTest(bucket.prod, tPath)) {
                 if (seedProdPaths.has(c)) recordRankedTestLink(fileTests, c, c, tPath, "stem_companion");
             }
         }
@@ -1655,14 +1585,6 @@ function linesOf(absRoot, realRoot, relFile, lineCache) {
 export const mentionsOne = (names, text) =>
     text.match(/[\p{L}\p{N}_$]+/gu)?.some((word) => names.includes(word)) ?? false;
 
-function readSnippetAtLine(absRoot, realRoot, relFile, line, lineCache) {
-    if (!absRoot || !relFile) return "";
-    const lines = linesOf(absRoot, realRoot, relFile, lineCache);
-    if (!lines || line < 1 || line > lines.length) return "";
-    const trimmed = String(lines[line - 1] ?? "").trim();
-    return trimmed.length > 120 ? `${trimmed.slice(0, 117)}…` : trimmed;
-}
-
 function isIgnoredPostEditDriftEdge(e, editedIsTest, isIncoming, byId) {
     const refKind = String(e.refKind ?? e.meta?.refKind ?? "");
     if (isIgnoredTestLink(editedIsTest, e.relation, refKind)) return true;
@@ -1671,6 +1593,107 @@ function isIgnoredPostEditDriftEdge(e, editedIsTest, isIncoming, byId) {
         if (isTestPath(srcPath)) return true;
     }
     return false;
+}
+
+/** The edited symbols. Without names or lines, the exported ones of the file, of which `count` can be more than are listed. */
+function pickEditedSymbols(pathNodes, opts, limit) {
+    const symbols = pathNodes
+        .filter((n) => !isFileLikeNode(n) && n.span)
+        .map((n) => ({ node: n, ...(spanRange(n.span) ?? { start: 1, end: 1 }) }));
+    if (opts.symbols?.length) {
+        const wanted = new Set(opts.symbols.map((s) => (typeof s === "string" ? s : s?.id || s?.name)).filter(Boolean));
+        const matched = symbols
+            .map(({ node }) => node)
+            .filter((n) => wanted.has(n.id) || wanted.has(n.name) || wanted.has(qualifiedName(n)));
+        if (matched.length) return { seeds: matched, count: matched.length };
+    }
+    const ranges = normalizePostEditDiffRanges(opts.diffLines);
+    if (ranges.length) {
+        const seeds = seedsForFile(symbols, ranges);
+        return { seeds, count: seeds.length };
+    }
+    const all = symbols.sort((a, b) => a.start - b.start).map(({ node }) => node);
+    const exported = all.filter((n) => n.exported);
+    const listed = exported.length ? exported : all;
+    return { seeds: listed.slice(0, Math.max(limit, 8)), count: listed.length };
+}
+
+const isPostEditDrift = ({ relation }) =>
+    NON_SCHEMA_ARTIFACT_LINK_RELATIONS.has(relation) || relation === "dynamic_load" || relation === "schema_link";
+
+function collectPostEditDrift(graph, byId, relFile, targetIds, edges) {
+    const editedIsTest = isTestPath(relFile);
+    const byKey = new Map();
+    const push = (target, relation, kind, hop) => {
+        if (!target || target === relFile) return;
+        const key = `${target}\0${relation}`;
+        const prev = byKey.get(key);
+        if (!prev) byKey.set(key, { target, relation, kind, hop });
+        else prev.hop = Math.min(prev.hop, hop);
+    };
+    const kindOf = (node) => (node?.kind && node.kind !== "file" ? node.kind : "artifact");
+    for (const e of edges) {
+        const isIncoming = targetIds.has(e.target);
+        if (isIgnoredPostEditDriftEdge(e, editedIsTest, isIncoming, byId)) continue;
+        const otherId = isIncoming ? e.source : e.target;
+        const other = byId.get(otherId);
+        const kind = { dynamic_load: "dynamic_loader", mount_link: "mount" }[e.relation] ?? kindOf(other);
+        push(other?.path ?? otherId, e.relation, e.refKind ?? kind, 1);
+    }
+    for (const l of collectTransitiveIncomingArtifactLinks(graph, targetIds, byId)) {
+        if (isIgnoredTestLink(editedIsTest, l.relation, l.refKind)) continue;
+        const [node, id] = l.direction === "out" ? [l.targetNode, l.target] : [l.sourceNode, l.source];
+        push(node?.path ?? id, l.relation, l.refKind ?? kindOf(node), l.hop);
+    }
+    return [...byKey.values()].sort(
+        (a, b) => a.hop - b.hop || a.relation.localeCompare(b.relation) || a.target.localeCompare(b.target),
+    );
+}
+
+/** The tests that use the file, and then those with its name. */
+function rankPostEditTests(graph, relFile, uses) {
+    const ranks = new Map();
+    const record = (path, rank) => {
+        if (path !== relFile && rank > (ranks.get(path) ?? 0)) ranks.set(path, rank);
+    };
+    for (const { edge, source } of uses)
+        if (isTestPath(source.path)) record(source.path, edge.relation === "imports" ? 2 : 3);
+    if (!isTestPath(relFile)) {
+        const sameName = getBlastFileStemIndex(graph).get(canonicalFileStem(relFile));
+        for (const path of sameName?.tests ?? []) record(path, 1);
+    }
+    return [...ranks].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])).map(([path]) => path);
+}
+
+function describePostEditCallers(graph, uses, readLines) {
+    const inDegree = computeInDegree(graph);
+    const snippetAt = (path, line) => {
+        const text = String(readLines(path)?.[line - 1] ?? "").trim();
+        return text.length > 120 ? `${text.slice(0, 117)}…` : text;
+    };
+    const callers = new Map();
+    for (const { edge, source } of uses) {
+        const line = edge.sites?.[0] || edge.line || spanRange(source.span)?.start || 1;
+        const key = `${source.path}:${line}:${source.name}`;
+        if (callers.has(key)) continue;
+        callers.set(key, {
+            symbol: source.name || basename(source.path),
+            file: source.path,
+            line,
+            snippet: snippetAt(source.path, line),
+            relation: edge.relation,
+            ...(edge.typeOnly ? { typeOnly: true } : {}),
+            _rank: POST_EDIT_REL_RANK[edge.relation] ?? 9,
+            _deg: inDegree.get(source.id) ?? 0,
+        });
+    }
+    const all = [...callers.values()];
+    // The import above a use says nothing new.
+    const users = new Set(all.filter(({ relation }) => relation !== "imports").map(({ file }) => file));
+    return all
+        .filter(({ relation, file }) => relation !== "imports" || !users.has(file))
+        .sort((a, b) => a._rank - b._rank || b._deg - a._deg || a.file.localeCompare(b.file) || a.line - b.line)
+        .map(({ _rank, _deg, ...rest }) => rest);
 }
 
 export function computeSymbolPostEditImpact(graph, repoRoot, opts = {}) {
@@ -1694,170 +1717,42 @@ export function computeSymbolPostEditImpact(graph, repoRoot, opts = {}) {
 
     const byId = graph._byId ?? new Map(graph.nodes.map((n) => [n.id, n]));
     const pathNodes = nodesForBlastPath(graph, relFile);
-    const fileNode = findFileNodeInBucket(pathNodes);
-    const fileSyms = pathNodes
-        .filter((n) => !isFileLikeNode(n) && n.span)
-        .map((n) => ({ node: n, ...(spanRange(n.span) ?? { start: 1, end: 1 }) }));
-    let seedNodes,
-        symbolCount = null;
-    if (Array.isArray(opts.symbols) && opts.symbols.length) {
-        const wanted = new Set(opts.symbols.map((s) => (typeof s === "string" ? s : s?.id || s?.name)).filter(Boolean));
-        const matched = fileSyms
-            .map((s) => s.node)
-            .filter((n) => {
-                const qual = qualifiedName(n);
-                return wanted.has(n.id) || wanted.has(n.name) || (qual && wanted.has(qual));
-            });
-        seedNodes = matched.length ? matched : null;
-    }
-    if (!seedNodes) {
-        const ranges = normalizePostEditDiffRanges(opts.diffLines);
-        if (ranges.length) seedNodes = seedsForFile(fileSyms, ranges);
-        else {
-            const sorted = [...fileSyms].sort((a, b) => a.start - b.start).map((s) => s.node);
-            const exp = sorted.filter((n) => n.exported);
-            const all = exp.length ? exp : sorted;
-            symbolCount = all.length;
-            seedNodes = all.slice(0, Math.max(limit, 8));
-        }
-    }
-    symbolCount ??= seedNodes.length;
-    const fileTargetSet = new Set(seedNodes.map((n) => n.id));
-    if (fileNode?.id) fileTargetSet.add(fileNode.id);
-    fileTargetSet.add(relFile);
-
-    const coupledEdges = collectCoupledEdges(graph, fileTargetSet, {
+    const { seeds, count } = pickEditedSymbols(pathNodes, opts, limit);
+    const targetIds = new Set([...seeds.map((n) => n.id), findFileNodeInBucket(pathNodes)?.id ?? relFile, relFile]);
+    const edges = collectCoupledEdges(graph, targetIds, {
         direction: "both",
         includeInterfaceDispatch: Boolean(opts.includeInterfaceDispatch),
         includeBroken: false,
     });
-    const inDegree = computeInDegree(graph);
+    const uses = edges
+        .filter((e) => !isPostEditDrift(e) && targetIds.has(e.target) && e.relation !== "contains")
+        .map((edge) => ({ edge, source: byId.get(edge.source) }))
+        .filter(({ source }) => source?.path && !isArtifactNode(source));
+
     const lineCache = new Map();
-
-    const callers = [],
-        seenCallers = new Set();
-    const rankedTests = new Map();
-    const recordTest = (p, tier) => {
-        if (p && p !== relFile && tier > (rankedTests.get(p) ?? -1)) rankedTests.set(p, tier);
-    };
-    const driftLinks = [],
-        driftByKey = new Map();
-    const pushDrift = (target, relation, kind, hop = 1) => {
-        if (!target || target === relFile) return;
-        const key = `${target}\0${relation}`;
-        const prev = driftByKey.get(key);
-        if (!prev) {
-            const rec = { target, relation, kind, hop };
-            driftByKey.set(key, rec);
-            driftLinks.push(rec);
-        } else if (hop < prev.hop) {
-            prev.hop = hop;
-        }
-    };
-
+    const readLines = (path) => linesOf(absRoot, realRoot, path, lineCache);
     // A file that imports something else from this one does not use what changed.
-    const isAboutSymbols = seedNodes.length > 0 && Boolean(opts.symbols?.length || opts.diffLines?.length);
-    const mentions = (path) =>
-        mentionsOne(
-            seedNodes.map(({ name }) => name),
-            linesOf(absRoot, realRoot, path, lineCache)?.join("\n") ?? "",
-        );
-    const editedIsTest = isTestPath(relFile);
-    for (const e of coupledEdges) {
-        const isDriftRel =
-            NON_SCHEMA_ARTIFACT_LINK_RELATIONS.has(e.relation) ||
-            e.relation === "dynamic_load" ||
-            e.relation === "schema_link";
-        if (isDriftRel) {
-            if (!e.broken) {
-                const isIncoming = fileTargetSet.has(e.target);
-                if (isIgnoredPostEditDriftEdge(e, editedIsTest, isIncoming, byId)) continue;
-                const otherId = isIncoming ? e.source : e.target;
-                const otherNode = byId.get(otherId);
-                const kind =
-                    e.refKind ??
-                    (e.relation === "dynamic_load"
-                        ? "dynamic_loader"
-                        : e.relation === "mount_link"
-                          ? "mount"
-                          : otherNode?.kind && otherNode.kind !== "file"
-                            ? otherNode.kind
-                            : "artifact");
-                pushDrift(otherNode?.path ?? otherId, e.relation, kind);
-            }
-            continue;
-        }
-        if (!fileTargetSet.has(e.target) || e.relation === "contains") continue;
-        const srcNode = byId.get(e.source);
-        if (!srcNode?.path || isArtifactNode(srcNode)) continue;
-        if (isTestPath(srcNode.path)) {
-            recordTest(srcNode.path, e.relation === "imports" ? 2 : 3);
-            continue;
-        }
-        if (fileTargetSet.has(e.source) || (srcNode.path === relFile && !opts.sameFile)) continue;
-        if (isAboutSymbols && e.relation === "imports" && !mentions(srcNode.path)) continue;
-        const line = (Array.isArray(e.sites) && e.sites[0]) || e.line || spanRange(srcNode.span)?.start || 1;
-        const key = `${srcNode.path}:${line}:${srcNode.name}`;
-        if (seenCallers.has(key)) continue;
-        seenCallers.add(key);
-        callers.push({
-            symbol: srcNode.name || basename(srcNode.path),
-            file: srcNode.path,
-            line,
-            snippet: readSnippetAtLine(absRoot, realRoot, srcNode.path, line, lineCache),
-            relation: e.relation,
-            ...(e.typeOnly ? { typeOnly: true } : {}),
-            _rank: POST_EDIT_REL_RANK[e.relation] ?? 9,
-            _deg: inDegree.get(srcNode.id) ?? 0,
-        });
-    }
-    if (!isTestPath(relFile)) {
-        const stem = canonicalFileStem(relFile);
-        if (stem) {
-            const bucket = getBlastFileStemIndex(graph).get(stem);
-            for (const tf of bucket?.tests ?? []) recordTest(tf, 1);
-        }
-    }
-    for (const l of collectTransitiveIncomingArtifactLinks(graph, fileTargetSet, byId)) {
-        if (isIgnoredTestLink(editedIsTest, l.relation, l.refKind)) continue;
-        const otherNode = l.direction === "out" ? l.targetNode : l.sourceNode;
-        const otherPath = l.direction === "out" ? (l.targetNode?.path ?? l.target) : (l.sourceNode?.path ?? l.source);
-        pushDrift(
-            otherPath,
-            l.relation,
-            l.refKind ?? (otherNode?.kind && otherNode.kind !== "file" ? otherNode.kind : "artifact"),
-            l.hop ?? 1,
-        );
-    }
-
-    // The import above a use says nothing new.
-    const users = new Set(callers.filter(({ relation }) => relation !== "imports").map(({ file }) => file));
-    const allSortedCallers = callers
-        .filter(({ relation, file }) => relation !== "imports" || !users.has(file))
-        .sort((a, b) => a._rank - b._rank || b._deg - a._deg || a.file.localeCompare(b.file) || a.line - b.line)
-        .map(({ _rank, _deg, ...rest }) => rest);
-    const allCoupledTests = [...rankedTests.entries()]
-        .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
-        .map(([p]) => p);
-    const allSortedDriftLinks = driftLinks.sort(
-        (a, b) =>
-            (a.hop ?? 1) - (b.hop ?? 1) || a.relation.localeCompare(b.relation) || a.target.localeCompare(b.target),
+    const isAboutSymbols = seeds.length > 0 && Boolean(opts.symbols?.length || opts.diffLines?.length);
+    const names = seeds.map(({ name }) => name);
+    const isUnrelatedImport = ({ edge, source }) =>
+        isAboutSymbols && edge.relation === "imports" && !mentionsOne(names, readLines(source.path)?.join("\n") ?? "");
+    const callerUses = uses.filter(
+        (use) =>
+            !isTestPath(use.source.path) &&
+            !targetIds.has(use.edge.source) &&
+            (use.source.path !== relFile || opts.sameFile) &&
+            !isUnrelatedImport(use),
     );
-    const sortedCallers = allSortedCallers.slice(0, limit);
-    const coupledTests = allCoupledTests.slice(0, limit);
-    const sortedDriftLinks = allSortedDriftLinks.slice(0, limit);
 
+    const callers = describePostEditCallers(graph, callerUses, readLines);
+    const tests = rankPostEditTests(graph, relFile, uses);
+    const driftLinks = collectPostEditDrift(graph, byId, relFile, targetIds, edges.filter(isPostEditDrift));
     return {
         file: relFile,
-        symbols: seedNodes.map((n) => ({ name: n.name, kind: n.kind, span: n.span || "L1-L1" })),
-        callers: sortedCallers,
-        tests: coupledTests,
-        driftLinks: sortedDriftLinks,
-        totals: {
-            symbols: symbolCount,
-            callers: allSortedCallers.length,
-            tests: allCoupledTests.length,
-            driftLinks: allSortedDriftLinks.length,
-        },
+        symbols: seeds.map((n) => ({ name: n.name, kind: n.kind, span: n.span })),
+        callers: callers.slice(0, limit),
+        tests: tests.slice(0, limit),
+        driftLinks: driftLinks.slice(0, limit),
+        totals: { symbols: count, callers: callers.length, tests: tests.length, driftLinks: driftLinks.length },
     };
 }

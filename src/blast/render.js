@@ -282,107 +282,84 @@ function ownerSection(r) {
     return out;
 }
 
-function detailSections(r, symbols, evidence) {
-    const out = [];
-    if (symbols > 0) {
-        const rows = [];
-        let listed = 0;
-        for (const mod of r.modules) {
+const details = (summary, rows) => ["<details>", `<summary>${summary}</summary>`, "", ...rows, "</details>"];
+
+function dependentSymbols({ modules }, symbols, evidence) {
+    if (symbols === 0) return [];
+    const rows = [];
+    let left = MAX_SYMBOLS_LISTED;
+    for (const mod of modules) {
+        rows.push(
+            `**${mod.label}** — ${plural(mod.symbols.length, "symbol")} in ${plural(mod.files.length, "file")}`,
+            "",
+        );
+        for (const s of mod.symbols.slice(0, left)) {
+            left--;
             rows.push(
-                `**${mod.label}** — ${plural(mod.symbols.length, "symbol")} in ${plural(mod.files.length, "file")}`,
-                "",
+                `- \`${escapeHtml(s.path)}:${escapeHtml(s.span)}\` — ${escapeHtml(s.name)} (${s.typeOnly ? `${escapeHtml(s.relation)} (type-only)` : escapeHtml(s.relation)}, depth ${s.depth})`,
             );
-            for (const s of mod.symbols) {
-                if (listed >= MAX_SYMBOLS_LISTED) break;
-                listed++;
-                rows.push(
-                    `- \`${escapeHtml(s.path)}:${escapeHtml(s.span)}\` — ${escapeHtml(s.name)} (${s.typeOnly ? `${escapeHtml(s.relation)} (type-only)` : escapeHtml(s.relation)}, depth ${s.depth})`,
-                );
-                const [line] = evidence?.(s)?.lines ?? [];
-                if (line) {
-                    const snippet = `${line.n}: ${line.text.trim()}`;
-                    const fence = fenceFor(snippet);
-                    rows.push(`  ${fence}${snippet}${fence}`);
-                }
-            }
-            rows.push("");
-            if (listed >= MAX_SYMBOLS_LISTED) {
-                rows.push(`…${plural(symbols - listed, "further symbol")} not listed.`);
-                break;
+            const line = evidence(s)?.lines?.[0];
+            if (line) {
+                const snippet = `${line.n}: ${line.text.trim()}`;
+                const fence = fenceFor(snippet);
+                rows.push(`  ${fence}${snippet}${fence}`);
             }
         }
-        out.push(
-            "<details>",
-            `<summary><strong>All ${plural(symbols, "dependent symbol")}</strong>, grouped by area</summary>`,
-            "",
-            ...rows,
-            "</details>",
-        );
-    }
-    if (r.areas.length > 0) {
-        const states = ["changed", "stale", "none", "na"]
-            .map((s) => {
-                const n = r.areas.filter((a) => a.tests === s).length;
-                return n > 0 ? `${n} ${TEST_GLYPH[s]}` : "";
-            })
-            .filter(Boolean)
-            .join(" · ");
-        const rows = [
-            "_Reached = a node under a test path has a resolved edge into the changed symbol. It undercounts anything called indirectly — through a CLI, a spawned process or a dynamic import — so read a low ratio as “look here”, never as a coverage gate._",
-            "",
-        ];
-        for (const a of r.areas) {
-            const bits = a.behavioural > 0 ? [`${a.reached} of ${a.behavioural} reached`] : [];
-            if (a.changedTestFiles.length)
-                bits.push(
-                    `${plural(a.changedTestFiles.length, "test file")} changed here: ${a.changedTestFiles.map((f) => `\`${f}\``).join(", ")}`,
-                );
-            else if (a.testFiles.length)
-                bits.push(
-                    `${plural(a.testFiles.length, "test file")} ${a.testFiles.length === 1 ? "reaches" : "reach"} it, none changed here`,
-                );
-            else if (a.behavioural > 0) bits.push("no test file reaches it");
-            else bits.push("no function, method or class changed here");
-            rows.push(`- ${TEST_GLYPH[a.tests]} **${a.label}** — ${bits.join(" · ")}`);
-            if (a.unreached.length) {
-                rows.push(
-                    `  - not reached: ${a.unreached
-                        .slice(0, 8)
-                        .map((n) => `\`${n}\``)
-                        .join(", ")}${a.unreached.length > 8 ? `, …${a.unreached.length - 8} more` : ""}`,
-                );
-            }
+        rows.push("");
+        if (left === 0) {
+            rows.push(`…${plural(symbols - MAX_SYMBOLS_LISTED, "further symbol")} not listed.`);
+            break;
         }
-        out.push(
-            "<details>",
-            `<summary><strong>Test signal</strong> per changed area — ${states}</summary>`,
-            "",
-            ...rows,
-            "",
-            "</details>",
-        );
     }
-    if (r.testModules.length > 0) {
-        const files = new Set(r.testModules.flatMap((m) => m.files));
-        const rows = [
-            `${plural(totalSymbols(r.testModules), "symbol")}, kept out of the diagram and the table so they cannot crowd out the areas a reviewer has to look at.`,
-            "",
-            ...[...files]
-                .sort()
-                .slice(0, 20)
-                .map((f) => `- \`${f}\``),
-            ...(files.size > 20 ? [`- …${files.size - 20} more`] : []),
-        ];
-        out.push(
-            "<details>",
-            `<summary>${plural(files.size, "test suite")} also ${files.size === 1 ? "references" : "reference"} this code</summary>`,
-            "",
-            ...rows,
-            "",
-            "</details>",
+    return details(`<strong>All ${plural(symbols, "dependent symbol")}</strong>, grouped by area`, rows);
+}
+
+function describeAreaTests(a) {
+    const bits = a.behavioural > 0 ? [`${a.reached} of ${a.behavioural} reached`] : [];
+    const count = a.testFiles.length;
+    if (a.changedTestFiles.length)
+        bits.push(
+            `${plural(a.changedTestFiles.length, "test file")} changed here: ${a.changedTestFiles.map((f) => `\`${f}\``).join(", ")}`,
         );
+    else if (count)
+        bits.push(`${plural(count, "test file")} ${count === 1 ? "reaches" : "reach"} it, none changed here`);
+    else if (a.behavioural > 0) bits.push("no test file reaches it");
+    else bits.push("no function, method or class changed here");
+    return bits.join(" · ");
+}
+
+function testSignal({ areas }) {
+    if (areas.length === 0) return [];
+    const states = ["changed", "stale", "none", "na"]
+        .map((state) => [areas.filter((a) => a.tests === state).length, TEST_GLYPH[state]])
+        .filter(([n]) => n > 0)
+        .map((state) => state.join(" "))
+        .join(" · ");
+    const rows = [
+        "_Reached = a node under a test path has a resolved edge into the changed symbol. It undercounts anything called indirectly — through a CLI, a spawned process or a dynamic import — so read a low ratio as “look here”, never as a coverage gate._",
+        "",
+    ];
+    for (const a of areas) {
+        rows.push(`- ${TEST_GLYPH[a.tests]} **${a.label}** — ${describeAreaTests(a)}`);
+        if (a.unreached.length === 0) continue;
+        const names = a.unreached.slice(0, 8).map((n) => `\`${n}\``);
+        if (a.unreached.length > 8) names.push(`…${a.unreached.length - 8} more`);
+        rows.push(`  - not reached: ${names.join(", ")}`);
     }
-    return out;
+    return details(`<strong>Test signal</strong> per changed area — ${states}`, [...rows, ""]);
+}
+
+function testSuites({ testModules }) {
+    if (testModules.length === 0) return [];
+    const files = [...new Set(testModules.flatMap((m) => m.files))].sort();
+    const rows = [
+        `${plural(totalSymbols(testModules), "symbol")}, kept out of the diagram and the table so they cannot crowd out the areas a reviewer has to look at.`,
+        "",
+        ...files.slice(0, 20).map((f) => `- \`${f}\``),
+    ];
+    if (files.length > 20) rows.push(`- …${files.length - 20} more`);
+    const verb = files.length === 1 ? "references" : "reference";
+    return details(`${plural(files.length, "test suite")} also ${verb} this code`, [...rows, ""]);
 }
 
 function caveatLines(r) {
@@ -422,7 +399,12 @@ export function markdownReport(r, opts = {}) {
     if (owners.length > 0) out.push("", ...owners);
     const reach = reachTerms(r.seeds, r.changed);
     const read = fileReader(opts.root);
-    out.push("", ...detailSections(r, symbols, (s) => impactedEvidence(s, reach, read)));
+    out.push(
+        "",
+        ...dependentSymbols(r, symbols, (s) => impactedEvidence(s, reach, read)),
+        ...testSignal(r),
+        ...testSuites(r),
+    );
     const caveats = caveatLines(r);
     if (caveats.length > 0) out.push("", ...caveats);
     appendMarkdownExtraSections(out, r);
@@ -445,128 +427,124 @@ function testLines({ areas, testModules }) {
     return files.length ? [`tests (${files.length}): ${files.slice(0, MAX_TESTS_LISTED).join(", ")}${more}`] : [];
 }
 
+function impactedLines({ modules }, symbols) {
+    if (symbols === 0) return ["no indexed dependents outside the changed files themselves", ""];
+    const lines = [];
+    let left = MAX_TEXT_REPORT_SYMBOLS;
+    for (const [i, mod] of modules.entries()) {
+        if (left === 0) {
+            const rest = plural(symbols - MAX_TEXT_REPORT_SYMBOLS, "more symbol");
+            lines.push(`… (+${rest} across ${plural(modules.length - i, "more area")} — use --format json)`, "");
+            break;
+        }
+        const shown = mod.symbols.slice(0, Math.min(25, left));
+        left -= shown.length;
+        lines.push(
+            `${mod.label} — ${plural(mod.symbols.length, "symbol")} in ${plural(mod.files.length, "file")}`,
+            ...shown.map(
+                (s) =>
+                    `  ${s.relation}${s.typeOnly ? " (type-only)" : ""} ← ${s.name} (${s.path}:${s.span}) [depth ${s.depth}]`,
+            ),
+        );
+        const hidden = mod.symbols.length - shown.length;
+        if (hidden > 0) lines.push(`  …${plural(hidden, "more symbol")}`);
+        lines.push("");
+    }
+    return lines;
+}
+
+function reviewerLines(reviewers) {
+    if (!reviewers?.length) return [];
+    const now = Date.now();
+    const rows = reviewers.slice(0, MAX_REVIEWERS).map((p) => {
+        const why = p.areas.length >= 3 ? `${p.areas.length} areas` : p.areas.join(", ");
+        return `  ${mention(p)} — ${why} · ${plural(p.commits, "commit")}, last ${sinceLabel(p.last, now)}`;
+    });
+    return ["who to tag", ...rows, ""];
+}
+
+/** What else to look at: files that change together with these, layers and open findings. */
+function warningLines({ coChanges, layerViolations, healthHotspots }) {
+    const lines = [];
+    if (coChanges?.length) {
+        const rows = coChanges.slice(0, 8).map((c) => {
+            const note = c.hasStaticEdge ? "" : " [no static edge]";
+            return `  ${c.partner} ← ${c.source} — ${formatCoChangeCounts(c)}${note}`;
+        });
+        lines.push("Co-change warnings (untouched partners)", ...rows, "");
+    }
+    if (layerViolations?.length) {
+        const rows = layerViolations.map((v) => {
+            const reason = v.reason ? ` — ${v.reason}` : "";
+            return `  ${v.sourceFile} → ${v.targetFile} (${v.relation}, rule ${v.ruleFrom} → ${v.ruleTo})${reason}`;
+        });
+        lines.push(`Layer boundary violations (${plural(layerViolations.length, "violation")})`, ...rows, "");
+    }
+    if (healthHotspots?.length) {
+        const findings = healthHotspots.reduce((sum, h) => sum + h.count, 0);
+        const rows = healthHotspots
+            .slice(0, 8)
+            .map((h) => `  ${h.file} [${h.role}] — ${plural(h.count, "finding")} (max ${h.max_tier})`);
+        lines.push(
+            `health hotspots (${plural(findings, "open finding")} in ${plural(healthHotspots.length, "file")})`,
+            ...rows,
+            "",
+        );
+    }
+    return lines;
+}
+
+function cutTextReport(text) {
+    if (Buffer.byteLength(text, "utf8") <= MAX_TEXT_REPORT_BYTES) return text;
+    const footer = "… (truncated to 8 KB — use --format json)";
+    const maxBody = MAX_TEXT_REPORT_BYTES - Buffer.byteLength(footer, "utf8") - 2;
+    const kept = [];
+    let bytes = 0;
+    for (const line of text.trimEnd().split("\n")) {
+        const size = Buffer.byteLength(line, "utf8") + 1;
+        if (kept.length > 0 && bytes + size > maxBody) break;
+        kept.push(line);
+        bytes += size;
+    }
+    return `${kept.join("\n")}\n${footer}\n`;
+}
+
 export function textReport(r) {
     const symbols = totalSymbols(r.modules);
+    const caveats = caveatLines(r);
+    const tests = testLines(r);
+    const title = `blast radius — ${r.basis} (${depthLabel(r.depth)})`;
+    const changed = `  changed: ${plural(r.changed.length, "file")} in ${plural(r.areas.length, "area")}, ${plural(r.seeds.length, "seed symbol")}`;
     const hasDetails =
         symbols > 0 ||
-        (r.artifactLinks?.length ?? 0) > 0 ||
-        (r.coChanges?.length ?? 0) > 0 ||
-        (r.layerViolations?.length ?? 0) > 0 ||
-        (r.healthHotspots?.length ?? 0) > 0 ||
-        (r.reviewers?.length ?? 0) > 0 ||
-        (r.contractBreaks?.length ?? 0) > 0 ||
-        (r.risk?.untestedAreas ?? 0) > 0 ||
-        (r.risk?.staleAreas ?? 0) > 0 ||
-        (r.areas ?? []).some((a) => a.tests === "none" || a.tests === "stale") ||
-        caveatLines(r).length > 0;
+        caveats.length > 0 ||
+        [r.artifactLinks, r.coChanges, r.layerViolations, r.healthHotspots, r.reviewers, r.contractBreaks].some(
+            (list) => list?.length > 0,
+        ) ||
+        r.risk?.untestedAreas > 0 ||
+        r.risk?.staleAreas > 0 ||
+        r.areas.some((a) => a.tests === "none" || a.tests === "stale");
     if (!hasDetails) {
-        const lines = [
-            `blast radius — ${r.basis} (${depthLabel(r.depth)})`,
-            `  changed: ${plural(r.changed.length, "file")} in ${plural(r.areas.length, "area")}, ${plural(r.seeds.length, "seed symbol")} · impacted: 0 outside changed files`,
-            "no indexed dependents outside the changed files themselves",
-        ];
-        lines.push(...testLines(r));
-        return `${lines.join("\n")}\n`;
+        const none = "no indexed dependents outside the changed files themselves";
+        return `${[title, `${changed} · impacted: 0 outside changed files`, none, ...tests].join("\n")}\n`;
     }
-    const lines = [
-        `blast radius — ${r.basis} (${depthLabel(r.depth)})`,
-        `  changed: ${plural(r.changed.length, "file")} in ${plural(r.areas.length, "area")}, ${plural(r.seeds.length, "seed symbol")}`,
-        `  impacted: ${plural(symbols, "symbol")} in ${plural(r.modules.length, "area")}`,
-    ];
+
+    const lines = [title, changed, `  impacted: ${plural(symbols, "symbol")} in ${plural(r.modules.length, "area")}`];
     const riskLine = riskSummaryLine(r, false);
     if (riskLine) lines.push(riskLine);
     if (r.contractBreaks?.length) lines.push(formatBreaks(r.contractBreaks, { maxBytes: MAX_BREAKS_BYTES }));
     lines.push("");
-    for (const line of caveatLines(r)) lines.push(line.replace(/⚠️ /, "⚠ "), "");
+    for (const line of caveats) lines.push(line.replace("⚠️ ", "⚠ "), "");
     for (const a of r.areas) {
         lines.push(
             `${TEST_GLYPH[a.tests]} ${a.label} — ${plural(a.files.length, "changed file")}, ${a.reached}/${a.behavioural} reached by a test`,
         );
     }
     if (r.areas.length > 0) lines.push("");
-    const artLines = formatBlastArtifactLinksText(r.artifactLinks);
-    if (artLines.length > 0) lines.push(...artLines, "");
-
-    let listed = 0;
-    for (let mIdx = 0; mIdx < r.modules.length; mIdx++) {
-        const mod = r.modules[mIdx];
-        const rem = MAX_TEXT_REPORT_SYMBOLS - listed;
-        if (rem <= 0) {
-            lines.push(
-                `… (+${plural(symbols - listed, "more symbol")} across ${plural(r.modules.length - mIdx, "more area")} — use --format json)`,
-                "",
-            );
-            break;
-        }
-        const cap = Math.min(25, rem);
-        lines.push(`${mod.label} — ${plural(mod.symbols.length, "symbol")} in ${plural(mod.files.length, "file")}`);
-        for (const s of mod.symbols.slice(0, cap)) {
-            lines.push(
-                `  ${s.typeOnly ? `${s.relation} (type-only)` : s.relation} ← ${s.name} (${s.path}:${s.span}) [depth ${s.depth}]`,
-            );
-            listed++;
-        }
-        if (mod.symbols.length > cap) lines.push(`  …${plural(mod.symbols.length - cap, "more symbol")}`);
-        lines.push("");
-    }
-    if (symbols === 0) lines.push("no indexed dependents outside the changed files themselves", "");
-    const tests = testLines(r);
+    const linked = formatBlastArtifactLinksText(r.artifactLinks);
+    if (linked.length > 0) lines.push(...linked, "");
+    lines.push(...impactedLines(r, symbols));
     if (tests.length) lines.push(...tests, "");
-    if (r.reviewers?.length) {
-        const now = Date.now();
-        lines.push(
-            "who to tag",
-            ...r.reviewers.slice(0, MAX_REVIEWERS).map((p) => {
-                const why = p.areas.length >= 3 ? `${p.areas.length} areas` : p.areas.join(", ");
-                return `  ${mention(p)} — ${why} · ${plural(p.commits, "commit")}, last ${sinceLabel(p.last, now)}`;
-            }),
-            "",
-        );
-    }
-    if (r.coChanges?.length) {
-        lines.push(
-            "Co-change warnings (untouched partners)",
-            ...r.coChanges
-                .slice(0, 8)
-                .map(
-                    (c) =>
-                        `  ${c.partner} ← ${c.source} — ${formatCoChangeCounts(c)}${!c.hasStaticEdge ? " [no static edge]" : ""}`,
-                ),
-            "",
-        );
-    }
-    if (r.layerViolations?.length) {
-        lines.push(
-            `Layer boundary violations (${plural(r.layerViolations.length, "violation")})`,
-            ...r.layerViolations.map(
-                (v) =>
-                    `  ${v.sourceFile} → ${v.targetFile} (${v.relation}, rule ${v.ruleFrom} → ${v.ruleTo})${v.reason ? ` — ${v.reason}` : ""}`,
-            ),
-            "",
-        );
-    }
-    if (r.healthHotspots?.length) {
-        const totalIssues = r.healthHotspots.reduce((acc, h) => acc + h.count, 0);
-        lines.push(
-            `health hotspots (${plural(totalIssues, "open finding")} in ${plural(r.healthHotspots.length, "file")})`,
-            ...r.healthHotspots
-                .slice(0, 8)
-                .map((h) => `  ${h.file} [${h.role}] — ${plural(h.count, "finding")} (max ${h.max_tier})`),
-            "",
-        );
-    }
-
-    const out = lines.join("\n").replace(/\n+$/, "\n");
-    if (Buffer.byteLength(out, "utf8") <= MAX_TEXT_REPORT_BYTES) return out;
-    const footer = "… (truncated to 8 KB — use --format json)";
-    const maxBody = MAX_TEXT_REPORT_BYTES - Buffer.byteLength(footer, "utf8") - 2;
-    const kept = [];
-    let bytes = 0;
-    for (const ln of out.trimEnd().split("\n")) {
-        const lb = Buffer.byteLength(ln, "utf8") + 1;
-        if (kept.length > 0 && bytes + lb > maxBody) break;
-        kept.push(ln);
-        bytes += lb;
-    }
-    return `${kept.join("\n")}\n${footer}\n`;
+    lines.push(...reviewerLines(r.reviewers), ...warningLines(r));
+    return cutTextReport(lines.join("\n").replace(/\n+$/, "\n"));
 }

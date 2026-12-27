@@ -73,9 +73,8 @@ function graphTestLinksStamp(graph) {
     return `${nodes.length}\0${edges.length}\0${nodes[0]?.id ?? ""}\0${nodes[nodes.length - 1]?.id ?? ""}\0${edges[0]?.source ?? ""}\0${edges[edges.length - 1]?.target ?? ""}`;
 }
 
-/** The file a test is named after. Of several, those in the most similar folder, unless no folder is similar at all. */
-function stemCompanions(testPath, prodFilesByStem) {
-    const candidates = prodFilesByStem.get(canonicalFileStem(testPath)) ?? [];
+/** Of files with the name that a test is for, those in the most similar folder, unless no folder is similar at all. */
+export function closestToTest(candidates, testPath) {
     if (candidates.length < 2) return candidates;
     const similarities = candidates.map((c) => directorySimilarity(c, testPath));
     const highest = Math.max(...similarities);
@@ -147,8 +146,10 @@ export function linkTestsForGraph(graph) {
         }
     }
 
-    for (const testPath of testFiles)
-        for (const prod of stemCompanions(testPath, prodFilesByStem)) recordFile(prod, testPath, "stem_companion");
+    for (const testPath of testFiles) {
+        const candidates = prodFilesByStem.get(canonicalFileStem(testPath)) ?? [];
+        for (const prod of closestToTest(candidates, testPath)) recordFile(prod, testPath, "stem_companion");
+    }
 
     const result = {
         symbolTests,
