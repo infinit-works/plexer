@@ -2,7 +2,6 @@
  * AST-guarded `extract` function structural refactor (`src/edit/refactor/extract.js`).
  */
 import { readFileSync } from "node:fs";
-import { parseAstSync } from "../../health/ast-slop.js";
 import { warmGrammars } from "../../graph/grammars.js";
 import { resolvePatchTargetFile } from "../patch.js";
 import { isFileLikeNode } from "../../util/fs.js";
@@ -10,7 +9,6 @@ import { escapeRegExp, parseNodeSpan } from "../../util/spans.js";
 import {
     VALID_IDENT_RE,
     collectIdentifiersInCode,
-    computeDiffSummary,
     computeLineOffsets,
     decodeStrictUtf8,
     extractParamMeta,
@@ -23,6 +21,7 @@ import {
     normalizeRel,
     splitLinesPreservingEols,
     splitTopLevelDelimited,
+    withAst,
 } from "./shared.js";
 
 export { collectIdentifiersInCode };
@@ -672,36 +671,20 @@ function collectAstBeforeScopeVars(root, fnStartIdx, selStartIdx, lang) {
     return vars;
 }
 
-function analyzeExtractScope({ root, fnLines, selStartIdx, selEndIdx, fnEndIdx, relStart, relEnd, enclosing, lang }) {
-    const beforeCode = fnLines.slice(0, relStart).join("\n");
-    const selectedLines = fnLines.slice(relStart, relEnd + 1);
+function analyzeExtractScope({ root, lines, sel, enclosing, lang }) {
+    const beforeCode = lines.slice(enclosing.startLine - 1, sel.startLine - 1).join("\n");
+    const selectedLines = lines.slice(sel.startLine - 1, sel.endLine);
     const selectedCode = selectedLines.join("\n");
-    const afterCode = fnLines.slice(relEnd + 1).join("\n");
+    const afterCode = lines.slice(sel.endLine, enclosing.endLine).join("\n");
+    const { startIdx: selStartIdx, endIdx: selEndIdx } = sel;
+    const fnEndIdx = enclosing.nodeEndIndex;
 
-    const fnParams = extractParamNamesFromHeader(enclosing.paramText || fnLines[0], lang);
-    const enclosingVars = [];
-    const enclosingVarSet = new Set();
-    for (const p of fnParams) {
-        if (!enclosingVarSet.has(p)) {
-            enclosingVarSet.add(p);
-            enclosingVars.push(p);
-        }
-    }
-    if (root) {
-        for (const nm of collectAstBeforeScopeVars(root, enclosing.nodeStartIndex ?? 0, selStartIdx, lang)) {
-            if (!enclosingVarSet.has(nm)) {
-                enclosingVarSet.add(nm);
-                enclosingVars.push(nm);
-            }
-        }
-    } else {
-        for (const d of collectDeclaredAndMutatedVars(beforeCode, lang).declared) {
-            if (!enclosingVarSet.has(d.name)) {
-                enclosingVarSet.add(d.name);
-                enclosingVars.push(d.name);
-            }
-        }
-    }
+    const enclosingVars = new Set([
+        ...extractParamNamesFromHeader(enclosing.paramText || lines[enclosing.startLine - 1], lang),
+        ...(root
+            ? collectAstBeforeScopeVars(root, enclosing.nodeStartIndex, selStartIdx, lang)
+            : collectDeclaredAndMutatedVars(beforeCode, lang).declared.map((d) => d.name)),
+    ]);
 
     const selectedRefs = new Set(
         root
@@ -730,20 +713,16 @@ function analyzeExtractScope({ root, fnLines, selStartIdx, selEndIdx, fnEndIdx, 
         params.push(v);
     }
 
-    const outputs = [];
     const outputOrigin = new Map();
-    for (const d of selectedInfo.declared) {
-        if (afterRefs.has(d.name) && !outputOrigin.has(d.name)) {
-            outputs.push(d.name);
-            outputOrigin.set(d.name, "new");
+    for (const { name } of selectedInfo.declared) {
+        if (afterRefs.has(name)) outputOrigin.set(name, "new");
+    }
+    for (const name of selectedInfo.mutated) {
+        if (enclosingVars.has(name) && afterRefs.has(name) && !outputOrigin.has(name)) {
+            outputOrigin.set(name, "existing");
         }
     }
-    for (const mName of selectedInfo.mutated) {
-        if (enclosingVarSet.has(mName) && afterRefs.has(mName) && !outputOrigin.has(mName)) {
-            outputs.push(mName);
-            outputOrigin.set(mName, "existing");
-        }
-    }
+    const outputs = [...outputOrigin.keys()];
 
     const needsAsync =
         enclosing.isAsync &&
@@ -879,125 +858,32 @@ function formatExtractedCallLines({
     return [`${callIndent}local ${newOuts.join(", ")}`, `${callIndent}${outputs.join(", ")} = ${callExpr}`];
 }
 
-export async function runExtract(absRoot, realRoot, ctxDir, posArgs, opts) {
-    const targetSpec = String(posArgs[0] || opts.target || "").trim();
-    const newName = String(posArgs[1] || opts.name || opts.newName || "").trim();
-    if (!VALID_IDENT_RE.test(newName)) {
-        return { ok: false, op: "extract", error: `Invalid helper function name "${newName}".` };
-    }
+function parseExtractTarget(targetSpec) {
     const colon = targetSpec.lastIndexOf(":");
-    if (colon <= 0) {
-        return { ok: false, op: "extract", error: `Invalid extract target "${targetSpec}". Expected <file:Lx-Ly>.` };
-    }
-    const filePart = targetSpec.slice(0, colon).trim();
+    if (colon <= 0) return { error: `Invalid extract target "${targetSpec}". Expected <file:Lx-Ly>.` };
     const rangePart = targetSpec.slice(colon + 1).trim();
     const rangeM = /^L?(\d+)(?:-L?(\d+))?$/i.exec(rangePart);
-    if (!rangeM) {
-        return {
-            ok: false,
-            op: "extract",
-            error: `Invalid line range "${rangePart}" in "${targetSpec}". Expected Lx-Ly.`,
-        };
-    }
+    if (!rangeM) return { error: `Invalid line range "${rangePart}" in "${targetSpec}". Expected Lx-Ly.` };
     const startLine = Number(rangeM[1]);
-    const endLine = rangeM[2] ? Number(rangeM[2]) : startLine;
-    if (startLine < 1 || endLine < startLine) {
-        return { ok: false, op: "extract", error: `Invalid line range L${startLine}-L${endLine}.` };
-    }
+    const endLine = Number(rangeM[2] ?? startLine);
+    if (startLine < 1 || endLine < startLine) return { error: `Invalid line range L${startLine}-L${endLine}.` };
+    return { filePart: targetSpec.slice(0, colon).trim(), startLine, endLine };
+}
 
-    const warnings = [];
-    const graph = await loadOrBuildGraph(absRoot, ctxDir, opts, warnings);
-    const fileRes = resolvePatchTargetFile(absRoot, realRoot, graph, filePart);
-    if (fileRes.error) return { ok: false, op: "extract", error: fileRes.error, warnings };
+function isNameTaken(root, content, name, lang) {
+    if (root) return collectAstBindingNames(root, lang).has(name);
+    return new RegExp(
+        `(?<![A-Za-z0-9_$])(?:function\\*?|class|const|let|var|def|local\\s+function|local)\\s+${escapeRegExp(name)}\\b`,
+    ).test(maskCodePreservingLayout(content, lang));
+}
 
-    const rel = fileRes.rel;
-    const abs = fileRes.abs;
-    const lang = langOfFile(rel);
-    const originalBytes = readFileSync(abs);
-    const decoded = decodeStrictUtf8(originalBytes, rel);
-    if (decoded.error) return { ok: false, op: "extract", error: decoded.error, warnings };
-    const before = decoded.text;
-    const defaultEol = before.includes("\r\n") ? "\r\n" : "\n";
-    const { lines, eols, hadTrailingNewline } = splitLinesPreservingEols(before);
-    const effectiveLineCount = lines.length;
-    if (endLine > effectiveLineCount) {
-        return {
-            ok: false,
-            op: "extract",
-            error: `Range L${startLine}-L${endLine} out of bounds for ${rel} (${effectiveLineCount} lines).`,
-            warnings,
-        };
-    }
-
-    await warmGrammars([abs]);
-    const parsed = parseAstSync(rel, before);
-    let enclosing = null;
-    let scope = null;
-    let existingCollision = false;
-    const offsets = computeLineOffsets(before);
-    const selStartIdx = offsets[startLine - 1] ?? 0;
-    const selEndIdx = Math.min(before.length, offsets[endLine] ?? before.length);
-    try {
-        const root = parsed?.root ?? null;
-        if (root) {
-            existingCollision = collectAstBindingNames(root, lang).has(newName);
-        } else {
-            const maskedAll = maskCodePreservingLayout(before, lang);
-            existingCollision = new RegExp(
-                `(?<![A-Za-z0-9_$])(?:function\\*?|class|const|let|var|def|local\\s+function|local)\\s+${escapeRegExp(newName)}\\b`,
-            ).test(maskedAll);
-        }
-        if (!existingCollision) {
-            enclosing = findEnclosingFunctionInfo(root, before, startLine, endLine, lang, graph, rel);
-            if (enclosing) {
-                const fnLines = lines.slice(enclosing.startLine - 1, enclosing.endLine);
-                scope = analyzeExtractScope({
-                    root,
-                    fnLines,
-                    selStartIdx,
-                    selEndIdx,
-                    fnEndIdx: enclosing.nodeEndIndex ?? before.length,
-                    relStart: startLine - enclosing.startLine,
-                    relEnd: endLine - enclosing.startLine,
-                    enclosing,
-                    lang,
-                });
-            }
-        }
-    } finally {
-        parsed?.root?._tree?.delete?.();
-    }
-
-    if (existingCollision) {
-        return { ok: false, op: "extract", error: `Symbol "${newName}" already exists in ${rel}.`, warnings };
-    }
-    if (!enclosing || !scope) {
-        return {
-            ok: false,
-            op: "extract",
-            error: `Lines L${startLine}-L${endLine} in ${rel} are not inside an enclosing function.`,
-            warnings,
-        };
-    }
-    if (scope.hasEarlyReturn) {
-        return {
-            ok: false,
-            op: "extract",
-            error: `Cannot extract L${startLine}-L${endLine} in ${rel}: region contains an early or conditional return statement that would alter control flow.`,
-            warnings,
-        };
-    }
-
+/** The lines of the new helper and of the call that takes the place of the selected lines. */
+function formatExtraction(lines, startLine, newName, { enclosing, scope }, lang) {
     const indentUnit = detectIndentUnit(lines);
-    const callIndent = /^([ \t]*)/.exec(scope.selectedLines.find((l) => l.trim()) ?? "")?.[1] ?? indentUnit;
+    const indentOf = (line) => (line === undefined ? indentUnit : /^[ \t]*/.exec(line)[0]);
     const insertAsMethod =
         enclosing.isMethod && ((lang === "js" && scope.usesThis) || (lang === "py" && scope.usesPyReceiver));
-    const helperBaseIndent =
-        insertAsMethod || enclosing.isInsideOuterFn
-            ? (/^([ \t]*)/.exec(lines[enclosing.insertBeforeLine - 1] ?? "")?.[1] ?? indentUnit)
-            : "";
     const paramList = scope.params.join(", ");
-
     const helperLines = formatExtractedHelperLines({
         newName,
         lang,
@@ -1007,61 +893,77 @@ export async function runExtract(absRoot, realRoot, ctxDir, posArgs, opts) {
         needsAsync: scope.needsAsync,
         insertAsMethod,
         pySelfOrCls: enclosing.pySelfOrCls,
-        helperBaseIndent,
+        helperBaseIndent:
+            insertAsMethod || enclosing.isInsideOuterFn ? indentOf(lines[enclosing.insertBeforeLine - 1]) : "",
         indentUnit,
     });
     const callee = insertAsMethod ? `${lang === "py" ? enclosing.pySelfOrCls : "this"}.${newName}` : newName;
-    const callExpr = `${scope.needsAsync ? "await " : ""}${callee}(${paramList})`;
-    const needsAsiSemi = lang === "js" && needsJsAsiSemicolon(lines, startLine);
     const callLines = formatExtractedCallLines({
-        callExpr,
-        callIndent,
+        callExpr: `${scope.needsAsync ? "await " : ""}${callee}(${paramList})`,
+        callIndent: indentOf(scope.selectedLines.find((l) => l.trim()) ?? ""),
         lang,
         hasTailReturn: scope.hasTailReturn,
         outputs: scope.outputs,
         outputOrigin: scope.outputOrigin,
         afterMutSet: scope.afterInfo.mutSet,
-        needsAsiSemi,
+        needsAsiSemi: lang === "js" && needsJsAsiSemicolon(lines, startLine),
     });
+    return { helperLines, callLines };
+}
 
-    // Preserve per-line EOLs for untouched lines (RA-068) and never add a trailing newline if absent.
-    const nextLines = [...lines];
-    const nextEols = [...eols];
-    const callEols = callLines.map((_, idx) => (idx < callLines.length - 1 ? defaultEol : (eols[endLine - 1] ?? "")));
-    nextLines.splice(startLine - 1, endLine - startLine + 1, ...callLines);
-    nextEols.splice(startLine - 1, endLine - startLine + 1, ...callEols);
-    const insertIdx = Math.max(0, enclosing.insertBeforeLine - 1);
-    const helperEols = helperLines.map(() => defaultEol);
-    nextLines.splice(insertIdx, 0, ...helperLines);
-    nextEols.splice(insertIdx, 0, ...helperEols);
-
-    let after = "";
-    for (let i = 0; i < nextLines.length; i++) {
-        after += nextLines[i] + nextEols[i];
+export async function runExtract(absRoot, realRoot, ctxDir, posArgs, opts) {
+    const op = "extract";
+    const newName = String(posArgs[1] || opts.name || opts.newName || "").trim();
+    if (!VALID_IDENT_RE.test(newName)) {
+        return { ok: false, op, error: `Invalid helper function name "${newName}".` };
     }
-    if (hadTrailingNewline && !after.endsWith("\n")) {
-        after += defaultEol;
+    const target = parseExtractTarget(String(posArgs[0] || opts.target || "").trim());
+    if (target.error) return { ok: false, op, error: target.error };
+    const { startLine, endLine } = target;
+
+    const warnings = [];
+    const fail = (error) => ({ ok: false, op, error, warnings });
+    const graph = await loadOrBuildGraph(absRoot, ctxDir, opts, warnings);
+    const { rel, abs, error: fileError } = resolvePatchTargetFile(absRoot, realRoot, graph, target.filePart);
+    if (fileError) return fail(fileError);
+
+    const lang = langOfFile(rel);
+    const originalBytes = readFileSync(abs);
+    const { text: before, error: decodeError } = decodeStrictUtf8(originalBytes, rel);
+    if (decodeError) return fail(decodeError);
+    const { lines, eols } = splitLinesPreservingEols(before);
+    const rangeLabel = `L${startLine}-L${endLine}`;
+    if (endLine > lines.length) {
+        return fail(`Range ${rangeLabel} out of bounds for ${rel} (${lines.length} lines).`);
     }
 
-    const plannedRaw = [
-        {
-            file: rel,
-            abs,
-            originalBytes,
-            before,
-            after,
-            diffSummary: computeDiffSummary(rel, before, after),
-        },
-    ];
-    const summary = `extract ${rel}:L${startLine}-L${endLine} -> ${newName}(${paramList})${scope.outputs.length ? ` returning ${scope.outputs.join(", ")}` : ""}`;
-    return finalizeRefactorPlan(
-        absRoot,
-        ctxDir,
-        "extract",
-        plannedRaw,
-        warnings,
-        summary,
-        { file: rel, newName, params: scope.params, outputs: scope.outputs },
-        opts,
-    );
+    await warmGrammars([abs]);
+    const offsets = computeLineOffsets(before);
+    const sel = { startLine, endLine, startIdx: offsets[startLine - 1], endIdx: offsets[endLine] ?? before.length };
+    const analyze = (root) => {
+        if (isNameTaken(root, before, newName, lang)) return { error: `Symbol "${newName}" already exists in ${rel}.` };
+        const enclosing = findEnclosingFunctionInfo(root, before, startLine, endLine, lang, graph, rel);
+        if (!enclosing) return { error: `Lines ${rangeLabel} in ${rel} are not inside an enclosing function.` };
+        return { enclosing, scope: analyzeExtractScope({ root, lines, sel, enclosing, lang }) };
+    };
+    const analysis = withAst(rel, before, analyze) ?? analyze(null);
+    if (analysis.error) return fail(analysis.error);
+    const { enclosing, scope } = analysis;
+    if (scope.hasEarlyReturn) {
+        return fail(
+            `Cannot extract ${rangeLabel} in ${rel}: region contains an early or conditional return statement that would alter control flow.`,
+        );
+    }
+
+    const { helperLines, callLines } = formatExtraction(lines, startLine, newName, analysis, lang);
+    const eol = before.includes("\r\n") ? "\r\n" : "\n";
+    // Each untouched line keeps its own line end (RA-068), and the last line of the call takes the one it replaces.
+    const nextLines = lines.map((line, i) => line + eols[i]);
+    nextLines.splice(startLine - 1, endLine - startLine + 1, callLines.join(eol) + eols[endLine - 1]);
+    nextLines.splice(enclosing.insertBeforeLine - 1, 0, ...helperLines.map((line) => line + eol));
+
+    const summary = `extract ${rel}:${rangeLabel} -> ${newName}(${scope.params.join(", ")})${scope.outputs.length ? ` returning ${scope.outputs.join(", ")}` : ""}`;
+    const extra = { file: rel, newName, params: scope.params, outputs: scope.outputs };
+    const edit = { file: rel, abs, originalBytes, before, after: nextLines.join("") };
+    return finalizeRefactorPlan(absRoot, ctxDir, op, [edit], warnings, summary, extra, opts);
 }
