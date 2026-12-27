@@ -4,8 +4,8 @@ import { join, posix, resolve } from "node:path";
 import { inspectArtifactLinks, inspectManifestDependencies, inspectRepoScripts } from "../graph/artifact-links.js";
 import { linkTestsForGraph } from "../context/test-links.js";
 import { isTestPath, pushMap } from "../util/paths.js";
-import { walkTreeCursor } from "./ast-cursor.js";
-import { barePackageName, extractJsTsImportSpecifiers, isVirtualOrHostDep, parseAstSync } from "./ast-slop.js";
+import { walkTreeCursor, extractJsTsImportSpecifiers } from "./ast-cursor.js";
+import { barePackageName, isVirtualOrHostDep, parseAstSync } from "./ast-slop.js";
 import { isStrictExtractedEdge } from "./graph-metrics.js";
 import { classifyZone, normPath } from "./store.js";
 

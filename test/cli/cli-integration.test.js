@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { runCli } from "../../src/cli/cli-main.js";
 import { buildGraph } from "../../src/graph/build.js";
 import { createWorkingCapsuleStore } from "../../src/daemon/working-capsule.js";
-import { buildPostEditGuardAdvisory } from "../../src/hooks/engine/post-tool.js";
+import { buildPostEditGuardAdvisory } from "../../src/hooks/engine/post-tool/edit-blast.js";
 
 function makeTempRepo() {
     const root = mkdtempSync(join(tmpdir(), "plexer-w6-cli-"));

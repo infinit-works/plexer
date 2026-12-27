@@ -8,7 +8,8 @@ import { codexHome } from "../util/paths.js";
 import { ensureNativeShim, resolveShimPath } from "../util/shim.js";
 import { geminiHookTargets, hookTargets, installCodexHooks, installGeminiHooks } from "./hooks.js";
 import { antigravitySkillTargets, ensureSymlink, hasGeminiCli, installAntigravitySkill } from "./antigravity.js";
-import { globalMcpLaunch, mcpTargets, mergeJsonKey, registerMcpConfigs } from "./mcp-config.js";
+import { globalMcpLaunch, mergeJsonKey } from "../util/config-write.js";
+import { mcpTargets, registerMcpConfigs } from "./mcp-config.js";
 
 const hasGeminiTarget = (home, agentSet) => (agentSet ? agentSet.has("gemini") : hasGeminiCli(home));
 

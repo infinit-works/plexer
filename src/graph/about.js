@@ -1,10 +1,10 @@
 /** Everything about one symbol, file or line range: source, contract, callers and callees, tests, linked files and notes. */
 import { extname } from "node:path";
-import { computeInDegree, isArtifactNode, isWalkEdgeAllowed } from "../context/symbol-query.js";
+import { computeInDegree, isWalkEdgeAllowed } from "../context/symbol-query.js";
 import { linkTestsForGraph } from "../context/test-links.js";
 import { queryMatchingLearnings } from "../storage/learnings.js";
 import { isFileLikeNode } from "../util/fs.js";
-import { qualifiedName } from "../util/graph-types.js";
+import { isArtifactNode, qualifiedName } from "../util/graph-types.js";
 import { compareUtf16, isTestPath } from "../util/paths.js";
 import { fileReader, fmtLine, parseNodeSpan } from "../util/spans.js";
 import { truncateFenceSafeBytes } from "../util/truncate.js";

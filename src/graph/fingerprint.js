@@ -5,10 +5,9 @@ import { randomUUID } from "node:crypto";
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { basename, dirname, extname, join, resolve } from "node:path";
 import { collectMarkdownDocFiles } from "../ask/docs-md.js";
-import { registerGraphCacheClearer, statOf } from "../context/graph-store.js";
-import { CACHE_DIR, envTruthy } from "../context/node-file.js";
-import { SQLITE_SCHEMA_VERSION, getSqliteMeta, openSqliteStore, prepareStmt } from "../storage/sqlite-store.js";
 import {
+    registerGraphCacheClearer,
+    statOf,
     createGitignoreMatcher,
     dirVisitMode,
     isIndexableFile,
@@ -16,20 +15,17 @@ import {
     tryReadFileSync,
     tryStatSync,
     walkDir,
+    readJson,
+    resolveGitExcludePath,
 } from "../util/fs.js";
+import { CACHE_DIR, envTruthy } from "../context/node-file.js";
+import { SQLITE_SCHEMA_VERSION, getSqliteMeta, openSqliteStore, prepareStmt } from "../storage/sqlite-store.js";
 import { resolveGitDirs } from "../util/git.js";
 import { contentHash } from "../util/id.js";
 import { parseJsonc } from "../util/jsonc.js";
 import { isLexicallyWithin, pathUnderPrefix, relPosix, toPosixPath } from "../util/paths.js";
-import { readSourceFile } from "../util/source.js";
-import {
-    acquireLockIn,
-    buildConfigPath,
-    readJson,
-    releaseLockIn,
-    resolveGitExcludePath,
-    writeJsonAtomic,
-} from "../util/state.js";
+import { readSourceFileCached as readSourceFile } from "../util/read-cache.js";
+import { acquireLockIn, buildConfigPath, releaseLockIn, writeJsonAtomic } from "../util/state.js";
 import { collectArtifactFiles } from "./artifact-links.js";
 import { BINARY_ASSET_EXT_RE, MAX_ARTIFACT_BYTES } from "./artifact-shared.js";
 import { extractorStamp, pruneSidecars } from "./extractor-stamp.js";

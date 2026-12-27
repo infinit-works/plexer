@@ -8,7 +8,7 @@ import { describe, it } from "node:test";
 import { extractFailureFrames, formatLocalizedFailure, localizeFailureToSymbols } from "../../src/blast/localize.js";
 import { computeSemanticDiff, formatSemanticDiff } from "../../src/blast/semantic-diff.js";
 import { loadGraphCached } from "../../src/context/graph-store.js";
-import { contextDirFor } from "../../src/context/node-file.js";
+import { contextDirFor } from "../../src/util/paths.js";
 import { applyMultiFilePatch, applyPlexerPatch } from "../../src/edit/patch.js";
 import { buildGraph } from "../../src/graph/build.js";
 import { detectTestRunner, formatImpactTestResult, runImpactTests } from "../../src/test-runner/impact-test.js";

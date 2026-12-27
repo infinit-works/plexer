@@ -1,6 +1,6 @@
 import { renderStatusline, renderSubagent } from "../hooks/format.js";
 import { readWiring } from "../context/graph-store.js";
-import { contextDirFor } from "../context/node-file.js";
+import { contextDirFor } from "../util/paths.js";
 import { nearestPlexerRoot } from "../graph/root.js";
 import { openSqliteStore, readGraphCountsFromSqlite, readGraphMetaFromSqlite } from "../storage/sqlite-store.js";
 import { readStats, readSession, emptyStats, computeStats, readStdin, projectDir } from "../util/state.js";

@@ -3,14 +3,10 @@ import { spawn } from "node:child_process";
 import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { extname, isAbsolute, relative, resolve } from "node:path";
 import { tryRealpath } from "../util/fs.js";
-import { MAX_SOURCE_READ_BYTES, isOutsideRelativePath, isSensitivePath, resolveSafeRepoFile } from "../util/spans.js";
-import {
-    buildLspChildEnv,
-    canonicalUriKey,
-    createJsonRpcLspClient,
-    filePathToUri,
-    killChildProcessTree,
-} from "./jsonrpc-client.js";
+import { MAX_SOURCE_READ_BYTES, isOutsideRelativePath, resolveSafeRepoFile } from "../util/spans.js";
+import { isSensitivePath } from "../util/paths.js";
+import { buildLspChildEnv, canonicalUriKey, createJsonRpcLspClient, filePathToUri } from "./jsonrpc-client.js";
+import { killChildProcessTree } from "../util/process.js";
 import { detectRepoLspTargets, languageIdForFile, normalizeDiagnosticFile, parseCliDiagnostics } from "./registry.js";
 
 const DEFAULT_MAX_SERVERS = 2;

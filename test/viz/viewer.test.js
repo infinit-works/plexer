@@ -586,7 +586,7 @@ describe("viewer: grouping and rendering", () => {
         });
 
         it("concatenates all VIEWER_ESM_ORDER modules cleanly in exportViz with zero top-level syntax/redeclaration errors", async () => {
-            const { VIEWER_ESM_ORDER } = await import("../../src/viz/export.js");
+            const { VIEWER_ESM_ORDER } = await import("../../src/viz/viewer-assets.js");
             assert.ok(VIEWER_ESM_ORDER.includes("gl-renderer.js"), "VIEWER_ESM_ORDER must include gl-renderer.js");
             const bundle = VIEWER_ESM_ORDER.map(
                 (f) => `// --- ${f} ---\n${stripModuleDirectives(readFileSync(join(VIEWER_DIR, f), "utf8"))}`,
@@ -817,7 +817,8 @@ describe("viewer: grouping and rendering", () => {
 
         it("serves /gl-renderer.js in sidecar, compresses exportViz with plexer-cg-v2, allows indexed non-secret dotfiles, and conserves treemap area", async () => {
             const { createSidecarHandlers } = await import("../../sidecars/viz/main.mjs");
-            const { exportViz, VIEWER_ESM_ORDER } = await import("../../src/viz/export.js");
+            const { exportViz } = await import("../../src/viz/export.js");
+            const { VIEWER_ESM_ORDER } = await import("../../src/viz/viewer-assets.js");
             const { readJailedSourceExcerpt, isSensitiveSecretPath } = await import("../../src/viz/serve.js");
             const { buildGraph } = await import("../../src/graph/build.js");
             const { mkdtempSync, mkdirSync, writeFileSync, rmSync } = await import("node:fs");
@@ -969,7 +970,7 @@ describe("viewer: grouping and rendering", () => {
         });
 
         it("builds Files view with all FILE_NODE_KINDS, 6 edge categories, ghost missing targets, modules->files alias, and hideOrphans/colorBy toggles", async () => {
-            const { VIEWER_ESM_ORDER } = await import("../../src/viz/export.js");
+            const { VIEWER_ESM_ORDER } = await import("../../src/viz/viewer-assets.js");
             const classSets = new Map();
             const makeEl = (id = "") => {
                 const cs = new Set();

@@ -9,7 +9,7 @@ import { isAutoBuildableRepo } from "../../src/graph/root.js";
 import { runCli } from "../../src/cli/cli-main.js";
 import { parseAgyTranscript } from "../../src/hooks/agy-transcript.js";
 import { handleAgyPreInvocation } from "../../src/hooks/engine/agy-prompt.js";
-import { buildPostEditGuardAdvisory } from "../../src/hooks/engine/post-tool.js";
+import { buildPostEditGuardAdvisory } from "../../src/hooks/engine/post-tool/edit-blast.js";
 import { evaluateAgyPreTool } from "../../src/hooks/engine/pre-tool.js";
 import { emptyAgySession } from "../../src/util/session.js";
 

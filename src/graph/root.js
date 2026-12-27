@@ -1,7 +1,8 @@
 import { existsSync, readdirSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
-import { contextDirFor, wiringPath } from "../context/node-file.js";
+import { contextDirFor } from "../util/paths.js";
+import { wiringPath } from "../context/node-file.js";
 import { sqliteHasGraph } from "../storage/sqlite-store.js";
 import { workspacePath } from "../context/workspace-path.js";
 

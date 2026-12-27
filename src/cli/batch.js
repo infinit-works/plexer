@@ -4,7 +4,6 @@
 import { replacedCommand } from "../util/replaced.js";
 import { BATCH_MAX_BYTES, poolTextBlocks } from "../util/truncate.js";
 
-export { BATCH_MAX_BYTES };
 export const BATCH_READ_MAX_BYTES = 16000;
 export const BATCH_SUBCOMMAND_ALIASES = {
     search: "grep",

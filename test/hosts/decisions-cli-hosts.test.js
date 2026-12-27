@@ -9,7 +9,7 @@ import { fileURLToPath } from "node:url";
 
 import { captureRunCli } from "../helpers/cli.js";
 import { loadGraphCached } from "../../src/context/graph-store.js";
-import { contextDirFor } from "../../src/context/node-file.js";
+import { contextDirFor } from "../../src/util/paths.js";
 import { buildGraph } from "../../src/index.js";
 import { checkFileAstSlop } from "../../src/health/ast-slop.js";
 import { warmGrammars } from "../../src/graph/grammars.js";
@@ -17,7 +17,8 @@ import { runHealthCli } from "../../src/health/cli.js";
 import { formatHealthSarif } from "../../src/health/format.js";
 import { importHealthReview } from "../../src/health/review.js";
 import { runHostsInit } from "../../src/hosts/init.js";
-import { BIN_LAUNCH, mcpTargets } from "../../src/hosts/mcp-config.js";
+import { MCP_CODE_MODE_LAUNCH as BIN_LAUNCH } from "../../src/util/config-write.js";
+import { mcpTargets } from "../../src/hosts/mcp-config.js";
 import { planInit, selectedWrites, shouldSkipAntigravityAgentsMd } from "../../src/hosts/plan.js";
 import { runGlobalSetup } from "../../src/hosts/setup.js";
 

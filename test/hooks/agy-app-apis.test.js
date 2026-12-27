@@ -17,7 +17,7 @@ import {
 import { agySessionPath, emptyAgySession, readAgySession, writeAgySession } from "../../src/util/session.js";
 import { resolveAgyRepoDir, resolveHostProjectDir, resolveHostSessionId } from "../../src/hooks/agy-context.js";
 import { handleAgyPreInvocation } from "../../src/hooks/engine/agy-prompt.js";
-import { handleAgyPreTool } from "../../src/hooks/dispatch.js";
+import { handleAgyPreTool } from "../../src/hooks/adapters/agy.js";
 import { handleAgyPostTool } from "../../src/hooks/engine/post-tool.js";
 import { startVizServer } from "../../src/viz/serve.js";
 import { createSidecarHandlers } from "../../sidecars/viz/main.mjs";

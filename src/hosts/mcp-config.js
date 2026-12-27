@@ -10,8 +10,6 @@ import {
 import { dirExists, writeFileAtomic } from "../util/fs.js";
 import { codexHome } from "../util/paths.js";
 
-export { BIN_LAUNCH, globalMcpLaunch, mergeJsonKey };
-
 export const CLI_MCP_OPT_IN_HOSTS = new Set(["claude", "agents", "antigravity", "gemini"]);
 
 const TOML_HEADER = "[mcp_servers.plexer]";

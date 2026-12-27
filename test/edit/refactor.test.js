@@ -10,16 +10,15 @@ import { buildFoldedFileView } from "../../src/ask/fold.js";
 import { applyMultiFilePatch, applyPlexerPatch } from "../../src/edit/patch.js";
 import { applyPlexerRename } from "../../src/edit/rename.js";
 import { warmGrammars } from "../../src/graph/grammars.js";
-import { recordEditBlastForAgy } from "../../src/hooks/engine/post-tool.js";
+import { recordEditBlastForAgy } from "../../src/hooks/engine/post-tool/edit-blast.js";
 import {
     MAX_COMMITS_INDEXED,
     MAX_FILES_PER_COMMIT,
     MIN_COCHANGE_COMMITS,
     MIN_COCHANGE_SCORE,
-    queryCochangePartners,
-    syncGitHistoryIndex,
-} from "../../src/storage/git-history.js";
-import { contextDirFor } from "../../src/context/node-file.js";
+} from "../../src/util/git-history.js";
+import { queryCochangePartners, syncGitHistoryIndex } from "../../src/storage/git-history.js";
+import { contextDirFor } from "../../src/util/paths.js";
 import { formatRefactorResult, runStructuralRefactor } from "../../src/edit/refactor.js";
 import { closeSqliteStores, recordFrictionEvent } from "../../src/storage/sqlite-store.js";
 import { readSpans } from "../../src/ask/read-spans.js";
@@ -27,8 +26,8 @@ import { computeSymbolPostEditImpact } from "../../src/blast/blast.js";
 import { decodeBatchPayload } from "../../src/cli/batch.js";
 import { runCli } from "../../src/cli/cli-main.js";
 import { loadGraphCached } from "../../src/context/graph-store.js";
-import { collectCoupledEdges, computeInDegree, WALK_RELATIONS } from "../../src/context/symbol-query.js";
-import { NON_SCHEMA_ARTIFACT_LINK_RELATIONS } from "../../src/util/graph-types.js";
+import { collectCoupledEdges, computeInDegree } from "../../src/context/symbol-query.js";
+import { WALK_RELATIONS, NON_SCHEMA_ARTIFACT_LINK_RELATIONS } from "../../src/util/graph-types.js";
 import { formatGrepResult } from "../../src/search/grep-cli.js";
 import { runPruneDead } from "../../src/edit/refactor/prune-dead.js";
 import { runSplitFile } from "../../src/edit/refactor/split-file.js";

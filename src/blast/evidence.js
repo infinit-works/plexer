@@ -1,31 +1,8 @@
 /**
  * Turning a blast-radius or callers report into quoted source evidence.
  */
-import {
-    escapeRegExp,
-    fileReader,
-    needlesForName,
-    parseSpan,
-    plural,
-    referenceLine,
-    referenceLines,
-    spanRange,
-    spanStart,
-    wordRe,
-} from "../util/spans.js";
+import { escapeRegExp, needlesForName, referenceLine, spanRange } from "../util/spans.js";
 
-export {
-    escapeRegExp,
-    fileReader,
-    needlesForName,
-    parseSpan,
-    plural,
-    referenceLine,
-    referenceLines,
-    spanRange,
-    spanStart,
-    wordRe,
-};
 export const MAX_EVIDENCE = 4;
 const MAX_LINES = 6;
 

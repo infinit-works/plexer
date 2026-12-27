@@ -1,16 +1,16 @@
+import { isArtifactNode } from "../util/graph-types.js";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { contextDirFor, wiringPath } from "../context/node-file.js";
-import { isArtifactNode } from "../context/symbol-query.js";
+import { contextDirFor } from "../util/paths.js";
+import { wiringPath } from "../context/node-file.js";
 import {
     getSqliteMeta,
-    NON_CODE_FILE_NODE_KINDS,
     openSqliteStore,
     prepareArrayStmt,
     prepareStmt,
     readGraphMetaFromSqlite,
 } from "../storage/sqlite-store.js";
-import { walkDir } from "../util/fs.js";
+import { NON_CODE_FILE_NODE_KINDS, walkDir } from "../util/fs.js";
 import { invalidateRepoFileCache } from "../util/read-cache.js";
 import { readWalkConfig } from "./walk-config.js";
 import { computeRepoConfigHash } from "./build.js";

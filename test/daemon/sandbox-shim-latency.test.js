@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { execFileSync } from "node:child_process";
 import { filterLintBuildOutput } from "../../src/exec/filters/lint.js";
-import { buildSpawnCommandArgs } from "../../src/exec/run.js";
+import { buildSpawnCommandArgs } from "../../src/exec/process.js";
 import { readPreImageFilesBatch } from "../../src/blast/diff.js";
 import { rewriteChainedPlexerCommand } from "../../src/hooks/engine/pre-tool.js";
 

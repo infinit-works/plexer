@@ -4,22 +4,10 @@
  */
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { basename, extname, isAbsolute, join, posix } from "node:path";
-import { createGitignoreMatcher, isWithinRoot, resolveGitDirPath } from "../util/fs.js";
+import { isWithinRoot, resolveGitDirPath } from "../util/fs.js";
 import { contentHash } from "../util/id.js";
 import { compareUtf16, toPosixPath } from "../util/paths.js";
-import {
-    detectActiveAdapters,
-    detectAdapterDocsSites,
-    normalizeDocsDir,
-    resolveAdapterManifestBaseDir,
-    stripAdapterRootVar,
-} from "./adapters.js";
-
-export {
-    createGitignoreMatcher,
-    stripAdapterRootVar as stripPluginRootVar,
-    resolveAdapterManifestBaseDir as resolveManifestBaseDir,
-};
+import { detectActiveAdapters, detectAdapterDocsSites, normalizeDocsDir, stripAdapterRootVar } from "./adapters.js";
 
 export const MAX_NON_CODE_ARTIFACTS = 5000;
 export const MAX_ARTIFACT_BYTES = 512_000;

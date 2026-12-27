@@ -6,13 +6,12 @@ import { performance } from "node:perf_hooks";
 import { Worker } from "node:worker_threads";
 import { changedFiles, readPreImageFilesBatch, resolveBaseRef } from "../blast/diff.js";
 import { loadGraphCached } from "../context/graph-store.js";
-import { contextDirFor } from "../context/node-file.js";
+import { contextDirFor, normalizePathPrefix, pathUnderPrefix } from "../util/paths.js";
 import { inspectArtifactLinks } from "../graph/artifact-links.js";
 import { openSqliteStore } from "../storage/sqlite-store.js";
 import { lruMapSet, tryStatSync } from "../util/fs.js";
 import { analyzeGitHistory } from "../storage/git-history.js";
 import { readCheckoutHeadSha } from "../util/git.js";
-import { normalizePathPrefix, pathUnderPrefix } from "../util/paths.js";
 import { readSourceFileCached } from "../util/read-cache.js";
 import { fileReader } from "../util/spans.js";
 import { isRobloxAdapterActive } from "./adapters/luau-roblox.js";
@@ -83,8 +82,6 @@ const ARTIFACT_RELS = new Set([
     "dynamic_load",
 ]);
 const memAstEntryCache = new Map();
-
-export { runFileHealthDetectorsCached };
 
 function buildPathFilter(inPaths) {
     if (!inPaths || (Array.isArray(inPaths) && inPaths.length === 0)) return null;

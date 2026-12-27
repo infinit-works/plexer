@@ -76,7 +76,6 @@ export const EXTRACTOR_FILES = [
         "languages",
         "paths",
         "read-cache",
-        "source",
         "spans",
         "state",
         "tokenize",
@@ -86,7 +85,6 @@ export const EXTRACTOR_FILES = [
 export const NOT_EXTRACTOR_FILES = new Map([
     ["context/commands.js", "test and build commands, read when someone asks for the map"],
     ["util/lap.js", "times for developers"],
-    ["util/session.js", "hook session state, re-exported by util/spans.js"],
 ]);
 const PARSER_PACKAGES = ["tree-sitter-wasm", "web-tree-sitter"];
 

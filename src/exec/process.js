@@ -4,8 +4,6 @@ import { readFileSync } from "node:fs";
 import { StringDecoder } from "node:string_decoder";
 import { killChildProcessTree } from "../util/process.js";
 
-export { killChildProcessTree };
-
 const DEFAULT_ORPHAN_PIPE_GRACE_MS = 150;
 const DEFAULT_MAX_CAPTURE_BYTES = 4 * 1024 * 1024;
 const DEFAULT_KILL_ESCALATION_MS = 500;

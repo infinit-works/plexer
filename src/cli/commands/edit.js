@@ -1,9 +1,9 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { contextDirFor } from "../../context/node-file.js";
+import { contextDirFor, isSensitivePath } from "../../util/paths.js";
 import { formatImpactTestResult } from "../../test-runner/impact-test.js";
 import { tryStatSync } from "../../util/fs.js";
-import { isSensitivePath, plural } from "../../util/spans.js";
+import { plural } from "../../util/spans.js";
 import { invalidateSessionFilesAfterEdit, parseNonNegIntOption } from "./context.js";
 
 const MAX_CLI_INPUT_BYTES = 4 * 1024 * 1024;

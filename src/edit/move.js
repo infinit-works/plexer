@@ -15,21 +15,13 @@ import {
 } from "node:fs";
 import { basename, dirname, extname, isAbsolute, join, posix, relative, resolve } from "node:path";
 import { invalidateGraphCaches } from "../context/graph-store.js";
-import { contextDirFor } from "../context/node-file.js";
-import { isArtifactNode } from "../context/symbol-query.js";
-import { ARTIFACT_LINK_RELATIONS } from "../util/graph-types.js";
+import { contextDirFor, toPosixPath as toPosix, isSensitivePath } from "../util/paths.js";
+import { isArtifactNode, ARTIFACT_LINK_RELATIONS } from "../util/graph-types.js";
 import { buildGraph } from "../graph/build.js";
 import { checkSyntaxDeltaSync } from "../graph/ast-guard.js";
 import { warmGrammars } from "../graph/grammars.js";
 import { readJson, tryLstatSync, tryRealpath, writeFileAtomic } from "../util/fs.js";
-import { toPosixPath as toPosix } from "../util/paths.js";
-import {
-    escapeRegExp,
-    isHiddenDotPath,
-    isOutsideRelativePath,
-    isSensitivePath,
-    resolveSafeRepoFile,
-} from "../util/spans.js";
+import { escapeRegExp, isHiddenDotPath, isOutsideRelativePath, resolveSafeRepoFile } from "../util/spans.js";
 import {
     BARREL_EXT_RE,
     checkCasUnchanged,

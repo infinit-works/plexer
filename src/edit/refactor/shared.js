@@ -12,17 +12,8 @@ import { parseAstSync } from "../../health/ast-slop.js";
 import { formatImpactTestResult, runImpactTests } from "../../test-runner/impact-test.js";
 import { tryLstatSync, tryRealpath, tryUnlinkSync, writeFileAtomic } from "../../util/fs.js";
 import { lineDiff } from "../../util/line-diff.js";
-import { toPosixPath } from "../../util/paths.js";
-import {
-    computeLineStarts,
-    isHiddenDotPath,
-    isOutsideRelativePath,
-    isSensitivePath,
-    offsetToLine,
-    plural,
-} from "../../util/spans.js";
-
-export { computeLineStarts as computeLineOffsets, offsetToLine };
+import { toPosixPath, isSensitivePath } from "../../util/paths.js";
+import { isHiddenDotPath, isOutsideRelativePath, plural } from "../../util/spans.js";
 
 export const VALID_IDENT_RE = /^[A-Za-z_$][A-Za-z0-9_$]*$/;
 export const CODE_EXT_RE = /\.(?:[cm]?[jt]sx?|pyi?|luau?)$/i;

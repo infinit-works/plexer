@@ -1,8 +1,8 @@
 /** Who uses a symbol, or what it uses: `plexer callers`, `plexer_trace_calls` and the JavaScript API. */
 import { openSearchIndex, pathsUsingName } from "../ask/search-index.js";
 import { suggestNearTargets } from "../ask/text-helpers.js";
-import { isArtifactNode, isInterfaceDispatchEdge, isWalkEdgeAllowed, resolveSymbol } from "../context/symbol-query.js";
-import { qualifiedName } from "../util/graph-types.js";
+import { isWalkEdgeAllowed, resolveSymbol } from "../context/symbol-query.js";
+import { isArtifactNode, isInterfaceDispatchEdge, qualifiedName } from "../util/graph-types.js";
 import { GENERIC_MEMBER_NAMES } from "../util/id.js";
 import { compareUtf16, isTestPath } from "../util/paths.js";
 import { escapeRegExp, fmtLine, isSpanCovered, spanRange } from "../util/spans.js";

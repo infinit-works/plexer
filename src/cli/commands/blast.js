@@ -1,9 +1,8 @@
 import { existsSync, statSync } from "node:fs";
 import { isAbsolute, join, relative, resolve } from "node:path";
 import { describeBreak } from "../../blast/breaks.js";
-import { contextDirFor } from "../../context/node-file.js";
+import { contextDirFor, isTestPath, toPosixPath } from "../../util/paths.js";
 import { fuseLspReferencesForSymbol } from "../../lsp/fuse.js";
-import { isTestPath, toPosixPath } from "../../util/paths.js";
 import { parseChoiceOption, parseDepthOption, parseNonNegIntOption } from "./context.js";
 import { plural } from "../../util/spans.js";
 

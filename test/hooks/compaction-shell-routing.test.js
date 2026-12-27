@@ -14,7 +14,8 @@ import {
 } from "../../src/hooks/engine/pre-tool.js";
 import { detectShellSourceEdit, rewriteShellExplorationCommand } from "../../src/hooks/agy/shell-rewrite.js";
 import { parseAgyTranscript } from "../../src/hooks/agy-transcript.js";
-import { dispatchHostEvent, handleHostPreTool } from "../../src/hooks/dispatch.js";
+import { dispatchHostEvent } from "../../src/hooks/dispatch.js";
+import { handleHostPreTool } from "../../src/hooks/adapters/claude.js";
 import { formatGrepResult } from "../../src/search/grep-cli.js";
 
 const PKG_ROOT = resolve(import.meta.dirname, "..", "..");

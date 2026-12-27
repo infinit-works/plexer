@@ -1,9 +1,9 @@
 import { lstatSync, readFileSync, rmdirSync, unlinkSync } from "node:fs";
 import { dirname, join, relative, resolve, sep } from "node:path";
-import { tryRmSync } from "./fs.js";
+import { tryRmSync, readJson } from "./fs.js";
 import { contentHash } from "./id.js";
 import { isLexicallyWithin } from "./paths.js";
-import { readJson, writeJsonAtomic } from "./state.js";
+import { writeJsonAtomic } from "./state.js";
 
 const stat = (path) => lstatSync(path, { throwIfNoEntry: false });
 const manifestPath = (out) => join(out, ".cache", "plexer-cards.json");

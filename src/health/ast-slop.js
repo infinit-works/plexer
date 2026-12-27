@@ -9,7 +9,6 @@ import {
     BLOCK_TYPES,
     COMMENT_TYPES,
     extractCommentOnlyLines,
-    extractJsTsImportSpecifiers,
     FN_TYPES,
     getExecutableStatements,
     getFnName,
@@ -24,8 +23,6 @@ import { parseJsonc } from "../util/jsonc.js";
 import { fileReader } from "../util/spans.js";
 import { findFastHelperReinvention } from "./clones.js";
 import { classifyZone, normPath } from "./store.js";
-
-export { COMMENT_TYPES, extractCommentOnlyLines, extractJsTsImportSpecifiers };
 
 const BUILTIN_NODE_MODULES = new Set(
     builtinModules.flatMap((m) => (m.startsWith("node:") ? [m, m.slice(5)] : [m, `node:${m}`])),

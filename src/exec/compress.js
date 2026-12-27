@@ -309,12 +309,12 @@ const INTERNAL_NOISE_FRAME_RE =
     /^\s*at\s+(?:Test\.|Suite\.|node:internal\/|async\s+node:internal\/|process\.processTicksAndRejections)/;
 
 export const isFailureLine = (line) => FAILURE_START_RE.test(String(line ?? ""));
-export function isPassingBoilerplateLine(line) {
+function isPassingBoilerplateLine(line) {
     const s = String(line ?? "");
     return Boolean(s.trim()) && !FAILURE_START_RE.test(s) && !SUMMARY_LINE_RE.test(s) && PASSING_BOILERPLATE_RE.test(s);
 }
 
-export function extractFailureBlocks(lines, { tailLines = FINAL_TAIL_LINES_ON_FAIL } = {}) {
+function extractFailureBlocks(lines, { tailLines = FINAL_TAIL_LINES_ON_FAIL } = {}) {
     const total = lines.length;
     const keepIdx = new Set();
     let inFailure = false,

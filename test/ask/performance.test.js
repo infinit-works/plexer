@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { buildGraph } from "../../src/index.js";
 import { rankPlaces } from "../helpers/rank.js";
-import { contextDirFor } from "../../src/context/node-file.js";
+import { contextDirFor, normalizePathPrefix, pathUnderPrefix } from "../../src/util/paths.js";
 import { probeDrift, readFingerprint } from "../../src/graph/fingerprint.js";
 import { TOOLS } from "../../src/mcp/tools.js";
 import { agySessionPath, emptyAgySession, readAgySession, writeAgySession } from "../../src/util/session.js";
@@ -28,7 +28,7 @@ import {
     registerGraphLoadedHook,
     resolveFastQueryMode,
 } from "../../src/context/graph-store.js";
-import { WALK_RELATIONS } from "../../src/context/symbol-query.js";
+import { WALK_RELATIONS } from "../../src/util/graph-types.js";
 import { openSqliteStore, prepareStmt, writeGraphToSqlite } from "../../src/storage/sqlite-store.js";
 import {
     getSqliteNodeCount,
@@ -44,7 +44,6 @@ import { skeleton } from "../../src/ask/skeleton.js";
 import { readSpans } from "../../src/ask/read-spans.js";
 import { runGrepCommand } from "../../src/search/grep-cli.js";
 import { executeReadOrViewAction } from "../../src/cli/commands/read.js";
-import { normalizePathPrefix, pathUnderPrefix } from "../../src/util/paths.js";
 
 describe("performance: latency and token budgets", () => {
     function makeTempRepo(prefix) {

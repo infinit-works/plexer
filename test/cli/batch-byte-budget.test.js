@@ -4,7 +4,8 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { BATCH_MAX_BYTES, poolBatchOutputs } from "../../src/cli/batch.js";
+import { BATCH_MAX_BYTES, poolTextBlocks, truncateFenceSafeBytes, truncateUtf8Bytes } from "../../src/util/truncate.js";
+import { poolBatchOutputs } from "../../src/cli/batch.js";
 import { runCli } from "../../src/cli/cli-main.js";
 import { executeBatchAction } from "../../src/cli/commands/admin.js";
 import { invalidateSessionFilesAfterEdit } from "../../src/cli/commands/context.js";
@@ -13,7 +14,6 @@ import { executeExploreAction } from "../../src/cli/commands/search.js";
 import { executeDagBatch } from "../../src/cli/dag-batch.js";
 import { buildGraph } from "../../src/graph/build.js";
 import { closeSqliteStores } from "../../src/storage/sqlite-store.js";
-import { poolTextBlocks, truncateFenceSafeBytes, truncateUtf8Bytes } from "../../src/util/truncate.js";
 
 function checkBudget(text, budget) {
     assert.ok(Buffer.byteLength(text) <= budget, `exceeded ${budget} bytes`);

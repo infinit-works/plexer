@@ -2,9 +2,7 @@ import { lstatSync, realpathSync, statSync } from "node:fs";
 import { basename, dirname, isAbsolute, relative, resolve } from "node:path";
 import { isWithinRoot, tryRealpath, tryStatSync } from "./fs.js";
 import { ENV_TEMPLATE_BASENAME_RE, isSensitivePath } from "./paths.js";
-import { readSourceFile } from "./source.js";
-
-export { isSensitivePath };
+import { readSourceFileCached as readSourceFile } from "./read-cache.js";
 
 export const MAX_SOURCE_READ_BYTES = 10 * 1024 * 1024;
 export const AGY_READ_MAX_LINES = 800;
@@ -343,8 +341,6 @@ export function isSpanCovered(seenSpans, relFile, startLine, endLine, threshold 
     }
     return covered / (e - s + 1) >= threshold;
 }
-
-export { readAgySession as readSessionState } from "./session.js";
 
 export function computeBoundedLinesEndLine(
     lines,

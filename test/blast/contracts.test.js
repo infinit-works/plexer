@@ -8,11 +8,8 @@ import { findBreaks, whenReady } from "../../src/blast/breaks.js";
 import { breaksAfter } from "../helpers/breaks.js";
 import { writeFiles } from "../helpers/fixture.js";
 import { dispatchHostEvent } from "../../src/hooks/dispatch.js";
-import {
-    buildPostEditGuardAdvisory,
-    handleHostPostTool,
-    handleHostStopHook,
-} from "../../src/hooks/engine/post-tool.js";
+import { buildPostEditGuardAdvisory } from "../../src/hooks/engine/post-tool/edit-blast.js";
+import { handleHostPostTool, handleHostStopHook } from "../../src/hooks/engine/post-tool.js";
 import { contextDirFor } from "../../src/util/paths.js";
 import { patchStats } from "../../src/util/state.js";
 import { contractTask } from "../../src/hooks/engine/contract-checks.js";

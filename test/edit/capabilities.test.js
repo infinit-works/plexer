@@ -12,7 +12,7 @@ import { formatReadSpans } from "../../src/ask/read-spans.js";
 import { blastRadius, blastRadiusIn, computeSymbolPostEditImpact } from "../../src/blast/blast.js";
 import { grepGraph } from "../../src/search/grep.js";
 import { invalidateGraphCaches, loadGraphCached, peekGraphCache } from "../../src/context/graph-store.js";
-import { contextDirFor } from "../../src/context/node-file.js";
+import { contextDirFor } from "../../src/util/paths.js";
 import { closeSqliteStores, openSqliteStore } from "../../src/storage/sqlite-store.js";
 import { queryIncomingEdgesSqlite } from "../../src/storage/sqlite-query.js";
 import { federateRead, listWorkspaceRepos, writeWorkspace } from "../../src/workspace/workspace.js";

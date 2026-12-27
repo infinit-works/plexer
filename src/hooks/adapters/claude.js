@@ -14,15 +14,14 @@ import {
     resolveHostProjectDir,
     resolveHostSessionId,
     saveAgyContext,
-    unquoteArg,
 } from "../agy-context.js";
+import { unquoteArg } from "../../util/spans.js";
 import { READ_TOOL_RE, SEARCH_TOOL_RE, SHELL_TOOL_RE } from "../tool-names.js";
 import { checkSwarmEditCollision } from "../agy/swarm-sync.js";
 import { drainPendingLspDiagnostics } from "../engine/lsp-delta.js";
 import { evaluateAgyPreTool } from "../engine/pre-tool.js";
-import { handleHostPostTool, handleHostStopHook } from "../engine/post-tool.js";
+import { handleHostPostTool } from "../engine/post-tool.js";
 
-export { handleHostPostTool, handleHostStopHook };
 const lazyPrompt =
     (fnName) =>
     async (...args) =>

@@ -1,5 +1,5 @@
 /** Small caches kept on a loaded graph, and the stamps that tell when they are stale. */
-import { registerGraphCacheClearer } from "../context/graph-store.js";
+import { registerGraphCacheClearer } from "../util/fs.js";
 
 export const askSourceLinesCache = new Map();
 registerGraphCacheClearer((outDir) => {

@@ -20,15 +20,17 @@ import {
     recordLink,
     resolveDiskOrCodeTarget,
     resolveFileOrDirWithCommonExts,
-    resolveManifestBaseDir,
     resolveUniqueSymbol,
     STATIC_ASSET_EXT_RE,
-    stripPluginRootVar,
     stripQuotes,
     tryResolveWithSuffixes,
     unquoteMatching,
     unquotedChars,
 } from "./artifact-shared.js";
+import {
+    resolveAdapterManifestBaseDir as resolveManifestBaseDir,
+    stripAdapterRootVar as stripPluginRootVar,
+} from "./adapters.js";
 import { GENERIC_ENV_VARS } from "./code-mentions.js";
 
 const GENERIC_PATH_KEYS = new Set([

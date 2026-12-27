@@ -1,5 +1,5 @@
 import { loadGraphCached } from "../context/graph-store.js";
-import { contextDirFor } from "../context/node-file.js";
+import { contextDirFor } from "../util/paths.js";
 import { truncateFenceSafeBytes } from "../util/truncate.js";
 
 export const MCP_HEALTH_MAX_BYTES = 16000;

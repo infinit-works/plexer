@@ -1,6 +1,6 @@
 import { resolve } from "node:path";
 import { resolveFastQueryMode } from "../context/graph-store.js";
-import { contextDirFor } from "../context/node-file.js";
+import { contextDirFor, isTestPath, pathUnderPrefix } from "../util/paths.js";
 import {
     queryCodeFileEntriesSqlite,
     queryFileNodesSqlite,
@@ -8,8 +8,8 @@ import {
     queryInDegreeSqlite,
     queryIndexedFilesSqlite,
 } from "../storage/sqlite-query.js";
-import { isTestPath, pathUnderPrefix } from "../util/paths.js";
-import { escapeRegExp, fmtLine, isSpanCovered, plural, readSessionState, spanRange } from "../util/spans.js";
+import { escapeRegExp, fmtLine, isSpanCovered, plural, spanRange } from "../util/spans.js";
+import { readAgySession as readSessionState } from "../util/session.js";
 import { grepGraphMany, normalizeBreAlternation } from "./grep.js";
 import { compileSafeUserRegex } from "./user-regexp.js";
 

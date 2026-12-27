@@ -3,8 +3,8 @@
  * (`ok`, `fail`, `always`), and can use their results (`$id.top`, `$id.files`, `$id.symbols`) in its arguments.
  * Only listed commands run, and never through a shell.
  */
+import { BATCH_MAX_BYTES, truncateUtf8Bytes } from "../util/truncate.js";
 import {
-    BATCH_MAX_BYTES,
     BATCH_SUBCOMMAND_ALIASES,
     BATCHABLE_SUBCOMMANDS,
     OBJ_BOOL_FLAGS,
@@ -15,7 +15,6 @@ import {
     tryParseJsonList as tryParseSharedJsonList,
 } from "./batch.js";
 import { stripAnsi } from "../util/ansi.js";
-import { truncateUtf8Bytes } from "../util/truncate.js";
 
 export const DAG_ALLOWED_SUBCOMMANDS = new Set(BATCHABLE_SUBCOMMANDS);
 

@@ -1,5 +1,9 @@
-import { WALK_RELATIONS, isArtifactNode } from "../context/symbol-query.js";
-import { ARTIFACT_LINK_RELATIONS, NON_SCHEMA_ARTIFACT_LINK_RELATIONS } from "../util/graph-types.js";
+import {
+    isArtifactNode,
+    WALK_RELATIONS,
+    ARTIFACT_LINK_RELATIONS,
+    NON_SCHEMA_ARTIFACT_LINK_RELATIONS,
+} from "../util/graph-types.js";
 import { isTestPath, pushMap } from "../util/paths.js";
 
 export const MAX_CLOSURE_NODES = 100;

@@ -26,14 +26,8 @@ import { normalizeLuauForParse } from "../../src/graph/luau/normalize.js";
 import { loadGraphCached } from "../../src/context/graph-store.js";
 import { callTool } from "../../src/mcp/tools.js";
 import { claudeDistDir, claudeScriptPath, packageRootDir } from "../../src/util/claude-paths.js";
-import { contextDirFor, envTruthy, readGraph, wiringPath } from "../../src/context/node-file.js";
-import { scopeLabel, scopeOf, scopesHereClause } from "../../src/context/scopes.js";
-import { WALK_RELATIONS, computeInDegree } from "../../src/context/symbol-query.js";
-import { hasPlexerIndex, isAutoBuildableRepo, nearestPlexerRoot } from "../../src/graph/root.js";
-import { writeSerializedGraph } from "../../src/storage/wiring-io.js";
-import { BIN_LAUNCH, isPlexerEntry, mergeJsonKey, readJsonObject, writeOwned } from "../../src/util/config-write.js";
-import { contentHash } from "../../src/util/id.js";
 import {
+    contextDirFor,
     normalizePathPrefix,
     pathUnderPrefix,
     pushMap,
@@ -41,6 +35,14 @@ import {
     stripTrailingSlashes,
     toPosixPath,
 } from "../../src/util/paths.js";
+import { envTruthy, readGraph, wiringPath } from "../../src/context/node-file.js";
+import { scopeLabel, scopeOf, scopesHereClause } from "../../src/context/scopes.js";
+import { WALK_RELATIONS } from "../../src/util/graph-types.js";
+import { computeInDegree } from "../../src/context/symbol-query.js";
+import { hasPlexerIndex, isAutoBuildableRepo, nearestPlexerRoot } from "../../src/graph/root.js";
+import { writeSerializedGraph } from "../../src/storage/wiring-io.js";
+import { BIN_LAUNCH, isPlexerEntry, mergeJsonKey, readJsonObject, writeOwned } from "../../src/util/config-write.js";
+import { contentHash } from "../../src/util/id.js";
 import { needlesForName, parseSpan, plural, spanRange, spanStart } from "../../src/util/spans.js";
 
 describe("WASM Tree-Sitter Extraction (Depth + Breadth + Luau)", () => {
@@ -1828,7 +1830,8 @@ describe("Regressions: Cards, Build Config, Diff Parsing, Extensions, Programmat
             assert.equal(isSensitiveOrDotPath(".\\env"), true, "POSIX .\\env dotfile must be blocked");
             assert.equal(isSensitiveOrDotPath(".\\\\secret"), true, "POSIX .\\\\secret dotfile must be blocked");
 
-            const { readWorkspace, writeWorkspace } = await import("../../src/workspace/workspace.js");
+            const { writeWorkspace } = await import("../../src/workspace/workspace.js");
+            const { readWorkspaceMeta: readWorkspace } = await import("../../src/context/workspace-path.js");
             writeWorkspace(tmp, { version: 1, children: ["../outside-repo", "/etc", ".hidden"] });
             assert.equal(
                 readWorkspace(tmp),
@@ -2128,7 +2131,7 @@ describe("Regressions: Cards, Build Config, Diff Parsing, Extensions, Programmat
             assert.equal(typeof rootHealth.score?.objective, "number");
 
             // 8. Linked git worktree & submodule resolveGitExcludePath regression check
-            const { resolveGitExcludePath } = await import("../../src/util/state.js");
+            const { resolveGitExcludePath } = await import("../../src/util/fs.js");
             const wtTmp = mkdtempSync(join(tmpdir(), "plexer-wt-"));
             try {
                 const mainRepo = join(wtTmp, "main");

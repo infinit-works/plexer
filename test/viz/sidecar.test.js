@@ -16,16 +16,18 @@ import {
     findLatestAgySessionForRepo,
     locateSwarmRoster,
 } from "../../src/hooks/agy/context-graph.js";
-import { dispatchHostEvent, fallbackPayloadForEvent } from "../../src/hooks/dispatch.js";
+import { dispatchHostEvent } from "../../src/hooks/dispatch.js";
+import { fallbackPayloadForEvent } from "../../src/hooks/tool-names.js";
 import { handleHostPreTool } from "../../src/hooks/adapters/claude.js";
-import { handleHostPostTool, isPureCommentOrWhitespaceEdit } from "../../src/hooks/engine/post-tool.js";
+import { handleHostPostTool } from "../../src/hooks/engine/post-tool.js";
+import { isPureCommentOrWhitespaceEdit } from "../../src/hooks/engine/post-tool/edit-blast.js";
 import { runPostEditAstGuard } from "../../src/hooks/engine/ast-guard.js";
 import {
     formatFastHostHookCommand,
     installCodexHooks,
     installCursorHooks,
     installGeminiHooks,
-} from "../../src/hosts/codex-hooks.js";
+} from "../../src/hosts/hooks.js";
 import { packageRootDir } from "../../src/util/claude-paths.js";
 import { attachDaemonShutdownHooks, createSidecarHandlers, parseEnvWorkspacePaths } from "../../sidecars/viz/main.mjs";
 import {
@@ -39,8 +41,8 @@ import {
     treemapRevStamp,
 } from "../../src/viz/serve.js";
 import * as vizServe from "../../src/viz/serve.js";
-import { VIEWER_ESM_ORDER } from "../../src/viz/viewer-assets.js";
-import { VIEWER_ESM_ORDER as EXPORT_VIEWER_ESM_ORDER, stripModuleDirectives } from "../../src/viz/export.js";
+import { VIEWER_ESM_ORDER, VIEWER_ESM_ORDER as EXPORT_VIEWER_ESM_ORDER } from "../../src/viz/viewer-assets.js";
+import { stripModuleDirectives } from "../../src/viz/export.js";
 import { runHealthCheck, runHealthScan } from "../../src/health/index.js";
 import { closeSqliteStores, openSqliteStore } from "../../src/storage/sqlite-store.js";
 import { checkFileAstSlop, isCliOutputPath, isSidecarPath } from "../../src/health/ast-slop.js";

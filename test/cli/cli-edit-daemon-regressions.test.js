@@ -9,15 +9,10 @@ import { describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
 
 import { parseCliArgv } from "../../src/cli/argv.js";
-import { decodeBatchPayload } from "../../src/cli/batch.js";
+import { decodeBatchPayload, MUTATING_BATCH_OPS } from "../../src/cli/batch.js";
 import { captureRunCli } from "../helpers/cli.js";
 import { loadGraphCached } from "../../src/context/graph-store.js";
-import {
-    isMutatingBatchCli,
-    MUTATING_BATCH_OPS,
-    runSerializedForRepo,
-    runSerializedForSession,
-} from "../../src/daemon/plexerd.js";
+import { isMutatingBatchCli, runSerializedForRepo, runSerializedForSession } from "../../src/daemon/plexerd.js";
 import { moveFileOrDir } from "../../src/edit/move.js";
 import { applyPlexerRename } from "../../src/edit/rename.js";
 import { compressExecOutput, FAILURE_BUDGET_FLOOR_BYTES } from "../../src/exec/compress.js";

@@ -8,12 +8,11 @@ import { warmGrammars } from "../graph/grammars.js";
 import { diagnosticFingerprint, filterDeltaDiagnostics } from "../lsp/format.js";
 import { isFileLikeNode, tryLstatSync, tryRealpath, tryStatSync, writeFileAtomic } from "../util/fs.js";
 import { qualifiedName } from "../util/graph-types.js";
-import { contextDirFor } from "../util/paths.js";
+import { contextDirFor, isSensitivePath } from "../util/paths.js";
 import {
     computeLineStarts,
     isHiddenDotPath,
     isOutsideRelativePath,
-    isSensitivePath,
     lineAnchorHash,
     offsetToLine,
     parseNodeSpan,

@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 import { blastRadius } from "../../src/blast/blast.js";
 import { textReport } from "../../src/blast/render.js";
-import { contextDirFor } from "../../src/context/node-file.js";
+import { contextDirFor } from "../../src/util/paths.js";
 import { loadGraphCached } from "../../src/context/graph-store.js";
 import { handleAgyPreInvocation } from "../../src/hooks/engine/agy-prompt.js";
 import { callTool } from "../../src/mcp/tools.js";

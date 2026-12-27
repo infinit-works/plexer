@@ -6,25 +6,29 @@ import { checkSyntaxDelta, findAstIdentifierRanges } from "../graph/ast-guard.js
 import { parseAstSync } from "../health/ast-slop.js";
 import { warmGrammars } from "../graph/grammars.js";
 import { fuseLspReferencesForSymbol } from "../lsp/fuse.js";
-import { isFileLikeNode, NON_CODE_FILE_NODE_KINDS, tryLstatSync, tryRealpath, writeFileAtomic } from "../util/fs.js";
-import { qualifiedName } from "../util/graph-types.js";
+import { isFileLikeNode, tryLstatSync, tryRealpath, writeFileAtomic } from "../util/fs.js";
+import { isArtifactNode, qualifiedName } from "../util/graph-types.js";
 import { contextDirFor } from "../util/paths.js";
-import { escapeRegExp, isOutsideRelativePath, resolveSafeRepoFile, spanRange, plural } from "../util/spans.js";
+import {
+    escapeRegExp,
+    isOutsideRelativePath,
+    resolveSafeRepoFile,
+    spanRange,
+    plural,
+    computeLineStarts as computeLineOffsets,
+    offsetToLine,
+} from "../util/spans.js";
 import {
     checkCasUnchanged,
     collectBarrelReexportChain,
-    computeLineOffsets,
     decodeStrictUtf8,
     fileMode,
     maskCodePreservingLayout,
     normalizeRel,
     notifyLsp,
-    offsetToLine,
     runTestsAndMaybeRollback,
     scanBalancedBrace,
 } from "./refactor/shared.js";
-
-export { scanBalancedBrace };
 
 const IDENT_VALID_RE = /^[A-Za-z_$][A-Za-z0-9_$]*$/;
 const CODE_RENAME_EXT_RE =
@@ -44,7 +48,6 @@ const RENAME_CODE_RELATIONS = new Set([
 const MEMBER_NODE_KINDS = new Set(["method", "property", "field", "member", "getter", "setter"]);
 
 const isCodeRenamePath = (rel) => typeof rel === "string" && CODE_RENAME_EXT_RE.test(rel);
-const isNonCodeNode = (node) => Boolean(node && (NON_CODE_FILE_NODE_KINDS.has(node.kind) || node.artifact === true));
 
 function findWordBoundaryRanges(text, targetName, filePath = "") {
     const masked = maskCodePreservingLayout(text, filePath);
@@ -291,7 +294,7 @@ function addGraphEdgeCandidates(
         )
             continue;
         const fromNode = nodeById.get(e.source ?? e.from);
-        if (!fromNode || isNonCodeNode(fromNode)) continue;
+        if (!fromNode || isArtifactNode(fromNode)) continue;
         const fromRel = normalizeRel(fromNode.path || fromNode.file);
         if (!fromRel || !isCodeRenamePath(fromRel)) continue;
         const dstId = e.target ?? e.to;
@@ -364,7 +367,7 @@ function nodeMatchesRenameSpec(n, symSpec, oldSym) {
 function collectRenameCandidates(graph, targetSpec, inScope) {
     const { fileSpec, symSpec, oldSym } = targetSpec;
     const allCodeDefs = graph.nodes.filter((n) => {
-        if (isFileLikeNode(n) || isNonCodeNode(n)) return false;
+        if (isFileLikeNode(n) || isArtifactNode(n)) return false;
         const rel = normalizeRel(n.path || n.file);
         return isCodeRenamePath(rel) && inScope(rel) && nodeMatchesRenameSpec(n, symSpec, oldSym);
     });
@@ -602,7 +605,7 @@ function findSameScopeCollision(graph, renameCtx, planned, newSym) {
     }
     const plannedFiles = new Set(planned.map((p) => p.rel));
     for (const n of graph.nodes) {
-        if (defIds.has(n.id) || isFileLikeNode(n) || isNonCodeNode(n) || n.name !== newSym) continue;
+        if (defIds.has(n.id) || isFileLikeNode(n) || isArtifactNode(n) || n.name !== newSym) continue;
         const rel = normalizeRel(n.path || n.file);
         const owner = n.owner || "";
         if (defOwnersByFile.has(rel) && defOwnersByFile.get(rel).has(owner)) return rel;

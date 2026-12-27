@@ -6,8 +6,14 @@ import { formatImpactTestResult, runImpactTests } from "../test-runner/impact-te
 import { tryRealpath, writeFileAtomic } from "../util/fs.js";
 import { resolveSafeRepoFile } from "../util/spans.js";
 import { isRobloxAdapterActive, LUAU_ROBLOX_FIXERS } from "./adapters/luau-roblox.js";
-import { BLOCK_TYPES, COMMENT_TYPES, getExecutableStatements, TERMINATOR_TYPES } from "./ast-cursor.js";
-import { extractCommentOnlyLines, normalizeAstNodeText, parseAstSync } from "./ast-slop.js";
+import {
+    BLOCK_TYPES,
+    COMMENT_TYPES,
+    getExecutableStatements,
+    TERMINATOR_TYPES,
+    extractCommentOnlyLines,
+} from "./ast-cursor.js";
+import { normalizeAstNodeText, parseAstSync } from "./ast-slop.js";
 import { warmGrammars } from "../graph/grammars.js";
 import { classifyZone, normPath } from "./store.js";
 

@@ -28,10 +28,11 @@ import {
     normalizeRelFile,
     resolveSafeRepoFile,
     stampSeenMtime,
+    unquoteArg,
 } from "../../../util/spans.js";
 import { resolveBudgetTier } from "../../prompt/budget.js";
 import { isIgnoredTouchedPath } from "../../agy-transcript.js";
-import { labelPrefixForRepo, resolveHookMiddlewareCfg, unquoteArg } from "../../agy-context.js";
+import { labelPrefixForRepo, resolveHookMiddlewareCfg } from "../../agy-context.js";
 import { PLAN_EXIT_TOOL_RE } from "../../tool-names.js";
 import {
     adviseOnGoneFiles,

@@ -9,7 +9,7 @@ import {
 import { tryRealpath } from "../util/fs.js";
 import { isArtifactNode } from "../util/graph-types.js";
 import { isNestedFixtureSubprojectPath, pushMap } from "../util/paths.js";
-import { readSourceFile } from "../util/source.js";
+import { readSourceFileCached as readSourceFile } from "../util/read-cache.js";
 import { resolveSafeRepoFile } from "../util/spans.js";
 import { markdownSections } from "./docs-md.js";
 import { updateSearchIndex, writeSearchIndex } from "./search-index.js";

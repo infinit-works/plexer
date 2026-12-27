@@ -16,7 +16,7 @@ import { buildPlanExecutionHandoff } from "../../src/hooks/agy/plan-handoff.js";
 import { mergeSpan } from "../../src/util/spans.js";
 import { handleAgyPreInvocation } from "../../src/hooks/engine/agy-prompt.js";
 import { handleAgyPostTool } from "../../src/hooks/engine/post-tool.js";
-import { handleAgyPreTool } from "../../src/hooks/dispatch.js";
+import { handleAgyPreTool } from "../../src/hooks/adapters/agy.js";
 import { parseAgyTranscript } from "../../src/hooks/agy-transcript.js";
 
 function makeTempRepo(prefix) {

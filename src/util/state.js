@@ -15,20 +15,8 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, dirname, resolve } from "node:path";
-import {
-    appendGitignoreEntry,
-    lruMapSet,
-    readJson,
-    resolveGitExcludePath,
-    tryCloseSync,
-    tryLstatSync,
-    tryRmSync,
-    tryStatSync,
-    writeFileAtomic,
-} from "./fs.js";
+import { lruMapSet, readJson, tryCloseSync, tryLstatSync, tryRmSync, tryStatSync, writeFileAtomic } from "./fs.js";
 import { contextDirFor } from "./paths.js";
-
-export { appendGitignoreEntry, readJson, resolveGitExcludePath };
 
 const LOCK_STALE_MS = 300000;
 const SESSION_STALE_MS = 7 * 24 * 60 * 60 * 1000;

@@ -1,9 +1,8 @@
 /** The signatures of a file: `plexer read --skeleton`. */
 import { isAbsolute, resolve } from "node:path";
 import { resolveFastQueryMode } from "../context/graph-store.js";
-import { contextDirFor } from "../context/node-file.js";
+import { contextDirFor, isTestPath, resolveModuleIndexPath } from "../util/paths.js";
 import { queryFileNodesSqlite, queryIndexedFilesSqlite } from "../storage/sqlite-query.js";
-import { isTestPath, resolveModuleIndexPath } from "../util/paths.js";
 import { plural, spanStart } from "../util/spans.js";
 import { graphCacheMatches, graphCacheStamp, setHiddenProps } from "./graph-cache.js";
 import { suggestClosestFiles } from "./text-helpers.js";

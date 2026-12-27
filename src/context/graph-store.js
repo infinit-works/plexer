@@ -1,5 +1,5 @@
 import { basename, dirname, join, resolve } from "node:path";
-import { isFileLikeNode, registerGraphCacheClearer, runGraphCacheClearers, statOf } from "../util/fs.js";
+import { isFileLikeNode, runGraphCacheClearers, statOf } from "../util/fs.js";
 import { stripNodeOrdinals } from "../util/id.js";
 import { contextDirFor } from "../util/paths.js";
 import {
@@ -26,7 +26,6 @@ export function registerGraphLoadedHook(fn) {
     if (!graphLoadListeners) graphLoadListeners = new Set();
     graphLoadListeners.add(fn);
 }
-export { registerGraphCacheClearer, statOf };
 
 const sqliteCacheKey = (absDir) => `sqlite:${absDir}`;
 

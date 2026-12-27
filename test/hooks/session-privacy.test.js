@@ -7,9 +7,14 @@ import { tmpdir } from "node:os";
 import { buildGraph } from "../../src/graph/build.js";
 import { runCli } from "../../src/cli/cli-main.js";
 import { warmGrammars } from "../../src/graph/grammars.js";
-import { handleAgyPostTool, recordEditBlastForAgy } from "../../src/hooks/engine/post-tool.js";
-import { agySessionPath, readAgySession, writeAgySession } from "../../src/util/session.js";
-import { readSessionState } from "../../src/util/spans.js";
+import { handleAgyPostTool } from "../../src/hooks/engine/post-tool.js";
+import { recordEditBlastForAgy } from "../../src/hooks/engine/post-tool/edit-blast.js";
+import {
+    agySessionPath,
+    readAgySession,
+    writeAgySession,
+    readAgySession as readSessionState,
+} from "../../src/util/session.js";
 import { evaluateSearchAndGatePreTool } from "../../src/hooks/agy/shell-rewrite.js";
 
 const secret = "PRIVATE_SESSION_SENTINEL";

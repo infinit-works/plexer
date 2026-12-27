@@ -19,7 +19,8 @@ import {
 import { join, relative, resolve } from "node:path";
 import { tmpdir } from "node:os";
 import { buildGraph, checkGraph, Plexer, resolveSymbol } from "../../src/index.js";
-import { invalidateGraphCaches, loadGraphCached, statOf } from "../../src/context/graph-store.js";
+import { invalidateGraphCaches, loadGraphCached } from "../../src/context/graph-store.js";
+import { statOf, isWithinRoot, SKIP_DIRS, walkDir } from "../../src/util/fs.js";
 import {
     closeSqliteStores,
     computeNormalizedShingles,
@@ -59,12 +60,12 @@ import { createTempTracker, initGitCommit } from "../helpers/git-fixture.js";
 import { warmAllGrammars } from "../helpers/grammars.js";
 import { ensureFreshChildren, refreshNote } from "../../src/graph/refresh.js";
 import { resolveEdges } from "../helpers/links.js";
-import { isWithinRoot, SKIP_DIRS, walkDir } from "../../src/util/fs.js";
 import {
     CACHE_DIR,
     contextDirFor,
     isSensitivePath as isSensitivePathFromPaths,
     SENSITIVE_DIR_SEGMENTS,
+    isSensitivePath as isSensitivePathFromSpans,
 } from "../../src/util/paths.js";
 import { pointersFor } from "../helpers/rank.js";
 import { poolReadBlocksToBudget, readSpans } from "../../src/ask/read-spans.js";
@@ -74,7 +75,7 @@ import { grepGraph } from "../../src/search/grep.js";
 import { prepareWorktreeDeltaIndex } from "../../src/storage/worktree.js";
 import * as worktreeMod from "../../src/storage/worktree.js";
 import { analyzeGitHistory, untouchedCoChanges } from "../../src/util/git-history.js";
-import { recordShownSource, isSensitivePath as isSensitivePathFromSpans } from "../../src/util/spans.js";
+import { recordShownSource } from "../../src/util/spans.js";
 import { dirLabel, moduleIndex, parentDir, shortLabel } from "../../src/blast/modules.js";
 import { linkTestsForGraph } from "../../src/context/test-links.js";
 import { writeCards, writeIndex } from "../../src/graph/cards.js";

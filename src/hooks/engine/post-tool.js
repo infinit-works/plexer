@@ -3,7 +3,7 @@ import { existsSync } from "node:fs";
 import { isAbsolute, join, resolve } from "node:path";
 import { whenReady } from "../../blast/breaks.js";
 import { nearestPlexerRoot } from "../../graph/root.js";
-import { pickRepoForTargetPath } from "../agy/workspace-paths.js";
+import { pickRepoForTargetPath, findNearestRepoAncestor } from "../agy/workspace-paths.js";
 import { contextDirFor } from "../../util/paths.js";
 import { readStats } from "../../util/state.js";
 import { isIgnoredTouchedPath } from "../agy-transcript.js";
@@ -11,7 +11,6 @@ import {
     HOST_KINDS,
     activeWorkspaceDirs,
     emitHookPayload,
-    findNearestRepoAncestor,
     hooksAreOff,
     labelPrefixForRepo,
     loadAgyContext,
@@ -21,8 +20,8 @@ import {
     resolveHostSessionId,
     resolveToolTargetPath,
     saveAgyContext,
-    unquoteArg,
 } from "../agy-context.js";
+import { unquoteArg } from "../../util/spans.js";
 import { EDIT_TOOL_RE, PLAN_ENTER_TOOL_RE, PLAN_EXIT_TOOL_RE, READ_TOOL_RE, SHELL_TOOL_RE } from "../tool-names.js";
 import {
     contractTask,
@@ -34,21 +33,13 @@ import { drainPendingLspDiagnostics, hasWarmPendingLspForFile, waitForWarmPendin
 import {
     appendPendingAdvisory,
     applyEditedFileGuard,
-    buildPostEditGuardAdvisory,
     clearFailedEditSpans,
     editTargetsByPath,
-    editedFilePath,
-    editedFilePaths,
     fitAdvisories,
-    handlePostEdit,
     handleStop,
-    isPureCommentOrWhitespaceEdit,
     recordEditBlastForAgy,
-    recordFileEdit,
     recordSessionEditedFiles,
     resolveRepoRel,
-    triggerBackgroundSync,
-    underPlexer,
 } from "./post-tool/edit-blast.js";
 import {
     applyShellPostToolEffects,
@@ -56,27 +47,9 @@ import {
     extractNormalizedShellCmd,
     hasToolErrorPayload,
     inspectShellEffects,
-    isPlanToolCall,
     recordReadPostTool,
     stagePlanHandoff,
 } from "./post-tool/shell-read.js";
-
-export {
-    drainPendingLspDiagnostics,
-    underPlexer,
-    editedFilePaths,
-    editedFilePath,
-    recordFileEdit,
-    triggerBackgroundSync,
-    handleStop,
-    handlePostEdit,
-    isPlanToolCall,
-    recordReadPostTool,
-    isPureCommentOrWhitespaceEdit,
-    appendPendingAdvisory,
-    buildPostEditGuardAdvisory,
-    recordEditBlastForAgy,
-};
 
 function resolveShellExecCwd(toolArgs, fallbackRoot) {
     const rawCwd = unquoteArg(toolArgs?.workdir ?? toolArgs?.cwd ?? toolArgs?.Cwd ?? "");

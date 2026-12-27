@@ -1,7 +1,8 @@
 import { existsSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { assertCacheTarget, removeCacheFiles } from "../util/cache-target.js";
-import { contextDirFor, wiringPath } from "../context/node-file.js";
+import { contextDirFor, compareUtf16, normalizePathPrefix } from "../util/paths.js";
+import { wiringPath } from "../context/node-file.js";
 import { loadGraphCached } from "../context/graph-store.js";
 import { explore } from "../graph/explore.js";
 import { buildRepoMap, formatRepoMap } from "../graph/map.js";
@@ -14,11 +15,8 @@ import { poolReadBlocksToBudget, readSpans } from "../ask/read-spans.js";
 import { skeleton } from "../ask/skeleton.js";
 import { grepGraph } from "../search/grep.js";
 import { fileReader, plural } from "../util/spans.js";
-import { compareUtf16, normalizePathPrefix } from "../util/paths.js";
 import { writeJsonAtomic } from "../util/state.js";
 import { readWorkspaceMeta, workspacePath } from "../context/workspace-path.js";
-
-export { readWorkspaceMeta as readWorkspace, workspacePath };
 
 export function writeWorkspace(root, ws, override) {
     const path = workspacePath(root, override);

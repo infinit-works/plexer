@@ -3,7 +3,8 @@ import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { tryRealpath, tryStatSync } from "./util/fs.js";
 import { parseJsonc } from "./util/jsonc.js";
 import { loadGraphCached } from "./context/graph-store.js";
-import { contextDirFor, wiringPath } from "./context/node-file.js";
+import { contextDirFor, isTestPath } from "./util/paths.js";
+import { wiringPath } from "./context/node-file.js";
 import { sqliteHasGraph } from "./storage/sqlite-store.js";
 import { resolveSymbol } from "./context/symbol-query.js";
 import { buildGraph } from "./graph/build.js";
@@ -22,12 +23,11 @@ import {
     federateSkeletonRepos,
     forEachScopedRepo,
     loadWorkspaceGraphs,
-    readWorkspace,
 } from "./workspace/workspace.js";
+import { readWorkspaceMeta as readWorkspace } from "./context/workspace-path.js";
 import { readSpans } from "./ask/read-spans.js";
 import { skeleton } from "./ask/skeleton.js";
 import { explore } from "./graph/explore.js";
-import { isTestPath } from "./util/paths.js";
 import { grepGraph } from "./search/grep.js";
 import { edgeWalk, parseWalkDepth } from "./graph/traverse.js";
 import { linkTestsForGraph } from "./context/test-links.js";
@@ -339,8 +339,8 @@ export class Plexer {
 export { buildGraph } from "./graph/build.js";
 export { listSourceFiles } from "./graph/source-files.js";
 export { checkGraph, formatGraphCheckReport } from "./graph/check.js";
+export { readWorkspaceMeta as readWorkspace } from "./context/workspace-path.js";
 export {
-    readWorkspace,
     loadWorkspaceGraphs,
     federateExplore,
     federateSkeleton,

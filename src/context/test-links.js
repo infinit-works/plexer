@@ -1,6 +1,5 @@
 import { posix } from "node:path";
-import { NON_SCHEMA_ARTIFACT_LINK_RELATIONS, isInterfaceDispatchEdge } from "../util/graph-types.js";
-import { isArtifactNode } from "./symbol-query.js";
+import { isArtifactNode, NON_SCHEMA_ARTIFACT_LINK_RELATIONS, isInterfaceDispatchEdge } from "../util/graph-types.js";
 import { isTestPath, pushMap, toPosixPath } from "../util/paths.js";
 
 const NON_CODE_TEST_EXT_RE =

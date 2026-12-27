@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { installAntigravitySkill } from "../../src/hosts/antigravity.js";
-import { installCodexHooks } from "../../src/hosts/codex-hooks.js";
+import { installCodexHooks } from "../../src/hosts/hooks.js";
 import { mergePlexerHooks } from "../../src/claude/settings-merge.js";
 import { runRetract } from "../../src/hosts/retract.js";
 import { runGlobalSetup } from "../../src/hosts/setup.js";

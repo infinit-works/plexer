@@ -44,7 +44,7 @@ import { buildGraph } from "../../src/graph/build.js";
 import { loadGraphCached } from "../../src/context/graph-store.js";
 import { detectTestRunner, runImpactTests } from "../../src/test-runner/impact-test.js";
 import { resolveSymbolIdentifierPos } from "../../src/lsp/fuse.js";
-import { createHeadTailCapture, spawnCaptured } from "../../src/exec/run.js";
+import { createHeadTailCapture, spawnCaptured } from "../../src/exec/process.js";
 import { compressCommandOutput, shouldAutoCompressCommand } from "../../src/exec/compress.js";
 import { resolveBinary } from "../../src/util/binary.js";
 import { contextDirFor } from "../../src/util/paths.js";

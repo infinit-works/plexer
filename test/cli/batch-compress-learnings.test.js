@@ -29,7 +29,8 @@ import { contextDirFor } from "../../src/util/paths.js";
 import { assertCacheTarget, isGeneratedIndex } from "../../src/util/cache-target.js";
 import { applyByteEdits, maskCodePreservingLayout, splitTopLevelDelimited } from "../../src/edit/refactor/shared.js";
 import { runStructuralRefactor } from "../../src/edit/refactor.js";
-import { handleHostPostTool, isPureCommentOrWhitespaceEdit } from "../../src/hooks/engine/post-tool.js";
+import { handleHostPostTool } from "../../src/hooks/engine/post-tool.js";
+import { isPureCommentOrWhitespaceEdit } from "../../src/hooks/engine/post-tool/edit-blast.js";
 
 async function withTmpRepo(files, fn) {
     const dir = mkdtempSync(join(tmpdir(), "plexer-v43-"));

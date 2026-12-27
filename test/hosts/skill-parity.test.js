@@ -27,7 +27,8 @@ import { HEALTH_MCP_ACTIONS, HEALTH_MCP_FORMATS } from "../../src/mcp/health-too
 import { TOOLS } from "../../src/mcp/tools.js";
 import { PLEXER_MCP_TOOL_CANONICAL } from "../../src/mcp/tool-names.js";
 import * as plexerPublicApi from "../../src/index.js";
-import { evaluateAgyPreTool, evaluateSearchAndGatePreTool } from "../../src/hooks/engine/pre-tool.js";
+import { evaluateAgyPreTool } from "../../src/hooks/engine/pre-tool.js";
+import { evaluateSearchAndGatePreTool } from "../../src/hooks/agy/shell-rewrite.js";
 
 const REPO_ROOT = resolve(import.meta.dirname, "..", "..");
 const CLI_BIN = join(REPO_ROOT, "bin", "plexer.js");

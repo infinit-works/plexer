@@ -9,9 +9,10 @@ import { agySessionPath, emptyAgySession, readAgySession, writeAgySession } from
 import { fmtLine, stampSeenMtime } from "../../src/util/spans.js";
 import { checkSwarmEditCollision } from "../../src/hooks/agy/swarm-sync.js";
 import { readSpans, formatReadSpans } from "../../src/ask/read-spans.js";
-import { installCodexHooks, installGeminiHooks } from "../../src/hosts/codex-hooks.js";
+import { installCodexHooks, installGeminiHooks } from "../../src/hosts/hooks.js";
 import { handleHostPostTool } from "../../src/hooks/engine/post-tool.js";
-import { dispatchHostEvent, handleHostPreTool } from "../../src/hooks/dispatch.js";
+import { dispatchHostEvent } from "../../src/hooks/dispatch.js";
+import { handleHostPreTool } from "../../src/hooks/adapters/claude.js";
 import { handleAgyPreInvocation } from "../../src/hooks/engine/agy-prompt.js";
 import { handleTurn0Hook } from "../../src/hooks/engine/prompt.js";
 import { runHostsInit } from "../../src/hosts/init.js";

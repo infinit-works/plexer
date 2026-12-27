@@ -3,9 +3,8 @@
  */
 import { existsSync, readdirSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { shouldSkipDir, tryReadFileSync, walkDir } from "../util/fs.js";
+import { shouldSkipDir, tryReadFileSync, walkDir, readJson } from "../util/fs.js";
 import { relPosix, stripTrailingSlashes, toPosixPath } from "../util/paths.js";
-import { readJson } from "../util/state.js";
 import { parsePnpmPackagesList, parseTomlArrayFromSection } from "./manifest-mounts.js";
 import { readWalkConfig } from "./walk-config.js";
 

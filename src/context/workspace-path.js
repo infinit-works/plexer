@@ -1,8 +1,7 @@
 import { realpathSync } from "node:fs";
 import { isAbsolute, join, relative, resolve } from "node:path";
-import { contextDirFor } from "./node-file.js";
-import { tryLstatSync } from "../util/fs.js";
-import { readJson } from "../util/state.js";
+import { contextDirFor } from "../util/paths.js";
+import { tryLstatSync, readJson } from "../util/fs.js";
 
 const WORKSPACE_FILE = "workspace.json";
 export const workspacePath = (root, override) => join(contextDirFor(root, override), WORKSPACE_FILE);

@@ -3,7 +3,6 @@ import { dirname, join } from "node:path";
 import { hooksShim } from "../claude/shim-template.js";
 import { claudeDistDir } from "../util/claude-paths.js";
 import {
-    buildPortableRunnerProbe,
     formatHostHookCommand,
     projectDirExpression,
     updateJsonConfig,
@@ -12,8 +11,6 @@ import {
 } from "../util/config-write.js";
 import { dirExists, writeFileAtomic } from "../util/fs.js";
 import { codexHome } from "../util/paths.js";
-
-export { buildPortableRunnerProbe, formatHostHookCommand };
 
 const GEMINI_PROJECT_EXPR = projectDirExpression("GEMINI");
 const CURSOR_PROJECT_EXPR = projectDirExpression("CURSOR");

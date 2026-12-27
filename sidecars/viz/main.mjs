@@ -4,8 +4,8 @@ import { fileURLToPath } from "node:url";
 import { hasPlexerIndex, nearestPlexerRoot } from "../../src/graph/root.js";
 import { isWithinRoot, tryLstatSync, tryRealpath, tryStatSync, tryUnlinkSync } from "../../src/util/fs.js";
 import { contextDirFor, fileUriToPath } from "../../src/util/paths.js";
+import { buildHealthSummaryFromSqlite as buildVizHealthPayload } from "../../src/health/index.js";
 import {
-    buildVizHealthPayload,
     getCachedCodeGraphPayload,
     getCachedTreemapDataPayload,
     readJailedSourceExcerpt,

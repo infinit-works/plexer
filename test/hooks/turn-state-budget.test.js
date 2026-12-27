@@ -19,7 +19,8 @@ import {
     recordWorkingSetCheck,
     recordWorkingSetEdit,
 } from "../../src/hooks/agy/working-set.js";
-import { appendPendingAdvisory, editedFilePaths, handleAgyPostTool } from "../../src/hooks/engine/post-tool.js";
+import { appendPendingAdvisory, editedFilePaths } from "../../src/hooks/engine/post-tool/edit-blast.js";
+import { handleAgyPostTool } from "../../src/hooks/engine/post-tool.js";
 import { handleAgyPreInvocation } from "../../src/hooks/engine/agy-prompt.js";
 import { refreshWorkspaceDirs } from "../../src/hooks/prompt/refresh.js";
 import { agySessionPath, emptyAgySession, readAgySession, resetSessionForCompaction } from "../../src/util/session.js";

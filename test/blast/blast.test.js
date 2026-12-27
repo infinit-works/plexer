@@ -18,7 +18,7 @@ import { describe, it } from "node:test";
 import { blastRadius } from "../../src/blast/blast.js";
 import { markdownReport, textReport } from "../../src/blast/render.js";
 import { scoreBlastRisk } from "../../src/blast/risk.js";
-import { contextDirFor } from "../../src/context/node-file.js";
+import { contextDirFor } from "../../src/util/paths.js";
 import { buildGraph } from "../../src/graph/build.js";
 import { moveFileOrDir } from "../../src/edit/move.js";
 import { runHealthFix, runHealthScan } from "../../src/health/index.js";
@@ -31,7 +31,7 @@ import { isExecSpillPath, querySpillFile } from "../../src/exec/smart-digest.js"
 import { closeSqliteStores } from "../../src/storage/sqlite-store.js";
 import { formatImpactTestResult, runImpactTests } from "../../src/test-runner/impact-test.js";
 import { loadGraphCached } from "../../src/context/graph-store.js";
-import { buildPostEditGuardAdvisory } from "../../src/hooks/engine/post-tool.js";
+import { buildPostEditGuardAdvisory } from "../../src/hooks/engine/post-tool/edit-blast.js";
 import { emptyAgySession } from "../../src/util/session.js";
 import { writeFiles } from "../helpers/fixture.js";
 import { initGitCommit, makeTrackedTempDir } from "../helpers/git-fixture.js";

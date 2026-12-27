@@ -5,8 +5,8 @@ import { existsSync, mkdirSync, readdirSync, unlinkSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, join, resolve } from "node:path";
 import { deflateRawSync, inflateRawSync } from "node:zlib";
-import { FILE_NODE_KINDS, NON_CODE_FILE_NODE_KINDS, registerGraphCacheClearer, statOf } from "../util/fs.js";
-export { FILE_NODE_KINDS, NON_CODE_FILE_NODE_KINDS };
+import { NON_CODE_FILE_NODE_KINDS, registerGraphCacheClearer, statOf } from "../util/fs.js";
+
 import { readCheckoutHeadSha } from "../util/git.js";
 import { CACHE_DIR } from "../util/paths.js";
 import { serializeGraph, writeSerializedGraph } from "./wiring-io.js";

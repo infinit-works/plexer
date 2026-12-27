@@ -1,8 +1,7 @@
 import { existsSync, statSync } from "node:fs";
 import { isAbsolute, join, relative, resolve } from "node:path";
-import { contextDirFor } from "../../context/node-file.js";
+import { contextDirFor, normalizePathPrefix, pathUnderPrefix, toPosixPath } from "../../util/paths.js";
 import { hasPlexerIndex } from "../../graph/root.js";
-import { normalizePathPrefix, pathUnderPrefix, toPosixPath } from "../../util/paths.js";
 import {
     cachedNearestPlexerRoot,
     loadSessionStoreHelpers,

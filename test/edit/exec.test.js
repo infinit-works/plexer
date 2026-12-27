@@ -15,7 +15,8 @@ import {
     isCacheableReadOnlyCommand,
     shouldAutoCompressCommand,
 } from "../../src/exec/compress.js";
-import { runExecCommand, spawnCaptured } from "../../src/exec/run.js";
+import { runExecCommand } from "../../src/exec/run.js";
+import { spawnCaptured } from "../../src/exec/process.js";
 import { filterGenericOutput } from "../../src/exec/filters/generic.js";
 import { makeTrackedTempDir } from "../helpers/git-fixture.js";
 import { isExecSpillPath, querySpillFile, smartDigest } from "../../src/exec/smart-digest.js";

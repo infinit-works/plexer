@@ -2,10 +2,9 @@ import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { isAbsolute, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { contextDirFor } from "../../context/node-file.js";
+import { contextDirFor, normalizePathPrefix } from "../../util/paths.js";
 import { assertCacheTarget } from "../../util/cache-target.js";
 import { nearestPlexerRoot } from "../../graph/root.js";
-import { normalizePathPrefix } from "../../util/paths.js";
 import { loadSessionStoreHelpers, parseNonNegIntOption, resolveQueryRootDir } from "./context.js";
 import { isMutatingBatchSub } from "../batch.js";
 import { plural } from "../../util/spans.js";
@@ -557,8 +556,10 @@ function createBatchRunner(ctx, json) {
 }
 
 export async function executeBatchAction(ctx, payloadArgs, opts = {}, isInternalBatch = false) {
-    const { decodeBatchPayload, poolBatchOutputs, adaptiveBatchMaxBytes, BATCH_MAX_BYTES, BATCH_READ_MAX_BYTES } =
-        await import("../batch.js");
+    const { decodeBatchPayload, poolBatchOutputs, adaptiveBatchMaxBytes, BATCH_READ_MAX_BYTES } = await import(
+        "../batch.js"
+    );
+    const { BATCH_MAX_BYTES } = await import("../../util/truncate.js");
     const runner = createBatchRunner(ctx, opts.json);
     const explicitMaxBytes = parseNonNegIntOption(opts.maxBytes, "--max-bytes", ctx, 256);
     const maxLines = parseNonNegIntOption(opts.maxLines, "--max-lines", ctx, 1);

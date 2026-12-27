@@ -23,7 +23,7 @@ import { agyLastRepoPath, writeAgyLastRepo } from "../../src/util/state.js";
 import { agySessionPath, detectCompactionReset, emptyAgySession, readAgySession } from "../../src/util/session.js";
 import { resolveAgyRepoDir } from "../../src/hooks/agy-context.js";
 import { handleAgyPreInvocation } from "../../src/hooks/engine/agy-prompt.js";
-import { handleAgyPreTool } from "../../src/hooks/dispatch.js";
+import { handleAgyPreTool } from "../../src/hooks/adapters/agy.js";
 import { handleAgyPostTool } from "../../src/hooks/engine/post-tool.js";
 import { installAntigravitySkill } from "../../src/hosts/antigravity.js";
 import { rewriteChainedPlexerCommand } from "../../src/hooks/engine/pre-tool.js";

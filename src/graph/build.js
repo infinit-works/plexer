@@ -1,21 +1,17 @@
 /**
  * `buildGraph` — build SQLite graph index, search index, and optional wiring.json / cards.
  */
+import { isArtifactNode } from "../util/graph-types.js";
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { basename, dirname, join, posix, resolve } from "node:path";
-import { walkDir } from "../util/fs.js";
+import { walkDir, registerGraphCacheClearer, readJson, resolveGitExcludePath } from "../util/fs.js";
 import { assertCacheTarget } from "../util/cache-target.js";
-import { CACHE_DIR, contextDirFor, ensureGitignored, ensureSearchable, wiringPath } from "../context/node-file.js";
-import {
-    peekGraphCache,
-    registerExternalNodesLookup,
-    registerGraphCacheClearer,
-    registerGraphLoadedHook,
-} from "../context/graph-store.js";
+import { CACHE_DIR, ensureGitignored, ensureSearchable, wiringPath } from "../context/node-file.js";
+import { contextDirFor, compareUtf16, isDependencyPath, pathUnderPrefix, relPosix } from "../util/paths.js";
+import { peekGraphCache, registerExternalNodesLookup, registerGraphLoadedHook } from "../context/graph-store.js";
 import { contentHash } from "../util/id.js";
 import { lap } from "../util/lap.js";
-import { compareUtf16, isDependencyPath, pathUnderPrefix, relPosix } from "../util/paths.js";
-import { acquireLockIn, patchStats, readJson, releaseLockIn, resolveGitExcludePath } from "../util/state.js";
+import { acquireLockIn, patchStats, releaseLockIn } from "../util/state.js";
 import { readWalkConfig } from "./walk-config.js";
 import {
     readExtraction,
@@ -26,15 +22,10 @@ import {
 } from "./extract-cache.js";
 import { extractSourceFiles, luauMode } from "./extract-files.js";
 import { languageLabelOf } from "../util/languages.js";
-import {
-    collectResolverConfigPaths,
-    isResolverConfigFilename,
-    readFingerprint,
-    snapshotDirMtimes,
-    writeFingerprint,
-} from "./fingerprint.js";
-export { collectResolverConfigPaths, isResolverConfigFilename };
-import { resolveGitDirs, seedGraph } from "./seed.js";
+import { collectResolverConfigPaths, readFingerprint, snapshotDirMtimes, writeFingerprint } from "./fingerprint.js";
+
+import { resolveGitDirs } from "../util/git.js";
+import { seedGraph } from "./seed.js";
 import { filterByOnlyDirs, listSourceStats } from "./source-files.js";
 import { linkCode } from "./resolve.js";
 import { isTsOrJsConfigName, readPackageConfigs, readTsConfigs } from "./resolve/configs.js";
@@ -43,8 +34,8 @@ import { extractAndResolveArtifactLinks, readArtifactFilesBundle } from "./artif
 import { BETWEEN_DEFINITIONS, CODE_RELATIONS, findUpdate } from "./update.js";
 import { buildSearchIndex } from "../ask/build-index.js";
 import { collectMarkdownDocFiles } from "../ask/docs-md.js";
-import { hasGitRepo, syncGitHistoryIndex } from "../storage/git-history.js";
-import { isArtifactNode } from "../context/symbol-query.js";
+import { hasGitRepo } from "../util/git-history.js";
+import { syncGitHistoryIndex } from "../storage/git-history.js";
 import { scopeOf } from "../context/scopes.js";
 import { discoverScopes } from "./scope-discovery.js";
 import {

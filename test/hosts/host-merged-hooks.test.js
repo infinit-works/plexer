@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { mergePlexerHooks } from "../../src/claude/settings-merge.js";
-import { installCodexHooks, installCursorHooks, installGeminiHooks } from "../../src/hosts/codex-hooks.js";
+import { installCodexHooks, installCursorHooks, installGeminiHooks } from "../../src/hosts/hooks.js";
 import { runRetract } from "../../src/hosts/retract.js";
 
 test("setup and removal preserve user hooks and metadata in shared matcher groups", (t) => {

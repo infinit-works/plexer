@@ -1,6 +1,6 @@
 /** `callers`, `callees` and `impact`. */
 import { resolve } from "node:path";
-import { contextDirFor } from "../../context/node-file.js";
+import { contextDirFor } from "../../util/paths.js";
 import { loadGraphCached } from "../../context/graph-store.js";
 import { readWorkspaceMeta } from "../../context/workspace-path.js";
 import {

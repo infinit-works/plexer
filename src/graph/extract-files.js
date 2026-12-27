@@ -4,7 +4,7 @@ import { availableParallelism } from "node:os";
 import { fileURLToPath } from "node:url";
 import { contentHash } from "../util/id.js";
 import { compareUtf16, pathUnderPrefix } from "../util/paths.js";
-import { readSourceFile } from "../util/source.js";
+import { readSourceFileCached as readSourceFile } from "../util/read-cache.js";
 import { hasAstCasDir, isAstCasEnabled, shareExtraction } from "./ast-cas.js";
 import { AGAIN, extractFromDisk } from "./extract-any.js";
 import { warmGrammars } from "./grammars.js";

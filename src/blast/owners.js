@@ -3,10 +3,10 @@
  */
 import { existsSync, mkdirSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
-import { contextDirFor } from "../context/node-file.js";
-import { resolveGitDirPath, tryStatSync } from "../util/fs.js";
-import { readJson, writeJsonAtomic } from "../util/state.js";
-import { git } from "./diff.js";
+import { contextDirFor } from "../util/paths.js";
+import { resolveGitDirPath, tryStatSync, readJson } from "../util/fs.js";
+import { writeJsonAtomic } from "../util/state.js";
+import { git } from "../util/git.js";
 
 const HALF_LIFE_MS = 120 * 24 * 60 * 60 * 1000;
 const SINCE = "36.months";

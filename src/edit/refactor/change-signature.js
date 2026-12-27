@@ -4,7 +4,14 @@ import { warmGrammars } from "../../graph/grammars.js";
 import { resolvePatchTargetFile } from "../patch.js";
 import { isFileLikeNode, NON_CODE_FILE_NODE_KINDS } from "../../util/fs.js";
 import { qualifiedName } from "../../util/graph-types.js";
-import { escapeRegExp, parseNodeSpan, resolveSafeRepoFile, plural } from "../../util/spans.js";
+import {
+    escapeRegExp,
+    parseNodeSpan,
+    resolveSafeRepoFile,
+    plural,
+    computeLineStarts as computeLineOffsets,
+    offsetToLine,
+} from "../../util/spans.js";
 import {
     CALL_RELATIONS,
     CODE_EXT_RE,
@@ -12,7 +19,6 @@ import {
     applyByteEdits,
     buildSpecifierVariants,
     collectBarrelReexportChain,
-    computeLineOffsets,
     decodeStrictUtf8,
     defaultOmittedExpr,
     extractParamMeta,
@@ -22,7 +28,6 @@ import {
     loadOrBuildGraph,
     maskCodePreservingLayout,
     normalizeRel,
-    offsetToLine,
     scanBalancedBrace,
     splitTopLevelDelimited,
     withAst,

@@ -31,10 +31,10 @@ import {
     readUtf8Cached,
     registerCleanRepoChecker,
     resetReadCacheStats,
+    readSourceFileCached as readSourceFile,
 } from "../../src/util/read-cache.js";
 import { sendDaemonRpc } from "../../src/util/socket-path.js";
 import { makeShortSocketDir } from "../helpers/git-fixture.js";
-import { readSourceFile } from "../../src/util/source.js";
 
 function withTempDir(prefix, fn) {
     const dir = mkdtempSync(join(tmpdir(), prefix));

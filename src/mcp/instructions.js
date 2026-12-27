@@ -3,8 +3,6 @@
  */
 import { PLEXER_CODE_MODE_TOOL_NAMES, PLEXER_MCP_TOOL_CANONICAL } from "./tool-names.js";
 
-export { PLEXER_CODE_MODE_TOOL_NAMES };
-
 export function toolSearchQuery(codeMode = false) {
     const names = codeMode ? PLEXER_CODE_MODE_TOOL_NAMES : PLEXER_MCP_TOOL_CANONICAL;
     return `select:${names.map((t) => `mcp__plexer__${t}`).join(",")}`;

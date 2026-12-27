@@ -23,21 +23,15 @@ import { applyPlexerRename } from "../../src/edit/rename.js";
 import { buildGraph } from "../../src/graph/build.js";
 import { formatGrepResult, runGrepCommand, runGrepWithRegexFallback, zeroHitNote } from "../../src/search/grep-cli.js";
 import { tryRealpath } from "../../src/util/fs.js";
-import {
-    fileReader,
-    isHiddenDotPath,
-    isSensitiveOrDotPath,
-    isSensitivePath,
-    resolveSafeRepoFile,
-} from "../../src/util/spans.js";
+import { fileReader, isHiddenDotPath, isSensitiveOrDotPath, resolveSafeRepoFile } from "../../src/util/spans.js";
+import { isSensitivePath, contextDirFor } from "../../src/util/paths.js";
 import { buildFoldedFileView } from "../../src/ask/fold.js";
-import { contextDirFor } from "../../src/context/node-file.js";
 import { grepGraph, grepGraphMany } from "../../src/search/grep.js";
 import { compileSafeUserRegex } from "../../src/search/user-regexp.js";
 import { closeSqliteStores } from "../../src/storage/sqlite-store.js";
 import { stemCounts, stemToken, tokenize } from "../../src/util/tokenize.js";
 import { formatSkeleton, skeleton } from "../../src/ask/skeleton.js";
-import { readSourceFile } from "../../src/util/source.js";
+import { readSourceFileCached as readSourceFile } from "../../src/util/read-cache.js";
 import { edgeWalk, impactOfMany, MAX_CLOSURE_NODES } from "../../src/graph/traverse.js";
 import { buildRepoMap, formatRepoMap } from "../../src/graph/map.js";
 import { applyHunks, readPreImageFile, readPreImageFilesBatch } from "../../src/blast/diff.js";

@@ -1,5 +1,6 @@
 import { formatBreaks, uncheckedNote } from "./breaks.js";
-import { fileReader, impactedEvidence, plural, reachTerms } from "./evidence.js";
+import { fileReader, plural } from "../util/spans.js";
+import { impactedEvidence, reachTerms } from "./evidence.js";
 import { MAX_REVIEWERS, mention, sinceLabel } from "./owners.js";
 
 const MAX_MODULE_BOXES = 5;

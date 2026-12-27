@@ -2,11 +2,10 @@ import { readFileSync } from "node:fs";
 import { warmGrammars } from "../../graph/grammars.js";
 import { resolvePatchTargetFile } from "../patch.js";
 import { isFileLikeNode } from "../../util/fs.js";
-import { escapeRegExp, parseNodeSpan } from "../../util/spans.js";
+import { escapeRegExp, parseNodeSpan, computeLineStarts as computeLineOffsets } from "../../util/spans.js";
 import {
     VALID_IDENT_RE,
     collectIdentifiersInCode,
-    computeLineOffsets,
     decodeStrictUtf8,
     extractParamMeta,
     finalizeRefactorPlan,
@@ -20,8 +19,6 @@ import {
     splitTopLevelDelimited,
     withAst,
 } from "./shared.js";
-
-export { collectIdentifiersInCode };
 
 // ============================================================================
 // OP 2: extract <file:Lx-Ly> <newName>

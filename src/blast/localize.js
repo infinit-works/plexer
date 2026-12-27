@@ -1,10 +1,10 @@
 /** Finds the symbols of this repository that a failure or stack trace points to, and who calls them. */
 import { readFileSync } from "node:fs";
 import { basename, isAbsolute, relative, resolve } from "node:path";
-import { computeInDegree, isArtifactNode } from "../context/symbol-query.js";
+import { computeInDegree } from "../context/symbol-query.js";
 import { stripAnsi } from "../util/ansi.js";
 import { isFileLikeNode, tryRealpath, tryStatSync } from "../util/fs.js";
-import { NON_SCHEMA_ARTIFACT_LINK_RELATIONS, isInterfaceDispatchEdge } from "../util/graph-types.js";
+import { isArtifactNode, NON_SCHEMA_ARTIFACT_LINK_RELATIONS, isInterfaceDispatchEdge } from "../util/graph-types.js";
 import { fileUriToPath, toPosixPath } from "../util/paths.js";
 import {
     MAX_SOURCE_READ_BYTES,

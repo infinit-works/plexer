@@ -10,7 +10,8 @@ import {
 } from "../../src/exec/compress.js";
 import { checkSyntaxDeltaSync } from "../../src/graph/ast-guard.js";
 import { warmGrammars } from "../../src/graph/grammars.js";
-import { handleAgyPreTool, handleHostPreTool } from "../../src/hooks/dispatch.js";
+import { handleAgyPreTool } from "../../src/hooks/adapters/agy.js";
+import { handleHostPreTool } from "../../src/hooks/adapters/claude.js";
 import { handleAgyPostTool } from "../../src/hooks/engine/post-tool.js";
 import { makeRepo } from "../helpers/hook-repo.js";
 

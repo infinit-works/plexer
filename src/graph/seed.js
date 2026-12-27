@@ -11,13 +11,12 @@ import {
 } from "node:fs";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { CACHE_DIR, GRAPH_DIR, contextDirFor, envTruthy, wiringPath } from "../context/node-file.js";
+import { CACHE_DIR, GRAPH_DIR, envTruthy, wiringPath } from "../context/node-file.js";
+import { contextDirFor } from "../util/paths.js";
 import { DatabaseSync, SQLITE_FILE, closeSqliteStores, sqliteHasGraph } from "../storage/sqlite-store.js";
 import { copyFileReflinkSafe, tryLstatSync, tryRmSync, tryStatSync } from "../util/fs.js";
 import { git, readCheckoutHeadSha, resolveGitDirs } from "../util/git.js";
 import { FINGERPRINT_PREFIX } from "./fingerprint.js";
-
-export { resolveGitDirs };
 
 const NOT_SEEDED = { seeded: false };
 const HEX_SHA_RE = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/i;

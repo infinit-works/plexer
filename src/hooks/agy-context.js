@@ -9,10 +9,8 @@ import { loadMiddlewareConfig } from "../config/middleware.js";
 import { tryRealpath } from "../util/fs.js";
 import { unquoteArg } from "../util/spans.js";
 import { closeUnclosedFence } from "../util/truncate.js";
-import { isIgnoredTouchedPath, normalizePromptKey, parseAgyTranscript } from "./agy-transcript.js";
+import { isIgnoredTouchedPath, parseAgyTranscript } from "./agy-transcript.js";
 import { isValidConversationId } from "./tool-names.js";
-
-export { findNearestRepoAncestor, normalizePromptKey, unquoteArg };
 
 const ENV_DISABLE_FLAG_PAIRS = [
     ["noExecCompress", "execCompress"],

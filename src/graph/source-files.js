@@ -3,7 +3,7 @@
  */
 import { existsSync, statSync } from "node:fs";
 import { basename, extname, posix, resolve, sep } from "node:path";
-import { FILE_NODE_KINDS, NON_CODE_FILE_NODE_KINDS, takeCachedStat, walkDir } from "../util/fs.js";
+import { takeCachedStat, walkDir } from "../util/fs.js";
 import { compareUtf16, isNestedFixtureSubprojectPath, pathUnderPrefix, relPosix } from "../util/paths.js";
 import { detectActiveAdapters, isAdapterManifestFilename } from "./adapters.js";
 import {
@@ -16,7 +16,6 @@ import {
 } from "../util/languages.js";
 import { readWalkConfig } from "./walk-config.js";
 
-export { FILE_NODE_KINDS, NON_CODE_FILE_NODE_KINDS, isNestedFixtureSubprojectPath };
 const DEFAULT_MAX_NON_CODE_FILES = 5000;
 
 const DOC_EXT_RE = /\.(?:md|mdx|rst|adoc|asciidoc)$/i;

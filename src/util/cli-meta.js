@@ -1,7 +1,7 @@
 import { existsSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { readJson } from "./state.js";
+import { readJson } from "./fs.js";
 
 function resolvePackageJsonPath(moduleUrl = import.meta.url) {
     const moduleDir = dirname(fileURLToPath(moduleUrl));

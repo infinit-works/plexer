@@ -4,8 +4,12 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test, { describe, it } from "node:test";
 import { invalidateGraphCaches, loadGraphCached } from "../../src/context/graph-store.js";
-import { resolveSymbol, WALK_RELATIONS } from "../../src/context/symbol-query.js";
-import { ARTIFACT_LINK_RELATIONS, NON_SCHEMA_ARTIFACT_LINK_RELATIONS } from "../../src/util/graph-types.js";
+import { resolveSymbol } from "../../src/context/symbol-query.js";
+import {
+    WALK_RELATIONS,
+    ARTIFACT_LINK_RELATIONS,
+    NON_SCHEMA_ARTIFACT_LINK_RELATIONS,
+} from "../../src/util/graph-types.js";
 import { parseLightweightToml, parseLightweightYaml } from "../../src/graph/artifact-manifests.js";
 import { buildGraph } from "../../src/graph/build.js";
 import { checkGraph } from "../../src/graph/check.js";
@@ -24,7 +28,7 @@ import { inspectArtifactLinks } from "../../src/graph/artifact-links.js";
 import { artifactLinksForTarget, collectTransitiveIncomingArtifactLinks } from "../../src/graph/traverse.js";
 import { blastRadius, computeSymbolPostEditImpact } from "../../src/blast/blast.js";
 import { textReport } from "../../src/blast/render.js";
-import { contextDirFor } from "../../src/context/node-file.js";
+import { contextDirFor } from "../../src/util/paths.js";
 import { collectCoupledArtifacts } from "../../src/hooks/engine/drift-links.js";
 import { editTargetsByPath, isPureCommentOrWhitespaceEdit } from "../../src/hooks/engine/post-tool/edit-blast.js";
 

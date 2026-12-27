@@ -1,10 +1,10 @@
+import { isArtifactNode } from "../util/graph-types.js";
 import { lstatSync, mkdirSync, writeFileSync } from "node:fs";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { pushMap, relPosix } from "../util/paths.js";
 import { canWriteCard, readCardManifest, updateCardManifest } from "../util/card-ownership.js";
 import { contentHash } from "../util/id.js";
 import { isGeneratedIndex } from "../util/cache-target.js";
-import { isArtifactNode } from "../context/symbol-query.js";
 import { isSensitiveOrDotPath, spanStart } from "../util/spans.js";
 import { buildRepoMap, formatRepoMap } from "./map.js";
 

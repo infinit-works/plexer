@@ -1,13 +1,15 @@
-import { NON_CODE_FILE_NODE_KINDS } from "../util/fs.js";
-import { NON_SCHEMA_ARTIFACT_LINK_RELATIONS, WALK_RELATIONS, isInterfaceDispatchEdge } from "../util/graph-types.js";
+import {
+    NON_SCHEMA_ARTIFACT_LINK_RELATIONS,
+    WALK_RELATIONS,
+    isArtifactNode,
+    isInterfaceDispatchEdge,
+} from "../util/graph-types.js";
 import { stripNodeOrdinals } from "../util/id.js";
 import { normalizePathPrefix, pathUnderPrefix } from "../util/paths.js";
 import { escapeRegExp, spanRange } from "../util/spans.js";
 import { assertPrefixIndexed } from "./scopes.js";
 
-export { WALK_RELATIONS, isInterfaceDispatchEdge };
 const COUPLED_LINK_RELATIONS = new Set([...WALK_RELATIONS, ...NON_SCHEMA_ARTIFACT_LINK_RELATIONS]);
-export const ARTIFACT_NODE_KINDS = NON_CODE_FILE_NODE_KINDS;
 
 const EXTENSIONLESS_MANIFEST_NAMES = new Set([
     "makefile",
@@ -40,7 +42,6 @@ export const isWalkEdgeAllowed = (edge, opts = {}) =>
             WALK_RELATIONS.has(edge.relation) &&
             (opts.includeInterfaceDispatch === true || !isInterfaceDispatchEdge(edge)),
     );
-export const isArtifactNode = (node) => Boolean(node && (node.artifact === true || ARTIFACT_NODE_KINDS.has(node.kind)));
 
 export function computeInDegree(graph, opts = {}) {
     if (!graph?.edges) return new Map();

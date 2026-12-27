@@ -25,8 +25,11 @@ import {
     rewriteSingleNpxPlexerCommand,
 } from "../../src/hooks/engine/pre-tool.js";
 import { handleAgyPreInvocation } from "../../src/hooks/engine/agy-prompt.js";
-import { dispatchHostEvent, handleAgyPreTool } from "../../src/hooks/dispatch.js";
-import { handleAgyPostTool, isPlanToolCall, recordEditBlastForAgy } from "../../src/hooks/engine/post-tool.js";
+import { dispatchHostEvent } from "../../src/hooks/dispatch.js";
+import { handleAgyPreTool } from "../../src/hooks/adapters/agy.js";
+import { handleAgyPostTool } from "../../src/hooks/engine/post-tool.js";
+import { isPlanToolCall } from "../../src/hooks/engine/post-tool/shell-read.js";
+import { recordEditBlastForAgy } from "../../src/hooks/engine/post-tool/edit-blast.js";
 import { resolveBudgetTier } from "../../src/hooks/prompt/budget.js";
 
 const PKG_ROOT = resolve(import.meta.dirname, "..", "..");

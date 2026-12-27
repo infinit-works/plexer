@@ -13,18 +13,14 @@ import { warmAstSlopModule, runPostEditAstGuard } from "../../src/hooks/engine/a
 import { closeSqliteStores, openSqliteStore } from "../../src/storage/sqlite-store.js";
 import { COUPLED_RELATION_META, collectCoupledArtifacts } from "../../src/hooks/engine/drift-links.js";
 import { compressExecOutput } from "../../src/exec/compress.js";
-import { dispatchHostEvent } from "../../src/hooks/dispatch.js";
 import { emptyAgySession } from "../../src/util/session.js";
 import {
     evaluateAgyPreTool,
     rewriteChainedPlexerCommand,
     rewriteSingleNpxPlexerCommand,
 } from "../../src/hooks/engine/pre-tool.js";
-import {
-    handleAgyPostTool,
-    handleHostPostTool,
-    isPureCommentOrWhitespaceEdit,
-} from "../../src/hooks/engine/post-tool.js";
+import { handleAgyPostTool, handleHostPostTool } from "../../src/hooks/engine/post-tool.js";
+import { isPureCommentOrWhitespaceEdit } from "../../src/hooks/engine/post-tool/edit-blast.js";
 
 const REPO_ROOT = resolve(import.meta.dirname, "..", "..");
 const HOOK_RUNNER = join(REPO_ROOT, "bin", "plexer-hook-run.sh");
@@ -54,18 +50,6 @@ describe("Wave 3: Consolidated Hooks, Lean Turn-0, Zero-Friction PreToolUse, Fai
         });
         assert.equal(bypass.status, 0);
         assert.equal(bypass.stdout.trim(), "{}");
-
-        // Canonical src/hooks modules resolve directly to consolidated exports
-        const [dispMod, preMod, sesMod, editMod] = await Promise.all([
-            import("../../src/hooks/dispatch.js"),
-            import("../../src/hooks/engine/pre-tool.js"),
-            import("../../src/util/session.js"),
-            import("../../src/hooks/engine/post-tool.js"),
-        ]);
-        assert.equal(dispMod.dispatchHostEvent, dispatchHostEvent);
-        assert.equal(preMod.evaluateAgyPreTool, evaluateAgyPreTool);
-        assert.equal(sesMod.emptyAgySession, emptyAgySession);
-        assert.equal(typeof editMod.recordFileEdit, "function");
     });
 
     it("Task 3: Zero-friction PreToolUse NEVER strips --full/--raw, preserves lossless grep rewrites, and skips brain/*.md artifacts", () => {

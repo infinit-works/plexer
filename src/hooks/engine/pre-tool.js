@@ -44,8 +44,6 @@ import { NON_CODE_DOC_CONFIG_EXTS, READ_TOOL_RE, SEARCH_TOOL_RE, SHELL_TOOL_RE }
 import { shouldAutoCompressCommand } from "../../exec/compress.js";
 import { drainPendingLspDiagnostics } from "./lsp-delta.js";
 
-export { evaluateSearchAndGatePreTool, rewriteShellExplorationCommand };
-
 const ALLOW_RESULT = Object.freeze({ decision: "allow" });
 const READ_WIDEN_PROFILES = {
     compact: {

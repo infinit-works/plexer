@@ -8,8 +8,13 @@ import { fileURLToPath } from "node:url";
 import { buildGraph } from "../../src/index.js";
 import { loadGraphCached } from "../../src/context/graph-store.js";
 import { moveFileOrDir } from "../../src/edit/move.js";
-import { runHealthFix, runHealthNext, runHealthReview, runHealthScan } from "../../src/health/index.js";
-import { buildVizHealthPayload } from "../../src/viz/serve.js";
+import {
+    runHealthFix,
+    runHealthNext,
+    runHealthReview,
+    runHealthScan,
+    buildHealthSummaryFromSqlite as buildVizHealthPayload,
+} from "../../src/health/index.js";
 import { callTool } from "../../src/mcp/tools.js";
 import { runHealthCli } from "../../src/health/cli.js";
 import { computeHealthScore } from "../../src/health/scoring.js";

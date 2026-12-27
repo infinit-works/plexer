@@ -5,8 +5,8 @@
 import { existsSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, posix, relative, resolve } from "node:path";
 import { loadGraphCached } from "../context/graph-store.js";
-import { contextDirFor } from "../context/node-file.js";
-import { collectCoupledEdges, computeInDegree, isArtifactNode } from "../context/symbol-query.js";
+import { contextDirFor, globToRegExp, isTestPath, pushMap, toPosixPath } from "../util/paths.js";
+import { collectCoupledEdges, computeInDegree } from "../context/symbol-query.js";
 import { canonicalFileStem, closestToTest, graphStamp } from "../context/test-links.js";
 import { extractAnyFile } from "../graph/extract-any.js";
 import { warmGrammars } from "../graph/grammars.js";
@@ -18,22 +18,21 @@ import {
     impactOfMany,
     parseWalkDepth,
 } from "../graph/traverse.js";
-import { isFileLikeNode, tryFsCall, tryRealpath } from "../util/fs.js";
+import { isFileLikeNode, tryFsCall, tryRealpath, readJson } from "../util/fs.js";
 import {
+    isArtifactNode,
     NON_SCHEMA_ARTIFACT_LINK_RELATIONS,
     isIgnoredTestLink,
     isInterfaceDispatchEdge,
     qualifiedName,
 } from "../util/graph-types.js";
-import { analyzeGitHistory, queryCochangePartners, untouchedCoChanges } from "../storage/git-history.js";
+import { analyzeGitHistory, queryCochangePartners } from "../storage/git-history.js";
+import { untouchedCoChanges } from "../util/git-history.js";
 import { GENERIC_MEMBER_NAMES } from "../util/id.js";
-import { globToRegExp, isTestPath, pushMap, toPosixPath } from "../util/paths.js";
 import { readUtf8Cached } from "../util/read-cache.js";
-import { MAX_SOURCE_READ_BYTES, resolveSafeRepoFile } from "../util/spans.js";
-import { readJson } from "../util/state.js";
+import { MAX_SOURCE_READ_BYTES, resolveSafeRepoFile, escapeRegExp, spanRange } from "../util/spans.js";
 import { findDiffBreaks } from "./breaks.js";
 import { changedFiles, readPreImageFile, readPreImageFilesBatch, refExists, resolveBaseRef } from "./diff.js";
-import { escapeRegExp, spanRange } from "./evidence.js";
 import { parseLayerRuleEntry } from "./layer-rules.js";
 import { dirLabel, moduleIndex, parentDir, shortLabel } from "./modules.js";
 import { resolveEdgeEvidenceForHit, scoreBlastRisk } from "./risk.js";

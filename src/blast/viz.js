@@ -1,5 +1,6 @@
 import { isoDay } from "./owners.js";
-import { MAX_EVIDENCE, fileReader, impactedEvidence, plural, reachTerms, seedEvidence } from "./evidence.js";
+import { MAX_EVIDENCE, impactedEvidence, reachTerms, seedEvidence } from "./evidence.js";
+import { fileReader, plural } from "../util/spans.js";
 
 const BEHAVIOURAL = new Set(["function", "method", "class", "constructor"]);
 

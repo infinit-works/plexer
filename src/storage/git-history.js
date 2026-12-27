@@ -22,23 +22,11 @@ import {
     MIN_COCHANGE_SCORE,
     buildHistorySummaryFromCommits,
     buildRelevantStaticFilePairs,
-    hasGitRepo,
     normalizeRelPath,
     resolveGitRoot,
     scanGitHistoryCommits,
-    untouchedCoChanges,
     validateSinceArg,
 } from "../util/git-history.js";
-
-export {
-    MAX_COMMITS_INDEXED,
-    MAX_FILES_PER_COMMIT,
-    MIN_COCHANGE_COMMITS,
-    MIN_COCHANGE_SCORE,
-    hasGitRepo,
-    resolveGitRoot,
-    untouchedCoChanges,
-};
 
 const SCHEMA_REV = "2";
 

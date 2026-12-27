@@ -6,8 +6,6 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { killChildProcessTree } from "../util/process.js";
 import { fileUriToPath } from "../util/paths.js";
 
-export { killChildProcessTree };
-
 const HEADER_SEP = Buffer.from("\r\n\r\n", "ascii");
 const MAX_FRAME_BYTES = 32 * 1024 * 1024;
 const EXIT_FLUSH_MS = 150;

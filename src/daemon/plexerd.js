@@ -33,7 +33,6 @@ import { createLspPool } from "../lsp/pool.js";
 import { createWorkingCapsuleStore } from "./working-capsule.js";
 import { createWorkspaceWatcher } from "./workspace-cache.js";
 
-export { MUTATING_BATCH_OPS };
 export const READ_ONLY_REFRESH_AWAIT_MS = 120;
 const MUTATING_REFRESH_AWAIT_MS = 1500;
 

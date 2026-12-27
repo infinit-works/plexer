@@ -6,10 +6,10 @@ import { mergePlexerHooks } from "../claude/settings-merge.js";
 import { hooksShim } from "../claude/shim-template.js";
 import { claudeDistDir, packageRootDir } from "../util/claude-paths.js";
 import { codexHome, toPosixPath } from "../util/paths.js";
-import { isManagedMcpEntry } from "../util/config-write.js";
+import { isManagedMcpEntry, MCP_CODE_MODE_LAUNCH as BIN_LAUNCH, globalMcpLaunch } from "../util/config-write.js";
 import { managedPluginDigest, windowsPluginLayout } from "./antigravity.js";
 import { codexHookEntries, codexHooksFeatureSection, geminiHookEntries } from "./hooks.js";
-import { BIN_LAUNCH, codexMcpSection, globalMcpLaunch } from "./mcp-config.js";
+import { codexMcpSection } from "./mcp-config.js";
 import { globalSetupTargets } from "./setup.js";
 
 const VERIFIED_HOSTS = new Set(["agents", "antigravity", "claude", "gemini"]);

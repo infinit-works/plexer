@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { performance } from "node:perf_hooks";
 import { buildGraph } from "../../src/index.js";
 import { loadGraphCached } from "../../src/context/graph-store.js";
-import { contextDirFor } from "../../src/context/node-file.js";
+import { contextDirFor } from "../../src/util/paths.js";
 import { closeSqliteStores, getHealthFindings, openSqliteStore } from "../../src/storage/sqlite-store.js";
 import { checkFileAstSlop, parseAstSync } from "../../src/health/ast-slop.js";
 import { warmGrammars } from "../../src/graph/grammars.js";

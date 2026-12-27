@@ -19,9 +19,7 @@ import {
     isExplicitJsonCommand,
 } from "./compress.js";
 import { appendSpillHint, formatSpillHint } from "./filters/ansi.js";
-import { buildSpawnCommandArgs, createHeadTailCapture, spawnCaptured } from "./process.js";
-
-export { buildSpawnCommandArgs, createHeadTailCapture, spawnCaptured };
+import { spawnCaptured } from "./process.js";
 
 const SPILL_MAX_AGE_MS = 24 * 60 * 60 * 1000;
 const SPILL_MAX_FILES = 50;
@@ -177,7 +175,7 @@ async function localizeFailure(cwd, output, room) {
         { localizeFailureToSymbols, formatLocalizedFailure },
     ] = await Promise.all([
         import("../graph/root.js"),
-        import("../context/node-file.js"),
+        import("../util/paths.js"),
         import("../context/graph-store.js"),
         import("../blast/localize.js"),
     ]);

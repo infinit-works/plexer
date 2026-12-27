@@ -9,7 +9,7 @@ import { sqliteHasGraph } from "../../storage/sqlite-store.js";
 import { contextDirFor } from "../../util/paths.js";
 import { escapeRegExp } from "../../util/spans.js";
 import { hooksAreOff } from "../agy-context.js";
-import { triggerBackgroundSync } from "../engine/post-tool.js";
+import { triggerBackgroundSync } from "../engine/post-tool/edit-blast.js";
 
 /** How long a prompt waits for a small refresh: with one repository, with several, and when it names a changed file. */
 const WAIT_MS = 750,

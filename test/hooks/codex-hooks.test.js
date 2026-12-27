@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { buildGraph } from "../../src/graph/build.js";
 import { dispatchHostEvent } from "../../src/hooks/dispatch.js";
-import { codexHookEntries } from "../../src/hosts/codex-hooks.js";
+import { codexHookEntries } from "../../src/hosts/hooks.js";
 import { resolveBudgetTier } from "../../src/hooks/prompt/budget.js";
 
 test("codexHookEntries matches exec_command, shell_command, local_shell, Bash, and shell", () => {

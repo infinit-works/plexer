@@ -1,6 +1,7 @@
 /** What health learns from one file alone. The result can be stored and sent between threads. */
 import { checkLuauRobloxFile } from "./adapters/luau-roblox.js";
-import { checkFileAstSlop, extractJsTsImportSpecifiers, parseAstSync } from "./ast-slop.js";
+import { checkFileAstSlop, parseAstSync } from "./ast-slop.js";
+import { extractJsTsImportSpecifiers } from "./ast-cursor.js";
 import { extractSubBlockShingles } from "./clones.js";
 import { checkHollowTestsInFile } from "./integrity.js";
 import { classifyZone } from "./store.js";

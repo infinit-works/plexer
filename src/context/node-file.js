@@ -1,9 +1,8 @@
 import { existsSync } from "node:fs";
 import { join } from "node:path";
-import { contextDirFor, relPosix, stripTrailingSlashes } from "../util/paths.js";
+import { relPosix, stripTrailingSlashes } from "../util/paths.js";
 import { appendGitignoreEntry, readJson, tryLstatSync, tryReadFileSync, writeFileAtomic } from "../util/fs.js";
 
-export { contextDirFor };
 export const CACHE_DIR = ".cache";
 export const GRAPH_DIR = ".graph";
 const GRAPH_FILE = "wiring.json";

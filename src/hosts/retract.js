@@ -11,10 +11,10 @@ import { claudeGlobalTargets, claudeTargets } from "../claude/init.js";
 import { isPlexerAllowEntry, isPlexerFooterRegex, isPlexerStatusline } from "../claude/settings-merge.js";
 import { isManagedMcpEntry, readJsonObject, withoutPlexerHooks } from "../util/config-write.js";
 import { removeCacheFiles } from "../util/cache-target.js";
-import { dirExists, tryLstatSync, tryRmSync, writeFileAtomic } from "../util/fs.js";
+import { dirExists, tryLstatSync, tryRmSync, writeFileAtomic, resolveGitExcludePath } from "../util/fs.js";
 import { contextDirFor } from "../util/paths.js";
 import { resolveShimPath } from "../util/shim.js";
-import { agyTempDir, resolveGitExcludePath } from "../util/state.js";
+import { agyTempDir } from "../util/state.js";
 
 const isBlank = (text) => text.trim() === "";
 

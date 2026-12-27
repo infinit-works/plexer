@@ -64,7 +64,7 @@ export function projectDirExpression(host, platform = process.platform) {
     return platform === "win32" ? "." : `\${${host}_PROJECT_DIR:-.}`;
 }
 
-export function buildPortableRunnerProbe(projectDirExpr) {
+function buildPortableRunnerProbe(projectDirExpr) {
     return `_r=""; if [ -n "\${PLEXER_HOOK_RUNNER:-}" ] && [ -f "$PLEXER_HOOK_RUNNER" ]; then _r="$PLEXER_HOOK_RUNNER"; else _pb="$(command -v plexer 2>/dev/null || true)"; if [ -n "$_pb" ]; then _pr="$(dirname -- "$(readlink -f "$_pb" 2>/dev/null || printf %s "$_pb")")/plexer-hook-run.sh"; [ -f "$_pr" ] && _r="$_pr"; fi; fi; if [ -z "$_r" ] && [ -f "${projectDirExpr}/node_modules/@plexer/cli/bin/plexer-hook-run.sh" ]; then _r="${projectDirExpr}/node_modules/@plexer/cli/bin/plexer-hook-run.sh"; fi`;
 }
 

@@ -15,11 +15,8 @@ import { resolveBudgetTier } from "../../src/hooks/prompt/budget.js";
 import { handleAgyPreInvocation } from "../../src/hooks/engine/agy-prompt.js";
 import { handleSessionStartHook } from "../../src/hooks/engine/prompt.js";
 import { filterDirsForExternalSubagentPrompt, isReadOnlySubagentInput } from "../../src/hooks/agy/subagent.js";
-import {
-    computeReadPreToolWidening,
-    evaluateAgyPreTool,
-    evaluateSearchAndGatePreTool,
-} from "../../src/hooks/engine/pre-tool.js";
+import { computeReadPreToolWidening, evaluateAgyPreTool } from "../../src/hooks/engine/pre-tool.js";
+import { evaluateSearchAndGatePreTool } from "../../src/hooks/agy/shell-rewrite.js";
 
 describe("Track A Regressions & Large-Repo Fixes", () => {
     it("extracts Python class signals/fields, dotted bindings, chained attribute refs, and pins callers", async () => {

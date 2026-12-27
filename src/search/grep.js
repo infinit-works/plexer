@@ -10,15 +10,15 @@ import {
     pathUnderPrefix,
     pushMap,
     toPosixPath,
+    isSensitivePath,
 } from "../util/paths.js";
-import { readSourceFile } from "../util/source.js";
+import { readSourceFileCached as readSourceFile } from "../util/read-cache.js";
 import {
     MAX_SOURCE_READ_BYTES,
     computeLineStarts,
     escapeRegExp,
     isHiddenDotPath,
     isOutsideRelativePath,
-    isSensitivePath,
     offsetToLine,
     resolveSafeRepoFile,
     spanRange,

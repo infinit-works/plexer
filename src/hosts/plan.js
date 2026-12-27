@@ -3,7 +3,7 @@ import { dirname, join } from "node:path";
 import { homedir } from "node:os";
 import { HOSTS, detectClaude, detectHosts } from "./registry.js";
 import { CLI_MCP_OPT_IN_HOSTS, mcpTargets } from "./mcp-config.js";
-import { cursorHookTargets, geminiHookTargets, hookTargets } from "./codex-hooks.js";
+import { cursorHookTargets, geminiHookTargets, hookTargets } from "./hooks.js";
 import { antigravitySkillTargets, hasGeminiCli } from "./antigravity.js";
 import { claudeGlobalTargets, claudeTargets } from "../claude/init.js";
 

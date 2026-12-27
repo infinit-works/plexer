@@ -1,6 +1,7 @@
 import { join } from "node:path";
 import { createHash } from "node:crypto";
-import { agyTempDir, readJson, writeJsonAtomic } from "./state.js";
+import { agyTempDir, writeJsonAtomic } from "./state.js";
+import { readJson } from "./fs.js";
 
 const compactionResetFields = () => ({
     seenSpans: {},

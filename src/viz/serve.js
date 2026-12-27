@@ -11,8 +11,9 @@ import { loadGraphCached } from "../context/graph-store.js";
 import { classifyRepoFileKind as classifySourceRepoFileKind } from "../graph/source-files.js";
 import { getLatestHealthRun, openSqliteStore, sqliteHasGraph, sqliteWalRevision } from "../storage/sqlite-store.js";
 import { buildHealthSummaryFromSqlite, buildHealthTreemapFromSqlite } from "../health/index.js";
-export { buildHealthSummaryFromSqlite as buildVizHealthPayload };
+
 import {
+    FILE_NODE_KINDS,
     lruMapSet,
     resolveGitDirPath,
     SKIP_DIRS,
@@ -24,11 +25,9 @@ import {
 } from "../util/fs.js";
 import { git } from "../util/git.js";
 import { relPosix, toPosixPath } from "../util/paths.js";
-import { readSourceFile } from "../util/source.js";
+import { readSourceFileCached as readSourceFile } from "../util/read-cache.js";
 import { MAX_SOURCE_READ_BYTES } from "../util/spans.js";
 import { VIEWER_ESM_ORDER } from "./viewer-assets.js";
-
-export const FILE_NODE_KINDS = new Set(["file", "doc", "manifest", "workflow", "web", "asset", "config", "other"]);
 
 const DEFAULT_VIEWER_DIR = fileURLToPath(new URL("../viewer/", import.meta.url));
 const PORT_ATTEMPTS = 10;

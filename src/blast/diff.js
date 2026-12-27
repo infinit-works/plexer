@@ -4,7 +4,6 @@
 import { spawnSync } from "node:child_process";
 import { resolve } from "node:path";
 import { git } from "../util/git.js";
-export { git };
 
 const HUNK_RE = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/;
 const MAX_HUNK_LINES = 24;

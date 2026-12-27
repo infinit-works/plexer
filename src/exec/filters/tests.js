@@ -5,8 +5,6 @@ import { cacheDir } from "../../util/state.js";
 import { escapeRegExp } from "../../util/spans.js";
 import { capHeadTailBytes, foldRepeatedLines, stripLeadingCmdWrappers } from "./ansi.js";
 
-export { stripLeadingCmdWrappers };
-
 const TEST_CMD_RE =
     /^(?:node\s+(?:[^\s;|&]*\s+)?--test\b|npm\s+(?:run\s+)?test\b|pnpm\s+(?:run\s+)?test\b|yarn\s+(?:run\s+)?test\b|bun\s+test\b|pytest\b|python3?\s+-m\s+(?:pytest|unittest)\b|vitest\b|jest\b|go\s+test\b|cargo\s+test\b|mocha\b|ava\b|luau\b[^\n;|&]*test|lune\s+run\b[^\n;|&]*test)/i;
 const PASSING_CASE_RE =

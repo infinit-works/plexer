@@ -18,7 +18,7 @@ import {
 import { resolveAgyWorkspaceDirs } from "../hooks/agy/workspace-paths.js";
 import { loadGraphCached } from "../context/graph-store.js";
 import { ensureFreshChildren, ensureFreshGraph, refreshNote } from "../graph/refresh.js";
-import { contextDirFor } from "../context/node-file.js";
+import { contextDirFor } from "../util/paths.js";
 import { CALLERS_BUDGET_BYTES, CALLERS_FULL_BUDGET_BYTES, findCallers, formatCallers } from "../graph/callers.js";
 import { parseWalkDepth } from "../graph/traverse.js";
 import { hasPlexerIndex, isAutoBuildableRepo, nearestPlexerRoot } from "../graph/root.js";

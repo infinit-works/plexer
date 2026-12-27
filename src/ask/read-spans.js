@@ -3,7 +3,7 @@
  */
 import { isAbsolute, resolve } from "node:path";
 import { resolveFastQueryMode } from "../context/graph-store.js";
-import { contextDirFor } from "../context/node-file.js";
+import { contextDirFor, isTestPath, resolveModuleIndexPath } from "../util/paths.js";
 import { ARTIFACT_LINK_RELATIONS } from "../util/graph-types.js";
 import {
     queryFileNodesSqlite,
@@ -13,7 +13,6 @@ import {
 } from "../storage/sqlite-query.js";
 import { isFileLikeNode, tryRealpath } from "../util/fs.js";
 import { contentHash } from "../util/id.js";
-import { isTestPath, resolveModuleIndexPath } from "../util/paths.js";
 import {
     fileReader,
     fmtHashedLine,

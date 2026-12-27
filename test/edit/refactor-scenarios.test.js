@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { describe, test } from "node:test";
 import { runCli } from "../../src/cli/cli-main.js";
 import { loadGraphCached } from "../../src/context/graph-store.js";
-import { contextDirFor } from "../../src/context/node-file.js";
+import { contextDirFor } from "../../src/util/paths.js";
 import { runStructuralRefactor } from "../../src/edit/refactor.js";
 import { applyPlexerRename } from "../../src/edit/rename.js";
 import { inspectArtifactLinks } from "../../src/graph/artifact-links.js";

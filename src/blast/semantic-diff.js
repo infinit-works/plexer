@@ -7,16 +7,14 @@
 import { existsSync, readFileSync } from "node:fs";
 import { basename, join, resolve } from "node:path";
 import { loadGraphCached } from "../context/graph-store.js";
-import { contextDirFor } from "../context/node-file.js";
-import { isArtifactNode } from "../context/symbol-query.js";
+import { contextDirFor, isTestPath } from "../util/paths.js";
 import { linkTestsForGraph } from "../context/test-links.js";
 import { extractAnyFile } from "../graph/extract-any.js";
 import { warmGrammars } from "../graph/grammars.js";
 import { isCodeSourceFile } from "../graph/source-files.js";
 import { parseWalkDepth } from "../graph/traverse.js";
 import { isFileLikeNode, tryFsCall, tryRealpath } from "../util/fs.js";
-import { NON_SCHEMA_ARTIFACT_LINK_RELATIONS, isInterfaceDispatchEdge } from "../util/graph-types.js";
-import { isTestPath } from "../util/paths.js";
+import { isArtifactNode, NON_SCHEMA_ARTIFACT_LINK_RELATIONS, isInterfaceDispatchEdge } from "../util/graph-types.js";
 import { readUtf8Cached } from "../util/read-cache.js";
 import { MAX_SOURCE_READ_BYTES, resolveSafeRepoFile, spanRange } from "../util/spans.js";
 import { truncateUtf8Bytes } from "../util/truncate.js";

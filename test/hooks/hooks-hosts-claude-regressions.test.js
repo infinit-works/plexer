@@ -8,14 +8,18 @@ import { describe, it } from "node:test";
 import { installClaudeGlobal, runInit } from "../../src/claude/init.js";
 import { mergePlexerHooks } from "../../src/claude/settings-merge.js";
 import { rewriteShellExplorationCommand } from "../../src/hooks/agy/shell-rewrite.js";
-import { codexHookEntries, codexHooksFeatureSection, stripCodexHooksFeature } from "../../src/hosts/codex-hooks.js";
+import { codexHookEntries, codexHooksFeatureSection, stripCodexHooksFeature } from "../../src/hosts/hooks.js";
 import { runHostsInit } from "../../src/hosts/init.js";
-import { BIN_LAUNCH, globalMcpLaunch } from "../../src/hosts/mcp-config.js";
+import {
+    MCP_CODE_MODE_LAUNCH as BIN_LAUNCH,
+    globalMcpLaunch,
+    formatPlexerHookCommand,
+    isPlexerEntry,
+} from "../../src/util/config-write.js";
 import { planInit, shouldSkipAntigravityAgentsMd } from "../../src/hosts/plan.js";
 import { runRetract } from "../../src/hosts/retract.js";
 import { runGlobalSetup } from "../../src/hosts/setup.js";
 import { verifySetup } from "../../src/hosts/verify.js";
-import { formatPlexerHookCommand, isPlexerEntry } from "../../src/util/config-write.js";
 import { contextDirFor } from "../../src/util/paths.js";
 
 const makeTempDir = (prefix) => mkdtempSync(join(tmpdir(), prefix));

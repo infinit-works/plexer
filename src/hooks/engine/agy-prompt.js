@@ -8,12 +8,12 @@ import {
     fitAgyEphemeral,
     hooksAreOff,
     loadAgyContext,
-    normalizePromptKey,
     pruneStaleAgySessions,
     resolveHookMiddlewareCfg,
     saveAgyContext,
 } from "../agy-context.js";
 import {
+    normalizePromptKey,
     capturePreCompactionTargets,
     extractMetadataContext,
     extractPathsFromText,
@@ -28,7 +28,7 @@ import { hasPlanToHandOver, syncAgyOrchestratorInvocationState, takePlan } from 
 import { hasIndex, isIndexable, refreshWorkspaceDirs } from "../prompt/refresh.js";
 import { detectCompactionReset } from "../../util/session.js";
 import { writeAgyLastRepo } from "../../util/state.js";
-import { triggerBackgroundSync } from "./post-tool.js";
+import { triggerBackgroundSync } from "./post-tool/edit-blast.js";
 
 const NOTHING = "{}\n";
 

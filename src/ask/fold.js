@@ -4,15 +4,9 @@ import { resolveFastQueryMode } from "../context/graph-store.js";
 import { queryFileNodesSqlite, queryIndexedFilesSqlite } from "../storage/sqlite-query.js";
 import { isFileLikeNode, tryLstatSync, tryRealpath } from "../util/fs.js";
 import { qualifiedName } from "../util/graph-types.js";
-import { contextDirFor } from "../util/paths.js";
-import { readSourceFile } from "../util/source.js";
-import {
-    isHiddenDotPath,
-    isOutsideRelativePath,
-    isSensitivePath,
-    parseNodeSpan,
-    resolveSafeRepoFile,
-} from "../util/spans.js";
+import { contextDirFor, isSensitivePath } from "../util/paths.js";
+import { readSourceFileCached as readSourceFile } from "../util/read-cache.js";
+import { isHiddenDotPath, isOutsideRelativePath, parseNodeSpan, resolveSafeRepoFile } from "../util/spans.js";
 import { markdownFence } from "./text-helpers.js";
 
 const normalizeRel = (p) =>

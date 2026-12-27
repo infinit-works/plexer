@@ -6,15 +6,9 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import vm from "node:vm";
 import { loadGraphCached } from "../context/graph-store.js";
-import {
-    augmentGraphWithRepoFiles,
-    buildVizHealthPayload,
-    encodeCompactCodeGraph,
-    renderHealthTreemapData,
-} from "./serve.js";
+import { augmentGraphWithRepoFiles, encodeCompactCodeGraph, renderHealthTreemapData } from "./serve.js";
+import { buildHealthSummaryFromSqlite as buildVizHealthPayload } from "../health/index.js";
 import { VIEWER_ESM_ORDER } from "./viewer-assets.js";
-
-export { VIEWER_ESM_ORDER };
 
 const DEFAULT_VIEWER_DIR = fileURLToPath(new URL("../viewer/", import.meta.url));
 const LINK_TAG = '<link rel="stylesheet" href="/style.css">';

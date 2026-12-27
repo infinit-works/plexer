@@ -3,11 +3,12 @@
  */
 import { basename, resolve } from "node:path";
 import { loadGraphCached } from "../context/graph-store.js";
-import { contextDirFor } from "../context/node-file.js";
+import { contextDirFor } from "../util/paths.js";
 import { readWorkspaceMeta } from "../context/workspace-path.js";
 import { fuseLspReferencesForSymbol } from "../lsp/fuse.js";
 import { blastRadiusIn, regroupBlastReport, warmBlastGrammars } from "./blast.js";
-import { changedFiles, git, refExists } from "./diff.js";
+import { changedFiles, refExists } from "./diff.js";
+import { git } from "../util/git.js";
 import { markdownReport, mermaidDiagram, textReport } from "./render.js";
 import { plural } from "../util/spans.js";
 

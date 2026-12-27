@@ -14,9 +14,11 @@ import { recordWorkingSetCheck, recordWorkingSetEdit } from "../../src/hooks/agy
 import { computeReadPreToolWidening, evaluateAgyPreTool } from "../../src/hooks/engine/pre-tool.js";
 import { evaluateSearchAndGatePreTool } from "../../src/hooks/agy/shell-rewrite.js";
 import { mergePlexerHooks } from "../../src/claude/settings-merge.js";
-import { installCodexHooks, installGeminiHooks } from "../../src/hosts/codex-hooks.js";
-import { BIN_LAUNCH, mcpTargets } from "../../src/hosts/mcp-config.js";
-import { dispatchHostEvent, handleHostPreTool } from "../../src/hooks/dispatch.js";
+import { installCodexHooks, installGeminiHooks } from "../../src/hosts/hooks.js";
+import { MCP_CODE_MODE_LAUNCH as BIN_LAUNCH } from "../../src/util/config-write.js";
+import { mcpTargets } from "../../src/hosts/mcp-config.js";
+import { dispatchHostEvent } from "../../src/hooks/dispatch.js";
+import { handleHostPreTool } from "../../src/hooks/adapters/claude.js";
 import { classifyExecFilterKind, shouldAutoCompressCommand } from "../../src/exec/compress.js";
 import { filterTestOutput } from "../../src/exec/filters/tests.js";
 import { startDaemon } from "../../src/daemon/plexerd.js";

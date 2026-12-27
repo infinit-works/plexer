@@ -1,5 +1,5 @@
-import { ANSI_RE, stripAnsi } from "../../util/ansi.js";
-export { ANSI_RE, stripAnsi };
+import { stripAnsi } from "../../util/ansi.js";
+
 const SPINNER_LINE_RE =
     /^\s*(?:[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏⣾⣽⣻⢿⡿⣟⣯⣷|/\\-]\s+(?:Loading|Running|Building|Installing|Fetching|Resolving|Compiling|Downloading|Checking)\b.*|(?:\d+%|\[\s*#*\s*\])\s*)$/i;
 

@@ -4,7 +4,7 @@
 import { compareUtf16, pushMap } from "../util/paths.js";
 import { closeSync, existsSync, openSync, readdirSync, readFileSync, readSync, statSync } from "node:fs";
 import { basename, extname, isAbsolute, join, resolve } from "node:path";
-import { isWithinRoot, SKIP_DIRS, tryFsCall, tryStatSync } from "../util/fs.js";
+import { isWithinRoot, SKIP_DIRS, tryFsCall, tryStatSync, createGitignoreMatcher } from "../util/fs.js";
 import { contentHash } from "../util/id.js";
 import { parseJsonc } from "../util/jsonc.js";
 import { detectActiveAdapters } from "./adapters.js";
@@ -21,7 +21,6 @@ import { extractManifestLinks, parseLightweightToml } from "./artifact-manifests
 import { extractSchemaAndI18nArtifactLinks } from "./artifact-schemas.js";
 import {
     BINARY_ASSET_EXT_RE,
-    createGitignoreMatcher,
     detectDocsSites,
     detectSelfRepoSlugs,
     makeArtifactNode,

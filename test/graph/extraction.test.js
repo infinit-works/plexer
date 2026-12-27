@@ -9,7 +9,8 @@ import { buildGraph } from "../../src/graph/build.js";
 import { loadGraphCached } from "../../src/context/graph-store.js";
 import { closeSqliteStores, readGraphFromSqlite } from "../../src/storage/sqlite-store.js";
 import { FILE_NODE_KINDS, isMinifiedBundle, NON_CODE_FILE_NODE_KINDS } from "../../src/util/fs.js";
-import { isNestedFixtureSubprojectPath, listRepoFiles, listSourceFiles } from "../../src/graph/source-files.js";
+import { isNestedFixtureSubprojectPath, contextDirFor } from "../../src/util/paths.js";
+import { listRepoFiles, listSourceFiles } from "../../src/graph/source-files.js";
 import { detectActiveAdapters } from "../../src/graph/adapters.js";
 import { pointersFor } from "../helpers/rank.js";
 import { warmAllGrammars } from "../helpers/grammars.js";
@@ -39,7 +40,6 @@ import {
     inspectRepoScripts,
 } from "../../src/graph/artifact-links.js";
 import { ensureFreshGraph } from "../../src/graph/refresh.js";
-import { contextDirFor } from "../../src/util/paths.js";
 import { resolveEdges } from "../helpers/links.js";
 
 describe("extraction: generic multi-language graph", () => {

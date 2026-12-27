@@ -22,7 +22,7 @@ import { extractFile } from "../../src/graph/extract.js";
 import { extractGeneric } from "../../src/graph/generic.js";
 import { extractContainer } from "../../src/graph/container.js";
 import { warmGrammars } from "../../src/graph/grammars.js";
-import { contextDirFor } from "../../src/context/node-file.js";
+import { contextDirFor, normalizePathPrefix, isSensitivePath } from "../../src/util/paths.js";
 import {
     closeSqliteStores,
     computeNormalizedShingles,
@@ -39,10 +39,11 @@ import {
 import { startDaemon } from "../../src/daemon/plexerd.js";
 import { sendDaemonRpc } from "../../src/util/socket-path.js";
 import { handlePostEdit, handleStop, recordFileEdit } from "../../src/hooks/engine/post-tool/edit-blast.js";
-import { dispatchHostEvent, fallbackPayloadForEvent } from "../../src/hooks/dispatch.js";
+import { dispatchHostEvent } from "../../src/hooks/dispatch.js";
+import { fallbackPayloadForEvent } from "../../src/hooks/tool-names.js";
 import { acquireLock, readSession, readStats, releaseLock, sessionPath } from "../../src/util/state.js";
 import { makeShortSocketDir } from "../helpers/git-fixture.js";
-import { readSourceFile } from "../../src/util/source.js";
+import { readSourceFileCached as readSourceFile } from "../../src/util/read-cache.js";
 import { createGitignoreMatcher, isWithinRoot, tryRealpath, walkDir } from "../../src/util/fs.js";
 import { stemToken, tokenize } from "../../src/util/tokenize.js";
 import { parseCliArgv } from "../../src/cli/argv.js";
@@ -63,8 +64,7 @@ import { applyWaivers, parseInlineWaivers, parsePlexerIgnore } from "../../src/h
 import { evaluateSearchAndGatePreTool } from "../../src/hooks/agy/shell-rewrite.js";
 import { grepGraph } from "../../src/search/grep.js";
 import { compileSafeUserRegex, translatePosixBreToEre } from "../../src/search/user-regexp.js";
-import { normalizePathPrefix } from "../../src/util/paths.js";
-import { isHiddenDotPath, isSensitivePath, resolveSafeRepoFile } from "../../src/util/spans.js";
+import { isHiddenDotPath, resolveSafeRepoFile } from "../../src/util/spans.js";
 import { buildShinglePrefixIndex, jaccardSortedUint32, queryPrefixIndex } from "../../src/health/clones.js";
 
 describe("robustness: fuzzing and concurrency", () => {

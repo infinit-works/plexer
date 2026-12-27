@@ -85,7 +85,7 @@ const readDiskLinesSafe = (p, repoRoot = null) => {
 };
 const getFileNodes = (g, rel) => g?._nodesByPath?.get(rel) ?? (g?.nodes ?? []).filter((n) => n.path === rel);
 
-export const underPlexer = (dir, file) => {
+const underPlexer = (dir, file) => {
     const absDir = resolve(dir),
         absFile = resolve(absDir, file);
     return isLexicallyWithin(contextDirFor(absDir), absFile) || isLexicallyWithin(join(absDir, "plexer"), absFile);
@@ -148,7 +148,7 @@ export function editedFilePaths(input, dir) {
     return [...editTargetsByPath(input, dir).keys()];
 }
 
-export function editedFilePath(input, dir) {
+function editedFilePath(input, dir) {
     const direct = input?.tool_input?.file_path ?? input?.file_path;
     if (typeof direct === "string" && direct.trim()) return direct;
     const all = editedFilePaths(input, dir);

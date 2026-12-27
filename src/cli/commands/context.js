@@ -2,7 +2,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { existsSync, statSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { contextDirFor } from "../../context/node-file.js";
+import { contextDirFor } from "../../util/paths.js";
 import { parseWalkDepth } from "../../graph/traverse.js";
 import { hasPlexerIndex, isAutoBuildableRepo, nearestPlexerRoot } from "../../graph/root.js";
 import { readCurrentVersion } from "../../util/cli-meta.js";

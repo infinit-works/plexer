@@ -19,7 +19,8 @@ import {
 } from "../../src/hooks/agy-context.js";
 import { computeReadPreToolWidening, evaluateAgyPreTool } from "../../src/hooks/engine/pre-tool.js";
 import { rewriteShellExplorationCommand, splitSafeChainedCommands } from "../../src/hooks/agy/shell-rewrite.js";
-import { recordReadPostTool, handleHostPostTool } from "../../src/hooks/engine/post-tool.js";
+import { recordReadPostTool } from "../../src/hooks/engine/post-tool/shell-read.js";
+import { handleHostPostTool } from "../../src/hooks/engine/post-tool.js";
 import { buildPlanExecutionHandoff } from "../../src/hooks/agy/plan-handoff.js";
 import { grepGraph } from "../../src/search/grep.js";
 import { handleAgyPreInvocation } from "../../src/hooks/engine/agy-prompt.js";

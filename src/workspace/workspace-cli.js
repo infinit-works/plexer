@@ -1,9 +1,11 @@
 import { relative } from "node:path";
 import { buildGraph } from "../graph/build.js";
-import { contextDirFor, ensureGitignored } from "../context/node-file.js";
+import { contextDirFor } from "../util/paths.js";
+import { ensureGitignored } from "../context/node-file.js";
 import { patchBuildConfig } from "../util/state.js";
 import { formatGrepResult, runGrepWithRegexFallback, zeroHitNote } from "../search/grep-cli.js";
-import { federateCheck, federateGrep, federateMap, splitWorkspace, workspacePath } from "./workspace.js";
+import { federateCheck, federateGrep, federateMap, splitWorkspace } from "./workspace.js";
+import { workspacePath } from "../context/workspace-path.js";
 
 function failCli(err) {
     console.error(`✗ ${err instanceof Error ? err.message : String(err)}`);

@@ -6,7 +6,8 @@ import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { packageRootDir } from "../../src/util/claude-paths.js";
-import { codexMcpSection, stripTomlSection, BIN_LAUNCH } from "../../src/hosts/mcp-config.js";
+import { codexMcpSection, stripTomlSection } from "../../src/hosts/mcp-config.js";
+import { MCP_CODE_MODE_LAUNCH as BIN_LAUNCH } from "../../src/util/config-write.js";
 import { runGlobalSetup } from "../../src/hosts/setup.js";
 import { verifySetup } from "../../src/hosts/verify.js";
 
