@@ -1106,3 +1106,29 @@ test("a large caller takes no longer than its size", async (t) => {
     addRate()(repo);
     assert.ok(cpuMs() - start < 600);
 });
+
+for (const [language, files, before, after, broken] of [
+    [
+        "Rust",
+        {
+            "Cargo.toml": '[package]\nname = "x"\nversion = "0.1.0"\n',
+            "src/lib.rs": "mod cost;\nmod buyer;\n",
+            "src/cost.rs": "pub(crate) fn cost(b: u32) -> u32 {\n    b\n}\n",
+            "src/buyer.rs": "use crate::cost::cost;\n\npub fn pay() -> u32 {\n    cost(2)\n}\n",
+        },
+        "pub(crate) fn cost(b: u32) -> u32 {\n    b\n}\n",
+        'fn cost(b: u32) -> u32 {\n    b\n}\n\n#[test]\nfn is_right() {\n    assert!(cost(1) > 0, "cost is wrong, see cost");\n}\n',
+        /cost is private now -> src\/buyer\.rs:L1/,
+    ],
+    [
+        "Go",
+        { "go.mod": "module ex\n", "cost.go": GO_COST, "main.go": GO_COST.replace(/func[^]*/, "var paid = Cost(2)\n") },
+        "func Cost(b int) int {",
+        'var label = "Cost"\n\nfunc Total(b int) int {',
+        /Cost is gone -> main\.go:L3/,
+    ],
+])
+    test(`a string with the name does not define it in ${language}`, async (t) => {
+        const repo = await makeRepo(t, files);
+        assert.match(repo.edit(language === "Go" ? "cost.go" : "src/cost.rs", before, after), broken);
+    });

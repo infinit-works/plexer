@@ -42,6 +42,8 @@ function isGiven(node, path) {
         return isAssigned(parent, parent) || /_pattern$|^pattern_list$/.test(parent.parent?.type);
     if (parent?.type === "assignment" && parent.parent?.parent?.parent?.type === "class_definition")
         return isAssigned(node, node);
+    // Nothing in Rust or Go makes a definition out of a string.
+    if (/string/.test(type) && /\.(?:rs|go)$/.test(path)) return false;
     if (/string|symbol|^(?:shorthand_)?property_identifier/.test(type)) return true;
     // A Rust macro reads as a call. One that makes a definition is a line of its own.
     if (parent?.type === "arguments" && /ǃ$/.test(field(parent.parent, "function")?.text))
