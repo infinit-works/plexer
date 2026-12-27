@@ -129,9 +129,9 @@ export async function runDrift(name, { tool = "plexer", part = 0, parts = 1, lim
     const root = checkout(name, `${tool}-drift-${part}`);
     // Plexer loads its syntax checker in the background after the first edit, so without this the first notes depend on
     // how busy the machine is.
-    const { warmAstSlopModule } = await load("hooks/engine/ast-guard.js"), { warmGrammars, warmAstGuardGrammars, warmHealthGrammars } = Object.assign({}, ...await Promise.all(["graph/grammars.js", "graph/ast-guard.js", "health/ast-slop.js"].map(load)));
+    const { warmAstSlopModule } = await load("hooks/engine/ast-guard.js"), { warmGrammars, warmAstGuardGrammars, warmHealthGrammars } = Object.assign({}, ...await Promise.all(["graph/grammars.js", "graph/ast-guard.js", "health/ast-slop.js"].map((path) => load(path).catch(() => ({})))));
     const samples = [...new Set(edits.map((edit) => edit.file))].filter((file, i, all) => all.findIndex((other) => extname(other) === extname(file)) === i);
-    await Promise.all([warmAstSlopModule(), ...(warmGrammars ? [warmGrammars] : [warmAstGuardGrammars, warmHealthGrammars]).map((warm) => warm(samples))]); // the older one loads them twice
+    await Promise.all([warmAstSlopModule(), ...(warmGrammars ? [warmGrammars] : [warmAstGuardGrammars, warmHealthGrammars]).map((warm) => warm(samples))]); // the older one has two functions for it
     const { lang } = CORPUS[name], age = new Map(git(root, "rev-list", "HEAD").trim().split("\n").map((sha, i) => [sha, i]));
     const order = [...edits.keys()].sort((a, b) => (edits[a].commit ? age.get(edits[a].commit) : -1) - (edits[b].commit ? age.get(edits[b].commit) : -1));
     // Neighbouring commits stay together, so a rebuild between them is small. Real edits need one each, so they weigh more.
