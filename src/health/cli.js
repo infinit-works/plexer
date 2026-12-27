@@ -342,6 +342,20 @@ function parseStringFieldFlag(state, flag, field, allowDash = false) {
     return null;
 }
 
+function parseFormatFlag(state) {
+    const err = parseEnumFlag(state, {
+        flag: "--format",
+        field: "format",
+        valid: VALID_FORMATS,
+        allowed: "text, compact, json, sarif",
+    });
+    if (!err && state.opts.format === "compact") {
+        state.opts.format = "text";
+        BOOL_FLAGS["--compact"](state.opts);
+    }
+    return err;
+}
+
 const VALUE_FLAG_HANDLERS = {
     "--diff": (st) => parseDiffFlag(st),
     "--in": (st, tok) => parseInPathsFlag(st, tok),
@@ -369,34 +383,8 @@ const VALUE_FLAG_HANDLERS = {
     "--limit": (st, tok) => parsePositiveIntFlag(st, tok, "top"),
     "--depth": (st) => parsePositiveIntFlag(st, "--depth", "depth"),
     "--fail-on": (st) => parseStringFieldFlag(st, "--fail-on", "failOn"),
-    "--format": (st) => {
-        const err = parseEnumFlag(st, {
-            flag: "--format",
-            field: "format",
-            valid: VALID_FORMATS,
-            allowed: "text, compact, json, sarif",
-        });
-        if (!err && st.opts.format === "compact") {
-            st.opts.format = "text";
-            st.opts.compact = true;
-            if (!st.opts.topExplicit) st.opts.top = 15;
-        }
-        return err;
-    },
-    "-f": (st) => {
-        const err = parseEnumFlag(st, {
-            flag: "--format",
-            field: "format",
-            valid: VALID_FORMATS,
-            allowed: "text, compact, json, sarif",
-        });
-        if (!err && st.opts.format === "compact") {
-            st.opts.format = "text";
-            st.opts.compact = true;
-            if (!st.opts.topExplicit) st.opts.top = 15;
-        }
-        return err;
-    },
+    "--format": parseFormatFlag,
+    "-f": parseFormatFlag,
     "--sort": (st) =>
         parseEnumFlag(st, {
             flag: "--sort",
@@ -502,17 +490,13 @@ function resolveCheckPositionals(repoRoot, opts) {
     return { base, inList };
 }
 
-function emitScanOrCheck(res, opts, stdout, stderr) {
+function emitScanOrCheck(res, opts, { out, err }) {
     if (res.failCheck?.invalid) {
-        writeStream(
-            stderr,
-            `plexer health: invalid --fail-on severity "${res.failCheck.threshold}".\n`,
-            process.stderr,
-        );
+        err(`plexer health: invalid --fail-on severity "${res.failCheck.threshold}".\n`);
         return 2;
     }
     const filtered = applyTriageFilters(res, opts);
-    const out =
+    out(
         opts.format === "json"
             ? formatHealthJson(filtered, { summary: opts.summary, groupBy: opts.groupBy, top: opts.top })
             : opts.format === "sarif"
@@ -523,187 +507,177 @@ function emitScanOrCheck(res, opts, stdout, stderr) {
                     compact: Boolean(opts.compact),
                     groupBy: opts.groupBy,
                     includePreexisting: Boolean(opts.includePreexisting),
-                });
-    writeStream(stdout, out, process.stdout);
+                }),
+    );
     const ratchetFailed = Boolean(filtered.ratchet?.active && filtered.ratchet.passed === false);
     return filtered.failCheck?.failed || ratchetFailed ? 1 : 0;
 }
 
-export async function runHealthCli(args = [], ctx = {}) {
-    const stdout = ctx.stdout ?? process.stdout,
-        stderr = ctx.stderr ?? process.stderr;
-    const repoRoot = resolve(ctx.repoRoot ?? ctx.cwd ?? process.cwd());
-    const parsed = parseHealthArgs(args, Boolean(ctx.json));
-    if (parsed.error) {
-        writeStream(stderr, `plexer health: ${parsed.error}\n`, process.stderr);
+async function runScanVerb(opts, ctx) {
+    if (!opts.diff && (opts.ratchet || opts.newOnly)) {
+        const flags = [opts.ratchet && "--ratchet", opts.newOnly && "--new-only"].filter(Boolean).join(" / ");
+        ctx.err(`plexer health: ${flags} requires \`--diff\` or the \`check\` subcommand.\n`);
         return 2;
     }
-    const { opts } = parsed;
+    const inList = [...opts.in, ...opts.positionals];
+    const res = await runHealthScan(ctx.repoRoot, {
+        contextDir: ctx.contextDir,
+        diff: opts.diff,
+        base: opts.base,
+        in: inList.length > 0 ? inList : undefined,
+        only: opts.only,
+        failOn: opts.failOn,
+        save: opts.save,
+        stateless: opts.stateless,
+        newOnly: opts.newOnly,
+        ratchet: opts.ratchet,
+    });
+    return emitScanOrCheck(res, opts, ctx);
+}
+
+async function runCheckVerb(opts, ctx) {
+    const { base, inList } = resolveCheckPositionals(ctx.repoRoot, opts);
+    const res = await runHealthCheck(ctx.repoRoot, {
+        contextDir: ctx.contextDir,
+        base,
+        in: inList.length > 0 ? inList : undefined,
+        only: opts.only,
+        failOn: opts.failOn,
+        newOnly: opts.newOnly,
+        ratchet: opts.ratchet,
+        stateless: opts.stateless || opts.save === false,
+    });
+    return emitScanOrCheck(res, opts, ctx);
+}
+
+function runTrendVerb(opts, { repoRoot, contextDir, out }) {
+    const res = runHealthTrend(repoRoot, { contextDir, limit: opts.top });
+    out(opts.format === "json" ? formatHealthJson(res) : formatHealthTrend(res));
+    return 0;
+}
+
+async function runTreeVerb(opts, { repoRoot, contextDir, out }) {
+    const res = await runHealthTree(repoRoot, {
+        contextDir,
+        dir: opts.positionals[0] ?? opts.in[0] ?? "",
+        stateless: opts.stateless || opts.save === false,
+    });
+    out(
+        opts.format === "json"
+            ? formatHealthJson(res)
+            : formatHealthTree(res, { depth: opts.depth, sort: opts.sort, detail: opts.detail }),
+    );
+    return 0;
+}
+
+async function runNextVerb(opts, { repoRoot, contextDir, out }) {
+    const inList = [...opts.in, ...opts.positionals];
+    const res = await runHealthNext(repoRoot, {
+        contextDir,
+        in: inList.length > 0 ? inList : undefined,
+        only: opts.only,
+        limit: opts.top,
+    });
+    out(opts.format === "json" ? formatHealthJson(res) : formatHealthNext(res));
+    return 0;
+}
+
+async function runFixVerb(opts, { repoRoot, contextDir, out }) {
+    const requestedRules = [...(opts.positionals[0] ? [opts.positionals[0]] : []), ...opts.rule];
+    const res = await runHealthFix(repoRoot, {
+        contextDir,
+        rule: requestedRules.length === 1 ? requestedRules[0] : null,
+        rules: requestedRules.length > 1 ? requestedRules : null,
+        only: opts.only,
+        severity: opts.severity,
+        in: opts.in.length > 0 ? opts.in : undefined,
+        apply: opts.apply,
+        test: opts.test,
+        rollbackOnFail: opts.rollbackOnFail,
+    });
+    out(opts.format === "json" ? formatHealthJson(res) : formatHealthFix(res));
+    return res.ok ? 0 : 1;
+}
+
+/** `--import` takes "-" for stdin, the JSON itself, or a file. Only text from stdin or a file counts as payload. */
+function readReviewImport(importFile, { baseDir, stdin }) {
+    if (importFile === "-") {
+        const text = typeof stdin === "string" ? stdin : readFileSync(0, "utf8");
+        return { importFile: text, importFromStdin: true, importIsPayload: true };
+    }
+    const trimmed = importFile?.trim();
+    if (!trimmed || trimmed.startsWith("{") || trimmed.startsWith("["))
+        return { importFile, importFromStdin: false, importIsPayload: false };
+    try {
+        const reviewPath = resolve(baseDir, trimmed);
+        const st = statSync(reviewPath);
+        if (!st.isFile()) throw Object.assign(new Error("Not a regular file"), { code: "EISDIR" });
+        if (st.size > 10 * 1024 * 1024) throw new Error("Review file exceeds 10 MB limit.");
+        return { importFile: readFileSync(reviewPath, "utf8"), importFromStdin: false, importIsPayload: true };
+    } catch (err) {
+        const error =
+            err?.code === "ENOENT"
+                ? `Review file not found: ${trimmed}`
+                : `Unable to read review file "${trimmed}": ${err?.message || err}`;
+        return { error };
+    }
+}
+
+async function runReviewVerb(opts, { repoRoot, contextDir, baseDir, stdin, out, err }) {
+    const { error, ...imported } = readReviewImport(opts.importFile, { baseDir, stdin });
+    if (error) {
+        if (opts.format === "json")
+            out(formatHealthJson({ ok: false, mode: "import", error, accepted: [], rejected: [] }));
+        else err(`plexer health: ${error}\n`);
+        return 1;
+    }
+    const res = await runHealthReview(repoRoot, {
+        contextDir,
+        diff: opts.diff,
+        base: opts.base,
+        prepare: opts.prepare,
+        ...imported,
+        top: opts.top,
+    });
+    out(opts.format === "json" ? formatHealthJson(res) : formatHealthReview(res));
+    return res.ok === false ? 1 : 0;
+}
+
+const VERB_RUNNERS = {
+    scan: runScanVerb,
+    check: runCheckVerb,
+    tree: runTreeVerb,
+    fix: runFixVerb,
+    next: runNextVerb,
+    review: runReviewVerb,
+    trend: runTrendVerb,
+};
+
+export async function runHealthCli(args = [], ctx = {}) {
+    const out = (text) => writeStream(ctx.stdout ?? process.stdout, text, process.stdout);
+    const err = (text) => writeStream(ctx.stderr ?? process.stderr, text, process.stderr);
+    const { opts, error } = parseHealthArgs(args, Boolean(ctx.json));
+    if (error) {
+        err(`plexer health: ${error}\n`);
+        return 2;
+    }
     if (opts.help) {
-        writeStream(stdout, HEALTH_HELP, process.stdout);
+        out(HEALTH_HELP);
         return 0;
     }
-    const contextDir = opts.contextDir ?? ctx.contextDir;
-
+    const repoRoot = resolve(ctx.repoRoot ?? ctx.cwd ?? process.cwd());
     try {
         if (!opts.noRefresh && opts.verb !== "trend") await ctx.refresh?.();
-        if (opts.verb === "scan") {
-            if (!opts.diff && (opts.ratchet || opts.newOnly)) {
-                const flags = [opts.ratchet && "--ratchet", opts.newOnly && "--new-only"].filter(Boolean).join(" / ");
-                writeStream(
-                    stderr,
-                    `plexer health: ${flags} requires \`--diff\` or the \`check\` subcommand.\n`,
-                    process.stderr,
-                );
-                return 2;
-            }
-            const inList = [...opts.in, ...opts.positionals];
-            return emitScanOrCheck(
-                await runHealthScan(repoRoot, {
-                    contextDir,
-                    diff: opts.diff,
-                    base: opts.base,
-                    in: inList.length > 0 ? inList : undefined,
-                    only: opts.only,
-                    failOn: opts.failOn,
-                    save: opts.save,
-                    stateless: opts.stateless,
-                    newOnly: opts.newOnly,
-                    ratchet: opts.ratchet,
-                }),
-                opts,
-                stdout,
-                stderr,
-            );
-        }
-        if (opts.verb === "check") {
-            const { base, inList } = resolveCheckPositionals(repoRoot, opts);
-            return emitScanOrCheck(
-                await runHealthCheck(repoRoot, {
-                    contextDir,
-                    base,
-                    in: inList.length > 0 ? inList : undefined,
-                    only: opts.only,
-                    failOn: opts.failOn,
-                    newOnly: opts.newOnly,
-                    ratchet: opts.ratchet,
-                    stateless: opts.stateless || opts.save === false,
-                }),
-                opts,
-                stdout,
-                stderr,
-            );
-        }
-        if (opts.verb === "trend") {
-            const res = runHealthTrend(repoRoot, { contextDir, limit: opts.top || 10 });
-            writeStream(
-                stdout,
-                opts.format === "json" ? formatHealthJson(res) : formatHealthTrend(res),
-                process.stdout,
-            );
-            return 0;
-        }
-        if (opts.verb === "tree") {
-            const res = await runHealthTree(repoRoot, {
-                contextDir,
-                dir: opts.positionals[0] ?? opts.in[0] ?? "",
-                stateless: opts.stateless || opts.save === false,
-            });
-            writeStream(
-                stdout,
-                opts.format === "json"
-                    ? formatHealthJson(res)
-                    : formatHealthTree(res, { depth: opts.depth, sort: opts.sort, detail: opts.detail }),
-                process.stdout,
-            );
-            return 0;
-        }
-        if (opts.verb === "next") {
-            const inList = [...opts.in, ...opts.positionals];
-            const res = await runHealthNext(repoRoot, {
-                contextDir,
-                in: inList.length > 0 ? inList : undefined,
-                only: opts.only,
-                limit: opts.top || 5,
-            });
-            writeStream(stdout, opts.format === "json" ? formatHealthJson(res) : formatHealthNext(res), process.stdout);
-            return 0;
-        }
-        if (opts.verb === "fix") {
-            const requestedRules = [...(opts.positionals[0] ? [opts.positionals[0]] : []), ...opts.rule];
-            const res = await runHealthFix(repoRoot, {
-                contextDir,
-                rule: requestedRules.length === 1 ? requestedRules[0] : null,
-                rules: requestedRules.length > 1 ? requestedRules : null,
-                only: opts.only,
-                severity: opts.severity,
-                in: opts.in.length > 0 ? opts.in : undefined,
-                apply: opts.apply,
-                test: opts.test,
-                rollbackOnFail: opts.rollbackOnFail,
-            });
-            writeStream(stdout, opts.format === "json" ? formatHealthJson(res) : formatHealthFix(res), process.stdout);
-            return res.ok ? 0 : 1;
-        }
-        if (opts.verb === "review") {
-            let importPayload = opts.importFile;
-            const importFromStdin = importPayload === "-";
-            let importIsPayload = importFromStdin;
-            if (importFromStdin) {
-                importPayload = typeof ctx.stdin === "string" ? ctx.stdin : readFileSync(0, "utf8");
-            } else if (typeof importPayload === "string") {
-                const trimmed = importPayload.trim();
-                if (trimmed && !trimmed.startsWith("{") && !trimmed.startsWith("[")) {
-                    try {
-                        const reviewPath = resolve(ctx.cwd ? resolve(ctx.cwd) : repoRoot, trimmed);
-                        const st = statSync(reviewPath);
-                        if (!st.isFile()) throw Object.assign(new Error("Not a regular file"), { code: "EISDIR" });
-                        if (st.size > 10 * 1024 * 1024) throw new Error("Review file exceeds 10 MB limit.");
-                        importPayload = readFileSync(reviewPath, "utf8");
-                        importIsPayload = true;
-                    } catch (err) {
-                        const detail =
-                            err?.code === "ENOENT"
-                                ? `Review file not found: ${trimmed}`
-                                : `Unable to read review file "${trimmed}": ${err?.message || err}`;
-                        if (opts.format === "json")
-                            writeStream(
-                                stdout,
-                                formatHealthJson({
-                                    ok: false,
-                                    mode: "import",
-                                    error: detail,
-                                    accepted: [],
-                                    rejected: [],
-                                }),
-                                process.stdout,
-                            );
-                        else writeStream(stderr, `plexer health: ${detail}\n`, process.stderr);
-                        return 1;
-                    }
-                }
-            }
-            const res = await runHealthReview(repoRoot, {
-                contextDir,
-                diff: opts.diff,
-                base: opts.base,
-                prepare: opts.prepare,
-                importFile: importPayload,
-                importFromStdin,
-                importIsPayload,
-                top: opts.top,
-            });
-            writeStream(
-                stdout,
-                opts.format === "json" ? formatHealthJson(res) : formatHealthReview(res),
-                process.stdout,
-            );
-            return res.ok === false ? 1 : 0;
-        }
-        writeStream(stderr, `plexer health: unknown verb "${opts.verb}".\n`, process.stderr);
-        return 2;
-    } catch (err) {
-        writeStream(stderr, `plexer health: ${err?.message || String(err)}\n`, process.stderr);
+        return await VERB_RUNNERS[opts.verb](opts, {
+            repoRoot,
+            contextDir: opts.contextDir ?? ctx.contextDir,
+            baseDir: ctx.cwd ? resolve(ctx.cwd) : repoRoot,
+            stdin: ctx.stdin,
+            out,
+            err,
+        });
+    } catch (e) {
+        err(`plexer health: ${e?.message || String(e)}\n`);
         return 1;
     }
 }
