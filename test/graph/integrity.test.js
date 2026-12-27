@@ -4,7 +4,8 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test, { describe, it } from "node:test";
 import { invalidateGraphCaches, loadGraphCached } from "../../src/context/graph-store.js";
-import { ALL_ARTIFACT_LINK_RELATIONS, ARTIFACT_LINK_RELATIONS, resolveSymbol, WALK_RELATIONS } from "../../src/context/symbol-query.js";
+import { resolveSymbol, WALK_RELATIONS } from "../../src/context/symbol-query.js";
+import { ARTIFACT_LINK_RELATIONS, NON_SCHEMA_ARTIFACT_LINK_RELATIONS } from "../../src/util/graph-types.js";
 import { parseLightweightToml, parseLightweightYaml } from "../../src/graph/artifact-manifests.js";
 import { buildGraph } from "../../src/graph/build.js";
 import { checkGraph } from "../../src/graph/check.js";
@@ -56,7 +57,7 @@ describe("graph-integrity-v34", () => {
             assert.equal(check.changed.length, 0);
 
             assert.equal(WALK_RELATIONS.has("schema_link"), true, "WALK_RELATIONS includes schema_link");
-            for (const rel of ARTIFACT_LINK_RELATIONS) {
+            for (const rel of NON_SCHEMA_ARTIFACT_LINK_RELATIONS) {
                 assert.equal(WALK_RELATIONS.has(rel), false, `WALK_RELATIONS stays separate from ${rel}`);
             }
 
@@ -104,7 +105,7 @@ describe("graph-integrity-v34", () => {
 
             const artKinds = new Set(["doc", "manifest", "workflow", "web", "asset"]);
             const beforeArtIds = new Set(before.nodes.filter((n) => artKinds.has(n.kind)).map((n) => n.id));
-            const beforeArtEdges = before.edges.filter((e) => ARTIFACT_LINK_RELATIONS.has(e.relation));
+            const beforeArtEdges = before.edges.filter((e) => NON_SCHEMA_ARTIFACT_LINK_RELATIONS.has(e.relation));
             assert.ok(beforeArtIds.has("README.md"), "before has doc");
             assert.ok(beforeArtIds.has("package.json"), "before has manifest");
             assert.ok(beforeArtIds.has(".github/workflows/ci.yml"), "before has workflow");
@@ -134,7 +135,7 @@ describe("graph-integrity-v34", () => {
             }
             const afterArtEdgeKeys = new Set(
                 after.edges
-                    .filter((e) => ARTIFACT_LINK_RELATIONS.has(e.relation))
+                    .filter((e) => NON_SCHEMA_ARTIFACT_LINK_RELATIONS.has(e.relation))
                     .map((e) => `${e.source}|${e.relation}|${e.target}`),
             );
             for (const e of beforeArtEdges) {
@@ -759,10 +760,10 @@ test("v44: code-only repo with GraphQL/Proto (0 non-code artifacts) still emits 
 });
 
 test("v44: multi-hop barrel re-exports (depth 4), 2-hop cross-artifact blast closure, and root README/CHANGELOG FP cap", () => {
-    assert.equal(ALL_ARTIFACT_LINK_RELATIONS.has("mount_link"), true);
-    assert.equal(ALL_ARTIFACT_LINK_RELATIONS.has("schema_link"), true);
-    assert.equal(WALK_RELATIONS.has("schema_link"), true);
     assert.equal(ARTIFACT_LINK_RELATIONS.has("mount_link"), true);
+    assert.equal(ARTIFACT_LINK_RELATIONS.has("schema_link"), true);
+    assert.equal(WALK_RELATIONS.has("schema_link"), true);
+    assert.equal(NON_SCHEMA_ARTIFACT_LINK_RELATIONS.has("mount_link"), true);
 
     const nodes = [
         // 4-hop barrel re-export chain: core -> b1 -> b2 -> b3 -> index <- docs/public-api.md

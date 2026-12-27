@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { findBreaks, findBreaksOfGone } from '../../blast/breaks.js';
-import { extractRemovedCliFlags, recheckRuntimeArtifactDrift } from '../../blast/oracle/recheck.js';
+import { extractRemovedCliFlags, recheckRuntimeArtifactDrift } from '../../blast/linked/recheck.js';
 import { diffCodeContractSnapshots } from '../../graph/contract-facts.js';
 import { tryFsCall, tryStatSync } from '../../util/fs.js';
 import { contentHash } from '../../util/id.js';

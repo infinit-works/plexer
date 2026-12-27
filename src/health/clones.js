@@ -167,10 +167,8 @@ function extractAstFunctionSlices(root, touchedLines = null) {
         if (!node) continue;
         const startLine = node.startPosition.row + 1, endLine = node.endPosition.row + 1;
         if (touchedLines?.size && !spanTouchesLines(startLine, endLine, touchedLines)) continue;
-        if (FN_TYPES.has(node.type)) {
-            if (endLine - startLine >= 3) {
-                out.push({ name: getFnName(node) ?? `fn@L${startLine}`, startLine, endLine, text: node.text || "" });
-            }
+        if (FN_TYPES.has(node.type) && endLine - startLine >= 3) {
+            out.push({ name: getFnName(node) ?? `fn@L${startLine}`, startLine, endLine, text: node.text || "" });
         }
         for (let i = (node.namedChildCount || 0) - 1; i >= 0; i--) stack.push(node.namedChild(i));
     }
@@ -301,37 +299,16 @@ const isInlineRustTest = (item, read) => item.file.endsWith(".rs")
     && (read?.(item.file) ?? []).slice(0, item.startLine).some((line) => line.trim() === "#[cfg(test)]");
 
 export function detectAstClones({
-    store = null, read = null, astRootsByFile = null, precomputedSubblocks = null, 
+    store, read = null, precomputedSubblocks = [],
     fileFilter = null, fnThreshold = DEFAULT_FN_THRESHOLD, subblockThreshold = DEFAULT_SUBBLOCK_THRESHOLD,
 } = {}) {
     const fnItems = [];
     const keepFile = (f) => !TYPE_DECL_CLONE_RE.test(f || "") && classifyZone(f) === "production" && (!fileFilter || fileFilter(f));
-    if (store) {
-        for (const r of queryAstShingles(store, null, { minTokens: MIN_FN_TOKENS })) {
-            if (COPYABLE_KINDS.has(r.kind) && keepFile(r.file) && !isInlineRustTest(r, read) && (r.endLine - r.startLine + 1) >= MIN_CLONE_SPAN_LINES) fnItems.push(r);
-        }
-    } else if (astRootsByFile) {
-        for (const [filePath, root] of astRootsByFile) {
-            if (!keepFile(filePath)) continue;
-            for (const sl of extractAstFunctionSlices(root)) {
-                if ((sl.endLine - sl.startLine + 1) < MIN_CLONE_SPAN_LINES) continue;
-                const { tokenCount, hashes } = computeNormalizedShingles(sl.text);
-                if (tokenCount >= MIN_FN_TOKENS && hashes.length >= 6) {
-                    fnItems.push({ file: filePath, symbolId: `${filePath}#${sl.name}`, kind: "function", startLine: sl.startLine, endLine: sl.endLine, tokenCount, hashes });
-                }
-            }
-        }
-    }
-    const subblockItems = Array.isArray(precomputedSubblocks) ? [...precomputedSubblocks] : [];
-    if (subblockItems.length === 0 && astRootsByFile) {
-        for (const [filePath, root] of astRootsByFile) {
-            if (classifyZone(filePath) === "production" && (!fileFilter || fileFilter(filePath))) {
-                subblockItems.push(...extractSubBlockShingles(filePath, root));
-            }
-        }
+    for (const r of store ? queryAstShingles(store, null, { minTokens: MIN_FN_TOKENS }) : []) {
+        if (COPYABLE_KINDS.has(r.kind) && keepFile(r.file) && !isInlineRustTest(r, read) && (r.endLine - r.startLine + 1) >= MIN_CLONE_SPAN_LINES) fnItems.push(r);
     }
     return [
         ...findPairsViaPrefixIndex(fnItems, fnThreshold, "ast_clone", read),
-        ...findPairsViaPrefixIndex(subblockItems, subblockThreshold, "subblock_clone", read),
+        ...findPairsViaPrefixIndex(precomputedSubblocks, subblockThreshold, "subblock_clone", read),
     ];
 }

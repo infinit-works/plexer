@@ -19,7 +19,6 @@ const EXT_TO_LANG = Object.freeze({
 });
 
 let healthAstSlopFn = null;
-let testAstSlopOverride = null;
 let healthAstSlopPromise = null;
 
 export function warmAstSlopModule() {
@@ -31,10 +30,6 @@ export function warmAstSlopModule() {
         })
         .catch(() => healthAstSlopFn);
     return healthAstSlopPromise;
-}
-
-export function setAstSlopCheckerForTest(fn) {
-    testAstSlopOverride = typeof fn === 'function' ? fn : null;
 }
 
 function inferGuardLang(filePath) {
@@ -156,8 +151,8 @@ export function runPostEditAstGuard(filePath, content, opts = {}) {
         } catch { /* non-fatal */ }
     }
 
-    const checker = typeof opts.checkFileAstSlop === 'function' ? opts.checkFileAstSlop : (testAstSlopOverride ?? healthAstSlopFn);
-    const isCustom = typeof opts.checkFileAstSlop === 'function' || Boolean(testAstSlopOverride);
+    const checker = typeof opts.checkFileAstSlop === 'function' ? opts.checkFileAstSlop : healthAstSlopFn;
+    const isCustom = typeof opts.checkFileAstSlop === 'function';
     const grammarReady = Boolean(isCustom || grammarOf(grammarNameOf(filePath)));
     const touchedArr = touchedSet ? [...touchedSet].sort((a, b) => a - b) : undefined;
     const checkerPath = (opts.repoRoot && isAbsolute(filePath)) ? relative(resolve(opts.repoRoot), resolve(filePath)).replace(/\\/g, '/') : filePath;

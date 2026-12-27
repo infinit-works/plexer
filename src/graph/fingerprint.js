@@ -213,14 +213,6 @@ function loadEntriesFromSqlite(outDir) {
     return out;
 }
 
-function recordDirMtimesIntoMap(dirs, dirSet, absRoot, skipExisting) {
-    for (const relDir of dirSet) {
-        if (skipExisting && relDir in dirs) continue;
-        const mt = statSync(relDir === "." ? absRoot : join(absRoot, relDir), STAT_OPTS)?.mtimeMs;
-        if (mt !== undefined) dirs[relDir] = mt;
-    }
-}
-
 function addParentDirsToSet(relPath, dirSet) {
     for (let d = dirname(relPath); d && d !== "." && !dirSet.has(d); d = dirname(d)) dirSet.add(d);
 }

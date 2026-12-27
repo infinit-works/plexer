@@ -14,7 +14,7 @@ import { grepGraph } from "../../src/search/grep.js";
 import { invalidateGraphCaches, loadGraphCached, peekGraphCache } from "../../src/context/graph-store.js";
 import { contextDirFor } from "../../src/context/node-file.js";
 import { closeSqliteStores, openSqliteStore } from "../../src/storage/sqlite-store.js";
-import { queryIncomingEdgesSqlite, queryNodesByNameSqlite } from "../../src/storage/sqlite-query.js";
+import { queryIncomingEdgesSqlite } from "../../src/storage/sqlite-query.js";
 import { federateRead, listWorkspaceRepos, writeWorkspace } from "../../src/workspace/workspace.js";
 import { runCli } from "../../src/cli/cli-main.js";
 import { shouldAutoCompressCommand } from "../../src/exec/compress.js";
@@ -32,7 +32,7 @@ import { collectCoupledArtifacts } from "../../src/hooks/engine/drift-links.js";
 import { collectPostEditLspAdvisory, drainPendingLspDiagnostics } from "../../src/hooks/engine/lsp-delta.js";
 import { callTool } from "../../src/mcp/tools.js";
 import { parseCliArgv } from "../../src/cli/argv.js";
-import { recheckRuntimeArtifactDrift } from "../../src/blast/oracle/recheck.js";
+import { recheckRuntimeArtifactDrift } from "../../src/blast/linked/recheck.js";
 import { executePatchAction } from "../../src/cli/commands/edit.js";
 
 describe("capabilities: core read and workspace", () => {
@@ -67,19 +67,6 @@ function gitRun(cwd, args) {
             GIT_COMMITTER_EMAIL: "test@example.com",
         },
     });
-}
-
-function makeIndexedGraph(nodes, edges) {
-    const _byId = new Map(nodes.map((n) => [n.id, n]));
-    const _inEdges = new Map();
-    const _outEdges = new Map();
-    for (const e of edges) {
-        if (!_inEdges.has(e.target)) _inEdges.set(e.target, []);
-        _inEdges.get(e.target).push(e);
-        if (!_outEdges.has(e.source)) _outEdges.set(e.source, []);
-        _outEdges.get(e.source).push(e);
-    }
-    return { nodes, edges, _byId, _inEdges, _outEdges };
 }
 
 describe("Phase 1 Peak Core Fixes", () => {
@@ -385,7 +372,7 @@ describe("Phase 1 Peak Core Fixes", () => {
         });
     });
 
-    it("6b. grep _grepFileTextCache enforces byte-budgeted LRU eviction, SQLite has idx_graph_nodes_name_lower, and queryDirectionalEdges uses pow2 buckets", async () => {
+    it("6b. grep _grepFileTextCache enforces byte-budgeted LRU eviction, and queryIncomingEdgesSqlite uses pow2 buckets", async () => {
         await withTempDirAsync(async (dir) => {
             const files = {};
             for (let i = 0; i < 12; i++) {
@@ -407,19 +394,8 @@ describe("Phase 1 Peak Core Fixes", () => {
             assert.ok((graph._grepFileTextCache._bytes ?? 0) <= 1500, `cache bytes must stay <= 1500 (got ${graph._grepFileTextCache._bytes})`);
             assert.ok(graph._grepFileTextCache.size < 12, "LRU must evict oldest entries under tight byte cap");
 
-            // 6b-ii. SQLite idx_graph_nodes_name_lower exists and is used by query plan
             const store = openSqliteStore(outDir, { create: false, readOnly: true });
-            const idxRow = store.db.prepare("SELECT name FROM sqlite_master WHERE type='index' AND name='idx_graph_nodes_name_lower'").get();
-            assert.ok(idxRow, "idx_graph_nodes_name_lower must exist in SQLite schema");
-
-            const plan = store.db.prepare("EXPLAIN QUERY PLAN SELECT id FROM graph_nodes WHERE LOWER(name) = ?").all("fn_3");
-            assert.ok(plan.some((r) => String(r.detail).includes("idx_graph_nodes_name_lower")), `expected index scan, got ${JSON.stringify(plan)}`);
-
-            const found = queryNodesByNameSqlite(outDir, "FN_3");
-            assert.equal(found.length, 1);
-            assert.equal(found[0].name, "fn_3");
-
-            // 6b-iii. Power-of-2 placeholder bucketing in queryDirectionalEdges
+            // 6b-ii. Power-of-2 placeholder bucketing
             store.stmts.clear();
             const ids = Array.from({ length: 12 }, (_, i) => `src/mod_${i}.js#fn_${i}`);
             for (let k = 1; k <= 12; k++) {

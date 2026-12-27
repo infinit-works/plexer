@@ -48,19 +48,15 @@ function checkArtifactIntegrity(repoRoot, graph, fileFilter) {
     return findings;
 }
 
-function collectImportedPackagesFromContents(fileContents, { astRootsByFile = null, precomputedImports = null } = {}) {
+function collectImportedPackagesFromContents(fileContents, { precomputedImports = null } = {}) {
     const imported = new Map();
     for (const [relPath, content] of fileContents) {
         if (!/\.(?:[cm]?js|jsx|[cm]?ts|tsx)$/i.test(relPath) || typeof content !== "string") continue;
         let specifiers = precomputedImports?.has?.(relPath) ? precomputedImports.get(relPath) : null;
         if (!specifiers) {
-            const provided = astRootsByFile?.get?.(relPath) ?? null;
-            if (provided) specifiers = extractJsTsImportSpecifiers(provided);
-            else {
-                const root = parseAstSync(relPath, content)?.root ?? null;
-                try { if (root) specifiers = extractJsTsImportSpecifiers(root); }
-                finally { root?._tree?.delete?.(); }
-            }
+            const root = parseAstSync(relPath, content)?.root ?? null;
+            try { if (root) specifiers = extractJsTsImportSpecifiers(root); }
+            finally { root?._tree?.delete?.(); }
         }
         for (const { spec, line } of specifiers ?? []) {
             const pkg = barePackageName(spec);
@@ -318,17 +314,17 @@ export function checkMonolithAccretion(diffFiles, repoRoot) {
     return findings;
 }
 
-export function runIntegrityChecks(repoRoot, graph, { fileContents = new Map(), astRootsByFile = null, precomputedImports = null, skipHollowTests = false, skipPhantomDeps = false, diffFiles = null, fileFilter = null } = {}) {
+export function runIntegrityChecks(repoRoot, graph, { fileContents = new Map(), precomputedImports = null, skipHollowTests = false, skipPhantomDeps = false, diffFiles = null, fileFilter = null } = {}) {
     const findings = [
         ...checkArtifactIntegrity(repoRoot, graph, fileFilter),
-        ...checkManifestDependencies(repoRoot, fileContents, fileFilter, { astRootsByFile, precomputedImports, skipPhantomDeps }),
+        ...checkManifestDependencies(repoRoot, fileContents, fileFilter, { precomputedImports, skipPhantomDeps }),
         ...checkScriptsAndFixtures(repoRoot, graph, fileFilter),
         ...checkTestCoverageIntegrity(graph, fileContents, fileFilter),
     ];
     if (!skipHollowTests) {
         for (const [relPath, content] of fileContents) {
             if (isTestPath(relPath) && (!fileFilter || fileFilter(relPath))) {
-                findings.push(...checkHollowTestsInFile(relPath, content, { root: astRootsByFile?.get?.(relPath) ?? null }));
+                findings.push(...checkHollowTestsInFile(relPath, content));
             }
         }
     }

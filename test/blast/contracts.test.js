@@ -525,8 +525,8 @@ test('v4.6 dual-review: applyMultiFilePatch replaceAll spans all lines, preserve
 test('v4.6 dual-review: Stop-gate avoids false blocks on optional args/flags & old migrations, catches removed routes & secondary workspaces', async () => {
     const { extractCodeContractSnapshot } = await import('../../src/graph/contract-facts.js');
     const { findStaleLinks, verifyContractChecks } = await import('../../src/hooks/engine/contract-checks.js');
-    const { recheckRuntimeArtifactDrift } = await import('../../src/blast/oracle/recheck.js');
-    const { emptyAgySession, resetSessionForCompaction } = await import('../../src/util/session.js');
+    const { recheckRuntimeArtifactDrift } = await import('../../src/blast/linked/recheck.js');
+    const { emptyAgySession } = await import('../../src/util/session.js');
 
     const repoA = mkdtempSync(join(tmpdir(), 'plexer-v46-review-a-'));
     const repoB = mkdtempSync(join(tmpdir(), 'plexer-v46-review-b-'));

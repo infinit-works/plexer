@@ -14,7 +14,6 @@ export const isInterfaceDispatchEdge = (edge) => Boolean(edge && (edge.relation 
 export const isIgnoredTestLink = (isTestEdited, relation, refKind) => (
     isTestEdited && (["dynamic_load", "mount_link", "manifest_link"].includes(relation) || String(refKind ?? "").startsWith("dynamic_import"))
 );
-export const isContextEdge = (edge) => !edge.broken && !(edge.typeOnly && (edge.relation === "calls" || edge.relation === "interface_dispatch"));
 
 /** Return canonical qualified symbol name (`Owner.name` or `name`), tolerating nodes without a stored `.qualified` field. */
 export function qualifiedName(node) {

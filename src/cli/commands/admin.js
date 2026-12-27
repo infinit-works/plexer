@@ -195,10 +195,8 @@ async function runBatchSubcommandCaptured(ctx, subArgv, extraIo = {}) {
             antigravityPipeCap: ctx.io.antigravityPipeCap,
             probeDrift: ctx.io.probeDrift,
             checkedGraphs: extraIo.checkedGraphs,
-            speculativeOracle: ctx.io.speculativeOracle,
             lspPool: ctx.io.lspPool,
             workingCapsule: ctx.io.workingCapsule,
-            getEditGen: ctx.io.getEditGen,
             cacheGet: ctx.io.cacheGet,
             cacheSet: ctx.io.cacheSet,
             skipIgnoredScan: Boolean(extraIo.skipIgnoredScan), skipPeelScopes: Boolean(extraIo.skipPeelScopes),
@@ -436,8 +434,6 @@ export async function executeHealthAction(ctx, restArgs, opts) {
     const code = await runHealthCli(restArgs, {
         repoRoot, contextDir: ctx.getGlobalDir(), cwd: ctx.cwd,
         stdout: { write: (s) => ctx.writeOut(s) }, stderr: { write: (s) => ctx.writeErr(s) }, json: Boolean(opts.json),
-        speculativeOracle: ctx.io?.speculativeOracle ?? null,
-        editGen: typeof ctx.io?.getEditGen === "function" ? ctx.io.getEditGen(repoRoot) : undefined,
     });
     if (typeof code === "number" && code !== 0) ctx.exit(code);
 }

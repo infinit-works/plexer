@@ -248,5 +248,3 @@ export function linkCode(nodes, rawEdges, opts = {}, { files, outsideNames } = {
     if (!files) emitUnambiguousSchemaLinks(nodes, resIdx.schemaNodes, emit);
     return { edges: edges.finish(), outsideNames: found };
 }
-
-export const resolveEdges = (nodes, rawEdges, opts) => linkCode(nodes, rawEdges, opts).edges;

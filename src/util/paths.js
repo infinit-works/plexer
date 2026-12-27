@@ -83,7 +83,7 @@ function collapseGlobStars(pat) {
     return out;
 }
 
-export function globToRegexBody(pattern) {
+function globToRegexBody(pattern) {
     const pat = collapseGlobStars(pattern);
     let rx = "";
     for (let i = 0; i < pat.length; ) {

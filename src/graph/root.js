@@ -52,15 +52,13 @@ export function isAutoBuildableRepo(dir) {
     return REPO_ROOT_MARKERS.some((m) => existsSync(join(resolved, m))) || hasRojoProjectMarker(resolved);
 }
 
-export function findRepoRoot(from, { includeLegacyIndex = false } = {}) {
+export function findRepoRoot(from) {
     const dirs = [];
     let indexed = null;
     for (let dir = resolve(from); !isBoundaryDir(dir); dir = dirname(dir)) {
         const levels = dirs.length;
         if (existsSync(join(dir, ".git"))) return { root: dir, levels };
-        if (hasPlexerIndex(dir) || (includeLegacyIndex && existsSync(join(dir, "plexer", "INDEX.md")))) {
-            indexed = { root: dir, levels };
-        }
+        if (hasPlexerIndex(dir)) indexed = { root: dir, levels };
         dirs.push(dir);
     }
     if (indexed) return indexed;

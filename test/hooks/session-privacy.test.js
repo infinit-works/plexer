@@ -8,7 +8,7 @@ import { buildGraph } from '../../src/graph/build.js';
 import { runCli } from '../../src/cli/cli-main.js';
 import { handleAgyPostTool } from '../../src/hooks/engine/post-tool.js';
 import { agySessionPath, readAgySession, writeAgySession } from '../../src/hooks/session.js';
-import { readSessionState, writeSessionState } from '../../src/util/spans.js';
+import { readSessionState } from '../../src/util/spans.js';
 import { evaluateSearchAndGatePreTool } from '../../src/hooks/agy/shell-rewrite.js';
 
 const secret = 'PRIVATE_SESSION_SENTINEL';
@@ -71,7 +71,7 @@ test('both session writers discard legacy private fields and preserve duplicate 
     };
     writeFileSync(file, JSON.stringify(legacy));
     for (const state of [readAgySession(sid), readSessionState(sid)]) assert.ok(!JSON.stringify(state).includes(secret));
-    writeSessionState(sid, legacy);
+    writeAgySession(sid, legacy);
     assert.ok(!disk().includes(secret));
     assert.match(readAgySession(sid).pendingAdvisory, /tax\.js:L2/);
     const search = (agyState) => evaluateSearchAndGatePreTool({

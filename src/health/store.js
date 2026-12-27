@@ -352,33 +352,6 @@ export function loadHealthAstCache(contextDir, opts = {}) {
     }
 }
 
-export function saveHealthAstCache(contextDir, filesObj, opts = {}) {
-    if (!contextDir || !filesObj || typeof filesObj !== "object" || Array.isArray(filesObj)) return false;
-    const rowVersion = resolveCacheRowVersion(opts?.version);
-    try {
-        const store = openSqliteStore(contextDir, { create: true });
-        if (!store || store.readOnly) return false;
-        ensureHealthFileCacheTable(store);
-        const entries = Object.entries(filesObj);
-        withSqliteTransaction(store, () => {
-            prepareStmt(store, "DELETE FROM health_file_cache").run();
-            const upsertStmt = prepareStmt(store, "INSERT OR REPLACE INTO health_file_cache(path, hash, version, payload) VALUES (?, ?, ?, ?)");
-            for (const [rawPath, entry] of entries) {
-                const p = normPath(rawPath);
-                if (!p || entry == null) continue;
-                const hash = String(entry?.h ?? entry?.hash ?? "");
-                const payload = typeof entry === "string" ? entry : JSON.stringify(entry);
-                upsertStmt.run(p, hash, rowVersion, payload);
-            }
-            prepareStmt(store, "DELETE FROM meta WHERE key = ?").run(HEALTH_AST_CACHE_META_KEY);
-        });
-        return true;
-    } catch (err) {
-        if (err && typeof err === "object" && ("code" in err || "errcode" in err)) return false;
-        throw err;
-    }
-}
-
 export function saveHealthAstCacheDelta(contextDir, upserts, deletedPaths = [], opts = {}) {
     if (!contextDir) return false;
     const rows = collectUpsertEntries(upserts);

@@ -4,7 +4,6 @@
 import { createHash } from 'node:crypto';
 import { existsSync, openSync, readFileSync, readSync, statSync } from 'node:fs';
 import { basename, join, relative, resolve } from 'node:path';
-import { loadGraphFileNodes } from '../../../context/graph-store.js';
 import { buildPlanExecutionHandoff, resolvePlanTargetFiles } from '../../agy/plan-handoff.js';
 import { detectShellSourceEdit, detectShellSourceRead, resolveSafeCdTarget, splitSafeChainedCommands, tokenizeShellSegment } from '../../agy/shell-rewrite.js';
 import { recordConfirmedCoverage } from '../../../ask/coverage.js';
@@ -19,13 +18,12 @@ import { isIgnoredTouchedPath } from '../../agy-transcript.js';
 import { labelPrefixForRepo, resolveHookMiddlewareCfg, unquoteArg } from '../../agy-context.js';
 import { PLAN_EXIT_TOOL_RE } from '../../tool-names.js';
 import {
-    adviseOnGoneFiles, buildPostEditGuardAdvisory, clearTurn0SeenKey, getFileNodes, markEditMutationOnState,
+    adviseOnGoneFiles, buildPostEditGuardAdvisory, clearTurn0SeenKey, markEditMutationOnState,
     notifyFileEditedAsync, recordSessionEditedFiles, resolveRepoRel,
 } from './edit-blast.js';
 
 const GIT_MUTATION_RE = /\bgit\s+(?:checkout|switch|pull|restore|reset|apply|am|cherry-pick|revert|merge|rebase|stash\s+(?:pop|apply))\b/;
 const MAX_SHELL_EDITS_CHECKED = 8;
-const NON_SOURCE_EXT_RE = /\.(?:md|mdx|txt|rst|adoc|json|ya?ml|toml|lock|ini|cfg|conf|env|csv|svg|png|jpg|gif)$/i;
 
 function computeEffectiveReadEndLine(absTarget, startLine, maxReqEnd = Infinity, repoRoot = null) {
     const reqCap = Number.isFinite(maxReqEnd) && maxReqEnd >= startLine ? Math.min(maxReqEnd, startLine + AGY_READ_MAX_LINES - 1) : startLine + AGY_READ_MAX_LINES - 1;
@@ -217,17 +215,6 @@ export const hasToolErrorPayload = (i) => Boolean(i?.is_error || i?.isError === 
 export function extractNormalizedShellCmd(toolArgs) {
     const raw = toolArgs?.CommandLine ?? toolArgs?.command ?? toolArgs?.cmd ?? '';
     return Array.isArray(raw) ? (raw.length === 3 && /^-[a-z]*c$/i.test(String(raw[1] ?? '')) ? String(raw[2] ?? '') : raw.join(' ')) : unquoteArg(raw);
-}
-
-export function isIndexedSourceFile(repoRoot, rel, opts = {}) {
-    if (!rel || NON_SOURCE_EXT_RE.test(rel)) return false;
-    try {
-        const nodes = typeof opts.getGraph === 'function' ? getFileNodes(opts.getGraph(repoRoot), rel) : loadGraphFileNodes(repoRoot, rel);
-        return nodes.some((n) => n.kind !== 'doc');
-    } catch (err) {
-        if (err instanceof Error || typeof err?.code === 'string') return false;
-        throw err;
-    }
 }
 
 export function inspectShellEffects(cmd, repoRoot, opts) {

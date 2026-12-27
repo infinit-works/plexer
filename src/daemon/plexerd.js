@@ -17,7 +17,6 @@ import { resolveGitDirPath, tryCloseSync, tryLstatSync, tryReadFileSync, tryStat
 import { contextDirFor } from '../util/paths.js';
 import { clearReadCache, invalidateRepoFileCache, registerCleanRepoChecker } from '../util/read-cache.js';
 import { computeCodeStamp, daemonTokenPath, ensureSocketParentDir, resolveDaemonSocketPath } from '../util/socket-path.js';
-import { createSpeculativeOracle } from '../blast/oracle/speculative.js';
 import { createLspPool } from '../lsp/pool.js';
 import { createWorkingCapsuleStore } from './working-capsule.js';
 import { createWorkspaceWatcher } from './workspace-cache.js';
@@ -525,9 +524,6 @@ function launchRepoRefreshJob(state, absRoot) {
             if (!refreshFailed && graph && state.workspaceWatcher) {
                 state.workspaceWatcher.markRepoVerifiedClean(absRoot, epochBefore, null, outDir);
             }
-            if (process.env.PLEXER_SPECULATIVE_HEALTH === '1' && state.inFlight === 0 && !refreshFailed && graph && state.speculativeOracle) {
-                state.speculativeOracle.scheduleWarm(absRoot, getRepoEditGen(state, absRoot), graph?.meta?.graphVersion || 0, { graph, outDir });
-            }
         } catch (err) {
             debugDaemonError('background refresh', err);
         } finally {
@@ -569,7 +565,6 @@ async function closeDaemonServer(state) {
             syncGlobalCleanRepoChecker();
         }
         state.refreshWorker?.close();
-        state.speculativeOracle?.clear();
         state.workingCapsule?.clear();
         try { await state.lspPool?.shutdownAll(); } catch { /* ignore shutdown errors */ }
         const closed = new Promise((done) => (state.server?.listening ? state.server.close(done) : done()));
@@ -623,7 +618,6 @@ async function handleHookMessage(state, msg) {
         sessionCache: state.sessionCache,
         sessionId: sid,
         workingCapsule: state.workingCapsule,
-        speculativeOracle: state.speculativeOracle,
         lspPool: state.lspPool,
         getGraph: fileRead ? undefined : (r) => getHotGraphForState(state, r),
         probeDrift: (r, o) => probeDriftCached(state, r, o),
@@ -631,7 +625,7 @@ async function handleHookMessage(state, msg) {
         coldBuild: (r) => runColdBuildInWorker(state, rt, r),
         scheduleRefresh: (r) => scheduleRefreshForState(state, r),
         hasInFlightRefresh: (r) => Boolean(r && state.repoRefreshChains.has(resolve(r))),
-        onFileEdited: (r) => { bumpRepoEditGen(state, r); invalidateDriftCache(state, r); state.speculativeOracle?.invalidate(r); scheduleRefreshForState(state, r); },
+        onFileEdited: (r) => { bumpRepoEditGen(state, r); invalidateDriftCache(state, r); scheduleRefreshForState(state, r); },
         onGraphRefreshed: (r) => { invalidateDriftCache(state, r); rt.invalidateGraphCaches(contextDirFor(resolve(r))); },
     }));
     return { id: msg.id, ok: true, exitCode: 0, stdout: String(stdout ?? ''), stderr: '', version: state.version, codeStamp: state.codeStamp };
@@ -883,11 +877,9 @@ async function handleCliMessage(state, msg) {
     if (targetRoot && !state.warmedRepos.has(resolve(targetRoot))) getHotGraphForState(state, targetRoot);
     const probe = (r, o) => probeDriftCached(state, r, o);
     const daemonExtras = {
-        speculativeOracle: state.speculativeOracle,
         lspPool: state.lspPool,
         workingCapsule: state.workingCapsule,
         coldBuild: (r) => runColdBuildInWorker(state, rt, r),
-        getEditGen: (r) => getRepoEditGen(state, r),
         ...(isReadOnlyCli && refreshWait.timedOut ? { refreshLockWaitMs: 0 } : {}),
     };
     let res;
@@ -909,7 +901,6 @@ async function handleCliMessage(state, msg) {
         if (targetRoot && (isMutatingBatch || isMutatingHealth || sub === 'patch' || sub === 'rename' || sub === 'move' || sub === 'refactor' || sub === 'build')) {
             bumpRepoEditGen(state, targetRoot);
             invalidateDriftCache(state, targetRoot);
-            state.speculativeOracle?.invalidate(targetRoot);
         }
         if (sid && SPAN_WRITING_CLI_SUBS.has(sub)) state.sessionCache.set(sid, rt.readAgySession(sid));
     }
@@ -1264,50 +1255,15 @@ export async function startDaemon(opts = {}) {
             pendingRefreshTimers: new Map(), repoRefreshChains: new Map(), repoRefreshStats: new Map(), activeConns: new Set(),
             inProcessRefresh: Boolean(opts.inProcessRefresh), refreshWorker: null,
             runCliCached: null, hookDispatchCached: null, idleTimer: null, workspaceWatcher: null,
-            speculativeOracle: null, workingCapsule: createWorkingCapsuleStore(),
+            workingCapsule: createWorkingCapsuleStore(),
             lspPool: createLspPool({ maxServers: 2, idleMs: 5 * 60_000 }),
             closing: false, draining: false, closePromise: null, inFlight: 0, server: null, socketIdentity: null,
         };
         state.refreshWorker = createBackgroundRefreshRunner(state);
-        state.speculativeOracle = createSpeculativeOracle({
-            onError: (err) => debugDaemonError('speculative', err),
-            debounceMs: 1500,
-            computeFn: async (absRoot, editGen, _graphRev, ctx) => {
-                try {
-                    if (state.closing || state.draining || state.inFlight > 0) {
-                        return { blastSummary: null, coupledTests: [], healthAlerts: [], healthCheck: null, healthCheckKey: null };
-                    }
-                    const [{ changedFiles }, { blastRadiusIn, warmBlastGrammars }, { runHealthCheck, getHealthCheckCacheKey }] = await Promise.all([
-                        import('../blast/diff.js'), import('../blast/blast.js'), import('../health/index.js'),
-                    ]);
-                    const diffRes = changedFiles(absRoot);
-                    const changed = Array.isArray(diffRes) ? diffRes : (diffRes?.files ?? []);
-                    if (!changed?.length || changed.length > 50 || !ctx?.graph) return { blastSummary: null, coupledTests: [], healthAlerts: [], healthCheck: null, healthCheckKey: null };
-                    await warmBlastGrammars(changed, ctx.graph);
-                    const br = blastRadiusIn(ctx.graph, ctx.outDir, changed, 'working tree', 1, { rootDir: absRoot });
-                    const coupledTests = (br?.areas ?? []).flatMap((a) => a.testFiles ?? []);
-                    let healthAlerts = [];
-                    let healthCheck = null;
-                    let healthCheckKey = null;
-                    try {
-                        const hcOpts = { contextDir: ctx.outDir, stateless: true, editGen };
-                        healthCheck = await runHealthCheck(absRoot, hcOpts);
-                        healthCheckKey = getHealthCheckCacheKey(absRoot, hcOpts);
-                        healthAlerts = (healthCheck?.introducedFindings ?? []).slice(0, 5);
-                    } catch (err) { debugDaemonError('speculative health pre-warm', err); }
-                    return { blastSummary: br, coupledTests: [...new Set(coupledTests)], healthAlerts, healthCheck, healthCheckKey };
-                } catch (err) {
-                    debugDaemonError('speculative oracle', err);
-                    if (err instanceof TypeError || err instanceof ReferenceError || err instanceof RangeError || err instanceof SyntaxError) throw err;
-                    return { blastSummary: null, coupledTests: [], healthAlerts: [], healthCheck: null, healthCheckKey: null };
-                }
-            },
-        });
         state.workspaceWatcher = createWorkspaceWatcher({
             onInvalidate: (absRoot) => {
                 invalidateExecResults(state, absRoot);
                 invalidateDriftCache(state, absRoot);
-                state.speculativeOracle?.invalidate(absRoot);
             },
             onDebouncedDirty: (absRoot) => scheduleRefreshForState(state, absRoot),
         });

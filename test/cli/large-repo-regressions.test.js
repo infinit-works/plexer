@@ -64,7 +64,7 @@ describe('Track A Regressions & Large-Repo Fixes', () => {
     });
 
     it('extracts multi-segment CommonJS namespace methods like SocketUser.reset.send', async () => {
-        await warmGrammars([languageOf('a.js')]);
+        await warmGrammars(['a.js']);
         const ex = extractFile(
             'src/socket.io/user.js',
             [

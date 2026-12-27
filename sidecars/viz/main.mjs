@@ -1,10 +1,8 @@
 import { existsSync, readFileSync } from 'node:fs';
-import { basename, delimiter, dirname, resolve } from 'node:path';
+import { delimiter, dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { computeStats, readStats } from '../../src/util/state.js';
-import { readWiring } from '../../src/context/graph-store.js';
 import { hasPlexerIndex, nearestPlexerRoot } from '../../src/graph/root.js';
-import { isFileLikeNode, isWithinRoot, tryLstatSync, tryRealpath, tryStatSync, tryUnlinkSync } from '../../src/util/fs.js';
+import { isWithinRoot, tryLstatSync, tryRealpath, tryStatSync, tryUnlinkSync } from '../../src/util/fs.js';
 import { contextDirFor, fileUriToPath } from '../../src/util/paths.js';
 import {
     buildVizHealthPayload,
@@ -13,7 +11,6 @@ import {
     readJailedSourceExcerpt,
 } from '../../src/viz/serve.js';
 import { VIEWER_ESM_ORDER } from '../../src/viz/viewer-assets.js';
-import { loadGraphCached } from '../../src/context/graph-store.js';
 import { readAgySession, readAgyLastRepo } from '../../src/hooks/session.js';
 import { resolveAgyWorkspaceDirs } from '../../src/hooks/agy/workspace-paths.js';
 import { buildAgyContextGraph, computeSidecarRev } from '../../src/hooks/agy/context-graph.js';
@@ -90,48 +87,6 @@ export function resolveSidecarRepo(wsUri, sessionId = null, fallbackWsUri = null
     const candidate = readAgyLastRepo() || fileUriToPath(fallbackWsUri) || process.cwd();
     const { root } = nearestPlexerRoot(resolve(candidate));
     return root;
-}
-
-export function buildSidecarSummary(repoDir, sessionId) {
-    const root = resolve(repoDir || process.cwd());
-    const indexed = hasPlexerIndex(root);
-    const ctxDir = contextDirFor(root);
-    const stats = indexed ? (readStats(root) ?? computeStats(readWiring(root) ?? {})) : null;
-    const health = indexed ? buildVizHealthPayload(ctxDir) : null;
-    const session = sessionId ? readAgySession(sessionId) : null;
-
-    let hotspots = [];
-    if (indexed) {
-        try {
-            const g = loadGraphCached(ctxDir);
-            const inDeg = new Map();
-            for (const e of g?.edges ?? [])
-                inDeg.set(e.target, (inDeg.get(e.target) || 0) + 1);
-            hotspots = (g?.nodes ?? [])
-                .filter((n) => !isFileLikeNode(n) && n.name)
-                .map((n) => ({ name: n.name, kind: n.kind, path: n.path, span: n.span, fanIn: inDeg.get(n.id) || 0 }))
-                .sort((a, b) => b.fanIn - a.fanIn)
-                .slice(0, 12);
-        } catch {
-            hotspots = [];
-        }
-    }
-
-    return {
-        repo: root,
-        repoName: basename(root),
-        indexed,
-        stats,
-        health: health ? { openCount: health.open_count, scores: health.scores } : null,
-        session: session
-            ? {
-                seenFiles: Object.keys(session.seenSpans ?? {}),
-                emittedBlastFiles: session.emittedBlastFiles ?? [],
-                lastReadRelFile: session.lastReadRelFile ?? null,
-            }
-            : null,
-        hotspots,
-    };
 }
 
 function makeResponse(ResponseClass, body, opts) {

@@ -483,7 +483,6 @@ export function extractCodeContractSnapshot(text, relPath = "", opts = null) {
         if (v) consts.set(tm[1], v);
     }
     if (!isPy && src.includes("return")) {
-        let fm;
         for (const fm of src.matchAll(JS_FN_RETURN_TMPL_RE)) {
             const v = interpolateTemplate(fm[2], consts, JS_HOLE_RE);
             if (v) consts.set(`${fm[1]}()`, v);

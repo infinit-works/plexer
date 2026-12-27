@@ -1,9 +1,9 @@
-import { ALL_ARTIFACT_LINK_RELATIONS, ARTIFACT_LINK_RELATIONS, WALK_RELATIONS, isArtifactNode } from "../context/symbol-query.js";
+import { WALK_RELATIONS, isArtifactNode } from "../context/symbol-query.js";
+import { ARTIFACT_LINK_RELATIONS, NON_SCHEMA_ARTIFACT_LINK_RELATIONS } from "../util/graph-types.js";
 import { isTestPath, pushMap } from "../util/paths.js";
 
 export const MAX_CLOSURE_NODES = 100;
 
-const ARTIFACT_AND_SCHEMA_RELATIONS = ALL_ARTIFACT_LINK_RELATIONS;
 const UPSTREAM_CODE_HOP_RELATIONS = new Set(["reexports", "imports", "calls"]);
 const REEXPORT_ONLY_RELATIONS = new Set(["reexports"]);
 const SCHEMA_ONLY_RELATIONS = new Set(["schema_link"]);
@@ -219,7 +219,7 @@ export function artifactLinksForTarget(graph, nodeIds, opts = {}) {
     if (!idSet.size)
         return [];
     const byId = graph._byId ?? new Map((graph.nodes ?? []).map((n) => [n.id, n]));
-    const relationSet = opts.includeSchema === false ? ARTIFACT_LINK_RELATIONS : ARTIFACT_AND_SCHEMA_RELATIONS;
+    const relationSet = opts.includeSchema === false ? NON_SCHEMA_ARTIFACT_LINK_RELATIONS : ARTIFACT_LINK_RELATIONS;
     const seen = new Set();
     const out = [];
     if (direction === "both") {

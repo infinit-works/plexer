@@ -15,7 +15,7 @@ import { applyHealthFixes, listAvailableFixers } from "../../src/health/autofix.
 import { parseHealthArgs, runHealthCli } from "../../src/health/cli.js";
 import { buildHealthSummaryFromSqlite, buildHealthTreemapFromSqlite, runHealthCheck, runHealthFix, runHealthReview, runHealthScan, runHealthTree } from "../../src/health/index.js";
 import { applyWaivers, loadLatestHealthRun, saveHealthRun, SEVERITY_ORDER } from "../../src/health/store.js";
-import { detectAstClones } from "../../src/health/clones.js";
+import { detectAstClones, extractSubBlockShingles } from "../../src/health/clones.js";
 import { runGraphMetrics } from "../../src/health/graph-metrics.js";
 import { computeHealthScore, evaluateFailThreshold } from "../../src/health/scoring.js";
 import { checkLuauRobloxFile, isRobloxAdapterActive } from "../../src/health/adapters/luau-roblox.js";
@@ -1128,31 +1128,21 @@ test("AST clones: detects sub-block duplicates (>=10 statements)", async () => {
         "const digest = joined.length + total;",
         "const flag = digest > 10;",
         "if (flag) items.push('big');",
+        "items.sort();",
+        "items.reverse();",
+        "console.log(digest);",
     ].join("\n");
 
     const srcA = `export function processAlpha(input) {\n  if (input) {\n${blockBody}\n    return items;\n  }\n  return [];\n}\n`;
     const srcB = `export function processBeta(data) {\n  if (data) {\n${blockBody.replace(/input/g, "data").replace(/items/g, "records").replace(/total/g, "sum")}\n    return records;\n  }\n  return [];\n}\n`;
 
-    const pA = parseAstSync("src/a.js", srcA);
-    const pB = parseAstSync("src/b.js", srcB);
-    try {
-        const roots = new Map([["src/a.js", pA.root], ["src/b.js", pB.root]]);
-        const now = Date.now();
-        const findings = detectAstClones({
-            astRootsByFile: roots,
-            read: (path) => ({ "src/a.js": srcA, "src/b.js": srcB })[path].split("\n"),
-            gitHistory: {
-                files: {
-                    "src/a.js": { commits: 5, lastAt: now },
-                    "src/b.js": { commits: 1, lastAt: now - 20 * 24 * 60 * 60 * 1000 },
-                },
-            },
-        });
-        assert.ok(findings.some((f) => f.rule === "ast_clone" || f.rule === "subblock_clone"), "Expected AST clone/drift detection");
-    } finally {
-        pA.root._tree?.delete?.();
-        pB.root._tree?.delete?.();
-    }
+    const sources = { "src/a.js": srcA, "src/b.js": srcB };
+    const precomputedSubblocks = Object.entries(sources).flatMap(([path, source]) => {
+        const { root } = parseAstSync(path, source);
+        try { return extractSubBlockShingles(path, root); } finally { root._tree?.delete?.(); }
+    });
+    const findings = detectAstClones({ precomputedSubblocks, read: (path) => sources[path].split("\n") });
+    assert.deepEqual(findings.map((f) => f.rule), ["subblock_clone"]);
 });
 
 test("functions that only have the same shape are not reported as copies", async () => {
@@ -1341,8 +1331,7 @@ test("hollow test with zero assertions", () => {
         // 6. Contract A CLI (`runHealthCli`) — text, json, sarif, fail-on, usage errors
         let buf = "";
         const outStream = { write: (s) => { buf += s; } };
-        let errBuf = "";
-        const errStream = { write: (s) => { errBuf += s; } };
+        const errStream = { write() {} };
 
         const codeSarif = await runHealthCli(["scan", "--format", "sarif", "--stateless"], {
             repoRoot: root,

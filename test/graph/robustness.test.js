@@ -22,7 +22,7 @@ import { acquireLock, readSession, readStats, releaseLock, sessionPath } from ".
 import { makeShortSocketDir } from "../helpers/git-fixture.js";
 import { readSourceFile } from "../../src/util/source.js";
 import { createGitignoreMatcher, isWithinRoot, tryRealpath, walkDir } from "../../src/util/fs.js";
-import { stemToken, tokenize, tokenizeExact } from "../../src/ask/tokenize.js";
+import { stemToken, tokenize } from "../../src/util/tokenize.js";
 import { parseCliArgv } from "../../src/cli/argv.js";
 import { moveFileOrDir } from "../../src/edit/move.js";
 import { applyPlexerPatch } from "../../src/edit/patch.js";
@@ -75,7 +75,7 @@ after(() => {
 
 describe("Fuzzing & Concurrency Stress Suite", () => {
     it("fuzzes depth, breadth, and container extractors on truncated, malformed, and deeply nested inputs without crashing or hanging", async () => {
-        await warmGrammars(["python", "go", "java", "rust", "luau", "vue", "svelte"]);
+        await warmGrammars(["x.py", "x.go", "x.java", "x.rs", "x.luau", "x.vue", "x.svelte"]);
 
         const deepBlocks = `${"{".repeat(260)} const x = 1; ${"}".repeat(260)}`;
         const deepCalls = `function deep() { return ${"fn(".repeat(260)}1${")".repeat(260)}; }`;
@@ -922,11 +922,7 @@ describe("Property-Based Historical Bug Regression Suite (Seeded PBT)", () => {
             (rng) => genCamelIdent(rng),
             (ident) => {
                 const toks = tokenize(ident);
-                const exact = tokenizeExact(ident);
-                assert.ok(exact.length >= toks.length, "tokenizeExact must be a superset of tokenize");
-
                 for (const t of toks) {
-                    assert.ok(exact.includes(t), `tokenizeExact missed token ${t}`);
                     const st = stemToken(t);
                     assert.ok(typeof st === "string" && st.length > 0);
                 }

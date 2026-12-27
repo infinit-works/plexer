@@ -7,7 +7,7 @@ import { dirname, join } from "node:path";
 import { buildGraph } from "../../src/graph/build.js";
 import { extractAnyFile } from "../../src/graph/extract-any.js";
 import { warmGrammars } from "../../src/graph/grammars.js";
-import { resolveEdges } from "../../src/graph/resolve.js";
+import { resolveEdges } from "../helpers/links.js";
 import { closeSqliteStores, readGraphFromSqlite } from "../../src/storage/sqlite-store.js";
 import { damaged, randomNumbers, readProjects } from "../helpers/uses.js";
 

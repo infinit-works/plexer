@@ -1,13 +1,11 @@
 import { NON_CODE_FILE_NODE_KINDS } from "../util/fs.js";
-import { ARTIFACT_LINK_RELATIONS as ALL_ARTIFACT_LINK_RELATIONS, NON_SCHEMA_ARTIFACT_LINK_RELATIONS, WALK_RELATIONS, isInterfaceDispatchEdge } from "../util/graph-types.js";
+import { NON_SCHEMA_ARTIFACT_LINK_RELATIONS, WALK_RELATIONS, isInterfaceDispatchEdge } from "../util/graph-types.js";
 import { stripNodeOrdinals } from "../util/id.js";
 import { normalizePathPrefix, pathUnderPrefix } from "../util/paths.js";
 import { escapeRegExp, spanRange } from "../util/spans.js";
 import { assertPrefixIndexed } from "./scopes.js";
 
-export { WALK_RELATIONS, ALL_ARTIFACT_LINK_RELATIONS, NON_SCHEMA_ARTIFACT_LINK_RELATIONS, isInterfaceDispatchEdge };
-/** @deprecated Use NON_SCHEMA_ARTIFACT_LINK_RELATIONS from ../util/graph-types.js */
-export const ARTIFACT_LINK_RELATIONS = NON_SCHEMA_ARTIFACT_LINK_RELATIONS;
+export { WALK_RELATIONS, isInterfaceDispatchEdge };
 const COUPLED_LINK_RELATIONS = new Set([...WALK_RELATIONS, ...NON_SCHEMA_ARTIFACT_LINK_RELATIONS]);
 export const ARTIFACT_NODE_KINDS = NON_CODE_FILE_NODE_KINDS;
 

@@ -15,7 +15,6 @@ import { loadGraphCached } from "../../src/context/graph-store.js";
 import { createWorkspaceWatcher } from "../../src/daemon/workspace-cache.js";
 import { runStructuralRefactor } from "../../src/edit/refactor.js";
 import { buildGraph } from "../../src/graph/build.js";
-import { getHealthCheckCacheKey } from "../../src/health/index.js";
 import { contextDirFor } from "../../src/util/paths.js";
 
 function makeTempDir(prefix) {
@@ -98,17 +97,6 @@ test("refactor change-signature: rewrites nested and recursive calls with param 
         assert.ok(after.includes("if (x <= 0) return b;"), `Expected renamed param in body:\n${after}`);
         assert.ok(after.includes("return add(b + 1, x - 1);"), `Expected recursive call both renamed and reordered:\n${after}`);
         assert.ok(after.includes("export const nested = add(3, add(2, 1));"), `Expected nested calls rewritten bottom-up:\n${after}`);
-    } finally {
-        rmSync(root, { recursive: true, force: true });
-    }
-});
-
-test("health: getHealthCheckCacheKey canonicalizes omitted vs explicit default contextDir", () => {
-    const root = makeTempDir("hc-key");
-    try {
-        const kOmitted = getHealthCheckCacheKey(root, { noGit: true, editGen: 3 });
-        const kExplicit = getHealthCheckCacheKey(root, { noGit: true, editGen: 3, contextDir: contextDirFor(root) });
-        assert.equal(kOmitted, kExplicit, "omitted contextDir must match explicit default contextDir");
     } finally {
         rmSync(root, { recursive: true, force: true });
     }

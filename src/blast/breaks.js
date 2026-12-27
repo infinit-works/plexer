@@ -87,7 +87,7 @@ export const describeBreak = ({ symbol, reason, callers, unchecked }) => (
 );
 
 /** What to add when more files use something than a check reads. */
-export const notChecked = (count) => (count ? ` (${count} more files not checked)` : "");
+const notChecked = (count) => (count ? ` (${count} more files not checked)` : "");
 
 export const uncheckedNote = (paths) => `The diff is too large to check all of it for broken callers. Not checked: ${paths.slice(0, 5).join(", ")}${paths.length > 5 ? ` and ${paths.length - 5} more` : ""}`;
 

@@ -28,7 +28,7 @@ import * as canonicalSpans from "../../src/util/spans.js";
 import { detectCompactionReset } from "../../src/hooks/session.js";
 import { CAS_PATH_SENTINEL, normalizeCasPayload, rebaseCasPayload } from "../../src/graph/ast-cas.js";
 import { createWorkingCapsuleStore } from "../../src/daemon/working-capsule.js";
-import { clearReadSnapshots, computeGuardedReadDelta, recordReadSnapshot } from "../../src/ask/read-delta.js";
+import { computeGuardedReadDelta, recordReadSnapshot } from "../../src/ask/read-delta.js";
 import { formatReadSpans, readSpans } from "../../src/ask/read-spans.js";
 import { contentHash } from "../../src/util/id.js";
 
@@ -1226,7 +1226,7 @@ describe("Pillar 3.1 — Bounded Private Global AST CAS", () => {
             let resMoved;
             let resFresh;
             await withEnv({ PLEXER_AST_CAS_DIR: casDir, PLEXER_NO_AST_CAS: undefined }, async () => {
-                const resA = await extractSourceFiles(filesA);
+                await extractSourceFiles(filesA);
 
                 resMoved = await extractSourceFiles(filesMoved);
                 assert.equal(resMoved.shared, 1, "moved path with identical bytes should hit CAS");
@@ -1498,7 +1498,7 @@ describe("Pillar 3.3 — Guarded Delta-Only Re-Reads", () => {
         });
     });
 
-    it("falls back to full span on --full, turn gap > 8, clearReadSnapshots (/compact), and large rewrite (>55%)", () => {
+    it("falls back to full span on --full, turn gap > 8, no snapshots, and large rewrite (>55%)", () => {
         withTempDir((tmp) => {
             const rel = "src/service.ts";
             const abs = join(tmp, rel);
@@ -1524,9 +1524,8 @@ describe("Pillar 3.3 — Guarded Delta-Only Re-Reads", () => {
             const staleRes = readSpans(tmp, `${rel}:L1-L120`, { readSnapshots: snaps, sessionTurn: 12 });
             assert.ok(!staleRes.blocks[0].isDelta, "turn gap 10 > 8 must reset to full span");
 
-            // 3. clearReadSnapshots (on /compact) resets to full span
-            clearReadSnapshots(snaps);
-            assert.equal(Object.keys(snaps).length, 0);
+            // 3. Without snapshots, as after /compact, it gives the full span
+            for (const key of Object.keys(snaps)) delete snaps[key];
             writeFileSync(abs, `${v2.join("\n")}\n`, "utf8");
             const afterCompact = readSpans(tmp, `${rel}:L1-L120`, { readSnapshots: snaps, sessionTurn: 13 });
             assert.ok(!afterCompact.blocks[0].isDelta, "cleared snapshots must return full span");

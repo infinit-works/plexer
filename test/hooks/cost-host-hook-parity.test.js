@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { buildGraph } from "../../src/index.js";
 import { agySessionPath, emptyAgySession, readAgySession, writeAgySession } from "../../src/hooks/session.js";
-import { fmtLine, hasInlinedLine, stampSeenMtime } from "../../src/util/spans.js";
+import { fmtLine, stampSeenMtime } from "../../src/util/spans.js";
 import { checkSwarmEditCollision } from "../../src/hooks/agy/swarm-sync.js";
 import { readSpans, formatReadSpans } from "../../src/ask/read-spans.js";
 import { installCodexHooks, installGeminiHooks } from "../../src/hosts/codex-hooks.js";
@@ -25,11 +25,8 @@ function makeTempDir(prefix = "plexer-cost-v3-") {
 }
 
 describe("Workstream 3: Cost Reduction, Host Hook Parity & Compact 123: Wire Format", () => {
-    it("exports fmtLine and boundary-safe hasInlinedLine", () => {
+    it("writes a line as number, colon and code", () => {
         assert.equal(fmtLine(42, "const x = 1;"), "42: const x = 1;");
-        assert.equal(hasInlinedLine("10: a\n110: b", 1), false, "10:/110: must never false-match line 1");
-        assert.equal(hasInlinedLine("10: a\n110: b", 10), true);
-        assert.equal(hasInlinedLine("L7: legacy", 7), true);
     });
 
     it("supports read --callers, MCP include_callers, MCP trace_calls seenSpans, and compact MCP schemas", async () => {

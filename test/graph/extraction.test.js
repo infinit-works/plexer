@@ -8,10 +8,11 @@ import { syncBuiltinESMExports } from "node:module";
 import { buildGraph } from "../../src/graph/build.js";
 import { loadGraphCached } from "../../src/context/graph-store.js";
 import { closeSqliteStores, readGraphFromSqlite } from "../../src/storage/sqlite-store.js";
-import { FILE_NODE_KINDS, isMinifiedBundle, isSecretFile, NON_CODE_FILE_NODE_KINDS } from "../../src/util/fs.js";
+import { FILE_NODE_KINDS, isMinifiedBundle, NON_CODE_FILE_NODE_KINDS } from "../../src/util/fs.js";
 import { isNestedFixtureSubprojectPath, listRepoFiles, listSourceFiles } from "../../src/graph/source-files.js";
 import { detectActiveAdapters } from "../../src/graph/adapters.js";
 import { pointersFor } from "../helpers/rank.js";
+import { warmAllGrammars } from "../helpers/grammars.js";
 import { classifyZone } from "../../src/health/store.js";
 import { runGraphMetrics } from "../../src/health/graph-metrics.js";
 import { inspectSyntaxErrorsSync } from "../../src/graph/ast-guard.js";
@@ -28,7 +29,7 @@ import { extractSourceFiles } from "../../src/graph/extract-files.js";
 import { ARTIFACT_RELATION_PRECEDENCE, extractAndResolveArtifactLinks, inspectArtifactLinks, inspectManifestDependencies, inspectRepoScripts } from "../../src/graph/artifact-links.js";
 import { ensureFreshGraph } from "../../src/graph/refresh.js";
 import { contextDirFor } from "../../src/util/paths.js";
-import { resolveEdges } from "../../src/graph/resolve.js";
+import { resolveEdges } from "../helpers/links.js";
 
 describe("extraction: generic multi-language graph", () => {
 test("syntax checks release each WASM tree once, including trees with errors", async (t) => {
@@ -107,13 +108,6 @@ test("1. Unified ignore policy: skips VCS/build/caches/minified/secrets while al
             "docs/nested/guide.mdx": "# Nested MDX\nBody text.\n",
         });
 
-        assert.equal(isSecretFile(".env"), true);
-        assert.equal(isSecretFile(".env.local"), true);
-        assert.equal(isSecretFile(".env.prod.local"), true);
-        assert.equal(isSecretFile("certs/private.key"), true);
-        assert.equal(isSecretFile("certs/server.pem"), true);
-        assert.equal(isSecretFile("keys/id_rsa"), true);
-        assert.equal(isSecretFile(".env.example"), false);
         assert.equal(isMinifiedBundle("public/app.min.js"), true);
 
         const catalog = listRepoFiles(root);
@@ -632,14 +626,14 @@ test("6. Go (0-import same-package, go.work, go:embed dir), Rust (Cargo bins/lib
 
 test("languages without types: a call on a value is at most a guess", async () => {
     const files = { "lib/a.dart": "class Cart { void addItem(int i) {} }\nvoid run(Cart cart) { cart.addItem(1); }", "a.lua": "local util = {}\nfunction util.trim(s) end\nfunction run() util.trim(1) end" };
-    await warmGrammars(["dart", "lua"]);
+    await warmGrammars(["x.dart", "x.lua"]);
     const all = Object.entries(files).map(([path, source]) => extractGeneric(path, source));
     const links = resolveEdges(all.flatMap(({ nodes }) => nodes), all.flatMap(({ rawEdges }) => rawEdges)).map((edge) => `${edge.target} ${edge.confidence}`);
     assert.deepEqual(links.sort(), ["a.lua#trim extracted", "lib/a.dart#Cart.addItem inferred"]);
 });
 
 test("c++: the class of a function, declarations without a body, and headers named .h", async () => {
-    await warmGrammars(["c", "cpp"]);
+    await warmGrammars(["x.c", "x.cpp"]);
     const nodes = (path, source, language = "cpp") => extractGeneric(path, source, language).nodes.filter((node) => node.kind !== "file");
     const owners = (source) => nodes("src/a.cpp", source).filter((node) => node.name === "weight").map((node) => node.owner);
     assert.deepEqual(owners("int garage::core::Wheel::weight() const { return 1; }"), ["Wheel"]);
@@ -828,7 +822,7 @@ test("8. Ecosystem adapter isolation: Roblox and AI-harness rules activate ONLY 
 
 describe("extraction: language coverage matrix", () => {
 test("36-language extraction & cross-file resolution coverage", async (t) => {
-    await warmGrammars();
+    await warmAllGrammars();
 
     await t.test("Depth tier: TS/JSX/CJS, Python, Go, Java, Kotlin, Swift, PHP, R", () => {
         // 1. TS/JSX/CJS
@@ -1171,13 +1165,13 @@ describe("parse-timeout guard", () => {
 
 describe("Luau .d.luau ambient declaration normalization", () => {
     it("reads a function type with a type pack after other parameters", async () => {
-        await warmGrammars(["luau"]);
+        await warmGrammars(["x.luau"]);
         const { hasError } = syntaxTree("src/Signal.luau", "export type Signal<T...> = {\n    fire: (id: number, T...) -> (),\n    connect: (fn: (T...) -> ()) -> (),\n}");
         assert.equal(hasError, false);
     });
 
     it("normalizes declare extern type, declare class, and nested-paren declare function with exact line preservation", async () => {
-        await warmGrammars(["luau"]);
+        await warmGrammars(["x.luau"]);
         const src = [
             "type ContentId = string",
             "declare extern type EnumItem with",
@@ -1215,7 +1209,7 @@ describe("Luau .d.luau ambient declaration normalization", () => {
     });
 
     it("parses large multi-hundred-block .d.luau files linearly without timing out", async () => {
-        await warmGrammars(["luau"]);
+        await warmGrammars(["x.luau"]);
         const blocks = [];
         for (let i = 0; i < 400; i++) {
             blocks.push(

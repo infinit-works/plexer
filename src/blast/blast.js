@@ -1120,14 +1120,7 @@ export function blastRadiusIn(graph, contextDir, changed, basisOrOpts, depthArg,
         try {
             const sqlCo = queryCochangePartners(contextDir, changed.map((c) => c.path), { limit: 6, graph });
             if (sqlCo.length > 0) {
-                res.coChanges = sqlCo.map((c) => ({
-                    source: c.source ?? c.partnerOf,
-                    partner: c.partner ?? c.file,
-                    coCommits: Number(c.coCommits ?? c.sharedCommits) || 0,
-                    totalCommits: Number(c.totalCommits) || 0,
-                    couplingRatio: Number(c.couplingRatio ?? c.score) || 0,
-                    hasStaticEdge: Boolean(c.hasStaticEdge),
-                }));
+                res.coChanges = sqlCo.map(({ lastAt: _, ...change }) => change);
             }
         } catch { /* SQLite co-change lookup is best-effort */ }
     }

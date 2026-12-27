@@ -1330,7 +1330,6 @@ export function detectEnvVarDrift(repoRoot, fileContents, { fileFilter = null, t
 const DETECTOR_CAS_VERSION = "detectors-v1";
 const MAX_DETECTOR_LRU = 4000;
 const detectorLru = new Map();
-const detectorCacheStats = { memHits: 0, casHits: 0, misses: 0 };
 
 const putDetectorLru = (key, findings) => lruMapSet(detectorLru, key, findings, MAX_DETECTOR_LRU);
 
@@ -1347,18 +1346,6 @@ function materializeDetectorFindings(findings, normFile, touchedSet) {
         out.push({ ...f, file: normFile });
     }
     return out;
-}
-
-export function clearFileHealthDetectorCache() {
-    detectorLru.clear();
-    CODE_MASK_CACHE.clear();
-    detectorCacheStats.memHits = 0;
-    detectorCacheStats.casHits = 0;
-    detectorCacheStats.misses = 0;
-}
-
-export function getFileHealthDetectorCacheStats() {
-    return { ...detectorCacheStats, size: detectorLru.size };
 }
 
 /**
@@ -1393,7 +1380,6 @@ export function runFileHealthDetectorsCached(
         if (memHit !== undefined) {
             detectorLru.delete(lruKey);
             detectorLru.set(lruKey, memHit);
-            detectorCacheStats.memHits++;
             return materializeDetectorFindings(memHit, normFile, touchedSet);
         }
         const casHit = readHealthCasEntry({
@@ -1406,12 +1392,10 @@ export function runFileHealthDetectorsCached(
         });
         if (casHit && Array.isArray(casHit.findings)) {
             putDetectorLru(lruKey, casHit.findings);
-            detectorCacheStats.casHits++;
             return materializeDetectorFindings(casHit.findings, normFile, touchedSet);
         }
     }
 
-    detectorCacheStats.misses++;
     const fullFindings = resolvedZone === "test"
         ? detectTestTrapsInFile(normFile, content, { touchedLines: null, diffMode: isDiff, zone: resolvedZone })
         : detectUnsafeSinksInFile(normFile, content, { touchedLines: null, zone: resolvedZone });

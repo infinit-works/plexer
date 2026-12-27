@@ -23,6 +23,7 @@ export const instructionBody = (opts = {}) => [
     ...(!opts.hooks ? ['- If automatic checks fail to run, use the CLI or MCP, warn once and list unverified checks before finishing.'] : []),
 ].join('\n');
 
+/** What `rules/AGENTS.md` has to say. Tests compare the two. */
 export const antigravityPluginRules = () => [
     '---',
     'description: Plexer code-graph rules',

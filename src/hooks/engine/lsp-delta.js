@@ -134,13 +134,6 @@ export async function waitForWarmPendingLspAdvisory(agyState, repoRoot, rel, opt
     return null;
 }
 
-export async function collectPostEditLspAdvisoryAsync(ctx, waitOpts = {}) {
-    const immediate = collectPostEditLspAdvisory(ctx);
-    if (immediate) return immediate;
-    const { repoRoot, absRoot, rel, agyState, opts } = ctx;
-    return waitForWarmPendingLspAdvisory(agyState, absRoot || repoRoot, rel, { ...opts, ...waitOpts });
-}
-
 export function drainPendingLspDiagnostics(agyState, opts = {}) {
     if (!opts?.lspPool || !Array.isArray(agyState?.pendingLspFiles) || !agyState.pendingLspFiles.length) return [];
     const now = Date.now();

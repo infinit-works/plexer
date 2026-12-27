@@ -14,7 +14,6 @@ import { runHealthFix, runHealthScan } from "../../src/health/index.js";
 import { loadLatestHealthRun } from "../../src/health/store.js";
 import { Plexer } from "../../src/index.js";
 import { callTool } from "../../src/mcp/tools.js";
-import { createSpeculativeOracle } from "../../src/blast/oracle/speculative.js";
 import { applyMultiFilePatch } from "../../src/edit/patch.js";
 import { runStructuralRefactor } from "../../src/edit/refactor.js";
 import { isExecSpillPath, querySpillFile } from "../../src/exec/smart-digest.js";
@@ -404,45 +403,6 @@ describe("Worker 2 Review Fixes — Blast, Edit, Exec, LSP & Test-Runner", () =>
         assert.equal(readFileSync(join(repo, "src/existing.js"), "utf8"), existingContent);
     });
 
-    it("#4: createSpeculativeOracle forwards TypeError/ReferenceError to onError without unhandled rejection", async () => {
-        const unhandled = [];
-        const onUnhandled = (reason) => unhandled.push(reason);
-        process.on("unhandledRejection", onUnhandled);
-        try {
-            const seenErrors = [];
-            const oracle = createSpeculativeOracle({
-                debounceMs: 5,
-                computeFn: async (_root, editGen) => {
-                    if (editGen === 1) throw new TypeError("sync-or-async type boom");
-                    if (editGen === 2) throw new ReferenceError("ref boom");
-                    return { blastSummary: "ok" };
-                },
-                onError: (err, meta) => {
-                    seenErrors.push({ err, meta });
-                    if (meta?.editGen === 2) throw new Error("reporter itself failed");
-                },
-            });
-
-            oracle.scheduleWarm("/tmp/spec-err-repo", 1, "rev-1");
-            await sleep(50);
-            oracle.scheduleWarm("/tmp/spec-err-repo", 2, "rev-2");
-            await sleep(50);
-            oracle.scheduleWarm("/tmp/spec-err-repo", 3, "rev-3");
-            await sleep(50);
-
-            assert.equal(unhandled.length, 0, "speculative oracle must never trigger unhandledRejection");
-            assert.equal(seenErrors.length, 2);
-            assert.ok(seenErrors[0].err instanceof TypeError);
-            assert.equal(seenErrors[0].meta.editGen, 1);
-            assert.ok(seenErrors[1].err instanceof ReferenceError);
-            assert.equal(seenErrors[1].meta.editGen, 2);
-            assert.equal(oracle.getCached("/tmp/spec-err-repo", 3, "rev-3")?.blastSummary, "ok");
-            oracle.clear();
-        } finally {
-            process.off("unhandledRejection", onUnhandled);
-        }
-    });
-
     it("#12: impact-test kills orphaned grandchild process groups after leader exit and leaks zero process listeners", { skip: process.platform === "win32" }, async (t) => {
         const pidFile = join(tmpdir(), `plexer-w2-grandchild-${process.pid}-${Date.now()}.pid`);
         const repo = makeTempRepo({
@@ -700,16 +660,6 @@ describe("Worker 2 Review Fixes — Blast, Edit, Exec, LSP & Test-Runner", () =>
         assert.equal(loneLf, false, "caller.js must preserve CRLF without introducing bare LF");
     });
 
-    it("Q1 & Q4: verified-fixes references removed from exec/test-runner and contract-oracle barrel deleted", () => {
-        const execRunSrc = readFileSync(join(REPO_ROOT, "src/exec/run.js"), "utf8");
-        const impactTestSrc = readFileSync(join(REPO_ROOT, "src/test-runner/impact-test.js"), "utf8");
-        assert.equal(execRunSrc.includes("verified-fixes"), false);
-        assert.equal(impactTestSrc.includes("verified-fixes"), false);
-
-        assert.equal(existsSync(join(REPO_ROOT, "src/blast/contract-oracle.js")), false, "barrel src/blast/contract-oracle.js must be deleted");
-        assert.equal(typeof createSpeculativeOracle, "function");
-    });
-
     it("Q5: smart-digest enforces O_NOFOLLOW and POSIX same-UID ownership on plexer-exec-logs-* parent dir", { skip: process.platform === "win32" }, (t) => {
         const spillDir = mkdtempSync(join(tmpdir(), "plexer-exec-logs-q5-"));
         const symParent = join(tmpdir(), `plexer-exec-logs-q5-sym-${process.pid}-${Date.now()}`);
@@ -754,104 +704,6 @@ describe("blast: drift oracle", () => {
 function makeTempRepo(prefix = 'plexer-p2-oracle-') {
     return mkdtempSync(join(tmpdir(), prefix));
 }
-
-function sleep(ms) {
-    return new Promise((r) => setTimeout(r, ms));
-}
-
-describe('Pillar 2: Speculative RAM Pre-Warm Oracle', () => {
-    it('supports debounced warm, cache hits on matching editGen/graphRev, instant miss on invalidate/bump, monotonic discard, LRU eviction, and clean clear()', async () => {
-        let computeCalls = 0;
-        let slowResolve = null;
-
-        const oracle = createSpeculativeOracle({
-            maxRepos: 2,
-            debounceMs: 15,
-            computeFn: async (absRoot, editGen, graphRev) => {
-                computeCalls++;
-                if (absRoot.endsWith('repo-slow') && editGen === 1) {
-                    await new Promise((r) => { slowResolve = r; });
-                }
-                return {
-                    blastSummary: `blast:${editGen}`,
-                    coupledTests: [`test/${editGen}.test.js`],
-                    healthAlerts: [],
-                    tag: `${absRoot}:${editGen}:${graphRev}`,
-                };
-            },
-        });
-
-        try {
-            const r1 = join(tmpdir(), 'plexer-spec-repo-1');
-            const r2 = join(tmpdir(), 'plexer-spec-repo-2');
-            const r3 = join(tmpdir(), 'plexer-spec-repo-3');
-            const rSlow = join(tmpdir(), 'plexer-spec-repo-slow');
-
-            // Debounce coalesces rapid calls for the same repo
-            oracle.scheduleWarm(r1, 1, 'rev-a');
-            oracle.scheduleWarm(r1, 2, 'rev-a');
-            await sleep(50);
-
-            assert.equal(computeCalls, 1, 'rapid scheduleWarm calls should debounce to 1 compute');
-            // Miss on stale editGen=1, miss on wrong graphRev
-            assert.equal(oracle.getCached(r1, 1, 'rev-a'), null);
-            assert.equal(oracle.getCached(r1, 2, 'rev-b'), null);
-            // Hit on matching editGen=2 and graphRev='rev-a'
-            const hit = oracle.getCached(r1, 2, 'rev-a');
-            assert.ok(hit);
-            assert.equal(hit.editGen, 2);
-            assert.equal(hit.graphRev, 'rev-a');
-            assert.equal(hit.blastSummary, 'blast:2');
-            assert.deepEqual(hit.coupledTests, ['test/2.test.js']);
-            assert.equal(typeof hit.computedAt, 'number');
-
-            // Invalidate forces instant miss
-            oracle.invalidate(r1);
-            assert.equal(oracle.getCached(r1, 2, 'rev-a'), null);
-
-            // Monotonic guard: editGen advances while slow compute for gen=1 is mid-flight
-            oracle.scheduleWarm(rSlow, 1, 'rev-1');
-            await sleep(40);
-            assert.equal(typeof slowResolve, 'function', 'slow compute for editGen=1 should be in-flight');
-
-            // Advance editGen to 2 BEFORE gen=1 finishes
-            oracle.scheduleWarm(rSlow, 2, 'rev-2');
-            await sleep(50);
-
-            // Now resolve stale gen=1 -> must be discarded without overwriting gen=2!
-            slowResolve();
-            await sleep(20);
-            assert.equal(oracle.getCached(rSlow, 1, 'rev-1'), null, 'stale gen=1 must be discarded');
-            const fresh = oracle.getCached(rSlow, 2, 'rev-2');
-            assert.ok(fresh, 'gen=2 entry must remain cached');
-            assert.equal(fresh.blastSummary, 'blast:2');
-            assert.ok(oracle.getStats().staleDiscards >= 1, 'staleDiscards counter must increment');
-
-            // LRU eviction beyond maxRepos=2: rSlow is in cache; add r2 and r3 -> rSlow or r2 evicted
-            oracle.scheduleWarm(r2, 1, 'rev-1');
-            await sleep(40);
-            // Touch rSlow so rSlow becomes MRU and r2 becomes LRU
-            assert.ok(oracle.getCached(rSlow, 2, 'rev-2'));
-            oracle.scheduleWarm(r3, 1, 'rev-1');
-            await sleep(40);
-
-            assert.equal(oracle.getStats().cachedRepos, 2, 'cache must respect maxRepos LRU cap');
-            assert.equal(oracle.getCached(r2, 1, 'rev-1'), null, 'LRU repo r2 must be evicted');
-            assert.ok(oracle.getCached(rSlow, 2, 'rev-2'), 'MRU repo rSlow must stay cached');
-            assert.ok(oracle.getCached(r3, 1, 'rev-1'), 'newest repo r3 must stay cached');
-
-            // Schedule a pending warm and call clear() before debounce fires -> timer cleanly cancelled
-            const callsBeforeClear = computeCalls;
-            oracle.scheduleWarm(r1, 5, 'rev-x');
-            oracle.clear();
-            await sleep(40);
-            assert.equal(computeCalls, callsBeforeClear, 'clear() must cancel pending timers');
-            assert.equal(oracle.getStats().cachedRepos, 0);
-        } finally {
-            oracle.clear();
-        }
-    });
-});
 
 describe('Pillar 2: PostToolUse buildPostEditGuardAdvisory integration', () => {
     it('surfaces ⚠ contract break on removed export & arity break, and emits no contract break on safe edits', async () => {

@@ -389,8 +389,6 @@ export async function runHealthCli(args = [], ctx = {}) {
                 contextDir, base, in: inList.length > 0 ? inList : undefined,
                 only: opts.only, failOn: opts.failOn, noRefresh: opts.noRefresh,
                 newOnly: opts.newOnly, ratchet: opts.ratchet, stateless: opts.stateless || opts.save === false,
-                speculativeOracle: ctx.speculativeOracle ?? null,
-                editGen: ctx.editGen,
             }), opts, stdout, stderr);
         }
         if (opts.verb === "trend") {

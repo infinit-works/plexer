@@ -24,7 +24,6 @@ import {
     rewriteChainedPlexerCommand,
     rewriteSingleNpxPlexerCommand,
     runPostEditAstGuard,
-    setAstSlopCheckerForTest,
 } from '../../src/hooks/index.js';
 
 const REPO_ROOT = resolve(import.meta.dirname, '..', '..');
@@ -326,7 +325,7 @@ describe('Wave 3: Consolidated Hooks, Lean Turn-0, Zero-Friction PreToolUse, Fai
 
             // Introduce empty catch on touched line via Contract B mock + verify <30ms latency
             const bigNewSlop = `${padding}\nexport function preExistingSlop() {\n  try { work(); } catch (e) {}\n}\nexport function okFn() {\n  try { work(); } catch (e) {}\n}\n`;
-            setAstSlopCheckerForTest((_fp, txt, opts) => {
+            const checkFileAstSlop = (_fp, txt, opts) => {
                 const lines = txt.split('\n');
                 const out = [];
                 for (const ln of opts.touchedLines ?? []) {
@@ -335,10 +334,11 @@ describe('Wave 3: Consolidated Hooks, Lean Turn-0, Zero-Friction PreToolUse, Fai
                     }
                 }
                 return out;
-            });
-            try {
+            };
+            {
                 const t1 = performance.now();
                 const slopFindings = runPostEditAstGuard(bigFile, bigNewSlop, {
+                    checkFileAstSlop,
                     beforeText: bigBefore,
                     touchedLines: [2205],
                     repoRoot: tmp,
@@ -346,8 +346,6 @@ describe('Wave 3: Consolidated Hooks, Lean Turn-0, Zero-Friction PreToolUse, Fai
                 const slopMs = performance.now() - t1;
                 assert.ok(slopFindings.some((f) => f.rule === 'empty_catch' && f.line === 2205), 'Contract B must report newly introduced slop on touched line');
                 assert.ok(slopMs < 150, `expected fast AST guard (<30ms solo / <150ms under parallel load), got ${slopMs.toFixed(2)}ms`);
-            } finally {
-                setAstSlopCheckerForTest(null);
             }
 
             // 5h. AGY PostToolUse stages unified advisory into pendingAdvisory

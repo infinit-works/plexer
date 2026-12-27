@@ -25,7 +25,6 @@ export function lineAnchorHash(text) {
     return ((h ^ (h >>> 16)) & 0xff).toString(16).padStart(2, "0");
 }
 export const fmtHashedLine = (n, text) => `${n}#${lineAnchorHash(text)}: ${text}`;
-export const hasInlinedLine = (code, ln) => new RegExp(`(?:^|\\n)L?${escapeRegExp(String(ln))}(?:#[0-9a-f]{2})?:`).test(String(code ?? ""));
 export const normalizeRelFile = (p) => (p && typeof p === "string" ? p.replace(/\\/g, "/").replace(/^\.\//, "") : "");
 export const escapeRegExp = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 export const wordRe = (name) => new RegExp(`\\b${escapeRegExp(name)}\\b`);
@@ -275,7 +274,7 @@ export function isSpanCovered(seenSpans, relFile, startLine, endLine, threshold 
     return covered / (e - s + 1) >= threshold;
 }
 
-export { agySessionPath as sessionStatePath, readAgySession as readSessionState, writeAgySession as writeSessionState } from "./session.js";
+export { readAgySession as readSessionState } from "./session.js";
 
 export function computeBoundedLinesEndLine(lines, startLine = 1, maxRequestedEnd = Infinity, arrayStartsAtStartLine = false) {
     if (!Array.isArray(lines) || lines.length === 0) return Math.max(1, startLine);

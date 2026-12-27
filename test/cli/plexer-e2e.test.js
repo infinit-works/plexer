@@ -1,4 +1,5 @@
 import '../helpers/surface-helpers.js';
+import { warmAllGrammars } from "../helpers/grammars.js";
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync, existsSync, readFileSync } from "node:fs";
@@ -37,7 +38,7 @@ import { needlesForName, parseSpan, plural, spanRange, spanStart } from "../../s
 
 describe("WASM Tree-Sitter Extraction (Depth + Breadth + Luau)", () => {
     it("extracts TypeScript, Python, Go, Rust, C, and Luau symbols via WASM without native addons", async () => {
-        await warmGrammars();
+        await warmAllGrammars();
 
         const ts = extractFile("src/app.ts", "export function greet(name: string): string { return name; }\n");
         assert.ok(ts);
@@ -68,7 +69,7 @@ describe("WASM Tree-Sitter Extraction (Depth + Breadth + Luau)", () => {
     });
 
     it("normalizes 2024-2026 Luau syntax while preserving exact line count", async () => {
-        await warmGrammars(["luau"]);
+        await warmGrammars(["x.luau"]);
         const src = [
             "--!strict",
             "const MAX_ITEMS = 100",
@@ -500,7 +501,7 @@ describe("Luau / Roblox Graph Indexing, Querying, Viz & MCP", () => {
 
 describe("Tokenization, Stemming, Doc Summaries, Crux Synthesis & Symbol Resolution", () => {
     it("splits acronyms and stems morphological variants deterministically", async () => {
-        const { tokenize, stemToken } = await import("../../src/ask/tokenize.js");
+        const { tokenize, stemToken } = await import("../../src/util/tokenize.js");
         const toks = tokenize("HTMLParser parseJSONURL camelCase");
         assert.deepEqual(toks, ["html", "parser", "parse", "jsonurl", "camel", "case"]);
         assert.equal(stemToken("validating"), stemToken("validate"));
@@ -509,7 +510,7 @@ describe("Tokenization, Stemming, Doc Summaries, Crux Synthesis & Symbol Resolut
     });
 
     it("extracts leading doc comments into node.summary across TS, Python, Rust, and Luau", async () => {
-        await warmGrammars();
+        await warmAllGrammars();
 
         const ts = extractFile(
             "src/doc.ts",
@@ -759,7 +760,6 @@ describe("Regressions: Cards, Build Config, Diff Parsing, Extensions, Programmat
 
     it("detects same-size/same-mtime edits in checkGraph, invalidates on .luaurc changes, and handles Luau table alias exports accurately", async () => {
         const { utimesSync, lstatSync } = await import("node:fs");
-        const { extractLuau } = await import("../../src/graph/luau/extract-calls.js");
         const tmp = mkdtempSync(join(tmpdir(), "plexer-cache-luau-test-"));
         try {
             execFileSync("git", ["init", "-q"], { cwd: tmp });
@@ -1025,7 +1025,6 @@ describe("Regressions: Cards, Build Config, Diff Parsing, Extensions, Programmat
 
     it("lists the matching paths for an ambiguous file name, and the signatures of a whole directory", async () => {
         const { formatSkeleton } = await import("../../src/ask/skeleton.js");
-        const cliPath = fileURLToPath(new URL("../../bin/plexer.js", import.meta.url));
         const tmp = mkdtempSync(join(tmpdir(), "plexer-skel-multi-"));
         try {
             execFileSync("git", ["init", "-q"], { cwd: tmp });
@@ -1636,7 +1635,7 @@ describe("Regressions: Cards, Build Config, Diff Parsing, Extensions, Programmat
     });
 
     it("covers stemToken protected roots, Turn-0 gating/dedup, near-match hints, multi-lang exports/shadowing/typeOnly, and SDK parity", async () => {
-        const { stemToken } = await import("../../src/ask/tokenize.js");
+        const { stemToken } = await import("../../src/util/tokenize.js");
         const { readSpans } = await import("../../src/ask/read-spans.js");
         const { formatRepoMap } = await import("../../src/graph/map.js");
         const { runHealthScan } = await import("../../src/index.js");

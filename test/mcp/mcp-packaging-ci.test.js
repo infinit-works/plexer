@@ -9,7 +9,7 @@ import { describe, it } from "node:test";
 import * as plexerIndex from "../../src/index.js";
 import { buildGraph } from "../../src/graph/build.js";
 import { callTool, capMcpText, CODE_MODE_TOOLS, TOOLS } from "../../src/mcp/tools.js";
-import { capHealthText, HEALTH_MCP_ACTIONS, HEALTH_MCP_FORMATS } from "../../src/mcp/health-tool.js";
+import { HEALTH_MCP_ACTIONS, HEALTH_MCP_FORMATS } from "../../src/mcp/health-tool.js";
 
 const REPO_ROOT = resolve(import.meta.dirname, "..", "..");
 
@@ -182,7 +182,7 @@ describe("MCP tools, TypeScript declarations, packaging and CI", () => {
         }
     });
 
-    it("capMcpText and capHealthText pass { footer } to truncateFenceSafeBytes and preserve truncation footers", () => {
+    it("capMcpText keeps truncation footers", () => {
         const huge = Array.from({ length: 600 }, (_, i) => `line ${i}: ${"x".repeat(40)}`).join("\n");
         const cappedDefault = capMcpText(huge);
         assert.ok(Buffer.byteLength(cappedDefault, "utf8") <= 8800);
@@ -191,10 +191,6 @@ describe("MCP tools, TypeScript declarations, packaging and CI", () => {
         const cappedBatch = capMcpText(huge, 14000);
         assert.ok(Buffer.byteLength(cappedBatch, "utf8") <= 14000);
         assert.match(cappedBatch, /truncated to MCP 14 KB cap/);
-
-        const cappedHealth = capHealthText(huge);
-        assert.ok(Buffer.byteLength(cappedHealth, "utf8") <= 16000);
-        assert.match(cappedHealth, /truncated to MCP 16 KB cap/);
     });
 
     it(".github/workflows/release.yml gates jobs.publish on inputs.dry_run != true and enables provenance", () => {

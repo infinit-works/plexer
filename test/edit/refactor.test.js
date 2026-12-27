@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { join, } from "node:path";
 import test, { describe, it } from "node:test";
 import { execFileSync } from "node:child_process";
 import { pathToFileURL } from "node:url";
@@ -20,7 +20,8 @@ import { computeSymbolPostEditImpact } from "../../src/blast/blast.js";
 import { decodeBatchPayload } from "../../src/cli/batch.js";
 import { runCli } from "../../src/cli/cli-main.js";
 import { loadGraphCached } from "../../src/context/graph-store.js";
-import { ARTIFACT_LINK_RELATIONS, collectCoupledEdges, computeInDegree, WALK_RELATIONS } from "../../src/context/symbol-query.js";
+import { collectCoupledEdges, computeInDegree, WALK_RELATIONS } from "../../src/context/symbol-query.js";
+import { NON_SCHEMA_ARTIFACT_LINK_RELATIONS } from "../../src/util/graph-types.js";
 import { formatGrepResult } from "../../src/search/grep-cli.js";
 import { runPruneDead } from "../../src/edit/refactor/prune-dead.js";
 import { runSplitFile } from "../../src/edit/refactor/split-file.js";
@@ -743,10 +744,10 @@ describe("Wave 6 Track #6: Git Co-Change Index (src/storage/git-history.js)", ()
             // Co-change partners for src/schema.js returns src/migration.js and ignores all bulk files
             const partners = queryCochangePartners(ctxDir, ["src/schema.js"]);
             assert.equal(partners.length, 1);
-            assert.equal(partners[0].file, "src/migration.js");
-            assert.equal(partners[0].partnerOf, "src/schema.js");
-            assert.equal(partners[0].sharedCommits, 3);
-            assert.equal(partners[0].score, 1);
+            assert.equal(partners[0].partner, "src/migration.js");
+            assert.equal(partners[0].source, "src/schema.js");
+            assert.equal(partners[0].coCommits, 3);
+            assert.equal(partners[0].couplingRatio, 1);
 
             // Advancing HEAD triggers a fresh resync (cached: false)
             writeFileSync(join(repo, "src", "transport.js"), "export const DELAY = 15000;\n");
@@ -778,7 +779,6 @@ describe("Wave 6 Track #6: Git Co-Change Index (src/storage/git-history.js)", ()
 });
 
 describe("refactor: rename via MCP", () => {
-const ROOT = resolve(import.meta.dirname, '..', '..');
 
 test('member rename does not corrupt unrelated chained receivers like this.rl.close()', async (t) => {
     const repo = mkdtempSync(join(tmpdir(), 'plexer-member-rename-'));
@@ -862,15 +862,6 @@ test('applyPlexerPatch and applyMultiFilePatch resolve live symbol spans even wh
 });
 
 describe("refactor: CLI edit commands", () => {
-function withTmpRepo(prefix, fn) {
-    const dir = mkdtempSync(join(tmpdir(), prefix));
-    try {
-        return fn(dir);
-    } finally {
-        rmSync(dir, { recursive: true, force: true });
-    }
-}
-
 async function withTmpRepoAsync(prefix, fn) {
     const dir = mkdtempSync(join(tmpdir(), prefix));
     try {
@@ -1057,7 +1048,7 @@ describe("Wave 2: Zero-dep CLI, read-spans, symbol-query, rename/move, and symbo
 
     it("Task 1d & 3: callers excludes interface_dispatch unless --all, supports --limit & variadic --in, and symbol-query wires dynamic_load & mount_link", async () => {
         assert.equal(WALK_RELATIONS.has("dynamic_load"), true);
-        assert.equal(ARTIFACT_LINK_RELATIONS.has("mount_link"), true);
+        assert.equal(NON_SCHEMA_ARTIFACT_LINK_RELATIONS.has("mount_link"), true);
 
         const synthGraph = {
             nodes: [

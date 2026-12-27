@@ -4,7 +4,7 @@
 import { isAbsolute, resolve } from "node:path";
 import { resolveFastQueryMode } from "../context/graph-store.js";
 import { contextDirFor } from "../context/node-file.js";
-import { ARTIFACT_LINK_RELATIONS } from "../context/symbol-query.js";
+import { ARTIFACT_LINK_RELATIONS } from "../util/graph-types.js";
 import {
     queryFileNodesSqlite,
     queryIncomingEdgesSqlite,
@@ -40,7 +40,7 @@ const getPathNodes = (qctx, f) => {
     const g = qctx.graph;
     return g ? (g._nodesByPath?.get(f) ?? (g.nodes ?? []).filter((n) => n.path === f)) : [];
 };
-const isArtEdge = (e) => Boolean(e && (ARTIFACT_LINK_RELATIONS.has(e.relation) || e.relation === "schema_link"));
+const isArtEdge = (e) => Boolean(e && ARTIFACT_LINK_RELATIONS.has(e.relation));
 
 function parseReadSpanSpec(spec, rootPrefix = "") {
     const parsed = parseSpanSpec(spec);

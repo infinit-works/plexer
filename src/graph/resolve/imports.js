@@ -194,7 +194,7 @@ function resolveSelfPackageExport(spec, byId, packageConfigs) {
     return null;
 }
 
-export function resolveJsOrPyImport(spec, file, byId, opts = {}) {
+function resolveJsOrPyImport(spec, file, byId, opts = {}) {
     const posixFile = file;
     if (PY_EXT.test(posixFile)) return resolvePythonImportSpec(spec, posixFile, byId, opts);
     const [clean] = spec.split(spec.startsWith("#") ? "?" : /[?#]/);

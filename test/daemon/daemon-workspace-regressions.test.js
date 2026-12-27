@@ -116,13 +116,7 @@ async function createWorkspaceFixture(wsRoot, wsMetaDir) {
     return { repoA, repoB };
 }
 
-test("Finding #4 + Q4: plexerd imports createSpeculativeOracle from blast/oracle/speculative.js and wires onError", { skip: process.platform === 'win32' && 'POSIX only' }, async () => {
-    const src = readFileSync(join(REPO_ROOT, "src", "daemon", "plexerd.js"), "utf8");
-    assert.match(src, /from ['"]\.\.\/blast\/oracle\/speculative\.js['"]/);
-    assert.doesNotMatch(src, /from ['"]\.\.\/blast\/contract-oracle\.js['"]/);
-    assert.match(src, /createSpeculativeOracle\(\{\s*onError:\s*\(err\)\s*=>\s*debugDaemonError\(['"]speculative['"],\s*err\)/);
-
-
+test("a daemon starts on its socket", { skip: process.platform === 'win32' && 'POSIX only' }, async () => {
     const tmp = makeTempDir("daemon-boot");
     const sockPath = join(tmp, "plexerd.sock");
     let daemon = null;

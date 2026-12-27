@@ -630,7 +630,7 @@ function gatherExtraction({ sqliteStore, extraction, clean }) {
     return { codeNodes: nodes.sort((a, b) => compareUtf16(a.id, b.id)), rawEdges: linking, mentions: new Map(mentioning.map(({ file, mentions }) => [file, mentions])), entries, fpEntries };
 }
 
-function persistToSqlite(ctx, graph, codeNodes, entries, finalConfigHash) {
+function persistToSqlite(ctx, graph, { codeNodes, entries, configHash, resolveOptions, outsideNames }) {
     const { sqliteStore, isIncremental, statUpdates, dbMeta, dirtyPaths, deletedPaths, artifactBundle } = ctx;
     const { edges } = graph;
     let nextGraphVersion = dbMeta.graphVersion;
@@ -649,10 +649,10 @@ function persistToSqlite(ctx, graph, codeNodes, entries, finalConfigHash) {
             words: ctx.extraction.words,
         });
         setSqliteMetaMany(sqliteStore, {
-            config_hash: finalConfigHash, artifacts_hash: artifactBundle.artifactsDigest, wiring_dirty: "1", graph_hash: "",
-            luau_key: ctx.luauKey, outside_names: JSON.stringify(ctx.outsideNames), git_head: ctx.gitHead ?? "",
+            config_hash: configHash, artifacts_hash: artifactBundle.artifactsDigest, wiring_dirty: "1", graph_hash: "",
+            luau_key: ctx.luauKey, outside_names: JSON.stringify(outsideNames), git_head: ctx.gitHead ?? "",
         });
-        writeResolveOptions(sqliteStore, ctx.resolveOptions);
+        writeResolveOptions(sqliteStore, resolveOptions);
     });
     return nextGraphVersion;
 }
@@ -724,13 +724,12 @@ function runResolutionBuild(ctx) {
     const finalConfigHash = sameScopes ? ctx.configHash : resolverConfigHash(root, walked, finalScopes, goModules, { bundle: finalBundle, outDir });
     if (finalBundle?.configContents instanceof Map) finalBundle.configContents = new Map();
 
-    ctx.resolveOptions = {
+    const resolveOptions = {
         goModules, root, scopes: finalScopes, discoveredScopes, tsConfigs, packageConfigs, configFiles: finalBundle.configFiles,
         dependencyPrefixes: manifestMounts?.dependencyPrefixes, ...ecoManifests,
     };
-    const { edges: codeEdges, outsideNames } = linkCode(codeNodes, rawEdges, { ...ctx.resolveOptions, repoFileSet: artifactBundle?.repoFileSet, adapters: artifactBundle?.adapters });
+    const { edges: codeEdges, outsideNames } = linkCode(codeNodes, rawEdges, { ...resolveOptions, repoFileSet: artifactBundle?.repoFileSet, adapters: artifactBundle?.adapters });
     codeEdges.sort(edgeOrder);
-    ctx.outsideNames = outsideNames;
     lap("link code");
 
     const art = linkArtifacts(ctx, codeNodes, codeEdges, mentions);
@@ -739,7 +738,7 @@ function runResolutionBuild(ctx) {
     const edges = art.edges.length > 0 ? dedupeAndSortEdges(codeEdges, art.edges) : codeEdges;
     const nodeCount = nodes.length, edgeCount = edges.length;
     const graph = { meta: buildGraphMeta(nodeCount, edgeCount, ctx, finalScopes, finalConfigHash, buildManifestMountsMeta(manifestMounts)), nodes, edges };
-    const nextGraphVersion = persistToSqlite(ctx, graph, codeNodes, entries, finalConfigHash);
+    const nextGraphVersion = persistToSqlite(ctx, graph, { codeNodes, entries, configHash: finalConfigHash, resolveOptions, outsideNames });
     lap("write index");
     finalizeBuildPostCommit(ctx, {
         graph, checkpoint: !ctx.graphOnly, cleanLegacy: !ctx.isIncremental, shrinkDb: true,

@@ -16,7 +16,6 @@ const optNum = (v) => (typeof v === "number" && Number.isFinite(v) ? v : undefin
 
 export const capMcpBytes = (text, maxBytes = MCP_HEALTH_MAX_BYTES) =>
     truncateFenceSafeBytes(text, maxBytes, { footer: `… (truncated to MCP ${Number((maxBytes / 1000).toFixed(1))} KB cap)\n` });
-export { capMcpBytes as capHealthText };
 
 export function validateReadOnlyBatchHealthOp(item) {
     const merged = { ...(item?.options && typeof item.options === "object" ? item.options : {}), ...(item ?? {}) };

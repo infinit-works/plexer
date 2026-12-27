@@ -50,73 +50,6 @@ const CATEGORY_ALIASES = Object.freeze({
 });
 const ARTIFACT_RELS = new Set(["doc_link", "manifest_link", "workflow_link", "asset_link", "code_io_link", "web_link", "schema_link", "dynamic_load"]);
 const memAstEntryCache = new Map();
-const MAX_PREWARMED_HEALTH_CHECKS = 32;
-const prewarmedHealthChecks = new Map();
-
-function normalizeCacheKeyList(raw, transform) {
-    if (!raw) return [];
-    const arr = Array.isArray(raw) ? raw : String(raw).split(",");
-    return [...new Set(arr.map(transform).flat().filter(Boolean))].sort();
-}
-
-export function getHealthCheckCacheKey(absRoot, opts = {}) {
-    const root = resolve(String(absRoot || "."));
-    const editGen = opts.editGen !== undefined && opts.editGen !== null ? String(opts.editGen) : "";
-    const gitHead = opts.gitHead !== undefined
-        ? String(opts.gitHead ?? "")
-        : (opts.noGit ? "" : (readCheckoutHeadSha(root) ?? ""));
-    const base = opts.base != null ? String(opts.base) : "";
-    const inNorm = normalizeCacheKeyList(opts.in, (p) => normalizePathPrefix(p));
-    const onlyNorm = normalizeCacheKeyList(opts.only, (e) => {
-        const k = String(e || "").trim().toLowerCase();
-        return CATEGORY_ALIASES[k] ?? k;
-    });
-    const failOn = opts.failOn != null ? String(opts.failOn) : "";
-    const ratchet = Boolean(opts.ratchet);
-    const newOnly = Boolean(opts.newOnly);
-    const contextDir = resolve(contextDirFor(root, opts.contextDir));
-    return JSON.stringify([root, editGen, gitHead, base, inNorm, onlyNorm, failOn, ratchet, newOnly, contextDir]);
-}
-
-const putPrewarmedHealthCheck = (cacheKey, result) => lruMapSet(prewarmedHealthChecks, cacheKey, result, MAX_PREWARMED_HEALTH_CHECKS);
-
-export function clearPrewarmedHealthChecks() {
-    prewarmedHealthChecks.clear();
-}
-
-export function getPrewarmedHealthCheck(absRoot, opts = {}) {
-    if (opts?.noCache) return null;
-    const root = resolve(String(absRoot || "."));
-    const cacheKey = getHealthCheckCacheKey(root, opts);
-    if (typeof opts?.getPrewarmedHealthCheck === "function") {
-        const hooked = opts.getPrewarmedHealthCheck(root, { ...opts, cacheKey });
-        if (hooked && typeof hooked === "object" && hooked.mode === "check") {
-            if (!hooked.cacheKey || hooked.cacheKey === cacheKey) return hooked;
-        }
-    }
-    if (opts?.speculativeOracle && typeof opts.speculativeOracle.getCached === "function") {
-        const entry = opts.speculativeOracle.getCached(root, opts.editGen, opts.graphRev ?? null);
-        if (entry && typeof entry === "object") {
-            if (entry.healthCheckByKey instanceof Map) {
-                const matched = entry.healthCheckByKey.get(cacheKey);
-                if (matched && matched.mode === "check") return matched;
-            }
-            if (entry.healthCheck && entry.healthCheck.mode === "check") {
-                const entryKey = entry.healthCheckKey ?? entry.healthCheck.cacheKey ?? null;
-                if (!entryKey || entryKey === cacheKey) return entry.healthCheck;
-            }
-        }
-    }
-    if (opts?.editGen !== undefined && opts?.editGen !== null) {
-        const mem = prewarmedHealthChecks.get(cacheKey);
-        if (mem) {
-            prewarmedHealthChecks.delete(cacheKey);
-            prewarmedHealthChecks.set(cacheKey, mem);
-            return mem;
-        }
-    }
-    return null;
-}
 
 export { runFileHealthDetectorsCached };
 
@@ -696,16 +629,6 @@ async function analyzeCheckFileSet(absRoot, items, { graph, robloxActive, noCach
     return byRel;
 }
 
-function tryGetPrewarmedCheck(absRoot, opts, t0) {
-    if (opts.noCache) return null;
-    const eligible = typeof opts.getPrewarmedHealthCheck === "function"
-        || Boolean(opts.speculativeOracle)
-        || (opts.editGen !== undefined && opts.editGen !== null);
-    if (!eligible) return null;
-    const prewarmed = getPrewarmedHealthCheck(absRoot, opts);
-    return prewarmed ? { ...prewarmed, cached: true, durationMs: Math.round(performance.now() - t0) } : null;
-}
-
 function filterCheckTouchedFiles(diffFiles, inFilter) {
     return diffFiles.filter((f) => {
         if (!f || f.status === "deleted") return false;
@@ -723,9 +646,6 @@ function buildEmptyCheckResult({ repoRoot, absRoot, contextDir, diff, opts, t0 }
         findings: [], introducedFindings: [], introducedCount: 0, preExistingCount: 0,
         ratchet: emptyRatchet, failCheck: evaluateFailThreshold([], opts.failOn),
     };
-    if (!opts.noCache && opts.editGen !== undefined && opts.editGen !== null) {
-        putPrewarmedHealthCheck(getHealthCheckCacheKey(absRoot, opts), emptyResult);
-    }
     return emptyResult;
 }
 
@@ -832,8 +752,6 @@ async function collectCheckPreImageFindings(absRoot, modifiedPaths, rawFindings,
 export async function runHealthCheck(repoRoot, opts = {}) {
     const t0 = performance.now();
     const absRoot = resolve(repoRoot), contextDir = contextDirFor(absRoot, opts.contextDir);
-    const prewarmed = tryGetPrewarmedCheck(absRoot, opts, t0);
-    if (prewarmed) return prewarmed;
 
     const catFilter = buildCategoryFilter(opts.only), inFilter = buildPathFilter(opts.in);
     const diff = changedFiles(absRoot, opts.base);
@@ -888,9 +806,6 @@ export async function runHealthCheck(repoRoot, opts = {}) {
         introducedFindings, introducedCount: introducedFindings.length, preExistingCount,
         ratchet, failCheck,
     };
-    if (!opts.noCache && opts.editGen !== undefined && opts.editGen !== null) {
-        putPrewarmedHealthCheck(getHealthCheckCacheKey(absRoot, opts), result);
-    }
     return result;
 }
 

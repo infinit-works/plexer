@@ -25,7 +25,6 @@ import {
     normalizeRelFile,
     parsePointerSpan,
 } from "../../src/util/spans.js";
-import { buildSidecarSummary } from "../../sidecars/viz/main.mjs";
 
 const PKG_ROOT = resolve(import.meta.dirname, "..", "..");
 const CLI_BIN = join(PKG_ROOT, "bin", "plexer.js");
@@ -498,12 +497,6 @@ describe("Antigravity-First Plugin, PreToolUse Overwrite, Session State & Daemon
             });
             const noDaemonFallback = JSON.parse(noDaemonRes.stdout);
             assert.match(noDaemonFallback.overwrite?.CommandLine || "", /(?:^plexer|^"\$@"|plexer\.js['"]?) _batch [A-Za-z0-9_-]+$/m);
-
-            const summary = buildSidecarSummary(repo, sid);
-            assert.equal(summary.indexed, true);
-            assert.ok(summary.stats.nodeCount > 0);
-            assert.ok(summary.hotspots.length > 0);
-            assert.ok(summary.session.seenFiles.includes("src/small.js"));
         } finally {
             await daemon.close();
             rmSync(sockDir, { recursive: true, force: true });

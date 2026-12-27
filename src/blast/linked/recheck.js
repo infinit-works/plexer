@@ -1,5 +1,5 @@
 /**
- * Checks linked settings, scripts and texts on disk against what an edit removed or newly requires (`src/blast/oracle/recheck.js`).
+ * Checks linked settings, scripts and texts on disk against what an edit removed or newly requires.
  */
 import { readdirSync, readFileSync } from 'node:fs';
 import { posix, resolve } from 'node:path';
@@ -12,7 +12,7 @@ import { findRemovedUses } from './removed-uses.js';
 import { findBalancedClose, splitTopLevel, stripCommentsPreserveLines } from '../../util/code-text.js';
 
 /** Bigger files are not read. */
-const MAX_ORACLE_FILE_BYTES = 2 * 1024 * 1024;
+const MAX_FILE_BYTES = 2 * 1024 * 1024;
 
 const CLI_FLAG_TOKEN_RE = /(?<![A-Za-z0-9_-])--([a-z][a-z0-9-]{2,32})(?![A-Za-z0-9_-])/g;
 /** A flag that yargs declares without dashes. */
@@ -52,7 +52,7 @@ export function extractRemovedCliFlags(beforeText, afterText) {
 function readOracleFile(rootDir, rel) {
     const absRoot = resolve(rootDir);
     const realRoot = tryRealpath(absRoot) ?? absRoot;
-    const safe = resolveSafeRepoFile(absRoot, realRoot, rel, { maxBytes: MAX_ORACLE_FILE_BYTES });
+    const safe = resolveSafeRepoFile(absRoot, realRoot, rel, { maxBytes: MAX_FILE_BYTES });
     if (!safe) return null;
     try { return readFileSync(safe.realFile, 'utf8'); } catch { return null; }
 }

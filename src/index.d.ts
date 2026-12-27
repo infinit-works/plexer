@@ -641,7 +641,6 @@ export interface HealthScanOptions {
     noCache?: boolean;
     ratchet?: boolean;
     newOnly?: boolean;
-    editGen?: number | string | null;
 }
 
 /** Options for a fast diff-scoped codebase health gate. */
@@ -656,7 +655,6 @@ export interface HealthCheckOptions {
     stateless?: boolean;
     ratchet?: boolean;
     newOnly?: boolean;
-    editGen?: number | string | null;
 }
 
 export interface HealthTreeOptions {

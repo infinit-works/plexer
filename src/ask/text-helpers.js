@@ -2,7 +2,7 @@
 import { basename } from "node:path";
 import { isFileLikeNode } from "../util/fs.js";
 import { pathUnderPrefix } from "../util/paths.js";
-import { stemToken, tokenize } from "./tokenize.js";
+import { stemToken, tokenize } from "../util/tokenize.js";
 
 const flatAlnum = (s) => String(s ?? "").toLowerCase().replace(/[^a-z0-9]/g, "");
 const tokStemSet = (text) => new Set(tokenize(text).flatMap((t) => [t, stemToken(t)]));

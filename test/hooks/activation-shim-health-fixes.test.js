@@ -9,10 +9,9 @@ import { join, resolve } from "node:path";
 
 import { buildGraph } from "../../src/graph/build.js";
 import { contextDirFor } from "../../src/util/paths.js";
-import { checkFileAstSlop } from "../../src/health/ast-slop.js";
 import { warmGrammars } from "../../src/graph/grammars.js";
 import { computeHealthCasKey } from "../../src/health/health-cas.js";
-import { runHealthCheck, runHealthScan } from "../../src/health/index.js";
+import { runHealthCheck, } from "../../src/health/index.js";
 import { runHealthCli } from "../../src/health/cli.js";
 import { evaluateRatchet } from "../../src/health/regression.js";
 import { saveHealthRun } from "../../src/health/store.js";
@@ -23,7 +22,7 @@ import { handleAgyPreInvocation } from "../../src/hooks/engine/agy-prompt.js";
 import { handleTurn0Hook } from "../../src/hooks/engine/prompt.js";
 import { evaluateAgyPreTool, evaluateSearchAndGatePreTool } from "../../src/hooks/engine/pre-tool.js";
 import { editedFilePaths, handleAgyPostTool, handleHostPostTool } from "../../src/hooks/engine/post-tool.js";
-import { collectPostEditLspAdvisoryAsync } from "../../src/hooks/engine/lsp-delta.js";
+import { collectPostEditLspAdvisory, waitForWarmPendingLspAdvisory } from "../../src/hooks/engine/lsp-delta.js";
 import { callTool } from "../../src/mcp/tools.js";
 import { WORKSPACE_BATCH_OP_TO_TOOL } from "../../src/mcp/workspace-tools.js";
 import { mcpInstructions } from "../../src/mcp/instructions.js";
@@ -511,10 +510,11 @@ describe("Phase 3 — Autonomous Activation, Hooks & LSP fixes", () => {
                 },
                 getCachedDiagnostics() { return snap; },
             };
-            const asyncLine = await collectPostEditLspAdvisoryAsync({
-                repoRoot: repo, absRoot: repo, rel: "src/a.js", afterText: "export function fa() { return 'bad'; }\n",
-                touchedLines: [1], agyState: {}, opts: { lspPool: delayedWarmPool, warmLspWaitMs: 200 },
+            const agyState = {}, opts = { lspPool: delayedWarmPool, warmLspWaitMs: 200 };
+            collectPostEditLspAdvisory({
+                repoRoot: repo, absRoot: repo, rel: "src/a.js", afterText: "export function fa() { return 'bad'; }\n", touchedLines: [1], agyState, opts,
             });
+            const asyncLine = await waitForWarmPendingLspAdvisory(agyState, repo, "src/a.js", opts);
             assert.match(asyncLine || "", /TS2322/, "bounded warm LSP await should capture diagnostics arriving within 200ms");
 
             // Immediate handleHostPostTool with warm LSP returns Promise carrying fresh diagnostics
@@ -632,7 +632,7 @@ describe("Phase 3 — MCP & Types fixes", () => {
 
     it("exempts Python __all__ and pure relative re-export facades from unused_import while flagging dead stdlib imports", async () => {
         const { checkFileAstSlop } = await import("../../src/health/ast-slop.js");
-        await warmGrammars(["python"]);
+        await warmGrammars(["x.py"]);
         const repo = makeTempDir("plexer-py-facade-");
         try {
             const facadeCode = [

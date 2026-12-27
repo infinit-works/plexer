@@ -325,9 +325,6 @@ function safeParseFilesJson(raw) {
 
 /**
  * Returns top temporal co-change partner files NOT already in `relFiles`.
- * Emits canonical `BlastCoChange` fields (`source`, `partner`, `coCommits`,
- * `totalCommits`, `couplingRatio`, `hasStaticEdge`, `lastAt`) plus legacy
- * aliases (`file`, `partnerOf`, `sharedCommits`, `score`).
  */
 export function queryCochangePartners(ctxDir, relFiles, { limit = 8, minScore = MIN_COCHANGE_SCORE, graph = null } = {}) {
     if (!ctxDir) return [];
@@ -360,10 +357,6 @@ export function queryCochangePartners(ctxDir, relFiles, { limit = 8, minScore = 
                 couplingRatio: ratio,
                 hasStaticEdge: false,
                 lastAt: Number(lastAt) || 0,
-                file: partner,
-                partnerOf: source,
-                sharedCommits: Number(coCommits),
-                score: ratio,
             });
         }
     };
@@ -373,14 +366,8 @@ export function queryCochangePartners(ctxDir, relFiles, { limit = 8, minScore = 
         for (let off = 0; off < inputs.length; off += chunkSize) {
             const slice = inputs.slice(off, off + chunkSize);
             const ph = slice.map(() => "?").join(",");
-            const withLastAt = withMissingTableFallback(() => {
-                const sql = `SELECT file_a, file_b, shared_commits, total_a, total_b, score, last_at FROM git_cochange_edges WHERE score >= ? AND (file_a IN (${ph}) OR file_b IN (${ph}))`;
-                return prepareStmt(store, sql).all(threshold, ...slice, ...slice);
-            }, null);
-            const rows = withLastAt ?? prepareStmt(
-                store,
-                `SELECT file_a, file_b, shared_commits, total_a, total_b, score, 0 AS last_at FROM git_cochange_edges WHERE score >= ? AND (file_a IN (${ph}) OR file_b IN (${ph}))`,
-            ).all(threshold, ...slice, ...slice);
+            const sql = `SELECT file_a, file_b, shared_commits, total_a, total_b, score, last_at FROM git_cochange_edges WHERE score >= ? AND (file_a IN (${ph}) OR file_b IN (${ph}))`;
+            const rows = prepareStmt(store, sql).all(threshold, ...slice, ...slice);
             for (const r of rows) {
                 if (inputSet.has(r.file_a) && !inputSet.has(r.file_b)) {
                     record(r.file_b, r.file_a, r.shared_commits, r.total_a, r.last_at);

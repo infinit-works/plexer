@@ -28,7 +28,7 @@ export const EXTRACTOR_FILES = [
         "read-cache", "source", "spans", "state", "tokenize",
     ].map((f) => `util/${f}.js`),
 ];
-/** Reached by the build's imports, but unable to change what it stores. */
+/** Reached by the build's imports, but unable to change what it stores. A test checks that every file the build imports is in one of the two lists. */
 export const NOT_EXTRACTOR_FILES = new Map([
     ["context/commands.js", "test and build commands, read when someone asks for the map"],
     ["util/lap.js", "times for developers"],

@@ -16,7 +16,7 @@ export function findNearestRepoAncestor(rawPath, { fallbackToStartDir = false } 
     const resolved = resolve(candidate);
     let startDir = dirname(resolved);
     try { if (statSync(resolved).isDirectory()) startDir = resolved; } catch { /* file or missing */ }
-    return findRepoRoot(startDir, { includeLegacyIndex: true })?.root
+    return findRepoRoot(startDir)?.root
         ?? (fallbackToStartDir && !isBoundaryDir(startDir) ? startDir : null);
 }
 

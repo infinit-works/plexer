@@ -6,7 +6,7 @@ import { join, relative, resolve } from "node:path";
 import { tmpdir } from "node:os";
 import { buildGraph, checkGraph, Plexer, resolveSymbol } from "../../src/index.js";
 import { invalidateGraphCaches, loadGraphCached, statOf } from "../../src/context/graph-store.js";
-import { closeSqliteStores, computeNormalizedShingles, DatabaseSync, decodeSitesBlob, encodeSitesBlob, flushWiringJsonIfDirty, getHealthFindings, getLatestHealthRun, GRAPH_RELATIONS, listFrictionEvents, openSqliteStore, prepareArrayStmt, prepareStmt, queryAstShingles, queryNodesByPathFromSqlite, readGraphFromSqlite, recordFrictionEvent, SQLITE_SCHEMA_VERSION, sqliteHasGraph, sqliteStorePath, writeGraphToSqlite } from "../../src/storage/sqlite-store.js";
+import { closeSqliteStores, computeNormalizedShingles, DatabaseSync, decodeSitesBlob, encodeSitesBlob, flushWiringJsonIfDirty, getHealthFindings, getLatestHealthRun, listFrictionEvents, openSqliteStore, prepareArrayStmt, prepareStmt, queryAstShingles, queryNodesByPathFromSqlite, readGraphFromSqlite, recordFrictionEvent, SQLITE_SCHEMA_VERSION, sqliteHasGraph, sqliteStorePath, writeGraphToSqlite } from "../../src/storage/sqlite-store.js";
 import { acquireLockIn, releaseLockIn, sessionPath, writeSession } from "../../src/util/state.js";
 import { analyzeGitHistoryUnified, queryCochangePartners, syncGitHistoryIndex } from "../../src/storage/git-history.js";
 import { extractFile } from "../../src/graph/extract.js";
@@ -21,9 +21,10 @@ import { seedGraph } from "../../src/graph/seed.js";
 import { federateCallers, federateExplore, federateGrep, writeWorkspace } from "../../src/workspace/workspace.js";
 import { edgeOrder } from "../../src/storage/wiring-io.js";
 import { createTempTracker, initGitCommit } from "../helpers/git-fixture.js";
+import { warmAllGrammars } from "../helpers/grammars.js";
 import { ensureFreshChildren, refreshNote } from "../../src/graph/refresh.js";
-import { resolveEdges } from "../../src/graph/resolve.js";
-import { isSecretFile, isWithinRoot, SKIP_DIRS, walkDir } from "../../src/util/fs.js";
+import { resolveEdges } from "../helpers/links.js";
+import { isWithinRoot, SKIP_DIRS, walkDir } from "../../src/util/fs.js";
 import { CACHE_DIR, contextDirFor, isSensitivePath as isSensitivePathFromPaths, SENSITIVE_DIR_SEGMENTS } from "../../src/util/paths.js";
 import { pointersFor } from "../helpers/rank.js";
 import { poolReadBlocksToBudget, readSpans } from "../../src/ask/read-spans.js";
@@ -33,7 +34,7 @@ import { grepGraph } from "../../src/search/grep.js";
 import { prepareWorktreeDeltaIndex } from "../../src/storage/worktree.js";
 import * as worktreeMod from "../../src/storage/worktree.js";
 import { analyzeGitHistory, untouchedCoChanges } from "../../src/util/git-history.js";
-import { hasInlinedLine, recordShownSource, isSensitivePath as isSensitivePathFromSpans } from "../../src/util/spans.js";
+import { recordShownSource, isSensitivePath as isSensitivePathFromSpans } from "../../src/util/spans.js";
 import { dirLabel, moduleIndex, parentDir, shortLabel } from "../../src/blast/modules.js";
 import { linkTestsForGraph } from "../../src/context/test-links.js";
 import { writeCards, writeIndex } from "../../src/graph/cards.js";
@@ -132,7 +133,6 @@ describe("storage, state, context caches, dirty cone, refresh, extractors and wo
                 { source: "src/a.ts#Caller", target: "src/b.ts#Callee", relation: "schema_link", confidence: "ambiguous" },
             ],
         };
-        assert.ok(GRAPH_RELATIONS.size >= 11 && GRAPH_RELATIONS.has("schema_link") && GRAPH_RELATIONS.has("decorates"));
         assert.deepEqual(decodeSitesBlob(encodeSitesBlob([6, 12, 17])), [6, 12, 17]);
         writeGraphToSqlite(v4Store, sampleGraph, { configHash: "testcfg" });
         const loadedV4 = readGraphFromSqlite(v4Dir, { store: v4Store })?.graph;
@@ -474,7 +474,7 @@ describe("storage, state, context caches, dirty cone, refresh, extractors and wo
     });
 
     it("fixes TS reexports/CJS/arrow-methods/signatures, C/C++ headers/preproc, Python/PHP isolation, Go generics, Luau rules, Elixir @ignore, and Nix dedup", async () => {
-        await warmGrammars();
+        await warmAllGrammars();
 
         // 1. TS export { x } from "./y" must NOT emit star: true; CJS module.exports = fn/ident; class arrow field
         const tsExt = extractFile("src/mod.ts", [
@@ -810,7 +810,7 @@ test("links between code and other files after edits", async () => {
 });
 
 test("Kotlin extension return types and Go NewX() cross-file interface factory upgrade", async () => {
-    await warmGrammars(["kotlin", "go"]);
+    await warmGrammars(["x.kt", "x.go"]);
 
     // Kotlin extension function receiver must NOT be treated as return type
     const ktSrc = [
@@ -1112,7 +1112,7 @@ test("incremental new symbol-less file and dynamic_load prefix invalidation", as
 });
 
 test("Python relative importlib, CJS non-export require, Java visibility, and isWithinRoot symlink escape", async () => {
-    await warmGrammars(["python", "typescript", "java"]);
+    await warmGrammars(["x.py", "x.ts", "x.java"]);
 
     // Python relative importlib.import_module ascends package levels
     const pySrc = [
@@ -1245,7 +1245,6 @@ describe("graph, storage, retrieval and secret paths", () => {
         ];
         for (const p of blocked) {
             assert.equal(isSensitivePathFromPaths(p), true, `isSensitivePath should block ${p}`);
-            assert.equal(isSecretFile(p), true, `isSecretFile should block ${p}`);
         }
 
         const allowed = [
@@ -1254,7 +1253,6 @@ describe("graph, storage, retrieval and secret paths", () => {
         ];
         for (const p of allowed) {
             assert.equal(isSensitivePathFromPaths(p), false, `isSensitivePath should allow ${p}`);
-            assert.equal(isSecretFile(p), false, `isSecretFile should allow ${p}`);
         }
 
         const seedRepo = (root) => {
@@ -1301,11 +1299,6 @@ describe("graph, storage, retrieval and secret paths", () => {
     });
 
     it("poolReadBlocksToBudget preserves --hashes anchors and source lines without undefined", () => {
-        assert.equal(hasInlinedLine("12: const a = 1;", 12), true);
-        assert.equal(hasInlinedLine("12#af: const a = 1;", 12), true);
-        assert.equal(hasInlinedLine("L12#09: const a = 1;", 12), true);
-        assert.equal(hasInlinedLine("13#af: const a = 1;", 12), false);
-
         withTmpDir("plexer-hashes-pool-", (root) => {
             mkdirSync(join(root, "src"), { recursive: true });
             const mkLines = (tag, count) =>
@@ -1383,7 +1376,7 @@ describe("graph, storage, retrieval and secret paths", () => {
             // The co-change table is populated by buildGraph
             const partners = queryCochangePartners(ctxDir, ["src/db/schema.js"]);
             assert.equal(partners.length, 1);
-            assert.equal(partners[0].file, "src/db/migration.js");
+            assert.equal(partners[0].partner, "src/db/migration.js");
 
             // Several folders exclude out-of-scope src/other/extra.js
             assert.ok(pointersFor(root, "max wait schema").some((pointer) => pointer.startsWith("src/other/")));
@@ -1566,7 +1559,7 @@ test("modules.js drops dead hasConcepts/labelOf scaffolding and PHP require/incl
     assert.equal(parentDir("src/blast/"), "src/");
     assert.equal(shortLabel("  src/blast/  "), "src/blast/");
 
-    await warmGrammars(["php"]);
+    await warmGrammars(["x.php"]);
     const phpSrc = [
         "<?php",
         "require_once './boot.php';",

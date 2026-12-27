@@ -27,12 +27,12 @@ export const DatabaseSync = loadNodeSqlite().DatabaseSync;
 
 export const SQLITE_FILE = "index.sqlite";
 export const SQLITE_SCHEMA_VERSION = 11;
-const GRAPH_RELATIONS_LIST = [
+/** Exported so that a test can compare it with `EdgeRelation` in `index.d.ts`. */
+export const GRAPH_RELATIONS = [
     "calls", "references", "imports", "reexports", "contains", "extends", "implements",
     "overrides", "instantiates", "decorates", "schema_link", "doc_link", "manifest_link",
     "workflow_link", "asset_link", "dynamic_load", "mount_link",
 ];
-export const GRAPH_RELATIONS = new Set(GRAPH_RELATIONS_LIST);
 const MAX_OPEN_STORES = 12;
 const MAX_CACHED_STMTS = 64;
 
@@ -174,7 +174,6 @@ function ensureSchema(db) {
         return;
     }
     db.exec(WAVE1_ADDITIVE_TABLES_DDL);
-    db.exec("CREATE INDEX IF NOT EXISTS idx_graph_nodes_name_lower ON graph_nodes(LOWER(name));");
 }
 
 function closeEntry(key, entry, checkpoint = true) {
@@ -413,7 +412,7 @@ const CANON_NODE_KIND = new Map([
     "field", "property", "module", "namespace", "struct", "trait", "symbol", "doc", "manifest",
     "workflow", "web", "asset", "config", "other",
 ].map((x) => [x, x]));
-const CANON_EDGE_REL = new Map(GRAPH_RELATIONS_LIST.map((x) => [x, x]));
+const CANON_EDGE_REL = new Map(GRAPH_RELATIONS.map((x) => [x, x]));
 const CANON_CONF = new Map(["extracted", "inferred", "ambiguous", "interface_dispatch"].map((x) => [x, x]));
 
 export function decodeNodeRow(id, path, kind, name, span, signature, exported, owner, body_hash, chars, summary, extra_json) {
@@ -684,7 +683,7 @@ export function writeGraphToSqlite(store, graph) {
         store.db.exec(`
             DROP INDEX IF EXISTS idx_graph_edges_in_walk;
             DROP INDEX IF EXISTS idx_graph_nodes_path;
-            DROP INDEX IF EXISTS idx_graph_nodes_name_lower;
+            DROP INDEX IF EXISTS idx_graph_nodes_name_lower; -- from before v4
             DELETE FROM graph_edges; DELETE FROM graph_nodes;
         `);
     }
@@ -694,7 +693,6 @@ export function writeGraphToSqlite(store, graph) {
     writeGraphEdgesBatch(store, INSERT_EDGES_PREFIX, graph.edges, 900);
     store.db.exec(`
         CREATE INDEX IF NOT EXISTS idx_graph_nodes_path ON graph_nodes(path);
-        CREATE INDEX IF NOT EXISTS idx_graph_nodes_name_lower ON graph_nodes(LOWER(name));
         CREATE INDEX IF NOT EXISTS idx_graph_edges_in_walk ON graph_edges(target, relation, source, confidence, type_only);
     `);
     return commitGraphMetaVersion(store, graph.meta);

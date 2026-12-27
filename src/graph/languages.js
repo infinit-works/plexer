@@ -1,4 +1,4 @@
-export const DEPTH_EXTENSIONS = [
+const DEPTH_EXTENSIONS = [
     { ext: ".tsx", grammar: "tsx", label: "tsx" }, { ext: ".jsx", grammar: "tsx", label: "jsx" },
     { ext: ".mts", grammar: "typescript", label: "typescript" }, { ext: ".cts", grammar: "typescript", label: "typescript" },
     { ext: ".ts", grammar: "typescript", label: "typescript" }, { ext: ".mjs", grammar: "typescript", label: "javascript" },
@@ -10,7 +10,7 @@ export const DEPTH_EXTENSIONS = [
     { ext: ".r", grammar: "r", label: "r" },
 ];
 
-export const GENERIC_LANGS = [
+const GENERIC_LANGS = [
     { name: "rust", exts: [".rs"] },
     { name: "c", exts: [".c", ".h"] },
     { name: "cpp", exts: [".cpp", ".cc", ".cxx", ".hpp", ".hh", ".hxx", ".h++", ".c++", ".inl", ".ipp", ".tpp", ".ixx"] },

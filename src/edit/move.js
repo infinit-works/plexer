@@ -6,7 +6,8 @@ import {
 import { basename, dirname, extname, isAbsolute, join, posix, relative, resolve } from "node:path";
 import { invalidateGraphCaches } from "../context/graph-store.js";
 import { contextDirFor } from "../context/node-file.js";
-import { ARTIFACT_LINK_RELATIONS, isArtifactNode } from "../context/symbol-query.js";
+import { isArtifactNode } from "../context/symbol-query.js";
+import { ARTIFACT_LINK_RELATIONS } from "../util/graph-types.js";
 import { buildGraph } from "../graph/build.js";
 import { checkSyntaxDeltaSync } from "../graph/ast-guard.js";
 import { warmGrammars } from "../graph/grammars.js";
@@ -26,7 +27,6 @@ import {
 
 // Require ordered Git conflict marker triple (`<<<<<<<` ... `=======` ... `>>>>>>>`) so markdown setext headings never match (RA-017).
 const CONFLICT_MARKER_RE = /^<{7}(?:\s[^\r\n]*)?\r?\n[\s\S]*?^={7}\r?\n[\s\S]*?^>{7}(?:\s[^\r\n]*)?$/m;
-const ARTIFACT_REWRITE_RELATIONS = new Set([...ARTIFACT_LINK_RELATIONS, "schema_link"]);
 const SPEC_RE = /((?<![.$A-Za-z0-9_])\b(?:import|export)\s+(?:type\s+)?(?!function\b|async\b|class\b|const\b|let\b|var\b|default\b|interface\b|enum\b)[^;()="'`]*?\bfrom\s+|(?<![.$A-Za-z0-9_])\bimport\s+|(?<![.$A-Za-z0-9_])\b(?:import|require(?:\s*\.\s*resolve)?|(?:vi|jest)\s*\.\s*(?:mock|doMock))\s*\(\s*)(["'])([^"'\r\n]+)\2/g;
 const EMPTY_SPEC_RE = /((?<![.$A-Za-z0-9_])\b(?:from|require)\s*(?:\(\s*)?)(["'])\s*\2/g;
 const ROBLOX_SERVICES = Object.freeze([
@@ -875,7 +875,7 @@ function collectCandidateFilesForMoveRewrite(graph, absRoot, realRoot, allFiles,
         const tgtPath = nodeById.get(edge.target)?.path || (typeof edge.target === "string" && (movedOldSet.has(edge.target) || artifactPaths.has(edge.target)) ? edge.target : null);
         if (srcPath && tgtPath) {
             if (movedOldSet.has(tgtPath)) { candidates.add(srcPath); edgeLinkedCallers.add(srcPath); }
-            if (movedOldSet.has(srcPath) && ARTIFACT_REWRITE_RELATIONS.has(edge.relation)) candidates.add(tgtPath);
+            if (movedOldSet.has(srcPath) && ARTIFACT_LINK_RELATIONS.has(edge.relation)) candidates.add(tgtPath);
         }
     }
 

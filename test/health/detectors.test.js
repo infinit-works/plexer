@@ -4,12 +4,9 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { performance } from "node:perf_hooks";
-import { clearFileHealthDetectorCache, detectEnvVarDrift, detectFloatingPromises, detectTestTrapsInFile, detectUnsafeSinksInFile, getFileHealthDetectorCacheStats, runFileHealthDetectorsCached, runGraphHealthDetectors } from "../../src/health/detectors.js";
-import { createSpeculativeOracle } from "../../src/blast/oracle/speculative.js";
+import { detectEnvVarDrift, detectFloatingPromises, detectTestTrapsInFile, detectUnsafeSinksInFile, runFileHealthDetectorsCached, runGraphHealthDetectors } from "../../src/health/detectors.js";
 import { createWorkingCapsuleStore, formatConflictWarning, isTestOrScratchPath } from "../../src/daemon/working-capsule.js";
-import { clearPrewarmedHealthChecks, getHealthCheckCacheKey, getPrewarmedHealthCheck, runHealthCheck } from "../../src/health/index.js";
 import { closeSqliteStores } from "../../src/storage/sqlite-store.js";
-import { waitFor } from "../helpers/process.js";
 
 describe("detectors: rules", () => {
 const REPO_ROOT = resolve(import.meta.dirname, "..", "..");
@@ -556,16 +553,6 @@ function withTempDir(fn) {
     }
 }
 
-async function withTempDirAsync(fn) {
-    const dir = mkdtempSync(join(tmpdir(), "plexer-wave6-"));
-    try {
-        return await fn(dir);
-    } finally {
-        closeSqliteStores(dir);
-        rmSync(dir, { recursive: true, force: true });
-    }
-}
-
 describe("Wave 6 — (a) unsafe_sink SQL placeholder & PRAGMA hygiene", () => {
     it("allows safe SQL ? and $N placeholder builders, local ph vars, static ternary cols, and local static pragma helpers", () => {
         const safeSqlFile = [
@@ -636,8 +623,6 @@ describe("Wave 6 — (b) Per-file detector cache & <5ms prewarmed health check",
         const prevNoCas = process.env.PLEXER_NO_HEALTH_CAS;
         process.env.PLEXER_NO_HEALTH_CAS = "1";
         try {
-            clearFileHealthDetectorCache();
-
             const bigProdLines = [
                 'import { exec } from "node:child_process";',
                 "export function entry(db, userId, dir) {",
@@ -660,10 +645,6 @@ describe("Wave 6 — (b) Per-file detector cache & <5ms prewarmed health check",
             // Mutating returned finding must not poison cache
             cold[0].message = "MUTATED";
 
-            const statsAfterCold = getFileHealthDetectorCacheStats();
-            assert.equal(statsAfterCold.misses, 1);
-            assert.equal(statsAfterCold.memHits, 0);
-
             const tWarm0 = performance.now();
             let warm;
             for (let k = 0; k < 20; k++) {
@@ -674,10 +655,6 @@ describe("Wave 6 — (b) Per-file detector cache & <5ms prewarmed health check",
             assert.ok(warm[0].message !== "MUTATED", "cached entry must be isolated from caller mutations");
             assert.ok(warmAvgMs < coldMs || warmAvgMs < 0.5, `expected warm cache hit (${warmAvgMs.toFixed(3)}ms) faster than cold (${coldMs.toFixed(3)}ms)`);
 
-            const statsAfterWarm = getFileHealthDetectorCacheStats();
-            assert.equal(statsAfterWarm.misses, 1);
-            assert.equal(statsAfterWarm.memHits, 20);
-
             // touchedLines filtering hits the same full-file cache entry without a miss
             const line3Only = runFileHealthDetectorsCached("src/big.js", bigProd, {
                 zone: "production",
@@ -685,7 +662,6 @@ describe("Wave 6 — (b) Per-file detector cache & <5ms prewarmed health check",
                 touchedLines: new Set([3]),
             });
             assert.deepEqual(line3Only, detectUnsafeSinksInFile("src/big.js", bigProd, { touchedLines: new Set([3]) }));
-            assert.equal(getFileHealthDetectorCacheStats().misses, 1);
 
             // Test zone diffMode separation (diffMode=false vs diffMode=true)
             const testSrc = [
@@ -703,84 +679,15 @@ describe("Wave 6 — (b) Per-file detector cache & <5ms prewarmed health check",
             assert.equal(testDiff.some((f) => f.rule === "test_skip"), true);
 
             // Changed content invalidates cache
-            const modifiedProd = `${bigProd}\n// changed\n`;
-            runFileHealthDetectorsCached("src/big.js", modifiedProd, { zone: "production", diffMode: true });
-            assert.equal(getFileHealthDetectorCacheStats().misses, 4);
+            const modifiedProd = `// moves every line\n${bigProd}`;
+            const modified = runFileHealthDetectorsCached("src/big.js", modifiedProd, { zone: "production", diffMode: true });
+            assert.deepEqual(modified, detectUnsafeSinksInFile("src/big.js", modifiedProd));
         } finally {
             if (prevNoCas === undefined) delete process.env.PLEXER_NO_HEALTH_CAS;
             else process.env.PLEXER_NO_HEALTH_CAS = prevNoCas;
         }
     });
 
-    it("serves runHealthCheck in <5ms from speculativeOracle / getPrewarmedHealthCheck when (editGen, gitHead, opts) match", async () => {
-        await withTempDirAsync(async (tmp) => {
-            clearPrewarmedHealthChecks();
-            const optsBase = { editGen: 7, gitHead: "abc123def456", noGit: true, stateless: true };
-            const key1 = getHealthCheckCacheKey(tmp, optsBase);
-            const keySame = getHealthCheckCacheKey(tmp, { ...optsBase });
-            const keyDiffGen = getHealthCheckCacheKey(tmp, { ...optsBase, editGen: 8 });
-            const keyDiffHead = getHealthCheckCacheKey(tmp, { ...optsBase, gitHead: "999999999999" });
-            const keyDiffOnly = getHealthCheckCacheKey(tmp, { ...optsBase, only: "slop" });
-            assert.equal(key1, keySame);
-            assert.notEqual(key1, keyDiffGen);
-            assert.notEqual(key1, keyDiffHead);
-            assert.notEqual(key1, keyDiffOnly);
-
-            const precomputed = {
-                mode: "check",
-                scope: "diff",
-                basis: "working tree",
-                changedFilesCount: 1,
-                changedFiles: ["src/a.js"],
-                durationMs: 12,
-                score: { objective: 98, grade: "A", dimensions: {} },
-                findings: [],
-                introducedFindings: [],
-                introducedCount: 0,
-                preExistingCount: 0,
-                ratchet: { passed: true },
-                failCheck: { passed: true },
-            };
-
-            const oracle = createSpeculativeOracle({
-                debounceMs: 0,
-                computeFn: async () => ({
-                    blastSummary: null,
-                    coupledTests: [],
-                    healthAlerts: [],
-                    healthCheck: precomputed,
-                    healthCheckKey: key1,
-                }),
-            });
-            oracle.scheduleWarm(tmp, 7, 1, null);
-            await waitFor(() => getPrewarmedHealthCheck(tmp, { ...optsBase, speculativeOracle: oracle, graphRev: 1 }));
-
-            // Matching (editGen, gitHead, opts) hits oracle immediately in <5ms
-            const hitDirect = getPrewarmedHealthCheck(tmp, { ...optsBase, speculativeOracle: oracle, graphRev: 1 });
-            assert.equal(hitDirect, precomputed);
-
-            const t0 = performance.now();
-            const served = await runHealthCheck(tmp, { ...optsBase, speculativeOracle: oracle, graphRev: 1 });
-            const elapsed = performance.now() - t0;
-            assert.equal(served.cached, true);
-            assert.equal(served.mode, "check");
-            assert.equal(served.changedFilesCount, 1);
-            assert.ok(elapsed < 250, `expected prewarmed serve to avoid rescan (<250ms under load), took ${elapsed.toFixed(2)}ms`);
-
-            // Mismatched opts/editGen/gitHead must miss
-            assert.equal(getPrewarmedHealthCheck(tmp, { ...optsBase, only: "slop", speculativeOracle: oracle, graphRev: 1 }), null);
-            assert.equal(getPrewarmedHealthCheck(tmp, { ...optsBase, editGen: 8, speculativeOracle: oracle, graphRev: 1 }), null);
-            assert.equal(getPrewarmedHealthCheck(tmp, { ...optsBase, gitHead: "deadbeef", speculativeOracle: oracle, graphRev: 1 }), null);
-
-            // Custom hook fast-serve path
-            const hooked = await runHealthCheck(tmp, {
-                ...optsBase,
-                getPrewarmedHealthCheck: (_root, { cacheKey }) => (cacheKey === key1 ? precomputed : null),
-            });
-            assert.equal(hooked.cached, true);
-            assert.equal(hooked.score.objective, 98);
-        });
-    });
 });
 
 describe("Wave 6 — (c) Advisory Swarm Conflict Radar", () => {

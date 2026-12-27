@@ -56,7 +56,7 @@ const readDiskLinesSafe = (p, repoRoot = null) => {
         return existsSync(p) ? readFileSync(p, 'utf8').split(/\r?\n/) : null;
     } catch { return null; }
 };
-export const getFileNodes = (g, rel) => g?._nodesByPath?.get(rel) ?? (g?.nodes ?? []).filter((n) => n.path === rel);
+const getFileNodes = (g, rel) => g?._nodesByPath?.get(rel) ?? (g?.nodes ?? []).filter((n) => n.path === rel);
 
 export const underPlexer = (dir, file) => {
     const absDir = resolve(dir), absFile = resolve(absDir, file);

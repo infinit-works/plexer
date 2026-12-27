@@ -23,7 +23,7 @@ const REFERENCE_RELATIONS = new Set(['doc_link', 'manifest_link']);
 const CLI_FLAG_RE = /(?:^|[\s"'`])--[a-z][\w-]+(?![\w-]*\s*:)/;
 
 /** Most docs and manifests that mention a file stay correct when it changes, unless the edit touched something they repeat. */
-export const isUntouchedReference = (link) => REFERENCE_RELATIONS.has(link.relation) && !link.touched;
+const isUntouchedReference = (link) => REFERENCE_RELATIONS.has(link.relation) && !link.touched;
 
 const INCIDENT_RUNTIME_RELATIONS = new Set(['schema_link', 'dynamic_load', 'mount_link']);
 

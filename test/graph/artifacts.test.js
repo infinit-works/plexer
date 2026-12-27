@@ -13,7 +13,8 @@ import { findCallers, formatCallers } from "../../src/graph/callers.js";
 import { blastRadius } from "../../src/blast/blast.js";
 import { markdownReport, textReport } from "../../src/blast/render.js";
 import { invalidateGraphCaches, loadGraphCached, readWiring } from "../../src/context/graph-store.js";
-import { ARTIFACT_LINK_RELATIONS, isArtifactNode, resolveSymbol, WALK_RELATIONS } from "../../src/context/symbol-query.js";
+import { isArtifactNode, resolveSymbol, WALK_RELATIONS } from "../../src/context/symbol-query.js";
+import { NON_SCHEMA_ARTIFACT_LINK_RELATIONS } from "../../src/util/graph-types.js";
 import { closeSqliteStores } from "../../src/storage/sqlite-store.js";
 import { fileReader } from "../../src/util/spans.js";
 import { pointersFor, rankPlaces } from "../helpers/rank.js";
@@ -51,7 +52,7 @@ function bumpMtime(filePath, deltaMs = 5000) {
 test("schema constants strictly segregate artifact link relations from WALK_RELATIONS", () => {
     for (const rel of ["doc_link", "manifest_link", "workflow_link", "asset_link"]) {
         assert.equal(WALK_RELATIONS.has(rel), false, `${rel} must NOT be in WALK_RELATIONS`);
-        assert.equal(ARTIFACT_LINK_RELATIONS.has(rel), true, `${rel} must be in ARTIFACT_LINK_RELATIONS`);
+        assert.equal(NON_SCHEMA_ARTIFACT_LINK_RELATIONS.has(rel), true, `${rel} must be in NON_SCHEMA_ARTIFACT_LINK_RELATIONS`);
     }
 });
 
@@ -472,7 +473,7 @@ test("Turn-0 segregation, callers --links, blast doc/config footer, cards, check
         const codeOnlyGraph = {
             meta: graph.meta,
             nodes: graph.nodes.filter((n) => !isArtifactNode(n)),
-            edges: graph.edges.filter((e) => !ARTIFACT_LINK_RELATIONS.has(e.relation)),
+            edges: graph.edges.filter((e) => !NON_SCHEMA_ARTIFACT_LINK_RELATIONS.has(e.relation)),
         };
         const codeOnlyBlast = blastRadius(codeOnlyGraph, [{ path: "src/engine.js", status: "modified", ranges: [{ start: 1, end: 3 }] }], "working tree", { depth: 2 });
         assert.ok(blast.risk.score >= codeOnlyBlast.risk.score, `expected blast risk (${blast.risk.score}) >= code-only risk (${codeOnlyBlast.risk.score})`);

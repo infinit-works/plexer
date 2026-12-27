@@ -10,7 +10,6 @@ import { EventEmitter } from "node:events";
 import { request as httpRequest } from "node:http";
 import { buildGraph, exportViz } from "../../src/index.js";
 import { contextDirFor } from "../../src/util/paths.js";
-import { sessionStatePath } from "../../src/util/spans.js";
 import { agySessionPath, emptyAgySession, writeAgySession } from "../../src/hooks/session.js";
 import { buildAgyContextGraph, findLatestAgySessionForRepo, locateSwarmRoster } from "../../src/hooks/agy/context-graph.js";
 import { dispatchHostEvent, fallbackPayloadForEvent } from "../../src/hooks/dispatch.js";
@@ -31,7 +30,7 @@ import { warmGrammars } from "../../src/graph/grammars.js";
 import { runHealthCli } from "../../src/health/cli.js";
 import { runGraphMetrics } from "../../src/health/graph-metrics.js";
 import { computeHealthCasKey, readHealthCasEntry, writeHealthCasEntry } from "../../src/health/health-cas.js";
-import { HEALTH_AST_CACHE_VERSION, loadHealthAstCache, saveHealthAstCache } from "../../src/health/store.js";
+import { HEALTH_AST_CACHE_VERSION, loadHealthAstCache, saveHealthAstCacheDelta } from "../../src/health/store.js";
 import { callTool, CODE_MODE_TOOLS } from "../../src/mcp/tools.js";
 import { codeModeMcpInstructions } from "../../src/mcp/instructions.js";
 
@@ -41,11 +40,10 @@ function makeTempDir(prefix) {
 }
 
 describe('Review fix regressions: hooks, hosts, viewer, viz & sidecar', () => {
-    it('#34: agySessionPath includes plexer-agy- prefix, matches sessionStatePath, and is discovered by findLatestAgySessionForRepo', () => {
+    it('#34: agySessionPath includes plexer-agy- prefix and is discovered by findLatestAgySessionForRepo', () => {
         const sid = `rf-prefix-${Date.now()}`;
         const p = agySessionPath(sid);
         assert.ok(basename(p).startsWith('plexer-agy-'), `expected plexer-agy- prefix in ${p}`);
-        assert.equal(p, sessionStatePath(sid), 'agySessionPath must match CLI sessionStatePath');
 
         const repo = makeTempDir('plexer-rf-sess-');
         try {
@@ -720,7 +718,7 @@ describe("Worker 5 — Finding #15: SQLite health_file_cache version invalidatio
             const ctxDir = join(tmp, "plexer");
             const payload = { "src/a.js": { h: "abc", f: [], im: [], sb: [] } };
 
-            assert.equal(saveHealthAstCache(ctxDir, payload, { version: "v4.7-calibrated" }), true);
+            assert.equal(saveHealthAstCacheDelta(ctxDir, payload, [], { version: "v4.7-calibrated" }), true);
             const store = openSqliteStore(ctxDir, { create: false, readOnly: true });
             const oldRow = store.db.prepare("SELECT version FROM health_file_cache WHERE path = ?").get("src/a.js");
             assert.ok(oldRow && oldRow.version !== 1, `expected hashed version != 1, got ${oldRow?.version}`);
@@ -730,14 +728,14 @@ describe("Worker 5 — Finding #15: SQLite health_file_cache version invalidatio
             assert.equal(loadHealthAstCache(ctxDir), null, "bumping HEALTH_AST_CACHE_VERSION must invalidate stale SQLite cache");
 
             // Saving with default version stores a distinct hashed integer version and loads cleanly
-            assert.equal(saveHealthAstCache(ctxDir, payload), true);
+            assert.equal(saveHealthAstCacheDelta(ctxDir, payload), true);
             const newRow = store.db.prepare("SELECT version FROM health_file_cache WHERE path = ?").get("src/a.js");
             assert.ok(newRow && newRow.version !== 1 && newRow.version !== oldRow.version);
             assert.deepEqual(loadHealthAstCache(ctxDir), payload);
             assert.deepEqual(loadHealthAstCache(ctxDir, { version: HEALTH_AST_CACHE_VERSION }), payload);
 
             // Explicit integer override continues to work verbatim
-            assert.equal(saveHealthAstCache(ctxDir, payload, { version: 42 }), true);
+            assert.equal(saveHealthAstCacheDelta(ctxDir, payload, [], { version: 42 }), true);
             const intRow = store.db.prepare("SELECT version FROM health_file_cache WHERE path = ?").get("src/a.js");
             assert.equal(intRow.version, 42);
             assert.deepEqual(loadHealthAstCache(ctxDir, { version: 42 }), payload);
@@ -1713,8 +1711,7 @@ describe("Wave 5: Visualizer, Sidecar, Context-Graph & Benchmark Tooling", () =>
             assert.equal(columnar.format, "plexer-cg-v2");
             assert.ok(Array.isArray(columnar.paths) && columnar.nodes.n > 0);
 
-            const { decodeCompactCodeGraph } = await import("../../src/viewer/transport.js").catch(() => ({ decodeCompactCodeGraph: null }));
-            // Note transport.js imports state.js which touches document.getElementById; test decoder via VM with minimal DOM stub
+            // transport.js imports state.js which touches document.getElementById; test decoder via VM with minimal DOM stub
             const vmCtx = vm.createContext({
                 document: { getElementById: () => ({ getContext: () => ({}) }), documentElement: { classList: { contains: () => false } } },
                 window: { innerWidth: 1200 },

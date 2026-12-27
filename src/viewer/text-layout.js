@@ -56,6 +56,7 @@ function probePretextEngine() {
   return pretextEngineMode;
 }
 
+/** For a test, because the browser decides which engine measures text. */
 export function isPretextEngineActive() {
   return probePretextEngine();
 }
@@ -70,6 +71,7 @@ function clearTextLayoutCaches() {
   }
 }
 
+/** For the same test. */
 export function resetTextEngineProbeForTests() {
   pretextEngineMode = null;
   clearTextLayoutCaches();

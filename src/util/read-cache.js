@@ -213,6 +213,7 @@ export function registerCleanRepoChecker(fn) {
     cleanRepoChecker = typeof fn === "function" ? fn : null;
 }
 
+/** For tests of the memory limit, which nothing else can observe. The same goes for the next two. */
 export function getReadCacheStats() {
     return {
         entries: cache.size,

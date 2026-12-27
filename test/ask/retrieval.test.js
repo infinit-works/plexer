@@ -20,7 +20,7 @@ import { contextDirFor } from "../../src/context/node-file.js";
 import { grepGraph, grepGraphMany } from "../../src/search/grep.js";
 import { compileSafeUserRegex } from "../../src/search/user-regexp.js";
 import { closeSqliteStores } from "../../src/storage/sqlite-store.js";
-import { extractLiterals, stemCounts, stemToken, tokenize } from "../../src/ask/tokenize.js";
+import { stemCounts, stemToken, tokenize } from "../../src/util/tokenize.js";
 import { formatSkeleton, skeleton } from "../../src/ask/skeleton.js";
 import { readSourceFile } from "../../src/util/source.js";
 import { edgeWalk, impactOfMany, MAX_CLOSURE_NODES } from "../../src/graph/traverse.js";
@@ -759,25 +759,6 @@ describe("tokenize, index, spans, search, traverse, map and blast", () => {
         assert.equal(sc.has("binary"), false);
 
         assert.deepEqual(tokenize("a from compute"), ["compute"]);
-
-        const lits = extractLiterals([
-            "const x = a - 10; // -delta negative expression",
-            "-- luau comment line with --not-a-flag",
-            "/* block comment path/to/ignored */",
-            "const re = /foo/g;",
-            "function fn(x:string, n:number, cfg:CustomCfg) {",
-            '  run("--dry-run", x);',
-            "}",
-        ].join("\n"));
-        assert.ok(!lits.includes("-10"));
-        assert.ok(!lits.includes("-delta"));
-        assert.ok(!lits.includes("--not-a-flag"));
-        assert.ok(!lits.includes("path/to/ignored"));
-        assert.ok(!lits.includes("/foo/g"));
-        assert.ok(!lits.includes("x:string"));
-        assert.ok(!lits.includes("n:number"));
-        assert.ok(lits.includes("cfg:customcfg"));
-        assert.ok(lits.includes("--dry-run"));
     });
 
     it("an update drops a deleted file and keeps the documentation", async () => {
@@ -958,7 +939,6 @@ describe("tokenize, index, spans, search, traverse, map and blast", () => {
             "src/orphan.js": "export function neverCalled() { return 0; }\n",
         });
         await buildGraph(repo);
-        const graph = loadGraphCached(contextDirFor(repo));
 
         // Direct traverse dedup & truncation flag check
         const fakeNodes = [

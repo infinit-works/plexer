@@ -1,5 +1,5 @@
 /** Pure zero-I/O tokenization, literal extraction, and morphological stemming. */
-export const STOP = new Set(
+const STOP = new Set(
     "the a an of to in is are how does do what where which that this it for on and or with i we get set use used using when why can from via into between based by as at be".split(" "),
 );
 const PROTECTED_ING = new Set(
@@ -17,73 +17,8 @@ function normalizeId(text) {
     return text.replace(/(?<![A-Z])([A-Z]+)([A-Z](?:[a-rt-z]|s[a-z]))/g, "$1 $2").replace(/([a-z0-9])([A-Z])/g, "$1 $2").toLowerCase();
 }
 
-function hasAsciiInRange(text, min, max) {
-    for (let i = 0; i < text.length; i++) {
-        const c = text.charCodeAt(i);
-        if (c >= min && c <= max) return true;
-    }
-    return false;
-}
-
 const splitTokens = (text) => (text && typeof text === "string" ? normalizeId(text).split(/[^a-z0-9]+/) : []);
 export const tokenize = (text) => splitTokens(text).filter((t) => t.length > 1 && !STOP.has(t));
-export const tokenizeExact = (text) => splitTokens(text).filter((t) => t.length >= 2);
-const QUOTED_LITERAL_RE = /'([^'\\\n]{3,120})'|"([^"\\\n]{3,120})"|`([^`\\\n]{3,120})`/g;
-const QUOTED_FLAG_RE = /(?:^|\s)(--?[a-zA-Z][a-zA-Z0-9_-]*)(?=$|[\s=])/g;
-const PRIMITIVE_TYPE_ANN_RE = /:(?:string|number|boolean|any|void|null|undefined|int|str|bool|float|usize|u32|i32)\b/i;
-const REGEX_LITERAL_RE = /^\/[^/\n]+\/(?:[dgimsuvy]{1,6})?$/;
-const STRUCTURED_PATTERNS = [
-    { kind: "flag", re: /(?:^|[\s(,[\]{}"'`=])(--[a-z][a-zA-Z0-9_-]*)/g, hint: "--" },
-    { kind: "colon", re: /\b([a-zA-Z][a-zA-Z0-9_.-]{0,31}:[a-zA-Z0-9_.*:/-]{1,48})/g, hint: ":" },
-    { kind: "path", re: /(?:^|[\s"'(`=,:])(\/(?:[a-zA-Z0-9_.:*{}-]+\/?)+)/g, hint: "/" },
-    { kind: "const", re: /\b([A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+|E[A-Z]{3,}[A-Z0-9]*|[A-Z]{2,}[0-9]{2,})\b/g, hint: null },
-];
-
-export function extractLiterals(text) {
-    if (!text || typeof text !== "string") return [];
-    const out = [], seen = new Set();
-    const record = (offset, raw) => {
-        const tok = raw ? raw.trim().toLowerCase() : "";
-        const key = `${offset}:${tok}`;
-        if (tok.length < 3 || tok.length > 64 || !/[a-z0-9]/.test(tok) || seen.has(key)) return;
-        seen.add(key);
-        out.push(tok);
-    };
-    if (/['"`]/.test(text)) {
-        QUOTED_LITERAL_RE.lastIndex = 0;
-        for (const m of text.matchAll(QUOTED_LITERAL_RE)) {
-            const inner = (m[1] ?? m[2] ?? m[3] ?? "").trim();
-            if (!inner) continue;
-            const startOff = (m.index ?? 0) + 1;
-            if (!/\s/.test(inner)) {
-                if (!inner.startsWith("//") && !inner.startsWith("${")) record(startOff, inner);
-                continue;
-            }
-            if (inner.length <= 48 && inner.split(/\s+/).length <= 4 && !inner.includes("${")) record(startOff, inner.replace(/\s+/g, " "));
-            QUOTED_FLAG_RE.lastIndex = 0;
-            for (const fm of inner.matchAll(QUOTED_FLAG_RE)) record(startOff + (fm.index ?? 0) + fm[0].indexOf(fm[1]), fm[1]);
-        }
-    }
-    for (let pIdx = 0; pIdx < STRUCTURED_PATTERNS.length; pIdx++) {
-        const { kind, re, hint } = STRUCTURED_PATTERNS[pIdx];
-        if (hint ? !text.includes(hint) : !hasAsciiInRange(text, 65, 90)) continue;
-        re.lastIndex = 0;
-        for (const m of text.matchAll(re)) {
-            const raw = m[1];
-            const off = (m.index ?? 0) + (raw ? m[0].indexOf(raw) : 0);
-            if (!raw || raw.startsWith("//") || /^https?:$/.test(raw)) continue;
-            if (kind === "colon" && PRIMITIVE_TYPE_ANN_RE.test(raw)) continue;
-            if ((kind === "flag" || kind === "path") && /(?:^|\s)(?:\/\/|--(?:\s|$))/.test(text.slice(text.lastIndexOf("\n", off - 1) + 1, off))) continue;
-            if (kind === "path") {
-                const prev = off > 0 ? text[off - 1] : "";
-                const quoted = (prev === '"' || prev === "'" || prev === "`") && text[off + raw.length] === prev;
-                if (raw.includes("/*") || raw.includes("*/") || (!quoted && REGEX_LITERAL_RE.test(raw))) continue;
-            }
-            record(off, raw);
-        }
-    }
-    return out;
-}
 
 const STEM_MEMO = new Map();
 /** The word before "-ing" or "-ed" was added: "running" to "run", "pacing" to "pace". */

@@ -134,11 +134,6 @@ const MINIFIED_BUNDLE_RE = /\.(?:min|bundle)\.(?:js|mjs|cjs|css)$/i;
 const CI_CONFIG_ROOTS = new Set([".github", ".gitlab", ".circleci", ".buildkite"]);
 const CI_SKIP_DIRS = new Set([...VCS_DIRS, ...SENSITIVE_DIR_SEGMENTS, "node_modules", "__pycache__", "venv", ".venv", ".tox", ".pytest_cache", ".mypy_cache", ".ruff_cache", ".cache", ".parcel-cache", ".turbo", ".graph", ".plexer"]);
 
-export function isSecretFile(pathOrName) {
-    if (!pathOrName || typeof pathOrName !== "string") return false;
-    return isSensitivePath(pathOrName);
-}
-
 export const isMinifiedBundle = (p) => typeof p === "string" && MINIFIED_BUNDLE_RE.test(p);
 
 const isPlexerInternalPath = (rel) =>

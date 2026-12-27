@@ -19,7 +19,7 @@ const MAX_GLOB_EXPAND_TARGETS = 48;
 const ENV_CONTRACT_ARTIFACT_RE = /(?:^|\/)(?:\.env(?:\.[^/]+)?|docker-compose[^/]*\.ya?ml|compose[^/]*\.ya?ml|\.github\/workflows\/[^/]+\.ya?ml)$/i;
 const DOCKERFILE_BASENAME_RE = /(?:^|\/)dockerfile(?:\.[^/]+)?$/i;
 /** Schemas with a grammar of their own. `artifact-schemas.js` links them. */
-export const SCHEMA_CODE_EXT_RE = /\.(?:graphql|gql|proto)$/i;
+const API_SCHEMA_RE = /\.(?:graphql|gql|proto)$/i;
 
 const DOC_URL_SUFFIXES = [".md", ".mdx", "/index.md"];
 const DOC_EXTS = new Set([".md", ".mdx", ".rst", ".adoc"]);
@@ -293,13 +293,9 @@ function emitGatewayRouteLinksForArtifacts(state, artifactFiles, routeDefs) {
 
 function emitEventArtifactLinks(state, artifactFiles, emitters, listeners) {
     const ownersByTopic = new Map();
-    const addOwner = (topic, rel) => {
-        if (!topic || (!topic.includes(".") && !topic.includes(":"))) return;
-        const set = ensureMapSet(ownersByTopic, topic);
-        if (set.size <= 6) set.add(rel);
-    };
-    for (const [topic, list] of emitters) for (const item of list) addOwner(topic, item.relPath);
-    for (const [topic, set] of listeners) for (const rel of set) addOwner(topic, rel);
+    const add = (topic, path) => { if (/[.:]/.test(topic)) addOwner(ownersByTopic, topic, path, 6); };
+    for (const [topic, sources] of emitters) for (const { relPath } of sources) add(topic, relPath);
+    for (const [topic, paths] of listeners) for (const path of paths) add(topic, path);
     if (ownersByTopic.size === 0) return;
     for (const af of artifactFiles) {
         if (typeof af.content !== "string" || (af.kind !== "config" && af.kind !== "manifest" && af.kind !== "workflow")) continue;
@@ -368,11 +364,11 @@ export function linkMentions(state, artifactFiles, mentions) {
         linkPaths(state, relPath, pathsIn(relPath, content), true);
     }
     const paths = [...state.codeFilePaths].sort(compareUtf16).filter((path) => !scripts.has(path));
-    for (const relPath of paths.filter((path) => SCHEMA_CODE_EXT_RE.test(path))) {
+    for (const relPath of paths.filter((path) => API_SCHEMA_RE.test(path))) {
         const content = readSmallText(join(state.absRoot, relPath), MAX_ARTIFACT_BYTES);
         if (content !== null) contracts.schemaSourceTexts.push({ relPath, content });
     }
-    const files = paths.filter((path) => !SCHEMA_CODE_EXT_RE.test(path)).map((relPath) => ({ relPath, ...mentions.get(relPath) }));
+    const files = paths.filter((path) => !API_SCHEMA_RE.test(path)).map((relPath) => ({ relPath, ...mentions.get(relPath) }));
     const constants = buildConstantIndex(files), prefixes = collectMountedRouterPrefixes(files, constants);
     for (const { relPath, ...said } of files) {
         linkPaths(state, relPath, said.paths ?? []);

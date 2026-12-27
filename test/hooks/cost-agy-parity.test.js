@@ -15,7 +15,8 @@ import { classifyExecFilterKind, compressCommandOutput } from '../../src/exec/co
 import { filterGenericOutput } from '../../src/exec/filters/generic.js';
 import { pruneExecSpillLogs, runExecCommand } from '../../src/exec/run.js';
 import { normalizeLuauForParse } from '../../src/graph/luau/normalize.js';
-import { checkSyntaxDeltaSync, inspectSyntaxErrors } from '../../src/graph/ast-guard.js';
+import { checkSyntaxDeltaSync } from '../../src/graph/ast-guard.js';
+import { syntaxErrors } from '../helpers/syntax.js';
 import { closeUnclosedFence, truncateFenceSafeBytes } from '../../src/util/truncate.js';
 import * as claudeFormat from '../../src/hooks/format.js';
 import { hooksShim } from '../../src/claude/shim-template.js';
@@ -404,7 +405,7 @@ describe('cost, daemon, exec, search rewrite and Luau', () => {
         assert.match(norm, /^local function compute/m);
         assert.match(norm, /^local count: number = 42$/m);
 
-        const parsed = await inspectSyntaxErrors('src/mod.luau', modernLuau);
+        const parsed = await syntaxErrors('src/mod.luau', modernLuau);
         assert.ok(parsed !== null, 'Luau WASM grammar must parse');
         assert.equal(parsed.errorCount, 0, `Modern Luau must parse with 0 errors, got ${JSON.stringify(parsed)}`);
 
@@ -414,7 +415,7 @@ describe('cost, daemon, exec, search rewrite and Luau', () => {
         const cleanBefore = 'export function fine(x) { return x + 1; }\n';
         const newlyBrokenAfter = 'export function fine(x) { return (((x; }\n';
 
-        await inspectSyntaxErrors('src/sample.js', cleanBefore); // warm JS grammar
+        await syntaxErrors('src/sample.js', cleanBefore); // warm JS grammar
         assert.equal(checkSyntaxDeltaSync('src/sample.js', brokenBefore, stillBrokenAfter).ok, true, 'pre-existing error delta <= 0 must be ok');
         assert.equal(checkSyntaxDeltaSync('src/sample.js', cleanBefore, newlyBrokenAfter).ok, false, 'newly introduced error delta > 0 must fail');
 

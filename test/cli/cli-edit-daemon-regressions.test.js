@@ -33,15 +33,6 @@ const PKG_ROOT = resolve(__dirname, "..", "..");
 const BIN_PLEXER = join(PKG_ROOT, "bin", "plexer.js");
 const hookClient = require(join(PKG_ROOT, "bin", "plexer-hook-client.cjs"));
 
-function withTmpDir(prefix, fn) {
-    const dir = mkdtempSync(join(tmpdir(), prefix));
-    try {
-        return fn(dir);
-    } finally {
-        rmSync(dir, { recursive: true, force: true });
-    }
-}
-
 async function withTmpDirAsync(prefix, fn) {
     const dir = mkdtempSync(join(tmpdir(), prefix));
     try {

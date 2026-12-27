@@ -2,7 +2,7 @@
  * Readers for the tsconfig and package.json settings that decide where a JS import leads (`src/graph/resolve/configs.js`).
  */
 import { existsSync, readFileSync } from "node:fs";
-import { basename, dirname, join, posix, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { parseJsonc } from "../../util/jsonc.js";
 import { tryRealpath, tryStatSync } from "../../util/fs.js";
 import { compareUtf16, isLexicallyWithin, relPosix } from "../../util/paths.js";
@@ -125,14 +125,4 @@ export function readPackageConfigs(root, repoFiles) {
         } catch { /* skip unreadable package.json */ }
     }
     return pkgs.sort((a, b) => b.dir.length - a.dir.length || compareUtf16(a.dir, b.dir));
-}
-
-/** The settings in the folders above the given files, without a walk of the repo. `cache` keeps them for files that share them. */
-export function readConfigsAbove(root, files, cache = new Map()) {
-    const dirs = new Set();
-    for (const file of files) for (let dir = file; dir !== "." && dir !== "/";) dirs.add(dir = posix.dirname(dir));
-    const paths = [...dirs].flatMap((dir) => ["package.json", ...TS_CONFIG_PRIORITY.keys()].map((name) => join(root, dir, name))).filter((path) => existsSync(path));
-    const key = paths.join("\0");
-    if (!cache.has(key)) cache.set(key, { tsConfigs: readTsConfigs(root, paths), packageConfigs: readPackageConfigs(root, paths) });
-    return cache.get(key);
 }

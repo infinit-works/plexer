@@ -92,11 +92,6 @@ export function inspectSyntaxErrorsSync(filePath, sourceText) {
     try { return inspectTreeErrors(root); } finally { root._tree?.delete?.(); }
 }
 
-export async function inspectSyntaxErrors(filePath, sourceText) {
-    await warmGrammars([filePath]);
-    return inspectSyntaxErrorsSync(filePath, sourceText);
-}
-
 export function checkSyntaxDeltaSync(filePath, beforeText, afterText) {
     const after = inspectSyntaxErrorsSync(filePath, afterText);
     if (!after) return null;

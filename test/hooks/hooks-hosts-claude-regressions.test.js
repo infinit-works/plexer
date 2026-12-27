@@ -286,14 +286,4 @@ describe('Worker 3 regression tests (hooks, hosts, Claude integration)', () => {
         }
     });
 
-    it('Q4: hook engine modules import directly from src/blast/oracle/* instead of contract-oracle.js', async () => {
-        const ccSrc = readFileSync(new URL('../../src/hooks/engine/contract-checks.js', import.meta.url), 'utf8');
-        const ebSrc = readFileSync(new URL('../../src/hooks/engine/post-tool/edit-blast.js', import.meta.url), 'utf8');
-        assert.equal(ccSrc.includes('contract-oracle.js'), false);
-        assert.equal(ebSrc.includes('contract-oracle.js'), false);
-        const ccMod = await import('../../src/hooks/engine/contract-checks.js');
-        const ebMod = await import('../../src/hooks/engine/post-tool/edit-blast.js');
-        assert.equal(typeof ccMod.rememberBreaks, 'function');
-        assert.equal(typeof ebMod.resolveRepoRel, 'function');
-    });
 });

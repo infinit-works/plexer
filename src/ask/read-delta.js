@@ -121,16 +121,6 @@ export function recordReadSnapshot(readSnapshots, relFile, { hash, lines, turn, 
     return true;
 }
 
-/** @internal */
-export function clearReadSnapshots(readSnapshots) {
-    if (!readSnapshots || typeof readSnapshots !== "object") return;
-    if (readSnapshots instanceof Map) {
-        readSnapshots.clear();
-        return;
-    }
-    for (const k of Object.keys(readSnapshots)) delete readSnapshots[k];
-}
-
 function getSnapshotRanges(prevSnapshot) {
     const prevLen = prevSnapshot.lines.length;
     const raw = Array.isArray(prevSnapshot.ranges) && prevSnapshot.ranges.length > 0

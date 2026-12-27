@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
 import { computeHealthCasKey, HEALTH_CAS_PATH_SENTINEL, isHealthCasEnabled, readHealthCasEntry, resolveHealthCasDir, writeHealthCasEntry } from "../../src/health/health-cas.js";
-import { HEALTH_AST_CACHE_VERSION, loadHealthAstCache, loadHealthTrend, rankFindingsByRisk, RULE_CATEGORY_MAP, saveHealthAstCache, saveHealthAstCacheDelta, saveHealthRun } from "../../src/health/store.js";
+import { HEALTH_AST_CACHE_VERSION, loadHealthAstCache, loadHealthTrend, rankFindingsByRisk, RULE_CATEGORY_MAP, saveHealthAstCacheDelta, saveHealthRun } from "../../src/health/store.js";
 import { closeSqliteStores, openSqliteStore, setSqliteMeta, withSqliteTransaction } from "../../src/storage/sqlite-store.js";
 
 process.env.PLEXER_NO_HEALTH_CAS = "0"; // Each test has its own folder.
@@ -267,7 +267,7 @@ describe("Workstream H1 — Per-Row SQLite health_file_cache & RULE_CATEGORY_MAP
                 "src/b.js": { h: "h-b1", f: [], im: [], sb: [] },
                 "src/c.js": { h: "h-c1", f: [{ rule: "debug_log", file: "src/c.js", line: 9 }], im: null, sb: [] },
             };
-            assert.equal(saveHealthAstCache(ctxDir, initial), true);
+            assert.equal(saveHealthAstCacheDelta(ctxDir, initial), true);
             assert.deepEqual(loadHealthAstCache(ctxDir), initial);
 
             // Delta update: upsert 1 file (src/b.js), add 1 file (src/d.js), delete 1 file (src/c.js)
