@@ -294,8 +294,10 @@ export const normalizeSessionId = (sid) =>
     typeof sid === "string" && sid.trim() && sid.trim() !== "default"
         ? sid.trim().replace(/[^A-Za-z0-9_.-]/g, "_")
         : "";
-const formatPlexerEnvCmd = (repoDir, argv) =>
-    `env -C ${quoteShellToken(repoDir)} ${hasPlexerOnPath() ? "plexer" : existsSync(PKG_BIN_PLEXER) ? resolvePlexerFallbackBin() : "plexer"} ${argv.map(quoteShellToken).join(" ")}`;
+const formatPlexerEnvCmd = (repoDir, argv) => {
+    const bin = !hasPlexerOnPath() && existsSync(PKG_BIN_PLEXER) ? resolvePlexerFallbackBin() : "plexer";
+    return `env -C ${quoteShellToken(repoDir)} ${bin} ${argv.map(quoteShellToken).join(" ")}`;
+};
 
 export function parsePlexerCommandTokens(tokens, { allowAnySub = false, allowBatch = false } = {}) {
     const u = unwrapEnvCommandTokens(tokens);
@@ -1281,8 +1283,9 @@ function classifyCommandSearch(cmd, repoRoot) {
             : null;
     if (!r) return empty;
     const repoKey = normalizeRelFile(resolve(r.graphRepo || repoRoot || ""));
+    const { sorted, countLines, headLines, tailLines, tailPlusStart } = r.tailPipe ?? {};
     const tailTag = r.tailPipe
-        ? `\0|${r.tailPipe.sorted ? "s" : ""}${r.tailPipe.countLines ? "wc" : ""}:${r.tailPipe.headLines ?? ""}:${r.tailPipe.tailLines ?? ""}:${r.tailPipe.tailPlusStart ?? ""}`
+        ? `\0|${sorted ? "s" : ""}${countLines ? "wc" : ""}:${headLines ?? ""}:${tailLines ?? ""}:${tailPlusStart ?? ""}`
         : "";
     const pParsed = parsePlexerCommandTokens(r.tokens, { allowAnySub: true });
     if (pParsed) {
@@ -1643,7 +1646,14 @@ export function evaluateSearchAndGatePreTool({
         : SEARCH_TOOL_RE.test(toolName)
           ? {
                 diffKey: null,
-                searchKey: `native:${toolName.toLowerCase()}:${normalizeRelFile(resolve(repoRoot || ""))}:${unquoteArg(toolArgs?.SearchDirectory ?? toolArgs?.SearchPath ?? toolArgs?.path ?? "")}:${String(toolArgs?.Query ?? toolArgs?.Pattern ?? toolArgs?.pattern ?? "")}:${Boolean(toolArgs?.MatchPerLine === false ? false : toolArgs?.IsRegex === false || toolArgs?.fixed)}`,
+                searchKey: [
+                    "native",
+                    toolName.toLowerCase(),
+                    normalizeRelFile(resolve(repoRoot || "")),
+                    unquoteArg(toolArgs?.SearchDirectory ?? toolArgs?.SearchPath ?? toolArgs?.path ?? ""),
+                    toolArgs?.Query ?? toolArgs?.Pattern ?? toolArgs?.pattern ?? "",
+                    toolArgs?.MatchPerLine !== false && Boolean(toolArgs?.IsRegex === false || toolArgs?.fixed),
+                ].join(":"),
             }
           : { searchKey: null, diffKey: null };
     if (searchInfo.diffKey && agyState) {

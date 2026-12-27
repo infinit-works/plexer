@@ -380,7 +380,8 @@ function digestLogs(raw, rawBytes, cap, spillPath) {
         used += byteLen(block.join("\n")) + 1;
     }
     if (firstWarn && avail - used > 80) {
-        const w = `first warning:\n  L${firstWarn.lineNo}: ${firstWarn.text.length > 220 ? `${firstWarn.text.slice(0, 219)}…` : firstWarn.text}`;
+        const { lineNo, text } = firstWarn;
+        const w = `first warning:\n  L${lineNo}: ${text.length > 220 ? `${text.slice(0, 219)}…` : text}`;
         sections.push(w);
         used += byteLen(w) + 1;
     }

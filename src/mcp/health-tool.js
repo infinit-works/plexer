@@ -86,7 +86,14 @@ function capHealthJson(res, rawText, maxBytes = MCP_HEALTH_MAX_BYTES) {
         );
         if (Buffer.byteLength(best, "utf8") + 1 <= maxBytes) return `${best}\n`;
     }
-    const compact = `${JSON.stringify({ truncated: true, mode: res?.mode ?? "health", score: res?.score ?? null, totalFindings: Array.isArray(res?.findings) ? res.findings.length : undefined, summary: "Output exceeded MCP 16 KB cap; pass --in or --only to narrow scope." })}\n`;
+    const summary = {
+        truncated: true,
+        mode: res?.mode ?? "health",
+        score: res?.score ?? null,
+        totalFindings: Array.isArray(res?.findings) ? res.findings.length : undefined,
+        summary: "Output exceeded MCP 16 KB cap; pass --in or --only to narrow scope.",
+    };
+    const compact = `${JSON.stringify(summary)}\n`;
     if (Buffer.byteLength(compact, "utf8") <= maxBytes) return compact;
     return `${JSON.stringify({ truncated: true, mode: String(res?.mode ?? "health").slice(0, 32) })}\n`;
 }

@@ -667,7 +667,9 @@ export function rewriteChainedPlexerCommand(cmd, sessionId = null) {
         batchItems.push(cleanSid && !skipSession ? [...argv, "--session", cleanSid] : argv);
     }
     if (batchItems.length < 2 || !prefix) return null;
-    return `${sharedEnvCwd ? `env -C ${quoteShellToken(sharedEnvCwd)} ` : ""}${prefix} _batch ${Buffer.from(JSON.stringify(batchItems), "utf8").toString("base64url")}`;
+    const envPart = sharedEnvCwd ? `env -C ${quoteShellToken(sharedEnvCwd)} ` : "";
+    const payload = Buffer.from(JSON.stringify(batchItems), "utf8").toString("base64url");
+    return `${envPart}${prefix} _batch ${payload}`;
 }
 
 export function rewriteSingleNpxPlexerCommand(cmd, sessionId = null, opts = {}) {
@@ -719,12 +721,13 @@ function maybeWrapExecCompressCommand(cmd, toolArgs, ctx) {
     const mwCfg = resolveHookMiddlewareCfg(ctx?.repoRoot || null, ctx);
     if (!mwCfg.execCompress) return null;
     if (!shouldAutoCompressCommand(cmd, { isDaemon: Boolean(toolArgs?.IsDaemon) })) return null;
-    const extra = [];
+    const args = ["exec"];
     const maxB = Number(ctx?.envFlags?.execMaxBytes ?? mwCfg.execMaxBytes);
     if (Number.isFinite(maxB) && maxB >= 1500 && ctx?.envFlags?.execMaxBytes !== undefined)
-        extra.push(`--max-bytes ${Math.floor(maxB)}`);
-    if (!mwCfg.execCache) extra.push("--no-cache");
-    return `${hasPlexerOnPath() ? "plexer" : resolvePlexerFallbackBin()} exec ${extra.length ? `${extra.join(" ")} ` : ""}--b64 ${Buffer.from(cmd, "utf8").toString("base64")}`;
+        args.push(`--max-bytes ${Math.floor(maxB)}`);
+    if (!mwCfg.execCache) args.push("--no-cache");
+    args.push("--b64", Buffer.from(cmd, "utf8").toString("base64"));
+    return `${hasPlexerOnPath() ? "plexer" : resolvePlexerFallbackBin()} ${args.join(" ")}`;
 }
 
 function hostEnvPropagatesSession(sid, envFlags = null) {

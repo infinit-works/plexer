@@ -25,7 +25,8 @@ const foldSummaryLine = (indent, sym, line) => {
     const sig = String(sym.node.signature || line || sym.node.name || "")
         .replace(/\s+/g, " ")
         .trim();
-    return `${indent}L${sym.start}-L${sym.end}  ${sig.length > 100 ? `${sig.slice(0, 97)}…` : sig}  // [folded ${sym.end - sym.start + 1}L]`;
+    const shown = sig.length > 100 ? `${sig.slice(0, 97)}…` : sig;
+    return `${indent}L${sym.start}-L${sym.end}  ${shown}  // [folded ${sym.end - sym.start + 1}L]`;
 };
 
 function parseLineRanges(raw) {
@@ -232,7 +233,8 @@ export function buildFoldedFileView(rootDir, fileArg, opts = {}) {
 
     const result = (title, body, expandedRanges, foldedCount = 0) => {
         const fence = markdownFence(body);
-        const text = `${target.warning ? `⚠ ${target.warning}\n` : ""}${target.rel}${title}\n${fence}\n${body}\n${fence}`;
+        const warnLine = target.warning ? `⚠ ${target.warning}\n` : "";
+        const text = `${warnLine}${target.rel}${title}\n${fence}\n${body}\n${fence}`;
         const renderedBytes = Buffer.byteLength(text, "utf8");
         return {
             file: target.rel,
