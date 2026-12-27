@@ -266,8 +266,6 @@ const glState = {
     containerProg: null,
     edgeProg: null,
     nodeProg: null,
-    quadVbo: null,
-    edgeQuadVbo: null,
     containerVao: null,
     containerVbo: null,
     containerCount: 0,
@@ -286,9 +284,6 @@ const glState = {
     nodeStaticArr: null,
     nodeVisArr: null,
     edgeArr: null,
-    containerTheme: null,
-    edgeTheme: null,
-    nodeTheme: null,
     containerIsLight: null,
     nodeIsLight: null,
     lastFrameKey: "",
@@ -358,7 +353,8 @@ function glCompileShader(gl, type, src) {
     return sh;
 }
 
-function glBuildProgram(gl, vsSrc, fsSrc, uniformNames) {
+/** Returns the program with the location of each uniform that the shaders declare. */
+function glBuildProgram(gl, vsSrc, fsSrc) {
     const vs = glCompileShader(gl, gl.VERTEX_SHADER, vsSrc);
     const fs = glCompileShader(gl, gl.FRAGMENT_SHADER, fsSrc);
     if (!vs || !fs) {
@@ -377,7 +373,8 @@ function glBuildProgram(gl, vsSrc, fsSrc, uniformNames) {
         return null;
     }
     const out = { prog };
-    for (const name of uniformNames) out[name] = gl.getUniformLocation(prog, name);
+    for (const [, name] of (vsSrc + fsSrc).matchAll(/\buniform \w+ (\w+)/g))
+        out[name] = gl.getUniformLocation(prog, name);
     return out;
 }
 
@@ -402,44 +399,9 @@ function glCreateInstancedVao(gl, quadVbo, bufferSpecs) {
 }
 
 function glSetupProgramsAndBuffers(gl) {
-    glState.containerProg = glBuildProgram(gl, GL_CONTAINER_VS, GL_CONTAINER_FS, [
-        "u_res",
-        "u_cam",
-        "u_invSqrtK",
-        "u_pxWorld",
-        "u_surf0",
-        "u_surf1",
-        "u_surf2",
-        "u_surfPeriph",
-        "u_borderSubtle",
-        "u_focusRingColor",
-    ]);
-    glState.edgeProg = glBuildProgram(gl, GL_EDGE_VS, GL_EDGE_FS, [
-        "u_res",
-        "u_cam",
-        "u_lineWidthPx",
-        "u_minLenPx",
-        "u_edgePalette",
-        "u_heavyColor",
-        "u_baseAlpha",
-    ]);
-    glState.nodeProg = glBuildProgram(gl, GL_NODE_VS, GL_NODE_FS, [
-        "u_res",
-        "u_cam",
-        "u_invSqrtK",
-        "u_k",
-        "u_pxWorld",
-        "u_cardBg",
-        "u_cardPeriphBg",
-        "u_cardBorder",
-        "u_healthSevere",
-        "u_healthWarn",
-        "u_focusRingColor",
-        "u_rolePath",
-        "u_roleBroken",
-        "u_roleIn",
-        "u_roleOut",
-    ]);
+    glState.containerProg = glBuildProgram(gl, GL_CONTAINER_VS, GL_CONTAINER_FS);
+    glState.edgeProg = glBuildProgram(gl, GL_EDGE_VS, GL_EDGE_FS);
+    glState.nodeProg = glBuildProgram(gl, GL_NODE_VS, GL_NODE_FS);
     if (!glState.containerProg || !glState.edgeProg || !glState.nodeProg) return false;
 
     const makeStaticVbo = (verts) => {
@@ -450,8 +412,6 @@ function glSetupProgramsAndBuffers(gl) {
     };
     const quadVbo = makeStaticVbo(GL_QUAD_VERTS);
     const edgeQuadVbo = makeStaticVbo(GL_EDGE_QUAD_VERTS);
-    glState.quadVbo = quadVbo;
-    glState.edgeQuadVbo = edgeQuadVbo;
     const maxRb = Number(gl.getParameter(gl.MAX_RENDERBUFFER_SIZE)) || 4096;
     const vpDims = gl.getParameter(gl.MAX_VIEWPORT_DIMS);
     const maxVp = vpDims ? Math.min(vpDims[0] || maxRb, vpDims[1] || maxRb) : maxRb;
@@ -497,7 +457,6 @@ function glSetupProgramsAndBuffers(gl) {
     glState.nodeStaticVbo = n.vbos[0];
     glState.nodeVisVbo = n.vbos[1];
     glState.containerVer = glState.edgesVer = glState.nodesPosVer = glState.nodesVisVer = -1;
-    glState.containerTheme = glState.edgeTheme = glState.nodeTheme = null;
     glState.containerIsLight = glState.nodeIsLight = null;
     glState.lastFrameKey = "";
     return true;
@@ -778,6 +737,51 @@ function glSyncNodes(gl, soa, isLight) {
     }
 }
 
+function glSetColors(gl, prog, colors) {
+    for (const [name, hex] of Object.entries(colors)) gl.uniform3fv(prog[name], glParseRgb(hex));
+}
+
+function glSetContainerTheme(gl, prog, theme) {
+    const [surf0, surf1 = surf0, surf2 = surf1] = theme.surfaceLevels ?? [theme.hullBg, theme.hullBg, theme.pillBg];
+    glSetColors(gl, prog, {
+        u_surf0: surf0,
+        u_surf1: surf1,
+        u_surf2: surf2,
+        u_surfPeriph: theme.surfacePeripheral ?? surf0,
+        u_borderSubtle: theme.borderSubtle ?? theme.gridDot,
+        u_focusRingColor: theme.activeRingFocus,
+    });
+}
+
+function glSetEdgeTheme(gl, prog, theme) {
+    const pal = theme.edgePalette ?? [
+        theme.edgeBase,
+        theme.edgeIn,
+        "#d0bcff",
+        theme.edgeOut,
+        theme.edgePath,
+        theme.edgeBroken,
+    ];
+    for (let c = 0; c < 6; c++) GL_EDGE_PALETTE_SCRATCH.set(glParseRgb(pal[c] ?? theme.edgeBase), c * 3);
+    gl.uniform3fv(prog.u_edgePalette, GL_EDGE_PALETTE_SCRATCH);
+    glSetColors(gl, prog, { u_heavyColor: theme.edgeHeavy });
+}
+
+function glSetNodeTheme(gl, prog, theme) {
+    glSetColors(gl, prog, {
+        u_cardBg: theme.cardBg ?? theme.pillBg,
+        u_cardPeriphBg: theme.cardPeripheralBg ?? theme.hullBg,
+        u_cardBorder: theme.cardBorder ?? theme.nodeStroke,
+        u_healthSevere: theme.healthSevere,
+        u_healthWarn: theme.healthWarn,
+        u_focusRingColor: theme.activeRingFocus,
+        u_rolePath: theme.edgePath ?? "#6ee7b7",
+        u_roleBroken: theme.edgeBroken ?? "#ffb4ab",
+        u_roleIn: theme.edgeIn ?? "#7cd4ff",
+        u_roleOut: theme.edgeOut ?? "#ffba52",
+    });
+}
+
 export function renderWebGL2Frame(rect, dpr, soa, k, invSqrtK, bgEdgeAlpha, isDenseSymbols, themeArg) {
     if (!isWebGL2Active()) return false;
     const gl = glState.gl,
@@ -801,7 +805,20 @@ export function renderWebGL2Frame(rect, dpr, soa, k, invSqrtK, bgEdgeAlpha, isDe
     const fade = soa.edgeCount > 1500 ? 0.3 + 0.7 * smoothstep(0.04, 0.55, k) : 1.0;
     const edgeAlphaEff = drawDetailEdges ? bgEdgeAlpha * fade * detailAlpha * hoverVeil : 0;
     const { x: tx, y: ty } = state.cam;
-    const frameKey = `${targetW}|${targetH}|${tx.toFixed(2)}|${ty.toFixed(2)}|${k.toFixed(4)}|${state.glContainersVer}|${drawDetailEdges ? state.glEdgesVer : 0}|${state.glNodesPosVer}|${state.glNodesVisVer}|${isLight ? 1 : 0}|${theme._blendT ?? -1}|${edgeAlphaEff.toFixed(4)}`;
+    const frameKey = [
+        targetW,
+        targetH,
+        tx.toFixed(2),
+        ty.toFixed(2),
+        k.toFixed(4),
+        state.glContainersVer,
+        drawDetailEdges ? state.glEdgesVer : 0,
+        state.glNodesPosVer,
+        state.glNodesVisVer,
+        isLight,
+        theme._blendT ?? -1,
+        edgeAlphaEff.toFixed(4),
+    ].join("|");
     if (!resized && glState.lastFrameKey === frameKey) {
         glState.skippedFrames++;
         return true;
@@ -813,15 +830,15 @@ export function renderWebGL2Frame(rect, dpr, soa, k, invSqrtK, bgEdgeAlpha, isDe
     glSyncEdges(gl, soa);
     glSyncNodes(gl, soa, isLight);
     const pxWorld = 1 / Math.max(0.0001, k * dpr);
-    const u3 = (loc, hex) => {
-        const rgb = glParseRgb(hex);
-        gl.uniform3f(loc, rgb[0], rgb[1], rgb[2]);
-    };
-    const runPass = (p, vao, count, bindUniforms) => {
+    const runPass = (p, vao, count, setTheme, bindUniforms) => {
         if (count <= 0) return;
         gl.useProgram(p.prog);
         gl.uniform2f(p.u_res, rect.width, rect.height);
         gl.uniform3f(p.u_cam, tx, ty, k);
+        if (p.theme !== theme) {
+            p.theme = theme;
+            setTheme(gl, p, theme);
+        }
         bindUniforms(p);
         gl.bindVertexArray(vao);
         gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, count);
@@ -833,58 +850,21 @@ export function renderWebGL2Frame(rect, dpr, soa, k, invSqrtK, bgEdgeAlpha, isDe
     gl.enable(gl.BLEND);
     gl.blendFuncSeparate(gl.ONE, gl.ONE_MINUS_SRC_ALPHA, gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
 
-    runPass(glState.containerProg, glState.containerVao, glState.containerCount, (p) => {
+    runPass(glState.containerProg, glState.containerVao, glState.containerCount, glSetContainerTheme, (p) => {
         gl.uniform1f(p.u_invSqrtK, invSqrtK);
         gl.uniform1f(p.u_pxWorld, pxWorld);
-        if (glState.containerTheme !== theme) {
-            glState.containerTheme = theme;
-            const sl = theme.surfaceLevels ?? [theme.hullBg, theme.hullBg, theme.pillBg];
-            u3(p.u_surf0, sl[0]);
-            u3(p.u_surf1, sl[1] ?? sl[0]);
-            u3(p.u_surf2, sl[2] ?? sl[1] ?? sl[0]);
-            u3(p.u_surfPeriph, theme.surfacePeripheral ?? sl[0]);
-            u3(p.u_borderSubtle, theme.borderSubtle ?? theme.gridDot);
-            u3(p.u_focusRingColor, theme.activeRingFocus);
-        }
     });
     if (drawDetailEdges) {
-        runPass(glState.edgeProg, glState.detailEdgeVao, glState.detailEdgeCount, (p) => {
-            if (glState.edgeTheme !== theme) {
-                glState.edgeTheme = theme;
-                const pal = theme.edgePalette ?? [
-                    theme.edgeBase,
-                    theme.edgeIn,
-                    "#d0bcff",
-                    theme.edgeOut,
-                    theme.edgePath,
-                    theme.edgeBroken,
-                ];
-                for (let c = 0; c < 6; c++) GL_EDGE_PALETTE_SCRATCH.set(glParseRgb(pal[c] ?? theme.edgeBase), c * 3);
-                gl.uniform3fv(p.u_edgePalette, GL_EDGE_PALETTE_SCRATCH);
-                u3(p.u_heavyColor, theme.edgeHeavy);
-            }
+        runPass(glState.edgeProg, glState.detailEdgeVao, glState.detailEdgeCount, glSetEdgeTheme, (p) => {
             gl.uniform1f(p.u_lineWidthPx, Math.min(1.25, Math.max(0.75, 0.88 * Math.sqrt(k))));
             gl.uniform1f(p.u_minLenPx, k < 0.45 ? 1.5 : 0.4);
             gl.uniform1f(p.u_baseAlpha, edgeAlphaEff);
         });
     }
-    runPass(glState.nodeProg, glState.nodeVao, glState.nodeCount, (p) => {
+    runPass(glState.nodeProg, glState.nodeVao, glState.nodeCount, glSetNodeTheme, (p) => {
         gl.uniform1f(p.u_invSqrtK, invSqrtK);
         gl.uniform1f(p.u_k, k);
         gl.uniform1f(p.u_pxWorld, pxWorld);
-        if (glState.nodeTheme !== theme) {
-            glState.nodeTheme = theme;
-            u3(p.u_cardBg, theme.cardBg ?? theme.pillBg);
-            u3(p.u_cardPeriphBg, theme.cardPeripheralBg ?? theme.hullBg);
-            u3(p.u_cardBorder, theme.cardBorder ?? theme.nodeStroke);
-            u3(p.u_healthSevere, theme.healthSevere);
-            u3(p.u_healthWarn, theme.healthWarn);
-            u3(p.u_focusRingColor, theme.activeRingFocus);
-            u3(p.u_rolePath, theme.edgePath ?? "#6ee7b7");
-            u3(p.u_roleBroken, theme.edgeBroken ?? "#ffb4ab");
-            u3(p.u_roleIn, theme.edgeIn ?? "#7cd4ff");
-            u3(p.u_roleOut, theme.edgeOut ?? "#ffba52");
-        }
     });
     gl.bindVertexArray(null);
     return true;

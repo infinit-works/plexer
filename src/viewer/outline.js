@@ -250,11 +250,21 @@ function collectMatchedOutlineItems(files) {
     return { matchedItems, symsByFile, matchedFiles, matchedSymbols };
 }
 
+/** Changes when the outline has to be drawn again. */
+const outlineContentKey = () =>
+    [
+        state.codeGraph?.nodes?.length ?? 0,
+        state.scopeFilter,
+        state.legendFilter || "",
+        state.fileColorBy || "dir",
+        state.search,
+    ].join("::");
+
 export function renderOutlineView(preserveScroll = true) {
     if (!el.outlineList) return;
     const prevScrollTop = el.outlineList.scrollTop,
         cg = state.codeGraph;
-    state.lastOutlineKey = `${cg?.nodes?.length ?? 0}::${state.scopeFilter}::${state.legendFilter || ""}::${state.fileColorBy || "dir"}::${state.search}`;
+    state.lastOutlineKey = outlineContentKey();
     if (!cg?.nodes?.length) {
         state.outlineByDir = new Map();
         state.outlineSymsByFile = new Map();
@@ -430,8 +440,7 @@ export function updateSearchMatches() {
     state.searchMatchIds.clear();
     state.searchMatchIndex = -1;
     state.quickFilterHitIndex = -1;
-    const outlineKey = `${state.codeGraph?.nodes?.length ?? 0}::${state.scopeFilter}::${state.legendFilter || ""}::${state.fileColorBy || "dir"}::${state.search}`;
-    if (outlineKey !== state.lastOutlineKey) renderOutlineView(false);
+    if (outlineContentKey() !== state.lastOutlineKey) renderOutlineView(false);
     const raw = state.search.trim();
     if (!raw) {
         if (el.searchCount) el.searchCount.textContent = "";

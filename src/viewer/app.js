@@ -950,7 +950,7 @@ function toggleHudPopover(which, forceOpen) {
         [otherPop, otherBtn] = pairs[which === "legend" ? "edges" : "legend"];
     if (!pop || !btn) return;
     const open = typeof forceOpen === "boolean" ? forceOpen : pop.classList.contains("hidden");
-    if (open && otherPop && !otherPop.classList.contains("hidden")) {
+    if (open && isShown(otherPop)) {
         otherPop.classList.add("hidden");
         otherBtn?.setAttribute("aria-expanded", "false");
     }
@@ -1122,7 +1122,8 @@ let pendingHoverX = 0,
     pendingHoverY = 0,
     hoverRafId = 0,
     lastCursor = "grab",
-    activePointerId = null;
+    /** The button press that is going on: what it hit, and where the pointer and the camera were. */
+    press = null;
 const setCanvasCursor = (next) => {
     if (next !== lastCursor) {
         lastCursor = next;
@@ -1130,165 +1131,162 @@ const setCanvasCursor = (next) => {
     }
 };
 
-function wireCanvasPointerEvents() {
-    let clickedNode = null,
-        clickedHullHeader = null,
-        pointerMoved = false;
-    const processHover = () => {
-        hoverRafId = 0;
-        if (state.panning) return;
-        const wp = screenToWorld(pendingHoverX, pendingHoverY);
-        const hit = hitTestNode(pendingHoverX, pendingHoverY, wp);
-        const hdr = !hit ? hitTestClusterHeader(pendingHoverX, pendingHoverY, wp) : null;
-        const ctr = !hit && !hdr ? hitTestClusterContainer(pendingHoverX, pendingHoverY, wp) : null;
-        const nextHover = hit?.id ?? null,
-            nextHull = hdr?.key ?? ctr?.key ?? null;
-        setCanvasCursor(nextHover || hdr ? "pointer" : "grab");
-        if (nextHover !== state.hoveredId || nextHull !== state.hoveredClusterKey) {
-            state.hoveredId = nextHover;
-            state.hoveredClusterKey = nextHull;
-            requestOverlayDraw();
-        }
+function moveCameraTo(x, y) {
+    state.camTarget.active = false;
+    state.camTarget.vx = state.camTarget.vy = state.camTarget.vk = 0;
+    state.cam.x = state.camTarget.x = x;
+    state.cam.y = state.camTarget.y = y;
+    requestOverlayDraw();
+}
+
+function openCluster(key) {
+    focusClusterByKey(key);
+    if (state.wiringById.has(key)) openInspector(key, true);
+}
+
+function updateCanvasHover() {
+    hoverRafId = 0;
+    if (press) return;
+    const wp = screenToWorld(pendingHoverX, pendingHoverY);
+    const hit = hitTestNode(pendingHoverX, pendingHoverY, wp);
+    const hdr = !hit ? hitTestClusterHeader(pendingHoverX, pendingHoverY, wp) : null;
+    const ctr = !hit && !hdr ? hitTestClusterContainer(pendingHoverX, pendingHoverY, wp) : null;
+    setCanvasCursor(hit || hdr ? "pointer" : "grab");
+    setHovered(hit?.id ?? null, hdr?.key ?? ctr?.key ?? null);
+}
+
+function setHovered(nodeId, clusterKey) {
+    if (state.hoveredId === nodeId && state.hoveredClusterKey === clusterKey) return;
+    state.hoveredId = nodeId;
+    state.hoveredClusterKey = clusterKey;
+    requestOverlayDraw();
+}
+
+function handleCanvasPointerDown(ev) {
+    if (press || ev.button !== 0) return;
+    const wp = screenToWorld(ev.clientX, ev.clientY);
+    const node = hitTestNode(ev.clientX, ev.clientY, wp);
+    press = {
+        pointerId: ev.pointerId,
+        node,
+        hull: node ? null : hitTestClusterHeader(ev.clientX, ev.clientY, wp),
+        moved: false,
+        x: ev.clientX,
+        y: ev.clientY,
+        camX: state.cam.x,
+        camY: state.cam.y,
     };
-    el.canvas.addEventListener("pointerdown", (ev) => {
-        if (activePointerId !== null || ev.button !== 0) return;
-        activePointerId = ev.pointerId;
-        state.pointerDownPos = { x: ev.clientX, y: ev.clientY };
-        pointerMoved = false;
-        const wp = screenToWorld(ev.clientX, ev.clientY);
-        clickedNode = hitTestNode(ev.clientX, ev.clientY, wp);
-        clickedHullHeader = clickedNode ? null : hitTestClusterHeader(ev.clientX, ev.clientY, wp);
-        state.panning = true;
-        state.panStart = { x: ev.clientX, y: ev.clientY, camX: state.cam.x, camY: state.cam.y };
-        try {
-            el.canvas.setPointerCapture(ev.pointerId);
-        } catch {
-            /* ignore */
+    try {
+        el.canvas.setPointerCapture(ev.pointerId);
+    } catch {
+        /* ignore */
+    }
+}
+
+function handleCanvasPointerMove(ev) {
+    if (press) {
+        if (ev.pointerId !== press.pointerId) return;
+        const dx = ev.clientX - press.x,
+            dy = ev.clientY - press.y;
+        if (!press.moved && Math.hypot(dx, dy) < 3) return;
+        press.moved = true;
+        setCanvasCursor("grabbing");
+        moveCameraTo(press.camX + dx, press.camY + dy);
+        return;
+    }
+    if (state.pathNodeIds.size > 0) {
+        state.pathFlowFastUntil = performance.now() + 8000;
+        state.ambientFlowOnly = false;
+    }
+    pendingHoverX = ev.clientX;
+    pendingHoverY = ev.clientY;
+    if (!hoverRafId) hoverRafId = requestAnimationFrame(updateCanvasHover);
+}
+
+function handleCanvasPointerLeave() {
+    if (hoverRafId) {
+        cancelAnimationFrame(hoverRafId);
+        hoverRafId = 0;
+    }
+    if (state.hoveredId || state.hoveredClusterKey) {
+        setCanvasCursor("grab");
+        setHovered(null, null);
+    }
+}
+
+function handleCanvasPointerUp(ev) {
+    if (ev.pointerId !== press?.pointerId) return;
+    const { moved, node, hull } = press;
+    press = null;
+    setCanvasCursor(!moved && (node || hull) ? "pointer" : "grab");
+    if (moved) return;
+    if (node) {
+        if (ev.shiftKey && state.selectedId && state.selectedId !== node.id) traceShortestPathTo(node.id);
+        else {
+            openInspector(node.id, true);
+            ensureNodeComfortableInView(node);
         }
-    });
-    el.canvas.addEventListener("pointermove", (ev) => {
-        if (activePointerId !== null && ev.pointerId !== activePointerId) return;
-        if (state.panning) {
-            if (
-                !pointerMoved &&
-                Math.hypot(ev.clientX - state.pointerDownPos.x, ev.clientY - state.pointerDownPos.y) < 3
-            )
-                return;
-            pointerMoved = true;
-            clickedNode = null;
-            clickedHullHeader = null;
-            state.camTarget.active = false;
-            state.camTarget.vx = state.camTarget.vy = state.camTarget.vk = 0;
-            setCanvasCursor("grabbing");
-            state.cam.x = state.camTarget.x = state.panStart.camX + (ev.clientX - state.panStart.x);
-            state.cam.y = state.camTarget.y = state.panStart.camY + (ev.clientY - state.panStart.y);
-            requestOverlayDraw();
-            return;
+    } else if (hull) openCluster(hull.key);
+    else if (state.pathTargetId) {
+        clearShortestPath();
+        requestDraw();
+    } else closeInspector(true);
+}
+
+function handleCanvasDoubleClick(ev) {
+    const wp = screenToWorld(ev.clientX, ev.clientY),
+        hit = hitTestNode(ev.clientX, ev.clientY, wp);
+    if (hit) {
+        if (
+            (state.activeTab === VIEWER_TABS.FILES && !hit.isMissing && (hit.symCount ?? 0) > 0) ||
+            state.activeTab === VIEWER_TABS.SYMBOLS
+        )
+            focusInSymbolsView(hit.id);
+        else {
+            openInspector(hit.id, true);
+            centerOnNode(hit, true);
         }
-        if (state.pathNodeIds.size > 0) {
-            state.pathFlowFastUntil = performance.now() + 8000;
-            state.ambientFlowOnly = false;
-        }
-        pendingHoverX = ev.clientX;
-        pendingHoverY = ev.clientY;
-        if (!hoverRafId) hoverRafId = requestAnimationFrame(processHover);
-    });
-    el.canvas.addEventListener("pointerleave", () => {
-        if (hoverRafId) {
-            cancelAnimationFrame(hoverRafId);
-            hoverRafId = 0;
-        }
-        if (state.hoveredId || state.hoveredClusterKey) {
-            state.hoveredId = state.hoveredClusterKey = null;
-            setCanvasCursor("grab");
-            requestOverlayDraw();
-        }
-    });
-    el.canvas.addEventListener("pointerup", (ev) => {
-        if (activePointerId !== null && ev.pointerId !== activePointerId) return;
-        activePointerId = null;
-        const wasMoved = pointerMoved,
-            node = clickedNode,
-            hull = clickedHullHeader;
-        pointerMoved = false;
-        clickedNode = null;
-        clickedHullHeader = null;
-        if (!state.panning) return;
-        state.panning = false;
-        setCanvasCursor(node || hull ? "pointer" : "grab");
-        if (wasMoved) return;
-        if (node) {
-            if (ev.shiftKey && state.selectedId && state.selectedId !== node.id) traceShortestPathTo(node.id);
-            else {
-                openInspector(node.id, true);
-                ensureNodeComfortableInView(node);
-            }
-            return;
-        }
-        if (hull) {
-            focusClusterByKey(hull.key);
-            if (state.wiringById.has(hull.key)) openInspector(hull.key, true);
-            return;
-        }
-        if (state.pathTargetId) {
-            clearShortestPath();
-            requestDraw();
-        } else closeInspector(true);
-    });
+        return;
+    }
+    const c = hitTestClusterHeader(ev.clientX, ev.clientY, wp) ?? hitTestClusterContainer(ev.clientX, ev.clientY, wp);
+    if (c) openCluster(c.key);
+}
+
+function handleCanvasWheel(ev) {
+    ev.preventDefault();
+    const ms = ev.deltaMode === 1 ? 16 : ev.deltaMode === 2 ? 400 : 1,
+        dx = ev.deltaX * ms,
+        dy = ev.deltaY * ms;
+    if (!ev.ctrlKey && Math.abs(dx) > 0.5) {
+        moveCameraTo(state.cam.x - dx, state.cam.y - dy);
+        return;
+    }
+    const rect = getCanvasRect(),
+        mx = ev.clientX - rect.left,
+        my = ev.clientY - rect.top;
+    const cam = state.camTarget.active ? state.camTarget : state.cam;
+    const nextK = Math.min(5, Math.max(0.03, cam.k * Math.exp(-dy * (ev.ctrlKey ? 0.0085 : 0.0014))));
+    setCameraTarget(mx - ((mx - cam.x) / cam.k) * nextK, my - ((my - cam.y) / cam.k) * nextK, nextK, true, 38);
+}
+
+function wireCanvasPointerEvents() {
+    el.canvas.addEventListener("pointerdown", handleCanvasPointerDown);
+    el.canvas.addEventListener("pointermove", handleCanvasPointerMove);
+    el.canvas.addEventListener("pointerleave", handleCanvasPointerLeave);
+    el.canvas.addEventListener("pointerup", handleCanvasPointerUp);
     el.canvas.addEventListener("pointercancel", () => {
-        activePointerId = null;
-        pointerMoved = false;
-        clickedNode = null;
-        clickedHullHeader = null;
-        state.panning = false;
+        press = null;
         setCanvasCursor("grab");
     });
-    el.canvas.addEventListener("dblclick", (ev) => {
-        const wp = screenToWorld(ev.clientX, ev.clientY),
-            hit = hitTestNode(ev.clientX, ev.clientY, wp);
-        if (hit) {
-            if (
-                (state.activeTab === VIEWER_TABS.FILES && !hit.isMissing && (hit.symCount ?? 0) > 0) ||
-                state.activeTab === VIEWER_TABS.SYMBOLS
-            )
-                focusInSymbolsView(hit.id);
-            else {
-                openInspector(hit.id, true);
-                centerOnNode(hit, true);
-            }
-            return;
-        }
-        const c =
-            hitTestClusterHeader(ev.clientX, ev.clientY, wp) ?? hitTestClusterContainer(ev.clientX, ev.clientY, wp);
-        if (c) {
-            focusClusterByKey(c.key);
-            if (state.wiringById.has(c.key)) openInspector(c.key, true);
-        }
-    });
-    el.canvas.addEventListener(
-        "wheel",
-        (ev) => {
-            ev.preventDefault();
-            const ms = ev.deltaMode === 1 ? 16 : ev.deltaMode === 2 ? 400 : 1,
-                dx = ev.deltaX * ms,
-                dy = ev.deltaY * ms;
-            if (!ev.ctrlKey && Math.abs(dx) > 0.5) {
-                state.camTarget.active = false;
-                state.camTarget.vx = state.camTarget.vy = state.camTarget.vk = 0;
-                state.cam.x = state.camTarget.x = state.cam.x - dx;
-                state.cam.y = state.camTarget.y = state.cam.y - dy;
-                requestOverlayDraw();
-                return;
-            }
-            const rect = getCanvasRect(),
-                mx = ev.clientX - rect.left,
-                my = ev.clientY - rect.top;
-            const cam = state.camTarget.active ? state.camTarget : state.cam;
-            const nextK = Math.min(5, Math.max(0.03, cam.k * Math.exp(-dy * (ev.ctrlKey ? 0.0085 : 0.0014))));
-            setCameraTarget(mx - ((mx - cam.x) / cam.k) * nextK, my - ((my - cam.y) / cam.k) * nextK, nextK, true, 38);
-        },
-        { passive: false },
-    );
+    el.canvas.addEventListener("dblclick", handleCanvasDoubleClick);
+    el.canvas.addEventListener("wheel", handleCanvasWheel, { passive: false });
+}
+
+const isShown = (node) => Boolean(node) && !node.classList.contains("hidden");
+
+function closeQuickFilterPopover() {
+    el.quickFilterPopover?.classList.add("hidden");
+    el.searchInput.setAttribute("aria-expanded", "false");
 }
 
 function clearSearchInput() {
@@ -1300,16 +1298,13 @@ function clearSearchInput() {
 }
 
 function handleEscapeKey() {
-    if (el.shortcutsModal && !el.shortcutsModal.classList.contains("hidden")) toggleShortcutsModal(false);
-    else if (el.quickFilterPopover && !el.quickFilterPopover.classList.contains("hidden")) {
-        el.quickFilterPopover.classList.add("hidden");
-        el.searchInput?.setAttribute("aria-expanded", "false");
-        el.searchInput?.blur();
-    } else if (el.hudEdgesPopover && !el.hudEdgesPopover.classList.contains("hidden")) toggleHudPopover("edges", false);
-    else if (el.hudLegendPopover && !el.hudLegendPopover.classList.contains("hidden"))
-        toggleHudPopover("legend", false);
-    else if (el.inspTracePicker && !el.inspTracePicker.classList.contains("hidden"))
-        el.inspTracePicker.classList.add("hidden");
+    if (isShown(el.shortcutsModal)) toggleShortcutsModal(false);
+    else if (isShown(el.quickFilterPopover)) {
+        closeQuickFilterPopover();
+        el.searchInput.blur();
+    } else if (isShown(el.hudEdgesPopover)) toggleHudPopover("edges", false);
+    else if (isShown(el.hudLegendPopover)) toggleHudPopover("legend", false);
+    else if (isShown(el.inspTracePicker)) el.inspTracePicker.classList.add("hidden");
     else if (state.pathTargetId) {
         clearShortestPath();
         requestDraw();
@@ -1384,18 +1379,60 @@ function handleGlobalKeydown(ev) {
     if (state.activeTab !== VIEWER_TABS.TREEMAP) CANVAS_NAV_KEYS[ev.key]?.();
 }
 
-function wireEvents() {
-    if (!sidecarState.active) {
-        let saved = "";
-        try {
-            saved = localStorage.getItem(THEME_STORAGE_KEY) || "";
-        } catch {
-            /* ignore */
-        }
-        applyStandaloneTheme(saved === "light" ? "light" : "dark");
+function readSavedTheme() {
+    try {
+        return localStorage.getItem(THEME_STORAGE_KEY) === "light" ? "light" : "dark";
+    } catch {
+        return "dark";
     }
-    initOptionalWebGL2Pass();
+}
 
+function collapseOutline() {
+    const files = state.outlineSortedFiles.length
+        ? state.outlineSortedFiles
+        : (state.codeGraph?.nodes ?? []).filter((n) => isFileNodeKind(n.kind));
+    const anyExp = files.some(
+        (f) => (state.fileSymbols.get(f.path) ?? []).length > 0 && !state.collapsedFiles.has(f.id),
+    );
+    for (const f of files) state.collapsedFiles.add(f.id);
+    if (!anyExp) for (const d of state.outlineByDir?.keys() ?? []) state.collapsedDirs.add(d);
+    renderOutlineView(true);
+}
+
+function focusSelectionInSymbolsView() {
+    if (!state.selectedId) return;
+    const t = state.wiringById.has(state.selectedId)
+        ? state.selectedId
+        : state.selectedRelFile && state.wiringById.has(state.selectedRelFile)
+          ? state.selectedRelFile
+          : null;
+    if (t) focusInSymbolsView(t);
+}
+
+function pinInspectPrompt() {
+    if (state.selectedFileUri && window.sidecar?.ui?.addArtifactComment)
+        pinSidecarComment(el.inspPinPrompt, `Inspect \`${el.inspLoc.textContent || state.selectedRelFile}\``, "Pin");
+}
+
+function pinContextBundle() {
+    const bundle = buildSidecarContextBundle();
+    if (sidecarState.active && state.selectedFileUri && window.sidecar?.ui?.addArtifactComment)
+        pinSidecarComment(el.inspPinBundle, bundle, "Pin context", 1400);
+    else copyTextWithFeedback(bundle, el.inspPinBundle, "Copy context", "Copied");
+}
+
+function toggleTracePicker() {
+    if (!el.inspTracePicker) return;
+    const opening = el.inspTracePicker.classList.contains("hidden");
+    el.inspTracePicker.classList.toggle("hidden", !opening);
+    if (opening) {
+        if (el.inspTraceInput) el.inspTraceInput.value = "";
+        renderTracePickerResults("");
+        el.inspTraceInput?.focus();
+    }
+}
+
+function wireButtons() {
     const clickMap = [
         [el.outlineToggleBtn, () => toggleOutlineSidebar()],
         [el.outlineClose, () => toggleOutlineSidebar(false)],
@@ -1406,20 +1443,7 @@ function wireEvents() {
                 renderOutlineView(true);
             },
         ],
-        [
-            el.outlineCollapseAll,
-            () => {
-                const files = state.outlineSortedFiles.length
-                    ? state.outlineSortedFiles
-                    : (state.codeGraph?.nodes ?? []).filter((n) => isFileNodeKind(n.kind));
-                const anyExp = files.some(
-                    (f) => (state.fileSymbols.get(f.path) ?? []).length > 0 && !state.collapsedFiles.has(f.id),
-                );
-                for (const f of files) state.collapsedFiles.add(f.id);
-                if (!anyExp) for (const d of state.outlineByDir?.keys() ?? []) state.collapsedDirs.add(d);
-                renderOutlineView(true);
-            },
-        ],
+        [el.outlineCollapseAll, collapseOutline],
         [el.btnTheme, toggleColorTheme],
         [el.btnHelp, () => toggleShortcutsModal()],
         [el.shortcutsClose, () => toggleShortcutsModal(false)],
@@ -1443,153 +1467,132 @@ function wireEvents() {
         ],
         [el.inspCopy, () => copyTextWithFeedback(el.inspLoc.textContent ?? "", el.inspCopy, "Copy", "Copied")],
         [el.inspOpenFile, () => openSidecarFileAt(state.selectedRelFile, state.selectedSpan)],
-        [
-            el.inspFocusSymbols,
-            () => {
-                if (!state.selectedId) return;
-                const t = state.wiringById.has(state.selectedId)
-                    ? state.selectedId
-                    : state.selectedRelFile && state.wiringById.has(state.selectedRelFile)
-                      ? state.selectedRelFile
-                      : null;
-                if (t) focusInSymbolsView(t);
-            },
-        ],
-        [
-            el.inspPinPrompt,
-            () => {
-                if (state.selectedFileUri && window.sidecar?.ui?.addArtifactComment)
-                    pinSidecarComment(
-                        el.inspPinPrompt,
-                        `Inspect \`${el.inspLoc.textContent || state.selectedRelFile}\``,
-                        "Pin",
-                    );
-            },
-        ],
-        [
-            el.inspPinBundle,
-            () => {
-                const bundle = buildSidecarContextBundle();
-                if (sidecarState.active && state.selectedFileUri && window.sidecar?.ui?.addArtifactComment)
-                    pinSidecarComment(el.inspPinBundle, bundle, "Pin context", 1400);
-                else copyTextWithFeedback(bundle, el.inspPinBundle, "Copy context", "Copied");
-            },
-        ],
-        [
-            el.inspTraceBtn,
-            () => {
-                if (!el.inspTracePicker) return;
-                const opening = el.inspTracePicker.classList.contains("hidden");
-                el.inspTracePicker.classList.toggle("hidden", !opening);
-                if (opening) {
-                    if (el.inspTraceInput) el.inspTraceInput.value = "";
-                    renderTracePickerResults("");
-                    el.inspTraceInput?.focus();
-                }
-            },
-        ],
+        [el.inspFocusSymbols, focusSelectionInSymbolsView],
+        [el.inspPinPrompt, pinInspectPrompt],
+        [el.inspPinBundle, pinContextBundle],
+        [el.inspTraceBtn, toggleTracePicker],
     ];
     for (const [node, fn] of clickMap) node?.addEventListener("click", fn);
+}
 
-    el.tabs.addEventListener("click", (ev) => {
-        const b = ev.target.closest(".tab");
-        if (b) setActiveTab(b.dataset.tab, true);
-    });
-    el.workspaceSelect?.addEventListener("change", () => {
-        sidecarState.pinnedWs = el.workspaceSelect.value;
-        resetWorkspaceScopedState();
-        loadGraphs(true);
-    });
-    el.scopeSelect.addEventListener("change", () => {
-        state.scopeFilter = el.scopeSelect.value;
+function closeHudPopoversOnOutsideClick(ev) {
+    if (isShown(el.hudLegendPopover) && !ev.target.closest("#hud-legend-popover, #hud-legend-toggle"))
+        toggleHudPopover("legend", false);
+    if (isShown(el.hudEdgesPopover) && !ev.target.closest("#hud-edges-wrap")) toggleHudPopover("edges", false);
+}
+
+function handleHudClick(ev) {
+    const t = ev.target;
+    if (t.closest("#hud-legend-toggle")) {
+        ev.stopPropagation();
+        toggleHudPopover("legend");
+        return;
+    }
+    if (t.closest("#hud-edges-toggle")) {
+        ev.stopPropagation();
+        toggleHudPopover("edges");
+        return;
+    }
+    if (t.closest("[data-broken-toggle]")) {
+        state.highlightBroken = !state.highlightBroken;
+        if (state.highlightBroken && state.edgeKindFilter.broken === false) {
+            state.edgeKindFilter.broken = true;
+            rebuildActiveView(true);
+            return;
+        }
+        renderLegend();
+        requestDraw();
+        return;
+    }
+    if (t.closest("[data-cycle-toggle]")) {
+        state.highlightCycles = !state.highlightCycles;
+        renderLegend();
+        requestDraw();
+        return;
+    }
+    const leg = t.closest("[data-legend-key]");
+    if (leg) {
+        state.legendFilter = state.legendFilter === leg.dataset.legendKey ? null : leg.dataset.legendKey;
+        toggleHudPopover("legend", false);
         rebuildActiveView(true);
-        syncUrlHash(false);
-    });
-    el.shortcutsModal?.addEventListener("click", (ev) => {
-        if (ev.target === el.shortcutsModal) toggleShortcutsModal(false);
-    });
-    document.addEventListener("click", (ev) => {
-        if (
-            el.hudLegendPopover &&
-            !el.hudLegendPopover.classList.contains("hidden") &&
-            !ev.target.closest("#hud-legend-popover") &&
-            !ev.target.closest("#hud-legend-toggle")
-        )
-            toggleHudPopover("legend", false);
-        if (
-            el.hudEdgesPopover &&
-            !el.hudEdgesPopover.classList.contains("hidden") &&
-            !ev.target.closest("#hud-edges-wrap")
-        )
-            toggleHudPopover("edges", false);
-    });
-    el.canvasHud?.addEventListener("click", (ev) => {
-        const t = ev.target;
-        if (t.closest("#hud-legend-toggle")) {
-            ev.stopPropagation();
-            toggleHudPopover("legend");
-            return;
+        return;
+    }
+    if (t.closest("#hud-edges")) ev.stopPropagation();
+    const cat = t.closest("[data-edge-cat]")?.dataset.edgeCat;
+    if (cat && Object.hasOwn(state.edgeKindFilter, cat)) {
+        state.edgeKindFilter[cat] = !state.edgeKindFilter[cat];
+        if (cat === "broken" && !state.edgeKindFilter.broken) state.highlightBroken = false;
+        rebuildActiveView(cat === "broken" || state.hideOrphans);
+        return;
+    }
+    if (t.closest("[data-toggle-orphans]")) {
+        state.hideOrphans = !state.hideOrphans;
+        rebuildActiveView(true);
+        return;
+    }
+    const col = t.closest("[data-color-by]")?.dataset.colorBy;
+    if (col) {
+        const m = col === "kind" ? "kind" : "dir";
+        if (state.fileColorBy !== m) {
+            state.fileColorBy = m;
+            state.legendFilter = null;
+            rebuildActiveView(false);
         }
-        if (t.closest("#hud-edges-toggle")) {
-            ev.stopPropagation();
-            toggleHudPopover("edges");
-            return;
-        }
-        if (t.closest("[data-broken-toggle]")) {
-            state.highlightBroken = !state.highlightBroken;
-            if (state.highlightBroken && state.edgeKindFilter.broken === false) {
-                state.edgeKindFilter.broken = true;
-                rebuildActiveView(true);
-                return;
-            }
-            renderLegend();
-            requestDraw();
-            return;
-        }
-        if (t.closest("[data-cycle-toggle]")) {
-            state.highlightCycles = !state.highlightCycles;
-            renderLegend();
-            requestDraw();
-            return;
-        }
-        const leg = t.closest("[data-legend-key]");
-        if (leg) {
-            state.legendFilter = state.legendFilter === leg.dataset.legendKey ? null : leg.dataset.legendKey;
-            toggleHudPopover("legend", false);
-            rebuildActiveView(true);
-            return;
-        }
-        if (t.closest("#hud-edges")) ev.stopPropagation();
-        const cat = t.closest("[data-edge-cat]")?.dataset.edgeCat;
-        if (cat && Object.hasOwn(state.edgeKindFilter, cat)) {
-            state.edgeKindFilter[cat] = !state.edgeKindFilter[cat];
-            if (cat === "broken" && !state.edgeKindFilter.broken) state.highlightBroken = false;
-            rebuildActiveView(cat === "broken" || state.hideOrphans);
-            return;
-        }
-        if (t.closest("[data-toggle-orphans]")) {
-            state.hideOrphans = !state.hideOrphans;
-            rebuildActiveView(true);
-            return;
-        }
-        const col = t.closest("[data-color-by]")?.dataset.colorBy;
-        if (col) {
-            const m = col === "kind" ? "kind" : "dir";
-            if (state.fileColorBy !== m) {
-                state.fileColorBy = m;
-                state.legendFilter = null;
-                rebuildActiveView(false);
-            }
-        }
-    });
-    el.canvasBreadcrumbs?.addEventListener("click", (ev) => {
-        if (ev.target.closest("[data-crumb-fit]")) fitToScreen(true);
-        else {
-            const b = ev.target.closest("[data-crumb-key]");
-            if (b) focusClusterByKey(b.dataset.crumbKey);
-        }
-    });
+    }
+}
 
+function handleQuickFilterMousedown(ev) {
+    const chip = ev.target.closest("[data-qf-token]");
+    if (chip) {
+        ev.preventDefault();
+        const tok = chip.dataset.qfToken,
+            pfx = tok.split(":")[0].toLowerCase() + ":";
+        const next = el.searchInput.value
+            .trim()
+            .split(/\s+/)
+            .filter((p) => p && !p.toLowerCase().startsWith(pfx));
+        next.push(tok);
+        el.searchInput.value = next.join(" ") + " ";
+        state.search = el.searchInput.value.trim();
+        updateSearchMatches();
+        syncUrlHash(false);
+        el.searchInput.focus();
+        return;
+    }
+    const hit = ev.target.closest("[data-qf-jump]");
+    if (hit) {
+        ev.preventDefault();
+        el.quickFilterPopover.classList.add("hidden");
+        el.searchInput.blur();
+        jumpToNodeId(hit.dataset.qfJump, true);
+    }
+}
+
+function handleSearchKeydown(ev) {
+    if (ev.key === "Enter") {
+        ev.preventDefault();
+        if (state.quickFilterHitIndex >= 0 && state.searchMatches[state.quickFilterHitIndex]) {
+            el.quickFilterPopover?.classList.add("hidden");
+            el.searchInput.blur();
+            jumpToNodeId(state.searchMatches[state.quickFilterHitIndex].id, true);
+        } else cycleSearchMatch(ev.shiftKey ? -1 : 1);
+    } else if (ev.key === "ArrowDown" || ev.key === "ArrowUp") {
+        ev.preventDefault();
+        const step = ev.key === "ArrowDown" ? 1 : -1;
+        if (state.searchMatches.length > 0 && !el.quickFilterPopover?.classList.contains("hidden")) {
+            const max = Math.min(8, state.searchMatches.length);
+            state.quickFilterHitIndex = (state.quickFilterHitIndex + step + max) % max;
+            renderQuickFilterPopover();
+        } else cycleSearchMatch(step);
+    } else if (ev.key === "Escape") {
+        ev.stopPropagation();
+        if (isShown(el.quickFilterPopover)) closeQuickFilterPopover();
+        else if (el.searchInput.value) clearSearchInput();
+        el.searchInput.blur();
+    }
+}
+
+function wireSearch() {
     let searchTimer = 0;
     el.searchInput.addEventListener("input", () => {
         clearTimeout(searchTimer);
@@ -1607,75 +1610,27 @@ function wireEvents() {
     });
     el.searchInput.addEventListener("blur", () =>
         setTimeout(() => {
-            if (document.activeElement !== el.searchInput) {
-                el.quickFilterPopover?.classList.add("hidden");
-                el.searchInput?.setAttribute("aria-expanded", "false");
-            }
+            if (document.activeElement !== el.searchInput) closeQuickFilterPopover();
         }, 150),
     );
-    el.quickFilterPopover?.addEventListener("mousedown", (ev) => {
-        const chip = ev.target.closest("[data-qf-token]");
-        if (chip) {
-            ev.preventDefault();
-            const tok = chip.dataset.qfToken,
-                pfx = tok.split(":")[0].toLowerCase() + ":";
-            const next = el.searchInput.value
-                .trim()
-                .split(/\s+/)
-                .filter((p) => p && !p.toLowerCase().startsWith(pfx));
-            next.push(tok);
-            el.searchInput.value = next.join(" ") + " ";
-            state.search = el.searchInput.value.trim();
-            updateSearchMatches();
-            syncUrlHash(false);
-            el.searchInput.focus();
-            return;
-        }
-        const hit = ev.target.closest("[data-qf-jump]");
-        if (hit) {
-            ev.preventDefault();
-            el.quickFilterPopover.classList.add("hidden");
-            el.searchInput.blur();
-            jumpToNodeId(hit.dataset.qfJump, true);
-        }
-    });
-    el.searchInput.addEventListener("keydown", (ev) => {
-        if (ev.key === "Enter") {
-            ev.preventDefault();
-            if (state.quickFilterHitIndex >= 0 && state.searchMatches[state.quickFilterHitIndex]) {
-                el.quickFilterPopover?.classList.add("hidden");
-                el.searchInput.blur();
-                jumpToNodeId(state.searchMatches[state.quickFilterHitIndex].id, true);
-            } else cycleSearchMatch(ev.shiftKey ? -1 : 1);
-        } else if (ev.key === "ArrowDown" || ev.key === "ArrowUp") {
-            ev.preventDefault();
-            const step = ev.key === "ArrowDown" ? 1 : -1;
-            if (state.searchMatches.length > 0 && !el.quickFilterPopover?.classList.contains("hidden")) {
-                const max = Math.min(8, state.searchMatches.length);
-                state.quickFilterHitIndex = (state.quickFilterHitIndex + step + max) % max;
-                renderQuickFilterPopover();
-            } else cycleSearchMatch(step);
-        } else if (ev.key === "Escape") {
-            ev.stopPropagation();
-            if (el.quickFilterPopover && !el.quickFilterPopover.classList.contains("hidden")) {
-                el.quickFilterPopover.classList.add("hidden");
-                el.searchInput?.setAttribute("aria-expanded", "false");
-            } else if (el.searchInput.value) clearSearchInput();
-            el.searchInput.blur();
-        }
-    });
+    el.quickFilterPopover?.addEventListener("mousedown", handleQuickFilterMousedown);
+    el.searchInput.addEventListener("keydown", handleSearchKeydown);
+}
 
-    el.inspHops?.addEventListener("click", (ev) => {
-        const b = ev.target.closest("[data-hop]");
-        if (!b) return;
-        state.hopDepth = b.dataset.hop === "all" ? Infinity : Number(b.dataset.hop) || 1;
-        for (const p of el.inspHops.querySelectorAll(".hop-pill")) p.classList.toggle("active", p === b);
-        if (!prefersReducedMotion()) {
-            state.flowUntil = performance.now() + FLOW_DURATION_MS;
-            state.flowIntensity = 1;
-        }
-        requestDraw();
-    });
+function handleHopClick(ev) {
+    const b = ev.target.closest("[data-hop]");
+    if (!b) return;
+    state.hopDepth = b.dataset.hop === "all" ? Infinity : Number(b.dataset.hop) || 1;
+    for (const p of el.inspHops.querySelectorAll(".hop-pill")) p.classList.toggle("active", p === b);
+    if (!prefersReducedMotion()) {
+        state.flowUntil = performance.now() + FLOW_DURATION_MS;
+        state.flowIntensity = 1;
+    }
+    requestDraw();
+}
+
+function wireInspector() {
+    el.inspHops?.addEventListener("click", handleHopClick);
     el.inspTraceInput?.addEventListener("input", () => renderTracePickerResults(el.inspTraceInput.value));
     el.inspTraceInput?.addEventListener("keydown", (ev) => {
         if (ev.key === "Escape") {
@@ -1703,39 +1658,58 @@ function wireEvents() {
     el.inspSections.addEventListener("click", handleInspectorClick);
     el.inspSections.addEventListener("keydown", activateOnEnterOrSpace);
     el.inspPathBox?.addEventListener("keydown", activateOnEnterOrSpace);
-    el.outlineList.addEventListener("click", handleOutlineListClick);
-    el.outlineList.addEventListener("keydown", activateOnEnterOrSpace);
-    el.outlineList.addEventListener("pointerover", (ev) => {
-        const row = ev.target.closest("[data-node-id]");
-        if (row) {
-            const nid = row.dataset.nodeId,
-                cid = state.nodeById.has(nid)
-                    ? nid
-                    : row.dataset.filePath && state.nodeById.has(row.dataset.filePath)
-                      ? row.dataset.filePath
-                      : null;
-            const ck = row.dataset.filePath ?? null;
-            if (state.hoveredId !== cid || state.hoveredClusterKey !== ck) {
-                state.hoveredId = cid;
-                state.hoveredClusterKey = ck;
-                requestOverlayDraw();
-            }
-            return;
-        }
-        const dh = ev.target.closest("[data-toggle-dir]");
-        if (dh && state.hoveredClusterKey !== dh.dataset.toggleDir) {
-            state.hoveredId = null;
-            state.hoveredClusterKey = dh.dataset.toggleDir;
-            requestOverlayDraw();
-        }
+}
+
+function handleOutlineHover(ev) {
+    const row = ev.target.closest("[data-node-id]");
+    if (row) {
+        const { nodeId, filePath = null } = row.dataset;
+        setHovered([nodeId, filePath].find((id) => state.nodeById.has(id)) ?? null, filePath);
+        return;
+    }
+    const dir = ev.target.closest("[data-toggle-dir]")?.dataset.toggleDir;
+    if (dir !== undefined && state.hoveredClusterKey !== dir) setHovered(null, dir);
+}
+
+function wireEvents() {
+    if (!sidecarState.active) applyStandaloneTheme(readSavedTheme());
+    initOptionalWebGL2Pass();
+    wireButtons();
+    el.tabs.addEventListener("click", (ev) => {
+        const b = ev.target.closest(".tab");
+        if (b) setActiveTab(b.dataset.tab, true);
     });
-    el.outlineList.addEventListener("pointerleave", () => {
-        if (state.hoveredId || state.hoveredClusterKey) {
-            state.hoveredId = state.hoveredClusterKey = null;
-            requestOverlayDraw();
+    el.workspaceSelect?.addEventListener("change", () => {
+        sidecarState.pinnedWs = el.workspaceSelect.value;
+        resetWorkspaceScopedState();
+        loadGraphs(true);
+    });
+    el.scopeSelect.addEventListener("change", () => {
+        state.scopeFilter = el.scopeSelect.value;
+        rebuildActiveView(true);
+        syncUrlHash(false);
+    });
+    el.shortcutsModal?.addEventListener("click", (ev) => {
+        if (ev.target === el.shortcutsModal) toggleShortcutsModal(false);
+    });
+    document.addEventListener("click", closeHudPopoversOnOutsideClick);
+    el.canvasHud?.addEventListener("click", handleHudClick);
+    el.canvasBreadcrumbs?.addEventListener("click", (ev) => {
+        if (ev.target.closest("[data-crumb-fit]")) fitToScreen(true);
+        else {
+            const b = ev.target.closest("[data-crumb-key]");
+            if (b) focusClusterByKey(b.dataset.crumbKey);
         }
     });
 
+    wireSearch();
+    wireInspector();
+    el.outlineList.addEventListener("click", handleOutlineListClick);
+    el.outlineList.addEventListener("keydown", activateOnEnterOrSpace);
+    el.outlineList.addEventListener("pointerover", handleOutlineHover);
+    el.outlineList.addEventListener("pointerleave", () => {
+        if (state.hoveredId || state.hoveredClusterKey) setHovered(null, null);
+    });
     wireCanvasPointerEvents();
     if (typeof ResizeObserver !== "undefined") {
         if (el.canvas) new ResizeObserver(scheduleViewportResize).observe(el.canvas);
