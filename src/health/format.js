@@ -3,7 +3,7 @@
  */
 import { readFileSync } from "node:fs";
 import { posix } from "node:path";
-import { parseNodeSpan } from "../util/spans.js";
+import { parseNodeSpan, plural } from "../util/spans.js";
 import { HEALTH_DIMENSIONS } from "./scoring.js";
 import { classifyZone, normPath, SEVERITY_ORDER } from "./store.js";
 
@@ -109,7 +109,7 @@ function appendScoreHeaderLines(lines, result, { compact = false } = {}) {
         : "";
     const deltaSuffix = formatPreviousDeltaSuffix(result.previousScore);
     lines.push(
-        `${modeLabel} — Objective ${sc.objective ?? 100}/100 (${sc.grade ?? "A"})${waiverSuffix}${deltaSuffix} · ${sc.activeCount ?? 0} active · ${sc.waivedCount ?? 0} waived · ${result.durationMs ?? 0}ms`,
+        `${modeLabel} — Score ${sc.objective ?? 100}/100 (${sc.grade ?? "A"})${waiverSuffix}${deltaSuffix} · ${sc.activeCount ?? 0} active${sc.waivedCount ? ` · ${sc.waivedCount} waived` : ""} · ${result.durationMs ?? 0} ms`,
     );
     if (compact || !sc.dimensions) return;
     lines.push("");
@@ -117,7 +117,7 @@ function appendScoreHeaderLines(lines, result, { compact = false } = {}) {
         const dim = sc.dimensions[d.id];
         if (!dim) continue;
         const waivedNote = dim.waivedCount > 0 ? ` (${dim.waivedCount} waived)` : "";
-        lines.push(`  ${d.label.padEnd(23)} [${renderScoreBar(dim.score)}] ${dim.score.toFixed(1).padStart(5)}  (${Math.round(d.weight * 100)}%)  ${dim.activeCount} active${waivedNote}`);
+        lines.push(`  ${d.label.padEnd(23)} ${dim.score.toFixed(1).padStart(5)}  ${plural(dim.activeCount, "finding")}${waivedNote}`);
     }
 }
 
@@ -394,12 +394,13 @@ export function formatHealthTree(treemapPayload, { depth = 2, sort = "issues", d
     const tree = treemapPayload?.tree;
     if (!tree) return "No indexed files found.\n";
     const sc = treemapPayload.scores ?? {};
-    const lines = [`plexer health tree (${treemapPayload.meta?.scope || "repo"}) — Objective ${sc.objective ?? 100}/100 (${sc.grade ?? "A"}) · ${tree.file_count} files · ${tree.loc} LOC · ${tree.open_issues} active · ${sc.waived_count ?? 0} waived`, ""];
+    const lines = [`plexer health tree (${treemapPayload.meta?.scope || "repo"}) — Score ${sc.objective ?? 100}/100 (${sc.grade ?? "A"}) · ${tree.file_count} files · ${tree.loc} LOC · ${tree.open_issues} active${sc.waived_count ? ` · ${sc.waived_count} waived` : ""}`, ""];
     const metricOf = (n) => (sort === "loc" ? n.loc : sort === "coupling" ? (n.fan_in || 0) + (n.fan_out || 0) : sort === "churn" ? n.total_churn : n.open_issues) || 0;
     const walk = (node, curDepth, indent) => {
-        for (const ch of [...(node.children ?? [])].sort((a, b) => metricOf(b) - metricOf(a) || (b.loc || 0) - (a.loc || 0))) {
+        const listed = (node.children ?? []).filter((ch) => sort !== "issues" || ch.open_issues);
+        for (const ch of listed.sort((a, b) => metricOf(b) - metricOf(a) || (b.loc || 0) - (a.loc || 0))) {
             const label = ch.kind === "dir" ? `${ch.name}/` : ch.name;
-            lines.push(`${indent}${label.padEnd(Math.max(20, 34 - indent.length))} ${ch.open_issues} issues · ${ch.loc} LOC · ←${ch.fan_in} →${ch.fan_out}${ch.total_churn ? ` · churn ${ch.total_churn}` : ""}`);
+            lines.push(`${indent}${label.padEnd(Math.max(20, 34 - indent.length))} ${plural(ch.open_issues, "finding")} · ${ch.loc} lines · ←${ch.fan_in} →${ch.fan_out}${ch.total_churn ? ` · churn ${ch.total_churn}` : ""}`);
             if (detail && ch.kind === "file" && ch.issues?.length > 0) {
                 for (const iss of ch.issues.slice(0, 5)) lines.push(`${indent}  - [${iss.severity}] ${iss.rule} ${iss.span}: ${iss.message}`);
             }

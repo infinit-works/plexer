@@ -194,7 +194,7 @@ export class Plexer {
         const { loaded, missing } = loadReposForTarget(t, override, false);
         return federateReadRepos(loaded, missing, spans, opts, childCtx(override));
     }
-    /** Computes git-diff blast radius, impacted symbols, areas, risk score, and confidence tiers. */
+    /** Computes git-diff blast radius, impacted symbols, areas, risk score, and what the diff broke. */
     blast(dir, opts = {}) { return blastRadius(dir, { ...opts, contextDir: opts.contextDir ?? this.cfg.contextDir }); }
     /** Searches indexed files with regex or literal patterns grouped by enclosing symbol. */
     grep(dir, pattern, opts = {}) {
@@ -254,7 +254,6 @@ export { edgeWalk } from "./graph/traverse.js";
 export { buildRepoMap, formatRepoMap } from "./graph/map.js";
 export { computeSubsystemCommunities } from "./graph/communities.js";
 export { blastRadius, blastRadiusIn } from "./blast/blast.js";
-export { buildConfidenceTiers, formatConfidenceTiersText } from "./util/confidence.js";
 export { fuseLspReferencesForSymbol, mergeLspHitsIntoCallers } from "./lsp/fuse.js";
 export { textReport, markdownReport, mermaidDiagram } from "./blast/render.js";
 export { startVizServer } from "./viz/serve.js";

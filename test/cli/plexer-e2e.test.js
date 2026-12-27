@@ -953,7 +953,7 @@ describe("Regressions: Cards, Build Config, Diff Parsing, Extensions, Programmat
             const cliPath = fileURLToPath(new URL("../../bin/plexer.js", import.meta.url));
             assert.throws(
                 () => execFileSync(process.execPath, [cliPath, "blast", "origin/main"], { cwd: pkgA, encoding: "utf8", stdio: "pipe" }),
-                /base ref "origin\/main" is not in this checkout/,
+                /"origin\/main" is neither a file nor a base ref/,
             );
             assert.equal(existsSync(join(pkgA, "origin")), false, "plexer blast origin/main must not create origin/ directory");
             const blastHeadOut = execFileSync(process.execPath, [cliPath, "blast", "HEAD", "--no-refresh"], { cwd: pkgA, encoding: "utf8" });

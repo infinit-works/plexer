@@ -10,7 +10,6 @@ import { buildFoldedFileView } from "../../src/ask/fold.js";
 import { computeGuardedReadDelta, recordReadSnapshot } from "../../src/ask/read-delta.js";
 import { formatReadSpans } from "../../src/ask/read-spans.js";
 import { blastRadius, blastRadiusIn, computeSymbolPostEditImpact } from "../../src/blast/blast.js";
-import { buildConfidenceTiers, classifyHitConfidence, formatConfidenceTiersText } from "../../src/util/confidence.js";
 import { grepGraph } from "../../src/search/grep.js";
 import { invalidateGraphCaches, loadGraphCached, peekGraphCache } from "../../src/context/graph-store.js";
 import { contextDirFor } from "../../src/context/node-file.js";
@@ -110,11 +109,6 @@ describe("Phase 1 Peak Core Fixes", () => {
             for (const n of graph.nodes) delete n.qualified;
 
             assert.match(explore(dir, "AuthService.verify").text, /src\/auth\.js:L2-L5/);
-
-            const tiers = buildConfidenceTiers({
-                impacted: [{ node: { owner: "AuthService", name: "verify", path: "src/auth.js" }, depth: 1, relation: "calls" }],
-            });
-            assert.equal(tiers.likely[0].target, "AuthService.verify");
 
             const impact = computeSymbolPostEditImpact(graph, dir, {
                 file: "src/auth.js",
@@ -241,12 +235,7 @@ describe("Phase 1 Peak Core Fixes", () => {
         });
     });
 
-    it("4. blast + confidence: typeOnly demoted to MAY, breaking contracts land in WILL BREAK, tiers computed before slice, --no-lsp honored", async () => {
-        // 4a. classifyHitConfidence demotes typeOnly to MAY
-        assert.equal(classifyHitConfidence({ depth: 1, relation: "imports", typeOnly: true }), "may");
-        assert.equal(classifyHitConfidence({ depth: 1, relation: "imports", typeOnly: false }), "likely");
-        assert.equal(classifyHitConfidence({ depth: 1, relation: "calls", contractBreak: true }), "willBreak");
-
+    it("4. blast says how many callers there are beyond the limit and what the diff broke, and --no-lsp starts no server", async () => {
         await withTempDirAsync(async (dir) => {
             writeFiles(dir, {
                 "src/api.js": "export function charge(amount) { return amount * 100; }\n",
@@ -263,21 +252,18 @@ describe("Phase 1 Peak Core Fixes", () => {
 
             const graph = loadGraphCached(contextDirFor(dir));
 
-            // 4b. Pre-slice confidenceTiers in computeSymbolPostEditImpact
             const impact = computeSymbolPostEditImpact(graph, dir, { file: "src/api.js", limit: 2 });
             assert.equal(impact.callers.length, 2, "displayed callers respect limit");
-            assert.ok(impact.confidenceTiers.counts.likely >= 5, `confidenceTiers must count all callers before slice (got ${impact.confidenceTiers.counts.likely})`);
+            assert.equal(impact.totals.callers, 5);
 
-            // 4c. Breaking contract (arity break) lands in WILL BREAK via blastRadiusIn
             writeFileSync(join(dir, "src/api.js"), "export function charge(amount, currency) { return `${amount}${currency}`; }\n", "utf8");
             const report = blastRadiusIn(graph, contextDirFor(dir), [{ path: "src/api.js", status: "modified", ranges: [[1, 1]] }], "working-tree", 2, {
                 rootDir: dir, baseRef: "HEAD", includeHistory: false,
             });
             assert.ok(Array.isArray(report.contractBreaks) && report.contractBreaks.length >= 1, "blastRadiusIn must find what the diff broke");
-            assert.ok(report.confidenceTiers.counts.willBreak >= 1, "breaking contract must land in WILL BREAK tier");
-            assert.ok(report.confidenceTiers.willBreak.some((w) => w.kind === "contract" && w.target === "src/c1.js" && w.reason.startsWith("charge ")));
+            assert.ok(report.contractBreaks[0].callers.some(({ file }) => file === "src/c1.js"));
 
-            // 4d. --no-lsp strictly disables LSP even when lspPool is provided
+            // --no-lsp strictly disables LSP even when lspPool is provided
             let lspCalled = false;
             const spyPool = {
                 getOrStart: () => { lspCalled = true; return null; },
@@ -293,7 +279,7 @@ describe("Phase 1 Peak Core Fixes", () => {
             });
             assert.equal(lspCalled, false, "--no-lsp must prevent LSP pool invocations on blast");
             const cliReport = JSON.parse(out.join(""));
-            assert.ok(cliReport.confidenceTiers.counts.willBreak >= 1, "CLI blast JSON must preserve WILL BREAK contract breaks");
+            assert.equal(cliReport.contractBreaks.length, 1);
         });
     });
 
@@ -778,26 +764,8 @@ describe("v5 Capabilities (LSP Fusion, Upgraded Edit, Confidence Tiers, Trace)",
             await buildGraph(dir, { noGitignore: true, noIgnore: true });
             const graph = loadGraphCached(join(dir, "plexer"));
 
-            // Confidence tiers unit + blast
-            const tiers = buildConfidenceTiers({
-                impacted: [
-                    { node: { id: "a", name: "fnA", path: "src/a.js" }, depth: 1, lspVerified: true, via: "lsp_reference" },
-                    { node: { id: "b", name: "fnB", path: "src/b.js" }, depth: 1, via: "calls" },
-                    { node: { id: "c", name: "fnC", path: "src/c.js" }, depth: 2, via: "calls" },
-                ],
-                artifactLinks: [{ sourcePath: "package.json", relation: "manifest_link", isRuntime: true }],
-                tests: ["test/orders.test.js"],
-            });
-            assert.equal(tiers.counts.willBreak, 1);
-            assert.equal(tiers.counts.likely, 2);
-            assert.equal(tiers.counts.may, 2);
-            const tierLines = formatConfidenceTiersText(tiers);
-            assert.match(tierLines.join("\n"), /WILL BREAK \(1\).*LIKELY \(2\).*MAY \(2\)/s);
-
             const blast = blastRadius(graph, [{ path: "src/storage/db.js", status: "modified", ranges: [[1, 1]] }], "working tree", { depth: 2 });
-            assert.ok(blast.confidenceTiers);
-            assert.ok(blast.confidenceTiers.counts.likely >= 1);
-            assert.match(textReport(blast), /LIKELY \(/);
+            assert.match(textReport(blast), /impacted: [1-9]/);
 
             // The path from the command line to the database, over CLI and MCP
             const cliOut = [];

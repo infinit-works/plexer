@@ -1341,7 +1341,7 @@ describe("Wave 2: Zero-dep CLI, read-spans, symbol-query, rename/move, and symbo
             const blastDiff = await runCliCaptured(["blast", "--diff"], { cwd: repo });
             assert.equal(blastDiff.exitCode, 0, blastDiff.stderr);
             assert.match(blastDiff.stdout, /verifyAuth/);
-            assert.match(blastDiff.stdout, /src\/server\.js:L3/);
+            assert.match(blastDiff.stdout, /src\/server\.js:3 · handleReq/);
             assert.match(blastDiff.stdout, /test\/auth\.test\.js/);
         });
     });

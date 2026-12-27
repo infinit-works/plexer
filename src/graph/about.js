@@ -3,7 +3,6 @@ import { extname } from "node:path";
 import { computeInDegree, isArtifactNode, isWalkEdgeAllowed } from "../context/symbol-query.js";
 import { linkTestsForGraph } from "../context/test-links.js";
 import { queryMatchingLearnings } from "../storage/learnings.js";
-import { buildConfidenceTiers, formatConfidenceTiersText } from "../util/confidence.js";
 import { isFileLikeNode } from "../util/fs.js";
 import { qualifiedName } from "../util/graph-types.js";
 import { compareUtf16, isTestPath } from "../util/paths.js";
@@ -11,7 +10,7 @@ import { fileReader, fmtLine, parseNodeSpan } from "../util/spans.js";
 import { truncateFenceSafeBytes } from "../util/truncate.js";
 import { artifactLinksForTarget } from "./traverse.js";
 
-const MAX_TARGETS = 3, MAX_CALLERS = 16, MAX_CALLEES = 10, MAX_TEST_FILES = 5, MAX_TEST_NAMES = 4, MAX_LINKS = 8, MAX_LEARNINGS = 3, MAX_PER_TIER = 4;
+const MAX_TARGETS = 3, MAX_CALLERS = 16, MAX_CALLEES = 10, MAX_TEST_FILES = 5, MAX_TEST_NAMES = 4, MAX_LINKS = 8, MAX_LEARNINGS = 3;
 const MAX_FILE_LINES = 80, MAX_SYMBOL_LINES = 140, MAX_RANGE_LINES = 500;
 const MAX_CALL_TEXT = 120, MAX_SIGNATURE = 140, MAX_CONTRACTS_PER_FILE = 6;
 const RELATIONS = ["calls", "references", "reexports", "extends", "implements", "imports", "dynamic_load", "schema_link", "interface_dispatch"];
@@ -19,7 +18,7 @@ const TEST_LINKS = ["stem_companion", "module_import", "symbol_call"];
 const TEST_NAME = [/\b(?:it|test|describe)(?:\.(?:only|skip))?\s*\(\s*["'`]([^"'`\n]{2,90})["'`]/, /^\s*(?:async\s+)?def\s+(test_\w+)/, /^\s*func\s+(Test\w+)\s*\(/];
 const RUST_TEST = /#\[(?:tokio::)?test\b[^\n]*\n(?:\s*(?:\/\/[^\n]*|#\[[^\n]*)?\n)*\s*(?:async\s+)?fn\s+(\w+)/g;
 /** Bytes that a section may need, relative to the others. */
-const WEIGHTS = { target: 43, contracts: 14, edges: 14, tests: 9, artifacts: 7, confidence: 7, learnings: 6 };
+const WEIGHTS = { target: 43, contracts: 14, edges: 14, tests: 9, artifacts: 7, learnings: 6 };
 /** A shorter rest of a section says nothing. */
 const MIN_SECTION = 24;
 
@@ -144,7 +143,6 @@ export function describeSymbol({ root, contextDir, graph, idx, budget, title }, 
     const callers = linksOf(idx, ids, "source"), callees = linksOf(idx, ids, "target"), tests = testsOf(graph, nodes);
     const links = artifactLinksForTarget(graph, new Set([...nodes.map(({ id }) => id), ...files]), { direction: "both", includeBroken: false, transitive: false, includeSchema: true })
         .slice(0, MAX_LINKS).map(({ source, target, relation, sites, hop = 1 }) => ({ source, target, relation, hop, line: sites?.[0], aroundSymbol: symbols.length === nodes.length }));
-    const tiers = buildConfidenceTiers({ impacted: callers, artifactLinks: links, tests: tests.map(({ file }) => file), changedFiles: files });
     const learnings = queryMatchingLearnings(contextDir, { files, symbols: symbols.map(({ name }) => name), limit: MAX_LEARNINGS });
     const list = (key, heading, lines) => ({ weight: WEIGHTS[key], text: lines.length ? [`## ${heading}`, ...lines].join("\n") : "" });
     const code = { weight: WEIGHTS.target, text: targetSection(read, nodes, range) };
@@ -157,7 +155,6 @@ export function describeSymbol({ root, contextDir, graph, idx, budget, title }, 
             return `- ${file} [${kind}]${names.length ? ` — ${names.map((name) => `"${name}"`).join(", ")}` : ""}`;
         })),
         list("artifacts", "Linked Artifacts", links.map(({ source, target, relation, line }) => `- ${source}${line ? `:${line}` : ""} → ${target} (${relation})`)),
-        list("confidence", "Impact Confidence", formatConfidenceTiersText(tiers, { maxPerTier: MAX_PER_TIER })),
         list("learnings", "Learnings", learnings.map(({ kind, scope_path: path, symbol, note }) => {
             const anchor = [path, symbol].filter(Boolean).join(":");
             return `- [${kind}]${anchor ? ` ${anchor}:` : ""} ${note}`;

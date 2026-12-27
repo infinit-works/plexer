@@ -21,7 +21,6 @@ import { globToRegExp, isTestPath, pushMap, toPosixPath } from "../util/paths.js
 import { readUtf8Cached } from "../util/read-cache.js";
 import { MAX_SOURCE_READ_BYTES, resolveSafeRepoFile } from "../util/spans.js";
 import { readJson } from "../util/state.js";
-import { buildConfidenceTiers } from "../util/confidence.js";
 import { findDiffBreaks } from "./breaks.js";
 import { changedFiles, readPreImageFile, readPreImageFilesBatch, refExists, resolveBaseRef } from "./diff.js";
 import { escapeRegExp, spanRange } from "./evidence.js";
@@ -1048,13 +1047,6 @@ export function regroupBlastReport(report, graph, opts = {}) {
         coChanges: report.coChanges,
         artifactLinks: report.artifactLinks,
     });
-    report.confidenceTiers = buildConfidenceTiers({
-        impacted: report.impacted ?? [],
-        artifactLinks: report.artifactLinks,
-        contractBreaks: report.contractBreaks ?? opts?.contractBreaks,
-        tests: [...new Set((report.areas || []).flatMap((a) => a.testFiles || []))],
-        changedFiles: (report.changed || []).map((c) => c.path),
-    });
     return report;
 }
 
@@ -1088,13 +1080,6 @@ export function blastRadius(graph, changed, basis = "working tree", opts = { dep
         res.risk = scoreBlastRisk({ changed, impacted, areas: res.areas, layerViolations: res.layerViolations, coChanges: res.coChanges, artifactLinks: res.artifactLinks });
     }
     if (Array.isArray(opts?.contractBreaks) && opts.contractBreaks.length) res.contractBreaks = opts.contractBreaks;
-    res.confidenceTiers = buildConfidenceTiers({
-        impacted: res.impacted,
-        artifactLinks: res.artifactLinks,
-        contractBreaks: opts?.contractBreaks,
-        tests: [...new Set((res.areas || []).flatMap((a) => a.testFiles || []))],
-        changedFiles: (res.changed || []).map((c) => c.path),
-    });
     return res;
 }
 
@@ -1203,14 +1188,14 @@ export function computeSymbolPostEditImpact(graph, repoRoot, opts = {}) {
     const relFile = rawFile ? toPosixPath(isAbsolute(rawFile) ? relative(absRoot, rawFile) : rawFile).replace(/^\.\//, "") : "";
     const limit = Math.max(1, Number(opts.limit) || 5);
     if (!relFile || !graph?.nodes?.length) {
-        return { file: relFile, symbols: [], callers: [], tests: [], driftLinks: [], confidenceTiers: buildConfidenceTiers() };
+        return { file: relFile, symbols: [], callers: [], tests: [], driftLinks: [], totals: { symbols: 0, callers: 0, tests: 0, driftLinks: 0 } };
     }
 
     const byId = graph._byId ?? new Map(graph.nodes.map((n) => [n.id, n]));
     const pathNodes = nodesForBlastPath(graph, relFile);
     const fileNode = findFileNodeInBucket(pathNodes);
     const fileSyms = pathNodes.filter((n) => !isFileLikeNode(n) && n.span).map((n) => ({ node: n, ...(spanRange(n.span) ?? { start: 1, end: 1 }) }));
-    let seedNodes;
+    let seedNodes, symbolCount = null;
     if (Array.isArray(opts.symbols) && opts.symbols.length) {
         const wanted = new Set(opts.symbols.map((s) => (typeof s === "string" ? s : s?.id || s?.name)).filter(Boolean));
         const matched = fileSyms.map((s) => s.node).filter((n) => {
@@ -1225,9 +1210,12 @@ export function computeSymbolPostEditImpact(graph, repoRoot, opts = {}) {
         else {
             const sorted = [...fileSyms].sort((a, b) => a.start - b.start).map((s) => s.node);
             const exp = sorted.filter((n) => n.exported);
-            seedNodes = (exp.length ? exp : sorted).slice(0, Math.max(limit, 8));
+            const all = exp.length ? exp : sorted;
+            symbolCount = all.length;
+            seedNodes = all.slice(0, Math.max(limit, 8));
         }
     }
+    symbolCount ??= seedNodes.length;
     const fileTargetSet = new Set(seedNodes.map((n) => n.id));
     if (fileNode?.id) fileTargetSet.add(fileNode.id);
     fileTargetSet.add(relFile);
@@ -1309,11 +1297,6 @@ export function computeSymbolPostEditImpact(graph, repoRoot, opts = {}) {
         .sort((a, b) => a._rank - b._rank || b._deg - a._deg || a.file.localeCompare(b.file) || a.line - b.line).map(({ _rank, _deg, ...rest }) => rest);
     const allCoupledTests = [...rankedTests.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])).map(([p]) => p);
     const allSortedDriftLinks = driftLinks.sort((a, b) => (a.hop ?? 1) - (b.hop ?? 1) || a.relation.localeCompare(b.relation) || a.target.localeCompare(b.target));
-    const confidenceTiers = buildConfidenceTiers({
-        impacted: allSortedCallers,
-        artifactLinks: allSortedDriftLinks,
-        tests: allCoupledTests,
-    });
     const sortedCallers = allSortedCallers.slice(0, limit);
     const coupledTests = allCoupledTests.slice(0, limit);
     const sortedDriftLinks = allSortedDriftLinks.slice(0, limit);
@@ -1324,6 +1307,6 @@ export function computeSymbolPostEditImpact(graph, repoRoot, opts = {}) {
         callers: sortedCallers,
         tests: coupledTests,
         driftLinks: sortedDriftLinks,
-        confidenceTiers,
+        totals: { symbols: symbolCount, callers: allSortedCallers.length, tests: allCoupledTests.length, driftLinks: allSortedDriftLinks.length },
     };
 }

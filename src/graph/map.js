@@ -168,6 +168,7 @@ function layoutOf(graph, opts) {
                 const symCount = scopeNodes.reduce((acc, n) => acc + (isFileLikeNode(n) ? 0 : 1), 0);
                 return { scope: scopeLabel(s.prefix), dirs: computed.dirs, dropped: computed.dropped, _symCount: symCount };
             })
+            .filter((s) => s.dirs.length)
             .sort((a, b) => b._symCount - a._symCount || a.scope.localeCompare(b.scope))
             .map(({ _symCount, ...rest }) => rest);
     }
@@ -199,14 +200,16 @@ function layoutOf(graph, opts) {
 function renderRepoMapDirs(dirs, dropped, maxDirsPerGroup, lines) {
     const shown = dirs.slice(0, maxDirsPerGroup);
     for (const d of shown) {
-        const hubs = d.hubs.length
-            ? ` hubs: ${d.hubs.map((h) => `${h.name} (${h.path.slice(h.path.lastIndexOf("/") + 1)}, ${h.inDegree}←)`).join(", ")}`
-            : "";
-        lines.push(`${d.isFile ? d.path : `${d.path}/`} ${d.files} files · ${d.symbols} symbols${hubs}`);
+        const nameOf = (hub) => (d.isFile ? hub.name : `${hub.name} ${hub.path.slice(hub.path.lastIndexOf("/") + 1)}`);
+        const facts = [
+            ...(d.isFile ? [d.path] : [`${d.path}/`, plural(d.files, "file")]), ...(d.symbols ? [plural(d.symbols, "symbol")] : []),
+            ...(d.hubs.length ? [d.hubs.map((hub) => `${nameOf(hub)} ${hub.inDegree}←`).join(", ")] : []),
+        ];
+        lines.push(facts.join(" · "));
     }
     const totalDropped = dropped + (dirs.length - shown.length);
     if (totalDropped > 0)
-        lines.push(`… +${plural(totalDropped, "more directory", "more directories")} not shown (raise max-dirs to see more)`);
+        lines.push(`… ${totalDropped} more (max-dirs shows more)`);
     lines.push("");
 }
 
@@ -222,7 +225,7 @@ function renderRepoMapBody(map, header, maxDirsPerGroup) {
     else {
         renderRepoMapDirs(map.dirs, map.dropped, maxDirsPerGroup, lines);
     }
-    lines.push(`hotspots: ${map.hotspots.map((h) => `${h.name} · ${h.kind} · ${h.path}:${h.span} · ${h.inDegree}←`).join("  ")}`);
+    if (map.hotspots.length) lines.push(`most used: ${map.hotspots.map((h) => `${h.name} ${h.path}:${h.span} ${h.inDegree}←`).join(", ")}`);
     if (map.churnHotspots?.length) {
         lines.push(`churn hotspots: ${map.churnHotspots.map((c) => `${c.path} (${c.commits ?? c.churnCommits ?? 0} commits, score ${c.score ?? c.churnScore ?? 0}, ${c.inDegree ?? 0}←)`).join("  ")}`);
     }
@@ -243,7 +246,7 @@ function renderRepoMapBody(map, header, maxDirsPerGroup) {
 
 export function formatRepoMap(map) {
     const { totals } = map;
-    const header = `repo map — ${totals.files} files · ${totals.symbols} symbols · ${totals.edges} edges · ${totals.languages.join(", ")}`;
+    const header = `repo map — ${totals.files} files · ${totals.symbols} symbols · ${totals.languages.join(", ")} · 9← means 9 uses`;
     let out = renderRepoMapBody(map, header, Infinity);
     for (const cap of [12, 8, 5, 3, 2, 1]) {
         if (Buffer.byteLength(out, "utf8") <= 8800) break;

@@ -290,11 +290,14 @@ function collectRenameCandidates(graph, targetSpec, inScope) {
         const rel = normalizeRel(n.path || n.file);
         return isCodeRenamePath(rel) && inScope(rel) && nodeMatchesRenameSpec(n, symSpec, oldSym);
     });
-    const defNodes = fileSpec
+    const named = fileSpec
         ? allCodeDefs.filter((n) => { const rel = normalizeRel(n.path || n.file); return rel === fileSpec || rel.endsWith(`/${fileSpec}`); })
         : allCodeDefs;
+    // In `mux.go:handler`, a function of the file comes before a method or field with that name.
+    const exact = fileSpec ? named.filter((n) => (qualifiedName(n) || n.name) === symSpec) : [];
+    const defNodes = exact.length ? exact : named;
     if (defNodes.length === 0) {
-        return { errorRes: { ok: false, error: fileSpec ? `No indexed definition found for "${fileSpec}:${symSpec}".` : `No indexed definition found for symbol "${symSpec}".` } };
+        return { errorRes: { ok: false, error: fileSpec ? `no symbol "${symSpec}" in "${fileSpec}"` : `no symbol "${symSpec}" in the index` } };
     }
     if (defNodes.length > 1) {
         const distinct = new Set(defNodes.map((n) => `${normalizeRel(n.path || n.file)}::${qualifiedName(n) || n.name}`));
@@ -302,7 +305,7 @@ function collectRenameCandidates(graph, targetSpec, inScope) {
             const candidates = defNodes.map((n) => ({ file: normalizeRel(n.path || n.file), name: qualifiedName(n) || n.name, kind: n.kind, span: n.span || null }));
             const list = candidates.slice(0, 12).map((c) => `  - ${c.file}:${c.name} (${c.kind}${c.span ? ` ${c.span}` : ''})`).join('\n');
             const tail = candidates.length > 12 ? `\n  ... (+${candidates.length - 12} more)` : '';
-            return { errorRes: { ok: false, ambiguous: true, candidates, error: `Ambiguous symbol "${fileSpec ? `${fileSpec}:${symSpec}` : symSpec}" matches ${defNodes.length} definitions; qualify with <file:symbol>:\n${list}${tail}` } };
+            return { errorRes: { ok: false, ambiguous: true, candidates, error: `"${fileSpec ? `${fileSpec}:${symSpec}` : symSpec}" is the name of ${defNodes.length} definitions. Name one of them:\n${list}${tail}` } };
         }
     }
     const defIds = new Set(defNodes.map((n) => n.id));

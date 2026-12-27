@@ -1374,7 +1374,7 @@ test("hollow test with zero assertions", () => {
         // 7. MCP tool (`runSingleHealthTool`) aligns to 5 verbs & rejects legacy Desloppify verbs
         const mcpScan = await runSingleHealthTool(root, { action: "scan", stateless: true, summary: true }, ctxDir);
         assert.equal(mcpScan.isError, false);
-        assert.ok(mcpScan.text.includes("Objective"));
+        assert.ok(mcpScan.text.includes("Score"));
 
         const mcpLegacy = await runSingleHealthTool(root, { action: "wontfix" }, ctxDir);
         assert.equal(mcpLegacy.isError, true);

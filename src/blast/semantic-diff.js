@@ -17,12 +17,11 @@ import { parseWalkDepth } from "../graph/traverse.js";
 import { isFileLikeNode, tryFsCall, tryRealpath } from "../util/fs.js";
 import { NON_SCHEMA_ARTIFACT_LINK_RELATIONS, isInterfaceDispatchEdge } from "../util/graph-types.js";
 import { isTestPath } from "../util/paths.js";
-import { uncheckedNote } from "../util/confidence.js";
 import { readUtf8Cached } from "../util/read-cache.js";
 import { MAX_SOURCE_READ_BYTES, resolveSafeRepoFile, spanRange } from "../util/spans.js";
 import { truncateUtf8Bytes } from "../util/truncate.js";
 import { blastRadiusIn, mentionsOne, warmBlastGrammars } from "./blast.js";
-import { formatBreaks } from "./breaks.js";
+import { formatBreaks, uncheckedNote } from "./breaks.js";
 import { changedFiles, readPreImageFilesBatch, refExists, resolveBaseRef } from "./diff.js";
 
 const CALLER_REL_RANK = { calls: 0, reexports: 1, implements: 2, extends: 3, references: 4, imports: 5 };

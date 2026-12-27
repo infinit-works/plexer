@@ -4,11 +4,11 @@
 import { classifyZone, RULE_CATEGORY_MAP, SEVERITY_ORDER } from "./store.js";
 
 export const HEALTH_DIMENSIONS = Object.freeze([
-    { id: "architecture", label: "Architecture & Coupling", weight: 0.25 },
-    { id: "dead_code", label: "Dead Code & Bloat", weight: 0.20 },
-    { id: "duplication", label: "Duplication & Drift", weight: 0.15 },
-    { id: "slop_correctness", label: "Correctness & AI Slop", weight: 0.25 },
-    { id: "integrity_tests", label: "Integrity & Tests", weight: 0.15 },
+    { id: "architecture", label: "Architecture", weight: 0.25 },
+    { id: "dead_code", label: "Dead code", weight: 0.20 },
+    { id: "duplication", label: "Duplication", weight: 0.15 },
+    { id: "slop_correctness", label: "Correctness", weight: 0.25 },
+    { id: "integrity_tests", label: "Tests and links", weight: 0.15 },
 ]);
 const DIMENSION_BY_ID = new Map(HEALTH_DIMENSIONS.map((d) => [d.id, d]));
 

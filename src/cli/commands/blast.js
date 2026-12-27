@@ -3,34 +3,33 @@
  */
 import { existsSync, statSync } from "node:fs";
 import { isAbsolute, join, relative, resolve } from "node:path";
-import { buildConfidenceTiers, describeBreak, formatConfidenceTiersText } from "../../util/confidence.js";
+import { describeBreak } from "../../blast/breaks.js";
 import { contextDirFor } from "../../context/node-file.js";
 import { fuseLspReferencesForSymbol, } from "../../lsp/fuse.js";
 import { isTestPath, toPosixPath } from "../../util/paths.js";
 import { parseChoiceOption, parseDepthOption, parseNonNegIntOption } from "./context.js";
 
 function formatSymbolPostEditImpactBlock(res) {
+    const { symbols, callers, tests, driftLinks, totals = {} } = res;
+    const more = (list, total) => (total > list.length ? ` (+${total - list.length} more)` : ""), count = (list, total) => (total > list.length ? `${list.length} of ${total}` : list.length);
     const lines = [
         res.deleted ? `${res.file} [deleted]` : res.file,
-        `  symbols: ${res.symbols.length ? res.symbols.map((s) => `${s.name} (${s.kind} ${s.span})`).join(", ") : "(file-level)"}`,
+        `  symbols: ${symbols.length ? symbols.map((s) => `${s.name} (${s.kind} ${s.span})`).join(", ") + more(symbols, totals.symbols) : "(file-level)"}`,
     ];
     for (const found of res.contractBreaks ?? []) lines.push(`  ⚠ contract break: ${describeBreak(found)}`);
     if (res.isUnchecked) lines.push("  not checked for broken callers: the diff is too large");
-    if (res.callers.length > 0) {
-        lines.push(res.deleted ? `  ⚠ callers (${res.callers.length}) — deleted file still referenced:` : `  callers (${res.callers.length}):`);
-        for (const c of res.callers) {
-            const lspTag = c.lspVerified ? " [lsp]" : "";
-            lines.push(`    ${c.relation} ← ${c.symbol} (${c.file}:L${c.line})${lspTag}${c.snippet ? ` — ${c.snippet}` : ""}`);
-        }
+    if (callers.length) {
+        lines.push(`  ${res.deleted ? "⚠ " : ""}callers (${count(callers, totals.callers)})${res.deleted ? ", still using the deleted file" : ""}:`);
+        for (const c of callers) lines.push(`    ← ${c.file}:${c.line} · ${c.symbol} (${c.relation}${c.lspVerified ? ", language server" : ""})${c.snippet ? `: ${c.snippet}` : ""}`);
     } else lines.push("  callers: none");
-    if (res.tests.length > 0) lines.push(`  tests (${res.tests.length}): ${res.tests.join(", ")}`);
-    if (res.driftLinks.length > 0) lines.push(`  drift links (${res.driftLinks.length}): ${res.driftLinks.map((d) => `${d.target} [${d.relation}]`).join(", ")}`);
-    const tierLines = formatConfidenceTiersText(res.confidenceTiers, { indent: "  " });
-    if (tierLines.length > 0) lines.push(...tierLines);
+    if (tests.length) lines.push(`  tests (${count(tests, totals.tests)}): ${tests.join(", ")}`);
+    if (driftLinks.length) lines.push(`  linked files (${count(driftLinks, totals.driftLinks)}): ${driftLinks.map((d) => `${d.target} (${d.relation})`).join(", ")}`);
     return lines.join("\n");
 }
 
 const MAX_SCOPED_BLAST_LSP_SEEDS = 4;
+/** How many callers, tests and linked files a file shows without `--limit`. */
+const MAX_LISTED = 10;
 
 function resolveScopedLspSeeds(graph, impact) {
     const pathNodes = graph._nodesByPath?.get(impact.file) ?? (graph.nodes ?? []).filter((n) => n.path === impact.file);
@@ -68,12 +67,12 @@ function mergeScopedLspHits(impact, collectedHits, limit) {
     const callerCap = limit ? Math.max(limit, orderedCallers.filter((c) => c.lspVerified).length) : orderedCallers.length;
     const finalCallers = orderedCallers.slice(0, callerCap);
     const finalTests = limit ? tests.slice(0, Math.max(limit, tests.length)) : tests;
-    const confidenceTiers = buildConfidenceTiers({ impacted: finalCallers, artifactLinks: impact.driftLinks ?? [], tests: finalTests, changedFiles: [impact.file] });
     return {
         ...impact,
         callers: finalCallers,
         tests: finalTests,
-        confidenceTiers, lspFused: true,
+        totals: { ...impact.totals, callers: Math.max(impact.totals.callers, orderedCallers.length), tests: Math.max(impact.totals.tests, finalTests.length) },
+        lspFused: true,
     };
 }
 
@@ -120,7 +119,7 @@ async function breaksOfDiff(root, diff, graph) {
 }
 
 async function runScopedSymbolBlast(ctx, root, contextDir, opts, baseRef, precomputed = {}) {
-    const limit = precomputed.limit ?? (parseNonNegIntOption(opts.limit, "--limit", ctx, 1) ?? 5);
+    const limit = precomputed.limit ?? (parseNonNegIntOption(opts.limit, "--limit", ctx, 1) ?? MAX_LISTED);
     const [{ loadGraphCached }, { computeSymbolPostEditImpact }] = await Promise.all([import("../../context/graph-store.js"), import("../../blast/blast.js")]);
     const graph = loadGraphCached(contextDir);
     if (!graph) { ctx.errLine(`✗ no graph found at ${contextDir} — run \`plexer build\` first`); ctx.exit(1); return; }
@@ -297,7 +296,7 @@ export async function executeBlastAction(ctx, targetsArg, maybeSecond, maybeOpts
         const dir = ctx.queryRoot(firstArg && ctx.isBlastRepoDir(firstArg) ? firstArg : undefined);
         const root = resolve(ctx.cwd, dir), globalDir = ctx.getGlobalDir(), contextDir = contextDirFor(root, globalDir);
         const diffBase = typeof opts.diff === "string" ? opts.diff : opts.base;
-        const limit = parseNonNegIntOption(opts.limit, "--limit", ctx, 1) ?? 5;
+        const limit = parseNonNegIntOption(opts.limit, "--limit", ctx, 1) ?? MAX_LISTED;
         const { readWorkspaceMeta } = await import("../../context/workspace-path.js");
         if (readWorkspaceMeta(root, globalDir)) {
             return executeWorkspaceBlast(ctx, root, globalDir, opts, diffBase, limit);

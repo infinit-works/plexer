@@ -1,4 +1,4 @@
-import { formatConfidenceTiersText, uncheckedNote } from "../util/confidence.js";
+import { formatBreaks, uncheckedNote } from "./breaks.js";
 import { fileReader, impactedEvidence, plural, reachTerms } from "./evidence.js";
 import { MAX_REVIEWERS, mention, sinceLabel } from "./owners.js";
 
@@ -8,6 +8,7 @@ const MAX_SYMBOLS_LISTED = 60;
 const MAX_OWNER_ROWS = 8;
 const MAX_TEXT_REPORT_SYMBOLS = 60;
 const MAX_TEXT_REPORT_BYTES = 8192;
+const MAX_BREAKS_BYTES = 2000, MAX_TESTS_LISTED = 10;
 
 const VIZ = {
     reachedFill: "#D9EDF3", reachedStroke: "#3AA7C9", reachedInk: "#0E313C",
@@ -72,14 +73,10 @@ function riskSummaryLine(r, markdown = false) {
         : `  risk: ${level} (${bits.join(", ")})`;
 }
 
-function confidenceSummaryLine(r) {
-    const c = r.confidenceTiers?.counts;
-    if (!c || (c.willBreak === 0 && c.likely === 0)) return null;
-    const parts = [];
-    if (c.willBreak > 0) parts.push(`**WILL BREAK**: ${c.willBreak}`);
-    if (c.likely > 0) parts.push(`**LIKELY**: ${c.likely}`);
-    if (c.may > 0) parts.push(`**MAY**: ${c.may}`);
-    return `Confidence: ${parts.join(" · ")}`;
+/** What the diff broke, one row for each cause. */
+function breaksList({ contractBreaks }) {
+    if (!contractBreaks?.length) return null;
+    return ["", ...formatBreaks(contractBreaks, { maxBytes: MAX_BREAKS_BYTES }).split("\n").map((line) => `- ${escapeHtml(line)}`), ""].join("\n");
 }
 
 function appendDetails(out, summaryHtml, rows) {
@@ -290,7 +287,7 @@ function caveatLines(r) {
 export function markdownReport(r, opts = {}) {
     const symbols = totalSymbols(r.modules);
     const out = ["### 🌱 plexer blast radius", "", headline(r, symbols)];
-    for (const line of [riskSummaryLine(r, true), confidenceSummaryLine(r), testHeadline(r), tagLine(r)]) {
+    for (const line of [riskSummaryLine(r, true), breaksList(r), testHeadline(r), tagLine(r)]) {
         if (line) out.push(line);
     }
     if (symbols > 0) {
@@ -310,6 +307,13 @@ export function markdownReport(r, opts = {}) {
     return `${out.join("\n")}\n`;
 }
 
+/** The tests that reach what changed. */
+function testLines({ areas, testModules }) {
+    const files = [...new Set([...areas.flatMap(({ testFiles }) => testFiles ?? []), ...testModules.flatMap((module) => module.files)])];
+    const more = files.length > MAX_TESTS_LISTED ? ` (+${files.length - MAX_TESTS_LISTED} more)` : "";
+    return files.length ? [`tests (${files.length}): ${files.slice(0, MAX_TESTS_LISTED).join(", ")}${more}`] : [];
+}
+
 export function textReport(r) {
     const symbols = totalSymbols(r.modules);
     const hasDetails = symbols > 0
@@ -318,8 +322,7 @@ export function textReport(r) {
         || (r.layerViolations?.length ?? 0) > 0
         || (r.healthHotspots?.length ?? 0) > 0
         || (r.reviewers?.length ?? 0) > 0
-        || (r.confidenceTiers?.counts?.willBreak ?? 0) > 0
-        || (r.confidenceTiers?.counts?.likely ?? 0) > 0
+        || (r.contractBreaks?.length ?? 0) > 0
         || (r.risk?.untestedAreas ?? 0) > 0
         || (r.risk?.staleAreas ?? 0) > 0
         || (r.areas ?? []).some((a) => a.tests === "none" || a.tests === "stale")
@@ -330,10 +333,7 @@ export function textReport(r) {
             `  changed: ${plural(r.changed.length, "file")} in ${plural(r.areas.length, "area")}, ${plural(r.seeds.length, "seed symbol")} · impacted: 0 outside changed files`,
             "no indexed dependents outside the changed files themselves",
         ];
-        if (r.testModules.length > 0) {
-            const files = new Set(r.testModules.flatMap((m) => m.files));
-            lines.push(`${plural(files.size, "test suite")} also ${files.size === 1 ? "references" : "reference"} this code (not listed)`);
-        }
+        lines.push(...testLines(r));
         return `${lines.join("\n")}\n`;
     }
     const lines = [
@@ -343,8 +343,7 @@ export function textReport(r) {
     ];
     const riskLine = riskSummaryLine(r, false);
     if (riskLine) lines.push(riskLine);
-    const tierLines = formatConfidenceTiersText(r.confidenceTiers, { maxPerTier: 5, indent: "  " });
-    if (tierLines.length) lines.push(...tierLines);
+    if (r.contractBreaks?.length) lines.push(formatBreaks(r.contractBreaks, { maxBytes: MAX_BREAKS_BYTES }));
     lines.push("");
     for (const line of caveatLines(r)) lines.push(line.replace(/⚠️ /, "⚠ "), "");
     for (const a of r.areas) {
@@ -372,10 +371,8 @@ export function textReport(r) {
         lines.push("");
     }
     if (symbols === 0) lines.push("no indexed dependents outside the changed files themselves", "");
-    if (r.testModules.length > 0) {
-        const files = new Set(r.testModules.flatMap((m) => m.files));
-        lines.push(`${plural(files.size, "test suite")} also ${files.size === 1 ? "references" : "reference"} this code (not listed)`, "");
-    }
+    const tests = testLines(r);
+    if (tests.length) lines.push(...tests, "");
     if (r.reviewers?.length) {
         const now = Date.now();
         lines.push("who to tag", ...r.reviewers.slice(0, MAX_REVIEWERS).map((p) => {

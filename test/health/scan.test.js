@@ -841,7 +841,7 @@ describe("health text & trend formatters (src/health/format.js)", () => {
 
         // Default check output collapses pre-existing findings
         const defaultOut = formatHealthText(checkResult);
-        assert.match(defaultOut, /^plexer health check \(HEAD, 2 file\(s\)\) — Objective \d+(?:\.\d+)?\/100 \([A-F]\)/);
+        assert.match(defaultOut, /^plexer health check \(HEAD, 2 file\(s\)\) — Score \d+(?:\.\d+)?\/100 \([A-F]\)/);
         assert.match(
             defaultOut,
             /Triage: 2 introduced · 2 autofixable \(run `plexer health fix --apply`\) · 1 pre-existing/,
@@ -907,8 +907,8 @@ describe("health text & trend formatters (src/health/format.js)", () => {
             score,
             findings,
         });
-        assert.match(out, /^plexer health \(repo\) — Objective \d+(?:\.\d+)?\/100 \([A-F]\) · 2 active · 0 waived · 18ms/);
-        assert.match(out, /Architecture & Coupling\s+\[[█░]{16}\]/);
+        assert.match(out, /^plexer health \(repo\) — Score \d+(?:\.\d+)?\/100 \([A-F]\) · 2 active · 18 ms/);
+        assert.match(out, /Architecture\s+100\.0  0 findings/);
         assert.equal(out.includes("Triage:"), false, "scan mode must not emit diff triage header");
         assert.equal(out.includes("collapsed"), false, "scan mode must not collapse findings");
         assert.match(out, /Top 2 of 2 active findings:/);

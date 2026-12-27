@@ -768,13 +768,13 @@ test('(g) formatDiagnostics & formatPostEditLspAdvisory compactness and zero-noi
 
     // 4. formatDiagnostics for `plexer diag`
     const cleanReport = formatDiagnostics({ source: 'lsp', langId: 'typescript', diagnostics: [], elapsedMs: 4 });
-    assert.equal(cleanReport, '[plexer diag] clean (0 issues) (source=lsp, lang=typescript, 4ms)');
+    assert.equal(cleanReport, '[plexer diag] no problems (typescript, 0.0 s)');
 
     const fullReport = formatDiagnostics(
         { source: 'cli', langId: 'typescript', diagnostics: many, elapsedMs: 310 },
         { maxItems: 2, maxBytes: 500 },
     );
-    assert.match(fullReport, /^\[plexer diag\] 4 errors, 1 warning \(source=cli, lang=typescript, 310ms\)/);
+    assert.match(fullReport, /^\[plexer diag\] 4 errors, 1 warning \(typescript, 0\.3 s\)/);
     assert.match(fullReport, /\+3 more/);
     assert.ok(Buffer.byteLength(fullReport, 'utf8') <= 500);
 });

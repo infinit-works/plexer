@@ -5,7 +5,6 @@ import { areGrammarsLoaded, warmGrammars } from "../graph/grammars.js";
 import { readKnownFiles } from "../graph/extract-cache.js";
 import { reachable } from "../graph/languages.js";
 import { openSqliteStore } from "../storage/sqlite-store.js";
-import { notChecked } from "../util/confidence.js";
 import { tryFsCall } from "../util/fs.js";
 import { contextDirFor, isTestPath } from "../util/paths.js";
 import { truncateUtf8Bytes } from "../util/truncate.js";
@@ -81,6 +80,16 @@ export function findDiffBreaks(root, changed, { baseRef = null, before = null, p
     }
     return { breaks, unchecked };
 }
+
+/** What an edit broke and where, as `cost is gone -> buyer.js:L4, shop.js:L2`. */
+export const describeBreak = ({ symbol, reason, callers, unchecked }) => (
+    `${symbol} ${reason} -> ${callers.map(({ file, line }) => `${file}:L${line}`).join(", ")}${notChecked(unchecked)}`
+);
+
+/** What to add when more files use something than a check reads. */
+export const notChecked = (count) => (count ? ` (${count} more files not checked)` : "");
+
+export const uncheckedNote = (paths) => `The diff is too large to check all of it for broken callers. Not checked: ${paths.slice(0, 5).join(", ")}${paths.length > 5 ? ` and ${paths.length - 5} more` : ""}`;
 
 /** One line for each cause, with as many places as fit. */
 export function formatBreaks(breaks, { maxBytes = 420 } = {}) {

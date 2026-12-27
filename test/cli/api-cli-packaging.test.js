@@ -48,7 +48,6 @@ describe("Public API, DTS parity, edgeWalk defaults, and federateCallers depth",
             "configStale: boolean;",
             "artifactLinks?: Array<Record<string, unknown>>;",
             "contractBreaks?: Array<Record<string, unknown>>;",
-            "confidenceTiers?: ConfidenceTiers;",
             "partner?: string;",
             "baseRef?: string;",
             "introducedFindings: HealthFinding[];",
@@ -171,7 +170,7 @@ describe("CLI argv flags, hints, health help, map --depth, status --refresh, bla
         assert.equal(errOut.includes("plexer build --force"), false);
     });
 
-    it("wires --depth in map, --refresh/--no-refresh in status, and --lsp + confidenceTiers in blast --diff/--file", async () => {
+    it("wires --depth in map, --refresh/--no-refresh in status, and --lsp in blast --diff/--file", async () => {
         const repo = makeTempDir("plexer-cli-wiring-");
         try {
             initGitRepo(repo);
@@ -197,27 +196,23 @@ describe("CLI argv flags, hints, health help, map --depth, status --refresh, bla
             assert.equal(m2.depth, 2);
             assert.ok(m2.dirs.some((d) => d.path === "src/alpha") && m2.dirs.some((d) => d.path === "src/beta"));
 
-            // Edit core.js and add a new file to test blast --diff / --file + LSP + confidence tiers and status refresh
+            // Edit core.js and add a new file to test blast --diff / --file + LSP and status refresh
             writeFileSync(join(repo, "src", "alpha", "deep", "core.js"), "export function computeRate(v) { return v * 3; }\n", "utf8");
 
             // Mock LSP pool returning an extra reference in src/beta/deep/caller.js
             const mockLspPool = {
-                getOrStart: async () => ({
-                    isReady: () => true,
-                    references: async () => [{ uri: `file://${join(repo, "src", "beta", "deep", "caller.js")}`, range: { start: { line: 1, character: 35 } } }],
-                    implementations: async () => [],
-                }),
+                queryTypeEdges: async () => ({ langId: "javascript", references: [{ file: "src/beta/deep/caller.js", line: 2 }], implementations: [] }),
                 shutdownAll: async () => {},
             };
 
             const blastDiff = await captureRunCli(["blast", "--diff", "--lsp"], repo, { lspPool: mockLspPool });
             assert.equal(blastDiff.exitCode, 0, blastDiff.stderr);
-            assert.match(blastDiff.stdout, /WILL BREAK|LIKELY/, `blast --diff must render confidence tiers:\n${blastDiff.stdout}`);
+            assert.match(blastDiff.stdout, /runRate \(calls, language server\)/);
 
             const blastFile = await captureRunCli(["blast", "--file", "src/alpha/deep/core.js", "--lsp", "--json"], repo, { lspPool: mockLspPool });
             assert.equal(blastFile.exitCode, 0, blastFile.stderr);
             const blastFileJson = JSON.parse(blastFile.stdout);
-            assert.ok(blastFileJson.confidenceTiers && blastFileJson.confidenceTiers.counts, "blast --file must include confidenceTiers");
+            assert.equal(blastFileJson.totals.callers, 1);
 
             // status --no-refresh vs --refresh
             const beforeStatus = JSON.parse((await captureRunCli(["status", "--no-refresh", "--json"], repo)).stdout);

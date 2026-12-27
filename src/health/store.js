@@ -14,7 +14,7 @@ import { resolveSafeRepoFile } from "../util/spans.js";
 
 const REVIEW_META_KEY = "health_review_v2_json";
 const HEALTH_AST_CACHE_META_KEY = "health_ast_cache_v1_json";
-export const HEALTH_AST_CACHE_VERSION = "health-cache-v12";
+export const HEALTH_AST_CACHE_VERSION = "health-cache-v13";
 const HEALTH_FILE_CACHE_VERSION = 1;
 const HEALTH_FILE_CACHE_DDL = "CREATE TABLE IF NOT EXISTS health_file_cache (path TEXT PRIMARY KEY, hash TEXT NOT NULL, version INTEGER NOT NULL, payload TEXT NOT NULL)";
 const ensuredHealthFileCacheDbs = new WeakSet();

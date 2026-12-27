@@ -303,6 +303,6 @@ export async function executeRefactorAction(ctx, op, targetArg, extraArg, opts) 
         return;
     }
     const text = formatRefactorResult(res);
-    const withDryRunNote = res.ok && res.dryRun ? `${text}\n  (dry-run preview — re-run with --apply to write)` : text;
+    const withDryRunNote = res.ok && res.dryRun && !text.endsWith('nothing to remove') ? `${text}\n  (nothing written yet: add --apply)` : text;
     emitEditResult(ctx, opts, res, withDryRunNote);
 }

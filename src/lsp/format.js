@@ -139,9 +139,8 @@ export function formatDiagnostics(result, { maxItems = 25, maxBytes = 4000 } = {
     const diagnostics = isArray ? result : (Array.isArray(result?.diagnostics) ? result.diagnostics : []);
     const meta = isArray ? {} : (result || {});
     const metaParts = [];
-    if (meta.source && meta.source !== 'none') metaParts.push(`source=${meta.source}`);
-    if (meta.langId) metaParts.push(`lang=${meta.langId}`);
-    if (Number.isFinite(meta.elapsedMs)) metaParts.push(`${Math.round(meta.elapsedMs)}ms`);
+    if (meta.langId) metaParts.push(meta.langId);
+    if (Number.isFinite(meta.elapsedMs)) metaParts.push(`${(meta.elapsedMs / 1000).toFixed(1)} s`);
     const metaStr = metaParts.length > 0 ? ` (${metaParts.join(', ')})` : '';
 
     if (!isArray && meta.source === 'none' && diagnostics.length === 0) {
@@ -156,7 +155,7 @@ export function formatDiagnostics(result, { maxItems = 25, maxBytes = 4000 } = {
     }
     if (diagnostics.length === 0) {
         const partialNote = !isArray && meta.partial ? ' [partial: open files only]' : '';
-        return truncateUtf8(`[plexer diag] clean (0 issues)${partialNote}${metaStr}`, maxBytes);
+        return truncateUtf8(`[plexer diag] no problems${partialNote}${metaStr}`, maxBytes);
     }
 
     const sorted = sortDiagnostics(diagnostics);

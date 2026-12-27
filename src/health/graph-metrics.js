@@ -269,7 +269,7 @@ function detectFileDeadSymbols(f, idx, publicApiFiles, getIdentCounts, findings,
             findings.push({
                 rule: "dead_symbol", category: "dead_code", severity: "low",
                 file: f, line: span.start, endLine: span.end, symbol: sym.name,
-                message: `Unreferenced internal ${sym.kind} \`${sym.name}\` has 0 extracted callers.`,
+                message: `Nothing uses the ${sym.kind} \`${sym.name}\`.`,
             });
         }
     }
@@ -288,7 +288,7 @@ function detectDeadCode(idx, repoRoot, fileFilter, fileContents = null) {
         findings.push({
             rule: "dead_module", category: "dead_code", severity: "medium",
             file: f, line: 1, endLine: span.end, symbol: posix.basename(f),
-            message: `Unreachable module \`${f}\` — no verified entrypoint, manifest, workflow, or test imports it.`,
+            message: `No entry point, manifest, workflow or test leads to \`${f}\`.`,
         });
     }
 
@@ -406,7 +406,7 @@ function detectDepCycles(idx, fileFilter) {
             severity: dirs.length >= 5 ? "critical" : dirs.length >= 2 ? "high" : "medium",
             file: comp[0], line: 1, endLine: 1,
             symbol: dirs.length >= 2 ? `${dirs.length}-dir cycle` : `${comp.length}-file cycle`,
-            message: `Runtime dependency cycle across ${comp.length} files (${dirs.length}/${totalDirs} dirs, density ${Math.round(edgeDensity * 100)}%): ${sample.join(" -> ")}`,
+            message: `${comp.length} files import each other in a circle: ${sample.join(" -> ")}`,
             meta: { sccSize: comp.length, sccDirs: dirs.length, totalDirs, edgeDensity, dirs, files: comp.slice(0, 20) },
         });
     }
@@ -431,7 +431,7 @@ function detectDepCycles(idx, fileFilter) {
         findings.push({
             rule: "dep_cycle", category: "architecture", severity: dComp.length >= 5 ? "critical" : "high",
             file: memberFiles[0] || dComp[0], line: 1, endLine: 1, symbol: `${dComp.length}-dir cycle`,
-            message: `Directory dependency cycle across ${dComp.length}/${totalSubDirs} subsystems (density ${Math.round(edgeDensity * 100)}%): ${sample.join(" -> ")}`,
+            message: `${dComp.length} of ${totalSubDirs} directories import each other in a circle: ${sample.join(" -> ")}`,
             meta: { sccSize: memberFiles.length, sccDirs: dComp.length, totalDirs: totalSubDirs, edgeDensity, dirs: dComp, files: memberFiles.slice(0, 20) },
         });
     }
@@ -505,7 +505,7 @@ function detectSdpViolations(idx, fileFilter) {
             findings.push({
                 rule: "sdp_violation", category: "architecture", severity: "medium",
                 file: rep, line: 1, endLine: 1, symbol: `${sd} -> ${td}`, blastRadius: s.ca,
-                message: `Stable-Dependencies violation: stable dir \`${sd}\` (I=${s.I.toFixed(2)}, Ca=${s.ca}) imports unstable dir \`${td}\` (I=${t.I.toFixed(2)}).`,
+                message: `\`${sd}\`, which ${s.ca} others build on, imports \`${td}\`, which changes with what it imports.`,
             });
         }
     }
@@ -547,7 +547,7 @@ function detectLowCohesion(idx, graph, fileFilter) {
             findings.push({
                 rule: "low_cohesion", category: "architecture", severity: loc >= 1200 && multi >= 6 ? "medium" : "low",
                 file: f, line: 1, endLine: loc, symbol: posix.basename(f), blastRadius: idx.runtimeImportIn.get(f)?.size ?? 0,
-                message: `Low intra-file cohesion (${components.length} call-graph components, ${multi} multi-function clusters across ${fns.length} functions in ${loc} LOC) — consider splitting by responsibility.`,
+                message: `${fns.length} functions in ${loc} lines form ${components.length} groups that do not call each other.`,
                 meta: { components: components.length, lcom4: components.length, multiSymbolClusters: multi, functions: fns.length, loc },
             });
         }
@@ -573,7 +573,7 @@ function detectHiddenCoupling(idx, gitHistory, fileFilter) {
                 rule: "hidden_coupling", category: "architecture",
                 severity: p.coCommits >= 8 && p.couplingRatio >= 0.8 ? "high" : "medium",
                 file: src, line: 1, endLine: 1, symbol: tgt,
-                message: `Hidden temporal coupling: \`${src}\` and \`${tgt}\` co-changed ${p.coCommits}x (${Math.round(p.couplingRatio * 100)}%) with no static import/call edge.`,
+                message: `\`${src}\` and \`${tgt}\` changed together in ${p.coCommits} commits (${Math.round(p.couplingRatio * 100)}%), but nothing links them.`,
             });
         }
     }

@@ -389,7 +389,7 @@ describe("Activation, BRE->ERE, Lossless Shell Rewrite & Guardrails", () => {
                     stdio: "pipe",
                     env: { ...process.env, PLEXER_NO_DAEMON: "1" },
                 }),
-                /base ref "nonexistent-ref-xyz" is not in this checkout/,
+                /"nonexistent-ref-xyz" is neither a file nor a base ref/,
             );
 
             // 3. Canonical rules say `context` (not `orient`)

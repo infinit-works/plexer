@@ -6,13 +6,12 @@ import { mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from "node:
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { findBreaks, findDiffBreaks } from "../../src/blast/breaks.js";
+import { describeBreak, findBreaks, findDiffBreaks } from "../../src/blast/breaks.js";
 import { changedFiles } from "../../src/blast/diff.js";
 import { Project } from "../../src/blast/project.js";
 import { buildGraph } from "../../src/graph/build.js";
 import { warmGrammars } from "../../src/graph/grammars.js";
 import { closeSqliteStores } from "../../src/storage/sqlite-store.js";
-import { describeBreak } from "../../src/util/confidence.js";
 import { breaksAfter } from "../helpers/breaks.js";
 import { writeFiles } from "../helpers/fixture.js";
 
@@ -102,8 +101,8 @@ test("blast --diff lists callers in the same file, but no file that only imports
     const blast = run("blast", "--diff"), diff = run("diff");
     for (const text of [blast, diff]) {
         assert.match(text, /⚠ contract break: cost needs `rate` -> buyer\.ts:L3/);
-        assert.match(text, /total \(price\.ts:/);
-        assert.match(text, /pay \(buyer\.ts:/);
+        assert.match(text, /price\.ts:5 · total|total \(price\.ts:/);
+        assert.match(text, /buyer\.ts:3 · pay|pay \(buyer\.ts:/);
         assert.doesNotMatch(text, /sign/);
     }
 });

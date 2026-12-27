@@ -521,7 +521,6 @@ export interface BlastResult {
     areas: BlastArea[];
     artifactLinks?: Array<Record<string, unknown>>;
     contractBreaks?: Array<Record<string, unknown>>;
-    confidenceTiers?: ConfidenceTiers;
     risk?: BlastRisk;
     owners?: Array<{ name: string; commits: number }>;
     coChanges?: BlastCoChange[];
@@ -984,30 +983,6 @@ export function computeSubsystemCommunities(
     graph: WiringGraph,
     opts?: { maxClusters?: number; maxIterations?: number; minFiles?: number },
 ): SubsystemCommunitiesResult;
-export interface ConfidenceTierEntry {
-    tier: "WILL BREAK" | "LIKELY" | "MAY";
-    target: string;
-    path: string;
-    line?: number;
-    reason: string;
-    kind: string;
-}
-export interface ConfidenceTiers {
-    willBreak: ConfidenceTierEntry[];
-    likely: ConfidenceTierEntry[];
-    may: ConfidenceTierEntry[];
-    counts: { willBreak: number; likely: number; may: number };
-}
-/** Classifies impacted callers, artifact links, contract breaks, and tests into `WILL BREAK`, `LIKELY`, and `MAY` tiers. */
-export function buildConfidenceTiers(opts?: {
-    impacted?: unknown[];
-    artifactLinks?: unknown[];
-    contractBreaks?: unknown[];
-    tests?: unknown[];
-    changedFiles?: string[];
-}): ConfidenceTiers;
-/** Formats a `ConfidenceTiers` summary into compact CLI text lines. */
-export function formatConfidenceTiersText(tiers: ConfidenceTiers, opts?: { maxPerTier?: number; indent?: string }): string[];
 /** Queries a warm or auto-warmed LSP server for exact references and implementations of a symbol. */
 export function fuseLspReferencesForSymbol(opts?: {
     lspPool?: unknown;

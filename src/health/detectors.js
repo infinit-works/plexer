@@ -711,7 +711,7 @@ function detectFloatingPromiseOnLine(relPath, codeLines, i, ctx) {
     const target = callM[1] ?? `${callM[2]}.${callM[3]}`;
     return makeFinding(
         "floating_promise", "slop_correctness", "high", relPath, i + 1, target,
-        `Floating promise: async call \`${target}(...)\` is not awaited, returned, or handled with \`.catch()\`.`,
+        `\`${target}(...)\` is async, but nothing awaits, returns or catches it.`,
         closing.lineIdx + 1,
     );
 }
@@ -832,8 +832,8 @@ export function detectTestTrapsInFile(relPath, content, { touchedLines = null, d
         if (skipM) {
             const sym = skipM[1] || skipM[2] || skipM[3];
             const msg = diffMode
-                ? `Skipped test \`${sym}\` introduced in diff reduces test coverage.`
-                : `Skipped test \`${sym}\` reduces test coverage.`;
+                ? `This diff skips a test with \`${sym}\`.`
+                : `Skipped test \`${sym}\`.`;
             findings.push(makeFinding("test_skip", "integrity_tests", "medium", normFile, lineNum, sym, msg));
         }
 

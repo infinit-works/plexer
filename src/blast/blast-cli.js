@@ -134,7 +134,7 @@ export async function runBlastCommand(dir, opts) {
     const graph = loadGraphCached(contextDir);
     if (!graph) { console.error(`✗ no graph found at ${contextDir} — run \`plexer build\` first`); process.exit(1); }
     if (opts.base !== undefined && !refExists(root, opts.base)) {
-        console.error(`✗ base ref "${opts.base}" is not in this checkout.\n  In CI, fetch enough history for the merge base: actions/checkout with \`fetch-depth: 0\`.`);
+        console.error(`✗ "${opts.base}" is neither a file nor a base ref in this checkout.\n  In CI, fetch enough history for the merge base: actions/checkout with \`fetch-depth: 0\`.`);
         process.exit(1);
     }
     const diff = changedFiles(root, opts.base);

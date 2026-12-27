@@ -365,10 +365,10 @@ function checkCatchClause(filePath, catchNode, touchedSet, findings, { content =
     if (stmts.length === 0 || (stmts.length === 1 && stmts[0].type === "pass_statement")) {
         if (/\/\*|\/\/|#/.test(nodeSlice(catchNode, content))) return;
         if (!fastGuard && zone === "test" && tryBlock && CLEANUP_TRY_RE.test(nodeSlice(tryBlock, content))) return;
-        return emit(findings, "empty_catch", "slop_correctness", "high", filePath, startLine, endLine, null, "Empty catch block silently swallows errors with zero handling or explanation.");
+        return emit(findings, "empty_catch", "slop_correctness", "high", filePath, startLine, endLine, null, "This catch block is empty and does not say why.");
     }
     if (stmts.length <= 2 && stmts.every(isLogStatement)) {
-        return emit(findings, "log_and_swallow", "slop_correctness", "medium", filePath, startLine, endLine, null, "Catch block only logs the error and swallows failure without rethrowing or returning an error state.");
+        return emit(findings, "log_and_swallow", "slop_correctness", "medium", filePath, startLine, endLine, null, "This catch block only logs the error. The caller does not learn that something failed.");
     }
     if (stmts.length === 1 && stmts[0].type === "return_statement" && (fastGuard || zone === "production")) {
         const retVal = stmts[0].namedChild(0) ? normalizeAstNodeText(stmts[0].namedChild(0)) : "undefined";
@@ -377,7 +377,7 @@ function checkCatchClause(filePath, catchNode, touchedSet, findings, { content =
         if (TRIVIAL_FALLBACK_VALS.has(retVal) && !isNarrowPy && !ERROR_NARROW_RE.test(bodyText)) {
             if (/\/\*|\/\/|#/.test(bodyText)) return;
             if (tryBlock && getExecutableStatements(tryBlock).length <= 5 && SAFE_PROBE_TRY_RE.test(nodeSlice(tryBlock, content))) return;
-            emit(findings, "fallback_masking", "slop_correctness", "medium", filePath, startLine, endLine, null, `Broad catch masks all exceptions by returning \`${retVal}\` without narrowing error type or code.`);
+            emit(findings, "fallback_masking", "slop_correctness", "medium", filePath, startLine, endLine, null, `This catch block returns \`${retVal}\` for every kind of error.`);
         }
     }
 }
@@ -405,7 +405,7 @@ function checkIdenticalBranchesAndTautologies(filePath, node, touchedSet, findin
         const cond = node.childForFieldName?.("condition");
         const normCond = cond ? normalizeAstNodeText(cond).replace(/^\((.*)\)$/, "$1").trim() : "";
         if (normCond === "true" || normCond === "false" || normCond === "True" || normCond === "False") {
-            emit(findings, "tautological_guard", "slop_correctness", "medium", filePath, startLine, startLine, null, `Tautological condition \`if (${normCond})\` always takes one branch.`);
+            emit(findings, "tautological_guard", "slop_correctness", "medium", filePath, startLine, startLine, null, `\`if (${normCond})\` always takes the same branch.`);
         }
         const cons = node.childForFieldName?.("consequence");
         let alt = node.childForFieldName?.("alternative");
@@ -413,7 +413,7 @@ function checkIdenticalBranchesAndTautologies(filePath, node, touchedSet, findin
         if (cons && alt && alt.type !== "if_statement") {
             const normA = normalizeAstNodeText(cons);
             if (normA.length >= 4 && normA === normalizeAstNodeText(alt)) {
-                emit(findings, "identical_branches", "slop_correctness", "high", filePath, startLine, endLine, null, "Identical `if` and `else` branches — condition has no effect.");
+                emit(findings, "identical_branches", "slop_correctness", "high", filePath, startLine, endLine, null, "The `if` and `else` branches are the same.");
             }
         }
         return;
@@ -422,7 +422,7 @@ function checkIdenticalBranchesAndTautologies(filePath, node, touchedSet, findin
         const cons = node.childForFieldName?.("consequence"), alt = node.childForFieldName?.("alternative");
         const normA = cons ? normalizeAstNodeText(cons) : "";
         if (normA && alt && normA === normalizeAstNodeText(alt)) {
-            emit(findings, "identical_branches", "slop_correctness", "high", filePath, startLine, endLine, null, `Identical ternary branches (\`? ${normA.slice(0, 30)} : ${normA.slice(0, 30)}\`).`);
+            emit(findings, "identical_branches", "slop_correctness", "high", filePath, startLine, endLine, null, `Both sides are the same: \`? ${normA.slice(0, 30)} : ${normA.slice(0, 30)}\`.`);
         }
         return;
     }
@@ -432,7 +432,7 @@ function checkIdenticalBranchesAndTautologies(filePath, node, touchedSet, findin
         if (left && right && /^(?:===|==|&&|\|\|)$/.test(op)) {
             const nl = normalizeAstNodeText(left);
             if (nl && nl === normalizeAstNodeText(right)) {
-                emit(findings, "tautological_guard", "slop_correctness", "medium", filePath, startLine, endLine, null, `Tautological expression \`${nl.slice(0, 30)} ${op} ${nl.slice(0, 30)}\`.`);
+                emit(findings, "tautological_guard", "slop_correctness", "medium", filePath, startLine, endLine, null, `Compares a value with itself: \`${nl.slice(0, 30)} ${op} ${nl.slice(0, 30)}\`.`);
             }
         }
     }
@@ -491,7 +491,7 @@ function checkPassthroughWrapper(filePath, fnNode, fnName, paramsInfo, findings)
     // A name for a pattern test, or a method that a base class asks for, is not a needless wrapper.
     if (callee.startsWith("/") || isInsideClass(fnNode)) return;
     const startLine = (fnNode.startPosition?.row ?? 0) + 1;
-    emit(findings, "passthrough_wrapper", "slop_correctness", "low", filePath, startLine, (fnNode.endPosition?.row ?? startLine - 1) + 1, fnName, `Pass-through wrapper \`${fnName}(${paramsInfo.names.join(", ")})\` merely forwards arguments unchanged to \`${callee}\`.`);
+    emit(findings, "passthrough_wrapper", "slop_correctness", "low", filePath, startLine, (fnNode.endPosition?.row ?? startLine - 1) + 1, fnName, `\`${fnName}(${paramsInfo.names.join(", ")})\` only passes its arguments on to \`${callee}\`.`);
 }
 
 const PLACEHOLDER_STUB_RE = /(?:throw\s+new\s+Error\s*\(\s*["'`][^"'`]*not\s+implemented|raise\s+NotImplementedError|\btodo!\s*\(|\bunimplemented!\s*\()/i;
@@ -512,7 +512,7 @@ function checkPlaceholderStub(filePath, fnNode, fnName, content, findings) {
             // A Python method that raises NotImplementedError is how a base class leaves it to its subclasses.
             if (n.type === "raise_statement" && isInsideClass(fnNode) && !/todo|not (?:yet )?implemented/i.test(nodeSlice(n, content))) return;
             const s = (fnNode.startPosition?.row ?? 0) + 1;
-            return emit(findings, "placeholder_stub", "slop_correctness", "high", filePath, s, (fnNode.endPosition?.row ?? s - 1) + 1, fnName, `Placeholder stub \`${fnName || "anonymous"}\` throws NotImplemented / todo!().`);
+            return emit(findings, "placeholder_stub", "slop_correctness", "high", filePath, s, (fnNode.endPosition?.row ?? s - 1) + 1, fnName, `\`${fnName || "anonymous"}\` is not implemented.`);
         }
         for (let i = (n.namedChildCount || 0) - 1; i >= 0; i--) stack.push(n.namedChild(i));
     }
@@ -537,7 +537,7 @@ function checkCommentsAndStubs(filePath, lines, touchedSet, findings, { root = n
     const fallbackRe = astCommentLines ? null : singleLineCommentReForLang(filePath, wasm);
     const flushRun = (endLine) => {
         if (runCount >= 4 && (!touchedSet || spanTouchesLines(runStart, endLine, touchedSet))) {
-            emit(findings, "commented_code", "slop_correctness", "low", filePath, runStart, endLine, null, `${runCount}-line commented-out code block — delete dead code (git keeps history).`);
+            emit(findings, "commented_code", "slop_correctness", "low", filePath, runStart, endLine, null, `${runCount} lines of code that are commented out.`);
         }
         runStart = -1; runCount = 0;
     };
@@ -551,7 +551,7 @@ function checkCommentsAndStubs(filePath, lines, touchedSet, findings, { root = n
         else flushRun(lineNum - 1);
         if (touchedSet && !touchedSet.has(lineNum)) continue;
         if (AI_SLOP_COMMENT_RE.test(trimmed) && !isDocComment(filePath, lines, i)) {
-            emit(findings, "ai_slop_comment", "slop_correctness", "low", filePath, lineNum, lineNum, null, `AI meta-prose comment narrates mechanics ("${body.slice(0, 60)}") — explain *why* or remove.`);
+            emit(findings, "ai_slop_comment", "slop_correctness", "low", filePath, lineNum, lineNum, null, `This comment describes the edit, not the code: "${body.slice(0, 60)}".`);
             continue;
         }
         if (zone !== "production" || isDocComment(filePath, lines, i) || body.length < 12 || CODE_LIKE_COMMENT_RE.test(body)) continue;
@@ -563,7 +563,7 @@ function checkCommentsAndStubs(filePath, lines, touchedSet, findings, { root = n
         let hits = 0;
         for (const w of cWords) if (codeWords.has(w)) hits++;
         if (hits >= 3 && hits / cWords.size >= 0.75) {
-            emit(findings, "restating_comment", "slop_correctness", "low", filePath, lineNum, lineNum, null, `Comment restates the next line (${Math.round((hits / cWords.size) * 100)}% token overlap) — delete or explain intent.`);
+            emit(findings, "restating_comment", "slop_correctness", "low", filePath, lineNum, lineNum, null, "This comment repeats the next line.");
         }
     }
     flushRun(lines.length);
@@ -576,13 +576,13 @@ function checkDebugLogNode(filePath, node, zone, touchedSet, findings) {
     const endLine = (node.endPosition?.row ?? startLine - 1) + 1;
     if (touchedSet && !spanTouchesLines(startLine, endLine, touchedSet)) return;
     if (node.type === "debugger_statement") {
-        return emit(findings, "debug_log", "slop_correctness", "high", filePath, startLine, endLine, "debugger", "Stray `debugger` statement in production code.");
+        return emit(findings, "debug_log", "slop_correctness", "high", filePath, startLine, endLine, "debugger", "`debugger` statement outside of tests.");
     }
     if (zone === "test" || zone === "script" || isCliOutputPath(filePath)) return;
     if (node.type === "call_expression" || node.type === "call" || node.type === "macro_invocation") {
         const fnText = (node.childForFieldName?.("function") ?? node.childForFieldName?.("macro") ?? node.namedChild(0))?.text?.trim() ?? "";
         if (DEBUG_CALL_RE.test(fnText) || (node.type === "macro_invocation" && fnText === "dbg")) {
-            emit(findings, "debug_log", "slop_correctness", "medium", filePath, startLine, endLine, fnText, `Stray debug statement \`${fnText}(...)\` in production code.`);
+            emit(findings, "debug_log", "slop_correctness", "medium", filePath, startLine, endLine, fnText, `Debug output \`${fnText}(...)\` outside of tests.`);
         }
     }
 }
@@ -599,7 +599,7 @@ function checkFileLevelAbstractions(filePath, root, lines, findings) {
         logicStmts++;
     }
     if (reexports >= 2 && logicStmts === 0 && !/(?:^|\/)index\.[a-z]+$/i.test(filePath)) {
-        emit(findings, "reexport_barrel", "dead_code", "low", filePath, 1, Math.max(1, lines.length), null, `Pure re-export barrel (${reexports} re-exports, 0 logic) adds indirection without owning a public package entrypoint.`);
+        emit(findings, "reexport_barrel", "dead_code", "low", filePath, 1, Math.max(1, lines.length), null, `This file only passes on ${reexports} exports and is no entry point of a package.`);
     }
 }
 
@@ -611,10 +611,10 @@ function analyzeFunctionSlop(normFile, node, nStart, nEnd, zone, content, lines,
     checkPassthroughWrapper(normFile, node, fnName, paramsInfo, findings);
     const { complexity, maxNesting } = analyzeFunctionBodyMetrics(normFile, node, fnName, content, findings);
     if (complexity > 22) {
-        emit(findings, "cognitive_complexity", "slop_correctness", complexity > 70 ? "high" : complexity > 40 ? "medium" : "low", normFile, nStart, nEnd, fnName, `High cognitive complexity (${complexity}) in \`${fnName || "anonymous"}\` (threshold: 22).`);
+        emit(findings, "cognitive_complexity", "slop_correctness", complexity > 70 ? "high" : complexity > 40 ? "medium" : "low", normFile, nStart, nEnd, fnName, `\`${fnName || "anonymous"}\` is hard to follow: cognitive complexity ${complexity}, limit 22.`);
     }
     if (maxNesting >= 6) {
-        emit(findings, "deep_nesting", "slop_correctness", maxNesting >= 8 ? "high" : "medium", normFile, nStart, nEnd, fnName, `Deep control-flow nesting (depth ${maxNesting}) in \`${fnName || "anonymous"}\` — use guard clauses.`);
+        emit(findings, "deep_nesting", "slop_correctness", maxNesting >= 8 ? "high" : "medium", normFile, nStart, nEnd, fnName, `\`${fnName || "anonymous"}\` nests ${maxNesting} levels deep.`);
     }
     const p = node.parent;
     const isExported = p?.type === "export_statement" || p?.parent?.type === "export_statement" || p?.parent?.parent?.type === "export_statement";

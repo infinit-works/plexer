@@ -9,7 +9,6 @@ import { loadGraphCached } from '../../../context/graph-store.js';
 import { flushWiringJsonIfDirty, isSqliteWiringDirty, openSqliteStore } from '../../../storage/sqlite-store.js';
 import { checkSwarmEditCollision } from '../../agy/swarm-sync.js';
 import { recordWorkingSetEdit } from '../../agy/working-set.js';
-import { buildConfidenceTiers } from '../../../util/confidence.js';
 import { isFileLikeNode, isWithinRoot, tryRealpath } from '../../../util/fs.js';
 import { contextDirFor, isLexicallyWithin } from '../../../util/paths.js';
 import {
@@ -372,22 +371,6 @@ function recordWorkingCapsuleAndConflicts({ repoRoot, rel, editedSyms, contractB
     return null;
 }
 
-function formatPostEditConfidenceTag(rel, impact, contractBreaks) {
-    const callers = impact?.callers ?? [], driftLinks = impact?.driftLinks ?? [];
-    if (!callers.length && !driftLinks.length && !contractBreaks?.length) return '';
-    const { counts: c } = buildConfidenceTiers({ impacted: callers, artifactLinks: driftLinks, contractBreaks: contractBreaks ?? [], tests: impact?.tests ?? [], changedFiles: [rel] });
-    const parts = [c.willBreak > 0 && `WILL BREAK:${c.willBreak}`, c.likely > 0 && `LIKELY:${c.likely}`, c.may > 0 && `MAY:${c.may}`].filter(Boolean);
-    return parts.length ? ` [${parts.join(' | ')}]` : '';
-}
-
-function attachConfidenceTagToImpact(advisory, tag, maxBytes) {
-    if (!advisory || !tag || !advisory.startsWith('[plexer] post-edit impact for ')) return advisory;
-    const nl = advisory.indexOf('\n'), first = nl >= 0 ? advisory.slice(0, nl) : advisory;
-    if (!first.endsWith(':')) return advisory;
-    const tagged = `${first.slice(0, -1)}${tag}:${nl >= 0 ? advisory.slice(nl) : ''}`;
-    return Buffer.byteLength(tagged, 'utf8') <= maxBytes ? tagged : advisory;
-}
-
 function assemblePostEditAdvisory({ rel, impact, astFindings, contractBreaks, staleFindings, lspLine, radarLine, maxBytes }) {
     const contractLine = contractBreaks.length ? formatBreaks(contractBreaks, { maxBytes: Math.min(420, maxBytes) }) : null;
     const broken = new Set(contractBreaks.flatMap((b) => b.callers.map((c) => `${c.file}:L${c.line}`)));
@@ -401,16 +384,14 @@ function assemblePostEditAdvisory({ rel, impact, astFindings, contractBreaks, st
         driftLinks: unshown(impact.driftLinks), tests: unshown(impact.tests),
     };
     const prefixLines = [contractLine, staleLines, lspLine, radarLine].filter(Boolean);
-    const confTag = formatPostEditConfidenceTag(rel, restImpact, contractBreaks);
     if (!prefixLines.length) {
-        const raw = formatPostEditImpactAdvisory(rel, restImpact, astFindings, { maxBytes });
-        return { advisory: attachConfidenceTagToImpact(raw, confTag, maxBytes), impact: restImpact, astFindings, contractBreaks };
+        return { advisory: formatPostEditImpactAdvisory(rel, restImpact, astFindings, { maxBytes }), impact: restImpact, astFindings, contractBreaks };
     }
     const prefixBlock = prefixLines.join('\n'), remBytes = maxBytes - Buffer.byteLength(prefixBlock, 'utf8') - 1;
     const rawBase = remBytes >= 80 ? formatPostEditImpactAdvisory(rel, restImpact, astFindings, { maxBytes: remBytes }) : null;
     // Below a proven line, a bare list of links needs no heading.
     const onlyLinks = rawBase && !astFindings.length && !restImpact?.callers?.length && !restImpact?.tests?.length;
-    const baseAdvisory = onlyLinks ? rawBase.slice(rawBase.indexOf('\n') + 1) : attachConfidenceTagToImpact(rawBase, confTag, remBytes);
+    const baseAdvisory = onlyLinks ? rawBase.slice(rawBase.indexOf('\n') + 1) : rawBase;
     return { advisory: baseAdvisory ? `${prefixBlock}\n${baseAdvisory}` : prefixBlock, impact: restImpact, astFindings, contractBreaks };
 }
 

@@ -106,7 +106,7 @@ const COMMAND_SPECS = [
         s("limit", "--limit", "max callers/tests/drift links per file (default 5)", { short: "-n" }), s("format", "--format", "text (default) | markdown | mermaid | json"),
         bf("markdown", "--markdown", "output as Markdown"), bf("mermaid", "--mermaid", "output as Mermaid diagram"), OPT_JSON,
         s("exportViz", "--export-viz", "write interactive HTML page"), s("title", "--title", "subtitle on exported page"),
-        ...pair("lsp", "--lsp", "--no-lsp", "fuse live LSP references into WILL BREAK tier", "skip opportunistic warm LSP fusion", undefined),
+        ...pair("lsp", "--lsp", "--no-lsp", "add the references that a language server finds", "skip opportunistic warm LSP fusion", undefined),
         ...pair("owners", "--owners", "--no-owners", "include git owner suggestions", "skip git owner suggestions"),
         v("prAuthor", "--pr-author", "PR author(s) to exclude from owner suggestions", { default: [] }), ...OPT_REFRESH,
     ]),

@@ -8,7 +8,7 @@ import { expandLineRemoval } from "../../health/autofix.js";
 import { classifyZone } from "../../health/store.js";
 import { isFileLikeNode, NON_CODE_FILE_NODE_KINDS } from "../../util/fs.js";
 import { isTestPath } from "../../util/paths.js";
-import { escapeRegExp, resolveSafeRepoFile } from "../../util/spans.js";
+import { escapeRegExp, plural, resolveSafeRepoFile } from "../../util/spans.js";
 import {
     CODE_EXT_RE,
     ENTRYPOINT_NAMES,
@@ -478,7 +478,7 @@ export async function runPruneDead(absRoot, realRoot, ctxDir, opts) {
     }
 
     const totalImpRemoved = prunedImports.reduce((acc, x) => acc + x.symbols.length, 0);
-    const summary = `prune-dead removed ${prunedSymbols.length} dead symbol(s) and ${totalImpRemoved} orphaned import(s) across ${plannedRaw.length} file(s) in ${productiveIterations} iteration(s)`;
+    const summary = !plannedRaw.length ? 'nothing to remove' : `prune-dead removed ${plural(prunedSymbols.length, 'unused symbol')} and ${plural(totalImpRemoved, 'unused import')} from ${plural(plannedRaw.length, 'file')}`;
     return finalizeRefactorPlan(
         absRoot, ctxDir, "prune-dead", plannedRaw, warnings, summary,
         { iterations: productiveIterations, prunedSymbols, prunedImports },

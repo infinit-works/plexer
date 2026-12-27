@@ -146,13 +146,9 @@ export function resolveQueryRootDir(io, getGlobalDir, dir) {
         let isDir = false;
         try { isDir = statSync(resolved).isDirectory(); } catch { isDir = false; }
         if (!isDir) { io.errLine(`✗ directory not found: ${dir}`); io.exit(1); return resolved; }
-        const { root, levels } = cachedNearestPlexerRoot(resolved, getGlobalDir());
-        if (levels > 0) io.errLine(`[plexer] no plexer/ in ${dir} — answering from ${root}/plexer`);
-        return root;
+        return cachedNearestPlexerRoot(resolved, getGlobalDir()).root;
     }
-    const { root, levels } = cachedNearestPlexerRoot(io.cwd, getGlobalDir());
-    if (levels > 0) io.errLine(`[plexer] no plexer/ here — answering from ${root}/plexer`);
-    return root;
+    return cachedNearestPlexerRoot(io.cwd, getGlobalDir()).root;
 }
 
 async function refreshGraphBeforeCommand(io, getGlobalDir, dir, opts, { bounded = false, force = false } = {}) {

@@ -105,6 +105,7 @@ The interactive viewer in `src/viewer/` now runs as zero-bundler native ESM modu
   | MCP `plexer_find_code`, `plexer_file_api` | `plexer_explore`, `plexer_read` with `skeleton: true` |
   | MCP batch operations `ask`, `find`, `trace`, `dossier`, `skeleton` | `explore`, `map`, and `read` with `skeleton: true` |
   | JS `ask`, `formatAsk`, `federateAsk`, `traceExecutionFlow`, `formatTraceText`, `Plexer#ask` | `explore`, `federateExplore`, `Plexer#explore` |
+  | JS `buildConfidenceTiers`, `formatConfidenceTiersText` and `confidenceTiers` in the JSON of `blast` (`WILL BREAK` / `LIKELY` / `MAY`) | `contractBreaks` for what is proven, `callers`, `tests`, `driftLinks` and their `totals` for the rest |
 
 - `plexer explore` takes `--in <path>` to look only there, and names a section of the documentation when one matches better than any code. `skeleton` in the JS API no longer takes `allMatches`: an ambiguous name lists the matching paths.
 - Semantic search is gone: it found no more code than the word ranking. This removes `askAsync`, the `semantic*` options, `--semantic`, `--semantic-model` and `--semantic-endpoint`. `--graph-rank` and `--no-graph-rank` are gone too, because links between symbols always count.

@@ -93,7 +93,7 @@ function checkManifestDependencies(repoRoot, fileContents, fileFilter, opts = {}
             findings.push({
                 rule: "phantom_dep", category: "integrity_tests", severity: "high",
                 file: loc.file, line: loc.line, endLine: loc.line, symbol: pkg,
-                message: `Phantom dependency: \`${pkg}\` is imported in ${loc.file}:L${loc.line} but not declared in package.json.`,
+                message: `\`${pkg}\` is imported in ${loc.file}:L${loc.line}, but not in package.json.`,
             });
         }
     }
@@ -111,7 +111,7 @@ function checkManifestDependencies(repoRoot, fileContents, fileFilter, opts = {}
                 findings.push({
                     rule: "unused_dep", category: "integrity_tests", severity: "low",
                     file: m.file, line: 1, endLine: 1, symbol: dep,
-                    message: `Declared dependency \`${dep}\` in ${m.file} has no code import or script reference.`,
+                    message: `No code or script uses the dependency \`${dep}\` of ${m.file}.`,
                 });
             }
         }
@@ -135,7 +135,7 @@ function checkScriptsAndFixtures(repoRoot, graph, fileFilter) {
             findings.push({
                 rule: "orphan_script", category: "integrity_tests", severity: "low",
                 file: sp, line: 1, endLine: 1, symbol: posix.basename(sp),
-                message: `Orphaned script \`${sp}\` has no incoming manifest, workflow, doc, or code reference.`,
+                message: `No manifest, workflow, doc or code mentions the script \`${sp}\`.`,
             });
         }
     }
@@ -148,7 +148,7 @@ function checkScriptsAndFixtures(repoRoot, graph, fileFilter) {
         findings.push({
             rule: "orphan_fixture", category: "integrity_tests", severity: "low",
             file: p, line: 1, endLine: 1, symbol: posix.basename(p),
-            message: `Orphaned fixture \`${p}\` has no incoming code, test, or doc reference.`,
+            message: `No code, test or doc mentions the fixture \`${p}\`.`,
         });
     }
     return findings;
@@ -198,7 +198,7 @@ function checkTestCoverageIntegrity(graph, fileContents, fileFilter) {
         findings.push({
             rule: "untested_hub", category: "integrity_tests", severity: importers.size >= 8 ? "high" : "medium",
             file: f, line: 1, endLine: 1, symbol: posix.basename(f), blastRadius: importers.size,
-            message: `Untested production hub \`${f}\` is imported by ${importers.size} production modules, but no test reaches it.`,
+            message: `${importers.size} files import \`${f}\`, but no test reaches it.`,
         });
     }
     const linkedTests = new Set();
@@ -210,7 +210,7 @@ function checkTestCoverageIntegrity(graph, fileContents, fileFilter) {
         findings.push({
             rule: "orphan_test", category: "integrity_tests", severity: "low",
             file: tf, line: 1, endLine: 1, symbol: posix.basename(tf),
-            message: `Orphaned test \`${tf}\` has no extracted import, symbol call, or stem link to any production file.`,
+            message: `\`${tf}\` uses no code outside of tests.`,
         });
     }
     return findings;
@@ -310,7 +310,7 @@ export function checkMonolithAccretion(diffFiles, repoRoot) {
                     rule: "monolith_accretion", category: "integrity_tests",
                     severity: netGrowth >= 200 || loc >= 1000 ? "high" : "medium",
                     file: p, line: 1, endLine: loc, symbol: posix.basename(p),
-                    message: `Monolith accretion: \`${p}\` (${loc} LOC) grew by +${netGrowth} net lines in this diff — extract a cohesive module instead of accreting.`,
+                    message: `\`${p}\` (${loc} LOC) grew by ${netGrowth} lines in this diff.`,
                 });
             }
         } catch { /* skip unreadable */ }
