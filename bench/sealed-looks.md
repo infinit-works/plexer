@@ -1090,3 +1090,59 @@ Runs per cell: 5 first indexes, 10 questions, 5 edits, 20 hooks of each kind. Th
 ## 2026-12-27, live suite: zod, click, cobra, clap
 
 108 Claude Code sessions, 36 of them with Plexer. Results are in [RESULTS.md](RESULTS.md#live-whole-tasks-with-claude-code). We read cost, calls and hook answers of all sessions, the commands that might have looked outside, and all commands of clap 1ca55413 and 3604b131, where Plexer cost more. Plexer did not change. What we learned about edits made by scripts comes from these projects, so a later live run needs other tasks.
+
+## 2026-12-27, zod, click, httpx, cobra, gin, clap, flux
+
+Sealed projects. 845 s (all processes together: drift 3330 s).
+
+How this is measured, and its limits: [README.md](README.md). A graph score combines how many of the listed uses are **right** and how many of the real ones were **found** (F1). Brackets and ± give the range that chance alone explains, 95% of the time. **Shown in 8 KB** is the share of the functions to change that appear in the first 8 KB of the answer, by name or line range, so a line in a list is enough: an answer can name dozens of places. **Source printed** is the share of their lines that can be read there; a list of places scores zero. A dash means there was nothing to score.
+
+Measured on 2026-12-27, Intel(R) Xeon(R) Processor @ 2.60GHz, 4 cores, with plexer 4.0.0.
+
+### Drift: 332 real edits from project history
+
+Each changed file of a commit is applied alone to the code before it. "Broke" therefore means that other files now have to change too, which the author usually did in the same commit. Breaking edits are rare: zod 27 of 502 (170 commits could not be checked), click 36 of 589 (262 commits could not be checked), cobra 13 of 239 (151 commits could not be checked), clap 40 of 442 (93 commits could not be checked), flux 16 of 180 (4 commits could not be checked) edits searched. The search stops at 40 breaking edits per project, and keeps up to 40 others. Plexer wrote something on 467 of all 684 edits below. Half of those notes are under 525 bytes and 95% under 1695. Of the real edits that broke nothing, 48 of 142 got a note. 155 edits count neither as breaking nor as harmless, because the checker could not tell. In 233 edits the edited file has errors of its own, which can keep a checker from reading others. There, 45 files that Plexer named and the checker did not count neither as right nor as wrong. 55 warnings named files that no checker covers.
+
+|  | breaking edits caught | named files that broke | broken files named | alarms on edits that broke nothing | caught, zod | caught, click | caught, cobra | caught, clap | caught, flux |
+| :-- | --: | --: | --: | --: | --: | --: | --: | --: | --: |
+| Plexer's explicit warnings | 72 of 132 (46–62%) | 84% (71–95%) | 42% | 2 of 142 | 7/27 | 24/36 | 13/13 | 19/40 | 9/16 |
+| Plexer, any file it lists | 106 of 132 (74–88%) | 38% (32–46%) | 68% | 32 of 142 | 13/27 | 33/36 | 13/13 | 33/40 | 14/16 |
+| search for names no longer declared | 67 of 132 (42–59%) | 8% (5–15%) | 47% | 13 of 142 | 5/27 | 24/36 | 10/13 | 18/40 | 10/16 |
+| search for names on changed declarations | 97 of 132 (66–81%) | 5% (3–8%) | 67% | 37 of 142 | 12/27 | 31/36 | 12/13 | 28/40 | 14/16 |
+
+### Drift: 352 generated edits
+
+|  | breaking edits caught | named files that broke | broken files named | alarms on edits that broke nothing | caught, zod | caught, click | caught, cobra | caught, clap | caught, flux |
+| :-- | --: | --: | --: | --: | --: | --: | --: | --: | --: |
+| Plexer's explicit warnings | 110 of 179 (54–68%) | 95% (90–100%) | 29% | 0 of 76 | 31/50 | 22/28 | 28/43 | 22/47 | 7/11 |
+| Plexer, any file it lists | 154 of 179 (81–91%) | 48% (41–56%) | 45% | 24 of 76 | 38/50 | 24/28 | 38/43 | 44/47 | 10/11 |
+| search for names no longer declared | 43 of 179 (18–30%) | 13% (7–38%) | 16% | 0 of 76 | 6/50 | 9/28 | 13/43 | 11/47 | 4/11 |
+| search for names on changed declarations | 148 of 179 (77–88%) | 8% (5–14%) | 72% | 41 of 76 | 36/50 | 21/28 | 40/43 | 40/47 | 11/11 |
+
+### Drift: the same edits by a script in the shell
+
+Plexer's explicit warnings. "And tests" means that the command ran on until Plexer had read the new code.
+
+|  | breaking edits caught | named files that broke | broken files named | alarms on edits that broke nothing | caught, zod | caught, click | caught, cobra | caught, clap | caught, flux |
+| :-- | --: | --: | --: | --: | --: | --: | --: | --: | --: |
+| real, by the edit tool | 72 of 132 (46–62%) | 84% (71–95%) | 42% | 2 of 142 | 7/27 | 24/36 | 13/13 | 19/40 | 9/16 |
+| real, by a script | 61 of 132 (37–54%) | 100% (100–100%) | 33% | 0 of 142 | 7/27 | 22/36 | 13/13 | 18/40 | 1/16 |
+| real, by a script and tests | 57 of 132 (34–51%) | 98% (94–100%) | 31% | 0 of 142 | 7/27 | 22/36 | 13/13 | 14/40 | 1/16 |
+| generated, by the edit tool | 110 of 179 (54–68%) | 95% (90–100%) | 29% | 0 of 76 | 31/50 | 22/28 | 28/43 | 22/47 | 7/11 |
+| generated, by a script | 110 of 179 (54–68%) | 95% (90–100%) | 29% | 0 of 76 | 31/50 | 22/28 | 28/43 | 22/47 | 7/11 |
+| generated, by a script and tests | 109 of 179 (53–67%) | 95% (90–100%) | 28% | 0 of 76 | 30/50 | 22/28 | 28/43 | 22/47 | 7/11 |
+
+### Drift: explicit warnings by kind of edit
+
+| edit | zod | click | cobra | clap | flux |
+| :-- | --: | --: | --: | --: | --: |
+| rename | 6/6 | 5/5 | 6/6 | 4/6 | 3/3 |
+| remove | 6/6 | 2/4 | 6/6 | 1/6 | 1/1 |
+| hide | 5/5 | – | – | 2/6 | 3/3 |
+| add a parameter | 5/6 | 4/4 | 4/5 | 3/4 | 0/1 |
+| drop a parameter | 2/3 | 6/6 | 6/6 | 4/4 | broke nothing |
+| reorder parameters | 4/6 | 4/5 | 3/5 | 6/6 | broke nothing |
+| retype a parameter | 0/5 | 0/2 | 0/6 | 0/2 | 0/3 |
+| retype the result | 0/4 | 0/1 | 0/5 | 0/5 | broke nothing |
+| make it async | 2/5 | broke nothing | – | 1/6 | – |
+| rename a field | 1/4 | 1/1 | 3/4 | 1/2 | broke nothing |

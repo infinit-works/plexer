@@ -42,7 +42,7 @@ chain.go:L36-L49  chain  ← Middlewares.Handler, line 13
 …
 ````
 
-Then the agent gives `chain` another parameter and updates the calls in the same file. One call elsewhere is left, and this comes back with the edit, followed by the tests that reach it. It works the same when a shell command made the change, be it `sed`, a script or a patch. Plexer looks at the files after each command. It misses changes that the same command also commits, files that were never committed, and what a background command does later:
+Then the agent gives `chain` another parameter and updates the calls in the same file. One call elsewhere is left, and this comes back with the edit, followed by the tests that reach it. It also notices changes that a shell command made, be it `sed`, a script or a patch, but warned about fewer of those in projects it was not tuned on. Plexer looks at the files after each command. It misses changes that the same command also commits, files that were never committed, and what a background command does later:
 
 ```text
 ⚠ contract break: chain needs `endpoint` -> mux.go:L526
@@ -64,6 +64,7 @@ Measured on projects that were kept aside while Plexer was built: zod, click, ht
 
 - **Broken edits.** Searching for every changed name catches more of them than Plexer's warnings do. About 19 of 20 files that it names are fine, though, so Plexer only warns when it is sure.
 - **Short answers to requests from commits.** In the first 2 KB the word search has 45% of the code to change and Plexer 22%. In its whole answer, which is more than twice as long, it has 83% and Plexer 72%.
+- **Edits by a script.** The 55% are for edits with the edit tool. For the same edits by a script it is 46%, and 43% when the command also runs until Plexer has read the new code.
 - **Uses of constants and other values of a module.** codebase-memory finds 88% of the files, Plexer 38%.
 - **First index of a large project, and memory.** codebase-memory takes 2.8 s for clap, Plexer 3.4 s, and it needs less than half the memory.
 - **Luau.** Plexer finds and gets right 81%, the others at most 13%. An older version of Plexer was better, at 84%.
