@@ -768,38 +768,42 @@ const GREP_SHORT_FIELDS = {
     R: "recursive",
 };
 const ALLOWED_SHORT_GREP = new Set("rRnHhIiSFEwlcs".split(""));
-const GREP_LONG_BOOL = {
-    "--ignore-case": "ignoreCase",
-    "--smart-case": "smartCase",
-    "--fixed-strings": "fixed",
-    "--extended-regexp": "extended",
-    "--word-regexp": "wordRegexp",
-    "--files-with-matches": "filesWithMatches",
-    "--count": "countOnly",
-    "--recursive": "recursive",
-};
+const GREP_LONG_BOOL = new Map(
+    Object.entries({
+        "--ignore-case": "ignoreCase",
+        "--smart-case": "smartCase",
+        "--fixed-strings": "fixed",
+        "--extended-regexp": "extended",
+        "--word-regexp": "wordRegexp",
+        "--files-with-matches": "filesWithMatches",
+        "--count": "countOnly",
+        "--recursive": "recursive",
+    }),
+);
 const IGNORED_GREP_LONG = new Set(
     "--line-number --column --vimgrep --with-filename --no-filename --no-heading --heading --no-messages --line-buffered --color --color=never --color=auto --color=always".split(
         " ",
     ),
 );
-const RG_TYPE_EXTS = Object.freeze({
-    js: [".js", ".jsx", ".mjs", ".cjs"],
-    ts: [".ts", ".tsx", ".mts", ".cts"],
-    py: [".py", ".pyi"],
-    go: [".go"],
-    rs: [".rs"],
-    rust: [".rs"],
-    java: [".java"],
-    rb: [".rb"],
-    cs: [".cs"],
-    cpp: [".cpp", ".cc", ".cxx", ".hpp", ".hh", ".hxx", ".h"],
-    c: [".c", ".h"],
-    luau: [".luau"],
-    lua: [".lua"],
-    php: [".php"],
-    sh: [".sh", ".bash", ".zsh"],
-});
+const RG_TYPE_EXTS = new Map(
+    Object.entries({
+        js: [".js", ".jsx", ".mjs", ".cjs"],
+        ts: [".ts", ".tsx", ".mts", ".cts"],
+        py: [".py", ".pyi"],
+        go: [".go"],
+        rs: [".rs"],
+        rust: [".rs"],
+        java: [".java"],
+        rb: [".rb"],
+        cs: [".cs"],
+        cpp: [".cpp", ".cc", ".cxx", ".hpp", ".hh", ".hxx", ".h"],
+        c: [".c", ".h"],
+        luau: [".luau"],
+        lua: [".lua"],
+        php: [".php"],
+        sh: [".sh", ".bash", ".zsh"],
+    }),
+);
 
 function tryConsumeFlagVal(tokens, idx, sf, lf) {
     const t = tokens[idx];
@@ -833,7 +837,7 @@ function addExcludedDir(state, raw) {
 }
 
 function addFileType(state, raw) {
-    const exts = RG_TYPE_EXTS[unquoteArg(raw).trim().toLowerCase()];
+    const exts = RG_TYPE_EXTS.get(unquoteArg(raw).trim().toLowerCase());
     if (!exts) return false;
     state.globExts.push(...exts);
     return true;
@@ -867,7 +871,7 @@ function consumeGrepFlag(state, tokens, idx) {
         if (hit) return !hit.err && take(state, hit.val) ? hit.next : -1;
     }
     const t = tokens[idx];
-    if (GREP_LONG_BOOL[t]) state[GREP_LONG_BOOL[t]] = true;
+    if (GREP_LONG_BOOL.has(t)) state[GREP_LONG_BOOL.get(t)] = true;
     else if (IGNORED_GREP_LONG.has(t)) return idx + 1;
     else if (t.startsWith("--")) return -1;
     else if (t.startsWith("-") && t.length > 1) {

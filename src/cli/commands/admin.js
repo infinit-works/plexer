@@ -371,7 +371,7 @@ function parseBatchCoalescibleGrep(argv) {
             continue;
         }
         if (tok === "--") return null;
-        if (BATCH_GREP_BOOL_FLAGS[tok]) {
+        if (Object.hasOwn(BATCH_GREP_BOOL_FLAGS, tok)) {
             const [k, v] = BATCH_GREP_BOOL_FLAGS[tok];
             st[k] = v;
             i++;
@@ -1004,14 +1004,13 @@ export async function executeConfigAction(ctx, action, key, value, opts) {
         return ctx.outLine(opts.json ? JSON.stringify(r, null, 2) : `Set ${r.key}=${r.value} (${r.path})`);
     }
     const cfg = mod.loadMiddlewareConfig(repoRoot, { overrideDir: ctx.getGlobalDir() });
-    if (key && action === "get" && !(key in cfg)) {
-        ctx.errLine(`Unknown config key: ${key}`);
+    const name = action === "get" ? key : action;
+    if (name && !Object.hasOwn(cfg, name)) {
+        ctx.errLine(`Unknown config key: ${name}`);
         ctx.exit(1);
         return;
     }
-    const lookupKey = key && action === "get" ? key : action !== "get" && action in cfg ? action : null;
-    if (lookupKey)
-        return ctx.outLine(opts.json ? JSON.stringify({ [lookupKey]: cfg[lookupKey] }) : String(cfg[lookupKey]));
+    if (name) return ctx.outLine(opts.json ? JSON.stringify({ [name]: cfg[name] }) : String(cfg[name]));
     if (opts.json) return ctx.outLine(JSON.stringify(cfg, null, 2));
     for (const [k, v] of Object.entries(cfg)) ctx.outLine(`${k}=${v}`);
 }

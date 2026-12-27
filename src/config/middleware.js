@@ -38,7 +38,7 @@ function parseBoolEnv(raw) {
 }
 
 function coerceConfigValue(key, rawValue) {
-    const spec = MIDDLEWARE_CONFIG_SCHEMA[key];
+    const spec = Object.hasOwn(MIDDLEWARE_CONFIG_SCHEMA, key) && MIDDLEWARE_CONFIG_SCHEMA[key];
     if (!spec)
         throw new Error(
             `Unknown middleware config key "${key}". Valid keys: ${Object.keys(MIDDLEWARE_CONFIG_SCHEMA).join(", ")}`,
