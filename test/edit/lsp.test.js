@@ -23,8 +23,6 @@ import { resolveBinary } from "../../src/util/binary.js";
 import { contextDirFor } from "../../src/util/paths.js";
 import { isPidAlive, waitFor } from "../helpers/process.js";
 import { invalidateSpanIfModified, stampSeenMtime } from "../../src/util/spans.js";
-import { formatLeanTurn0 } from "../../src/hooks/format.js";
-import { queryMultiWorkspaceContext } from "../../src/hooks/agy/multi-workspace.js";
 import { computeReadPreToolWidening, evaluateAgyPreTool } from "../../src/hooks/engine/pre-tool.js";
 import { handleHostPreTool } from "../../src/hooks/adapters/claude.js";
 import { handleHostPostTool } from "../../src/hooks/engine/post-tool.js";
@@ -2065,47 +2063,6 @@ describe("1. Multi-root Turn-0, span-key alignment, and host adapters", () => {
         }
     });
 
-    it("formatLeanTurn0 allows up to 3 short inline blocks for multi-root hits (vs 2 for single-repo)", () => {
-        const makeHit = (repo, sym) => ({
-            pointer: `${repo}/src/${sym}.js:L1-L3`,
-            title: sym,
-            repoLabel: repo,
-            pinned: true,
-            code: `L1: export function ${sym}() {\nL2:   return 1;\nL3: }`,
-        });
-        const askMulti = {
-            multiRoot: true,
-            hits: [makeHit("repoA", "alphaFn"), makeHit("repoB", "betaFn"), makeHit("repoC", "gammaFn")],
-        };
-        const outMulti = formatLeanTurn0(askMulti, { prompt: "Inspect alphaFn betaFn gammaFn", maxInlineTotalBytes: 3200 });
-        const fencesMulti = (outMulti.match(/```/g) || []).length / 2;
-        assert.equal(fencesMulti, 3);
-
-        const askSingle = {
-            multiRoot: false,
-            hits: [
-                { pointer: "src/a.js:L1-L3", title: "alphaFn", pinned: true, code: "L1: export function alphaFn() {\nL2:   return 1;\nL3: }" },
-                { pointer: "src/b.js:L1-L3", title: "betaFn", pinned: true, code: "L1: export function betaFn() {\nL2:   return 2;\nL3: }" },
-                { pointer: "src/c.js:L1-L3", title: "gammaFn", pinned: true, code: "L1: export function gammaFn() {\nL2:   return 3;\nL3: }" },
-            ],
-        };
-        const outSingle = formatLeanTurn0(askSingle, { prompt: "Inspect alphaFn betaFn gammaFn", maxInlineTotalBytes: 3200 });
-        const fencesSingle = (outSingle.match(/```/g) || []).length / 2;
-        assert.equal(fencesSingle, 2);
-    });
-
-    it("queryMultiWorkspaceContext prefixes pointers consistently even when only one repo matches", async () => {
-        const repoA = await buildRepo("plexer-mw-a-", { "src/alpha.js": "export function computeAlphaScore() { return 1; }\n" });
-        const repoB = await buildRepo("plexer-mw-b-", { "src/beta.js": "export function formatBetaBadge() { return 'ok'; }\n" });
-        try {
-            const res = queryMultiWorkspaceContext([repoA, repoB], "Inspect formatBetaBadge implementation");
-            assert.ok(res?.hits?.length > 0);
-            assert.ok(res.hits[0].pointer.startsWith(`${basename(repoB)}/`), `expected ${basename(repoB)}/ prefix, got ${res.hits[0].pointer}`);
-        } finally {
-            rmSync(repoA, { recursive: true, force: true });
-            rmSync(repoB, { recursive: true, force: true });
-        }
-    });
 });
 
 describe("2. Unbounded unseen read_file cap (>80L) + advisory hint", () => {

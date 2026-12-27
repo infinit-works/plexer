@@ -463,7 +463,6 @@ describe('C99 native shim (plexer-shim)', () => {
                     PLEXER_EXEC_MAX_BYTES: '8192',
                     PLEXER_EXEC_CACHE_TTL_MS: '45000',
                     PLEXER_QUALITY_PROFILE: 'strict',
-                    PLEXER_EXPLORE_EDIT_STAGE1_AT: '4',
                     PLEXER_SESSION_ID: 'sess-parity-1',
                     CLAUDE_PROJECT_DIR: tmp,
                 };

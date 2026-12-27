@@ -46,7 +46,7 @@ test('only changes that affect indexing change the stamp', (t) => {
 
     writeFileSync(join(tmp, 'package.json'), JSON.stringify({ version: '99.0.0' }));
     for (const f of [...EXTRACTOR_FILES, 'graph/explore.js']) utimesSync(join(src, f), 1, 1);
-    for (const f of ['graph/explore.js', 'graph/refresh.js', 'hooks/engine/turn0.js', 'util/session.js']) appendFileSync(join(src, f), '\n// changed\n');
+    for (const f of ['graph/explore.js', 'graph/refresh.js', 'hooks/engine/prompt.js', 'util/session.js']) appendFileSync(join(src, f), '\n// changed\n');
     assert.equal(stamp(), original, 'a release, file times, and unrelated code keep existing indexes');
 
     assert.notEqual(stamp({ schema: 'next' }), original);

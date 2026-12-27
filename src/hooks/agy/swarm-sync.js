@@ -57,7 +57,6 @@ export function seedForkedSwarmSession(conversationId, agyState, opts = {}) {
             for (const pair of Array.isArray(ranges) ? ranges : []) if (Array.isArray(pair) && pair.length >= 2) mergeSpan(agyState.seenSpans, k, pair[0], pair[1]);
         }
     }
-    if (!agyState.orientedDirs?.length && Array.isArray(srcState.orientedDirs)) agyState.orientedDirs = [...srcState.orientedDirs];
     return true;
 }
 

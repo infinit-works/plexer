@@ -210,7 +210,7 @@ function checkDuplicateCoveredRead(agyState, spanKey, relNorm, lines, seenInterv
         return Boolean(nk && (nk === spanKey || nk === relNorm || nk.endsWith(`/${relNorm}`) || relNorm.endsWith(`/${nk}`)));
     };
     const isUneditedTurn0 = Boolean(agyState?.turn0Matched && !agyState.editedInPrompt
-        && (agyState.turn0SeenKeys?.some(matchKey) || agyState.injectedPointers?.some(matchKey)));
+        && agyState.turn0SeenKeys?.some(matchKey));
     if (isUneditedTurn0 && agyState?.turn0Delivered === false) return { covered: false, blocked: false, retryAllowed: false };
     const strict = isPostPlanExec || isUneditedTurn0;
     const blockKey = `${spanKey}:${keyTag}`;

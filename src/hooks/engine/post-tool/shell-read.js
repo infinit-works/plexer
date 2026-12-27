@@ -18,7 +18,6 @@ import { resolveBudgetTier } from '../../prompt/budget.js';
 import { isIgnoredTouchedPath } from '../../agy-transcript.js';
 import { labelPrefixForRepo, resolveHookMiddlewareCfg, unquoteArg } from '../../agy-context.js';
 import { PLAN_EXIT_TOOL_RE } from '../../tool-names.js';
-import { isMidLoopExhausted } from '../../session.js';
 import {
     buildPostEditGuardAdvisory, clearTurn0SeenKey, getFileNodes, markEditMutationOnState,
     notifyFileEditedAsync, recordSessionEditedFiles, resolveRepoRel,
@@ -132,9 +131,8 @@ export function stagePlanHandoff({ workspaceDirs, toolName, toolInput, input, ta
     if (isExit) {
         const m = String(input?.modelName ?? input?.model ?? '').trim();
         Object.assign(agyState, {
-            isOrchestratorModel: true, orchestratorPhase: 'execute', isEditPrompt: true, editedInPrompt: false,
-            preEditInvocations: 0, exploreGuardStage: 0,
-            exploreGuardEmitted: false, pendingPlanAwaitApproval: false, pendingBlastRadius: null, ...(m ? { plannerModel: m } : {}),
+            isOrchestratorModel: true, orchestratorPhase: 'execute', editedInPrompt: false,
+            pendingPlanAwaitApproval: false, pendingBlastRadius: null, ...(m ? { plannerModel: m } : {}),
         });
     }
     const planRefs = new Set();
@@ -160,7 +158,7 @@ export function stagePlanHandoff({ workspaceDirs, toolName, toolInput, input, ta
     return handoff;
 }
 
-export function recordReadPostTool({ agyState, workspaceDirs, repoRoot, targetPath, toolArgs, input = null, recordMidLoop = true, hostKind = null, opts = {} }) {
+export function recordReadPostTool({ agyState, workspaceDirs, repoRoot, targetPath, toolArgs, input = null, hostKind = null, opts = {} }) {
     if (!repoRoot || !targetPath || isIgnoredTouchedPath(targetPath, repoRoot) || !existsSync(contextDirFor(repoRoot))) return null;
     const loc = resolveRepoRel(repoRoot, targetPath);
     if (!loc) return null;
@@ -199,14 +197,6 @@ export function recordReadPostTool({ agyState, workspaceDirs, repoRoot, targetPa
     stampSeenMtime(agyState, key, st);
     agyState.lastTouchedPath = loc.absPath;
     agyState.lastReadRelFile = loc.rel;
-    const inTurn0 = agyState.turn0SeenKeys?.some((k) => {
-        const nk = normalizeRelFile(String(k ?? '').split(':')[0]);
-        return Boolean(nk && (nk === loc.rel || nk === key || nk.endsWith(`/${loc.rel}`)));
-    });
-    const cfg = resolveHookMiddlewareCfg(repoRoot, opts);
-    if (recordMidLoop && cfg.midLoop && !isMidLoopExhausted(agyState) && !agyState.pendingMidLoopFile && !inTurn0 && !agyState.midLoopEmittedFiles?.includes(loc.rel) && isIndexedSourceFile(repoRoot, loc.rel, opts)) {
-        agyState.pendingMidLoopFile = loc.rel;
-    }
     return loc.rel;
 }
 
@@ -291,12 +281,8 @@ export function applyShellPostToolEffects({ agyState, repoRoot, prefix = '', cmd
             agyState.seenMtimes = {};
             agyState.seenVersions = {};
             agyState.turn0SeenKeys = [];
-            agyState.injectedPointers = [];
             agyState.emittedImpactKeys = [];
             agyState.emittedBlastFiles = [];
-            agyState.emittedBlastFilesByRepo = {};
-            agyState.pendingMidLoopFile = null;
-            agyState.midLoopEmittedFiles = [];
             agyState.seenSearchKeys = [];
             agyState.fileSliceCounts = {};
             agyState.lastFileReadEnd = {};

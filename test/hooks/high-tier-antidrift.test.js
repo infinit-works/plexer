@@ -8,11 +8,10 @@ import { describe, it } from "node:test";
 import { buildGraph } from "../../src/graph/build.js";
 import { loadGraphCached } from "../../src/context/graph-store.js";
 import { contextDirFor } from "../../src/util/paths.js";
-import { resolveBudgetTier, resolveHookBudgets } from "../../src/hooks/prompt/budget.js";
+import { resolveBudgetTier } from "../../src/hooks/prompt/budget.js";
 import { collectCoupledArtifacts, formatCoupledFooter } from "../../src/hooks/engine/drift-links.js";
 import { formatHealthText } from "../../src/health/format.js";
 import { formatRefactorResult, runStructuralRefactor } from "../../src/edit/refactor.js";
-import { formatRetrieval } from "../../src/hooks/format.js";
 import { evaluateAgyPreTool } from "../../src/hooks/engine/pre-tool.js";
 
 function makeTempDir(prefix) {
@@ -34,9 +33,6 @@ describe("High-tier budget routing, CLI ergonomics, and anti-drift extractor upg
         assert.equal(resolveBudgetTier({}), "default");
         assert.equal(resolveBudgetTier({ modelName: "frontier-a-high" }, { budgetTier: "compact" }), "compact", "explicit tier wins");
 
-        assert.equal(resolveHookBudgets({ input: { modelName: "frontier-a-high" } }).editTotalBytes, 7200);
-        assert.equal(resolveHookBudgets({ budgetTier: "high", narrowPrompt: true }).editTotalBytes, 5400);
-        assert.equal(resolveHookBudgets({ input: { modelName: "frontier-a-medium" } }).editTotalBytes, 5000);
     });
 
     it("adds actionable Autofix summary to default formatHealthText and dry-run line previews to formatRefactorResult", () => {
@@ -226,54 +222,6 @@ describe("High-tier budget routing, CLI ergonomics, and anti-drift extractor upg
         } finally {
             rmSync(repo, { recursive: true, force: true });
         }
-    });
-
-    it("applies Adaptive Complete-or-Pointer formatting for high-tier Turn-0 retrieval", () => {
-        const ask = {
-            hits: [
-                {
-                    name: "primaryFn",
-                    kind: "function",
-                    pointer: "src/a.js:L1-L15",
-                    completeSpan: true,
-                    code: "1: export function primaryFn() {\n2:   return 42;\n3: }",
-                },
-                {
-                    name: "truncatedSecondary",
-                    kind: "function",
-                    pointer: "src/b.js:L1-L120",
-                    completeSpan: false,
-                    code: "1: export function truncatedSecondary() {\n2:   return 1;\n… (+110 more lines)",
-                },
-            ],
-        };
-        const highOut = formatRetrieval(ask, 4, {
-            budgetTier: "high",
-            sourceBudgetBytes: 4000,
-            maxBytes: 6000,
-        });
-        assert.match(highOut, /export function primaryFn/);
-        assert.doesNotMatch(highOut, /export function truncatedSecondary/, "truncated secondary hit must demote to compact pointer on the high tier");
-        assert.match(highOut, /src\/b\.js:L1-L120/);
-
-        const heavyTopAsk = {
-            hits: [
-                {
-                    name: "hugeUnpinned",
-                    kind: "function",
-                    pointer: "src/huge.js:L1-L260",
-                    completeSpan: false,
-                    code: "1: export function hugeUnpinned() {\n2:   return 0;\n… (+210 more lines)",
-                },
-            ],
-        };
-        const heavyHighOut = formatRetrieval(heavyTopAsk, 4, {
-            budgetTier: "high",
-            sourceBudgetBytes: 4000,
-            maxBytes: 6000,
-        });
-        assert.doesNotMatch(heavyHighOut, /```/, "heavily truncated unpinned top hit must demote to compact pointer on the high tier");
-        assert.match(heavyHighOut, /src\/huge\.js:L1-L260/);
     });
 
     it("keeps consecutive single plexer grep calls silent without naggy batch tips", () => {

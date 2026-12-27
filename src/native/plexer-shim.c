@@ -2035,12 +2035,7 @@ static bool build_hook_request(Buf *req, const char *event, const char *version,
     static const char *const mw_keys[] = {
         "PLEXER_NO_EXEC_COMPRESS", "PLEXER_EXEC_COMPRESS", "PLEXER_EXEC_MAX_BYTES",
         "PLEXER_NO_EXEC_CACHE", "PLEXER_EXEC_CACHE", "PLEXER_EXEC_CACHE_TTL_MS",
-        "PLEXER_NO_SYNTAX_GUARD", "PLEXER_SYNTAX_GUARD", "PLEXER_NO_DOSSIER", "PLEXER_DOSSIER",
-        "PLEXER_NO_TURN2_STARVATION", "PLEXER_TURN2_STARVATION", "PLEXER_NO_ANTI_DOUBLE_PAY",
-        "PLEXER_ANTI_DOUBLE_PAY", "PLEXER_NO_TERSE", "PLEXER_TERSE",
-        "PLEXER_QUALITY_PROFILE", "PLEXER_EXPLORE_EDIT_STAGE1_AT",
-        "PLEXER_NO_MID_LOOP", "PLEXER_MID_LOOP",
-        "PLEXER_NO_EXPLORE_GUARD", "PLEXER_EXPLORE_GUARD"
+        "PLEXER_NO_SYNTAX_GUARD", "PLEXER_SYNTAX_GUARD", "PLEXER_NO_TERSE", "PLEXER_TERSE", "PLEXER_QUALITY_PROFILE"
     };
 
     if (!buf_append_str(req, "{\"id\":1,\"type\":\"hook\",\"close\":true,\"event\":") ||
@@ -2066,23 +2061,14 @@ static bool build_hook_request(Buf *req, const char *event, const char *version,
     if (!append_env_bool_field(req, &first, "noRefresh", no_flag("PLEXER_NO_REFRESH"))) return false;
     if (!append_env_bool_field(req, &first, "noExecCompress", no_flag("PLEXER_NO_EXEC_COMPRESS"))) return false;
     if (!append_env_bool_field(req, &first, "noSyntaxGuard", no_flag("PLEXER_NO_SYNTAX_GUARD"))) return false;
-    if (!append_env_bool_field(req, &first, "noDossier", no_flag("PLEXER_NO_DOSSIER"))) return false;
-    if (!append_env_bool_field(req, &first, "noTurn2Starvation", no_flag("PLEXER_NO_TURN2_STARVATION"))) return false;
-    if (!append_env_bool_field(req, &first, "noAntiDoublePay", no_flag("PLEXER_NO_ANTI_DOUBLE_PAY"))) return false;
     if (!append_env_bool_field(req, &first, "noExecCache", no_flag("PLEXER_NO_EXEC_CACHE"))) return false;
     if (!append_env_bool_field(req, &first, "execCompress", tri_state("PLEXER_NO_EXEC_COMPRESS", "PLEXER_EXEC_COMPRESS"))) return false;
     if (!append_env_bool_field(req, &first, "execCache", tri_state("PLEXER_NO_EXEC_CACHE", "PLEXER_EXEC_CACHE"))) return false;
     if (!append_env_int_field(req, &first, "execCacheTtlMs", "PLEXER_EXEC_CACHE_TTL_MS")) return false;
     if (!append_env_bool_field(req, &first, "syntaxGuard", tri_state("PLEXER_NO_SYNTAX_GUARD", "PLEXER_SYNTAX_GUARD"))) return false;
-    if (!append_env_bool_field(req, &first, "dossier", tri_state("PLEXER_NO_DOSSIER", "PLEXER_DOSSIER"))) return false;
-    if (!append_env_bool_field(req, &first, "turn2Starvation", tri_state("PLEXER_NO_TURN2_STARVATION", "PLEXER_TURN2_STARVATION"))) return false;
-    if (!append_env_bool_field(req, &first, "antiDoublePayTurn0", tri_state("PLEXER_NO_ANTI_DOUBLE_PAY", "PLEXER_ANTI_DOUBLE_PAY"))) return false;
     if (!append_env_bool_field(req, &first, "terse", tri_state("PLEXER_NO_TERSE", "PLEXER_TERSE"))) return false;
     if (!append_env_int_field(req, &first, "execMaxBytes", "PLEXER_EXEC_MAX_BYTES")) return false;
     if (!append_env_str_field(req, &first, "qualityProfile", env_nonempty("PLEXER_QUALITY_PROFILE"))) return false;
-    if (!append_env_int_field(req, &first, "exploreEditStage1At", "PLEXER_EXPLORE_EDIT_STAGE1_AT")) return false;
-    if (!append_env_bool_field(req, &first, "midLoop", tri_state("PLEXER_NO_MID_LOOP", "PLEXER_MID_LOOP"))) return false;
-    if (!append_env_bool_field(req, &first, "exploreGuard", tri_state("PLEXER_NO_EXPLORE_GUARD", "PLEXER_EXPLORE_GUARD"))) return false;
 
     /* middlewareEnv */
     size_t mw_count = 0;

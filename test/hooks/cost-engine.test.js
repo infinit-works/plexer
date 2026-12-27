@@ -7,13 +7,11 @@ import { describe, it } from 'node:test';
 import { buildGraph } from '../../src/graph/build.js';
 import { loadGraphCached } from '../../src/context/graph-store.js';
 import { dispatchHostEvent } from '../../src/hooks/dispatch.js';
-import { handleAgyPreInvocation, handleTurn0Hook } from '../../src/hooks/engine/turn0.js';
+import { handleAgyPreInvocation } from '../../src/hooks/engine/agy-prompt.js';
 import { handleAgyPostTool } from '../../src/hooks/engine/post-tool.js';
 import { buildPostEditGuardAdvisory } from '../../src/hooks/engine/post-tool/edit-blast.js';
 import { computeReadPreToolWidening, evaluateAgyPreTool } from '../../src/hooks/engine/pre-tool.js';
 import { rewriteShellExplorationCommand } from '../../src/hooks/agy/shell-rewrite.js';
-import { formatRetrieval } from '../../src/hooks/format.js';
-import { queryPromptContext } from '../../src/hooks/prompt/pin.js';
 import { antigravityPluginRules, canonicalCoreRules, instructionBody } from '../../src/hosts/instructions.js';
 import { closeSqliteStores } from '../../src/storage/sqlite-store.js';
 import { contextDirFor } from '../../src/util/paths.js';
@@ -36,132 +34,6 @@ async function withTmpRepo(files, fn) {
 }
 
 describe('Cost engine & anti-drift hook fixes', () => {
-    it('gives high-tier Codex rich edit-ready Turn-0 on Turn 1, stays compact on Turn 2, and keeps NC prompts at 0B', async () => {
-        // An edit with several steps shows two 1.6 KB functions in full on the high tier
-        const longFunction = (name, word) => `export function ${name}(v) {\n${Array.from({ length: 20 }, (_, i) => `    const ${word}${i} = v * ${i}; // ${word.repeat(9)}`).join('\n')}\n    return v;\n}\n`;
-        await withTmpRepo({ 'src/a.js': longFunction('settleLedger', 'entry'), 'src/b.js': longFunction('closeInvoice', 'total') }, async (repo) => {
-            await buildGraph(repo, { quiet: true, force: true });
-            const { hits } = queryPromptContext(repo, [
-                'Please do this:',
-                '1. Update `settleLedger` in `src/a.js` to round the result',
-                '2. Update `closeInvoice` in `src/b.js` to round the result',
-                '3. Keep the callers of both working',
-            ].join('\n'), { budgetTier: 'high' });
-            for (const file of ['src/a.js', 'src/b.js']) {
-                assert.match(hits.find((h) => h.pointer === `${file}:L1-L23`)?.code ?? '', /^1: export function [^]*\n23: }/, `${file} must be shown in full`);
-            }
-        });
-
-        // Adaptive Complete-or-Pointer demotes truncated secondary hit on the high tier
-        const adaptiveOut = formatRetrieval({
-            hits: [
-                {
-                    title: 'primaryFn · function',
-                    pointer: 'src/a.js:L1-L5',
-                    completeSpan: true,
-                    code: '1: export function primaryFn() {\n2:   return 42;\n3: }',
-                },
-                {
-                    title: 'truncatedSecondary · function',
-                    pointer: 'src/b.js:L1-L120',
-                    completeSpan: false,
-                    code: '1: export function truncatedSecondary() {\n2:   return 1;\n… (+110 more lines)',
-                },
-            ],
-            isEditPrompt: true,
-        }, 4, { budgetTier: 'high' });
-        assert.match(adaptiveOut, /export function primaryFn/);
-        assert.doesNotMatch(adaptiveOut, /export function truncatedSecondary/);
-        assert.match(adaptiveOut, /skip re-reads/i);
-
-        // Full repo integration: Turn 1 rich inlining + Turn 2 starvation + 0B on negative controls
-        const backdrop = {};
-        for (let i = 0; i < 16; i++) {
-            backdrop[`src/mod_${i}.js`] = `export function helperMod${i}(v) { return v + ${i}; }\n`;
-        }
-        await withTmpRepo({
-            ...backdrop,
-            'package.json': JSON.stringify({ name: 'demo-app', scripts: { test: 'node --test', run_job: 'node src/job_cli.js --mode fast' } }, null, 2) + '\n',
-            'README.md': '# Demo App\n\nSimple documentation note.\n',
-            'config/settings.json': JSON.stringify({ retries: 3, timeoutMs: 2500 }, null, 2) + '\n',
-            'src/job_cli.js': [
-                'export function parseJobFlags(argv = []) {',
-                '    let mode = "default";',
-                '    for (let i = 0; i < argv.length; i++) {',
-                '        if (argv[i] === "--mode" && argv[i + 1]) { mode = argv[++i]; }',
-                '    }',
-                '    return { mode };',
-                '}',
-                'export function executeJobCli(argv = []) {',
-                '    const parsed = parseJobFlags(argv);',
-                '    return { ok: true, ...parsed };',
-                '}',
-            ].join('\n') + '\n',
-            'test/job_cli.test.js': [
-                'import assert from "node:assert/strict";',
-                'import { test } from "node:test";',
-                'import { parseJobFlags, executeJobCli } from "../src/job_cli.js";',
-                'test("parseJobFlags parses mode", () => {',
-                '    assert.equal(parseJobFlags(["--mode", "fast"]).mode, "fast");',
-                '    assert.equal(executeJobCli(["--mode", "fast"]).ok, true);',
-                '});',
-            ].join('\n') + '\n',
-        }, async (repo) => {
-            await buildGraph(repo, { quiet: true, force: true });
-            const store = new Map();
-            const turn1Raw = await handleTurn0Hook('codex', {
-                session_id: 'codex-t0-1',
-                turn_id: 'turn-1',
-                cwd: repo,
-                model: 'gpt-6.3-codex-tier-high',
-                prompt: 'Update parseJobFlags and executeJobCli to require --profile instead of --mode and update unit tests.',
-            }, { captureStdout: true, sessionStore: store });
-            const turn1Ctx = JSON.parse(turn1Raw).hookSpecificOutput?.additionalContext || '';
-            assert.match(turn1Ctx, /export function parseJobFlags/, 'high-tier Codex Turn 1 must inline primary symbol code');
-            assert.match(turn1Ctx, /package\.json/, 'high-tier Codex Turn 1 must surface coupled manifest artifact');
-            assert.match(turn1Ctx, /skip re-reads/i);
-
-            const st = store.get('codex-t0-1');
-            assert.ok(st.seenSpans['src/job_cli.js']?.length > 0, 'seenSpans must record primary code file');
-
-            // Follow-up Turn 2 repeating the same target must starve (0B) via seenSpans + turn2Starvation
-            const turn2Raw = await handleTurn0Hook('codex', {
-                session_id: 'codex-t0-1',
-                turn_id: 'turn-2',
-                cwd: repo,
-                model: 'gpt-6.3-codex-tier-high',
-                prompt: 'Also validate empty --profile in parseJobFlags.',
-            }, { captureStdout: true, sessionStore: store });
-            assert.equal(String(turn2Raw || '').trim(), '', 'Turn 2 on already-seen spans must starve to 0B');
-
-            // Negative controls must stay strictly 0B on BOTH high-tier Codex and Antigravity
-            for (const ncPrompt of [
-                'Update retries in config/settings.json from 3 to 5.',
-                'Fix the typo in README.md wording.',
-                'What is the difference between a mutex and a semaphore? Do not read any repository files.',
-            ]) {
-                const ncCodex = await handleTurn0Hook('codex', {
-                    session_id: `nc-a-${ncPrompt.length}`,
-                    turn_id: 't1',
-                    cwd: repo,
-                    model: 'gpt-6.3-codex-tier-high',
-                    prompt: ncPrompt,
-                }, { captureStdout: true, sessionStore: new Map() });
-                assert.equal(String(ncCodex || '').trim(), '', `Codex NC must be 0B for: ${ncPrompt}`);
-
-                const ncAgy = await handleAgyPreInvocation({
-                    conversationId: `nc-n-${ncPrompt.length}`,
-                    cwd: repo,
-                    workspacePaths: [repo],
-                    modelName: 'frontier-a-high',
-                    effort: 'high',
-                    prompt: ncPrompt,
-                }, { captureStdout: true, sessionStore: new Map() });
-                assert.equal(JSON.parse(ncAgy).injectSteps, undefined, `Antigravity NC must be 0B for: ${ncPrompt}`);
-            }
-        });
-    });
-
     it('records file-kind Turn-0 fenced hits in seenSpans and clamps subsequent duplicate reads', async () => {
         const testLines = [
             'import assert from "node:assert/strict";',

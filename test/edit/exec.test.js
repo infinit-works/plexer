@@ -38,25 +38,18 @@ describe('Middleware Config & plexer exec Deterministic Output Compressor', () =
             const globalCfg = join(fakeHome, '.config', 'plexer', 'config.json');
             const base = loadMiddlewareConfig(repo, { globalPath: globalCfg, env: {} });
             assert.deepEqual(base, DEFAULT_MIDDLEWARE_CONFIG);
-            assert.equal(base.terse, true);
+            assert.equal(base.terse, false);
 
-            setMiddlewareConfigValue('terse', 'false', { global: true, globalPath: globalCfg });
+            setMiddlewareConfigValue('terse', 'true', { global: true, globalPath: globalCfg });
             setMiddlewareConfigValue('execMaxBytes', '4096', { repoRoot: repo });
             assert.equal(existsSync(join(repo, '.plexer')), false, 'must never create .plexer/ root dotfile');
             assert.equal(existsSync(join(repo, 'plexer', '.cache', 'middleware.json')), true);
 
             const loaded = loadMiddlewareConfig(repo, { globalPath: globalCfg, env: {} });
-            assert.equal(loaded.terse, false);
+            assert.equal(loaded.terse, true);
             assert.equal(loaded.execMaxBytes, 4096);
 
             // Env overrides and kill-switches override file layers
-            const envReEnabled = loadMiddlewareConfig(repo, {
-                globalPath: globalCfg,
-                env: { PLEXER_TERSE: '1' },
-            });
-            assert.equal(envReEnabled.terse, true);
-
-            setMiddlewareConfigValue('terse', 'true', { global: true, globalPath: globalCfg });
             const killed = loadMiddlewareConfig(repo, {
                 globalPath: globalCfg,
                 env: { PLEXER_NO_EXEC_COMPRESS: '1', PLEXER_NO_TERSE: '1' },

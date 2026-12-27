@@ -4,31 +4,29 @@ import { agyTempDir, readJson, writeJsonAtomic } from './state.js';
 
 const compactionResetFields = () => ({
     seenSpans: {}, turn0SeenKeys: [], seenMtimes: {}, seenVersions: {}, fileSliceCounts: {}, lastFileReadEnd: {},
-    lastReadRelFile: null, injectedPointers: [], orientedDirs: [],
+    lastReadRelFile: null,
     turn0Matched: false, turn0Delivered: null, turn0EmitStep: -1,
-    midLoopHintEmitted: false, midLoopEmittedFiles: [], pendingMidLoopFile: null,
-    exploratoryMapEmitted: false,
-    pendingAdvisory: null, emittedBlastFiles: [], emittedBlastFilesByRepo: {},
+    pendingAdvisory: null, emittedBlastFiles: [],
     emittedImpactKeys: [], emittedSwarmCollisions: [],
     lastBlockedReadKey: null, blockedReadKeys: [], lastWarnedReadKey: null, warnedReadKeys: [],
     lastBlockedSearchKey: null, blockedSearchKeys: [], seenSearchKeys: [],
-    isEditPrompt: false, localDocumentTask: false, editTargetFiles: [], planTargetFiles: [],
+    planTargetFiles: [],
     pendingPlanHandoff: null, pendingPlanSpans: [], pendingPlanText: null, pendingPlanHash: null,
     pendingPlanWorkspaceDirs: [], pendingPlanAwaitApproval: false, lastPlanText: null, lastEmittedPlanHash: null,
-    preEditInvocations: 0, editedInPrompt: false,
-    editedFilesInPrompt: [], deliveredCoupledRevs: {},
-    exploreGuardEmitted: false, exploreGuardStage: 0, terseEmitted: false, dossierEmitted: false, lastRetrievalText: null,
+    editedInPrompt: false,
+    editedFilesInPrompt: [],
+    terseEmitted: false, lastHint: null,
 });
 
 export function emptyAgySession() {
     return {
-        transcriptOffset: 0, transcriptSize: 0, transcriptStepSeq: 0,
+        transcriptOffset: 0, transcriptStepSeq: 0,
         lastUserPrompt: null, lastUserStep: -1, lastProcessedPrompt: null, lastProcessedStep: null,
-        lastInjectedStep: -1, lastInitialNumSteps: null, lastTouchedPath: null, lastEditedFile: null,
+        lastInitialNumSteps: null, lastTouchedPath: null, lastEditedFile: null,
         pendingBlastRadius: null, promptTurnCount: 0, lastQuery: null, perAgentQuery: {},
         swarmForkChecked: false, isSwarmMember: null, isOrchestratorModel: false,
-        orchestratorExplicitlyDisabled: false, planExecuteChecked: false, orchestratorPhase: null,
-        plannerModel: null, executorModel: null, lastObservedModel: null,
+        planExecuteChecked: false, orchestratorPhase: null,
+        plannerModel: null, executorModel: null,
         postCompactAnchorFiles: [], lastCheckpointStep: null, hasDirectUserInput: false, subagentSenderId: null, isReadOnlySubagent: false,
         editSeq: 0, lastGitDiffKey: null, lastGitDiffEditSeq: -1, workingSet: null, postCompactWorkingSetReady: false,
         ...compactionResetFields(),
@@ -39,11 +37,9 @@ export function resetSessionForCompaction(agyState, opts = {}) {
     if (!agyState || typeof agyState !== 'object') return agyState;
     if (typeof opts.captureAnchors === 'function') opts.captureAnchors(agyState);
     Object.assign(agyState, compactionResetFields());
-    delete agyState.orientedRepos;
     agyState.orchestratorPhase = agyState.isOrchestratorModel ? 'plan' : null;
     if (opts.resetProcessedPrompt) { agyState.lastProcessedPrompt = null; agyState.lastProcessedStep = null; }
     if (agyState.workingSet || agyState.pendingContractChecks?.length || agyState.pendingDriftChecks?.length) agyState.postCompactWorkingSetReady = true;
-    if ('nudges' in agyState) agyState.nudges = 0;
     return agyState;
 }
 
@@ -74,13 +70,13 @@ export function promptDigest(key) {
 // Source snapshots, rendered handoffs and raw prompts stay in the process that used them.
 const sessionFields = new Set([
     ...Object.keys(emptyAgySession()),
-    'workspaceIndexedDirs', 'orientedRepos', 'pendingLspFiles', 'lastLspDiags', 'isSwarmWorker', 'nudges',
+    'workspaceIndexedDirs', 'pendingLspFiles', 'lastLspDiags', 'isSwarmWorker',
     'editedFilesInSession', 'largeReadNudgedFiles',
-    'cliUnavailableReported', '_capsuleEmittedForTurn', '_justCompacted',
+    'cliUnavailableReported', '_justCompacted',
     'readTurn', 'pendingContractChecks', 'pendingDriftChecks', 'unfinishedEdits', 'closedContractTask', 'closedContractTasks', 'envLinesBefore',
 ]);
 for (const field of [
-    'lastUserPrompt', 'lastQuery', 'perAgentQuery', 'lastRetrievalText', 'lastPlanText',
+    'lastUserPrompt', 'lastQuery', 'perAgentQuery', 'lastPlanText',
     'pendingPlanHandoff', 'pendingPlanSpans', 'pendingPlanText',
 ]) sessionFields.delete(field);
 

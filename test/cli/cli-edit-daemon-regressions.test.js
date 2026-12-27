@@ -484,9 +484,6 @@ describe("Review fixes: CLI argv, health, batch, edit, exec, daemon & hook clien
                 PLEXER_EXEC_CACHE: "1",
                 PLEXER_EXEC_CACHE_TTL_MS: "15000",
                 PLEXER_SYNTAX_GUARD: "1",
-                PLEXER_DOSSIER: "1",
-                PLEXER_TURN2_STARVATION: "1",
-                PLEXER_ANTI_DOUBLE_PAY: "1",
                 PLEXER_TERSE: "0",
             },
         });
@@ -494,9 +491,6 @@ describe("Review fixes: CLI argv, health, batch, edit, exec, daemon & hook clien
         assert.equal(reqEnable.envFlags.execCache, true);
         assert.equal(reqEnable.envFlags.execCacheTtlMs, 15000);
         assert.equal(reqEnable.envFlags.syntaxGuard, true);
-        assert.equal(reqEnable.envFlags.dossier, true);
-        assert.equal(reqEnable.envFlags.turn2Starvation, true);
-        assert.equal(reqEnable.envFlags.antiDoublePayTurn0, true);
         assert.equal(reqEnable.envFlags.terse, false);
         assert.equal(reqEnable.envFlags.middlewareEnv.PLEXER_SYNTAX_GUARD, "1");
         assert.equal(reqEnable.envFlags.middlewareEnv.PLEXER_EXEC_CACHE_TTL_MS, "15000");

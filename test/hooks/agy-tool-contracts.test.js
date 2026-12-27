@@ -15,20 +15,15 @@ import { locateSwarmRoster } from "../../src/hooks/agy/context-graph.js";
 import { linkTestsForGraph } from "../../src/context/test-links.js";
 import { fitAgyEphemeral } from "../../src/hooks/agy-context.js";
 import { agySessionPath, emptyAgySession, readAgySession, writeAgySession } from "../../src/hooks/session.js";
-import { applySeenSpansFilter, extractInlinedSpansByFile, invalidateEditedSpans, recordEmittedRetrievalTextSpans, recordRetrievalSpans } from "../../src/util/spans.js";
+import { applySeenSpansFilter, extractInlinedSpansByFile, invalidateEditedSpans, recordRetrievalSpans } from "../../src/util/spans.js";
 import { checkSwarmEditCollision, seedForkedSwarmSession } from "../../src/hooks/agy/swarm-sync.js";
 import { parseAgyTranscript } from "../../src/hooks/agy-transcript.js";
 import { buildPlanExecutionHandoff } from "../../src/hooks/agy/plan-handoff.js";
 import { computeReadPreToolWidening, rewriteChainedPlexerCommand, rewriteSingleNpxPlexerCommand } from "../../src/hooks/engine/pre-tool.js";
-import { queryPromptContext } from "../../src/claude/hooks.js";
-import { formatRetrieval, relevantRetrieval } from "../../src/hooks/format.js";
-import { handleAgyPreInvocation } from "../../src/hooks/engine/turn0.js";
+import { handleAgyPreInvocation } from "../../src/hooks/engine/agy-prompt.js";
 import { dispatchHostEvent, handleAgyPreTool } from "../../src/hooks/dispatch.js";
 import { handleAgyPostTool, isPlanToolCall, recordEditBlastForAgy } from "../../src/hooks/engine/post-tool.js";
-import { HOOK_BUDGETS, resolveBudgetTier, isOrchestratorInput } from "../../src/hooks/prompt/budget.js";
-import { backfillCompactPointerHits } from "../../src/hooks/prompt/pin.js";
-import { pointerCovers } from "../../src/hooks/prompt/claude-pin.js";
-import { detectPromptIntent, isLikelyEditSessionPrompt, isSyntheticOrMetaPrompt } from "../../src/hooks/prompt/intent.js";
+import { resolveBudgetTier } from "../../src/hooks/prompt/budget.js";
 
 const PKG_ROOT = resolve(import.meta.dirname, "..", "..");
 const CLI_BIN = join(PKG_ROOT, "bin", "plexer.js");
@@ -149,7 +144,7 @@ describe("Antigravity perf, concurrency, PreTool/PostTool & CLI contracts", () =
             );
             const turn0 = JSON.parse(turn0Raw);
             const turn0Msg = turn0.injectSteps?.[0]?.systemMessage?.systemMessage || "";
-            assert.match(turn0Msg, /reconcileLedgerEntries/);
+            assert.equal(turn0Msg, "", "an index that could not be checked gives no hint");
             assert.equal(scheduled.length, 1, "NO_FP must schedule async background refresh");
             assert.equal(locked.length, 0, "NO_FP must not block Turn 0 on synchronous rebuild");
 
@@ -559,13 +554,8 @@ describe("Antigravity perf, concurrency, PreTool/PostTool & CLI contracts", () =
             await buildGraph(repo, { force: true });
 
             assert.equal(resolveBudgetTier({ modelName: "gemini-pro-orchestrator" }), "default");
-            assert.equal(isOrchestratorInput({ modelName: "orchestrator-frontier-a" }, null), true);
-            assert.equal(isSyntheticOrMetaPrompt("Can you run the unit tests?"), true);
-            assert.equal(isSyntheticOrMetaPrompt("Explain without reading any repo files"), true);
-            assert.equal(isSyntheticOrMetaPrompt("/plan /grill-me Update `computeInvoiceRate` in `src/service.js`"), false);
-            assert.equal(isSyntheticOrMetaPrompt("[plan review due]"), true);
 
-            // 1. Orchestrator Plan turn retains pinned target but suppresses edit-now nudge
+            // 1. Orchestrator Plan turn names the target
             const planTurn = JSON.parse(
                 await handleAgyPreInvocation(
                     {
@@ -579,7 +569,6 @@ describe("Antigravity perf, concurrency, PreTool/PostTool & CLI contracts", () =
                 ),
             );
             const planMsg = planTurn.injectSteps?.[0]?.systemMessage?.systemMessage || "";
-            assert.match(planMsg, /plan targets \(read-only/);
             assert.match(planMsg, /computeInvoiceRate/);
 
             // 2. exit_plan_mode PostToolUse stages <=2800B handoff and marks execute phase
@@ -606,7 +595,7 @@ describe("Antigravity perf, concurrency, PreTool/PostTool & CLI contracts", () =
             );
             const execMsg = execTurn.injectSteps?.[0]?.systemMessage?.systemMessage || "";
             assert.match(execMsg, /\[plexer\] execution handoff/);
-            assert.match(execMsg, /formatMoney/);
+            assert.match(execMsg, /src\/formatter\.js\) are already in context/);
             assert.ok(Buffer.byteLength(execMsg, "utf8") <= 2800);
 
             // 2b. Signature edit in Execute phase -> [plan review due] flushes pendingBlastRadius & switches to plan phase
@@ -876,7 +865,7 @@ describe("Antigravity perf, concurrency, PreTool/PostTool & CLI contracts", () =
         }
     });
 
-    it("supports plexer read dedup/fast-slice, grep multi-dir/regex-fallback, Turn-0 callee inline & 4-turn edit guard", async () => {
+    it("supports plexer read dedup/fast-slice, grep multi-dir/regex-fallback, Turn-0 callee inline", async () => {
         const repo = makeTempRepo("plexer-round3-cli-");
         mkdirSync(join(repo, "test"), { recursive: true });
         const sid = `sess-r3-cli-${process.pid}-${Date.now()}`;
@@ -970,7 +959,7 @@ describe("Antigravity perf, concurrency, PreTool/PostTool & CLI contracts", () =
             assert.match(literalFallback, /invalid regex; matched literal "\.download\("/);
             assert.match(literalFallback, /tinyCallee/);
 
-            // 3. Turn-0 tiny callee inline + 5-turn pre-edit circuit-breaker
+            // 3. Turn-0 tiny callee inline
             const editT0 = JSON.parse(
                 await handleAgyPreInvocation(
                     {
@@ -985,40 +974,6 @@ describe("Antigravity perf, concurrency, PreTool/PostTool & CLI contracts", () =
             );
             const editMsg = editT0.injectSteps?.[0]?.systemMessage?.systemMessage || "";
             assert.match(editMsg, /tinyCallee|formatTarget/, "default-tier Turn-0 should inline tiny callee/helper when budget permits");
-
-            const hermeticGlobalCfg = join(repo, ".nonexistent-global-config.json");
-            const prevEg1 = process.env.PLEXER_EXPLORE_GUARD;
-            process.env.PLEXER_EXPLORE_GUARD = "1";
-            try {
-                for (let turn = 1; turn <= 3; turn++) {
-                    const mid = JSON.parse(
-                        await handleAgyPreInvocation(
-                            { conversationId: guardSid, workspacePaths: [repo], cwd: repo, modelName: "frontier-b-medium" },
-                            { captureStdout: true, globalConfigPath: hermeticGlobalCfg },
-                        ),
-                    );
-                    assert.equal(mid.injectSteps, undefined, `must not emit pre-edit guard at turn ${turn}`);
-                }
-                const guardTurn = JSON.parse(
-                    await handleAgyPreInvocation(
-                        { conversationId: guardSid, workspacePaths: [repo], cwd: repo, modelName: "frontier-b-medium" },
-                        { captureStdout: true, globalConfigPath: hermeticGlobalCfg },
-                    ),
-                );
-                const guardText = guardTurn.injectSteps?.[0]?.systemMessage?.systemMessage || "";
-                assert.match(guardText, /4 exploration turns elapsed with 0 edits/, "4th pre-edit invocation should trigger 1-shot guard when opted in");
-            } finally {
-                if (prevEg1 === undefined) delete process.env.PLEXER_EXPLORE_GUARD;
-                else process.env.PLEXER_EXPLORE_GUARD = prevEg1;
-            }
-
-            const repeatAfterGuard = JSON.parse(
-                await handleAgyPreInvocation(
-                    { conversationId: guardSid, workspacePaths: [repo], cwd: repo, modelName: "frontier-b-medium" },
-                    { captureStdout: true, globalConfigPath: hermeticGlobalCfg },
-                ),
-            );
-            assert.equal(repeatAfterGuard.injectSteps, undefined, "turn 5 must remain silent until turn 8 stage-2 guard");
         } finally {
             rmSync(agySessionPath(sid), { force: true });
             rmSync(agySessionPath(guardSid), { force: true });
@@ -1026,7 +981,7 @@ describe("Antigravity perf, concurrency, PreTool/PostTool & CLI contracts", () =
         }
     });
 
-    it("Round 4: enforces AGY 2 lifecycle hygiene, 2-stage guard, surgical read safety, >3-caller backfill, & <3ms hook bypass", async () => {
+    it("Round 4: enforces AGY 2 lifecycle hygiene, surgical read safety, >3-caller backfill, & <3ms hook bypass", async () => {
         const repo = makeTempRepo("plexer-round4-");
         const appData = mkdtempSync(join(tmpdir(), "plexer-round4-app-"));
         const artifactDir = join(appData, "brain", "art-r4");
@@ -1183,48 +1138,6 @@ describe("Antigravity perf, concurrency, PreTool/PostTool & CLI contracts", () =
             );
             assert.equal(blastStateAllSeen.pendingBlastRadius ?? null, null, "blastRadius suppressed when all external callers already in seenSpans");
 
-            // 4. Issue-style edit intent + 2-stage 4/8-turn escalation
-            const swePrompt = `Working directory: ${repo}\n\n${"Line of context describing regression in hubRouter when mode is undefined. ".repeat(4)}\nFix \`hubRouter\` in \`src/hub.js\`.`;
-            assert.equal(isLikelyEditSessionPrompt(swePrompt), true);
-            assert.equal(detectPromptIntent("Fix hubRouter bug", {}).editEnvelope, true, "Fix must be treated as an edit verb in detectPromptIntent");
-            assert.equal(detectPromptIntent("How does fix work?", {}).editEnvelope, false, "Read-only question about fix must stay excluded from editEnvelope");
-            assert.equal(isLikelyEditSessionPrompt("Why does `hubRouter` return 1?"), false);
-
-            const escSid = mkSid("r4-esc");
-            const hermeticEscCfg = join(repo, ".nonexistent-global-config.json");
-            const prevEg2 = process.env.PLEXER_EXPLORE_GUARD;
-            process.env.PLEXER_EXPLORE_GUARD = "1";
-            try {
-                await handleAgyPreInvocation(
-                    { conversationId: escSid, workspacePaths: [repo], cwd: repo, modelName: "frontier-d-medium", prompt: swePrompt },
-                    { captureStdout: true, globalConfigPath: hermeticEscCfg },
-                );
-                assert.equal(readAgySession(escSid).isEditPrompt, true);
-                for (let t = 1; t <= 8; t++) {
-                    const res = JSON.parse(
-                        await handleAgyPreInvocation(
-                            { conversationId: escSid, workspacePaths: [repo], cwd: repo, modelName: "frontier-d-medium" },
-                            { captureStdout: true, globalConfigPath: hermeticEscCfg },
-                        ),
-                    );
-                    const msg = res.injectSteps?.[0]?.systemMessage?.systemMessage || "";
-                    if (t === 4) assert.match(msg, /4 exploration turns elapsed/);
-                    else if (t === 8) assert.match(msg, /8 exploration turns elapsed.*Stop running further/);
-                    else assert.equal(res.injectSteps, undefined, `expected no escalation message on turn ${t}`);
-                }
-            } finally {
-                if (prevEg2 === undefined) delete process.env.PLEXER_EXPLORE_GUARD;
-                else process.env.PLEXER_EXPLORE_GUARD = prevEg2;
-            }
-
-            // 5. Default-tier >3-caller inlining & <=28L backfill (neutral calibrated budgets)
-            assert.equal(HOOK_BUDGETS.editTotalBytes, 5000);
-            assert.ok(HOOK_BUDGETS.editTotalBytes <= 5200 && HOOK_BUDGETS.editTotalBytes >= 4800);
-            assert.ok(HOOK_BUDGETS.pinBytes <= HOOK_BUDGETS.editTotalBytes);
-            const gemPin = queryPromptContext(repo, "Update `hubRouter` in `src/hub.js`.", { budgetTier: "default" });
-            const gemTxt = relevantRetrieval(gemPin, {}, 5, { budgetTier: "default" });
-            assert.match(String(gemTxt || ""), /caller in src\/c[1-4]\.js:/, "default tier must inline up to 3 callers even when >3 callers exist");
-
             // 6. Surgical mid-file >=60L read untouched; >=35L overlap trimmed; single npx plexer & WaitMsBeforeAsync rewritten; <3ms bypass
             const surgState = { seenSpans: {}, fileSliceCounts: {}, lastFileReadEnd: {} };
             const surgicalPath = join(repo, "src", "surgical.js");
@@ -1241,7 +1154,7 @@ describe("Antigravity perf, concurrency, PreTool/PostTool & CLI contracts", () =
             const bumped = JSON.parse(
                 handleAgyPreTool(
                     {
-                        conversationId: escSid,
+                        conversationId: lifeSid,
                         workspacePaths: [repo],
                         toolCall: { name: "run_command", args: { CommandLine: "npx plexer read src/hub.js:L1-L6", WaitMsBeforeAsync: 500 } },
                     },
@@ -1353,17 +1266,13 @@ describe("Antigravity perf, concurrency, PreTool/PostTool & CLI contracts", () =
             const graph = JSON.parse(execFileSync(process.execPath, [CLI_BIN, "ask", "AlphaNetworkClient", "--json"], { cwd: repo, encoding: "utf8", env: { ...process.env, PLEXER_NO_DAEMON: "1" } }));
             assert.ok(graph.hits.length >= 1);
 
-            // 2. fitAgyEphemeral 12KB preservation + numbered-block clean drop + post-fit seenSpans accuracy
+            // 2. fitAgyEphemeral 12KB preservation + numbered-block clean drop
             const hitBlock1 = ` 1. alphaFn · function: src/net/client.js:L1-L4\n\`\`\`\nL1: a\nL2: b\nL3: c\nL4: d\n\`\`\``;
             const hitBlock2 = ` 2. droppedFn · function: src/header.js:L1-L4\n\`\`\`\nL1: ${"x".repeat(400)}\nL2: ${"y".repeat(400)}\nL3: z\n\`\`\``;
             const bigText = `[plexer] retrieved context:\n${hitBlock1}\n${hitBlock2}`;
             const fitted = fitAgyEphemeral(bigText, 600);
             assert.ok(!fitted.includes("...(truncated)"), "numbered hit drop avoids mid-fence truncation");
             assert.ok(!fitted.includes("src/header.js"), "dropped second hit omitted from fitted text");
-            const seenPostFit = {};
-            recordEmittedRetrievalTextSpans(seenPostFit, fitted);
-            assert.ok(Array.isArray(seenPostFit["src/net/client.js"]));
-            assert.equal(seenPostFit["src/header.js"], undefined, "dropped Turn-0 block must not poison seenSpans");
             assert.equal(fitAgyEphemeral("x".repeat(10000), 12000).length, 10000, "10KB payload fits 12KB default intact");
 
             // 3. Guaranteed App delivery (never emits metadata.user_markdown sidecar badge)
@@ -1441,30 +1350,7 @@ describe("Antigravity perf, concurrency, PreTool/PostTool & CLI contracts", () =
                 else process.env.ANTIGRAVITY_AGENT = prevAgyAgent;
             }
 
-            // 5. Generic unmatched `stream.close()` pin rejection + stem test link rank + 29..140L crux backfill
-            const pinCtx = queryPromptContext(repo, "Fix `stream.close()` regression in `AlphaNetworkClient` and check `pendingEmailConfirmToken` in `renderHeaderSummary`.", { budgetTier: "default" });
-            const dialogPinned = (pinCtx?.hits || []).some((h) => h.pinned && /dialog_a|dialog_b/.test(h.pointer || ""));
-            assert.equal(dialogPinned, false, "unmatched `stream.close` must not pin unrelated UI dialogs");
-            assert.ok((pinCtx?.hits || []).some((h) => h.pinned && /AlphaNetworkClient/.test(h.title || "")), "compound class pins cleanly");
-
-            const backfillHits = [
-                { pointer: "src/net/client.js:L1-L5", code: "L1: // keep\n" },
-                { pointer: "src/header.js:L1-L45" },
-            ];
-            backfillCompactPointerHits(repo, backfillHits, 4000, pointerCovers, { narrowPrompt: false });
-            assert.equal(backfillHits[1].code, undefined, ">24L query-window partial backfill is disabled to avoid uncached bloat");
-            const compactHits = [
-                { pointer: "src/net/client.js:L1-L5", code: "L1: // keep\n" },
-                { pointer: "src/store.js:L1-L2" },
-            ];
-            backfillCompactPointerHits(repo, compactHits, 4000, pointerCovers, { narrowPrompt: false });
-            assert.ok(compactHits[1].code && compactHits[1].code.includes("updateStoreEntry"), "compact <=24L top-3 hit still backfills cleanly");
-            const narrowSkipHits = [
-                { pointer: "src/net/client.js:L1-L5", code: "L1: // keep\n" },
-                { pointer: "src/store.js:L1-L2" },
-            ];
-            backfillCompactPointerHits(repo, narrowSkipHits, 4000, pointerCovers, { narrowPrompt: true });
-            assert.equal(narrowSkipHits[1].code, undefined, "narrowPrompt skips backfill");
+            // 5. Stem test link rank
 
             const { loadGraphCached } = await import("../../src/context/graph-store.js");
             const { contextDirFor } = await import("../../src/util/paths.js");
@@ -1579,44 +1465,6 @@ describe("Antigravity perf, concurrency, PreTool/PostTool & CLI contracts", () =
                 { budgetTier: "default" },
             );
             assert.ok(topStd && topStd.endLine === 190, "default tier still widens <=220L sequential top read");
-
-            // 2. <=32 call sites inline completely without `+1 more` & unrelated secondary hit code pruned
-            const callSites27 = Array.from({ length: 27 }, (_, i) => `caller_${i + 1} (src/callers/f${(i % 5) + 1}.js:L${i + 10})`);
-            const rendered = formatRetrieval(
-                {
-                    query: "hasPermission callers",
-                    isEditPrompt: false,
-                    confidenceTier: "high",
-                    hits: [
-                        {
-                            kind: "symbol",
-                            title: "hasPermission · function",
-                            pointer: "src/auth.js:L1-L20",
-                            code: "1: export function hasPermission() { return true; }",
-                            wantsCallSites: true,
-                            callSites: callSites27,
-                        },
-                        {
-                            kind: "symbol",
-                            title: "unrelatedHelper · function",
-                            pointer: "src/noise.js:L1-L30",
-                            code: "1: export function unrelatedHelper() { return 'NOISE_BODY'; }",
-                        },
-                        {
-                            kind: "symbol",
-                            title: "callerTarget · function",
-                            pointer: "src/callers/f1.js:L1-L15",
-                            code: "1: export function callerTarget() { return 'KEEP_CALLER'; }",
-                        },
-                    ],
-                },
-                5,
-                { budgetTier: "default", prompt: "Where is hasPermission checked?" },
-            );
-            assert.ok(rendered);
-            assert.doesNotMatch(rendered, /more — run `plexer callers/, "27 call sites must inline completely under 34 cap");
-            assert.doesNotMatch(rendered, /NOISE_BODY/, "unrelated secondary hit code must be pruned on saturated caller query");
-            assert.match(rendered, /KEEP_CALLER/, "caller file hit retains code");
 
             // 3. _batch coalesces compatible grep subcommands without trailing-path ambiguity
             writeFileSync(join(repo, "src", "alpha.js"), "export const uniqueAlphaNeedle = 1;\n");

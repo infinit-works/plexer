@@ -18,7 +18,6 @@ import { pruneExecSpillLogs, runExecCommand } from '../../src/exec/run.js';
 import { normalizeLuauForParse } from '../../src/graph/luau/normalize.js';
 import { checkSyntaxDeltaSync, inspectSyntaxErrors } from '../../src/graph/ast-guard.js';
 import { closeUnclosedFence, truncateFenceSafeBytes } from '../../src/util/truncate.js';
-import { formatRetrieval } from '../../src/hooks/format.js';
 import * as claudeFormat from '../../src/hooks/format.js';
 import { hooksShim } from '../../src/claude/shim-template.js';
 import { emptyAgySession, agySessionPath, detectCompactionReset, readAgySession, writeAgySession } from '../../src/hooks/session.js';
@@ -29,8 +28,8 @@ import { formatWorkingSetAnchor, recordWorkingSetEdit } from '../../src/hooks/ag
 import { checkSwarmEditCollision } from '../../src/hooks/agy/swarm-sync.js';
 import { buildAgyContextGraph } from '../../src/hooks/agy/context-graph.js';
 import { parseAgyTranscript } from '../../src/hooks/agy-transcript.js';
-import { buildMidLoopHint, fitAgyEphemeral } from '../../src/hooks/agy-context.js';
-import { handleTurn0Hook, resetCompactSessionState } from '../../src/hooks/engine/turn0.js';
+import { fitAgyEphemeral } from '../../src/hooks/agy-context.js';
+import { handleTurn0Hook, resetCompactSessionState } from '../../src/hooks/engine/prompt.js';
 import { handleAgyPostEdit, handleAgyPostTool, handleHostPostTool } from '../../src/hooks/engine/post-tool.js';
 import { globalSetupTargets, runGlobalSetup } from '../../src/hosts/setup.js';
 import { installAntigravitySkill } from '../../src/hosts/antigravity.js';
@@ -79,9 +78,6 @@ describe('cost, daemon, exec, search rewrite and Luau', () => {
                 PLEXER_NO_SOCAT: '0',
                 PLEXER_NO_EXEC_COMPRESS: '1',
                 PLEXER_NO_SYNTAX_GUARD: '1',
-                PLEXER_NO_DOSSIER: '1',
-                PLEXER_NO_TURN2_STARVATION: '1',
-                PLEXER_NO_ANTI_DOUBLE_PAY: '1',
                 PLEXER_NO_EXEC_CACHE: '1',
                 PLEXER_TERSE: '1',
                 PLEXER_EXEC_MAX_BYTES: '4096',
@@ -129,9 +125,6 @@ describe('cost, daemon, exec, search rewrite and Luau', () => {
             const lastFlags = received[received.length - 1].envFlags;
             assert.equal(lastFlags.noExecCompress, true);
             assert.equal(lastFlags.noSyntaxGuard, true);
-            assert.equal(lastFlags.noDossier, true);
-            assert.equal(lastFlags.noTurn2Starvation, true);
-            assert.equal(lastFlags.noAntiDoublePay, true);
             assert.equal(lastFlags.noExecCache, true);
             assert.equal(lastFlags.terse, true);
             assert.equal(lastFlags.execMaxBytes, 4096);
@@ -349,19 +342,6 @@ describe('cost, daemon, exec, search rewrite and Luau', () => {
             });
             assert.ok(typeof hitsOff[1].code === 'string' && hitsOff[1].code.length > 0, 'disabling antiDoublePay preserves secondary excerpt');
 
-            // formatRetrieval must apply a finite bounded cap even when hasPinned is true
-            const hugeBlock = Array.from({ length: 120 }, (_, i) => `${i + 1}: const line_${i} = "${'a'.repeat(50)}";`).join('\n');
-            const rendered = formatRetrieval({
-                confidenceTier: 'high',
-                hits: [
-                    { kind: 'function', title: 'pinnedA · function (named in prompt)', pointer: 'src/a.js:L1-L120', pinned: true, code: hugeBlock },
-                    { kind: 'function', title: 'pinnedB · function (named in prompt)', pointer: 'src/b.js:L1-L120', pinned: true, code: hugeBlock },
-                    { kind: 'function', title: 'rankedC · function', pointer: 'src/c.js:L1-L120', code: hugeBlock },
-                ],
-            }, 4, { geminiProfile: false });
-            assert.ok(Buffer.byteLength(rendered, 'utf8') < 9000, `pinned retrieval must stay bounded, got ${Buffer.byteLength(rendered, 'utf8')}B`);
-            assert.match(rendered, /pinnedA/, 'primary pinned hit stays intact');
-
             // handleTurn0Hook enforces a 12KB outer cap across Claude/Codex/Gemini/Cursor
             const sidCap = `cap-${process.pid}-${Date.now()}`;
             try {
@@ -492,10 +472,8 @@ describe('cost, daemon, exec, search rewrite and Luau', () => {
 describe('AGY unification, multi-harness parity and output size', () => {
     it('unifies compaction reset across spans, CHECKPOINT transcript, and turn0 while preserving workingSet', () => {
         const empty = emptyAgySession();
-        assert.equal('nudges' in empty, false, 'dead nudges field removed from emptyAgySession');
         assert.equal(empty.postCompactWorkingSetReady, false);
         assert.equal(empty.terseEmitted, false);
-        assert.equal(empty.dossierEmitted, false);
 
         // CHECKPOINT resets terseEmitted/dossierEmitted and sets postCompactWorkingSetReady
         const txDir = makeTempDir('plexer-ckpt-');
@@ -508,12 +486,10 @@ describe('AGY unification, multi-harness parity and output size', () => {
             const st = emptyAgySession();
             recordWorkingSetEdit(st, 'src/router.js', 'routeReq');
             st.terseEmitted = true;
-            st.dossierEmitted = true;
             st.emittedBlastFiles = ['src/router.js'];
 
             parseAgyTranscript(txPath, st);
             assert.equal(st.terseEmitted, false);
-            assert.equal(st.dossierEmitted, false);
             assert.equal(st.postCompactWorkingSetReady, true);
             assert.deepEqual(st.workingSet.editedFiles, ['src/router.js']);
 
@@ -602,7 +578,7 @@ describe('AGY unification, multi-harness parity and output size', () => {
         }
     });
 
-    it('gates AGY mid-loop hints, skips redundant symbols when seen in full, fixes orientation gate, antigravity-cli setup, statusline, MCP code-mode, and cleanups', async () => {
+    it('recognizes antigravity-cli setup, statusline, MCP code-mode, and cleanups', async () => {
         const repo = makeTempDir('plexer-agy-');
         const fakeHome = makeTempDir('plexer-home-cli-');
         const sidAgy = `agy-parity-${process.pid}-${Date.now()}`;
@@ -614,21 +590,6 @@ describe('AGY unification, multi-harness parity and output size', () => {
             writeFileSync(join(repo, 'src', 'caller.js'), 'import { leafOp } from "./leaf.js";\nexport function runLeaf() { return leafOp(); }\n');
             writeFileSync(join(repo, 'src', 'orphan.js'), 'export function alone() {\n  return 2;\n}\n');
             await buildGraph(repo, { force: true });
-
-            // 1. AGY pendingMidLoopFile gated with isIndexedSourceFile (README.md skipped)
-            handleAgyPostTool({
-                conversationId: sidAgy,
-                workspacePaths: [repo],
-                toolCall: { name: 'read_file', args: { Path: join(repo, 'README.md'), StartLine: 1, EndLine: 5 } },
-            }, { captureStdout: true });
-            assert.equal(readAgySession(sidAgy).pendingMidLoopFile, null, 'README.md must not set pendingMidLoopFile');
-
-            // 2. buildMidLoopHint omits symbols when seenSpans covers file in full (and returns null if 0 callers)
-            const fullHintWithCaller = buildMidLoopHint(repo, join(repo, 'plexer'), 'src/leaf.js', { seenSpans: { 'src/leaf.js': [[1, 3]] } });
-            assert.match(String(fullHintWithCaller || ''), /callers:.*runLeaf/);
-            assert.doesNotMatch(String(fullHintWithCaller || ''), /symbols:/);
-            const fullHintNoCaller = buildMidLoopHint(repo, join(repo, 'plexer'), 'src/orphan.js', { seenSpans: { 'src/orphan.js': [[1, 3]] } });
-            assert.equal(fullHintNoCaller, null, 'fully seen file with 0 callers must skip mid-loop hint');
 
             // 3. Gemini CLI Turn-0 gate: clean 0B on meta and unmatched prompts (no unconditional orientation), emits context on matched prompt
             const gemMeta = JSON.parse(await handleTurn0Hook('gemini', {

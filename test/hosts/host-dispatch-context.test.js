@@ -8,8 +8,6 @@ import { spawnSync } from 'node:child_process';
 import { buildGraph } from '../../src/graph/build.js';
 import { evaluateAgyPreTool } from '../../src/hooks/engine/pre-tool.js';
 import { handleCodexTurn0 } from '../../src/hooks/adapters/codex.js';
-import { TERSE_DIRECTIVE } from '../../src/hooks/prompt/terse.js';
-import { formatLeanTurn0 } from '../../src/hooks/format.js';
 
 function fixture(t) {
     const root = mkdtempSync(join(tmpdir(), 'plexer-host-dispatch-'));
@@ -85,12 +83,6 @@ if (process.platform !== 'win32') test('Antigravity resolves the CLI inside the 
     assert.equal(readFileSync(join(root, 'events'), 'utf8'), 'original\nwrapped\n' + 'original\n'.repeat(bash ? 2 : 1));
 });
 
-test('lean pointers omit an echoed title but retain meaningful signatures', () => {
-    const render = snippet => formatLeanTurn0({ hits: [{ title: 'scale · constant', pointer: 'src/tax.js:L2-L2', snippet }] });
-    assert.doesNotMatch(render('scale'), / — scale/);
-    assert.match(render('scale = 100'), /scale = 100/);
-});
-
 test('Codex keeps shared guidance stable across fresh sessions while preserving source and opt-out', async t => {
     const root = fixture(t);
     mkdirSync(join(root, 'src'));
@@ -104,9 +96,6 @@ test('Codex keeps shared guidance stable across fresh sessions while preserving 
     };
     const location = await locate('Which file defines computeInvoiceAmount()?');
     assert.match(location, /src\/amount\.js:L1/);
-    assert.doesNotMatch(location, /return n|plexer terse/);
-    const detail = await locate('Which file defines computeInvoiceAmount and what does it return?');
-    assert.match(detail, /return n \+ 11/);
     const ask = async (terse = true) => {
         const raw = await handleCodexTurn0({ cwd: root, session_id: crypto.randomUUID(),
             prompt: 'In src/amount.js, update computeInvoiceAmount to accept a discount and preserve the default behavior.' },
@@ -114,13 +103,10 @@ test('Codex keeps shared guidance stable across fresh sessions while preserving 
         return JSON.parse(raw).hookSpecificOutput.additionalContext;
     };
     const a = await ask();
-    assert.ok(a.startsWith(TERSE_DIRECTIVE), a);
     assert.match(a, /return n \+ 11/);
     assert.equal(await ask(), a);
     writeFileSync(file, 'export function computeInvoiceAmount(n) { return n + 123; }\n');
     const b = await ask();
-    assert.ok(b.startsWith(TERSE_DIRECTIVE));
     assert.match(b, /return n \+ 123/);
     assert.doesNotMatch(b, /return n \+ 11/);
-    assert.ok(!(await ask(false)).includes(TERSE_DIRECTIVE));
 });

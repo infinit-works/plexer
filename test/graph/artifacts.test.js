@@ -26,7 +26,7 @@ import { contextDirFor } from "../../src/util/paths.js";
 import { computeSubsystemCommunities } from "../../src/graph/communities.js";
 import { buildRepoMap, formatRepoMap } from "../../src/graph/map.js";
 import { findRepoRoot, isBoundaryDir, nearestPlexerRoot } from "../../src/graph/root.js";
-import { findNearestRepoAncestor } from "../../src/hooks/agy/multi-workspace.js";
+import { findNearestRepoAncestor } from "../../src/hooks/agy/workspace-paths.js";
 
 describe("artifacts: cross-artifact links", () => {
 function makeTempRepo(prefix) {

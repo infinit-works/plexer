@@ -1,7 +1,7 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { buildGraph } from "../../src/graph/build.js";
@@ -35,8 +35,6 @@ import { collectPostEditLspAdvisory, drainPendingLspDiagnostics } from "../../sr
 import { callTool } from "../../src/mcp/tools.js";
 import { parseCliArgv } from "../../src/cli/argv.js";
 import { recheckRuntimeArtifactDrift } from "../../src/blast/oracle/recheck.js";
-import { inlineCoupledEditContext, pruneDisconnectedUnpinnedHits } from "../../src/hooks/prompt/coupled-inline.js";
-import { formatRetrieval } from "../../src/hooks/format.js";
 import { executePatchAction } from "../../src/cli/commands/edit.js";
 
 describe("capabilities: core trace, pack, read and workspace", () => {
@@ -577,7 +575,6 @@ describe("Phase 1 Peak Core Fixes", () => {
 });
 
 describe("capabilities: edit, trace and confidence tiers", () => {
-const REPO_ROOT = resolve(import.meta.dirname, "..", "..");
 
 function makeTempRepo(files, opts = {}) {
     const dir = mkdtempSync(join(tmpdir(), "plexer-v5-"));
@@ -1067,111 +1064,6 @@ describe('Wave 1-2 v4.7 principled fixes & review hardening', () => {
             }), [{ ref: 'currency', text: 'lacks currency' }]);
         } finally {
             rmSync(root, { recursive: true, force: true });
-        }
-    });
-
-    it('prunes graph-disconnected lexical filler hits while preserving graph neighbors', () => {
-        const hits = [
-            { pointer: 'src/pricing.js:L1-L5', title: 'calc (named in prompt)', pinned: true, score: 1, code: '1: export function calc() {}' },
-            { pointer: 'src/unrelated.js:L1-L5', title: 'BASE_UNIT', score: 0.02, code: '1: export const BASE_UNIT = 1;' },
-            { pointer: 'src/consumer.js:L1-L5', title: 'useCalc', score: 0.2, code: '1: calc();' },
-        ];
-        const linkedFn = (_g, f) => (f === 'src/pricing.js' ? new Set(['src/pricing.js', 'src/consumer.js']) : new Set([f]));
-        const pruned = pruneDisconnectedUnpinnedHits(hits, {}, 'Update `calc` and update unit tests', {}, linkedFn);
-        assert.deepEqual(pruned.map((h) => h.pointer), ['src/pricing.js:L1-L5', 'src/consumer.js:L1-L5']);
-    });
-
-    it('delivers coupled artifacts, windowed >32L artifacts, and 3 tiny sibling locales through formatRetrieval, while rejecting symlinks/secrets and clipped (complete) labels', () => {
-        const root = mkdtempSync(join(tmpdir(), 'px-coupled-e2e-'));
-        const outside = mkdtempSync(join(tmpdir(), 'px-outside-'));
-        try {
-            mkdirSync(join(root, 'src'), { recursive: true });
-            mkdirSync(join(root, 'test'), { recursive: true });
-            mkdirSync(join(root, 'specs'), { recursive: true });
-            mkdirSync(join(root, 'locales/en'), { recursive: true });
-            mkdirSync(join(root, 'locales/es'), { recursive: true });
-            mkdirSync(join(root, 'locales/fr'), { recursive: true });
-
-            writeFileSync(join(outside, 'secret.txt'), 'SUPER_SECRET_TOKEN=12345\n');
-            writeFileSync(join(root, '.env'), 'DB_PASSWORD=topsecret\n');
-            symlinkSync(join(outside, 'secret.txt'), join(root, 'specs/escape.yaml'));
-            symlinkSync(join(root, '.env'), join(root, 'specs/env-link.yaml'));
-
-            const bigSpecLines = Array.from({ length: 45 }, (_, i) => `  line_${i + 1}: value_${i + 1}`);
-            bigSpecLines[19] = '  reasonCode: { type: string }';
-            writeFileSync(join(root, 'specs/large.openapi.yaml'), bigSpecLines.join('\n') + '\n');
-            writeFileSync(join(root, 'specs/longline.json'), `{"long":"${'x'.repeat(240)}"}\n`);
-            writeFileSync(join(root, 'test/calc.test.js'), 'import assert from "node:assert";\nassert.ok(true);\n');
-            for (const lang of ['en', 'es', 'fr']) {
-                writeFileSync(join(root, `locales/${lang}/msg.json`), `{\n  "due": "{total} {currency}"\n}\n`);
-            }
-
-            // 1. Windowed >32L artifact + test + prompt containing "internal API" and "without changing logging" must render through formatRetrieval.
-            const realHits = [{ pointer: 'src/calc.js:L1-L3', title: 'calc (named in prompt)', pinned: true, completeSpan: true, code: '1: export function calc() {}\n2: // ok\n3: export const x = 1;' }];
-            inlineCoupledEditContext(root, realHits, {
-                coEditPointers: ['test/calc.test.js [test]'],
-                coupledArtifacts: [
-                    { path: 'specs/escape.yaml', relation: 'schema_link', label: 'schema', line: 1 },
-                    { path: 'specs/env-link.yaml', relation: 'schema_link', label: 'schema', line: 1 },
-                    { path: 'specs/large.openapi.yaml', relation: 'schema_link', label: 'schema', line: 20 },
-                ],
-                prompt: 'Update the internal API `calc` without changing logging, and update unit tests.',
-                maxTotalBytes: 4200,
-                opts: { astraCodexProfile: true },
-            });
-            assert.equal(realHits.some((h) => h.pointer.includes('escape.yaml')), false);
-            assert.equal(realHits.some((h) => h.pointer.includes('env-link.yaml')), false);
-            const rendered = formatRetrieval({ hits: realHits, isEditPrompt: true }, 4, { astraCodexProfile: true, prompt: 'Update `calc`' });
-            assert.ok(rendered.includes('reasonCode: { type: string }'), 'windowed >32L coupled artifact must survive formatRetrieval');
-            assert.ok(rendered.includes('assert.ok(true)'), 'compact test must survive formatRetrieval');
-            assert.ok(!rendered.includes('SUPER_SECRET_TOKEN') && !rendered.includes('DB_PASSWORD'));
-
-            // 2. Clipped long line must NOT be advertised as (complete).
-            const clippedHits = [{ pointer: 'src/calc.js:L1-L1', title: 'calc', pinned: true, completeSpan: true, code: '1: export function calc() {}' }];
-            inlineCoupledEditContext(root, clippedHits, {
-                coEditPointers: [],
-                coupledArtifacts: [{ path: 'specs/longline.json', relation: 'schema_link', label: 'schema', line: 1 }],
-                prompt: 'Update `calc` payload schema.',
-                maxTotalBytes: 4200,
-                opts: { neonHighProfile: true },
-            });
-            const clippedRendered = formatRetrieval({ hits: clippedHits, isEditPrompt: true }, 4, { neonHighProfile: true, prompt: 'Update `calc`' });
-            assert.ok(!/longline\.json[^\n]*\(complete\)/.test(clippedRendered), 'clipped line must not be marked (complete)');
-
-            // 3. 3 tiny sibling locales all inline within budget.
-            const localeHits = [{ pointer: 'src/calc.js:L1-L1', title: 'calc', pinned: true, completeSpan: true, code: '1: export function calc() {}' }];
-            inlineCoupledEditContext(root, localeHits, {
-                coEditPointers: [],
-                coupledArtifacts: [
-                    { path: 'locales/en/msg.json', relation: 'mount_link', label: 'mount', line: 2 },
-                    { path: 'locales/es/msg.json', relation: 'mount_link', label: 'mount', line: 2 },
-                    { path: 'locales/fr/msg.json', relation: 'mount_link', label: 'mount', line: 2 },
-                ],
-                prompt: 'Add dueDate to `calc` statement vars.',
-                maxTotalBytes: 4200,
-                opts: { astraCodexProfile: true },
-            });
-            const localeRendered = formatRetrieval({ hits: localeHits, isEditPrompt: true }, 4, { astraCodexProfile: true, prompt: 'Add dueDate' });
-            assert.ok(localeRendered.includes('locales/en/msg.json'));
-            assert.ok(localeRendered.includes('locales/es/msg.json'));
-            assert.ok(localeRendered.includes('locales/fr/msg.json'));
-
-            // 4. Internal-only refactor suppresses coupled artifacts and respects do-not-modify-tests.
-            const ncHits = [
-                { pointer: 'src/calc.js:L1-L1', title: 'calc', pinned: true, completeSpan: true, code: '1: export function calc() {}' },
-                { pointer: 'specs/large.openapi.yaml', title: 'large.openapi.yaml', score: 0.4 },
-            ];
-            inlineCoupledEditContext(root, ncHits, {
-                coEditPointers: ['test/calc.test.js [test]'],
-                coupledArtifacts: [{ path: 'specs/large.openapi.yaml', relation: 'schema_link', label: 'schema', line: 20 }],
-                prompt: 'Refactor `calc` internally without changing public behavior; do not modify existing tests.',
-                maxTotalBytes: 4200,
-                opts: { astraCodexProfile: true },
-            });
-            assert.equal(ncHits.some((h) => h.coupledInline), false);
-        } finally {
-            rmSync(root, { recursive: true, force: true });
-            rmSync(outside, { recursive: true, force: true });
         }
     });
 

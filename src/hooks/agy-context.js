@@ -1,14 +1,12 @@
 import { existsSync, readdirSync, readFileSync, statSync, unlinkSync, writeSync } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { incomingEdges } from './format.js';
-import { loadGraphCached } from '../context/graph-store.js';
 import { isBoundaryDir } from '../graph/root.js';
 import { agyTempDir, emptyAgySession, readAgyLastRepo, readAgySession, writeAgySession } from './session.js';
 import { buildUniqueRepoLabels, findNearestRepoAncestor, resolveAgyWorkspaceDirs } from './agy/workspace-paths.js';
 import { loadMiddlewareConfig } from '../config/middleware.js';
-import { isFileLikeNode, tryRealpath } from '../util/fs.js';
-import { isSpanCovered, normalizeRelFile, spanRange, unquoteArg } from '../util/spans.js';
+import { tryRealpath } from '../util/fs.js';
+import { unquoteArg } from '../util/spans.js';
 import { closeUnclosedFence } from '../util/truncate.js';
 import { projectDir } from '../util/state.js';
 import { isIgnoredTouchedPath, normalizePromptKey, parseAgyTranscript } from './agy-transcript.js';
@@ -17,8 +15,7 @@ import { isValidConversationId } from './tool-names.js';
 export { findNearestRepoAncestor, normalizePromptKey, unquoteArg };
 
 const ENV_DISABLE_FLAG_PAIRS = [
-    ['noExecCompress', 'execCompress'], ['noSyntaxGuard', 'syntaxGuard'], ['noDossier', 'dossier'],
-    ['noTurn2Starvation', 'turn2Starvation'], ['noAntiDoublePay', 'antiDoublePayTurn0'], ['noExecCache', 'execCache'],
+    ['noExecCompress', 'execCompress'], ['noSyntaxGuard', 'syntaxGuard'], ['noExecCache', 'execCache'],
 ];
 
 export function resolveHookMiddlewareCfg(repoRoot, opts) {
@@ -30,7 +27,7 @@ export function resolveHookMiddlewareCfg(repoRoot, opts) {
     const cfg = loadMiddlewareConfig(repoRoot || null, Object.keys(loadOpts).length ? loadOpts : undefined);
     if (!ef || typeof ef !== 'object') return cfg;
     for (const [envKey, cfgKey] of ENV_DISABLE_FLAG_PAIRS) if (ef[envKey] === true) cfg[cfgKey] = false;
-    for (const key of ['execCompress', 'execCache', 'syntaxGuard', 'dossier', 'turn2Starvation', 'antiDoublePayTurn0', 'terse', 'midLoop', 'exploreGuard']) {
+    for (const key of ['execCompress', 'execCache', 'syntaxGuard', 'terse']) {
         if (typeof ef[key] === 'boolean') cfg[key] = ef[key];
     }
     const clampInt = (raw, lo, hi) => (raw !== undefined && raw !== null && raw !== '' && Number.isFinite(Number(raw)) ? Math.max(lo, Math.min(hi, Math.floor(Number(raw)))) : null);
@@ -42,8 +39,6 @@ export function resolveHookMiddlewareCfg(repoRoot, opts) {
         const qp = ef.qualityProfile.trim().toLowerCase();
         if (qp === 'compact' || qp === 'default' || qp === 'high') cfg.qualityProfile = qp;
     }
-    const editStage1 = clampInt(ef.exploreEditStage1At, 2, 12);
-    if (editStage1 !== null) cfg.exploreEditStage1At = editStage1;
     return cfg;
 }
 
@@ -188,35 +183,6 @@ export function saveAgyContext(sid, agyState, opts = {}) {
     writeAgySession(sid, agyState);
 }
 
-export function buildMidLoopHint(repoRoot, ctxDir, relFile, opts = {}) {
-    if (!repoRoot || !ctxDir || !relFile || !existsSync(ctxDir)) return null;
-    let graph;
-    try {
-        graph = typeof opts.getGraph === 'function' ? opts.getGraph(repoRoot) : loadGraphCached(ctxDir);
-    } catch (err) {
-        if (!err || typeof err !== 'object' || (!('code' in err) && !(err instanceof SyntaxError))) throw err;
-        return null;
-    }
-    if (!graph) return null;
-    const byId = graph._byId ?? new Map((graph.nodes ?? []).map((n) => [n.id, n]));
-    const callers = [...new Set((incomingEdges(graph, resolve(repoRoot, relFile), repoRoot) ?? [])
-        .map((e) => byId.get(e.source))
-        .filter((src) => src && src.kind !== 'doc' && !/\.(?:md|mdx|txt|rst|adoc)$/i.test(String(src.path || src.name || '')))
-        .map((src) => src.name || src.path || '')
-        .filter(Boolean))].slice(0, 6);
-    const pathNodes = graph._nodesByPath?.get(relFile) ?? (graph.nodes ?? []).filter((n) => n.path === relFile);
-    const fileNode = pathNodes.find((n) => isFileLikeNode(n));
-    const totalLines = Number(fileNode?.lines ?? fileNode?.lineCount ?? spanRange(fileNode?.span)?.end ?? 0);
-    const norm = normalizeRelFile(relFile), effEnd = Math.max(1, totalLines - 1), seen = opts.seenSpans;
-    const fullSeen = Boolean(seen && totalLines > 0 && (isSpanCovered(seen, norm, 1, effEnd, 0.85) || (opts.spanKey && isSpanCovered(seen, opts.spanKey, 1, effEnd, 0.85))
-        || Object.keys(seen).some((k) => normalizeRelFile(k).endsWith(`/${norm}`) && isSpanCovered(seen, k, 1, effEnd, 0.85))));
-    const syms = fullSeen ? [] : pathNodes.filter((n) => !isFileLikeNode(n)).slice(0, 5).map((n) => `${n.name}(${n.span || ''})`);
-    const parts = [...(callers.length ? [`callers: ${callers.join(', ')}`] : []), ...(syms.length ? [`symbols: ${syms.join(', ')}`] : [])];
-    if (!parts.length) return null;
-    const msg = `[plexer] graph context for ${relFile}: ${parts.join(' | ')}`;
-    return Buffer.byteLength(msg, 'utf8') > 600 ? `${msg.slice(0, 585)}...` : msg;
-}
-
 const RETRIEVAL_SECTION = /^\[plexer\] (?:targets|context|retrieved context|pointers|plan targets|candidate map)\b.*:$/;
 
 // Remove whole retrieval entries, never the linked artifacts or warnings
@@ -270,20 +236,6 @@ export function fitAgyEphemeral(text, maxChars = 12000) {
     const prefix = (out || text).slice(0, room).replace(/[\uD800-\uDBFF]$/, '').trimEnd();
     const safe = prefix.replace(/^(\s*\d+\. [^\n]*?:L\d+(?:-L?\d+)?) \(complete\)/gm, '$1');
     return closeUnclosedFence(safe, { dropTrailingFenceThreshold: maxChars * 0.5 }) + suffix;
-}
-
-export function fitTurnContext(state, text, limit) {
-    const fitted = fitAgyEphemeral(text, limit);
-    if (fitted !== text && state.injectedPointers?.length) {
-        const headers = (value) => value.split('\n').filter((line) => /^\s*\d+\. /.test(line));
-        const kept = new Set(headers(fitted));
-        const removed = headers(text).filter((line) => !kept.has(line));
-        state.injectedPointers = state.injectedPointers.filter((ptr) => {
-            const needle = ` ${ptr.split(',')[0].trim()} `;
-            return !removed.some((line) => (line + ' ').includes(needle));
-        });
-    }
-    return fitted;
 }
 
 function resolveAgyAppDataDir(input) {

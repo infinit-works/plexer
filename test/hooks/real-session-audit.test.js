@@ -7,14 +7,11 @@ import { describe, it } from "node:test";
 import { buildGraph } from "../../src/graph/build.js";
 import { isAutoBuildableRepo } from "../../src/graph/root.js";
 import { runCli } from "../../src/cli/cli-main.js";
-import { isConversationalOrMetaSlashPrompt } from "../../src/hooks/prompt/intent.js";
 import { parseAgyTranscript } from "../../src/hooks/agy-transcript.js";
-import { handleAgyPreInvocation } from "../../src/hooks/engine/turn0.js";
+import { handleAgyPreInvocation } from "../../src/hooks/engine/agy-prompt.js";
 import { buildPostEditGuardAdvisory } from "../../src/hooks/engine/post-tool.js";
 import { evaluateAgyPreTool } from "../../src/hooks/engine/pre-tool.js";
-import { buildMidLoopHint } from "../../src/hooks/agy-context.js";
 import { emptyAgySession } from "../../src/hooks/session.js";
-import { contextDirFor } from "../../src/util/paths.js";
 
 function makeTempDir(prefix) {
     return mkdtempSync(join(tmpdir(), prefix));
@@ -44,12 +41,6 @@ async function runCliCaptured(argv, cwd) {
 
 describe("Real-session audit fixes (Pillars 1-4)", () => {
     it("Pillar 1: /compact <task> allows Turn-0 while bare /compact skips, and CHECKPOINT sets _justCompacted", async () => {
-        assert.equal(isConversationalOrMetaSlashPrompt("/compact"), true);
-        assert.equal(isConversationalOrMetaSlashPrompt("/compact  "), true);
-        assert.equal(isConversationalOrMetaSlashPrompt("/compact ok"), true);
-        assert.equal(isConversationalOrMetaSlashPrompt("/compact improve the fps and performance of the roaches and fix padding"), false);
-        assert.equal(isConversationalOrMetaSlashPrompt("/compact the settings still clips shadows in Dashboard.luau"), false);
-        assert.equal(isConversationalOrMetaSlashPrompt("/rewind"), true);
 
         const repo = makeTempDir("plexer-compact-t0-");
         const transcriptPath = join(repo, "transcript.jsonl");
@@ -222,8 +213,6 @@ describe("Real-session audit fixes (Pillars 1-4)", () => {
             assert.equal(codeDocOnly.advisory, null, `Expected null advisory when only doc drift exists, got: ${codeDocOnly.advisory}`);
 
             // buildMidLoopHint must strip doc-only callers (README.md, DECISIONS.md)
-            const hint = buildMidLoopHint(repo, contextDirFor(repo), "src/core.js", { seenSpans: { "src/core.js": [[1, 3]] } });
-            assert.equal(hint, null, `Expected null mid-loop hint when only doc callers exist and file is seen, got: ${hint}`);
         } finally {
             rmSync(repo, { recursive: true, force: true });
         }

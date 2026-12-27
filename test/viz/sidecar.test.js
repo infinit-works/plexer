@@ -50,7 +50,7 @@ describe('Review fix regressions: hooks, hosts, viewer, viz & sidecar', () => {
         const repo = makeTempDir('plexer-rf-sess-');
         try {
             const st = emptyAgySession();
-            st.orientedDirs = [repo];
+            st.workspaceIndexedDirs = [repo];
             st.lastTouchedPath = join(repo, 'src', 'a.js');
             writeAgySession(sid, st);
             const found = findLatestAgySessionForRepo(repo);
@@ -278,7 +278,7 @@ describe('Review fix regressions: hooks, hosts, viewer, viz & sidecar', () => {
 
             // Write another session pointing at repoSecret
             const otherState = emptyAgySession();
-            otherState.orientedDirs = [repoSecret];
+            otherState.workspaceIndexedDirs = [repoSecret];
             otherState.lastTouchedPath = join(repoSecret, 'src', 'secret.js');
             writeAgySession(otherSid, otherState);
 

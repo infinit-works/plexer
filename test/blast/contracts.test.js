@@ -20,7 +20,6 @@ import { loadGraphCached } from "../../src/context/graph-store.js";
 import { findCoverageEntry, isCoverageRevisionFresh } from "../../src/ask/coverage.js";
 import { parseHealthArgs } from "../../src/health/cli.js";
 import { poolBatchOutputs } from "../../src/cli/batch.js";
-import { isBroadMultiFileAuditPrompt } from "../../src/hooks/prompt/intent.js";
 import { runHealthScan } from "../../src/health/index.js";
 import { formatHealthText } from "../../src/health/format.js";
 import { rewriteShellExplorationCommand } from "../../src/hooks/agy/shell-rewrite.js";
@@ -477,26 +476,6 @@ test('v4.6 Wave C: applyMultiFilePatch supports compact { file, find, replace } 
     }
 });
 
-test('v4.6 Wave C: formatRetrieval groups identical call-site shapes cleanly', async () => {
-    const { formatRetrieval } = await import('../../src/hooks/format.js');
-    const sites = Array.from({ length: 8 }, (_, i) => `fn${i} (src/c${i}.js:L1-L10) → L4: dispatchHook(url, body)`);
-    sites.push('special (src/special.js:L1-L10) → L9: dispatchHook(url, body, customOpts)');
-    const out = formatRetrieval({
-        isEditPrompt: true,
-        wantsCallSites: true,
-        hits: [{
-            title: 'dispatchHook',
-            pointer: 'src/hook.js:L1-L5',
-            code: 'L1: export function dispatchHook(url, body) { return fetch(url, { body }); }',
-            completeSpan: true,
-            wantsCallSites: true,
-            callSites: [...sites, ...Array.from({ length: 5 }, (_, i) => `x${i} (src/x${i}.js:L1-L5) → L2: dispatchHook(url, body)`)],
-        }],
-    }, 5, { neonHighProfile: true, geminiProfile: true, prompt: 'update dispatchHook callers' });
-    assert.ok(out && out.includes('same call (13) [dispatchHook(url, body)]:'), `Expected grouped call shape, got:\n${out}`);
-    assert.ok(out.includes('src/special.js: special@L9: dispatchHook(url, body, customOpts)'));
-});
-
 test('v4.6 dual-review: applyMultiFilePatch replaceAll spans all lines, preserves literal $, validates missing replace & empty edits', async () => {
     const { applyMultiFilePatch } = await import('../../src/edit/patch.js');
     const { readFileSync } = await import('node:fs');
@@ -642,11 +621,6 @@ test('v4.6 dual-review: Stop-gate avoids false blocks on optional args/flags & o
             { captureStdout: true, sessionStore, envFlags: { callerCwd: repoA, enableBenchHooks: true, disableHooks: false } },
         );
         assert.ok(secStop && secStop.includes('--old-mode'), `Expected secondary workspace Stop block, got: ${secStop}`);
-
-        // 7. Compaction reset clears deliveredCoupledRevs
-        stSec.deliveredCoupledRevs = { 'k': '1:1' };
-        resetSessionForCompaction(stSec);
-        assert.deepEqual(stSec.deliveredCoupledRevs, {});
     } finally {
         rmSync(repoA, { recursive: true, force: true });
         rmSync(repoB, { recursive: true, force: true });
@@ -709,14 +683,6 @@ test('v4.9 Wave 2: batch pooling deduplicates identical blocks and repo-wide hea
     assert.equal(pooled.match(/src\/a\.js:L1-L5/g)?.length, 1);
     assert.match(pooled, /✗ missing target/);
 
-    assert.equal(
-        isBroadMultiFileAuditPrompt('Audit codebase health across the entire repository and run `npm test` after `plexer health` passes.'),
-        true,
-    );
-    assert.equal(
-        isBroadMultiFileAuditPrompt('Audit codebase health across the entire repository for `BillingEngine` and fix dead code.'),
-        false,
-    );
 });
 
 test('v4.9 Wave 3: health stat-validated cache returns identical results and compact formatter renders delta', async (t) => {

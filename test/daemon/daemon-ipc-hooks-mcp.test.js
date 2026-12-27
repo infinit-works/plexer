@@ -7,14 +7,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, w
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import { resolveHookBudgets } from '../../src/hooks/prompt/budget.js';
-import { queryPromptContext } from '../../src/hooks/prompt/pin.js';
-import { searchPromptContext } from '../../src/hooks/prompt/search.js';
-import { pinnedHits } from '../../src/hooks/prompt/claude-pin.js';
 import { loadGraphCached } from '../../src/context/graph-store.js';
-import { buildGraph } from '../../src/graph/build.js';
-import { detectPromptIntent, isLikelyEditSessionPrompt } from '../../src/hooks/prompt/intent.js';
-import { relevantRetrieval, formatRetrieval } from '../../src/hooks/format.js';
 import { hooksShim } from '../../src/claude/shim-template.js';
 import { startDaemon } from '../../src/daemon/plexerd.js';
 import {
@@ -29,7 +22,7 @@ import { rewriteShellExplorationCommand, splitSafeChainedCommands } from '../../
 import { recordReadPostTool, handleHostPostTool } from '../../src/hooks/engine/post-tool.js';
 import { buildPlanExecutionHandoff } from '../../src/hooks/agy/plan-handoff.js';
 import { grepGraph } from '../../src/search/grep.js';
-import { handleAgyPreInvocation } from '../../src/hooks/engine/turn0.js';
+import { handleAgyPreInvocation } from '../../src/hooks/engine/agy-prompt.js';
 import { parseAgyTranscript } from '../../src/hooks/agy-transcript.js';
 import { seedForkedSwarmSession, checkSwarmEditCollision } from '../../src/hooks/agy/swarm-sync.js';
 import { stampSeenMtime } from '../../src/util/spans.js';
@@ -40,7 +33,6 @@ import { runCli } from '../../src/cli/cli-main.js';
 
 const require = createRequire(import.meta.url);
 const ipc = require('../../src/util/ipc.cjs');
-const hookClient = require('../../bin/plexer-hook-client.cjs');
 
 const TEMP_DIRS = [];
 function makeTmpDir(prefix = 'plexer-wave3-') {
@@ -281,127 +273,6 @@ describe('Daemon & IPC', () => {
         assert.ok(shim.includes('{}\\n'), 'standard hook dedup early-exit should emit {}');
         // Verify generated CJS script parses cleanly without SyntaxError
         assert.doesNotThrow(() => new Function(shim.replace(/^#![^\n]*\n/, '')));
-    });
-});
-
-describe('Turn-0, Budgets, Intent & Formatting', () => {
-    it('enforces neutral capability-tier budgets (compact < default < high, pinBytes <= editTotalBytes)', async () => {
-        const [compact, standard, high] = ['compact', 'default', 'high'].map((budgetTier) => resolveHookBudgets({ budgetTier }));
-        assert.ok(compact.editTotalBytes < standard.editTotalBytes && standard.editTotalBytes < high.editTotalBytes);
-        assert.equal(standard.editTotalBytes, 5000);
-        assert.equal(compact.qaMultiSubsystemMergedBytes, 3000);
-        for (const b of [compact, standard, high]) assert.ok(b.pinBytes <= b.editTotalBytes);
-
-        // Multi-subsystem Q&A caps inlined code bytes to qaMultiSubsystemMergedBytes (3000B on the compact tier)
-        const repo = makeTmpDir('plexer-budget-');
-        const body = Array.from({ length: 12 }, (_, i) => `  const x_${i} = "${'a'.repeat(50)}";`).join('\n');
-        for (const name of ['One', 'Two', 'Three', 'Four']) {
-            mkdirSync(join(repo, 'src', name.toLowerCase()), { recursive: true });
-            writeFileSync(join(repo, 'src', name.toLowerCase(), 'job.js'), `export function dispatch${name}(job) {\n${body}\n  return job;\n}\n`);
-        }
-        await buildGraph(repo);
-        const { hits } = queryPromptContext(repo, 'How do dispatchOne, dispatchTwo, dispatchThree and dispatchFour handle a job?', { budgetTier: 'compact' });
-        assert.equal(new Set(hits.map((h) => h.pointer.split(':')[0])).size, 4, 'every subsystem should be listed');
-        const totalCodeBytes = hits.reduce((sum, h) => sum + (h.code ? Buffer.byteLength(h.code, 'utf8') : 0), 0);
-        assert.ok(totalCodeBytes > 0 && totalCodeBytes <= compact.qaMultiSubsystemMergedBytes, `got ${totalCodeBytes}B`);
-    });
-
-    it('guards hasActionableEditIntent / isLikelyEditSessionPrompt against leading read-only imperatives while allowing edit clauses', () => {
-        const qa1 = detectPromptIntent('explain how saveAgyContext and loadAgyContext persist seenSpans');
-        assert.equal(qa1.editEnvelope, false);
-        assert.equal(isLikelyEditSessionPrompt('audit src/hooks/engine/pre-tool.js for stale seenSpans bugs'), false);
-        assert.equal(isLikelyEditSessionPrompt('review src/mcp/tools.js and update `isTrustedRoot` path check'), true);
-
-        // Verified edit-clause exceptions after leading read-only imperatives:
-        assert.equal(isLikelyEditSessionPrompt('check src/hooks/engine/pre-tool.js and fix the off-by-one in computeReadPreToolWidening'), true);
-        assert.equal(isLikelyEditSessionPrompt('investigate the failing test, then fix `parseAgyTranscript` in src/hooks/agy-transcript.js'), true);
-        assert.equal(isLikelyEditSessionPrompt('Check that `foo` handles null; if not, fix it'), true);
-        assert.equal(detectPromptIntent('list the callers of `foo` and update them to pass opts').editEnvelope, true);
-        assert.equal(isLikelyEditSessionPrompt('list the callers of `foo` and update them to pass opts'), true);
-        // Fix verb belongs to EDIT_VERB_RE while read-only questions stay excluded
-        assert.equal(detectPromptIntent('Fix hubRouter bug').editEnvelope, true);
-        assert.equal(detectPromptIntent('How does hubRouter fix work?').editEnvelope, false);
-    });
-
-    it('propagates confidenceTier on multi-subsystem searchPromptContext and pins 260L tail windows', async () => {
-        const repo = makeTmpDir('plexer-tier-');
-        mkdirSync(join(repo, 'src', 'alpha'), { recursive: true });
-        mkdirSync(join(repo, 'src', 'beta'), { recursive: true });
-        mkdirSync(join(repo, 'src', 'gamma'), { recursive: true });
-        writeFileSync(join(repo, 'src', 'alpha', 'a.js'), 'export function dispatchAlpha() { return 1; }\n');
-        writeFileSync(join(repo, 'src', 'beta', 'b.js'), 'export function dispatchBeta() { return 2; }\n');
-        writeFileSync(join(repo, 'src', 'gamma', 'c.js'), 'export function dispatchGamma() { return 3; }\n');
-        // 237-line symbol for 260L pin tail window
-        writeFileSync(join(repo, 'src', 'alpha', 'long.js'), [
-            'export function longHandler() {',
-            ...Array.from({ length: 230 }, (_, i) => `  const step_${i} = ${i};`),
-            '  const tailSentinel = step_0 + 1;',
-            '  return tailSentinel;',
-            '}',
-        ].join('\n') + '\n');
-
-        const cap = makeCapturedIo();
-        try { await runCli(['node', 'plexer', 'build', repo], cap.ioCtx); }
-        catch (e) { if (!e?.isCliExit) throw e; }
-
-        // Multi-query across >=3 subsystem dirs: 1 strong query -> exploratory, 2 strong -> high
-        const expRes = searchPromptContext(repo, 'dispatchAlpha dispatchBeta dispatchGamma');
-        assert.ok(expRes);
-        assert.ok(['high', 'exploratory'].includes(expRes.confidenceTier));
-        const multiRes = searchPromptContext(repo, 'dispatchAlpha in alpha AND dispatchBeta in beta AND dispatchGamma in gamma');
-        assert.equal(multiRes?.confidenceTier, 'high');
-
-        // Pin tail window up to 260L when prompt references a tail identifier
-        const graph = loadGraphCached(join(repo, 'plexer'));
-        const pins = pinnedHits(repo, graph, 'Update `longHandler` and `tailSentinel`', { budgetBytes: 8000, budgetTier: 'default' });
-        assert.ok(pins.some((p) => p.pointer.includes('long.js') && p.code && p.code.includes('tailSentinel')));
-    });
-
-    it('omits alreadySeen hits from fenced code blocks and returns null when all hits are seen', () => {
-        const ask = {
-            query: 'verifyToken auth',
-            coverage: 0.6,
-            coverageStrong: 0.4,
-            hits: [
-                {
-                    kind: 'symbol',
-                    title: 'verifyToken · function',
-                    pointer: 'src/auth.js:L1-L25',
-                    code: 'L1: export function verifyToken() { return true; }',
-                    alreadySeen: true,
-                    related: ['helperA'],
-                },
-            ],
-        };
-        const out = relevantRetrieval(ask, {}, 4, { budgetTier: 'compact' });
-        assert.equal(out, null, 'all-seen hits must return null');
-
-        const formattedMixed = formatRetrieval({
-            ...ask,
-            hits: [
-                ask.hits[0],
-                {
-                    kind: 'symbol',
-                    title: 'issueToken · function',
-                    pointer: 'src/auth.js:L30-L50',
-                    code: 'L30: export function issueToken() { return "ok"; }',
-                },
-            ],
-        }, 4, { budgetTier: 'compact' });
-        assert.ok(formattedMixed.includes('[seen'), 'seen hit kept only as compact pointer');
-        assert.ok(!formattedMixed.includes('verifyToken() { return true; }'), 'seen hit code block omitted');
-        assert.ok(formattedMixed.includes('issueToken()'), 'fresh hit code block included');
-    });
-
-    it('silences weak/OOB prompts across both Gemini and Claude profiles (0 B)', () => {
-        const weakAsk = {
-            query: 'create random token',
-            coverage: 0.25,
-            coverageStrong: 0,
-            hits: [{ kind: 'symbol', title: 'foo', pointer: 'src/foo.js:L1-L5', code: 'L1: function foo() {}' }],
-        };
-        assert.equal(relevantRetrieval(weakAsk, {}, 4, { budgetTier: 'compact' }), null);
-        assert.equal(relevantRetrieval(weakAsk, {}, 4, { budgetTier: 'default' }), null);
     });
 });
 

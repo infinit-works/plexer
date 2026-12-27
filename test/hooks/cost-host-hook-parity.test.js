@@ -9,11 +9,11 @@ import { agySessionPath, emptyAgySession, readAgySession, writeAgySession } from
 import { fmtLine, hasInlinedLine, LINE_PREFIX_RE, stampSeenMtime } from "../../src/util/spans.js";
 import { checkSwarmEditCollision } from "../../src/hooks/agy/swarm-sync.js";
 import { readSpans, formatReadSpans } from "../../src/ask/read-spans.js";
-import { relevantRetrieval } from "../../src/hooks/format.js";
 import { installCodexHooks, installGeminiHooks } from "../../src/hosts/codex-hooks.js";
 import { handleHostPostTool } from "../../src/hooks/engine/post-tool.js";
 import { dispatchHostEvent, handleHostPreTool } from "../../src/hooks/dispatch.js";
-import { handleAgyPreInvocation, handleTurn0Hook } from "../../src/hooks/engine/turn0.js";
+import { handleAgyPreInvocation } from "../../src/hooks/engine/agy-prompt.js";
+import { handleTurn0Hook } from "../../src/hooks/engine/prompt.js";
 import { runHostsInit } from "../../src/hosts/init.js";
 import { mcpInstructions } from "../../src/mcp/instructions.js";
 import { TOOLS, callTool } from "../../src/mcp/tools.js";
@@ -106,25 +106,13 @@ describe("Workstream 3: Cost Reduction, Host Hook Parity & Compact 123: Wire For
             );
             assert.equal(claudeOobOut, "", "OOB prompt in Claude UserPromptSubmit must emit 0 B");
 
-            const genericWeak = relevantRetrieval(
-                {
-                    query: "explain error handling",
-                    coverage: 0.20,
-                    coverageStrong: 0.05,
-                    hits: [{ kind: "function", title: "error · function", pointer: "src/auth.js:L1-L3", code: "1: err" }],
-                },
-                {},
-                4,
-                { geminiProfile: true },
-            );
-            assert.equal(genericWeak, null, "generic-only collision without path/strong coverage must return null");
 
             const subState = {
                 ...emptyAgySession(),
                 turn0Matched: true,
                 preEditInvocations: 12,
                 exploreGuardStage: 0,
-                orientedDirs: [repo],
+                workspaceIndexedDirs: [repo],
             };
             writeAgySession(sidSub, subState);
             const subOut = JSON.parse(

@@ -9,7 +9,8 @@ import { createBackgroundRefreshRunner, startDaemon } from '../../src/daemon/ple
 import { buildGraph } from '../../src/graph/build.js';
 import { isClean, probeDrift } from '../../src/graph/fingerprint.js';
 import { ensureFreshGraph } from '../../src/graph/refresh.js';
-import { handleSessionStartHook, refreshWorkspaceDirs } from '../../src/hooks/engine/turn0.js';
+import { refreshWorkspaceDirs } from '../../src/hooks/prompt/refresh.js';
+import { handleSessionStartHook } from '../../src/hooks/engine/prompt.js';
 import { closeSqliteStores, getSqliteMeta, openSqliteStore, setSqliteMeta } from '../../src/storage/sqlite-store.js';
 import { sendDaemonRpc } from '../../src/util/socket-path.js';
 

@@ -17,9 +17,9 @@ import { evaluateAgyPreTool } from '../engine/pre-tool.js';
 import { handleHostPostTool, handleHostStopHook } from '../engine/post-tool.js';
 
 export { handleHostPostTool, handleHostStopHook };
-export const lazyTurn0 = (fnName) => async (...args) => (await import('../engine/turn0.js'))[fnName](...args);
-export const handleSessionStartHook = lazyTurn0('handleSessionStartHook');
-export const handleTurn0Hook = lazyTurn0('handleTurn0Hook');
+const lazyPrompt = (fnName) => async (...args) => (await import('../engine/prompt.js'))[fnName](...args);
+export const handleSessionStartHook = lazyPrompt('handleSessionStartHook');
+export const handleTurn0Hook = lazyPrompt('handleTurn0Hook');
 
 const isCodexPreToolPayload = (hostKind, input, opts) => (
     hostKind === 'codex'

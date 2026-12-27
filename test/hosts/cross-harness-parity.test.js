@@ -90,7 +90,7 @@ describe('Cross-Harness Parity & Compound plexer exec Safety', () => {
         assert.ok(gitRes.text.includes('not-a-porcelain-line'));
     });
 
-    it('delivers Turn-0 dossier, opt-in terse, context-only Claude PreToolUse, exec-wrap elsewhere, PostToolUse WASM syntaxGuard, and post-compact anchor across Claude, Codex, Gemini, and Cursor', async () => {
+    it('delivers opt-in terse, context-only Claude PreToolUse, exec-wrap elsewhere, PostToolUse WASM syntaxGuard, and post-compact anchor across Claude, Codex, Gemini, and Cursor', async () => {
         const repo = makeTempRepo('plexer-cross-host-');
         await warmGrammars([join(repo, 'src', 'billing.js')]);
         try {
@@ -105,7 +105,6 @@ describe('Cross-Harness Parity & Compound plexer exec Safety', () => {
                 { captureStdout: true },
             );
             assert.equal(ssOut, '');
-            assert.ok(existsSync(join(repo, 'plexer', '.cache', 'dossier.json')), 'SessionStart should warm Repo Dossier');
 
             const t0ClaudeRaw = await dispatchHostEvent(
                 'prompt',
@@ -116,7 +115,6 @@ describe('Cross-Harness Parity & Compound plexer exec Safety', () => {
             const claudeCtx = t0Claude?.hookSpecificOutput?.additionalContext || '';
             assert.equal(t0Claude?.hookSpecificOutput?.hookEventName, 'UserPromptSubmit');
             assert.ok(claudeCtx.includes('computeInvoiceTotal'), 'Claude Turn-0 should inline computeInvoiceTotal');
-            assert.ok(claudeCtx.includes('[plexer dossier]') && claudeCtx.includes('node --test'), 'Claude Turn-0 edit prompt should include dossier command hint');
             assert.ok(claudeCtx.includes('[plexer terse]'), 'Claude Turn-0 should include opt-in terse directive');
 
             // PreToolUse: Claude keeps the command and the permission decision to itself

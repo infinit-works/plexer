@@ -1,6 +1,6 @@
 /** How C# names, types and calls things. */
 import { child, field, named, positionOf } from "./nodes.js";
-import { always, each, element, entry, grouped, key, listOf, mapped, nothing, others, outside, pairs, parts, same } from "./outside.js";
+import { always, each, element, entry, grouped, key, mapped, nothing, others, outside, pairs, parts, same } from "./outside.js";
 
 const LITERALS = { string_literal: "string", verbatim_string_literal: "string", raw_string_literal: "string", interpolated_string_expression: "string", character_literal: "char", boolean_literal: "bool", typeof_expression: "Type", is_expression: "bool", is_pattern_expression: "bool" };
 /** The type that the end of a number tells: `1L`. */

@@ -1,13 +1,11 @@
 import '../helpers/surface-helpers.js';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { join } from 'node:path';
 import { after, describe, it } from 'node:test';
 import { decodeBatchPayload } from '../../src/cli/batch.js';
 import { rewriteChainedExplorationToBatch, rewriteShellExplorationCommand } from '../../src/hooks/agy/shell-rewrite.js';
-import { handleAgyPostTool } from '../../src/hooks/engine/post-tool.js';
 import { evaluateAgyPreTool } from '../../src/hooks/engine/pre-tool.js';
-import { handleAgyPreInvocation } from '../../src/hooks/engine/turn0.js';
+import { handleAgyPreInvocation } from '../../src/hooks/engine/agy-prompt.js';
 import { emptyAgySession } from '../../src/hooks/session.js';
 import { makeRepo } from '../helpers/hook-repo.js';
 
@@ -185,13 +183,11 @@ it('the tool hook hands the rewritten command to the host', () => {
     assert.equal(plexerArgs(overwrite.CommandLine), 'grep validateToken --max-lines 30 --in src');
 });
 
-const REVIEW = 'Perform a read-only architectural review across `src/core/auth.js`, `src/core/session.js`, `src/api/handler.js`, and `src/api/router.js`.';
 const session = (conversationId, sessionStore = new Map()) => {
     const event = { conversationId, cwd: root, workspacePaths: [root] };
     const opts = { captureStdout: true, sessionStore };
     return {
         prompt: async (prompt) => JSON.parse(await handleAgyPreInvocation({ ...event, prompt }, opts)).injectSteps?.map((step) => step.systemMessage?.systemMessage).join('\n') ?? '',
-        read: (file) => handleAgyPostTool({ ...event, toolCall: { name: 'read_file', args: { Path: join(root, file), StartLine: 1, EndLine: 3 } } }, opts),
     };
 };
 
@@ -199,34 +195,9 @@ describe('prompts that need no code context get none', () => {
     for (const [name, prompt] of [
         ['a config change', 'Update `config/defaults.json` to change `retryCap` from 3 to 5.'],
         ['a README typo', 'Fix the typo `comit` -> `commit` in `README.md`. Do not modify any code files.'],
-        ['a review that names its files', REVIEW],
         ['a question that forbids reading files', 'Without reading or modifying repository files, explain why token expiry matters.'],
     ]) {
         it(name, async () => assert.doesNotMatch(await session(name).prompt(prompt), /\[plexer\]/));
     }
 });
 
-describe('an open-ended prompt gets a repo map of at most 450 bytes', () => {
-    for (const prompt of [
-        '/plan Let us redesign how errors and observability work across this entire backend architecture.',
-        '/grill-me Help me rethink the overall developer experience and performance pipeline here.',
-    ]) {
-        it(prompt, async () => {
-            const message = await session(prompt).prompt(prompt);
-            assert.match(message, /\[plexer\] repo map/);
-            assert.ok(Buffer.byteLength(message) <= 450, message);
-        });
-    }
-});
-
-it('hints after file reads stop at five per session when enabled', async (t) => {
-    process.env.PLEXER_MID_LOOP = '1';
-    t.after(() => delete process.env.PLEXER_MID_LOOP);
-    const { read, prompt } = session('hints');
-    const hinted = [];
-    for (const file of ['core/auth', 'core/session', 'api/handler', 'api/metrics', 'api/router', 'api/boot'].map((name) => `src/${name}.js`)) {
-        read(file);
-        if ((await prompt(REVIEW)).includes('[plexer] graph context for ')) hinted.push(file);
-    }
-    assert.equal(hinted.length, 5, hinted.join(', '));
-});

@@ -10,9 +10,9 @@ import { contextDirFor } from '../../util/paths.js';
 import { readStats } from '../../util/state.js';
 import { isIgnoredTouchedPath } from '../agy-transcript.js';
 import {
-    HOST_KINDS, activeWorkspaceDirs, buildMidLoopHint, emitHookPayload, findNearestRepoAncestor,
-    hooksAreOff, labelPrefixForRepo, loadAgyContext,
-    pruneStaleAgySessions, readEngineSession, resolveHookMiddlewareCfg, resolveHostProjectDir, resolveHostSessionId,
+    HOST_KINDS, activeWorkspaceDirs, emitHookPayload, findNearestRepoAncestor,
+    hooksAreOff, labelPrefixForRepo, loadAgyContext, pruneStaleAgySessions,
+    readEngineSession, resolveHostProjectDir, resolveHostSessionId,
     resolveToolTargetPath, saveAgyContext, unquoteArg,
 } from '../agy-context.js';
 import { EDIT_TOOL_RE, PLAN_ENTER_TOOL_RE, PLAN_EXIT_TOOL_RE, READ_TOOL_RE, SHELL_TOOL_RE } from '../tool-names.js';
@@ -21,13 +21,14 @@ import { drainPendingLspDiagnostics, hasWarmPendingLspForFile, waitForWarmPendin
 import {
     appendPendingAdvisory, applyEditedFileGuard, buildPostEditGuardAdvisory,
     clearFailedEditSpans, editTargetsByPath, editedFilePath, editedFilePaths, fitAdvisories,
-    handlePostEdit, handleStop, isPureCommentOrWhitespaceEdit, readOrientation,
+    handlePostEdit, handleStop, isPureCommentOrWhitespaceEdit,
     recordEditBlastForAgy, recordFileEdit, recordSessionEditedFiles, resolveRepoRel,
     triggerBackgroundSync, underPlexer,
 } from './post-tool/edit-blast.js';
 import {
-    applyShellPostToolEffects, checkExitCode, extractNormalizedShellCmd, hasToolErrorPayload,
-    inspectShellEffects, isIndexedSourceFile, isPlanToolCall, recordReadPostTool, stagePlanHandoff,
+    applyShellPostToolEffects, checkExitCode, extractNormalizedShellCmd,
+    hasToolErrorPayload, inspectShellEffects, isPlanToolCall, recordReadPostTool,
+    stagePlanHandoff,
 } from './post-tool/shell-read.js';
 
 export {
@@ -36,7 +37,7 @@ export {
     editedFilePaths,
     editedFilePath,
     recordFileEdit,
-    readOrientation,
+   
     triggerBackgroundSync,
     handleStop,
     handlePostEdit,
@@ -214,16 +215,10 @@ function handleHostReadTool({ hostKind, root, targetPath, sid, toolInput, input,
     if (hooksAreOff(opts.envFlags) || !existsSync(contextDirFor(targetRepo))) return emitContextIfAny(hostKind, '', opts);
     const agyState = readEngineSession(sid, opts);
     const labelDirs = resolveHostLabelDirs(input, agyState, targetRepo, opts);
-    const rel = recordReadPostTool({ agyState, workspaceDirs: labelDirs, repoRoot: targetRepo, targetPath: readPath, toolArgs: toolInput, input, recordMidLoop: false, hostKind, opts });
-    let hint = null;
-    const midLoopEnabled = resolveHookMiddlewareCfg(targetRepo, opts).midLoop;
-    if (midLoopEnabled && rel && !agyState.turn0Matched && !agyState.midLoopHintEmitted && isIndexedSourceFile(targetRepo, rel, opts)) {
-        hint = buildMidLoopHint(targetRepo, contextDirFor(targetRepo), rel, { ...opts, seenSpans: agyState.seenSpans, spanKey: `${labelPrefixForRepo(labelDirs, targetRepo)}${rel}` });
-        agyState.midLoopHintEmitted = true;
-    }
+    recordReadPostTool({ agyState, workspaceDirs: labelDirs, repoRoot: targetRepo, targetPath: readPath, toolArgs: toolInput, input, hostKind, opts });
     const drainedLsp = drainPendingLspDiagnostics(agyState, opts);
     saveAgyContext(sid, agyState, opts);
-    return emitContextIfAny(hostKind, mergeHostPostContext(hint, drainedLsp), opts);
+    return emitContextIfAny(hostKind, mergeHostPostContext(null, drainedLsp), opts);
 }
 
 function handleHostShellTool({ hostKind, rawDir, root, sid, toolInput, input, opts }) {

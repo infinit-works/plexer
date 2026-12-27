@@ -7,8 +7,6 @@ import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { buildGraph } from '../../src/graph/build.js';
 import { handleHostPostTool, handleHostStopHook } from '../../src/hooks/engine/post-tool.js';
-import { classifyTurn0EmissionMode, detectPromptIntent, isBroadMultiFileAuditPrompt } from '../../src/hooks/prompt/intent.js';
-import { relevantRetrieval } from '../../src/hooks/format.js';
 
 const PKG_ROOT = resolve(import.meta.dirname, '..', '..');
 const HOOK_RUNNER = join(PKG_ROOT, 'bin', 'plexer-hook-run.sh');
@@ -82,59 +80,6 @@ describe('v4.8 Cost, Wall-Time & Anti-Drift Optimizations', () => {
             assert.equal(stopObj.decision, 'block');
             assert.match(stopObj.reason, /src\/loader\.js/);
         });
-    });
-
-    it('detects read-only call sites/implementations, scoped audits vs explicit-path audits, and audit+resolve edits', () => {
-        const o3Prompt = 'We plan to change the interface signature of `FetchRuleSegments`. Identify the interface definition, all concrete store implementations, and all non-test server call sites that would break. Do not edit any files.';
-        const intentO3 = detectPromptIntent(o3Prompt);
-        assert.equal(intentO3.editEnvelope, false);
-        assert.equal(intentO3.wantsCallSites, true);
-
-        const scopedAudit = 'Review Shard 1: Read-only audit of lease ownership, fencing validation, and worker RPC framing across the lease and transport subsystems.';
-        assert.equal(isBroadMultiFileAuditPrompt(scopedAudit), false);
-
-        const explicitTwoFileAudit = 'Perform a read-only audit of `src/tax_calc.js` and `src/currency_fmt.js` and summarize their rounding behavior. Do not edit any files.';
-        assert.equal(isBroadMultiFileAuditPrompt(explicitTwoFileAudit), true);
-
-        const assignedPathsAudit = 'Read-only audit of assigned paths: src/a.js, src/b.js, src/c.js, src/d.js';
-        assert.equal(isBroadMultiFileAuditPrompt(assignedPathsAudit), true);
-
-        const repoWideHealth = 'Audit codebase health across this repository and resolve all planted code-hygiene defects: remove unused imports and clean up dead helpers.';
-        assert.equal(isBroadMultiFileAuditPrompt(repoWideHealth), true);
-        assert.equal(classifyTurn0EmissionMode(repoWideHealth, { hits: [{ pointer: 'src/audit-sink.js:L1-L9' }] }, {}), 'suppress');
-
-        const targetedInspectAndFix = 'Inspect `computeFeeSplit` in src/fee.js: remove unused imports and fix the rounding bug.';
-        assert.equal(isBroadMultiFileAuditPrompt(targetedInspectAndFix), false);
-        assert.equal(detectPromptIntent(targetedInspectAndFix).editEnvelope, true);
-
-        const planAsk = {
-            confidenceTier: 'exploratory', coverage: 0.62, coverageStrong: 0.18,
-            hits: [
-                { title: 'a · function', pointer: 'src/a.js:L1-L10', score: 0.9, code: '1: function a() {}', completeSpan: true },
-                { title: 'b · function', pointer: 'src/b.js:L1-L10', score: 0.7, code: '1: function b() {}', completeSpan: true },
-                { title: 'c · function', pointer: 'src/c.js:L1-L10', score: 0.6, code: '1: function c() {}', completeSpan: true },
-            ],
-        };
-        assert.equal(classifyTurn0EmissionMode('/plan extend batching without editing files', planAsk, { planMode: true }), 'full');
-        const rendered = relevantRetrieval(planAsk, {}, 4, { budgetTier: 'high', planMode: true, prompt: '/plan extend batching' });
-        assert.match(rendered || '', /\[plexer\] plan targets/);
-        assert.match(rendered || '', /function a\(\)/);
-    });
-
-    it('omits coupled doc spam and doc hits from exploratory candidate maps on code prompts', () => {
-        const ask = {
-            confidenceTier: 'exploratory', coverage: 0.25, coverageStrong: 0.19, isEditPrompt: true,
-            hits: [
-                { title: 'a · function', pointer: 'src/a.py:L1-L10', score: 0.5 },
-                { title: 'b · function', pointer: 'src/b.py:L1-L10', score: 0.4 },
-                { title: 'Guide · doc', pointer: 'docs/guide.md:L1-L20', score: 0.35 },
-            ],
-            coupledArtifacts: [{ path: 'docs/advanced.md', relation: 'doc_link', label: 'doc' }],
-        };
-        const out = relevantRetrieval(ask, {}, 4, { budgetTier: 'high', prompt: 'Clean up unused imports in the internal utility module' });
-        assert.match(out || '', /\[plexer\] candidate map:/);
-        assert.doesNotMatch(out || '', /docs\/guide\.md/);
-        assert.doesNotMatch(out || '', /docs\/advanced\.md/);
     });
 
     it('accelerates global plexer-hooks.cjs through plexer-shim and preserves local-hook dedup', { skip: process.platform === 'win32' && 'POSIX only' }, () => {

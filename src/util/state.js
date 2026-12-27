@@ -48,7 +48,7 @@ export function sessionPath(d, id) {
     return join(cacheDir(d), "session", `${String(id || "default").replace(/[^a-zA-Z0-9._-]/g, "_").replace(/\.{2,}/g, "_")}.json`);
 }
 
-export const readSession = (d, id) => readJson(sessionPath(d, id)) ?? { lastQuery: null, perAgentQuery: {}, injectedPointers: [], emittedBlastFiles: [], nudges: 0 };
+export const readSession = (d, id) => readJson(sessionPath(d, id)) ?? { lastQuery: null, perAgentQuery: {}, emittedBlastFiles: [] };
 
 export function writeSession(d, id, s) {
     const dir = join(cacheDir(d), "session");

@@ -4,7 +4,7 @@ import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:pat
 import { pathToFileURL } from 'node:url';
 import { incomingEdges } from '../format.js';
 import { loadGraphCached } from '../../context/graph-store.js';
-import { isOutsideRelativePath, normalizeRelFile, parsePointerSpan } from '../../util/spans.js';
+import { isOutsideRelativePath, normalizeRelFile } from '../../util/spans.js';
 import { isWithinRoot, lruMapSet, tryCloseSync, tryRealpath } from '../../util/fs.js';
 import { readJson } from '../../util/state.js';
 import { agyLastRepoPath, agySessionPath, agyTempDir, readAgySession } from '../session.js';
@@ -270,7 +270,7 @@ export function discoverConversationSwarm(conversationId, repoRoot, opts = {}) {
 export function findLatestAgySessionForRepo(repoRoot) {
     const dir = agyTempDir({ create: false });
     if (!existsSync(dir)) return { sid: null, state: null };
-    const realTarget = tryRealpath(repoRoot), targetPrefix = `${basename(realTarget)}/`;
+    const realTarget = tryRealpath(repoRoot);
     let bestSid = null, bestMtime = 0, bestState = null, files = [];
     try { files = readdirSync(dir); } catch { return { sid: null, state: null }; }
     for (const f of files) {
@@ -283,9 +283,8 @@ export function findLatestAgySessionForRepo(repoRoot) {
         const state = readJson(full);
         if (!state || typeof state !== 'object') continue;
         const touched = state.lastTouchedPath ? tryRealpath(dirname(state.lastTouchedPath)) : '';
-        const matches = state.orientedDirs?.some((d) => tryRealpath(d) === realTarget)
-            || (touched && (touched === realTarget || touched.startsWith(`${realTarget}/`)))
-            || state.injectedPointers?.some((p) => String(p).startsWith(targetPrefix));
+        const matches = state.workspaceIndexedDirs?.some((d) => tryRealpath(d) === realTarget)
+            || (touched && (touched === realTarget || touched.startsWith(`${realTarget}/`)));
         if (matches) {
             bestSid = sid;
             bestMtime = mtime;
@@ -347,13 +346,6 @@ function recordAgyStateActivity(activity, ctx) {
     if (agyState.lastEditedFile) {
         const rel = toRepoRelPath(agyState.lastEditedFile, resolvedRoot, realRepoRoot, null, indexedRelSet);
         if (rel) addUniqueActor(ensureActivityEntry(activity, rel).editors, 'coordinator', { ...coordActor, action: 'edited' });
-    }
-    for (const ptr of agyState.injectedPointers ?? []) {
-        const stripped = stripRepo(ptr), parsed = parsePointerSpan(stripped);
-        if (!parsed?.file || isOutsideRelativePath(parsed.file)) continue;
-        const entry = ensureActivityEntry(activity, parsed.file);
-        entry.retrieved = true;
-        entry.retrievedSpans.push(stripped);
     }
     for (const rawKey of Object.keys(agyState.seenSpans ?? {})) {
         const rel = normalizeRelFile(stripRepo(rawKey));

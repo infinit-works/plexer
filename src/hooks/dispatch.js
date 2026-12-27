@@ -10,28 +10,27 @@ import { handleAgyPostEdit, handleAgyPostTool, handleAgyStop, handleHostPostTool
 
 export { fallbackPayloadForEvent, handleAgyPreTool, handleHostPreTool };
 
-let turn0ModPromise = null;
-const loadTurn0 = () => (turn0ModPromise ??= import('./engine/turn0.js'));
-const turn0 = (fn, ...extra) => (p, o) => loadTurn0().then((m) => m[fn](...extra, p, o));
+const onPrompt = (fn, ...extra) => (p, o) => import('./engine/prompt.js').then((m) => m[fn](...extra, p, o));
+const onAgyPrompt = (fn) => (p, o) => import('./engine/agy-prompt.js').then((m) => m[fn](p, o));
 
 const claudePre = (p, o) => handleHostPreTool('claude', p, o);
 const claudePost = (p, o) => handleHostPostTool('claude', p, o);
-const claudeTurn0 = turn0('handleTurn0Hook', 'claude');
+const claudeTurn0 = onPrompt('handleTurn0Hook', 'claude');
 const codexPre = (p, o) => handleHostPreTool('codex', p, o);
 const codexPost = (p, o) => handleHostPostTool('codex', p, o);
-const codexTurn0 = turn0('handleTurn0Hook', 'codex');
+const codexTurn0 = onPrompt('handleTurn0Hook', 'codex');
 
 const EVENT_HANDLERS = {
-    'agy-session-start': turn0('handleAgySessionStart'),
-    'agy-pre-invocation': turn0('handleAgyPreInvocation'),
+    'agy-session-start': onAgyPrompt('handleAgySessionStart'),
+    'agy-pre-invocation': onAgyPrompt('handleAgyPreInvocation'),
     'agy-pre-tool': handleAgyPreTool,
     'agy-post-tool': handleAgyPostTool,
     'agy-post-edit': handleAgyPostEdit,
     'agy-stop': handleAgyStop,
     'agy-post-cascade-response': handleAgyStop,
-    'agy-pre-compress': turn0('handlePreCompactHook'),
-    'pre-compact': turn0('handlePreCompactHook'),
-    'session-start': turn0('handleSessionStartHook'),
+    'agy-pre-compress': onPrompt('handlePreCompactHook'),
+    'pre-compact': onPrompt('handlePreCompactHook'),
+    'session-start': onPrompt('handleSessionStartHook'),
     'prompt': claudeTurn0,
     'codex-prompt': codexTurn0,
     'user-prompt-submit': claudeTurn0,
@@ -46,10 +45,10 @@ const EVENT_HANDLERS = {
     'post-edit-sync': claudePost,
     'stop': handleHostStopHook,
     'codex-stop': handleHostStopHook,
-    'gemini-before-agent': turn0('handleTurn0Hook', 'gemini'),
+    'gemini-before-agent': onPrompt('handleTurn0Hook', 'gemini'),
     'gemini-before-tool': (p, o) => handleHostPreTool('gemini', p, o),
     'gemini-after-tool': (p, o) => handleHostPostTool('gemini', p, o),
-    'cursor-before-submit': turn0('handleTurn0Hook', 'cursor'),
+    'cursor-before-submit': onPrompt('handleTurn0Hook', 'cursor'),
     'cursor-after-file-edit': (p, o) => handleHostPostTool('cursor', p, o),
 };
 

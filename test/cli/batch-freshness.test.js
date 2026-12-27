@@ -7,7 +7,6 @@ import { test } from 'node:test';
 import { runCli } from '../../src/cli/cli-main.js';
 import { buildGraph } from '../../src/graph/build.js';
 import { probeDrift } from '../../src/graph/fingerprint.js';
-import { formatLeanTurn0 } from '../../src/hooks/format.js';
 import { callTool } from '../../src/mcp/tools.js';
 import { closeSqliteStores } from '../../src/storage/sqlite-store.js';
 
@@ -103,17 +102,4 @@ test('mixed CLI and MCP batches retain successful results and report failed step
     assert.match(mcp.text, /unsupported/);
     assert.match(mcp.text, /^\[plexer\] 1 of 2 operations failed \(steps 2\)/);
     assert.equal(mcp.isError, false);
-});
-
-test('lean context protects intact source pointers and budgets multilingual titles by byte', () => {
-    const pointer = 'src/module.js:L1-L2';
-    const hit = { title: '日本語'.repeat(100), pointer };
-    const text = formatLeanTurn0({ hits: [hit] }, { maxPointerBytes: 120 });
-    assert.ok(text.includes(pointer));
-    assert.ok(Buffer.byteLength(text) <= 120);
-    assert.equal(formatLeanTurn0({ hits: [hit] }, { maxPointerBytes: 12 }), null);
-    const named = { title: 'calculateTax', pointer: 'tax.js:L1-L1', code: '1: function calculateTax() {}' };
-    const mixed = formatLeanTurn0({ hits: [hit, named] }, { prompt: 'calculateTax', maxInlineTotalBytes: 160 });
-    assert.match(mixed, /calculateTax.*complete/);
-    assert.ok(Buffer.byteLength(mixed) <= 160);
 });

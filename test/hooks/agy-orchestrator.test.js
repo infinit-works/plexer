@@ -8,16 +8,10 @@ import { buildGraph } from "../../src/index.js";
 import { agySessionPath, detectCompactionReset, emptyAgySession, readAgySession, writeAgySession } from "../../src/hooks/session.js";
 import { buildPlanExecutionHandoff } from "../../src/hooks/agy/plan-handoff.js";
 import { mergeSpan } from "../../src/util/spans.js";
-import { handleAgyPreInvocation } from "../../src/hooks/engine/turn0.js";
+import { handleAgyPreInvocation } from "../../src/hooks/engine/agy-prompt.js";
 import { handleAgyPostTool } from "../../src/hooks/engine/post-tool.js";
 import { handleAgyPreTool } from "../../src/hooks/dispatch.js";
 import { parseAgyTranscript } from "../../src/hooks/agy-transcript.js";
-import {
-    isExtraHighEffortInput,
-    isHighOrExtraHighEffortInput,
-    isOrchestratorInput,
-    resolveHookBudgets,
-} from "../../src/hooks/prompt/budget.js";
 
 function makeTempRepo(prefix) {
     const dir = mkdtempSync(join(tmpdir(), prefix));
@@ -31,43 +25,6 @@ function extractSysMsg(rawJson) {
 }
 
 describe("Antigravity orchestrator support", () => {
-    it("resolves effort/profile helpers and preserves Orchestrator state across concrete planner & executor modelNames", () => {
-        const st = emptyAgySession();
-        st.isOrchestratorModel = true;
-        st.orchestratorPhase = "plan";
-
-        for (const m of [
-            "frontier-a-xhigh",
-            "frontier-d-high",
-            "frontier-b-xhigh",
-            "claude-opus-5-5-high",
-            "claude-sonnet-5-5-high",
-            "orchestrator-frontier-a",
-        ]) {
-            assert.equal(isOrchestratorInput({ modelName: m }, st), true, `${m} should retain active orchestrator state`);
-        }
-        assert.equal(isOrchestratorInput({ modelName: "frontier-a-xhigh" }, emptyAgySession()), false);
-        assert.equal(isOrchestratorInput({ modelName: "orchestrator-frontier-a" }, null), true);
-
-        assert.equal(isExtraHighEffortInput({ modelName: "frontier-a-xhigh" }), true);
-        assert.equal(isExtraHighEffortInput({ modelName: "frontier-b-xhigh" }), true);
-        assert.equal(isExtraHighEffortInput({ modelName: "Frontier A (XHigh)" }), true);
-        assert.equal(isExtraHighEffortInput({ modelName: "frontier-a-medium" }), false);
-        assert.equal(isHighOrExtraHighEffortInput({ modelName: "frontier-a-high" }), true);
-        assert.equal(isHighOrExtraHighEffortInput({ modelName: "frontier-b-high" }), true);
-        assert.equal(isHighOrExtraHighEffortInput({ modelName: "Frontier A (High)" }), true);
-        assert.equal(isHighOrExtraHighEffortInput({ modelName: "frontier-a-xhigh" }), true);
-        assert.equal(isHighOrExtraHighEffortInput({ modelName: "frontier-a-medium" }), false);
-        assert.equal(isHighOrExtraHighEffortInput({ modelName: "frontier-b-low" }), false);
-        const high = resolveHookBudgets({ input: { modelName: "frontier-a-xhigh" } });
-        assert.equal(high.editTotalBytes, 7200);
-        assert.equal(high.qaMergedBytes, 7600);
-        assert.equal(resolveHookBudgets({ input: { modelName: "claude-sonnet-5-5-high" } }), high, "tiers are vendor-neutral");
-        assert.equal(resolveHookBudgets({ input: { modelName: "frontier-b-xhigh" } }), high);
-        assert.equal(resolveHookBudgets({ input: { modelName: "frontier-a-medium" } }).editTotalBytes, 5000);
-        assert.equal(resolveHookBudgets({ input: { modelName: "frontier-a-medium" }, narrowPrompt: true }).editTotalBytes, 3600);
-    });
-
     it("handles <USER_SETTINGS_CHANGE>, [plan review] SYSTEM_MESSAGE, PLANNER_RESPONSE switches, and CHECKPOINT compaction", () => {
         const appData = mkdtempSync(join(tmpdir(), "plexer-orch-tx-"));
         try {
@@ -151,10 +108,6 @@ describe("Antigravity orchestrator support", () => {
         const qaSid = `orch-qa-${process.pid}-${Date.now()}`;
         const editSid = `orch-edit-${process.pid}-${Date.now()}`;
         const mixedSid = `orch-mix-${process.pid}-${Date.now()}`;
-        const grillSid = `orch-grill-${process.pid}-${Date.now()}`;
-        const noWsSid = `orch-nows-${process.pid}-${Date.now()}`;
-        const prevExploreGuard = process.env.PLEXER_EXPLORE_GUARD;
-        process.env.PLEXER_EXPLORE_GUARD = "1";
         try {
             const targetFile = join(repo, "src", "calc.js");
             const helperFile = join(repo, "src", "helper.js");
@@ -188,23 +141,10 @@ describe("Antigravity orchestrator support", () => {
                     { captureStdout: true },
                 ),
             );
-            // High-tier plan mode inlines read-only plan targets; lower tiers fall back to pointers.
-            assert.match(qaOut, /\[plexer\] (?:plan targets \(read-only|targets:|pointers:)/);
             assert.match(qaOut, /computeTaxRate/);
             assert.doesNotMatch(qaOut, /draft plan/);
-            let qaGuardMsg = "";
-            for (let qt = 0; qt < 5; qt++) {
-                qaGuardMsg = extractSysMsg(
-                    await handleAgyPreInvocation(
-                        { conversationId: qaSid, workspacePaths: [repo], initialNumSteps: 3 + qt, modelName: "frontier-a-xhigh" },
-                        { captureStdout: true },
-                    ),
-                );
-                if (qt < 4) assert.equal(qaGuardMsg, "", `high/xhigh Q&A turn ${qt + 1} must remain silent before turn 5`);
-            }
-            assert.match(qaGuardMsg, /5 search turns elapsed.*synthesize your final answer/i);
 
-            // 2. Edit prompt in plan mode -> Turn-4 wrapup nudge -> exit_plan_mode -> deferred executor handoff + tight dup-read + enter_plan_mode
+            // 2. Edit prompt in plan mode -> exit_plan_mode -> deferred executor handoff + tight dup-read + enter_plan_mode
             const editInit = emptyAgySession();
             editInit.isOrchestratorModel = true;
             editInit.orchestratorPhase = "plan";
@@ -222,25 +162,7 @@ describe("Antigravity orchestrator support", () => {
                     { captureStdout: true },
                 ),
             );
-            assert.match(editPlanOut, /plan targets \(read-only/);
-
-            // Advance 5 silent planning turns, then 6th triggers softened plan-wrapup nudge (not edit-now!)
-            let wrapMsg = "";
-            for (let t = 0; t < 6; t++) {
-                wrapMsg = extractSysMsg(
-                    await handleAgyPreInvocation(
-                        {
-                            conversationId: editSid,
-                            workspacePaths: [repo],
-                            initialNumSteps: 2 + t,
-                            modelName: "frontier-a-xhigh",
-                        },
-                        { captureStdout: true },
-                    ),
-                );
-                if (t < 5) assert.equal(wrapMsg, "", `planning turn ${t + 1} must remain silent before 6-turn guard`);
-            }
-            assert.match(wrapMsg, /6 planning turns elapsed.*exit_plan_mode/i);
+            assert.match(editPlanOut, /src\/calc\.js:L1-L3 {2}computeTaxRate/);
 
             // Simulate reading all lines of src/calc.js during planning, then calling exit_plan_mode
             const stBeforeExit = readAgySession(editSid);
@@ -259,7 +181,6 @@ describe("Antigravity orchestrator support", () => {
             );
             const afterExit = readAgySession(editSid);
             assert.equal(afterExit.orchestratorPhase, "execute");
-            assert.equal(afterExit.preEditInvocations, 0);
             assert.ok(afterExit.pendingPlanText);
 
             // Executor PreInvocation materializes compact no-reread execution directive
@@ -317,21 +238,6 @@ describe("Antigravity orchestrator support", () => {
             );
             assert.equal(dupRetry.decision, "allow");
             assert.equal(dupRetry.overwrite, undefined);
-
-            // Post-handoff executor exploration guard triggers at turn 4
-            for (const stepNum of [10, 11, 12]) {
-                await handleAgyPreInvocation(
-                    { conversationId: editSid, workspacePaths: [repo], initialNumSteps: stepNum, modelName: "frontier-b-xhigh" },
-                    { captureStdout: true },
-                );
-            }
-            const execGuard = extractSysMsg(
-                await handleAgyPreInvocation(
-                    { conversationId: editSid, workspacePaths: [repo], initialNumSteps: 13, modelName: "frontier-b-xhigh" },
-                    { captureStdout: true },
-                ),
-            );
-            assert.match(execGuard, /4 execution turns elapsed with 0 edits after `exit_plan_mode`/);
 
             // enter_plan_mode flips phase back to 'plan' while preserving pendingBlastRadius
             const stWithBlast = readAgySession(editSid);
@@ -397,46 +303,8 @@ describe("Antigravity orchestrator support", () => {
             assert.match(dedupHandoff.text, /• computeTaxRate|computeTaxRate \(/);
             assert.doesNotMatch(dedupHandoff.text, /• (?:applyDiscount|formatBill)\b/);
 
-            // 4. Empty workspacePaths never triggers explore-guard, and /grill-me suppresses explore/plan-wrapup nudge on indexed repos
-            writeAgySession(noWsSid, { ...emptyAgySession(), isEditPrompt: true });
-            await handleAgyPreInvocation(
-                { conversationId: noWsSid, workspacePaths: [], initialNumSteps: 1, prompt: "Look for config improvements" },
-                { captureStdout: true },
-            );
-            for (let nt = 0; nt < 5; nt++) {
-                const noWsMsg = extractSysMsg(
-                    await handleAgyPreInvocation(
-                        { conversationId: noWsSid, workspacePaths: [], initialNumSteps: 2 + nt },
-                        { captureStdout: true },
-                    ),
-                );
-                assert.doesNotMatch(noWsMsg, /(?:search|planning|exploration) turns elapsed/i);
-            }
-
-            writeAgySession(grillSid, { ...emptyAgySession(), isOrchestratorModel: true, orchestratorPhase: "plan" });
-            await handleAgyPreInvocation(
-                {
-                    conversationId: grillSid,
-                    workspacePaths: [repo],
-                    initialNumSteps: 1,
-                    modelName: "frontier-a-xhigh",
-                    prompt: "/plan /grill-me Update `computeTaxRate` in `src/calc.js`",
-                },
-                { captureStdout: true },
-            );
-            for (let gt = 0; gt < 5; gt++) {
-                const grillMsg = extractSysMsg(
-                    await handleAgyPreInvocation(
-                        { conversationId: grillSid, workspacePaths: [repo], initialNumSteps: 2 + gt, modelName: "frontier-a-xhigh" },
-                        { captureStdout: true },
-                    ),
-                );
-                assert.doesNotMatch(grillMsg, /planning turns elapsed.*exit_plan_mode/i);
-            }
         } finally {
-            if (prevExploreGuard === undefined) delete process.env.PLEXER_EXPLORE_GUARD;
-            else process.env.PLEXER_EXPLORE_GUARD = prevExploreGuard;
-            for (const sid of [qaSid, editSid, mixedSid, grillSid, noWsSid]) rmSync(agySessionPath(sid), { force: true });
+            for (const sid of [qaSid, editSid, mixedSid]) rmSync(agySessionPath(sid), { force: true });
             rmSync(repo, { recursive: true, force: true });
         }
     });
@@ -491,7 +359,7 @@ describe("Antigravity orchestrator support", () => {
                     { captureStdout: true },
                 ),
             );
-            assert.match(turn0Msg, /plan targets \(read-only/);
+            assert.match(turn0Msg, /src\/a\.js:L1-L3 {2}alpha/);
             const annState = readAgySession(annSid);
             assert.equal(annState.isOrchestratorModel, true);
             assert.equal(annState.orchestratorPhase, "plan");
@@ -524,7 +392,6 @@ describe("Antigravity orchestrator support", () => {
             );
             const afterPlannerSwitch = readAgySession(annSid);
             assert.equal(afterPlannerSwitch.isOrchestratorModel, true);
-            assert.equal(afterPlannerSwitch.orchestratorExplicitlyDisabled, false);
             assert.equal(afterPlannerSwitch.plannerModel, "frontier-d-high");
 
             // Rewriting .pbtxt without plan_execute:true disables Orchestrator cleanly even across subsequent prompts
@@ -544,7 +411,6 @@ describe("Antigravity orchestrator support", () => {
             );
             const afterOff = readAgySession(annSid);
             assert.equal(afterOff.isOrchestratorModel, false);
-            assert.equal(afterOff.orchestratorExplicitlyDisabled, true);
 
             // 2. Parallel duplicate reads on a.js + b.js succeed on first retry without ping-pong,
             //    and failed edit_file invalidates seenSpans without setting editedInPrompt

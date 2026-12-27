@@ -15,7 +15,7 @@ import { contextDirFor } from "../../src/context/node-file.js";
 import { closeSqliteStores, computeNormalizedShingles, DatabaseSync, decodeRawEdges, decodeShingleHashes, encodeRawEdges, encodeShingleHashes, openSqliteStore, readGraphFromSqlite, sqliteStorePath, writeGraphToSqlite } from "../../src/storage/sqlite-store.js";
 import { startDaemon } from "../../src/daemon/plexerd.js";
 import { sendDaemonRpc } from "../../src/util/socket-path.js";
-import { handlePostEdit, handleStop, queryPromptContext, recordFileEdit } from "../../src/claude/hooks.js";
+import { handlePostEdit, handleStop, recordFileEdit } from "../../src/hooks/engine/post-tool/edit-blast.js";
 import { dispatchHostEvent, fallbackPayloadForEvent } from "../../src/hooks/dispatch.js";
 import { acquireLock, readSession, readStats, releaseLock, sessionPath } from "../../src/util/state.js";
 import { makeShortSocketDir } from "../helpers/git-fixture.js";
@@ -358,9 +358,6 @@ describe("Fuzzing & Concurrency Stress Suite", () => {
                 hookCalls.push(
                     Promise.resolve().then(() => recordFileEdit(repo, files[i], { skipBlast: true }))
                 );
-                hookCalls.push(
-                    Promise.resolve().then(() => queryPromptContext(repo, `Inspect handle_${i}`, { sessionId }))
-                );
             }
 
             // Competing lock acquire/release calls
@@ -581,15 +578,6 @@ function genCamelIdent(rng) {
         out += w[0].toUpperCase() + w.slice(1);
     }
     return out;
-}
-
-function withTempDir(prefix, fn) {
-    const dir = mkdtempSync(join(tmpdir(), prefix));
-    try {
-        return fn(dir);
-    } finally {
-        rmSync(dir, { recursive: true, force: true });
-    }
 }
 
 async function withTempDirAsync(prefix, fn) {

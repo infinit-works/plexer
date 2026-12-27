@@ -9,16 +9,11 @@ import { loadGraphCached } from '../../src/context/graph-store.js';
 import { extractFile } from '../../src/graph/extract.js';
 import { warmGrammars } from '../../src/graph/grammars.js';
 import { languageOf } from '../../src/graph/languages.js';
-import { resolveEdges } from '../../src/graph/resolve.js';
-import { pinnedHits, resolveNamedDefinitions } from '../../src/hooks/prompt/claude-pin.js';
 import { formatBlastRadius } from '../../src/hooks/format.js';
 import { ask } from '../../src/ask/ask.js';
-import {
-    resolveBudgetTier,
-    isNarrowPrompt,
-    resolveHookBudgets,
-} from '../../src/hooks/prompt/budget.js';
-import { handleAgyPreInvocation, handleSessionStartHook, runSharedTurn0Query } from '../../src/hooks/engine/turn0.js';
+import { resolveBudgetTier } from '../../src/hooks/prompt/budget.js';
+import { handleAgyPreInvocation } from '../../src/hooks/engine/agy-prompt.js';
+import { handleSessionStartHook } from '../../src/hooks/engine/prompt.js';
 import { filterDirsForExternalSubagentPrompt, isReadOnlySubagentInput } from '../../src/hooks/agy/subagent.js';
 import { computeReadPreToolWidening, evaluateAgyPreTool, evaluateSearchAndGatePreTool } from '../../src/hooks/engine/pre-tool.js';
 
@@ -63,16 +58,12 @@ describe('Track A Regressions & Large-Repo Fixes', () => {
             );
             assert.ok(refEdge, 'chained self._proc.error.connect must resolve references edge to GUIProcess.error');
 
-            const pins = pinnedHits(tmp, g, 'Rename `GUIProcess.error` signal to `error_occurred`', { budgetBytes: 4000, contiguous: true });
-            assert.equal(pins.length, 1);
-            assert.match(pins[0].code, /caller in pkg\/editor\.py:L\d+-L\d+/);
-            assert.ok(pins[0].code.includes('self._proc.error.connect'));
         } finally {
             rmSync(tmp, { recursive: true, force: true });
         }
     });
 
-    it('extracts and pins multi-segment CommonJS namespace methods like SocketUser.reset.send', async () => {
+    it('extracts multi-segment CommonJS namespace methods like SocketUser.reset.send', async () => {
         await warmGrammars([languageOf('a.js')]);
         const ex = extractFile(
             'src/socket.io/user.js',
@@ -90,9 +81,6 @@ describe('Track A Regressions & Large-Repo Fixes', () => {
         assert.equal(methodNode.owner, 'SocketUser.reset');
         assert.equal(methodNode.kind, 'method');
 
-        const pins = resolveNamedDefinitions({ nodes: ex.nodes, edges: resolveEdges(ex.nodes, ex.rawEdges) }, 'Check `SocketUser.reset.send` behavior');
-        assert.equal(pins.length, 1);
-        assert.equal(pins[0].node.id, 'src/socket.io/user.js#SocketUser.reset.send');
     });
 
     it('emits contiguous verbatim slices on editEnvelope without mid-body omitted gaps', async () => {
@@ -117,52 +105,12 @@ describe('Track A Regressions & Large-Repo Fixes', () => {
         }
     });
 
-    it('allocates fair per-file pin budget across distinct target files without starvation', () => {
-        const tmp = mkdtempSync(join(tmpdir(), 'plexer-fair-pin-'));
-        try {
-            mkdirSync(join(tmp, 'src'), { recursive: true });
-            const bodyA = ['export function alphaHandler(x) {', ...Array.from({ length: 35 }, (_, i) => `    const lineA_${i} = x + ${i};`), '    return lineA_0;', '}'].join('\n');
-            const bodyB = ['export function betaHandler(y) {', ...Array.from({ length: 20 }, (_, i) => `    const lineB_${i} = y + ${i};`), '    return lineB_0;', '}'].join('\n');
-            writeFileSync(join(tmp, 'src', 'a.js'), bodyA + '\n');
-            writeFileSync(join(tmp, 'src', 'b.js'), bodyB + '\n');
-            const graph = {
-                nodes: [
-                    { id: 'src/a.js', kind: 'file', path: 'src/a.js', span: 'L1-L38' },
-                    { id: 'src/a.js#alphaHandler', name: 'alphaHandler', kind: 'function', path: 'src/a.js', span: 'L1-L38', exported: true },
-                    { id: 'src/b.js', kind: 'file', path: 'src/b.js', span: 'L1-L23' },
-                    { id: 'src/b.js#betaHandler', name: 'betaHandler', kind: 'function', path: 'src/b.js', span: 'L1-L23', exported: true },
-                ],
-                edges: [],
-            };
-            const hits = pinnedHits(tmp, graph, 'Update `alphaHandler` and `betaHandler`', { budgetBytes: 1500, maxPins: 3, contiguous: true });
-            const paths = new Set(hits.map((h) => h.pointer.split(':')[0]));
-            assert.equal(paths.has('src/a.js'), true);
-            assert.equal(paths.has('src/b.js'), true, 'second pinned file must not be starved by first file');
-        } finally {
-            rmSync(tmp, { recursive: true, force: true });
-        }
-    });
-
     it('resolves compact, default, and high capability-tier budgets', () => {
         assert.equal(resolveBudgetTier({ modelName: 'frontier-b-low' }), 'compact');
         assert.equal(resolveBudgetTier({ modelName: 'frontier-b-flash' }), 'compact');
         assert.equal(resolveBudgetTier({ modelName: 'orchestrator-frontier-a-b-high' }), 'high');
         assert.equal(resolveBudgetTier({ modelName: 'frontier-a-medium' }), 'default');
-        assert.equal(isNarrowPrompt('Fix timeout check in `timeoutFor`'), true);
-        assert.equal(
-            isNarrowPrompt(
-                'Working directory: /tmp/plexer-ab/repo\n\nFix timeout check in `timeoutFor`.\n\nConstraints:\n- Keep changes minimal.\n- Run tests to verify the change.',
-            ),
-            true,
-            'boilerplate preambles must not disqualify short single-target narrow prompts',
-        );
-        assert.equal(isNarrowPrompt('Update all callers across the repo for `timeoutFor`'), false);
 
-        assert.equal(resolveHookBudgets({ budgetTier: 'compact', narrowPrompt: true }).editTotalBytes, 3000);
-        assert.equal(resolveHookBudgets({ budgetTier: 'compact' }).editTotalBytes, 3800);
-        assert.equal(resolveHookBudgets({ budgetTier: 'default', narrowPrompt: true }).editTotalBytes, 3600);
-        assert.equal(resolveHookBudgets({ budgetTier: 'default' }).editTotalBytes, 5000);
-        assert.equal(resolveHookBudgets({ budgetTier: 'high' }).editTotalBytes, 7200);
     });
 
     it('suppresses SessionStart orientation, Claude shell rewrites, and Turn-6 Orchestrator planning hard-deny', async () => {
@@ -180,7 +128,6 @@ describe('Track A Regressions & Large-Repo Fixes', () => {
                 isEditPrompt: true,
                 editedInPrompt: false,
                 preEditToolTurns: 7,
-                lastObservedModel: 'orchestrator-frontier-a-b-xhigh',
                 editTargetFiles: ['src/mod.js'],
                 seenSpans: { 'src/mod.js': [[1, 1]] },
             };
@@ -279,7 +226,6 @@ describe('Track A Regressions & Large-Repo Fixes', () => {
             );
             const st = sessionStore.get(sid);
             assert.equal(st?.isReadOnlySubagent, true, 'Turn-0 read-only brief must persist isReadOnlySubagent');
-            assert.equal(st?.isEditPrompt, false, 'Turn-0 read-only brief must not mark isEditPrompt');
 
             st.preEditInvocations = 10;
             st.preEditToolTurns = 10;
@@ -360,37 +306,6 @@ describe('Track A Regressions & Large-Repo Fixes', () => {
             assert.equal(turn0Out.trim(), '{}', 'external-path read-only audit must not inject CWD Turn-0 context');
             const st = sessionStore.get(sid);
             assert.equal(st?.isReadOnlySubagent, true);
-            assert.equal(st?.isEditPrompt, false);
-            assert.deepEqual(st?.editTargetFiles, []);
-
-            // Stage-1 and Stage-2 explore-guard nudges MUST NEVER fire on read-only subagent
-            st.preEditInvocations = 10;
-            st.preEditToolTurns = 10;
-            st.turn0Matched = true;
-            st.turn0Delivered = true;
-            st.editTargetFiles = ['src/billing.js'];
-            const stageCheck = await handleAgyPreInvocation(
-                { conversationId: sid, workspacePaths: [cwdRepo], modelName: 'claude-opus-4-xhigh' },
-                { captureStdout: true, sessionStore },
-            );
-            assert.doesNotMatch(stageCheck, /apply your edits|exit_plan_mode|exploration turns elapsed/i);
-
-            // Direct runSharedTurn0Query also skips external-only read-only subagent prompts, while still serving in-workspace paths
-            const directExternal = runSharedTurn0Query({
-                indexedDirs: [cwdRepo],
-                rawPrompt: `Research computeInvoiceTotal in ${join(extDir, 'src', 'billing.js')}. Return a crisp report.`,
-                input: {},
-                agyState: {},
-            });
-            assert.equal(directExternal, null);
-
-            const directLocal = runSharedTurn0Query({
-                indexedDirs: [cwdRepo],
-                rawPrompt: `Research computeInvoiceTotal in ${join(cwdRepo, 'src', 'billing.js')}. Return a crisp report.`,
-                input: {},
-                agyState: {},
-            });
-            assert.ok(typeof directLocal === 'string' && directLocal.includes('billing.js'), 'in-workspace read-only audit still receives relevant Turn-0 context');
         } finally {
             rmSync(cwdRepo, { recursive: true, force: true });
             rmSync(extDir, { recursive: true, force: true });

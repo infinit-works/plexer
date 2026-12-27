@@ -8,7 +8,7 @@ import { isWithinRoot, SKIP_DIRS } from "../util/fs.js";
 import { contentHash } from "../util/id.js";
 import { parseJsonc } from "../util/jsonc.js";
 import { detectActiveAdapters } from "./adapters.js";
-import { linkMentions, SCHEMA_CODE_EXT_RE } from "./artifact-code-links.js";
+import { linkMentions } from "./artifact-code-links.js";
 import { mentionsIn } from "./code-mentions.js";
 import {
     extractAsciidocLinks,

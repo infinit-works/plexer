@@ -327,8 +327,6 @@ const SECTION_HDR_RES = [
     /^\/\/ module (?:context|return) \(([^():]+)(?::L?\d+[^)]*)?\):/,
     /^\/\/ (?:caller|delegator|constructor) in ([^:]+):L?\d+/,
 ];
-const RETRIEVAL_HIT_HDR_RE = /^\s*\d+\.\s+(?:.+?:\s+)?((?:[A-Za-z]:[\\/])?[^:\r\n]+):L\d+(?:-L?\d+)?(?:\s|,|$)/;
-
 export function extractInlinedSpansByFile(code, primaryFile = "") {
     if (!code || typeof code !== "string") return [];
     let currentFile = normalizeRelFile(primaryFile), activeRun = null;
@@ -373,49 +371,23 @@ export function recordRetrievalSpans(seenSpans, askResult, relPrefix = "") {
     return changed;
 }
 
-export function recordEmittedRetrievalTextSpans(seenSpans, renderedText, relPrefix = "", displayedFiles = null) {
-    if (!seenSpans || !renderedText || typeof renderedText !== "string") return [];
-    const touched = new Set();
-    let currentHitFile = "", fenceChar = null, fenceLen = 0, codeBuf = [];
-    const flushFence = () => {
-        if (currentHitFile && codeBuf.length > 0) {
-            for (const r of extractInlinedSpansByFile(codeBuf.join("\n"), currentHitFile)) {
-                const k = prefixSpanKey(r.file, relPrefix);
-                mergeSpan(seenSpans, k, r.start, r.end);
-                touched.add(k);
-            }
+const SOURCE_HEADING_RE = /^(?:.* — )?(.+):L\d+(?:-L?\d+)?(?:\s|$)/, SOURCE_LINE_RE = /^(\d+): /;
+
+/** Records the numbered source lines of an `explore` answer as seen. Returns the files they come from. */
+export function recordShownSource(seenSpans, text, relPrefix = "") {
+    const files = new Set();
+    let file = "";
+    for (const line of text.split("\n")) {
+        const number = Number(SOURCE_LINE_RE.exec(line)?.[1]);
+        if (number && file) {
+            mergeSpan(seenSpans, file, number, number);
+            files.add(file);
+        } else if (!number) {
+            const heading = SOURCE_HEADING_RE.exec(line);
+            if (heading) file = prefixSpanKey(normalizeRelFile(heading[1]), relPrefix);
         }
-        codeBuf = [];
-    };
-    for (const line of renderedText.split(/\r?\n/)) {
-        const hitMatch = !fenceChar ? RETRIEVAL_HIT_HDR_RE.exec(line) : null;
-        if (hitMatch?.[1]) {
-            currentHitFile = normalizeRelFile(hitMatch[1]);
-            displayedFiles?.add(prefixSpanKey(currentHitFile, relPrefix));
-            continue;
-        }
-        const fm = /^(`{3,}|~{3,})(.*)$/.exec(line);
-        if (fm) {
-            const marker = fm[1];
-            const rest = fm[2];
-            if (fenceChar) {
-                if (marker[0] === fenceChar && marker.length >= fenceLen && /^[ \t]*$/.test(rest)) {
-                    flushFence();
-                    fenceChar = null;
-                    fenceLen = 0;
-                } else {
-                    codeBuf.push(line);
-                }
-            } else if (currentHitFile && (marker[0] !== "`" || !rest.includes("`"))) {
-                fenceChar = marker[0];
-                fenceLen = marker.length;
-                codeBuf = [];
-            }
-        } else if (fenceChar) codeBuf.push(line);
-        else if (!/^\s/.test(line) && line.trim() !== "") currentHitFile = "";
     }
-    if (fenceChar) flushFence();
-    return [...touched];
+    return [...files];
 }
 
 function statSpanKey(norm, absPathOrDirs) {
@@ -498,9 +470,6 @@ export function invalidateSpanIfModified(agyState, spanKey, absPathOrDirs) {
         delete agyState.lastFileReadEnd?.[key];
         delete agyState.seenMtimes[key];
         delete agyState.seenVersions?.[key];
-        if (agyState.injectedPointers?.length) {
-            agyState.injectedPointers = agyState.injectedPointers.filter((ptr) => parsePointerSpan(ptr)?.file !== key);
-        }
         return true;
     }
     return false;

@@ -6,8 +6,6 @@ import { isAbsolute, resolve } from 'node:path';
 import { tryCloseSync, tryRealpath } from '../../util/fs.js';
 import { EDIT_TOOL_RE, READ_ONLY_TOOL_RE, SHELL_TOOL_RE } from '../tool-names.js';
 
-const BOILERPLATE_LINE_RE = /^(?:\s*[-*]?\s*(?:Output contract|Deliverables?|Coordination|Messaging|Communication|Swarm protocol|Reporting|Workflow step|Stage)\s*:|\s*(?:Do not edit outside|Never modify files outside|Call `?(?:send_message|invoke_subagent|run_workflow)`?|Use `?(?:send_message)`? to|You must call `?send_message`?|Return a concise summary|Report back to|End your turn by))/i;
-const INLINE_BOILERPLATE_RE = /\b(?:use|call)\s+`?(?:send_message|run_workflow)`?\b[^.\n]*(?:\.|$)/gi;
 const READ_ONLY_SANDBOX_RE = /(?:\(\s*read-only\b|\[\s*read-only\s*\]|\b(?:(?:stay|remain|strictly|purely|operate|run)\s+read-only|read-only\s+(?:tools?|task|brief|pass|check|inspection|analysis|sandbox|access|mode|agent|analyst|worker|role|scope|audit|review|research|subagent|verifier|on\s+(?:the\s+)?(?:repo|repository|workspace|codebase))|without `?(?:run_command|shell)`?|no (?:shell|command|terminal) tool|cannot run commands|you do not have `?(?:run_command|edit_file|write_file|replace_file_content)`?|(?:without|no)\s+(?:edit(?:ing)?|writ(?:ing|e)|modify(?:ing)?)\s+(?:tools?|access|permissions?|(?:any\s+)?(?:workspace\s+|repo\s+|repository\s+|project\s+|codebase\s+)*files|code|the\s+(?:repo|repository|workspace|codebase))|(?:you\s+are|act(?:ing)?\s+as|running\s+as|as)\s+(?:a|an)\s+research\s+subagent|(?:do not|don't|never)\s+(?:edit|modify|change|touch|write(?:\s+to)?)\s+(?:anything|(?:any\s+)?(?:workspace\s+|repo\s+|repository\s+|project\s+|codebase\s+)*files(?!\s+outside\b)))\b|(?:^|\n)\s*research\s+subagent\b)/i;
 const READ_ONLY_LEAD_RE = /(?:^|\n)\s*(?:(?:You are (?:an?\s+)?(?:research|audit|review|analysis|inspection|read-only)\b[^.\n]*[.\n]\s*)?(?:(?:task|goal|brief|objective)\s*:\s*)?(?:please\s+)?)(?:audit|research|investigate|inspect|analyze|analyse|review|survey|catalog|catalogue|inventory|map\s+out|examine)\b/i;
 const READ_ONLY_REPORT_CUE_RE = /(?:\b(?:return|provide|produce|deliver|output|write|give|send)\s+(?:a|an)\s+(?:[a-z0-9,-]+\s+){0,4}(?:report|summary|audit|analysis|brief|findings|breakdown|assessment)\b|(?:^|\n)\s*(?:report|findings)\s*:|\breport\s*:\s*(?:\n|$|\S)|\breport\s+back\s+(?:with|on)\b)/i;
@@ -147,34 +145,10 @@ export function filterDirsForExternalSubagentPrompt(rawPrompt, dirs = []) {
     return { hasExternalPaths, matchingDirs: dirs.filter((d) => matching.has(d)) };
 }
 
-export function stripSubagentBoilerplate(prompt) {
-    if (!prompt || typeof prompt !== 'string') return '';
-    const text = prompt.replace(/<\/?(?:SUBAGENT_BRIEF|SWARM_BRIEF|ASSIGNMENT|TASK_CONTEXT|WORKFLOW_STEP)>/gi, '\n').replace(INLINE_BOILERPLATE_RE, ' ');
-    const kept = [];
-    for (const rawLine of text.split('\n')) {
-        const line = rawLine.trim();
-        if (!line) continue;
-        if (BOILERPLATE_LINE_RE.test(line)) {
-            const refs = [...line.matchAll(/`([^`]+)`|([A-Za-z0-9._/-]+\.[A-Za-z0-9]{1,8}(?::[A-Za-z0-9_.-]+)?)/g)]
-                .map((m) => m[1] || m[2]).filter((tok) => tok && !/^(?:send_message|run_command|read_file|edit_file|invoke_subagent)$/i.test(tok));
-            if (refs.length) kept.push(refs.join(' '));
-            continue;
-        }
-        kept.push(rawLine);
-    }
-    return kept.join('\n').replace(/\n{3,}/g, '\n\n').trim() || prompt.trim();
-}
-
 export function isReadOnlySubagentInput(input, rawPrompt = '') {
     if (hasReadOnlyRoleFields(input)) return true;
     const tools = input?.tools ?? input?.availableTools ?? input?.available_tools;
     if (Array.isArray(tools) && hasReadOnlyToolSet(tools)) return true;
     if (isReadOnlyPromptText(rawPrompt)) return true;
     return hasReadOnlyTranscriptHead(input?.transcriptPath ?? input?.transcript_path);
-}
-
-export function stripCliNudges(text) {
-    if (!text || typeof text !== 'string') return text;
-    return text.replace(/\n\s*… \+\d+ more — run `plexer callers [^`\n]+`/g, '').replace(/ — run `plexer [^`\n]+`/g, '')
-        .replace(/\s*\([^)\n]*`plexer [^)\n]*\)/g, '').replace(/\s*Run `plexer [^`\n]+`\./g, '');
 }

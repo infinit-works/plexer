@@ -12,11 +12,10 @@ import {
 import { parseAgyTranscript } from '../agy-transcript.js';
 import { evaluateAgyPreTool } from '../engine/pre-tool.js';
 import { appendPendingAdvisory, handleAgyPostEdit, handleAgyPostTool, handleAgyStop } from '../engine/post-tool.js';
-import { lazyTurn0 } from './claude.js';
 
 export { handleAgyPostEdit, handleAgyPostTool, handleAgyStop };
-export const handleAgyPreInvocation = lazyTurn0('handleAgyPreInvocation');
-export const handleAgySessionStart = lazyTurn0('handleAgySessionStart');
+export const handleAgyPreInvocation = async (...args) => (await import('../engine/agy-prompt.js')).handleAgyPreInvocation(...args);
+export const handleAgySessionStart = async (...args) => (await import('../engine/agy-prompt.js')).handleAgySessionStart(...args);
 
 export function handleAgyPreTool(input, opts = {}) {
     if (hooksAreOff(opts.envFlags)) return emitHookPayload('{"decision":"allow"}\n', opts);

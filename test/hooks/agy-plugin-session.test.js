@@ -12,7 +12,7 @@ import { buildGraph } from "../../src/index.js";
 import { startDaemon } from "../../src/daemon/plexerd.js";
 import { agyLastRepoPath, agySessionPath, detectCompactionReset, emptyAgySession, readAgySession, writeAgyLastRepo } from "../../src/hooks/session.js";
 import { resolveAgyRepoDir } from "../../src/hooks/agy-context.js";
-import { handleAgyPreInvocation } from "../../src/hooks/engine/turn0.js";
+import { handleAgyPreInvocation } from "../../src/hooks/engine/agy-prompt.js";
 import { handleAgyPreTool } from "../../src/hooks/dispatch.js";
 import { handleAgyPostTool } from "../../src/hooks/engine/post-tool.js";
 import { installAntigravitySkill } from "../../src/hosts/antigravity.js";
@@ -283,7 +283,7 @@ describe("Antigravity-First Plugin, PreToolUse Overwrite, Session State & Daemon
         }
     });
 
-    it("tracks session seenSpans, resets on /compact, emits 1-shot mid-loop hint, omits user_markdown, and strips read-only subagent boilerplate", async () => {
+    it("tracks session seenSpans, resets on /compact, omits user_markdown, and strips read-only subagent boilerplate", async () => {
         const repo = await createFixtureRepo();
         const sidMatched = `sess-match-${process.pid}`;
         const sidMiss = `sess-miss-${process.pid}`;
@@ -355,59 +355,6 @@ describe("Antigravity-First Plugin, PreToolUse Overwrite, Session State & Daemon
             const tCompText = turnCompacted.injectSteps?.[0]?.systemMessage?.systemMessage || "";
             assert.doesNotMatch(tCompText, /\[(?:seen|already in session context):/);
             assert.match(tCompText, /^\d+:/m);
-
-            // Turn 0 miss -> read_file PostToolUse -> silent by default (exception-driven); opt-in midLoop emits <=600B hint
-            await handleAgyPreInvocation(
-                {
-                    conversationId: sidMiss,
-                    workspacePaths: [repo],
-                    initialNumSteps: 1,
-                    prompt: "zzqxyNonExistentSymbolProbe",
-                },
-                { captureStdout: true },
-            );
-            const prevMidLoopEnv = process.env.PLEXER_MID_LOOP;
-            process.env.PLEXER_MID_LOOP = "1";
-            let midHint;
-            try {
-                handleAgyPostTool(
-                    {
-                        conversationId: sidMiss,
-                        workspacePaths: [repo],
-                        toolCall: { name: "read_file", args: { Path: join(repo, "src", "small.js"), StartLine: 1, EndLine: 80 } },
-                    },
-                    { captureStdout: true },
-                );
-                midHint = JSON.parse(
-                    await handleAgyPreInvocation(
-                        {
-                            conversationId: sidMiss,
-                            workspacePaths: [repo],
-                            initialNumSteps: 3,
-                        },
-                        { captureStdout: true, enableUserMarkdown: true /* removed legacy opt-in must stay inert */ },
-                    ),
-                );
-            } finally {
-                if (prevMidLoopEnv === undefined) delete process.env.PLEXER_MID_LOOP;
-                else process.env.PLEXER_MID_LOOP = prevMidLoopEnv;
-            }
-            const hintMsg = midHint.injectSteps?.[0]?.systemMessage?.systemMessage || "";
-            assert.match(hintMsg, /^\[plexer\] graph context for src\/small\.js:/);
-            assert.ok(Buffer.byteLength(hintMsg, "utf8") <= 600);
-            assert.equal(midHint.injectSteps[0].systemMessage.metadata, undefined);
-
-            const midStepNext = JSON.parse(
-                await handleAgyPreInvocation(
-                    {
-                        conversationId: sidMiss,
-                        workspacePaths: [repo],
-                        initialNumSteps: 5,
-                    },
-                    { captureStdout: true },
-                ),
-            );
-            assert.equal(midStepNext.injectSteps, undefined);
 
             const isoSid = `iso-check-${process.pid}`;
             const isoOut = await handleAgyPreInvocation(
@@ -625,24 +572,14 @@ describe("Antigravity-First Plugin, PreToolUse Overwrite, Session State & Daemon
 
         const agyState = {
             seenSpans: spansFromHits,
-            injectedPointers: ["src/a.js:L10-L12"],
-            midLoopHintEmitted: true,
-            pendingMidLoopFile: "src/a.js",
             fileSliceCounts: { "src/a.js": 2 },
-            nudges: 3,
-            orientedDirs: ["src"],
         };
         assert.equal(detectCompactionReset(agyState, { initialNumSteps: 10 }), false);
         assert.equal(agyState.lastInitialNumSteps, 10);
         assert.equal(detectCompactionReset(agyState, { initialNumSteps: 12 }), false);
         assert.equal(detectCompactionReset(agyState, { initialNumSteps: 3 }), true);
         assert.deepEqual(agyState.seenSpans, {});
-        assert.deepEqual(agyState.injectedPointers, []);
-        assert.equal(agyState.midLoopHintEmitted, false);
-        assert.equal(agyState.pendingMidLoopFile, null);
         assert.deepEqual(agyState.fileSliceCounts, {});
-        assert.equal(agyState.nudges, 0);
-        assert.deepEqual(agyState.orientedDirs, []);
     });
 
     it("computeBoundedLinesEndLine accounts for Antigravity line-number prefix bytes", () => {

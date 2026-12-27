@@ -18,9 +18,7 @@ import {
     dispatchHostEvent,
     emptyAgySession,
     evaluateAgyPreTool,
-    formatLeanTurn0,
     handleAgyPostTool,
-    handleAgyPreInvocation,
     handleHostPostTool,
     isPureCommentOrWhitespaceEdit,
     rewriteChainedPlexerCommand,
@@ -59,80 +57,16 @@ describe('Wave 3: Consolidated Hooks, Lean Turn-0, Zero-Friction PreToolUse, Fai
         assert.equal(bypass.stdout.trim(), '{}');
 
         // Canonical src/hooks modules resolve directly to consolidated exports
-        const [dispMod, preMod, sesMod, fmtMod, editMod] = await Promise.all([
+        const [dispMod, preMod, sesMod, editMod] = await Promise.all([
             import('../../src/hooks/dispatch.js'),
             import('../../src/hooks/engine/pre-tool.js'),
             import('../../src/hooks/session.js'),
-            import('../../src/hooks/format.js'),
             import('../../src/hooks/engine/post-tool.js'),
         ]);
         assert.equal(dispMod.dispatchHostEvent, dispatchHostEvent);
         assert.equal(preMod.evaluateAgyPreTool, evaluateAgyPreTool);
         assert.equal(sesMod.emptyAgySession, emptyAgySession);
-        assert.equal(typeof fmtMod.formatLeanTurn0, 'function');
         assert.equal(typeof editMod.recordFileEdit, 'function');
-    });
-
-    it('Task 2: Lean Turn-0 stays <800B by default and inlines ONLY explicitly named complete bodies <=60 lines marked (complete)', async () => {
-        const shortCode = Array.from({ length: 12 }, (_, i) => `${i + 1}: const line${i + 1} = ${i + 1};`).join('\n');
-        const longCode = Array.from({ length: 75 }, (_, i) => `${i + 1}: const big${i + 1} = ${i + 1};`).join('\n');
-        const truncCode = `${shortCode}\n… (+40 more lines)`;
-
-        // 2a. General non-named prompt -> compact pointers only, strictly <800B, zero fenced code dumps
-        const generalAsk = {
-            query: 'how does invoice billing calculate tax',
-            confidenceTier: 'high',
-            coverage: 0.75,
-            coverageStrong: 0.45,
-            hits: [
-                { title: 'computeTax · function', pointer: 'src/billing/tax.js:L1-L12', snippet: 'export function computeTax(amount, region)', code: shortCode, completeSpan: true },
-                { title: 'applyDiscount · function', pointer: 'src/billing/discount.js:L1-L75', snippet: 'export function applyDiscount(cart, coupon)', code: longCode, completeSpan: true },
-                { title: 'formatInvoice · function', pointer: 'src/billing/format.js:L10-L90', snippet: 'export function formatInvoice(inv)', code: truncCode, completeSpan: false },
-            ],
-        };
-        const leanGeneral = formatLeanTurn0(generalAsk, { prompt: 'how does invoice billing calculate tax' });
-        assert.ok(leanGeneral, 'expected lean pointer output');
-        assert.ok(Buffer.byteLength(leanGeneral, 'utf8') < 800, `expected <800B, got ${Buffer.byteLength(leanGeneral, 'utf8')}B`);
-        assert.equal(leanGeneral.includes('```'), false, 'must not inline speculative code for non-named symbols');
-        assert.match(leanGeneral, /src\/billing\/tax\.js:L1-L12/);
-
-        // 2b. Explicitly named symbol whose complete body is <=60L -> inlined verbatim and tagged (complete)
-        const namedShort = formatLeanTurn0(generalAsk, { prompt: 'Update `computeTax` to handle zero-rate regions' });
-        assert.ok(namedShort.includes('(complete)'), 'explicit <=60L complete hit must be marked (complete)');
-        assert.ok(namedShort.includes('```'), 'explicit <=60L complete hit must be inlined');
-        assert.ok(namedShort.includes('const line12 = 12;'));
-        assert.equal(namedShort.includes('const big1 = 1;'), false, 'non-named >60L sibling must remain a pointer');
-
-        // 2c. Explicitly named symbol whose body is >60L OR truncated -> pointer only, NO partial dump
-        const namedLong = formatLeanTurn0(generalAsk, { prompt: 'Refactor `applyDiscount` and `formatInvoice`' });
-        assert.equal(namedLong.includes('```'), false, 'must NOT inline >60L or truncated hits');
-        assert.ok(Buffer.byteLength(namedLong, 'utf8') < 800);
-
-        // 2d. End-to-end Turn-0 incremental refresh picks up a 1-file edit cleanly
-        const tmp = mkdtempSync(join(tmpdir(), 'plexer-w3-turn0-'));
-        try {
-            mkdirSync(join(tmp, 'src'), { recursive: true });
-            writeFileSync(join(tmp, 'package.json'), JSON.stringify({ name: 't0-app', type: 'module' }));
-            writeFileSync(join(tmp, 'src', 'calc.js'), 'export function calcMargin(a, b) {\n  return a - b;\n}\n');
-            await buildGraph(tmp, { graphOnly: true });
-
-            // Edit file before Turn-0 invocation
-            writeFileSync(join(tmp, 'src', 'calc.js'), 'export function calcMargin(a, b) {\n  return (a - b) * 1.1;\n}\nexport function calcNetMargin(x) {\n  return x * 0.9;\n}\n');
-            const store = new Map();
-            const raw = await handleAgyPreInvocation({
-                conversationId: 'w3-t0-1',
-                cwd: tmp,
-                workspacePaths: [tmp],
-                prompt: 'Inspect `calcNetMargin` in `src/calc.js`',
-            }, { captureStdout: true, sessionStore: store });
-            const parsed = JSON.parse(raw);
-            const msg = parsed?.injectSteps?.[0]?.systemMessage?.systemMessage ?? '';
-            assert.match(msg, /calcNetMargin/, 'Turn-0 must refresh and find newly added symbol after 1-file edit');
-            assert.match(msg, /\(complete\)/, 'newly added <=60L named symbol must be tagged (complete)');
-            assert.match(msg, /return x \* 0\.9;/);
-        } finally {
-            rmSync(tmp, { recursive: true, force: true });
-        }
     });
 
     it('Task 3: Zero-friction PreToolUse NEVER strips --full/--raw, preserves lossless grep rewrites, and skips brain/*.md artifacts', () => {

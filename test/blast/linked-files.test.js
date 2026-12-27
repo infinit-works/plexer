@@ -5,7 +5,7 @@ import { blastRadius } from '../../src/blast/blast.js';
 import { textReport } from '../../src/blast/render.js';
 import { contextDirFor } from '../../src/context/node-file.js';
 import { loadGraphCached } from '../../src/context/graph-store.js';
-import { handleAgyPreInvocation } from '../../src/hooks/engine/turn0.js';
+import { handleAgyPreInvocation } from '../../src/hooks/engine/agy-prompt.js';
 import { callTool } from '../../src/mcp/tools.js';
 import { readFixture } from '../helpers/fixture.js';
 import { makeRepo } from '../helpers/hook-repo.js';
@@ -227,7 +227,6 @@ describe('a prompt that needs no code gets no context', () => {
         'src/retry_stub.js': 'const LIMIT = 3;\nexport function noopRetry(n) { return Math.min(n, LIMIT); }\n',
     };
     for (const [name, prompt] of [
-        ['an audit of files named in full', 'Perform a read-only audit of `src/tax_calc.js` and `src/currency_fmt.js` and summarize their rounding behavior in two concise bullets. Do not edit any files.'],
         ['a question about a concept', 'Without reading or modifying repository files, explain concisely why idempotency keys are required for payment retries across unreliable networks.'],
     ]) {
         test(name, async (t) => assert.equal((await firstPrompt((await makeRepo(t, files)).root, prompt)).trim(), '{}'));

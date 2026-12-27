@@ -9,9 +9,8 @@ import { buildGraph } from '../../src/graph/build.js';
 import { agySessionPath, readAgySession, writeAgySession } from '../../src/hooks/session.js';
 import { handleAgyPreTool } from '../../src/hooks/dispatch.js';
 import { handleAgyPostTool } from '../../src/hooks/engine/post-tool.js';
-import { handleAgyPreInvocation, handleAgySessionStart } from '../../src/hooks/engine/turn0.js';
+import { handleAgyPreInvocation, handleAgySessionStart } from '../../src/hooks/engine/agy-prompt.js';
 import { resolveBudgetTier } from '../../src/hooks/prompt/budget.js';
-import { cleanPromptBoilerplate, isBroadMultiFileAuditPrompt } from '../../src/hooks/prompt/intent.js';
 import { callTool } from '../../src/mcp/tools.js';
 
 const AGY_PRETOOL_ALLOWED_KEYS = new Set(['decision', 'reason', 'permissionOverrides', 'overwrite']);
@@ -27,12 +26,6 @@ describe('Antigravity first-class cost & protojson contracts', () => {
         assert.equal(resolveBudgetTier({ modelName: 'frontier-b-low' }), 'compact');
         assert.equal(resolveBudgetTier({ modelName: 'gemini-3.8-flash' }), 'compact');
         assert.equal(resolveBudgetTier({ modelName: 'gemini-3.5-flash-lite' }), 'compact');
-    });
-
-    it('contains zero benchmark-fitted prompt translations in cleanPromptBoilerplate and detects broad multi-file audits', () => {
-        assert.equal(cleanPromptBoilerplate('Inspect 0-byte wire validation and low-level cache checks'), 'Inspect 0-byte wire validation and low-level cache checks');
-        assert.equal(isBroadMultiFileAuditPrompt('Read-only audit of assigned paths: src/a.js, src/b.js, src/c.js, src/d.js'), true);
-        assert.equal(isBroadMultiFileAuditPrompt('Fix token validation bug in src/auth.js'), false);
     });
 
     it('reports missing sandbox CLI once, even if stderr was suppressed', async () => {
@@ -85,7 +78,6 @@ describe('Antigravity first-class cost & protojson contracts', () => {
             st.turn0SeenKeys = ['src/invoice.js:L1-L68'];
             st.editTargetFiles = ['src/invoice.js'];
             st.seenSpans = { 'src/invoice.js': [[1, 68]] };
-            st.lastObservedModel = 'frontier-a-high';
             writeAgySession(sid, st);
 
             const grepRes = JSON.parse(handleAgyPreTool({
@@ -139,7 +131,7 @@ describe('Antigravity first-class cost & protojson contracts', () => {
             assert.deepEqual(startOut, {});
             assert.equal(scheduledWarm, repo);
 
-            // 2. App Turn-0 omits metadata by default and marks (complete · 52L function within the neutral 56-line edit cap)
+            // 2. App Turn-0 omits metadata by default
             const tPath = join(appData, 'antigravity', 'brain', sid, '.system_generated', 'logs', 'transcript.jsonl');
             mkdirSync(join(tPath, '..'), { recursive: true });
             writeFileSync(tPath, JSON.stringify({ step_index: 0, type: 'USER_INPUT', content: 'Fix `reconcileLedgerBalance` in src/ledger.js' }) + '\n');
@@ -151,7 +143,7 @@ describe('Antigravity first-class cost & protojson contracts', () => {
                 prompt: 'Fix `reconcileLedgerBalance` in src/ledger.js',
             }, { captureStdout: true }));
             assert.equal(t0Res.injectSteps?.[0]?.systemMessage?.metadata, undefined);
-            assert.match(t0Res.injectSteps?.[0]?.systemMessage?.systemMessage || '', /\(complete\)/);
+            assert.match(t0Res.injectSteps?.[0]?.systemMessage?.systemMessage || '', /src\/ledger\.js:L1-L52 {2}reconcileLedgerBalance/);
             assert.equal(readAgySession(sid).turn0Delivered, 'pending');
 
             // 3. Simulate host dropping Turn-0 (PLANNER_RESPONSE appears without SYSTEM_SDK [plexer]) -> PreToolUse MUST NOT falsely deny read_file!

@@ -12,12 +12,10 @@ import { splitWorkspace } from '../../src/workspace/workspace.js';
 import { loadGraphCached } from '../../src/context/graph-store.js';
 import { contextDirFor } from '../../src/util/paths.js';
 import { collectCoupledArtifacts, formatCoupledFooter } from '../../src/hooks/engine/drift-links.js';
-import { computeCoEditPointers, searchPromptContext } from '../../src/hooks/prompt/search.js';
-import { TERSE_DIRECTIVE } from '../../src/hooks/prompt/terse.js';
-import { formatRetrieval } from '../../src/hooks/format.js';
 import { mergePlexerHooks } from '../../src/claude/settings-merge.js';
 import { installCodexHooks } from '../../src/hosts/codex-hooks.js';
-import { handleAgyPreInvocation, refreshWorkspaceDirs } from '../../src/hooks/engine/turn0.js';
+import { handleAgyPreInvocation } from '../../src/hooks/engine/agy-prompt.js';
+import { refreshWorkspaceDirs } from '../../src/hooks/prompt/refresh.js';
 import { buildPostEditGuardAdvisory, handleAgyPostTool, handleHostPostTool } from '../../src/hooks/engine/post-tool.js';
 import { rewriteShellExplorationCommand } from '../../src/hooks/agy/shell-rewrite.js';
 import { shouldAutoCompressCommand } from '../../src/exec/compress.js';
@@ -27,7 +25,6 @@ import { callTool } from '../../src/mcp/tools.js';
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..');
 const HOOK_RUNNER = join(REPO_ROOT, 'bin', 'plexer-hook-run.sh');
-const HOOK_CLIENT = join(REPO_ROOT, 'bin', 'plexer-hook-client.cjs');
 
 function makeTempDir(prefix) {
     return mkdtempSync(join(tmpdir(), prefix));
@@ -126,32 +123,6 @@ describe('Phase 3: Turn-0 coupled footer & tiered artifact priority', () => {
             contextText: 'refactor internal helper',
         });
         assert.deepEqual(withDocAuto.map((x) => x.path), ['package.json', 'docs/billing.md']);
-
-        // 5. computeCoEditPointers includes 1-hop reexports (barrel) and schema_link within cap
-        const coEdits = computeCoEditPointers(null, graph, [
-            { pointer: 'src/billing.js:L1-L10', title: 'computeInvoiceTotal · function' },
-        ]);
-        assert.ok(coEdits.some((p) => p.includes('src/index.js') && p.includes('barrel')), `Expected barrel in coEdits: ${coEdits}`);
-        assert.ok(coEdits.some((p) => p.includes('db/invoices.sql') && p.includes('schema')), `Expected schema in coEdits: ${coEdits}`);
-        assert.ok(coEdits.length <= 4);
-
-        // 6. formatRetrieval emits coupled: footer (<= 220 B) on active retrieval
-        const rendered = formatRetrieval({
-            query: 'computeInvoiceTotal',
-            confidenceTier: 'high',
-            coverage: 0.9,
-            coverageStrong: 0.8,
-            isEditPrompt: false,
-            hits: [{
-                title: 'computeInvoiceTotal · function',
-                pointer: 'src/billing.js:L1-L10',
-                code: '1: export function computeInvoiceTotal(x) { return x; }',
-            }],
-            coupledArtifacts: all,
-        }, 4, { geminiProfile: true });
-        const coupledLine = rendered.split('\n').find((l) => /^coupled(?:\s*\([^)]+\))?:\s/.test(l));
-        assert.ok(coupledLine, `Expected coupled: footer in Turn-0 output:\n${rendered}`);
-        assert.ok(Buffer.byteLength(coupledLine, 'utf8') <= 220);
     });
 
     it('emits coupled: on active Turn-0 and keeps NC prompts strictly 0 B', async () => {
@@ -165,8 +136,7 @@ describe('Phase 3: Turn-0 coupled footer & tiered artifact priority', () => {
             writeFileSync(join(repo, 'README.md'), '# Demo\nSee src/billing.js\n');
             await buildGraph(repo);
 
-            // Active Turn-0 query -> emits coupled: footer + concise TERSE_DIRECTIVE (<= 200 B)
-            assert.ok(Buffer.byteLength(TERSE_DIRECTIVE, 'utf8') <= 200);
+            // Active Turn-0 query -> emits coupled: footer
             const activeStore = new Map();
             const activeOut = JSON.parse(await handleAgyPreInvocation({
                 conversationId: 'active-coupled',
@@ -223,7 +193,7 @@ describe('Phase 3: PostToolUse decoupled cross-artifact drift nudge', () => {
                 injectedPointers: ['src/billing.js:L1-L20'],
                 editTargetFiles: ['src/billing.js'],
                 seenSpans: { 'src/billing.js': [[1, 20]] },
-                orientedDirs: [resolve(repo)],
+                workspaceIndexedDirs: [resolve(repo)],
             });
             handleAgyPostTool({
                 conversationId: 'agy-drift',
@@ -277,7 +247,7 @@ describe('Phase 3: PostToolUse decoupled cross-artifact drift nudge', () => {
             claudeStore.set('claude-drift', {
                 injectedPointers: ['src/billing.js:L1-L20'],
                 editTargetFiles: ['src/billing.js'],
-                orientedDirs: [resolve(repo)],
+                workspaceIndexedDirs: [resolve(repo)],
                 seenSpans: {},
             });
             const claudeRaw = handleHostPostTool('claude', {
@@ -431,40 +401,6 @@ describe('H9, L3 & Phase 3: MCP tools & workspace federation', () => {
 });
 
 describe('Phase 4 & H2/H4/H8: Numbered prompt inlining, hook-runner, H2 sync refresh, H8 parity, shell globs', () => {
-    it('lists every function a numbered prompt names and inlines at least three on Turn-0', async () => {
-        const repo = makeTempDir('plexer-multiquery-v34-');
-        try {
-            mkdirSync(join(repo, 'src'), { recursive: true });
-            writeFileSync(join(repo, 'src', 'alpha.js'), 'export function parseAlphaHeader(raw) {\n  return raw.trim().toLowerCase();\n}\n');
-            writeFileSync(join(repo, 'src', 'beta.js'), 'export function validateBetaChecksum(buf) {\n  return buf.length > 0;\n}\n');
-            writeFileSync(join(repo, 'src', 'gamma.js'), 'export function serializeGammaPayload(obj) {\n  return JSON.stringify(obj);\n}\n');
-            writeFileSync(join(repo, 'src', 'delta.js'), 'export function dispatchDeltaEvent(ev) {\n  return Boolean(ev?.type);\n}\n');
-            await buildGraph(repo);
-
-            const prompt = [
-                'Explain how all 4 pipeline stages work:',
-                '1. `parseAlphaHeader` in `src/alpha.js` normalizes incoming headers',
-                '2. `validateBetaChecksum` in `src/beta.js` checks payload integrity',
-                '3. `serializeGammaPayload` in `src/gamma.js` encodes JSON payloads',
-                '4. `dispatchDeltaEvent` in `src/delta.js` routes events',
-            ].join('\n');
-
-            const res = searchPromptContext(repo, prompt, { geminiProfile: true });
-            assert.ok(res && Array.isArray(res.hits), 'Expected a search result');
-            for (const name of ['parseAlphaHeader', 'validateBetaChecksum', 'serializeGammaPayload', 'dispatchDeltaEvent']) {
-                assert.ok(res.hits.some((h) => h.title.startsWith(`${name} · `)), `Expected ${name} in ${JSON.stringify(res.hits.map((h) => h.title))}`);
-            }
-            const inlinedHits = res.hits.filter((h) => Boolean(h.code));
-            assert.ok(inlinedHits.length >= 3, `Expected >=3 named functions inlined, got ${inlinedHits.length}: ${JSON.stringify(res.hits.map((h) => ({ p: h.pointer, hasCode: Boolean(h.code) })))}`);
-
-            const rendered = formatRetrieval(res, 4, { geminiProfile: true });
-            const fenceCount = (rendered.match(/^```$/gm) ?? []).length / 2;
-            assert.ok(fenceCount >= 3, `Expected >=3 code fences in Turn-0 output, got ${fenceCount}:\n${rendered}`);
-        } finally {
-            rmSync(repo, { recursive: true, force: true });
-        }
-    });
-
     it('honors PLEXER_DISABLED=1, delegates > shell redirects & read_file PostToolUse, and falls back from broken agent-node in bin/plexer-hook-run.sh', { skip: process.platform === 'win32' && 'POSIX only' }, () => {
 
 
@@ -585,7 +521,7 @@ describe('Phase 4 & H2/H4/H8: Numbered prompt inlining, hook-runner, H2 sync ref
             store.set('mid-compact', {
                 lastProcessedPrompt: 'fix targetFn',
                 lastUserPrompt: 'fix targetFn',
-                orientedDirs: [resolve(repo)],
+                workspaceIndexedDirs: [resolve(repo)],
                 postCompactAnchorFiles: [],
                 postCompactWorkingSetReady: true,
                 workingSet: { editedFiles: ['src/target.js'], symbols: ['targetFn'], lastCheck: { cmd: 'npm test', exitCode: 0 } },

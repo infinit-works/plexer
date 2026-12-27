@@ -85,12 +85,11 @@ export function extractMetadataContext(raw, sessionState) {
     const fromModel = ms[1].trim(), targetModel = ms[2].trim();
     if (/orchestrator/i.test(targetModel)) {
         sessionState.isOrchestratorModel = true;
-        sessionState.orchestratorExplicitlyDisabled = false;
         if (!sessionState.orchestratorPhase) sessionState.orchestratorPhase = 'plan';
     } else if (!/^none$/i.test(fromModel)) {
         const known = modelDisplayMatchesId(targetModel, sessionState.plannerModel) || modelDisplayMatchesId(targetModel, sessionState.executorModel);
         if (/orchestrator/i.test(fromModel) || (sessionState.isOrchestratorModel && !known)) {
-            Object.assign(sessionState, { isOrchestratorModel: false, orchestratorExplicitlyDisabled: true, orchestratorPhase: null, plannerModel: null, executorModel: null });
+            Object.assign(sessionState, { isOrchestratorModel: false, orchestratorPhase: null, plannerModel: null, executorModel: null });
         }
     }
 }
@@ -169,7 +168,6 @@ export function capturePreCompactionTargets(sessionState) {
     const raw = [
         ...(Array.isArray(sessionState.postCompactAnchorFiles) ? sessionState.postCompactAnchorFiles : []),
         ...(Array.isArray(sessionState.planTargetFiles) ? sessionState.planTargetFiles : []),
-        ...(Array.isArray(sessionState.editTargetFiles) ? sessionState.editTargetFiles : []),
         sessionState.lastEditedFile, sessionState.lastReadRelFile,
     ];
     const out = [], seen = new Set();
@@ -210,12 +208,10 @@ function applyTranscriptEntry(parsed, stepFallback, sessionState) {
         const hasEnter = calls.some((c) => c?.name === 'enter_plan_mode' || c?.name === 'EnterPlanMode');
         if (hasExit || hasEnter) {
             sessionState.isOrchestratorModel = true;
-            sessionState.orchestratorExplicitlyDisabled = false;
             sessionState.orchestratorPhase = hasExit ? 'execute' : 'plan';
             if (stepModel) sessionState[hasExit ? 'plannerModel' : 'executorModel'] = stepModel;
         }
         if (stepModel) {
-            sessionState.lastObservedModel = stepModel;
             if (sessionState.isOrchestratorModel && sessionState.orchestratorPhase === 'execute' && sessionState.plannerModel && !hasExit) {
                 if (stepModel !== sessionState.plannerModel && !hasEnter) sessionState.executorModel = stepModel;
                 else if (sessionState.executorModel && stepModel === sessionState.plannerModel && stepModel !== sessionState.executorModel) sessionState.orchestratorPhase = 'plan';
@@ -231,7 +227,7 @@ function applyTranscriptEntry(parsed, stepFallback, sessionState) {
     }
     if (stepType === 'SYSTEM_MESSAGE' || stepSrc === 'SYSTEM') {
         if (/\[plan review(?:\s+due)?\]/i.test(extractRawTextContent(parsed))) {
-            Object.assign(sessionState, { isOrchestratorModel: true, orchestratorExplicitlyDisabled: false, orchestratorPhase: 'plan' });
+            Object.assign(sessionState, { isOrchestratorModel: true, orchestratorPhase: 'plan' });
             return;
         }
     }
@@ -289,7 +285,6 @@ export function parseAgyTranscript(transcriptPath, sessionState) {
             Object.defineProperty(sessionState, '_dirtyTranscriptOffset', { value: true, configurable: true, enumerable: false, writable: true });
         }
         sessionState.transcriptOffset = nextOffset;
-        sessionState.transcriptSize = size;
 
         const parsedEntries = [], neededKeys = new Set();
         const hydrationState = { hasDirectUserInput: Boolean(sessionState.hasDirectUserInput), lastUserPrompt: sessionState.lastUserPrompt, lastProcessedPrompt: sessionState.lastProcessedPrompt, subagentSenderId: sessionState.subagentSenderId };

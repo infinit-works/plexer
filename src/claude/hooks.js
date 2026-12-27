@@ -1,8 +1,7 @@
+/** What the installed Claude Code hook script runs. */
 import { pathToFileURL } from 'node:url';
-import { main } from '../hooks/claude-hooks.js';
+import { dispatchHostEvent } from '../hooks/index.js';
 
-export * from '../hooks/claude-hooks.js';
+export const main = (event) => dispatchHostEvent(event);
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-    await main(process.argv[2]);
-}
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) await main(process.argv[2]);

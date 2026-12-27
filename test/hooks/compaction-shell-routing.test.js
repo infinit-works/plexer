@@ -16,8 +16,6 @@ import { detectShellSourceEdit, rewriteShellExplorationCommand } from "../../src
 import { parseAgyTranscript } from "../../src/hooks/agy-transcript.js";
 import { dispatchHostEvent, handleHostPreTool } from "../../src/hooks/dispatch.js";
 import { formatGrepResult } from "../../src/search/grep-cli.js";
-import { queryPromptContext } from "../../src/claude/hooks.js";
-import { relevantRetrieval } from "../../src/hooks/format.js";
 
 const PKG_ROOT = resolve(import.meta.dirname, "..", "..");
 
@@ -323,30 +321,6 @@ describe("Round 6 compaction, shell routing, dedup, exploration gate, & grep com
 
         const explicit = formatGrepResult(result, { explicitContext: true });
         assert.match(explicit, /\/\/ surrounding before 0/, "explicit -C preserves surrounding context");
-    });
-
-    it("caps non-Gemini multi-subsystem Q&A and edit Turn-0 injections compactly", async () => {
-        const repo = makeRepo("plexer-r6-t0-");
-        try {
-            for (const d of ["api", "db", "auth", "worker"]) {
-                mkdirSync(join(repo, "src", d), { recursive: true });
-                writeFileSync(
-                    join(repo, "src", d, `${d}.ts`),
-                    `${Array.from({ length: 60 }, (_, i) => `export function ${d}FlowStep_${i}(x: number) { return x + ${i}; }`).join("\n")}\n`,
-                    "utf8",
-                );
-            }
-            await buildGraph(repo, { force: true });
-            const ctx = queryPromptContext(
-                repo,
-                "How do `apiFlowStep_0`, `dbFlowStep_0`, `authFlowStep_0`, and `workerFlowStep_0` interact?",
-                { geminiProfile: false },
-            );
-            const txt = relevantRetrieval(ctx, {}, 4, { geminiProfile: false }) || "";
-            assert.ok(Buffer.byteLength(txt, "utf8") <= 5200, `expected <=5200B non-Gemini multi-subsystem Q&A injection, got ${Buffer.byteLength(txt, "utf8")}B`);
-        } finally {
-            rmSync(repo, { recursive: true, force: true });
-        }
     });
 
     it("guards backward smallFileWiden, >=5000ms WaitMsBeforeAsync, scratch-only inline writes, and stale transcript checkpoints", async () => {

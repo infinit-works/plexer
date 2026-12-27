@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import { buildGraph } from '../../src/graph/build.js';
 import { dispatchHostEvent } from '../../src/hooks/dispatch.js';
 import { codexHookEntries } from '../../src/hosts/codex-hooks.js';
-import { resolveBudgetTier, resolveHookBudgets } from '../../src/hooks/prompt/budget.js';
+import { resolveBudgetTier } from '../../src/hooks/prompt/budget.js';
 
 test('codexHookEntries matches exec_command, shell_command, local_shell, Bash, and shell', () => {
     const entries = codexHookEntries('/tmp/shim.cjs');
@@ -26,10 +26,6 @@ test('Codex budget tiers resolve from neutral capability tiers', () => {
     assert.equal(resolveBudgetTier({ model: 'gpt-6.3-codex-tier', effort: 'high' }), 'high');
     assert.equal(resolveBudgetTier({ turn_id: 't1', session_id: 's1' }), 'default');
     assert.equal(resolveBudgetTier({ model: 'frontier-a-mini' }), 'compact');
-    assert.equal(resolveHookBudgets({ input: { model: 'gpt-6.3-codex-tier' }, narrowPrompt: false }).editTotalBytes, 5000);
-    assert.equal(resolveHookBudgets({ input: { model: 'gpt-6.3-codex-tier' }, narrowPrompt: true }).editTotalBytes, 3600);
-    assert.equal(resolveHookBudgets({ budgetTier: 'high' }).editTotalBytes, 7200);
-    assert.equal(resolveHookBudgets({ budgetTier: 'compact' }).editTotalBytes, 3800);
 });
 
 test('Codex PreToolUse handles exec_command with cmd key and avoids unsupported additionalContext', async (t) => {

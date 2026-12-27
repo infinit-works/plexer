@@ -46,7 +46,7 @@ plexer init            # Index this repository and wire detected coding agents
 
 After setup, Plexer works in the background with your coding agent:
 
-- Injects compact symbol pointers before a prompt runs, and stays silent on unrelated or doc-only requests. On Claude Code it also skips short replies, git requests, and app messages, and includes source only when the prompt names a file or symbol.
+- Runs `plexer explore` on each prompt and adds the best places, with source when the prompt names a symbol. Unrelated requests, app messages and code the agent has already read add nothing
 - Compresses long passing test and build logs while keeping full failure traces intact. On Claude Code, hooks only add context and never change or approve a command, so logs stay as they are. `plexer init` pre-approves only read-only commands such as `explore`, `read`, and `grep`.
 - Runs fast syntax and code-hygiene checks on edited lines right after each change.
 - Surfaces affected callers, tests, docs, and workflows after edits so coupled files stay in sync. On Claude Code it mentions a doc or manifest only when the edit changed something it repeats, such as a symbol, signature, or command-line flag.

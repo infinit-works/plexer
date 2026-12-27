@@ -15,7 +15,7 @@ import {
 import { VIEWER_ESM_ORDER } from '../../src/viz/viewer-assets.js';
 import { loadGraphCached } from '../../src/context/graph-store.js';
 import { readAgySession, readAgyLastRepo } from '../../src/hooks/session.js';
-import { resolveAgyWorkspaceDirs } from '../../src/hooks/agy/multi-workspace.js';
+import { resolveAgyWorkspaceDirs } from '../../src/hooks/agy/workspace-paths.js';
 import { buildAgyContextGraph, computeSidecarRev } from '../../src/hooks/agy/context-graph.js';
 
 const PACKAGE_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..');
@@ -61,8 +61,8 @@ export function parseEnvWorkspacePaths(env = {}) {
 function collectActiveWorkspaceRoots({ sessionId, env = {} } = {}) {
     const candidates = [...parseEnvWorkspacePaths(env)];
     const sess = sessionId ? readAgySession(sessionId) : null;
-    if (Array.isArray(sess?.orientedDirs))
-        candidates.push(...sess.orientedDirs);
+    if (Array.isArray(sess?.workspaceIndexedDirs))
+        candidates.push(...sess.workspaceIndexedDirs);
     if (sess?.lastTouchedPath)
         candidates.push(sess.lastTouchedPath);
     const cleaned = candidates.map((c) => fileUriToPath(c)).filter(Boolean);

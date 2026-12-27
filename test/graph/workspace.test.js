@@ -480,35 +480,6 @@ describe("plexerd live end-to-end watcher + RAM cache integration", () => {
         });
     });
 
-    it("defers daemon watchers for local prompts until code context is needed", async (t) => {
-        await withTempDirAsync("plexer-lazy-hook-", async (repo) => {
-            writeFileSync(join(repo, "billing.json"), '{"count":1}');
-            writeFileSync(join(repo, "billing.js"), "export function invoiceTotal(x) { return x * 2; }\n");
-            await buildGraph(repo, { force: true });
-            const socketPath = process.platform === "win32"
-                ? `\\\\.\\pipe\\plexer-local-${process.pid}-${Date.now()}`
-                : makeShortSocketDir(t, { prefix: "pxlh-", sockName: "h.sock" }).sockPath;
-            const daemon = await startDaemon({ socketPath, idleTimeoutMs: 15000 });
-            try {
-                const ask = (event, prompt) => sendDaemonRpc(socketPath, {
-                    type: "hook", event, input: { cwd: repo, workspacePaths: [repo], prompt,
-                        session_id: repo + event, conversationId: repo + event },
-                }, { timeoutMs: 8000 });
-                for (const event of ["prompt", "agy-pre-invocation"]) {
-                    const result = await ask(event, "Change count to 2 in billing.json.");
-                    assert.equal(result.ok, true);
-                    assert.deepEqual(JSON.parse(result.stdout || "{}"), {});
-                    assert.equal(daemon.getWatcherStats().activeRepos, 0);
-                }
-                const code = await ask("prompt", "Explain invoiceTotal in billing.js.");
-                assert.match(code.stdout, /invoiceTotal/);
-                assert.equal(daemon.getWatcherStats().activeRepos, 1);
-            } finally {
-                await daemon.close();
-            }
-        });
-    });
-
     it("hits O(1) watcher-clean check & zero-stat read cache, evicts on disk edit, auto-rebuilds, and closes cleanly", async (t) => {
         await withTempDirAsync("plexer-daemon-watch-e2e-", async (base) => {
             const repo = join(base, "app");

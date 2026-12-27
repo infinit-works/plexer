@@ -18,7 +18,7 @@ import {
 } from "../../src/hooks/agy/shell-rewrite.js";
 import { evaluateAgyPreTool } from "../../src/hooks/engine/pre-tool.js";
 import { agySessionPath, emptyAgySession, readAgySession } from "../../src/hooks/session.js";
-import { handleAgyPreInvocation } from "../../src/hooks/engine/turn0.js";
+import { handleAgyPreInvocation } from "../../src/hooks/engine/agy-prompt.js";
 import { handleAgyPostTool } from "../../src/hooks/engine/post-tool.js";
 import { decodeBatchPayload } from "../../src/cli/batch.js";
 import { antigravityPluginRules } from "../../src/hosts/instructions.js";
@@ -192,18 +192,10 @@ describe("Activation, BRE->ERE, Lossless Shell Rewrite & Guardrails", () => {
         }
     });
 
-    it("emits exploratory repo map while keeping NC 0B, suppresses /compact notices, and tracks grade activation metrics", async () => {
+    it("keeps NC 0B, suppresses /compact notices, and tracks grade activation metrics", async () => {
         const repo = makeTempRepo();
         try {
             await buildGraph(repo, { force: true });
-
-            // Exploratory /plan miss -> compact <= 350B repo map
-            const expStore = new Map();
-            const expRaw = await handleAgyPreInvocation(
-                { conversationId: "exp-1", cwd: repo, workspacePaths: [repo], prompt: "/plan Redesign overall logging and error architecture across this codebase." },
-                { captureStdout: true, sessionStore: expStore },
-            );
-            assert.match(expRaw, /\[plexer\] repo map/);
 
             // Negative control README typo -> strictly 0 B
             const ncStore = new Map();
@@ -213,7 +205,6 @@ describe("Activation, BRE->ERE, Lossless Shell Rewrite & Guardrails", () => {
             );
             assert.equal(ncRaw.includes("[plexer]"), false);
 
-            // Non-repo prose prompts never trigger exploratory repo map
             const proseRaw = await handleAgyPreInvocation(
                 { conversationId: "prose-1", cwd: repo, workspacePaths: [repo], prompt: "Draft a blog post about optimizing our weekly engineering workflow." },
                 { captureStdout: true, sessionStore: new Map() },

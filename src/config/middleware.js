@@ -5,9 +5,7 @@ import { cacheDir, writeJsonAtomic } from '../util/state.js';
 
 export const DEFAULT_MIDDLEWARE_CONFIG = Object.freeze({
     execCompress: true, execMaxBytes: 6000, execCache: true, execCacheTtlMs: 60_000,
-    syntaxGuard: true, dossier: true, turn2Starvation: true, antiDoublePayTurn0: true,
-    terse: true, qualityProfile: 'auto', exploreEditStage1At: 4,
-    midLoop: false, exploreGuard: false,
+    syntaxGuard: true, terse: false, qualityProfile: 'auto',
     extraPostShellWatch: Object.freeze([]), extraTestRunners: Object.freeze([]),
 });
 
@@ -17,14 +15,8 @@ const MIDDLEWARE_CONFIG_SCHEMA = Object.freeze({
     execCache: { type: 'boolean', envDisable: 'PLEXER_NO_EXEC_CACHE', envEnable: 'PLEXER_EXEC_CACHE' },
     execCacheTtlMs: { type: 'integer', min: 5000, max: 300_000, envValue: 'PLEXER_EXEC_CACHE_TTL_MS' },
     syntaxGuard: { type: 'boolean', envDisable: 'PLEXER_NO_SYNTAX_GUARD', envEnable: 'PLEXER_SYNTAX_GUARD' },
-    dossier: { type: 'boolean', envDisable: 'PLEXER_NO_DOSSIER', envEnable: 'PLEXER_DOSSIER' },
-    turn2Starvation: { type: 'boolean', envDisable: 'PLEXER_NO_TURN2_STARVATION', envEnable: 'PLEXER_TURN2_STARVATION' },
-    antiDoublePayTurn0: { type: 'boolean', envDisable: 'PLEXER_NO_ANTI_DOUBLE_PAY', envEnable: 'PLEXER_ANTI_DOUBLE_PAY' },
     terse: { type: 'boolean', envEnable: 'PLEXER_TERSE', envDisable: 'PLEXER_NO_TERSE' },
     qualityProfile: { type: 'enum', values: ['auto', 'compact', 'default', 'high'], envValue: 'PLEXER_QUALITY_PROFILE' },
-    exploreEditStage1At: { type: 'integer', min: 2, max: 12, envValue: 'PLEXER_EXPLORE_EDIT_STAGE1_AT' },
-    midLoop: { type: 'boolean', envEnable: 'PLEXER_MID_LOOP', envDisable: 'PLEXER_NO_MID_LOOP' },
-    exploreGuard: { type: 'boolean', envEnable: 'PLEXER_EXPLORE_GUARD', envDisable: 'PLEXER_NO_EXPLORE_GUARD' },
     extraPostShellWatch: { type: 'stringList', maxItems: 64, maxLen: 160, envValue: 'PLEXER_EXTRA_POST_SHELL_WATCH' },
     extraTestRunners: { type: 'stringList', maxItems: 64, maxLen: 160, envValue: 'PLEXER_EXTRA_TEST_RUNNERS' },
 });

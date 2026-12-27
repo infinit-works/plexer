@@ -1284,15 +1284,8 @@ describe("Regressions: Cards, Build Config, Diff Parsing, Extensions, Programmat
             const closureHits = impactOfMany({ nodes: bigNodes, edges: bigEdges }, [bigNodes[0]], Infinity, "in");
             assert.equal(closureHits.length, MAX_CLOSURE_NODES, "impactOfMany with Infinity depth should cap at MAX_CLOSURE_NODES");
 
-            // formatOrientation never dumps INDEX.md prose
-            const { formatOrientation } = await import("../../src/hooks/format.js");
-            const orient = formatOrientation("# Big Index\n" + "x".repeat(2000), 1200);
-            assert.ok(!orient.includes("# Big Index"), "formatOrientation should omit INDEX.md prose");
-            assert.ok(orient.length < 300, "formatOrientation should remain compact");
-
             // Reproduction steps in a prompt do not hide the functions its requirements name
-            const { queryPromptContext } = await import("../../src/claude/hooks.js");
-            const { readSession } = await import("../../src/util/state.js");
+            const { promptHint } = await import("../../src/hooks/prompt/hint.js");
             const prPrompt = [
                 "## Description",
                 "Queue flushing needs a guard threshold.",
@@ -1304,8 +1297,8 @@ describe("Regressions: Cards, Build Config, Diff Parsing, Extensions, Programmat
                 "- Update `checkGuard` in `src/scheduler.ts`",
                 "- Update `runTick` in `src/consumer.ts`",
             ].join("\n");
-            const prTitles = queryPromptContext(tmp, prPrompt).hits.map((h) => h.title);
-            for (const name of ["checkGuard", "runTick"]) assert.ok(prTitles.some((t) => t.startsWith(`${name} `)), `prompt context should show ${name}, got: ${prTitles}`);
+            const hint = promptHint({}, [tmp], prPrompt);
+            for (const name of ["checkGuard", "runTick"]) assert.match(hint, new RegExp(`:L\\d+-L\\d+  ${name}`));
 
             // post-edit hook deduplicates per-file blast radius within a session
             const hookPayload = JSON.stringify({
@@ -1735,7 +1728,6 @@ describe("Regressions: Cards, Build Config, Diff Parsing, Extensions, Programmat
 
     it("covers stemToken protected roots, Turn-0 gating/dedup, near-match hints, multi-lang exports/shadowing/typeOnly, and SDK parity", async () => {
         const { stemToken } = await import("../../src/ask/tokenize.js");
-        const { cleanPromptBoilerplate, isSyntheticOrMetaPrompt } = await import("../../src/claude/hooks.js");
         const { readSpans } = await import("../../src/ask/ask.js");
         const { formatRepoMap } = await import("../../src/graph/map.js");
         const { runHealthScan } = await import("../../src/index.js");
@@ -1756,15 +1748,6 @@ describe("Regressions: Cards, Build Config, Diff Parsing, Extensions, Programmat
             assert.equal(stemToken(word), expected, `stemToken(${word}) should equal ${expected}`);
             assert.equal(stemToken(pluralForm), expected, `stemToken(${pluralForm}) should equal ${expected}`);
         }
-
-        // 2. Multi-slash command stripping & meta-prompt gating
-        assert.equal(
-            cleanPromptBoilerplate("/plan /grill-me Fix checkGuard in src/scheduler.ts"),
-            "Fix checkGuard in src/scheduler.ts",
-        );
-        assert.equal(isSyntheticOrMetaPrompt("What is the status of the project?"), true);
-        assert.equal(isSyntheticOrMetaPrompt("Can you run the tests and commit the changes?"), true);
-        assert.equal(isSyntheticOrMetaPrompt("Fix checkGuard in src/scheduler.ts when count exceeds MAX_RERUNS"), false);
 
         const tmp = mkdtempSync(join(tmpdir(), "plexer-parity-"));
         try {
@@ -2272,95 +2255,6 @@ describe("Pooled Span Budgets, Untyped Member Resolution, & Turn-0 Hook Gates", 
         }
     });
 
-    it("suppresses Turn-0 hook output on pure conversational prompts and emits coEditPointers on edit prompts", async () => {
-        const { queryPromptContext } = await import("../../src/claude/hooks.js");
-        const { relevantRetrieval } = await import("../../src/hooks/format.js");
-        const { agySessionPath } = await import("../../src/hooks/session.js");
-
-        // 1. Pure conversational / non-code prompt on an indexed temp repo must emit 0 Turn-0 bytes
-        const tmp = mkdtempSync(join(tmpdir(), "plexer-coedit-"));
-        const selfMetaSid = `self-meta-${Date.now()}`;
-        try {
-            mkdirSync(join(tmp, "src"), { recursive: true });
-            mkdirSync(join(tmp, "test"), { recursive: true });
-            writeFileSync(
-                join(tmp, "src", "quotaValidator.ts"),
-                [
-                    "export function validateQuotaWindow(limit: number, used: number): boolean {",
-                    "    return used < limit;",
-                    "}",
-                    "export function normalizeQuotaBucket(limit: number): number {",
-                    "    return Math.max(0, limit);",
-                    "}",
-                    "export function formatQuotaError(limit: number): string {",
-                    "    return `quota exceeded: ${limit}`;",
-                    "}",
-                    "",
-                ].join("\n"),
-            );
-            writeFileSync(
-                join(tmp, "src", "quotaPolicy.ts"),
-                [
-                    "export function defaultQuotaLimit(tier: string): number {",
-                    "    return tier === 'pro' ? 1000 : 100;",
-                    "}",
-                    "",
-                ].join("\n"),
-            );
-            writeFileSync(
-                join(tmp, "src", "quotaMetrics.ts"),
-                [
-                    "export function recordQuotaDecision(allowed: boolean): number {",
-                    "    return allowed ? 1 : 0;",
-                    "}",
-                    "",
-                ].join("\n"),
-            );
-            writeFileSync(
-                join(tmp, "src", "billingRouter.ts"),
-                [
-                    'import { validateQuotaWindow } from "./quotaValidator";',
-                    "export function routeBillingCheck(n: number, used: number): boolean {",
-                    "    return validateQuotaWindow(n, used);",
-                    "}",
-                    "",
-                ].join("\n"),
-            );
-            writeFileSync(
-                join(tmp, "test", "quotaValidator.test.ts"),
-                [
-                    "// stem companion test",
-                    "export function testSuite() {",
-                    "    return true;",
-                    "}",
-                    "",
-                ].join("\n"),
-            );
-
-            await buildGraph(tmp);
-            const convOut = execFileSync(process.execPath, [cliPath, "_hook", "prompt"], {
-                input: JSON.stringify({ session_id: selfMetaSid, cwd: tmp, prompt: "thanks, looks great!" }),
-                encoding: "utf8",
-            });
-            assert.equal(convOut.trim(), "", "pure conversational prompt must emit 0 Turn-0 hook bytes");
-            const editPrompt =
-                "Update `validateQuotaWindow`, `normalizeQuotaBucket`, and `defaultQuotaLimit` so zero or negative quota limits return false immediately.";
-            const askObj = queryPromptContext(tmp, editPrompt);
-            assert.ok(askObj, "edit prompt produces retrieval result");
-            assert.ok(Array.isArray(askObj.coEditPointers) && askObj.coEditPointers.length > 0, "populates coEditPointers");
-            const formatted = relevantRetrieval(askObj, {}) || "";
-            assert.ok(formatted.includes("likely co-edits / tests:"), "renders likely co-edits / tests header");
-            assert.ok(formatted.includes("src/billingRouter.ts"), "points to 1-hop caller file");
-            assert.ok(formatted.includes("test/quotaValidator.test.ts"), "points to covering test file");
-            assert.ok(
-                Buffer.byteLength(formatted, "utf8") <= 3400,
-                `edit Turn-0 context must stay <= 3400B, got ${Buffer.byteLength(formatted, "utf8")}B`,
-            );
-        } finally {
-            rmSync(agySessionPath(selfMetaSid), { force: true });
-            rmSync(tmp, { recursive: true, force: true });
-        }
-    });
 });
 
 

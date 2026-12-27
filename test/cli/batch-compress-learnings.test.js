@@ -23,7 +23,7 @@ import {
     queryMatchingLearnings,
     removeGraphLearning,
 } from "../../src/storage/learnings.js";
-import { handleTurn0Hook } from "../../src/hooks/engine/turn0.js";
+import { handleTurn0Hook } from "../../src/hooks/engine/prompt.js";
 import { lineAnchorHash } from "../../src/util/spans.js";
 import { contextDirFor } from "../../src/util/paths.js";
 import { assertCacheTarget, isGeneratedIndex } from "../../src/util/cache-target.js";
@@ -174,7 +174,7 @@ test("Wave 1C: opt-in --hashes emits 2-hex anchors (0 extra tokens by default) a
     });
 });
 
-test("Wave 1D: zero-hit Turn-0 fallback emits compact map on large repos (>=50 files) and 0B on NC or small repos", async () => {
+test("Wave 1D: a prompt that matches nothing gets no context, however large the repo is", async () => {
     const manyFiles = {};
     for (let i = 0; i < 55; i++) {
         manyFiles[`src/mod${String(i).padStart(2, "0")}/worker.js`] = `export function runTask${i}(x) { return x + ${i}; }\n`;
@@ -188,12 +188,12 @@ test("Wave 1D: zero-hit Turn-0 fallback emits compact map on large repos (>=50 f
         }, { returnPayload: true, out: () => {}, sessionStore: new Map() });
         assert.equal(String(ncOut || "").trim(), "");
 
-        // Technical prompt with 0 lexical matches on >=50-file repo -> compact repo map fallback
+        // Technical prompt with 0 lexical matches on >=50-file repo -> nothing
         const techOut = await handleTurn0Hook("claude", {
             cwd: dir,
             prompt: "Investigate the architecture and design a new distributed rate limiter subsystem across the codebase modules.",
         }, { returnPayload: true, out: () => {}, sessionStore: new Map() });
-        assert.match(String(techOut || ""), /\[plexer\] repo map/);
+        assert.equal(String(techOut || "").trim(), "");
     });
 });
 

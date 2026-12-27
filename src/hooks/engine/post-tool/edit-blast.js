@@ -6,19 +6,22 @@ import { spawn } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
 import { basename, extname, isAbsolute, join, relative, resolve } from 'node:path';
 import { loadGraphCached } from '../../../context/graph-store.js';
-import { flushWiringJsonIfDirty, isSqliteWiringDirty, openSqliteStore, sqliteHasGraph } from '../../../storage/sqlite-store.js';
+import { flushWiringJsonIfDirty, isSqliteWiringDirty, openSqliteStore } from '../../../storage/sqlite-store.js';
 import { checkSwarmEditCollision } from '../../agy/swarm-sync.js';
 import { recordWorkingSetEdit } from '../../agy/working-set.js';
 import { buildConfidenceTiers } from '../../../util/confidence.js';
 import { isFileLikeNode, isWithinRoot, tryRealpath } from '../../../util/fs.js';
 import { contextDirFor, isLexicallyWithin } from '../../../util/paths.js';
-import { clearReadWarnings, invalidateEditedSpans, isOutsideRelativePath, normalizeRelFile, parsePointerSpan, resolveSafeRepoFile, spanRange } from '../../../util/spans.js';
+import {
+    clearReadWarnings, invalidateEditedSpans, isOutsideRelativePath,
+    normalizeRelFile, resolveSafeRepoFile, spanRange,
+} from '../../../util/spans.js';
 import { acquireLock, patchStats, readSession, readStats, releaseLock, updateLockPid, writeSession } from '../../../util/state.js';
 import { claudeScriptPath } from '../../../util/claude-paths.js';
 import { truncateUtf8Bytes } from '../../../util/truncate.js';
 import { isIgnoredTouchedPath } from '../../agy-transcript.js';
 import { labelPrefixForRepo, resolveHookMiddlewareCfg } from '../../agy-context.js';
-import { formatBlastRadius, formatOrientation, formatPostEditImpactAdvisory } from '../../format.js';
+import { formatBlastRadius, formatPostEditImpactAdvisory } from '../../format.js';
 import { breaksOf, formatBreaks } from '../../../blast/breaks.js';
 import { readEdit } from '../../../blast/broken-uses.js';
 import { buildConstantIndex, collectMountedRouterPrefixes, constantsIn } from '../../../graph/contract-facts.js';
@@ -128,11 +131,6 @@ export function recordFileEdit(dir, file, opts = {}) {
     const w = loadGraphCached(contextDirFor(dir));
     return w ? formatBlastRadius(w, file, 8, dir) : null;
 }
-
-export const readOrientation = (dir, budgetBytes = 1200) => {
-    const ctxDir = contextDirFor(dir);
-    return existsSync(join(ctxDir, 'INDEX.md')) || sqliteHasGraph(ctxDir) ? formatOrientation('', budgetBytes) : null;
-};
 
 export function triggerBackgroundSync(dir) {
     const token = randomUUID();
@@ -268,9 +266,6 @@ export function clearTurn0SeenKey(agyState, ...paths) {
         return !targets.some((t) => nk === t || nk.endsWith(`/${t}`) || t.endsWith(`/${nk}`));
     };
     if (agyState.turn0SeenKeys?.length) agyState.turn0SeenKeys = agyState.turn0SeenKeys.filter(keep);
-    if (agyState.injectedPointers?.length) {
-        agyState.injectedPointers = agyState.injectedPointers.filter((ptr) => keep(parsePointerSpan(ptr)?.file ?? ''));
-    }
 }
 
 function resolveEditedSymbolsFromGraph(graph, rel, touchedLines) {

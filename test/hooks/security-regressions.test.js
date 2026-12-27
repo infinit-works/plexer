@@ -4,13 +4,8 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
 import { makeTempDir } from '../helpers/surface-helpers.js';
-import { buildGraph } from '../../src/graph/build.js';
 import { locateSwarmRoster } from '../../src/hooks/agy/context-graph.js';
-import {
-    resolveBudgetTier,
-    resolveHookBudgets,
-} from '../../src/hooks/prompt/budget.js';
-import { inlineCoupledEditContext } from '../../src/hooks/prompt/coupled-inline.js';
+import { resolveBudgetTier } from '../../src/hooks/prompt/budget.js';
 
 describe('Hooks security & neutral-tier parity regressions (HH-001, HH-008, HH-009)', () => {
     it('rejects conversationId path traversal in locateSwarmRoster (HH-001)', (t) => {
@@ -37,29 +32,5 @@ describe('Hooks security & neutral-tier parity regressions (HH-001, HH-008, HH-0
         assert.equal(resolveBudgetTier({ modelName: 'frontier-a-high' }, { qualityProfile: 'compact' }), 'compact');
         assert.equal(resolveBudgetTier({ modelName: 'frontier-a-high' }, { qualityProfile: 'auto' }), 'high');
 
-        assert.deepEqual(['compact', 'default', 'high'].map((budgetTier) => resolveHookBudgets({ budgetTier }).editTotalBytes), [3800, 5000, 7200]);
-    });
-
-    it('applies inlineCoupledEditContext identically across Claude and non-Claude edit prompts (HH-009)', async (t) => {
-        const repo = makeTempDir(t, 'plexer-hh009-');
-        mkdirSync(join(repo, 'src'), { recursive: true });
-        writeFileSync(join(repo, 'src', 'core.js'), 'export function calc(x) { return x * 2; }\n', 'utf8');
-        writeFileSync(join(repo, 'config.json'), '{"scale": 2}\n', 'utf8');
-        await buildGraph(repo, { force: true });
-
-        const makeHits = () => [{ kind: 'function', title: 'calc', pointer: 'src/core.js:L1-L1', code: '1: export function calc(x) { return x * 2; }' }];
-        const coupled = [{ path: 'config.json', label: 'config', relation: 'config_ref', siteLine: 1 }];
-
-        const claudeHits = makeHits();
-        const otherHits = makeHits();
-        inlineCoupledEditContext(repo, claudeHits, {
-            coEditPointers: [], coupledArtifacts: coupled, prompt: 'Update calc in src/core.js',
-            maxTotalBytes: 2400, opts: { hostKind: 'claude', budgetTier: 'default' },
-        });
-        inlineCoupledEditContext(repo, otherHits, {
-            coEditPointers: [], coupledArtifacts: coupled, prompt: 'Update calc in src/core.js',
-            maxTotalBytes: 2400, opts: { hostKind: 'agy', budgetTier: 'default' },
-        });
-        assert.deepEqual(claudeHits, otherHits, 'inlineCoupledEditContext must behave identically regardless of host vendor');
     });
 });

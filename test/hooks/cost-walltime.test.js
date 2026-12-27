@@ -6,8 +6,7 @@ import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { buildGraph } from '../../src/graph/build.js';
-import { detectPromptIntent } from '../../src/hooks/prompt/intent.js';
-import { handleTurn0Hook } from '../../src/hooks/engine/turn0.js';
+import { handleTurn0Hook } from '../../src/hooks/engine/prompt.js';
 import { handleHostPostTool } from '../../src/hooks/engine/post-tool.js';
 import { textReport } from '../../src/blast/render.js';
 import { runCli } from '../../src/cli/cli-main.js';
@@ -22,11 +21,7 @@ async function withTempRepo(fn) {
 }
 
 describe('cost and wall-time invariants', () => {
-    it('enables wantsCallSites on contract/signature edit prompts and emits compact test hint on Turn-1 edits', async () => {
-        const intent = detectPromptIntent('Update `computeRate` signature to require a fourth options object and update all callers.');
-        assert.equal(intent.editEnvelope, true);
-        assert.equal(intent.wantsCallSites, true);
-
+    it('names the function and its callers before a signature change', async () => {
         await withTempRepo(async (repo) => {
             mkdirSync(join(repo, 'src', 'callers'), { recursive: true });
             mkdirSync(join(repo, 'test'), { recursive: true });
@@ -48,9 +43,7 @@ describe('cost and wall-time invariants', () => {
             const parsed = JSON.parse(raw);
             const ctx = parsed?.hookSpecificOutput?.additionalContext || '';
             assert.match(ctx, /computeRate/);
-            assert.match(ctx, /call sites \(8\):/);
-            assert.match(ctx, /c8\.js/, 'all 8 caller files should be visible in Turn-0 call sites');
-            assert.match(ctx, /test=`npm test\b/, 'Turn-1 dossier should include verified test command hint');
+            assert.match(ctx, /src\/callers\/c\d\.js/);
         });
     });
 

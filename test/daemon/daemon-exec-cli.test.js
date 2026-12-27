@@ -12,7 +12,6 @@ import { sendDaemonRpc } from '../../src/util/socket-path.js';
 import { isCacheableReadOnlyCommand, shouldAutoCompressCommand } from '../../src/exec/compress.js';
 import { runExecCommand } from '../../src/exec/run.js';
 import { buildGraph } from '../../src/graph/build.js';
-import { queryPromptContext } from '../../src/hooks/claude-hooks.js';
 
 async function runCliCaptured(argv, opts = {}) {
     let stdout = '';
@@ -41,49 +40,6 @@ async function runCliCaptured(argv, opts = {}) {
 }
 
 describe('v3.4 daemon, exec, CLI, prompt context, and cycle-break regressions', () => {
-    it('prompt context handles regex characters in filenames and names that contain each other', async () => {
-        const repo = mkdtempSync(join(tmpdir(), 'plexer-prompt-v34-'));
-        try {
-            mkdirSync(join(repo, 'src', 'pages'), { recursive: true });
-            writeFileSync(
-                join(repo, 'src', 'pages', '[id].tsx'),
-                'export function renderDetailPage(id: string) { return id; }\n',
-            );
-            writeFileSync(
-                join(repo, 'src', 'c++.cpp'),
-                'int computeMatrixRank(int n) { return n * 2; }\n',
-            );
-            writeFileSync(
-                join(repo, 'src', 'dom.js'),
-                'export class Node {}\nexport class NodeList { constructor(items) { this.items = items; } }\nexport function walkNodeList(list) { return list.items; }\n',
-            );
-            await buildGraph(repo, { force: true });
-
-            // Regex metacharacters in filenames ([id].tsx, c++.cpp) must not throw, and both functions must be shown
-            const metaPrompt = [
-                '## Routing & Native Parser',
-                '- Update `renderDetailPage` inside `src/pages/[id].tsx` so dynamic route params validate cleanly before rendering.',
-                '- Update `computeMatrixRank` inside `src/c++.cpp` so zero-dimension inputs return early without overflowing.',
-            ].join('\n');
-            const metaPointers = queryPromptContext(repo, metaPrompt).hits.map((h) => h.pointer);
-            assert.ok(metaPointers.includes('src/pages/[id].tsx:L1-L1'), `Expected renderDetailPage, got: ${metaPointers}`);
-            assert.ok(metaPointers.includes('src/c++.cpp:L1-L1'), `Expected computeMatrixRank, got: ${metaPointers}`);
-
-            // Node must not hide NodeList, whose name contains it
-            const superPrompt = [
-                '## DOM Traversal',
-                '- Ensure `Node` instances serialize cleanly with their parent references preserved across updates.',
-                '- Ensure `NodeList` iteration via `walkNodeList` skips detached children without mutating the underlying array.',
-                '- Ensure `NodeList` length checks handle empty collections gracefully when `Node` has no children.',
-            ].join('\n');
-            const superTitles = queryPromptContext(repo, superPrompt).hits.map((h) => h.title);
-            assert.ok(superTitles.some((t) => t.startsWith('walkNodeList ')), `Expected walkNodeList, got: ${superTitles}`);
-            assert.ok(superTitles.some((t) => t.startsWith('NodeList ')), `Expected NodeList, got: ${superTitles}`);
-        } finally {
-            rmSync(repo, { recursive: true, force: true });
-        }
-    });
-
     it('isCacheableReadOnlyCommand rejects mutating find and git branch while allowing read-only forms', () => {
         for (const bad of [
             'find . -delete',

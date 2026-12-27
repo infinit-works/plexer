@@ -7,13 +7,12 @@ import { tmpdir } from 'node:os';
 import { basename, join, resolve } from 'node:path';
 import { buildGraph } from '../../src/index.js';
 import { canSeedGraph, localCloneOriginRoot, seedGraph } from '../../src/graph/seed.js';
-import { pickRepoForTargetPath, queryMultiWorkspaceContext, resolveAgyWorkspaceDirs } from '../../src/hooks/agy/multi-workspace.js';
+import { pickRepoForTargetPath, resolveAgyWorkspaceDirs } from '../../src/hooks/agy/workspace-paths.js';
 import { buildPlanExecutionHandoff } from '../../src/hooks/agy/plan-handoff.js';
 import { buildAgyContextGraph, computeSidecarRev, discoverConversationSwarm } from '../../src/hooks/agy/context-graph.js';
-import { isSyntheticOrMetaPrompt } from '../../src/claude/hooks.js';
 import { agySessionPath, emptyAgySession, readAgySession, writeAgySession } from '../../src/hooks/session.js';
 import { resolveAgyRepoDir, resolveHostProjectDir, resolveHostSessionId } from '../../src/hooks/agy-context.js';
-import { handleAgyPreInvocation } from '../../src/hooks/engine/turn0.js';
+import { handleAgyPreInvocation } from '../../src/hooks/engine/agy-prompt.js';
 import { handleAgyPreTool } from '../../src/hooks/dispatch.js';
 import { handleAgyPostTool } from '../../src/hooks/engine/post-tool.js';
 import { startVizServer } from '../../src/viz/serve.js';
@@ -121,15 +120,6 @@ describe('Antigravity 2.0 App Wave 2 Upgrades', () => {
         assert.equal(wsDirs.length, 2);
         assert.equal(resolve(pickRepoForTargetPath(join(repoB, 'src', 'billingWorker.js'), wsDirs, repoA)), resolve(repoB));
 
-        const fused = queryMultiWorkspaceContext(
-            wsDirs,
-            'validateSessionToken and reconcileInvoiceBatch across workspaces',
-        );
-        assert.ok(fused, 'expected fused multi-workspace retrieval result');
-        assert.equal(fused.multiRoot, true);
-        const pointers = (fused.hits || []).map((h) => h.pointer);
-        assert.ok(pointers.some((p) => p.startsWith(`${basename(repoA)}/`)), `expected ${basename(repoA)} prefix in ${pointers}`);
-        assert.ok(pointers.some((p) => p.startsWith(`${basename(repoB)}/`)), `expected ${basename(repoB)} prefix in ${pointers}`);
 
         const sid = trackAgySession(`w2-multi-${Date.now()}`);
         const captured = await handleAgyPreInvocation({
@@ -184,8 +174,6 @@ describe('Antigravity 2.0 App Wave 2 Upgrades', () => {
             ].join('\n') + '\n',
         });
 
-        assert.equal(isSyntheticOrMetaPrompt('[plan review] Please review execution'), true);
-        assert.equal(isSyntheticOrMetaPrompt('<SYSTEM_MESSAGE>internal</SYSTEM_MESSAGE>'), true);
 
         const freshState = emptyAgySession();
         const planText = '1. Update `computePricingDelta` in `src/targetEngine.js`.';

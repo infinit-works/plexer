@@ -10,28 +10,13 @@ import { fileURLToPath } from 'node:url';
 
 import { buildGraph } from '../../src/graph/build.js';
 import { loadMiddlewareConfig, setMiddlewareConfigValue } from '../../src/config/middleware.js';
-import {
-    resolveHookBudgets,
-} from '../../src/hooks/prompt/budget.js';
 import { recordWorkingSetCheck, recordWorkingSetEdit } from '../../src/hooks/agy/working-set.js';
-import { recordEmittedRetrievalTextSpans } from '../../src/util/spans.js';
 import { computeReadPreToolWidening, evaluateAgyPreTool } from '../../src/hooks/engine/pre-tool.js';
 import { evaluateSearchAndGatePreTool } from '../../src/hooks/agy/shell-rewrite.js';
-import { formatRetrieval } from '../../src/hooks/format.js';
 import { mergePlexerHooks } from '../../src/claude/settings-merge.js';
 import { installCodexHooks, installGeminiHooks } from '../../src/hosts/codex-hooks.js';
-import { antigravityPluginRules } from '../../src/hosts/instructions.js';
 import { BIN_LAUNCH, mcpTargets } from '../../src/hosts/mcp-config.js';
-import {
-    cleanPromptBoilerplate,
-    classifyTurn0EmissionMode,
-    hasNegativeRepoAccessConstraint,
-    isSyntheticOrMetaPrompt,
-} from '../../src/hooks/prompt/intent.js';
-import { queryPromptContext } from '../../src/hooks/prompt/pin.js';
-import { TERSE_DIRECTIVE, shouldEmitTerseDirective } from '../../src/hooks/prompt/terse.js';
 import { dispatchHostEvent, handleHostPreTool } from '../../src/hooks/dispatch.js';
-import { handleAgyPreInvocation, handleTurn0Hook } from '../../src/hooks/engine/turn0.js';
 import { classifyExecFilterKind, shouldAutoCompressCommand } from '../../src/exec/compress.js';
 import { filterTestOutput } from '../../src/exec/filters/tests.js';
 import { startDaemon } from '../../src/daemon/plexerd.js';
@@ -44,36 +29,7 @@ const HOOK_RUNNER = join(REPO_ROOT, 'bin', 'plexer-hook-run.sh');
 const HOOK_CLIENT = join(REPO_ROOT, 'bin', 'plexer-hook-client.cjs');
 
 describe('Workstream 3: Empirical API Cost & Wall-Time Reduction + Heuristic Cleanup', () => {
-    it('has no benchmark-shaped heuristics in prompt handling and bin/plexer.js', async () => {
-        // Benchmark evaluation phrases are no longer suppressed by META_EVALUATION_RE
-        assert.equal(isSyntheticOrMetaPrompt('Why is retrieval performing worse on wall-time saved and token usage?'), false);
-
-        // Legacy SWE-bench wrappers are no longer special-cased, while generic path normalization remains
-        const cleaned = cleanPromptBoilerplate('Working directory: /tmp/work\nInspect /app/src/parser.js and `/tmp/work/src/lexer.js`');
-        assert.ok(cleaned.includes('src/parser.js'));
-        assert.ok(!cleaned.includes('Working directory:'));
-        const sweWrapped = cleanPromptBoilerplate('A code repository is available in /repo\n<pr_description>\nFix bug\n</pr_description>');
-        assert.ok(sweWrapped.includes('<pr_description>'), 'legacy SWE-bench pr_description tag should not be stripped');
-
-        // A prompt with arbitrary markdown headings finds the function of every section
-        const repo = mkdtempSync(join(tmpdir(), 'plexer-headings-'));
-        try {
-            mkdirSync(join(repo, 'src'), { recursive: true });
-            writeFileSync(join(repo, 'src', 'auth.js'), 'export function validateSessionToken(tok) { return Boolean(tok); }\n');
-            writeFileSync(join(repo, 'src', 'rate.js'), 'export function checkRateBucket(ip) { return ip.length > 0; }\n');
-            const mdPrompt = [
-                '## Authentication Flow',
-                '- Update `validateSessionToken` in `src/auth.js` to reject expired signatures and emit audit events.',
-                '## Throttling Policy',
-                '- Enforce `checkRateBucket` in `src/rate.js` before forwarding requests to upstream handlers.',
-            ].join('\n');
-            await buildGraph(repo, { force: true });
-            const titles = queryPromptContext(repo, mdPrompt, {}).hits.map((h) => h.title.split(' · ')[0]);
-            assert.ok(titles.includes('validateSessionToken') && titles.includes('checkRateBucket'), titles.join(', '));
-        } finally {
-            rmSync(repo, { recursive: true, force: true });
-        }
-
+    it('has no benchmark-shaped heuristics in bin/plexer.js', async () => {
         // bin/plexer.js honors explicit PLEXER_DISABLED=1 and does NOT sniff /tmp/plexer-ab-*-cold
         const coldDir = mkdtempSync(join(tmpdir(), 'plexer-ab-test-'));
         const coldSub = join(coldDir, 'run-cold');
@@ -113,7 +69,7 @@ describe('Workstream 3: Empirical API Cost & Wall-Time Reduction + Heuristic Cle
         // Dispatcher agy-pre-compress & pre-compact cleanly snapshot working-set anchor
         const store = new Map();
         const preState = emptyAgySession();
-        preState.editTargetFiles = ['src/router.js'];
+        preState.lastEditedFile = 'src/router.js';
         recordWorkingSetEdit(preState, 'src/router.js', 'dispatchRoute');
         store.set('pre-compact-sid', preState);
         const resAgy = await dispatchHostEvent('agy-pre-compress', { conversationId: 'pre-compact-sid' }, { captureStdout: true, sessionStore: store });
@@ -129,193 +85,6 @@ describe('Workstream 3: Empirical API Cost & Wall-Time Reduction + Heuristic Cle
         assert.equal(resClaude.trim(), '{}');
         assert.equal(claudeState.postCompactWorkingSetReady, true);
         assert.deepEqual(claudeState.postCompactAnchorFiles, ['src/auth.js']);
-    });
-
-    it('defaults terse:true with smart scoping (emits on matched Turn-0, suppressed on NC1/NC2/NC4) and drops Gemini/Cursor unmatched orientation fallback', async () => {
-        const tmp = mkdtempSync(join(tmpdir(), 'plexer-terse-w3-'));
-        const repo = join(tmp, 'repo');
-        const cfgFile = join(tmp, 'global-config.json');
-        mkdirSync(join(repo, 'src'), { recursive: true });
-        try {
-            writeFileSync(join(repo, 'src', 'billing.js'), [
-                'export function computeInvoiceTotal(items, taxRate) {',
-                '  let sum = 0;',
-                '  for (const it of items) sum += it.price * it.qty;',
-                '  return Math.round(sum * (1 + taxRate) * 100) / 100;',
-                '}',
-            ].join('\n'));
-            writeFileSync(join(repo, 'README.md'), '# Demo repo\nHelo world\n');
-            await buildGraph(repo, { force: true });
-
-            // Default config has terse: true, opt-out via PLEXER_NO_TERSE=1 and config set terse false
-            const defCfg = loadMiddlewareConfig(repo, { globalPath: cfgFile, env: {} });
-            assert.equal(defCfg.terse, true);
-            const envOff = loadMiddlewareConfig(repo, { globalPath: cfgFile, env: { PLEXER_NO_TERSE: '1' } });
-            assert.equal(envOff.terse, false);
-            setMiddlewareConfigValue('terse', 'false', { global: true, globalPath: cfgFile });
-            const fileOff = loadMiddlewareConfig(repo, { globalPath: cfgFile, env: {} });
-            assert.equal(fileOff.terse, false);
-
-            // NC4 negative repo-access constraint detection
-            const nc4Prompt = 'Explain how TLS handshakes work without reading any repository files.';
-            assert.equal(hasNegativeRepoAccessConstraint(nc4Prompt), true);
-            assert.equal(isSyntheticOrMetaPrompt(nc4Prompt), true);
-            assert.equal(classifyTurn0EmissionMode(nc4Prompt, { hits: [{ pointer: 'src/billing.js:L1-L5' }] }, { hasPinned: true }), 'suppress');
-
-            // NC1 trivial doc edit -> 0B (no Turn-0 and no terse directive)
-            const nc1Store = new Map();
-            const nc1Out = await handleAgyPreInvocation({
-                conversationId: 'nc1-sid',
-                workspacePaths: [repo],
-                prompt: 'Fix typo in README.md',
-            }, { captureStdout: true, sessionStore: nc1Store });
-            assert.equal(nc1Out.trim(), '{}', 'NC1 trivial doc edit must emit 0B');
-
-            // NC2 conceptual 0-tool prompt -> 0B (no Turn-0 and no terse directive)
-            const nc2Store = new Map();
-            const nc2Out = await handleAgyPreInvocation({
-                conversationId: 'nc2-sid',
-                workspacePaths: [repo],
-                prompt: 'What is the difference between TCP and UDP?',
-            }, { captureStdout: true, sessionStore: nc2Store });
-            assert.equal(nc2Out.trim(), '{}', 'NC2 conceptual prompt must emit 0B');
-
-            // NC4 negative repo-access prompt -> 0B across AGY and Gemini/Cursor
-            const nc4Store = new Map();
-            const nc4Agy = await handleAgyPreInvocation({
-                conversationId: 'nc4-agy',
-                workspacePaths: [repo],
-                prompt: 'Summarize async generators without inspecting repo files.',
-            }, { captureStdout: true, sessionStore: nc4Store });
-            assert.equal(nc4Agy.trim(), '{}', 'NC4 prompt must emit 0B on AGY');
-
-            // Gemini & Cursor unmatched Turn-0 emit 0B (no unconditional readOrientation fallback)
-            const gemStore = new Map();
-            const gemNc2 = await handleTurn0Hook('gemini', {
-                session_id: 'gem-nc2',
-                cwd: repo,
-                prompt: 'What is the difference between mutex and semaphore?',
-            }, { captureStdout: true, sessionStore: gemStore });
-            assert.equal(gemNc2.trim(), '{}', 'Gemini unmatched Turn-0 must not inject readOrientation fallback');
-
-            const curStore = new Map();
-            const curNc2 = await handleTurn0Hook('cursor', {
-                session_id: 'cur-nc2',
-                cwd: repo,
-                prompt: 'What is the difference between mutex and semaphore?',
-            }, { captureStdout: true, sessionStore: curStore });
-            assert.deepEqual(JSON.parse(curNc2), { continue: true }, 'Cursor unmatched Turn-0 must not inject readOrientation fallback');
-
-            // Matched Turn-0 emits BOTH retrieval context AND TERSE_DIRECTIVE (hermetic empty global config)
-            const matchStore = new Map();
-            const emptyGlobalCfg = join(tmp, 'empty-global-config.json');
-            const matchOut = JSON.parse(await handleAgyPreInvocation({
-                conversationId: 'match-sid',
-                workspacePaths: [repo],
-                prompt: 'Explain how `computeInvoiceTotal` rounds totals in `src/billing.js`',
-            }, { captureStdout: true, sessionStore: matchStore, globalConfigPath: emptyGlobalCfg }));
-            const sysMsg = matchOut.injectSteps?.[0]?.systemMessage?.systemMessage || '';
-            assert.ok(sysMsg.includes('computeInvoiceTotal'), 'Matched Turn-0 must inject symbol context');
-            assert.ok(sysMsg.includes(TERSE_DIRECTIVE), 'Matched Turn-0 must emit TERSE_DIRECTIVE by default');
-            assert.ok(sysMsg.startsWith(TERSE_DIRECTIVE), 'Static guidance precedes the variable hits when it fits');
-
-            // Substantive multi-step coding prompt qualifies even if txt is null
-            assert.equal(shouldEmitTerseDirective(
-                'Refactor the payment pipeline across src/billing.js and src/ledger.js:\n1. Extract currency rounding into a shared helper.\n2. Validate negative taxRate inputs and update all callers.',
-                null,
-                { terseEmitted: false },
-                { terse: true },
-            ), true);
-
-            // rules/AGENTS.md compacted to <=1000B (including YAML description frontmatter) and synced with antigravityPluginRules()
-            const agentsMd = readFileSync(join(REPO_ROOT, 'rules', 'AGENTS.md'), 'utf8');
-            const agentsBytes = Buffer.byteLength(agentsMd, 'utf8');
-            assert.ok(agentsBytes >= 480 && agentsBytes <= 1000, `rules/AGENTS.md should be 480-1000B, got ${agentsBytes}B`);
-            assert.match(agentsMd, /^---\ndescription: .+\n---\n/);
-            assert.equal(agentsMd.trim(), antigravityPluginRules().trim());
-            assert.match(agentsMd, /Find & Read/);
-            assert.match(agentsMd, /Trace & After Edits/);
-            assert.match(agentsMd, /Refactors/);
-            assert.doesNotMatch(agentsMd, /Plan mode/);
-            assert.doesNotMatch(agentsMd, /check --diff/);
-        } finally {
-            rmSync(tmp, { recursive: true, force: true });
-        }
-    });
-
-    it('parses colon-containing symbols in RETRIEVAL_HIT_HDR_RE, caps Turn-0 to <=3 complete spans, and downgrades #4+ to compact pointers', () => {
-        // Symbols with `::` or `:` parse cleanly in recordEmittedRetrievalTextSpans
-        const rendered = [
-            '[plexer] targets (edit spans directly):',
-            '1. Widget::render · method: src/ui/widget.cpp:L10-L14 (complete · 60L file)',
-            '```',
-            '10: void Widget::render() {',
-            '11:   drawFrame();',
-            '12: }',
-            '```',
-            '2. Mod:dispatch · function: lua/mod.luau:L20-L24 (complete · 80L file)',
-            '```',
-            '20: function Mod:dispatch(ev)',
-            '21:   return ev',
-            '22: end',
-            '```',
-            '3. Mod:L10Helper · function: lua/helper.luau:L1-L3',
-            '```',
-            '1: local function helper()',
-            '2:   return true',
-            '3: end',
-            '```',
-        ].join('\n');
-        const seenSpans = {};
-        const touched = recordEmittedRetrievalTextSpans(seenSpans, rendered);
-        assert.deepEqual(touched.sort(), ['lua/helper.luau', 'lua/mod.luau', 'src/ui/widget.cpp']);
-        assert.deepEqual(seenSpans['src/ui/widget.cpp'], [[10, 12]]);
-        assert.deepEqual(seenSpans['lua/mod.luau'], [[20, 22]]);
-        assert.deepEqual(seenSpans['lua/helper.luau'], [[1, 3]]);
-
-        // formatRetrieval caps inlined code spans to <=3 and downgrades #4+ to compact 1-line pointers
-        const mkHit = (idx, truncated = false) => ({
-            title: `sym${idx} · function`,
-            pointer: `src/file${idx}.js:L1-L20`,
-            snippet: `function sym${idx}() { return ${idx}; }`,
-            code: truncated
-                ? '1: function big() {\n2:   return 1;\n… (+80 more lines; open src/file.js:L3-L82)'
-                : `1: function sym${idx}() {\n2:   return ${idx};\n3: }`,
-            completeSpan: !truncated,
-            fileLines: 40,
-        });
-        const formatted = formatRetrieval({
-            query: 'sym1 sym2 sym3 sym4 sym5',
-            confidenceTier: 'high',
-            coverage: 0.9,
-            coverageStrong: 0.8,
-            isEditPrompt: true,
-            hits: [mkHit(1), mkHit(2), mkHit(3), mkHit(4), mkHit(5)],
-        }, 5, { budgetTier: 'default' });
-        const fenceCount = (formatted.match(/^```$/gm) ?? []).length / 2;
-        assert.equal(fenceCount, 3, `Expected <=3 inlined source spans, got ${fenceCount}:\n${formatted}`);
-        const hit4Line = formatted.split('\n').find((l) => l.startsWith('4. '));
-        const hit5Line = formatted.split('\n').find((l) => l.startsWith('5. '));
-        assert.ok(hit4Line && hit4Line.includes('src/file4.js:L1-L20'), `Hit #4 must be a compact pointer: ${hit4Line}`);
-        assert.ok(hit5Line && hit5Line.includes('src/file5.js:L1-L20'), `Hit #5 must be a compact pointer: ${hit5Line}`);
-        assert.ok(Buffer.byteLength(hit4Line, 'utf8') <= 50, `Hit #4 pointer should be ~<=45B, got ${Buffer.byteLength(hit4Line, 'utf8')}B`);
-
-        // Half-truncated <35L secondary snippet is dropped to pointer
-        const withTruncSecondary = formatRetrieval({
-            query: 'sym1 sym2',
-            confidenceTier: 'high',
-            coverage: 0.9,
-            coverageStrong: 0.8,
-            isEditPrompt: true,
-            hits: [mkHit(1, false), mkHit(2, true)],
-        }, 4, { budgetTier: 'default' });
-        const truncFences = (withTruncSecondary.match(/^```$/gm) ?? []).length / 2;
-        assert.equal(truncFences, 1, 'Truncated <35L secondary snippet must be downgraded to pointer');
-
-        // Emitted spans in formatted output parse 100% through recordEmittedRetrievalTextSpans
-        const parsedSpans = {};
-        const parsedFiles = recordEmittedRetrievalTextSpans(parsedSpans, formatted);
-        assert.equal(parsedFiles.length, 3, 'All 3 emitted spans must parse via recordEmittedRetrievalTextSpans');
     });
 
     it('uses soft first-time duplicate-read handling, soft broad-exploration nudges, and skips doc/config PreToolUse widening', () => {
@@ -619,7 +388,7 @@ describe('Workstream 3: Empirical API Cost & Wall-Time Reduction + Heuristic Cle
         }
     });
 
-    it('supports opt-in qualityProfile: "high" budgets (~8-10 KB) and relaxed exploreEditStage1At without altering defaults', async () => {
+    it('supports opt-in qualityProfile: "high" without altering the default', async () => {
         const tmp = mkdtempSync(join(tmpdir(), 'plexer-quality-optin-'));
         const repo = join(tmp, 'repo');
         const cfgFile = join(tmp, 'global-config.json');
@@ -628,72 +397,17 @@ describe('Workstream 3: Empirical API Cost & Wall-Time Reduction + Heuristic Cle
             // Defaults remain 100% unchanged
             const defCfg = loadMiddlewareConfig(repo, { globalPath: cfgFile, env: {} });
             assert.equal(defCfg.qualityProfile, 'auto', 'unset qualityProfile auto-detects the tier from effort/model');
-            assert.equal(defCfg.exploreEditStage1At, 4);
-            assert.equal(resolveHookBudgets({ qualityProfile: defCfg.qualityProfile }).editTotalBytes, 5000);
-            assert.equal(resolveHookBudgets({ input: { effort: 'xhigh' }, qualityProfile: defCfg.qualityProfile }).editTotalBytes, 7200);
 
             // Opt-in via global config and env overrides
             setMiddlewareConfigValue('qualityProfile', 'high', { global: true, globalPath: cfgFile });
-            setMiddlewareConfigValue('exploreEditStage1At', '6', { global: true, globalPath: cfgFile });
-            setMiddlewareConfigValue('exploreGuard', 'true', { global: true, globalPath: cfgFile });
             const highCfg = loadMiddlewareConfig(repo, { globalPath: cfgFile, env: {} });
             assert.equal(highCfg.qualityProfile, 'high');
-            assert.equal(highCfg.exploreEditStage1At, 6);
 
             const envOverride = loadMiddlewareConfig(repo, {
                 globalPath: cfgFile,
-                env: { PLEXER_QUALITY_PROFILE: 'default', PLEXER_EXPLORE_EDIT_STAGE1_AT: '5' },
+                env: { PLEXER_QUALITY_PROFILE: 'default' },
             });
             assert.equal(envOverride.qualityProfile, 'default');
-            assert.equal(envOverride.exploreEditStage1At, 5);
-
-            // Budget resolution honors an explicit qualityProfile: 'high' over auto-detected compact models
-            const high = resolveHookBudgets({ qualityProfile: 'high' });
-            assert.equal(high.editTotalBytes, 7200);
-            assert.equal(resolveHookBudgets({ narrowPrompt: true, qualityProfile: 'high' }).editTotalBytes, 5400);
-            assert.equal(resolveHookBudgets({ input: { model: 'frontier-b-flash' }, qualityProfile: 'auto' }).editTotalBytes, 3800);
-            assert.equal(resolveHookBudgets({ input: { model: 'frontier-b-flash' }, qualityProfile: 'high' }), high);
-            assert.ok(high.qaMergedBytes >= 7000 && high.qaMergedBytes <= 10000);
-
-            // An edit of two 3.3 KB functions shows source of both within the high budget
-            const bigRepo = join(tmp, 'big');
-            mkdirSync(join(bigRepo, 'src'), { recursive: true });
-            const bigFunction = (name, word) => `export function ${name}(v) {\n${Array.from({ length: 20 }, (_, i) => `    const ${word}${i} = v * ${i}; // ${word.repeat(26)}`).join('\n')}\n    return v;\n}\n`;
-            writeFileSync(join(bigRepo, 'src', 'a.js'), bigFunction('settleLedger', 'entry'));
-            writeFileSync(join(bigRepo, 'src', 'b.js'), bigFunction('closeInvoice', 'total'));
-            await buildGraph(bigRepo, { force: true });
-            const bigHits = queryPromptContext(bigRepo, 'Update `settleLedger` in `src/a.js` and `closeInvoice` in `src/b.js` to round the result.', { qualityProfile: 'high' }).hits;
-            for (const file of ['src/a.js', 'src/b.js']) {
-                assert.ok(bigHits.some((h) => h.pointer === `${file}:L1-L23` && h.code), `high qualityProfile must show source of ${file}`);
-            }
-            assert.ok(bigHits.reduce((sum, h) => sum + Buffer.byteLength(h.code ?? ''), 0) <= high.editTotalBytes);
-
-            // exploreGuard respects opt-in exploreEditStage1At: 6 (silent turns 1..5, fires at 6, stage 2 at 10)
-            writeFileSync(join(repo, 'src', 'billing.js'), 'export function calcTax(v) { return v * 0.1; }\n');
-            await buildGraph(repo, { force: true });
-            const store = new Map();
-            await handleAgyPreInvocation({
-                conversationId: 'optin-guard-sid',
-                workspacePaths: [repo],
-                initialNumSteps: 1,
-                modelName: 'frontier-a-high',
-                prompt: 'Update `calcTax` in `src/billing.js` to accept an optional rate parameter.',
-            }, { captureStdout: true, sessionStore: store, globalConfigPath: cfgFile });
-
-            let stage1Msg = '';
-            for (let turn = 1; turn <= 6; turn++) {
-                const raw = await handleAgyPreInvocation({
-                    conversationId: 'optin-guard-sid',
-                    workspacePaths: [repo],
-                    initialNumSteps: 1 + turn,
-                    modelName: 'frontier-a-high',
-                }, { captureStdout: true, sessionStore: store, globalConfigPath: cfgFile });
-                const parsed = JSON.parse(raw);
-                const msg = parsed.injectSteps?.[0]?.systemMessage?.systemMessage || '';
-                if (turn < 6) assert.equal(msg, '', `edit exploreGuard with exploreEditStage1At=6 must be silent on turn ${turn}`);
-                else stage1Msg = msg;
-            }
-            assert.match(stage1Msg, /\[plexer\] 6 exploration turns elapsed with 0 edits/);
         } finally {
             rmSync(tmp, { recursive: true, force: true });
         }

@@ -19,8 +19,8 @@ import { saveHealthRun } from "../../src/health/store.js";
 import { ensureAllVizWatchers, healthRevStamp } from "../../src/viz/serve.js";
 import { createSidecarHandlers } from "../../sidecars/viz/main.mjs";
 import { antigravityPluginRules, canonicalCoreRules, instructionBody } from "../../src/hosts/instructions.js";
-import { formatOrientation } from "../../src/hooks/format.js";
-import { handleAgyPreInvocation, handleTurn0Hook } from "../../src/hooks/engine/turn0.js";
+import { handleAgyPreInvocation } from "../../src/hooks/engine/agy-prompt.js";
+import { handleTurn0Hook } from "../../src/hooks/engine/prompt.js";
 import { evaluateAgyPreTool, evaluateSearchAndGatePreTool } from "../../src/hooks/engine/pre-tool.js";
 import { editedFilePaths, handleAgyPostTool, handleHostPostTool } from "../../src/hooks/engine/post-tool.js";
 import { collectPostEditLspAdvisoryAsync } from "../../src/hooks/engine/lsp-delta.js";
@@ -417,14 +417,9 @@ describe("Phase 3 — Autonomous Activation, Hooks & LSP fixes", () => {
         }
         assert.equal(instructionBody().includes("exit_plan_mode"), false);
         assert.equal(instructionBody().includes("write_file"), false);
-
-        const orient = formatOrientation("", 1200);
-        for (const cmd of ["batch", "pack", "trace", "test", "diag"]) {
-            assert.ok(orient.includes(cmd), `formatOrientation must mention ${cmd}`);
-        }
     });
 
-    it("emits impact-test in Turn-0 dossier, keeps NC1-NC4 at 0 B, fixes dead orientation check, resets capsule flag, and supports multi-root handleTurn0Hook", async () => {
+    it("keeps NC1-NC4 at 0 B, and supports multi-root handleTurn0Hook", async () => {
         const base = makeTempDir("plexer-turn0-peak-");
         const repoA = join(base, "repo-a");
         const repoB = join(base, "repo-b");
@@ -437,7 +432,6 @@ describe("Phase 3 — Autonomous Activation, Hooks & LSP fixes", () => {
             await buildGraph(repoA, { graphOnly: true });
             await buildGraph(repoB, { graphOnly: true });
 
-            // Turn-0 dossier includes impact-test=`plexer test`
             const store = new Map();
             let capsuleCalls = 0;
             const workingCapsule = {
@@ -448,15 +442,8 @@ describe("Phase 3 — Autonomous Activation, Hooks & LSP fixes", () => {
                 { sessionStore: store, captureStdout: true, workingCapsule },
             );
             const turn1Msg = JSON.parse(turn1Raw).injectSteps?.[0]?.systemMessage?.systemMessage ?? "";
-            assert.ok(turn1Msg.includes("impact-test=`plexer test`"), `Turn-0 dossier should include impact-test=\`plexer test\`, got:\n${turn1Msg}`);
+            assert.match(turn1Msg, /computeInvoiceTotal/);
             assert.equal(capsuleCalls, 1);
-
-            // Second new prompt resets _capsuleEmittedForTurn so capsule can emit again
-            await handleAgyPreInvocation(
-                { conversationId: "t0-dossier", cwd: repoA, workspacePaths: [repoA], prompt: "Refactor computeInvoiceTotal validation in src/billing.js" },
-                { sessionStore: store, captureStdout: true, workingCapsule },
-            );
-            assert.equal(capsuleCalls, 2, "_capsuleEmittedForTurn must reset on a new prompt");
 
             // Negative controls (NC1-NC4) stay 0 B emitted
             for (const ncPrompt of ["hello", "thanks!", "/commit", "Explain how recursion works in general."]) {
@@ -467,19 +454,6 @@ describe("Phase 3 — Autonomous Activation, Hooks & LSP fixes", () => {
                 );
                 assert.equal(ncRaw.trim(), "{}", `Negative control "${ncPrompt}" must emit 0B ({})`);
             }
-
-            // Dead orientation check fix: pendingBlastRadius captured before collectPendingMessages
-            const orientStore = new Map();
-            orientStore.set("orient-blast", {
-                pendingBlastRadius: "[plexer] blast radius for src/billing.js, 1 caller",
-                orientedDirs: [],
-            });
-            const orientRaw = await handleAgyPreInvocation(
-                { conversationId: "orient-blast", cwd: repoA, workspacePaths: [repoA], prompt: "hello" },
-                { sessionStore: orientStore, captureStdout: true },
-            );
-            const orientMsg = JSON.parse(orientRaw).injectSteps?.[0]?.systemMessage?.systemMessage ?? "";
-            assert.ok(orientMsg.includes("This repo is indexed by plexer"), "pendingBlastRadius should allow orientation emission on unoriented repo");
 
             // Multi-root handleTurn0Hook via .code-workspace
             const wsFile = join(base, "multi.code-workspace");
@@ -503,7 +477,7 @@ describe("Phase 3 — Autonomous Activation, Hooks & LSP fixes", () => {
         }
     });
 
-    it("omits naggy plexer test / plexer diag / read-delta tips, suggests refactor on >=3 shell-edit files, gates midLoop, parses multi-file apply_patch, and awaits/drains warm LSP", async () => {
+    it("omits naggy plexer test / plexer diag / read-delta tips, suggests refactor on >=3 shell-edit files, parses multi-file apply_patch, and awaits/drains warm LSP", async () => {
         const repo = makeTempDir("plexer-hooks-peak-");
         try {
             mkdirSync(join(repo, "src"), { recursive: true });
@@ -556,19 +530,6 @@ describe("Phase 3 — Autonomous Activation, Hooks & LSP fixes", () => {
             );
             assert.equal(readRes1.decision, "allow");
             assert.doesNotMatch(readRes1.additionalContext || "", /read-delta/);
-
-            // 4. handleHostPostTool gates midLoop on loadMiddlewareConfig (default false -> empty; envFlags.midLoop: true -> emits hint)
-            const mlStoreOff = new Map();
-            const mlOff = handleHostPostTool("claude", {
-                session_id: "ml-off", cwd: repo, tool_name: "Read", tool_input: { file_path: join(repo, "src", "a.js") },
-            }, { sessionStore: mlStoreOff, captureStdout: true });
-            assert.equal(mlOff.trim(), "", "midLoop defaults to false so handleHostPostTool should not emit mid-loop hint");
-
-            const mlStoreOn = new Map();
-            const mlOn = handleHostPostTool("claude", {
-                session_id: "ml-on", cwd: repo, tool_name: "Read", tool_input: { file_path: join(repo, "src", "a.js") },
-            }, { sessionStore: mlStoreOn, captureStdout: true, envFlags: { midLoop: true } });
-            assert.ok(mlOn.includes("src/a.js"), "when midLoop is enabled, handleHostPostTool should emit mid-loop hint");
 
             // 5. Multi-file apply_patch target parsing (Add / Update / Delete)
             const patchCmd = [
@@ -742,7 +703,7 @@ describe("Phase 3 — MCP & Types fixes", () => {
     });
 
     it("resolveAgyWorkspaceDirs expands plexer/workspace.json child repos from a parent workspace root", async () => {
-        const { resolveAgyWorkspaceDirs } = await import("../../src/hooks/agy/multi-workspace.js");
+        const { resolveAgyWorkspaceDirs } = await import("../../src/hooks/agy/workspace-paths.js");
         const base = makeTempDir("plexer-ws-expand-");
         try {
             const subA = join(base, "svc-a");
@@ -761,42 +722,4 @@ describe("Phase 3 — MCP & Types fixes", () => {
         }
     });
 
-    it("does not suppress Turn-0 on narrow write exclusions like 'without modifying existing test files' and appends CLI syntax hints for refactor/move", async () => {
-        const { hasNegativeRepoAccessConstraint } = await import("../../src/hooks/prompt/intent.js");
-        const { relevantRetrieval } = await import("../../src/hooks/format.js");
-        const { parseCliArgv } = await import("../../src/cli/argv.js");
-
-        assert.equal(hasNegativeRepoAccessConstraint("Explain recursion without reading any repo files"), true);
-        assert.equal(hasNegativeRepoAccessConstraint("Summarize without inspecting the codebase"), true);
-        assert.equal(hasNegativeRepoAccessConstraint("Answer without touching the repo"), true);
-        assert.equal(hasNegativeRepoAccessConstraint("Explain without modifying any files"), true);
-        assert.equal(hasNegativeRepoAccessConstraint("Fix the bug without modifying existing test files"), false);
-        assert.equal(hasNegativeRepoAccessConstraint("Refactor handler without touching unrelated files"), false);
-
-        const syntheticAsk = {
-            query: "envelope sink keys order audit chain stream",
-            confidenceTier: "high",
-            coverage: 0.15,
-            coverageStrong: 0.115,
-            isEditPrompt: true,
-            hits: [
-                { pointer: "src/pipeline/hop6.js:L1-L12", title: "commitSink · function", score: 1.0, snippet: "function commitSink(x)" },
-                { pointer: "src/pipeline/hop2.js:L3-L10", title: "routeEnvelope · function", score: 0.92, snippet: "function routeEnvelope(x)" },
-            ],
-        };
-        const emitted = relevantRetrieval(syntheticAsk, {}, 4, {
-            leanTurn0: true,
-            geminiProfile: true,
-            prompt: "Trace the execution chain and fix the root cause without modifying existing test files.",
-        });
-        assert.ok(emitted && emitted.includes("commitSink"), "high-confidence co-located symptom hits must emit Turn-0 pointers");
-
-        const badOpt = parseCliArgv(["node", "plexer", "refactor", "change-signature", "foo", "--bogus-flag"]);
-        assert.equal(badOpt.type, "error");
-        assert.match(badOpt.message, /hint: plexer refactor change-signature/);
-
-        const badMove = parseCliArgv(["node", "plexer", "move", "src/a.js"]);
-        assert.equal(badMove.type, "error");
-        assert.match(badMove.message, /hint: plexer move <src> <dst>/);
-    });
 });
