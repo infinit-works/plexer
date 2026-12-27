@@ -131,11 +131,12 @@ export function handleHostPreTool(hostKind, input, opts = {}) {
                 "",
         ) || shellWorkdir;
     const targetRepo = targetPath ? nearestPlexerRoot(resolve(root, targetPath)).root : root;
+    const sid = resolveHostSessionId(input, opts.envFlags);
+    // Also from a folder without an index, since the command can go to a project that has one.
+    if (SHELL_TOOL_RE.test(toolName)) noteCommand(targetRepo, sid, input);
     if (!existsSync(contextDirFor(targetRepo))) return reply();
     const execCwd = [resolve(rawDir, shellWorkdir || "."), resolve(rawDir)].find((d) => existsSync(d)) ?? targetRepo;
 
-    const sid = resolveHostSessionId(input, opts.envFlags);
-    if (SHELL_TOOL_RE.test(toolName)) noteCommand(targetRepo, sid, input);
     const agyState = readEngineSession(sid, opts);
     const isCodex = isCodexPreToolPayload(hostKind, input, opts);
     if (hostKind === "claude" && !isCodex) {

@@ -28,7 +28,9 @@ function filesToRead({ root, file }) {
  * Runs `then` when the grammars to check edits of these files are loaded: at once if they are, otherwise as a promise.
  */
 export function whenReady(edits, then) {
-    const paths = [...new Set(edits.flatMap(filesToRead))];
+    // Which grammars a file needs goes by its ending.
+    const kinds = new Map(edits.map((edit) => [`${edit.root}:${extname(edit.file)}`, edit]));
+    const paths = [...new Set([...kinds.values()].flatMap(filesToRead))];
     return areGrammarsLoaded(paths) ? then() : warmGrammars(paths).then(then);
 }
 
@@ -81,6 +83,13 @@ export function findBreaksOfGone(root, file, beforeText, options) {
 
 /** How long the check of a git diff can take, in milliseconds. A command has to answer within 15 seconds. */
 const TIME_LIMIT = 6000;
+/** In a larger diff, files that use other names than before are checked first, in case the time is not enough. */
+const MANY_FILES = 50;
+
+function hasSameNames(before, after) {
+    const [old, now] = [before, after].map((text) => new Set(text.match(/[A-Za-z_$][\w$]*/g)));
+    return old.symmetricDifference(now).size === 0;
+}
 
 /**
  * What the changes of a git diff broke, by its cause, as `{ breaks, unchecked }`. `unchecked` are the files that a very
@@ -111,6 +120,11 @@ export function findDiffBreaks(
         : null;
     const textOf = (path) =>
         (now ? now.get(path) : tryFsCall(null, () => readSourceFileUncached(join(root, path)))) ?? "";
+    if (files.length > MANY_FILES) {
+        const hasOtherNames = ({ path, oldPath }) => !hasSameNames(old.get(oldPath ?? path) ?? "", textOf(path));
+        const first = new Set(files.filter(hasOtherNames));
+        files.sort((a, b) => first.has(b) - first.has(a));
+    }
     const options = { edited: changed.map(({ path }) => path), isIndexed: true },
         project = Project.open(root);
     const breaks = [],

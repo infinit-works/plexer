@@ -64,7 +64,7 @@ const shellEdits = ({ root, effects }) =>
 
 /** The command and what it did. `root` is the project that it changed, or else the one that it ran in. */
 function readShellCall({ toolArgs, input, sid, dir, repoRoot, opts }) {
-    const changes = changesOfCommand(sid, input),
+    const changes = changesOfCommand(sid, input, repoRoot),
         root = changes?.root ?? repoRoot;
     const cmd = extractNormalizedShellCmd(toolArgs),
         shellOpts = { ...opts, execCwd: resolveShellExecCwd(toolArgs, dir) };
@@ -262,7 +262,7 @@ export function handleAgyStop(input, opts = {}) {
         }
     }
     const { sid, agyState, dir } = loadAgyContext(input, opts);
-    forgetCommands(sid);
+    forgetCommands();
     const roots = activeWorkspaceDirs(input, agyState, dir, opts);
     const hasChecks = hasPendingContractOrDriftChecks(agyState);
     return whenReady(pendingEdits(agyState), () => {
@@ -502,7 +502,7 @@ export function handleHostStopHook(input, opts = {}) {
     if (hooksAreOff(opts.envFlags)) return emitHookPayload("", opts);
     handleStop(input, root);
     const sid = resolveHostSessionId(input, opts.envFlags);
-    forgetCommands(sid);
+    forgetCommands();
     if (contractTask(null, input, "claude")) {
         const state = readEngineSession(sid, opts);
         if (hasPendingContractOrDriftChecks(state)) {

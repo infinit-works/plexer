@@ -74,6 +74,22 @@ export function readPreImageFile(root, baseRef, filePath) {
     return git(resolve(root), ["show", "--end-of-options", `${baseRef}:./${normPath}`]);
 }
 
+/**
+ * The ids of all files below a folder in a commit. Git finds one path by reading its folders again, which takes seconds
+ * for thousands of paths.
+ */
+function blobIds(cwd, ref) {
+    const { status, stdout } = spawnSync("git", ["ls-tree", "-r", "-z", ref], {
+        cwd,
+        encoding: "utf8",
+        maxBuffer: 256 * 1024 * 1024,
+        timeout: 30_000,
+    });
+    if (status !== 0) return null;
+    const entries = stdout.matchAll(/\d+ blob ([0-9a-f]+)\t([^\0]+)\0/g);
+    return new Map(entries.map(([, id, path]) => [path, id]));
+}
+
 export function readPreImageFilesBatch(root, baseRef, filePaths) {
     if (!root || !isSafeGitRef(baseRef) || !Array.isArray(filePaths) || !filePaths.length) return new Map();
     const requested = [],
@@ -83,7 +99,7 @@ export function readPreImageFilesBatch(root, baseRef, filePaths) {
         const normPath = normalizeSafeGitPath(filePath);
         if (!normPath) continue;
         seen.add(filePath);
-        requested.push({ filePath, spec: `${baseRef}:./${normPath}` });
+        requested.push({ filePath, normPath, spec: `${baseRef}:./${normPath}` });
     }
     if (!requested.length) return new Map();
     const absRoot = resolve(root);
@@ -112,8 +128,14 @@ export function readPreImageFilesBatch(root, baseRef, filePaths) {
         }
         return out;
     }
-    for (let start = 0; start < requested.length; start += BATCH_CHUNK_SIZE) {
-        const chunk = requested.slice(start, start + BATCH_CHUNK_SIZE);
+    const ids = blobIds(absRoot, baseRef),
+        wanted = ids
+            ? requested.flatMap(({ filePath, normPath }) =>
+                  ids.has(normPath) ? { filePath, spec: ids.get(normPath) } : [],
+              )
+            : requested;
+    for (let start = 0; start < wanted.length; start += BATCH_CHUNK_SIZE) {
+        const chunk = wanted.slice(start, start + BATCH_CHUNK_SIZE);
         const res =
             process.platform !== "win32"
                 ? spawnSync(

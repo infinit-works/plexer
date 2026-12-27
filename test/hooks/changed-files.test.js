@@ -3,7 +3,7 @@ import { describe, test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { buildGraph } from "../../src/graph/build.js";
 import { dispatchHostEvent } from "../../src/hooks/dispatch.js";
 import { makeRepo } from "../helpers/hook-repo.js";
@@ -163,4 +163,98 @@ describe("nothing is said about", () => {
         assert.equal(repo.edit("src/price.js", "function cost", "function total"), BROKEN);
         assert.equal(repo.shell("ls"), "");
     });
+});
+
+describe("commands do not get mixed up", () => {
+    test("a deleted file is reported once", async (t) => {
+        const repo = await shop(t);
+        assert.equal(repo.shell("rm src/price.js"), BROKEN);
+        assert.equal(repo.shell("ls"), "");
+        repo.prompt("What is next?");
+        assert.equal(repo.shell("touch src/new.js"), "");
+        assert.equal(repo.stop().trim(), "");
+    });
+
+    test("a turn that ends while a command runs", async (t) => {
+        const repo = await shop(t);
+        const note = repo.shell(RENAME, {
+            during: (finish) => {
+                repo.stop();
+                return finish();
+            },
+        });
+        assert.equal(note, BROKEN);
+    });
+
+    test("two at the same time from a host that gives them no id", async (t) => {
+        const repo = await shop(t);
+        const send = (event) =>
+            dispatchHostEvent(
+                event,
+                { ...repo.claude, tool_name: "Bash", tool_input: { command: "x" }, tool_response: {} },
+                repo.opts,
+            );
+        send("pre-tool-use");
+        execFileSync("bash", ["-c", `${RENAME}; sleep 0.05`], { cwd: repo.root });
+        send("pre-tool-use");
+        assert.match(send("post-tool-use"), /cost is gone/);
+        execFileSync("bash", ["-c", "rm src/buyer.js"], { cwd: repo.root });
+        assert.doesNotMatch(send("post-tool-use"), /cost is gone/);
+        send("pre-tool-use");
+        assert.doesNotMatch(send("post-tool-use"), /cost is gone/);
+    });
+
+    test("a break found among many files is not repeated by the next edit", async (t) => {
+        const names = Array.from({ length: 9 }, (_, i) => `part${i}`);
+        const repo = await shop(
+            t,
+            Object.fromEntries([
+                ...names.map((name) => [`src/${name}.js`, `export function ${name}(a) {\n    return a;\n}\n`]),
+                ["src/all.js", 'import { part0 } from "./part0.js";\n\nexport const all = part0(1);\n'],
+            ]),
+        );
+        assert.match(repo.shell("sed -i 's/function part/function piece/' src/part*.js"), /part0 is gone/);
+        assert.doesNotMatch(repo.shell("sed -i 's/return a/return a + 1/' src/part0.js"), /part0 is gone/);
+    });
+});
+
+for (const [name, from] of [
+    ["another project", "a"],
+    ["a project below a folder without an index", ""],
+])
+    test(`an edit in ${name} that the command ends in is noticed`, async (t) => {
+        const repo = await shop(t),
+            other = await makeRepo(t, { "x.js": "export const x = 1;\n" });
+        const start = from ? other.root : dirname(repo.root);
+        repo.claude.cwd = repo.root;
+        assert.equal(repo.shell(`cd ${repo.root} && ${RENAME}`, { cwd: start }), BROKEN);
+    });
+
+test("thousands of changed files are answered in time, and likely breaks come first", async (t) => {
+    const repo = await shop(
+        t,
+        Object.fromEntries(
+            Array.from({ length: 2000 }, (_, i) => [`src/m${i}.js`, `export function m${i}(a) {\n    return a;\n}\n`]),
+        ),
+    );
+    const start = performance.now();
+    const note = repo.shell(`${RENAME}; find src -name 'm*.js' | xargs sed -i 's/return a/return a + 1/'`);
+    assert.ok(performance.now() - start < 6000, `${performance.now() - start} ms`);
+    assert.match(note, /cost is gone.*\n.*Not checked: /);
+});
+
+test("a generated file with thousands of functions is answered in time", async (t) => {
+    const code = (sum) =>
+        Array.from({ length: 3000 }, (_, i) => `export function f${i}(a) {\n    return a + ${i + sum};\n}\n`).join("");
+    const repo = await shop(t, { "src/made.js": code(0) });
+    let took;
+    repo.shell("true", {
+        during: (finish) => {
+            writeFileSync(join(repo.root, "src/made.js"), code(1));
+            const start = performance.now();
+            finish();
+            took = performance.now() - start;
+        },
+    });
+    assert.ok(took < 2000, `${took} ms`);
 });

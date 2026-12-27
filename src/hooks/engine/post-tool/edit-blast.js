@@ -24,7 +24,7 @@ import { truncateUtf8Bytes } from "../../../util/truncate.js";
 import { isIgnoredTouchedPath } from "../../agy-transcript.js";
 import { labelPrefixForRepo, resolveHookMiddlewareCfg } from "../../agy-context.js";
 import { formatBlastRadius, formatPostEditImpactAdvisory } from "../../format.js";
-import { breaksOf, findBreaksOfGone, findDiffBreaks, formatBreaks } from "../../../blast/breaks.js";
+import { breaksOf, findBreaksOfGone, findDiffBreaks, formatBreaks, uncheckedNote } from "../../../blast/breaks.js";
 import { readPreImageFilesBatch } from "../../../blast/diff.js";
 import { readEdit } from "../../../blast/broken-uses.js";
 import { buildConstantIndex, collectMountedRouterPrefixes, constantsIn } from "../../../graph/contract-facts.js";
@@ -339,16 +339,12 @@ function resolveEditedSymbolsFromGraph(graph, rel, touchedLines) {
     if (!nodes.length) return [];
     const matched = [],
         seen = new Set();
-    for (const ln of touchedLines) {
-        let best = null,
-            bestLen = Infinity;
-        for (const n of nodes) {
-            const r = spanRange(n.span);
-            if (r && ln >= r.start && ln <= r.end && r.end - r.start < bestLen) {
-                bestLen = r.end - r.start;
-                best = n;
-            }
-        }
+    const smallestFirst = nodes
+        .map((node) => ({ node, range: spanRange(node.span) }))
+        .filter(({ range }) => range)
+        .sort((a, b) => a.range.end - a.range.start - (b.range.end - b.range.start));
+    for (const line of touchedLines) {
+        const best = smallestFirst.find(({ range }) => line >= range.start && line <= range.end)?.node;
         if (best && !seen.has(best.id)) {
             seen.add(best.id);
             matched.push(best);
@@ -429,6 +425,8 @@ function runPostEditSyntaxAndSlopGuard({ repoRoot, editedFile, afterText, edit, 
 const COMMAND_LIMIT_MS = 1500;
 /** Files that a command changed get a note each up to this number. More of them are checked together. */
 const MAX_NOTES = 8;
+/** The texts of more files than this are not remembered to tell whether they come back. */
+const MAX_REMEMBERED = 200;
 
 /** Tells whether a file was already changed in this session. */
 function editedInSession(agyState, prefix = "") {
@@ -575,13 +573,13 @@ const ROUTE_DEFINITION_RE = /\.\s*(?:get|post|put|patch|delete|head|options|all|
 function adviseOnManyFiles(repoRoot, files, committed, agyState, opts) {
     const root = resolve(repoRoot),
         changed = files.map((path) => ({ path, status: "modified" }));
-    const { breaks } = findDiffBreaks(root, changed, { before: committed, limitMs: COMMAND_LIMIT_MS });
+    const { breaks, unchecked } = findDiffBreaks(root, changed, { before: committed, limitMs: COMMAND_LIMIT_MS });
     if (opts.contractTask)
         for (const [file, found] of Map.groupBy(breaks, (one) => one.file))
             rememberBreaks(agyState, root, file, committed.get(file), found, opts.contractTask);
-    return formatBreaks(
-        onlyNew(agyState, opts.contractTask, root, breaks, ({ file, symbol, reason }) => `${file}:${symbol}:${reason}`),
-    );
+    const keyOf = ({ file, symbol, reason }) => `:${file}:${symbol}:${reason}`; // the same as for one file
+    const found = formatBreaks(onlyNew(agyState, opts.contractTask, root, breaks, keyOf));
+    return [found, unchecked.length && `⚠ ${uncheckedNote(unchecked)}`].filter(Boolean).join("\n");
 }
 
 /** False for a file that was checked with this text in the same task. `git stash pop` brings such files back. */
@@ -589,20 +587,24 @@ function isNewText(agyState, task, path, text) {
     const last = agyState.checkedTexts,
         earlier = last && last.task === task ? last.hashes : {},
         hash = contentHash(text);
-    agyState.checkedTexts = { task, hashes: { ...earlier, [path]: hash } };
-    return earlier[path] !== hash;
+    const isNew = earlier[path] !== hash;
+    earlier[path] = hash;
+    agyState.checkedTexts = { task, hashes: earlier };
+    return isNew;
 }
 
 /** What a shell command broke. A file that is now as the last commit has it was not edited, but restored. */
 export function adviseOnCommand(repoRoot, { changed, gone }, agyState, opts) {
-    const committed = readPreImageFilesBatch(repoRoot, "HEAD", [...changed, ...gone]);
-    const edited = changed.filter((rel) => {
+    const committed = readPreImageFilesBatch(repoRoot, "HEAD", [...changed, ...gone]),
+        texts = new Map();
+    let edited = changed.filter((rel) => {
         const text = readDiskLinesSafe(join(repoRoot, rel), repoRoot)?.join("\n") ?? "";
-        return (
-            committed.get(rel)?.replaceAll("\r\n", "\n") !== text &&
-            isNewText(agyState, opts.contractTask, resolve(repoRoot, rel), text)
-        );
+        if (committed.get(rel)?.replaceAll("\r\n", "\n") === text) return false;
+        texts.set(rel, text);
+        return true;
     });
+    if (edited.length <= MAX_REMEMBERED)
+        edited = edited.filter((rel) => isNewText(agyState, opts.contractTask, resolve(repoRoot, rel), texts.get(rel)));
     recordSessionEditedFiles(agyState, edited, opts.prefix, repoRoot);
     for (const rel of edited) recordWorkingSetEdit(agyState, rel, null);
     const notes =
