@@ -1,11 +1,17 @@
-/** What code checks at run time: what a function throws without, calls that a test expects to fail, and names that code is ready to miss. */
+/**
+ * What code checks at run time: what a function throws without, calls that a test expects to fail, and names that code
+ * is ready to miss.
+ */
 import { field, named } from "../graph/types/nodes.js";
 import { escapeRegExp } from "../util/spans.js";
 
 /** A pattern for a name that is not the member of something. */
 export const nameAlone = (name) => `(?<![\\w$.])${escapeRegExp(name)}(?![\\w$])`;
 
-/** `!options`, `not options.get("rate")` or `options?.rate === undefined`: the parts of a condition that hold for something missing. */
+/**
+ * `!options`, `not options.get("rate")` or `options?.rate === undefined`: the parts of a condition that hold for
+ * something missing.
+ */
 const MISSING =
     /^(?:(?:!|not\s)\s*)?([\w$]+)(?:\??\.(?!get\()([\w$]+)|(?:\?\.)?\[["']([\w$]+)["']\]|\.get\(["']([\w$]+)["']\))?(\s*(?:===?\s*(?:undefined|null)|is\s+None))?$/;
 
@@ -24,11 +30,14 @@ export const hasDemands = (path) => /\.(?:[cm]?jsx?|pyi?)$/.test(path);
 /** The conditions under which code throws, as text. */
 export const checksIn = (text) => (text.match(/\bif\b[^\n]*?(?:\{\s*|:\s*|\)\s*)(?:throw|raise)\b/g) ?? []).join("\n");
 
-/** What a JavaScript or Python function throws without, as `{ name, key }`, from the checks before its first `return`. */
+/**
+ * What a JavaScript or Python function throws without, as `{ name, key }`, from the checks before its first `return`.
+ */
 export function demandsOf(code) {
     const found = [],
         passed = [];
-    const isGiven = ({ name }) => passed.some((text) => new RegExp(`${nameAlone(name)}[^\\n=]*=(?!=)`).test(text)); // `options = { ...options }`
+    // `options = { ...options }`
+    const isGiven = ({ name }) => passed.some((text) => new RegExp(`${nameAlone(name)}[^\\n=]*=(?!=)`).test(text));
     for (const one of code ? named(code) : []) {
         if (
             one.type === "if_statement" &&
@@ -69,7 +78,10 @@ function isShadowed(name, node) {
     return false;
 }
 
-/** Whether a test expects this very call to fail, as in `assert.throws(() => cost(1))` or `with pytest.raises(TypeError): cost(1)`. */
+/**
+ * Whether a test expects this very call to fail, as in `assert.throws(() => cost(1))` or `with
+ * pytest.raises(TypeError): cost(1)`.
+ */
 export function isExpectedToFail(node) {
     let at = node.parent;
     if (/^(?:expression|return)_statement$/.test(at.type)) at = at.parent;

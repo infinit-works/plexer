@@ -40,8 +40,9 @@ function grammarBytes(name) {
 }
 
 /**
- * The scanner of the Swift grammar starts with `calloc(0, 4)`: memory that still holds what was there before. It then takes most code
- * after the first file for a raw string, with errors that are none and 10 times the time. This makes it `calloc(1, 4)`.
+ * The scanner of the Swift grammar starts with `calloc(0, 4)`: memory that still holds what was there before. It then
+ * takes most code after the first file for a raw string, with errors that are none and 10 times the time. This makes it
+ * `calloc(1, 4)`.
  */
 function clearScannerMemory(bytes) {
     const at = bytes.indexOf(Buffer.from([0x41, 0, 0x41, 4, 0x10]));
@@ -71,7 +72,8 @@ function namesFor(files, isLuau) {
 }
 
 /**
- * Loads what these files need. Until then, a file has no definitions and no syntax errors. With `isLuau`, a `.lua` file is Luau.
+ * Loads what these files need. Until then, a file has no definitions and no syntax errors. With `isLuau`, a `.lua` file
+ * is Luau.
  */
 export async function warmGrammars(files, isLuau = false) {
     await Promise.all(
@@ -98,7 +100,10 @@ export const compileQuery = (language, text) => new treeSitter.Query(language, t
 /** Replaces what the grammar `name` does not know, see `rewrites.js`. */
 const rewriterOf = (name) => (code, isBroken) => rewrite(code, name, isBroken);
 
-/** Parses into plain objects, with the rewrites for the grammar `name`. Returns null and sets `error` or `timeoutMs` on `failure` when the source can't be parsed. */
+/**
+ * Parses into plain objects, with the rewrites for the grammar `name`. Returns null and sets `error` or `timeoutMs` on
+ * `failure` when the source can't be parsed.
+ */
 export function parsePlain(language, source, options = {}) {
     try {
         return parseSyntax(treeSitter, language, source, { ...options, rewrite: rewriterOf(options.name) });
@@ -108,7 +113,10 @@ export function parsePlain(language, source, options = {}) {
     }
 }
 
-/** Parses into the nodes of the parser. The caller deletes `_tree` when it is done with them. Without a `name`, all text stays the same. */
+/**
+ * Parses into the nodes of the parser. The caller deletes `_tree` when it is done with them. Without a `name`, all text
+ * stays the same.
+ */
 export function parseWasm(language, source, name) {
     const { tree } = treeSitter ? parseBest(parserFor(treeSitter, language), source, rewriterOf(name)) : {};
     return tree ? Object.assign(tree.rootNode, { _tree: tree }) : null;

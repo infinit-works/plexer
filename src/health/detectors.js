@@ -1,4 +1,7 @@
-/** Finds likely bugs and unsafe code with a look at the rest of the repository, and runs the rules of `graph-metrics.js`. */
+/**
+ * Finds likely bugs and unsafe code with a look at the rest of the repository, and runs the rules of
+ * `graph-metrics.js`.
+ */
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { join, posix, resolve } from "node:path";
@@ -1085,7 +1088,7 @@ function scanFileFloatingPromises(relPath, content, { idx, touchedLines, finding
 }
 
 /**
- * Detector 1: Graph-backed floating promise detector.
+ * Calls of async functions that nothing awaits.
  */
 export function detectFloatingPromises(graph, fileContents, { fileFilter = null, touchedLinesByFile = null } = {}) {
     if (!graph || !Array.isArray(graph.nodes) || graph.nodes.length === 0) return [];
@@ -1169,7 +1172,7 @@ function findTautologicalAssert(codeLine, rawLine, lang) {
 }
 
 /**
- * Detector 2: High-precision test-suite trap detector (`.only`, diff-only `.skip`, hardcoded sleeps, tautological asserts).
+ * Tests that hide something: `.only`, a new `.skip`, a fixed sleep, or an assertion that can never fail.
  */
 export function detectTestTrapsInFile(relPath, content, { touchedLines = null, diffMode = false, zone = null } = {}) {
     const normFile = normPath(relPath);
@@ -1627,7 +1630,7 @@ function findSecretOnLine(rawLine, lineOffset, regexRanges) {
 }
 
 /**
- * Detector 3: High-precision production unsafe sink & live hardcoded secret detector.
+ * Dangerous calls and secrets written into production code.
  */
 export function detectUnsafeSinksInFile(relPath, content, { touchedLines = null, zone = null } = {}) {
     const normFile = normPath(relPath);
@@ -1675,7 +1678,7 @@ export function detectUnsafeSinksInFile(relPath, content, { touchedLines = null,
 }
 
 /**
- * Detector 4: Environment variable drift against repo-root `.env.example` / `.env.template` / `.env.sample`.
+ * Environment variables that are missing in the root `.env.example` / `.env.template` / `.env.sample`.
  */
 export function detectEnvVarDrift(repoRoot, fileContents, { fileFilter = null, touchedLinesByFile = null } = {}) {
     if (!repoRoot) return [];
@@ -1862,7 +1865,7 @@ export function runFileHealthDetectorsCached(
 }
 
 /**
- * Unified entrypoint running all 4 high-precision graph health detectors and returning normalized findings.
+ * The findings of all checks in this file.
  */
 export function runGraphHealthDetectors(
     repoRoot,

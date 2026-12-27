@@ -10,7 +10,8 @@ function collectGoImportedPackages(root) {
         const specifier = goImportSpecifier(node);
         if (!specifier) return;
         const alias = H.childText(node, "package_identifier", "blank_identifier", "dot");
-        if (alias !== "_" && alias !== ".") out.set(alias ?? specifier, { specifier, isNamespace: true }); // Only the package itself says its name.
+        // Only the package itself says its name.
+        if (alias !== "_" && alias !== ".") out.set(alias ?? specifier, { specifier, isNamespace: true });
     });
 }
 
@@ -20,7 +21,8 @@ function describeGo(node) {
     if (!name) return null;
     if (t === "method_elem") return { name, kind: "method", headerEnd: node.endIndex, hashNode: node };
     if (t === "function_declaration" || t === "method_declaration") {
-        const owner = H.findDescendant(node.childForFieldName("receiver"), "type_identifier")?.text; // `Store` in `(s *Store[T])`.
+        // `Store` in `(s *Store[T])`.
+        const owner = H.findDescendant(node.childForFieldName("receiver"), "type_identifier")?.text;
         const kind = t === "method_declaration" ? "method" : "function";
         return {
             name,

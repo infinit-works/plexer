@@ -186,7 +186,10 @@ function collectImportedSymbols(root) {
     return out;
 }
 
-/** The names that a statement exports without defining them: `export { a as b }`, `export default a`, `module.exports = { a }`. */
+/**
+ * The names that a statement exports without defining them: `export { a as b }`, `export default a`, `module.exports =
+ * { a }`.
+ */
 function* exportsOf(node) {
     if (node.type === "export_statement" && !specifierOf(node)) {
         const value = field(node, "value");

@@ -47,7 +47,10 @@ function keepText(root, text) {
     return hash;
 }
 
-/** The text before an edit. After an edit that left an error in the syntax, that is the last text without one, since only then the edit is done. */
+/**
+ * The text before an edit. After an edit that left an error in the syntax, that is the last text without one, since
+ * only then the edit is done.
+ */
 export function wholeTextBefore(state, root, file, beforeText) {
     const hash = state?.unfinishedEdits?.[`${root}::${file}`];
     return (hash && tryFsCall(null, () => readSourceFileUncached(textFile(root, hash)))) || beforeText;
@@ -63,7 +66,9 @@ export function rememberUnfinished(state, root, file, beforeText, isUnfinished) 
     else if (known) state.unfinishedEdits = others;
 }
 
-/** Remembers for the end of the turn that an edit broke uses. They were written for the text before the first such edit. */
+/**
+ * Remembers for the end of the turn that an edit broke uses. They were written for the text before the first such edit.
+ */
 export function rememberBreaks(state, root, file, beforeText, breaks, task) {
     const pending = state.pendingContractChecks ?? [],
         same = (check) => check.root === root && check.file === file;
@@ -109,7 +114,10 @@ function changedLines(beforeText, afterText) {
     return [before, after].flatMap((lines) => lines.slice(Math.max(0, start - 1), lines.length - end + 1)).join("\n");
 }
 
-/** How the flags, env vars, routes, and columns a file defines differ after an edit. Null when they do not. All of them are strings, except for env vars. */
+/**
+ * How the flags, env vars, routes, and columns a file defines differ after an edit. Null when they do not. All of them
+ * are strings, except for env vars.
+ */
 export function contractDelta(root, file, beforeText, afterText, mountPrefixes = []) {
     if (!/["'`]|env|required/i.test(changedLines(beforeText, afterText))) return null;
     return diffCodeContractSnapshots(beforeText, afterText, file, {
@@ -130,12 +138,18 @@ function differingParts(a, b) {
     return [a.slice(start, a.length - end), b.slice(start, b.length - end)];
 }
 
-/** Before the key, code that reads an env var: `process.env.KEY`, `os.environ["KEY"]`, `getenv("KEY")`, `env::var("KEY")`. */
+/**
+ * Before the key, code that reads an env var: `process.env.KEY`, `os.environ["KEY"]`, `getenv("KEY")`,
+ * `env::var("KEY")`.
+ */
 const ENV_READ_RE =
     /(\b(?:env|environ|getenv|Getenv|LookupEnv)(?:::var(?:_os)?|!)?(?:\??\.get)?(?:\??\.|(?:\?\.)?\[\s*["'`]|\(\s*["'`]))([A-Z][A-Z0-9_]{3,})\b/g;
 const shortHash = (text) => createHash("sha256").update(text).digest("base64url").slice(0, 10);
 
-/** The lines that read env vars, as their keys, the rest of the line, and the line before. Hashed, because a session file holds no source. */
+/**
+ * The lines that read env vars, as their keys, the rest of the line, and the line before. Hashed, because a session
+ * file holds no source.
+ */
 function envLines(text) {
     const found = [];
     let before = "";
@@ -161,7 +175,9 @@ function firstEnvLines(state, task, id, beforeText) {
     return (state.envLinesBefore.files[id] ??= envLines(beforeText));
 }
 
-/** Renamed env keys: a line in the same place that changed in nothing but the key. Any other new key may be unrelated. */
+/**
+ * Renamed env keys: a line in the same place that changed in nothing but the key. Any other new key may be unrelated.
+ */
 function renamedEnvKeys(linesBefore, afterText) {
     if (!linesBefore.length) return [];
     const linesAfter = envLines(afterText),
@@ -202,7 +218,10 @@ function renamedEnvPieces({ removedEnvKeys, addedEnvKeys }, beforeText, afterTex
         .filter((pair) => becomes(pair) || becomes(differingParts(...pair)));
 }
 
-/** The names of functions, classes and values at the top of a file that an edit removed. A command can start one of them. */
+/**
+ * The names of functions, classes and values at the top of a file that an edit removed. A command can start one of
+ * them.
+ */
 function removedNames(beforeText, afterText) {
     const names = [
         ...beforeText.matchAll(
@@ -212,7 +231,9 @@ function removedNames(beforeText, afterText) {
     return [...new Set(names)].filter((name) => !new RegExp(`(?<![\\w$])${name}(?![\\w$])`).test(afterText));
 }
 
-/** What the edit removed or newly requires, in the form the rechecker takes. Null when nothing others rely on changed. */
+/**
+ * What the edit removed or newly requires, in the form the rechecker takes. Null when nothing others rely on changed.
+ */
 function contractChange({ beforeText, afterText }, delta, linesBefore) {
     const addsWildcard = countWildcardPaths(afterText) > countWildcardPaths(beforeText);
     const change = {

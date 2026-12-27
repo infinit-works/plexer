@@ -39,7 +39,10 @@ export function genericTree(path, source) {
 
 const QUERIES = new Map();
 
-/** The query that lists the definitions of a language. To compile one takes up to 60 ms, so only a file that needs it does that. */
+/**
+ * The query that lists the definitions of a language. To compile one takes up to 60 ms, so only a file that needs it
+ * does that.
+ */
 function queryOf(name) {
     if (!QUERIES.has(name))
         QUERIES.set(
@@ -162,7 +165,10 @@ const QUALIFIERS = {
 };
 const MODULE = /^(?:sym_ns|module|module_path)$/;
 
-/** `Repo` in `Repo.save()`, with the module that it stands for. In `repo.save()` and `all().save()`, `isValue` says that its type is unknown. */
+/**
+ * `Repo` in `Repo.save()`, with the module that it stands for. In `repo.save()` and `all().save()`, `isValue` says that
+ * its type is unknown.
+ */
 function qualifierOf(language, called, aliases) {
     const [type, key] = QUALIFIERS[language] ?? [],
         { parent } = called;
@@ -280,7 +286,8 @@ const nodeOf = (captures, name) => captures.find((one) => one.name === name)?.no
 function defineMatch(captures, language, rel, define) {
     const match = captures.find((one) => one.name.startsWith("definition.")),
         name = nodeOf(captures, "name");
-    const nameNode = name?.fieldName === "declarator" && C_LANGS.has(language) ? nameIn(name) : name; // `row_t` in `typedef float row_t[4];`.
+    // `row_t` in `typedef float row_t[4];`.
+    const nameNode = name?.fieldName === "declarator" && C_LANGS.has(language) ? nameIn(name) : name;
     if (!match || !nameNode) return;
     const { node } = match,
         kind = KIND[match.name.slice("definition.".length)],

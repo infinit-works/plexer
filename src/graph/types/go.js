@@ -177,7 +177,8 @@ export const go = {
             for (const alias of named(field(node, "alias"))) declare.variable(alias);
         },
         field_declaration(node, declare) {
-            if (!/^type_(?:spec|alias)$/.test(node.parent.parent.parent.type)) return; // `struct_type` has those of a struct without a name.
+            // `struct_type` has those of a struct without a name.
+            if (!/^type_(?:spec|alias)$/.test(node.parent.parent.parent.type)) return;
             const type = field(node, "type"),
                 names = node.childrenForFieldName("name"),
                 value = (t) => t.type(type);
@@ -244,7 +245,8 @@ export const go = {
             const value = t.of(field(node, "value"));
             return t.with(t.literal(), [value, value]);
         },
-        interface_type: (node, t) => (node.namedChildren.length ? t.param("") : t.literal("any")), // Nothing is known about one with methods.
+        // Nothing is known about one with methods.
+        interface_type: (node, t) => (node.namedChildren.length ? t.param("") : t.literal("any")),
         struct_type(node, t) {
             const fields = named(node.namedChildren[0]).map((one) => [
                 one.childrenForFieldName("name"),
@@ -257,7 +259,8 @@ export const go = {
         generic_type(node, t) {
             const type = field(node, "type"),
                 types = named(field(node, "type_arguments")).map((one) => t.of(one));
-            return t.with(t.of(type), type.text === "iter.Seq" ? [...types, ...types] : types); // A loop goes over it as over a channel.
+            // A loop goes over it as over a channel.
+            return t.with(t.of(type), type.text === "iter.Seq" ? [...types, ...types] : types);
         },
         parameter_list(node, t) {
             const types = node.namedChildren.flatMap((p) =>

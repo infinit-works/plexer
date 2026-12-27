@@ -1,12 +1,7 @@
 /**
- * Universal, deterministic, bounded semantic contract fact extractor (`src/graph/contract-facts.js`).
- *
- * Shared single source of truth for:
- *  1. Graph extraction: bounded constant propagation (local + 1-hop unique imports + simple template/concat
- *     expressions), mounted HTTP sub-router prefixes, composed event/queue topics, composed env vars,
- *     composed i18n keys, CLI entrypoint binary contracts, and Nginx/gateway route normalization.
- *  2. Stop-gate semantic re-extraction: comparing before/after contract snapshots on edited code files
- *     against coupled runtime/schema/infra/locale artifacts with zero benchmark-specific rules.
+ * Names that code and other files have to agree on: routes, environment variables, event topics, locale keys and CLI
+ * commands. Follows constants and simple templates, also from a file that is imported directly.
+ * The index uses it for links, the hooks to compare a file before and after an edit.
  */
 import { readFileSync } from "node:fs";
 import { posix, resolve } from "node:path";
@@ -62,7 +57,10 @@ const HTTP_CLIENT_RECEIVERS = new Set([
     "fetch",
 ]);
 
-/** Whether a receiver is named like an HTTP client. Its last word says what it is: `apiClient`, `axiosInstance`, but not `apiRouter`. */
+/**
+ * Whether a receiver is named like an HTTP client. Its last word says what it is: `apiClient`, `axiosInstance`, but not
+ * `apiRouter`.
+ */
 function isHttpClientName(name) {
     const words = name
         .replace(/([a-z0-9])([A-Z])/g, "$1 $2")
@@ -74,7 +72,10 @@ function isHttpClientName(name) {
 const ROUTE_DEF_RE =
     /(?:(?:([A-Za-z_$][\w$]*)\s*\.\s*(get|post|put|patch|delete|del|all|route|handle|HandleFunc|GET|POST|PUT|PATCH|DELETE)\s*\(\s*)|@(?:app|router|bp|blueprint)\.(route|get|post|put|patch|delete)\s*\(\s*)["'`](\/(?:[a-zA-Z0-9._:{}$<>-]+(?:\/[a-zA-Z0-9._:{}$<>-]+)*)?)["'`]/g;
 
-/** Match HTTP route definitions on a single source line, rejecting known HTTP client receivers (shared single source of truth). */
+/**
+ * Match HTTP route definitions on a single source line, rejecting known HTTP client receivers (shared single source of
+ * truth).
+ */
 export function matchRouteDefsOnLine(line, isPy = false) {
     const out = [];
     if (!line || (!line.includes("(") && !line.includes("@"))) return out;
@@ -279,8 +280,9 @@ function resolvePendingConstants(constsByFile, pendingByFile) {
 }
 
 /**
- * The constants of all files with those that they import, from files with what `constantsIn` gives for each. Two rounds are enough for a
- * constant that is put together from an imported one. Returns `{ constsByFile, importsByFile }`, both by path and then by name.
+ * The constants of all files with those that they import, from files with what `constantsIn` gives for each. Two rounds
+ * are enough for a constant that is put together from an imported one. Returns `{ constsByFile, importsByFile }`, both
+ * by path and then by name.
  */
 export function buildConstantIndex(files) {
     const paths = new Set(files.map(({ relPath }) => relPath)),
@@ -331,7 +333,10 @@ export function resolveExprValue(rawExpr, consts, isPy = false) {
     return null;
 }
 
-/** The prefixes that routers get in other files, as in `app.use(PREFIX, createRouter())` or `app.include_router(users, prefix=PREFIX)`, by the path of the router. */
+/**
+ * The prefixes that routers get in other files, as in `app.use(PREFIX, createRouter())` or `app.include_router(users,
+ * prefix=PREFIX)`, by the path of the router.
+ */
 export function collectMountedRouterPrefixes(files, { constsByFile, importsByFile }) {
     const prefixes = new Map();
     for (const { relPath, mounts = [] } of files) {
@@ -361,7 +366,9 @@ export function extractGatewayRoutes(content) {
     return out;
 }
 
-/** Extract all env-var names declared or substituted (`${VAR:-default}` / `VAR: ...`) in YAML/Dockerfile/TF/env files. */
+/**
+ * Extract all env-var names declared or substituted (`${VAR:-default}` / `VAR: ...`) in YAML/Dockerfile/TF/env files.
+ */
 export function extractArtifactEnvKeys(content) {
     const keys = new Map(); // key -> firstLine
     const lines = String(content || "").split(/\r?\n/);
@@ -577,7 +584,8 @@ function collectSnapshotSurface(src, isPy = false, mountPrefixes = []) {
 
 /**
  * Extract a compact semantic contract snapshot from a single code file for Stop-gate delta verification.
- * Pure, deterministic, regex-based, bounded; constant propagation covers JS/TS/Python, while HTTP/CLI/env patterns also match Go/Rust syntax.
+ * Pure, deterministic, regex-based, bounded; constant propagation covers JS/TS/Python, while HTTP/CLI/env patterns also
+ * match Go/Rust syntax.
  */
 export function extractCodeContractSnapshot(text, relPath = "", opts = null) {
     const src = String(text || "");
@@ -621,7 +629,8 @@ export function extractCodeContractSnapshot(text, relPath = "", opts = null) {
 
 /**
  * Compute semantic contract delta between beforeText and afterText of an edited code file.
- * Returns null if no contract-relevant change occurred (prevents false positives on internal refactors & compat aliases).
+ * Returns null if no contract-relevant change occurred (prevents false positives on internal refactors & compat
+ * aliases).
  */
 export function diffCodeContractSnapshots(beforeText, afterText, relPath = "", opts = null) {
     if (!beforeText || !afterText || beforeText === afterText) return null;

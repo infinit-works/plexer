@@ -25,7 +25,8 @@ export const MAX_QUESTION = 4000;
 /**
  * Splits the words of a question into those that say what it is about and everyday words. An everyday word is telling
  * when the question writes it as code or has no others.
- * @returns {{ telling: Set<string>, everyday: Set<string>, exact: Set<string>, isVague: boolean }} `exact` has the words written as code.
+ * @returns {{ telling: Set<string>, everyday: Set<string>, exact: Set<string>, isVague: boolean }} `exact` has the
+ * words written as code.
  */
 export function wordsOfQuestion(question) {
     const text = question.replace(/\b\w+n['’]t\b|['’](?:ll|re|ve)\b/g, " ");
@@ -36,7 +37,10 @@ export function wordsOfQuestion(question) {
     return { telling, everyday: new Set(words.filter((word) => !telling.has(word))), exact, isVague: false };
 }
 
-/** A question is about this code when one of the best places has this share of its words' weight, or half of that and several words. */
+/**
+ * A question is about this code when one of the best places has this share of its words' weight, or half of that and
+ * several words.
+ */
 const MUCH_WEIGHT = 0.3,
     SOME_WEIGHT = 0.15,
     SEVERAL_WORDS = 3,
@@ -53,10 +57,13 @@ export function correctionNote({ corrected }) {
 }
 
 /**
- * @param {{ ranked: object[], rarity: Map<string, number>, corrected: Map<string, string>, isVague: boolean, named: string[], size: number }} ranking From `rank`.
+ * @param {{ ranked: object[], rarity: Map<string, number>, corrected: Map<string, string>, isVague: boolean, named:
+ * string[], size: number }} ranking From `rank`.
  * @param {{ node: object, matched: Set<string> }[]} [places] The ones to judge by, best first.
- * @returns {{ coverage: number, coverageStrong: number, isRelevant: boolean, isClear: boolean }} The largest share of the
- *   question's weight that one of the best places has anywhere, and in its name or path. A clear question names a symbol,
+ * @returns {{ coverage: number, coverageStrong: number, isRelevant: boolean, isClear: boolean }} The largest share of
+ * the
+ *   question's weight that one of the best places has anywhere, and in its name or path. A clear question names a
+ *   symbol,
  *   or the words it shares with one place are together so rare that they single it out. "Run the tests" is not clear.
  */
 export function relevance({ ranked, rarity, corrected, isVague, named, size }, places = ranked) {

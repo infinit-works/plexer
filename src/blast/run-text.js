@@ -1,6 +1,6 @@
 /**
- * Finds what an edit broke in a file that reads another one and runs its text as code: `vm.runInContext(readFileSync("layout.js"))`. The names
- * in there are inside strings, so no link leads to them.
+ * Finds what an edit broke in a file that reads another one and runs its text as code:
+ * `vm.runInContext(readFileSync("layout.js"))`. The names in there are inside strings, so no link leads to them.
  */
 import { posix } from "node:path";
 import { findBalancedClose, splitTopLevel, stripCommentsPreserveLines } from "../util/code-text.js";
@@ -62,8 +62,8 @@ function findInCode({ pieces }, id) {
 }
 
 /**
- * The line where a file that runs the target as text uses `name`, or null. Such a file often strips `export`, so the name must be gone from
- * every file it reads, not only unexported. `read` gives the text of a file, or null.
+ * The line where a file that runs the target as text uses `name`, or null. Such a file often strips `export`, so the
+ * name must be gone from every file it reads, not only unexported. `read` gives the text of a file, or null.
  */
 export function findUseInRunText(text, file, target, name, read) {
     if (!JAVASCRIPT.test(file) || !READ.test(text) || !text.includes(posix.basename(target))) return null;

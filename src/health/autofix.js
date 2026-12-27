@@ -328,7 +328,8 @@ function collectUnusedImportEdits(root, content, targetFindings) {
         if (defaultId && !defUnused) parts.push(defaultId.text);
         if (namespaceNode && !nsUnused) parts.push(namespaceNode.text);
         if (kept.length > 0) parts.push(`{ ${kept.map((s) => s.node.text).join(", ")} }`);
-        // Edit only the import_clause range so `import type`, quotes, semicolons, and `with { type: "json" }` attributes stay intact.
+        // Edit only the import_clause range so `import type`, quotes, semicolons, and `with { type: "json" }`
+        // attributes stay intact.
         edits.push({ start: clause.startIndex, end: clause.endIndex, replacement: parts.join(", ") });
     }
     return edits;

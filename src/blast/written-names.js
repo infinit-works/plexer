@@ -1,6 +1,6 @@
 /**
- * What an edit can have put in place of a definition in a way that the links do not know, as with `setattr(Store, "save", store)`. A name
- * that is written like that is not proven to be gone.
+ * What an edit can have put in place of a definition in a way that the links do not know, as with `setattr(Store,
+ * "save", store)`. A name that is written like that is not proven to be gone.
  */
 import { field } from "../graph/types/nodes.js";
 
@@ -32,7 +32,10 @@ const isAssigned = ({ parent }, node) =>
     /^(?:assignment|assignment_expression|augmented_assignment|variable_list)$/.test(parent?.type) &&
     parent.namedChildren[0].id === node.id;
 
-/** Whether code writes a name to give it to something: a key, a member that it sets, a name in a string, or one for a macro. */
+/**
+ * Whether code writes a name to give it to something: a key, a member that it sets, a name in a string, or one for a
+ * macro.
+ */
 function isGiven(node, path) {
     const { type, parent } = node;
     if (MEMBER.test(parent?.type))
@@ -46,7 +49,10 @@ function isGiven(node, path) {
     return /^(?:token_tree|enumerator)$/.test(parent?.type) || /\.(?:c|h|cc|cpp|cxx|hh|hpp|hxx)$/.test(path);
 }
 
-/** Whether code does something with a value, as in `Store.extra = 1` or `extend(Store)`. To make one or to name it as a type is nothing. */
+/**
+ * Whether code does something with a value, as in `Store.extra = 1` or `extend(Store)`. To make one or to name it as a
+ * type is nothing.
+ */
 function isHandled(node) {
     const { parent } = node,
         isFirst = parent?.namedChildren[0]?.id === node.id;

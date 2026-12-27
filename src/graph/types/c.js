@@ -64,7 +64,10 @@ function nameOf(node) {
     return nameIn(field(node, "declarator"));
 }
 
-/** `struct stat` names a type and never the function `stat`. The members of a struct without a name belong to the one around it. */
+/**
+ * `struct stat` names a type and never the function `stat`. The members of a struct without a name belong to the one
+ * around it.
+ */
 export function specifier(node, t) {
     const name = field(node, "name"),
         named = hasBody(node) ? null : t.of(name);
@@ -164,7 +167,8 @@ export const c = {
         ...always("preproc_def preproc_function_def", declareMacro),
         preproc_ifdef(node, declare) {
             const [name, first] = node.namedChildren;
-            if (first?.type === "preproc_def" && field(first, "name").text === name.text) declare.label(name); // The guard of a header.
+            // The guard of a header.
+            if (first?.type === "preproc_def" && field(first, "name").text === name.text) declare.label(name);
         },
         struct_specifier(node, declare) {
             const isForward =
@@ -174,7 +178,8 @@ export const c = {
             if (hasBody(node) || name?.type !== "type_identifier") return;
             declare.label(name);
             if (isForward)
-                declare.field(name.text, () => null); // A class can have its body elsewhere: `class Window::Impl { … }`.
+                // A class can have its body elsewhere: `class Window::Impl { … }`.
+                declare.field(name.text, () => null);
             else declare.use(name, (t) => specifier(node, t));
         },
         declaration: (node, declare) => {

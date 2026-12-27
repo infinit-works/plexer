@@ -1,6 +1,7 @@
 /**
- * Follows a path that JavaScript puts together from variables, as in `import(join(DIR, name))`, to the file that it leads to. No syntax tree
- * says that, and no link either: the parts can come from functions, lists and `import.meta.url`.
+ * Follows a path that JavaScript puts together from variables, as in `import(join(DIR, name))`, to the file that it
+ * leads to. No syntax tree says that, and no link either: the parts can come from functions, lists and
+ * `import.meta.url`.
  */
 import { posix } from "node:path";
 import { findBalancedClose } from "../util/code-text.js";
@@ -49,8 +50,8 @@ const SYNTAX = new Set([
 ]);
 
 /**
- * Follows the variables and functions of an expression to the text they are made of. The result has each piece with its offset, and the
- * names that the file does not define.
+ * Follows the variables and functions of an expression to the text they are made of. The result has each piece with its
+ * offset, and the names that the file does not define.
  */
 export function valueTracer(text) {
     const definitions = new Map();
@@ -110,7 +111,10 @@ export function valueTracer(text) {
     };
 }
 
-/** The folders that a value names, whole or in parts as in `join(ROOT, "src", "app")`, seen from the file or from the root. */
+/**
+ * The folders that a value names, whole or in parts as in `join(ROOT, "src", "app")`, seen from the file or from the
+ * root.
+ */
 export function writtenFolders(value, file) {
     const joined = [...value.matchAll(/(["'`])[\w@.-]+\1(?:\s*,\s*(["'`])[\w@.-]+\2){1,8}(?=\s*\))/g)].map((m) =>
         literalsIn(m[0]).join("/"),
@@ -126,7 +130,10 @@ export function writtenFolders(value, file) {
     ];
 }
 
-/** Whether a file name that is written in a value, next to its folder, can only be the target. `isFile` says which files there are. */
+/**
+ * Whether a file name that is written in a value, next to its folder, can only be the target. `isFile` says which files
+ * there are.
+ */
 export function leadsTo(target, value, file, names, isFile) {
     const wanted = names.filter(
         (name) => target === posix.normalize(name) || target.endsWith(`/${posix.basename(name)}`),
@@ -196,7 +203,10 @@ function loadsModule(argument, file, target) {
     );
 }
 
-/** The code of a file where each computed path to the target is written out, on the same lines. Links then say what the loaded module is used for. */
+/**
+ * The code of a file where each computed path to the target is written out, on the same lines. Links then say what the
+ * loaded module is used for.
+ */
 export function withKnownLoads(text, file, target, isFile) {
     const isPython = file.endsWith(".py"),
         module = target.replace(/(?:\/__init__)?\.py$/, "").replaceAll("/", ".");

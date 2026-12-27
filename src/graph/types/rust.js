@@ -50,8 +50,8 @@ const OUTSIDE_MEMBERS = {
 };
 
 /**
- * The arguments of a macro are plain tokens to the parser. Mostly they are expressions, so `assert!(a.b())` is read as the
- * call `assertǃ(a.b())`, with a letter that looks like "!", and `vec![a, b]` as the array `[a, b]`.
+ * The arguments of a macro are plain tokens to the parser. Mostly they are expressions, so `assert!(a.b())` is read as
+ * the call `assertǃ(a.b())`, with a letter that looks like "!", and `vec![a, b]` as the array `[a, b]`.
  */
 const MACRO_MARK = "\u01c3";
 const MACRO_CALL =
@@ -67,7 +67,9 @@ export function parseMacroCalls(parse, source) {
     return parseMacros(parse, (root?.hasError && parse(source)) || root);
 }
 
-/** Reads each macro that is left in the tree by itself: those between items or in braces, and all when one was no call. */
+/**
+ * Reads each macro that is left in the tree by itself: those between items or in braces, and all when one was no call.
+ */
 function parseMacros(parse, root) {
     for (const node of descendants(root, "macro_invocation")) {
         const { startIndex, endIndex, parent } = node,
@@ -177,7 +179,9 @@ function declareUse(use, declare) {
     }
 }
 
-/** Binds the names in a pattern to their part of the value. `after` is the last node that still sees the names before. */
+/**
+ * Binds the names in a pattern to their part of the value. `after` is the last node that still sees the names before.
+ */
 function bind(pattern, value, declare, options) {
     const each = (parts, of = () => value) => {
         for (const part of parts) bind(part, of(positionOf(part)), declare, options);
@@ -310,7 +314,10 @@ export const rust = {
     argumentsOf: (call) => named(field(call, "arguments")),
     choosesByTypes: true,
     replacesByName: true,
-    /** What a module has for itself can also be used in the modules below it, and with `pub(super)` in all of the one around it. */
+    /**
+     * What a module has for itself can also be used in the modules below it, and with `pub(super)` in all of the one
+     * around it.
+     */
     seesMember(from, { path, exported, signature, kind }) {
         const module = path.replace(/(?:\/(?:lib|main|mod))?\.rs$/, "/"),
             isOuter = /^pub\(super\)/.test(signature);

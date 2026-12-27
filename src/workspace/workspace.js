@@ -180,7 +180,9 @@ export function forEachScopedRepo(repos, missing, rawIn, fn) {
     return scope;
 }
 
-/** Answers from the repository that matches best and names the others that match too. One repository needs no heading. */
+/**
+ * Answers from the repository that matches best and names the others that match too. One repository needs no heading.
+ */
 export function exploreRepos(repos, query, opts = {}) {
     const asked = [];
     forEachScopedRepo(repos, [], opts.in, ({ label, dir }, { childIn }) =>

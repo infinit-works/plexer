@@ -1,6 +1,7 @@
 /**
- * Whether the arguments of a call fit the parameters of a function, from the syntax trees of both: their number, their names, their order
- * and the kinds of plain types. Where links already go by the number of arguments, only the last two are for this file.
+ * Whether the arguments of a call fit the parameters of a function, from the syntax trees of both: their number, their
+ * names, their order and the kinds of plain types. Where links already go by the number of arguments, only the last two
+ * are for this file.
  */
 import { child, field, named } from "../graph/types/nodes.js";
 import { pushMap } from "../util/paths.js";
@@ -32,8 +33,8 @@ function canBeNil(type) {
 }
 
 /**
- * What a function takes by the type of the parameter in the syntax tree: `{ name, type, isOptional }`, any number with `isRest`, or any name
- * with `takesNames`.
+ * What a function takes by the type of the parameter in the syntax tree: `{ name, type, isOptional }`, any number with
+ * `isRest`, or any name with `takesNames`.
  */
 const PARAMETERS = {
     // Python. What comes after `*` or `*args` only goes by its name.
@@ -111,7 +112,8 @@ const keyFor = (table, text) => Object.keys(table).find((key) => table[key].test
 /** What a type takes, by the name in `LITERALS`, "nothing" for none of them. Null when that is not known. */
 function takenBy(type) {
     const taken = type && (KINDS[type.type] ?? keyFor(PLAIN, type.text));
-    return taken === "nothing" && type.type === "type_identifier" && type.text !== "error" ? null : taken; // A project can have such a name of its own.
+    // A project can have such a name of its own.
+    return taken === "nothing" && type.type === "type_identifier" && type.text !== "error" ? null : taken;
 }
 
 /** The kind of a literal, null for all other code. Python writes `b"…"` for bytes. */
@@ -294,13 +296,19 @@ export function callsOf(path, root) {
     return found;
 }
 
-/** The calls of a name on a line. After `const { save: store } = api`, the code has another name for it: then it is known for the only call there. */
+/**
+ * The calls of a name on a line. After `const { save: store } = api`, the code has another name for it: then it is
+ * known for the only call there.
+ */
 export function callsAt(calls, line, name) {
     const [only, ...others] = calls.get(String(line)) ?? [];
     return calls.get(`${line} ${name}`) ?? (only && !others.length ? [only] : null);
 }
 
-/** The calls of a function by the variable that a line gives it to, as in `const run = tools.default; run(1);`: `{ line, all }` for each line. */
+/**
+ * The calls of a function by the variable that a line gives it to, as in `const run = tools.default; run(1);`: `{ line,
+ * all }` for each line.
+ */
 export function callsByVariable(calls, root, line, name) {
     const found = [],
         isIt = new RegExp(`(?:^|\\.)${escapeRegExp(name)}$`);
@@ -327,7 +335,9 @@ export function callsByVariable(calls, root, line, name) {
 }
 
 const FUNCTION = /function|^(?:method_definition|class_body)$/;
-/** The part of a statement that always runs, by its type. Of the others, all of it does, and of a `try` nothing says so. */
+/**
+ * The part of a statement that always runs, by its type. Of the others, all of it does, and of a `try` nothing says so.
+ */
 const ALWAYS_RUN = {
     if_statement: "condition",
     ternary_expression: "condition",
@@ -365,8 +375,9 @@ function firstMention(node, name) {
 }
 
 /**
- * Whether JavaScript code can't go on with nothing for a parameter: it reads a member of it, calls it, calculates with it, or hands it to a
- * function that does. Only the first place that has the name tells, since code can check the parameter there or give it a value.
+ * Whether JavaScript code can't go on with nothing for a parameter: it reads a member of it, calls it, calculates with
+ * it, or hands it to a function that does. Only the first place that has the name tells, since code can check the
+ * parameter there or give it a value.
  */
 function isNeeded(name, { body, code, all }, depth = 0) {
     if (/^[{[]/.test(name)) return true; // Nothing can be unpacked.
@@ -406,7 +417,10 @@ function isNeeded(name, { body, code, all }, depth = 0) {
     return false;
 }
 
-/** The keys that a function without types throws without, for one of its parameters. `null` stands for the whole argument. */
+/**
+ * The keys that a function without types throws without, for one of its parameters. `null` stands for the whole
+ * argument.
+ */
 function demandedOf({ name, value }, { code, hasTypes }) {
     if (hasTypes || !name || (value && !/^(?:\{\s*\}|undefined|null|None)$/.test(value.text))) return [];
     const demands = demandsOf(code);
@@ -479,8 +493,9 @@ function isUsedAtOnce({ node }) {
 }
 
 /**
- * What is wrong now with a call that fitted a function before an edit, as its arguments mean something else or have to wait. With `isEdited`, the
- * code of the call can have changed for this edit already. Then its arguments may be what the function takes now.
+ * What is wrong now with a call that fitted a function before an edit, as its arguments mean something else or have to
+ * wait. With `isEdited`, the code of the call can have changed for this edit already. Then its arguments may be what
+ * the function takes now.
  */
 export function wrongUse(before, now, call, isEdited) {
     if (now.isWrapped) return null;

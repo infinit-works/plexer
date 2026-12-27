@@ -173,7 +173,8 @@ function splitShellSegments(cmd, mode = "strict") {
                 return (end < 0 ? raw.length : end) - 1;
             }
             if (mode === "loose" && (ch === "(" || ch === ")")) {
-                // A subshell gets segments of its own for its brackets. Any other bracket, as in `$(...)`, stays in the text.
+                // A subshell gets segments of its own for its brackets. Any other bracket, as in `$(...)`, stays in the
+                // text.
                 if (ch === "(" ? state.cur.trim() : inner) {
                     inner += ch === "(" ? 1 : -1;
                     return null;
@@ -864,7 +865,9 @@ const GREP_VALUE_FLAGS = [
     ["-m", "--max-count", setNumber("maxCount")],
 ];
 
-/** Reads the flag at `idx` into the state. Returns the index after it, or -1 for a flag that plexer has no answer to. */
+/**
+ * Reads the flag at `idx` into the state. Returns the index after it, or -1 for a flag that plexer has no answer to.
+ */
 function consumeGrepFlag(state, tokens, idx) {
     for (const [short, long, take] of GREP_VALUE_FLAGS) {
         const hit = tryConsumeFlagVal(tokens, idx, short, long);
@@ -1356,7 +1359,9 @@ function denyOnceThenAllow(agyState, key, reason) {
     return { decision: "deny", reason };
 }
 
-/** Finds an indexed file named by a command that ran in one of `dirs`. The candidate written last is the one it edited. */
+/**
+ * Finds an indexed file named by a command that ran in one of `dirs`. The candidate written last is the one it edited.
+ */
 function resolveIndexedTargetArg(rawArg, dirs, realRoot, indexedSet) {
     const clean = rawArg ? expandLeadingHomeTilde(rawArg).trim() : "";
     if (!clean || clean.startsWith("-") || /[*?[\]]|^(?:\/tmp\/|\\tmp\\)/.test(clean)) return null;
@@ -1458,7 +1463,10 @@ function extractUnquotedRedirectTargets(seg) {
     return targets;
 }
 
-/** Leaves out text that `cat` or `tee` only writes to a file and nothing runs, and joins lines that a backslash continues. */
+/**
+ * Leaves out text that `cat` or `tee` only writes to a file and nothing runs, and joins lines that a backslash
+ * continues.
+ */
 const withoutWrittenText = (cmd) =>
     cmd
         .replace(
@@ -1482,7 +1490,10 @@ function shellScriptArg(tokens) {
     return at > 1 && tokens.slice(1, at).some((token) => token.includes("c")) ? tokens[at] : null;
 }
 
-/** The indexed files that `rm`, `mv`, `git rm` or `git mv` named, by themselves or by a folder or pattern, and that do not exist any more. */
+/**
+ * The indexed files that `rm`, `mv`, `git rm` or `git mv` named, by themselves or by a folder or pattern, and that do
+ * not exist any more.
+ */
 function goneFilesOf(tokens, dirs, realRoot, indexedSet) {
     const args = tokens[0] === "git" ? tokens.slice(1) : tokens;
     if (args[0] !== "rm" && args[0] !== "mv") return [];

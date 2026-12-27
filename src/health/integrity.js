@@ -9,7 +9,10 @@ import { barePackageName, isVirtualOrHostDep, parseAstSync } from "./ast-slop.js
 import { isStrictExtractedEdge } from "./graph-metrics.js";
 import { classifyZone, normPath } from "./store.js";
 
-/** A call, macro or type that can make a test fail. `ASSERTING_WORD` may be any part of the name, as in `checkResponse(` or `t.Errorf(`. */
+/**
+ * A call, macro or type that can make a test fail. `ASSERTING_WORD` may be any part of the name, as in `checkResponse(`
+ * or `t.Errorf(`.
+ */
 const ASSERTING_WORD =
     "assert|expect|check|verif|should|must|ensure|require|raises|throws|reject|resolves|fail|fatal|error|equal|match";
 const CAN_FAIL_RE = new RegExp(

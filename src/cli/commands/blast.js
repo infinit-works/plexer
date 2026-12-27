@@ -162,7 +162,10 @@ async function readValidatedDiff(ctx, root, baseRef) {
     return diff;
 }
 
-/** Gives for a file of the diff what its change broke, as `{ contractBreaks }`, or `{ isUnchecked }` when there was no time to find out. */
+/**
+ * Gives for a file of the diff what its change broke, as `{ contractBreaks }`, or `{ isUnchecked }` when there was no
+ * time to find out.
+ */
 async function breaksOfDiff(root, diff, graph) {
     const [{ warmBlastGrammars }, { findDiffBreaks }] = await Promise.all([
         import("../../blast/blast.js"),

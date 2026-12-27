@@ -1,4 +1,6 @@
-/** What the agent gets with a prompt: notices that wait, an approved plan, a hint where to look, and work in progress. */
+/**
+ * What the agent gets with a prompt: notices that wait, an approved plan, a hint where to look, and work in progress.
+ */
 import { resolve } from "node:path";
 import { filterDirsForExternalSubagentPrompt } from "../agy/subagent.js";
 import { drainPendingLspDiagnostics } from "../engine/lsp-delta.js";

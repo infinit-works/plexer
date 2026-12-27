@@ -43,7 +43,9 @@ export const BASE_GENERICS = new Set([
 /** Functions that return their first argument, or part of it. */
 const RETURNS_FIRST =
     /^(?:append|force|head|identity|invisible|isolate|local|rev|sort|suppress\w+|tail|try|tryCatch|unique|withCallingHandlers)$/;
-/** Functions that pass each element of a collection to a function. In those of the second kind the function comes first. */
+/**
+ * Functions that pass each element of a collection to a function. In those of the second kind the function comes first.
+ */
 const MAPS_LIST =
     /^(?:[lsv]apply|mclapply|(?:future_)?i?(?:map|walk)(?:2|_(?:at|chr|dbl|df[cr]?|if|int|lgl|vec))?|keep|discard|detect|some|every)$/;
 const MAPS_FUNCTION = /^(?:Map|Filter|Find|Position)$/;
@@ -104,7 +106,9 @@ function allArguments(call) {
     return [...(isPiped ? [{ value: field(parent, "lhs") }] : []), ...argumentsOf(call)];
 }
 
-/** `name <- value` or `value -> name`, also when the parser took it for the end of a function: `function(x) x -> name`. */
+/**
+ * `name <- value` or `value -> name`, also when the parser took it for the end of a function: `function(x) x -> name`.
+ */
 export function assignment(node) {
     if (node.type === "function_definition") {
         const end = field(node, "body");
@@ -190,7 +194,8 @@ function declareClass(node, declare) {
         scope.bind(name, { start: 0, scope, isTypeParameter: true, isAlias, value });
     const declareMember = (name, value) => {
         declare.field(name, value);
-        if (isReference) bind(name, (t) => t.get(t.self(scope), name), true); // Only a reference class sees them without `self`.
+        // Only a reference class sees them without `self`.
+        if (isReference) bind(name, (t) => t.get(t.self(scope), name), true);
     };
     for (const name of ["self", "private", ".self"]) bind(name, (t) => t.self(scope));
     bind("super", (t) => t.super(scope));
@@ -252,7 +257,9 @@ const CALLS = {
     "match.fun": (node, declare) => useNamed(argument(node, "FUN", 0), node, declare),
 };
 
-/** `.Call(shop_width, x)`, `.Call("shop_width", x)` and `.Call(dll$shop_width, x)` run a function of the C or C++ code. */
+/**
+ * `.Call(shop_width, x)`, `.Call("shop_width", x)` and `.Call(dll$shop_width, x)` run a function of the C or C++ code.
+ */
 function callNative(node, declare) {
     const symbol = argument(node, ".NAME", 0),
         name = textOf(symbol) ?? (field(symbol, "rhs") ?? symbol)?.text.replaceAll("`", "");
@@ -397,7 +404,8 @@ export const r = {
             else if (name?.type === "call") declareReplacement(name, value, declare);
             if (name?.type !== "identifier") return;
             declare.label(name);
-            if (value.type === "function_definition" || (isClass(value) && isClassWithMembers(value))) return; // The scope of the value declares it.
+            // The scope of the value declares it.
+            if (value.type === "function_definition" || (isClass(value) && isClassWithMembers(value))) return;
             const isData =
                     DATA.has(value.type) ||
                     (value.type === "call" && !isClass(value) && !MAKES_FUNCTION.test(calledName(value))),

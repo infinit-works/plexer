@@ -214,7 +214,10 @@ export const SKIP_DIRS = new Set([
     ".graph",
     ".plexer",
 ]);
-/** Tools write their output into these folders beside the manifest of a project. Elsewhere they are often packages, such as `go/build`. */
+/**
+ * Tools write their output into these folders beside the manifest of a project. Elsewhere they are often packages, such
+ * as `go/build`.
+ */
 const OUTPUT_DIRS = new Set(["build", "out", "target", "coverage"]);
 const MANIFESTS_WITH_OUTPUT = [
     "package.json",

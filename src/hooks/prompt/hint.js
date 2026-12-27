@@ -48,7 +48,8 @@ function linkedFiles(outDir, symbols, prompt) {
 /**
  * @param {object} state The session. It learns which source the agent has now seen.
  * @param {string[]} dirs Repositories with an index that matches the files.
- * @returns {string | null} Null when nothing in the code clearly matches, or when the agent has already seen the answer.
+ * @returns {string | null} Null when nothing in the code clearly matches, or when the agent has already seen the
+ * answer.
  */
 export function promptHint(state, dirs, prompt) {
     if (!dirs.length || isAppMessage(prompt) || forbidsRepoReads(prompt)) return null;

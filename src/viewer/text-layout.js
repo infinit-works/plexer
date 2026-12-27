@@ -226,7 +226,7 @@ function stripZeroWidthBreaks(s) {
 }
 
 /**
- * Fast O(1) text width measurement using Pretext's prepared natural width scaled from canonical 16px.
+ * Width of a text, scaled from the width Pretext measured at 16px.
  */
 export function measureTextWidthFast(textOrEntry, fontSize, weight = 600, family = "ui") {
     if (!textOrEntry) return 0;

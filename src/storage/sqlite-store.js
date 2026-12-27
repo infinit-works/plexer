@@ -931,7 +931,10 @@ function insertInto(store, nodes, edges) {
     writeGraphEdgesBatch(store, REPLACE_EDGES_PREFIX, edges, 256);
 }
 
-/** Stores the meta data of the graph with its new size, after a change of a part of it. Returns the new version and the counts. */
+/**
+ * Stores the meta data of the graph with its new size, after a change of a part of it. Returns the new version and the
+ * counts.
+ */
 function commitUpdate(store) {
     const counts = readGraphCountsFromSqlite(store),
         { nodeCount, edgeCount } = counts;

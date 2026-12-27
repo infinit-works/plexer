@@ -1,11 +1,4 @@
-/**
- * Deterministic subsystem community clustering over the file-level code graph
- * (`src/graph/communities.js`).
- *
- * Uses weighted Gauss-Seidel label propagation over `imports`, `calls`, `reexports`,
- * `extends`, `implements`, and `mount_link` edges with strict UTF-16 tie-breaking so output is
- * byte-for-byte deterministic (prompt-cache safe) and runs in <25ms on 5k files.
- */
+/** Groups files that use each other into subsystems. The same graph always gives the same groups. */
 import { computeInDegree } from "../context/symbol-query.js";
 import { isFileLikeNode } from "../util/fs.js";
 import { compareUtf16, isTestPath, pushMap } from "../util/paths.js";

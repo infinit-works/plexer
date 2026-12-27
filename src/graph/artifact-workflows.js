@@ -334,7 +334,9 @@ function extractGitLabOrCircleCiLinks(state, relPath, lines) {
     }
 }
 
-/** Extract all `workflow_link` edges from CI workflows, actions, git hooks, pre-commit configs, or automation scripts. */
+/**
+ * Extract all `workflow_link` edges from CI workflows, actions, git hooks, pre-commit configs, or automation scripts.
+ */
 export function extractWorkflowLinks(state, relPath, content) {
     const lines = content.split(/\r?\n/);
     const lower = relPath.toLowerCase();

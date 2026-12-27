@@ -10,7 +10,10 @@ import { langForFile, stripCommentsPreserveLines } from "../../util/code-text.js
 const DOC_RE = /\.(?:mdx?|rst|txt|adoc)$/i;
 const RUNNER_RE =
     /^@?(?:node|nodemon|pm2|bun|deno|tsx|ts-node|python[\d.]*|ruby|php|perl|sh|bash|zsh|luau|lune|lute|go|npx|bunx|pnpm|yarn|uv|uvx|pipx|poetry)(?:\.exe)?$/;
-/** Words that may stand before a program without being one: labels, prompts, variables, shell keywords, and plain wrappers. */
+/**
+ * Words that may stand before a program without being one: labels, prompts, variables, shell keywords, and plain
+ * wrappers.
+ */
 const LEAD_RE =
     /^(?:-.*|[@!]|>[-+]?|\$.*|\S*:|[A-Za-z_]\w*=.*|if|while|until|then|else|do|RUN|CMD|ENTRYPOINT|sudo|exec|time|timeout|\d+[smh]?|nohup|env)$/;
 const SPAWN_RE = /(?:spawn|exec|run|call|popen|system)\w*$/i;
@@ -41,7 +44,9 @@ export function linesWithoutComments(path, text) {
 const wordsOf = (text, line) => (text.match(WORD_RE) ?? []).map((word) => ({ word, line }));
 const indentOf = (line) => line.search(/\S/);
 
-/** Splits shell text, given as pieces with their line, into commands. A command substitution is a command of its own. */
+/**
+ * Splits shell text, given as pieces with their line, into commands. A command substitution is a command of its own.
+ */
 function splitCommands(pieces) {
     const commands = [],
         outer = [];
@@ -239,7 +244,10 @@ function startsProgram(before, inCode) {
     );
 }
 
-/** The arguments of each command in an artifact that starts `file`, or `via`, the file that runs it. `at` is the line of the command. */
+/**
+ * The arguments of each command in an artifact that starts `file`, or `via`, the file that runs it. `at` is the line of
+ * the command.
+ */
 export function programRuns({ rootDir, file, via, artifactPath }, lines) {
     const owners = [file, via].filter(Boolean);
     const names = owners.flatMap((path) => commandNames(rootDir, path));

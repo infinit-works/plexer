@@ -1,7 +1,8 @@
 /**
  * The word index behind `explore` and `ask`: which symbols use a word, and how often.
  *
- * `search_docs` has one row per symbol. `search_terms` has one row per word, with its (symbol, weight) pairs as varints.
+ * `search_docs` has one row per symbol. `search_terms` has one row per word, with its (symbol, weight) pairs as
+ * varints.
  * An edited file gets new symbol numbers, and no number is used twice. Pairs that point at removed numbers are skipped
  * when read, and dropped when their word is next written or when half of all numbers are gone.
  */
@@ -184,7 +185,10 @@ export function closestWord(store, word) {
     return near.find(({ term }) => isOneSlipAway(word, term))?.term;
 }
 
-/** Which of `paths` may use a name: those the index says do, and those with text it does not hold. Very common words are only indexed as names, so they rule out nothing. */
+/**
+ * Which of `paths` may use a name: those the index says do, and those with text it does not hold. Very common words are
+ * only indexed as names, so they rule out nothing.
+ */
 export function pathsUsingName(store, name, paths) {
     const pathOf = new Map(
             prepareStmt(store, "SELECT id, path FROM search_docs")

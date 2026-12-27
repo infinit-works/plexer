@@ -1,4 +1,7 @@
-/** How PHP names, types and calls things. Variables and properties keep their `$`, which tells them from functions and methods. */
+/**
+ * How PHP names, types and calls things. Variables and properties keep their `$`, which tells them from functions and
+ * methods.
+ */
 import { USE } from "./collect.js";
 import { child, field, named, positionOf, returnedIn } from "./nodes.js";
 import { COMMON_MEMBERS, each, elements } from "./outside.js";
@@ -10,7 +13,10 @@ const INSIDE_BRACKETS = String.raw`<(?:[^<>]|<(?:[^<>]|<[^<>]*>)*>)*>|\([^()]*\)
 const TYPE = String.raw`((?:[^\s<({]|${INSIDE_BRACKETS})+)`;
 const WITHOUT_MEMBERS =
     /^(?:array|bool|callable|false|float|int|iterable|list|mixed|never|null|object|string|true|void|\w+-[\w-]+)$/;
-/** Functions of the language that return the list they get, that return one of its items, or that pass each item to another function. */
+/**
+ * Functions of the language that return the list they get, that return one of its items, or that pass each item to
+ * another function.
+ */
 const SAME_LIST = /^\\?array_(?:diff|filter|intersect|merge|reverse|slice|unique|values)$/;
 const ONE_ITEM = /^\\?(?:array_(?:find|pop|shift)|current|end|next|prev|reset)$/;
 const EACH_ITEM = /^\\?(?:array_(?:all|any|filter|find|map|walk)|u[ak]?sort)$/;
@@ -125,7 +131,10 @@ function variable(node, t, scope = node.scope) {
     return binding?.scope === home ? t.valueOf(node.text, binding, node.startIndex) : null;
 }
 
-/** Gives a variable a value. One that a closure takes by reference, as with `use (&$found)`, can have it outside of the closure too. */
+/**
+ * Gives a variable a value. One that a closure takes by reference, as with `use (&$found)`, can have it outside of the
+ * closure too.
+ */
 function setVariable(name, value, declare, after) {
     declare.variable(name, value, { after });
     for (let { scope } = declare; scope.references?.has(name.text); scope = scope.parent) {
@@ -241,7 +250,10 @@ function declareClass(node, declare) {
         if (found.name) declare.field(found.name, (t) => typeFrom(null, found, t));
 }
 
-/** A call that says that its value is of a type: `assertInstanceOf(Admin::class, $user)` of PHPUnit, or `is_a($user, Admin::class)`. */
+/**
+ * A call that says that its value is of a type: `assertInstanceOf(Admin::class, $user)` of PHPUnit, or `is_a($user,
+ * Admin::class)`.
+ */
 function instanceTest(call) {
     const [first, second] = argumentsOf(call).map((one) => one.namedChildren.at(-1));
     return field(call, "name")?.text === "assertInstanceOf"
@@ -251,7 +263,10 @@ function instanceTest(call) {
           : [];
 }
 
-/** The variables and properties that a condition gives a type when it holds, or when it does not, as `!$user instanceof Admin`. */
+/**
+ * The variables and properties that a condition gives a type when it holds, or when it does not, as `!$user instanceof
+ * Admin`.
+ */
 function* tested(condition, holds) {
     const operator = field(condition, "left")?.nextSibling.type,
         isCall = /call_expression$/.test(condition?.type);
@@ -325,7 +340,8 @@ export const php = {
         interface_declaration: "class",
         trait_declaration: "class",
         enum_declaration: "class",
-        declaration_list: (node) => (node.parent.type === "anonymous_class" ? "class" : null), // `new class($this)` starts outside the class.
+        // `new class($this)` starts outside the class.
+        declaration_list: (node) => (node.parent.type === "anonymous_class" ? "class" : null),
         function_definition: "function",
         method_declaration: "function",
         anonymous_function: "function",

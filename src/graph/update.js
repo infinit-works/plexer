@@ -24,8 +24,8 @@ function hasLinksToLines(store, path) {
 }
 
 /**
- * After an edit of files that existed before, with the same settings and docs: the new definitions and code links of these files. Null when
- * others can see a difference, because then any file can get other links.
+ * After an edit of files that existed before, with the same settings and docs: the new definitions and code links of
+ * these files. Null when others can see a difference, because then any file can get other links.
  */
 export function findUpdate({ root, store, edited, clean }) {
     const options = readResolveOptions(store, root),

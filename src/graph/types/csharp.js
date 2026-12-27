@@ -109,7 +109,8 @@ const OUTSIDE_MEMBERS = {
         "Current ElementAt ElementAtOrDefault FirstOrDefault LastOrDefault MaxBy MinBy Single SingleOrDefault",
         entry,
     ),
-    ...each("First Last", (value) => (value.name === "LinkedList" ? { ...value, isPassedOn: true } : entry(value))), // `list.First` has the element, `list.First()` is it.
+    // `list.First` has the element, `list.First()` is it.
+    ...each("First Last", (value) => (value.name === "LinkedList" ? { ...value, isPassedOn: true } : entry(value))),
     ...each(
         "Append AsEnumerable Cast Distinct DistinctBy Except Intersect OfType OrderBy OrderByDescending Prepend Reverse Skip SkipWhile Take TakeWhile ThenBy ThenByDescending Union Where",
         (value) => sequence(value, "IEnumerable"),
@@ -259,7 +260,10 @@ function declareParts(pattern, value, declare) {
     }
 }
 
-/** The value whose member a key names, as in `new User { Name = … }`, `user with { Name = … }`, `{ Name: … }` or `[Limit(Max = 3)]`. */
+/**
+ * The value whose member a key names, as in `new User { Name = … }`, `user with { Name = … }`, `{ Name: … }` or
+ * `[Limit(Max = 3)]`.
+ */
 function ownerOfKey(key, t) {
     const { parent } = key,
         list = parent.parent;
@@ -299,7 +303,9 @@ function declareTypeParameter(node, declare) {
     declare.typeParameter(name, (t) => t.any(named(clause).map((bound) => t.of(field(bound, "type")))));
 }
 
-/** The parameters of `class Service(Repo repo)` are visible in the whole class. Those of a record are its properties. */
+/**
+ * The parameters of `class Service(Repo repo)` are visible in the whole class. Those of a record are its properties.
+ */
 function declareOfType(node, declare) {
     const name = field(node, "name"),
         type = (t) => typed(node, t);
@@ -550,7 +556,8 @@ export const csharp = {
             const name = field(node, "name"),
                 known = (text) => t.named(text, node.scope, node.startIndex, true);
             if (name.type !== "identifier") return t.of(name);
-            // `[Audited]` means `AuditedAttribute`, also where there is a class `Audited`, unless that is an attribute itself.
+            // `[Audited]` means `AuditedAttribute`, also where there is a class `Audited`, unless that is an attribute
+            // itself.
             return t.first([
                 known(name.text.replace(/(?:Attribute)?$/, "Attribute")),
                 t.under(known(name.text), "Attribute"),

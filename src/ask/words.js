@@ -50,7 +50,10 @@ export function nameWords(name) {
               .match(/[\w$]+/g) ?? []);
 }
 
-/** Names a question writes like code: `in backticks`, called(), after.a dot, _private, inCompoundForm, or as its only word. */
+/**
+ * Names a question writes like code: `in backticks`, called(), after.a dot, _private, inCompoundForm, or as its only
+ * word.
+ */
 export function codeNames(text) {
     const names = new Set();
     for (const { 0: name, index } of text.matchAll(/[A-Za-z_$][\w$]*/g)) {
@@ -76,7 +79,8 @@ export function startWithComment(span, lines) {
 /**
  * @param {object[]} nodes All nodes of one file.
  * @param {string} source The file's text.
- * @returns {{ ids: string[], lengths: number[], terms: string, hits: Uint32Array } | null} `hits` holds (symbol, term, weight) triples.
+ * @returns {{ ids: string[], lengths: number[], terms: string, hits: Uint32Array } | null} `hits` holds (symbol, term,
+ * weight) triples.
  */
 export function wordsOfFile(nodes, source) {
     const symbols = nodes

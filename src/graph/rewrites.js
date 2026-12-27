@@ -1,12 +1,15 @@
 /**
- * Code that a grammar does not know, written in a way that it does. A replacement is as long as the original, so nothing
- * moves, and the tree keeps the original text.
+ * Code that a grammar does not know, written in a way that it does. A replacement is as long as the original, so
+ * nothing moves, and the tree keeps the original text.
  */
 const blank = (text) => text.replace(/\S/g, " ");
 
 /** Both sides of an `#if` stay. */
 const CONDITIONS = [/^[ \t]*#[ \t]*(?:if|elif|elseif|else|endif)\b.*$/gm, blank];
-/** Only one side of an `#if` stays where each has the start of the same block, as in `#if A`, `if (a) {`, `#else`, `if (b) {`, `#endif`. */
+/**
+ * Only one side of an `#if` stays where each has the start of the same block, as in `#if A`, `if (a) {`, `#else`, `if
+ * (b) {`, `#endif`.
+ */
 const SPLIT_BLOCKS = [
     /^[ \t]*#[ \t]*if.*\n(?:(?![ \t]*#[ \t]*(?:if|endif)).*\n)*[ \t]*#[ \t]*endif\b.*/gm,
     (group) => {
@@ -24,10 +27,10 @@ const TYPE_MEMBERS = [/[ \t](?=<)(?<=\n[ \t]*)/g, ";"];
 const USING = [/\busing\b(?!\s+[\w$])/g, "_sing"];
 
 /**
- * `NOINLINE Lexeme next()`, `static _Thread_local state_t state` and `class API Lexer {` mislead the parser, which takes the
- * first word for a type. Spaces take its place, unless it is the type itself, as in `HANDLE file`. The parser also gives up
- * on a macro between the parameters and the body, as in `void print(char *format, ...) PRINTF_LIKE(1, 2) {`, in `(CALLBACK *run)(int)`,
- * and on `typedef __attribute__((aligned(1))) word_t loose_t;`.
+ * `NOINLINE Lexeme next()`, `static _Thread_local state_t state` and `class API Lexer {` mislead the parser, which
+ * takes the first word for a type. Spaces take its place, unless it is the type itself, as in `HANDLE file`. The parser
+ * also gives up on a macro between the parameters and the body, as in `void print(char *format, ...) PRINTF_LIKE(1, 2)
+ * {`, in `(CALLBACK *run)(int)`, and on `typedef __attribute__((aligned(1))) word_t loose_t;`.
  */
 const TYPE = String.raw`(?!const\b|volatile\b)[A-Za-z_]\w*(?:::\w+)*(?:<(?:[^<>;{}()]|<[^<>;{}()]*>)*>)?`;
 const BEFORE_TYPE = String.raw`\b(?:[A-Z][A-Z\d_]{2,}|_Thread_local|__[a-z]+(?:__)?)(?=\s+(?:(?:const|volatile)\s+)*${TYPE}(?:\s+const)?[\s*&]+[A-Za-z_~])`;
@@ -48,8 +51,9 @@ export const hiddenMacros = (source) =>
         .map(({ index, 0: text }) => ({ index, name: /^\w+/.exec(text)[0], isCall: text.endsWith(")") }));
 
 /**
- * In C++, `FIELD(first, 0)` on a line of its own stands for members or a statement, and `Q_OBJECT` for something else. The parser
- * takes `unsigned(a) < b` for a template, does not know `this->*run`, and ends the text of a macro at a comment.
+ * In C++, `FIELD(first, 0)` on a line of its own stands for members or a statement, and `Q_OBJECT` for something else.
+ * The parser takes `unsigned(a) < b` for a template, does not know `this->*run`, and ends the text of a macro at a
+ * comment.
  */
 const MACRO_LINE =
     /^([ \t]*[A-Z][A-Z\d_]+\((?:[^(){};]|\((?:[^(){};]|\([^(){};]*\))*\))*\)[ \t]*)\r?\n(?=\s*[\w#}~/])/gm;
@@ -97,7 +101,8 @@ const REWRITES = {
             blank,
         ],
         [CONSTRUCTOR_BELOW, (_all, start, below) => start + blank(below)],
-        [/\n(?=[ \t]*!?in\b[^\n]*->)/g, ";"], // Otherwise a branch such as `in 1..9 ->` continues the expression before it.
+        // Otherwise a branch such as `in 1..9 ->` continues the expression before it.
+        [/\n(?=[ \t]*!?in\b[^\n]*->)/g, ";"],
     ],
     // `#expect(…)` becomes a call of `expect`.
     swift: [CONDITIONS, [/#(?:un)?available\([^)]*\)/g, (text) => "true".padEnd(text.length)], [/#(?=[A-Za-z])/g, " "]],

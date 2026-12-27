@@ -16,7 +16,10 @@ const HIDES = {
     elixir: () => true,
 };
 
-/** Whether a definition has the word `private` for all uses. In C# and Swift, it can stand for a change of the value only. */
+/**
+ * Whether a definition has the word `private` for all uses. In C# and Swift, it can stand for a change of the value
+ * only.
+ */
 function isPrivate({ name, signature }) {
     const text = (signature ?? "").replace(/\/\*.*?\*\//gs, " "),
         own = name.split(".").at(-1),
@@ -35,7 +38,10 @@ function isHidden(file, node, isNamed) {
     return isPrivate(node) || (!node.exported && Boolean(HIDES[file.lang]?.(file.path, node, isNamed)));
 }
 
-/** Whether a parent from outside can have this member as well. In some languages, a method says so, and a field never does in Rust. The case of an enum is its own. */
+/**
+ * Whether a parent from outside can have this member as well. In some languages, a method says so, and a field never
+ * does in Rust. The case of an enum is its own.
+ */
 export function canInherit({ evaluator }, { lang, language }, node, holder) {
     if (lang === "python" && node?.kind === "field" && /\b\w*(?:Enum|Flag)\b[^(]*\)/.test(holder?.signature))
         return false;
@@ -52,8 +58,8 @@ const lists = ({ repository }, node, name) =>
     node?.kind === "file" && Object.hasOwn(repository.file(node.path)?.defs[""]?.exports ?? {}, name);
 
 /**
- * The state of a name with this value. The `holder` is what has the name, if known: a class, or the file that was asked. With `isListed`,
- * that offers it by this name.
+ * The state of a name with this value. The `holder` is what has the name, if known: a class, or the file that was
+ * asked. With `isListed`, that offers it by this name.
  */
 function stateWith(value, isMissing, file, name, holder = null, isListed = false) {
     if (isMissing) return { missing: name, holder };
@@ -67,8 +73,8 @@ function stateWith(value, isMissing, file, name, holder = null, isListed = false
 }
 
 /**
- * Whether what a term names is there: `{ isFound }`, with `hidden` for something that this file can't use, or `{ missing, holder }` with the
- * name that is not there. That is only known when everything else about the place is.
+ * Whether what a term names is there: `{ isFound }`, with `hidden` for something that this file can't use, or `{
+ * missing, holder }` with the name that is not there. That is only known when everything else about the place is.
  */
 export function stateOf(linker, file, term, isCall = false) {
     const { evaluator, repository } = linker,
@@ -128,7 +134,8 @@ function memberState(linker, file, holder, name, isCall) {
         return UNKNOWN; // The class has it, but what it holds is not known.
     if (answersAll(linker, holder) || (holder.node.kind === "file" && holds(repository.file(holder.node.path), name)))
         return UNKNOWN;
-    const own = (holder.node.kind === "module" && evaluator.unaliased(holder)?.node) || holder.node; // A module can have a file of its own.
+    // A module can have a file of its own.
+    const own = (holder.node.kind === "module" && evaluator.unaliased(holder)?.node) || holder.node;
     return {
         ...stateWith(value, true, file, name, own),
         from: isModule ? own.path : null,
@@ -163,7 +170,10 @@ export function importState(linker, file, entry, value = linker.repository.impor
     };
 }
 
-/** Whether a file can have any name: it passes on all names of a file that is not known, or exports a value that is built elsewhere. */
+/**
+ * Whether a file can have any name: it passes on all names of a file that is not known, or exports a value that is
+ * built elsewhere.
+ */
 export function isOpen(linker, path, seen = new Set()) {
     const { evaluator, repository } = linker,
         file = repository.file(path),

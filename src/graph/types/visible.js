@@ -1,4 +1,6 @@
-/** What other files see of a file. As long as that stays the same, an edit can only change the links of the file itself. */
+/**
+ * What other files see of a file. As long as that stays the same, an edit can only change the links of the file itself.
+ */
 import { compareUtf16 } from "../../util/paths.js";
 import { mapTerm } from "./terms.js";
 

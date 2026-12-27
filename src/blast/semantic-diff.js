@@ -1,8 +1,6 @@
 /**
- * AST-Semantic diff engine (`src/blast/semantic-diff.js`).
- * Compares BEFORE vs AFTER extracted symbols across git-changed files,
- * attaches signature/export deltas, direct caller blast, coupled test files
- * (flagging uncovered prod files), and doc/config/manifest drift links.
+ * What a git change does to symbols: which got another signature or are gone, who calls them, which tests cover them,
+ * and which docs and settings point at them.
  */
 import { existsSync, readFileSync } from "node:fs";
 import { basename, join, resolve } from "node:path";
@@ -325,7 +323,10 @@ function normalizeDriftLink(l) {
     };
 }
 
-/** The texts of the changed files before and after, by path. Without `isCommitted`, the files after are those on the disk. */
+/**
+ * The texts of the changed files before and after, by path. Without `isCommitted`, the files after are those on the
+ * disk.
+ */
 function readImages(absRoot, files, baseRef, isCommitted, readFromDisk) {
     const prePaths = files.filter(({ status }) => status !== "added").map((f) => f.oldPath ?? f.path);
     const postPaths = files.filter(({ status }) => status !== "deleted").map((f) => f.path);

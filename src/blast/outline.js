@@ -23,7 +23,10 @@ export function headerAt(lines, start) {
 const asTexts = (shapes) =>
     new Map([...shapes].map(([suffix, all]) => [suffix, JSON.stringify(all.map((one) => JSON.stringify(one)).sort())]));
 
-/** Remembers what `read` makes of a file, as one text for each name. After an edit, the text before the next one is known. */
+/**
+ * Remembers what `read` makes of a file, as one text for each name. After an edit, the text before the next one is
+ * known.
+ */
 function remembered(read) {
     const known = new WeakMap();
     return (file, source) => {
@@ -32,7 +35,10 @@ function remembered(read) {
     };
 }
 
-/** The definitions of a file as others see them, by name: `[kind, exported, text]`. Of the code in a function, only its checks count. */
+/**
+ * The definitions of a file as others see them, by name: `[kind, exported, text]`. Of the code in a function, only its
+ * checks count.
+ */
 function readDeclarations({ nodes }, source) {
     const shapes = new Map(),
         lines = source.split("\n"),
@@ -51,7 +57,10 @@ function readDeclarations({ nodes }, source) {
     return shapes;
 }
 
-/** The same with what types say about the definitions, such as the result of a function, and with the exports and imports. */
+/**
+ * The same with what types say about the definitions, such as the result of a function, and with the exports and
+ * imports.
+ */
 function readOutline(file, source) {
     const { rawEdges } = file,
         shapes = readDeclarations(file, source),

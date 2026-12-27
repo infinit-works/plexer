@@ -550,7 +550,9 @@ function buildMissingSymbolMeta(missingPreSyms) {
     return { missingNames, missingQuals, missingMethodOwners, ownerWordReByName, hasDefaultMissing };
 }
 
-/** Whether a Go import can name the package of a file. The root package has the name of the module, which has a host. */
+/**
+ * Whether a Go import can name the package of a file. The root package has the name of the module, which has a host.
+ */
 function isGoImportOf(specifier, path) {
     const dir = posix.dirname(path);
     return (
@@ -1588,7 +1590,10 @@ function isIgnoredPostEditDriftEdge(e, editedIsTest, isIncoming, byId) {
     return false;
 }
 
-/** The edited symbols. Without names or lines, the exported ones of the file, of which `count` can be more than are listed. */
+/**
+ * The edited symbols. Without names or lines, the exported ones of the file, of which `count` can be more than are
+ * listed.
+ */
 function pickEditedSymbols(pathNodes, opts, limit) {
     const symbols = pathNodes
         .filter((n) => !isFileLikeNode(n) && n.span)

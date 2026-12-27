@@ -1,4 +1,7 @@
-/** Hands an approved plan, with the code it names, to the model that carries it out. Antigravity plans and executes with different models. */
+/**
+ * Hands an approved plan, with the code it names, to the model that carries it out. Antigravity plans and executes with
+ * different models.
+ */
 import { buildPlanExecutionHandoff } from "../agy/plan-handoff.js";
 import { isReadOnlySubagentInput } from "../agy/subagent.js";
 import { readAgyPlanExecuteFlag, resolveHookMiddlewareCfg } from "../agy-context.js";

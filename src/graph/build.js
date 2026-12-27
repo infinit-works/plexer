@@ -781,7 +781,9 @@ function buildManifestMountsMeta(manifestMounts) {
 
 // ── Build From Changed Sources ───────────────────────────────────────────────
 
-/** The definitions and raw edges of all files, extracted now or kept from the last build, and what they mention by path. */
+/**
+ * The definitions and raw edges of all files, extracted now or kept from the last build, and what they mention by path.
+ */
 function gatherExtraction({ sqliteStore, extraction, clean }) {
     const { nodes, rawEdges, entries } = extraction,
         fpEntries = {};
@@ -1247,7 +1249,9 @@ function runBuildWithSettings(ctx, readEnv) {
         : runDocsBuild(full);
 }
 
-/** Whether only the content of some files changed, so that the settings and the resolved paths of before still count. */
+/**
+ * Whether only the content of some files changed, so that the settings and the resolved paths of before still count.
+ */
 const isEditOnly = ({ isIncremental, dirtyPaths, deletedPaths }, opts) =>
     isIncremental &&
     dirtyPaths.size > 0 &&

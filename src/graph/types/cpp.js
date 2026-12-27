@@ -75,7 +75,10 @@ const BRACES = new RegExp(
     "gm",
 );
 
-/** The namespaces of a file by their braces, the inner ones first: `{ name, start, end }`. Each part of an `#if` starts with the same open braces. */
+/**
+ * The namespaces of a file by their braces, the inner ones first: `{ name, start, end }`. Each part of an `#if` starts
+ * with the same open braces.
+ */
 function namespacesIn(source) {
     const found = [],
         conditions = [];
@@ -112,7 +115,9 @@ function name(node, t) {
     return before ? t.get(t.of(before), node.text) : t.global(node.text);
 }
 
-/** A path in a `using`, which has no syntax nodes that uses are read from, or one that is looked up from another scope. */
+/**
+ * A path in a `using`, which has no syntax nodes that uses are read from, or one that is looked up from another scope.
+ */
 const path = (node, scope) => (t) => {
     const [first, ...rest] = node.text
         .replace(/<[^]*>|\s/g, "")
@@ -134,7 +139,10 @@ function declareTypeParameters(node, declare) {
     }
 }
 
-/** The class that `shop::Cart::add` or `Cart::Row` belongs to. The code there also sees the names of what is around that. */
+/**
+ * The class that `shop::Cart::add` or `Cart::Row` belongs to. The code there also sees the names of what is around
+ * that.
+ */
 function declareHome(written, declare, options) {
     const { scope } = declare,
         home = [];
@@ -163,7 +171,10 @@ function declareMethod(node, declare) {
     if (/\b(?:virtual|override|final)\b/.test(head)) declare.virtual(nameIn(field(node, "declarator")).text);
 }
 
-/** `SCENARIO(Shop, "opens") { … }` is a method of a class derived from `Shop`. The macro says which parent it has, and else it is an argument. */
+/**
+ * `SCENARIO(Shop, "opens") { … }` is a method of a class derived from `Shop`. The macro says which parent it has, and
+ * else it is an argument.
+ */
 function declareMacroBody(name, args, declare) {
     declare.receiver((t) => {
         const types = args.map((arg) => t.of(arg));
@@ -192,7 +203,9 @@ function parentIn(node, t) {
         : null;
 }
 
-/** Whether an expression is a place in memory that others can still read. What only this expression has can be moved. */
+/**
+ * Whether an expression is a place in memory that others can still read. What only this expression has can be moved.
+ */
 const isPlace = ({ type, text }) =>
     /^(?:identifier|qualified_identifier|field_expression|subscript_expression)$/.test(type) ||
     (type === "pointer_expression" && text.startsWith("*"));
@@ -393,7 +406,8 @@ export const cpp = {
             const last = lastName(node);
             if (node.fieldName === "name" || !cpp.names.has(last.type)) return;
             declare.label(last);
-            if (node.fieldName !== "declarator") declare.use(last, (t) => t.of(last)); // A local variable can have the same name.
+            // A local variable can have the same name.
+            if (node.fieldName !== "declarator") declare.use(last, (t) => t.of(last));
         },
         alias_declaration(node, declare) {
             declare.variable(field(node, "name"), (t) => t.of(field(node, "type")));

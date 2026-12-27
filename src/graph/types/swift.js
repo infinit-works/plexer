@@ -284,7 +284,9 @@ function returned(node) {
     ].filter(Boolean);
 }
 
-/** The variables of a pattern, given as its parts. In `(a, b)` of a loop or after `let`, bare names are variables too. */
+/**
+ * The variables of a pattern, given as its parts. In `(a, b)` of a loop or after `let`, bare names are variables too.
+ */
 function bind(parts, value, declare, isBinding = parts.some(({ type }) => type === "value_binding_pattern")) {
     const patterns = parts.filter(({ type }) => type === "pattern"),
         dot = parts.findIndex(({ type }) => type === "."),
@@ -377,7 +379,9 @@ const bounds = (node, name, t) =>
         .filter((one) => field(one, "constrained_type").text === name)
         .map((one) => t.of(typeOf(one)));
 
-/** The type arguments that an extension has names for: all those of a type from outside, or the ones in its conditions. */
+/**
+ * The type arguments that an extension has names for: all those of a type from outside, or the ones in its conditions.
+ */
 const parametersOf = (node) =>
     OUTSIDE_PARAMETERS.get(field(node, "name").text) ?? [
         ...new Set(constrained(node).map((one) => field(one, "constrained_type").text)),
@@ -733,7 +737,10 @@ export const swift = {
     },
 };
 
-/** The module of each file: a target of a package, or a folder in `Sources` or `Tests`. Other files are in one without a name. */
+/**
+ * The module of each file: a target of a package, or a folder in `Sources` or `Tests`. Other files are in one without a
+ * name.
+ */
 function modulesOf(paths, { swiftTargets = new Map() }) {
     const isIn = (path, folder) => folder === "." || path.startsWith(`${folder}/`);
     const targets = [...swiftTargets]

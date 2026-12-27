@@ -1,13 +1,18 @@
 /**
- * Chooses which of several functions with one name a call means: by the number of its arguments, their labels and their types.
- * The options of the languages say how much of that counts. See `collect.js` for them, and `evaluate.js` for the values.
+ * Chooses which of several functions with one name a call means: by the number of its arguments, their labels and their
+ * types.
+ * The options of the languages say how much of that counts. See `collect.js` for them, and `evaluate.js` for the
+ * values.
  */
 import { FUNCTION_KINDS, MAX_NESTING, own } from "./evaluate.js";
 
 /** The label of a closure after the parentheses of a call. It goes to the next parameter that takes a function. */
 export const TRAILING = "{}";
 
-/** How well a value fits a parameter. Even another type can fit, as something that is converted. A nearer parent fits better. */
+/**
+ * How well a value fits a parameter. Even another type can fit, as something that is converted. A nearer parent fits
+ * better.
+ */
 const FIT = Object.freeze({
     NONE: -100_000,
     OTHER: 0,
@@ -24,7 +29,10 @@ const IN_LIST = 1,
     WITHOUT_ARGS = 1,
     AS_NULLABLE = 5,
     AS_ANYTHING = 1;
-/** Whether the parameters of two functions are the same: not even as many, no, likely if there is no other function to choose, and yes. */
+/**
+ * Whether the parameters of two functions are the same: not even as many, no, likely if there is no other function to
+ * choose, and yes.
+ */
 const SAME = Object.freeze({ NO_SHAPE: 0, NO: 1, LIKELY: 2, YES: 3 });
 /** Types that all others belong to. */
 const ANY = new Set(["Any", "Object", "object"]);
@@ -42,7 +50,10 @@ export class Overloads {
         this.choices = new Map();
     }
 
-    /** The functions that a call can mean, or undefined: those that fit the types of its arguments best, and of these the ones with the fewest parameters. */
+    /**
+     * The functions that a call can mean, or undefined: those that fit the types of its arguments best, and of these
+     * the ones with the fewest parameters.
+     */
     fitting(nodes, value, count) {
         const { owner, given } = value;
         if (!given || !nodes.length) return this.choose(nodes, value, count);
@@ -83,7 +94,8 @@ export class Overloads {
         const best = known.length ? known : all;
         if (hasExactTypes && most < (given.isSure ? FIT.SUBTYPE * count : 0)) return undefined;
         if (hasExactTypes && most <= FIT.UNKNOWN * count) return best;
-        // In a library for several platforms, only one of them can have the overload with fewer parameters, if nothing tells what a file sees.
+        // In a library for several platforms, only one of them can have the overload with fewer parameters, if nothing
+        // tells what a file sees.
         const isApart = hasExactTypes && !isVisible;
         const size = (node) => {
             const { params = [], arity } = evaluator.facts(node),
@@ -95,7 +107,10 @@ export class Overloads {
         );
     }
 
-    /** The members whose extensions are for these type arguments. A property comes from the extension that fits them best. */
+    /**
+     * The members whose extensions are for these type arguments. A property comes from the extension that fits them
+     * best.
+     */
     fittingConditions(members, args) {
         const { evaluator } = this,
             { language } = evaluator.facts(members[0]).file;
@@ -151,7 +166,10 @@ export class Overloads {
             : typeParams.length === count;
     }
 
-    /** Whether a call can know the type parameters of a function. It can't when only parameters without an argument have them. */
+    /**
+     * Whether a call can know the type parameters of a function. It can't when only parameters without an argument have
+     * them.
+     */
     tellsTypes(node, given) {
         const { file, typeParams = [], params = [], type, ...facts } = this.evaluator.facts(node),
             places = this.places({ ...facts, file, params }, given) ?? [];
@@ -203,7 +221,10 @@ export class Overloads {
         return places;
     }
 
-    /** The other definitions of the same function: a declaration in C, or in Kotlin the `expect` of an `actual` and what a method overrides. */
+    /**
+     * The other definitions of the same function: a declaration in C, or in Kotlin the `expect` of an `actual` and what
+     * a method overrides.
+     */
     twins(node) {
         const { evaluator } = this;
         if (this.others.has(node)) return this.others.get(node);
@@ -238,7 +259,10 @@ export class Overloads {
         return this.withParametersOf(declaration, bodies).length > 0;
     }
 
-    /** The functions with the same parameters as `node`. Types from outside can have several names, so they only matter for a choice. */
+    /**
+     * The functions with the same parameters as `node`. Types from outside can have several names, so they only matter
+     * for a choice.
+     */
     withParametersOf(node, functions) {
         if (!functions.length) return [];
         if (!this.sameness.has(node)) this.sameness.set(node, new Map());
@@ -292,7 +316,10 @@ export class Overloads {
         );
     }
 
-    /** What the repository adds to a type from outside, if a call surely means it. In Rust, traits from outside can add the same name. */
+    /**
+     * What the repository adds to a type from outside, if a call surely means it. In Rust, traits from outside can add
+     * the same name.
+     */
     added(extension, given, count) {
         const { index } = this.evaluator,
             all = extension.overloads,
@@ -349,7 +376,10 @@ export class Overloads {
         }, 0);
     }
 
-    /** How well a value fits a parameter, as one of `FIT` or close to it. Without the value of a parameter, how well another one fits. */
+    /**
+     * How well a value fits a parameter, as one of `FIT` or close to it. Without the value of a parameter, how well
+     * another one fits.
+     */
     fit(param, value, language, depth = 0) {
         const { evaluator } = this,
             [type, given] = [param, value].map((of) => evaluator.unaliased(evaluator.held(of))),
@@ -409,7 +439,10 @@ export class Overloads {
         return (steps ? nearer(steps) : FIT.SAME) - isLess;
     }
 
-    /** Whether a value surely can't be called, also not through the one method of its type or as a type that it belongs to. */
+    /**
+     * Whether a value surely can't be called, also not through the one method of its type or as a type that it belongs
+     * to.
+     */
     isNoFunction(value, { outsideTypes }) {
         const { evaluator } = this;
         if (
@@ -421,7 +454,10 @@ export class Overloads {
         return !evaluator.lineage(value).some((type) => evaluator.signaturesOf(type).length);
     }
 
-    /** The types that a value of this one belongs to, the nearest first, and null for each one whose parents are not known. */
+    /**
+     * The types that a value of this one belongs to, the nearest first, and null for each one whose parents are not
+     * known.
+     */
     typesOf(of, { outsideTypes }) {
         return this.evaluator
             .lineage(of)
@@ -434,13 +470,16 @@ export class Overloads {
             );
     }
 
-    /** How well a value fits a type that it doesn't belong to, as far as known. `types` are those that it belongs to. */
+    /**
+     * How well a value fits a type that it doesn't belong to, as far as known. `types` are those that it belongs to.
+     */
     fitOfOther(type, given, types, language) {
         const { outsideTypes, hasExactTypes, converts, takesNull } = language,
             parentsOf = ({ name }) => own(outsideTypes, name),
             isOpen = types.includes(null);
         if (hasExactTypes) {
-            if (given.isConstant && parentsOf(type)?.includes(parentsOf(given)[0])) return FIT.OTHER_OUTSIDE; // Both are numbers.
+            // Both are numbers.
+            if (given.isConstant && parentsOf(type)?.includes(parentsOf(given)[0])) return FIT.OTHER_OUTSIDE;
             // The value can have a more special type than its declaration says, after a test for it.
             const canBe =
                 isOpen ||
@@ -454,7 +493,8 @@ export class Overloads {
                 : takesNull && !takesNull(type)
                   ? FIT.OTHER
                   : FIT.OTHER_OUTSIDE;
-        // An outside type can have an interface of the repository, and a class of the repository can convert to a `list<User>`.
+        // An outside type can have an interface of the repository, and a class of the repository can convert to a
+        // `list<User>`.
         const canBe = type.node
             ? given.isOutside && (type.node.kind === "interface" || given.args)
             : isOpen || (converts && type.args && !this.evaluator.hasParameter(type));

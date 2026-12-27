@@ -45,7 +45,10 @@ const isAnonymous = (node) =>
     (node.parent.type === "object_creation_expression" || node.parent.type === "enum_constant");
 const bodyOfClass = (node) => (isAnonymous(node) ? "class" : null);
 
-/** The type that an expression has to fit, for a lambda or a method reference: that of a variable, a parameter or a result. */
+/**
+ * The type that an expression has to fit, for a lambda or a method reference: that of a variable, a parameter or a
+ * result.
+ */
 function expected(node, t) {
     const { parent } = node;
     switch (parent.type) {
@@ -70,7 +73,10 @@ function expected(node, t) {
 const calledBy = (call, t) => (call.type === "method_invocation" ? t.called(call) : t.of(field(call, "type")));
 
 const isOfType = (node) => !node || /^\p{Lu}/u.test(node.text);
-/** A parameter of a lambda without its type, from the call that the lambda is passed to. That can itself make a function, as `Collectors.groupingBy(user -> …)` does. */
+/**
+ * A parameter of a lambda without its type, from the call that the lambda is passed to. That can itself make a
+ * function, as `Collectors.groupingBy(user -> …)` does.
+ */
 function lambdaParameter(lambda, position, t) {
     const { parent } = lambda;
     if (parent.type !== "argument_list") return t.parameter(expected(lambda, t), position);
@@ -102,7 +108,10 @@ const isLeaving = (body) =>
         (body?.type === "block" ? named(body).at(-1) : body)?.type,
     );
 
-/** A variable of a pattern. After the `if` around it, it is gone, unless the code there only runs for a match: `if (!(shape instanceof Circle c)) return;`. */
+/**
+ * A variable of a pattern. After the `if` around it, it is gone, unless the code there only runs for a match: `if
+ * (!(shape instanceof Circle c)) return;`.
+ */
 function declarePattern(node, name, value, declare) {
     let around = node,
         isMatch = true;
@@ -275,7 +284,8 @@ export const java = {
             for (const name of node.namedChildren)
                 if (name.type === "identifier") {
                     declare.label(name);
-                    declare.use(name, (t) => t.first([t.get(t.of(of), name.text), t.of(name)])); // `case RED` names a constant of the enum.
+                    // `case RED` names a constant of the enum.
+                    declare.use(name, (t) => t.first([t.get(t.of(of), name.text), t.of(name)]));
                 }
         },
         labeled_statement: (node, declare) => declare.label(node.namedChildren[0]),

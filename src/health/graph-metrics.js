@@ -45,7 +45,10 @@ const LIFECYCLE_OR_FRAMEWORK_NAME_RE =
     /^(?:constructor|__[a-z0-9_]+__|toString|valueOf|toJSON|dispose|close|init|setup|teardown|beforeEach|afterEach|beforeAll|afterAll|render|mounted|created|connectedCallback|disconnectedCallback|attributeChangedCallback|default|main)$/i;
 const CODE_EXT_RE = /(?:\.d)?\.[cm]?[jt]sx?$/;
 const BUILD_DIR_RE = /^(?:dist|build|lib|out)\/(?:(?:esm?|cjs|types)\/)?/;
-/** Languages in which a file nobody imports is unused. A Go package or a Rust module is found by its place, and the compiler reports the rest. */
+/**
+ * Languages in which a file nobody imports is unused. A Go package or a Rust module is found by its place, and the
+ * compiler reports the rest.
+ */
 const IMPORTED_BY_FILE_RE = /(?:^|\/)[^./][^/]*\.(?:[cm]?[jt]sx?|py|luau?)$/;
 /** An attribute or decorator above a declaration hands it to something else, such as a route or a test runner. */
 const DECORATED_RE = /^\s*(?:@\w|#\[)/;
@@ -68,7 +71,10 @@ const addSet = (map, k, v) => {
     s.add(v);
 };
 
-/** The indexed files an entry of package.json stands for: itself, or for a built file like `dist/utils/*.js` its sources in `src`. */
+/**
+ * The indexed files an entry of package.json stands for: itself, or for a built file like `dist/utils/*.js` its sources
+ * in `src`.
+ */
 function sourcesOfEntry(dir, entry, codeFiles) {
     if (codeFiles.has(posix.join(dir, entry))) return [posix.join(dir, entry)];
     const source = globToRegExp(

@@ -42,7 +42,8 @@ function describe(node, ctx) {
             return definition(ctx.enclosingClass, "method", "function_body");
         case "property_declaration": {
             const nameNode = name?.childForFieldName("bound_identifier");
-            if (!ctx.enclosingClass && node.parent.type !== "source_file") return null; // A variable of a block such as `do { … }`.
+            // A variable of a block such as `do { … }`.
+            if (!ctx.enclosingClass && node.parent.type !== "source_file") return null;
             const described = H.describeProp(withoutQuotes(nameNode?.text), node, ctx, TYPE_KINDS, true);
             return described && { ...described, nameNode };
         }

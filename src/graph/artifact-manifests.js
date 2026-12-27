@@ -286,7 +286,9 @@ function parseLightweightValue(raw, kvDelim) {
     return unquoteScalar(t);
 }
 
-/** Lightweight TOML parser handling sections, `[[array]]`, multi-line arrays, triple-quoted strings, and inline tables. */
+/**
+ * Lightweight TOML parser handling sections, `[[array]]`, multi-line arrays, triple-quoted strings, and inline tables.
+ */
 export function parseLightweightToml(content) {
     const root = Object.create(null);
     let curTarget = root;
@@ -369,7 +371,10 @@ export function parseLightweightToml(content) {
 
 const YAML_ANCHOR_ONLY_RE = /^&[A-Za-z0-9_.-]+$/;
 
-/** Lightweight YAML parser supporting block maps, block lists, block scalars, anchors, inline arrays, and inline objects. */
+/**
+ * Lightweight YAML parser supporting block maps, block lists, block scalars, anchors, inline arrays, and inline
+ * objects.
+ */
 export function parseLightweightYaml(content) {
     const root = Object.create(null);
     const stack = [{ indent: -1, container: root, pendingKey: null }];

@@ -50,13 +50,19 @@ const PREDICATE = "x is";
 /** Types of the language that have the members of their first argument. */
 const WRAPPERS = /^(?:Awaited|NonNullable|Omit|Partial|Pick|Readonly|Required)$/;
 const FUNCTION_WRAPPERS = /(?:^|\.)(?:memo|forwardRef)$/;
-/** The functions of React whose type argument is what their first argument is or returns, or for `useContext` what it holds. */
+/**
+ * The functions of React whose type argument is what their first argument is or returns, or for `useContext` what it
+ * holds.
+ */
 const HOOKS = /^(?:React\.)?(?:createContext|useContext|useMemo|useRef|useState)$/;
 const kindsOf = (kind, types) => types.map((type) => [type, kind]);
 const literal = (_node, t) => t.literal();
 const unquoted = (text) => text.replace(/^(['"`])(.*)\1$/s, "$2");
 
-/** The definition whose value a function or class is: `const run = () => 1`, `run = memo(() => 1)`, `exports.User = class {}`. */
+/**
+ * The definition whose value a function or class is: `const run = () => 1`, `run = memo(() => 1)`, `exports.User =
+ * class {}`.
+ */
 function definitionOf(node) {
     if (node.type === "function_signature" || (node.type === "method_signature" && node.parent.type === "class_body"))
         return implementationOf(node);
@@ -118,7 +124,10 @@ const withoutParentheses = (node) =>
 const prototypeOf = (node) =>
     node.type === "member_expression" && field(node, "property").text === "prototype" ? field(node, "object") : null;
 
-/** What a condition says about variables when it holds, or when it does not: `!(x instanceof User)`, or `isUser(x)` with the result `x is User`. */
+/**
+ * What a condition says about variables when it holds, or when it does not: `!(x instanceof User)`, or `isUser(x)` with
+ * the result `x is User`.
+ */
 function* tested(condition, holds) {
     const operator = field(condition, "operator")?.text,
         [left, right] = ["left", "right"].map((side) => field(condition, side));
@@ -195,7 +204,9 @@ function bind(target, value, declare, options) {
 const taker = (call, t) =>
     call.type === "new_expression" ? t.get(madeBy(call, t), "constructor") : t.of(field(call, "function"));
 
-/** The type that the code around an expression asks for, such as the declared type of the variable it is assigned to. */
+/**
+ * The type that the code around an expression asks for, such as the declared type of the variable it is assigned to.
+ */
 function expected(node, t) {
     const { parent } = node;
     switch (parent?.type) {
@@ -270,7 +281,10 @@ function declareParameter(node, declare) {
 const DOCUMENTED = /^(?:assignment|export|expression|lexical|pair|variable)/;
 const TAG = /@(param|return|type)s?\s+\{[?!]?([^{}]+)\}(?:\s+\[?([\w$]+))?/g;
 
-/** The type in the comment before a definition, as in `@param {User} user`. It reads names that the file knows, `import("./user")` and `|`. */
+/**
+ * The type in the comment before a definition, as in `@param {User} user`. It reads names that the file knows,
+ * `import("./user")` and `|`.
+ */
 function documented(node, tag, t, name) {
     let at = node;
     while (at && at.previousSibling?.type !== "comment") at = DOCUMENTED.test(at.parent?.type) ? at.parent : null;
@@ -428,7 +442,8 @@ export const typescript = {
             const name = field(node, "name"),
                 type = field(node, "type"),
                 value = field(node, "value");
-            const suffix = name.type === "identifier" ? declare.suffixOf(withoutParentheses(value)) : undefined; // `const User = exports.User = class {}`
+            // `const User = exports.User = class {}`
+            const suffix = name.type === "identifier" ? declare.suffixOf(withoutParentheses(value)) : undefined;
             const isVar = node.parent.type === "variable_declaration",
                 isAlias = loadedModule(value) !== null;
             if (isVar) declare.scope = declare.scope.enclosingFunction;

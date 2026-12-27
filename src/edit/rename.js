@@ -197,7 +197,8 @@ function filterMemberRanges(sourceText, ranges, rel, renameCtx) {
             continue;
         }
         if (isChainedSubprop) continue;
-        // When LSP ground truth is available for this rename, do not speculatively rename unverified member calls (RA-013).
+        // When LSP ground truth is available for this rename, do not speculatively rename unverified member calls
+        // (RA-013).
         if (hasLspGroundTruth && !isDeclLine) continue;
         if (isMemberAccess || isDeclLine) out.push(r);
     }

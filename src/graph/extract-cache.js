@@ -1,4 +1,7 @@
-/** What the last build extracted from each file, in the table `files` of the index, and what else it needed to link them. */
+/**
+ * What the last build extracted from each file, in the table `files` of the index, and what else it needed to link
+ * them.
+ */
 import { join, relative } from "node:path";
 import { deserialize, serialize } from "node:v8";
 import {
@@ -60,7 +63,10 @@ export function readResolveOptions(store, root) {
     return { ...options, root, configFiles: configFiles.map((path) => join(root, path)) };
 }
 
-/** Stores `entries` as they come from `extractSourceFiles`. The nodes are in the table `graph_nodes`. With `replaceAll`, nothing else stays. */
+/**
+ * Stores `entries` as they come from `extractSourceFiles`. The nodes are in the table `graph_nodes`. With `replaceAll`,
+ * nothing else stays.
+ */
 export function writeExtraction(store, { entries = {}, statUpdates = [], deleted = [], replaceAll = false }) {
     withSqliteTransaction(store, () => {
         setSqliteMeta(store, "extractor_stamp", extractorStamp() ?? "");

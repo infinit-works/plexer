@@ -6,21 +6,24 @@
  *   scopes      node type → "class", "function", "namespace" or "block", or (node) → one of these
  *   names       node types that name something by themselves
  *   typeNames   those of `names` that only name types, where a type and a value can share a name
- *   isTypeName  (node) → the same, where only the place of a name tells. Such a name never means a local variable, unlike a type
- *               in C++: `Finder finder(start)` can look like a function with a parameter of the type `start`.
- *   access      node type → [field of the object, field of the member name], where a function can find one of them, or (node) → both
- *   sends       node type → the same for a node that also is the call. Without an object it calls the bare name. An empty
- *               list is for a node that is a call by itself, such as a bare name in Ruby.
+ *   isTypeName  (node) → the same, where only the place of a name tells. Such a name never means a local variable,
+ *               unlike a type in C++: `Finder finder(start)` can look like a function with a parameter of the type
+ *               `start`.
+ *   access      node type → [field of the object, field of the member name], where a function can find one of them, or
+ *               (node) → both
+ *   sends       node type → the same for a node that also is the call. Without an object it calls the bare name. An
+ *               empty list is for a node that is a call by itself, such as a bare name in Ruby.
  *   callees     node type → (node, terms) → what a node of `sends` calls, where that is not its name
  *   calls       node type → field of the called expression
- *   carriers    node type → field of the expression that is called when the node is, as in `Box[int](1)`
- *               A child without a field name goes by its position among the named children, or by a function of the node.
+ *   carriers    node type → field of the expression that is called when the node is, as in `Box[int](1)`. A child
+ *               without a field name goes by its position among the named children, or by a function of the node.
  *   declare     node type → (node, declare) for nodes that introduce names, fields or parents
  *   terms       node type → (node, terms) for other expressions and types
  *   isType      (node) → whether everything below is a type annotation, which has no effect at run time
  *   builtins    names of the language itself
  *   skip        node types without uses, such as imports
- *   hidden      (source) → `{ index, name, isCall }` of each name in the text that the tree has no node for, such as some macros
+ *   hidden      (source) → `{ index, name, isCall }` of each name in the text that the tree has no node for, such as
+ *               some macros
  *   readsComments    whether comments tell types, as in PHP
  *   definitionOf, nameOf, resultOf   (node) → node, where the defaults do not fit. The result can also be a term.
  *   sourceOf    (node) → the definition that the uses in a node belong to, such as the function below a decorator
@@ -29,55 +32,65 @@
  *   returned    (function node) → the nodes of the values it returns, for a function without a declared result
  *   hasExports       whether another file sees only what this one exports
  *   namespaceOf      (node) → the name of the namespace that a "namespace" scope is for
- *   namespacesIn     (source) → the namespaces by their place in the text, for a file with syntax errors, which can end one too early
+ *   namespacesIn     (source) → the namespaces by their place in the text, for a file with syntax errors, which can end
+ *                    one too early
  *   visibleSpaces    (namespace, isType) → the namespaces whose names can be used there without an import
  *   isGlobal         node types of definitions that belong to no namespace, such as macros
- *   headers          the paths of files to include. A file then sees the names of the files it includes and of no others,
- *                    and a declaration that it sees stands for the definition elsewhere.
- *   spacesOf         (paths, options) → a map of each path to the namespace of the file, for a language where the folder tells it
+ *   headers          the paths of files to include. A file then sees the names of the files it includes and of no
+ *                    others, and a declaration that it sees stands for the definition elsewhere.
+ *   spacesOf         (paths, options) → a map of each path to the namespace of the file, for a language where the
+ *                    folder tells it
  *   argumentsOf      (call) → its arguments. With this, a call only means the overloads that take as many.
- *   given            (call, term, terms) → the term of what is called together with the arguments, if these have labels. With this,
- *                    a call only means the overloads whose parameters have these labels in this order, "_" for none.
- *   hasParts         whether types with the same full name are one type, as with the classes of Ruby, or (node) → whether that
- *                    definition is a part of all with its full name
+ *   given            (call, term, terms) → the term of what is called together with the arguments, if these have
+ *                    labels. With this, a call only means the overloads whose parameters have these labels in this
+ *                    order, "_" for none.
+ *   hasParts         whether types with the same full name are one type, as with the classes of Ruby, or (node) →
+ *                    whether that definition is a part of all with its full name
  *   openTypes        names of outside types that the repository can add members to as if it defined them
  *   choosesByTypes   whether the types of the arguments decide between overloads that take as many
- *   countsTypes      whether a name with another number of type arguments means another type or function: `Result` and `Result<T>`.
- *                    A call names all of them, or its arguments tell them.
- *   infersExactly    whether a type parameter takes exactly the type of the argument, and so fits better than a parent of that type
+ *   countsTypes      whether a name with another number of type arguments means another type or function: `Result` and
+ *                    `Result<T>`. A call names all of them, or its arguments tell them.
+ *   infersExactly    whether a type parameter takes exactly the type of the argument, and so fits better than a parent
+ *                    of that type
  *   takesNull        (type) → whether a value of the type can be null without `?`. By default, none can.
- *   hasExactTypes    whether an argument of another type is an error, so that a call never means a function that asks for one
- *   converts         whether an argument can become a value of an outside type that a parameter asks for, without a sign in the code
- *   isConst          (node) → whether a method leaves its receiver as it is. Calls on a value that can't change mean such a method.
+ *   hasExactTypes    whether an argument of another type is an error, so that a call never means a function that asks
+ *                    for one
+ *   converts         whether an argument can become a value of an outside type that a parameter asks for, without a
+ *                    sign in the code
+ *   isConst          (node) → whether a method leaves its receiver as it is. Calls on a value that can't change mean
+ *                    such a method.
  *   hasVirtual       whether subclasses can only replace the methods that `declare.virtual` names
- *   replaces         (node) → what a method can stand for: that of a parent "class", an "interface", or "nothing" but itself. With
- *                    "interface only", a value of the class does not have it.
- *   replacesByName   whether that goes by the name and the number of parameters alone, as for a trait of Rust. The methods that a type
- *                    has without an interface then come before the others.
+ *   replaces         (node) → what a method can stand for: that of a parent "class", an "interface", or "nothing" but
+ *                    itself. With "interface only", a value of the class does not have it.
+ *   replacesByName   whether that goes by the name and the number of parameters alone, as for a trait of Rust. The
+ *                    methods that a type has without an interface then come before the others.
  *   extension        the kind of definitions that add members to the type in their `alias`
- *   outsideMembers   name → (value) → what a member with this name of an outside value gives, or null. That can have a function
- *                    `byArgument`, for a call whose first argument decides, or `takes`: what the function gets that is passed to
- *                    the member. `result: null` says that nothing is known, and `canBeElement` that it can stand for what is in it.
+ *   outsideMembers   name → (value) → what a member with this name of an outside value gives, or null. That can have a
+ *                    function `byArgument`, for a call whose first argument decides, or `takes`: what the function gets
+ *                    that is passed to the member. `result: null` says that nothing is known, and `canBeElement` that
+ *                    it can stand for what is in it.
  *   hasNamedConstructors   whether a constructor has the name of its class, and so is no member
- *   hasExactArity    whether functions with another number of arguments are other functions, so that a call never means them
- *   implicitSelf     whether a bare name can be a member of the enclosing class, or (name) → whether it goes by the place in the code:
- *                    a member of any class around it, whatever `this` is
+ *   hasExactArity    whether functions with another number of arguments are other functions, so that a call never means
+ *                    them
+ *   implicitSelf     whether a bare name can be a member of the enclosing class, or (name) → whether it goes by the
+ *                    place in the code: a member of any class around it, whatever `this` is
  *   hidesByKind      whether a method hides the methods of a parent with its name, but no property
  *   callsOnlyMethods whether a call of a bare name never means a variable
- *   isInner          (class node) → whether its code has an instance of the class around it. With this, the header of a class
- *                    and a class inside it see its companion and nested types.
+ *   isInner          (class node) → whether its code has an instance of the class around it. With this, the header of a
+ *                    class and a class inside it see its companion and nested types.
  *   hasNamedArguments      whether an argument can name its parameter
  *   callMember       the member that runs when an instance is called: `load(id)` for `load.invoke(id)`
  *   readsNoFunctions whether a bare name only means a function in a call, as other uses are written `::save`
- *   outsideTypes     the types of the standard library with the names of their parents. Those of other types are unknown.
+ *   outsideTypes     the types of the standard library with the names of their parents. Those of other types are
+ *                    unknown.
  *   hasExtensions    whether functions outside a type can add members to it, for the files that import them
  *   facadeOf         (path) → the name of a class that stands for the file in other languages
  *   accessors        (name) → other names of a member that is defined in another language
  *   indexer          the member that `items[0]` calls
  *   iterators        the member that a loop calls, and the member of its result that gives each element
- *   isStatic         (node) → whether a definition belongs to its class itself. With this, a class and its instances have
- *                    different members. In a mixin it can be "users": the classes with the mixin have it themselves. Null
- *                    for a member that both can have, as `Shape.draw = …` in JavaScript.
+ *   isStatic         (node) → whether a definition belongs to its class itself. With this, a class and its instances
+ *                    have different members. In a mixin it can be "users": the classes with the mixin have it
+ *                    themselves. Null for a member that both can have, as `Shape.draw = …` in JavaScript.
  *   mixins           the kind of types that give members to the instances of a class, and none to the class itself
  *   runsOnNew        the outside parents whose classes pass a call of an unknown member on to a new instance
  *   bodyIsStatic     whether code in the body of a class, outside its methods, runs on the class itself
@@ -91,7 +104,8 @@
  *   isLoadedWith     (path, other) → whether both files are loaded into one namespace, in the order of their names
  *   seesMember       (path, node) → whether a file sees a member, where it does not see all
  *   catchAll         the members that run for a name that a class, or in Python a module, does not have
- *   packageName      (root) → what a file calls its package. An import without another name has this one, whatever its path is.
+ *   packageName      (root) → what a file calls its package. An import without another name has this one, whatever its
+ *                    path is.
  *   sharesVariables  whether other files see variables of the file that are no definitions
  */
 import { pushMap } from "../../util/paths.js";
@@ -104,7 +118,9 @@ export const ARGUMENTS_SHIFT = 8;
 const UNKNOWN = () => null;
 /** The values that have no members. */
 const NOTHING = /^(?:nil|none|null|null_literal|undefined)$/;
-/** A field that gets very many different values, as the one for all results in a generated parser, can hold anything. */
+/**
+ * A field that gets very many different values, as the one for all results in a generated parser, can hold anything.
+ */
 const MAX_VALUES = 24;
 const isSome = (value) => value != null && value !== false && value.length !== 0;
 /** One in so many levels of a deep tree is worked out before the levels above it. */
@@ -144,7 +160,9 @@ class Scope {
         return this.closest((s) => s.kind !== "block");
     }
 
-    /** Whether a name is a member that this class has in this file. Another file can add more to one with `hasParts`. */
+    /**
+     * Whether a name is a member that this class has in this file. Another file can add more to one with `hasParts`.
+     */
     has(name) {
         return this.names.has(name) || Boolean(this.fieldNames?.has(name));
     }
@@ -156,7 +174,8 @@ class Scope {
 
 /**
  * Finds the binding of a name for a use at `position`. A closure can run later, so it sees the last value. With
- * `sharesNames`, a use before the first value still means that variable. A test such as `x is User` can narrow its type.
+ * `sharesNames`, a use before the first value still means that variable. A test such as `x is User` can narrow its
+ * type.
  */
 function lookup(
     name,
@@ -194,7 +213,8 @@ function lookup(
             const later = bindings.find(({ end }) => !end);
             if (later && (sharesNames || scope.kind === "module")) return later;
         }
-        if (isModuleTree && scope.kind === "module" && !macroName(name)) return null; // What is around a module is only there after `use super::*`.
+        // What is around a module is only there after `use super::*`.
+        if (isModuleTree && scope.kind === "module" && !macroName(name)) return null;
         if (scope.kind === "function") isOuter = true;
         if (scope.kind !== "block") isMember = scope.kind === "function" && scope.suffix !== undefined;
         if (scope.node && isClosed?.(scope.node)) isOutOfSight = true;
@@ -203,7 +223,10 @@ function lookup(
 }
 
 const isInside = (position, node) => node?.startIndex <= position && position < node.endIndex;
-/** Whether a node is a part of a condition, a loop or a `try` that the code can pass by, or a function, which runs another time. */
+/**
+ * Whether a node is a part of a condition, a loop or a `try` that the code can pass by, or a function, which runs
+ * another time.
+ */
 const isBranch = (node) =>
     node.opens?.kind === "function" ||
     /^(?:case_|catch|default_|else|except|rescue|switch_(?:case|default)|when)/.test(node.type) ||
@@ -212,7 +235,10 @@ const isBranch = (node) =>
 /** What a `break` and a `continue` end. */
 const ENDS = { break: /^(?:case_|default|do_|for|switch_|until|while)/, continue: /^(?:do_|for|until|while)/ };
 
-/** The loops around a binding, in its scope, that can come back to `position`. What a `for` goes through is only read once. */
+/**
+ * The loops around a binding, in its scope, that can come back to `position`. What a `for` goes through is only read
+ * once.
+ */
 function* loopsAround({ node, scope } = {}, position) {
     for (; node && node.opens !== scope; node = node.parent) {
         if (
@@ -225,8 +251,9 @@ function* loopsAround({ node, scope } = {}, position) {
 }
 
 /**
- * Of the bindings before `position`, or in a loop that ends there, those whose values can still be there. The code of a branch does not
- * come to the other branches, nor past its `return`, except from a `try` body. A value in each branch of an `if` hides what was before.
+ * Of the bindings before `position`, or in a loop that ends there, those whose values can still be there. The code of a
+ * branch does not come to the other branches, nor past its `return`, except from a `try` body. A value in each branch
+ * of an `if` hides what was before.
  */
 function reaching(bindings, position, loop) {
     const found = [],
@@ -266,20 +293,26 @@ class Declare {
     }
 
     /**
-     * `value` gets the terms of the file and returns the term of the variable. Up to the end of `after`, the name still means
-     * what it did before, as in `let x = x.trim()`. With `isData`, a call of the name looks further outwards for a function.
-     * With `isInitial`, only the code that creates an instance sees it, and with `end` only the code before that position.
+     * `value` gets the terms of the file and returns the term of the variable. Up to the end of `after`, the name still
+     * means what it did before, as in `let x = x.trim()`. With `isData`, a call of the name looks further outwards for
+     * a function.
+     * With `isInitial`, only the code that creates an instance sees it, and with `end` only the code before that
+     * position.
      * With `isAlias`, it is a definition of another file, as an import gives it, and with `suffix` one of this file.
      */
     variable(name, value = UNKNOWN, { after, suffix = this.collector.definitions.byName.get(name), ...options } = {}) {
         if (!name) return;
         this.collector.declared.add(name);
         const scope = this.scopeOf(name.text);
-        const start = options.isTypeParameter ? 0 : after ? after.endIndex : name.startIndex; // `T Make<T>()` uses a type parameter before it is declared.
+        // `T Make<T>()` uses a type parameter before it is declared.
+        const start = options.isTypeParameter ? 0 : after ? after.endIndex : name.startIndex;
         scope.bind(name.text, { node: name, start, value, scope, suffix, ...options });
     }
 
-    /** The name for a definition of another file, as an import gives it. What follows the node `after` sees it, up to `end`. */
+    /**
+     * The name for a definition of another file, as an import gives it. What follows the node `after` sees it, up to
+     * `end`.
+     */
     imported(name, value, { after = null, end } = {}, scope = this.scopeOf(name)) {
         scope.bind(name, { start: after?.endIndex ?? 0, end, value, isAlias: true, scope });
     }
@@ -294,7 +327,10 @@ class Declare {
         this.scope.namespace = name;
     }
 
-    /** The name of a class from the class around it, when its id does not say where it is, as for `class Conf` in `module Shop`. */
+    /**
+     * The name of a class from the class around it, when its id does not say where it is, as for `class Conf` in
+     * `module Shop`.
+     */
     fullName(name) {
         const outer = this.scope.parent.enclosingClass?.fullName;
         this.scope.fullName = outer ? `${outer}.${name}` : name;
@@ -325,11 +361,14 @@ class Declare {
         if (isRest) Object.assign(scope, { hasRest: true, rest: scope.params.length - 1 });
     }
 
-    /** A new value for a variable. Its declared type stays, and a closure changes the variable of the outer function. */
+    /**
+     * A new value for a variable. Its declared type stays, and a closure changes the variable of the outer function.
+     */
     assign(name, value, { after = null, isData = false } = {}) {
         const known = this.collector.lookup(name.text, this.scope, name.startIndex, { isNarrowed: false }),
             end = name.parent.endIndex;
-        for (let test; (test = this.collector.lookup(name.text, this.scope, end))?.isNarrowed; ) test.end = end; // What a test said is over.
+        // What a test said is over.
+        for (let test; (test = this.collector.lookup(name.text, this.scope, end))?.isNarrowed; ) test.end = end;
         if (!known) {
             this.variable(name, value, { after, isData });
             return;
@@ -345,7 +384,10 @@ class Declare {
         });
     }
 
-    /** In this scope, between `startIndex` and `endIndex`, a test such as `x instanceof User` gives a variable a more specific type. */
+    /**
+     * In this scope, between `startIndex` and `endIndex`, a test such as `x instanceof User` gives a variable a more
+     * specific type.
+     */
     narrow(name, value, { startIndex: start = 0, endIndex: end = Infinity } = {}) {
         this.scope.bind(name, { start, end, value, isNarrowed: true, scope: this.scope });
     }
@@ -361,7 +403,10 @@ class Declare {
         (this.scope.typeParams ??= []).push(...names);
     }
 
-    /** A field of the enclosing class, or of what a function makes. It can hold any value that it gets, unless its type is declared. */
+    /**
+     * A field of the enclosing class, or of what a function makes. It can hold any value that it gets, unless its type
+     * is declared.
+     */
     field(name, value, { isTyped = false } = {}) {
         const owner = this.scope.enclosingClass ?? this.scope.closest((s) => s.maker)?.maker;
         if (!owner) return;
@@ -373,7 +418,9 @@ class Declare {
         return name && this.collector.lookup(name.text, this.scope, name.startIndex);
     }
 
-    /** What a variable or function without a declared type holds gets one more member, as with `app.start = () => …`. */
+    /**
+     * What a variable or function without a declared type holds gets one more member, as with `app.start = () => …`.
+     */
     member(of, name, value) {
         const known = this.known(of);
         if (!known || known.isTyped) return;
@@ -396,9 +443,9 @@ class Declare {
 
     /**
      * A type that the enclosing class extends or implements, named at `node`. Without a relation it is not named there.
-     * The `role` can be "wrappers" for a type whose members come before those of the class itself, "metatypes" for one that the
-     * class itself is an instance of, "userMetatypes" for one that the classes with this mixin are instances of, or null for one
-     * that gives the class no members.
+     * The `role` can be "wrappers" for a type whose members come before those of the class itself, "metatypes" for one
+     * that the class itself is an instance of, "userMetatypes" for one that the classes with this mixin are instances
+     * of, or null for one that gives the class no members.
      */
     parent(node, value, relation = USE.EXTENDS, role = "parents") {
         const owner = this.scope.enclosingClass;
@@ -420,7 +467,9 @@ class Declare {
         this.collector.shared.push(value);
     }
 
-    /** All names of `value` can be used in this file, as with `use shapes::*`. With `isGlobal`, in the whole project. */
+    /**
+     * All names of `value` can be used in this file, as with `use shapes::*`. With `isGlobal`, in the whole project.
+     */
     star(value, { isGlobal = false } = {}) {
         const module = this.scope.closest(({ kind }) => kind === "module");
         (isGlobal ? this.collector.globalStars : module.parent ? (module.stars ??= []) : this.collector.stars).push(
@@ -438,14 +487,17 @@ class Declare {
     }
 
     /**
-     * The class of a method that is written outside its class. With `isParameter`, the first parameter is the value it is
-     * called on. What follows the node `from` sees the members of the class.
+     * The class of a method that is written outside its class. With `isParameter`, the first parameter is the value it
+     * is called on. What follows the node `from` sees the members of the class.
      */
     home(value, { isParameter = false, from = null } = {}) {
         Object.assign(this.scope, { home: value, takesReceiver: isParameter, membersFrom: from?.endIndex });
     }
 
-    /** The file can use all names of another one, and of the files that one includes. The path is written as "store.h" or <store.h>. */
+    /**
+     * The file can use all names of another one, and of the files that one includes. The path is written as "store.h"
+     * or <store.h>.
+     */
     includeFile(specifier) {
         this.collector.includes.add(specifier);
     }
@@ -467,8 +519,8 @@ class Declare {
     }
 
     /**
-     * What `this` is in a function. It can be nothing, as in a lambda for a function that nobody knows yet. With `maker`, a function
-     * with a `suffix`, it is what `new` makes of that one.
+     * What `this` is in a function. It can be nothing, as in a lambda for a function that nobody knows yet. With
+     * `maker`, a function with a `suffix`, it is what `new` makes of that one.
      */
     receiver(value, { isCertain = true, maker } = {}) {
         Object.assign(this.scope, { self: value, isSelfCertain: isCertain, maker });
@@ -486,7 +538,10 @@ class Declare {
         if (owner) owner.companion = this.scope;
     }
 
-    /** The use of a name that `terms` can't work out from its place in the tree, such as a key in a literal. With `count`, a call. */
+    /**
+     * The use of a name that `terms` can't work out from its place in the tree, such as a key in a literal. With
+     * `count`, a call.
+     */
     use(name, value, { isType = this.isType, count } = {}) {
         if (name) this.collector.pending.push({ node: name, name, value, source: this.source, isType, count });
     }
@@ -507,8 +562,8 @@ class Declare {
     }
 
     /**
-     * A name that other files can import. With `isMember`, it is also a member of what the file exports as a whole. `type` is the value
-     * of a definition that is no variable.
+     * A name that other files can import. With `isMember`, it is also a member of what the file exports as a whole.
+     * `type` is the value of a definition that is no variable.
      */
     export(name, value, { isMember = false, type = null } = {}) {
         (this.scope.exports ??= []).push({ name, value, isMember, type });
@@ -607,7 +662,10 @@ class Collector extends Terms {
         return scope;
     }
 
-    /** What a rule of the language says. In a file with syntax errors, a part that it reads can be missing. Then it says nothing. */
+    /**
+     * What a rule of the language says. In a file with syntax errors, a part that it reads can be missing. Then it says
+     * nothing.
+     */
     ask(rule, about, more) {
         try {
             return rule?.(about, more) ?? null;
@@ -621,7 +679,10 @@ class Collector extends Terms {
         return rules?.map((rule) => this.ask(rule, this));
     }
 
-    /** Visits all nodes in the order of the text. A sum of a thousand strings is a deeper tree than the stack of JavaScript allows. */
+    /**
+     * Visits all nodes in the order of the text. A sum of a thousand strings is a deeper tree than the stack of
+     * JavaScript allows.
+     */
     walk(root, module) {
         const next = [{ node: root, scope: module, source: "", isType: false, depth: 1 }],
             deep = [];
@@ -743,7 +804,10 @@ class Collector extends Terms {
         return this.instance(this.of(node));
     }
 
-    /** What a name means at a place. `call` is the node that calls it, or true for a call whose arguments nobody can count. */
+    /**
+     * What a name means at a place. `call` is the node that calls it, or true for a call whose arguments nobody can
+     * count.
+     */
     named(name, scope, position, isType, call, isNarrowed) {
         const binding = this.lookup(name, scope, position, { isCall: Boolean(call), isNarrowed, isType }),
             value = this.meaning(name, binding, scope, isType, Boolean(call), position);
@@ -763,7 +827,9 @@ class Collector extends Terms {
         );
     }
 
-    /** What the call of a local variable means if its value can't be called, where functions have names of their own. */
+    /**
+     * What the call of a local variable means if its value can't be called, where functions have names of their own.
+     */
     outer(name, binding, position, call) {
         if (!call || !this.language.callMember || !this.isLocal(binding)) return null;
         const { scope } = binding,
@@ -784,8 +850,8 @@ class Collector extends Terms {
     }
 
     /**
-     * The functions that a name can mean at a place, where a variable belongs to its whole function. Each branch of an `if` can define
-     * one, and code in such a branch means its own. In one block, the last one counts.
+     * The functions that a name can mean at a place, where a variable belongs to its whole function. Each branch of an
+     * `if` can define one, and code in such a branch means its own. In one block, the last one counts.
      */
     versions(name, { names, node }, position) {
         const all =
@@ -826,14 +892,16 @@ class Collector extends Terms {
     }
 
     /**
-     * The members that a bare name can be, from the class around it outwards. They come before what is outside the class.
+     * The members that a bare name can be, from the class around it outwards. They come before what is outside the
+     * class.
      * The header of a class, with its parents, does not see its members.
      */
     implicit(name, scope, binding, position, isType) {
         const members = [],
             { hasExtensions, extension, isInner, implicitSelf } = this.language;
         const isLexical = typeof implicitSelf === "function" && implicitSelf(name);
-        const self = (...at) => (isType ? this.classOf(this.self(...at)) : this.self(...at)); // A type belongs to the class itself.
+        // A type belongs to the class itself.
+        const self = (...at) => (isType ? this.classOf(this.self(...at)) : this.self(...at));
         let hasInstance = true,
             from = scope;
         for (let owner = scope; owner && owner !== binding?.scope; owner = owner.parent) {
@@ -866,8 +934,8 @@ class Collector extends Terms {
     }
 
     /**
-     * What a variable holds at a place, where each branch of an `if` can give it another value. One from further down in a loop can depend
-     * on this one, so the term gets it at the end.
+     * What a variable holds at a place, where each branch of an `if` can give it another value. One from further down
+     * in a loop can depend on this one, so the term gets it at the end.
      */
     valueOf(name, binding, position, isType) {
         if (!binding.node || binding.isTyped || binding.isNarrowed || binding.suffix !== undefined)
@@ -945,7 +1013,10 @@ class Collector extends Terms {
             : this.def(suffix);
     }
 
-    /** `least` is the number of arguments it needs, as for a lambda that can leave out `it`. A result that depends on the function comes later. */
+    /**
+     * `least` is the number of arguments it needs, as for a lambda that can leave out `it`. A result that depends on
+     * the function comes later.
+     */
     signature(scope) {
         const params = this.params(scope),
             least = scope.required ?? 0,
@@ -959,7 +1030,10 @@ class Collector extends Terms {
         return this.askAll(scope.params);
     }
 
-    /** The declared result of a function, or any of the values that its returns give. That is a guess if one of them is unknown. */
+    /**
+     * The declared result of a function, or any of the values that its returns give. That is a guess if one of them is
+     * unknown.
+     */
     result(scope) {
         const { language } = this,
             { node } = scope;
@@ -973,8 +1047,8 @@ class Collector extends Terms {
     }
 
     /**
-     * Parents that are given outside the type. For a type of this file they join its own. Otherwise this returns them as
-     * terms, with the line and the relation.
+     * Parents that are given outside the type. For a type of this file they join its own. Otherwise this returns them
+     * as terms, with the line and the relation.
      */
     implemented() {
         const scopes = new Map(this.scopes.filter((s) => s.suffix !== undefined).map((s) => [s.suffix, s])),
@@ -1071,7 +1145,8 @@ class Collector extends Terms {
             const declared = values.find(({ isTyped }) => isTyped),
                 terms = new Set(values.map(({ term }) => term)),
                 term = declared ? declared.term : terms.size <= MAX_VALUES ? this.any([...terms]) : null;
-            if (owner.kind !== "class" && functions.has(own)) continue; // The value is that function, and its type what it returns.
+            // The value is that function, and its type what it returns.
+            if (owner.kind !== "class" && functions.has(own)) continue;
             if (this.definitions.suffixes.has(own)) set(own, { type: term });
             else keep((of(owner.suffix).fields ??= {}), name, term);
         }
@@ -1224,7 +1299,8 @@ class Collector extends Terms {
             };
         for (const { isSpace, namespace, names, definitions, fullName, suffix } of this.scopes) {
             if (fullName) add(fullName.slice(0, Math.max(0, fullName.lastIndexOf("."))), suffix);
-            if (isSpace && namespace && !spaces.has(namespace)) spaces.set(namespace, new Set()); // It can have nothing but names for other types.
+            // It can have nothing but names for other types.
+            if (isSpace && namespace && !spaces.has(namespace)) spaces.set(namespace, new Set());
             if (isSpace)
                 for (const one of [...definitions, ...[...names.values()].flat().map((binding) => binding.suffix)])
                     add(namespace, one);
@@ -1250,7 +1326,10 @@ export class Definitions {
     }
 }
 
-/** The types and uses of a file, as an edge of its result. When they can't be read, other files still find its definitions. */
+/**
+ * The types and uses of a file, as an edge of its result. When they can't be read, other files still find its
+ * definitions.
+ */
 export function readUses(root, lang, language, definitions, imports) {
     const collector = new Collector(language, definitions, imports),
         { path } = definitions,

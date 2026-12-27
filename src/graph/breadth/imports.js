@@ -1,4 +1,7 @@
-/** The modules that a file of a smaller language names. Each rule returns what a node imports: a name, several, or nothing. */
+/**
+ * The modules that a file of a smaller language names. Each rule returns what a node imports: a name, several, or
+ * nothing.
+ */
 import { childText, findChild, findDescendant, unquote, walkAst } from "../extract/lang-helpers.js";
 import { field, named } from "../types/nodes.js";
 import { calledName, modulesIn } from "../types/elixir.js";

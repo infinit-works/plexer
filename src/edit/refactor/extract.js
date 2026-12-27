@@ -512,7 +512,8 @@ function findEnclosingFunctionInAst(root, content, startLine, endLine, lang) {
             topNode = p;
             p = p.parent;
         }
-        // For nested closures inside another function, insert inside the outer function before the nested decl statement.
+        // For nested closures inside another function, insert inside the outer function before the nested decl
+        // statement.
         const insertAnchor = parentFn ? topNode : classNode ? node : topNode;
         const paramNode = node.childForFieldName?.("parameters") ?? node.childForFieldName?.("parameter");
         const paramText = paramNode ? content.slice(paramNode.startIndex, paramNode.endIndex) : "";

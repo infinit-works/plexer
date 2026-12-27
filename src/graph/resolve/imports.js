@@ -59,11 +59,16 @@ export function preferConcreteDefs(list) {
     return concrete.length ? concrete : list;
 }
 
-/** Files that see each other without an import: a Go package, by its folder, and a Terraform module. Otherwise a file is on its own. */
+/**
+ * Files that see each other without an import: a Go package, by its folder, and a Terraform module. Otherwise a file is
+ * on its own.
+ */
 export const packageOf = (file) =>
     file.endsWith(".go") ? posix.dirname(file) : file.endsWith(".tf") ? `${posix.dirname(file)}/*.tf` : file;
 
-/** The files whose definitions a file can know: those it imports, what they import and re-export, and its own package. */
+/**
+ * The files whose definitions a file can know: those it imports, what they import and re-export, and its own package.
+ */
 export function buildImportedFilesClosure(rawEdges, resIdx, opts, hasLua) {
     const { byId, filesByPackage, reexportsByFile } = resIdx,
         imports = new Map(),
@@ -173,7 +178,10 @@ function extractPackageTargets(entry) {
     return out;
 }
 
-/** The entries for a name in the `exports` of a package or the `paths` of a tsconfig, best first, with what "*" stands for. */
+/**
+ * The entries for a name in the `exports` of a package or the `paths` of a tsconfig, best first, with what "*" stands
+ * for.
+ */
 function matchPatterns(map, name) {
     const found = [];
     for (const [pattern, value] of Object.entries(map ?? {})) {
@@ -487,7 +495,9 @@ function resolvePhpUse(spec, file, byId, bySuffix, composerPsr4) {
     return hits?.length === 1 ? hits[0] : spec;
 }
 
-/** The folder of the modules that a Rust file declares. The root of a crate and `mod.rs` have them beside themselves. */
+/**
+ * The folder of the modules that a Rust file declares. The root of a crate and `mod.rs` have them beside themselves.
+ */
 function rustModuleDirForFile(path, crateRootFiles) {
     const dir = posix.dirname(path),
         isRoot =
@@ -508,7 +518,8 @@ function resolveRustModuleCandidates(baseDir, segs, rootFiles, byId) {
             hits = [`${path}.rs`, `${path}/mod.rs`].filter((file) => byId.has(file));
         if (hits.length) return hits.length === 1 ? hits[0] : null;
     }
-    return segs.length <= 1 ? (rootFiles.find((file) => byId.has(file)) ?? null) : null; // The library comes before the program.
+    // The library comes before the program.
+    return segs.length <= 1 ? (rootFiles.find((file) => byId.has(file)) ?? null) : null;
 }
 
 function resolveRustRelativeUse(normSpec, fpath, byId, owningRoot, crateRootFiles) {

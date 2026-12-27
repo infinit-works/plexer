@@ -32,7 +32,10 @@ function positionAt(text, index) {
     return { row, column: index - lineStart };
 }
 
-/** The tree of a text that differs in one place from one of the last texts. Null when there is none, or when the tree has an error: only then it can differ from a new one. */
+/**
+ * The tree of a text that differs in one place from one of the last texts. Null when there is none, or when the tree
+ * has an error: only then it can differ from a new one.
+ */
 function parseFromLast(parser, text) {
     const near = kept
         .filter((one) => one.parser === parser)

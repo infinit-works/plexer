@@ -34,7 +34,8 @@ import {
     runTestsAndMaybeRollback,
 } from "./refactor/shared.js";
 
-// Require ordered Git conflict marker triple (`<<<<<<<` ... `=======` ... `>>>>>>>`) so markdown setext headings never match (RA-017).
+// Require ordered Git conflict marker triple (`<<<<<<<` ... `=======` ... `>>>>>>>`) so markdown setext headings never
+// match (RA-017).
 const CONFLICT_MARKER_RE = /^<{7}(?:\s[^\r\n]*)?\r?\n[\s\S]*?^={7}\r?\n[\s\S]*?^>{7}(?:\s[^\r\n]*)?$/m;
 const SPEC_RE =
     /((?<![.$A-Za-z0-9_])\b(?:import|export)\s+(?:type\s+)?(?!function\b|async\b|class\b|const\b|let\b|var\b|default\b|interface\b|enum\b)[^;()="'`]*?\bfrom\s+|(?<![.$A-Za-z0-9_])\bimport\s+|(?<![.$A-Za-z0-9_])\b(?:import|require(?:\s*\.\s*resolve)?|(?:vi|jest)\s*\.\s*(?:mock|doMock))\s*\(\s*)(["'])([^"'\r\n]+)\2/g;
@@ -153,7 +154,8 @@ function resolveRobloxServicePaths(fileRel, rojoMounts = []) {
     const hasRojo = Boolean(rojoMounts && rojoMounts.length > 0);
     for (let i = 0; i < parts.length; i++) {
         // Gate generic `Workspace` folder matching on `default.project.json`, while still matching
-        // unmistakable Roblox service directories (e.g. `ReplicatedStorage`, `ServerScriptService`) in Luau repos (RA-072).
+        // unmistakable Roblox service directories (e.g. `ReplicatedStorage`, `ServerScriptService`) in Luau repos
+        // (RA-072).
         const allowed = hasRojo ? ROBLOX_SERVICE_SET.has(parts[i]) : UNAMBIGUOUS_ROBLOX_SERVICE_SET.has(parts[i]);
         if (allowed && i + 1 < parts.length) {
             results.push({ service: parts[i], segs: parts.slice(i + 1) });
@@ -274,7 +276,8 @@ function registerImportRelation(
             if (toOld.startsWith("src/")) {
                 const oldNoSrc = stripPy(toOld.slice(4));
                 const newNoSrc = toNew.startsWith("src/") ? stripPy(toNew.slice(4)) : newAbs;
-                // Gate bare single-segment `src/`-stripped Python aliases (e.g. `import config`) on resolved graph edges (RA-019).
+                // Gate bare single-segment `src/`-stripped Python aliases (e.g. `import config`) on resolved graph
+                // edges (RA-019).
                 if (oldNoSrc.includes(".") || hasResolvedEdge) {
                     put(maps.py, oldNoSrc, newNoSrc);
                     registerPyFromEntry(
@@ -841,7 +844,8 @@ function rewriteMovedArtifactReferences(raw, fileRel, effectiveFileRel, movePair
             out = out.replace(pathRe, (m, pre, target) => (refMap.has(target) ? `${pre}${refMap.get(target)}` : m));
         }
         if (bareKeys.length > 0) {
-            // Bare sibling refs (e.g. `old.md`) must be anchored inside link/quote/delim syntax, not free prose (RA-074).
+            // Bare sibling refs (e.g. `old.md`) must be anchored inside link/quote/delim syntax, not free prose
+            // (RA-074).
             const bareRe = new RegExp(`([(\\[="'\`]|^)(${bareKeys.join("|")})(?=[)\\]"'\`#:?]|$)`, "gm");
             out = out.replace(bareRe, (m, pre, target) => (refMap.has(target) ? `${pre}${refMap.get(target)}` : m));
         }
@@ -1172,7 +1176,8 @@ function collectCandidateFilesForMoveRewrite(graph, absRoot, realRoot, allFiles,
             if (movedBarrelDirs.has(fDir) || movedBarrelDirs.has(posix.dirname(fDir))) candidates.add(f);
         }
     }
-    // Prefilter `.py`/`.luau` AND JS/TS dynamic `import()`/`vi.mock()` files by stem match instead of scanning all files blindly (RA-019 / RA-075).
+    // Prefilter `.py`/`.luau` AND JS/TS dynamic `import()`/`vi.mock()` files by stem match instead of scanning all
+    // files blindly (RA-019 / RA-075).
     for (const f of allFiles) {
         if (candidates.has(f)) continue;
         const matchesLang =

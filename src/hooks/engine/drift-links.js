@@ -22,7 +22,10 @@ const REFERENCE_RELATIONS = new Set(["doc_link", "manifest_link"]);
 /** A command-line flag, which scripts and docs repeat without naming the code behind it. */
 const CLI_FLAG_RE = /(?:^|[\s"'`])--[a-z][\w-]+(?![\w-]*\s*:)/;
 
-/** Most docs and manifests that mention a file stay correct when it changes, unless the edit touched something they repeat. */
+/**
+ * Most docs and manifests that mention a file stay correct when it changes, unless the edit touched something they
+ * repeat.
+ */
 const isUntouchedReference = (link) => REFERENCE_RELATIONS.has(link.relation) && !link.touched;
 
 const INCIDENT_RUNTIME_RELATIONS = new Set(["schema_link", "dynamic_load", "mount_link"]);
@@ -162,7 +165,8 @@ function bestLinkPerPath(links, selfPaths, { contextText, excludePath }) {
         if (!meta || !path || selfPaths.has(path)) continue;
         if (NON_CONTRACT_DATA_PATH_RE.test(path) || NON_CONTRACT_DATA_FILE_RE.test(path)) continue;
         if (isIgnoredTestLink(allTargetsAreTests, relation, link.refKind) || excludePath?.(path)) continue;
-        // One doc can link the file and also name the edited symbol. Only the best link is kept, so note a match on any.
+        // One doc can link the file and also name the edited symbol. Only the best link is kept, so note a match on
+        // any.
         if (
             REFERENCE_RELATIONS.has(relation) &&
             (flagChanged || docLinkMatchesContextText(link, contextText, selfPaths))

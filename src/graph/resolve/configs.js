@@ -1,6 +1,4 @@
-/**
- * Readers for the tsconfig and package.json settings that decide where a JS import leads (`src/graph/resolve/configs.js`).
- */
+/** Reads the settings in tsconfig and package.json that decide where a JS import leads. */
 import { existsSync, readFileSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 import { parseJsonc } from "../../util/jsonc.js";

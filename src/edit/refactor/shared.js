@@ -1570,7 +1570,8 @@ function writeStagedEdits(absRoot, staged, lspPool) {
  * Universal Safety Contract:
  * 1. Tree-sitter syntax guard on every modified/new file (aborts with 0 writes on ANY new error)
  * 2. Dry-run by default (`opts.apply !== true`)
- * 3. Buffer CAS snapshots + atomic multi-file write + honest rollback + graph refresh + optional `--test --rollback-on-fail`
+ * 3. Buffer CAS snapshots + atomic multi-file write + honest rollback + graph refresh + optional `--test
+ *    --rollback-on-fail`
  */
 export async function finalizeRefactorPlan(absRoot, ctxDir, op, rawEdits, warnings, summary, extra, opts = {}) {
     const apply = opts.apply === true;

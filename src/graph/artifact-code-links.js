@@ -1,6 +1,7 @@
 /**
- * Links from and to code that go through text: files that code reads, routes, events, tables, settings, and what comments point to. What
- * each file says comes from `code-mentions.js`. A link needs a target that exists, so none of these is ever broken.
+ * Links from and to code that go through text: files that code reads, routes, events, tables, settings, and what
+ * comments point to. What each file says comes from `code-mentions.js`. A link needs a target that exists, so none of
+ * these is ever broken.
  */
 import { extname, join, posix } from "node:path";
 import { ensureMapSet } from "../util/id.js";
@@ -291,7 +292,8 @@ function emitEnvContractLinksForArtifacts(state, artifactFiles, envOwners) {
                 }
             }
         }
-        // Single O(artifactChars) tokenization pass to catch shell $VAR / prose mentions without O(artifacts * keys) scanning.
+        // Single O(artifactChars) tokenization pass to catch shell $VAR / prose mentions without O(artifacts * keys)
+        // scanning.
         const lines = af.content.split(/\r?\n/);
         const firstLineByKey = new Map();
         for (let li = 0; li < lines.length; li++) {
@@ -430,7 +432,10 @@ function emitSqlSchemaLinks(state, tableDefs, tableRefs, tableDefLines = null) {
     }
 }
 
-/** Links what code says to files, definitions, and other code. `mentions` has what `mentionsIn` gives for each code file that says something, by path. */
+/**
+ * Links what code says to files, definitions, and other code. `mentions` has what `mentionsIn` gives for each code file
+ * that says something, by path.
+ */
 export function linkMentions(state, artifactFiles, mentions) {
     const contracts = (state.codeContracts = new Contracts()),
         scripts = new Set();

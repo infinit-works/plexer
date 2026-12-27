@@ -1,6 +1,6 @@
 /**
- * What an edit added to a type that code elsewhere has to add as well: a field in a literal, a member in a class that implements it, or a
- * case in a `match` that names them all.
+ * What an edit added to a type that code elsewhere has to add as well: a field in a literal, a member in a class that
+ * implements it, or a case in a `match` that names them all.
  */
 import { child, field, named } from "../graph/types/nodes.js";
 
@@ -63,7 +63,10 @@ export function requiredIn(type, root, seen = new Set()) {
     }
 }
 
-/** The members that a TypeScript literal lacks of those that an edit made required. A part such as `...options` can have them. */
+/**
+ * The members that a TypeScript literal lacks of those that an edit made required. A part such as `...options` can have
+ * them.
+ */
 export function missingIn(literal, old, now) {
     if (literal?.type !== "object" || literal.namedChildren.some(({ type }) => type === "spread_element")) return [];
     const has = new Set(literal.namedChildren.map((one) => nameOf(field(one, "key") ?? field(one, "name") ?? one)));
@@ -184,7 +187,10 @@ function extraFields(node, removed) {
     return names.filter((one) => removed.includes(one.text));
 }
 
-/** The places in a file that lack what an edit added to a type, or have what it removed, as `{ line, name, symbol, reason }`. */
+/**
+ * The places in a file that lack what an edit added to a type, or have what it removed, as `{ line, name, symbol,
+ * reason }`.
+ */
 export function unfitShapes(before, after, user, types) {
     const file = before.linker.repository.file(user),
         found = [];

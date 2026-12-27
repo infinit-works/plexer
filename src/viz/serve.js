@@ -267,7 +267,8 @@ export function collectRepoFileInventory(repoRoot, contextDir = null, opts = {})
     const contextRelPrefix = resolveContextRelPrefix(absRoot, contextDir),
         cacheKey = `${absRoot}|${contextRelPrefix}`;
     const gitDir = resolveGitDirPath(absRoot);
-    // Untracked files created inside nested subdirectories refresh after the 3s inventory TTL (or immediately on /api/source miss).
+    // Untracked files created inside nested subdirectories refresh after the 3s inventory TTL (or immediately on
+    // /api/source miss).
     const stamp = gitDir
         ? `git:${statStamp(join(gitDir, "index"))}|${statStamp(join(gitDir, "HEAD"))}|${statStamp(absRoot)}`
         : `nogit:${statStamp(absRoot)}`;

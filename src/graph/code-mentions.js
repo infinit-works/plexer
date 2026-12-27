@@ -1,6 +1,7 @@
 /**
- * What the text of a code file says about things outside of the code: files, routes, events, settings, tables, and texts. This reads one
- * file by itself, so it runs once for each version of a file. Where all of it leads is up to `artifact-code-links.js`.
+ * What the text of a code file says about things outside of the code: files, routes, events, settings, tables, and
+ * texts. This reads one file by itself, so it runs once for each version of a file. Where all of it leads is up to
+ * `artifact-code-links.js`.
  */
 import { CODE_ENV_EXPR_RE, constantsIn, matchRouteDefsOnLine, normalizeHttpMethod } from "./contract-facts.js";
 import { hasExternalSchemeOrPlaceholder, KNOWN_FILE_EXT_RE } from "./artifact-shared.js";
@@ -254,8 +255,8 @@ const HAS_SQL =
 const isPython = (path) => /\.pyi?$/i.test(path);
 
 /**
- * What an expression in the code is: a string, or `{ of }` with its text when that depends on constants, maybe of other files. Null when
- * nothing in the file says what it is.
+ * What an expression in the code is: a string, or `{ of }` with its text when that depends on constants, maybe of other
+ * files. Null when nothing in the file says what it is.
  */
 function written(expression, names) {
     const literal = /^(?:["']([^"'\n]+)["']|`([^`]*)`)$/.exec(expression),
@@ -335,7 +336,10 @@ function filesOnLine(line, constMap) {
     return found.filter(({ raw, allowDir, isGlob }) => isGlob || canBePath(raw, allowDir));
 }
 
-/** Whether a string can be the path of a file in the repository. A name without a folder needs an extension that is known. */
+/**
+ * Whether a string can be the path of a file in the repository. A name without a folder needs an extension that is
+ * known.
+ */
 export const canBePath = (raw, allowDir = false) =>
     !/^(?:https?:\/)?\/|\$\{|\*/.test(raw.trim()) &&
     (allowDir || raw.includes("/") || KNOWN_FILE_EXT_RE.test(raw.trim()));

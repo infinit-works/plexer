@@ -29,7 +29,10 @@ function workerCount(files) {
     );
 }
 
-/** Parts with about as many bytes each. Files of one language stay together, so that few processes have to load its grammar. */
+/**
+ * Parts with about as many bytes each. Files of one language stay together, so that few processes have to load its
+ * grammar.
+ */
 function split(items, count) {
     const sorted = items.toSorted(
         (a, b) =>
@@ -62,7 +65,8 @@ function startWorker(items, options, children) {
             stderr = `${stderr}${text}`.slice(0, MAX_STDERR);
         });
         child.once("message", ({ results, fatal }) => {
-            for (const handle of [child, child.channel, child.stderr]) handle?.unref(); // It still writes for other checkouts.
+            // It still writes for other checkouts.
+            for (const handle of [child, child.channel, child.stderr]) handle?.unref();
             if (fatal) reject(new Error(fatal));
             else resolve(results);
         });
@@ -106,8 +110,9 @@ async function extractAll(items, options, meanwhile) {
 }
 
 /**
- * `known` has `{ size, mtimeMs, hash }` for each file of the last build, by path, if there is one. Only the other files are extracted, and what
- * is in `entries`, `nodes` and `rawEdges` is theirs. `clean` are the paths of the files that are still the same.
+ * `known` has `{ size, mtimeMs, hash }` for each file of the last build, by path, if there is one. Only the other files
+ * are extracted, and what is in `entries`, `nodes` and `rawEdges` is theirs. `clean` are the paths of the files that
+ * are still the same.
  *
  *   trustStat     whether a file with the same size and time is the same
  *   changed       the paths that can have changed, if that is known. The others count as the same.

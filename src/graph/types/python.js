@@ -48,7 +48,10 @@ function fromPackage(specifier, args) {
         : specifier;
 }
 
-/** The call `import_module(site)` or `__import__(site)`, with the text of the argument and the module that it names. Both are null when it is computed. `resolve` gives the module for the start of such a text. */
+/**
+ * The call `import_module(site)` or `__import__(site)`, with the text of the argument and the module that it names.
+ * Both are null when it is computed. `resolve` gives the module for the start of such a text.
+ */
 export function loadOf(call) {
     const called = field(call, "function"),
         loader = (field(called, "attribute") ?? called).text,
@@ -112,7 +115,9 @@ function declareImport(node, declare) {
 
 const isAlias = (assignment) => /(?:^|\.)TypeAlias$/.test(field(assignment, "type")?.text);
 
-/** Whether an expression stands for a type: in an annotation, among the parents of a class, or by the case of its name. */
+/**
+ * Whether an expression stands for a type: in an annotation, among the parents of a class, or by the case of its name.
+ */
 function isTypeExpression(node) {
     let top = node;
     while (PARTS_OF_TYPES.has(top.parent.type)) top = top.parent;
@@ -127,7 +132,8 @@ function quotedType(node, t) {
     const either = (text) => t.any(text.split("|").map((name) => one(name.trim())));
     const apply = (_text, name, args) => `@${inner.push(generic(name, one(name), args.split(",").map(either), t)) - 1}`;
     let text = node.text.replace(/^\w*['"]+|['"]+$/g, "");
-    while (WITH_ARGUMENTS.test(text)) text = text.replace(WITH_ARGUMENTS, apply); // From the inside out, each becomes a number in the text.
+    // From the inside out, each becomes a number in the text.
+    while (WITH_ARGUMENTS.test(text)) text = text.replace(WITH_ARGUMENTS, apply);
     return either(text);
 }
 
@@ -180,7 +186,10 @@ const decorators = ({ parent }) =>
               .map((c) => c.text)
         : [];
 
-/** What the first parameter of a method is: the instance, the class for a class method, nothing special for a static one. */
+/**
+ * What the first parameter of a method is: the instance, the class for a class method, nothing special for a static
+ * one.
+ */
 function receiver(method) {
     const marks = decorators(method).join("\n");
     if (/^@staticmethod/m.test(marks)) return null;
@@ -259,7 +268,9 @@ const leaves = (block) =>
         block.namedChildren.findLast(({ type }) => type !== "comment")?.type,
     );
 
-/** What follows in the same `if` knows that the condition did not hold, and after `return` the rest of the block too. */
+/**
+ * What follows in the same `if` knows that the condition did not hold, and after `return` the rest of the block too.
+ */
 function declareTest(node, declare) {
     const condition = field(node, "condition"),
         body = field(node, "consequence");
@@ -308,7 +319,10 @@ function builtIn(node, t) {
 const elementOf = (node, t) =>
     SAME_ELEMENTS.test(builtIn(node, t)) ? elementOf(positional(node)[0], t) : t.item(t.of(node), "key");
 
-/** What a parameter of a lambda gets from the call around it: an element of a list, as in `sorted(users, key=lambda user: user.age)`. */
+/**
+ * What a parameter of a lambda gets from the call around it: an element of a list, as in `sorted(users, key=lambda
+ * user: user.age)`.
+ */
 function passedTo(parameter, t) {
     const lambda = parameter.parent.parent,
         { parent } = lambda,

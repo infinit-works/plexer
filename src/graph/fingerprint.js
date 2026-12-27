@@ -649,7 +649,8 @@ function tryFastDeltaProbe(absRoot, outDir, fp, canHeal) {
     const ignoreFiles = Object.entries(fp.configs ?? {}).filter(
         ([rel]) => basename(rel) === ".gitignore" || rel === ".git/info/exclude",
     );
-    if (!checkConfigSnapshots(absRoot, Object.fromEntries(ignoreFiles), null)) return null; // Any folder can have other files now.
+    // Any folder can have other files now.
+    if (!checkConfigSnapshots(absRoot, Object.fromEntries(ignoreFiles), null)) return null;
     const plan = getOrBuildDeltaProbePlan(fp, absRoot);
     const dirCheck = detectChangedFingerprintDirs(plan, fp, absRoot);
     if (!dirCheck) return null;
@@ -681,7 +682,8 @@ function tryFastDeltaProbe(absRoot, outDir, fp, canHeal) {
     };
     probeChangedDirFiles(plan.fileItems, changedDirNames, scannedByDir, state);
     state.metaClean = checkAllMetaSnapshots(absRoot, fp, drift, state.seenDrift, state.heals);
-    if (drift.removed.some((rel) => isResolverConfigFilename(basename(rel)))) return null; // A folder `build` beside it can be code now.
+    // A folder `build` beside it can be code now.
+    if (drift.removed.some((rel) => isResolverConfigFilename(basename(rel)))) return null;
     checkUntrackedMetaEntries(absRoot, outDir, fp, state, {
         configs: false,
         docs: docsDirTouched,

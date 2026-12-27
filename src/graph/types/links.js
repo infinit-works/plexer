@@ -26,7 +26,10 @@ function sharedFolder(path, other) {
     return path.lastIndexOf("/", i);
 }
 
-/** The definitions of the file that belongs to a declaration: `src/store.c` for `include/store.h`. Several can be for one platform each. */
+/**
+ * The definitions of the file that belongs to a declaration: `src/store.c` for `include/store.h`. Several can be for
+ * one platform each.
+ */
 function closestTo({ path }, nodes) {
     const stem = (of) => posix.basename(of, posix.extname(of));
     const rank = (of) =>
@@ -148,7 +151,10 @@ class Repository {
         this.readParts();
     }
 
-    /** Of several definitions of a name in files that are loaded one after the other, the last one counts for all of them. */
+    /**
+     * Of several definitions of a name in files that are loaded one after the other, the last one counts for all of
+     * them.
+     */
     readReplaced(nodes) {
         const { isLoadedWith } = this.file(nodes[0].path).language;
         for (const node of isLoadedWith ? nodes : []) {
@@ -160,8 +166,8 @@ class Repository {
     }
 
     /**
-     * Finds the parts of types and functions, also of those inside other types. Where the code does not mark them as parts, two
-     * tests can define the same name for themselves.
+     * Finds the parts of types and functions, also of those inside other types. Where the code does not mark them as
+     * parts, two tests can define the same name for themselves.
      */
     readParts() {
         const byFullName = new Map();
@@ -188,7 +194,10 @@ class Repository {
         }
     }
 
-    /** The definitions whose ids end with a name. A member can also be one of these when `named` knows it by a longer name. */
+    /**
+     * The definitions whose ids end with a name. A member can also be one of these when `named` knows it by a longer
+     * name.
+     */
     ending(name) {
         this.byLastName ??= Map.groupBy(this.nodes(), ({ id, path }) =>
             id.slice(Math.max(path.length, id.lastIndexOf(".")) + 1).replace(/~\d+$/, ""),
@@ -196,7 +205,10 @@ class Repository {
         return this.byLastName.get(name) ?? [];
     }
 
-    /** Whether anything in the repository defines a member with this name, and whether anything has a value of that name. Most names are neither. */
+    /**
+     * Whether anything in the repository defines a member with this name, and whether anything has a value of that
+     * name. Most names are neither.
+     */
     namesOfMembers(name) {
         this.stored ??= new Set(
             [...this.files.values()].flatMap(({ defs }) =>
@@ -221,7 +233,10 @@ class Repository {
         return around ? this.whole(maker || around) : null;
     }
 
-    /** Extensions become parts of their type, those of types inside other types last: such a type can itself be in an extension. */
+    /**
+     * Extensions become parts of their type, those of types inside other types last: such a type can itself be in an
+     * extension.
+     */
     joinExtensions(isInside) {
         const evaluator = new Evaluator(this);
         for (const file of this.files.values()) {
@@ -271,7 +286,10 @@ class Repository {
         return this.partsOf.get(node) ?? [node];
     }
 
-    /** The parts that have members of their own, where every class with the same name is a part. The others only put something else inside it. */
+    /**
+     * The parts that have members of their own, where every class with the same name is a part. The others only put
+     * something else inside it.
+     */
     mainParts(node) {
         const parts = this.parts(node);
         if (parts.length < 2 || (this.file(node.path).language.hasParts !== true && !this.main.has(parts)))
@@ -324,7 +342,8 @@ class Repository {
                 : this.facades.has(path)
                   ? { node: this.node(this.facades.get(path)) }
                   : null;
-        // In Kotlin, a function can have the name of the interface that it returns, and overloads can be in several files.
+        // In Kotlin, a function can have the name of the interface that it returns, and overloads can be in several
+        // files.
         const maker = node.kind === "interface" && all.find(({ kind }) => kind === "function");
         return {
             node: this.whole(node),
@@ -379,7 +398,10 @@ class Repository {
         return this.includesOf(file).paths.has(path);
     }
 
-    /** What a name means in a file with includes: a definition that the file sees, or the one that a declaration it sees stands for. */
+    /**
+     * What a name means in a file with includes: a definition that the file sees, or the one that a declaration it sees
+     * stands for.
+     */
     declared(evaluator, file, nodes, isType) {
         const seen = nodes.filter((node) => this.includes(file, node.path)),
             fitting = seen.filter((node) => isClass(node) === Boolean(isType));
@@ -409,7 +431,10 @@ class Repository {
             : null;
     }
 
-    /** The same for a bare name. The names of the C library are single words, or start like their header: `pthread_create`. */
+    /**
+     * The same for a bare name. The names of the C library are single words, or start like their header:
+     * `pthread_create`.
+     */
     unseenName(file, name, isType, spaces) {
         if (!isType)
             return isCompoundIdentifierName(name) && !this.includesOf(file).outside.has(name.split("_")[0])
@@ -439,8 +464,8 @@ class Repository {
     }
 
     /**
-     * A function that the repository adds to an outside type, as with `fun String.slug()` in Kotlin or `class String` in Ruby. One for another
-     * outside type can be meant too: a `List` is an `Iterable`. That is null, for unknown.
+     * A function that the repository adds to an outside type, as with `fun String.slug()` in Kotlin or `class String`
+     * in Ruby. One for another outside type can be meant too: a `List` is an `Iterable`. That is null, for unknown.
      */
     extension(evaluator, receiver, name, file) {
         const { name: type } = receiver,
@@ -449,7 +474,8 @@ class Repository {
         const all =
             receiver.isInstance === false
                 ? []
-                : this.named(name).filter((node) => evaluator.homeType(node)?.isOutside && !evaluator.isStatic(node)); // `string.Join` has no receiver.
+                : // `string.Join` has no receiver.
+                  this.named(name).filter((node) => evaluator.homeType(node)?.isOutside && !evaluator.isStatic(node));
         const isKnown = type && (!receiver.from || receiver.isResult || receiver.args),
             overloads = isKnown ? all.filter((one) => evaluator.choice.takesReceiver(one, receiver)) : [];
         if (overloads.length)
@@ -467,8 +493,9 @@ class Repository {
     }
 
     /**
-     * The same for `extension String { … }`, which can also add to what is outside, but for some type arguments only. A type can have
-     * an unknown parent with this member, as `UIButton` can after `extension UIView`. That is a guess if only one has it, and else null.
+     * The same for `extension String { … }`, which can also add to what is outside, but for some type arguments only. A
+     * type can have an unknown parent with this member, as `UIButton` can after `extension UIView`. That is a guess if
+     * only one has it, and else null.
      */
     extended(evaluator, receiver, name, file) {
         const { name: type, args, isInstance } = receiver;
@@ -518,12 +545,18 @@ class Repository {
         );
     }
 
-    /** Whether a function is written outside the type that it adds a member to. Its id can still look like that of a member. */
+    /**
+     * Whether a function is written outside the type that it adds a member to. Its id can still look like that of a
+     * member.
+     */
     isAddition(node) {
         return this.file(node.path).defs[node.id.slice(node.path.length + 1)]?.extends !== undefined;
     }
 
-    /** The functions of the repository that add a member to a type, by name, with the namespace or object that they are in. */
+    /**
+     * The functions of the repository that add a member to a type, by name, with the namespace or object that they are
+     * in.
+     */
     additionsNamed(name) {
         if (!this.additions) {
             this.additions = new Map();
@@ -540,8 +573,9 @@ class Repository {
     }
 
     /**
-     * A function that a file sees as a member of a value, for its own type or else the nearest parent. An unknown outside type can have its own
-     * member instead of one for `Any`, and a value of it likely has the type that the only one is for. When there are several, the result can still be known. Null means unknown.
+     * A function that a file sees as a member of a value, for its own type or else the nearest parent. An unknown
+     * outside type can have its own member instead of one for `Any`, and a value of it likely has the type that the
+     * only one is for. When there are several, the result can still be known. Null means unknown.
      */
     added(evaluator, file, value, name) {
         const imported = file.imports.get(name),
@@ -759,8 +793,8 @@ class Repository {
     }
 
     /**
-     * The files that can run in one environment with a file, for a language whose `source("setup.R")` runs another file in
-     * place: those that lead to it, and all that these run.
+     * The files that can run in one environment with a file, for a language whose `source("setup.R")` runs another file
+     * in place: those that lead to it, and all that these run.
      */
     runWith(path) {
         this.environments ??= new Map();
@@ -898,7 +932,10 @@ class Repository {
               : (evaluator.field(file, "", name) ?? this.fromStars(evaluator, file, name, seen));
     }
 
-    /** Whether a definition is a file, or in Rust a module inside of one. A module in a file of its own is another name for that. */
+    /**
+     * Whether a definition is a file, or in Rust a module inside of one. A module in a file of its own is another name
+     * for that.
+     */
     isModule(node) {
         const file = node.kind === "module" ? this.file(node.path) : null;
         return (
@@ -958,19 +995,28 @@ function calledTerm(file, term) {
           : file.terms[term];
 }
 
-/** `User.create()` runs the method of that class. `Shape.area(x)` runs that of another type when `Shape` is an interface or a protocol. */
+/**
+ * `User.create()` runs the method of that class. `Shape.area(x)` runs that of another type when `Shape` is an interface
+ * or a protocol.
+ */
 const isMacro = (node) => node.signature?.startsWith("macro_rules!");
 const reachesOverrides = ({ node, isInstance, isSelf, isExact, skipsOwn }) =>
     !isExact && !skipsOwn && Boolean(isInstance || isSelf || ["interface", "trait", "module"].includes(node?.kind));
 
-/** Links the uses of files, one file at a time. `emit(source, target, relation, confidence, isTypeOnly, line)` gets each link. */
+/**
+ * Links the uses of files, one file at a time. `emit(source, target, relation, confidence, isTypeOnly, line)` gets each
+ * link.
+ */
 export class Linker {
     constructor(records, resolution, options) {
         const repository = (this.repository = new Repository(records, resolution, options)),
             evaluator = (this.evaluator = new Evaluator(repository));
         repository.readImplementations(evaluator);
         this.subtypes = evaluator.subtypes = new Subtypes(repository, evaluator);
-        /** The calls on values that nothing is known about, and by file the names of members that values of outside types have. */
+        /**
+         * The calls on values that nothing is known about, and by file the names of members that values of outside
+         * types have.
+         */
         this.unknown = [];
         this.outsideNames = new Map();
     }
@@ -998,7 +1044,8 @@ export class Linker {
                         value,
                         (one) => (flags & USE.CALL && one?.called?.(one, args ? args - 1 : undefined)) || one,
                     );
-                const isOneOfField = value?.anyOf && value.isField && !(flags & (USE.CALL | USE.EXTENDS)); // One of several that a variable holds.
+                // One of several that a variable holds.
+                const isOneOfField = value?.anyOf && value.isField && !(flags & (USE.CALL | USE.EXTENDS));
                 yield {
                     path,
                     source: from,
@@ -1040,7 +1087,8 @@ export class Linker {
             emit(source, node.id, flags & USE.EXTENDS ? "extends" : "implements", "extracted", false, line);
         } else if (node) {
             if (value.isInferred && node.kind === "function" && !isCall) return;
-            if (value.isStored && !isCall) return; // `task.status` is a field, not the constant that it got first, and `Pet = Dog` is no `Dog`.
+            // `task.status` is a field, not the constant that it got first, and `Pet = Dog` is no `Dog`.
+            if (value.isStored && !isCall) return;
             if (
                 (node.kind === "file" && !isComponent(node.path)) ||
                 (!isCall && node.id === source) ||
@@ -1084,8 +1132,9 @@ export class Linker {
 }
 
 /**
- * Links the uses of all files, or of `files`. `guess(name, file, source)` can say what a member of an unknown value likely is, unless values from
- * outside have one with this name, as those in `outsideNames`. Returns these names by file.
+ * Links the uses of all files, or of `files`. `guess(name, file, source)` can say what a member of an unknown value
+ * likely is, unless values from outside have one with this name, as those in `outsideNames`. Returns these names by
+ * file.
  */
 export function linkUses(records, resolution, options, { emit, guess, files, outsideNames = new Set() }) {
     const linker = new Linker(records, resolution, options);

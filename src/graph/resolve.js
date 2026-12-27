@@ -22,7 +22,9 @@ const NON_CODE_ASSET_IMPORT_EXT_RE =
 
 const CONFIDENCE_RANK = { interface_dispatch: 1, inferred: 2, extracted: 3 };
 
-/** The links of the graph. Those of one definition to another with the same relation are one link with all their lines. */
+/**
+ * The links of the graph. Those of one definition to another with the same relation are one link with all their lines.
+ */
 class Edges {
     constructor() {
         this.list = [];
@@ -129,7 +131,8 @@ function resolveCallEdge(e, resIdx, emit, opts, line) {
         }
     }
     const hit = resolveName(e.name, e.file, ["function", "method"], resIdx);
-    // `items.add(1)` can call any `add`, but not after `function items.add(n)` in Lua. In a method `add`, it is hardly that method itself.
+    // `items.add(1)` can call any `add`, but not after `function items.add(n)` in Lua. In a method `add`, it is hardly
+    // that method itself.
     const isGuess =
         e.isValue &&
         !(
@@ -370,8 +373,8 @@ function resolveNonLuauRawEdge(e, resIdx, emit, opts) {
 }
 
 /**
- * The links of the code. With `files`, only those of some files, which are not Luau, and `outsideNames` has the names that the others found. It
- * returns such names by file: those of members that values from outside the repository have.
+ * The links of the code. With `files`, only those of some files, which are not Luau, and `outsideNames` has the names
+ * that the others found. It returns such names by file: those of members that values from outside the repository have.
  */
 export function linkCode(nodes, rawEdges, opts = {}, { files, outsideNames } = {}) {
     const resIdx = buildResolutionIndex(nodes, rawEdges, opts),
@@ -382,7 +385,8 @@ export function linkCode(nodes, rawEdges, opts = {}, { files, outsideNames } = {
     for (const e of rawEdges)
         if ((!files || files.has(e.file)) && (!hasLua || !isLuauModeEdge(e, resIdx.byId)))
             resolveNonLuauRawEdge(e, resIdx, emit, opts);
-    const uses = rawEdges.filter((e) => e.types).sort((a, b) => compareUtf16(a.file, b.file)); // An update gets the edited files first.
+    // An update gets the edited files first.
+    const uses = rawEdges.filter((e) => e.types).sort((a, b) => compareUtf16(a.file, b.file));
     const guess = (name, file, source) => resolveUniqueUntypedMember(name, file, source, resIdx);
     const found = uses.length ? linkUses(uses, resIdx, opts, { emit, guess, files, outsideNames }) : {};
     if (!files) emitUnambiguousSchemaLinks(nodes, resIdx.schemaNodes, emit);

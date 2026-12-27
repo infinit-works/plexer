@@ -93,7 +93,10 @@ export const HOST_KINDS = {
 
 const realPosix = (p) => (typeof p === "string" && p ? tryRealpath(p).replace(/\\/g, "/") : null);
 
-/** Whether the person switched the hooks off. `envFlags` are the settings of the calling process, when the background service answers for it. */
+/**
+ * Whether the person switched the hooks off. `envFlags` are the settings of the calling process, when the background
+ * service answers for it.
+ */
 export function hooksAreOff(envFlags = null) {
     return envFlags?.disableHooks !== undefined
         ? Boolean(envFlags.disableHooks)

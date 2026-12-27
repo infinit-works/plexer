@@ -1,4 +1,7 @@
-/** What an agent is told. With hooks, Plexer speaks first, so there is less to say. Every host's file is built from this. */
+/**
+ * What an agent is told. With hooks, Plexer speaks first, so there is less to say. Every host's file is built from
+ * this.
+ */
 export function canonicalCoreRules({ hooks = false } = {}) {
     const start = hooks
         ? "- **Find code:** Lines that `[plexer]` already showed are current, so do not read them again. For more, run"

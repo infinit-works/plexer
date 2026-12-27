@@ -56,7 +56,10 @@ export class Subtypes {
         );
     }
 
-    /** The types of the parameters and of the results: "" for one from outside, and null for one that is not known, such as a type parameter. */
+    /**
+     * The types of the parameters and of the results: "" for one from outside, and null for one that is not known, such
+     * as a type parameter.
+     */
     shape(method) {
         const { evaluator } = this,
             { file, params = [], type } = evaluator.facts(method),
@@ -98,7 +101,10 @@ export class Subtypes {
         return owner && owner.node.kind !== "interface" ? this.evaluator.membersOf(owner, name, true) : [];
     }
 
-    /** The overrides that a call of a member can reach, except the member itself. `overloads` are the ones that the call means. */
+    /**
+     * The overrides that a call of a member can reach, except the member itself. `overloads` are the ones that the call
+     * means.
+     */
     overrides(value, overloads, count, caller) {
         if (!this.isOpen(value)) return [];
         const { node: member, receiver, given } = value,

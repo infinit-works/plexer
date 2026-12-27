@@ -1,4 +1,7 @@
-/** Reads the comments, strings and brackets of source text where no syntax tree is at hand: in settings, commands and code inside strings. */
+/**
+ * Reads the comments, strings and brackets of source text where no syntax tree is at hand: in settings, commands and
+ * code inside strings.
+ */
 import { extname } from "node:path";
 
 const EXT_LANG = Object.freeze({

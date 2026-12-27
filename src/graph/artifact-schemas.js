@@ -1,7 +1,6 @@
 /**
- * First-class schema, API, and i18n cross-artifact linkers (`schema_link`, `mount_link`).
- * Covers OpenAPI/Swagger, GraphQL, Protobuf, JSON Schema, and i18n locale JSON files.
- * Precision invariant: verified targets only — NEVER emits `broken: true`.
+ * Links OpenAPI, GraphQL, Protobuf, JSON Schema and locale files to the code that uses them. Never reports a link as
+ * broken.
  */
 import { posix } from "node:path";
 import { isCompoundIdentifierName } from "../util/id.js";

@@ -377,7 +377,8 @@ function parsePatchSpec(spec, absRoot = null, graph = null) {
     const lastColon = raw.lastIndexOf(":");
     if (lastColon <= 0) return { error: `Invalid patch target "${spec}". Expected <file:symbol> or <file:Lx-Ly>.` };
 
-    // Handle multi-colon targets like `a.luau:Module:method` by checking earlier colons that match a real file/graph node.
+    // Handle multi-colon targets like `a.luau:Module:method` by checking earlier colons that match a real file/graph
+    // node.
     if (firstColon > 0 && firstColon !== lastColon && (absRoot || graph?.nodes?.length)) {
         let idx = raw.indexOf(":");
         while (idx > 0 && idx < lastColon) {

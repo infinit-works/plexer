@@ -1,4 +1,7 @@
-/** What an edit broke in other files, by its cause, for the notes after an edit, the check at the end of a turn, and the reports. */
+/**
+ * What an edit broke in other files, by its cause, for the notes after an edit, the check at the end of a turn, and the
+ * reports.
+ */
 import { readdirSync } from "node:fs";
 import { extname, join, posix } from "node:path";
 import { areGrammarsLoaded, warmGrammars } from "../graph/grammars.js";
@@ -21,13 +24,18 @@ function filesToRead({ root, file }) {
     return known ? [file, ...[...kinds.values()].filter((user) => reachable(user, file))] : [];
 }
 
-/** Runs `then` when the grammars to check edits of these files are loaded: at once if they are, otherwise as a promise. */
+/**
+ * Runs `then` when the grammars to check edits of these files are loaded: at once if they are, otherwise as a promise.
+ */
 export function whenReady(edits, then) {
     const paths = [...new Set(edits.flatMap(filesToRead))];
     return areGrammarsLoaded(paths) ? then() : warmGrammars(paths).then(then);
 }
 
-/** What an edit broke, by its cause, as `{ symbol, reason, file, callers: [{ file, line }] }`, with the number of `unchecked` files when there are too many. */
+/**
+ * What an edit broke, by its cause, as `{ symbol, reason, file, callers: [{ file, line }] }`, with the number of
+ * `unchecked` files when there are too many.
+ */
 export function breaksOf(edit, options) {
     if (!edit) return [];
     const causes = new Map(),
@@ -75,8 +83,9 @@ export function findBreaksOfGone(root, file, beforeText, options) {
 const TIME_LIMIT = 6000;
 
 /**
- * What the changes of a git diff broke, by its cause, as `{ breaks, unchecked }`. `unchecked` are the files that a very large diff had no time
- * for. `before` can give the old texts by path. With `postRef`, the new ones come from there and not from the disk.
+ * What the changes of a git diff broke, by its cause, as `{ breaks, unchecked }`. `unchecked` are the files that a very
+ * large diff had no time for. `before` can give the old texts by path. With `postRef`, the new ones come from there and
+ * not from the disk.
  */
 export function findDiffBreaks(root, changed, { baseRef = null, before = null, postRef = null } = {}) {
     const files = changed

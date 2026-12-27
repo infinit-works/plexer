@@ -1,6 +1,4 @@
-/**
- * Tier-1 extraction facade delegating to `src/graph/extract/core.js` and per-language modules.
- */
+/** Extracts definitions and uses for the languages with an extractor of their own. */
 import { createDepthExtractor } from "./extract/core.js";
 import { goSpec } from "./extract/go.js";
 import { javaSpec } from "./extract/java.js";

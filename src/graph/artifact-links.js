@@ -1,6 +1,4 @@
-/**
- * Universal, portable cross-artifact link extractor and non-pruned file catalog.
- */
+/** Finds the files that are not code (docs, settings, workflows, assets) and links them to what they name. */
 import { compareUtf16, pushMap } from "../util/paths.js";
 import { closeSync, existsSync, openSync, readdirSync, readFileSync, readSync, statSync } from "node:fs";
 import { basename, extname, isAbsolute, join, resolve } from "node:path";
@@ -394,7 +392,10 @@ function readMentions({ absRoot, codeFilePaths }) {
     return new Map(texts.filter(([, text]) => text !== null).map(([path, text]) => [path, mentionsIn(path, text)]));
 }
 
-/** Extract and resolve all non-code file nodes and cross-artifact edges for `repoRoot`. `mentions` has what code files say, by path. */
+/**
+ * Extract and resolve all non-code file nodes and cross-artifact edges for `repoRoot`. `mentions` has what code files
+ * say, by path.
+ */
 export function extractAndResolveArtifactLinks(repoRoot, codeNodes, opts = {}) {
     if (!repoRoot || !existsSync(repoRoot)) return { nodes: [], edges: [] };
     const absRoot = resolve(repoRoot);
@@ -552,7 +553,10 @@ function parseSingleManifestDeps(relPath, content) {
     return null;
 }
 
-/** Inspect declared package dependencies across `package.json`, `pyproject.toml`, `Cargo.toml`, `go.mod`, and `wally.toml`. */
+/**
+ * Inspect declared package dependencies across `package.json`, `pyproject.toml`, `Cargo.toml`, `go.mod`, and
+ * `wally.toml`.
+ */
 export function inspectManifestDependencies(repoRoot, opts = {}) {
     if (!repoRoot || !existsSync(repoRoot)) return { manifests: [], allDeclared: new Set() };
     const catalog = getRepoCatalog(resolve(repoRoot), opts);

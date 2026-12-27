@@ -50,7 +50,10 @@ export function filesUsingName(files, name, contextDir) {
     return files.filter(({ path }) => using.has(path));
 }
 
-/** Matches a use of the name: for a function only a call or a member, for anything else the word. With users in the index, only a call on an object is still open. */
+/**
+ * Matches a use of the name: for a function only a call or a member, for anything else the word. With users in the
+ * index, only a call on an object is still open.
+ */
 function useOf(symbol, name, hasUsers) {
     const word = escapeRegExp(name);
     if (hasUsers) return new RegExp(`(?:\\.|::|:|->)\\s*${word}\\s*\\(`);
@@ -69,7 +72,8 @@ function definitionOf(name) {
 }
 
 /**
- * Lines that use the name without a link in the index, one for each symbol around them. They are places to check, not callers.
+ * Lines that use the name without a link in the index, one for each symbol around them. They are places to check, not
+ * callers.
  * A very common name matches too much to say anything.
  */
 function possibleUses(graph, read, symbol, users, contextDir) {
@@ -166,7 +170,8 @@ const byImportance = (a, b) =>
     (a.node && b.node ? startOf(a.node) - startOf(b.node) : 0);
 
 /**
- * One entry for every symbol that a query names. A name that is not in the index gives an entry without `symbol`, with `suggestions`.
+ * One entry for every symbol that a query names. A name that is not in the index gives an entry without `symbol`, with
+ * `suggestions`.
  * `hits` are links from the index. `possible` are lines with the same name that the index could not tie to the symbol.
  */
 export function findCallers(

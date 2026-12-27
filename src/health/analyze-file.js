@@ -8,7 +8,10 @@ import { classifyZone } from "./store.js";
 
 const JS_TS_RE = /\.(?:[cm]?js|jsx|[cm]?ts|tsx)$/i;
 
-/** @returns {{ h: string, f: object[], im: ?object[], sb: object[] }} The hash of the content, findings, imports and blocks to compare. */
+/**
+ * @returns {{ h: string, f: object[], im: ?object[], sb: object[] }} The hash of the content, findings, imports and
+ * blocks to compare.
+ */
 export function analyzeFile(repoRoot, { relPath, content, h }, robloxActive) {
     const zone = classifyZone(relPath);
     const root = parseAstSync(relPath, content)?.root ?? null;

@@ -33,7 +33,8 @@ function readText(root, realRoot, path) {
 /**
  * @param {string} outDir The index folder.
  * @param {{ nodes: object[] }} graph
- * @param {{ root: string, words?: Map<string, object>, dirtyPaths?: Iterable<string>, deletedPaths?: Iterable<string>, dirtyNodes?: object[], markdownDocs?: { relPath: string, content: string }[], docsDigest: string }} opts
+ * @param {{ root: string, words?: Map<string, object>, dirtyPaths?: Iterable<string>, deletedPaths?: Iterable<string>,
+ * dirtyNodes?: object[], markdownDocs?: { relPath: string, content: string }[], docsDigest: string }} opts
  *   `words` holds what the extract workers already counted. Without `dirtyPaths` everything is written.
  */
 export function buildSearchIndex(

@@ -49,13 +49,19 @@ function factorOf(node, aboutTests) {
     );
 }
 
-/** A longer word that nothing holds is taken for a typo. Shorter ones have too many neighbours to guess, and code is meant as written. */
+/**
+ * A longer word that nothing holds is taken for a typo. Shorter ones have too many neighbours to guess, and code is
+ * meant as written.
+ */
 const MIN_CORRECTED = 6;
 
 /** An everyday word only decides between places that match the rest equally well. */
 const EVERYDAY = 0.2;
 
-/** @returns {{ found: Map<string, { node: object, score: number, matched: Set<string>, factor: number }>, rarity: Map<string, number>, corrected: Map<string, string>, size: number }} `size` counts the symbols searched. */
+/**
+ * @returns {{ found: Map<string, { node: object, score: number, matched: Set<string>, factor: number }>, rarity:
+ * Map<string, number>, corrected: Map<string, string>, size: number }} `size` counts the symbols searched.
+ */
 function scoreWords(store, { telling, everyday, exact }, nodeOf, within, aboutTests) {
     const docs = readSearchDocs(store),
         found = new Map(),
@@ -150,9 +156,13 @@ function lendAlongLinks(found, idx, nodeOf, within) {
 /**
  * @param {string} outDir The index folder.
  * @param {string} question
- * @param {{ nodeOf: (id: string) => object | undefined, idx: { outEdges: Map, inEdges: Map }, within?: string | string[] }} graph
- * @returns {{ ranked: { node: object, score: number, matched: Set<string> }[], rarity: Map<string, number>, corrected: Map<string, string>, isVague: boolean, named: string[], sections: { node: object, score: number, matched: Set<string> }[], size: number } | null}
- *   Best first, with the weight of each word searched for, and the words taken for typos. `sections` are places in documents that match better than any code. Null when the index has to be built first.
+ * @param {{ nodeOf: (id: string) => object | undefined, idx: { outEdges: Map, inEdges: Map }, within?: string |
+ * string[] }} graph
+ * @returns {{ ranked: { node: object, score: number, matched: Set<string> }[], rarity: Map<string, number>, corrected:
+ * Map<string, string>, isVague: boolean, named: string[], sections: { node: object, score: number, matched: Set<string>
+ * }[], size: number } | null}
+ *   Best first, with the weight of each word searched for, and the words taken for typos. `sections` are places in
+ *   documents that match better than any code. Null when the index has to be built first.
  */
 export function rank(outDir, question, { nodeOf, idx, within }) {
     const store = openSearchIndex(outDir);

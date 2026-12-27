@@ -220,7 +220,8 @@ export function barePackageName(spec) {
 function isKnownGrammarFalseSyntaxError(filePath, node, rawText) {
     // tree-sitter-typescript does not know `export type * from "…"` (TypeScript 5.0).
     if (rawText === "type" && node.parent?.type === "export_statement") return true;
-    // tree-sitter-tsx rejects unescaped `&` in JSX text (e.g. `<h3>Date & Time</h3>`) even though React/Babel/Vite accept it.
+    // tree-sitter-tsx rejects unescaped `&` in JSX text (e.g. `<h3>Date & Time</h3>`) even though React/Babel/Vite
+    // accept it.
     if (node.parent?.type === "jsx_element" && /^&\s*[^<{};]*$/.test(rawText)) return true;
     // tree-sitter-rust treats `&raw` as Rust 2024 `&raw const`/`&raw mut` even when `raw` is an ordinary variable name.
     if (

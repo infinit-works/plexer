@@ -575,7 +575,10 @@ export function buildPostEditGuardAdvisory(repoRoot, editedFile, rel, agyState, 
     return analyzeEdit({ repoRoot, editedFile, rel, agyState, edit, diskLines, opts });
 }
 
-/** What the files broke that a command deleted or moved. Their text comes from the last commit, so one that was never committed is left out. */
+/**
+ * What the files broke that a command deleted or moved. Their text comes from the last commit, so one that was never
+ * committed is left out.
+ */
 export function adviseOnGoneFiles(repoRoot, files, agyState, opts) {
     if (!files.length) return null;
     const root = resolve(repoRoot),

@@ -307,11 +307,13 @@ function call(node, t) {
     if (block?.opens.kind === "class") return t.function([], membersOf(block.opens, t));
     if (name === "class") return receiver?.type === "self" ? classOf(node.scope, t) : null;
     if ((name === "call" || name === undefined) && t.list[of]?.[0] === "function") return t.call(of);
-    if (name === "new" && /^(?:Array|Hash|Set)$/.test(receiver?.text)) return collection(t, receiver.text, t.of(block)); // `Hash.new { |users, id| users[id] = User.new }`
+    // `Hash.new { |users, id| users[id] = User.new }`
+    if (name === "new" && /^(?:Array|Hash|Set)$/.test(receiver?.text)) return collection(t, receiver.text, t.of(block));
     if (name === "super") return superValue(node, t);
     const result = t.call(t.called(node));
     if (KEEPS_OBJECT.test(name)) return t.first([result, receiver ? of : t.self(node.scope)]);
-    if (receiver?.type === "constant" && name === "instance") return t.first([result, t.instance(of)]); // `include Singleton`
+    // `include Singleton`
+    if (receiver?.type === "constant" && name === "instance") return t.first([result, t.instance(of)]);
     if (receiver && block && REDUCES.test(name)) return t.first([result, t.guess(started(node, t))]);
     if (MAPS.test(name)) {
         const element = block
@@ -474,7 +476,8 @@ export const ruby = {
             if (name === "extend" && receiver) declareExtension(node, declare);
             if (isSymbol(argument) && SENDS.test(name))
                 declare.use(argument, (t) => t.get(of(t), symbolName(argument)));
-            // In the body of a class, a symbol likely names a method that is called later: `before_save :set_slug, if: :fresh?`.
+            // In the body of a class, a symbol likely names a method that is called later: `before_save :set_slug, if:
+            // :fresh?`.
             if (!receiver && !ruby.builtins.has(name) && node.scope.enclosingFunction.kind === "class")
                 for (const symbol of symbolsIn(argumentsOf(node)))
                     declare.use(symbol, (t) => t.guess(t.get(t.instance(t.self(node.scope)), symbolName(symbol))));

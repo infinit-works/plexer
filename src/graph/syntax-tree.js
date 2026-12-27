@@ -1,8 +1,8 @@
 /**
  * The parsed syntax tree as plain objects. Each access to a tree-sitter node crosses into WASM memory and returns a new
  * object, so extraction copies the tree once and then reads properties. A node has the tree-sitter names that
- * extraction uses, and is always the same object. Comments are among its `children`, but not among the named ones: they can stand
- * anywhere, and would move the parts of a list.
+ * extraction uses, and is always the same object. Comments are among its `children`, but not among the named ones: they
+ * can stand anywhere, and would move the parts of a list.
  */
 import { parseTree } from "./last-trees.js";
 
@@ -167,9 +167,9 @@ export function parseBest(parser, source, rewrite) {
 }
 
 /**
- * Parses `source` and returns the root node. `rewrite(source, isBroken)` can replace code that the grammar does not know by
- * code of the same length. With a query, `root.matches` lists the captures of each match. Returns null when parsing took too long, and then
- * sets `timeoutMs` on `failure`.
+ * Parses `source` and returns the root node. `rewrite(source, isBroken)` can replace code that the grammar does not
+ * know by code of the same length. With a query, `root.matches` lists the captures of each match. Returns null when
+ * parsing took too long, and then sets `timeoutMs` on `failure`.
  */
 export function parseSyntax(
     treeSitter,

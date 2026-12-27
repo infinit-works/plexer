@@ -1,4 +1,7 @@
-/** Everything about one symbol, file or line range: source, contract, callers and callees, tests, linked files and notes. */
+/**
+ * Everything about one symbol, file or line range: source, contract, callers and callees, tests, linked files and
+ * notes.
+ */
 import { extname } from "node:path";
 import { computeInDegree, isWalkEdgeAllowed } from "../context/symbol-query.js";
 import { linkTestsForGraph } from "../context/test-links.js";

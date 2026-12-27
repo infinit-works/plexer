@@ -19,7 +19,10 @@ import { withKnownLoads } from "./written-paths.js";
 /** Past this many files, what a user builds on is taken for something from outside. Nothing is certain about that. */
 const MAX_FILES = 250;
 const MAX_USERS = 150;
-/** How many characters of source the versions that are kept for the next edit have together. Their trees take up to 100 bytes for each. */
+/**
+ * How many characters of source the versions that are kept for the next edit have together. Their trees take up to 100
+ * bytes for each.
+ */
 const MAX_KEPT_TEXT = 500_000;
 /** `import(url)` or `import_module(f"plugins.{name}")`: a load whose argument is not only a string. */
 const COMPUTED_LOAD = /\b(?:import|require|import_module)\s*\(\s*(?!(["'])[^"'\n]*\1\s*[,)])/;
@@ -36,7 +39,10 @@ export const moduleOf = (path) =>
 /** The syntax trees of files as they were extracted. */
 const TREES = new WeakMap();
 
-/** What is at the other end of the links of a file, with the end in the file. All ids of its definitions start with its path and "#". */
+/**
+ * What is at the other end of the links of a file, with the end in the file. All ids of its definitions start with its
+ * path and "#".
+ */
 function linksOf(store, path, from, to) {
     return prepareStmt(
         store,
@@ -71,7 +77,10 @@ function usersOfFolder(store, folder) {
         .map(({ source }) => fileOf(source));
 }
 
-/** The files of the last project, for the next edit in the background service: as the index had them, and the versions that were read. */
+/**
+ * The files of the last project, for the next edit in the background service: as the index had them, and the versions
+ * that were read.
+ */
 let last = { root: null, facts: new Map(), versions: new Map() };
 
 function keptFor(root, known) {
@@ -146,8 +155,8 @@ export class Project {
     }
 
     /**
-     * Reads the files that can notice a change of these names of a file, and what they build on. `edited` are other files that can have
-     * changed, `others` users that the index may not know.
+     * Reads the files that can notice a change of these names of a file, and what they build on. `edited` are other
+     * files that can have changed, `others` users that the index may not know.
      */
     readUsers(path, names, edited, others) {
         const links = new Map(),
@@ -188,7 +197,10 @@ export class Project {
             .filter(([one, text]) => text !== this.text(one));
     }
 
-    /** In Rust, the files with `mod store;` for this one, and those with a `mod` for them, up to the root. They say which names lead here. */
+    /**
+     * In Rust, the files with `mod store;` for this one, and those with a `mod` for them, up to the root. They say
+     * which names lead here.
+     */
     modulesAround(path) {
         const all = new Set([path]);
         for (const file of all) {
@@ -275,7 +287,9 @@ export class Project {
         return TREES.get(file);
     }
 
-    /** The same project with another version of one file, and with what its users load by a path that they put together. */
+    /**
+     * The same project with another version of one file, and with what its users load by a path that they put together.
+     */
     with(path, source) {
         const texts = new Map([...this.loads, [path, source]]),
             files = [...texts].map(([one, text]) => [one, this.extract(one, text)]);

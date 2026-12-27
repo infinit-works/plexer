@@ -24,7 +24,10 @@ const LOCAL_ORIGIN = "https?://(?:localhost|127\\.0\\.0\\.1|0\\.0\\.0\\.0)(?::\\
 const wordRe = (word) => new RegExp(`(?<![A-Za-z0-9_$-])${escapeRegExp(word)}(?![A-Za-z0-9_$-])`);
 const lineOf = (lines, re) => lines.findIndex((line) => re.test(line)) + 1 || null;
 
-/** Where a parser declares a flag without dashes, as `dry-run`, `dry_run`, or `dryRun`. A plain variable of that name declares nothing. */
+/**
+ * Where a parser declares a flag without dashes, as `dry-run`, `dry_run`, or `dryRun`. A plain variable of that name
+ * declares nothing.
+ */
 function bareFlagRe(flag, inParser) {
     const words = flag
         .slice(2)
@@ -62,7 +65,10 @@ function forwardsArguments(text) {
     });
 }
 
-/** The line that gives an env var a value. In YAML, a line that belongs to another service or step than the program does not count. */
+/**
+ * The line that gives an env var a value. In YAML, a line that belongs to another service or step than the program does
+ * not count.
+ */
 function findEnvSetting(check, lines, key) {
     const set = new RegExp(
         `(?:^|[^\\w$.-])${key}["']?\\s*(?:[?+:]?=|:(?!\\w))|\\b(?:ENV|ARG|export)\\s+${key}\\b|^\\s*-\\s*["']?${key}["']?\\s*$|\\bname:\\s*["']?${key}["']?\\s*$|-e\\s+${key}\\b`,
@@ -217,7 +223,8 @@ function composes(route, paths) {
 }
 
 /**
- * `sources` holds the texts, without comments, of the edited file, its imports, and the other files edited in this turn.
+ * `sources` holds the texts, without comments, of the edited file, its imports, and the other files edited in this
+ * turn.
  * What was removed from one place may live on in any of them.
  */
 export function findRemovedUses(check) {

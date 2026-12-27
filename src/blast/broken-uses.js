@@ -1,6 +1,8 @@
 /**
- * Finds the uses in other files that an edit broke: those that surely meant a definition before the edit, and mean nothing now.
- * That compares the links before and after. What is unknown afterwards, such as the member of a value from a library, is not broken.
+ * Finds the uses in other files that an edit broke: those that surely meant a definition before the edit, and mean
+ * nothing now.
+ * That compares the links before and after. What is unknown afterwards, such as the member of a value from a library,
+ * is not broken.
  */
 import { posix } from "node:path";
 import { isCodeSourceFile } from "../graph/source-files.js";
@@ -21,7 +23,10 @@ const LUAU = /\.luau?$/,
 /** A line that keeps something in a variable, as in `const run = tools.run;`. */
 const KEPT = /\bconst\s+[\w$]+\s*=/;
 
-/** The uses in a file, as `{ line, isCall, count, term }`. `count` is that of the arguments where links go by it, otherwise -1. */
+/**
+ * The uses in a file, as `{ line, isCall, count, term }`. `count` is that of the arguments where links go by it,
+ * otherwise -1.
+ */
 function* usesIn(file) {
     for (const uses of Object.values(file?.uses ?? {})) {
         for (let i = 0; i < uses.length; i += 3) {
@@ -31,7 +36,10 @@ function* usesIn(file) {
     }
 }
 
-/** The names that a file takes from others by an import or passes on, as `{ line }` with the `entry` of an import or its `term`. */
+/**
+ * The names that a file takes from others by an import or passes on, as `{ line }` with the `entry` of an import or its
+ * `term`.
+ */
 function importsOf({ rawEdges }, source) {
     const types = typesOf(rawEdges),
         imports = rawEdges.filter(({ relation, line }) => relation === "imports" && line),
@@ -73,7 +81,10 @@ function takesChanged({ nodes }, text, names) {
         types.some((name) => headerAt(lines, rangeOf(span)[0]).includes(name));
 }
 
-/** The functions of a file that an edit changed for their callers: `{ old, now }` by the name in the id, with all overloads of each. */
+/**
+ * The functions of a file that an edit changed for their callers: `{ old, now }` by the name in the id, with all
+ * overloads of each.
+ */
 function changedFunctions(path, projects, texts, names) {
     const functions = projects.map((project, i) => {
         const file = project.files.get(path),
@@ -99,8 +110,8 @@ function changedFunctions(path, projects, texts, names) {
 }
 
 /**
- * Why a call that fitted a function before the edit does not fit it now, or null. `isCounted` says that links go by the number of
- * arguments, and `isEdited` that the file of the calls changed too.
+ * Why a call that fitted a function before the edit does not fit it now, or null. `isCounted` says that links go by the
+ * number of arguments, and `isEdited` that the file of the calls changed too.
  */
 function whyUnfit({ old, now }, calls, { isCounted, isEdited }) {
     for (const call of calls) {
@@ -142,7 +153,10 @@ function calledBy(linker, file, term) {
         : null;
 }
 
-/** Why no overload of what is called takes this number of arguments any more, or null. That is known where links go by the number. */
+/**
+ * Why no overload of what is called takes this number of arguments any more, or null. That is known where links go by
+ * the number.
+ */
 function whyRefused(linkers, files, term, count) {
     const [called, now] = linkers.map((linker, i) => calledBy(linker, files[i], term));
     if (!called || !now || !FUNCTION.test(now.value.node.kind) || !called.of(count)?.length || now.of(count)?.length)
@@ -172,8 +186,8 @@ function lostInRunText({ path, after, names }, user) {
 }
 
 /**
- * Whether an edit takes the default export from a file with `export` statements. What `import store from` gives for others is up to Node or
- * the bundler.
+ * Whether an edit takes the default export from a file with `export` statements. What `import store from` gives for
+ * others is up to Node or the bundler.
  */
 function losesDefault({ path, before, after }) {
     const [was, now] = [before, after].map(
@@ -183,14 +197,17 @@ function losesDefault({ path, before, after }) {
     return was && !now && /^\s*export\b/m.test(text) && !/(?<![\w$.])(?:module\.)?exports\s*[.=[]/.test(text);
 }
 
-/** The uses in one file that the edit broke, as `{ line, name, symbol, reason }`, with the `holder` that had the name. */
+/**
+ * The uses in one file that the edit broke, as `{ line, name, symbol, reason }`, with the `holder` that had the name.
+ */
 function lostUses(edit, user) {
     const { path, before, after, changed, types } = edit,
         linkers = [before.linker, after.linker],
         lost = new Map();
     const files = linkers.map(({ repository }) => repository.file(user));
     if (!files[0]) return [];
-    if (linkers[0].repository.isInTree(files[0]) !== linkers[1].repository.isInTree(files[1])) return []; // Without its `mod`, nothing compiles the file.
+    // Without its `mod`, nothing compiles the file.
+    if (linkers[0].repository.isInTree(files[0]) !== linkers[1].repository.isInTree(files[1])) return [];
     const source = before.text(user),
         lines = source.split("\n"),
         isReady = readyFor(user, source),
@@ -290,7 +307,10 @@ function lostLuauUses({ path, before, after, changed, edited, isWritten }) {
         });
 }
 
-/** The calls in the edited file itself that do not fit what the edit made of its functions, and the old name of something that it renamed. */
+/**
+ * The calls in the edited file itself that do not fit what the edit made of its functions, and the old name of
+ * something that it renamed.
+ */
 function lostInOwnFile({ path, before, after, changed, isWritten }) {
     const [was, now] = [before, after].map(
         (project) => new Set(project.files.get(path).nodes.map(({ id }) => suffixOf(id))),
@@ -316,7 +336,8 @@ function lostInOwnFile({ path, before, after, changed, isWritten }) {
     const { linker } = after,
         file = linker.repository.file(path),
         isReady = readyFor(path, after.text(path));
-    // Without a new name in its place, what is gone can have been a stand-in for something that the language has by now.
+    // Without a new name in its place, what is gone can have been a stand-in for something that the language has by
+    // now.
     const isRenamed = [...now].some((suffix) => !was.has(suffix));
     for (const { line, isCall, count, term } of usesIn(file)) {
         const { missing } = isRenamed && file.terms[term][0] === "name" ? stateOf(linker, file, term) : {};
@@ -336,8 +357,8 @@ function lostInOwnFile({ path, before, after, changed, isWritten }) {
 }
 
 /**
- * Leaves out the uses of a name that another file only passes on, as with `export { save } from "./store"`. There, the name is broken in one
- * place. A Luau file goes through each such file that it requires.
+ * Leaves out the uses of a name that another file only passes on, as with `export { save } from "./store"`. There, the
+ * name is broken in one place. A Luau file goes through each such file that it requires.
  */
 function withoutPassedOn(found, path, luauLinks) {
     const lost = new Set(found.map(({ file, name, passedAs }) => `${file}#${passedAs ?? name}`)),
@@ -354,8 +375,9 @@ function withoutPassedOn(found, path, luauLinks) {
 }
 
 /**
- * An edit of one file, with the `names` of what can be different for others. An edit that leaves an error in the syntax has none, because it is
- * not done. Null without an index, and for a file with no code. A `project` from an earlier edit saves reading the same files again.
+ * An edit of one file, with the `names` of what can be different for others. An edit that leaves an error in the syntax
+ * has none, because it is not done. Null without an index, and for a file with no code. A `project` from an earlier
+ * edit saves reading the same files again.
  */
 export function readEdit(root, path, beforeText, afterText, project = Project.open(root)) {
     if (!project || !isCodeSourceFile(path)) return null;
@@ -378,7 +400,8 @@ export function readEdit(root, path, beforeText, afterText, project = Project.op
  * The uses that an edit broke, as `{ file, line, name, symbol, reason }`. `symbol` and `reason` make a sentence.
  * - `edited`: other files that changed as well.
  * - `users`: files that used this one before.
- * - `isIndexed`: the index already has the new texts of all files. Then any file that has a changed name in it can be a user.
+ * - `isIndexed`: the index already has the new texts of all files. Then any file that has a changed name in it can be a
+ *   user.
  */
 export function findBrokenUses(
     { project, path, texts, old, now, names },

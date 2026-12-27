@@ -69,7 +69,8 @@ function isRunnableTestFile(absRoot, relPath) {
     const base = posix.basename(norm);
     if (NON_RUNNABLE_TEST_DIR_RE.test(norm) || NON_RUNNABLE_TEST_FILE_RE.test(base)) return false;
     if (HELPER_DIR_RE.test(norm) && !NAMED_AS_TEST_RE.test(base)) return false;
-    if (/\.(?:py|go)$/.test(base) && !/^tests?[_.]|_test\.\w+$/.test(base)) return false; // pytest and go go by the name
+    // pytest and go go by the name
+    if (/\.(?:py|go)$/.test(base) && !/^tests?[_.]|_test\.\w+$/.test(base)) return false;
     return Boolean(tryStatSync(join(absRoot, norm))?.isFile());
 }
 

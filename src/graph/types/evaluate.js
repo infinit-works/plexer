@@ -5,21 +5,27 @@
  *                             With `overloads`, the function is one of several that the name can mean. A member also
  *                             has `owner`, the class it was found on, and `receiver`, the value it was read from.
  *   { node, isInstance }      a value whose type is that class
- *   { isOutside }             something from outside the repository, with its `name` where that is known, or a `package` that is only a folder
+ *   { isOutside }             something from outside the repository, with its `name` where that is known, or a
+ *                             `package` that is only a folder
  *   { space, file }           a namespace, as `file` sees it, with a `node` where it has a definition
  *   { param, bound }          a type parameter, or a value of it with `isInstance`
- *   { signature, file }       a function type or a function without a definition of its own, with the `owner` or the function (`passedTo`)
- *                             whose type arguments it uses
+ *   { signature, file }       a function type or a function without a definition of its own, with the `owner` or the
+ *                             function (`passedTo`) whose type arguments it uses
  *   { tuple }, { members }    values inside values. A list with members can also have the `name` of an outside class.
  *   { anyOf }                 one of several values
- *   { node, called }          a definition, and a function for what a call of the same name means if that is something else
+ *   { node, called }          a definition, and a function for what a call of the same name means if that is something
+ *                             else
  *
- * An outside type that is written as a type has `isType`: a member of it is a type inside it, or of the package that it names.
- * Classes and outside types can carry `args`, their type arguments, and what is called can carry `given`, the arguments of the
- * call. A member of an outside value has `from`, that value, and `isResult` when it is known what a call of the member gives.
- * One that can be any of several functions with the same result has that as `result`. The value of a field has `isField`.
+ * An outside type that is written as a type has `isType`: a member of it is a type inside it, or of the package that it
+ * names.
+ * Classes and outside types can carry `args`, their type arguments, and what is called can carry `given`, the arguments
+ * of the call. A member of an outside value has `from`, that value, and `isResult` when it is known what a call of the
+ * member gives.
+ * One that can be any of several functions with the same result has that as `result`. The value of a field has
+ * `isField`.
  *
- * Where a language tells them apart, a value has `pointers`, the number of pointers to it, and `isConst` when it can't be changed.
+ * Where a language tells them apart, a value has `pointers`, the number of pointers to it, and `isConst` when it can't
+ * be changed.
  *
  * `null` means unknown: a caller may still guess by name, but not for something from outside the repository.
  */
@@ -54,11 +60,19 @@ export const own = (object, key) => (object && Object.hasOwn(object, key) ? obje
 
 const isFunction = (value) => Boolean(value?.node) && !value.isInstance && FUNCTION_KINDS.has(value.node.kind);
 
-/** What an unknown member of a list, a map or a promise from outside gives can be a value of one of its type arguments. */
+/**
+ * What an unknown member of a list, a map or a promise from outside gives can be a value of one of its type arguments.
+ */
 const passedOn = (value) => (value.args ? { ...value, isPassedOn: true } : value);
-/** One of the type arguments of a value. If that can itself be the argument, what it is about to give can be an element of it. */
+/**
+ * One of the type arguments of a value. If that can itself be the argument, what it is about to give can be an element
+ * of it.
+ */
 const argumentIn = (of, arg) => (of.isPassedOn && arg?.isOutside ? passedOn(arg) : arg);
-/** What a type with several type arguments that is no map holds is likely one from the repository, as in `Repository<Order, int>`. */
+/**
+ * What a type with several type arguments that is no map holds is likely one from the repository, as in
+ * `Repository<Order, int>`.
+ */
 const PAIRED =
     /(?:array|cache|collection|dict|dictionary|entry|hash|hashtable|list|lookup|map|mapping|pair|record|result|tuple)$/i;
 function singled(value) {
@@ -67,10 +81,16 @@ function singled(value) {
     return { ...value, args: [found.length > 1 ? { anyOf: found } : found[0]] };
 }
 
-/** A field or variable of the repository with a value from outside, such as `int width;`, or with one of several. It hides other things with that name. */
+/**
+ * A field or variable of the repository with a value from outside, such as `int width;`, or with one of several. It
+ * hides other things with that name.
+ */
 const asField = (value) => (value?.isOutside || value?.anyOf ? { ...value, isField: true } : value);
 
-/** The same with the pointers of another value too. What a pointer points to can be changed, also when the pointer can't. */
+/**
+ * The same with the pointers of another value too. What a pointer points to can be changed, also when the pointer
+ * can't.
+ */
 function reshaped(value, { pointers, isConst, reference } = {}) {
     if (!value || !(pointers || isConst || reference)) return value;
     return {
@@ -108,9 +128,9 @@ export class Evaluator {
     }
 
     /**
-     * The value of a term, or null when it is unknown. Each term is worked out once. A term that depends on itself is what it
-     * is without that: `x = x.next || first`. For the others on such a circle a part is missing until the first one is known,
-     * so they are worked out again when asked for.
+     * The value of a term, or null when it is unknown. Each term is worked out once. A term that depends on itself is
+     * what it is without that: `x = x.next || first`. For the others on such a circle a part is missing until the first
+     * one is known, so they are worked out again when asked for.
      */
     evaluate(file, term) {
         if (term == null) return null;
@@ -320,7 +340,10 @@ export class Evaluator {
         return node ? { node: this.index.whole(node) } : null;
     }
 
-    /** The type or function with this many type parameters, where a name alone can mean several: `Result` and `Result<T>`. */
+    /**
+     * The type or function with this many type parameters, where a name alone can mean several: `Result` and
+     * `Result<T>`.
+     */
     sized(file, value, size) {
         if (!file.language.countsTypes || value?.isInstance) return value;
         if (!value?.node || !isClass(value.node)) return size ? this.adding(value, { typeCount: size }) : value;
@@ -492,7 +515,10 @@ export class Evaluator {
             : value;
     }
 
-    /** What a definition holds: the value of a variable, or the result of a property. That can be another variable, also one `before` it. */
+    /**
+     * What a definition holds: the value of a variable, or the result of a property. That can be another variable, also
+     * one `before` it.
+     */
     held(value, before = []) {
         if (value?.anyOf && before.length) return this.each(value, (one) => this.held(one, before));
         if (!value?.node || value.isInstance || value.node.kind === "file" || isClass(value.node)) return value;
@@ -541,7 +567,10 @@ export class Evaluator {
             : type;
     }
 
-    /** What `new` gives, or without a count `User.prototype`. A function that returns nothing makes a value with the members that are assigned to it. */
+    /**
+     * What `new` gives, or without a count `User.prototype`. A function that returns nothing makes a value with the
+     * members that are assigned to it.
+     */
     made(value, count) {
         if (value?.isOutside) return this.instance(value); // A new map is not one of its values.
         const maker = isFunction(value) ? value : this.held(value),
@@ -633,7 +662,10 @@ export class Evaluator {
         return this.signaturesOf(this.held(value)).length > 0 || Boolean(this.callMember(value));
     }
 
-    /** A generic function or class with the type arguments that a call asks for: `twice { User() }` for `fun <T> twice(block: () -> T)`. */
+    /**
+     * A generic function or class with the type arguments that a call asks for: `twice { User() }` for `fun <T>
+     * twice(block: () -> T)`.
+     */
     inferred(value) {
         const { given } = value ?? {},
             names = given && value.node && !value.args?.every(Boolean) ? this.facts(value.node)?.typeParams : null;
@@ -756,7 +788,10 @@ export class Evaluator {
             : (one ?? found);
     }
 
-    /** Whether a member can't be what the call `use` with `count` arguments means. What adds to a type that `has` such a member must surely fit. */
+    /**
+     * Whether a member can't be what the call `use` with `count` arguments means. What adds to a type that `has` such a
+     * member must surely fit.
+     */
     fitsNot(member, { given }, count, has) {
         const use = { ...member, given: given && { ...given, isSure: has?.isResult } };
         return HOLDER_KINDS.has(member.node.kind)
@@ -783,7 +818,10 @@ export class Evaluator {
         return at >= 0 ? at : type?.name === "Any" ? types.length : Infinity;
     }
 
-    /** One of these functions as a member of `value`. Type parameters can stand for a part of that: `fun <T> List<T>.second(): T`. */
+    /**
+     * One of these functions as a member of `value`. Type parameters can stand for a part of that: `fun <T>
+     * List<T>.second(): T`.
+     */
     extending(value, node, others) {
         const { typeParams } = this.facts(node);
         return {
@@ -827,7 +865,8 @@ export class Evaluator {
         if (!held.node) return OUTSIDE;
         if (this.index.isModule(held.node)) return this.index.inModule(this, held.node, name);
         const found = this.memberOfClass(held, name, file);
-        // A call can't mean a property such as `Count`, but the extension `Count()`, or in Java the method `count()` beside the field.
+        // A call can't mean a property such as `Count`, but the extension `Count()`, or in Java the method `count()`
+        // beside the field.
         const added = () => this.outsideParents(held).map((type) => this.index.extension(this, type, name, file));
         if (HOLDER_KINDS.has(found?.node?.kind))
             return {
@@ -863,7 +902,8 @@ export class Evaluator {
             );
         // Without a receiver, the name can also be that of a type.
         const member = { ...this.memberOutside(outside[0], name, file), isRead: false };
-        // What a class has from an outside parent, such as `User.find(1)` or `User.where(…)`, likely gives values of the class.
+        // What a class has from an outside parent, such as `User.find(1)` or `User.where(…)`, likely gives values of
+        // the class.
         const isMaker = !held.isInstance && member.isOutside && !member.isResult;
         return this.orForAll(
             isMaker
@@ -875,7 +915,10 @@ export class Evaluator {
         );
     }
 
-    /** A member from outside, or for a call that fits it a function that adds one to every type: `Also<T>(this T value)`. That is a guess where a type can have its own. */
+    /**
+     * A member from outside, or for a call that fits it a function that adds one to every type: `Also<T>(this T
+     * value)`. That is a guess where a type can have its own.
+     */
     orForAll(member, value, name, file) {
         if (member?.node || member?.called || member?.isResult) return member;
         if (!this.forAll) {
@@ -913,7 +956,10 @@ export class Evaluator {
             : (this.memberOfArgs(held, name) ?? extension);
     }
 
-    /** The members of a list are not those of its elements. Only what an unknown member gives can be an element, or a list again. */
+    /**
+     * The members of a list are not those of its elements. Only what an unknown member gives can be an element, or a
+     * list again.
+     */
     definedOutside(of, name, file) {
         if (of.isType && of.isInstance === false) return { ...of, name }; // `java.util.Map` is a `Map`.
         const held = {
@@ -961,7 +1007,10 @@ export class Evaluator {
         );
     }
 
-    /** The types from outside that a class builds on, as `List<User>` in `class Users : List<User>`. Those with type arguments say most. */
+    /**
+     * The types from outside that a class builds on, as `List<User>` in `class Users : List<User>`. Those with type
+     * arguments say most.
+     */
     outsideParents(type) {
         // Those of the classes that take the mixin.
         if (type.isOfUsers && !type.isInstance) return [{ isOutside: true, name: type.node.name }];
@@ -998,8 +1047,8 @@ export class Evaluator {
     }
 
     /**
-     * The member of a class or its parents, or undefined when there is none. A definition wins over a stored value, also
-     * one of a parent: `self.debug = True` can call the setter of a parent.
+     * The member of a class or its parents, or undefined when there is none. A definition wins over a stored value,
+     * also one of a parent: `self.debug = True` can call the setter of a parent.
      */
     memberOfClass(type, name, file) {
         const { isDefined, isStored } = this.index.namesOfMembers(name),
@@ -1041,7 +1090,10 @@ export class Evaluator {
               );
     }
 
-    /** Looks for something, but not again inside that search: `type Tree = Leaf | Tree[]` contains itself, and so does `companion object : Dice()`. */
+    /**
+     * Looks for something, but not again inside that search: `type Tree = Leaf | Tree[]` contains itself, and so does
+     * `companion object : Dice()`.
+     */
     unlessInside(step, find) {
         if (this.expanding.has(step)) return undefined;
         this.expanding.add(step);
@@ -1121,7 +1173,9 @@ export class Evaluator {
         return this.once(this.relatives.get(role), node, () => all().flatMap((value) => value?.anyOf ?? [value]));
     }
 
-    /** The members with a name, by their type. That is the one that they name themselves, or else the one in their id. */
+    /**
+     * The members with a name, by their type. That is the one that they name themselves, or else the one in their id.
+     */
     withHome(name) {
         if (!this.homes.has(name)) {
             const homes = new Map();
@@ -1149,7 +1203,10 @@ export class Evaluator {
         return found ? { node: found.node } : null;
     }
 
-    /** The methods of a generic function that a call can run: those for the class of its first argument, or any when that is unknown. */
+    /**
+     * The methods of a generic function that a call can run: those for the class of its first argument, or any when
+     * that is unknown.
+     */
     reached(methods, given) {
         const value = given && this.held(this.evaluate(given.file, given.args[0])),
             nodes = [];
@@ -1170,7 +1227,8 @@ export class Evaluator {
     home(method) {
         const type = this.homeType(method),
             node = (type?.param === undefined ? type : type.bound)?.node ?? null;
-        // A second `area` of the trait `Shape` is that of `impl Shape for Box<dyn Shape>`, so of the box and not of each shape.
+        // A second `area` of the trait `Shape` is that of `impl Shape for Box<dyn Shape>`, so of the box and not of
+        // each shape.
         const isOfHolder =
             node?.kind === "interface" &&
             !type.isSelf &&
@@ -1271,7 +1329,10 @@ export class Evaluator {
         return Boolean(this.facts(member)?.isStatic);
     }
 
-    /** What a call or another use of a function or a member means: all definitions of it, or the overloads for `count` arguments. */
+    /**
+     * What a call or another use of a function or a member means: all definitions of it, or the overloads for `count`
+     * arguments.
+     */
     overloads(value, count) {
         const { node, receiver } = value,
             all = this.definitions(value),
@@ -1374,7 +1435,8 @@ export class Evaluator {
         if (of?.tuple) return this.anyOf(of.tuple.map((one) => this.instance(one)));
         if (part && of?.args?.length > 1)
             return part === "pair" ? { isOutside: true, args: of.args } : this.instance(of.args[0]);
-        // What a `const std::shared_ptr<User>` points to can be changed, unlike the elements of a `const std::vector<User>`.
+        // What a `const std::shared_ptr<User>` points to can be changed, unlike the elements of a `const
+        // std::vector<User>`.
         if (of?.args?.length)
             return reshaped(this.instance(argumentIn(of, of.args.at(-1))), {
                 isConst: of.isConst && !of.name?.endsWith("_ptr"),
@@ -1431,7 +1493,10 @@ export class Evaluator {
             : taken;
     }
 
-    /** What a member of an outside type asks for, or what the function that it gets does. The elements of a map are pairs. */
+    /**
+     * What a member of an outside type asks for, or what the function that it gets does. The elements of a map are
+     * pairs.
+     */
     taken({ from, takes }, position, inner) {
         const { args } = from;
         if (!args) return from;

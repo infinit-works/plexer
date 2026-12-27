@@ -131,7 +131,9 @@ const TYPES = new Set(["user_type", "nullable_type", "parenthesized_type", "func
 const FUNCTIONS = new Set(["function_declaration", "anonymous_function", "lambda_literal"]);
 const ACCESSORS = new Set(["getter", "setter"]);
 
-/** Functions of the standard library that take a lambda. `it` or `this` in the lambda is the value they are called on. */
+/**
+ * Functions of the standard library that take a lambda. `it` or `this` in the lambda is the value they are called on.
+ */
 const WITH_IT = new Set(["also", "let", "onEach", "takeIf", "takeUnless", "use"]);
 const WITH_THIS = new Set(["apply", "run", "with"]);
 const WITHOUT_IT = new Set([
@@ -263,7 +265,10 @@ function argumentsOf(call) {
     return [...named(child(suffixOf(innerCall(call)), "value_arguments")), ...(lambda ? [lambda] : [])];
 }
 
-/** What is called together with the arguments, for the choice between overloads. What a lambda gets depends on the other arguments. */
+/**
+ * What is called together with the arguments, for the choice between overloads. What a lambda gets depends on the other
+ * arguments.
+ */
 function given(call, of, t, isForLambda = false) {
     const all = argumentsOf(call),
         values = all.map(valueOf),

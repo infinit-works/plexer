@@ -1,4 +1,7 @@
-/** How Elixir names and calls things: modules with functions by their number of arguments, aliases, imports, macros and protocols. */
+/**
+ * How Elixir names and calls things: modules with functions by their number of arguments, aliases, imports, macros and
+ * protocols.
+ */
 import { USE } from "./collect.js";
 import { child, field, named } from "./nodes.js";
 
@@ -85,7 +88,10 @@ export function definedBy(call) {
     return name?.type === "alias" ? [defines === "defimpl" ? "class" : "module", name] : [];
 }
 
-/** `trim` in `trim(name)`, `Mod.trim(name)`, `Mod.trim` and `&@mod.trim/1`, but nothing in `user.name`, which reads a field. */
+/**
+ * `trim` in `trim(name)`, `Mod.trim(name)`, `Mod.trim` and `&@mod.trim/1`, but nothing in `user.name`, which reads a
+ * field.
+ */
 function nameIn(call) {
     const target = field(call, "target");
     if (target.type === "identifier") return KEYWORDS.has(target.text) ? null : target;
@@ -109,8 +115,8 @@ const isCapture = (node) =>
 
 const isModule = (node) => node?.type === "alias" || (node?.type === "identifier" && node.text === "__MODULE__");
 /**
- * `:run` where a module, a function and a list of arguments follow each other: `apply(App.Worker, :run, [job])`. In a tuple, the list
- * often misses the arguments that whoever gets the tuple adds.
+ * `:run` where a module, a function and a list of arguments follow each other: `apply(App.Worker, :run, [job])`. In a
+ * tuple, the list often misses the arguments that whoever gets the tuple adds.
  */
 const atomIn = (list) =>
     list.namedChildren.find(
@@ -122,7 +128,10 @@ const textOf = (atom) => atom.text.replace(/^:/, "");
 const isInBody = (node) =>
     calledName(node.parent) && !KEYWORDS.has(calledName(node.parent)) && node.scope.enclosingFunction.kind === "class";
 
-/** The atoms that name functions there: `:show` in `get "/", UserController, :show`, `:load` in `plug :load when …` and both in `setup [:a, :b]`. */
+/**
+ * The atoms that name functions there: `:show` in `get "/", UserController, :show`, `:load` in `plug :load when …` and
+ * both in `setup [:a, :b]`.
+ */
 function namedLater(list) {
     const [first] = list.namedChildren.map((node) => (operator(node) === "when" ? field(node, "left") : node)),
         named = first?.type === "list" ? first.namedChildren : [first];
@@ -135,7 +144,10 @@ function namedLater(list) {
     ];
 }
 
-/** The modules around a node in blocks such as `scope "/", AppWeb do … end`: there, `UserController` can be short for `AppWeb.UserController`. */
+/**
+ * The modules around a node in blocks such as `scope "/", AppWeb do … end`: there, `UserController` can be short for
+ * `AppWeb.UserController`.
+ */
 function prefixOf(node) {
     const names = [];
     for (let call = node.parent; call && !MODULES.has(calledName(call)); call = call.parent) {

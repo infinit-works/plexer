@@ -1,4 +1,7 @@
-/** What is linked with an edit that other files can notice: the users of what changed, their tests, and the files that repeat something of it. */
+/**
+ * What is linked with an edit that other files can notice: the users of what changed, their tests, and the files that
+ * repeat something of it.
+ */
 import { createHash } from "node:crypto";
 import { changedDeclarations } from "../../../blast/outline.js";
 import { computeSymbolPostEditImpact } from "../../../blast/blast.js";
@@ -9,7 +12,10 @@ const DOCUMENT = /\.(?:md|mdx|txt|rst|adoc|ini|cfg|conf|lock)$/i;
 const MAX_CALLERS = 5,
     MAX_LINKED = 3;
 
-/** The words that an edit takes away or adds: with their quotes, such as the key of a message or the name of a table, or all of them. */
+/**
+ * The words that an edit takes away or adds: with their quotes, such as the key of a message or the name of a table, or
+ * all of them.
+ */
 function changedWords(chunks, pattern) {
     const [old, now] = ["oldText", "newText"].map(
         (side) => new Set(chunks.flatMap((chunk) => chunk[side].match(pattern) ?? [])),
@@ -27,7 +33,10 @@ function changedSymbols(graph, rel, { names, texts, old, now }) {
     return nodes.filter((node) => !isFileLikeNode(node) && changed.has(node.id.slice(rel.length + 1)));
 }
 
-/** The files that use the edited one without calling it: a workflow, a page, a schema, or a document that repeats something of the edit. */
+/**
+ * The files that use the edited one without calling it: a workflow, a page, a schema, or a document that repeats
+ * something of the edit.
+ */
 function linkedByText(graph, rel, { symbols, chunks, isEdited }) {
     const contextText = [...symbols.map(({ name }) => name), ...changedWords(chunks, WORD)].join("\n");
     return collectCoupledArtifacts(graph, [rel], [], {

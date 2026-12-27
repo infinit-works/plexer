@@ -269,7 +269,10 @@ function printLines(lines, kept, start, end) {
     return { text: out.join("\n"), complete, lines: kept };
 }
 
-/** @returns {(path: string) => Map<number, number>} The lines outside every function and class that mention the question, with their value. */
+/**
+ * @returns {(path: string) => Map<number, number>} The lines outside every function and class that mention the
+ * question, with their value.
+ */
 function topLevelFinder(graph, read, rarity) {
     const known = new Map();
     return (path) => {
@@ -522,9 +525,11 @@ function answerQuestion({ root, graph, idx, budget, title, isHint }, ranking) {
 /**
  * @param {string} dir Repository root.
  * @param {string} query A question, one symbol, or several symbols to connect.
- * @param {{ budgetBytes?: number, contextDir?: string, in?: string | string[], isHint?: boolean }} [opts] `in` keeps to these paths. A hint goes to someone who did not ask Plexer.
+ * @param {{ budgetBytes?: number, contextDir?: string, in?: string | string[], isHint?: boolean }} [opts] `in` keeps to
+ * these paths. A hint goes to someone who did not ask Plexer.
  *   It is short, and empty unless the question is clearly about this code.
- * @returns {{ ok: boolean, mode: "symbol" | "path" | "flow" | "empty", query: string, symbols: object[], score: number, confident: boolean, text: string }}
+ * @returns {{ ok: boolean, mode: "symbol" | "path" | "flow" | "empty", query: string, symbols: object[], score: number,
+ * confident: boolean, text: string }}
  *   `confident` means that the text has source that matches the question.
  */
 export function explore(dir, query, opts = {}) {

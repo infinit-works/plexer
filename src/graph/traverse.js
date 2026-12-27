@@ -172,7 +172,10 @@ function compareArtifactLinks(a, b) {
     );
 }
 
-/** Links that share a schema or a document with the ones already found. `code` has the ids and paths of the changed code. */
+/**
+ * Links that share a schema or a document with the ones already found. `code` has the ids and paths of the changed
+ * code.
+ */
 function collectCrossArtifactTwoHopLinks(graph, byId, found, code, relationSet, includeBroken) {
     const pathOf = (id) => byId.get(id)?.path ?? id;
     const isOther = (p) => p && !code.paths.has(p) && !GENERIC_ROOT_DOC_RE.test(p);

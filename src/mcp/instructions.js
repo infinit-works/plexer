@@ -1,5 +1,6 @@
 /**
- * MCP What an agent is told when it connects over MCP. At most 1,000 characters, so hosts that load tools later still show it.
+ * MCP What an agent is told when it connects over MCP. At most 1,000 characters, so hosts that load tools later still
+ * show it.
  */
 import { PLEXER_CODE_MODE_TOOL_NAMES, PLEXER_MCP_TOOL_CANONICAL } from "./tool-names.js";
 

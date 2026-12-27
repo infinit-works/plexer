@@ -56,7 +56,9 @@ function javaExported(node) {
 
 const isPub = (node) => modifier(node).startsWith("pub");
 
-/** Rust: what is `pub`, macros with `#[macro_export]`, and the items of a `pub trait` and of what implements a trait. */
+/**
+ * Rust: what is `pub`, macros with `#[macro_export]`, and the items of a `pub trait` and of what implements a trait.
+ */
 function rustExported(node) {
     if (isPub(node)) return true;
     if (node.type === "macro_definition") {

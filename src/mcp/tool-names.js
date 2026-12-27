@@ -1,5 +1,5 @@
 /** In a file of its own, so that the hooks can use it without loading the server. */
-/** The tools plexer advertises, as their canonical names. */
+/** The tools that plexer offers. */
 export const PLEXER_MCP_TOOL_CANONICAL = [
     "plexer_explore",
     "plexer_read",

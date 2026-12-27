@@ -559,7 +559,10 @@ export async function runHealthScan(repoRoot, opts = {}) {
     return { ...toResult(scan, runId), ...(previousScore ? { previousScore } : {}) };
 }
 
-/** Text that the last commit has too and that our grammar cannot read is a limit of the grammar, not a mistake in the file. */
+/**
+ * Text that the last commit has too and that our grammar cannot read is a limit of the grammar, not a mistake in the
+ * file.
+ */
 function dropSyntaxErrorsOfLastCommit(absRoot, findings, fileContents) {
     const isSyntax = (f) => f.rule === "syntax_error";
     const files = [...new Set(findings.filter(isSyntax).map((f) => f.file))];

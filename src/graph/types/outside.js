@@ -1,6 +1,7 @@
 /**
- * What the members of lists, maps, streams and optional values from outside the repository give. The names that most languages
- * share are here, the others in the file of each language. What a member that is in no table gives stays a guess.
+ * What the members of lists, maps, streams and optional values from outside the repository give. The names that most
+ * languages share are here, the others in the file of each language. What a member that is in no table gives stays a
+ * guess.
  */
 /** A value of a type from outside, or the type itself. */
 export const outside = (name, ...args) => ({ isOutside: true, name, ...(args.length ? { args } : {}) });

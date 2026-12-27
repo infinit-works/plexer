@@ -16,7 +16,9 @@ const MIN_CLONE_SPAN_LINES = 8;
 
 const MIN_SHARED_WORDS = 0.9;
 const COMMENT_RE = /\/\*[\s\S]*?\*\/|(?:\/\/|^\s*(?:#|--)).*$/gm;
-/** What a renamed copy keeps: values, members, called names and constants. Parameters and local variables may differ. */
+/**
+ * What a renamed copy keeps: values, members, called names and constants. Parameters and local variables may differ.
+ */
 const KEPT_WORD_RE =
     /"(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*'|`(?:[^`\\]|\\.)*`|(?<![\w$])\d[\w.]*|(?<=(?<!\.)\.|->|::)[A-Za-z_$][\w$]*|(?<![\w$])[A-Za-z_$][\w$]*(?=\s*\()|(?<![\w$])[A-Z][A-Z0-9_]{2,}(?![\w$])/g;
 const NOT_CALLED = new Set([
@@ -49,7 +51,10 @@ function keptWords(text, name) {
     return counts;
 }
 
-/** How much of the names and values of two pieces of code is the same, from 0 to 1. The same shape alone does not make a copy. */
+/**
+ * How much of the names and values of two pieces of code is the same, from 0 to 1. The same shape alone does not make a
+ * copy.
+ */
 function sharedWords(a, b) {
     if (!a.text || !b.text) return 0;
     const other = keptWords(b.text, b.name),
@@ -72,7 +77,9 @@ const codeOf = (item, read) => ({
     text: (read?.(item.file) ?? []).slice(item.startLine - 1, item.endLine).join("\n"),
 });
 
-/** Exact Jaccard similarity over two sorted `Uint32Array` hash sets in O(|A| + |B|), with optional upper-bound pruning. */
+/**
+ * Exact Jaccard similarity over two sorted `Uint32Array` hash sets in O(|A| + |B|), with optional upper-bound pruning.
+ */
 export function jaccardSortedUint32(a, b, minThreshold = 0) {
     if (!a || !b || a.length === 0 || b.length === 0) return 0;
     const la = a.length,
