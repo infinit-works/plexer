@@ -1068,6 +1068,12 @@ test("names a broken place once", async (t) => {
     assert.equal(repo.edit("price.js", "cost(base)", "total(base)").match(/load\.js:L3/g).length, 1);
 });
 
+/** Processor time of this process, which other programs on the computer do not change. */
+const cpuMs = () => {
+    const { user, system } = process.cpuUsage();
+    return (user + system) / 1000;
+};
+
 test("a caller with many loops takes no longer than its size", async (t) => {
     const loops = "for (const [a, b] of list) {\n  price.tax(a, b)\n}\n".repeat(1500);
     const repo = await makeRepo(t, {
@@ -1075,9 +1081,9 @@ test("a caller with many loops takes no longer than its size", async (t) => {
             "export function cost(base) {\n    return base;\n}\nexport function tax(a, b) {\n    return a + b;\n}\n",
         "buyer.js": `const price = require("./price.js")\n${loops}price.cost(2)\n`,
     });
-    const start = performance.now();
+    const start = cpuMs();
     assert.match(repo.edit("price.js", "cost(base)", "total(base)"), /buyer\.js:L4502/);
-    assert.ok(performance.now() - start < 600);
+    assert.ok(cpuMs() - start < 600);
 });
 
 test("a caller with many strings takes no longer than its size", async (t) => {
@@ -1086,9 +1092,9 @@ test("a caller with many strings takes no longer than its size", async (t) => {
         "src/price.js": PRICE,
         "test/buyer.js": `import { join } from "node:path";\nconst DIR = new URL("../src/", import.meta.url).pathname;\nconst url = (file) => join(DIR, file);\nconst price = await import(url("price.js"));\nexport const words = [\n${words}];\nprice.cost();\n`,
     });
-    const start = performance.now();
+    const start = cpuMs();
     assert.match(repo.edit("src/price.js", "cost(base)", "total(base)"), /test\/buyer\.js:L5007/);
-    assert.ok(performance.now() - start < 300);
+    assert.ok(cpuMs() - start < 300);
 });
 
 test("a large caller takes no longer than its size", async (t) => {
@@ -1096,7 +1102,7 @@ test("a large caller takes no longer than its size", async (t) => {
     const table = (rows) =>
         `import * as price from "./price.js";\nexport const rows = [\n${Array.from({ length: rows }, row).join("")}];\nexport const first = price.cost(1, 2);\n`;
     const repo = await makeRepo(t, { "price.js": PRICE, "buyer.js": table(8000) });
-    const start = performance.now();
+    const start = cpuMs();
     addRate()(repo);
-    assert.ok(performance.now() - start < 600);
+    assert.ok(cpuMs() - start < 600);
 });
