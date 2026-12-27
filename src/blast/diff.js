@@ -17,7 +17,8 @@ function isSafeGitRef(ref) {
 }
 
 function normalizeSafeGitPath(filePath) {
-    if (!filePath || typeof filePath !== "string" || filePath.startsWith("-") || INVALID_REF_RE.test(filePath)) return null;
+    if (!filePath || typeof filePath !== "string" || filePath.startsWith("-") || INVALID_REF_RE.test(filePath))
+        return null;
     const normPath = filePath.replace(/^\/+/, "");
     if (!normPath || normPath.split(/[\\/]+/).includes("..")) return null;
     return normPath;
@@ -56,7 +57,10 @@ function statusFromCode(code) {
 }
 
 export function refExists(root, ref) {
-    return Boolean(isSafeGitRef(ref) && git(resolve(root), ["rev-parse", "--verify", "--quiet", "--end-of-options", `${ref}^{commit}`]) !== null);
+    return Boolean(
+        isSafeGitRef(ref) &&
+            git(resolve(root), ["rev-parse", "--verify", "--quiet", "--end-of-options", `${ref}^{commit}`]) !== null,
+    );
 }
 
 export function resolveBaseRef(root, base) {
@@ -73,7 +77,8 @@ export function readPreImageFile(root, baseRef, filePath) {
 
 export function readPreImageFilesBatch(root, baseRef, filePaths) {
     if (!root || !isSafeGitRef(baseRef) || !Array.isArray(filePaths) || !filePaths.length) return new Map();
-    const requested = [], seen = new Set();
+    const requested = [],
+        seen = new Set();
     for (const filePath of filePaths) {
         if (!filePath || seen.has(filePath)) continue;
         const normPath = normalizeSafeGitPath(filePath);
@@ -91,13 +96,17 @@ export function readPreImageFilesBatch(root, baseRef, filePaths) {
         for (const r of requested) {
             const rem = deadline - Date.now();
             if (rem <= 50) break;
-            const res = spawnSync("git", ["-c", "core.fsmonitor=false", "-c", "core.quotePath=false", "cat-file", "blob", r.spec], {
-                cwd: absRoot,
-                stdio: ["ignore", "pipe", "pipe"],
-                encoding: null,
-                maxBuffer: 64 * 1024 * 1024,
-                timeout: rem,
-            });
+            const res = spawnSync(
+                "git",
+                ["-c", "core.fsmonitor=false", "-c", "core.quotePath=false", "cat-file", "blob", r.spec],
+                {
+                    cwd: absRoot,
+                    stdio: ["ignore", "pipe", "pipe"],
+                    encoding: null,
+                    maxBuffer: 64 * 1024 * 1024,
+                    timeout: rem,
+                },
+            );
             if (!res.error && res.status === 0 && Buffer.isBuffer(res.stdout)) {
                 out.set(r.filePath, res.stdout.toString("utf8"));
             }
@@ -106,16 +115,35 @@ export function readPreImageFilesBatch(root, baseRef, filePaths) {
     }
     for (let start = 0; start < requested.length; start += BATCH_CHUNK_SIZE) {
         const chunk = requested.slice(start, start + BATCH_CHUNK_SIZE);
-        const res = process.platform !== "win32"
-            ? spawnSync(
-                "bash",
-                ["-c", 'printf "%s\\n" "$@" | git -c core.fsmonitor=false -c core.quotePath=false cat-file --batch', "--", ...chunk.map((r) => r.spec)],
-                { cwd: absRoot, stdio: ["ignore", "pipe", "pipe"], encoding: null, maxBuffer: 64 * 1024 * 1024, timeout: 30_000 },
-            )
-            : spawnSync("git", ["-c", "core.fsmonitor=false", "-c", "core.quotePath=false", "cat-file", "--batch"], {
-                cwd: absRoot, input: `${chunk.map((r) => r.spec).join("\n")}\n`,
-                encoding: null, maxBuffer: 64 * 1024 * 1024, timeout: 30_000,
-            });
+        const res =
+            process.platform !== "win32"
+                ? spawnSync(
+                      "bash",
+                      [
+                          "-c",
+                          'printf "%s\\n" "$@" | git -c core.fsmonitor=false -c core.quotePath=false cat-file --batch',
+                          "--",
+                          ...chunk.map((r) => r.spec),
+                      ],
+                      {
+                          cwd: absRoot,
+                          stdio: ["ignore", "pipe", "pipe"],
+                          encoding: null,
+                          maxBuffer: 64 * 1024 * 1024,
+                          timeout: 30_000,
+                      },
+                  )
+                : spawnSync(
+                      "git",
+                      ["-c", "core.fsmonitor=false", "-c", "core.quotePath=false", "cat-file", "--batch"],
+                      {
+                          cwd: absRoot,
+                          input: `${chunk.map((r) => r.spec).join("\n")}\n`,
+                          encoding: null,
+                          maxBuffer: 64 * 1024 * 1024,
+                          timeout: 30_000,
+                      },
+                  );
         if (res.error || res.status !== 0 || !Buffer.isBuffer(res.stdout)) continue;
         const buf = res.stdout;
         for (let idx = 0, pos = 0; idx < chunk.length && pos < buf.length; idx++) {
@@ -146,7 +174,9 @@ export function changedFiles(root, base) {
     if (working === null) return null;
     if (working.length > 0) return { basis: "working tree vs HEAD", baseRef: "HEAD", files: working };
     const last = diffFiles(dir, ["HEAD~1...HEAD"]);
-    return last === null ? { basis: "working tree vs HEAD", baseRef: "HEAD", files: [] } : { basis: "HEAD~1...HEAD", baseRef: "HEAD~1", files: last };
+    return last === null
+        ? { basis: "working tree vs HEAD", baseRef: "HEAD", files: [] }
+        : { basis: "HEAD~1...HEAD", baseRef: "HEAD~1", files: last };
 }
 
 function parseRawDiffHeader(out) {
@@ -164,8 +194,10 @@ function parseRawDiffHeader(out) {
         if (code.startsWith("R") || code.startsWith("C")) {
             const tab2 = rest.indexOf("\t");
             if (tab2 < 0) return { files: [], patchStart: 0, needsZFallback: true };
-            const oldPath = rest.slice(0, tab2), path = rest.slice(tab2 + 1);
-            if (oldPath.startsWith('"') || path.startsWith('"')) return { files: [], patchStart: 0, needsZFallback: true };
+            const oldPath = rest.slice(0, tab2),
+                path = rest.slice(tab2 + 1);
+            if (oldPath.startsWith('"') || path.startsWith('"'))
+                return { files: [], patchStart: 0, needsZFallback: true };
             files.push({ path, status: statusFromCode(code), oldPath, ranges: [], oldRanges: [], hunks: [] });
         } else {
             if (rest.startsWith('"')) return { files: [], patchStart: 0, needsZFallback: true };
@@ -177,25 +209,49 @@ function parseRawDiffHeader(out) {
 
 function diffFiles(dir, range) {
     const combined = git(dir, [
-        "diff", "--relative", "--raw", "-p", "--unified=0", "--no-color",
-        "--no-ext-diff", "--no-textconv", "--src-prefix=a/", "--dst-prefix=b/",
-        "--find-renames", "--end-of-options", ...range, "--",
+        "diff",
+        "--relative",
+        "--raw",
+        "-p",
+        "--unified=0",
+        "--no-color",
+        "--no-ext-diff",
+        "--no-textconv",
+        "--src-prefix=a/",
+        "--dst-prefix=b/",
+        "--find-renames",
+        "--end-of-options",
+        ...range,
+        "--",
     ]);
     if (combined === null) return null;
     if (!combined.length) return [];
     const parsed = parseRawDiffHeader(combined);
     if (!parsed.needsZFallback) {
-        if (parsed.files.length && parsed.patchStart < combined.length) applyHunks(parsed.files, combined.slice(parsed.patchStart));
+        if (parsed.files.length && parsed.patchStart < combined.length)
+            applyHunks(parsed.files, combined.slice(parsed.patchStart));
         return parsed.files;
     }
-    const status = git(dir, ["diff", "--relative", "--no-ext-diff", "--no-textconv", "--name-status", "--find-renames", "-z", "--end-of-options", ...range, "--"]);
+    const status = git(dir, [
+        "diff",
+        "--relative",
+        "--no-ext-diff",
+        "--no-textconv",
+        "--name-status",
+        "--find-renames",
+        "-z",
+        "--end-of-options",
+        ...range,
+        "--",
+    ]);
     if (status === null) return null;
     const fields = status.split("\0").filter(Boolean);
     const files = [];
-    for (let i = 0; i < fields.length;) {
+    for (let i = 0; i < fields.length; ) {
         const code = fields[i++];
         if (code.startsWith("R") || code.startsWith("C")) {
-            const oldPath = fields[i++], path = fields[i++];
+            const oldPath = fields[i++],
+                path = fields[i++];
             if (path === undefined) break;
             files.push({ path, status: statusFromCode(code), oldPath, ranges: [], oldRanges: [], hunks: [] });
         } else {
@@ -217,7 +273,11 @@ export function applyHunks(files, patch) {
         const key = f.oldPath ?? f.path;
         if (f.status === "deleted" || f.status === "renamed" || !byOldPath.has(key)) byOldPath.set(key, f);
     }
-    let current, prevMinusPath, hunk, next = 0, kept = 0;
+    let current,
+        prevMinusPath,
+        hunk,
+        next = 0,
+        kept = 0;
     for (const line of patch.split("\n")) {
         if (line.startsWith("diff --git ")) {
             current = prevMinusPath = hunk = undefined;
@@ -226,14 +286,25 @@ export function applyHunks(files, patch) {
             prevMinusPath = raw === "/dev/null" ? undefined : stripPrefix(raw);
         } else if (!hunk && line.startsWith("+++ ")) {
             const raw = line.slice(4);
-            current = raw === "/dev/null" ? (prevMinusPath ? byOldPath.get(prevMinusPath) : undefined) : byPath.get(stripPrefix(raw));
-            hunk = undefined; kept = 0;
+            current =
+                raw === "/dev/null"
+                    ? prevMinusPath
+                        ? byOldPath.get(prevMinusPath)
+                        : undefined
+                    : byPath.get(stripPrefix(raw));
+            hunk = undefined;
+            kept = 0;
         } else if (line.startsWith("@@") && current) {
             const m = HUNK_RE.exec(line);
             if (!m) continue;
-            const oldStart = Number(m[1]), oldCount = m[2] === undefined ? 1 : Number(m[2]);
-            const start = Number(m[3]), count = m[4] === undefined ? 1 : Number(m[4]);
-            const range = count === 0 ? { start: Math.max(1, start), end: Math.max(1, start) } : { start, end: start + count - 1 };
+            const oldStart = Number(m[1]),
+                oldCount = m[2] === undefined ? 1 : Number(m[2]);
+            const start = Number(m[3]),
+                count = m[4] === undefined ? 1 : Number(m[4]);
+            const range =
+                count === 0
+                    ? { start: Math.max(1, start), end: Math.max(1, start) }
+                    : { start, end: start + count - 1 };
             if (count === 0) {
                 Object.defineProperty(range, "pureDeletion", { value: true, enumerable: false, configurable: true });
                 Object.defineProperty(range, "rawStart", { value: start, enumerable: false, configurable: true });
@@ -247,8 +318,10 @@ export function applyHunks(files, patch) {
             const sign = line[0];
             const cleanText = line.endsWith("\r") ? line.slice(1, -1) : line.slice(1);
             const entry = { n: sign === "+" ? next++ : null, sign, text: cleanText };
-            if (kept < MAX_FILE_LINES && hunk.lines.length < MAX_HUNK_LINES) { hunk.lines.push(entry); kept++; }
-            else {
+            if (kept < MAX_FILE_LINES && hunk.lines.length < MAX_HUNK_LINES) {
+                hunk.lines.push(entry);
+                kept++;
+            } else {
                 hunk.dropped++;
                 if (sign === "+") hunk.droppedAdded++;
                 else hunk.droppedDeleted++;

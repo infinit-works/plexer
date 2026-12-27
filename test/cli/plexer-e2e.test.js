@@ -1,4 +1,4 @@
-import '../helpers/surface-helpers.js';
+import "../helpers/surface-helpers.js";
 import { warmAllGrammars } from "../helpers/grammars.js";
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
@@ -33,7 +33,14 @@ import { hasPlexerIndex, isAutoBuildableRepo, nearestPlexerRoot } from "../../sr
 import { writeSerializedGraph } from "../../src/storage/wiring-io.js";
 import { BIN_LAUNCH, isPlexerEntry, mergeJsonKey, readJsonObject, writeOwned } from "../../src/util/config-write.js";
 import { contentHash } from "../../src/util/id.js";
-import { normalizePathPrefix, pathUnderPrefix, pushMap, relPosix, stripTrailingSlashes, toPosixPath } from "../../src/util/paths.js";
+import {
+    normalizePathPrefix,
+    pathUnderPrefix,
+    pushMap,
+    relPosix,
+    stripTrailingSlashes,
+    toPosixPath,
+} from "../../src/util/paths.js";
 import { needlesForName, parseSpan, plural, spanRange, spanStart } from "../../src/util/spans.js";
 
 describe("WASM Tree-Sitter Extraction (Depth + Breadth + Luau)", () => {
@@ -136,13 +143,7 @@ describe("Luau / Roblox Graph Indexing, Querying, Viz & MCP", () => {
 
             writeFileSync(
                 join(tmp, "src", "Widgets", "Components", "Modal.luau"),
-                [
-                    "local Modal = {}",
-                    "function Modal.new(props)",
-                    "\treturn props",
-                    "end",
-                    "return Modal",
-                ].join("\n"),
+                ["local Modal = {}", "function Modal.new(props)", "\treturn props", "end", "return Modal"].join("\n"),
             );
 
             writeFileSync(
@@ -189,12 +190,7 @@ describe("Luau / Roblox Graph Indexing, Querying, Viz & MCP", () => {
 
             writeFileSync(
                 join(tmp, "src", "Shared", "Util", "init.luau"),
-                [
-                    "local Table = require(script.Table)",
-                    "return {",
-                    "\tTable = Table,",
-                    "}",
-                ].join("\n"),
+                ["local Table = require(script.Table)", "return {", "\tTable = Table,", "}"].join("\n"),
             );
 
             writeFileSync(
@@ -264,7 +260,10 @@ describe("Luau / Roblox Graph Indexing, Querying, Viz & MCP", () => {
             assert.ok(modalWalk.some((s) => s.node.id.includes("Kick.luau#kickPlayer")));
 
             const specTargets = resolveSymbol(graph, "targetSpec.normalize");
-            assert.ok(specTargets.length > 0, "non-primary camelCase table field function must be qualified as targetSpec.normalize");
+            assert.ok(
+                specTargets.length > 0,
+                "non-primary camelCase table field function must be qualified as targetSpec.normalize",
+            );
             const specWalk = edgeWalk(graph, specTargets[0], "in", 2);
             assert.ok(specWalk.some((s) => s.node.id.includes("Kick.luau#kickPlayer")));
 
@@ -296,7 +295,7 @@ describe("Luau / Roblox Graph Indexing, Querying, Viz & MCP", () => {
             assert.equal(contextGraph.meta.defaultTab, "code");
             assert.ok(
                 (codeGraph?.format === "plexer-cg-v2" && codeGraph.nodes?.n > 0) ||
-                (Array.isArray(codeGraph?.nodes) && codeGraph.nodes.length > 0),
+                    (Array.isArray(codeGraph?.nodes) && codeGraph.nodes.length > 0),
                 "exported codeGraph must embed non-empty compact or GraphV1 nodes",
             );
             assert.deepEqual(contextGraph.nodes, []);
@@ -412,13 +411,18 @@ describe("Luau / Roblox Graph Indexing, Querying, Viz & MCP", () => {
             const { PLEXER_MCP_TOOL_CANONICAL } = await import("../../src/mcp/tool-names.js");
             const { mcpInstructions, toolSearchQuery } = await import("../../src/mcp/instructions.js");
             assert.equal(TOOLS.length, 8);
-            assert.deepEqual(
-                TOOLS.map((t) => t.name).sort(),
-                [...PLEXER_MCP_TOOL_CANONICAL].sort(),
-            );
+            assert.deepEqual(TOOLS.map((t) => t.name).sort(), [...PLEXER_MCP_TOOL_CANONICAL].sort());
             for (const t of TOOLS) {
-                assert.equal(t.annotations?.readOnlyHint, t.name !== "plexer_health", `${t.name} readOnlyHint mismatch`);
-                assert.equal(t.annotations?.destructiveHint, t.name === "plexer_health", `${t.name} destructiveHint mismatch`);
+                assert.equal(
+                    t.annotations?.readOnlyHint,
+                    t.name !== "plexer_health",
+                    `${t.name} readOnlyHint mismatch`,
+                );
+                assert.equal(
+                    t.annotations?.destructiveHint,
+                    t.name === "plexer_health",
+                    `${t.name} destructiveHint mismatch`,
+                );
             }
             const instr = mcpInstructions();
             assert.ok(instr.length <= 1000, `mcpInstructions (${instr.length} chars) must stay concise`);
@@ -464,7 +468,18 @@ describe("Luau / Roblox Graph Indexing, Querying, Viz & MCP", () => {
             execFileSync("git", ["add", "."], { cwd: tmp });
             execFileSync(
                 "git",
-                ["-c", "user.name=Test", "-c", "user.email=test@example.com", "-c", "commit.gpgsign=false", "commit", "-q", "-m", "init"],
+                [
+                    "-c",
+                    "user.name=Test",
+                    "-c",
+                    "user.email=test@example.com",
+                    "-c",
+                    "commit.gpgsign=false",
+                    "commit",
+                    "-q",
+                    "-m",
+                    "init",
+                ],
                 { cwd: tmp },
             );
             const validatePath = join(tmp, "src", "Shared", "Validate.luau");
@@ -492,7 +507,11 @@ describe("Luau / Roblox Graph Indexing, Querying, Viz & MCP", () => {
             writeFileSync(join(fakePkg, "SKILL.md"), "# test skill\n");
             symlinkSync(fakePkg, join(fakeHome, ".gemini", "skills", "plexer"));
             runRetract(tmp, { home: fakeHome, apply: true, global: true, cache: false });
-            assert.equal(existsSync(join(fakePkg, "SKILL.md")), true, "SKILL.md inside symlinked skill repo must never be deleted");
+            assert.equal(
+                existsSync(join(fakePkg, "SKILL.md")),
+                true,
+                "SKILL.md inside symlinked skill repo must never be deleted",
+            );
         } finally {
             rmSync(tmp, { recursive: true, force: true });
         }
@@ -521,7 +540,7 @@ describe("Tokenization, Stemming, Doc Summaries, Crux Synthesis & Symbol Resolut
 
         const py = extractFile(
             "pkg/doc.py",
-            "def validate_token(raw: str) -> bool:\n    \"\"\"Verify cryptographic signature and expiry.\"\"\"\n    return bool(raw)\n",
+            'def validate_token(raw: str) -> bool:\n    """Verify cryptographic signature and expiry."""\n    return bool(raw)\n',
         );
         const pyFn = py.nodes.find((n) => n.name === "validate_token");
         assert.ok(pyFn?.summary?.includes("Verify cryptographic signature"));
@@ -556,10 +575,8 @@ describe("Tokenization, Stemming, Doc Summaries, Crux Synthesis & Symbol Resolut
 
             const bodyLines = ["export function processTransaction(input: string): string {"];
             for (let i = 1; i <= 90; i++) {
-                if (i === 42)
-                    bodyLines.push("  const verifiedSignature = verifyCryptographicHmac(input);");
-                else
-                    bodyLines.push(`  const step${i} = input.trim();`);
+                if (i === 42) bodyLines.push("  const verifiedSignature = verifyCryptographicHmac(input);");
+                else bodyLines.push(`  const step${i} = input.trim();`);
             }
             bodyLines.push("  return verifiedSignature;");
             bodyLines.push("}");
@@ -573,7 +590,10 @@ describe("Tokenization, Stemming, Doc Summaries, Crux Synthesis & Symbol Resolut
 
             // formatSkeleton does not emit duplicate exports (N): header
             const skelText = formatSkeleton(skeleton(tmp, "src/tx.ts"));
-            assert.ok(!skelText.includes("exports ("), "formatSkeleton must not duplicate exported names in a top header");
+            assert.ok(
+                !skelText.includes("exports ("),
+                "formatSkeleton must not duplicate exported names in a top header",
+            );
             assert.ok(skelText.includes("processTransaction"));
 
             // resolveSymbol with path:symbol and Class:method
@@ -611,7 +631,11 @@ describe("Regressions: Cards, Build Config, Diff Parsing, Extensions, Programmat
 
             const planWithoutClaude = planInit(tmp, { home: fakeHome });
             const claudeAbsent = planWithoutClaude.find((h) => h.id === "claude");
-            assert.equal(claudeAbsent?.detected, false, "Claude Code must not be detected when neither ~/.claude nor <repo>/.claude exists");
+            assert.equal(
+                claudeAbsent?.detected,
+                false,
+                "Claude Code must not be detected when neither ~/.claude nor <repo>/.claude exists",
+            );
 
             mkdirSync(join(fakeHome, ".claude"), { recursive: true });
             const planWithClaude = planInit(tmp, { home: fakeHome });
@@ -733,26 +757,66 @@ describe("Regressions: Cards, Build Config, Diff Parsing, Extensions, Programmat
             mkdirSync(join(fakeHome, ".gemini", "config"), { recursive: true });
             mkdirSync(join(tmp, ".github", "workflows"), { recursive: true });
             const detectedIds = detectHosts(fakeHome, tmp).map((h) => h.id);
-            assert.equal(detectedIds.includes("antigravity"), true, "Antigravity ~/.gemini/config should detect antigravity");
-            assert.equal(detectedIds.includes("gemini"), false, "Antigravity ~/.gemini/config alone must not false-trigger gemini");
-            assert.equal(detectedIds.includes("copilot"), false, ".github/workflows alone must not false-trigger copilot");
+            assert.equal(
+                detectedIds.includes("antigravity"),
+                true,
+                "Antigravity ~/.gemini/config should detect antigravity",
+            );
+            assert.equal(
+                detectedIds.includes("gemini"),
+                false,
+                "Antigravity ~/.gemini/config alone must not false-trigger gemini",
+            );
+            assert.equal(
+                detectedIds.includes("copilot"),
+                false,
+                ".github/workflows alone must not false-trigger copilot",
+            );
 
             mkdirSync(join(tmp, ".claude"), { recursive: true });
 
             runInit(tmp, { mcp: false, hooks: false, global: false, build: false });
             runHostsInit(tmp, { agents: ["agents", "cursor"], mcp: false, hooks: false, global: false });
             assert.equal(existsSync(join(tmp, ".mcp.json")), false, "--no-mcp must not write .mcp.json");
-            assert.equal(existsSync(join(tmp, ".cursor", "mcp.json")), false, "--no-mcp must not write .cursor/mcp.json");
-            assert.equal(existsSync(join(tmp, ".claude", "helpers", "plexer-hooks.cjs")), false, "--no-hooks must not write plexer-hooks.cjs");
+            assert.equal(
+                existsSync(join(tmp, ".cursor", "mcp.json")),
+                false,
+                "--no-mcp must not write .cursor/mcp.json",
+            );
+            assert.equal(
+                existsSync(join(tmp, ".claude", "helpers", "plexer-hooks.cjs")),
+                false,
+                "--no-hooks must not write plexer-hooks.cjs",
+            );
             const settingsObj = JSON.parse(readFileSync(join(tmp, ".claude", "settings.json"), "utf8"));
-            assert.equal(settingsObj.hooks, undefined, "--no-hooks must not write hooks block into .claude/settings.json");
-            assert.equal(existsSync(join(tmp, ".claude", "skills", "plexer", "SKILL.md")), true, "Claude skill should still be written");
+            assert.equal(
+                settingsObj.hooks,
+                undefined,
+                "--no-hooks must not write hooks block into .claude/settings.json",
+            );
+            assert.equal(
+                existsSync(join(tmp, ".claude", "skills", "plexer", "SKILL.md")),
+                true,
+                "Claude skill should still be written",
+            );
             assert.equal(existsSync(join(tmp, "AGENTS.md")), true, "AGENTS.md instructions should still be written");
-            assert.equal(existsSync(join(tmp, ".cursor", "rules", "plexer.mdc")), true, "Cursor rules should still be written");
+            assert.equal(
+                existsSync(join(tmp, ".cursor", "rules", "plexer.mdc")),
+                true,
+                "Cursor rules should still be written",
+            );
 
             runRetract(tmp, { apply: true, global: false, cache: true });
-            assert.equal(existsSync(join(tmp, "AGENTS.md")), false, "AGENTS.md with only plexer section must be retracted");
-            assert.equal(existsSync(join(tmp, ".cursor", "rules", "plexer.mdc")), false, "Cursor rule file must be retracted");
+            assert.equal(
+                existsSync(join(tmp, "AGENTS.md")),
+                false,
+                "AGENTS.md with only plexer section must be retracted",
+            );
+            assert.equal(
+                existsSync(join(tmp, ".cursor", "rules", "plexer.mdc")),
+                false,
+                "Cursor rule file must be retracted",
+            );
         } finally {
             rmSync(tmp, { recursive: true, force: true });
         }
@@ -796,7 +860,11 @@ describe("Regressions: Cards, Build Config, Diff Parsing, Extensions, Programmat
             writeFileSync(targetPath, "local M = {}\nfunction M.run()\n\treturn 2\nend\nreturn M\n");
             utimesSync(targetPath, st.atime, st.mtime);
             const chk = await checkGraph(tmp, { strict: true });
-            assert.equal(chk.ok, false, "checkGraph({ strict: true }) must hash content and detect same-size/same-mtime edit");
+            assert.equal(
+                chk.ok,
+                false,
+                "checkGraph({ strict: true }) must hash content and detect same-size/same-mtime edit",
+            );
 
             // Luau table field aliasing vs nested local shadowing
             const luauSrc = [
@@ -814,7 +882,10 @@ describe("Regressions: Cards, Build Config, Diff Parsing, Extensions, Programmat
             ].join("\n");
             const ext = extractGeneric("src/alias.luau", luauSrc);
             const pubAlias = ext.nodes.find((d) => d.name === "publicAlias");
-            assert.ok(pubAlias && pubAlias.exported, "module-scope alias M.publicAlias = internalImpl must mint exported symbol");
+            assert.ok(
+                pubAlias && pubAlias.exported,
+                "module-scope alias M.publicAlias = internalImpl must mint exported symbol",
+            );
             const shadowedDef = ext.nodes.find((d) => d.name === "shadowed");
             assert.equal(shadowedDef?.exported ?? false, false, "nested local function must not be marked exported");
         } finally {
@@ -838,7 +909,11 @@ describe("Regressions: Cards, Build Config, Diff Parsing, Extensions, Programmat
             writeFileSync(join(tmp, "src", "sub", "index.ts"), "export function subEntry(): number { return 2; }\n");
 
             await buildGraph(tmp, { cards: true, exportWiring: true });
-            assert.equal(existsSync(join(tmp, "plexer", "index.ts.md")), true, "root index.ts card is disambiguated from INDEX.md");
+            assert.equal(
+                existsSync(join(tmp, "plexer", "index.ts.md")),
+                true,
+                "root index.ts card is disambiguated from INDEX.md",
+            );
 
             // Editing src/sub/index.ts must not report callers of root index.ts
             const w = JSON.parse(readFileSync(join(tmp, "plexer", ".graph", "wiring.json"), "utf8"));
@@ -850,7 +925,11 @@ describe("Regressions: Cards, Build Config, Diff Parsing, Extensions, Programmat
             // Deleting root index.ts and rebuilding must prune plexer/index.md
             rmSync(join(tmp, "index.ts"));
             await buildGraph(tmp, { cards: true, exportWiring: true });
-            assert.equal(existsSync(join(tmp, "plexer", "index.md")), false, "stale root-level file card must be pruned");
+            assert.equal(
+                existsSync(join(tmp, "plexer", "index.md")),
+                false,
+                "stale root-level file card must be pruned",
+            );
 
             // sessionPath sanitization
             const sp = sessionPath(tmp, "../../etc/passwd");
@@ -873,7 +952,9 @@ describe("Regressions: Cards, Build Config, Diff Parsing, Extensions, Programmat
     });
 
     it("supports workspace federation (skeleton, partial --in, missing child check), blast co-extensive spans & base validation, and owner email exclusion", async () => {
-        const { federateSkeleton, federateGrep, federateCheck, writeWorkspace } = await import("../../src/workspace/workspace.js");
+        const { federateSkeleton, federateGrep, federateCheck, writeWorkspace } = await import(
+            "../../src/workspace/workspace.js"
+        );
         const { ownersFor } = await import("../../src/blast/owners.js");
         const { blastRadius } = await import("../../src/blast/blast.js");
         const tmp = mkdtempSync(join(tmpdir(), "plexer-ws-blast-test-"));
@@ -884,7 +965,10 @@ describe("Regressions: Cards, Build Config, Diff Parsing, Extensions, Programmat
             mkdirSync(join(pkgB, "src"), { recursive: true });
             execFileSync("git", ["init", "-q"], { cwd: pkgA });
             execFileSync("git", ["init", "-q"], { cwd: pkgB });
-            writeFileSync(join(pkgA, "src", "onlyA", "a.ts"), "export function alpha(x: number): number { return x + 1; }\n");
+            writeFileSync(
+                join(pkgA, "src", "onlyA", "a.ts"),
+                "export function alpha(x: number): number { return x + 1; }\n",
+            );
             writeFileSync(join(pkgB, "src", "b.ts"), "export function beta(): number { return 2; }\n");
 
             await buildGraph(pkgA);
@@ -895,11 +979,16 @@ describe("Regressions: Cards, Build Config, Diff Parsing, Extensions, Programmat
             const skel = federateSkeleton(tmp, undefined, "pkg-a/src/onlyA/a.ts");
             assert.equal(skel.file, "pkg-a/src/onlyA/a.ts");
             assert.equal(skel.entries.length, 1);
-            const mcpSkel = await callTool(tmp, "plexer_read", { spans: ["pkg-a/src/onlyA/a.ts", "pkg-b/src/b.ts"], skeleton: true });
+            const mcpSkel = await callTool(tmp, "plexer_read", {
+                spans: ["pkg-a/src/onlyA/a.ts", "pkg-b/src/b.ts"],
+                skeleton: true,
+            });
             assert.equal(mcpSkel.isError, false);
             assert.ok(mcpSkel.text.includes("alpha"));
             assert.ok(mcpSkel.text.includes("beta"));
-            const mcpWsRead = await callTool(tmp, "plexer_read", { spans: ["pkg-a/src/onlyA/a.ts:alpha", "b.ts:beta"] });
+            const mcpWsRead = await callTool(tmp, "plexer_read", {
+                spans: ["pkg-a/src/onlyA/a.ts:alpha", "b.ts:beta"],
+            });
             assert.equal(mcpWsRead.isError, false);
             assert.ok(mcpWsRead.text.includes("pkg-a/src/onlyA/a.ts:L1-L1"));
             assert.ok(mcpWsRead.text.includes("pkg-b/src/b.ts:L1-L1"));
@@ -923,8 +1012,16 @@ describe("Regressions: Cards, Build Config, Diff Parsing, Extensions, Programmat
                 ],
                 edges: [],
             };
-            const br = blastRadius(fakeGraph, [{ path: "src/onlyA/a.ts", status: "modified", ranges: [{ start: 1, end: 2 }] }], "working tree");
-            assert.equal(br.seeds.filter((s) => !s.wholeFile).length, 2, "co-extensive spans must not cancel each other out");
+            const br = blastRadius(
+                fakeGraph,
+                [{ path: "src/onlyA/a.ts", status: "modified", ranges: [{ start: 1, end: 2 }] }],
+                "working tree",
+            );
+            assert.equal(
+                br.seeds.filter((s) => !s.wholeFile).length,
+                2,
+                "co-extensive spans must not cancel each other out",
+            );
 
             // Invalid base ref in blastRadius(dir, { base }) must throw
             assert.throws(
@@ -942,31 +1039,63 @@ describe("Regressions: Cards, Build Config, Diff Parsing, Extensions, Programmat
             const ownersExcludedByEmail = ownersFor(pkgA, ["src/onlyA/a.ts"], {
                 exclude: ["12345+alicedev@users.noreply.github.com"],
             });
-            assert.equal(ownersExcludedByEmail.length, 0, "noreply email in exclude list must match handle-keyed owner");
+            assert.equal(
+                ownersExcludedByEmail.length,
+                0,
+                "noreply email in exclude list must match handle-keyed owner",
+            );
 
             // ensureFreshGraph on a non-worktree / non-existent path must not mkdirSync .cache
             const { ensureFreshGraph } = await import("../../src/graph/refresh.js");
             await ensureFreshGraph(join(pkgA, "origin", "main"));
-            assert.equal(existsSync(join(pkgA, "origin")), false, "ensureFreshGraph must not create origin/ folder for non-worktree paths");
+            assert.equal(
+                existsSync(join(pkgA, "origin")),
+                false,
+                "ensureFreshGraph must not create origin/ folder for non-worktree paths",
+            );
 
             // CLI `plexer blast <base>` treats non-repo positional arg as --base and never creates an origin/ folder
             const cliPath = fileURLToPath(new URL("../../bin/plexer.js", import.meta.url));
             assert.throws(
-                () => execFileSync(process.execPath, [cliPath, "blast", "origin/main"], { cwd: pkgA, encoding: "utf8", stdio: "pipe" }),
+                () =>
+                    execFileSync(process.execPath, [cliPath, "blast", "origin/main"], {
+                        cwd: pkgA,
+                        encoding: "utf8",
+                        stdio: "pipe",
+                    }),
                 /"origin\/main" is neither a file nor a base ref/,
             );
-            assert.equal(existsSync(join(pkgA, "origin")), false, "plexer blast origin/main must not create origin/ directory");
-            const blastHeadOut = execFileSync(process.execPath, [cliPath, "blast", "HEAD", "--no-refresh"], { cwd: pkgA, encoding: "utf8" });
-            assert.ok(blastHeadOut.includes("HEAD...HEAD"), "plexer blast HEAD should treat HEAD as positional base ref");
-            const blastHeadWithDirOut = execFileSync(process.execPath, [cliPath, "blast", "HEAD", pkgA, "--no-refresh"], { encoding: "utf8" });
-            assert.ok(blastHeadWithDirOut.includes("HEAD...HEAD"), "plexer blast <base> <dir> should accept both positional base and dir");
+            assert.equal(
+                existsSync(join(pkgA, "origin")),
+                false,
+                "plexer blast origin/main must not create origin/ directory",
+            );
+            const blastHeadOut = execFileSync(process.execPath, [cliPath, "blast", "HEAD", "--no-refresh"], {
+                cwd: pkgA,
+                encoding: "utf8",
+            });
+            assert.ok(
+                blastHeadOut.includes("HEAD...HEAD"),
+                "plexer blast HEAD should treat HEAD as positional base ref",
+            );
+            const blastHeadWithDirOut = execFileSync(
+                process.execPath,
+                [cliPath, "blast", "HEAD", pkgA, "--no-refresh"],
+                { encoding: "utf8" },
+            );
+            assert.ok(
+                blastHeadWithDirOut.includes("HEAD...HEAD"),
+                "plexer blast <base> <dir> should accept both positional base and dir",
+            );
         } finally {
             rmSync(tmp, { recursive: true, force: true });
         }
     });
 
     it("enforces disjoint tier extensions, labels breadth/container languages in buildRepoMap, and resolves package version", async () => {
-        const { depthExtensions, languageLabelOf, genericExtensions, containerExtensions } = await import("../../src/util/languages.js");
+        const { depthExtensions, languageLabelOf, genericExtensions, containerExtensions } = await import(
+            "../../src/util/languages.js"
+        );
         const { readCurrentVersion } = await import("../../src/util/cli-meta.js");
         const { isPlexerAllowEntry } = await import("../../src/claude/settings-merge.js");
 
@@ -1045,16 +1174,9 @@ describe("Regressions: Cards, Build Config, Diff Parsing, Extensions, Programmat
             );
             writeFileSync(
                 join(tmp, "src", "beta", "handler.ts"),
-                [
-                    "export function handleBeta(): string {",
-                    "  return 'beta';",
-                    "}",
-                ].join("\n") + "\n",
+                ["export function handleBeta(): string {", "  return 'beta';", "}"].join("\n") + "\n",
             );
-            writeFileSync(
-                join(tmp, "src", "unique", "solo.ts"),
-                "export function soloFn(): void {}\n",
-            );
+            writeFileSync(join(tmp, "src", "unique", "solo.ts"), "export function soloFn(): void {}\n");
 
             await buildGraph(tmp);
 
@@ -1132,7 +1254,10 @@ describe("Regressions: Cards, Build Config, Diff Parsing, Extensions, Programmat
 
             // CommonJS method assignment extraction
             const queueSkel = skeleton(tmp, "src/queue.js");
-            assert.ok(queueSkel.entries.some((e) => e.name === "shouldQueue" && e.kind === "method"), "CommonJS Posts.shouldQueue should be extracted as a method");
+            assert.ok(
+                queueSkel.entries.some((e) => e.name === "shouldQueue" && e.kind === "method"),
+                "CommonJS Posts.shouldQueue should be extracted as a method",
+            );
 
             // Lexical caller fallback and filename resolution priority over extension symbol
             const lexCallersOut = execFileSync(
@@ -1140,8 +1265,14 @@ describe("Regressions: Cards, Build Config, Diff Parsing, Extensions, Programmat
                 [cliPath, "callers", "MAX_RERUNS", "scheduler.ts", tmp, "--no-refresh"],
                 { encoding: "utf8" },
             );
-            assert.ok(/checkGuard.*: if \(count > MAX_RERUNS\)/.test(lexCallersOut), "a use of a constant is listed with the function around it");
-            assert.ok(lexCallersOut.includes("scheduler.ts (file) — src/scheduler.ts"), "filename scheduler.ts should resolve to file node rather than symbol named ts");
+            assert.ok(
+                /checkGuard.*: if \(count > MAX_RERUNS\)/.test(lexCallersOut),
+                "a use of a constant is listed with the function around it",
+            );
+            assert.ok(
+                lexCallersOut.includes("scheduler.ts (file) — src/scheduler.ts"),
+                "filename scheduler.ts should resolve to file node rather than symbol named ts",
+            );
 
             // callers --depth 2 --source and multi-symbol callers
             const callersOut = execFileSync(
@@ -1149,9 +1280,18 @@ describe("Regressions: Cards, Build Config, Diff Parsing, Extensions, Programmat
                 [cliPath, "callers", "reportRunaway", "flushQueue", tmp, "--depth", "2", "--source", "--no-refresh"],
                 { encoding: "utf8" },
             );
-            assert.ok(callersOut.includes("(calls checkGuard, step 2)"), "a caller two steps away names the symbol in between");
-            assert.ok(callersOut.includes("flushQueue('a', 1)"), "caller with multiple call sites should quote first call");
-            assert.ok(callersOut.includes("flushQueue('b', 2)"), "caller with multiple call sites should quote second call");
+            assert.ok(
+                callersOut.includes("(calls checkGuard, step 2)"),
+                "a caller two steps away names the symbol in between",
+            );
+            assert.ok(
+                callersOut.includes("flushQueue('a', 1)"),
+                "caller with multiple call sites should quote first call",
+            );
+            assert.ok(
+                callersOut.includes("flushQueue('b', 2)"),
+                "caller with multiple call sites should quote second call",
+            );
             assert.ok(/^7: function checkGuard/m.test(callersOut), "callers --source shows short callers whole");
 
             // grep -C 1 context blocks
@@ -1168,8 +1308,14 @@ describe("Regressions: Cards, Build Config, Diff Parsing, Extensions, Programmat
                 [cliPath, "read", "--skeleton", "src/scheduler.ts", "src/consumer.ts", tmp, "--no-refresh"],
                 { encoding: "utf8" },
             );
-            assert.ok(multiSkelOut.includes("# src/scheduler.ts: 3 signatures"), "variadic skeleton should include first file");
-            assert.ok(multiSkelOut.includes("# src/consumer.ts: 2 signatures"), "variadic skeleton should include second file");
+            assert.ok(
+                multiSkelOut.includes("# src/scheduler.ts: 3 signatures"),
+                "variadic skeleton should include first file",
+            );
+            assert.ok(
+                multiSkelOut.includes("# src/consumer.ts: 2 signatures"),
+                "variadic skeleton should include second file",
+            );
 
             // CLI read <file:Lx-Ly> and <file:symbol> [...]
             const readOut = execFileSync(
@@ -1177,20 +1323,39 @@ describe("Regressions: Cards, Build Config, Diff Parsing, Extensions, Programmat
                 [cliPath, "read", "scheduler.ts:L7-L13", "src/consumer.ts:runTick", tmp, "--no-refresh"],
                 { encoding: "utf8" },
             );
-            assert.ok(readOut.includes("src/scheduler.ts:L7-L13"), "plexer read should resolve unique basename and span");
-            assert.ok(readOut.includes("8:   if (count > MAX_RERUNS)"), "plexer read should output <n>: prefixed lines");
-            assert.ok(readOut.includes("src/consumer.ts:L5-L8"), "plexer read should resolve file:symbol to exact symbol span");
+            assert.ok(
+                readOut.includes("src/scheduler.ts:L7-L13"),
+                "plexer read should resolve unique basename and span",
+            );
+            assert.ok(
+                readOut.includes("8:   if (count > MAX_RERUNS)"),
+                "plexer read should output <n>: prefixed lines",
+            );
+            assert.ok(
+                readOut.includes("src/consumer.ts:L5-L8"),
+                "plexer read should resolve file:symbol to exact symbol span",
+            );
 
             // MAX_CLOSURE_NODES cap on impactOfMany with maxDepth=Infinity
             const { impactOfMany, MAX_CLOSURE_NODES } = await import("../../src/graph/traverse.js");
             assert.equal(MAX_CLOSURE_NODES, 100, "MAX_CLOSURE_NODES should be 100");
-            const bigNodes = Array.from({ length: 151 }, (_, i) => ({ id: `n${i}`, name: `n${i}`, kind: "function", path: "a.ts", span: "L1-L2" }));
+            const bigNodes = Array.from({ length: 151 }, (_, i) => ({
+                id: `n${i}`,
+                name: `n${i}`,
+                kind: "function",
+                path: "a.ts",
+                span: "L1-L2",
+            }));
             const bigEdges = [];
             for (let i = 0; i < 150; i++) {
                 bigEdges.push({ source: `n${i + 1}`, target: `n${i}`, relation: "calls" });
             }
             const closureHits = impactOfMany({ nodes: bigNodes, edges: bigEdges }, [bigNodes[0]], Infinity, "in");
-            assert.equal(closureHits.length, MAX_CLOSURE_NODES, "impactOfMany with Infinity depth should cap at MAX_CLOSURE_NODES");
+            assert.equal(
+                closureHits.length,
+                MAX_CLOSURE_NODES,
+                "impactOfMany with Infinity depth should cap at MAX_CLOSURE_NODES",
+            );
 
             // Reproduction steps in a prompt do not hide the functions its requirements name
             const { promptHint } = await import("../../src/hooks/prompt/hint.js");
@@ -1225,7 +1390,11 @@ describe("Regressions: Cards, Build Config, Diff Parsing, Extensions, Programmat
                 input: hookPayload,
                 encoding: "utf8",
             });
-            assert.equal(secondPost.trim(), "", "second edit to same file in same session should suppress duplicate blast-radius dump");
+            assert.equal(
+                secondPost.trim(),
+                "",
+                "second edit to same file in same session should suppress duplicate blast-radius dump",
+            );
             const { readAgySession: readAgySess } = await import("../../src/hooks/session.js");
             const sessState = readAgySess("dedup-test-session");
             assert.ok(
@@ -1239,7 +1408,10 @@ describe("Regressions: Cards, Build Config, Diff Parsing, Extensions, Programmat
                 [cliPath, "grep", "reportRunaway", "flushQueue", tmp, "--fixed", "--no-refresh"],
                 { encoding: "utf8" },
             );
-            assert.ok(multiGrepOut.includes("if (count > MAX_RERUNS)"), "plexer grep should include -C 2 context by default");
+            assert.ok(
+                multiGrepOut.includes("if (count > MAX_RERUNS)"),
+                "plexer grep should include -C 2 context by default",
+            );
             assert.ok(multiGrepOut.includes('"flushQueue" —'), "variadic plexer grep should run second pattern");
         } finally {
             rmSync(tmp, { recursive: true, force: true });
@@ -1298,7 +1470,10 @@ describe("Regressions: Cards, Build Config, Diff Parsing, Extensions, Programmat
             assert.equal(pathUnderPrefix("packages/web/a.ts", "packages/web"), true);
             assert.equal(pathUnderPrefix("packages/web-extra/a.ts", "packages/web"), false);
 
-            const gPath = writeSerializedGraph(JSON.stringify({ meta: { version: 1 }, nodes: [{ id: "n1", name: "n1" }], edges: [] }), join(tmp, "plexer"));
+            const gPath = writeSerializedGraph(
+                JSON.stringify({ meta: { version: 1 }, nodes: [{ id: "n1", name: "n1" }], edges: [] }),
+                join(tmp, "plexer"),
+            );
             assert.equal(gPath, wiringPath(join(tmp, "plexer")));
             const loadedG = readGraph(gPath);
             assert.equal(loadedG.nodes[0].id, "n1");
@@ -1387,24 +1562,15 @@ describe("Regressions: Cards, Build Config, Diff Parsing, Extensions, Programmat
                     'import type { ConfigShape } from "#utils/helper";',
                     "export function execute(cfg: ConfigShape): string {",
                     "  const n = extraHelper();",
-                    '  return formatOut(runParse(cfg.mode + String(n)));',
+                    "  return formatOut(runParse(cfg.mode + String(n)));",
                     "}",
                 ].join("\n"),
             );
 
             // Python __init__.py barrel + aliased import call
-            writeFileSync(
-                join(tmp, "py_pkg", "impl.py"),
-                "def compute_metric(x):\n    return x + 1\n",
-            );
-            writeFileSync(
-                join(tmp, "py_pkg", "other.py"),
-                "def compute_metric(x):\n    return x + 2\n",
-            );
-            writeFileSync(
-                join(tmp, "py_pkg", "__init__.py"),
-                "from .impl import compute_metric\n",
-            );
+            writeFileSync(join(tmp, "py_pkg", "impl.py"), "def compute_metric(x):\n    return x + 1\n");
+            writeFileSync(join(tmp, "py_pkg", "other.py"), "def compute_metric(x):\n    return x + 2\n");
+            writeFileSync(join(tmp, "py_pkg", "__init__.py"), "from .impl import compute_metric\n");
             writeFileSync(
                 join(tmp, "py_caller.py"),
                 "from py_pkg import compute_metric as cm\n\ndef run_py():\n    return cm(10)\n",
@@ -1419,7 +1585,10 @@ describe("Regressions: Cards, Build Config, Diff Parsing, Extensions, Programmat
                     e.target === "src/core/parser-a.ts#parse" &&
                     e.relation === "calls",
             );
-            assert.ok(callToParseA, "aliased call through 2-hop barrel and @core/* path alias must resolve to parser-a.ts#parse");
+            assert.ok(
+                callToParseA,
+                "aliased call through 2-hop barrel and @core/* path alias must resolve to parser-a.ts#parse",
+            );
             assert.equal(callToParseA.confidence, "extracted");
 
             const callToExtra = g.edges.find(
@@ -1450,10 +1619,7 @@ describe("Regressions: Cards, Build Config, Diff Parsing, Extensions, Programmat
             assert.equal(typeOnlyImportEdge.typeOnly, true, "import type edge must be flagged typeOnly: true");
 
             const mixedImportEdge = g.edges.find(
-                (e) =>
-                    e.source === "src/consumer.ts" &&
-                    e.target === "src/utils/helper.ts" &&
-                    e.relation === "imports",
+                (e) => e.source === "src/consumer.ts" && e.target === "src/utils/helper.ts" && e.relation === "imports",
             );
             assert.ok(mixedImportEdge, "mixed runtime + type import edge exists");
             assert.equal(Boolean(mixedImportEdge.typeOnly), false, "runtime import to same file must clear typeOnly");
@@ -1464,7 +1630,10 @@ describe("Regressions: Cards, Build Config, Diff Parsing, Extensions, Programmat
                     e.target === "py_pkg/impl.py#compute_metric" &&
                     e.relation === "calls",
             );
-            assert.ok(pyCallEdge, "Python __init__.py barrel + aliased from-import call must resolve to py_pkg/impl.py#compute_metric");
+            assert.ok(
+                pyCallEdge,
+                "Python __init__.py barrel + aliased from-import call must resolve to py_pkg/impl.py#compute_metric",
+            );
             assert.equal(pyCallEdge.confidence, "extracted");
         } finally {
             rmSync(tmp, { recursive: true, force: true });
@@ -1516,7 +1685,9 @@ describe("Regressions: Cards, Build Config, Diff Parsing, Extensions, Programmat
                     `// companion test for view.ts by stem\nexport function testRenderView() { return ${i}; }\n`,
                 );
                 execFileSync("git", ["add", "."], { cwd: tmp });
-                execFileSync("git", ["-c", "commit.gpgsign=false", "commit", "-q", "-m", `sync view and rpc ${i}`], { cwd: tmp });
+                execFileSync("git", ["-c", "commit.gpgsign=false", "commit", "-q", "-m", `sync view and rpc ${i}`], {
+                    cwd: tmp,
+                });
             }
 
             // Now modify ONLY src/client/view.ts and add an illegal import to src/server/rpc.ts to test layer_rules
@@ -1568,12 +1739,24 @@ describe("Regressions: Cards, Build Config, Diff Parsing, Extensions, Programmat
             const blast = blastRadiusIn(
                 g,
                 join(tmp, "plexer"),
-                [{ path: "src/client/view.ts", status: "M", additions: 2, deletions: 1, ranges: [{ start: 1, end: 2 }], preview: [] }],
+                [
+                    {
+                        path: "src/client/view.ts",
+                        status: "M",
+                        additions: 2,
+                        deletions: 1,
+                        ranges: [{ start: 1, end: 2 }],
+                        preview: [],
+                    },
+                ],
                 "working tree",
                 2,
                 { rootDir: tmp },
             );
-            assert.ok(blast.coChanges?.some((c) => c.partner === "src/server/rpc.ts"), "blast includes untouched co-change partner");
+            assert.ok(
+                blast.coChanges?.some((c) => c.partner === "src/server/rpc.ts"),
+                "blast includes untouched co-change partner",
+            );
             assert.ok(blast.layerViolations?.length === 1, "blast detects client -> server layer rule violation");
             assert.ok(
                 blast.areas[0]?.testFiles.includes("test/view.test.ts"),
@@ -1581,13 +1764,25 @@ describe("Regressions: Cards, Build Config, Diff Parsing, Extensions, Programmat
             );
             const md = markdownReport(blast);
             const txt = textReport(blast);
-            assert.ok(md.includes("src/server/rpc.ts") && txt.includes("src/server/rpc.ts"), "reports render co-change warnings");
-            assert.ok(md.includes("Layer boundary violations") && txt.includes("Layer boundary violations"), "reports render layer violations");
+            assert.ok(
+                md.includes("src/server/rpc.ts") && txt.includes("src/server/rpc.ts"),
+                "reports render co-change warnings",
+            );
+            assert.ok(
+                md.includes("Layer boundary violations") && txt.includes("Layer boundary violations"),
+                "reports render layer violations",
+            );
 
             // 5. Repo map with churn hotspots + SDK callers depth validation
             const repoMapWithChurn = buildRepoMap(g, { gitHistory: hist });
-            assert.ok(repoMapWithChurn.churnHotspots?.length > 0, "buildRepoMap computes churnHotspots when gitHistory provided");
-            assert.ok(formatRepoMap(repoMapWithChurn).includes("churn hotspots:"), "formatRepoMap renders churn hotspots line");
+            assert.ok(
+                repoMapWithChurn.churnHotspots?.length > 0,
+                "buildRepoMap computes churnHotspots when gitHistory provided",
+            );
+            assert.ok(
+                formatRepoMap(repoMapWithChurn).includes("churn hotspots:"),
+                "formatRepoMap renders churn hotspots line",
+            );
 
             const px = new Plexer();
             assert.throws(
@@ -1614,12 +1809,19 @@ describe("Regressions: Cards, Build Config, Diff Parsing, Extensions, Programmat
 
             const { upsertSection } = await import("../../src/hosts/sections.js");
             const orphanMd = join(tmp, "ORPHAN_AGENTS.md");
-            writeFileSync(orphanMd, "# Project Header\n<!-- plexer:start -->\n## User Custom Rules\nKeep this section safe.\n", "utf8");
+            writeFileSync(
+                orphanMd,
+                "# Project Header\n<!-- plexer:start -->\n## User Custom Rules\nKeep this section safe.\n",
+                "utf8",
+            );
             upsertSection(orphanMd, "plexer body v1");
             upsertSection(orphanMd, "plexer body v2");
             const afterOrphan = readFileSync(orphanMd, "utf8");
             assert.ok(afterOrphan.includes("plexer body v2"), "upsertSection updates fenced body");
-            assert.ok(afterOrphan.includes("## User Custom Rules\nKeep this section safe."), "upsertSection preserves user text after orphan start marker across consecutive runs");
+            assert.ok(
+                afterOrphan.includes("## User Custom Rules\nKeep this section safe."),
+                "upsertSection preserves user text after orphan start marker across consecutive runs",
+            );
 
             // 7. Third-party repository security regressions (POSIX .\ dotfile, workspace.json traversal, stepLuauBlockDepth ReDoS)
             const { isSensitiveOrDotPath } = await import("../../src/util/spans.js");
@@ -1628,7 +1830,11 @@ describe("Regressions: Cards, Build Config, Diff Parsing, Extensions, Programmat
 
             const { readWorkspace, writeWorkspace } = await import("../../src/workspace/workspace.js");
             writeWorkspace(tmp, { version: 1, children: ["../outside-repo", "/etc", ".hidden"] });
-            assert.equal(readWorkspace(tmp), null, "readWorkspace must reject path-traversal and dot-prefixed children");
+            assert.equal(
+                readWorkspace(tmp),
+                null,
+                "readWorkspace must reject path-traversal and dot-prefixed children",
+            );
         } finally {
             rmSync(tmp, { recursive: true, force: true });
         }
@@ -1776,7 +1982,9 @@ describe("Regressions: Cards, Build Config, Diff Parsing, Extensions, Programmat
                 "Rust use self::sub::sub_helper should resolve call edge",
             );
             assert.ok(
-                g.edges.some((e) => e.source === rustCallParent.id && e.target === rustPub.id && e.relation === "calls"),
+                g.edges.some(
+                    (e) => e.source === rustCallParent.id && e.target === rustPub.id && e.relation === "calls",
+                ),
                 "Rust use super::root_api should resolve call edge",
             );
 
@@ -1791,13 +1999,24 @@ describe("Regressions: Cards, Build Config, Diff Parsing, Extensions, Programmat
                 (e) => e.source === luauWorkerFile?.id && e.target === luauTypesFile?.id && e.relation === "imports",
             );
             assert.ok(luauImportEdge, "Luau Worker.luau should have imports edge to Types.luau");
-            assert.equal(luauImportEdge.typeOnly, true, "Luau require used only in type annotations should set typeOnly: true");
+            assert.equal(
+                luauImportEdge.typeOnly,
+                true,
+                "Luau require used only in type annotations should set typeOnly: true",
+            );
 
             // 5. Near-match recovery hints across readSpans, skeleton, callers CLI, and MCP
             const missSpan = readSpans(tmp, ["src/pkgA/index.ts:computeAlpa"]);
-            assert.ok(missSpan.blocks[0]?.error?.includes("did you mean:"), "readSpans symbol miss should suggest computeAlpha");
+            assert.ok(
+                missSpan.blocks[0]?.error?.includes("did you mean:"),
+                "readSpans symbol miss should suggest computeAlpha",
+            );
             const skelExt = skeleton(tmp, "src/pkgA/index");
-            assert.equal(skelExt.file, "src/pkgA/index.ts", "skeleton should auto-complete unambiguous bare extensionless stem");
+            assert.equal(
+                skelExt.file,
+                "src/pkgA/index.ts",
+                "skeleton should auto-complete unambiguous bare extensionless stem",
+            );
             const skelMiss = skeleton(tmp, "src/pkgA/indx.ts");
             assert.ok(skelMiss.note?.includes("did you mean:"), "skeleton file miss should suggest near path");
 
@@ -1810,79 +2029,98 @@ describe("Regressions: Cards, Build Config, Diff Parsing, Extensions, Programmat
             } catch (err) {
                 callersMissOut = `${err.stdout || ""}${err.stderr || ""}`;
             }
-            assert.ok(callersMissOut.includes("did you mean:") && callersMissOut.includes("computeAlpha"), "CLI callers miss should suggest computeAlpha");
-
-        const { agySessionPath, readAgySession } = await import("../../src/hooks/session.js");
-        const metaSid = `meta-s1-${Date.now()}`;
-        const agySid = `agy-rel-dedup-${Date.now()}`;
-        try {
-            // 6. Non-code Turn-0 hook emits 0 tokens & repo-relative Antigravity post-edit dedup distinguishes same-basename files
-            const metaHookOut = execFileSync(process.execPath, [cliPath, "_hook", "prompt"], {
-                input: JSON.stringify({ session_id: metaSid, cwd: tmp, prompt: "What is the status of the project?" }),
-                encoding: "utf8",
-            });
-            assert.equal(metaHookOut.trim(), "", "non-code status prompt should emit 0 Turn-0 hook tokens");
-
-            const claudeEditA = execFileSync(process.execPath, [cliPath, "_hook", "post-edit"], {
-                input: JSON.stringify({
-                    session_id: "claude-rel-dedup",
-                    tool_name: "Edit",
-                    cwd: tmp,
-                    tool_input: { file_path: join(tmp, "src", "pkgA", "index.ts") },
-                }),
-                encoding: "utf8",
-            });
-            const claudeEditB = execFileSync(process.execPath, [cliPath, "_hook", "post-edit"], {
-                input: JSON.stringify({
-                    session_id: "claude-rel-dedup",
-                    tool_name: "Edit",
-                    cwd: tmp,
-                    tool_input: { file_path: join(tmp, "src", "pkgB", "index.ts") },
-                }),
-                encoding: "utf8",
-            });
-            assert.ok(claudeEditA.includes("src/pkgA/index.ts"), "first edit to pkgA/index.ts should emit blast radius");
-            assert.ok(claudeEditB.includes("src/pkgB/index.ts"), "editing pkgB/index.ts must not collide with pkgA/index.ts basename");
-
-            execFileSync(process.execPath, [cliPath, "_hook", "agy-post-edit"], {
-                input: JSON.stringify({
-                    sessionId: agySid,
-                    workspacePaths: [tmp],
-                    tool_name: "edit_file",
-                    tool_input: { Path: join(tmp, "src", "pkgA", "index.ts") },
-                }),
-                encoding: "utf8",
-            });
-            execFileSync(process.execPath, [cliPath, "_hook", "agy-post-edit"], {
-                input: JSON.stringify({
-                    sessionId: agySid,
-                    workspacePaths: [tmp],
-                    tool_name: "edit_file",
-                    tool_input: { Path: join(tmp, "src", "pkgB", "index.ts") },
-                }),
-                encoding: "utf8",
-            });
-            const agySaved = readAgySession(agySid);
             assert.ok(
-                (agySaved.emittedImpactKeys ?? []).some((k) => k.includes("src/pkgA/index.ts"))
-                && (agySaved.emittedImpactKeys ?? []).some((k) => k.includes("src/pkgB/index.ts")),
-                "Antigravity post-edit should record distinct repo-relative paths for same-basename files",
+                callersMissOut.includes("did you mean:") && callersMissOut.includes("computeAlpha"),
+                "CLI callers miss should suggest computeAlpha",
             );
-        } finally {
-            rmSync(agySessionPath(metaSid), { force: true });
-            rmSync(agySessionPath(agySid), { force: true });
-        }
+
+            const { agySessionPath, readAgySession } = await import("../../src/hooks/session.js");
+            const metaSid = `meta-s1-${Date.now()}`;
+            const agySid = `agy-rel-dedup-${Date.now()}`;
+            try {
+                // 6. Non-code Turn-0 hook emits 0 tokens & repo-relative Antigravity post-edit dedup distinguishes same-basename files
+                const metaHookOut = execFileSync(process.execPath, [cliPath, "_hook", "prompt"], {
+                    input: JSON.stringify({
+                        session_id: metaSid,
+                        cwd: tmp,
+                        prompt: "What is the status of the project?",
+                    }),
+                    encoding: "utf8",
+                });
+                assert.equal(metaHookOut.trim(), "", "non-code status prompt should emit 0 Turn-0 hook tokens");
+
+                const claudeEditA = execFileSync(process.execPath, [cliPath, "_hook", "post-edit"], {
+                    input: JSON.stringify({
+                        session_id: "claude-rel-dedup",
+                        tool_name: "Edit",
+                        cwd: tmp,
+                        tool_input: { file_path: join(tmp, "src", "pkgA", "index.ts") },
+                    }),
+                    encoding: "utf8",
+                });
+                const claudeEditB = execFileSync(process.execPath, [cliPath, "_hook", "post-edit"], {
+                    input: JSON.stringify({
+                        session_id: "claude-rel-dedup",
+                        tool_name: "Edit",
+                        cwd: tmp,
+                        tool_input: { file_path: join(tmp, "src", "pkgB", "index.ts") },
+                    }),
+                    encoding: "utf8",
+                });
+                assert.ok(
+                    claudeEditA.includes("src/pkgA/index.ts"),
+                    "first edit to pkgA/index.ts should emit blast radius",
+                );
+                assert.ok(
+                    claudeEditB.includes("src/pkgB/index.ts"),
+                    "editing pkgB/index.ts must not collide with pkgA/index.ts basename",
+                );
+
+                execFileSync(process.execPath, [cliPath, "_hook", "agy-post-edit"], {
+                    input: JSON.stringify({
+                        sessionId: agySid,
+                        workspacePaths: [tmp],
+                        tool_name: "edit_file",
+                        tool_input: { Path: join(tmp, "src", "pkgA", "index.ts") },
+                    }),
+                    encoding: "utf8",
+                });
+                execFileSync(process.execPath, [cliPath, "_hook", "agy-post-edit"], {
+                    input: JSON.stringify({
+                        sessionId: agySid,
+                        workspacePaths: [tmp],
+                        tool_name: "edit_file",
+                        tool_input: { Path: join(tmp, "src", "pkgB", "index.ts") },
+                    }),
+                    encoding: "utf8",
+                });
+                const agySaved = readAgySession(agySid);
+                assert.ok(
+                    (agySaved.emittedImpactKeys ?? []).some((k) => k.includes("src/pkgA/index.ts")) &&
+                        (agySaved.emittedImpactKeys ?? []).some((k) => k.includes("src/pkgB/index.ts")),
+                    "Antigravity post-edit should record distinct repo-relative paths for same-basename files",
+                );
+            } finally {
+                rmSync(agySessionPath(metaSid), { force: true });
+                rmSync(agySessionPath(agySid), { force: true });
+            }
 
             // 7. SDK parity: includeCoupling, includeTests, healthAsync
             const mapCoupled = buildRepoMap(g, { includeCoupling: true });
-            assert.ok(Array.isArray(mapCoupled.coupling) && mapCoupled.coupling.length > 0, "includeCoupling populates coupling");
+            assert.ok(
+                Array.isArray(mapCoupled.coupling) && mapCoupled.coupling.length > 0,
+                "includeCoupling populates coupling",
+            );
             assert.ok(formatRepoMap(mapCoupled).includes("coupling:"), "formatRepoMap renders coupling");
 
             const px = new Plexer();
             const callersNoTests = px.callers(tmp, "computeBeta");
             const callersWithTests = px.callers(tmp, "computeBeta", { includeTests: true });
             assert.equal(callersNoTests[0].tests, undefined, "px.callers omits tests array by default");
-            assert.ok(callersWithTests[0].tests?.some((t) => t.path === "test/alpha.test.ts"), "px.callers({ includeTests: true }) populates companion/caller tests");
+            assert.ok(
+                callersWithTests[0].tests?.some((t) => t.path === "test/alpha.test.ts"),
+                "px.callers({ includeTests: true }) populates companion/caller tests",
+            );
 
             const sdkHealth = await px.health(tmp, { stateless: true });
             const rootHealth = await runHealthScan(tmp, { stateless: true });
@@ -1950,7 +2188,11 @@ describe("Pooled Span Budgets, Untyped Member Resolution, & Turn-0 Hook Gates", 
             const res4 = readSpans(tmp, ["src/a.ts:L1-L20", "src/b.ts:L1-L20", "src/c.ts:L1-L20", "src/d.ts:L1-L120"]);
             const dBlock = res4.blocks.find((b) => b.file === "src/d.ts");
             assert.ok(dBlock, "d.ts block present");
-            assert.equal(dBlock.span, "L1-L120", "120-line span should not be chopped to 45 lines when siblings are small");
+            assert.equal(
+                dBlock.span,
+                "L1-L120",
+                "120-line span should not be chopped to 45 lines when siblings are small",
+            );
             assert.equal(dBlock.truncated, false);
             assert.ok(formatReadSpans(res4).includes("120:"), "formatted output includes 120:");
 
@@ -1966,14 +2208,20 @@ describe("Pooled Span Budgets, Untyped Member Resolution, & Turn-0 Hook Gates", 
                 Buffer.byteLength(cappedTxt, "utf8") <= 9200,
                 `pooled readSpans should stay <= 9200B, got ${Buffer.byteLength(cappedTxt, "utf8")}B`,
             );
-            assert.ok(capped.blocks.some((b) => b.truncated), "at least one oversized block marks truncated");
+            assert.ok(
+                capped.blocks.some((b) => b.truncated),
+                "at least one oversized block marks truncated",
+            );
 
             const uncappedCli = execFileSync(
                 process.execPath,
                 [cliPath, "read", "src/huge1.ts:L1-L170", "src/huge2.ts:L1-L170", "--full"],
                 { cwd: tmp, encoding: "utf8" },
             );
-            assert.ok(uncappedCli.includes("hugeOne_170") && uncappedCli.includes("hugeTwo_170"), "--full returns full spans");
+            assert.ok(
+                uncappedCli.includes("hugeOne_170") && uncappedCli.includes("hugeTwo_170"),
+                "--full returns full spans",
+            );
         } finally {
             rmSync(tmp, { recursive: true, force: true });
         }
@@ -2040,12 +2288,7 @@ describe("Pooled Span Budgets, Untyped Member Resolution, & Turn-0 Hook Gates", 
             );
             writeFileSync(
                 join(tmp, "src", "busA.ts"),
-                [
-                    "export class BusA {",
-                    "    dispatchAuditPayload(ev: string) { return ev; }",
-                    "}",
-                    "",
-                ].join("\n"),
+                ["export class BusA {", "    dispatchAuditPayload(ev: string) { return ev; }", "}", ""].join("\n"),
             );
             writeFileSync(
                 join(tmp, "src", "busB.ts"),
@@ -2101,16 +2344,21 @@ describe("Pooled Span Budgets, Untyped Member Resolution, & Turn-0 Hook Gates", 
             const byId = new Map(g.nodes.map((n) => [n.id, n]));
 
             // 1. Chained untyped TS call cfg.authentication.shouldRunCleanup() -> AuthConfig.shouldRunCleanup (inferred)
-            const cleanupNode = g.nodes.find((n) => n.name === "AuthConfig.shouldRunCleanup" || n.name === "shouldRunCleanup");
+            const cleanupNode = g.nodes.find(
+                (n) => n.name === "AuthConfig.shouldRunCleanup" || n.name === "shouldRunCleanup",
+            );
             assert.ok(cleanupNode, "AuthConfig.shouldRunCleanup node extracted");
             const inferredTs = g.edges.find(
-                (e) => e.target === cleanupNode.id && byId.get(e.source)?.name === "bootServer" && e.relation === "calls",
+                (e) =>
+                    e.target === cleanupNode.id && byId.get(e.source)?.name === "bootServer" && e.relation === "calls",
             );
             assert.ok(inferredTs, "bootServer -> shouldRunCleanup edge resolved");
             assert.equal(inferredTs.confidence, "inferred");
 
             // Generic .get() must NOT resolve to AuthConfig.get
-            const getNode = g.nodes.find((n) => n.path === "src/authConfig.ts" && (n.name === "AuthConfig.get" || n.name === "get"));
+            const getNode = g.nodes.find(
+                (n) => n.path === "src/authConfig.ts" && (n.name === "AuthConfig.get" || n.name === "get"),
+            );
             assert.ok(getNode);
             assert.equal(
                 g.edges.some((e) => e.target === getNode.id && byId.get(e.source)?.name === "bootServer"),
@@ -2119,7 +2367,9 @@ describe("Pooled Span Budgets, Untyped Member Resolution, & Turn-0 Hook Gates", 
             );
 
             // 2. Luau untyped session.store:reconcileSnapshot() -> SnapshotStore.reconcileSnapshot (inferred), while :Destroy() is blocked
-            const luauSnap = g.nodes.find((n) => n.path === "src/SnapshotStore.luau" && n.name.endsWith("reconcileSnapshot"));
+            const luauSnap = g.nodes.find(
+                (n) => n.path === "src/SnapshotStore.luau" && n.name.endsWith("reconcileSnapshot"),
+            );
             const luauDestroy = g.nodes.find((n) => n.path === "src/SnapshotStore.luau" && n.name.endsWith("Destroy"));
             assert.ok(luauSnap && luauDestroy);
             const inferredLuau = g.edges.find((e) => e.target === luauSnap.id && e.relation === "calls");
@@ -2141,19 +2391,30 @@ describe("Pooled Span Budgets, Untyped Member Resolution, & Turn-0 Hook Gates", 
                 "ambiguous untyped receiver should not guess an edge",
             );
 
-            const callersTxt = execFileSync(process.execPath, [cliPath, "callers", "src/busA.ts:BusA.dispatchAuditPayload"], {
-                cwd: tmp,
-                encoding: "utf8",
-            });
-            assert.ok(callersTxt.includes("The same name, but not linked:"), "lists calls that it could not link");
-            assert.ok(callersTxt.includes("src/untypedDispatcher.ts"), "includes untypedDispatcher.ts site");
-            assert.ok(!callersTxt.includes("runTypedBusB"), "excludes caller already linked to BusB.dispatchAuditPayload");
-
-            const callersJson = JSON.parse(
-                execFileSync(process.execPath, [cliPath, "callers", "src/busA.ts:BusA.dispatchAuditPayload", "--json"], {
+            const callersTxt = execFileSync(
+                process.execPath,
+                [cliPath, "callers", "src/busA.ts:BusA.dispatchAuditPayload"],
+                {
                     cwd: tmp,
                     encoding: "utf8",
-                }),
+                },
+            );
+            assert.ok(callersTxt.includes("The same name, but not linked:"), "lists calls that it could not link");
+            assert.ok(callersTxt.includes("src/untypedDispatcher.ts"), "includes untypedDispatcher.ts site");
+            assert.ok(
+                !callersTxt.includes("runTypedBusB"),
+                "excludes caller already linked to BusB.dispatchAuditPayload",
+            );
+
+            const callersJson = JSON.parse(
+                execFileSync(
+                    process.execPath,
+                    [cliPath, "callers", "src/busA.ts:BusA.dispatchAuditPayload", "--json"],
+                    {
+                        cwd: tmp,
+                        encoding: "utf8",
+                    },
+                ),
             );
             assert.equal(callersJson.matches[0].unlinkedCallSites?.length, 1);
             assert.equal(callersJson.matches[0].unlinkedCallSites[0].path, "src/untypedDispatcher.ts");
@@ -2161,8 +2422,4 @@ describe("Pooled Span Budgets, Untyped Member Resolution, & Turn-0 Hook Gates", 
             rmSync(tmp, { recursive: true, force: true });
         }
     });
-
 });
-
-
-

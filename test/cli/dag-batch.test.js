@@ -1,4 +1,4 @@
-import '../helpers/surface-helpers.js';
+import "../helpers/surface-helpers.js";
 import assert from "node:assert/strict";
 import { after, describe, it } from "node:test";
 import {
@@ -30,7 +30,10 @@ describe("Wave 6 Track #3: Declarative Safe DAG Pipelines (src/cli/dag-batch.js)
         assert.equal(isDagBatchPayload(["explore auth ;; read src/auth.js:1-10"]), false);
 
         const steps = parseDagSteps([dagJson]);
-        assert.deepEqual(steps.map((s) => s.id), ["find", "read", "t", "fix"]);
+        assert.deepEqual(
+            steps.map((s) => s.id),
+            ["find", "read", "t", "fix"],
+        );
         assert.deepEqual(steps[0].after, []);
         assert.equal(steps[0].on, "always");
         assert.deepEqual(steps[1].after, ["find"]);
@@ -97,11 +100,16 @@ describe("Wave 6 Track #3: Declarative Safe DAG Pipelines (src/cli/dag-batch.js)
     it("takes places and symbols from a real explore answer", async () => {
         const repo = tracker.makeTempDir("plexer-dag-explore-");
         writeFilesAndCommit(repo, {
-            "src/auth.js": "export class Session {\n    verifyToken(token) {\n        return token.expires > Date.now();\n    }\n}\n",
-            "src/routes.js": "import { Session } from './auth.js';\nexport function guardRoute(token) {\n    return new Session().verifyToken(token);\n}\n",
+            "src/auth.js":
+                "export class Session {\n    verifyToken(token) {\n        return token.expires > Date.now();\n    }\n}\n",
+            "src/routes.js":
+                "import { Session } from './auth.js';\nexport function guardRoute(token) {\n    return new Session().verifyToken(token);\n}\n",
         });
         await buildGraph(repo, { graphOnly: true });
-        const { top, files, symbols } = extractStepOutputs("explore", explore(repo, "how is a token verified before it expires").text);
+        const { top, files, symbols } = extractStepOutputs(
+            "explore",
+            explore(repo, "how is a token verified before it expires").text,
+        );
         assert.match(top, /^src\/(?:auth|routes)\.js:L\d+-L\d+$/);
         assert.deepEqual([...files].sort(), ["src/auth.js", "src/routes.js"]);
         assert.ok(symbols.includes("Session.verifyToken"), JSON.stringify(symbols));
@@ -147,15 +155,15 @@ describe("Wave 6 Track #3: Declarative Safe DAG Pipelines (src/cli/dag-batch.js)
         assert.equal(byId.afterOk.skipped, true);
         assert.equal(byId.fix.skipped, false);
         assert.equal(byId.alwaysStep.skipped, false);
-        assert.deepEqual(executed, [
-            ["test"],
-            ["callers", "src/auth.js:verifyAuthToken"],
-            ["map"],
-        ]);
+        assert.deepEqual(executed, [["test"], ["callers", "src/auth.js:verifyAuthToken"], ["map"]]);
     });
 
     it("(c) cleanly skips dependent step on empty $id.top instead of passing literal '$find.top'", async () => {
-        const emptyOut = extractStepOutputs("explore", 'Nothing in the index matches "nonexistent". Try a symbol name.\n', 0);
+        const emptyOut = extractStepOutputs(
+            "explore",
+            'Nothing in the index matches "nonexistent". Try a symbol name.\n',
+            0,
+        );
         assert.equal(emptyOut.top, null);
         assert.deepEqual(emptyOut.files, []);
         assert.deepEqual(emptyOut.symbols, []);
@@ -173,7 +181,11 @@ describe("Wave 6 Track #3: Declarative Safe DAG Pipelines (src/cli/dag-batch.js)
         const executed = [];
         const res = await executeDagBatch(steps, async (argv) => {
             executed.push(argv);
-            return { exitCode: 0, stdout: 'Nothing in the index matches "nonexistentSymbolXYZ". Try a symbol name.\n', stderr: "" };
+            return {
+                exitCode: 0,
+                stdout: 'Nothing in the index matches "nonexistentSymbolXYZ". Try a symbol name.\n',
+                stderr: "",
+            };
         });
 
         assert.equal(res.ran, 1);
@@ -184,38 +196,36 @@ describe("Wave 6 Track #3: Declarative Safe DAG Pipelines (src/cli/dag-batch.js)
         assert.equal(readStep.skipped, true);
         assert.equal(readStep.reason, "empty template $find.top");
         // Literal "$find.top" was never passed to runStepFn
-        assert.equal(executed.some((argv) => argv.includes("$find.top")), false);
+        assert.equal(
+            executed.some((argv) => argv.includes("$find.top")),
+            false,
+        );
     });
 
     it("(d) detects cycles (direct, multi-hop, self) and rejects unknown 'after' references", () => {
         assert.throws(
-            () => parseDagSteps([
-                { id: "a", after: "b", cmd: "status" },
-                { id: "b", after: "a", cmd: "map" },
-            ]),
+            () =>
+                parseDagSteps([
+                    { id: "a", after: "b", cmd: "status" },
+                    { id: "b", after: "a", cmd: "map" },
+                ]),
             /cycle/i,
         );
 
         assert.throws(
-            () => parseDagSteps([
-                { id: "a", after: "c", cmd: "status" },
-                { id: "b", after: "a", cmd: "map" },
-                { id: "c", after: "b", cmd: "map" },
-            ]),
+            () =>
+                parseDagSteps([
+                    { id: "a", after: "c", cmd: "status" },
+                    { id: "b", after: "a", cmd: "map" },
+                    { id: "c", after: "b", cmd: "map" },
+                ]),
             /cycle/i,
         );
 
-        assert.throws(
-            () => parseDagSteps([
-                { id: "self", after: "self", cmd: "status" },
-            ]),
-            /cycle/i,
-        );
+        assert.throws(() => parseDagSteps([{ id: "self", after: "self", cmd: "status" }]), /cycle/i);
 
         assert.throws(
-            () => parseDagSteps([
-                { id: "a", after: "ghostStep", cmd: "status" },
-            ]),
+            () => parseDagSteps([{ id: "a", after: "ghostStep", cmd: "status" }]),
             /unknown "after" reference "ghostStep"/i,
         );
     });
@@ -239,9 +249,7 @@ describe("Wave 6 Track #3: Declarative Safe DAG Pipelines (src/cli/dag-batch.js)
 
         // Shell metacharacters inside argv of an allowlisted subcommand are NEVER executed or shell-expanded
         const hostilePayload = "$(touch /tmp/never-created); `whoami` && rm -rf / | sh";
-        const steps = parseDagSteps([
-            { id: "g", cmd: ["grep", hostilePayload] },
-        ]);
+        const steps = parseDagSteps([{ id: "g", cmd: ["grep", hostilePayload] }]);
         const captured = [];
         const res = await executeDagBatch(steps, async (argv) => {
             captured.push(argv);
@@ -257,12 +265,18 @@ describe("Wave 6 Track #3: Declarative Safe DAG Pipelines (src/cli/dag-batch.js)
             { id: "s1", cmd: "read src/a.js:1-100" },
             { id: "s2", cmd: "read src/b.js:1-100" },
         ]);
-        const bigBody = Array.from({ length: 120 }, (_, i) => `${i + 1}: const line_${i} = "${"x".repeat(40)}";`).join("\n");
-        const res = await executeDagBatch(steps, async () => ({
-            exitCode: 0,
-            stdout: bigBody,
-            stderr: "",
-        }), { maxBytes: 900 });
+        const bigBody = Array.from({ length: 120 }, (_, i) => `${i + 1}: const line_${i} = "${"x".repeat(40)}";`).join(
+            "\n",
+        );
+        const res = await executeDagBatch(
+            steps,
+            async () => ({
+                exitCode: 0,
+                stdout: bigBody,
+                stderr: "",
+            }),
+            { maxBytes: 900 },
+        );
 
         assert.ok(Buffer.byteLength(res.output, "utf8") <= 900);
         assert.match(res.output, /^dag: 2 ran, 0 skipped, 0 failed/);

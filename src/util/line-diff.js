@@ -48,9 +48,7 @@ function myersDiffOps(a, b, maxD) {
         const prevSlice = trace[d - 1];
         const prevOff = d - 1;
         const k = x - y;
-        const prevK = (k === -d || (k !== d && prevSlice[k - 1 + prevOff] < prevSlice[k + 1 + prevOff]))
-            ? k + 1
-            : k - 1;
+        const prevK = k === -d || (k !== d && prevSlice[k - 1 + prevOff] < prevSlice[k + 1 + prevOff]) ? k + 1 : k - 1;
         const prevX = prevSlice[prevK + prevOff];
         const prevY = prevX - prevK;
         while (x > prevX && y > prevY) {
@@ -82,7 +80,8 @@ export function lineDiff(prevLines, curLines, maxD) {
     let pre = 0;
     while (pre < prevLen && pre < curLen && prevLines[pre] === curLines[pre]) pre++;
     let suf = 0;
-    while (suf < (prevLen - pre) && suf < (curLen - pre) && prevLines[prevLen - 1 - suf] === curLines[curLen - 1 - suf]) suf++;
+    while (suf < prevLen - pre && suf < curLen - pre && prevLines[prevLen - 1 - suf] === curLines[curLen - 1 - suf])
+        suf++;
 
     const midA = prevLines.slice(pre, prevLen - suf);
     const midB = curLines.slice(pre, curLen - suf);

@@ -31,7 +31,8 @@ const STANDALONE_TEMPLATE_RE = /^\$([A-Za-z0-9][A-Za-z0-9_-]*)\.(top|files|symbo
 const MAX_EXTRACTED_ITEMS = 16;
 const MAX_STEP_TEXT_BYTES = 16384;
 
-const KNOWN_FILE_EXT_RE = /\.(?:[cm]?[jt]sx?|pyi?|luau?|go|rs|java|kt|kts|swift|rb|php|cs|dart|gd|ex|exs|erl|sql|sh|bash|zsh|md|mdx|rst|adoc|json|jsonc|ya?ml|toml|html?|css|scss|sass|less|vue|svelte|astro|c|cc|cpp|cxx|h|hh|hpp|proto|prisma|graphql|gql|txt|cfg|ini|xml|zig|nix|ml|mli|hs|scala|clj|cljs|sol|cu|cuh|gleam|tf|hcl|r)$/i;
+const KNOWN_FILE_EXT_RE =
+    /\.(?:[cm]?[jt]sx?|pyi?|luau?|go|rs|java|kt|kts|swift|rb|php|cs|dart|gd|ex|exs|erl|sql|sh|bash|zsh|md|mdx|rst|adoc|json|jsonc|ya?ml|toml|html?|css|scss|sass|less|vue|svelte|astro|c|cc|cpp|cxx|h|hh|hpp|proto|prisma|graphql|gql|txt|cfg|ini|xml|zig|nix|ml|mli|hs|scala|clj|cljs|sol|cu|cuh|gleam|tf|hcl|r)$/i;
 const SLASH_FILE_EXT_RE = /\.[A-Za-z][A-Za-z0-9]{0,7}$/;
 const IGNORED_PATH_PREFIX_RE = /^(?:https?:|file:|node:|internal\/|webpack:|data:)/i;
 
@@ -103,9 +104,20 @@ function parseStepCommandArgv(item, stepId) {
         } else if (item.src && item.dst) {
             argv.push(String(item.src), String(item.dst));
         } else {
-            const targets = item.targets ?? item.target ?? item.spans ?? item.span
-                ?? item.queries ?? item.query ?? item.patterns ?? item.pattern
-                ?? item.symbols ?? item.symbol ?? item.files ?? item.file ?? item.path;
+            const targets =
+                item.targets ??
+                item.target ??
+                item.spans ??
+                item.span ??
+                item.queries ??
+                item.query ??
+                item.patterns ??
+                item.pattern ??
+                item.symbols ??
+                item.symbol ??
+                item.files ??
+                item.file ??
+                item.path;
             if (Array.isArray(targets)) {
                 for (const t of targets) if (t != null) argv.push(String(t));
             } else if (targets != null && targets !== "") {
@@ -118,7 +130,7 @@ function parseStepCommandArgv(item, stepId) {
         if (item.source === false) argv.push("--no-source");
         for (const [k, flag] of OBJ_VAL_FLAGS) if (item[k] != null) argv.push(flag, String(item[k]));
         if (item.in != null) {
-            for (const sc of (Array.isArray(item.in) ? item.in : [item.in])) {
+            for (const sc of Array.isArray(item.in) ? item.in : [item.in]) {
                 if (sc) argv.push("--in", String(sc));
             }
         }
@@ -142,9 +154,7 @@ function normalizeAfter(rawAfter, stepId, hasExplicitOn, prevId) {
     if (rawAfter === undefined || rawAfter === null) {
         return hasExplicitOn && prevId ? [prevId] : [];
     }
-    const rawList = typeof rawAfter === "string"
-        ? [rawAfter]
-        : (Array.isArray(rawAfter) ? rawAfter : null);
+    const rawList = typeof rawAfter === "string" ? [rawAfter] : Array.isArray(rawAfter) ? rawAfter : null;
     if (!rawList) {
         throw new Error(`DAG step "${stepId}": "after" must be a step id string or array of step ids`);
     }
@@ -248,7 +258,9 @@ export function parseDagSteps(rawArgs, opts = {}) {
         if (hasExplicitOn) {
             const normOn = String(item.on).trim().toLowerCase();
             if (!VALID_CONDITIONS.has(normOn)) {
-                throw new Error(`DAG step "${id}": invalid "on" condition "${item.on}" (expected "ok", "fail", or "always")`);
+                throw new Error(
+                    `DAG step "${id}": invalid "on" condition "${item.on}" (expected "ok", "fail", or "always")`,
+                );
             }
             on = normOn;
         } else {
@@ -273,7 +285,16 @@ export function parseDagSteps(rawArgs, opts = {}) {
 function isPlausibleRepoPath(raw) {
     if (!raw || typeof raw !== "string") return false;
     const p = raw.replace(/\\/g, "/").replace(/^\.\//, "");
-    if (!p || p.length > 260 || p.startsWith("/") || p.startsWith("-") || p === ".." || p.startsWith("../") || IGNORED_PATH_PREFIX_RE.test(p)) return false;
+    if (
+        !p ||
+        p.length > 260 ||
+        p.startsWith("/") ||
+        p.startsWith("-") ||
+        p === ".." ||
+        p.startsWith("../") ||
+        IGNORED_PATH_PREFIX_RE.test(p)
+    )
+        return false;
     if (/^\d+(?:\.\d+)+$/.test(p)) return false;
     if (p.includes("/")) return SLASH_FILE_EXT_RE.test(p);
     return KNOWN_FILE_EXT_RE.test(p);
@@ -289,7 +310,11 @@ function cleanSymbolCandidate(raw) {
     if (!raw || typeof raw !== "string") return null;
     const s = raw.trim().replace(/^[`'"(]+|[`'")]+$/g, "");
     if (!s || s.length > 120) return null;
-    if (/^(?:L?\d+(?:-L?\d+)?|file|function|method|class|module|const|let|var|type|interface|struct|enum|trait|null|undefined|true|false)$/i.test(s)) {
+    if (
+        /^(?:L?\d+(?:-L?\d+)?|file|function|method|class|module|const|let|var|type|interface|struct|enum|trait|null|undefined|true|false)$/i.test(
+            s,
+        )
+    ) {
         return null;
     }
     if (!/^[A-Za-z_$][A-Za-z0-9_$.:#-]*$/.test(s)) return null;
@@ -299,7 +324,11 @@ function cleanSymbolCandidate(raw) {
 function extractFromJsonStdout(raw, state) {
     if (!raw.startsWith("{") && !raw.startsWith("[")) return;
     let parsed;
-    try { parsed = JSON.parse(raw); } catch { return; }
+    try {
+        parsed = JSON.parse(raw);
+    } catch {
+        return;
+    }
     const visit = (node, depth = 0) => {
         if (!node || depth > 5) return;
         if (Array.isArray(node)) {
@@ -351,22 +380,30 @@ function scanTextLinesForOutputs(lines, subcommand, state) {
         return true;
     };
 
-    const LOC_FRAME_RE = /^\s*#\d+\s+([^\s:]+):(\d+)(?:\s+in\s+([A-Za-z_$][A-Za-z0-9_$.]*))?(?:\s+\([^)]*\b(L\d+(?:-L?\d+)?)\))?/;
+    const LOC_FRAME_RE =
+        /^\s*#\d+\s+([^\s:]+):(\d+)(?:\s+in\s+([A-Za-z_$][A-Za-z0-9_$.]*))?(?:\s+\([^)]*\b(L\d+(?:-L?\d+)?)\))?/;
     /** A place in an `explore` answer: `src/a.js:L3-L9  Owner.name  (excerpt)`. */
     const EXPLORE_PLACE_RE = /^([^\s:]+):(L\d+(?:-L?\d+)?) {2}([A-Za-z_$][\w$.#]*)/;
     const GREP_GROUP_RE = /^([A-Za-z_$][A-Za-z0-9_$.]*)\s+·\s+[a-z_]+\s+·\s+([^\s:]+):(L\d+(?:-L?\d+)?)/;
     const CALLER_PARENS_RE = /\b([A-Za-z_$][A-Za-z0-9_$.]*)\s+\(([^\s:()]+):(L?\d+(?:-L?\d+)?)\)/g;
-    const PTR_SPAN_RE = /(?:^|[\s([{'",])([A-Za-z0-9_@.-]+(?:\/[A-Za-z0-9_@.-]+)*\.[A-Za-z][A-Za-z0-9]{0,7}):(L\d+(?:-L?\d+)?|\d+-\d+)(?=$|[\s)\]}'",.;])/g;
-    const PTR_LINE_RE = /(?:^|[\s([{'",])([A-Za-z0-9_@.-]+(?:\/[A-Za-z0-9_@.-]+)*\.[A-Za-z][A-Za-z0-9]{0,7}):(\d+)(?::\d+)?(?=$|[\s)\]}'",.;])/g;
-    const PTR_SYM_RE = /(?:^|[\s([{'",])([A-Za-z0-9_@.-]+(?:\/[A-Za-z0-9_@.-]+)*\.[A-Za-z][A-Za-z0-9]{0,7}):([A-Za-z_$][A-Za-z0-9_$.]*)(?=$|[\s)\]}'",.;])/g;
-    const BARE_FILE_RE = /(?:^|[\s([{'",])([A-Za-z0-9_@.-]+(?:\/[A-Za-z0-9_@.-]+)*\.[A-Za-z][A-Za-z0-9]{0,7})(?=$|[\s)\]}'",:;])/g;
+    const PTR_SPAN_RE =
+        /(?:^|[\s([{'",])([A-Za-z0-9_@.-]+(?:\/[A-Za-z0-9_@.-]+)*\.[A-Za-z][A-Za-z0-9]{0,7}):(L\d+(?:-L?\d+)?|\d+-\d+)(?=$|[\s)\]}'",.;])/g;
+    const PTR_LINE_RE =
+        /(?:^|[\s([{'",])([A-Za-z0-9_@.-]+(?:\/[A-Za-z0-9_@.-]+)*\.[A-Za-z][A-Za-z0-9]{0,7}):(\d+)(?::\d+)?(?=$|[\s)\]}'",.;])/g;
+    const PTR_SYM_RE =
+        /(?:^|[\s([{'",])([A-Za-z0-9_@.-]+(?:\/[A-Za-z0-9_@.-]+)*\.[A-Za-z][A-Za-z0-9]{0,7}):([A-Za-z_$][A-Za-z0-9_$.]*)(?=$|[\s)\]}'",.;])/g;
+    const BARE_FILE_RE =
+        /(?:^|[\s([{'",])([A-Za-z0-9_@.-]+(?:\/[A-Za-z0-9_@.-]+)*\.[A-Za-z][A-Za-z0-9]{0,7})(?=$|[\s)\]}'",:;])/g;
 
     for (const line of lines) {
         if (!line.trim()) continue;
 
         let m = LOC_FRAME_RE.exec(line);
         if (m) {
-            const file = m[1], lineNum = m[2], sym = cleanSymbolCandidate(m[3]), span = m[4];
+            const file = m[1],
+                lineNum = m[2],
+                sym = cleanSymbolCandidate(m[3]),
+                span = m[4];
             if (sym) pushBoundedUnique(state.symbols, state.seenSymbols, sym);
             if (subcommand === "test" && sym) {
                 recordPointer(file, sym);
@@ -496,7 +533,9 @@ function resolveTemplateRef(resultsById, stepId, field, indexStr) {
             : { empty: true, value: null, isArray: false };
     }
     if (field === "files" || field === "symbols") {
-        const list = Array.isArray(res[field]) ? res[field].filter((x) => x !== null && x !== undefined && String(x) !== "") : [];
+        const list = Array.isArray(res[field])
+            ? res[field].filter((x) => x !== null && x !== undefined && String(x) !== "")
+            : [];
         if (indexStr !== undefined) {
             const idx = Number(indexStr);
             const item = Number.isInteger(idx) && idx >= 0 && idx < list.length ? String(list[idx]) : null;
@@ -526,14 +565,67 @@ function resolveTemplateRef(resultsById, stepId, field, indexStr) {
 }
 
 const DAG_VALUE_FLAGS = new Set([
-    "--body", "--body-file", "--batch", "--mode", "--in", "--path", "--ext", "--dir", "--session",
-    "--limit", "-n", "--depth", "-d", "--direction", "--context", "-C", "--before-context", "-B",
-    "--after-context", "-A", "--max-count", "-m", "--max-lines", "--max-bytes", "--budget",
-    "--confidence", "--focus", "-f", "--lines", "-l", "--query", "--section", "--base", "--format",
-    "--export-viz", "--title", "--timeout", "--timeout-ms", "--max-items", "--max-paths",
-    "--add-param", "--pass-arg", "--remove-param", "--reorder", "--rename-param", "--symbols",
-    "--to", "--max-iterations", "--regexp", "-e", "--since", "--scope", "--file", "--kind",
-    "--only", "--rule", "--lens", "--import", "--fail-on", "--sort", "--top",
+    "--body",
+    "--body-file",
+    "--batch",
+    "--mode",
+    "--in",
+    "--path",
+    "--ext",
+    "--dir",
+    "--session",
+    "--limit",
+    "-n",
+    "--depth",
+    "-d",
+    "--direction",
+    "--context",
+    "-C",
+    "--before-context",
+    "-B",
+    "--after-context",
+    "-A",
+    "--max-count",
+    "-m",
+    "--max-lines",
+    "--max-bytes",
+    "--budget",
+    "--confidence",
+    "--focus",
+    "-f",
+    "--lines",
+    "-l",
+    "--query",
+    "--section",
+    "--base",
+    "--format",
+    "--export-viz",
+    "--title",
+    "--timeout",
+    "--timeout-ms",
+    "--max-items",
+    "--max-paths",
+    "--add-param",
+    "--pass-arg",
+    "--remove-param",
+    "--reorder",
+    "--rename-param",
+    "--symbols",
+    "--to",
+    "--max-iterations",
+    "--regexp",
+    "-e",
+    "--since",
+    "--scope",
+    "--file",
+    "--kind",
+    "--only",
+    "--rule",
+    "--lens",
+    "--import",
+    "--fail-on",
+    "--sort",
+    "--top",
 ]);
 
 function hasLaterFlagToken(argv, fromIdx) {
@@ -650,9 +742,13 @@ export async function executeDagBatch(stepsInput, runStepFn, { maxBytes = BATCH_
     if (typeof runStepFn !== "function") {
         throw new Error("executeDagBatch requires a runStepFn callback");
     }
-    const steps = Array.isArray(stepsInput) && stepsInput.length > 0 && Array.isArray(stepsInput[0]?.argv) && Array.isArray(stepsInput[0]?.after)
-        ? stepsInput
-        : parseDagSteps(stepsInput);
+    const steps =
+        Array.isArray(stepsInput) &&
+        stepsInput.length > 0 &&
+        Array.isArray(stepsInput[0]?.argv) &&
+        Array.isArray(stepsInput[0]?.after)
+            ? stepsInput
+            : parseDagSteps(stepsInput);
 
     const budget = Math.max(0, Math.floor(Number(maxBytes)));
     const resultsById = new Map();
@@ -744,9 +840,7 @@ export async function executeDagBatch(stepsInput, runStepFn, { maxBytes = BATCH_
         if (runnable.length === 0) continue;
 
         const firstMut = runnable.findIndex((r) => r.mutating);
-        const wave = firstMut === 0
-            ? [runnable[0]]
-            : (firstMut > 0 ? runnable.slice(0, firstMut) : runnable);
+        const wave = firstMut === 0 ? [runnable[0]] : firstMut > 0 ? runnable.slice(0, firstMut) : runnable;
         let waveOut;
         if (wave.length === 1) {
             waveOut = [await runPreparedStep(wave[0])];

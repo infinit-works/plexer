@@ -23,11 +23,15 @@ export function isPlexerEntry(entry) {
     if (command.includes("AGENT_HOOK_NODE") || command.includes("PLEXER_HOOK_RUNNER")) {
         // Only remove generated wrappers. A user hook can mention both the
         // override variable and the shim path without invoking Plexer.
-        return /^(?:_n="|_r=""; if |if \[ -f )/.test(command)
-            && /"\$_n" ["'][^\n]*[\\/]plexer-hooks\.cjs["'](?: ['"]?[\w-]+['"]?)?; _rc=\$\?;/.test(command)
-            && command.endsWith('exit "$_rc"');
+        return (
+            /^(?:_n="|_r=""; if |if \[ -f )/.test(command) &&
+            /"\$_n" ["'][^\n]*[\\/]plexer-hooks\.cjs["'](?: ['"]?[\w-]+['"]?)?; _rc=\$\?;/.test(command) &&
+            command.endsWith('exit "$_rc"')
+        );
     }
-    return /^\s*(?:node(?:\.exe)?\s+)?(?:"(?:(?:\\"|[^"])*[\\/])?plexer-hooks\.cjs"|'(?:[^']*[\\/])?plexer-hooks\.cjs'|(?:\S*[\\/])?plexer-hooks\.cjs)(?:\s+[\w-]+)?\s*$/.test(command);
+    return /^\s*(?:node(?:\.exe)?\s+)?(?:"(?:(?:\\"|[^"])*[\\/])?plexer-hooks\.cjs"|'(?:[^']*[\\/])?plexer-hooks\.cjs'|(?:\S*[\\/])?plexer-hooks\.cjs)(?:\s+[\w-]+)?\s*$/.test(
+        command,
+    );
 }
 
 export function withoutPlexerHooks(entries) {
@@ -64,7 +68,11 @@ export function buildPortableRunnerProbe(projectDirExpr) {
     return `_r=""; if [ -n "\${PLEXER_HOOK_RUNNER:-}" ] && [ -f "$PLEXER_HOOK_RUNNER" ]; then _r="$PLEXER_HOOK_RUNNER"; else _pb="$(command -v plexer 2>/dev/null || true)"; if [ -n "$_pb" ]; then _pr="$(dirname -- "$(readlink -f "$_pb" 2>/dev/null || printf %s "$_pb")")/plexer-hook-run.sh"; [ -f "$_pr" ] && _r="$_pr"; fi; fi; if [ -z "$_r" ] && [ -f "${projectDirExpr}/node_modules/@plexer/cli/bin/plexer-hook-run.sh" ]; then _r="${projectDirExpr}/node_modules/@plexer/cli/bin/plexer-hook-run.sh"; fi`;
 }
 
-export function formatPlexerHookCommand(scriptPathExpr, arg = "", { fallbackJson = "{}", literal = false, platform = process.platform } = {}) {
+export function formatPlexerHookCommand(
+    scriptPathExpr,
+    arg = "",
+    { fallbackJson = "{}", literal = false, platform = process.platform } = {},
+) {
     const argSuffix = arg ? ` ${arg}` : "";
     if (platform === "win32") return `node "${String(scriptPathExpr).replace(/"/g, '\\"')}"${argSuffix}`;
     const emit = fallbackJson ? `printf '%s\\n' '${fallbackJson}'; ` : "";
@@ -100,7 +108,9 @@ export function readJsonObject(path) {
     try {
         const root = JSON.parse(readFileSync(path, "utf8"));
         return root && typeof root === "object" && !Array.isArray(root) ? { root, existed: true } : "unparseable";
-    } catch { return "unparseable"; }
+    } catch {
+        return "unparseable";
+    }
 }
 
 export function updateJsonConfig(id, path, mutate) {
@@ -123,10 +133,14 @@ export function isManagedMcpEntry(entry) {
     if (Object.keys(entry).some((key) => /url$|^endpoint$/i.test(key))) return false;
     const { command, args } = entry;
     const launch = Array.isArray(command) ? command : [command, ...(Array.isArray(args) ? args : [])];
-    const offset = launch[0] === "plexer" ? 1
-        : launch[0] === "node" && /[\\/]bin[\\/]plexer\.js$/.test(launch[1]) ? 2 : 0;
-    return offset > 0 && launch[offset] === "mcp" && (launch.length === offset + 1
-        || (launch.length === offset + 2 && ["--code-mode", "--legacy-tools"].includes(launch[offset + 1])));
+    const offset =
+        launch[0] === "plexer" ? 1 : launch[0] === "node" && /[\\/]bin[\\/]plexer\.js$/.test(launch[1]) ? 2 : 0;
+    return (
+        offset > 0 &&
+        launch[offset] === "mcp" &&
+        (launch.length === offset + 1 ||
+            (launch.length === offset + 2 && ["--code-mode", "--legacy-tools"].includes(launch[offset + 1])))
+    );
 }
 
 export function mergeJsonKey(id, path, topKey, entry) {

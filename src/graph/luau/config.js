@@ -5,7 +5,11 @@ import { parseJsonc } from "../../util/jsonc.js";
 import { compareUtf16, relPosix } from "../../util/paths.js";
 import { isInitLuau } from "./ast-utils.js";
 
-const WALLY_FOLDERS = [["dependencies", "Packages"], ["server-dependencies", "ServerPackages"], ["dev-dependencies", "DevPackages"]];
+const WALLY_FOLDERS = [
+    ["dependencies", "Packages"],
+    ["server-dependencies", "ServerPackages"],
+    ["dev-dependencies", "DevPackages"],
+];
 const PESDE_ROOTS = ["roblox_packages", "luau_packages", "roblox_server_packages", "pesde", "Packages"];
 const PESDE_SECTIONS = ["dependencies", "dev_dependencies", "peer_dependencies"];
 const MAX_ROJO_DEPTH = 16;
@@ -14,9 +18,17 @@ function readLuauConfigJson(absPath, rootDir = null) {
     if (rootDir && !isWithinRoot(absPath, rootDir, { allowEqual: false })) return null;
     if (!existsSync(absPath)) return null;
     let raw;
-    try { raw = readFileSync(absPath, "utf8"); }
-    catch (err) { if (err?.code === "ENOENT" || err?.code === "ENOTDIR" || err?.code === "EISDIR") return null; throw err; }
-    try { return parseJsonc(raw); } catch { return null; }
+    try {
+        raw = readFileSync(absPath, "utf8");
+    } catch (err) {
+        if (err?.code === "ENOENT" || err?.code === "ENOTDIR" || err?.code === "EISDIR") return null;
+        throw err;
+    }
+    try {
+        return parseJsonc(raw);
+    } catch {
+        return null;
+    }
 }
 
 function candidateRoots(extraRoot) {
@@ -31,7 +43,10 @@ function stripTomlComment(rawLine) {
     for (let i = 0; i < rawLine.length; i++) {
         const ch = rawLine[i];
         if (quote) {
-            if (quote === '"' && ch === "\\") { i++; continue; }
+            if (quote === '"' && ch === "\\") {
+                i++;
+                continue;
+            }
             if (ch === quote) quote = null;
         } else if (ch === '"' || ch === "'") {
             quote = ch;
@@ -49,7 +64,10 @@ function parseSimpleTomlSections(text) {
         const line = stripTomlComment(rawLine).trim();
         if (!line) continue;
         const sec = line.match(/^\[\[?([^\]]+?)\]\]?$/);
-        if (sec) { cur = sec[1].trim(); continue; }
+        if (sec) {
+            cur = sec[1].trim();
+            continue;
+        }
         const kv = line.match(/^([A-Za-z0-9_-]+)\s*=\s*(.+)$/);
         if (!kv) continue;
         let map = sections.get(cur);
@@ -59,24 +77,34 @@ function parseSimpleTomlSections(text) {
     return sections;
 }
 
-const isSafeRelTarget = (rel) => Boolean(rel && rel !== ".." && !rel.startsWith("../") && !rel.startsWith("..\\") && !rel.startsWith("/"));
+const isSafeRelTarget = (rel) =>
+    Boolean(rel && rel !== ".." && !rel.startsWith("../") && !rel.startsWith("..\\") && !rel.startsWith("/"));
 
 const addNormalizedAlias = (aliases, key, relTarget, rootDir = null) => {
-    const k = String(key).replace(/^@/, ""), norm = posix.normalize(relTarget).replace(/^\.\//, "");
+    const k = String(key).replace(/^@/, ""),
+        norm = posix.normalize(relTarget).replace(/^\.\//, "");
     if (!k || !norm || !isSafeRelTarget(norm)) return;
     if (rootDir && !isWithinRoot(join(rootDir, norm), rootDir, { allowEqual: true })) return;
     if (!aliases.has(k)) aliases.set(k, norm);
 };
 
 function findWallyIndexTarget(rootDir, base, pkgFolder, spec, cache) {
-    const baseSpec = spec.split("@")[0].replace(/\//g, "_"), prefix = base ? `${base}/${pkgFolder}/_Index` : `${pkgFolder}/_Index`;
+    const baseSpec = spec.split("@")[0].replace(/\//g, "_"),
+        prefix = base ? `${base}/${pkgFolder}/_Index` : `${pkgFolder}/_Index`;
     const idxDir = join(rootDir, prefix);
     if (!isWithinRoot(idxDir, rootDir, { allowEqual: true })) return null;
     let entries = cache.get(idxDir);
     if (!entries) {
         entries = [];
         if (existsSync(idxDir)) {
-            try { entries = readdirSync(idxDir, { withFileTypes: true }).filter((e) => e.isDirectory()).map((e) => e.name).sort(compareUtf16); } catch { /* ignore */ }
+            try {
+                entries = readdirSync(idxDir, { withFileTypes: true })
+                    .filter((e) => e.isDirectory())
+                    .map((e) => e.name)
+                    .sort(compareUtf16);
+            } catch {
+                /* ignore */
+            }
         }
         cache.set(idxDir, entries);
     }
@@ -99,15 +127,22 @@ function loadWallyManifest(rootDir, base, secs, aliases, mounts, wallyCache) {
         const entries = secs.get(secName);
         if (!entries) continue;
         const folderRel = base ? `${base}/${pkgFolder}` : pkgFolder;
-        if (isWithinRoot(join(rootDir, folderRel), rootDir, { allowEqual: true }) && existsSync(join(rootDir, folderRel))) {
+        if (
+            isWithinRoot(join(rootDir, folderRel), rootDir, { allowEqual: true }) &&
+            existsSync(join(rootDir, folderRel))
+        ) {
             addNormalizedAlias(aliases, pkgFolder, folderRel, rootDir);
         }
         for (const [depAlias, rawVal] of entries) {
             const spec = rawVal?.match(/^["']([^"']+)["']$/)?.[1];
             if (!spec) continue;
             const direct = `${folderRel}/${depAlias}`;
-            const directOk = isSafeRelTarget(direct) && isWithinRoot(join(rootDir, direct), rootDir, { allowEqual: true }) && existsSync(join(rootDir, direct));
-            const target = findWallyIndexTarget(rootDir, base, pkgFolder, spec, wallyCache) ?? (directOk ? direct : null);
+            const directOk =
+                isSafeRelTarget(direct) &&
+                isWithinRoot(join(rootDir, direct), rootDir, { allowEqual: true }) &&
+                existsSync(join(rootDir, direct));
+            const target =
+                findWallyIndexTarget(rootDir, base, pkgFolder, spec, wallyCache) ?? (directOk ? direct : null);
             if (!target) continue;
             addNormalizedAlias(aliases, depAlias, target, rootDir);
             if (mounts && !mounts.has(direct)) mounts.set(direct, target);
@@ -118,18 +153,33 @@ function loadWallyManifest(rootDir, base, secs, aliases, mounts, wallyCache) {
 function loadPesdeManifest(rootDir, base, secs, aliases, mounts) {
     for (const f of PESDE_ROOTS) {
         const rel = base ? `${base}/${f}` : f;
-        if (isWithinRoot(join(rootDir, rel), rootDir, { allowEqual: true }) && existsSync(join(rootDir, rel)) && !aliases.has(f)) aliases.set(f, rel);
+        if (
+            isWithinRoot(join(rootDir, rel), rootDir, { allowEqual: true }) &&
+            existsSync(join(rootDir, rel)) &&
+            !aliases.has(f)
+        )
+            aliases.set(f, rel);
     }
     for (const secName of PESDE_SECTIONS) {
         for (const [depAlias, rawVal] of secs.get(secName) ?? []) {
             const inlinePath = rawVal.match(/\b(?:path|workspace)\s*=\s*["']([^"']+)["']/)?.[1];
             if (inlinePath) {
                 const t = posix.normalize(base ? posix.join(base, inlinePath) : inlinePath).replace(/^\.\//, "");
-                if (isSafeRelTarget(t) && isWithinRoot(join(rootDir, t), rootDir, { allowEqual: true }) && !aliases.has(depAlias)) aliases.set(depAlias, t);
+                if (
+                    isSafeRelTarget(t) &&
+                    isWithinRoot(join(rootDir, t), rootDir, { allowEqual: true }) &&
+                    !aliases.has(depAlias)
+                )
+                    aliases.set(depAlias, t);
                 continue;
             }
-            const hit = PESDE_ROOTS.map((f) => (base ? `${base}/${f}/${depAlias}` : `${f}/${depAlias}`))
-                .find((c) => isSafeRelTarget(c) && ((isWithinRoot(join(rootDir, c), rootDir, { allowEqual: true }) && existsSync(join(rootDir, c))) || (isWithinRoot(join(rootDir, `${c}.luau`), rootDir, { allowEqual: false }) && existsSync(join(rootDir, `${c}.luau`)))));
+            const hit = PESDE_ROOTS.map((f) => (base ? `${base}/${f}/${depAlias}` : `${f}/${depAlias}`)).find(
+                (c) =>
+                    isSafeRelTarget(c) &&
+                    ((isWithinRoot(join(rootDir, c), rootDir, { allowEqual: true }) && existsSync(join(rootDir, c))) ||
+                        (isWithinRoot(join(rootDir, `${c}.luau`), rootDir, { allowEqual: false }) &&
+                            existsSync(join(rootDir, `${c}.luau`)))),
+            );
             if (!hit) continue;
             if (!aliases.has(depAlias)) aliases.set(depAlias, hit);
             if (mounts && !mounts.has(hit)) mounts.set(hit, hit);
@@ -141,7 +191,11 @@ function readWallyAndPesdeForDir(rootDir, dirRel, kind, aliases, mounts, wallyCa
     const manifestPath = dirRel ? join(rootDir, dirRel, `${kind}.toml`) : join(rootDir, `${kind}.toml`);
     if (!isWithinRoot(manifestPath, rootDir, { allowEqual: false }) || !existsSync(manifestPath)) return;
     let secs;
-    try { secs = parseSimpleTomlSections(readFileSync(manifestPath, "utf8")); } catch { return; }
+    try {
+        secs = parseSimpleTomlSections(readFileSync(manifestPath, "utf8"));
+    } catch {
+        return;
+    }
     const base = dirRel && dirRel !== "." ? dirRel : "";
     if (kind === "wally") loadWallyManifest(rootDir, base, secs, aliases, mounts, wallyCache);
     else loadPesdeManifest(rootDir, base, secs, aliases, mounts);
@@ -158,42 +212,54 @@ function collectProjectDirs(allDirs) {
 }
 
 function configDirsForFilename(rootDir, configFiles, filename) {
-    const seen = new Set(), dirs = [];
+    const seen = new Set(),
+        dirs = [];
     for (const abs of configFiles) {
         if (basename(abs) !== filename) continue;
         const rel = relPosix(rootDir, abs);
         if (!rel || rel === ".." || rel.startsWith("../") || rel.startsWith("..\\")) continue;
         const dirRel = posix.dirname(rel) === "." ? "" : posix.dirname(rel);
-        if (!seen.has(dirRel)) { seen.add(dirRel); dirs.push(dirRel); }
+        if (!seen.has(dirRel)) {
+            seen.add(dirRel);
+            dirs.push(dirRel);
+        }
     }
     return dirs.sort((a, b) => a.split("/").length - b.split("/").length || (a < b ? -1 : a > b ? 1 : 0));
 }
 
 export function readPackageManagerAliases(extraRoot, allDirs, aliases, mounts, configFiles = null) {
-    const wallyCache = new Map(), dirs = configFiles ? null : collectProjectDirs(allDirs);
+    const wallyCache = new Map(),
+        dirs = configFiles ? null : collectProjectDirs(allDirs);
     for (const r of candidateRoots(extraRoot)) {
         const rootDir = resolve(r);
-        for (const d of configFiles ? configDirsForFilename(rootDir, configFiles, "wally.toml") : dirs) readWallyAndPesdeForDir(rootDir, d, "wally", aliases, mounts, wallyCache);
-        for (const d of configFiles ? configDirsForFilename(rootDir, configFiles, "pesde.toml") : dirs) readWallyAndPesdeForDir(rootDir, d, "pesde", aliases, mounts, wallyCache);
+        for (const d of configFiles ? configDirsForFilename(rootDir, configFiles, "wally.toml") : dirs)
+            readWallyAndPesdeForDir(rootDir, d, "wally", aliases, mounts, wallyCache);
+        for (const d of configFiles ? configDirsForFilename(rootDir, configFiles, "pesde.toml") : dirs)
+            readWallyAndPesdeForDir(rootDir, d, "pesde", aliases, mounts, wallyCache);
     }
 }
 
 export function readLuaurcAliases(extraRoot, allDirs, configFiles = null) {
-    const aliases = new Map(), luaurcByDir = new Map();
+    const aliases = new Map(),
+        luaurcByDir = new Map();
     for (const r of candidateRoots(extraRoot)) {
         const rootDir = resolve(r);
         const rcRels = configFiles
-            ? configFiles.filter((a) => basename(a) === ".luaurc").map((a) => relPosix(rootDir, a)).filter((rel) => rel && rel !== ".." && !rel.startsWith("../") && !rel.startsWith("..\\")).sort((a, b) => a.split("/").length - b.split("/").length || (a < b ? -1 : a > b ? 1 : 0))
+            ? configFiles
+                  .filter((a) => basename(a) === ".luaurc")
+                  .map((a) => relPosix(rootDir, a))
+                  .filter((rel) => rel && rel !== ".." && !rel.startsWith("../") && !rel.startsWith("..\\"))
+                  .sort((a, b) => a.split("/").length - b.split("/").length || (a < b ? -1 : a > b ? 1 : 0))
             : (() => {
-                const s = new Set([".luaurc"]);
-                for (const d of allDirs ?? []) {
-                    if (!d || d === ".") continue;
-                    const top = d.split("/")[0];
-                    if (top) s.add(`${top}/.luaurc`);
-                    s.add(`${d}/.luaurc`);
-                }
-                return s;
-            })();
+                  const s = new Set([".luaurc"]);
+                  for (const d of allDirs ?? []) {
+                      if (!d || d === ".") continue;
+                      const top = d.split("/")[0];
+                      if (top) s.add(`${top}/.luaurc`);
+                      s.add(`${d}/.luaurc`);
+                  }
+                  return s;
+              })();
         for (const rcRel of rcRels) {
             const data = readLuauConfigJson(join(rootDir, rcRel), rootDir);
             if (!data || typeof data !== "object") continue;
@@ -216,14 +282,17 @@ function resolveRojoSubprojectPath(rootDir, projDirRel, targetRel) {
     const subPath = readLuauConfigJson(join(rootDir, norm, "default.project.json"), rootDir)?.tree?.$path;
     if (typeof subPath !== "string") return norm;
     const resolvedSub = posix.normalize(posix.join(norm, subPath)).replace(/^\.\//, "");
-    if (!isSafeRelTarget(resolvedSub) || !isWithinRoot(join(rootDir, resolvedSub), rootDir, { allowEqual: true })) return norm;
+    if (!isSafeRelTarget(resolvedSub) || !isWithinRoot(join(rootDir, resolvedSub), rootDir, { allowEqual: true }))
+        return norm;
     return resolvedSub;
 }
 
 function walkRojoTreeMounts(obj, parentVirt, rootDir, dirRel, mounts, depth = 0, seen = new WeakSet()) {
     if (!obj || typeof obj !== "object" || depth > MAX_ROJO_DEPTH || seen.has(obj)) return;
     seen.add(obj);
-    const setFirst = (k, v) => { if (k && v && !mounts.has(k)) mounts.set(k, v); };
+    const setFirst = (k, v) => {
+        if (k && v && !mounts.has(k)) mounts.set(k, v);
+    };
     let curVirt = parentVirt;
     if (typeof obj.$path === "string") {
         const phys = resolveRojoSubprojectPath(rootDir, dirRel, obj.$path);
@@ -238,10 +307,15 @@ function walkRojoTreeMounts(obj, parentVirt, rootDir, dirRel, mounts, depth = 0,
         if (typeof v.$path === "string") {
             const phys = resolveRojoSubprojectPath(rootDir, dirRel, v.$path);
             if (phys) {
-                setFirst(childVirt, phys); setFirst(k, phys); setFirst(`src/${k}`, phys);
+                setFirst(childVirt, phys);
+                setFirst(k, phys);
+                setFirst(`src/${k}`, phys);
                 if (dirRel) {
-                    const localChild = curVirt?.startsWith(`${dirRel}/`) ? `${curVirt.slice(dirRel.length + 1)}/${k}` : k;
-                    setFirst(`${dirRel}/${localChild}`, phys); setFirst(`${dirRel}/${k}`, phys);
+                    const localChild = curVirt?.startsWith(`${dirRel}/`)
+                        ? `${curVirt.slice(dirRel.length + 1)}/${k}`
+                        : k;
+                    setFirst(`${dirRel}/${localChild}`, phys);
+                    setFirst(`${dirRel}/${k}`, phys);
                 }
             }
         }
@@ -250,32 +324,44 @@ function walkRojoTreeMounts(obj, parentVirt, rootDir, dirRel, mounts, depth = 0,
 }
 
 function compareRojoProjectRel(a, b) {
-    const ad = posix.dirname(a) === "." ? "" : posix.dirname(a), bd = posix.dirname(b) === "." ? "" : posix.dirname(b);
+    const ad = posix.dirname(a) === "." ? "" : posix.dirname(a),
+        bd = posix.dirname(b) === "." ? "" : posix.dirname(b);
     const dl = (ad ? ad.split("/").length : 0) - (bd ? bd.split("/").length : 0);
     if (dl !== 0) return dl;
-    const an = posix.basename(a), bn = posix.basename(b);
+    const an = posix.basename(a),
+        bn = posix.basename(b);
     if (an === "default.project.json" && bn !== "default.project.json") return -1;
     if (bn === "default.project.json" && an !== "default.project.json") return 1;
     return a < b ? -1 : a > b ? 1 : 0;
 }
 
 export function readRojoMounts(extraRoot, allDirs, configFiles = null) {
-    const mounts = new Map(), projDirs = configFiles ? null : collectProjectDirs(allDirs);
+    const mounts = new Map(),
+        projDirs = configFiles ? null : collectProjectDirs(allDirs);
     for (const r of candidateRoots(extraRoot)) {
         const rootDir = resolve(r);
         let files;
         if (configFiles) {
-            files = configFiles.filter((a) => basename(a).endsWith(".project.json")).map((a) => relPosix(rootDir, a)).filter((rel) => rel && rel !== ".." && !rel.startsWith("../") && !rel.startsWith("..\\")).sort(compareRojoProjectRel)
+            files = configFiles
+                .filter((a) => basename(a).endsWith(".project.json"))
+                .map((a) => relPosix(rootDir, a))
+                .filter((rel) => rel && rel !== ".." && !rel.startsWith("../") && !rel.startsWith("..\\"))
+                .sort(compareRojoProjectRel)
                 .map((fileRel) => ({ dirRel: posix.dirname(fileRel) === "." ? "" : posix.dirname(fileRel), fileRel }));
         } else {
             files = [];
             for (const dirRel of projDirs) {
                 try {
                     const names = readdirSync(dirRel ? join(rootDir, dirRel) : rootDir, { withFileTypes: true })
-                        .filter((e) => e.isFile() && e.name.endsWith(".project.json")).map((e) => e.name)
-                        .sort((a, b) => (a === "default.project.json" ? -1 : b === "default.project.json" ? 1 : compareUtf16(a, b)));
+                        .filter((e) => e.isFile() && e.name.endsWith(".project.json"))
+                        .map((e) => e.name)
+                        .sort((a, b) =>
+                            a === "default.project.json" ? -1 : b === "default.project.json" ? 1 : compareUtf16(a, b),
+                        );
                     for (const name of names) files.push({ dirRel, fileRel: dirRel ? `${dirRel}/${name}` : name });
-                } catch { /* skip unreadable */ }
+                } catch {
+                    /* skip unreadable */
+                }
             }
         }
         let foundAny = false;
@@ -291,8 +377,19 @@ export function readRojoMounts(extraRoot, allDirs, configFiles = null) {
 }
 
 export function checkDirectLuauCandidates(joined, byId) {
-    const norm = posix.normalize(joined).replace(/^\.\//, "").replace(/\/+$/, ""), noExt = norm.replace(/\.(?:luau|lua)$/i, "");
-    for (const c of [norm, `${noExt}.luau`, `${noExt}.lua`, `${noExt}/init.luau`, `${noExt}/init.lua`, `${noExt}/init.client.luau`, `${noExt}/init.client.lua`, `${noExt}/init.server.luau`, `${noExt}/init.server.lua`]) {
+    const norm = posix.normalize(joined).replace(/^\.\//, "").replace(/\/+$/, ""),
+        noExt = norm.replace(/\.(?:luau|lua)$/i, "");
+    for (const c of [
+        norm,
+        `${noExt}.luau`,
+        `${noExt}.lua`,
+        `${noExt}/init.luau`,
+        `${noExt}/init.lua`,
+        `${noExt}/init.client.luau`,
+        `${noExt}/init.client.lua`,
+        `${noExt}/init.server.luau`,
+        `${noExt}/init.server.lua`,
+    ]) {
         if (byId.has(c)) return c;
     }
     return null;
@@ -306,8 +403,13 @@ function probeWithRojoMounts(joined, rojoMounts, probeFn) {
     // Prefer longest virtual mount prefix so nested mounts override parent mounts deterministically.
     const entries = [...rojoMounts.entries()].sort((a, b) => b[0].length - a[0].length || compareUtf16(a[0], b[0]));
     for (const [virt, phys] of entries) {
-        if (norm === virt) { const hit = probeFn(phys); if (hit) return hit; }
-        else if (norm.startsWith(`${virt}/`)) { const hit = probeFn(`${phys}/${norm.slice(virt.length + 1)}`); if (hit) return hit; }
+        if (norm === virt) {
+            const hit = probeFn(phys);
+            if (hit) return hit;
+        } else if (norm.startsWith(`${virt}/`)) {
+            const hit = probeFn(`${phys}/${norm.slice(virt.length + 1)}`);
+            if (hit) return hit;
+        }
     }
     return null;
 }
@@ -357,7 +459,9 @@ function resolveSelfOrRelative(spec, file, baseDir, rojoMounts, probeFn) {
 
 /** `@pkg/rest` is where `.luaurc` says, or else in one of the usual folders. */
 function probeAlias(spec, file, luaurcAliases, luaurcByDir, rojoMounts, probe) {
-    const slash = spec.indexOf("/"), alias = slash >= 0 ? spec.slice(1, slash) : spec.slice(1), rest = slash >= 0 ? spec.slice(slash + 1) : "";
+    const slash = spec.indexOf("/"),
+        alias = slash >= 0 ? spec.slice(1, slash) : spec.slice(1),
+        rest = slash >= 0 ? spec.slice(slash + 1) : "";
     const target = lookupLuaurcAlias(file, alias, luaurcByDir, luaurcAliases);
     const cands = [
         ...(target ? [rest ? `${target}/${rest}` : target] : []),
@@ -372,21 +476,49 @@ function probeAlias(spec, file, luaurcAliases, luaurcByDir, rojoMounts, probe) {
     return null;
 }
 
-export function resolveLuauSpecifier(spec, file, byId, luaurcAliases, rojoMounts, barrelInstancePaths = null, luaurcByDir = null, specCache = null) {
+export function resolveLuauSpecifier(
+    spec,
+    file,
+    byId,
+    luaurcAliases,
+    rojoMounts,
+    barrelInstancePaths = null,
+    luaurcByDir = null,
+    specCache = null,
+) {
     const cacheKey = specCache ? `${file}\0${spec}\0${barrelInstancePaths ? 1 : 0}` : null;
     if (cacheKey && specCache.has(cacheKey)) return specCache.get(cacheKey);
-    const probe = (p) => checkDirectLuauCandidates(p, byId), baseDir = posix.dirname(file);
+    const probe = (p) => checkDirectLuauCandidates(p, byId),
+        baseDir = posix.dirname(file);
     let resolved = null;
     if (spec === "@root" || spec.startsWith("@root/")) {
         const rel = spec === "@root" ? "" : spec.slice(6);
         const mapped = matchBarrelInstanceRoute(rel, barrelInstancePaths);
-        const mHit = mapped ? resolveLuauSpecifier(mapped.spec, mapped.fromFile, byId, luaurcAliases, rojoMounts, null, luaurcByDir, specCache) : null;
-        resolved = (mHit && byId.has(mHit) ? mHit : null)
-            ?? probeWithRojoMounts(rel ? `src/${rel}` : "src", rojoMounts, probe)
-            ?? probeWithRojoMounts(rel || "init.luau", rojoMounts, probe);
+        const mHit = mapped
+            ? resolveLuauSpecifier(
+                  mapped.spec,
+                  mapped.fromFile,
+                  byId,
+                  luaurcAliases,
+                  rojoMounts,
+                  null,
+                  luaurcByDir,
+                  specCache,
+              )
+            : null;
+        resolved =
+            (mHit && byId.has(mHit) ? mHit : null) ??
+            probeWithRojoMounts(rel ? `src/${rel}` : "src", rojoMounts, probe) ??
+            probeWithRojoMounts(rel || "init.luau", rojoMounts, probe);
     } else if (spec === "@self") {
         resolved = probeWithRojoMounts(baseDir, rojoMounts, probe) ?? (byId.has(file) ? file : null);
-    } else if (spec.startsWith("@self/") || spec === "." || spec === ".." || spec.startsWith("./") || spec.startsWith("../")) {
+    } else if (
+        spec.startsWith("@self/") ||
+        spec === "." ||
+        spec === ".." ||
+        spec.startsWith("./") ||
+        spec.startsWith("../")
+    ) {
         resolved = resolveSelfOrRelative(spec, file, baseDir, rojoMounts, probe);
     } else if (spec.startsWith("@")) {
         resolved = probeAlias(spec, file, luaurcAliases, luaurcByDir, rojoMounts, probe);
@@ -398,14 +530,39 @@ export function resolveLuauSpecifier(spec, file, byId, luaurcAliases, rojoMounts
     return resolved;
 }
 
-export function resolveLuauDirSpecifier(spec, file, allDirs, rojoMounts, barrelInstancePaths = null, luaurcAliases = null, luaurcByDir = null) {
-    const probeDir = (d) => { const norm = posix.normalize(d).replace(/^\.\//, "").replace(/\/+$/, ""); return allDirs.has(norm) ? norm : null; };
+export function resolveLuauDirSpecifier(
+    spec,
+    file,
+    allDirs,
+    rojoMounts,
+    barrelInstancePaths = null,
+    luaurcAliases = null,
+    luaurcByDir = null,
+) {
+    const probeDir = (d) => {
+        const norm = posix.normalize(d).replace(/^\.\//, "").replace(/\/+$/, "");
+        return allDirs.has(norm) ? norm : null;
+    };
     const baseDir = posix.dirname(file);
     if (spec === "@root" || spec.startsWith("@root/")) {
         const rel = spec === "@root" ? "" : spec.slice(6);
         const mapped = matchBarrelInstanceRoute(rel, barrelInstancePaths);
-        const mHit = mapped ? resolveLuauDirSpecifier(mapped.spec, mapped.fromFile, allDirs, rojoMounts, null, luaurcAliases, luaurcByDir) : null;
-        return mHit ?? probeWithRojoMounts(rel ? `src/${rel}` : "src", rojoMounts, probeDir) ?? probeWithRojoMounts(rel, rojoMounts, probeDir);
+        const mHit = mapped
+            ? resolveLuauDirSpecifier(
+                  mapped.spec,
+                  mapped.fromFile,
+                  allDirs,
+                  rojoMounts,
+                  null,
+                  luaurcAliases,
+                  luaurcByDir,
+              )
+            : null;
+        return (
+            mHit ??
+            probeWithRojoMounts(rel ? `src/${rel}` : "src", rojoMounts, probeDir) ??
+            probeWithRojoMounts(rel, rojoMounts, probeDir)
+        );
     }
     if (spec.startsWith("@self/") || spec === "." || spec === ".." || spec.startsWith("./") || spec.startsWith("../")) {
         return resolveSelfOrRelative(spec, file, baseDir, rojoMounts, probeDir);

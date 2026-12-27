@@ -1,4 +1,4 @@
-import '../helpers/surface-helpers.js';
+import "../helpers/surface-helpers.js";
 import { describe, it, after } from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
@@ -12,10 +12,7 @@ import { CLI_PATH, createTempTracker, initGitCommit } from "../helpers/git-fixtu
 
 const { makeTempDir: makeTempRepo, cleanup } = createTempTracker("plexer-mcp-stdio-");
 
-const EXPECTED_CODE_MODE_TOOLS = [
-    "plexer_batch",
-    "plexer_edit",
-];
+const EXPECTED_CODE_MODE_TOOLS = ["plexer_batch", "plexer_edit"];
 
 const EXPECTED_LEGACY_TOOLS = [
     "plexer_explore",
@@ -146,7 +143,7 @@ class McpStdioClient {
 after(cleanup);
 
 describe("MCP Stdio Server (`bin/plexer.js mcp`)", () => {
-    it("validates roots/list from cwd=/tmp, rejects unauthorized dir=\"/\", deduplicates seenSpans, and serves default 2-tool code mode AND --legacy-tools mode", async () => {
+    it('validates roots/list from cwd=/tmp, rejects unauthorized dir="/", deduplicates seenSpans, and serves default 2-tool code mode AND --legacy-tools mode', async () => {
         const repo = makeTempRepo("plexer-mcp-repo-");
         mkdirSync(join(repo, "src"), { recursive: true });
         mkdirSync(join(repo, "test"), { recursive: true });
@@ -215,7 +212,10 @@ describe("MCP Stdio Server (`bin/plexer.js mcp`)", () => {
                 },
             });
             assert.equal(batchRes.isError, false, batchRes.content[0].text);
-            assert.ok(codeClient.rootsRequests >= 1, "code-mode server must request roots/list on notifications/initialized");
+            assert.ok(
+                codeClient.rootsRequests >= 1,
+                "code-mode server must request roots/list on notifications/initialized",
+            );
             assert.match(batchRes.content[0].text, /calculateLedgerBalance/);
             assert.match(batchRes.content[0].text, /settleAccount/);
             assert.match(batchRes.content[0].text, /# explore: calculateLedgerBalance/);
@@ -242,7 +242,11 @@ describe("MCP Stdio Server (`bin/plexer.js mcp`)", () => {
             // 2. tools/list returns all canonical legacy tools
             const listRes = await client.request("tools/list");
             const names = listRes.tools.map((t) => t.name);
-            assert.deepEqual(names, EXPECTED_LEGACY_TOOLS, `expected exactly the legacy MCP tools, got ${names.join(", ")}`);
+            assert.deepEqual(
+                names,
+                EXPECTED_LEGACY_TOOLS,
+                `expected exactly the legacy MCP tools, got ${names.join(", ")}`,
+            );
 
             // 3. Root-validated workspace works from cwd=/tmp WITHOUT passing explicit dir
             const findRes = await client.request("tools/call", {
@@ -253,7 +257,10 @@ describe("MCP Stdio Server (`bin/plexer.js mcp`)", () => {
             assert.ok(client.rootsRequests >= 1, "server must request roots/list on notifications/initialized");
             assert.match(findRes.content[0].text, /calculateLedgerBalance/);
 
-            const explored = await client.request("tools/call", { name: "plexer_explore", arguments: { query: "calculateLedgerBalance settleAccount" } });
+            const explored = await client.request("tools/call", {
+                name: "plexer_explore",
+                arguments: { query: "calculateLedgerBalance settleAccount" },
+            });
             assert.equal(explored.isError, false, explored.content[0].text);
             assert.match(explored.content[0].text, /Call path:[\s\S]*calculateLedgerBalance/);
 

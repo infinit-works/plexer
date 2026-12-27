@@ -11,7 +11,13 @@ import { formatImpactTestResult, runImpactTests } from "../../test-runner/impact
 import { tryLstatSync, tryRealpath, tryUnlinkSync, writeFileAtomic } from "../../util/fs.js";
 import { lineDiff } from "../../util/line-diff.js";
 import { toPosixPath } from "../../util/paths.js";
-import { computeLineStarts, isHiddenDotPath, isOutsideRelativePath, isSensitivePath, offsetToLine } from "../../util/spans.js";
+import {
+    computeLineStarts,
+    isHiddenDotPath,
+    isOutsideRelativePath,
+    isSensitivePath,
+    offsetToLine,
+} from "../../util/spans.js";
 
 export { computeLineStarts as computeLineOffsets, offsetToLine };
 
@@ -26,52 +32,304 @@ const SQL_EXT_RE = /\.(?:sql|hs|elm|ada)$/i;
 const HASH_EXT_RE = /\.(?:sh|bash|zsh|rb|ya?ml|toml|r|exs?|nim|gd|prisma|gql|graphql)$/i;
 const JS_LIKE_EXT_RE = /\.(?:[cm]?[jt]sx?|vue|svelte|astro)$/i;
 export const BARREL_EXT_RE = /\/index\.(?:mts|cts|mjs|cjs|tsx?|jsx?)$/i;
-export const CALL_RELATIONS = new Set(["calls", "references", "imports", "reexports", "instantiates", "extends", "implements"]);
-export const ENTRYPOINT_NAMES = new Set(["main", "init", "setup", "teardown", "default", "handler", "register", "bootstrap"]);
+export const CALL_RELATIONS = new Set([
+    "calls",
+    "references",
+    "imports",
+    "reexports",
+    "instantiates",
+    "extends",
+    "implements",
+]);
+export const ENTRYPOINT_NAMES = new Set([
+    "main",
+    "init",
+    "setup",
+    "teardown",
+    "default",
+    "handler",
+    "register",
+    "bootstrap",
+]);
 export const ENTRYPOINT_PATH_RE = /(?:^|\/)(?:bin|cli|scripts)\//i;
 
 const JS_REGEX_PRECEDING_KEYWORDS = new Set([
-    "return", "case", "throw", "typeof", "in", "of", "void", "delete", "new", "yield", "await", "else", "do", "export", "default",
+    "return",
+    "case",
+    "throw",
+    "typeof",
+    "in",
+    "of",
+    "void",
+    "delete",
+    "new",
+    "yield",
+    "await",
+    "else",
+    "do",
+    "export",
+    "default",
 ]);
 const JS_CONTROL_PAREN_KEYWORDS = new Set(["if", "while", "for", "with"]);
 
 const JS_KEYWORDS = new Set([
-    "await", "break", "case", "catch", "class", "const", "continue", "debugger", "default", "delete",
-    "do", "else", "enum", "export", "extends", "false", "finally", "for", "from", "function", "if",
-    "implements", "import", "in", "instanceof", "interface", "let", "new", "null", "of", "package",
-    "private", "protected", "public", "return", "static", "super", "switch", "this", "throw", "true",
-    "try", "type", "typeof", "undefined", "var", "void", "while", "with", "yield", "as", "async",
-    "Math", "JSON", "Object", "Array", "Number", "String", "Boolean", "Date", "RegExp", "Map", "Set",
-    "WeakMap", "WeakSet", "Promise", "Symbol", "BigInt", "Error", "TypeError", "RangeError", "SyntaxError",
-    "console", "process", "Buffer", "globalThis", "window", "document", "URL", "Intl", "Reflect", "Proxy",
-    "Uint8Array", "Int32Array", "Float64Array", "ArrayBuffer", "DataView", "setTimeout", "clearTimeout",
-    "setInterval", "clearInterval", "queueMicrotask", "fetch", "parseInt", "parseFloat", "isNaN", "isFinite",
-    "encodeURIComponent", "decodeURIComponent", "require", "module", "exports", "arguments", "NaN", "Infinity",
+    "await",
+    "break",
+    "case",
+    "catch",
+    "class",
+    "const",
+    "continue",
+    "debugger",
+    "default",
+    "delete",
+    "do",
+    "else",
+    "enum",
+    "export",
+    "extends",
+    "false",
+    "finally",
+    "for",
+    "from",
+    "function",
+    "if",
+    "implements",
+    "import",
+    "in",
+    "instanceof",
+    "interface",
+    "let",
+    "new",
+    "null",
+    "of",
+    "package",
+    "private",
+    "protected",
+    "public",
+    "return",
+    "static",
+    "super",
+    "switch",
+    "this",
+    "throw",
+    "true",
+    "try",
+    "type",
+    "typeof",
+    "undefined",
+    "var",
+    "void",
+    "while",
+    "with",
+    "yield",
+    "as",
+    "async",
+    "Math",
+    "JSON",
+    "Object",
+    "Array",
+    "Number",
+    "String",
+    "Boolean",
+    "Date",
+    "RegExp",
+    "Map",
+    "Set",
+    "WeakMap",
+    "WeakSet",
+    "Promise",
+    "Symbol",
+    "BigInt",
+    "Error",
+    "TypeError",
+    "RangeError",
+    "SyntaxError",
+    "console",
+    "process",
+    "Buffer",
+    "globalThis",
+    "window",
+    "document",
+    "URL",
+    "Intl",
+    "Reflect",
+    "Proxy",
+    "Uint8Array",
+    "Int32Array",
+    "Float64Array",
+    "ArrayBuffer",
+    "DataView",
+    "setTimeout",
+    "clearTimeout",
+    "setInterval",
+    "clearInterval",
+    "queueMicrotask",
+    "fetch",
+    "parseInt",
+    "parseFloat",
+    "isNaN",
+    "isFinite",
+    "encodeURIComponent",
+    "decodeURIComponent",
+    "require",
+    "module",
+    "exports",
+    "arguments",
+    "NaN",
+    "Infinity",
 ]);
 
 const PY_KEYWORDS = new Set([
-    "False", "None", "True", "and", "as", "assert", "async", "await", "break", "class", "continue",
-    "def", "del", "elif", "else", "except", "finally", "for", "from", "global", "if", "import", "in",
-    "is", "lambda", "nonlocal", "not", "or", "pass", "raise", "return", "try", "while", "with", "yield",
-    "print", "len", "range", "int", "str", "float", "bool", "list", "dict", "set", "tuple", "min", "max",
-    "sum", "abs", "sorted", "enumerate", "zip", "map", "filter", "any", "all", "isinstance", "type", "open",
-    "Exception", "ValueError", "TypeError", "KeyError", "RuntimeError", "self", "cls", "super",
+    "False",
+    "None",
+    "True",
+    "and",
+    "as",
+    "assert",
+    "async",
+    "await",
+    "break",
+    "class",
+    "continue",
+    "def",
+    "del",
+    "elif",
+    "else",
+    "except",
+    "finally",
+    "for",
+    "from",
+    "global",
+    "if",
+    "import",
+    "in",
+    "is",
+    "lambda",
+    "nonlocal",
+    "not",
+    "or",
+    "pass",
+    "raise",
+    "return",
+    "try",
+    "while",
+    "with",
+    "yield",
+    "print",
+    "len",
+    "range",
+    "int",
+    "str",
+    "float",
+    "bool",
+    "list",
+    "dict",
+    "set",
+    "tuple",
+    "min",
+    "max",
+    "sum",
+    "abs",
+    "sorted",
+    "enumerate",
+    "zip",
+    "map",
+    "filter",
+    "any",
+    "all",
+    "isinstance",
+    "type",
+    "open",
+    "Exception",
+    "ValueError",
+    "TypeError",
+    "KeyError",
+    "RuntimeError",
+    "self",
+    "cls",
+    "super",
 ]);
 
 const LUAU_KEYWORDS = new Set([
-    "and", "break", "do", "else", "elseif", "end", "false", "for", "function", "if", "in", "local",
-    "nil", "not", "or", "repeat", "return", "then", "true", "until", "while", "continue", "type", "export",
-    "print", "pairs", "ipairs", "next", "tostring", "tonumber", "typeof", "pcall", "xpcall", "error",
-    "assert", "select", "unpack", "math", "string", "table", "os", "coroutine", "utf8", "bit32", "task",
-    "script", "game", "workspace", "require", "self",
+    "and",
+    "break",
+    "do",
+    "else",
+    "elseif",
+    "end",
+    "false",
+    "for",
+    "function",
+    "if",
+    "in",
+    "local",
+    "nil",
+    "not",
+    "or",
+    "repeat",
+    "return",
+    "then",
+    "true",
+    "until",
+    "while",
+    "continue",
+    "type",
+    "export",
+    "print",
+    "pairs",
+    "ipairs",
+    "next",
+    "tostring",
+    "tonumber",
+    "typeof",
+    "pcall",
+    "xpcall",
+    "error",
+    "assert",
+    "select",
+    "unpack",
+    "math",
+    "string",
+    "table",
+    "os",
+    "coroutine",
+    "utf8",
+    "bit32",
+    "task",
+    "script",
+    "game",
+    "workspace",
+    "require",
+    "self",
 ]);
 
 export const PURE_INIT_NODE_TYPES = new Set([
-    "arrow_function", "function_expression", "function", "generator_function",
-    "number", "string", "template_string", "true", "false", "null", "undefined",
-    "regex", "identifier", "array", "object", "unary_expression", "binary_expression",
-    "parenthesized_expression", "ternary_expression", "conditional_expression",
-    "member_expression", "subscript_expression", "pair", "spread_element", "computed_property_name",
+    "arrow_function",
+    "function_expression",
+    "function",
+    "generator_function",
+    "number",
+    "string",
+    "template_string",
+    "true",
+    "false",
+    "null",
+    "undefined",
+    "regex",
+    "identifier",
+    "array",
+    "object",
+    "unary_expression",
+    "binary_expression",
+    "parenthesized_expression",
+    "ternary_expression",
+    "conditional_expression",
+    "member_expression",
+    "subscript_expression",
+    "pair",
+    "spread_element",
+    "computed_property_name",
 ]);
 
 export const OP_ALIASES = new Map([
@@ -99,7 +357,10 @@ export function decodeStrictUtf8(buf, label = "file") {
 }
 
 export function normalizeRel(p) {
-    return String(p || "").replace(/\\/g, "/").replace(/^\.\//, "").replace(/^\/+/, "");
+    return String(p || "")
+        .replace(/\\/g, "/")
+        .replace(/^\.\//, "")
+        .replace(/^\/+/, "");
 }
 
 export function langOfFile(rel) {
@@ -179,10 +440,7 @@ export function collectBarrelReexportChain(graph, defIds, defFiles, { excludeInt
     }
     const visitedIds = new Set(defIds);
     const visitedFiles = new Set(defFiles);
-    const queue = [
-        ...[...defIds].map((id) => ({ id, file: "" })),
-        ...[...defFiles].map((file) => ({ id: "", file })),
-    ];
+    const queue = [...[...defIds].map((id) => ({ id, file: "" })), ...[...defFiles].map((file) => ({ id: "", file }))];
     for (let qi = 0; qi < queue.length; qi++) {
         const cur = queue[qi];
         const edges = [
@@ -212,15 +470,21 @@ export function scanBalancedBrace(text, startIdx, dir) {
     const pClose = dir < 0 ? "(" : ")";
     const bOpen = dir < 0 ? "]" : "[";
     const bClose = dir < 0 ? "[" : "]";
-    let brace = 0, paren = 0, bracket = 0;
+    let brace = 0,
+        paren = 0,
+        bracket = 0;
     for (let i = startIdx; dir < 0 ? i >= end : i < end; i += dir) {
         const c = text[i];
         if (c === open) brace++;
         else if (c === pOpen) paren++;
         else if (c === bOpen) bracket++;
-        else if (c === pClose) { if (paren === 0 && dir < 0) return -1; if (paren > 0) paren--; }
-        else if (c === bClose) { if (bracket === 0 && dir < 0) return -1; if (bracket > 0) bracket--; }
-        else if (c === close) {
+        else if (c === pClose) {
+            if (paren === 0 && dir < 0) return -1;
+            if (paren > 0) paren--;
+        } else if (c === bClose) {
+            if (bracket === 0 && dir < 0) return -1;
+            if (bracket > 0) bracket--;
+        } else if (c === close) {
             if (brace === 0 && paren === 0 && bracket === 0) return i;
             if (brace > 0) brace--;
         }
@@ -250,7 +514,9 @@ export function applyByteEdits(content, edits) {
             throw new Error(`Invalid edit span [${e.start}, ${e.end}] (length ${content.length}).`);
         }
         if (e.end > lastStart) {
-            throw new Error(`Overlapping edits detected: [${e.start}, ${e.end}] overlaps edit starting at ${lastStart}.`);
+            throw new Error(
+                `Overlapping edits detected: [${e.start}, ${e.end}] overlaps edit starting at ${lastStart}.`,
+            );
         }
         out = out.slice(0, e.start) + e.replacement + out.slice(e.end);
         lastStart = e.start;
@@ -333,17 +599,22 @@ function blankPyStringSpan(text, out, start, { triple, isRaw, isFString }) {
         }
         if (isFString && text[i] === "{") {
             if (text[i + 1] === "{") {
-                out[i] = " "; out[i + 1] = " ";
+                out[i] = " ";
+                out[i + 1] = " ";
                 i += 2;
                 continue;
             }
             out[i] = " ";
-            i = maskPythonSegment(text, out, i + 1, /*stopOnCloseBrace=*/true);
-            if (i < n && text[i] === "}") { out[i] = " "; i++; }
+            i = maskPythonSegment(text, out, i + 1, /*stopOnCloseBrace=*/ true);
+            if (i < n && text[i] === "}") {
+                out[i] = " ";
+                i++;
+            }
             continue;
         }
         if (isFString && text[i] === "}" && text[i + 1] === "}") {
-            out[i] = " "; out[i + 1] = " ";
+            out[i] = " ";
+            out[i + 1] = " ";
             i += 2;
             continue;
         }
@@ -369,7 +640,11 @@ function maskPythonSegment(text, out, start, stopOnCloseBrace = false) {
     while (i < n) {
         const ch = text[i];
         if (stopOnCloseBrace) {
-            if (ch === "{") { braceDepth++; i++; continue; }
+            if (ch === "{") {
+                braceDepth++;
+                i++;
+                continue;
+            }
             if (ch === "}") {
                 if (braceDepth === 0) return i;
                 braceDepth--;
@@ -424,11 +699,17 @@ function blankLuauInterpolatedString(text, out, start) {
             i += 2;
             continue;
         }
-        if (ch === "`") { out[i] = " "; return i + 1; }
+        if (ch === "`") {
+            out[i] = " ";
+            return i + 1;
+        }
         if (ch === "{") {
             out[i] = " ";
-            i = maskLuauSegment(text, out, i + 1, /*stopOnCloseBrace=*/true);
-            if (i < n && text[i] === "}") { out[i] = " "; i++; }
+            i = maskLuauSegment(text, out, i + 1, /*stopOnCloseBrace=*/ true);
+            if (i < n && text[i] === "}") {
+                out[i] = " ";
+                i++;
+            }
             continue;
         }
         if (ch !== "\n" && ch !== "\r") out[i] = " ";
@@ -444,7 +725,11 @@ function maskLuauSegment(text, out, start, stopOnCloseBrace = false) {
     while (i < n) {
         const ch = text[i];
         if (stopOnCloseBrace) {
-            if (ch === "{") { braceDepth++; i++; continue; }
+            if (ch === "{") {
+                braceDepth++;
+                i++;
+                continue;
+            }
             if (ch === "}") {
                 if (braceDepth === 0) return i;
                 braceDepth--;
@@ -520,12 +805,18 @@ function blankJsTemplateLiteral(text, out, start, opts) {
             i += 2;
             continue;
         }
-        if (ch === "`") { out[i] = " "; return i + 1; }
+        if (ch === "`") {
+            out[i] = " ";
+            return i + 1;
+        }
         if (ch === "$" && text[i + 1] === "{") {
             out[i] = " ";
             out[i + 1] = " ";
-            i = maskJsSegment(text, out, i + 2, /*stopOnCloseBrace=*/true, opts);
-            if (i < n && text[i] === "}") { out[i] = " "; i++; }
+            i = maskJsSegment(text, out, i + 2, /*stopOnCloseBrace=*/ true, opts);
+            if (i < n && text[i] === "}") {
+                out[i] = " ";
+                i++;
+            }
             continue;
         }
         if (ch !== "\n" && ch !== "\r") out[i] = " ";
@@ -541,7 +832,10 @@ function tryBlankRustRawString(text, out, start) {
     if (text[p] !== "r") return -1;
     p++;
     let hashes = 0;
-    while (p < n && text[p] === "#") { hashes++; p++; }
+    while (p < n && text[p] === "#") {
+        hashes++;
+        p++;
+    }
     if (text[p] !== '"') return -1;
     const closeSeq = `"${"#".repeat(hashes)}`;
     blankRangePreservingNewlines(text, out, start, p + 1);
@@ -594,12 +888,19 @@ function tryMaskJsPrefixToken(text, out, i, st, opts, parenStack) {
         const prevCh = i > 0 ? text[i - 1] : "";
         if (!/[A-Za-z0-9_]/.test(prevCh)) {
             const rawEnd = tryBlankRustRawString(text, out, i);
-            if (rawEnd > i) { resetMaskWordState(st, '"'); return rawEnd; }
+            if (rawEnd > i) {
+                resetMaskWordState(st, '"');
+                return rawEnd;
+            }
         }
     }
     if (ch === "/" && isJsRegexContext(st, opts.isJsLike, parenStack)) {
         const end = tryScanJsRegexLiteral(text, i);
-        if (end > i) { blankRangePreservingNewlines(text, out, i, end); resetMaskWordState(st, "/"); return end; }
+        if (end > i) {
+            blankRangePreservingNewlines(text, out, i, end);
+            resetMaskWordState(st, "/");
+            return end;
+        }
     }
     return -1;
 }
@@ -642,10 +943,14 @@ function advanceJsMaskState(ch, st, parenStack) {
     }
     if (/[A-Za-z0-9_$]/.test(ch)) {
         if (st.prevWord && /[A-Za-z0-9_$]/.test(st.prevSig)) st.prevWord += ch;
-        else { st.prevWordAfterDot = st.prevSig === "."; st.prevWord = ch; }
+        else {
+            st.prevWordAfterDot = st.prevSig === ".";
+            st.prevWord = ch;
+        }
         st.prevSig = ch;
     } else if (ch === "\n") {
-        if (st.prevSig && !")]}`'\"".includes(st.prevSig) && !/[A-Za-z0-9_$]/.test(st.prevSig)) resetMaskWordState(st, "\n");
+        if (st.prevSig && !")]}`'\"".includes(st.prevSig) && !/[A-Za-z0-9_$]/.test(st.prevSig))
+            resetMaskWordState(st, "\n");
     } else if (!/\s/.test(ch)) {
         if (parenStack.length > 0 && parenStack[parenStack.length - 1] === "ctrl-done" && ch !== "/") parenStack.pop();
         st.prevSig = ch;
@@ -672,9 +977,15 @@ function maskJsSegment(text, out, start, stopOnCloseBrace, opts) {
             continue;
         }
         const prefixEnd = tryMaskJsPrefixToken(text, out, i, st, opts, parenStack);
-        if (prefixEnd >= 0) { i = prefixEnd; continue; }
+        if (prefixEnd >= 0) {
+            i = prefixEnd;
+            continue;
+        }
         const litEnd = tryMaskJsQuotedOrTemplate(text, out, i, st, opts);
-        if (litEnd >= 0) { i = litEnd; continue; }
+        if (litEnd >= 0) {
+            i = litEnd;
+            continue;
+        }
         advanceJsMaskState(ch, st, parenStack);
         i++;
     }
@@ -722,11 +1033,11 @@ function maskSqlPreservingLayout(text, out) {
             continue;
         }
         if (ch === "'") {
-            i = blankQuotedSpan(text, out, i, true, /*doubledQuoteEscape=*/true);
+            i = blankQuotedSpan(text, out, i, true, /*doubledQuoteEscape=*/ true);
             continue;
         }
         if (ch === '"') {
-            i = blankQuotedSpan(text, out, i, false, /*doubledQuoteEscape=*/true);
+            i = blankQuotedSpan(text, out, i, false, /*doubledQuoteEscape=*/ true);
             continue;
         }
         i++;
@@ -752,7 +1063,12 @@ export function maskCodePreservingLayout(text, langOrFile = "js", maskOpts = {})
         const isJsLike = spec === "js" || spec === "ts" || JS_LIKE_EXT_RE.test(spec) || !spec.includes(".");
         const isRust = RS_EXT_RE.test(spec);
         const isGo = GO_EXT_RE.test(spec);
-        maskJsSegment(text, out, 0, false, { isJsLike, isRust, isGo, keepQuotedStrings: Boolean(maskOpts.keepQuotedStrings) });
+        maskJsSegment(text, out, 0, false, {
+            isJsLike,
+            isRust,
+            isGo,
+            keepQuotedStrings: Boolean(maskOpts.keepQuotedStrings),
+        });
     }
     return out.join("");
 }
@@ -772,7 +1088,11 @@ export function collectIdentifiersInCode(code, lang) {
         if (prev >= 0 && masked[prev] === ".") continue;
         let next = m.index + name.length;
         while (next < masked.length && (masked[next] === " " || masked[next] === "\t")) next++;
-        if (masked[next] === ":" && masked[next + 1] !== ":" && (prev < 0 || masked[prev] === "{" || masked[prev] === "," || masked[prev] === "\n")) {
+        if (
+            masked[next] === ":" &&
+            masked[next + 1] !== ":" &&
+            (prev < 0 || masked[prev] === "{" || masked[prev] === "," || masked[prev] === "\n")
+        ) {
             continue;
         }
         if (!seen.has(name)) {
@@ -790,7 +1110,10 @@ export function collectIdentifiersInCode(code, lang) {
 export function findBalancedClose(text, openIdx, openChar = "(", closeChar = ")", lang = "js", preMasked = null) {
     if (openIdx < 0 || text[openIdx] !== openChar) return -1;
     const masked = preMasked ?? maskCodePreservingLayout(text, lang);
-    let paren = 0, bracket = 0, brace = 0, target = 0;
+    let paren = 0,
+        bracket = 0,
+        brace = 0,
+        target = 0;
     for (let i = openIdx; i < masked.length; i++) {
         const ch = masked[i];
         if (ch === openChar && openChar === "<") {
@@ -831,23 +1154,41 @@ export function splitTopLevelDelimited(innerText, { isParamList = false, lang = 
     if (!innerText || !innerText.trim()) return [];
     const masked = preMasked ?? maskCodePreservingLayout(innerText, lang);
     const items = [];
-    let paren = 0, bracket = 0, brace = 0, angle = 0;
+    let paren = 0,
+        bracket = 0,
+        brace = 0,
+        angle = 0;
     let inTypeAnn = false;
     let start = 0;
 
     for (let i = 0; i < masked.length; i++) {
         const ch = masked[i];
         if (ch === "(") paren++;
-        else if (ch === ")") { if (paren > 0) paren--; }
-        else if (ch === "[") bracket++;
-        else if (ch === "]") { if (bracket > 0) bracket--; }
-        else if (ch === "{") brace++;
-        else if (ch === "}") { if (brace > 0) brace--; }
-        else if (isParamList && ch === ":" && paren === 0 && bracket === 0 && brace === 0 && angle === 0) {
+        else if (ch === ")") {
+            if (paren > 0) paren--;
+        } else if (ch === "[") bracket++;
+        else if (ch === "]") {
+            if (bracket > 0) bracket--;
+        } else if (ch === "{") brace++;
+        else if (ch === "}") {
+            if (brace > 0) brace--;
+        } else if (isParamList && ch === ":" && paren === 0 && bracket === 0 && brace === 0 && angle === 0) {
             inTypeAnn = true;
-        } else if (isParamList && ch === "=" && masked[i + 1] !== ">" && paren === 0 && bracket === 0 && brace === 0 && angle === 0) {
+        } else if (
+            isParamList &&
+            ch === "=" &&
+            masked[i + 1] !== ">" &&
+            paren === 0 &&
+            bracket === 0 &&
+            brace === 0 &&
+            angle === 0
+        ) {
             inTypeAnn = false;
-        } else if (ch === "<" && lang === "js" && (isParamList ? inTypeAnn : /[A-Za-z0-9_$]/.test(masked[i - 1] || ""))) {
+        } else if (
+            ch === "<" &&
+            lang === "js" &&
+            (isParamList ? inTypeAnn : /[A-Za-z0-9_$]/.test(masked[i - 1] || ""))
+        ) {
             if (masked[i + 1] !== "=" && masked[i + 1] !== "<") {
                 const closeA = findBalancedClose(innerText, i, "<", ">", lang, masked);
                 if (closeA > i && !/[;&|]/.test(masked.slice(i + 1, closeA))) {
@@ -870,19 +1211,35 @@ export function splitTopLevelDelimited(innerText, { isParamList = false, lang = 
 
 function findTopLevelChar(text, targetChar, { lang = "js", skipArrow = true, preMasked = null } = {}) {
     const masked = preMasked ?? maskCodePreservingLayout(text, lang);
-    let paren = 0, bracket = 0, brace = 0, angle = 0;
+    let paren = 0,
+        bracket = 0,
+        brace = 0,
+        angle = 0;
     for (let i = 0; i < masked.length; i++) {
         const ch = masked[i];
         if (ch === "(") paren++;
-        else if (ch === ")") { if (paren > 0) paren--; }
-        else if (ch === "[") bracket++;
-        else if (ch === "]") { if (bracket > 0) bracket--; }
-        else if (ch === "{") brace++;
-        else if (ch === "}") { if (brace > 0) brace--; }
-        else if (ch === "<") angle++;
-        else if (ch === ">" && masked[i - 1] !== "=") { if (angle > 0) angle--; }
-        else if (ch === targetChar && paren === 0 && bracket === 0 && brace === 0 && angle === 0) {
-            if (targetChar === "=" && skipArrow && (masked[i + 1] === ">" || masked[i + 1] === "=" || masked[i - 1] === "=" || masked[i - 1] === "!" || masked[i - 1] === "<" || masked[i - 1] === ">")) {
+        else if (ch === ")") {
+            if (paren > 0) paren--;
+        } else if (ch === "[") bracket++;
+        else if (ch === "]") {
+            if (bracket > 0) bracket--;
+        } else if (ch === "{") brace++;
+        else if (ch === "}") {
+            if (brace > 0) brace--;
+        } else if (ch === "<") angle++;
+        else if (ch === ">" && masked[i - 1] !== "=") {
+            if (angle > 0) angle--;
+        } else if (ch === targetChar && paren === 0 && bracket === 0 && brace === 0 && angle === 0) {
+            if (
+                targetChar === "=" &&
+                skipArrow &&
+                (masked[i + 1] === ">" ||
+                    masked[i + 1] === "=" ||
+                    masked[i - 1] === "=" ||
+                    masked[i - 1] === "!" ||
+                    masked[i - 1] === "<" ||
+                    masked[i - 1] === ">")
+            ) {
                 continue;
             }
             return i;
@@ -934,7 +1291,8 @@ export function resolveNewRepoFile(absRoot, realRoot, relOrAbs) {
     const absTarget = isAbsolute(relOrAbs) ? resolve(relOrAbs) : resolve(absRoot, relOrAbs);
     const relTarget = relative(absRoot, absTarget);
     if (isOutsideRelativePath(relTarget)) return { error: `Destination path escapes repository root: ${relOrAbs}` };
-    if (isSensitivePath(relTarget) || isHiddenDotPath(relTarget)) return { error: `Refusing sensitive or hidden destination path: ${relOrAbs}` };
+    if (isSensitivePath(relTarget) || isHiddenDotPath(relTarget))
+        return { error: `Refusing sensitive or hidden destination path: ${relOrAbs}` };
     const targetLst = tryLstatSync(absTarget);
     if (targetLst) {
         if (targetLst.isSymbolicLink()) return { error: `Refusing symlink destination path: ${relOrAbs}` };
@@ -1007,7 +1365,11 @@ export function collectMissingParentDirs(targetAbs) {
 
 export function pruneEmptyDirs(dirs) {
     for (let i = dirs.length - 1; i >= 0; i--) {
-        try { rmdirSync(dirs[i]); } catch { /* non-empty or already gone */ }
+        try {
+            rmdirSync(dirs[i]);
+        } catch {
+            /* non-empty or already gone */
+        }
     }
 }
 
@@ -1016,7 +1378,9 @@ function restoreStagedSnapshots(staged, createdDirs = [], absRoot = null, lspPoo
     for (let i = staged.length - 1; i >= 0; i--) {
         const entry = staged[i];
         try {
-            const expectedAfter = Buffer.isBuffer(entry.afterBytes) ? entry.afterBytes : Buffer.from(entry.after, "utf8");
+            const expectedAfter = Buffer.isBuffer(entry.afterBytes)
+                ? entry.afterBytes
+                : Buffer.from(entry.after, "utf8");
             const lst = tryLstatSync(entry.abs);
             if (!lst) {
                 if (entry.isNewFile) continue;
@@ -1034,10 +1398,17 @@ function restoreStagedSnapshots(staged, createdDirs = [], absRoot = null, lspPoo
                     errors.push(`${entry.file}: failed to unlink newly created file during rollback`);
                 }
             } else {
-                writeFileAtomic(entry.abs, entry.originalBytes, entry.originalMode !== undefined ? { mode: entry.originalMode } : undefined);
+                writeFileAtomic(
+                    entry.abs,
+                    entry.originalBytes,
+                    entry.originalMode !== undefined ? { mode: entry.originalMode } : undefined,
+                );
                 if (lspPool && absRoot && typeof lspPool.notifyFileChanged === "function") {
-                    try { lspPool.notifyFileChanged(absRoot, entry.file, entry.before, { save: true }); }
-                    catch { /* best effort */ }
+                    try {
+                        lspPool.notifyFileChanged(absRoot, entry.file, entry.before, { save: true });
+                    } catch {
+                        /* best effort */
+                    }
                 }
             }
         } catch (err) {
@@ -1053,16 +1424,16 @@ function restoreStagedSnapshots(staged, createdDirs = [], absRoot = null, lspPoo
  * `patch.js`, `rename.js`, `move.js`, and `refactor/**` (RA-070 / Q9).
  * Requires explicit `opts.test === true`.
  */
-export async function runTestsAndMaybeRollback({
-    absRoot,
-    ctxDir,
-    targets,
-    opts = {},
-    rollbackFn,
-    label = "edit",
-}) {
+export async function runTestsAndMaybeRollback({ absRoot, ctxDir, targets, opts = {}, rollbackFn, label = "edit" }) {
     if (opts.test !== true) {
-        return { testResult: null, testsFailed: false, rolledBack: false, rollbackErrors: [], refreshWarning: null, error: null };
+        return {
+            testResult: null,
+            testsFailed: false,
+            rolledBack: false,
+            rollbackErrors: [],
+            refreshWarning: null,
+            error: null,
+        };
     }
     const testResult = await runImpactTests(absRoot, {
         contextDir: ctxDir,
@@ -1074,7 +1445,14 @@ export async function runTestsAndMaybeRollback({
     });
     const testsFailed = Boolean(testResult && !testResult.ok && (opts.strict || !testResult.skipped));
     if (!testsFailed) {
-        return { testResult, testsFailed: false, rolledBack: false, rollbackErrors: [], refreshWarning: null, error: null };
+        return {
+            testResult,
+            testsFailed: false,
+            rolledBack: false,
+            rollbackErrors: [],
+            refreshWarning: null,
+            error: null,
+        };
     }
     if (opts.rollbackOnFail !== true) {
         return {
@@ -1158,7 +1536,10 @@ export async function finalizeRefactorPlan(absRoot, ctxDir, op, rawEdits, warnin
         }
         if (syntaxFailures.length > 0) {
             const detail = syntaxFailures
-                .map((s) => `${s.file}:L${s.firstErrorLine ?? 1}${s.firstErrorSnippet ? ` ("${s.firstErrorSnippet}")` : ""}`)
+                .map(
+                    (s) =>
+                        `${s.file}:L${s.firstErrorLine ?? 1}${s.firstErrorSnippet ? ` ("${s.firstErrorSnippet}")` : ""}`,
+                )
                 .join(", ");
             return {
                 ok: false,
@@ -1273,8 +1654,11 @@ export async function finalizeRefactorPlan(absRoot, ctxDir, op, rawEdits, warnin
             writeFileAtomic(s.abs, s.afterBytes, s.originalMode !== undefined ? { mode: s.originalMode } : undefined);
             written.push(s);
             if (opts.lspPool && typeof opts.lspPool.notifyFileChanged === "function") {
-                try { opts.lspPool.notifyFileChanged(absRoot, s.file, s.after, { save: true }); }
-                catch { /* best effort */ }
+                try {
+                    opts.lspPool.notifyFileChanged(absRoot, s.file, s.after, { save: true });
+                } catch {
+                    /* best effort */
+                }
             }
         } catch (err) {
             const restoreErrors = restoreStagedSnapshots(written, createdDirs, absRoot, opts.lspPool);
@@ -1344,7 +1728,9 @@ export async function finalizeRefactorPlan(absRoot, ctxDir, op, rawEdits, warnin
         plannedEdits,
         warnings,
         summary,
-        ...(testOutcome.testResult ? { testResult: testOutcome.testResult, testSummary: formatImpactTestResult(testOutcome.testResult) } : {}),
+        ...(testOutcome.testResult
+            ? { testResult: testOutcome.testResult, testSummary: formatImpactTestResult(testOutcome.testResult) }
+            : {}),
         ...(refreshWarning ? { refreshWarning } : {}),
         ...extra,
     };

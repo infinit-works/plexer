@@ -1,10 +1,14 @@
-import '../helpers/surface-helpers.js';
+import "../helpers/surface-helpers.js";
 import { describe, it, after } from "node:test";
 import assert from "node:assert/strict";
 import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { callTool } from "../../src/mcp/tools.js";
-import { createTempTracker, runPlexerCli as runCli, writeFilesAndCommit as initGitChild } from "../helpers/git-fixture.js";
+import {
+    createTempTracker,
+    runPlexerCli as runCli,
+    writeFilesAndCommit as initGitChild,
+} from "../helpers/git-fixture.js";
 
 const { makeTempDir, cleanup } = createTempTracker("plexer-ws-cli-");
 
@@ -19,30 +23,34 @@ describe("Multi-repo Workspace CLI Federation (`plexer/workspace.json` + `.code-
             "utf8",
         );
         initGitChild(join(wsRoot, "auth-svc"), {
-            "src/tokens.ts": [
-                "export function verifyBearerJwt(token: string): boolean {",
-                '    return token.startsWith("jwt_");',
-                "}",
-            ].join("\n") + "\n",
-            "src/middleware.ts": [
-                'import { verifyBearerJwt } from "./tokens";',
-                "export function authorizeRequest(hdr: string): boolean {",
-                "    return verifyBearerJwt(hdr);",
-                "}",
-            ].join("\n") + "\n",
+            "src/tokens.ts":
+                [
+                    "export function verifyBearerJwt(token: string): boolean {",
+                    '    return token.startsWith("jwt_");',
+                    "}",
+                ].join("\n") + "\n",
+            "src/middleware.ts":
+                [
+                    'import { verifyBearerJwt } from "./tokens";',
+                    "export function authorizeRequest(hdr: string): boolean {",
+                    "    return verifyBearerJwt(hdr);",
+                    "}",
+                ].join("\n") + "\n",
         });
         initGitChild(join(wsRoot, "billing-svc"), {
-            "src/invoice.ts": [
-                "export function settleMonthlyInvoice(cents: number): number {",
-                "    return Math.max(0, cents);",
-                "}",
-            ].join("\n") + "\n",
-            "src/runner.ts": [
-                'import { settleMonthlyInvoice } from "./invoice";',
-                "export function runBillingJob(): number {",
-                "    return settleMonthlyInvoice(4200);",
-                "}",
-            ].join("\n") + "\n",
+            "src/invoice.ts":
+                [
+                    "export function settleMonthlyInvoice(cents: number): number {",
+                    "    return Math.max(0, cents);",
+                    "}",
+                ].join("\n") + "\n",
+            "src/runner.ts":
+                [
+                    'import { settleMonthlyInvoice } from "./invoice";',
+                    "export function runBillingJob(): number {",
+                    "    return settleMonthlyInvoice(4200);",
+                    "}",
+                ].join("\n") + "\n",
         });
 
         // 1. build federates into plexer/workspace.json + per-child plexer/ graphs
@@ -77,7 +85,11 @@ describe("Multi-repo Workspace CLI Federation (`plexer/workspace.json` + `.code-
         const overMcp = await callTool(wsRoot, "plexer_explore", { query: "verifyBearerJwt" });
         assert.equal(overMcp.isError, false, overMcp.text);
         assert.match(overMcp.text, /^## auth-svc\/[\s\S]*verifyBearerJwt/);
-        assert.equal((await callTool(wsRoot, "plexer_explore", { query: "zzqx wvvk" })).isError, false, "finding nothing is an answer");
+        assert.equal(
+            (await callTool(wsRoot, "plexer_explore", { query: "zzqx wvvk" })).isError,
+            false,
+            "finding nothing is an answer",
+        );
 
         // 4. callers finds workspace callers & exits 1 on unknown symbol
         const callersOk = runCli(wsRoot, ["callers", "verifyBearerJwt"]);

@@ -28,7 +28,9 @@ export function canWriteCard(out, file, hash) {
         if (dir && !dir.isDirectory()) return false;
     }
     const existing = stat(absFile);
-    return !existing || (existing.isFile() && existing.nlink === 1 && hash && contentHash(readFileSync(absFile)) === hash);
+    return (
+        !existing || (existing.isFile() && existing.nlink === 1 && hash && contentHash(readFileSync(absFile)) === hash)
+    );
 }
 
 export function updateCardManifest(out, previous, current) {
@@ -41,8 +43,9 @@ export function updateCardManifest(out, previous, current) {
         unlinkSync(file);
         pruned++;
         for (let d = dirname(file); d !== dirname(d) && relative(absOut, d); d = dirname(d)) {
-            try { rmdirSync(d); }
-            catch (err) {
+            try {
+                rmdirSync(d);
+            } catch (err) {
                 if (!["ENOTEMPTY", "EEXIST", "ENOENT"].includes(err.code)) throw err;
                 break;
             }

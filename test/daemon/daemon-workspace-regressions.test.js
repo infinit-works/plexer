@@ -1,4 +1,4 @@
-import '../helpers/surface-helpers.js';
+import "../helpers/surface-helpers.js";
 import assert from "node:assert/strict";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
@@ -34,10 +34,25 @@ function spawnAsync(cmd, args, opts = {}) {
         let stderr = "";
         child.stdout.setEncoding("utf8");
         child.stderr.setEncoding("utf8");
-        child.stdout.on("data", (d) => { stdout += d; });
-        child.stderr.on("data", (d) => { stderr += d; });
-        const timer = opts.timeout ? setTimeout(() => { try { child.kill("SIGKILL"); } catch { /* ignore */ } }, opts.timeout) : null;
-        child.on("error", (err) => { if (timer) clearTimeout(timer); rejectProc(err); });
+        child.stdout.on("data", (d) => {
+            stdout += d;
+        });
+        child.stderr.on("data", (d) => {
+            stderr += d;
+        });
+        const timer = opts.timeout
+            ? setTimeout(() => {
+                  try {
+                      child.kill("SIGKILL");
+                  } catch {
+                      /* ignore */
+                  }
+              }, opts.timeout)
+            : null;
+        child.on("error", (err) => {
+            if (timer) clearTimeout(timer);
+            rejectProc(err);
+        });
         child.on("close", (status, signal) => {
             if (timer) clearTimeout(timer);
             resolveProc({ status, signal, stdout, stderr });
@@ -73,9 +88,15 @@ async function runCliCaptured(args, { cwd, sessionId = null, sessionCache = null
             inDaemon,
             sessionId,
             sessionCache,
-            writeOut: (c) => { stdout += String(c ?? ""); },
-            writeErr: (c) => { stderr += String(c ?? ""); },
-            exit: (code = 0) => { throw new TestCliExitSignal(Number(code) || 0); },
+            writeOut: (c) => {
+                stdout += String(c ?? "");
+            },
+            writeErr: (c) => {
+                stderr += String(c ?? "");
+            },
+            exit: (code = 0) => {
+                throw new TestCliExitSignal(Number(code) || 0);
+            },
         });
     } catch (err) {
         if (err instanceof TestCliExitSignal) exitCode = err.code;
@@ -94,12 +115,24 @@ async function createWorkspaceFixture(wsRoot, wsMetaDir) {
 
     writeFileSync(join(repoA, "package.json"), JSON.stringify({ name: "repoA", type: "module" }), "utf8");
     writeFileSync(join(repoA, "src", "a.js"), "export function alphaHelper(x) {\n  return x + 1;\n}\n", "utf8");
-    writeFileSync(join(repoA, "src", "useA.js"), "import { alphaHelper } from './a.js';\nexport function runAlpha() {\n  return alphaHelper(41);\n}\n", "utf8");
-    writeFileSync(join(repoA, "test", "a.test.js"), "import { alphaHelper } from '../src/a.js';\nexport const ok = alphaHelper(1) === 2;\n", "utf8");
+    writeFileSync(
+        join(repoA, "src", "useA.js"),
+        "import { alphaHelper } from './a.js';\nexport function runAlpha() {\n  return alphaHelper(41);\n}\n",
+        "utf8",
+    );
+    writeFileSync(
+        join(repoA, "test", "a.test.js"),
+        "import { alphaHelper } from '../src/a.js';\nexport const ok = alphaHelper(1) === 2;\n",
+        "utf8",
+    );
 
     writeFileSync(join(repoB, "package.json"), JSON.stringify({ name: "repoB", type: "module" }), "utf8");
     writeFileSync(join(repoB, "src", "b.js"), "export function betaHelper(y) {\n  return y * 2;\n}\n", "utf8");
-    writeFileSync(join(repoB, "src", "useB.js"), "import { betaHelper } from './b.js';\nexport function runBeta() {\n  return betaHelper(21);\n}\n", "utf8");
+    writeFileSync(
+        join(repoB, "src", "useB.js"),
+        "import { betaHelper } from './b.js';\nexport function runBeta() {\n  return betaHelper(21);\n}\n",
+        "utf8",
+    );
 
     initGitRepo(repoA);
     initGitRepo(repoB);
@@ -116,7 +149,7 @@ async function createWorkspaceFixture(wsRoot, wsMetaDir) {
     return { repoA, repoB };
 }
 
-test("a daemon starts on its socket", { skip: process.platform === 'win32' && 'POSIX only' }, async () => {
+test("a daemon starts on its socket", { skip: process.platform === "win32" && "POSIX only" }, async () => {
     const tmp = makeTempDir("daemon-boot");
     const sockPath = join(tmp, "plexerd.sock");
     let daemon = null;
@@ -130,161 +163,162 @@ test("a daemon starts on its socket", { skip: process.platform === 'win32' && 'P
     }
 });
 
-test(
-    "Finding #5: batchPayloadBypassesDaemon in bin/plexer.js and plexer-shim.c bypasses ;; chains, positional JSON/DAGs, and op: shorthands",
-    { skip: !HAS_SHIM_CC },
-    async () => {
-        const tmp = makeTempDir("batch-bypass");
-        const repoDir = join(tmp, "repo");
-        mkdirSync(join(repoDir, "src"), { recursive: true });
-        writeFileSync(join(repoDir, "src", "a.js"), "export function foo() { return 1; }\n", "utf8");
-        await buildGraph(repoDir);
+test("Finding #5: batchPayloadBypassesDaemon in bin/plexer.js and plexer-shim.c bypasses ;; chains, positional JSON/DAGs, and op: shorthands", {
+    skip: !HAS_SHIM_CC,
+}, async () => {
+    const tmp = makeTempDir("batch-bypass");
+    const repoDir = join(tmp, "repo");
+    mkdirSync(join(repoDir, "src"), { recursive: true });
+    writeFileSync(join(repoDir, "src", "a.js"), "export function foo() { return 1; }\n", "utf8");
+    await buildGraph(repoDir);
 
+    const built = buildNativeShim({ pkgRoot: REPO_ROOT, xdgCacheHome: tmp });
+    assert.equal(built.ok, true, `buildNativeShim failed: ${built.reason || "unknown"}`);
+    const shimBin = built.path;
+
+    const sockPath = join(tmp, "mock-daemon.sock");
+    const rpcRequests = [];
+    const srv = createServer((conn) => {
+        let buf = "";
+        conn.setEncoding("utf8");
+        conn.on("data", (chunk) => {
+            buf += chunk;
+            const nl = buf.indexOf("\n");
+            if (nl === -1) return;
+            const line = buf.slice(0, nl);
+            buf = buf.slice(nl + 1);
+            try {
+                const req = JSON.parse(line);
+                rpcRequests.push(req);
+                conn.end(
+                    `${JSON.stringify({ ok: true, id: req.id ?? 1, stdout: "FROM_MOCK_DAEMON\n", stderr: "", exitCode: 0 })}\n`,
+                );
+            } catch {
+                conn.end(`${JSON.stringify({ ok: false, error: "bad json" })}\n`);
+            }
+        });
+    });
+    await new Promise((r) => srv.listen(sockPath, r));
+
+    const env = {
+        ...process.env,
+        PLEXER_NO_DAEMON: "0",
+        PLEXER_DAEMON_SOCK: sockPath,
+        PLEXER_CLI_RPC_TIMEOUT_MS: "2000",
+    };
+
+    const runBoth = async (label, args, stdinInput = undefined) => {
+        const runners = [
+            { name: "js", cmd: process.execPath, argv: [BIN_NODE_CLI, ...args] },
+            { name: "shim", cmd: shimBin, argv: args },
+        ];
+        const out = {};
+        for (const runner of runners) {
+            const before = rpcRequests.length;
+            const res = await spawnAsync(runner.cmd, runner.argv, {
+                cwd: repoDir,
+                env,
+                input: stdinInput,
+                timeout: 15_000,
+            });
+            const hitDaemon = rpcRequests.length > before;
+            out[runner.name] = { res, hitDaemon };
+        }
+        return out;
+    };
+
+    try {
+        // 1) Read-only batch MUST hit mock daemon in both JS and C shim
+        for (const [label, args] of [
+            ["read-only ;; chain", ["batch", "map ;; status"]],
+            ["quoted ;; test inside grep", ["batch", "grep ';; test' ;; map"]],
+            ["test/ file path colon span", ["batch", "test/foo.js:L1-L10"]],
+        ]) {
+            const { js, shim } = await runBoth(label, args);
+            assert.equal(js.hitDaemon, true, `JS should route ${label} to daemon (stderr=${js.res.stderr})`);
+            assert.equal(shim.hitDaemon, true, `shim should route ${label} to daemon (stderr=${shim.res.stderr})`);
+            assert.match(js.res.stdout, /FROM_MOCK_DAEMON/);
+            assert.match(shim.res.stdout, /FROM_MOCK_DAEMON/);
+        }
+
+        // 2) Mutating/long-running batch forms MUST bypass daemon in both JS and C shim
+        const bypassCases = [
+            [";; chain with test", ["batch", "map ;; test --dry-run"]],
+            [
+                "positional JSON DAG array",
+                ["batch", '[{"id":"a","cmd":"explore foo"},{"id":"b","cmd":"test --dry-run","after":"a"}]'],
+            ],
+            ["positional JSON object with ;; health", ["batch", '{"steps":[{"id":"a","cmd":"map ;; health"}]}']],
+            ["patch: shorthand", ["batch", "patch:src/a.js:foo --dry-run"]],
+            ["edit: shorthand", ["batch", "edit:src/a.js:foo --dry-run"]],
+            ["rename: shorthand", ["batch", "rename:foo bar --dry-run"]],
+            ["move: shorthand", ["batch", "move:src/a.js src/b.js --dry-run"]],
+            ["refactor: shorthand", ["batch", "refactor:split-file src/a.js --dry-run"]],
+            ["test: shorthand", ["batch", "test:src/a.js --dry-run"]],
+            ["health: shorthand", ["batch", "health:check"]],
+            ["stdin ;; chain with test", ["batch", "--stdin"], "map ;; test --dry-run\n"],
+            ["stdin op: shorthand", ["batch", "--stdin"], "patch:src/a.js:foo --dry-run\n"],
+        ];
+        for (const [label, args, stdinInput] of bypassCases) {
+            const { js, shim } = await runBoth(label, args, stdinInput);
+            assert.equal(js.hitDaemon, false, `JS must bypass daemon for ${label}`);
+            assert.equal(shim.hitDaemon, false, `shim must bypass daemon for ${label}`);
+        }
+    } finally {
+        await new Promise((r) => srv.close(r));
+        closeSqliteStores();
+        rmSync(tmp, { recursive: true, force: true });
+    }
+});
+
+test("Finding #6: plexer-shim can_fast_bypass_tool does NOT fast-bypass non-exec plexer commands on agy-post-tool", {
+    skip: !HAS_SHIM_CC,
+}, () => {
+    const tmp = makeTempDir("post-bypass");
+    try {
         const built = buildNativeShim({ pkgRoot: REPO_ROOT, xdgCacheHome: tmp });
         assert.equal(built.ok, true, `buildNativeShim failed: ${built.reason || "unknown"}`);
         const shimBin = built.path;
 
-        const sockPath = join(tmp, "mock-daemon.sock");
-        const rpcRequests = [];
-        const srv = createServer((conn) => {
-            let buf = "";
-            conn.setEncoding("utf8");
-            conn.on("data", (chunk) => {
-                buf += chunk;
-                const nl = buf.indexOf("\n");
-                if (nl === -1) return;
-                const line = buf.slice(0, nl);
-                buf = buf.slice(nl + 1);
-                try {
-                    const req = JSON.parse(line);
-                    rpcRequests.push(req);
-                    conn.end(`${JSON.stringify({ ok: true, id: req.id ?? 1, stdout: "FROM_MOCK_DAEMON\n", stderr: "", exitCode: 0 })}\n`);
-                } catch {
-                    conn.end(`${JSON.stringify({ ok: false, error: "bad json" })}\n`);
-                }
-            });
-        });
-        await new Promise((r) => srv.listen(sockPath, r));
+        const fallbackClient = join(tmp, "fallback-client.cjs");
+        writeFileSync(fallbackClient, 'process.stdout.write(JSON.stringify({ fallback: true }) + "\\n");\n', "utf8");
 
         const env = {
             ...process.env,
             PLEXER_NO_DAEMON: "0",
-            PLEXER_DAEMON_SOCK: sockPath,
-            PLEXER_CLI_RPC_TIMEOUT_MS: "2000",
+            PLEXER_DAEMON_SOCK: join(tmp, "missing.sock"),
         };
 
-        const runBoth = async (label, args, stdinInput = undefined) => {
-            const runners = [
-                { name: "js", cmd: process.execPath, argv: [BIN_NODE_CLI, ...args] },
-                { name: "shim", cmd: shimBin, argv: args },
-            ];
-            const out = {};
-            for (const runner of runners) {
-                const before = rpcRequests.length;
-                const res = await spawnAsync(runner.cmd, runner.argv, {
-                    cwd: repoDir,
-                    env,
-                    input: stdinInput,
-                    timeout: 15_000,
-                });
-                const hitDaemon = rpcRequests.length > before;
-                out[runner.name] = { res, hitDaemon };
-            }
-            return out;
-        };
-
-        try {
-            // 1) Read-only batch MUST hit mock daemon in both JS and C shim
-            for (const [label, args] of [
-                ["read-only ;; chain", ["batch", "map ;; status"]],
-                ["quoted ;; test inside grep", ["batch", "grep ';; test' ;; map"]],
-                ["test/ file path colon span", ["batch", "test/foo.js:L1-L10"]],
-            ]) {
-                const { js, shim } = await runBoth(label, args);
-                assert.equal(js.hitDaemon, true, `JS should route ${label} to daemon (stderr=${js.res.stderr})`);
-                assert.equal(shim.hitDaemon, true, `shim should route ${label} to daemon (stderr=${shim.res.stderr})`);
-                assert.match(js.res.stdout, /FROM_MOCK_DAEMON/);
-                assert.match(shim.res.stdout, /FROM_MOCK_DAEMON/);
-            }
-
-            // 2) Mutating/long-running batch forms MUST bypass daemon in both JS and C shim
-            const bypassCases = [
-                [";; chain with test", ["batch", "map ;; test --dry-run"]],
-                ["positional JSON DAG array", ["batch", '[{"id":"a","cmd":"explore foo"},{"id":"b","cmd":"test --dry-run","after":"a"}]']],
-                ["positional JSON object with ;; health", ["batch", '{"steps":[{"id":"a","cmd":"map ;; health"}]}']],
-                ["patch: shorthand", ["batch", "patch:src/a.js:foo --dry-run"]],
-                ["edit: shorthand", ["batch", "edit:src/a.js:foo --dry-run"]],
-                ["rename: shorthand", ["batch", "rename:foo bar --dry-run"]],
-                ["move: shorthand", ["batch", "move:src/a.js src/b.js --dry-run"]],
-                ["refactor: shorthand", ["batch", "refactor:split-file src/a.js --dry-run"]],
-                ["test: shorthand", ["batch", "test:src/a.js --dry-run"]],
-                ["health: shorthand", ["batch", "health:check"]],
-                ["stdin ;; chain with test", ["batch", "--stdin"], "map ;; test --dry-run\n"],
-                ["stdin op: shorthand", ["batch", "--stdin"], "patch:src/a.js:foo --dry-run\n"],
-            ];
-            for (const [label, args, stdinInput] of bypassCases) {
-                const { js, shim } = await runBoth(label, args, stdinInput);
-                assert.equal(js.hitDaemon, false, `JS must bypass daemon for ${label}`);
-                assert.equal(shim.hitDaemon, false, `shim must bypass daemon for ${label}`);
-            }
-        } finally {
-            await new Promise((r) => srv.close(r));
-            closeSqliteStores();
-            rmSync(tmp, { recursive: true, force: true });
-        }
-    },
-);
-
-test(
-    "Finding #6: plexer-shim can_fast_bypass_tool does NOT fast-bypass non-exec plexer commands on agy-post-tool",
-    { skip: !HAS_SHIM_CC },
-    () => {
-        const tmp = makeTempDir("post-bypass");
-        try {
-            const built = buildNativeShim({ pkgRoot: REPO_ROOT, xdgCacheHome: tmp });
-            assert.equal(built.ok, true, `buildNativeShim failed: ${built.reason || "unknown"}`);
-            const shimBin = built.path;
-
-            const fallbackClient = join(tmp, "fallback-client.cjs");
-            writeFileSync(fallbackClient, 'process.stdout.write(JSON.stringify({ fallback: true }) + "\\n");\n', "utf8");
-
-            const env = {
-                ...process.env,
-                PLEXER_NO_DAEMON: "0",
-                PLEXER_DAEMON_SOCK: join(tmp, "missing.sock"),
-            };
-
-            const nonBypassCmds = [
-                "plexer read src/a.js:L1-L10",
-                "plexer grep foo",
-                'plexer batch "map ;; status"',
-                "plexer status",
-            ];
-            for (const cmd of nonBypassCmds) {
-                const res = spawnSync(shimBin, ["--hook", "agy-post-tool", fallbackClient], {
-                    input: JSON.stringify({ toolCall: { name: "run_command", args: { CommandLine: cmd } } }),
-                    encoding: "utf8",
-                    timeout: 5000,
-                    env,
-                });
-                assert.equal(res.status, 0, `unexpected status for ${cmd}: ${res.status} ${res.stderr}`);
-                assert.equal(res.stdout.trim(), '{"fallback":true}', `agy-post-tool must NOT fast-bypass "${cmd}"`);
-            }
-
-            // Unrelated safe shell command should still fast-bypass to {}
-            const safeRes = spawnSync(shimBin, ["--hook", "agy-post-tool", fallbackClient], {
-                input: JSON.stringify({ toolCall: { name: "run_command", args: { CommandLine: "echo hello" } } }),
+        const nonBypassCmds = [
+            "plexer read src/a.js:L1-L10",
+            "plexer grep foo",
+            'plexer batch "map ;; status"',
+            "plexer status",
+        ];
+        for (const cmd of nonBypassCmds) {
+            const res = spawnSync(shimBin, ["--hook", "agy-post-tool", fallbackClient], {
+                input: JSON.stringify({ toolCall: { name: "run_command", args: { CommandLine: cmd } } }),
                 encoding: "utf8",
                 timeout: 5000,
                 env,
             });
-            assert.equal(safeRes.status, 0);
-            assert.equal(safeRes.stdout.trim(), "{}", "safe non-plexer shell command should still fast-bypass");
-        } finally {
-            rmSync(tmp, { recursive: true, force: true });
+            assert.equal(res.status, 0, `unexpected status for ${cmd}: ${res.status} ${res.stderr}`);
+            assert.equal(res.stdout.trim(), '{"fallback":true}', `agy-post-tool must NOT fast-bypass "${cmd}"`);
         }
-    },
-);
+
+        // Unrelated safe shell command should still fast-bypass to {}
+        const safeRes = spawnSync(shimBin, ["--hook", "agy-post-tool", fallbackClient], {
+            input: JSON.stringify({ toolCall: { name: "run_command", args: { CommandLine: "echo hello" } } }),
+            encoding: "utf8",
+            timeout: 5000,
+            env,
+        });
+        assert.equal(safeRes.status, 0);
+        assert.equal(safeRes.stdout.trim(), "{}", "safe non-plexer shell command should still fast-bypass");
+    } finally {
+        rmSync(tmp, { recursive: true, force: true });
+    }
+});
 
 test("Finding #8: executeReadOrViewAction invalidates stale seenSpans after external file edits before emitting // [seen] stubs", async () => {
     const tmp = makeTempDir("read-seen-mtime");
@@ -321,7 +355,11 @@ test("Finding #8: executeReadOrViewAction invalidates stale seenSpans after exte
         });
         assert.equal(second.exitCode, 0, second.stderr);
         assert.match(second.stdout, /NEW_UPDATED_VERSION/, `expected updated code, got:\n${second.stdout}`);
-        assert.doesNotMatch(second.stdout, /\[seen: src\/foo\.js/, "must NOT return stale // [seen] stub after external edit");
+        assert.doesNotMatch(
+            second.stdout,
+            /\[seen: src\/foo\.js/,
+            "must NOT return stale // [seen] stub after external edit",
+        );
     } finally {
         closeSqliteStores();
         rmSync(tmp, { recursive: true, force: true });
@@ -371,7 +409,11 @@ test("Findings #13 + #28 + Q10: custom --dir workspace fan-out uses child defaul
             { cwd: wsRoot },
         );
         assert.equal(exploreRes.exitCode, 0, exploreRes.stderr);
-        assert.match(exploreRes.stdout, /^## repoA\/[\s\S]*src\/a\.js/, "explore must load the child graph from its default plexer/ dir");
+        assert.match(
+            exploreRes.stdout,
+            /^## repoA\/[\s\S]*src\/a\.js/,
+            "explore must load the child graph from its default plexer/ dir",
+        );
 
         const testRes = await runCliCaptured(
             ["--dir", wsMetaDir, "test", "repoA/src/a.js", "--dry-run", "--json", "--no-refresh"],
@@ -386,10 +428,7 @@ test("Findings #13 + #28 + Q10: custom --dir workspace fan-out uses child defaul
         // Make a working-tree edit in repoA so workspace diff and workspace diff-blast exercise child graph lookup
         writeFileSync(join(repoA, "src", "a.js"), "export function alphaHelper(x) {\n  return x + 2;\n}\n", "utf8");
 
-        const diffRes = await runCliCaptured(
-            ["--dir", wsMetaDir, "diff", "--json", "--no-refresh"],
-            { cwd: wsRoot },
-        );
+        const diffRes = await runCliCaptured(["--dir", wsMetaDir, "diff", "--json", "--no-refresh"], { cwd: wsRoot });
         assert.equal(diffRes.exitCode, 0, diffRes.stderr);
         const diffJson = JSON.parse(diffRes.stdout);
         assert.equal(diffJson.workspace, true);
@@ -426,20 +465,30 @@ test("Finding #29: workspace explore under captured daemon/batch does not swallo
         });
         assert.equal(daemonAsk.exitCode, 1);
         assert.match(daemonAsk.stderr, /✗/);
-        assert.doesNotMatch(daemonAsk.stderr, /✗\s*(?:CLI|cli) exit 1/i, `unexpected duplicate exit error: ${daemonAsk.stderr}`);
+        assert.doesNotMatch(
+            daemonAsk.stderr,
+            /✗\s*(?:CLI|cli) exit 1/i,
+            `unexpected duplicate exit error: ${daemonAsk.stderr}`,
+        );
 
         // 2) Inside plexer batch (io.exit throws BatchExitSignal)
         const batchAsk = await runCliCaptured(["batch", "explore alphaHelper --in nonexistent/ --no-refresh"], {
             cwd: wsRoot,
         });
-        assert.doesNotMatch(batchAsk.stdout + batchAsk.stderr, /✗\s*batch subcommand exit 1/i, `unexpected duplicate batch exit error:\n${batchAsk.stdout}\n${batchAsk.stderr}`);
+        assert.doesNotMatch(
+            batchAsk.stdout + batchAsk.stderr,
+            /✗\s*batch subcommand exit 1/i,
+            `unexpected duplicate batch exit error:\n${batchAsk.stdout}\n${batchAsk.stderr}`,
+        );
     } finally {
         closeSqliteStores();
         rmSync(tmp, { recursive: true, force: true });
     }
 });
 
-test("daemon RPC timeout hardening: adaptive refresh backoff, non-blocking lockWaitMs=0, out-of-process refresh, and JS/C timeout parity", { skip: process.platform === "win32" && "POSIX only" }, async () => {
+test("daemon RPC timeout hardening: adaptive refresh backoff, non-blocking lockWaitMs=0, out-of-process refresh, and JS/C timeout parity", {
+    skip: process.platform === "win32" && "POSIX only",
+}, async () => {
     // 1) Adaptive backoff damps rapid edit churn while keeping single edits at 40ms
     const now = 100_000;
     assert.equal(computeRefreshDebounceMs(null, now), 40);
@@ -486,14 +535,30 @@ test("daemon RPC timeout hardening: adaptive refresh backoff, non-blocking lockW
 
         // 4) Out-of-process refresh worker refreshes dirty repo while daemon stays responsive to ping/CLI RPC
         daemon = await startDaemon({ socketPath: sockPath, idleTimeoutMs: 15_000 });
-        const warmRes = await sendDaemonRpc(sockPath, { id: 1, type: "cli", argv: ["read", "--skeleton", "src/a.js"], cwd: repo }, { connectTimeoutMs: 500, rpcTimeoutMs: 10_000 });
+        const warmRes = await sendDaemonRpc(
+            sockPath,
+            { id: 1, type: "cli", argv: ["read", "--skeleton", "src/a.js"], cwd: repo },
+            { connectTimeoutMs: 500, rpcTimeoutMs: 10_000 },
+        );
         assert.equal(warmRes.ok, true, warmRes.stderr);
 
-        writeFileSync(join(repo, "src", "a.js"), "export function alpha() { return 3; }\nexport function beta() { return 4; }\n", "utf8");
-        const pingRes = await sendDaemonRpc(sockPath, { id: 2, type: "ping" }, { connectTimeoutMs: 500, rpcTimeoutMs: 2000 });
+        writeFileSync(
+            join(repo, "src", "a.js"),
+            "export function alpha() { return 3; }\nexport function beta() { return 4; }\n",
+            "utf8",
+        );
+        const pingRes = await sendDaemonRpc(
+            sockPath,
+            { id: 2, type: "ping" },
+            { connectTimeoutMs: 500, rpcTimeoutMs: 2000 },
+        );
         assert.equal(pingRes.ok, true);
 
-        const afterRes = await sendDaemonRpc(sockPath, { id: 3, type: "cli", argv: ["read", "--skeleton", "src/a.js"], cwd: repo }, { connectTimeoutMs: 500, rpcTimeoutMs: 10_000 });
+        const afterRes = await sendDaemonRpc(
+            sockPath,
+            { id: 3, type: "cli", argv: ["read", "--skeleton", "src/a.js"], cwd: repo },
+            { connectTimeoutMs: 500, rpcTimeoutMs: 10_000 },
+        );
         assert.equal(afterRes.ok, true, afterRes.stderr);
         assert.match(afterRes.stdout, /beta/);
     } finally {

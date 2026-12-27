@@ -32,8 +32,12 @@ export { collectIdentifiersInCode };
 // ============================================================================
 
 const ENCLOSING_FN_TYPES = new Set([
-    "function_declaration", "generator_function_declaration", "function_expression",
-    "arrow_function", "method_definition", "function_definition",
+    "function_declaration",
+    "generator_function_declaration",
+    "function_expression",
+    "arrow_function",
+    "method_definition",
+    "function_definition",
 ]);
 
 const TAB_WIDTH = 4;
@@ -68,8 +72,9 @@ function detectIndentUnit(lines) {
 }
 
 function isAstFnNode(node, lang) {
-    return ENCLOSING_FN_TYPES.has(node.type)
-        || (lang === "luau" && /function/.test(node.type) && !/call/.test(node.type));
+    return (
+        ENCLOSING_FN_TYPES.has(node.type) || (lang === "luau" && /function/.test(node.type) && !/call/.test(node.type))
+    );
 }
 
 function isAstNodeAsync(node, lang) {
@@ -78,7 +83,13 @@ function isAstNodeAsync(node, lang) {
         const ch = node.child(i);
         if (!ch) continue;
         if (ch.type === "async") return true;
-        if (ch.type === "statement_block" || ch.type === "block" || ch.type === "parameters" || ch.type === "formal_parameters") break;
+        if (
+            ch.type === "statement_block" ||
+            ch.type === "block" ||
+            ch.type === "parameters" ||
+            ch.type === "formal_parameters"
+        )
+            break;
     }
     if (lang === "py") return /^\s*async\s+def\b/.test(node.text || "");
     if (lang === "js") {
@@ -112,8 +123,15 @@ function astHasEarlyReturn(root, selStartIdx, selEndIdx, lang) {
         const { node, nestedFn, depthInSel } = stack.pop();
         if (!node || node.endIndex <= selStartIdx || node.startIndex >= selEndIdx) continue;
         const fullyInside = node.startIndex >= selStartIdx && node.endIndex <= selEndIdx;
-        if (fullyInside && !nestedFn && depthInSel === 0
-            && (node.type.endsWith("_statement") || node.type.endsWith("_declaration") || node.type === "return_statement" || node.type === "expression_statement")) {
+        if (
+            fullyInside &&
+            !nestedFn &&
+            depthInSel === 0 &&
+            (node.type.endsWith("_statement") ||
+                node.type.endsWith("_declaration") ||
+                node.type === "return_statement" ||
+                node.type === "expression_statement")
+        ) {
             topStmtsInSel.push(node);
             if (node.type === "return_statement") {
                 returnsInSel.push({ node, isTopLevel: true });
@@ -152,14 +170,23 @@ function collectAstBindingNames(root, lang) {
         const cur = stack.pop();
         if (!cur) continue;
         const t = cur.type;
-        if (t === "function_declaration" || t === "generator_function_declaration" || t === "class_declaration"
-            || t === "function_definition" || t === "class_definition" || t === "local_function") {
+        if (
+            t === "function_declaration" ||
+            t === "generator_function_declaration" ||
+            t === "class_declaration" ||
+            t === "function_definition" ||
+            t === "class_definition" ||
+            t === "local_function"
+        ) {
             const nm = cur.childForFieldName?.("name");
             if (nm?.text) names.add(nm.text);
         } else if (t === "variable_declarator") {
             collectPatternBoundNames(cur.childForFieldName?.("name"), names, lang);
         } else if (t === "import_specifier" || t === "namespace_import" || t === "aliased_import") {
-            const nm = cur.childForFieldName?.("alias") ?? cur.childForFieldName?.("name") ?? cur.namedChild(cur.namedChildCount - 1);
+            const nm =
+                cur.childForFieldName?.("alias") ??
+                cur.childForFieldName?.("name") ??
+                cur.namedChild(cur.namedChildCount - 1);
             if (nm?.text) names.add(nm.text.split(".")[0]);
         } else if (t === "import_clause") {
             for (let i = 0; i < (cur.namedChildCount || 0); i++) {
@@ -186,7 +213,12 @@ function collectPatternBoundNames(node, outSet, lang) {
             if (cur.text && !kw.has(cur.text) && VALID_IDENT_RE.test(cur.text)) outSet.add(cur.text);
             continue;
         }
-        if (t === "assignment_pattern" || t === "object_assignment_pattern" || t === "default_parameter" || t === "typed_default_parameter") {
+        if (
+            t === "assignment_pattern" ||
+            t === "object_assignment_pattern" ||
+            t === "default_parameter" ||
+            t === "typed_default_parameter"
+        ) {
             stack.push(cur.childForFieldName?.("left") ?? cur.childForFieldName?.("name") ?? cur.namedChild(0));
             continue;
         }
@@ -194,10 +226,20 @@ function collectPatternBoundNames(node, outSet, lang) {
             stack.push(cur.childForFieldName?.("value"));
             continue;
         }
-        if (t === "attribute" || t === "subscript" || t === "subscript_expression" || t === "member_expression") continue;
-        if (t === "object_pattern" || t === "array_pattern" || t === "rest_pattern" || t === "tuple_pattern"
-            || t === "list_pattern" || t === "pattern_list" || t === "expression_list" || t === "parenthesized_expression"
-            || t === "list_splat_pattern" || t === "variable_list") {
+        if (t === "attribute" || t === "subscript" || t === "subscript_expression" || t === "member_expression")
+            continue;
+        if (
+            t === "object_pattern" ||
+            t === "array_pattern" ||
+            t === "rest_pattern" ||
+            t === "tuple_pattern" ||
+            t === "list_pattern" ||
+            t === "pattern_list" ||
+            t === "expression_list" ||
+            t === "parenthesized_expression" ||
+            t === "list_splat_pattern" ||
+            t === "variable_list"
+        ) {
             for (let i = (cur.namedChildCount || 0) - 1; i >= 0; i--) stack.push(cur.namedChild(i));
         }
     }
@@ -220,16 +262,20 @@ function collectAstIdentsInRange(root, startIdx, endIdx, lang) {
             }
             continue;
         }
-        if (cur.startIndex >= startIdx && cur.endIndex <= endIdx
-            && (cur.type === "identifier" || cur.type === "shorthand_property_identifier")) {
+        if (
+            cur.startIndex >= startIdx &&
+            cur.endIndex <= endIdx &&
+            (cur.type === "identifier" || cur.type === "shorthand_property_identifier")
+        ) {
             const p = cur.parent;
-            const isPropAccess = p && (
-                ((p.type === "member_expression" || p.type === "optional_chain_expression") && p.childForFieldName?.("property")?.id === cur.id)
-                || (p.type === "attribute" && p.childForFieldName?.("attribute")?.id === cur.id)
-                || (p.type === "dot_index_expression" && p.childForFieldName?.("field")?.id === cur.id)
-                || (p.type === "pair" && p.childForFieldName?.("key")?.id === cur.id)
-                || (p.type === "keyword_argument" && p.childForFieldName?.("name")?.id === cur.id)
-            );
+            const isPropAccess =
+                p &&
+                (((p.type === "member_expression" || p.type === "optional_chain_expression") &&
+                    p.childForFieldName?.("property")?.id === cur.id) ||
+                    (p.type === "attribute" && p.childForFieldName?.("attribute")?.id === cur.id) ||
+                    (p.type === "dot_index_expression" && p.childForFieldName?.("field")?.id === cur.id) ||
+                    (p.type === "pair" && p.childForFieldName?.("key")?.id === cur.id) ||
+                    (p.type === "keyword_argument" && p.childForFieldName?.("name")?.id === cur.id));
             const name = cur.text;
             if (!isPropAccess && name && !kw.has(name) && !seen.has(name)) {
                 seen.add(name);
@@ -242,8 +288,21 @@ function collectAstIdentsInRange(root, startIdx, endIdx, lang) {
     return ordered;
 }
 
-const AST_NESTED_BLOCK_TYPES = new Set(["statement_block", "block", "if_statement", "for_statement", "for_in_statement", "for_of_statement"]);
-const AST_FOR_DECL_TYPES = new Set(["for_statement", "for_in_statement", "for_of_statement", "for_generic_clause", "for_numeric_clause"]);
+const AST_NESTED_BLOCK_TYPES = new Set([
+    "statement_block",
+    "block",
+    "if_statement",
+    "for_statement",
+    "for_in_statement",
+    "for_of_statement",
+]);
+const AST_FOR_DECL_TYPES = new Set([
+    "for_statement",
+    "for_in_statement",
+    "for_of_statement",
+    "for_generic_clause",
+    "for_numeric_clause",
+]);
 
 function collectPatternSet(node, lang) {
     const s = new Set();
@@ -266,7 +325,10 @@ function recordAstNodeDeclsAndMuts(cur, lang, allowDecl, addDecl, addMut) {
     }
     if ((t === "assignment" || t === "named_expression") && lang === "py") {
         const lhs = cur.childForFieldName?.("left") ?? cur.childForFieldName?.("name");
-        for (const nm of collectPatternSet(lhs, lang)) { addDecl(nm, true); addMut(nm); }
+        for (const nm of collectPatternSet(lhs, lang)) {
+            addDecl(nm, true);
+            addMut(nm);
+        }
         return;
     }
     if (t === "augmented_assignment" && lang === "py") {
@@ -366,7 +428,13 @@ function collectDeclaredAndMutatedVars(code, lang) {
                     }
                 } else if (lhs.startsWith("[") && lhs.endsWith("]")) {
                     for (const p of lhs.slice(1, -1).split(",")) {
-                        addDecl(p.split("=")[0].replace(/^\.{3}/, "").trim(), mut);
+                        addDecl(
+                            p
+                                .split("=")[0]
+                                .replace(/^\.{3}/, "")
+                                .trim(),
+                            mut,
+                        );
                     }
                 } else {
                     const idM = /^([A-Za-z_$][A-Za-z0-9_$]*)/.exec(lhs);
@@ -385,13 +453,17 @@ function collectDeclaredAndMutatedVars(code, lang) {
         const incRe = /(?:\+\+|--)\s*([A-Za-z_$][\w$]*)|(?<![A-Za-z0-9_$.])([A-Za-z_$][\w$]*)\s*(?:\+\+|--)/g;
         for (const m of masked.matchAll(incRe)) addMut(m[1] || m[2]);
     } else if (lang === "py") {
-        const pyAssignRe = /(?:^|\n)[ \t]*([A-Za-z_][\w]*(?:\s*,\s*[A-Za-z_][\w]*)*)(?:\s*:\s*[^=\n]+)?\s*(?:\+=|-=|\*=|\/=|=(?!=))/g;
+        const pyAssignRe =
+            /(?:^|\n)[ \t]*([A-Za-z_][\w]*(?:\s*,\s*[A-Za-z_][\w]*)*)(?:\s*:\s*[^=\n]+)?\s*(?:\+=|-=|\*=|\/=|=(?!=))/g;
         for (const m of masked.matchAll(pyAssignRe)) {
             const isAug = /[+\-*/]=/.test(m[0]);
             for (const nm of m[1].split(",")) {
                 const t = nm.trim();
                 if (isAug) addMut(t);
-                else { addDecl(t, true); addMut(t); }
+                else {
+                    addDecl(t, true);
+                    addMut(t);
+                }
             }
         }
         for (const m of masked.matchAll(/\bfor\s+([A-Za-z_][\w]*(?:\s*,\s*[A-Za-z_][\w]*)*)\s+in\b/g)) {
@@ -428,7 +500,7 @@ function findEnclosingFunctionInAst(root, content, startLine, endLine, lang) {
         for (let i = (node.namedChildCount || 0) - 1; i >= 0; i--) stack.push(node.namedChild(i));
         const endOk = lang === "py" ? e >= endLine : e > endLine;
         if (!isAstFnNode(node, lang) || s >= startLine || !endOk) continue;
-        if (best && (e - s) >= (best.endLine - best.startLine)) continue;
+        if (best && e - s >= best.endLine - best.startLine) continue;
 
         // Walk up to determine enclosing class / enclosing outer function (for closures & Python methods!)
         let parentFn = null;
@@ -448,12 +520,11 @@ function findEnclosingFunctionInAst(root, content, startLine, endLine, lang) {
             p = p.parent;
         }
         // For nested closures inside another function, insert inside the outer function before the nested decl statement.
-        const insertAnchor = parentFn ? topNode : (classNode ? node : topNode);
+        const insertAnchor = parentFn ? topNode : classNode ? node : topNode;
         const paramNode = node.childForFieldName?.("parameters") ?? node.childForFieldName?.("parameter");
         const paramText = paramNode ? content.slice(paramNode.startIndex, paramNode.endIndex) : "";
-        const pySelfOrCls = lang === "py" && classNode
-            ? (/^\(\s*(self|cls)\b/.exec(paramText.trim())?.[1] ?? null)
-            : null;
+        const pySelfOrCls =
+            lang === "py" && classNode ? (/^\(\s*(self|cls)\b/.exec(paramText.trim())?.[1] ?? null) : null;
         best = {
             nodeStartIndex: node.startIndex,
             nodeEndIndex: node.endIndex,
@@ -487,7 +558,7 @@ function findEnclosingFunctionInfo(root, content, startLine, endLine, lang, grap
             const sp = parseNodeSpan(n);
             const spEndOk = sp && (lang === "py" ? sp.end >= endLine : sp.end > endLine);
             if (!sp || sp.start >= startLine || !spEndOk) continue;
-            if (!best || (sp.end - sp.start) < (best.endLine - best.startLine)) {
+            if (!best || sp.end - sp.start < best.endLine - best.startLine) {
                 const headerLine = content.slice(offsets[sp.start - 1], offsets[sp.start]);
                 best = {
                     nodeStartIndex: offsets[sp.start - 1],
@@ -499,7 +570,7 @@ function findEnclosingFunctionInfo(root, content, startLine, endLine, lang, grap
                     isMethod: n.kind === "method",
                     isInsideOuterFn: false,
                     inClass: n.kind === "method",
-                    pySelfOrCls: lang === "py" && /\(\s*(self|cls)\b/.exec(headerLine)?.[1] || null,
+                    pySelfOrCls: (lang === "py" && /\(\s*(self|cls)\b/.exec(headerLine)?.[1]) || null,
                     isAsync: /^\s*(?:export\s+)?async\b/.test(headerLine),
                     paramText: headerLine,
                 };
@@ -535,7 +606,12 @@ function extractParamNamesFromHeader(headerText, lang) {
 function collectAstBeforeScopeVars(root, fnStartIdx, selStartIdx, lang) {
     const vars = [];
     const seen = new Set();
-    const add = (nm) => { if (nm && !seen.has(nm)) { seen.add(nm); vars.push(nm); } };
+    const add = (nm) => {
+        if (nm && !seen.has(nm)) {
+            seen.add(nm);
+            vars.push(nm);
+        }
+    };
     const stack = [root];
     while (stack.length > 0) {
         const cur = stack.pop();
@@ -543,8 +619,16 @@ function collectAstBeforeScopeVars(root, fnStartIdx, selStartIdx, lang) {
         const t = cur.type;
         // Include loop/block declarations ONLY if the block actually ENCLOSES `selStartIdx`!
         const enclosesSel = cur.startIndex <= selStartIdx && cur.endIndex > selStartIdx;
-        if (t === "statement_block" || t === "block" || t === "if_statement" || t === "for_statement"
-            || t === "for_in_statement" || t === "for_of_statement" || t === "while_statement" || t === "catch_clause") {
+        if (
+            t === "statement_block" ||
+            t === "block" ||
+            t === "if_statement" ||
+            t === "for_statement" ||
+            t === "for_in_statement" ||
+            t === "for_of_statement" ||
+            t === "while_statement" ||
+            t === "catch_clause"
+        ) {
             if (!enclosesSel) continue; // sibling block already closed before selection!
             if (t === "for_statement" || t === "for_in_statement" || t === "for_of_statement") {
                 const lhs = cur.childForFieldName?.("left") ?? cur.childForFieldName?.("name");
@@ -598,23 +682,38 @@ function analyzeExtractScope({ root, fnLines, selStartIdx, selEndIdx, fnEndIdx, 
     const enclosingVars = [];
     const enclosingVarSet = new Set();
     for (const p of fnParams) {
-        if (!enclosingVarSet.has(p)) { enclosingVarSet.add(p); enclosingVars.push(p); }
+        if (!enclosingVarSet.has(p)) {
+            enclosingVarSet.add(p);
+            enclosingVars.push(p);
+        }
     }
     if (root) {
         for (const nm of collectAstBeforeScopeVars(root, enclosing.nodeStartIndex ?? 0, selStartIdx, lang)) {
-            if (!enclosingVarSet.has(nm)) { enclosingVarSet.add(nm); enclosingVars.push(nm); }
+            if (!enclosingVarSet.has(nm)) {
+                enclosingVarSet.add(nm);
+                enclosingVars.push(nm);
+            }
         }
     } else {
         for (const d of collectDeclaredAndMutatedVars(beforeCode, lang).declared) {
-            if (!enclosingVarSet.has(d.name)) { enclosingVarSet.add(d.name); enclosingVars.push(d.name); }
+            if (!enclosingVarSet.has(d.name)) {
+                enclosingVarSet.add(d.name);
+                enclosingVars.push(d.name);
+            }
         }
     }
 
-    const selectedRefs = new Set(root ? collectAstIdentsInRange(root, selStartIdx, selEndIdx, lang) : collectIdentifiersInCode(selectedCode, lang));
+    const selectedRefs = new Set(
+        root
+            ? collectAstIdentsInRange(root, selStartIdx, selEndIdx, lang)
+            : collectIdentifiersInCode(selectedCode, lang),
+    );
     const selectedInfo = root
         ? collectAstDeclaredAndMutatedInRange(root, selStartIdx, selEndIdx, lang)
         : collectDeclaredAndMutatedVars(selectedCode, lang);
-    const afterRefs = new Set(root ? collectAstIdentsInRange(root, selEndIdx, fnEndIdx, lang) : collectIdentifiersInCode(afterCode, lang));
+    const afterRefs = new Set(
+        root ? collectAstIdentsInRange(root, selEndIdx, fnEndIdx, lang) : collectIdentifiersInCode(afterCode, lang),
+    );
     const afterInfo = root
         ? collectAstDeclaredAndMutatedInRange(root, selEndIdx, fnEndIdx, lang, { includeNestedBlocks: true })
         : collectDeclaredAndMutatedVars(afterCode, lang);
@@ -646,10 +745,14 @@ function analyzeExtractScope({ root, fnLines, selStartIdx, selEndIdx, fnEndIdx, 
         }
     }
 
-    const needsAsync = enclosing.isAsync && (root ? astHasAwaitInRange(root, selStartIdx, selEndIdx, lang) : /\bawait\b/.test(maskedSelected));
+    const needsAsync =
+        enclosing.isAsync &&
+        (root ? astHasAwaitInRange(root, selStartIdx, selEndIdx, lang) : /\bawait\b/.test(maskedSelected));
     const usesThis = lang === "js" && /\bthis\b/.test(maskedSelected);
-    const usesPyReceiver = lang === "py" && Boolean(enclosing.pySelfOrCls)
-        && new RegExp(`(?<![A-Za-z0-9_])${escapeRegExp(enclosing.pySelfOrCls)}(?![A-Za-z0-9_])`).test(maskedSelected);
+    const usesPyReceiver =
+        lang === "py" &&
+        Boolean(enclosing.pySelfOrCls) &&
+        new RegExp(`(?<![A-Za-z0-9_])${escapeRegExp(enclosing.pySelfOrCls)}(?![A-Za-z0-9_])`).test(maskedSelected);
 
     let hasEarlyReturn = false;
     let hasTailReturn = false;
@@ -659,15 +762,38 @@ function analyzeExtractScope({ root, fnLines, selStartIdx, selEndIdx, fnEndIdx, 
         hasTailReturn = outputs.length === 0 && retInfo.hasTailReturn;
     } else {
         const nonEmptySel = selectedLines.map((l) => l.trim()).filter(Boolean);
-        hasTailReturn = outputs.length === 0 && nonEmptySel.length > 0 && /^return\b/.test(nonEmptySel[nonEmptySel.length - 1]);
+        hasTailReturn =
+            outputs.length === 0 && nonEmptySel.length > 0 && /^return\b/.test(nonEmptySel[nonEmptySel.length - 1]);
         const retMatches = maskedSelected.match(/\breturn\b/g) || [];
         hasEarlyReturn = retMatches.length > (hasTailReturn ? 1 : 0);
     }
 
-    return { selectedLines, params, outputs, outputOrigin, afterInfo, needsAsync, usesThis, usesPyReceiver, hasTailReturn, hasEarlyReturn };
+    return {
+        selectedLines,
+        params,
+        outputs,
+        outputOrigin,
+        afterInfo,
+        needsAsync,
+        usesThis,
+        usesPyReceiver,
+        hasTailReturn,
+        hasEarlyReturn,
+    };
 }
 
-function formatExtractedHelperLines({ newName, lang, selectedLines, paramList, outputs, needsAsync, insertAsMethod, pySelfOrCls, helperBaseIndent, indentUnit }) {
+function formatExtractedHelperLines({
+    newName,
+    lang,
+    selectedLines,
+    paramList,
+    outputs,
+    needsAsync,
+    insertAsMethod,
+    pySelfOrCls,
+    helperBaseIndent,
+    indentUnit,
+}) {
     let minCols = Infinity;
     for (const l of selectedLines) {
         if (!l.trim()) continue;
@@ -688,13 +814,17 @@ function formatExtractedHelperLines({ newName, lang, selectedLines, paramList, o
 
     if (lang === "py") {
         const asyncKw = needsAsync ? "async " : "";
-        const fullParams = insertAsMethod && pySelfOrCls
-            ? (paramList ? `${pySelfOrCls}, ${paramList}` : pySelfOrCls)
-            : paramList;
+        const fullParams =
+            insertAsMethod && pySelfOrCls ? (paramList ? `${pySelfOrCls}, ${paramList}` : pySelfOrCls) : paramList;
         return [`${helperBaseIndent}${asyncKw}def ${newName}(${fullParams}):`, ...bodyLines, ""];
     }
     if (lang === "luau") {
-        return [`${helperBaseIndent}local function ${newName}(${paramList})`, ...bodyLines, `${helperBaseIndent}end`, ""];
+        return [
+            `${helperBaseIndent}local function ${newName}(${paramList})`,
+            ...bodyLines,
+            `${helperBaseIndent}end`,
+            "",
+        ];
     }
     const asyncKw = needsAsync ? "async " : "";
     const header = insertAsMethod
@@ -712,7 +842,16 @@ function needsJsAsiSemicolon(prevLines, startLine) {
     return false;
 }
 
-function formatExtractedCallLines({ callExpr, callIndent, lang, hasTailReturn, outputs, outputOrigin, afterMutSet, needsAsiSemi = false }) {
+function formatExtractedCallLines({
+    callExpr,
+    callIndent,
+    lang,
+    hasTailReturn,
+    outputs,
+    outputOrigin,
+    afterMutSet,
+    needsAsiSemi = false,
+}) {
     const semi = lang === "js" ? ";" : "";
     const asi = lang === "js" && needsAsiSemi ? ";" : "";
     if (hasTailReturn) return [`${callIndent}return ${callExpr}${semi}`];
@@ -754,7 +893,11 @@ export async function runExtract(absRoot, realRoot, ctxDir, posArgs, opts) {
     const rangePart = targetSpec.slice(colon + 1).trim();
     const rangeM = /^L?(\d+)(?:-L?(\d+))?$/i.exec(rangePart);
     if (!rangeM) {
-        return { ok: false, op: "extract", error: `Invalid line range "${rangePart}" in "${targetSpec}". Expected Lx-Ly.` };
+        return {
+            ok: false,
+            op: "extract",
+            error: `Invalid line range "${rangePart}" in "${targetSpec}". Expected Lx-Ly.`,
+        };
     }
     const startLine = Number(rangeM[1]);
     const endLine = rangeM[2] ? Number(rangeM[2]) : startLine;
@@ -778,7 +921,12 @@ export async function runExtract(absRoot, realRoot, ctxDir, posArgs, opts) {
     const { lines, eols, hadTrailingNewline } = splitLinesPreservingEols(before);
     const effectiveLineCount = lines.length;
     if (endLine > effectiveLineCount) {
-        return { ok: false, op: "extract", error: `Range L${startLine}-L${endLine} out of bounds for ${rel} (${effectiveLineCount} lines).`, warnings };
+        return {
+            ok: false,
+            op: "extract",
+            error: `Range L${startLine}-L${endLine} out of bounds for ${rel} (${effectiveLineCount} lines).`,
+            warnings,
+        };
     }
 
     await warmGrammars([abs]);
@@ -795,7 +943,9 @@ export async function runExtract(absRoot, realRoot, ctxDir, posArgs, opts) {
             existingCollision = collectAstBindingNames(root, lang).has(newName);
         } else {
             const maskedAll = maskCodePreservingLayout(before, lang);
-            existingCollision = new RegExp(`(?<![A-Za-z0-9_$])(?:function\\*?|class|const|let|var|def|local\\s+function|local)\\s+${escapeRegExp(newName)}\\b`).test(maskedAll);
+            existingCollision = new RegExp(
+                `(?<![A-Za-z0-9_$])(?:function\\*?|class|const|let|var|def|local\\s+function|local)\\s+${escapeRegExp(newName)}\\b`,
+            ).test(maskedAll);
         }
         if (!existingCollision) {
             enclosing = findEnclosingFunctionInfo(root, before, startLine, endLine, lang, graph, rel);
@@ -822,7 +972,12 @@ export async function runExtract(absRoot, realRoot, ctxDir, posArgs, opts) {
         return { ok: false, op: "extract", error: `Symbol "${newName}" already exists in ${rel}.`, warnings };
     }
     if (!enclosing || !scope) {
-        return { ok: false, op: "extract", error: `Lines L${startLine}-L${endLine} in ${rel} are not inside an enclosing function.`, warnings };
+        return {
+            ok: false,
+            op: "extract",
+            error: `Lines L${startLine}-L${endLine} in ${rel} are not inside an enclosing function.`,
+            warnings,
+        };
     }
     if (scope.hasEarlyReturn) {
         return {
@@ -835,13 +990,12 @@ export async function runExtract(absRoot, realRoot, ctxDir, posArgs, opts) {
 
     const indentUnit = detectIndentUnit(lines);
     const callIndent = /^([ \t]*)/.exec(scope.selectedLines.find((l) => l.trim()) ?? "")?.[1] ?? indentUnit;
-    const insertAsMethod = enclosing.isMethod && (
-        (lang === "js" && scope.usesThis)
-        || (lang === "py" && scope.usesPyReceiver)
-    );
-    const helperBaseIndent = (insertAsMethod || enclosing.isInsideOuterFn)
-        ? (/^([ \t]*)/.exec(lines[enclosing.insertBeforeLine - 1] ?? "")?.[1] ?? indentUnit)
-        : "";
+    const insertAsMethod =
+        enclosing.isMethod && ((lang === "js" && scope.usesThis) || (lang === "py" && scope.usesPyReceiver));
+    const helperBaseIndent =
+        insertAsMethod || enclosing.isInsideOuterFn
+            ? (/^([ \t]*)/.exec(lines[enclosing.insertBeforeLine - 1] ?? "")?.[1] ?? indentUnit)
+            : "";
     const paramList = scope.params.join(", ");
 
     const helperLines = formatExtractedHelperLines({
@@ -856,9 +1010,7 @@ export async function runExtract(absRoot, realRoot, ctxDir, posArgs, opts) {
         helperBaseIndent,
         indentUnit,
     });
-    const callee = insertAsMethod
-        ? `${lang === "py" ? enclosing.pySelfOrCls : "this"}.${newName}`
-        : newName;
+    const callee = insertAsMethod ? `${lang === "py" ? enclosing.pySelfOrCls : "this"}.${newName}` : newName;
     const callExpr = `${scope.needsAsync ? "await " : ""}${callee}(${paramList})`;
     const needsAsiSemi = lang === "js" && needsJsAsiSemicolon(lines, startLine);
     const callLines = formatExtractedCallLines({
@@ -891,17 +1043,24 @@ export async function runExtract(absRoot, realRoot, ctxDir, posArgs, opts) {
         after += defaultEol;
     }
 
-    const plannedRaw = [{
-        file: rel,
-        abs,
-        originalBytes,
-        before,
-        after,
-        diffSummary: computeDiffSummary(rel, before, after),
-    }];
+    const plannedRaw = [
+        {
+            file: rel,
+            abs,
+            originalBytes,
+            before,
+            after,
+            diffSummary: computeDiffSummary(rel, before, after),
+        },
+    ];
     const summary = `extract ${rel}:L${startLine}-L${endLine} -> ${newName}(${paramList})${scope.outputs.length ? ` returning ${scope.outputs.join(", ")}` : ""}`;
     return finalizeRefactorPlan(
-        absRoot, ctxDir, "extract", plannedRaw, warnings, summary,
+        absRoot,
+        ctxDir,
+        "extract",
+        plannedRaw,
+        warnings,
+        summary,
         { file: rel, newName, params: scope.params, outputs: scope.outputs },
         opts,
     );

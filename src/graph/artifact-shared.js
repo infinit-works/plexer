@@ -24,37 +24,178 @@ export {
 export const MAX_NON_CODE_ARTIFACTS = 5000;
 export const MAX_ARTIFACT_BYTES = 512_000;
 
-export const KNOWN_FILE_EXT_RE = /\.(?:[cm]?[jt]sx?|d\.ts|pyi?|go|rs|luau?|sh|bash|zsh|json|jsonc|json5|toml|ya?ml|md|mdx|rst|adoc|asciidoc|css|scss|sass|less|styl|pcss|html?|astro|vue|svelte|sql|proto|graphql|gql|rb|java|kts?|swift|php|c|h|cc|cpp|cxx|hpp|cs|zig|nix|exs?|dart|scala|ml|mli|tf|tfvars|hcl|svg|png|jpe?g|gif|webp|avif|ico|woff2?|ttf|otf|eot|wasm|txt|xml|csv|cfg|ini|conf|env|lock|gresources|cmake)$/i;
+export const KNOWN_FILE_EXT_RE =
+    /\.(?:[cm]?[jt]sx?|d\.ts|pyi?|go|rs|luau?|sh|bash|zsh|json|jsonc|json5|toml|ya?ml|md|mdx|rst|adoc|asciidoc|css|scss|sass|less|styl|pcss|html?|astro|vue|svelte|sql|proto|graphql|gql|rb|java|kts?|swift|php|c|h|cc|cpp|cxx|hpp|cs|zig|nix|exs?|dart|scala|ml|mli|tf|tfvars|hcl|svg|png|jpe?g|gif|webp|avif|ico|woff2?|ttf|otf|eot|wasm|txt|xml|csv|cfg|ini|conf|env|lock|gresources|cmake)$/i;
 const SCRIPT_FILE_EXT_RE = /\.(?:[cm]?[jt]sx?|py|sh|bash|zsh|rb|pl|lua|luau|php|ps1)$/i;
-export const STATIC_ASSET_EXT_RE = /\.(?:svg|png|jpe?g|gif|webp|avif|ico|woff2?|ttf|otf|eot|css|scss|sass|less|styl|pcss|wasm|mp4|webm|mp3|wav|ogg|pdf|gresources)$/i;
-export const BINARY_ASSET_EXT_RE = /\.(?:png|jpe?g|gif|webp|avif|ico|bmp|tiff?|woff2?|ttf|otf|eot|mp4|webm|mov|mp3|wav|ogg|flac|pdf|wasm|gresources|glb|fbx|zip|gz|tar|tgz|br|zst|exe|dll|so|dylib|o|a|class|jar|pyc|sqlite|db)$/i;
-const EPHEMERAL_EXT_RE = /\.(?:rbxm|rbxmx|rbxl|rbxlx|zip|tar|tgz|gz|bz2|xz|whl|deb|rpm|dmg|exe|bin|out|log|tmp|bak|pid)$/i;
+export const STATIC_ASSET_EXT_RE =
+    /\.(?:svg|png|jpe?g|gif|webp|avif|ico|woff2?|ttf|otf|eot|css|scss|sass|less|styl|pcss|wasm|mp4|webm|mp3|wav|ogg|pdf|gresources)$/i;
+export const BINARY_ASSET_EXT_RE =
+    /\.(?:png|jpe?g|gif|webp|avif|ico|bmp|tiff?|woff2?|ttf|otf|eot|mp4|webm|mov|mp3|wav|ogg|flac|pdf|wasm|gresources|glb|fbx|zip|gz|tar|tgz|br|zst|exe|dll|so|dylib|o|a|class|jar|pyc|sqlite|db)$/i;
+const EPHEMERAL_EXT_RE =
+    /\.(?:rbxm|rbxmx|rbxl|rbxlx|zip|tar|tgz|gz|bz2|xz|whl|deb|rpm|dmg|exe|bin|out|log|tmp|bak|pid)$/i;
 
 const ARTIFACT_DOT_ROOTS = new Set([
-    ".github", ".gitlab", ".gemini", ".claude", ".claude-plugin", ".agents", ".luaudocs",
-    ".husky", ".circleci", ".buildkite", ".vscode", ".vitepress", ".docusaurus", ".storybook",
+    ".github",
+    ".gitlab",
+    ".gemini",
+    ".claude",
+    ".claude-plugin",
+    ".agents",
+    ".luaudocs",
+    ".husky",
+    ".circleci",
+    ".buildkite",
+    ".vscode",
+    ".vitepress",
+    ".docusaurus",
+    ".storybook",
 ]);
 const RUNNER_TOKENS = new Set([
-    "node", "node.exe", "bun", "tsx", "ts-node", "python", "python3", "sh", "bash", "zsh", "ruby", "perl", "luau", "lute", "php",
+    "node",
+    "node.exe",
+    "bun",
+    "tsx",
+    "ts-node",
+    "python",
+    "python3",
+    "sh",
+    "bash",
+    "zsh",
+    "ruby",
+    "perl",
+    "luau",
+    "lute",
+    "php",
 ]);
 const PKG_RUNNER_TOKENS = new Set(["npm", "pnpm", "yarn", "bun"]);
 const SKIP_COMMANDS = new Set([
-    "npm", "npx", "pnpm", "yarn", "git", "echo", "printf", "cd", "mkdir", "rm", "cp", "mv",
-    "cat", "ls", "pwd", "export", "set", "unset", "true", "false", "exit", "test", "sleep",
-    "curl", "wget", "grep", "rg", "sed", "awk", "find", "xargs", "sort", "uniq", "head", "tail",
-    "wc", "tr", "cut", "tee", "chmod", "chown", "ln", "tar", "unzip", "zip", "gzip", "docker",
-    "kubectl", "gh", "cargo", "go", "rustc", "pip", "pip3", "uv", "uvx", "pytest", "jest",
-    "vitest", "mocha", "eslint", "prettier", "tsc", "biome", "ruff", "mypy", "flake8", "black",
-    "make", "cmake", "ninja", "bazel", "gradle", "mvn", "dotnet", "swift", "zig", "nix", "brew",
-    "apt", "apt-get", "pacman", "apk", "yum", "dnf", "sudo", "env", "which", "command", "exec",
-    "plexer", "claude", "gemini", "codex",
+    "npm",
+    "npx",
+    "pnpm",
+    "yarn",
+    "git",
+    "echo",
+    "printf",
+    "cd",
+    "mkdir",
+    "rm",
+    "cp",
+    "mv",
+    "cat",
+    "ls",
+    "pwd",
+    "export",
+    "set",
+    "unset",
+    "true",
+    "false",
+    "exit",
+    "test",
+    "sleep",
+    "curl",
+    "wget",
+    "grep",
+    "rg",
+    "sed",
+    "awk",
+    "find",
+    "xargs",
+    "sort",
+    "uniq",
+    "head",
+    "tail",
+    "wc",
+    "tr",
+    "cut",
+    "tee",
+    "chmod",
+    "chown",
+    "ln",
+    "tar",
+    "unzip",
+    "zip",
+    "gzip",
+    "docker",
+    "kubectl",
+    "gh",
+    "cargo",
+    "go",
+    "rustc",
+    "pip",
+    "pip3",
+    "uv",
+    "uvx",
+    "pytest",
+    "jest",
+    "vitest",
+    "mocha",
+    "eslint",
+    "prettier",
+    "tsc",
+    "biome",
+    "ruff",
+    "mypy",
+    "flake8",
+    "black",
+    "make",
+    "cmake",
+    "ninja",
+    "bazel",
+    "gradle",
+    "mvn",
+    "dotnet",
+    "swift",
+    "zig",
+    "nix",
+    "brew",
+    "apt",
+    "apt-get",
+    "pacman",
+    "apk",
+    "yum",
+    "dnf",
+    "sudo",
+    "env",
+    "which",
+    "command",
+    "exec",
+    "plexer",
+    "claude",
+    "gemini",
+    "codex",
 ]);
 export const MIME_PREFIXES = new Set([
-    "application", "text", "image", "audio", "video", "font", "multipart", "model", "message",
+    "application",
+    "text",
+    "image",
+    "audio",
+    "video",
+    "font",
+    "multipart",
+    "model",
+    "message",
 ]);
 const COMMON_RESOLVE_SUFFIXES = [
-    ".js", ".ts", ".mjs", ".cjs", ".tsx", ".jsx", ".json", ".md", ".mdx", ".py", ".luau", ".lua",
-    "/index.js", "/index.ts", "/index.mjs", "/index.md", "/index.mdx", "/init.luau", "/init.lua", "/__init__.py",
+    ".js",
+    ".ts",
+    ".mjs",
+    ".cjs",
+    ".tsx",
+    ".jsx",
+    ".json",
+    ".md",
+    ".mdx",
+    ".py",
+    ".luau",
+    ".lua",
+    "/index.js",
+    "/index.ts",
+    "/index.mjs",
+    "/index.md",
+    "/index.mdx",
+    "/init.luau",
+    "/init.lua",
+    "/__init__.py",
 ];
 const DOCS_FRAMEWORK_MARKERS = [
     ["docs/.vitepress", "docs", ["docs/public", "public"]],
@@ -75,9 +216,14 @@ export const resolveUniqueSymbol = (state, name) =>
     state.uniqueExportedSymbolByName.get(name) ?? state.uniqueSymbolByName.get(name) ?? null;
 
 export function recordLink(state, source, target, relation, confidence, lineNum, rawRef, refKind, reason = null) {
-    state.recordEdge(source, target, relation, confidence, lineNum, reason
-        ? { rawRef, refKind, broken: true, reason }
-        : { rawRef, refKind, broken: false });
+    state.recordEdge(
+        source,
+        target,
+        relation,
+        confidence,
+        lineNum,
+        reason ? { rawRef, refKind, broken: true, reason } : { rawRef, refKind, broken: false },
+    );
 }
 
 export function readSmallTextStatus(absPath, maxBytes = 128_000) {
@@ -86,8 +232,7 @@ export function readSmallTextStatus(absPath, maxBytes = 128_000) {
         if (!st.isFile()) return { ok: false, reason: "not_file" };
         if (st.size > maxBytes) return { ok: false, reason: "too_large", size: st.size };
         return { ok: true, content: readFileSync(absPath, "utf8") };
-    }
-    catch (err) {
+    } catch (err) {
         if (err && typeof err === "object" && "code" in err) {
             return { ok: false, reason: err.code === "ENOENT" ? "enoent" : "error", err };
         }
@@ -106,7 +251,10 @@ function extractTomlSectionString(text, targetSection, key) {
     for (const rawLine of text.split(/\r?\n/)) {
         const line = rawLine.replace(/#.*$/, "").trim();
         const secM = /^\[+([^\]]+)\]+/.exec(line);
-        if (secM) { section = secM[1].trim(); continue; }
+        if (secM) {
+            section = secM[1].trim();
+            continue;
+        }
         const m = section === targetSection ? keyRe.exec(line) : null;
         if (m) return m[1].trim();
     }
@@ -126,7 +274,12 @@ function pushDocsSite(sites, seenRoots, rootDir, publicDirs, siteUrl, configRel 
         if (configRel && !existing.configRels.includes(configRel)) existing.configRels.push(configRel);
         return;
     }
-    const site = { rootDir: normRoot, publicDirs: publicDirs.filter(Boolean), siteUrls: url ? [url] : [], configRels: configRel ? [configRel] : [] };
+    const site = {
+        rootDir: normRoot,
+        publicDirs: publicDirs.filter(Boolean),
+        siteUrls: url ? [url] : [],
+        configRels: configRel ? [configRel] : [],
+    };
     seenRoots.set(normRoot, site);
     sites.push(site);
 }
@@ -139,7 +292,13 @@ export function detectDocsSites(absRoot, adapters = null) {
     const push = (rootDir, publicDirs, siteUrl = null, configRel = null) =>
         pushDocsSite(sites, seenRoots, rootDir, publicDirs, siteUrl, configRel);
 
-    detectAdapterDocsSites(absRoot, effAdapters, { pushDocsSite, readSmallText, extractTomlSectionString, sites, seenRoots });
+    detectAdapterDocsSites(absRoot, effAdapters, {
+        pushDocsSite,
+        readSmallText,
+        extractTomlSectionString,
+        sites,
+        seenRoots,
+    });
 
     const bookText = readSmallText(join(absRoot, "book.toml"));
     if (bookText !== null) {
@@ -165,8 +324,11 @@ export function detectDocsSites(absRoot, adapters = null) {
         if (marker === ".vitepress" && seenRoots.has("docs")) continue;
         if (existsSync(join(absRoot, marker))) push(rootDir, pubDirs);
     }
-    if (existsSync(join(absRoot, "docs")) && !seenRoots.has("docs")
-        && ["index.md", "index.mdx", "README.md"].some((f) => existsSync(join(absRoot, "docs", f)))) {
+    if (
+        existsSync(join(absRoot, "docs")) &&
+        !seenRoots.has("docs") &&
+        ["index.md", "index.mdx", "README.md"].some((f) => existsSync(join(absRoot, "docs", f)))
+    ) {
         push("docs", ["docs/public", "docs/static", "public"]);
     }
     sites.sort((a, b) => b.rootDir.length - a.rootDir.length || compareUtf16(a.rootDir, b.rootDir));
@@ -178,9 +340,12 @@ export function detectSelfRepoSlugs(absRoot, adapters = null) {
     const effAdapters = adapters ?? detectActiveAdapters(absRoot);
     const slugs = new Set();
     const addUrl = (raw) => {
-        const m = typeof raw === "string"
-            ? /(?:github\.com|gitlab\.com|bitbucket\.org|codeberg\.org)[:/]([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+?)(?:\.git)?(?:[/?#]|$)/i.exec(raw.trim())
-            : null;
+        const m =
+            typeof raw === "string"
+                ? /(?:github\.com|gitlab\.com|bitbucket\.org|codeberg\.org)[:/]([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+?)(?:\.git)?(?:[/?#]|$)/i.exec(
+                      raw.trim(),
+                  )
+                : null;
         if (m) slugs.add(m[1].toLowerCase());
     };
     const pkgTxt = readSmallText(join(absRoot, "package.json"));
@@ -188,8 +353,9 @@ export function detectSelfRepoSlugs(absRoot, adapters = null) {
         try {
             const pkg = JSON.parse(pkgTxt);
             addUrl(typeof pkg?.repository === "string" ? pkg.repository : pkg?.repository?.url);
+        } catch (err) {
+            if (!(err instanceof SyntaxError)) throw err;
         }
-        catch (err) { if (!(err instanceof SyntaxError)) throw err; }
     }
     const gitCfgFiles = [];
     const gitdir = resolveGitDirPath(absRoot);
@@ -203,18 +369,27 @@ export function detectSelfRepoSlugs(absRoot, adapters = null) {
     }
     for (const absCfg of [
         ...gitCfgFiles,
-        ...["Cargo.toml", "mkdocs.yml", "mkdocs.yaml", ...(effAdapters.roblox ? ["luaudocs.toml", "moonwave.toml"] : [])].map((f) => join(absRoot, f)),
+        ...[
+            "Cargo.toml",
+            "mkdocs.yml",
+            "mkdocs.yaml",
+            ...(effAdapters.roblox ? ["luaudocs.toml", "moonwave.toml"] : []),
+        ].map((f) => join(absRoot, f)),
     ]) {
         const txt = readSmallText(absCfg);
         if (!txt) continue;
-        for (const m of txt.matchAll(/(?:url|repo_url|repository|gitRepoUrl)\s*[:=]\s*['"]?([^'"\s#]+)/gi)) addUrl(m[1]);
+        for (const m of txt.matchAll(/(?:url|repo_url|repository|gitRepoUrl)\s*[:=]\s*['"]?([^'"\s#]+)/gi))
+            addUrl(m[1]);
     }
     return slugs;
 }
 
 export function unwrapSelfRepoRawOrBlobUrl(rawUrl, selfRepoSlugs, repoFileSet = null) {
     if (!rawUrl || !selfRepoSlugs?.size) return null;
-    const m = /^https?:\/\/(?:raw\.githubusercontent\.com\/([^/]+\/[^/]+)\/(.+)|(?:github\.com|gitlab\.com|codeberg\.org)\/([^/]+\/[^/]+)\/(?:-\/)?(?:blob|raw)\/(.+))$/i.exec(rawUrl.trim());
+    const m =
+        /^https?:\/\/(?:raw\.githubusercontent\.com\/([^/]+\/[^/]+)\/(.+)|(?:github\.com|gitlab\.com|codeberg\.org)\/([^/]+\/[^/]+)\/(?:-\/)?(?:blob|raw)\/(.+))$/i.exec(
+            rawUrl.trim(),
+        );
     const slug = (m?.[1] ?? m?.[3])?.toLowerCase();
     const rest = m?.[2] ?? m?.[4] ?? "";
     if (!slug || !selfRepoSlugs.has(slug) || !rest) return null;
@@ -246,7 +421,9 @@ export function normalizeRepoRelPath(baseDirRel, rawPath, repoRelative = false) 
     if (!cleaned || cleaned === "." || cleaned === "/") return null;
     const joined = cleaned.startsWith("/")
         ? cleaned.replace(/^\/+/, "")
-        : (repoRelative || !baseDirRel || baseDirRel === "." ? cleaned : `${baseDirRel}/${cleaned}`);
+        : repoRelative || !baseDirRel || baseDirRel === "."
+          ? cleaned
+          : `${baseDirRel}/${cleaned}`;
     const norm = posix.normalize(joined).replace(/^\.\//, "").replace(/\/+$/, "");
     return !norm || norm === "." || norm === ".." || norm.startsWith("../") || norm.startsWith("..\\") ? null : norm;
 }
@@ -255,16 +432,30 @@ export function hasExternalSchemeOrPlaceholder(raw, opts = null) {
     if (!raw || typeof raw !== "string" || /[\0-\x1f\x7f]/.test(raw)) return true;
     const t = raw.trim();
     const badChars = opts?.allowBrackets ? /[<>{}$*?|"'`]/ : /[<>{}$*?[\]|"'`]/;
-    return !t || t.startsWith("#") || t.startsWith("//") || t.startsWith("~")
-        || /^[a-z][a-z0-9+.-]*:/i.test(t) || badChars.test(t) || (!opts?.allowBrackets && t.includes("..."));
+    return (
+        !t ||
+        t.startsWith("#") ||
+        t.startsWith("//") ||
+        t.startsWith("~") ||
+        /^[a-z][a-z0-9+.-]*:/i.test(t) ||
+        badChars.test(t) ||
+        (!opts?.allowBrackets && t.includes("..."))
+    );
 }
 
 export function resolveDiskOrCodeTarget(state, relPath) {
     if (!relPath) return null;
     if (state.codeNodeById.has(relPath)) return { target: relPath, kind: "code" };
     if (state.artifactNodeById.has(relPath)) return { target: relPath, kind: "artifact" };
-    const kind = state.repoFileSet?.has(relPath) ? "file" : (state.repoDirSet?.has(relPath) ? "dir" : state.diskStatKind(relPath));
-    if (kind === "file") { state.ensureAssetNode(relPath); return { target: relPath, kind: "asset" }; }
+    const kind = state.repoFileSet?.has(relPath)
+        ? "file"
+        : state.repoDirSet?.has(relPath)
+          ? "dir"
+          : state.diskStatKind(relPath);
+    if (kind === "file") {
+        state.ensureAssetNode(relPath);
+        return { target: relPath, kind: "asset" };
+    }
     return kind === "dir" ? { target: relPath, kind: "dir" } : null;
 }
 
@@ -282,7 +473,9 @@ export function tryResolveWithSuffixes(state, baseRel, suffixes, allowDir = true
 }
 
 export function resolveFileOrDirWithCommonExts(state, relPath, tryExts = false) {
-    return tryExts ? tryResolveWithSuffixes(state, relPath, COMMON_RESOLVE_SUFFIXES, true) : resolveDiskOrCodeTarget(state, relPath);
+    return tryExts
+        ? tryResolveWithSuffixes(state, relPath, COMMON_RESOLVE_SUFFIXES, true)
+        : resolveDiskOrCodeTarget(state, relPath);
 }
 
 export function validateLineRangeOnFile(state, resolvedPath, lineStart, lineEnd) {
@@ -323,33 +516,55 @@ export function emitResolvedManifestPath(state, manifestRel, baseDir, rawRef, re
     const { stripped, hadPluginVar } = stripAdapterRootVar(trimmed, state.adapters);
     if (hasExternalSchemeOrPlaceholder(stripped) || (isAbsolute(stripped) && !hadPluginVar)) return null;
     const clean = stripped.replace(/^\.\//, "").replace(/\/+$/, "");
-    const primaryNorm = clean && clean !== "." ? normalizeRepoRelPath(baseDir, stripped, hadPluginVar && !baseDir) : null;
+    const primaryNorm =
+        clean && clean !== "." ? normalizeRepoRelPath(baseDir, stripped, hadPluginVar && !baseDir) : null;
     if (!primaryNorm || primaryNorm === manifestRel) return null;
 
     const fallbackNorm = baseDir ? normalizeRepoRelPath("", clean, true) : null;
     const tryExts = Boolean(opts.tryExts);
-    const hit = resolveFileOrDirWithCommonExts(state, primaryNorm, tryExts)
-        ?? (fallbackNorm && fallbackNorm !== primaryNorm ? resolveFileOrDirWithCommonExts(state, fallbackNorm, tryExts) : null);
+    const hit =
+        resolveFileOrDirWithCommonExts(state, primaryNorm, tryExts) ??
+        (fallbackNorm && fallbackNorm !== primaryNorm
+            ? resolveFileOrDirWithCommonExts(state, fallbackNorm, tryExts)
+            : null);
     if (hit) {
-        const rel = opts.relation ?? (STATIC_ASSET_EXT_RE.test(hit.target) && opts.assetIfStatic ? "asset_link" : "manifest_link");
+        const rel =
+            opts.relation ??
+            (STATIC_ASSET_EXT_RE.test(hit.target) && opts.assetIfStatic ? "asset_link" : "manifest_link");
         recordLink(state, manifestRel, hit.target, rel, "extracted", lineNum, trimmed, refKind);
         return hit;
     }
     if (!opts.optional && !isEphemeralOrGitignoredPath(state, primaryNorm, opts.ephemeralPaths))
-        recordLink(state, manifestRel, primaryNorm, opts.relation ?? "manifest_link", "extracted", lineNum, trimmed, refKind, "missing_target");
+        recordLink(
+            state,
+            manifestRel,
+            primaryNorm,
+            opts.relation ?? "manifest_link",
+            "extracted",
+            lineNum,
+            trimmed,
+            refKind,
+            "missing_target",
+        );
     return null;
 }
 
 export function makeArtifactNode(relPath, kind, content = null, opts = {}) {
     const isText = typeof content === "string";
     const lineCount = isText ? (content.length === 0 ? 0 : content.split(/\r?\n/).length) : undefined;
-    const chars = isText ? content.length : (Number.isFinite(opts.size) ? Number(opts.size) : 0);
+    const chars = isText ? content.length : Number.isFinite(opts.size) ? Number(opts.size) : 0;
     return {
-        id: relPath, path: relPath, kind, name: basename(relPath),
+        id: relPath,
+        path: relPath,
+        kind,
+        name: basename(relPath),
         span: `L1-L${isText ? Math.max(1, lineCount) : 1}`,
-        signature: null, exported: false, artifact: true,
+        signature: null,
+        exported: false,
+        artifact: true,
         body_hash: opts.hash ?? contentHash(isText ? content : `${relPath}:${chars}`),
-        chars, ...(isText ? { lineCount } : {}),
+        chars,
+        ...(isText ? { lineCount } : {}),
         summary: null,
     };
 }
@@ -359,7 +574,17 @@ export function makeArtifactNode(relPath, kind, content = null, opts = {}) {
 // ---------------------------------------------------------------------------
 
 const RUNNER_EVAL_FLAGS = new Set(["-e", "--eval", "-p", "--print", "-c", "-m"]);
-const RUNNER_VALUE_FLAGS = new Set(["-r", "--require", "--import", "--loader", "-I", "--settings", "--defs", "--env-file", "--env-file-if-exists"]);
+const RUNNER_VALUE_FLAGS = new Set([
+    "-r",
+    "--require",
+    "--import",
+    "--loader",
+    "-I",
+    "--settings",
+    "--defs",
+    "--env-file",
+    "--env-file-if-exists",
+]);
 const FILE_COPY_OR_READ_CMDS = new Set(["tee", "cp", "mv", "cat", "grep"]);
 const FILE_WRITE_CMDS = new Set(["tee", "cp", "mv"]);
 const SHELL_REDIR_RE = /(?:^|\s)(?:>>?|<<?)\s*["']?([^\s"';&|<>]+)["']?/g;
@@ -372,8 +597,7 @@ export function* unquotedChars(text, isShell = false) {
         if (quote) {
             if (ch === "\\" && quote === '"') i++;
             else if (ch === quote) quote = null;
-        }
-        else if (ch === "\\" && isShell) i++;
+        } else if (ch === "\\" && isShell) i++;
         else if (ch === "'" || ch === '"') quote = ch;
         else yield [ch, i];
     }
@@ -408,15 +632,34 @@ function unwrapCommandSubstitutions(cmdLine) {
             if (ch === "'") quote = null;
             continue;
         }
-        if (ch === "\\") { i++; continue; }
-        if (ch === '"') { quote = quote === '"' ? null : '"'; continue; }
+        if (ch === "\\") {
+            i++;
+            continue;
+        }
+        if (ch === '"') {
+            quote = quote === '"' ? null : '"';
+            continue;
+        }
         if (ch !== "$" || cmdLine[i + 1] !== "(") continue;
-        let depth = 1, j = i + 2, innerQuote = null;
+        let depth = 1,
+            j = i + 2,
+            innerQuote = null;
         while (j < cmdLine.length && depth > 0) {
             const c = cmdLine[j];
-            if (innerQuote === "'") { if (c === "'") innerQuote = null; j++; continue; }
-            if (c === "\\") { j += 2; continue; }
-            if (c === "'" || c === '"') { innerQuote = innerQuote === c ? null : c; j++; continue; }
+            if (innerQuote === "'") {
+                if (c === "'") innerQuote = null;
+                j++;
+                continue;
+            }
+            if (c === "\\") {
+                j += 2;
+                continue;
+            }
+            if (c === "'" || c === '"') {
+                innerQuote = innerQuote === c ? null : c;
+                j++;
+                continue;
+            }
             if (c === "(") depth++;
             else if (c === ")") depth--;
             j++;
@@ -460,14 +703,17 @@ function isKnownRepoPathToken(stripped, state, baseDir, allowTopDirMatch) {
     if (repoNorm && resolveDiskOrCodeTarget(state, repoNorm)) return true;
     if (!allowTopDirMatch || !stripped.includes("/")) return false;
     const top = stripped.slice(0, stripped.indexOf("/"));
-    return (state.topLevelDirs.has(top) || ARTIFACT_DOT_ROOTS.has(top))
-        && (SCRIPT_FILE_EXT_RE.test(stripped) || KNOWN_FILE_EXT_RE.test(stripped));
+    return (
+        (state.topLevelDirs.has(top) || ARTIFACT_DOT_ROOTS.has(top)) &&
+        (SCRIPT_FILE_EXT_RE.test(stripped) || KNOWN_FILE_EXT_RE.test(stripped))
+    );
 }
 
 function parseLocalShellTok(tok, adapters) {
     const { stripped, hadPluginVar } = stripAdapterRootVar(tok, adapters);
     return hasExternalSchemeOrPlaceholder(stripped) || (isAbsolute(stripped) && !hadPluginVar)
-        ? null : { stripped, hadPluginVar };
+        ? null
+        : { stripped, hadPluginVar };
 }
 
 function pushKnownShellTok(segCtx, tok, refKind, allowTopDir) {
@@ -493,10 +739,19 @@ function extractRunnerScriptArg(segCtx, tokens, startIdx, cmdBase) {
             }
             continue;
         }
-        if (tok.startsWith("-")) { if (RUNNER_VALUE_FLAGS.has(tok)) k++; continue; }
+        if (tok.startsWith("-")) {
+            if (RUNNER_VALUE_FLAGS.has(tok)) k++;
+            continue;
+        }
         const p = parseLocalShellTok(tok, segCtx.state.adapters);
         if (!p) return;
-        if (p.hadPluginVar || p.stripped.startsWith("./") || p.stripped.startsWith("../") || p.stripped.includes("/") || SCRIPT_FILE_EXT_RE.test(p.stripped))
+        if (
+            p.hadPluginVar ||
+            p.stripped.startsWith("./") ||
+            p.stripped.startsWith("../") ||
+            p.stripped.includes("/") ||
+            SCRIPT_FILE_EXT_RE.test(p.stripped)
+        )
             segCtx.results.push({ raw: tok, hadPluginVar: p.hadPluginVar, refKind: "run", optional: false });
         else if (isKnownRepoPathToken(p.stripped, segCtx.state, segCtx.baseDir, false))
             segCtx.results.push({ raw: tok, hadPluginVar: p.hadPluginVar, refKind: "run", optional: true });
@@ -508,7 +763,10 @@ function tryExtractSpecialCmdArgs(segCtx, cmdBase, tokens, idx) {
     if (cmdBase === "git" && tokens[idx + 1] === "add") {
         for (let k = idx + 2; k < tokens.length; k++) {
             const tok = tokens[k];
-            const p = !tok.startsWith("-") && tok !== "." && tok !== "--" ? parseLocalShellTok(tok, segCtx.state.adapters) : null;
+            const p =
+                !tok.startsWith("-") && tok !== "." && tok !== "--"
+                    ? parseLocalShellTok(tok, segCtx.state.adapters)
+                    : null;
             if (p) segCtx.results.push({ raw: tok, hadPluginVar: p.hadPluginVar, refKind: "write", optional: true });
         }
         return true;
@@ -520,7 +778,8 @@ function tryExtractSpecialCmdArgs(segCtx, cmdBase, tokens, idx) {
     }
     if (FILE_COPY_OR_READ_CMDS.has(cmdBase)) {
         const refKind = FILE_WRITE_CMDS.has(cmdBase) ? "write" : "run";
-        for (let k = idx + 1; k < tokens.length; k++) if (!tokens[k].startsWith("-")) pushKnownShellTok(segCtx, tokens[k], refKind, false);
+        for (let k = idx + 1; k < tokens.length; k++)
+            if (!tokens[k].startsWith("-")) pushKnownShellTok(segCtx, tokens[k], refKind, false);
         return true;
     }
     return SKIP_COMMANDS.has(cmdBase);
@@ -531,7 +790,7 @@ function extractGenericShellArgs(segCtx, tokens, idx) {
     for (let k = idx + 1; k < tokens.length; k++) {
         const rawTok = tokens[k];
         const eq = rawTok.startsWith("-") ? rawTok.indexOf("=") : -1;
-        const tok = !rawTok.startsWith("-") ? rawTok : (eq > 1 && eq < rawTok.length - 1 ? rawTok.slice(eq + 1) : null);
+        const tok = !rawTok.startsWith("-") ? rawTok : eq > 1 && eq < rawTok.length - 1 ? rawTok.slice(eq + 1) : null;
         const p = tok ? parseLocalShellTok(tok, state.adapters) : null;
         if (!p) continue;
         if (p.hadPluginVar || p.stripped.startsWith("./") || p.stripped.startsWith("../")) {
@@ -540,10 +799,16 @@ function extractGenericShellArgs(segCtx, tokens, idx) {
             continue;
         }
         if (!isKnownRepoPathToken(p.stripped, state, baseDir, allowTopDirMatch)) continue;
-        const hit = resolveDiskOrCodeTarget(state, normalizeRepoRelPath(baseDir, p.stripped, false))
-            ?? resolveDiskOrCodeTarget(state, normalizeRepoRelPath("", p.stripped, true));
+        const hit =
+            resolveDiskOrCodeTarget(state, normalizeRepoRelPath(baseDir, p.stripped, false)) ??
+            resolveDiskOrCodeTarget(state, normalizeRepoRelPath("", p.stripped, true));
         if (k === idx + 1 && hit?.kind === "dir" && !p.stripped.includes("/") && !p.stripped.includes(".")) continue;
-        results.push({ raw: tok, hadPluginVar: false, refKind: "run", optional: !hit && !SCRIPT_FILE_EXT_RE.test(p.stripped) });
+        results.push({
+            raw: tok,
+            hadPluginVar: false,
+            refKind: "run",
+            optional: !hit && !SCRIPT_FILE_EXT_RE.test(p.stripped),
+        });
     }
 }
 
@@ -553,8 +818,12 @@ function extractPathsFromShellSegment(seg, segCtx) {
         if (m[1] && !m[1].startsWith("&") && !m[1].startsWith("/dev/") && !m[1].startsWith("$"))
             pushKnownShellTok(segCtx, m[1], "write", false);
     }
-    const tokens = [...seg.replace(SHELL_REDIR_RE, " ").trim().matchAll(/"([^"\\]*(?:\\.[^"\\]*)*)"|'([^']*)'|(\S+)/g)]
-        .map((m) => m[1] ?? m[2] ?? m[3]);
+    const tokens = [
+        ...seg
+            .replace(SHELL_REDIR_RE, " ")
+            .trim()
+            .matchAll(/"([^"\\]*(?:\\.[^"\\]*)*)"|'([^']*)'|(\S+)/g),
+    ].map((m) => m[1] ?? m[2] ?? m[3]);
 
     let idx = 0;
     while (idx < tokens.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(tokens[idx])) idx++;
@@ -568,15 +837,24 @@ function extractPathsFromShellSegment(seg, segCtx) {
     const cmdIsEphemeral = Boolean(cmdNorm && isEphemeralOrGitignoredPath(state, cmdNorm, ephemeralPaths));
 
     const isExplicitCmd = cmdHadVar || cmdStripped.startsWith("./") || cmdStripped.startsWith("../");
-    if ((isExplicitCmd || (cmdStripped.includes("/") && isKnownRepoPathToken(cmdStripped, state, baseDir, true)))
-        && !hasExternalSchemeOrPlaceholder(cmdStripped) && !cmdIsEphemeral) {
+    if (
+        (isExplicitCmd || (cmdStripped.includes("/") && isKnownRepoPathToken(cmdStripped, state, baseDir, true))) &&
+        !hasExternalSchemeOrPlaceholder(cmdStripped) &&
+        !cmdIsEphemeral
+    ) {
         results.push({ raw: cmdTok, hadPluginVar: cmdHadVar, refKind: "run", optional: false });
     }
 
     if (PKG_RUNNER_TOKENS.has(cmdBase)) {
         const sub = tokens[idx + 1];
-        if (sub === "run" && tokens[idx + 2] && !tokens[idx + 2].startsWith("-")) { results.push({ pkgScript: tokens[idx + 2] }); return; }
-        if (cmdBase === "npm" && sub === "test") { results.push({ pkgScript: "test" }); return; }
+        if (sub === "run" && tokens[idx + 2] && !tokens[idx + 2].startsWith("-")) {
+            results.push({ pkgScript: tokens[idx + 2] });
+            return;
+        }
+        if (cmdBase === "npm" && sub === "test") {
+            results.push({ pkgScript: "test" });
+            return;
+        }
     }
 
     const isSubRunner = (cmdBase === "deno" || cmdBase === "lune") && tokens[idx + 1] === "run";
@@ -599,8 +877,7 @@ export function extractLocalPathsFromShellLine(cmdLine, state, baseDir = "", opt
         results: [],
     };
     const scanLine = (line) => {
-        for (const seg of splitShellSegments(line))
-            extractPathsFromShellSegment(seg, segCtx);
+        for (const seg of splitShellSegments(line)) extractPathsFromShellSegment(seg, segCtx);
     };
     const uncommented = stripShellComment(cmdLine);
     for (const subCmd of unwrapCommandSubstitutions(uncommented)) scanLine(subCmd);
@@ -619,8 +896,9 @@ export function lookupPackageJsonScripts(state, baseDir) {
         try {
             const raw = JSON.parse(txt);
             if (raw?.scripts && typeof raw.scripts === "object") parsed = { pkgRel, scripts: raw.scripts };
+        } catch (err) {
+            if (!(err instanceof SyntaxError)) throw err;
         }
-        catch (err) { if (!(err instanceof SyntaxError)) throw err; }
     }
     state.pkgScriptsCache.set(key, parsed);
     return parsed;
@@ -628,27 +906,52 @@ export function lookupPackageJsonScripts(state, baseDir) {
 
 export function emitShellCommandPaths(state, relPath, baseDir, shellCmd, lineNum, opts = {}) {
     const {
-        relation, refKind = "manifest_path", writeRefKind = refKind, pkgScriptRefKind = refKind,
-        transitivePkgScripts = false, followPkgScripts = true, forceOptional = false, ephemeralPaths = null,
+        relation,
+        refKind = "manifest_path",
+        writeRefKind = refKind,
+        pkgScriptRefKind = refKind,
+        transitivePkgScripts = false,
+        followPkgScripts = true,
+        forceOptional = false,
+        ephemeralPaths = null,
     } = opts;
     for (const item of extractLocalPathsFromShellLine(shellCmd, state, baseDir, { ephemeralPaths })) {
         if (item.pkgScript) {
             if (!followPkgScripts) continue;
             const pkgInfo = lookupPackageJsonScripts(state, baseDir);
             if (!pkgInfo) continue;
-            emitResolvedManifestPath(state, relPath, "", pkgInfo.pkgRel, pkgScriptRefKind, lineNum, { relation, optional: true });
+            emitResolvedManifestPath(state, relPath, "", pkgInfo.pkgRel, pkgScriptRefKind, lineNum, {
+                relation,
+                optional: true,
+            });
             const body = transitivePkgScripts ? pkgInfo.scripts?.[item.pkgScript] : null;
             if (typeof body === "string") {
                 emitShellCommandPaths(state, relPath, baseDir, body, lineNum, {
-                    relation, refKind: pkgScriptRefKind, writeRefKind: pkgScriptRefKind, followPkgScripts: false, forceOptional: true, ephemeralPaths,
+                    relation,
+                    refKind: pkgScriptRefKind,
+                    writeRefKind: pkgScriptRefKind,
+                    followPkgScripts: false,
+                    forceOptional: true,
+                    ephemeralPaths,
                 });
             }
             continue;
         }
         if (item.raw) {
-            emitResolvedManifestPath(state, relPath, baseDir, item.raw, item.refKind === "write" ? writeRefKind : refKind, lineNum, {
-                relation, optional: Boolean(forceOptional || item.optional), tryExts: true, ephemeralPaths,
-            });
+            emitResolvedManifestPath(
+                state,
+                relPath,
+                baseDir,
+                item.raw,
+                item.refKind === "write" ? writeRefKind : refKind,
+                lineNum,
+                {
+                    relation,
+                    optional: Boolean(forceOptional || item.optional),
+                    tryExts: true,
+                    ephemeralPaths,
+                },
+            );
         }
     }
 }

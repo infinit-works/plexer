@@ -16,10 +16,16 @@ async function loadWorkspaceTarget(root, globalDir) {
     return { ws, repos, missing, matchRepoLabelPrefix };
 }
 
-const stripLeadingDotSlash = (p) => String(p || "").replace(/\\/g, "/").replace(/^\.\//, "").replace(/^\/+/, "");
+const stripLeadingDotSlash = (p) =>
+    String(p || "")
+        .replace(/\\/g, "/")
+        .replace(/^\.\//, "")
+        .replace(/^\/+/, "");
 
 export async function executeDiffAction(ctx, dirArg, opts) {
-    const dir = ctx.queryRoot(dirArg), root = resolve(ctx.cwd, dir), globalDir = ctx.getGlobalDir();
+    const dir = ctx.queryRoot(dirArg),
+        root = resolve(ctx.cwd, dir),
+        globalDir = ctx.getGlobalDir();
     await ctx.refreshBefore(dir, opts, { bounded: true });
     const maxBytes = parseNonNegIntOption(opts.maxBytes, "--max-bytes", ctx, 256) ?? 6000;
     const depth = parseNonNegIntOption(opts.depth, "--depth", ctx, 1) ?? 1;
@@ -42,24 +48,38 @@ export async function executeDiffAction(ctx, dirArg, opts) {
         }
         const hasError = results.some((r) => r.ok === false || Boolean(r.error));
         if (opts.json) {
-            ctx.outLine(JSON.stringify({ workspace: true, repos: results, ...(wsCtx.missing.length ? { missing: wsCtx.missing } : {}) }, null, 2));
+            ctx.outLine(
+                JSON.stringify(
+                    { workspace: true, repos: results, ...(wsCtx.missing.length ? { missing: wsCtx.missing } : {}) },
+                    null,
+                    2,
+                ),
+            );
             if (hasError) ctx.exit(1);
             return;
         }
         const perRepoBytes = Math.max(512, Math.floor(maxBytes / Math.max(1, results.length)));
-        const sections = results.map((r) => `## ${r.repo}/\n${r.error ? `✗ ${r.error}` : formatSemanticDiff(r, { maxBytes: perRepoBytes }).trimEnd()}`);
+        const sections = results.map(
+            (r) =>
+                `## ${r.repo}/\n${r.error ? `✗ ${r.error}` : formatSemanticDiff(r, { maxBytes: perRepoBytes }).trimEnd()}`,
+        );
         ctx.outLine(sections.join("\n\n"));
         if (hasError) ctx.exit(1);
         return;
     }
     const res = await computeSemanticDiff(root, { base: opts.base, contextDir: globalDir, depth });
-    if (opts.json) { ctx.outLine(JSON.stringify(res, null, 2)); return; }
+    if (opts.json) {
+        ctx.outLine(JSON.stringify(res, null, 2));
+        return;
+    }
     ctx.outLine(formatSemanticDiff(res, { maxBytes }));
 }
 
 export async function executeTestAction(ctx, targetsArg, opts) {
     const targets = Array.isArray(targetsArg) ? targetsArg.filter(Boolean) : [];
-    const dir = ctx.queryRoot("."), root = resolve(ctx.cwd, dir), globalDir = ctx.getGlobalDir();
+    const dir = ctx.queryRoot("."),
+        root = resolve(ctx.cwd, dir),
+        globalDir = ctx.getGlobalDir();
     await ctx.refreshBefore(dir, opts, { bounded: true, targetPaths: targets });
     const maxBytes = parseNonNegIntOption(opts.maxBytes, "--max-bytes", ctx, 256) ?? 6000;
     const timeoutMs = parseNonNegIntOption(opts.timeout, "--timeout", ctx, 1000) ?? 60_000;
@@ -91,22 +111,38 @@ export async function executeTestAction(ctx, targetsArg, opts) {
                 unprefixed.push(t);
             }
         }
-        const selectedRepos = byRepo.size > 0 && unprefixed.length === 0
-            ? wsCtx.repos.filter((r) => byRepo.has(r.label))
-            : wsCtx.repos;
+        const selectedRepos =
+            byRepo.size > 0 && unprefixed.length === 0 ? wsCtx.repos.filter((r) => byRepo.has(r.label)) : wsCtx.repos;
         const results = [];
         let exitCode = 0;
         for (const r of selectedRepos) {
             const repoTargets = [...(byRepo.get(r.label) ?? []), ...unprefixed];
             const res = await runImpactTests(r.dir, {
-                base: opts.base, targets: repoTargets, all: Boolean(opts.all), strict: Boolean(opts.strict),
-                dryRun: Boolean(opts.dryRun), contextDir: undefined, maxBytes, timeoutMs,
+                base: opts.base,
+                targets: repoTargets,
+                all: Boolean(opts.all),
+                strict: Boolean(opts.strict),
+                dryRun: Boolean(opts.dryRun),
+                contextDir: undefined,
+                maxBytes,
+                timeoutMs,
             });
             if (res.exitCode && !exitCode) exitCode = res.exitCode;
             results.push({ repo: r.label, ...res });
         }
         if (opts.json) {
-            ctx.outLine(JSON.stringify({ workspace: true, exitCode, repos: results, ...(wsCtx.missing.length ? { missing: wsCtx.missing } : {}) }, null, 2));
+            ctx.outLine(
+                JSON.stringify(
+                    {
+                        workspace: true,
+                        exitCode,
+                        repos: results,
+                        ...(wsCtx.missing.length ? { missing: wsCtx.missing } : {}),
+                    },
+                    null,
+                    2,
+                ),
+            );
             if (exitCode) ctx.exit(exitCode);
             return;
         }
@@ -115,8 +151,14 @@ export async function executeTestAction(ctx, targetsArg, opts) {
         return;
     }
     const res = await runImpactTests(root, {
-        base: opts.base, targets, all: Boolean(opts.all), strict: Boolean(opts.strict),
-        dryRun: Boolean(opts.dryRun), contextDir: globalDir, maxBytes, timeoutMs,
+        base: opts.base,
+        targets,
+        all: Boolean(opts.all),
+        strict: Boolean(opts.strict),
+        dryRun: Boolean(opts.dryRun),
+        contextDir: globalDir,
+        maxBytes,
+        timeoutMs,
     });
     if (opts.json) {
         ctx.outLine(JSON.stringify(res, null, 2));
@@ -128,13 +170,16 @@ export async function executeTestAction(ctx, targetsArg, opts) {
 }
 
 export async function executeDiagAction(ctx, fileArg, opts) {
-    const dir = ctx.queryRoot("."), root = resolve(ctx.cwd, dir), globalDir = ctx.getGlobalDir();
+    const dir = ctx.queryRoot("."),
+        root = resolve(ctx.cwd, dir),
+        globalDir = ctx.getGlobalDir();
     const timeoutMs = parseNonNegIntOption(opts.timeout, "--timeout", ctx, 500) ?? 15_000;
     const maxItems = parseNonNegIntOption(opts.maxItems, "--max-items", ctx, 1) ?? 25;
     const maxBytes = parseNonNegIntOption(opts.maxBytes, "--max-bytes", ctx, 256) ?? 4000;
     const preferLsp = opts.lsp !== false;
     const [{ createLspPool }, { formatDiagnostics }] = await Promise.all([
-        import("../../lsp/pool.js"), import("../../lsp/format.js"),
+        import("../../lsp/pool.js"),
+        import("../../lsp/format.js"),
     ]);
     const sharedPool = ctx.io?.lspPool ?? null;
     const pool = sharedPool ?? createLspPool({ maxServers: 2, idleMs: 60_000 });
@@ -156,17 +201,18 @@ export async function executeDiagAction(ctx, fileArg, opts) {
             }
             const targetChildren = fileArg
                 ? children.filter((c) => {
-                    if (isAbsolute(fileArg)) {
-                        const absTarget = resolve(fileArg);
-                        const rel = relative(c.dir, absTarget);
-                        return Boolean(!isOutsideRelativePath(rel) && existsSync(absTarget));
-                    }
-                    return existsSync(resolve(c.dir, fileArg));
-                })
+                      if (isAbsolute(fileArg)) {
+                          const absTarget = resolve(fileArg);
+                          const rel = relative(c.dir, absTarget);
+                          return Boolean(!isOutsideRelativePath(rel) && existsSync(absTarget));
+                      }
+                      return existsSync(resolve(c.dir, fileArg));
+                  })
                 : children;
             if (fileArg && targetChildren.length === 0) {
                 const errMsg = `file "${fileArg}" not found in workspace repos (${labels.join(", ")})`;
-                if (opts.json) ctx.outLine(JSON.stringify({ workspace: true, ok: false, error: errMsg, repos: [] }, null, 2));
+                if (opts.json)
+                    ctx.outLine(JSON.stringify({ workspace: true, ok: false, error: errMsg, repos: [] }, null, 2));
                 else ctx.errLine(`✗ diag: ${errMsg}`);
                 ctx.exit(1);
                 return;
@@ -183,14 +229,24 @@ export async function executeDiagAction(ctx, fileArg, opts) {
                 ctx.outLine(JSON.stringify({ workspace: true, repos: results }, null, 2));
             } else {
                 const perRepoBytes = Math.max(512, Math.floor(maxBytes / Math.max(1, results.length)));
-                ctx.outLine(results.map((r) => `## ${r.repo}/\n${formatDiagnostics(r, { maxItems, maxBytes: perRepoBytes }).trimEnd()}`).join("\n\n"));
+                ctx.outLine(
+                    results
+                        .map(
+                            (r) =>
+                                `## ${r.repo}/\n${formatDiagnostics(r, { maxItems, maxBytes: perRepoBytes }).trimEnd()}`,
+                        )
+                        .join("\n\n"),
+                );
             }
             if (hasErrors) ctx.exit(1);
             return;
         }
         const res = await pool.runDiagnostics(root, { file: fileArg || null, preferLsp, timeoutMs });
-        if (opts.json) { ctx.outLine(JSON.stringify(res, null, 2)); }
-        else { ctx.outLine(formatDiagnostics(res, { maxItems, maxBytes })); }
+        if (opts.json) {
+            ctx.outLine(JSON.stringify(res, null, 2));
+        } else {
+            ctx.outLine(formatDiagnostics(res, { maxItems, maxBytes }));
+        }
         const errorCount = (res?.diagnostics ?? []).filter((d) => d.severity === "error").length;
         if (errorCount > 0) ctx.exit(1);
     } finally {

@@ -2,7 +2,16 @@
  * Git worktree detection & delta overlay indexing (`src/storage/worktree.js`).
  */
 import { execFileSync } from "node:child_process";
-import { copyFileSync, existsSync, lstatSync, mkdirSync, readdirSync, realpathSync, renameSync, statSync } from "node:fs";
+import {
+    copyFileSync,
+    existsSync,
+    lstatSync,
+    mkdirSync,
+    readdirSync,
+    realpathSync,
+    renameSync,
+    statSync,
+} from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 import { copyFileReflinkSafe, tryLstatSync, tryRmSync, tryStatSync } from "../util/fs.js";
 import { readCheckoutHeadSha, readGitFilePointer } from "../util/git.js";
@@ -13,7 +22,14 @@ let tmpSeq = 0;
 
 export function detectGitWorktree(repoRoot) {
     const absRoot = resolve(repoRoot);
-    const none = { isWorktree: false, worktreeRoot: absRoot, parentRoot: null, gitDir: null, commonDir: null, worktreeName: null };
+    const none = {
+        isWorktree: false,
+        worktreeRoot: absRoot,
+        parentRoot: null,
+        gitDir: null,
+        commonDir: null,
+        worktreeName: null,
+    };
     try {
         const dotGit = join(absRoot, ".git");
         if (lstatSync(dotGit).isSymbolicLink() || statSync(dotGit).isDirectory()) return none;
@@ -27,14 +43,32 @@ export function detectGitWorktree(repoRoot) {
         if (!existsSync(expected) || realpathSync(expected) !== realpathSync(ptr.gitDir)) return none;
         const parentRoot = isBare ? ptr.commonDir : dirname(ptr.commonDir);
         if (resolve(parentRoot) === absRoot) return none;
-        return { isWorktree: true, worktreeRoot: absRoot, parentRoot, gitDir: ptr.gitDir, commonDir: ptr.commonDir, worktreeName, ...(isBare ? { bare: true } : {}) };
-    } catch { return none; }
+        return {
+            isWorktree: true,
+            worktreeRoot: absRoot,
+            parentRoot,
+            gitDir: ptr.gitDir,
+            commonDir: ptr.commonDir,
+            worktreeName,
+            ...(isBare ? { bare: true } : {}),
+        };
+    } catch {
+        return none;
+    }
 }
 
 function runGitZ(cwd, args) {
     try {
-        return execFileSync("git", args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: 2500, maxBuffer: 8 * 1024 * 1024 });
-    } catch { return null; }
+        return execFileSync("git", args, {
+            cwd,
+            encoding: "utf8",
+            stdio: ["ignore", "pipe", "ignore"],
+            timeout: 2500,
+            maxBuffer: 8 * 1024 * 1024,
+        });
+    } catch {
+        return null;
+    }
 }
 
 function parsePorcelainStatusZ(raw, modified, added, deleted) {
@@ -89,17 +123,31 @@ function readSeededGitHeadFromDb(dbPath) {
             const parsed = JSON.parse(metaRow.value);
             if (parsed?.gitHead) return String(parsed.gitHead);
         }
-    } catch { /* ignore */ }
-    finally { try { db?.close(); } catch { /* ignore */ } }
+    } catch {
+        /* ignore */
+    } finally {
+        try {
+            db?.close();
+        } catch {
+            /* ignore */
+        }
+    }
     return null;
 }
 
 export function collectWorktreeGitDelta(worktreeRoot, parentRoot = null, opts = {}) {
     const absWorktree = resolve(worktreeRoot);
-    const modifiedSet = new Set(), addedSet = new Set(), deletedSet = new Set();
+    const modifiedSet = new Set(),
+        addedSet = new Set(),
+        deletedSet = new Set();
     const wtHead = readCheckoutHeadSha(absWorktree);
     const parentHead = parentRoot ? readCheckoutHeadSha(parentRoot) : null;
-    const seededGitHead = opts.seededGitHead !== undefined ? opts.seededGitHead : (opts.parentDbPath ? readSeededGitHeadFromDb(opts.parentDbPath) : undefined);
+    const seededGitHead =
+        opts.seededGitHead !== undefined
+            ? opts.seededGitHead
+            : opts.parentDbPath
+              ? readSeededGitHeadFromDb(opts.parentDbPath)
+              : undefined;
     if (seededGitHead !== undefined && (!seededGitHead || !parentHead || seededGitHead !== parentHead)) return null;
     const headDiffers = Boolean(wtHead && parentHead && wtHead !== parentHead);
 
@@ -118,20 +166,43 @@ export function collectWorktreeGitDelta(worktreeRoot, parentRoot = null, opts = 
     parsePorcelainStatusZ(statusRaw, modifiedSet, addedSet, deletedSet);
 
     for (const rel of [...deletedSet]) {
-        if (tryLstatSync(join(absWorktree, rel))) { deletedSet.delete(rel); modifiedSet.add(rel); }
+        if (tryLstatSync(join(absWorktree, rel))) {
+            deletedSet.delete(rel);
+            modifiedSet.add(rel);
+        }
     }
     for (const rel of [...addedSet, ...modifiedSet]) {
-        if (!tryLstatSync(join(absWorktree, rel))) { addedSet.delete(rel); modifiedSet.delete(rel); deletedSet.add(rel); }
+        if (!tryLstatSync(join(absWorktree, rel))) {
+            addedSet.delete(rel);
+            modifiedSet.delete(rel);
+            deletedSet.add(rel);
+        }
     }
-    const modified = [...modifiedSet].sort(), added = [...addedSet].sort(), deleted = [...deletedSet].sort();
-    return { modified, added, deleted, dirtyFiles: [...new Set([...modified, ...added])].sort(), parentHead, worktreeHead: wtHead, headDiffers };
+    const modified = [...modifiedSet].sort(),
+        added = [...addedSet].sort(),
+        deleted = [...deletedSet].sort();
+    return {
+        modified,
+        added,
+        deleted,
+        dirtyFiles: [...new Set([...modified, ...added])].sort(),
+        parentHead,
+        worktreeHead: wtHead,
+        headDiffers,
+    };
 }
 
 export function resolveWorktreeBase(repoRoot, opts = {}) {
     const info = detectGitWorktree(repoRoot);
-    if (!info.isWorktree || !info.parentRoot) return { ...info, parentCtxDir: null, parentDbPath: null, hasParentGraph: false };
+    if (!info.isWorktree || !info.parentRoot)
+        return { ...info, parentCtxDir: null, parentDbPath: null, hasParentGraph: false };
     const parentCtxDir = contextDirFor(info.parentRoot, opts.parentContextDir);
-    return { ...info, parentCtxDir, parentDbPath: sqliteStorePath(parentCtxDir), hasParentGraph: sqliteHasGraph(parentCtxDir) };
+    return {
+        ...info,
+        parentCtxDir,
+        parentDbPath: sqliteStorePath(parentCtxDir),
+        hasParentGraph: sqliteHasGraph(parentCtxDir),
+    };
 }
 
 function cleanupSqliteSidecars(path, includeMain = false) {
@@ -140,7 +211,12 @@ function cleanupSqliteSidecars(path, includeMain = false) {
     tryRmSync(`${path}-shm`);
 }
 
-const isSqliteOrFsError = (err) => Boolean(err && typeof err === "object" && ("code" in err || "errcode" in err || /sqlite/i.test(String(err.message ?? ""))));
+const isSqliteOrFsError = (err) =>
+    Boolean(
+        err &&
+            typeof err === "object" &&
+            ("code" in err || "errcode" in err || /sqlite/i.test(String(err.message ?? ""))),
+    );
 
 function validateSqliteSnapshot(dbPath) {
     let db = null;
@@ -153,10 +229,15 @@ function validateSqliteSnapshot(dbPath) {
         return Boolean(db.prepare("SELECT value FROM meta WHERE key = 'graph_version'").get());
     } catch (err) {
         if (!isSqliteOrFsError(err)) throw err;
-        if (process.env.PLEXER_DEBUG) console.warn(`[plexer] worktree snapshot validation failed (${dbPath}): ${err.message ?? err}`);
+        if (process.env.PLEXER_DEBUG)
+            console.warn(`[plexer] worktree snapshot validation failed (${dbPath}): ${err.message ?? err}`);
         return false;
     } finally {
-        try { db?.close(); } catch { /* ignore */ }
+        try {
+            db?.close();
+        } catch {
+            /* ignore */
+        }
     }
 }
 
@@ -171,7 +252,11 @@ function vacuumIntoSnapshot(parentDbPath, tmpDest) {
         cleanupSqliteSidecars(tmpDest, true);
         return false;
     } finally {
-        try { srcDb?.close(); } catch { /* ignore */ }
+        try {
+            srcDb?.close();
+        } catch {
+            /* ignore */
+        }
     }
     if (validateSqliteSnapshot(tmpDest)) return true;
     cleanupSqliteSidecars(tmpDest, true);
@@ -208,7 +293,11 @@ function copyParentFingerprints(parentCtxDir, localCtxDir) {
     const dstCache = join(resolve(localCtxDir), CACHE_DIR);
     mkdirSync(dstCache, { recursive: true });
     let entries;
-    try { entries = readdirSync(srcCache); } catch { return; }
+    try {
+        entries = readdirSync(srcCache);
+    } catch {
+        return;
+    }
     for (const f of entries) {
         if (f.startsWith("fingerprint.") && (f.endsWith(".json") || f.endsWith(".delta.jsonl"))) {
             const srcFile = join(srcCache, f);
@@ -233,12 +322,25 @@ export function prepareWorktreeDeltaIndex(worktreeRoot, opts = {}) {
     const localDbPath = sqliteStorePath(localCtxDir);
     if (sqliteHasGraph(localCtxDir)) {
         const seededGitHead = readSeededGitHeadFromDb(localDbPath);
-        const delta = opts.computeDelta ? collectWorktreeGitDelta(base.worktreeRoot, base.parentRoot, { seededGitHead }) : null;
-        return { bootstrapped: false, alreadyInitialized: true, ...base, localCtxDir, localDbPath, seededGitHead, delta };
+        const delta = opts.computeDelta
+            ? collectWorktreeGitDelta(base.worktreeRoot, base.parentRoot, { seededGitHead })
+            : null;
+        return {
+            bootstrapped: false,
+            alreadyInitialized: true,
+            ...base,
+            localCtxDir,
+            localDbPath,
+            seededGitHead,
+            delta,
+        };
     }
-    if (!copyParentSqliteSnapshotReadOnly(base.parentDbPath, localDbPath)) return { bootstrapped: false, ...base, localCtxDir, localDbPath, delta: null };
+    if (!copyParentSqliteSnapshotReadOnly(base.parentDbPath, localDbPath))
+        return { bootstrapped: false, ...base, localCtxDir, localDbPath, delta: null };
     copyParentFingerprints(base.parentCtxDir, localCtxDir);
     const seededGitHead = readSeededGitHeadFromDb(localDbPath);
-    const delta = opts.computeDelta ? collectWorktreeGitDelta(base.worktreeRoot, base.parentRoot, { seededGitHead }) : null;
+    const delta = opts.computeDelta
+        ? collectWorktreeGitDelta(base.worktreeRoot, base.parentRoot, { seededGitHead })
+        : null;
     return { bootstrapped: true, alreadyInitialized: false, ...base, localCtxDir, localDbPath, seededGitHead, delta };
 }

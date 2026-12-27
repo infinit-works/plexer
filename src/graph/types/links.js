@@ -29,8 +29,13 @@ function sharedFolder(path, other) {
 /** The definitions of the file that belongs to a declaration: `src/store.c` for `include/store.h`. Several can be for one platform each. */
 function closestTo({ path }, nodes) {
     const stem = (of) => posix.basename(of, posix.extname(of));
-    const rank = (of) => [isTestPath(of) === isTestPath(path), stem(of) === stem(path), sharedFolder(path, of)].map(Number);
-    const compare = (one, other) => { const [a, b] = [rank(one.path), rank(other.path)], i = a.findIndex((value, at) => value !== b[at]); return i < 0 ? 0 : a[i] - b[i]; };
+    const rank = (of) =>
+        [isTestPath(of) === isTestPath(path), stem(of) === stem(path), sharedFolder(path, of)].map(Number);
+    const compare = (one, other) => {
+        const [a, b] = [rank(one.path), rank(other.path)],
+            i = a.findIndex((value, at) => value !== b[at]);
+        return i < 0 ? 0 : a[i] - b[i];
+    };
     const best = nodes.reduce((one, other) => (compare(other, one) > 0 ? other : one));
     return nodes.filter((node) => compare(node, best) === 0);
 }
@@ -62,12 +67,21 @@ class Repository {
         this.conforming = new Map();
         for (const record of records) {
             this.files.set(record.file, {
-                ...record.types, path: record.file, lang: record.lang, language: TYPE_LANGUAGES[record.lang],
-                imports: new Map(Object.entries(record.types.imports)), values: [], depths: [],
+                ...record.types,
+                path: record.file,
+                lang: record.lang,
+                language: TYPE_LANGUAGES[record.lang],
+                imports: new Map(Object.entries(record.types.imports)),
+                values: [],
+                depths: [],
             });
         }
         for (const language of new Set([...this.files.values()].map((file) => file.language))) {
-            const files = [...this.files.values()].filter((file) => file.language === language), spaces = language.spacesOf?.(files.map(({ path }) => path), options);
+            const files = [...this.files.values()].filter((file) => file.language === language),
+                spaces = language.spacesOf?.(
+                    files.map(({ path }) => path),
+                    options,
+                );
             for (const file of spaces ? files : []) file.namespace = spaces.get(file.path);
         }
         this.nameImports();
@@ -77,7 +91,11 @@ class Repository {
     }
 
     nameImports() {
-        const names = new Map([...this.files.values()].filter(({ packageName }) => packageName).map(({ path, packageName }) => [posix.dirname(path), packageName]));
+        const names = new Map(
+            [...this.files.values()]
+                .filter(({ packageName }) => packageName)
+                .map(({ path, packageName }) => [posix.dirname(path), packageName]),
+        );
         for (const file of this.files.values()) {
             for (const [name, imported] of file.language.packageName ? [...file.imports] : []) {
                 const target = name === imported.specifier ? this.target(file, name) : null;
@@ -89,26 +107,38 @@ class Repository {
     readSharedNames() {
         for (const file of this.files.values()) {
             for (const [generic, methods] of Object.entries(file.methods ?? {})) {
-                for (const [suffix, of] of methods) pushMap(this.methodsOf, generic, { node: this.node(`${file.path}#${suffix}`), file, of });
+                for (const [suffix, of] of methods)
+                    pushMap(this.methodsOf, generic, { node: this.node(`${file.path}#${suffix}`), file, of });
             }
-            for (const name of file.language.sharesVariables || file.language.headers ? Object.keys(file.defs[""]?.fields ?? {}) : []) pushMap(this.variables, name, file);
+            for (const name of file.language.sharesVariables || file.language.headers
+                ? Object.keys(file.defs[""]?.fields ?? {})
+                : [])
+                pushMap(this.variables, name, file);
         }
     }
 
     /** The methods that a function has anywhere in the repository, as far as a file sees them. */
-    methods(file, generic) { return (this.methodsOf.get(generic) ?? []).filter(({ node }) => this.sees(file, node.path)); }
+    methods(file, generic) {
+        return (this.methodsOf.get(generic) ?? []).filter(({ node }) => this.sees(file, node.path));
+    }
 
     readNamespaces() {
-        const addSpace = (space) => { for (let name = space; name; name = name.slice(0, Math.max(0, name.lastIndexOf(".")))) this.spaces.add(name); };
+        const addSpace = (space) => {
+            for (let name = space; name; name = name.slice(0, Math.max(0, name.lastIndexOf("."))))
+                this.spaces.add(name);
+        };
         for (const { path, namespace, namespaces = {}, names = {}, language } of this.files.values()) {
-            for (const [name, suffix] of Object.entries(names)) pushMap(this.byFullName, name, this.node(`${path}#${suffix}`));
+            for (const [name, suffix] of Object.entries(names))
+                pushMap(this.byFullName, name, this.node(`${path}#${suffix}`));
             addSpace(namespace);
-            if (language.facadeOf) this.facades.set([namespace, language.facadeOf(path)].filter(Boolean).join("."), path);
+            if (language.facadeOf)
+                this.facades.set([namespace, language.facadeOf(path)].filter(Boolean).join("."), path);
             for (const [own, suffixes] of Object.entries(namespaces)) {
                 const space = language.spacesOf ? namespace : own;
                 addSpace(space);
                 for (const suffix of suffixes) {
-                    const node = this.node(`${path}#${suffix}`), name = [space, suffix.replace(/~\d+$/, "")].filter(Boolean).join(".");
+                    const node = this.node(`${path}#${suffix}`),
+                        name = [space, suffix.replace(/~\d+$/, "")].filter(Boolean).join(".");
                     if (node) pushMap(this.byFullName, name, node);
                     if (node && language.countsTypes) this.fullNames.set(node, name);
                 }
@@ -122,7 +152,9 @@ class Repository {
     readReplaced(nodes) {
         const { isLoadedWith } = this.file(nodes[0].path).language;
         for (const node of isLoadedWith ? nodes : []) {
-            const last = nodes.filter(({ path }) => isLoadedWith(node.path, path)).reduce((best, one) => (one.path < best.path ? best : one), node);
+            const last = nodes
+                .filter(({ path }) => isLoadedWith(node.path, path))
+                .reduce((best, one) => (one.path < best.path ? best : one), node);
             if (last.path !== node.path) this.replacedBy.set(node, last);
         }
     }
@@ -134,37 +166,58 @@ class Repository {
     readParts() {
         const byFullName = new Map();
         for (const { path, defs, namespace, namespaces = {}, language } of this.files.values()) {
-            const spaceOf = (suffix) => Object.keys(namespaces).find((space) => namespaces[space].includes(suffix.split(".")[0])) ?? namespace;
+            const spaceOf = (suffix) =>
+                Object.keys(namespaces).find((space) => namespaces[space].includes(suffix.split(".")[0])) ?? namespace;
             for (const [suffix, { isPart, typeParams }] of Object.entries(defs)) {
-                const node = isPart ? this.node(`${path}#${suffix}`) : null, size = language.countsTypes && typeParams ? `<${typeParams.length}>` : "";
-                if (node) pushMap(byFullName, [spaceOf(suffix), suffix.replace(/~\d+$/, "")].filter(Boolean).join(".") + size, node);
+                const node = isPart ? this.node(`${path}#${suffix}`) : null,
+                    size = language.countsTypes && typeParams ? `<${typeParams.length}>` : "";
+                if (node)
+                    pushMap(
+                        byFullName,
+                        [spaceOf(suffix), suffix.replace(/~\d+$/, "")].filter(Boolean).join(".") + size,
+                        node,
+                    );
             }
         }
         for (const [name, all] of byFullName) {
-            const isMarked = this.file(all[0].path).language.hasParts !== true, inProduct = all.filter(({ path }) => isMarked || !isTestPath(path));
-            for (const parts of inProduct.length ? [inProduct] : Map.groupBy(all, ({ path }) => path).values()) if (parts.length > 1) for (const node of parts) this.partsOf.set(node, parts);
+            const isMarked = this.file(all[0].path).language.hasParts !== true,
+                inProduct = all.filter(({ path }) => isMarked || !isTestPath(path));
+            for (const parts of inProduct.length ? [inProduct] : Map.groupBy(all, ({ path }) => path).values())
+                if (parts.length > 1) for (const node of parts) this.partsOf.set(node, parts);
             for (const node of all) if (!this.fullNames.has(node)) this.fullNames.set(node, name);
         }
     }
 
     /** The definitions whose ids end with a name. A member can also be one of these when `named` knows it by a longer name. */
     ending(name) {
-        this.byLastName ??= Map.groupBy(this.nodes(), ({ id, path }) => id.slice(Math.max(path.length, id.lastIndexOf(".")) + 1).replace(/~\d+$/, ""));
+        this.byLastName ??= Map.groupBy(this.nodes(), ({ id, path }) =>
+            id.slice(Math.max(path.length, id.lastIndexOf(".")) + 1).replace(/~\d+$/, ""),
+        );
         return this.byLastName.get(name) ?? [];
     }
 
     /** Whether anything in the repository defines a member with this name, and whether anything has a value of that name. Most names are neither. */
     namesOfMembers(name) {
-        this.stored ??= new Set([...this.files.values()].flatMap(({ defs }) => Object.values(defs).flatMap(({ fields }) => (fields ? Object.keys(fields) : []))));
+        this.stored ??= new Set(
+            [...this.files.values()].flatMap(({ defs }) =>
+                Object.values(defs).flatMap(({ fields }) => (fields ? Object.keys(fields) : [])),
+            ),
+        );
         this.lastNames ??= new Set([...this.byFullName.keys()].map((path) => path.slice(path.lastIndexOf(".") + 1)));
-        return { isDefined: this.ending(name).length > 0 || this.lastNames.has(name) || name.includes("."), isStored: this.stored.has(name) };
+        return {
+            isDefined: this.ending(name).length > 0 || this.lastNames.has(name) || name.includes("."),
+            isStored: this.stored.has(name),
+        };
     }
 
     /** What a definition is inside of, as its id says it. */
     container(node) {
         const around = this.node(node.id.slice(0, node.id.lastIndexOf(".")));
         // `exports.User = User` has the name of `function User() {}` too.
-        const maker = HOLDER_KINDS.has(around?.kind) && !isWithin(node, around) && this.variants(around).find(({ kind }) => !HOLDER_KINDS.has(kind));
+        const maker =
+            HOLDER_KINDS.has(around?.kind) &&
+            !isWithin(node, around) &&
+            this.variants(around).find(({ kind }) => !HOLDER_KINDS.has(kind));
         return around ? this.whole(maker || around) : null;
     }
 
@@ -174,7 +227,12 @@ class Repository {
         for (const file of this.files.values()) {
             for (const [suffix, { alias }] of file.language.extension ? Object.entries(file.defs) : []) {
                 const node = this.node(`${file.path}#${suffix}`);
-                if (node?.kind !== file.language.extension || alias === undefined || (file.terms[alias][0] === "get") !== isInside) continue;
+                if (
+                    node?.kind !== file.language.extension ||
+                    alias === undefined ||
+                    (file.terms[alias][0] === "get") !== isInside
+                )
+                    continue;
                 const type = evaluator.unaliased(evaluator.evaluate(file, alias));
                 if (type?.node) this.join(type.node, node);
                 else if (type?.name) {
@@ -196,22 +254,32 @@ class Repository {
 
     /** The definitions with the name of one that is not inside of a class, in the same namespace. */
     inSameSpace({ id, path }) {
-        const suffix = id.slice(path.length + 1), [space] = Object.entries(this.file(path).namespaces ?? {}).find(([, suffixes]) => suffixes.includes(suffix)) ?? [];
+        const suffix = id.slice(path.length + 1),
+            [space] =
+                Object.entries(this.file(path).namespaces ?? {}).find(([, suffixes]) => suffixes.includes(suffix)) ??
+                [];
         return this.byFullName.get([space, suffix.replace(/~\d+$/, "")].filter(Boolean).join("."));
     }
 
     /** The definitions with the same full name, or with the same name in the same place. */
-    alike(node) { return this.byFullName.get(this.fullNames.get(node)) ?? this.variants(node); }
+    alike(node) {
+        return this.byFullName.get(this.fullNames.get(node)) ?? this.variants(node);
+    }
 
     /** All definitions of a type or function that is written in several places. */
-    parts(node) { return this.partsOf.get(node) ?? [node]; }
+    parts(node) {
+        return this.partsOf.get(node) ?? [node];
+    }
 
     /** The parts that have members of their own, where every class with the same name is a part. The others only put something else inside it. */
     mainParts(node) {
         const parts = this.parts(node);
-        if (parts.length < 2 || (this.file(node.path).language.hasParts !== true && !this.main.has(parts))) return parts;
+        if (parts.length < 2 || (this.file(node.path).language.hasParts !== true && !this.main.has(parts)))
+            return parts;
         if (!this.main.has(parts)) {
-            const main = parts.filter(({ id, path }) => this.nodes(path).some((other) => other.id.startsWith(`${id.replace(/~\d+$/, "")}.`)));
+            const main = parts.filter(({ id, path }) =>
+                this.nodes(path).some((other) => other.id.startsWith(`${id.replace(/~\d+$/, "")}.`)),
+            );
             this.main.set(parts, main.length ? main : parts.slice(0, 1));
         }
         return this.main.get(parts);
@@ -224,7 +292,9 @@ class Repository {
     }
 
     /** The one of them that stands for all. */
-    whole(node) { return this.replacedBy.get(node) ?? this.parts(node)[0]; }
+    whole(node) {
+        return this.replacedBy.get(node) ?? this.parts(node)[0];
+    }
 
     /** What a full name such as `com.acme.User` means in a file. */
     global(evaluator, file, path) {
@@ -237,18 +307,29 @@ class Repository {
         if (at === names.length) return { space, file };
         // A library can share the start of its name with the repository: `com.google`.
         const first = this.inSpace(evaluator, file, space, names[at]) ?? outside(names.at(-1));
-        return names.slice(at + 1).reduce((value, name) => evaluator.each(value, (one) => evaluator.member(one, name)), first);
+        return names
+            .slice(at + 1)
+            .reduce((value, name) => evaluator.each(value, (one) => evaluator.member(one, name)), first);
     }
 
     /** A definition of a namespace, or a namespace inside it. */
     inSpace(evaluator, file, space, name, isType) {
-        const path = space ? `${space}.${name}` : name, all = file.language.openTypes?.has(path) ? [] : this.byFullName.get(path) ?? [];
+        const path = space ? `${space}.${name}` : name,
+            all = file.language.openTypes?.has(path) ? [] : (this.byFullName.get(path) ?? []);
         if (file.language.headers) return this.inHeaders(evaluator, file, path, all, isType);
         const node = this.closest(file, all);
-        if (!node) return this.spaces.has(path) ? { space: path, file } : this.facades.has(path) ? { node: this.node(this.facades.get(path)) } : null;
+        if (!node)
+            return this.spaces.has(path)
+                ? { space: path, file }
+                : this.facades.has(path)
+                  ? { node: this.node(this.facades.get(path)) }
+                  : null;
         // In Kotlin, a function can have the name of the interface that it returns, and overloads can be in several files.
         const maker = node.kind === "interface" && all.find(({ kind }) => kind === "function");
-        return { node: this.whole(node), ...(maker ? { called: () => ({ node: maker }) } : all.length > 1 ? { others: all } : {}) };
+        return {
+            node: this.whole(node),
+            ...(maker ? { called: () => ({ node: maker }) } : all.length > 1 ? { others: all } : {}),
+        };
     }
 
     /** The same in a language where a file only sees what it includes. */
@@ -261,21 +342,30 @@ class Repository {
     }
 
     /** Whether other files can mean a definition by its name, also without seeing it. */
-    isShared({ path, exported, declaration }) { return !declaration && (exported || this.file(path)?.language.headers?.test(path)); }
+    isShared({ path, exported, declaration }) {
+        return !declaration && (exported || this.file(path)?.language.headers?.test(path));
+    }
 
     /** What `space::name` means. A namespace can also have names from outside the repository. */
     fromSpace(evaluator, { file, space }, name) {
         const found = this.inSpace(evaluator, file, space, name);
-        return found ?? (file.language.headers ? this.unseen(file, this.byFullName.get(space ? `${space}.${name}` : name)) ?? outside(name) : null);
+        return (
+            found ??
+            (file.language.headers
+                ? (this.unseen(file, this.byFullName.get(space ? `${space}.${name}` : name)) ?? outside(name))
+                : null)
+        );
     }
 
     /** The files that a file includes, directly or through others, and the names of headers from outside. */
     includesOf(file) {
         if (!file.included) {
-            const paths = new Set([file.path]), outside = new Set();
+            const paths = new Set([file.path]),
+                outside = new Set();
             for (const from of paths) {
                 for (const specifier of this.file(from).includes ?? []) {
-                    const name = specifier.slice(1, -1).trim(), target = this.target(this.file(from), name);
+                    const name = specifier.slice(1, -1).trim(),
+                        target = this.target(this.file(from), name);
                     if (target) paths.add(target.path);
                     else if (specifier.startsWith("<")) outside.add(posix.basename(name, posix.extname(name)));
                 }
@@ -285,19 +375,27 @@ class Repository {
         return file.included;
     }
 
-    includes(file, path) { return this.includesOf(file).paths.has(path); }
+    includes(file, path) {
+        return this.includesOf(file).paths.has(path);
+    }
 
     /** What a name means in a file with includes: a definition that the file sees, or the one that a declaration it sees stands for. */
     declared(evaluator, file, nodes, isType) {
-        const seen = nodes.filter((node) => this.includes(file, node.path)), fitting = seen.filter((node) => isClass(node) === Boolean(isType));
-        const found = fitting.length ? fitting : seen, bodies = found.filter((node) => !node.declaration), all = [...bodies];
+        const seen = nodes.filter((node) => this.includes(file, node.path)),
+            fitting = seen.filter((node) => isClass(node) === Boolean(isType));
+        const found = fitting.length ? fitting : seen,
+            bodies = found.filter((node) => !node.declaration),
+            all = [...bodies];
         for (const node of found) {
             if (!node.declaration || evaluator.choice.declares(node, bodies)) continue;
             const canBe = (other) => !seen.includes(other) && this.isShared(other) && reachable(file.path, other.path);
-            const others = nodes.filter((other) => canBe(other) && isClass(other) === isClass(node) && evaluator.choice.declares(node, [other]));
+            const others = nodes.filter(
+                (other) => canBe(other) && isClass(other) === isClass(node) && evaluator.choice.declares(node, [other]),
+            );
             all.push(...(others.length ? closestTo(node, others) : [node]));
         }
-        const isFunction = ({ kind }) => FUNCTION_KINDS.has(kind), node = all.find(({ path }) => path === file.path) ?? all.find(isFunction) ?? all[0];
+        const isFunction = ({ kind }) => FUNCTION_KINDS.has(kind),
+            node = all.find(({ path }) => path === file.path) ?? all.find(isFunction) ?? all[0];
         if (!node) return null;
         // Several headers can repeat a type or a macro, but in one file each is for another `#if`.
         return { node, overloads: [...new Set(isFunction(node) ? all : all.filter(({ path }) => path === node.path))] };
@@ -306,19 +404,31 @@ class Repository {
     /** What a file can only mean although it sees no declaration, such as a type that it declares without a body. */
     unseen(file, nodes = []) {
         const found = nodes.filter((node) => this.isShared(node) && reachable(file.path, node.path));
-        return new Set(found.map(({ path }) => path)).size === 1 ? { node: found[0], overloads: found, isInferred: true, isUnseen: true } : null;
+        return new Set(found.map(({ path }) => path)).size === 1
+            ? { node: found[0], overloads: found, isInferred: true, isUnseen: true }
+            : null;
     }
 
     /** The same for a bare name. The names of the C library are single words, or start like their header: `pthread_create`. */
     unseenName(file, name, isType, spaces) {
-        if (!isType) return isCompoundIdentifierName(name) && !this.includesOf(file).outside.has(name.split("_")[0]) ? this.unseen(file, this.named(name).filter((node) => node.kind === "function")) : null;
-        const known = spaces.map((space) => this.byFullName.get(space ? `${space}.${name}` : name)?.filter(isClass)).filter((nodes) => nodes?.length);
+        if (!isType)
+            return isCompoundIdentifierName(name) && !this.includesOf(file).outside.has(name.split("_")[0])
+                ? this.unseen(
+                      file,
+                      this.named(name).filter((node) => node.kind === "function"),
+                  )
+                : null;
+        const known = spaces
+            .map((space) => this.byFullName.get(space ? `${space}.${name}` : name)?.filter(isClass))
+            .filter((nodes) => nodes?.length);
         const found = known.map((nodes) => this.unseen(file, nodes)).find(Boolean);
         return found ? { ...found, isGuess: known.length > 1 } : null; // Each namespace around the code can have one.
     }
 
     /** Whether a file sees the names of another without an import. */
-    sees({ path: from, language: { isVisible, runsAlone } }, to) { return from === to || (reachable(from, to) && !runsAlone?.(to) && (!isVisible || isVisible(from, to, this))); }
+    sees({ path: from, language: { isVisible, runsAlone } }, to) {
+        return from === to || (reachable(from, to) && !runsAlone?.(to) && (!isVisible || isVisible(from, to, this)));
+    }
 
     /** Of several definitions with one full name, that of the same file or else the nearest directory. */
     closest(file, nodes) {
@@ -333,13 +443,27 @@ class Repository {
      * outside type can be meant too: a `List` is an `Iterable`. That is null, for unknown.
      */
     extension(evaluator, receiver, name, file) {
-        const { name: type } = receiver, extended = this.outsideExtensions.size ? this.extended(evaluator, receiver, name, file) : undefined;
+        const { name: type } = receiver,
+            extended = this.outsideExtensions.size ? this.extended(evaluator, receiver, name, file) : undefined;
         if (extended !== undefined) return extended;
-        const all = receiver.isInstance === false ? [] : this.named(name).filter((node) => evaluator.homeType(node)?.isOutside && !evaluator.isStatic(node)); // `string.Join` has no receiver.
-        const isKnown = type && (!receiver.from || receiver.isResult || receiver.args), overloads = isKnown ? all.filter((one) => evaluator.choice.takesReceiver(one, receiver)) : [];
-        if (overloads.length) return { ...evaluator.with({ node: overloads[0], overloads }, evaluator.typesOfReceiver(overloads[0], receiver)), isAdded: true };
-        const [reopened] = (type && this.byFullName.get(type)?.filter(({ path }) => this.file(path).language.openTypes?.has(type))) || [];
-        return (reopened && evaluator.memberOfClass({ node: this.whole(reopened), isInstance: true }, name)) || (all.length && !(isKnown && own(file?.language.outsideTypes, type)) ? null : undefined);
+        const all =
+            receiver.isInstance === false
+                ? []
+                : this.named(name).filter((node) => evaluator.homeType(node)?.isOutside && !evaluator.isStatic(node)); // `string.Join` has no receiver.
+        const isKnown = type && (!receiver.from || receiver.isResult || receiver.args),
+            overloads = isKnown ? all.filter((one) => evaluator.choice.takesReceiver(one, receiver)) : [];
+        if (overloads.length)
+            return {
+                ...evaluator.with({ node: overloads[0], overloads }, evaluator.typesOfReceiver(overloads[0], receiver)),
+                isAdded: true,
+            };
+        const [reopened] =
+            (type && this.byFullName.get(type)?.filter(({ path }) => this.file(path).language.openTypes?.has(type))) ||
+            [];
+        return (
+            (reopened && evaluator.memberOfClass({ node: this.whole(reopened), isInstance: true }, name)) ||
+            (all.length && !(isKnown && own(file?.language.outsideTypes, type)) ? null : undefined)
+        );
     }
 
     /**
@@ -348,13 +472,27 @@ class Repository {
      */
     extended(evaluator, receiver, name, file) {
         const { name: type, args, isInstance } = receiver;
-        const known = file?.language.extension && file.language.outsideTypes, parents = own(known, type), types = [type, ...parents ?? []];
-        const found = new Map(), all = this.extensionsWith(evaluator, name);
+        const known = file?.language.extension && file.language.outsideTypes,
+            parents = own(known, type),
+            types = [type, ...(parents ?? [])];
+        const found = new Map(),
+            all = this.extensionsWith(evaluator, name);
         const add = (one, more) => {
-            const { node, owner } = (isInstance ?? true ? evaluator.definitionOf({ node: one.node, isInstance: true }, name) : null) ?? evaluator.definitionOf({ node: one.node, isInstance: false }, name) ?? {};
-            if (node) found.set(node, { node, owner: { ...owner, ...(owner.node === one.node ? { args } : {}), isFor: receiver }, ...more });
+            const { node, owner } =
+                ((isInstance ?? true) ? evaluator.definitionOf({ node: one.node, isInstance: true }, name) : null) ??
+                evaluator.definitionOf({ node: one.node, isInstance: false }, name) ??
+                {};
+            if (node)
+                found.set(node, {
+                    node,
+                    owner: { ...owner, ...(owner.node === one.node ? { args } : {}), isFor: receiver },
+                    ...more,
+                });
         };
-        for (const one of [...new Set([...all, ...types.flatMap((of) => this.conforming.get(of) ?? [])])].filter((one) => types.includes(one.type) && isFor(one, args))) add(one);
+        for (const one of [...new Set([...all, ...types.flatMap((of) => this.conforming.get(of) ?? [])])].filter(
+            (one) => types.includes(one.type) && isFor(one, args),
+        ))
+            add(one);
         const isPossible = known && !parents && all.some((one) => one.type !== type && !own(known, one.type));
         if (!found.size && isPossible && all.length === 1) add(all[0], { isInferred: true });
         if (found.size) return found.get(file ? this.closest(file, [...found.keys()]) : [...found.keys()][0]) ?? null;
@@ -362,16 +500,28 @@ class Repository {
     }
 
     /** The extensions that give parents to a type from outside. */
-    conformances({ name, args }) { return (this.conforming.get(name) ?? []).filter((one) => isFor(one, args)); }
+    conformances({ name, args }) {
+        return (this.conforming.get(name) ?? []).filter((one) => isFor(one, args));
+    }
 
     /** The extensions of outside types that have a member with this name. */
-    extensionsWith(evaluator, name) { return [...evaluator.withHome(name).keys()].map((node) => this.outsideExtensions.get(node)).filter(Boolean); }
+    extensionsWith(evaluator, name) {
+        return [...evaluator.withHome(name).keys()].map((node) => this.outsideExtensions.get(node)).filter(Boolean);
+    }
 
     /** The functions that are called on their first argument, as in C#. */
-    receiving() { return [...this.files.values()].flatMap(({ path, defs }) => Object.keys(defs).filter((suffix) => defs[suffix].takesReceiver).map((suffix) => this.node(`${path}#${suffix}`))); }
+    receiving() {
+        return [...this.files.values()].flatMap(({ path, defs }) =>
+            Object.keys(defs)
+                .filter((suffix) => defs[suffix].takesReceiver)
+                .map((suffix) => this.node(`${path}#${suffix}`)),
+        );
+    }
 
     /** Whether a function is written outside the type that it adds a member to. Its id can still look like that of a member. */
-    isAddition(node) { return this.file(node.path).defs[node.id.slice(node.path.length + 1)]?.extends !== undefined; }
+    isAddition(node) {
+        return this.file(node.path).defs[node.id.slice(node.path.length + 1)]?.extends !== undefined;
+    }
 
     /** The functions of the repository that add a member to a type, by name, with the namespace or object that they are in. */
     additionsNamed(name) {
@@ -380,7 +530,8 @@ class Repository {
             for (const { path, defs, namespace, language } of this.files.values()) {
                 if (!language.hasExtensions) continue;
                 for (const [suffix, { extends: type }] of Object.entries(defs)) {
-                    const node = type === undefined ? null : this.node(`${path}#${suffix}`), home = [namespace, ...suffix.split(".").slice(0, -2)].join(".");
+                    const node = type === undefined ? null : this.node(`${path}#${suffix}`),
+                        home = [namespace, ...suffix.split(".").slice(0, -2)].join(".");
                     if (node) pushMap(this.additions, node.name, { node, home });
                 }
             }
@@ -393,56 +544,93 @@ class Repository {
      * member instead of one for `Any`, and a value of it likely has the type that the only one is for. When there are several, the result can still be known. Null means unknown.
      */
     added(evaluator, file, value, name) {
-        const imported = file.imports.get(name), starred = (file.stars ?? []).map((star) => file.terms[star][1]);
-        const all = this.additionsNamed(imported?.name ?? name), isImported = ({ node, home }) => imported?.specifier === `${home}.${node.name}`;
+        const imported = file.imports.get(name),
+            starred = (file.stars ?? []).map((star) => file.terms[star][1]);
+        const all = this.additionsNamed(imported?.name ?? name),
+            isImported = ({ node, home }) => imported?.specifier === `${home}.${node.name}`;
         const isFromOutside = imported && !all.some(isImported);
         const isSeen = (one) => {
             if (one.node.path === file.path) return true;
-            const isInScope = isImported(one) || (!isFromOutside && (one.home === file.namespace || starred.includes(one.home)));
+            const isInScope =
+                isImported(one) || (!isFromOutside && (one.home === file.namespace || starred.includes(one.home)));
             return isInScope && !evaluator.facts(one.node).isPrivate && reachable(file.path, one.node.path);
         };
         const seen = all.filter(isSeen).map(({ node }) => node);
         if (!seen.length) return undefined;
-        const types = evaluator.lineage(value), { outsideTypes } = file.language, distances = new Map(seen.map((node) => [node, evaluator.distance(types, node)]));
-        const least = Math.min(...distances.values()), nearest = seen.filter((node) => distances.get(node) === least);
+        const types = evaluator.lineage(value),
+            { outsideTypes } = file.language,
+            distances = new Map(seen.map((node) => [node, evaluator.distance(types, node)]));
+        const least = Math.min(...distances.values()),
+            nearest = seen.filter((node) => distances.get(node) === least);
         const isOpen = types.some((type) => type.isOutside && !own(outsideTypes, type.name));
-        if (least < Infinity) return guessed(evaluator.extending(value, this.closest(file, nearest), nearest), isOpen && least === types.length);
+        if (least < Infinity)
+            return guessed(
+                evaluator.extending(value, this.closest(file, nearest), nearest),
+                isOpen && least === types.length,
+            );
         if (!isOpen) return undefined;
-        const possible = seen.filter((node) => evaluator.extendedType(node)?.isOutside), node = this.closest(file, possible);
-        if (node && new Set(possible.map((one) => evaluator.extendedType(one).name)).size === 1) return { node, others: possible, isInferred: true };
-        const results = possible.map((one) => evaluator.result({ node: one })), [first] = results;
-        return first?.node && results.every((one) => one?.node === first.node) ? { isOutside: true, result: first } : null;
+        const possible = seen.filter((node) => evaluator.extendedType(node)?.isOutside),
+            node = this.closest(file, possible);
+        if (node && new Set(possible.map((one) => evaluator.extendedType(one).name)).size === 1)
+            return { node, others: possible, isInferred: true };
+        const results = possible.map((one) => evaluator.result({ node: one })),
+            [first] = results;
+        return first?.node && results.every((one) => one?.node === first.node)
+            ? { isOutside: true, result: first }
+            : null;
     }
 
     /** Reads the parents that types get outside their own file, before anything asks for the members of a type. */
     readImplementations(evaluator) {
         const found = [];
         for (const file of this.files.values()) {
-            for (const [type, parent] of file.parents ?? []) found.push([evaluator.evaluate(file, type)?.node, evaluator.evaluate(file, parent)]);
+            for (const [type, parent] of file.parents ?? [])
+                found.push([evaluator.evaluate(file, type)?.node, evaluator.evaluate(file, parent)]);
         }
-        for (const [node, parent] of found) if (node && parent) this.parentsOf.set(node, [...this.implemented(node), parent]);
+        for (const [node, parent] of found)
+            if (node && parent) this.parentsOf.set(node, [...this.implemented(node), parent]);
     }
 
-    implemented(node) { return this.parentsOf.get(node) ?? []; }
+    implemented(node) {
+        return this.parentsOf.get(node) ?? [];
+    }
 
-    node(id) { return this.resolution.byId.get(id); }
-    named(name) { return this.resolution.globalName.get(name) ?? []; }
-    file(path) { return this.files.get(path); }
+    node(id) {
+        return this.resolution.byId.get(id);
+    }
+    named(name) {
+        return this.resolution.globalName.get(name) ?? [];
+    }
+    file(path) {
+        return this.files.get(path);
+    }
 
     /** Everything that can have a parent, such as a class or a constant of an enum with its own methods. */
-    classes() { return this.nodes().filter((node) => isClass(node) || this.file(node.path).defs[node.id.slice(node.path.length + 1)]?.parents); }
-    members(owner) { return this.nodes(owner.path).filter((node) => node.id.startsWith(`${owner.id}.`) && !node.id.includes(".", owner.id.length + 1)); }
+    classes() {
+        return this.nodes().filter(
+            (node) => isClass(node) || this.file(node.path).defs[node.id.slice(node.path.length + 1)]?.parents,
+        );
+    }
+    members(owner) {
+        return this.nodes(owner.path).filter(
+            (node) => node.id.startsWith(`${owner.id}.`) && !node.id.includes(".", owner.id.length + 1),
+        );
+    }
 
     /** The method of an interface that has no other, which a lambda can stand for. */
     onlyMethod(owner) {
-        const methods = owner.kind === "interface" ? this.members(owner).filter((node) => node.kind === "method" && !this.isAddition(node)) : [];
+        const methods =
+            owner.kind === "interface"
+                ? this.members(owner).filter((node) => node.kind === "method" && !this.isAddition(node))
+                : [];
         return methods.length === 1 ? methods[0] : null;
     }
 
     /** The definitions with the same place and name, such as a getter and its setter. */
     variants(node) {
         if (!node) return [];
-        const id = node.id.replace(/~\d+$/, ""), all = [this.node(id)];
+        const id = node.id.replace(/~\d+$/, ""),
+            all = [this.node(id)];
         for (let i = 2, next; (next = this.node(`${id}~${i}`)); i++) all.push(next);
         return all;
     }
@@ -452,7 +640,7 @@ class Repository {
         if (!this.byPath) {
             this.byPath = Map.groupBy(this.resolution.byId.values(), (node) => node.path);
         }
-        return path ? this.byPath.get(path) ?? [] : [...this.files.keys()].flatMap((p) => this.byPath.get(p) ?? []);
+        return path ? (this.byPath.get(path) ?? []) : [...this.files.keys()].flatMap((p) => this.byPath.get(p) ?? []);
     }
 
     /** What is known about the file that an import names, or null when it is outside the repository. */
@@ -463,29 +651,46 @@ class Repository {
 
     /** A name of another file that needs no import, as in a Go package. */
     visible(evaluator, file, name, namespace = "") {
-        const { isVisible, macroName } = file.language, macro = macroName?.(name);
+        const { isVisible, macroName } = file.language,
+            macro = macroName?.(name);
         if (macro) {
             const used = evaluator.unaliased(evaluator.field(file, namespace, macro))?.node;
             if (used && isMacro(used)) return { node: used };
-            const root = ({ path }) => this.around(this.file(path), "crate"), own = root(file);
-            const found = this.named(macro).filter((node) => this.sharedMacros(evaluator).has(node)), near = found.filter((node) => root(node) === own);
+            const root = ({ path }) => this.around(this.file(path), "crate"),
+                own = root(file);
+            const found = this.named(macro).filter((node) => this.sharedMacros(evaluator).has(node)),
+                near = found.filter((node) => root(node) === own);
             return near.length === 1 ? { node: near[0] } : found.length === 1 ? { node: found[0] } : null;
         }
         if (!isVisible) return null;
-        const node = this.named(name).find(({ id, path }) => path !== file.path && id === `${path}#${name}` && reachable(file.path, path) && isVisible(file.path, path, this));
+        const node = this.named(name).find(
+            ({ id, path }) =>
+                path !== file.path &&
+                id === `${path}#${name}` &&
+                reachable(file.path, path) &&
+                isVisible(file.path, path, this),
+        );
         return node ? { node } : null;
     }
 
     sharedMacros(evaluator) {
         if (!this.macros) {
-            const shared = [...this.files.values()].flatMap((file) => (file.shared ?? []).map((term) => evaluator.unaliased(evaluator.evaluate(file, term))?.node));
-            this.macros = new Set(shared.flatMap((node) => (node && this.isModule(node) ? this.nodes(node.path).filter(isMacro) : node ?? [])));
+            const shared = [...this.files.values()].flatMap((file) =>
+                (file.shared ?? []).map((term) => evaluator.unaliased(evaluator.evaluate(file, term))?.node),
+            );
+            this.macros = new Set(
+                shared.flatMap((node) =>
+                    node && this.isModule(node) ? this.nodes(node.path).filter(isMacro) : (node ?? []),
+                ),
+            );
         }
         return this.macros;
     }
 
     /** The files whose names a file has without listing them, as with `from app import *`. */
-    starred(file) { return this.starTargets(file).filter(Boolean); }
+    starred(file) {
+        return this.starTargets(file).filter(Boolean);
+    }
 
     /** The same, with null for each that is outside the repository or missing. */
     starTargets(file) {
@@ -496,14 +701,20 @@ class Repository {
     /** The files with names for their whole directory, as after `global using Shop.Models` in C#. */
     globalStarsFor({ path, language }) {
         this.withGlobalStars ??= [...this.files.values()].filter((file) => file.globalStars);
-        return this.withGlobalStars.filter((file) => file.language === language && path.startsWith(file.path.slice(0, file.path.lastIndexOf("/") + 1)));
+        return this.withGlobalStars.filter(
+            (file) => file.language === language && path.startsWith(file.path.slice(0, file.path.lastIndexOf("/") + 1)),
+        );
     }
 
     fromStars(evaluator, file, name, seen = new Set(), module = "") {
-        const globals = this.globalStarsFor(file).flatMap((from) => from.globalStars.map((star) => [from, star])), stars = module ? file.defs[module]?.stars : file.stars;
+        const globals = this.globalStarsFor(file).flatMap((from) => from.globalStars.map((star) => [from, star])),
+            stars = module ? file.defs[module]?.stars : file.stars;
         for (const [from, star] of [...(stars ?? []).map((star) => [file, star]), ...globals]) {
             const of = evaluator.unaliased(evaluator.evaluate(from, star));
-            const value = of?.node && this.isModule(of.node) ? this.inModule(evaluator, of.node, name, seen) : of && !of.isOutside && evaluator.member(of, name);
+            const value =
+                of?.node && this.isModule(of.node)
+                    ? this.inModule(evaluator, of.node, name, seen)
+                    : of && !of.isOutside && evaluator.member(of, name);
             if (value && (!value.isOutside || value.isField)) return value;
         }
         if (stars || module) return null;
@@ -538,8 +749,12 @@ class Repository {
 
     /** The nearest functions in another language with this name. C can define one for each platform. */
     foreign(evaluator, file, name) {
-        const found = this.named(name).filter((node) => node.kind === "function" && !node.declaration && !reachable(file.path, node.path));
-        const steps = ({ path }) => posix.relative(file.path, path).split("/").length, least = Math.min(...found.map(steps)), nearest = found.filter((node) => steps(node) === least);
+        const found = this.named(name).filter(
+            (node) => node.kind === "function" && !node.declaration && !reachable(file.path, node.path),
+        );
+        const steps = ({ path }) => posix.relative(file.path, path).split("/").length,
+            least = Math.min(...found.map(steps)),
+            nearest = found.filter((node) => steps(node) === least);
         return evaluator.anyOf(nearest.map((node) => ({ node, isInferred: nearest.length > 1 })));
     }
 
@@ -550,8 +765,13 @@ class Repository {
     runWith(path) {
         this.environments ??= new Map();
         this.runs ??= this.readRuns();
-        const follow = (paths, next) => { const seen = new Set(paths); for (const one of seen) for (const other of next.get(one) ?? []) seen.add(other); return seen; };
-        if (!this.environments.has(path)) this.environments.set(path, follow(follow([path], this.runs.from), this.runs.to));
+        const follow = (paths, next) => {
+            const seen = new Set(paths);
+            for (const one of seen) for (const other of next.get(one) ?? []) seen.add(other);
+            return seen;
+        };
+        if (!this.environments.has(path))
+            this.environments.set(path, follow(follow([path], this.runs.from), this.runs.to));
         return this.environments.get(path);
     }
 
@@ -560,7 +780,10 @@ class Repository {
         for (const file of this.files.values()) {
             for (const [op, specifier] of (file.stars ?? []).map((star) => file.terms[star])) {
                 const target = op === "module" ? this.target(file, specifier) : null;
-                if (target) { pushMap(runs.to, file.path, target.path); pushMap(runs.from, target.path, file.path); }
+                if (target) {
+                    pushMap(runs.to, file.path, target.path);
+                    pushMap(runs.from, target.path, file.path);
+                }
             }
         }
         return runs;
@@ -570,15 +793,29 @@ class Repository {
     free(evaluator, file, name, isType, namespace) {
         const { visibleSpaces, headers } = file.language;
         if (visibleSpaces) {
-            const found = this.fromSpaces(evaluator, file, name, isType, namespace) ?? (headers ? null : this.variable(evaluator, file, name))
-                ?? this.fromStars(evaluator, file, name) ?? (this.spaces.has(name) && !this.byFullName.has(name) ? { space: name, file } : null);
-            return found ?? (headers ? this.unseenName(file, name, isType, visibleSpaces(namespace ?? file.namespace)) : null) ?? { ...outside(name), isInstance: false, isType };
+            const found =
+                this.fromSpaces(evaluator, file, name, isType, namespace) ??
+                (headers ? null : this.variable(evaluator, file, name)) ??
+                this.fromStars(evaluator, file, name) ??
+                (this.spaces.has(name) && !this.byFullName.has(name) ? { space: name, file } : null);
+            return (
+                found ??
+                (headers ? this.unseenName(file, name, isType, visibleSpaces(namespace ?? file.namespace)) : null) ?? {
+                    ...outside(name),
+                    isInstance: false,
+                    isType,
+                }
+            );
         }
         const imported = file.imports.get(name);
         if (imported) return this.imported(evaluator, file, imported);
-        const { rootModule } = file.language, root = rootModule?.(name);
-        return this.visible(evaluator, file, name, namespace) ?? this.fromStars(evaluator, file, name, undefined, namespace)
-            ?? (root ? this.module(evaluator, file, root) : rootModule ? outside(name) : OUTSIDE);
+        const { rootModule } = file.language,
+            root = rootModule?.(name);
+        return (
+            this.visible(evaluator, file, name, namespace) ??
+            this.fromStars(evaluator, file, name, undefined, namespace) ??
+            (root ? this.module(evaluator, file, root) : rootModule ? outside(name) : OUTSIDE)
+        );
     }
 
     /** The file that `crate` or `super` names: the one that a chain of `mod` leads from, or the one above. */
@@ -594,7 +831,9 @@ class Repository {
     }
 
     /** Whether a chain of `mod` leads to a file, in a language that has one. */
-    isInTree(file) { return Boolean(file?.language.isModuleTree) && (this.above ??= this.modulesAbove()).has(file); }
+    isInTree(file) {
+        return Boolean(file?.language.isModuleTree) && (this.above ??= this.modulesAbove()).has(file);
+    }
 
     modulesAbove() {
         const above = new Map();
@@ -611,7 +850,8 @@ class Repository {
     module(evaluator, file, specifier, name, seen) {
         const around = this.around(file, specifier);
         if (around) return { node: this.node(around.path) };
-        const path = resolveImportTargetForFile(specifier, file.path, this.resolution, this.options), target = this.files.get(path);
+        const path = resolveImportTargetForFile(specifier, file.path, this.resolution, this.options),
+            target = this.files.get(path);
         if (isComponent(path)) return { node: this.node(path) };
         // In Python, `import app.store` makes `app` a package, also without a file for it.
         if (!target) return file.language.submodule ? { isOutside: true, package: specifier, file } : OUTSIDE;
@@ -619,7 +859,10 @@ class Repository {
     }
 
     imported(evaluator, file, { specifier, name, isNamespace, isDefault, others }, seen) {
-        if (others) return evaluator.anyOf([...others, { specifier, name, isNamespace }].map((one) => this.imported(evaluator, file, one, seen)));
+        if (others)
+            return evaluator.anyOf(
+                [...others, { specifier, name, isNamespace }].map((one) => this.imported(evaluator, file, one, seen)),
+            );
         if (isNamespace || isDefault) return this.module(evaluator, file, specifier, isDefault && "default", seen);
         const target = this.target(file, specifier);
         const value = target && this.exported(evaluator, target, name, seen);
@@ -627,24 +870,42 @@ class Repository {
     }
 
     submodule(file, specifier, name) {
-        const inside = file.language.submodule?.(specifier, name), target = inside && this.target(file, inside);
+        const inside = file.language.submodule?.(specifier, name),
+            target = inside && this.target(file, inside);
         return target ? { node: this.node(target.path) } : null;
     }
 
     explicitExport(evaluator, file, name, seen) {
-        const { exports } = file.defs[""] ?? {}, term = (name === "default" ? exports?.[WHOLE] : undefined) ?? own(exports, name);
+        const { exports } = file.defs[""] ?? {},
+            term = (name === "default" ? exports?.[WHOLE] : undefined) ?? own(exports, name);
         if (term !== undefined) return evaluator.evaluate(file, term);
-        for (const { specifier, exportedName, localName, star, isDefault } of this.resolution.reexportsByFile.get(file.path) ?? []) {
-            if (exportedName === name) return this.imported(evaluator, file, { specifier, name: localName, isNamespace: star, isDefault }, seen);
+        for (const { specifier, exportedName, localName, star, isDefault } of this.resolution.reexportsByFile.get(
+            file.path,
+        ) ?? []) {
+            if (exportedName === name)
+                return this.imported(
+                    evaluator,
+                    file,
+                    { specifier, name: localName, isNamespace: star, isDefault },
+                    seen,
+                );
         }
         const node = this.node(`${file.path}#${name}`);
-        return node ? { node } : name === "default" ? null : evaluator.field(file, "", name) ?? this.fromStars(evaluator, file, name, seen);
+        return node
+            ? { node }
+            : name === "default"
+              ? null
+              : (evaluator.field(file, "", name) ?? this.fromStars(evaluator, file, name, seen));
     }
 
     /** Whether a definition is a file, or in Rust a module inside of one. A module in a file of its own is another name for that. */
     isModule(node) {
         const file = node.kind === "module" ? this.file(node.path) : null;
-        return node.kind === "file" || Boolean(file?.language.isModuleTree) && file.defs[node.id.slice(node.path.length + 1)]?.alias === undefined;
+        return (
+            node.kind === "file" ||
+            (Boolean(file?.language.isModuleTree) &&
+                file.defs[node.id.slice(node.path.length + 1)]?.alias === undefined)
+        );
     }
 
     inModule(evaluator, { id, path }, name, seen) {
@@ -654,7 +915,8 @@ class Repository {
 
     /** What `name` is when another file reads it from `file`, or from a module inside it. */
     exported(evaluator, file, name, seen = new Set(), module = "") {
-        const key = `${file.path}#${name}`, step = `${key} ${module}`;
+        const key = `${file.path}#${name}`,
+            step = `${key} ${module}`;
         if (seen.has(step)) return null;
         seen.add(step);
         if (module) return evaluator.field(file, module, name) ?? this.fromStars(evaluator, file, name, seen, module);
@@ -662,31 +924,50 @@ class Repository {
         // Ids leave out the modules inside a file.
         const all = this.variants(this.node(key)).filter((one) => !evaluator.facts(one).isInner);
         const [inside, called] = ["module", "function"].map((kind) => all.find((one) => one.kind === kind));
-        const node = inside ?? all[0], versions = node && evaluator.facts(node).versions;
-        if (node?.kind === "module") return { node, called: () => (called ? { node: called } : evaluator.field(file, "", name)) };
-        if (node) return versions ? evaluator.anyOf(versions.map((suffix) => ({ node: this.node(`${file.path}#${suffix}`) }))) : { node };
-        const variable = evaluator.field(file, "", name), [added] = file.language.facadeOf ? this.additionsNamed(name).filter(({ node: { path } }) => path === file.path) : [];
-        if (variable || added) return variable ? { ...variable, isStored: file.language.sharesNames } : { node: added.node };
+        const node = inside ?? all[0],
+            versions = node && evaluator.facts(node).versions;
+        if (node?.kind === "module")
+            return { node, called: () => (called ? { node: called } : evaluator.field(file, "", name)) };
+        if (node)
+            return versions
+                ? evaluator.anyOf(versions.map((suffix) => ({ node: this.node(`${file.path}#${suffix}`) })))
+                : { node };
+        const variable = evaluator.field(file, "", name),
+            [added] = file.language.facadeOf
+                ? this.additionsNamed(name).filter(({ node: { path } }) => path === file.path)
+                : [];
+        if (variable || added)
+            return variable ? { ...variable, isStored: file.language.sharesNames } : { node: added.node };
         const imported = file.imports.get(name);
-        return (imported && this.imported(evaluator, file, imported, seen)) ?? this.visible(evaluator, file, name)
-            ?? this.fromStars(evaluator, file, name, seen) ?? this.submodule(file, ".", name);
+        return (
+            (imported && this.imported(evaluator, file, imported, seen)) ??
+            this.visible(evaluator, file, name) ??
+            this.fromStars(evaluator, file, name, seen) ??
+            this.submodule(file, ".", name)
+        );
     }
 }
 
 /** The term of a called member without what the call adds to it: `user.find` in `user.find<Admin>(id)`. */
 function calledTerm(file, term) {
     const [op, of] = file.terms[term];
-    return op === "with" || op === "given" ? calledTerm(file, of) : op === "first" ? calledTerm(file, of[0]) : file.terms[term];
+    return op === "with" || op === "given"
+        ? calledTerm(file, of)
+        : op === "first"
+          ? calledTerm(file, of[0])
+          : file.terms[term];
 }
 
 /** `User.create()` runs the method of that class. `Shape.area(x)` runs that of another type when `Shape` is an interface or a protocol. */
 const isMacro = (node) => node.signature?.startsWith("macro_rules!");
-const reachesOverrides = ({ node, isInstance, isSelf, isExact, skipsOwn }) => !isExact && !skipsOwn && Boolean(isInstance || isSelf || ["interface", "trait", "module"].includes(node?.kind));
+const reachesOverrides = ({ node, isInstance, isSelf, isExact, skipsOwn }) =>
+    !isExact && !skipsOwn && Boolean(isInstance || isSelf || ["interface", "trait", "module"].includes(node?.kind));
 
 /** Links the uses of files, one file at a time. `emit(source, target, relation, confidence, isTypeOnly, line)` gets each link. */
 export class Linker {
     constructor(records, resolution, options) {
-        const repository = this.repository = new Repository(records, resolution, options), evaluator = this.evaluator = new Evaluator(repository);
+        const repository = (this.repository = new Repository(records, resolution, options)),
+            evaluator = (this.evaluator = new Evaluator(repository));
         repository.readImplementations(evaluator);
         this.subtypes = evaluator.subtypes = new Subtypes(repository, evaluator);
         /** The calls on values that nothing is known about, and by file the names of members that values of outside types have. */
@@ -696,30 +977,62 @@ export class Linker {
 
     /** The uses in a file, each with the values that it can mean. */
     *usesIn(path) {
-        const { evaluator } = this, file = this.repository.file(path);
+        const { evaluator } = this,
+            file = this.repository.file(path);
         for (const [suffix, uses] of Object.entries(file?.uses ?? {})) {
-            const source = suffix ? `${path}#${suffix}` : path, parents = new Set();
+            const source = suffix ? `${path}#${suffix}` : path,
+                parents = new Set();
             for (let i = 0; i < uses.length; i += 3) {
-                const [line, flags, term] = uses.slice(i, i + 3), value = evaluator.evaluate(file, term);
+                const [line, flags, term] = uses.slice(i, i + 3),
+                    value = evaluator.evaluate(file, term);
                 // Its line in `impl Show for Top` can be in a module that has the type from around it.
-                const [type] = (!suffix && flags & USE.IMPLEMENTS && file.parents.find(([, parent, at]) => parent === term && at === line)) || [];
-                const owner = type === undefined ? null : evaluator.evaluate(file, type)?.node, from = owner?.path === path ? owner.id : source;
-                const args = flags >> ARGUMENTS_SHIFT, called = evaluator.each(value, (one) => (flags & USE.CALL && one?.called?.(one, args ? args - 1 : undefined)) || one);
+                const [type] =
+                    (!suffix &&
+                        flags & USE.IMPLEMENTS &&
+                        file.parents.find(([, parent, at]) => parent === term && at === line)) ||
+                    [];
+                const owner = type === undefined ? null : evaluator.evaluate(file, type)?.node,
+                    from = owner?.path === path ? owner.id : source;
+                const args = flags >> ARGUMENTS_SHIFT,
+                    called = evaluator.each(
+                        value,
+                        (one) => (flags & USE.CALL && one?.called?.(one, args ? args - 1 : undefined)) || one,
+                    );
                 const isOneOfField = value?.anyOf && value.isField && !(flags & (USE.CALL | USE.EXTENDS)); // One of several that a variable holds.
-                yield { path, source: from, flags, line, parents, file, term, values: isOneOfField ? [] : called?.anyOf ?? [called] };
+                yield {
+                    path,
+                    source: from,
+                    flags,
+                    line,
+                    parents,
+                    file,
+                    term,
+                    values: isOneOfField ? [] : (called?.anyOf ?? [called]),
+                };
             }
         }
     }
 
     /** A type that a header declares without a body is certain for code that also sees the body. */
-    isGuess(value, file) { return value?.isInferred && (value.isGuess || !value.isUnseen || !this.repository.includes(file, value.node.path)); }
+    isGuess(value, file) {
+        return (
+            value?.isInferred && (value.isGuess || !value.isUnseen || !this.repository.includes(file, value.node.path))
+        );
+    }
 
     /** The parents come first in the uses of a file, so a call of a parent such as `Base()` adds nothing to them. */
     link(value, use, emit) {
-        const { repository, evaluator, subtypes } = this, { path, source, flags, line, parents, file, term } = use;
-        const node = value?.isInstance || value?.isResult ? null : value?.node, isCall = Boolean(flags & USE.CALL), isType = Boolean(flags & USE.TYPE);
-        const args = flags >> ARGUMENTS_SHIFT, count = args ? args - 1 : undefined;
-        const inside = isCall && (value?.isInstance || (HOLDER_KINDS.has(node?.kind) && !value.isAccessor)) ? evaluator.callMember(value) : null;
+        const { repository, evaluator, subtypes } = this,
+            { path, source, flags, line, parents, file, term } = use;
+        const node = value?.isInstance || value?.isResult ? null : value?.node,
+            isCall = Boolean(flags & USE.CALL),
+            isType = Boolean(flags & USE.TYPE);
+        const args = flags >> ARGUMENTS_SHIFT,
+            count = args ? args - 1 : undefined;
+        const inside =
+            isCall && (value?.isInstance || (HOLDER_KINDS.has(node?.kind) && !value.isAccessor))
+                ? evaluator.callMember(value)
+                : null;
         if (inside) this.link(inside, use, emit);
         if (flags & (USE.EXTENDS | USE.IMPLEMENTS)) {
             if (!node || node.id === source) return;
@@ -728,24 +1041,44 @@ export class Linker {
         } else if (node) {
             if (value.isInferred && node.kind === "function" && !isCall) return;
             if (value.isStored && !isCall) return; // `task.status` is a field, not the constant that it got first, and `Pet = Dog` is no `Dog`.
-            if ((node.kind === "file" && !isComponent(node.path)) || (!isCall && node.id === source) || parents.has(node.id)) return;
-            const all = isClass(node) && !value.overloads ? repository.mainParts(node) : evaluator.overloads(value, count);
+            if (
+                (node.kind === "file" && !isComponent(node.path)) ||
+                (!isCall && node.id === source) ||
+                parents.has(node.id)
+            )
+                return;
+            const all =
+                isClass(node) && !value.overloads ? repository.mainParts(node) : evaluator.overloads(value, count);
             // Without arguments that tell, a name most likely means the function of its own file.
-            const targets = !isCall && value.overloads && node.path === path ? all.filter((one) => one.path === path) : all;
+            const targets =
+                !isCall && value.overloads && node.path === path ? all.filter((one) => one.path === path) : all;
             // Of several overloads that fit, only one is called.
-            const { hasExactArity, replacesByName } = file.language, isOne = count !== undefined || hasExactArity || replacesByName;
+            const { hasExactArity, replacesByName } = file.language,
+                isOne = count !== undefined || hasExactArity || replacesByName;
             const isUnclear = targets.length > 1 && (value.overloads || (isOne && !isClass(node)));
-            const confidence = this.isGuess(value, file) || this.isGuess(value.receiver, file) || isUnclear ? "inferred" : "extracted";
+            const confidence =
+                this.isGuess(value, file) || this.isGuess(value.receiver, file) || isUnclear ? "inferred" : "extracted";
             for (const { id } of targets) emit(source, id, isCall ? "calls" : "references", confidence, isType, line);
-            if (!isCall || !value.receiver || !reachesOverrides(value.receiver) || (evaluator.isStatic(node) && !value.receiver.isSelf)) return;
-            for (const { id } of subtypes.overrides(value, targets, count, path)) emit(source, id, "calls", "interface_dispatch", isType, line);
+            if (
+                !isCall ||
+                !value.receiver ||
+                !reachesOverrides(value.receiver) ||
+                (evaluator.isStatic(node) && !value.receiver.isSelf)
+            )
+                return;
+            for (const { id } of subtypes.overrides(value, targets, count, path))
+                emit(source, id, "calls", "interface_dispatch", isType, line);
         } else if (isCall && flags & USE.MEMBER) {
-            const [op, of, name] = calledTerm(file, term), receiver = op === "get" ? evaluator.evaluate(file, of) : null;
+            const [op, of, name] = calledTerm(file, term),
+                receiver = op === "get" ? evaluator.evaluate(file, of) : null;
             // A method that no class of the repository above this one has can still be one of a subclass.
             if (evaluator.isOpen(receiver) && (!value || reachesOverrides(receiver))) {
-                for (const { id } of subtypes.overrides({ node: { name }, receiver }, [], count, path)) emit(source, id, "calls", "interface_dispatch", isType, line);
-            } else if (value) { if (receiver?.isOutside && receiver.name && !receiver.isPassedOn && !receiver.from) ensureMapSet(this.outsideNames, path).add(name); }
-            else if (op === "get") this.unknown.push({ ...use, name });
+                for (const { id } of subtypes.overrides({ node: { name }, receiver }, [], count, path))
+                    emit(source, id, "calls", "interface_dispatch", isType, line);
+            } else if (value) {
+                if (receiver?.isOutside && receiver.name && !receiver.isPassedOn && !receiver.from)
+                    ensureMapSet(this.outsideNames, path).add(name);
+            } else if (op === "get") this.unknown.push({ ...use, name });
         }
     }
 }
@@ -756,7 +1089,9 @@ export class Linker {
  */
 export function linkUses(records, resolution, options, { emit, guess, files, outsideNames = new Set() }) {
     const linker = new Linker(records, resolution, options);
-    for (const { file } of records) if (!files || files.has(file)) for (const use of linker.usesIn(file)) for (const value of use.values) linker.link(value, use, emit);
+    for (const { file } of records)
+        if (!files || files.has(file))
+            for (const use of linker.usesIn(file)) for (const value of use.values) linker.link(value, use, emit);
     const known = new Set([...outsideNames, ...[...linker.outsideNames.values()].flatMap((names) => [...names])]);
     for (const { name, ...use } of linker.unknown) {
         const node = known.has(name) ? null : guess(name, use.path, use.source);

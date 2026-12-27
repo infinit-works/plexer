@@ -1,6 +1,15 @@
-import '../helpers/surface-helpers.js';
+import "../helpers/surface-helpers.js";
 import assert from "node:assert/strict";
-import { existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import {
+    existsSync,
+    linkSync,
+    mkdirSync,
+    mkdtempSync,
+    readFileSync,
+    rmSync,
+    symlinkSync,
+    writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -13,7 +22,8 @@ import { splitWorkspace } from "../../src/workspace/workspace.js";
 function fixture(t) {
     const base = mkdtempSync(join(tmpdir(), "plexer-ownership-"));
     t.after(() => rmSync(base, { recursive: true, force: true }));
-    const root = join(base, "repo"), home = join(base, "home");
+    const root = join(base, "repo"),
+        home = join(base, "home");
     mkdirSync(root);
     mkdirSync(home);
     return { root, home, out: join(root, "plexer") };
@@ -24,7 +34,10 @@ test("workspace preflight rejects a sibling checkout named plexer before any chi
     for (const child of ["a", "b", "plexer"]) mkdirSync(join(root, child, ".git"), { recursive: true });
     writeFileSync(join(out, "README.md"), "keep");
     let builds = 0;
-    await assert.rejects(splitWorkspace(root, undefined, () => builds++), /unsafe Plexer cache/);
+    await assert.rejects(
+        splitWorkspace(root, undefined, () => builds++),
+        /unsafe Plexer cache/,
+    );
     await assert.rejects(buildGraph(root), /unsafe Plexer cache/);
     assert.equal(builds, 0);
     assert.equal(readFileSync(join(out, "README.md"), "utf8"), "keep");
@@ -46,7 +59,10 @@ test("root and ancestor overrides, mixed directories and shared absolute outputs
         assert.equal(planRetract(root, { global: false }).find((r) => r.what === "local graph cache").action, "absent");
     }
     process.env.PLEXER_DIR = out;
-    await assert.rejects(splitWorkspace(root, undefined, () => assert.fail("unexpected child build")), /cannot share/);
+    await assert.rejects(
+        splitWorkspace(root, undefined, () => assert.fail("unexpected child build")),
+        /cannot share/,
+    );
     mkdirSync(join(out, ".cache"), { recursive: true });
     writeFileSync(join(out, ".cache", "mine"), "keep");
     runRetract(root, { global: false });
@@ -62,10 +78,16 @@ test("workspace metadata must be valid, unlinked and owned before replacement", 
     mkdirSync(out);
     const file = join(out, "workspace.json");
     writeFileSync(file, "{");
-    await assert.rejects(splitWorkspace(root, undefined, () => {}), /unsafe Plexer cache/);
+    await assert.rejects(
+        splitWorkspace(root, undefined, () => {}),
+        /unsafe Plexer cache/,
+    );
     writeFileSync(file, '{"version":1,"children":[]}');
     linkSync(file, join(root, "copy.json"));
-    await assert.rejects(splitWorkspace(root, undefined, () => {}), /unsafe Plexer cache/);
+    await assert.rejects(
+        splitWorkspace(root, undefined, () => {}),
+        /unsafe Plexer cache/,
+    );
     runRetract(root, { global: false });
     assert.equal(readFileSync(file, "utf8"), '{"version":1,"children":[]}');
 });
@@ -96,7 +118,12 @@ test("JSON MCP setup and uninstall preserve disabled, remote and custom entries 
     const ids = ["antigravity", "gemini", "cursor", "kiro", "copilot", "windsurf", "opencode"];
     const targets = mcpTargets(root, ids, { home });
     targets.push({ path: join(root, ".mcp.json"), topKey: "mcpServers", entry: { command: "plexer", args: ["mcp"] } });
-    for (const extra of [{ disabled: true }, { enabled: false }, { serverUrl: "https://example.invalid" }, { command: "custom" }]) {
+    for (const extra of [
+        { disabled: true },
+        { enabled: false },
+        { serverUrl: "https://example.invalid" },
+        { command: "custom" },
+    ]) {
         const configs = targets.map(({ path, topKey, entry }) => {
             mkdirSync(join(path, ".."), { recursive: true });
             const text = JSON.stringify({ [topKey]: { plexer: { ...entry, ...extra } } });

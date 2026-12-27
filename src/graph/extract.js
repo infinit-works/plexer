@@ -12,5 +12,13 @@ import { swiftSpec } from "./extract/swift.js";
 import { tsJsSpec } from "./extract/ts-js.js";
 
 export const extractFile = createDepthExtractor({
-    typescript: tsJsSpec, tsx: tsJsSpec, python: pythonSpec, go: goSpec, java: javaSpec, kotlin: kotlinSpec, swift: swiftSpec, php: phpSpec, r: rSpec,
+    typescript: tsJsSpec,
+    tsx: tsJsSpec,
+    python: pythonSpec,
+    go: goSpec,
+    java: javaSpec,
+    kotlin: kotlinSpec,
+    swift: swiftSpec,
+    php: phpSpec,
+    r: rSpec,
 });

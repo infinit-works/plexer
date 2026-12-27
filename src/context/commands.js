@@ -12,15 +12,22 @@ const PYTHON_TOOLS = { test: ["pytest", ""], lint: ["ruff", " check"], typecheck
 function npmCommands(root) {
     const scripts = readJson(join(root, "package.json"))?.scripts ?? {};
     const hasTests = scripts.test && !NO_TEST_SCRIPT.test(scripts.test);
-    return { ...(hasTests ? { test: "npm test" } : {}), ...Object.fromEntries(NPM_SCRIPTS.filter((name) => scripts[name]).map((name) => [name, `npm run ${name}`])) };
+    return {
+        ...(hasTests ? { test: "npm test" } : {}),
+        ...Object.fromEntries(NPM_SCRIPTS.filter((name) => scripts[name]).map((name) => [name, `npm run ${name}`])),
+    };
 }
 
 /** A tool counts when `pyproject.toml` configures it or depends on it. */
 function pythonCommands(root) {
-    const text = existsSync(join(root, "pyproject.toml")) ? tryReadFileSync(join(root, "pyproject.toml"), "utf8") ?? "" : "", commands = {};
+    const text = existsSync(join(root, "pyproject.toml"))
+            ? (tryReadFileSync(join(root, "pyproject.toml"), "utf8") ?? "")
+            : "",
+        commands = {};
     for (const [kind, [tool, args]] of Object.entries(PYTHON_TOOLS)) {
         if (!new RegExp(`^\\s*(?:\\[tool\\.)?${tool}\\b|["']${tool}\\b`, "m").test(text)) continue;
-        const found = resolveBinary(tool, { absRoot: root, checkVenvBin: true }), isLocal = found && isWithinRoot(found, root);
+        const found = resolveBinary(tool, { absRoot: root, checkVenvBin: true }),
+            isLocal = found && isWithinRoot(found, root);
         commands[kind] = (isLocal ? toPosixPath(relative(root, found)) : tool) + args;
     }
     return commands;
@@ -31,6 +38,7 @@ export function projectCommands(root) {
     return {
         ...(existsSync(join(root, "Cargo.toml")) ? { test: "cargo test", build: "cargo build" } : {}),
         ...(existsSync(join(root, "go.mod")) ? { test: "go test ./...", build: "go build ./..." } : {}),
-        ...pythonCommands(root), ...npmCommands(root),
+        ...pythonCommands(root),
+        ...npmCommands(root),
     };
 }

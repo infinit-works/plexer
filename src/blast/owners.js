@@ -26,7 +26,9 @@ const githubHandle = (email) =>
     /^(?:\d+\+)?([A-Za-z0-9](?:-?[A-Za-z0-9]){0,38})@users\.noreply\.github\.com$/i.exec(email.trim())?.[1] ?? null;
 
 const isBot = (name, email) =>
-    /\[bot\]/i.test(name) || /\[bot\]@/i.test(email) || /^(github-actions|dependabot|renovate)(\[bot\])?$/i.test(name.trim());
+    /\[bot\]/i.test(name) ||
+    /\[bot\]@/i.test(email) ||
+    /^(github-actions|dependabot|renovate)(\[bot\])?$/i.test(name.trim());
 
 const recencyWeight = (now, at) => Math.pow(0.5, (now - at) / HALF_LIFE_MS);
 
@@ -43,10 +45,12 @@ function buildExcludedSet(exclude) {
 }
 
 function isExcludedOwner(o, key, excluded) {
-    return excluded.has(key.toLowerCase())
-        || excluded.has(o.name.toLowerCase())
-        || (o.handle !== undefined && excluded.has(o.handle.toLowerCase()))
-        || [...o.emails].some((e) => excluded.has(e));
+    return (
+        excluded.has(key.toLowerCase()) ||
+        excluded.has(o.name.toLowerCase()) ||
+        (o.handle !== undefined && excluded.has(o.handle.toLowerCase())) ||
+        [...o.emails].some((e) => excluded.has(e))
+    );
 }
 
 function parseGitOwnerLog(out, wanted, now, fileCommits, seqStart = 0) {
@@ -56,9 +60,10 @@ function parseGitOwnerLog(out, wanted, now, fileCommits, seqStart = 0) {
         if (line.startsWith("\x1e")) {
             const [hash, secStr, name = "", email = ""] = line.slice(1).split("\x1f");
             const at = Number(secStr) * 1000;
-            commit = hash && Number.isFinite(at)
-                ? { seq: seq++, hash, at, weight: recencyWeight(now, at), name, email, bot: isBot(name, email) }
-                : null;
+            commit =
+                hash && Number.isFinite(at)
+                    ? { seq: seq++, hash, at, weight: recencyWeight(now, at), name, email, bot: isBot(name, email) }
+                    : null;
             continue;
         }
         if (commit === null || !line || !wanted.has(line)) continue;
@@ -72,7 +77,13 @@ function parseGitOwnerLog(out, wanted, now, fileCommits, seqStart = 0) {
 function saveOwnerHistoryCache(cachePath, cache, headSha, fetchedPaths, fileCommits) {
     const bucket = (cache.heads[headSha] ??= {});
     for (const p of fetchedPaths) {
-        bucket[p] = (fileCommits.get(p) ?? []).map(({ hash, at, name, email, bot }) => ({ hash, at, name, email, bot: Boolean(bot) }));
+        bucket[p] = (fileCommits.get(p) ?? []).map(({ hash, at, name, email, bot }) => ({
+            hash,
+            at,
+            name,
+            email,
+            bot: Boolean(bot),
+        }));
     }
     const keys = Object.keys(cache.heads);
     while (keys.length > MAX_CACHED_HEADS) {
@@ -89,11 +100,14 @@ function saveOwnerHistoryCache(cachePath, cache, headSha, fetchedPaths, fileComm
 
 function collectCommitsByFile(dir, uniquePaths, now, maxCommits, contextDir = null, explicitHeadSha = null) {
     if (uniquePaths.length === 0) return { fileCommits: new Map(), multiChunk: false };
-    const headSha = explicitHeadSha ?? (contextDir ? git(dir, ["rev-parse", "--verify", "--quiet", "HEAD"])?.trim() : null);
+    const headSha =
+        explicitHeadSha ?? (contextDir ? git(dir, ["rev-parse", "--verify", "--quiet", "HEAD"])?.trim() : null);
     const cachePath = contextDir && headSha ? join(contextDir, ".cache", "owners.json") : null;
     const rawCache = cachePath ? readJson(cachePath) : null;
     const cache = cachePath
-        ? (rawCache?.version === 1 && rawCache.heads && typeof rawCache.heads === "object" ? rawCache : { version: 1, heads: {} })
+        ? rawCache?.version === 1 && rawCache.heads && typeof rawCache.heads === "object"
+            ? rawCache
+            : { version: 1, heads: {} }
         : null;
     const cachedBucket = cache && headSha ? cache.heads[headSha] : null;
 
@@ -102,9 +116,23 @@ function collectCommitsByFile(dir, uniquePaths, now, maxCommits, contextDir = nu
     let seq = 0;
     for (const p of uniquePaths) {
         const hit = cachedBucket && Array.isArray(cachedBucket[p]) ? cachedBucket[p] : null;
-        if (!hit) { missingPaths.push(p); continue; }
+        if (!hit) {
+            missingPaths.push(p);
+            continue;
+        }
         if (hit.length > 0) {
-            fileCommits.set(p, hit.map((c) => ({ seq: seq++, hash: c.hash, at: c.at, weight: recencyWeight(now, c.at), name: c.name, email: c.email, bot: Boolean(c.bot) })));
+            fileCommits.set(
+                p,
+                hit.map((c) => ({
+                    seq: seq++,
+                    hash: c.hash,
+                    at: c.at,
+                    weight: recencyWeight(now, c.at),
+                    name: c.name,
+                    email: c.email,
+                    bot: Boolean(c.bot),
+                })),
+            );
         }
     }
     if (missingPaths.length === 0) return { fileCommits, multiChunk: false };
@@ -114,11 +142,25 @@ function collectCommitsByFile(dir, uniquePaths, now, maxCommits, contextDir = nu
     for (let i = 0; i < missingPaths.length; i += BATCH_PATHSPEC) {
         const slice = missingPaths.slice(i, i + BATCH_PATHSPEC);
         const out = git(dir, [
-            "--literal-pathspecs", "log", "--no-merges", "--no-textconv", "--relative", `--since=${SINCE}`, "-n", String(maxCommits),
-            "--format=\x1e%H\x1f%at\x1f%aN\x1f%aE", "--name-only", "--end-of-options", "--", ...slice,
+            "--literal-pathspecs",
+            "log",
+            "--no-merges",
+            "--no-textconv",
+            "--relative",
+            `--since=${SINCE}`,
+            "-n",
+            String(maxCommits),
+            "--format=\x1e%H\x1f%at\x1f%aN\x1f%aE",
+            "--name-only",
+            "--end-of-options",
+            "--",
+            ...slice,
         ]);
         chunks++;
-        if (out === null) { for (const p of slice) starved.add(p); continue; }
+        if (out === null) {
+            for (const p of slice) starved.add(p);
+            continue;
+        }
         const nextSeq = parseGitOwnerLog(out, new Set(slice), now, fileCommits, seq);
         if (nextSeq - seq >= maxCommits) {
             for (const p of slice) starved.add(p);
@@ -153,7 +195,14 @@ function rankOwnersFromCommits(commits, excluded) {
         const key = (handle ?? c.email).toLowerCase();
         const prev = people.get(key);
         if (!prev) {
-            people.set(key, { name: c.name, handle, commits: 1, score: c.weight, last: c.at, emails: new Set([emailLower]) });
+            people.set(key, {
+                name: c.name,
+                handle,
+                commits: 1,
+                score: c.weight,
+                last: c.at,
+                emails: new Set([emailLower]),
+            });
         } else {
             prev.emails.add(emailLower);
             prev.commits += 1;
@@ -174,7 +223,8 @@ export function ownersFor(root, files, opts = {}) {
     const paths = [...files].sort().slice(0, MAX_PATHSPEC);
     if (paths.length === 0) return [];
     const now = opts.now ?? Date.now();
-    const maxCommits = Number.isFinite(opts.maxCommits) && opts.maxCommits > 0 ? Math.floor(opts.maxCommits) : MAX_COMMITS;
+    const maxCommits =
+        Number.isFinite(opts.maxCommits) && opts.maxCommits > 0 ? Math.floor(opts.maxCommits) : MAX_COMMITS;
     const { fileCommits, multiChunk } = collectCommitsByFile(resolve(root), paths, now, maxCommits);
     const commits = areaCommitsFromMap(paths, fileCommits, multiChunk);
     return commits.length === 0 ? [] : rankOwnersFromCommits(commits, buildExcludedSet(opts.exclude));
@@ -182,7 +232,14 @@ export function ownersFor(root, files, opts = {}) {
 
 export function diffAuthors(root, base) {
     if (!base || base.startsWith("-")) return [];
-    const out = git(resolve(root), ["log", "--no-textconv", "--format=%aN%n%aE%n%(trailers:key=Co-authored-by,valueonly)", "--end-of-options", `${base}...HEAD`, "--"]);
+    const out = git(resolve(root), [
+        "log",
+        "--no-textconv",
+        "--format=%aN%n%aE%n%(trailers:key=Co-authored-by,valueonly)",
+        "--end-of-options",
+        `${base}...HEAD`,
+        "--",
+    ]);
     if (out === null) return [];
     const names = new Set();
     for (const raw of out.split("\n")) {
@@ -228,8 +285,18 @@ export function attachOwners(root, report, opts = {}) {
     const areaPaths = report.areas.map((a) => [...a.files].sort().slice(0, MAX_PATHSPEC));
     const modPaths = report.modules.map((m) => [...m.files].sort().slice(0, MAX_PATHSPEC));
     const uniquePaths = [...new Set([...areaPaths.flat(), ...modPaths.flat()])].sort();
-    const batchCap = Math.min(MAX_BATCH_COMMITS, Math.max(MAX_COMMITS, (areaPaths.length + modPaths.length) * MAX_COMMITS));
-    const { fileCommits, multiChunk } = collectCommitsByFile(absRoot, uniquePaths, now, batchCap, contextDir, opts.headSha ?? report._headSha ?? null);
+    const batchCap = Math.min(
+        MAX_BATCH_COMMITS,
+        Math.max(MAX_COMMITS, (areaPaths.length + modPaths.length) * MAX_COMMITS),
+    );
+    const { fileCommits, multiChunk } = collectCommitsByFile(
+        absRoot,
+        uniquePaths,
+        now,
+        batchCap,
+        contextDir,
+        opts.headSha ?? report._headSha ?? null,
+    );
 
     const ranked = new Map();
     const accumulate = (label, paths, weight) => {
@@ -263,8 +330,10 @@ export function attachOwners(root, report, opts = {}) {
         }
         return owners;
     };
-    for (let i = 0; i < report.areas.length; i++) report.areas[i].owners = accumulate(report.areas[i].label, areaPaths[i], 1);
-    for (let i = 0; i < report.modules.length; i++) report.modules[i].owners = accumulate(report.modules[i].label, modPaths[i], AFFECTED_WEIGHT);
+    for (let i = 0; i < report.areas.length; i++)
+        report.areas[i].owners = accumulate(report.areas[i].label, areaPaths[i], 1);
+    for (let i = 0; i < report.modules.length; i++)
+        report.modules[i].owners = accumulate(report.modules[i].label, modPaths[i], AFFECTED_WEIGHT);
     report.reviewers = [...ranked.values()]
         .sort((a, b) => b.weighted - a.weighted || b.commits - a.commits || a.name.localeCompare(b.name))
         .slice(0, MAX_REVIEWERS)

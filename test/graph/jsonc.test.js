@@ -13,7 +13,7 @@ describe("jsonc: parseJsonc", () => {
             "// leading comment",
             "{",
             '  "name": "demo", // trailing comment',
-            "  /* block */ \"count\": 2,",
+            '  /* block */ "count": 2,',
             "  /*",
             "   * multi-line",
             "   */",

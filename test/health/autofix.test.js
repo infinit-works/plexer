@@ -65,12 +65,7 @@ describe("health autofix v2: 4 new safe AST fixers + atomic --test / --rollback-
         writeFileSync(tsFile, tsSource, "utf8");
 
         const pyFile = join(repo, "src", "flow.py");
-        const pySource = [
-            "def compute(x):",
-            "    return x + 1",
-            "    dead_val = 42",
-            "",
-        ].join("\n");
+        const pySource = ["def compute(x):", "    return x + 1", "    dead_val = 42", ""].join("\n");
         writeFileSync(pyFile, pySource, "utf8");
 
         const findings = [
@@ -102,9 +97,15 @@ describe("health autofix v2: 4 new safe AST fixers + atomic --test / --rollback-
 
         const tsAfter = readFileSync(tsFile, "utf8");
         assert.equal(tsAfter.includes("deadAfterReturn"), false, "unreachable const after return must be removed");
-        assert.ok(tsAfter.includes("function helper(): number { return 7; }"), "hoisted function_declaration must be preserved");
+        assert.ok(
+            tsAfter.includes("function helper(): number { return 7; }"),
+            "hoisted function_declaration must be preserved",
+        );
         assert.ok(tsAfter.includes("type LocalAlias = number;"), "type_alias_declaration must be preserved");
-        assert.ok(tsAfter.includes("interface LocalShape { value: number }"), "interface_declaration must be preserved");
+        assert.ok(
+            tsAfter.includes("interface LocalShape { value: number }"),
+            "interface_declaration must be preserved",
+        );
         assert.ok(tsAfter.includes("const alive = 1;"), "reachable statement must be preserved");
 
         const pyAfter = readFileSync(pyFile, "utf8");
@@ -177,17 +178,48 @@ describe("health autofix v2: 4 new safe AST fixers + atomic --test / --rollback-
         assert.equal(res.totalEdits, 2, "only the 2 pure identical if/else blocks should be simplified");
 
         const after = readFileSync(jsFile, "utf8");
-        assert.ok(after.includes("export function pureSimple(flag) {\n    { return 1; }\n}"), `expected simplified block, got:\n${after}`);
-        assert.equal(after.includes("if (typeof a === 'number'"), false, "pure compound identical if/else must be simplified");
-        assert.ok(after.includes("if (mutate()) { return 1; } else { return 1; }"), "call_expression condition must be refused");
-        assert.ok(after.includes("if (new Box()) { return 1; } else { return 1; }"), "new_expression condition must be refused");
-        assert.ok(after.includes("if ((x = 2)) { return 1; } else { return 1; }"), "assignment_expression condition must be refused");
-        assert.ok(after.includes("if (x++) { return 1; } else { return 1; }"), "update_expression condition must be refused");
-        assert.ok(after.includes("if (await check()) { return 1; } else { return 1; }"), "await_expression condition must be refused");
-        assert.ok(after.includes("if (delete obj.k) { return 1; } else { return 1; }"), "delete unary condition must be refused");
-        assert.ok(after.includes("if (flag) { return 1; } else { return 2; }"), "non-identical branches must be refused");
+        assert.ok(
+            after.includes("export function pureSimple(flag) {\n    { return 1; }\n}"),
+            `expected simplified block, got:\n${after}`,
+        );
+        assert.equal(
+            after.includes("if (typeof a === 'number'"),
+            false,
+            "pure compound identical if/else must be simplified",
+        );
+        assert.ok(
+            after.includes("if (mutate()) { return 1; } else { return 1; }"),
+            "call_expression condition must be refused",
+        );
+        assert.ok(
+            after.includes("if (new Box()) { return 1; } else { return 1; }"),
+            "new_expression condition must be refused",
+        );
+        assert.ok(
+            after.includes("if ((x = 2)) { return 1; } else { return 1; }"),
+            "assignment_expression condition must be refused",
+        );
+        assert.ok(
+            after.includes("if (x++) { return 1; } else { return 1; }"),
+            "update_expression condition must be refused",
+        );
+        assert.ok(
+            after.includes("if (await check()) { return 1; } else { return 1; }"),
+            "await_expression condition must be refused",
+        );
+        assert.ok(
+            after.includes("if (delete obj.k) { return 1; } else { return 1; }"),
+            "delete unary condition must be refused",
+        );
+        assert.ok(
+            after.includes("if (flag) { return 1; } else { return 2; }"),
+            "non-identical branches must be refused",
+        );
         // HV-011: member access may invoke a getter, so `!b?.disabled` is not a pure condition
-        assert.ok(after.includes("if (typeof b === 'object' && !b?.disabled) { return 1; } else { return 1; }"), "member-access condition must be refused");
+        assert.ok(
+            after.includes("if (typeof b === 'object' && !b?.disabled) { return 1; } else { return 1; }"),
+            "member-access condition must be refused",
+        );
     });
 
     it("dead_private_symbol: deletes unexported unreferenced helpers but REFUSES exported, class, or referenced symbols", async () => {
@@ -220,13 +252,55 @@ describe("health autofix v2: 4 new safe AST fixers + atomic --test / --rollback-
         writeFileSync(jsFile, source, "utf8");
 
         const findings = [
-            { rule: "dead_private_symbol", file: "src/helpers.js", line: 1, endLine: 3, symbol: "orphan", waived: false },
+            {
+                rule: "dead_private_symbol",
+                file: "src/helpers.js",
+                line: 1,
+                endLine: 3,
+                symbol: "orphan",
+                waived: false,
+            },
             { rule: "dead_symbol", file: "src/helpers.js", line: 4, endLine: 4, symbol: "unusedArrow", waived: false },
-            { rule: "dead_private_symbol", file: "src/helpers.js", line: 5, endLine: 7, symbol: "exportedUnused", waived: false },
-            { rule: "dead_private_symbol", file: "src/helpers.js", line: 8, endLine: 10, symbol: "reexportedLater", waived: false },
-            { rule: "dead_symbol", file: "src/helpers.js", line: 11, endLine: 13, symbol: "usedInternally", waived: false },
-            { rule: "dead_symbol", file: "src/helpers.js", line: 14, endLine: 14, symbol: "UnusedClass", waived: false },
-            { rule: "dead_private_symbol", file: "src/helpers.js", line: 15, endLine: 15, symbol: "multiA", waived: false },
+            {
+                rule: "dead_private_symbol",
+                file: "src/helpers.js",
+                line: 5,
+                endLine: 7,
+                symbol: "exportedUnused",
+                waived: false,
+            },
+            {
+                rule: "dead_private_symbol",
+                file: "src/helpers.js",
+                line: 8,
+                endLine: 10,
+                symbol: "reexportedLater",
+                waived: false,
+            },
+            {
+                rule: "dead_symbol",
+                file: "src/helpers.js",
+                line: 11,
+                endLine: 13,
+                symbol: "usedInternally",
+                waived: false,
+            },
+            {
+                rule: "dead_symbol",
+                file: "src/helpers.js",
+                line: 14,
+                endLine: 14,
+                symbol: "UnusedClass",
+                waived: false,
+            },
+            {
+                rule: "dead_private_symbol",
+                file: "src/helpers.js",
+                line: 15,
+                endLine: 15,
+                symbol: "multiA",
+                waived: false,
+            },
         ];
 
         const res = await applyHealthFixes(repo, findings, { rule: "dead_private_symbol", apply: true });
@@ -237,12 +311,22 @@ describe("health autofix v2: 4 new safe AST fixers + atomic --test / --rollback-
 
         const after = readFileSync(jsFile, "utf8");
         assert.equal(after.includes("function orphan()"), false, "unexported unreferenced function must be deleted");
-        assert.equal(after.includes("unusedArrow"), false, "unexported unreferenced single-declarator const must be deleted");
+        assert.equal(
+            after.includes("unusedArrow"),
+            false,
+            "unexported unreferenced single-declarator const must be deleted",
+        );
         assert.ok(after.includes("export function exportedUnused()"), "exported function must never be deleted");
         assert.ok(after.includes("function reexportedLater()"), "symbol referenced in export {} must never be deleted");
-        assert.ok(after.includes("function usedInternally()"), "symbol referenced elsewhere in file must never be deleted");
+        assert.ok(
+            after.includes("function usedInternally()"),
+            "symbol referenced elsewhere in file must never be deleted",
+        );
         assert.ok(after.includes("class UnusedClass {}"), "class_declaration must never be deleted");
-        assert.ok(after.includes("const multiA = 1, multiB = 2;"), "multi-declarator lexical_declaration must never be deleted");
+        assert.ok(
+            after.includes("const multiA = 1, multiB = 2;"),
+            "multi-declarator lexical_declaration must never be deleted",
+        );
     });
 
     it("test_only: strips .only() in test files cleanly and refuses production files, comments, and strings", async () => {
@@ -257,7 +341,7 @@ describe("health autofix v2: 4 new safe AST fixers + atomic --test / --rollback-
             '    test.only("case 2", () => {});',
             '    suite.only("nested", () => { context.only("ctx", () => {}); });',
             '    // it.only("commented", () => {});',
-            '    const text = "describe.only(\'str\')";',
+            "    const text = \"describe.only('str')\";",
             "});",
             "",
         ].join("\n");
@@ -287,9 +371,12 @@ describe("health autofix v2: 4 new safe AST fixers + atomic --test / --rollback-
         assert.ok(testAfter.includes('describe("suite", () => {'), "describe.only must become describe");
         assert.ok(testAfter.includes('it("case 1", () => {});'), "it.only must become it");
         assert.ok(testAfter.includes('test("case 2", () => {});'), "test.only must become test");
-        assert.ok(testAfter.includes('suite("nested", () => { context("ctx", () => {}); });'), "suite.only and context.only must be stripped");
+        assert.ok(
+            testAfter.includes('suite("nested", () => { context("ctx", () => {}); });'),
+            "suite.only and context.only must be stripped",
+        );
         assert.ok(testAfter.includes('// it.only("commented", () => {});'), "comment must remain untouched");
-        assert.ok(testAfter.includes('const text = "describe.only(\'str\')";'), "string literal must remain untouched");
+        assert.ok(testAfter.includes("const text = \"describe.only('str')\";"), "string literal must remain untouched");
         assert.equal(readFileSync(prodFile, "utf8"), prodSource, "production file must never be edited by test_only");
     });
 
@@ -318,7 +405,11 @@ describe("health autofix v2: 4 new safe AST fixers + atomic --test / --rollback-
             assert.equal(res.ok, false);
             assert.equal(res.applied, false);
             assert.equal(res.rolledBack, true);
-            assert.equal(Buffer.compare(readFileSync(fileA), origA), 0, "fileA must be restored to exact original CRLF bytes");
+            assert.equal(
+                Buffer.compare(readFileSync(fileA), origA),
+                0,
+                "fileA must be restored to exact original CRLF bytes",
+            );
             assert.equal(Buffer.compare(readFileSync(fileB), origB), 0, "fileB must remain exact original bytes");
         } finally {
             chmodSync(fileB, 0o644);
@@ -339,13 +430,10 @@ describe("health autofix v2: 4 new safe AST fixers + atomic --test / --rollback-
         const testFile = join(repo, "test", "math.test.js");
 
         // Case 1: Passing coupled test keeps edits
-        const origPassingBuf = Buffer.from([
-            "export function add(a, b) {",
-            "    console.log('trace', a, b);",
-            "    return a + b;",
-            "}",
-            "",
-        ].join("\n"), "utf8");
+        const origPassingBuf = Buffer.from(
+            ["export function add(a, b) {", "    console.log('trace', a, b);", "    return a + b;", "}", ""].join("\n"),
+            "utf8",
+        );
         writeFileSync(mathFile, origPassingBuf);
         writeFileSync(
             testFile,
@@ -371,16 +459,23 @@ describe("health autofix v2: 4 new safe AST fixers + atomic --test / --rollback-
         assert.equal(passRes.testsFailed, false);
         assert.equal(passRes.testResult?.ok, true);
         assert.equal(passRes.testResult?.skipped, false);
-        assert.equal(readFileSync(mathFile, "utf8").includes("console.log"), false, "passing coupled test must keep applied edits");
+        assert.equal(
+            readFileSync(mathFile, "utf8").includes("console.log"),
+            false,
+            "passing coupled test must keep applied edits",
+        );
 
         // Case 2: Failing coupled test preserves edits by default (rollbackOnFail: false)
-        const origFailingBuf = Buffer.from([
-            "export function add(a, b) {\r",
-            "    console.log('trace', a, b);\r",
-            "    return a + b;\r",
-            "}\r",
-            "",
-        ].join("\n"), "utf8");
+        const origFailingBuf = Buffer.from(
+            [
+                "export function add(a, b) {\r",
+                "    console.log('trace', a, b);\r",
+                "    return a + b;\r",
+                "}\r",
+                "",
+            ].join("\n"),
+            "utf8",
+        );
         writeFileSync(mathFile, origFailingBuf);
         writeFileSync(
             testFile,
@@ -405,11 +500,18 @@ describe("health autofix v2: 4 new safe AST fixers + atomic --test / --rollback-
         assert.equal(failKeepRes.testsFailed, true);
         assert.equal(failKeepRes.testResult?.ok, false);
         assert.equal(failKeepRes.testResult?.skipped, false);
-        assert.equal(readFileSync(mathFile, "utf8").includes("console.log"), false, "default rollbackOnFail: false must preserve applied edits on disk");
+        assert.equal(
+            readFileSync(mathFile, "utf8").includes("console.log"),
+            false,
+            "default rollbackOnFail: false must preserve applied edits on disk",
+        );
 
         // Case 3: Failing coupled test with rollbackOnFail: true restores exact original bytes across multiple files
         const extraFile = join(repo, "src", "extra.js");
-        const origExtraBuf = Buffer.from("export function extra() {\n    console.log('extra');\n    return 7;\n}\n", "utf8");
+        const origExtraBuf = Buffer.from(
+            "export function extra() {\n    console.log('extra');\n    return 7;\n}\n",
+            "utf8",
+        );
         writeFileSync(mathFile, origFailingBuf);
         writeFileSync(extraFile, origExtraBuf);
         const failRollbackRes = await applyHealthFixes(
@@ -441,9 +543,17 @@ describe("health autofix v2: 4 new safe AST fixers + atomic --test / --rollback-
     it("HV-001: preserves live default and kept named imports in combined import declarations", async () => {
         const repo = makeTempRepo("plexer-af-hv001-");
         mkdirSync(join(repo, "src"), { recursive: true });
-        writeFileSync(join(repo, "src", "x.js"), "export default 1;\nexport const kept = 2;\nexport const unused = 3;\n", "utf8");
+        writeFileSync(
+            join(repo, "src", "x.js"),
+            "export default 1;\nexport const kept = 2;\nexport const unused = 3;\n",
+            "utf8",
+        );
         const consumer = join(repo, "src", "a.js");
-        writeFileSync(consumer, 'import def, { unused, kept } from "./x.js";\nexport const out = def + kept;\n', "utf8");
+        writeFileSync(
+            consumer,
+            'import def, { unused, kept } from "./x.js";\nexport const out = def + kept;\n',
+            "utf8",
+        );
 
         const res = await applyHealthFixes(
             repo,

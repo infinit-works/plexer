@@ -9,8 +9,12 @@ export async function captureRunCli(args, cwd, extraIo = {}) {
         await runCli(["node", "plexer", ...args], {
             isCaptured: true,
             cwd,
-            writeOut: (s) => { stdout += String(s); },
-            writeErr: (s) => { stderr += String(s); },
+            writeOut: (s) => {
+                stdout += String(s);
+            },
+            writeErr: (s) => {
+                stderr += String(s);
+            },
             exit: (code = 0) => {
                 const err = new Error(`EXIT:${code}`);
                 err.exitCode = Number(code) || 0;

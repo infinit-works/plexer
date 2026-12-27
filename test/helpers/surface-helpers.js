@@ -11,48 +11,57 @@
  *    socket never leak into test outcomes (`XDG_CONFIG_HOME`/`XDG_CACHE_HOME`/`XDG_RUNTIME_DIR`);
  *  - every temp directory created through `tmpdir()` is removed when the process exits.
  */
-import { mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 
 const MAX_SHORT_BASE_BYTES = 48;
 
 function shortBase(base) {
-    if (process.platform === 'win32' || Buffer.byteLength(base, 'utf8') <= MAX_SHORT_BASE_BYTES) return base;
-    return '/tmp';
+    if (process.platform === "win32" || Buffer.byteLength(base, "utf8") <= MAX_SHORT_BASE_BYTES) return base;
+    return "/tmp";
 }
 
 const inheritedTmp = tmpdir();
-export const ISOLATED_TMP = mkdtempSync(join(shortBase(inheritedTmp), 'plx-iso-'));
+export const ISOLATED_TMP = mkdtempSync(join(shortBase(inheritedTmp), "plx-iso-"));
 process.env.TMPDIR = ISOLATED_TMP;
-if (process.platform === 'win32') {
+if (process.platform === "win32") {
     process.env.TMP = ISOLATED_TMP;
     process.env.TEMP = ISOLATED_TMP;
 }
-for (const [key, sub] of [['XDG_CONFIG_HOME', 'cfg'], ['XDG_CACHE_HOME', 'cache'], ['XDG_RUNTIME_DIR', 'run']]) {
+for (const [key, sub] of [
+    ["XDG_CONFIG_HOME", "cfg"],
+    ["XDG_CACHE_HOME", "cache"],
+    ["XDG_RUNTIME_DIR", "run"],
+]) {
     const dir = join(ISOLATED_TMP, sub);
     mkdirSync(dir, { recursive: true, mode: 0o700 });
     process.env[key] = dir;
 }
 // Host/agent session variables (e.g. ANTIGRAVITY_CONVERSATION_ID when the suite runs inside an agent)
 // and stray PLEXER_* overrides must never steer session ids, project dirs, or tiers in tests.
-const HOST_ENV_PREFIXES = ['ANTIGRAVITY_', 'CLAUDE_', 'CODEX_', 'GEMINI_', 'CURSOR_'];
+const HOST_ENV_PREFIXES = ["ANTIGRAVITY_", "CLAUDE_", "CODEX_", "GEMINI_", "CURSOR_"];
 for (const key of Object.keys(process.env)) {
-    if (HOST_ENV_PREFIXES.some((p) => key.startsWith(p)) || (key.startsWith('PLEXER_') && key !== 'PLEXER_NO_DAEMON')) delete process.env[key];
+    if (HOST_ENV_PREFIXES.some((p) => key.startsWith(p)) || (key.startsWith("PLEXER_") && key !== "PLEXER_NO_DAEMON"))
+        delete process.env[key];
 }
-process.on('exit', () => {
-    try { rmSync(ISOLATED_TMP, { recursive: true, force: true, maxRetries: 2 }); } catch { /* best-effort */ }
+process.on("exit", () => {
+    try {
+        rmSync(ISOLATED_TMP, { recursive: true, force: true, maxRetries: 2 });
+    } catch {
+        /* best-effort */
+    }
 });
 
 /** Create a temp dir under the isolated root and remove it when the test finishes. */
-export function makeTempDir(t, prefix = 'plexer-t-') {
+export function makeTempDir(t, prefix = "plexer-t-") {
     const dir = mkdtempSync(join(tmpdir(), prefix));
     t?.after?.(() => rmSync(dir, { recursive: true, force: true, maxRetries: 2 }));
     return dir;
 }
 
 /** Temp dir whose `daemon.sock` child path always fits inside `sun_path`. */
-export function makeShortSocketDir(t, prefix = 's-') {
+export function makeShortSocketDir(t, prefix = "s-") {
     const dir = mkdtempSync(join(shortBase(tmpdir()), prefix));
     t?.after?.(() => rmSync(dir, { recursive: true, force: true, maxRetries: 2 }));
     return dir;
@@ -60,7 +69,11 @@ export function makeShortSocketDir(t, prefix = 's-') {
 
 /** Read the daemon auth token written next to a test socket (empty string when absent). */
 export function readTestDaemonToken(tokenPath) {
-    try { return readFileSync(tokenPath, 'utf8').trim(); } catch { return ''; }
+    try {
+        return readFileSync(tokenPath, "utf8").trim();
+    } catch {
+        return "";
+    }
 }
 
 /** Run `fn` with `process.env` overrides, restoring the previous values afterwards. */

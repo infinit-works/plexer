@@ -1,4 +1,4 @@
-import '../helpers/surface-helpers.js';
+import "../helpers/surface-helpers.js";
 import assert from "node:assert/strict";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -27,12 +27,20 @@ function withTmp(prefix, fn) {
 }
 
 async function runCapturedCli(argv, cwd, extraIo = {}) {
-    let stdout = "", stderr = "", code = 0;
+    let stdout = "",
+        stderr = "",
+        code = 0;
     await runCli(["node", "plexer", ...argv], {
         cwd,
-        writeOut: (s) => { stdout += String(s); },
-        writeErr: (s) => { stderr += String(s); },
-        exit: (c) => { code = Number(c) || 0; },
+        writeOut: (s) => {
+            stdout += String(s);
+        },
+        writeErr: (s) => {
+            stderr += String(s);
+        },
+        exit: (c) => {
+            code = Number(c) || 0;
+        },
         ...extraIo,
     });
     return { stdout, stderr, code };
@@ -44,7 +52,11 @@ describe("Codex high-tier + Antigravity session optimizations", () => {
             const codexDir = join(home, ".codex");
             mkdirSync(codexDir, { recursive: true });
             const cfgPath = join(codexDir, "config.toml");
-            writeFileSync(cfgPath, 'model = "gpt-6.3-codex-tier"\n\n[features]\ncodex_hooks = false # user comment\nother_flag = true\n', "utf8");
+            writeFileSync(
+                cfgPath,
+                'model = "gpt-6.3-codex-tier"\n\n[features]\ncodex_hooks = false # user comment\nother_flag = true\n',
+                "utf8",
+            );
 
             assert.equal(codexHooksFeatureSection(readFileSync(cfgPath, "utf8")).status, "disabled");
             const installed = installCodexHooks(home);
@@ -76,14 +88,32 @@ describe("Codex high-tier + Antigravity session optimizations", () => {
     it("adaptiveBatchMaxBytes scales for explicit read spans and plexer batch delivers >10KB reads without truncation + dedups repeats", async () => {
         assert.equal(adaptiveBatchMaxBytes([["grep", "foo"], ["map"]]), BATCH_MAX_BYTES);
         assert.equal(adaptiveBatchMaxBytes([["read", "a.js:L1-L50"]]), 11200);
-        assert.equal(adaptiveBatchMaxBytes([["read", "a.js:L1-L50"], ["read", "b.js:L1-L50"]]), 13600);
-        assert.equal(adaptiveBatchMaxBytes([["read", "a.js:L1-L50", "b.js:L1-L50", "c.js:L1-L50"]]), BATCH_READ_MAX_BYTES);
-        assert.equal(adaptiveBatchMaxBytes([["read", "a.js:L1-L50", "b.js:L1-L50", "c.js:L1-L50"]], { antigravityPipeCap: true }), BATCH_MAX_BYTES);
+        assert.equal(
+            adaptiveBatchMaxBytes([
+                ["read", "a.js:L1-L50"],
+                ["read", "b.js:L1-L50"],
+            ]),
+            13600,
+        );
+        assert.equal(
+            adaptiveBatchMaxBytes([["read", "a.js:L1-L50", "b.js:L1-L50", "c.js:L1-L50"]]),
+            BATCH_READ_MAX_BYTES,
+        );
+        assert.equal(
+            adaptiveBatchMaxBytes([["read", "a.js:L1-L50", "b.js:L1-L50", "c.js:L1-L50"]], {
+                antigravityPipeCap: true,
+            }),
+            BATCH_MAX_BYTES,
+        );
 
         await withTmp("plexer-adaptive-batch-", async (repo) => {
             mkdirSync(join(repo, "src"), { recursive: true });
             for (const f of ["a.js", "b.js", "c.js"]) {
-                const body = Array.from({ length: 65 }, (_, i) => `export const ${f[0]}_${i + 1} = "${"x".repeat(42)}_${i + 1}";`).join("\n") + "\n";
+                const body =
+                    Array.from(
+                        { length: 65 },
+                        (_, i) => `export const ${f[0]}_${i + 1} = "${"x".repeat(42)}_${i + 1}";`,
+                    ).join("\n") + "\n";
                 writeFileSync(join(repo, "src", f), body, "utf8");
             }
             await buildGraph(repo, { force: true });
@@ -96,15 +126,17 @@ describe("Codex high-tier + Antigravity session optimizations", () => {
                 { sessionId: "s1", sessionCache },
             );
             assert.equal(res1.code, 0);
-            assert.ok(Buffer.byteLength(res1.stdout, "utf8") > 9500, "should exceed old 8.8KB cap for 3 explicit reads");
+            assert.ok(
+                Buffer.byteLength(res1.stdout, "utf8") > 9500,
+                "should exceed old 8.8KB cap for 3 explicit reads",
+            );
             assert.doesNotMatch(res1.stdout, /truncated in batch/);
 
             // Repeating the same batch read in the same session emits compact [seen] stubs
-            const res2 = await runCapturedCli(
-                ["batch", "read src/a.js:L1-L65", "read src/b.js:L1-L65"],
-                repo,
-                { sessionId: "s1", sessionCache },
-            );
+            const res2 = await runCapturedCli(["batch", "read src/a.js:L1-L65", "read src/b.js:L1-L65"], repo, {
+                sessionId: "s1",
+                sessionCache,
+            });
             assert.equal(res2.code, 0);
             assert.match(res2.stdout, /seen:/i);
             assert.ok(Buffer.byteLength(res2.stdout, "utf8") < 1200, "repeat batch read should be compact");
@@ -120,7 +152,10 @@ describe("Codex high-tier + Antigravity session optimizations", () => {
         await withTmp("plexer-grep-ergo-", async (repo) => {
             mkdirSync(join(repo, "src"), { recursive: true });
             mkdirSync(join(repo, "other"), { recursive: true });
-            writeFileSync(join(repo, "src", "app.js"), "export function alphaRoute() { return 1; }\nexport function betaRoute() { return 2; }\n");
+            writeFileSync(
+                join(repo, "src", "app.js"),
+                "export function alphaRoute() { return 1; }\nexport function betaRoute() { return 2; }\n",
+            );
             writeFileSync(join(repo, "other", "skip.js"), "export function alphaRoute() { return 9; }\n");
             await buildGraph(repo, { force: true });
 
@@ -145,14 +180,26 @@ describe("Codex high-tier + Antigravity session optimizations", () => {
 
     it("a file that loads a module at run time without its new parameter asks for one more turn, until it passes it", async () => {
         const plugin = "export function handleEntry(subtotalCents) {\n    return subtotalCents;\n}\n";
-        const loader = "export async function runAll(subtotal, opts) {\n    const mod = await import('./plugins/tax_plugin.js');\n    return mod.handleEntry(subtotal);\n}\n";
-        const newPlugin = "export function handleEntry(subtotalCents, opts) {\n    return opts.round ? Math.round(subtotalCents) : subtotalCents;\n}\n";
+        const loader =
+            "export async function runAll(subtotal, opts) {\n    const mod = await import('./plugins/tax_plugin.js');\n    return mod.handleEntry(subtotal);\n}\n";
+        const newPlugin =
+            "export function handleEntry(subtotalCents, opts) {\n    return opts.round ? Math.round(subtotalCents) : subtotalCents;\n}\n";
         await withTmp("plexer-dyn-stop-", async (repo) => {
-            const file = "src/plugins/tax_plugin.js", breaks = [{ symbol: "handleEntry", callers: [{ file: "src/loader.js", line: 3 }] }], state = {};
+            const file = "src/plugins/tax_plugin.js",
+                breaks = [{ symbol: "handleEntry", callers: [{ file: "src/loader.js", line: 3 }] }],
+                state = {};
             writeFiles(repo, { "src/loader.js": loader });
-            assert.deepEqual(await breaksAfter(repo, file, plugin, newPlugin), ["handleEntry needs `opts` -> src/loader.js:L3"]);
+            assert.deepEqual(await breaksAfter(repo, file, plugin, newPlugin), [
+                "handleEntry needs `opts` -> src/loader.js:L3",
+            ]);
             rememberBreaks(state, repo, file, plugin, breaks, "turn:turn-1");
-            const stop = (from, isActive) => verifyContractChecks(from, [repo], { turn_id: "turn-1", session_id: "s1", stop_hook_active: isActive }, "codex");
+            const stop = (from, isActive) =>
+                verifyContractChecks(
+                    from,
+                    [repo],
+                    { turn_id: "turn-1", session_id: "s1", stop_hook_active: isActive },
+                    "codex",
+                );
 
             const fresh = structuredClone(state);
             assert.match(stop(state, false), /src\/loader\.js:L3 handleEntry needs `opts`/);
@@ -166,15 +213,20 @@ describe("Codex high-tier + Antigravity session optimizations", () => {
 
     it("a new parameter of a default export breaks its wrapper and what loads it at run time", async () => {
         await withTmp("plexer-default-wrapper-", async (repo) => {
-            const load = (call) => `export async function exec(n, cfg) {\n    const mod = await import("./plugins/calc.js");\n    const fn = mod.default;\n    return ${call};\n}\n`;
+            const load = (call) =>
+                `export async function exec(n, cfg) {\n    const mod = await import("./plugins/calc.js");\n    const fn = mod.default;\n    return ${call};\n}\n`;
             writeFiles(repo, { "src/runner.js": load("fn(n)") });
             const step = (parameters, code) => `export function calcStep(${parameters}) { return ${code}; }\n`;
             const before = `${step("n", "n * 2")}export default function run(n) { return calcStep(n); }\n`;
             const half = `${step("n, cfg", "n * cfg.factor")}export default function run(n) { return calcStep(n); }\n`;
             const after = `${step("n, cfg", "n * cfg.factor")}export default function run(n, cfg) { return calcStep(n, cfg); }\n`;
 
-            assert.deepEqual(await breaksAfter(repo, "src/plugins/calc.js", before, half), ["calcStep needs `cfg` -> src/plugins/calc.js:L2"]);
-            assert.deepEqual(await breaksAfter(repo, "src/plugins/calc.js", half, after), ["run needs `cfg` -> src/runner.js:L4"]);
+            assert.deepEqual(await breaksAfter(repo, "src/plugins/calc.js", before, half), [
+                "calcStep needs `cfg` -> src/plugins/calc.js:L2",
+            ]);
+            assert.deepEqual(await breaksAfter(repo, "src/plugins/calc.js", half, after), [
+                "run needs `cfg` -> src/runner.js:L4",
+            ]);
             writeFiles(repo, { "src/runner.js": load("fn(n, cfg)") });
             assert.deepEqual(await breaksAfter(repo, "src/plugins/calc.js", half, after), []);
         });

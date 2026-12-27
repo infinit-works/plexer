@@ -10,7 +10,11 @@ import { grammarOf, parsePlain } from "../grammars.js";
 import { formatParseTimeoutWarning } from "../parse-timeout.js";
 
 /** The syntax tree of a file in one of these languages, or null. */
-export const depthTree = (path, source) => { const name = languageOf(path), grammar = grammarOf(name); return grammar && parsePlain(grammar, source, { name }); };
+export const depthTree = (path, source) => {
+    const name = languageOf(path),
+        grammar = grammarOf(name);
+    return grammar && parsePlain(grammar, source, { name });
+};
 
 function stripLeadingDecorators(raw) {
     let i = 0;
@@ -29,7 +33,10 @@ function stripLeadingDecorators(raw) {
             for (i = ws + 1; i < n && depth > 0; i++) {
                 const ch = raw[i];
                 if (quote) {
-                    if (ch === "\\" && i + 1 < n) { i++; continue; }
+                    if (ch === "\\" && i + 1 < n) {
+                        i++;
+                        continue;
+                    }
                     if (ch === quote) quote = null;
                 } else if (ch === '"' || ch === "'" || ch === "`") {
                     quote = ch;
@@ -42,7 +49,11 @@ function stripLeadingDecorators(raw) {
 }
 
 export function clean(raw) {
-    const sig = stripLeadingDecorators(raw).replace(/\s+/g, " ").trim().replace(/(=>|[{:=])\s*$/, "").trim();
+    const sig = stripLeadingDecorators(raw)
+        .replace(/\s+/g, " ")
+        .trim()
+        .replace(/(=>|[{:=])\s*$/, "")
+        .trim();
     if (!sig) return null;
     return sig.length > 240 ? `${sig.slice(0, 239)}…` : sig;
 }
@@ -50,12 +61,12 @@ export function clean(raw) {
 export function emitExtractedDefNode(node, desc, ctx, out, edges, minted, spec, preWalkHook = null) {
     const idPart = desc.idName ?? desc.name;
     const id = mintId(`${ctx.rel}#${[...ctx.scope, idPart].join(".")}`, minted);
-    const owner = (desc.kind === "method" || desc.kind === "field")
-        ? (desc.owner ?? ctx.enclosingClass ?? undefined)
-        : undefined;
+    const owner =
+        desc.kind === "method" || desc.kind === "field" ? (desc.owner ?? ctx.enclosingClass ?? undefined) : undefined;
     const nodeText = desc.hashNode.text;
     const isDefaultExp = Boolean(desc.isDefaultExport || spec.isDefaultExportNode?.(node));
-    const exported = typeof desc.exported === "boolean" ? desc.exported : (isDefaultExp || isExported(ctx.lang, node, desc.name, ctx));
+    const exported =
+        typeof desc.exported === "boolean" ? desc.exported : isDefaultExp || isExported(ctx.lang, node, desc.name, ctx);
 
     out.push({
         id,
@@ -66,7 +77,12 @@ export function emitExtractedDefNode(node, desc, ctx, out, edges, minted, spec, 
         signature: clean(ctx.source.slice(desc.hashNode.startIndex, desc.headerEnd)),
         exported,
         body_hash: contentHash(nodeText),
-        summary: extractLeadingSummary(ctx.lines, desc.hashNode.startPosition.row, spec.docstringText?.(node, nodeText) ?? "", ctx.lang),
+        summary: extractLeadingSummary(
+            ctx.lines,
+            desc.hashNode.startPosition.row,
+            spec.docstringText?.(node, nodeText) ?? "",
+            ctx.lang,
+        ),
         ...(owner !== undefined ? { owner } : {}),
         ...(desc.declaration ? { declaration: true } : {}),
         ...(isDefaultExp ? { defaultExport: true } : {}),
@@ -92,9 +108,16 @@ function walk(node, ctx, out, edges, minted, spec, depth = 0) {
     if (!node || depth > MAX_AST_DEPTH) return;
     if (spec.handleCustomWalk?.(node, ctx, out, edges, minted)) return;
     const desc = spec.describe(node, ctx);
-    if (desc) { emitExtractedDefNode(node, desc, ctx, out, edges, minted, spec); return; }
-    if (spec.isImport?.(node)) { spec.emitImportEdges(node, ctx, edges); return; }
-    if (!spec.emitSpecialStatementEdges?.(node, ctx, edges) && spec.callTypes?.has(node.type)) spec.onCallNode(node, ctx, edges);
+    if (desc) {
+        emitExtractedDefNode(node, desc, ctx, out, edges, minted, spec);
+        return;
+    }
+    if (spec.isImport?.(node)) {
+        spec.emitImportEdges(node, ctx, edges);
+        return;
+    }
+    if (!spec.emitSpecialStatementEdges?.(node, ctx, edges) && spec.callTypes?.has(node.type))
+        spec.onCallNode(node, ctx, edges);
     for (const child of node.namedChildren) walk(child, ctx, out, edges, minted, spec, depth + 1);
 }
 
@@ -118,9 +141,18 @@ export function createDepthExtractor(specsByLang) {
         const nodes = [fileNode(rel, source, opts?.bodyHash)];
         const rawEdges = [];
         const ctx = {
-            rel, source, lines: source.split("\n"), lang,
-            definitions, scope: [], enclosingKind: null, parentId: rel, enclosingClass: null,
-            importedSymbols, exportedNames: new Set(), defaultExportNames: new Set(),
+            rel,
+            source,
+            lines: source.split("\n"),
+            lang,
+            definitions,
+            scope: [],
+            enclosingKind: null,
+            parentId: rel,
+            enclosingClass: null,
+            importedSymbols,
+            exportedNames: new Set(),
+            defaultExportNames: new Set(),
             walkFn: (n, c, o, e, m) => walk(n, c, o, e, m, spec),
         };
         if (spec.collectFileExtras) Object.assign(ctx, spec.collectFileExtras(root, ctx));

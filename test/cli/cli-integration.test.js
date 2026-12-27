@@ -1,4 +1,4 @@
-import '../helpers/surface-helpers.js';
+import "../helpers/surface-helpers.js";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
@@ -13,28 +13,37 @@ function makeTempRepo() {
     const root = mkdtempSync(join(tmpdir(), "plexer-w6-cli-"));
     mkdirSync(join(root, "src"), { recursive: true });
     mkdirSync(join(root, "test"), { recursive: true });
-    writeFileSync(join(root, "src/math.js"), [
-        "export function computeTotal(price, tax) {",
-        "  return price + tax;",
-        "}",
-        "export function helperDouble(n) {",
-        "  return n * 2;",
-        "}",
-        "",
-    ].join("\n"));
-    writeFileSync(join(root, "src/app.js"), [
-        "import { computeTotal } from './math.js';",
-        "export function checkout(a, b) {",
-        "  return computeTotal(a, b);",
-        "}",
-        "",
-    ].join("\n"));
-    writeFileSync(join(root, "test/math.test.js"), [
-        "import assert from 'node:assert/strict';",
-        "import { computeTotal } from '../src/math.js';",
-        "assert.equal(computeTotal(10, 2), 12);",
-        "",
-    ].join("\n"));
+    writeFileSync(
+        join(root, "src/math.js"),
+        [
+            "export function computeTotal(price, tax) {",
+            "  return price + tax;",
+            "}",
+            "export function helperDouble(n) {",
+            "  return n * 2;",
+            "}",
+            "",
+        ].join("\n"),
+    );
+    writeFileSync(
+        join(root, "src/app.js"),
+        [
+            "import { computeTotal } from './math.js';",
+            "export function checkout(a, b) {",
+            "  return computeTotal(a, b);",
+            "}",
+            "",
+        ].join("\n"),
+    );
+    writeFileSync(
+        join(root, "test/math.test.js"),
+        [
+            "import assert from 'node:assert/strict';",
+            "import { computeTotal } from '../src/math.js';",
+            "assert.equal(computeTotal(10, 2), 12);",
+            "",
+        ].join("\n"),
+    );
     return root;
 }
 
@@ -42,14 +51,25 @@ async function runCliCaptured(argv, cwd, extraIo = {}) {
     let stdout = "";
     let stderr = "";
     let exitCode = 0;
-    const ExitSig = class extends Error { constructor(c) { super(); this.code = c; } };
+    const ExitSig = class extends Error {
+        constructor(c) {
+            super();
+            this.code = c;
+        }
+    };
     try {
         await runCli(["node", "plexer", ...argv], {
             isCaptured: true,
             cwd,
-            writeOut: (s) => { stdout += String(s); },
-            writeErr: (s) => { stderr += String(s); },
-            exit: (c = 0) => { throw new ExitSig(Number(c) || 0); },
+            writeOut: (s) => {
+                stdout += String(s);
+            },
+            writeErr: (s) => {
+                stderr += String(s);
+            },
+            exit: (c = 0) => {
+                throw new ExitSig(Number(c) || 0);
+            },
             ...extraIo,
         });
     } catch (e) {
@@ -102,7 +122,16 @@ test("Wave 6 CLI integration: explore, DAG batch, refactor dry-run, diag, and po
                 return {
                     warm: true,
                     langId: "typescript",
-                    diagnostics: [{ file: "src/math.js", line: 2, col: 3, severity: "error", code: "TS2322", message: "Type string is not assignable to number" }],
+                    diagnostics: [
+                        {
+                            file: "src/math.js",
+                            line: 2,
+                            col: 3,
+                            severity: "error",
+                            code: "TS2322",
+                            message: "Type string is not assignable to number",
+                        },
+                    ],
                 };
             },
         };

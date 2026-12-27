@@ -17,38 +17,63 @@ export class Subtypes {
 
     addParents(node) {
         const add = (parent, child) => ensureMapSet(this.children, parent.id).add(child);
-        for (const parent of this.evaluator.parents(node)) if (parent?.node && parent.node !== node) add(parent.node, node);
-        if (node.kind === "interface" && this.repository.file(node.path).language.isStructural) for (const type of this.satisfying(node)) add(node, type);
+        for (const parent of this.evaluator.parents(node))
+            if (parent?.node && parent.node !== node) add(parent.node, node);
+        if (node.kind === "interface" && this.repository.file(node.path).language.isStructural)
+            for (const type of this.satisfying(node)) add(node, type);
     }
 
     /** In Go, a type satisfies an interface by having its methods. Many interfaces can ask for the same ones. */
     satisfying(node) {
-        const required = new Map(this.methods(node, new Set()).map((method) => [method.name, this.shape(method)])), key = JSON.stringify([...required].sort());
+        const required = new Map(this.methods(node, new Set()).map((method) => [method.name, this.shape(method)])),
+            key = JSON.stringify([...required].sort());
         if (!this.withMethods.has(key)) this.withMethods.set(key, this.having(required));
         const found = this.withMethods.get(key);
-        return found.length <= MAX_TARGETS ? found : found.filter((type) => posix.dirname(type.path) === posix.dirname(node.path));
+        return found.length <= MAX_TARGETS
+            ? found
+            : found.filter((type) => posix.dirname(type.path) === posix.dirname(node.path));
     }
 
     /** The types with methods of these names and shapes. */
     having(required) {
-        const types = new Set([...required.keys()].flatMap((name) => [...this.evaluator.withHome(name).keys()]).filter((home) => home && home.kind !== "interface"));
-        return [...types].filter((type) => [...required].every(([name, shape]) => {
-            const method = this.evaluator.memberOfClass({ node: type }, name)?.node;
-            return method?.kind === "method" && this.shape(method).every((types, i) => types.length === shape[i].length && types.every((id, j) => id === null || shape[i][j] === null || id === shape[i][j]));
-        }));
+        const types = new Set(
+            [...required.keys()]
+                .flatMap((name) => [...this.evaluator.withHome(name).keys()])
+                .filter((home) => home && home.kind !== "interface"),
+        );
+        return [...types].filter((type) =>
+            [...required].every(([name, shape]) => {
+                const method = this.evaluator.memberOfClass({ node: type }, name)?.node;
+                return (
+                    method?.kind === "method" &&
+                    this.shape(method).every(
+                        (types, i) =>
+                            types.length === shape[i].length &&
+                            types.every((id, j) => id === null || shape[i][j] === null || id === shape[i][j]),
+                    )
+                );
+            }),
+        );
     }
 
     /** The types of the parameters and of the results: "" for one from outside, and null for one that is not known, such as a type parameter. */
     shape(method) {
-        const { evaluator } = this, { file, params = [], type } = evaluator.facts(method), result = evaluator.evaluate(file, type);
+        const { evaluator } = this,
+            { file, params = [], type } = evaluator.facts(method),
+            result = evaluator.evaluate(file, type);
         const id = (of) => (evaluator.unaliased(of)?.node ?? of?.node)?.id ?? (of?.isOutside ? "" : null);
-        return [params.map((term) => id(evaluator.evaluate(file, term))), type === undefined ? [] : (result?.tuple ?? [result]).map(id)];
+        return [
+            params.map((term) => id(evaluator.evaluate(file, term))),
+            type === undefined ? [] : (result?.tuple ?? [result]).map(id),
+        ];
     }
 
     methods(node, seen) {
         if (seen.has(node)) return [];
         seen.add(node);
-        const inherited = this.evaluator.parents(node).flatMap((parent) => (parent?.node ? this.methods(parent.node, seen) : []));
+        const inherited = this.evaluator
+            .parents(node)
+            .flatMap((parent) => (parent?.node ? this.methods(parent.node, seen) : []));
         return [...this.repository.members(node).filter((m) => m.kind === "method"), ...inherited];
     }
 
@@ -57,7 +82,14 @@ export class Subtypes {
         if (!this.repository.file(receiver.node.path).language.hasVirtual) return true;
         if (!receiver.isInstance) return false; // `Base::run()`
         const isVirtual = ({ virtual }) => virtual?.includes(member.name);
-        return Boolean(this.evaluator.inherited(receiver, (type) => this.repository.parts(type.node).some((part) => isVirtual(this.evaluator.facts(part) ?? {})) || undefined));
+        return Boolean(
+            this.evaluator.inherited(
+                receiver,
+                (type) =>
+                    this.repository.parts(type.node).some((part) => isVirtual(this.evaluator.facts(part) ?? {})) ||
+                    undefined,
+            ),
+        );
     }
 
     /** What a class has for an interface from its base class: `class Books : Store, IStore {}`. */
@@ -69,18 +101,30 @@ export class Subtypes {
     /** The overrides that a call of a member can reach, except the member itself. `overloads` are the ones that the call means. */
     overrides(value, overloads, count, caller) {
         if (!this.isOpen(value)) return [];
-        const { node: member, receiver, given } = value, { choosesByTypes, replaces, runsAlone } = this.repository.file(receiver.node.path).language;
-        const canReplace = (method) => { const of = this.evaluator.facts(method).replaces; return !replaces || of === "class" || (of !== "nothing" && receiver.node.kind === "interface"); };
-        const targets = new Set(), queue = [receiver.node], seen = new Set(queue);
+        const { node: member, receiver, given } = value,
+            { choosesByTypes, replaces, runsAlone } = this.repository.file(receiver.node.path).language;
+        const canReplace = (method) => {
+            const of = this.evaluator.facts(method).replaces;
+            return !replaces || of === "class" || (of !== "nothing" && receiver.node.kind === "interface");
+        };
+        const targets = new Set(),
+            queue = [receiver.node],
+            seen = new Set(queue);
         for (const type of queue) {
             for (const child of this.children.get(type.id) ?? []) {
                 if (seen.has(child)) continue;
                 seen.add(child);
                 queue.push(child);
-                const type = { node: child, isInstance: !this.evaluator.isStatic(member) }, own = this.evaluator.membersOf(type, member.name, true);
-                const methods = (own.length || receiver.node.kind !== "interface" ? own : this.fromBase(type, member.name)).filter(canReplace);
-                const replacing = choosesByTypes ? overloads.flatMap((one) => this.evaluator.choice.withParametersOf(one, methods))
-                    : methods.filter((method) => count === undefined || this.evaluator.choice.accepts(method, count, given));
+                const type = { node: child, isInstance: !this.evaluator.isStatic(member) },
+                    own = this.evaluator.membersOf(type, member.name, true);
+                const methods = (
+                    own.length || receiver.node.kind !== "interface" ? own : this.fromBase(type, member.name)
+                ).filter(canReplace);
+                const replacing = choosesByTypes
+                    ? overloads.flatMap((one) => this.evaluator.choice.withParametersOf(one, methods))
+                    : methods.filter(
+                          (method) => count === undefined || this.evaluator.choice.accepts(method, count, given),
+                      );
                 for (const method of replacing) if (method !== member) targets.add(method);
             }
         }

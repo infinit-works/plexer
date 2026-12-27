@@ -13,8 +13,8 @@ export function toolSearchQuery(codeMode = false) {
 export function codeModeMcpInstructions() {
     return [
         'Start with plexer_batch {"ops":[{"op":"explore","query":"how X works"}]}. Group reads: [{"op":"read","spans":["src/a.js:run"]},{"op":"callers","symbol":"run"}].',
-        'Use blast for impact. Reuse [seen:] source or pass full:true to recover it.',
-        'Use plexer_edit (patch | rename | move) for authorized edits.',
+        "Use blast for impact. Reuse [seen:] source or pass full:true to recover it.",
+        "Use plexer_edit (patch | rename | move) for authorized edits.",
     ].join("\n");
 }
 

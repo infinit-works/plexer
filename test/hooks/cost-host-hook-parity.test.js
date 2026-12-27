@@ -1,4 +1,4 @@
-import '../helpers/surface-helpers.js';
+import "../helpers/surface-helpers.js";
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -33,12 +33,13 @@ describe("Workstream 3: Cost Reduction, Host Hook Parity & Compact 123: Wire For
         const repo = makeTempDir("plexer-v3-mcp-");
         try {
             mkdirSync(join(repo, "src"), { recursive: true });
-            const serviceBody = [
-                "export function computeInvoiceSum(items) {",
-                ...Array.from({ length: 16 }, (_, i) => `    const part_${i} = items.length + ${i};`),
-                "    return part_0;",
-                "}",
-            ].join("\n") + "\n";
+            const serviceBody =
+                [
+                    "export function computeInvoiceSum(items) {",
+                    ...Array.from({ length: 16 }, (_, i) => `    const part_${i} = items.length + ${i};`),
+                    "    return part_0;",
+                    "}",
+                ].join("\n") + "\n";
             writeFileSync(join(repo, "src", "service.js"), serviceBody);
             writeFileSync(
                 join(repo, "src", "consumer.js"),
@@ -52,16 +53,34 @@ describe("Workstream 3: Cost Reduction, Host Hook Parity & Compact 123: Wire For
             assert.match(rsOut, /callers: checkoutOrder \(src\/consumer\.js:L2/);
 
             const mcpSess = { roots: [repo], seenSpansByRepo: {} };
-            const readRes = await callTool(repo, "plexer_read", { spans: "src/service.js:L1-L18", include_callers: true }, undefined, mcpSess);
+            const readRes = await callTool(
+                repo,
+                "plexer_read",
+                { spans: "src/service.js:L1-L18", include_callers: true },
+                undefined,
+                mcpSess,
+            );
             assert.equal(readRes.isError, false);
             assert.match(readRes.text, /callers: checkoutOrder \(src\/consumer\.js:L2/);
 
             const traceSess = { roots: [repo], seenSpansByRepo: {} };
-            const trace1 = await callTool(repo, "plexer_trace_calls", { symbol: "computeInvoiceSum", source: true }, undefined, traceSess);
+            const trace1 = await callTool(
+                repo,
+                "plexer_trace_calls",
+                { symbol: "computeInvoiceSum", source: true },
+                undefined,
+                traceSess,
+            );
             assert.equal(trace1.isError, false);
             assert.match(trace1.text, /1: export function computeInvoiceSum/);
 
-            const trace2 = await callTool(repo, "plexer_trace_calls", { symbol: "computeInvoiceSum", source: true }, undefined, traceSess);
+            const trace2 = await callTool(
+                repo,
+                "plexer_trace_calls",
+                { symbol: "computeInvoiceSum", source: true },
+                undefined,
+                traceSess,
+            );
             assert.equal(trace2.isError, false);
             assert.match(trace2.text, /\[seen: src\/service\.js:L1-L19/);
 
@@ -82,13 +101,20 @@ describe("Workstream 3: Cost Reduction, Host Hook Parity & Compact 123: Wire For
         const sidMd = `v3-md-${process.pid}-${Date.now()}`;
         try {
             mkdirSync(join(repo, "src"), { recursive: true });
-            writeFileSync(join(repo, "src", "auth.js"), "export function verifySessionJwt(tok) {\n    return Boolean(tok);\n}\n");
+            writeFileSync(
+                join(repo, "src", "auth.js"),
+                "export function verifySessionJwt(tok) {\n    return Boolean(tok);\n}\n",
+            );
             writeFileSync(join(repo, "README.md"), "# Documentation\nPlain markdown file.\n");
             await buildGraph(repo, { force: true });
 
             const agyOobOut = JSON.parse(
                 await handleAgyPreInvocation(
-                    { conversationId: sidOob, workspacePaths: [repo], prompt: "Explain PostgreSQL MVCC tuple visibility rules" },
+                    {
+                        conversationId: sidOob,
+                        workspacePaths: [repo],
+                        prompt: "Explain PostgreSQL MVCC tuple visibility rules",
+                    },
                     { captureStdout: true },
                 ),
             );
@@ -100,7 +126,6 @@ describe("Workstream 3: Cost Reduction, Host Hook Parity & Compact 123: Wire For
                 { captureStdout: true },
             );
             assert.equal(claudeOobOut, "", "OOB prompt in Claude UserPromptSubmit must emit 0 B");
-
 
             const subState = {
                 ...emptyAgySession(),
@@ -125,14 +150,22 @@ describe("Workstream 3: Cost Reduction, Host Hook Parity & Compact 123: Wire For
             assert.doesNotMatch(subMsg, /exploration turns elapsed/i);
 
             writeAgySession(sidMd, { ...emptyAgySession(), seenSpans: {} });
-            handleHostPostTool("claude", {
-                session_id: sidMd,
-                cwd: repo,
-                tool_name: "Read",
-                tool_input: { file_path: join(repo, "README.md"), offset: 1, limit: 20 },
-            }, { captureStdout: true });
+            handleHostPostTool(
+                "claude",
+                {
+                    session_id: sidMd,
+                    cwd: repo,
+                    tool_name: "Read",
+                    tool_input: { file_path: join(repo, "README.md"), offset: 1, limit: 20 },
+                },
+                { captureStdout: true },
+            );
             const mdState = readAgySession(sidMd);
-            assert.equal(mdState.pendingMidLoopFile ?? null, null, "non-indexed README.md read must not stage mid-loop hint");
+            assert.equal(
+                mdState.pendingMidLoopFile ?? null,
+                null,
+                "non-indexed README.md read must not stage mid-loop hint",
+            );
             assert.equal(mdState.midLoopHintEmitted ?? false, false);
         } finally {
             rmSync(agySessionPath(sidOob), { force: true });
@@ -155,7 +188,10 @@ describe("Workstream 3: Cost Reduction, Host Hook Parity & Compact 123: Wire For
             mkdirSync(join(home, ".gemini", "config"), { recursive: true });
             installCodexHooks(home);
             const codexHooks = JSON.parse(readFileSync(join(home, ".codex", "hooks.json"), "utf8")).hooks;
-            assert.equal(codexHooks.PreToolUse?.[0]?.matcher, "Read|Bash|Grep|Glob|shell|exec_command|shell_command|local_shell");
+            assert.equal(
+                codexHooks.PreToolUse?.[0]?.matcher,
+                "Read|Bash|Grep|Glob|shell|exec_command|shell_command|local_shell",
+            );
             assert.ok(codexHooks.PostToolUse?.some((h) => h.matcher?.includes("Read")));
 
             installGeminiHooks({ repo });
@@ -180,7 +216,13 @@ describe("Workstream 3: Cost Reduction, Host Hook Parity & Compact 123: Wire For
             const widenState = { seenSpans: {}, seenMtimes: {} };
             const widenOut = evaluateAgyPreTool(
                 { tool_name: "Read", tool_input: { file_path: file190, offset: 1, limit: 60 } },
-                { workspaceDirs: [repo], repoRoot: repo, agyState: widenState, hostKind: "claude", geminiProfile: false },
+                {
+                    workspaceDirs: [repo],
+                    repoRoot: repo,
+                    agyState: widenState,
+                    hostKind: "claude",
+                    geminiProfile: false,
+                },
             );
             assert.equal(widenOut.decision, "allow");
             assert.equal(widenOut.overwrite?.EndLine, 190);
@@ -217,22 +259,33 @@ describe("Workstream 3: Cost Reduction, Host Hook Parity & Compact 123: Wire For
             // Codex `shell` tool rewrites exploration slice reads cleanly
             writeAgySession(sid, { ...emptyAgySession(), seenSpans: { "src/big190.js": [[1, 45]] }, editSeq: 1 });
             const shellPre = JSON.parse(
-                handleHostPreTool("codex", {
-                    session_id: sid,
-                    cwd: repo,
-                    tool_name: "shell",
-                    tool_input: { command: "sed -n '1,10p' src/big190.js" },
-                }, { captureStdout: true }),
+                handleHostPreTool(
+                    "codex",
+                    {
+                        session_id: sid,
+                        cwd: repo,
+                        tool_name: "shell",
+                        tool_input: { command: "sed -n '1,10p' src/big190.js" },
+                    },
+                    { captureStdout: true },
+                ),
             );
-            assert.match(shellPre.hookSpecificOutput?.updatedInput?.command || "", /(?:\bplexer|plexer\.js['"]?)\s+read\b/);
+            assert.match(
+                shellPre.hookSpecificOutput?.updatedInput?.command || "",
+                /(?:\bplexer|plexer\.js['"]?)\s+read\b/,
+            );
 
             // Bash git checkout invalidates seenSpans & bumps editSeq
-            dispatchHostEvent("post-tool-use", {
-                session_id: sid,
-                cwd: repo,
-                tool_name: "Bash",
-                tool_input: { command: "git checkout -- src/big190.js" },
-            }, { captureStdout: true });
+            dispatchHostEvent(
+                "post-tool-use",
+                {
+                    session_id: sid,
+                    cwd: repo,
+                    tool_name: "Bash",
+                    tool_input: { command: "git checkout -- src/big190.js" },
+                },
+                { captureStdout: true },
+            );
             const postGit = readAgySession(sid);
             assert.equal(postGit.seenSpans?.["src/big190.js"], undefined);
             assert.equal(postGit.editSeq, 2);
@@ -242,14 +295,28 @@ describe("Workstream 3: Cost Reduction, Host Hook Parity & Compact 123: Wire For
             const enc = Buffer.from(JSON.stringify([["read", "src/big190.js:L1-L25"]]), "utf8").toString("base64url");
             let bOut1 = "";
             await runCli(["node", "plexer", "--session", sid, "_batch", enc], {
-                isCaptured: true, cwd: repo, sessionId: sid, sessionCache: sharedCache,
-                writeOut: (s) => { bOut1 += s; }, writeErr: () => {}, exit: () => {},
+                isCaptured: true,
+                cwd: repo,
+                sessionId: sid,
+                sessionCache: sharedCache,
+                writeOut: (s) => {
+                    bOut1 += s;
+                },
+                writeErr: () => {},
+                exit: () => {},
             });
             assert.match(bOut1, /^1: export function handleTurn0Target/m);
             let rOut2 = "";
             await runCli(["node", "plexer", "--session", sid, "read", "src/big190.js:L1-L25"], {
-                isCaptured: true, cwd: repo, sessionId: sid, sessionCache: sharedCache,
-                writeOut: (s) => { rOut2 += s; }, writeErr: () => {}, exit: () => {},
+                isCaptured: true,
+                cwd: repo,
+                sessionId: sid,
+                sessionCache: sharedCache,
+                writeOut: (s) => {
+                    rOut2 += s;
+                },
+                writeErr: () => {},
+                exit: () => {},
             });
             // Explicit `plexer read` returns verbatim lines while sharing in-memory sessionCache
             assert.match(rOut2, /^1: export function handleTurn0Target/m);
@@ -269,7 +336,10 @@ describe("Workstream 3: Cost Reduction, Host Hook Parity & Compact 123: Wire For
                 }),
             );
             const preState = { isSwarmMember: true, emittedSwarmCollisions: [] };
-            const warnMsg = checkSwarmEditCollision(worker2Sid, repo, file190, preState, { appDataDirs: [appData], preTool: true });
+            const warnMsg = checkSwarmEditCollision(worker2Sid, repo, file190, preState, {
+                appDataDirs: [appData],
+                preTool: true,
+            });
             assert.match(warnMsg || "", /@editor-1 also edited src\/big190\.js/);
             assert.equal(preState.pendingBlastRadius, undefined);
 
@@ -278,11 +348,23 @@ describe("Workstream 3: Cost Reduction, Host Hook Parity & Compact 123: Wire For
             const repoOnlyAgy = makeTempDir("plexer-v3-onlyagy-");
             const repoBoth = makeTempDir("plexer-v3-both-");
             try {
-                const initAgy = runHostsInit(repoOnlyAgy, { agents: ["antigravity"], mcp: false, hooks: true, global: true, home });
+                const initAgy = runHostsInit(repoOnlyAgy, {
+                    agents: ["antigravity"],
+                    mcp: false,
+                    hooks: true,
+                    global: true,
+                    home,
+                });
                 assert.equal(existsSync(join(repoOnlyAgy, "AGENTS.md")), false);
                 assert.equal(initAgy.written.length, 0);
 
-                const initBoth = runHostsInit(repoBoth, { agents: ["antigravity", "agents"], mcp: false, hooks: false, global: false, home });
+                const initBoth = runHostsInit(repoBoth, {
+                    agents: ["antigravity", "agents"],
+                    mcp: false,
+                    hooks: false,
+                    global: false,
+                    home,
+                });
                 assert.equal(existsSync(join(repoBoth, "AGENTS.md")), true);
                 assert.equal(initBoth.written.filter((w) => w.path.endsWith("AGENTS.md")).length, 1);
             } finally {

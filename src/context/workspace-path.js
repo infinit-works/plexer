@@ -11,7 +11,8 @@ function isSafeWorkspaceChild(root, child) {
     if (typeof child !== "string") return false;
     const c = child.trim();
     if (!c || c === "." || c === ".." || c.startsWith(".") || /[/\\:]/.test(c)) return false;
-    const absRoot = resolve(root), absChild = resolve(absRoot, c);
+    const absRoot = resolve(root),
+        absChild = resolve(absRoot, c);
     const rel = relative(absRoot, absChild);
     if (!rel || rel === ".." || rel.startsWith("../") || rel.startsWith("..\\") || isAbsolute(rel)) return false;
     const lst = tryLstatSync(absChild);
@@ -19,8 +20,16 @@ function isSafeWorkspaceChild(root, child) {
     if (lst.isSymbolicLink()) return false;
     try {
         const realRel = relative(realpathSync(absRoot), realpathSync(absChild));
-        return Boolean(realRel && realRel !== ".." && !realRel.startsWith("../") && !realRel.startsWith("..\\") && !isAbsolute(realRel));
-    } catch { return false; }
+        return Boolean(
+            realRel &&
+                realRel !== ".." &&
+                !realRel.startsWith("../") &&
+                !realRel.startsWith("..\\") &&
+                !isAbsolute(realRel),
+        );
+    } catch {
+        return false;
+    }
 }
 
 export function readWorkspaceMeta(root, override) {

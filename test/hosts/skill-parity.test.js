@@ -1,11 +1,27 @@
-import '../helpers/surface-helpers.js';
+import "../helpers/surface-helpers.js";
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import {
+    existsSync,
+    mkdirSync,
+    mkdtempSync,
+    readdirSync,
+    readFileSync,
+    rmSync,
+    statSync,
+    writeFileSync,
+} from "node:fs";
 import { extname, join, resolve } from "node:path";
 import { tmpdir } from "node:os";
-import { antigravityPluginRules, canonicalCoreRules, cursorRule, instructionBody, kiroSteering, windsurfRule } from "../../src/hosts/instructions.js";
+import {
+    antigravityPluginRules,
+    canonicalCoreRules,
+    cursorRule,
+    instructionBody,
+    kiroSteering,
+    windsurfRule,
+} from "../../src/hosts/instructions.js";
 import { mcpInstructions, toolSearchQuery } from "../../src/mcp/instructions.js";
 import { HEALTH_MCP_ACTIONS, HEALTH_MCP_FORMATS } from "../../src/mcp/health-tool.js";
 import { TOOLS } from "../../src/mcp/tools.js";
@@ -16,8 +32,17 @@ import { evaluateAgyPreTool, evaluateSearchAndGatePreTool } from "../../src/hook
 const REPO_ROOT = resolve(import.meta.dirname, "..", "..");
 const CLI_BIN = join(REPO_ROOT, "bin", "plexer.js");
 const ALLOWED_PLUGIN_KEYS = new Set([
-    "$schema", "name", "displayName", "version", "description", "author",
-    "homepage", "repository", "logo", "suggestedPrompts", "disabled",
+    "$schema",
+    "name",
+    "displayName",
+    "version",
+    "description",
+    "author",
+    "homepage",
+    "repository",
+    "logo",
+    "suggestedPrompts",
+    "disabled",
 ]);
 const BINARY_EXTS = new Set([".wasm", ".png", ".jpg", ".jpeg", ".webp", ".svg", ".ico", ".sqlite", ".db"]);
 
@@ -29,7 +54,11 @@ function parseFrontmatter(text) {
     let desc = "";
     const descFold = /^description:\s*>-\r?\n((?:[ \t]+.*\r?\n?)+)/m.exec(raw);
     if (descFold) {
-        desc = descFold[1].split(/\r?\n/).map((l) => l.trim()).filter(Boolean).join(" ");
+        desc = descFold[1]
+            .split(/\r?\n/)
+            .map((l) => l.trim())
+            .filter(Boolean)
+            .join(" ");
     } else {
         const descSingle = /^description:\s*(.+)$/m.exec(raw);
         if (descSingle) desc = descSingle[1].trim().replace(/^["']|["']$/g, "");
@@ -65,7 +94,11 @@ describe("skill, rule, MCP & guardrail parity", () => {
 
         const hostBody = instructionBody();
         assert.ok(hostBody.includes(canonicalCoreRules()), "instructionBody() must embed canonicalCoreRules()");
-        assert.equal(hostBody.includes("exit_plan_mode"), false, "host-neutral instructionBody must not leak exit_plan_mode");
+        assert.equal(
+            hostBody.includes("exit_plan_mode"),
+            false,
+            "host-neutral instructionBody must not leak exit_plan_mode",
+        );
         assert.equal(hostBody.includes("write_file"), false, "host-neutral instructionBody must not leak write_file");
 
         assert.ok(cursorRule().includes(hostBody), "cursorRule must embed instructionBody()");
@@ -83,7 +116,11 @@ describe("skill, rule, MCP & guardrail parity", () => {
             readFileSync(join(REPO_ROOT, "agents", "openai.yaml"), "utf8"),
         ];
         for (const text of surfaces) {
-            assert.equal(text.includes('grep "<pat>" [dir]'), false, "must use --in dir, never positional [dir] on grep");
+            assert.equal(
+                text.includes('grep "<pat>" [dir]'),
+                false,
+                "must use --in dir, never positional [dir] on grep",
+            );
             assert.equal(text.includes("impact <files...>"), false, "impact accepts <symbols...>, never <files...>");
         }
 
@@ -97,7 +134,21 @@ describe("skill, rule, MCP & guardrail parity", () => {
             assert.ok(grepHelp.includes(flag), `grep --help must expose ${flag}`);
         }
         const healthHelp = runHelp("health");
-        for (const flag of ["--diff", "--in", "--only", "--top", "--save", "--summary", "--format", "--fail-on", "--apply", "--depth", "--prepare", "--import", "--stateless"]) {
+        for (const flag of [
+            "--diff",
+            "--in",
+            "--only",
+            "--top",
+            "--save",
+            "--summary",
+            "--format",
+            "--fail-on",
+            "--apply",
+            "--depth",
+            "--prepare",
+            "--import",
+            "--stateless",
+        ]) {
             assert.ok(healthHelp.includes(flag), `health --help must expose ${flag}`);
         }
     });
@@ -105,7 +156,11 @@ describe("skill, rule, MCP & guardrail parity", () => {
     it("keeps mcpInstructions() under 1,000 chars and synchronized with TOOLS", () => {
         const instr = mcpInstructions();
         assert.ok(instr.length <= 1000, `mcpInstructions (${instr.length} chars) must stay <= 1000 chars`);
-        assert.equal(/\n- plexer_[a-z_]+ —/.test(instr), false, "mcpInstructions bullets must avoid spaced em-dash labels");
+        assert.equal(
+            /\n- plexer_[a-z_]+ —/.test(instr),
+            false,
+            "mcpInstructions bullets must avoid spaced em-dash labels",
+        );
         for (const name of PLEXER_MCP_TOOL_CANONICAL) {
             assert.ok(instr.includes(`- ${name}:`), `mcpInstructions must document - ${name}:`);
             assert.ok(toolSearchQuery().includes(`mcp__plexer__${name}`));
@@ -127,7 +182,21 @@ describe("skill, rule, MCP & guardrail parity", () => {
             HEALTH_MCP_FORMATS,
             "plexer_health format.enum must match HEALTH_MCP_FORMATS",
         );
-        for (const removedAction of ["status", "backlog", "show", "detect", "prompt", "resolve", "suppress", "skip", "wontfix", "reopen", "autofix", "move", "plan"]) {
+        for (const removedAction of [
+            "status",
+            "backlog",
+            "show",
+            "detect",
+            "prompt",
+            "resolve",
+            "suppress",
+            "skip",
+            "wontfix",
+            "reopen",
+            "autofix",
+            "move",
+            "plan",
+        ]) {
             assert.equal(
                 healthTool.inputSchema.properties.action.enum.includes(removedAction),
                 false,
@@ -138,7 +207,11 @@ describe("skill, rule, MCP & guardrail parity", () => {
             assert.ok(prop in healthTool.inputSchema.properties, `plexer_health schema must declare "${prop}"`);
         }
         for (const deadProp of ["count", "note", "reason", "attest"]) {
-            assert.equal(deadProp in healthTool.inputSchema.properties, false, `plexer_health schema must omit dead v3 prop "${deadProp}"`);
+            assert.equal(
+                deadProp in healthTool.inputSchema.properties,
+                false,
+                `plexer_health schema must omit dead v3 prop "${deadProp}"`,
+            );
         }
     });
 
@@ -146,7 +219,9 @@ describe("skill, rule, MCP & guardrail parity", () => {
         const dts = readFileSync(join(REPO_ROOT, "src", "index.d.ts"), "utf8");
         const jsExports = Object.keys(plexerPublicApi).sort();
         const dtsExports = new Set();
-        for (const m of dts.matchAll(/^export\s+(?:declare\s+)?(?:async\s+)?(?:function|class|const|let|var)\s+([A-Za-z0-9_$]+)/gm)) {
+        for (const m of dts.matchAll(
+            /^export\s+(?:declare\s+)?(?:async\s+)?(?:function|class|const|let|var)\s+([A-Za-z0-9_$]+)/gm,
+        )) {
             dtsExports.add(m[1]);
         }
         assert.deepEqual(
@@ -180,20 +255,32 @@ describe("skill, rule, MCP & guardrail parity", () => {
         assert.equal(plugin.$schema, "https://antigravity.google/schemas/v1/plugin.json");
         assert.equal(plugin.version, pkg.version);
         assert.ok(plugin.logo && existsSync(join(REPO_ROOT, plugin.logo)), "plugin.json logo must exist");
-        assert.equal(Array.isArray(plugin.suggestedPrompts) && plugin.suggestedPrompts.length, 3, "suggestedPrompts must have 3 items");
+        assert.equal(
+            Array.isArray(plugin.suggestedPrompts) && plugin.suggestedPrompts.length,
+            3,
+            "suggestedPrompts must have 3 items",
+        );
 
-        for (const rel of ["SKILL.md", join("skills", "plexer", "SKILL.md"), join("skills", "plexer-health", "SKILL.md")]) {
+        for (const rel of [
+            "SKILL.md",
+            join("skills", "plexer", "SKILL.md"),
+            join("skills", "plexer-health", "SKILL.md"),
+        ]) {
             const text = readFileSync(join(REPO_ROOT, rel), "utf8");
             const { name, description } = parseFrontmatter(text);
             assert.ok(name.length > 0, `${rel} frontmatter requires name`);
-            assert.ok(description.length > 0 && description.length <= 1024, `${rel} description length (${description.length}) must be 1..1024`);
+            assert.ok(
+                description.length > 0 && description.length <= 1024,
+                `${rel} description length (${description.length}) must be 1..1024`,
+            );
             assert.equal(/<[^>]+>/.test(description), false, `${rel} description must not contain XML tags`);
             assert.ok(text.split("\n").length < 500, `${rel} must remain under 500 lines`);
         }
 
         const rootSkill = readFileSync(join(REPO_ROOT, "SKILL.md"), "utf8").trim();
         const pluginSkill = readFileSync(join(REPO_ROOT, "skills", "plexer", "SKILL.md"), "utf8").trim();
-        const normalizeCheckCmd = (s) => s.replace(/`plexer setup --check(?: --agents [a-z,]+)?`/g, "`plexer setup --check`");
+        const normalizeCheckCmd = (s) =>
+            s.replace(/`plexer setup --check(?: --agents [a-z,]+)?`/g, "`plexer setup --check`");
         assert.equal(
             normalizeCheckCmd(pluginSkill),
             normalizeCheckCmd(rootSkill),

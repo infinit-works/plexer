@@ -19,7 +19,6 @@ const CLUSTER_EDGE_WEIGHTS = Object.freeze({
     mount_link: 2,
 });
 
-
 function fileOfNode(id, nodeById) {
     const n = nodeById.get(id);
     if (n?.path) return n.path;
@@ -32,12 +31,16 @@ function dominantDirLabel(files) {
     const counts = new Map();
     for (const f of files) {
         const parts = f.split("/");
-        const key = parts.length > 2 ? `${parts[0]}/${parts[1]}` : (parts.length === 2 ? parts[0] : "(root)");
+        const key = parts.length > 2 ? `${parts[0]}/${parts[1]}` : parts.length === 2 ? parts[0] : "(root)";
         counts.set(key, (counts.get(key) ?? 0) + 1);
     }
-    let best = "(root)", bestN = -1;
+    let best = "(root)",
+        bestN = -1;
     for (const [k, n] of counts) {
-        if (n > bestN || (n === bestN && compareUtf16(k, best) < 0)) { best = k; bestN = n; }
+        if (n > bestN || (n === bestN && compareUtf16(k, best) < 0)) {
+            best = k;
+            bestN = n;
+        }
     }
     return best;
 }
@@ -67,7 +70,8 @@ export function computeSubsystemCommunities(graph, { maxClusters = 12, minFiles 
         const sf = fileOfNode(e.source, nodeById);
         const tf = fileOfNode(e.target, nodeById);
         if (!sf || !tf || sf === tf || !adj.has(sf) || !adj.has(tf)) continue;
-        const sm = adj.get(sf), tm = adj.get(tf);
+        const sm = adj.get(sf),
+            tm = adj.get(tf);
         sm.set(tf, (sm.get(tf) ?? 0) + w);
         tm.set(sf, (tm.get(sf) ?? 0) + w);
         dirEdges.push([sf, tf, w]);
@@ -78,7 +82,7 @@ export function computeSubsystemCommunities(graph, { maxClusters = 12, minFiles 
     const labels = new Map();
     for (const f of sortedFiles) {
         const parts = f.split("/");
-        labels.set(f, parts.length > 2 ? `${parts[0]}/${parts[1]}` : (parts.length === 2 ? parts[0] : f));
+        labels.set(f, parts.length > 2 ? `${parts[0]}/${parts[1]}` : parts.length === 2 ? parts[0] : f);
     }
 
     for (let iter = 0; iter < maxIterations; iter++) {
@@ -94,14 +98,18 @@ export function computeSubsystemCommunities(graph, { maxClusters = 12, minFiles 
                 const nl = labels.get(nf);
                 scores.set(nl, (scores.get(nl) ?? 0) + w);
             }
-            let bestLabel = cur, bestScore = -1;
+            let bestLabel = cur,
+                bestScore = -1;
             for (const [lbl, sc] of scores) {
                 if (sc > bestScore || (sc === bestScore && compareUtf16(lbl, bestLabel) < 0)) {
                     bestLabel = lbl;
                     bestScore = sc;
                 }
             }
-            if (bestLabel !== cur) { labels.set(f, bestLabel); changed++; }
+            if (bestLabel !== cur) {
+                labels.set(f, bestLabel);
+                changed++;
+            }
         }
         if (changed === 0) break;
     }
@@ -135,7 +143,8 @@ export function computeSubsystemCommunities(graph, { maxClusters = 12, minFiles 
         usedIds.set(baseLabel, seenN);
         const id = seenN === 1 ? baseLabel : `${baseLabel}#${seenN}`;
         const fileSet = new Set(files);
-        let internalW = 0, incidentW = 0;
+        let internalW = 0,
+            incidentW = 0;
         for (const f of files) {
             for (const [nf, w] of adj.get(f) ?? []) {
                 incidentW += w;
@@ -149,20 +158,33 @@ export function computeSubsystemCommunities(graph, { maxClusters = 12, minFiles 
             .filter((h) => h.inDegree > 0)
             .sort((a, b) => b.inDegree - a.inDegree || compareUtf16(a.name, b.name) || compareUtf16(a.path, b.path))
             .slice(0, 3);
-        const dirs = [...new Set(files.map((f) => (f.includes("/") ? f.slice(0, f.lastIndexOf("/")) : "(root)")))].sort(compareUtf16);
-        rawClusters.push({ id, files: files.length, cohesion, dirs: dirs.slice(0, 4), hubs, sampleFiles: files.slice(0, 4) });
+        const dirs = [...new Set(files.map((f) => (f.includes("/") ? f.slice(0, f.lastIndexOf("/")) : "(root)")))].sort(
+            compareUtf16,
+        );
+        rawClusters.push({
+            id,
+            files: files.length,
+            cohesion,
+            dirs: dirs.slice(0, 4),
+            hubs,
+            sampleFiles: files.slice(0, 4),
+        });
         for (const f of files) fileToClusterId.set(f, id);
     }
 
     const bridgeCounts = new Map();
     for (const [sf, tf, w] of dirEdges) {
-        const sc = fileToClusterId.get(sf), tc = fileToClusterId.get(tf);
+        const sc = fileToClusterId.get(sf),
+            tc = fileToClusterId.get(tf);
         if (!sc || !tc || sc === tc) continue;
         const key = `${sc}\0${tc}`;
         bridgeCounts.set(key, (bridgeCounts.get(key) ?? 0) + w);
     }
     const bridges = [...bridgeCounts.entries()]
-        .map(([k, weight]) => { const [from, to] = k.split("\0"); return { from, to, weight }; })
+        .map(([k, weight]) => {
+            const [from, to] = k.split("\0");
+            return { from, to, weight };
+        })
         .sort((a, b) => b.weight - a.weight || compareUtf16(a.from, b.from) || compareUtf16(a.to, b.to))
         .slice(0, 12);
 

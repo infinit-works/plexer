@@ -8,17 +8,35 @@ import { parseBest, parserFor, parseSyntax } from "./syntax-tree.js";
 const require = createRequire(import.meta.url);
 const OWN_GRAMMARS = new URL("../../grammars/", import.meta.url);
 /** The loaded grammars by name. Null for one that is not installed or can't be loaded. */
-const loaded = new Map(), loading = new Map();
-let treeSitter = null, starting = null;
+const loaded = new Map(),
+    loading = new Map();
+let treeSitter = null,
+    starting = null;
 
 async function start() {
-    starting ??= import("web-tree-sitter").then(async (module) => { await module.Parser.init(); treeSitter = module; });
-    try { await starting; } catch (error) { starting = null; throw error; }
+    starting ??= import("web-tree-sitter").then(async (module) => {
+        await module.Parser.init();
+        treeSitter = module;
+    });
+    try {
+        await starting;
+    } catch (error) {
+        starting = null;
+        throw error;
+    }
 }
 
 function grammarBytes(name) {
-    try { return readFileSync(new URL(`tree-sitter-${name}.wasm`, OWN_GRAMMARS)); } catch { /* The package has the others. */ }
-    try { return readFileSync(require.resolve(`tree-sitter-wasm/${name}/tree-sitter-${name}.wasm`)); } catch { return null; }
+    try {
+        return readFileSync(new URL(`tree-sitter-${name}.wasm`, OWN_GRAMMARS));
+    } catch {
+        /* The package has the others. */
+    }
+    try {
+        return readFileSync(require.resolve(`tree-sitter-wasm/${name}/tree-sitter-${name}.wasm`));
+    } catch {
+        return null;
+    }
 }
 
 /**
@@ -56,10 +74,18 @@ function namesFor(files, isLuau) {
  * Loads what these files need. Until then, a file has no definitions and no syntax errors. With `isLuau`, a `.lua` file is Luau.
  */
 export async function warmGrammars(files, isLuau = false) {
-    await Promise.all(namesFor(files, isLuau).filter((name) => !loaded.has(name)).map((name) => {
-        if (!loading.has(name)) loading.set(name, load(name).finally(() => loading.delete(name)));
-        return loading.get(name);
-    }));
+    await Promise.all(
+        namesFor(files, isLuau)
+            .filter((name) => !loaded.has(name))
+            .map((name) => {
+                if (!loading.has(name))
+                    loading.set(
+                        name,
+                        load(name).finally(() => loading.delete(name)),
+                    );
+                return loading.get(name);
+            }),
+    );
 }
 
 export const areGrammarsLoaded = (files) => namesFor(files).every((name) => loaded.has(name));
@@ -74,8 +100,12 @@ const rewriterOf = (name) => (code, isBroken) => rewrite(code, name, isBroken);
 
 /** Parses into plain objects, with the rewrites for the grammar `name`. Returns null and sets `error` or `timeoutMs` on `failure` when the source can't be parsed. */
 export function parsePlain(language, source, options = {}) {
-    try { return parseSyntax(treeSitter, language, source, { ...options, rewrite: rewriterOf(options.name) }); }
-    catch (error) { if (options.failure) options.failure.error = error.message; return null; }
+    try {
+        return parseSyntax(treeSitter, language, source, { ...options, rewrite: rewriterOf(options.name) });
+    } catch (error) {
+        if (options.failure) options.failure.error = error.message;
+        return null;
+    }
 }
 
 /** Parses into the nodes of the parser. The caller deletes `_tree` when it is done with them. Without a `name`, all text stays the same. */

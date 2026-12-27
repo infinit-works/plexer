@@ -7,7 +7,16 @@
  */
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import {
+    existsSync,
+    mkdirSync,
+    mkdtempSync,
+    readdirSync,
+    readFileSync,
+    renameSync,
+    rmSync,
+    writeFileSync,
+} from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -17,7 +26,13 @@ export const CORPUS = JSON.parse(readFileSync(new URL("./corpus.lock.json", impo
 /** Commits of history kept per project. */
 const HISTORY = 1000;
 
-const git = (cwd, ...args) => execFileSync("git", ["-c", "gc.auto=0", "-c", "core.autocrlf=false", ...args], { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], maxBuffer: 1 << 28 }).trim();
+const git = (cwd, ...args) =>
+    execFileSync("git", ["-c", "gc.auto=0", "-c", "core.autocrlf=false", ...args], {
+        cwd,
+        encoding: "utf8",
+        stdio: ["ignore", "pipe", "pipe"],
+        maxBuffer: 1 << 28,
+    }).trim();
 
 export function projects(set) {
     return Object.keys(CORPUS).filter((name) => CORPUS[name].set === set);
@@ -26,7 +41,8 @@ export function projects(set) {
 /** Path of a project's cached repository. Throws when it was never fetched, so a missing project cannot pass silently. */
 export function repository(name) {
     const dir = join(CACHE, "repos", name);
-    if (!existsSync(join(dir, ".git"))) throw new Error(`benchmark project "${name}" is missing: run \`node bench/corpus.js\``);
+    if (!existsSync(join(dir, ".git")))
+        throw new Error(`benchmark project "${name}" is missing: run \`node bench/corpus.js\``);
     return dir;
 }
 
@@ -45,7 +61,8 @@ async function fetchPackage(entry, dir) {
     writeFileSync(archive, bytes);
     execFileSync(zip ? "unzip" : "tar", zip ? ["-q", archive, "-d", unpacked] : ["-xzf", archive, "-C", unpacked]);
     let root = unpacked;
-    for (let entries = readdirSync(root); entries.length === 1; entries = readdirSync(root)) root = join(root, entries[0]);
+    for (let entries = readdirSync(root); entries.length === 1; entries = readdirSync(root))
+        root = join(root, entries[0]);
     renameSync(root, dir);
     rmSync(unpacked, { recursive: true, force: true });
     rmSync(archive);

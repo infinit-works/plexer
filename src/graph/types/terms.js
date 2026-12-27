@@ -51,12 +51,32 @@ export const NO_CALL = -1;
 export const WHOLE = "module.exports";
 
 /** Where the plain numbers of a term start, such as the count of a call. All numbers before them are other terms. */
-const PLAIN = { def: 1, name: 1, self: 1, super: 1, literal: 1, call: 2, at: 2, parameter: 2, shaped: 2, first: 2, new: 2, guess: 2, object: 2 };
+const PLAIN = {
+    def: 1,
+    name: 1,
+    self: 1,
+    super: 1,
+    literal: 1,
+    call: 2,
+    at: 2,
+    parameter: 2,
+    shaped: 2,
+    first: 2,
+    new: 2,
+    guess: 2,
+    object: 2,
+};
 
 /** A copy of a term with something else in place of each other term in it. */
 export function mapTerm([op, ...parts], ofTerm) {
-    const map = (part) => (typeof part === "number" ? ofTerm(part) : Array.isArray(part) ? part.map(map)
-        : part && typeof part === "object" ? Object.entries(part).map(([key, one]) => [key, key === "least" ? one : map(one)]) : part);
+    const map = (part) =>
+        typeof part === "number"
+            ? ofTerm(part)
+            : Array.isArray(part)
+              ? part.map(map)
+              : part && typeof part === "object"
+                ? Object.entries(part).map(([key, one]) => [key, key === "least" ? one : map(one)])
+                : part;
     return [op, ...parts.map((part, i) => (typeof part === "number" && i + 1 >= PLAIN[op] ? part : map(part)))];
 }
 
@@ -78,63 +98,155 @@ export class Terms {
     }
 
     // A step from an unknown value is unknown.
-    step(op, of, ...rest) { return of == null ? null : this.add([op, of, ...rest]); }
+    step(op, of, ...rest) {
+        return of == null ? null : this.add([op, of, ...rest]);
+    }
 
-    def(suffix, isType) { return this.add(isType ? ["def", suffix, 1] : ["def", suffix]); }
-    name(text, isType, namespace) { return this.add(namespace !== undefined ? ["name", text, isType ? 1 : 0, namespace] : isType ? ["name", text, 1] : ["name", text]); }
-    global(path) { return this.add(["global", path]); }
-    param(name, bound = null) { return this.add(["param", name, bound]); }
-    above(of) { return this.step("above", of); }
-    methods(name, of) { return this.add(of === undefined ? ["methods", name] : ["methods", name, of]); }
-    package(name) { return this.add(["package", name]); }
-    foreign(name) { return this.add(["foreign", name]); }
-    literal(type, isConstant) { return this.add(type ? ["literal", type, ...(isConstant ? [1] : [])] : ["literal"]); }
-    shorthand(name) { return this.add(["shorthand", name]); }
-    get(of, name) { return name == null ? null : this.step("get", of, name); }
-    call(of, count) { return this.step("call", of, count); }
-    made(of, count) { return this.step("call", of, count, 1); }
-    given(of, args, labels) { return args.some((arg) => arg != null) || labels?.length ? this.step("given", of, args, ...(labels ? [labels] : [])) : of; }
-    mapped(of, by, type = "Array") { return this.step("mapped", of, by, type); }
-    instance(of) { return this.step("new", of); }
-    narrowed(of, before) { return before == null ? this.instance(of) : of == null ? before : this.add(["narrowed", of, before]); }
-    except(of, type) { return of == null || type == null ? of : this.add(["except", of, type]); }
-    classOf(of) { return this.step("class", of); }
-    exactly(of) { return this.step("new", of, 1); }
+    def(suffix, isType) {
+        return this.add(isType ? ["def", suffix, 1] : ["def", suffix]);
+    }
+    name(text, isType, namespace) {
+        return this.add(
+            namespace !== undefined
+                ? ["name", text, isType ? 1 : 0, namespace]
+                : isType
+                  ? ["name", text, 1]
+                  : ["name", text],
+        );
+    }
+    global(path) {
+        return this.add(["global", path]);
+    }
+    param(name, bound = null) {
+        return this.add(["param", name, bound]);
+    }
+    above(of) {
+        return this.step("above", of);
+    }
+    methods(name, of) {
+        return this.add(of === undefined ? ["methods", name] : ["methods", name, of]);
+    }
+    package(name) {
+        return this.add(["package", name]);
+    }
+    foreign(name) {
+        return this.add(["foreign", name]);
+    }
+    literal(type, isConstant) {
+        return this.add(type ? ["literal", type, ...(isConstant ? [1] : [])] : ["literal"]);
+    }
+    shorthand(name) {
+        return this.add(["shorthand", name]);
+    }
+    get(of, name) {
+        return name == null ? null : this.step("get", of, name);
+    }
+    call(of, count) {
+        return this.step("call", of, count);
+    }
+    made(of, count) {
+        return this.step("call", of, count, 1);
+    }
+    given(of, args, labels) {
+        return args.some((arg) => arg != null) || labels?.length
+            ? this.step("given", of, args, ...(labels ? [labels] : []))
+            : of;
+    }
+    mapped(of, by, type = "Array") {
+        return this.step("mapped", of, by, type);
+    }
+    instance(of) {
+        return this.step("new", of);
+    }
+    narrowed(of, before) {
+        return before == null ? this.instance(of) : of == null ? before : this.add(["narrowed", of, before]);
+    }
+    except(of, type) {
+        return of == null || type == null ? of : this.add(["except", of, type]);
+    }
+    classOf(of) {
+        return this.step("class", of);
+    }
+    exactly(of) {
+        return this.step("new", of, 1);
+    }
     /** With `isOne`, only when it is one of several. */
-    guess(of, isOne) { return this.step("guess", of, isOne); }
-    item(of, part, type) { return this.step("item", of, ...(type != null ? [part ?? null, type] : part ? [part] : [])); }
-    at(of, position) { return this.step("at", of, position); }
-    with(of, types, isSwapped) { return types.length ? this.step("with", of, types, ...(isSwapped ? [true] : [])) : of; }
-    nullable(of) { return this.step("nullable", of); }
-    itself(of) { return this.step("itself", of); }
-    referred(of, by) { return by ? this.step("referred", of, by) : of; }
-    shaped(of, pointers, isConst) { return pointers || isConst ? this.step("shaped", of, pointers, ...(isConst ? [1] : [])) : of; }
-    promise(of) { return this.step("promise", of); }
-    awaited(of) { return this.step("awaited", of); }
-    parameter(of, position, inner = null) { return this.step("parameter", of, position, inner); }
-    module(specifier, name) { return this.add(["module", specifier, name]); }
-    tuple(terms, names) { return this.add(names ? ["tuple", terms, names] : ["tuple", terms]); }
+    guess(of, isOne) {
+        return this.step("guess", of, isOne);
+    }
+    item(of, part, type) {
+        return this.step("item", of, ...(type != null ? [part ?? null, type] : part ? [part] : []));
+    }
+    at(of, position) {
+        return this.step("at", of, position);
+    }
+    with(of, types, isSwapped) {
+        return types.length ? this.step("with", of, types, ...(isSwapped ? [true] : [])) : of;
+    }
+    nullable(of) {
+        return this.step("nullable", of);
+    }
+    itself(of) {
+        return this.step("itself", of);
+    }
+    referred(of, by) {
+        return by ? this.step("referred", of, by) : of;
+    }
+    shaped(of, pointers, isConst) {
+        return pointers || isConst ? this.step("shaped", of, pointers, ...(isConst ? [1] : [])) : of;
+    }
+    promise(of) {
+        return this.step("promise", of);
+    }
+    awaited(of) {
+        return this.step("awaited", of);
+    }
+    parameter(of, position, inner = null) {
+        return this.step("parameter", of, position, inner);
+    }
+    module(specifier, name) {
+        return this.add(["module", specifier, name]);
+    }
+    tuple(terms, names) {
+        return this.add(names ? ["tuple", terms, names] : ["tuple", terms]);
+    }
     /** `self` is the receiver of the function, and `labels` are what a call can or must name its arguments. */
-    function(params, result, more) { return this.add(more ? ["function", params, result, more] : ["function", params, result]); }
+    function(params, result, more) {
+        return this.add(more ? ["function", params, result, more] : ["function", params, result]);
+    }
     /** With `isOpen`, it can have others too. */
-    object(members, isOpen) { return this.add(["object", Object.fromEntries(members), ...(isOpen ? [1] : [])]); }
+    object(members, isOpen) {
+        return this.add(["object", Object.fromEntries(members), ...(isOpen ? [1] : [])]);
+    }
     /** `members` are pairs of a name and a function for its term. */
     extended(of, members) {
         const known = members.map(([name, value]) => [name, this.ask(value, this)]).filter(([, term]) => term != null);
         return known.length ? this.add(["extended", of, Object.fromEntries(known)]) : of;
     }
 
-    otherwise(of, instead) { return of == null || instead == null ? of ?? instead : this.add(["otherwise", of, instead]); }
+    otherwise(of, instead) {
+        return of == null || instead == null ? (of ?? instead) : this.add(["otherwise", of, instead]);
+    }
 
-    classed(of, type) { return of == null || type == null ? of ?? type : this.add(["classed", of, type]); }
+    classed(of, type) {
+        return of == null || type == null ? (of ?? type) : this.add(["classed", of, type]);
+    }
 
-    first(terms, { count, isType } = {}) { return this.choice("first", terms, ...(isType ? [count ?? null, 1] : count === undefined ? [] : [count])); }
-    under(of, ending) { return this.step("under", of, ending); }
-    constant(of, type, name) { return this.add(["constant", of, type, name]); }
-    any(terms) { return this.choice("any", terms); }
+    first(terms, { count, isType } = {}) {
+        return this.choice("first", terms, ...(isType ? [count ?? null, 1] : count === undefined ? [] : [count]));
+    }
+    under(of, ending) {
+        return this.step("under", of, ending);
+    }
+    constant(of, type, name) {
+        return this.add(["constant", of, type, name]);
+    }
+    any(terms) {
+        return this.choice("any", terms);
+    }
 
     choice(op, terms, ...rest) {
         const known = [...new Set(terms.filter((t) => t != null))];
-        return known.length > 1 ? this.add([op, known, ...rest]) : known[0] ?? null;
+        return known.length > 1 ? this.add([op, known, ...rest]) : (known[0] ?? null);
     }
 }

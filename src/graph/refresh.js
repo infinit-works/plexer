@@ -80,20 +80,30 @@ async function autoBuildMissingGraph(dir, outDir, opts, seed) {
         const res = await withGraphLock(outDir, async (_, token) => {
             let errors = [];
             if (!hasBuiltGraph(outDir)) {
-                const [{ buildGraph }, { detectGitWorktree }] = await Promise.all([loadBuildMod(), import("../storage/worktree.js")]);
+                const [{ buildGraph }, { detectGitWorktree }] = await Promise.all([
+                    loadBuildMod(),
+                    import("../storage/worktree.js"),
+                ]);
                 const isWt = detectGitWorktree(dir).isWorktree;
                 ({ errors } = await buildGraph(dir, {
-                    contextDir: opts.contextDir, _lockToken: token,
+                    contextDir: opts.contextDir,
+                    _lockToken: token,
                     ...(isWt ? { graphOnly: true, skipAggregateCounts: true } : {}),
                 }));
             }
             invalidateGraphCaches(outDir);
-            return { refreshed: true, note: `indexed repo into ${outDir}${errors.length ? ` (with ${plural(errors.length, "warning")}: ${errors[0]}${errors.length > 1 ? ", …" : ""})` : ""}` };
+            return {
+                refreshed: true,
+                note: `indexed repo into ${outDir}${errors.length ? ` (with ${plural(errors.length, "warning")}: ${errors[0]}${errors.length > 1 ? ", …" : ""})` : ""}`,
+            };
         });
         if (res.acquired) return res.value;
     }
     return seed.busy
-        ? { refreshed: false, note: "another process is still copying the graph into this worktree — retry the query in a moment" }
+        ? {
+              refreshed: false,
+              note: "another process is still copying the graph into this worktree — retry the query in a moment",
+          }
         : CLEAN;
 }
 
@@ -105,30 +115,48 @@ async function runColdBuild(dir, outDir, coldBuild, seedNote) {
 }
 
 async function rebuildExistingGraphUnderLock(dir, outDir, drift, seedNote, opts) {
-    const res = await withGraphLock(outDir, async (waited, token) => {
-        // A writer can replace or remove the fingerprint while we wait.
-        // An unknown result requires a full walk, even if the first probe was bounded.
-        const activeDrift = waited ? probeDrift(dir, outDir) : drift;
-        if (waited && activeDrift && isClean(activeDrift)) {
-            invalidateGraphCaches(outDir);
-            return seedNote ? { refreshed: false, note: seedNote } : CLEAN;
-        }
-        const fp = readFingerprint(outDir);
-        const { buildGraph } = await loadBuildMod();
-        lap("load the build code");
-        const needWalked = !(activeDrift?._configsUnchanged && activeDrift?._docsUnchanged && activeDrift?._artifactsUnchanged && activeDrift?._noFileAddRemove);
-        await buildGraph(dir, {
-            contextDir: opts.contextDir, graphOnly: true, skipAggregateCounts: true,
-            onlyDirs: fp?.onlyDirs, extensions: fp?.extensions,
-            skipWalk: !needWalked, walked: needWalked ? activeDrift?._walked : undefined,
-            sourceStats: activeDrift?._sourceStats, dirMtimes: activeDrift?._dirMtimes,
-            configsUnchanged: activeDrift?._configsUnchanged, docsUnchanged: activeDrift?._docsUnchanged,
-            artifactsUnchanged: activeDrift?._artifactsUnchanged, noFileAddRemove: activeDrift?._noFileAddRemove,
-            knownDrift: activeDrift ?? undefined, skipSeed: true, _lockToken: token,
-        });
-        invalidateGraphCaches(outDir, { keepSqlite: true, keepPriorNodes: true, keepFingerprint: true });
-        return { refreshed: true, drift: activeDrift ?? undefined, note: seedNote };
-    }, opts.lockWaitMs);
+    const res = await withGraphLock(
+        outDir,
+        async (waited, token) => {
+            // A writer can replace or remove the fingerprint while we wait.
+            // An unknown result requires a full walk, even if the first probe was bounded.
+            const activeDrift = waited ? probeDrift(dir, outDir) : drift;
+            if (waited && activeDrift && isClean(activeDrift)) {
+                invalidateGraphCaches(outDir);
+                return seedNote ? { refreshed: false, note: seedNote } : CLEAN;
+            }
+            const fp = readFingerprint(outDir);
+            const { buildGraph } = await loadBuildMod();
+            lap("load the build code");
+            const needWalked = !(
+                activeDrift?._configsUnchanged &&
+                activeDrift?._docsUnchanged &&
+                activeDrift?._artifactsUnchanged &&
+                activeDrift?._noFileAddRemove
+            );
+            await buildGraph(dir, {
+                contextDir: opts.contextDir,
+                graphOnly: true,
+                skipAggregateCounts: true,
+                onlyDirs: fp?.onlyDirs,
+                extensions: fp?.extensions,
+                skipWalk: !needWalked,
+                walked: needWalked ? activeDrift?._walked : undefined,
+                sourceStats: activeDrift?._sourceStats,
+                dirMtimes: activeDrift?._dirMtimes,
+                configsUnchanged: activeDrift?._configsUnchanged,
+                docsUnchanged: activeDrift?._docsUnchanged,
+                artifactsUnchanged: activeDrift?._artifactsUnchanged,
+                noFileAddRemove: activeDrift?._noFileAddRemove,
+                knownDrift: activeDrift ?? undefined,
+                skipSeed: true,
+                _lockToken: token,
+            });
+            invalidateGraphCaches(outDir, { keepSqlite: true, keepPriorNodes: true, keepFingerprint: true });
+            return { refreshed: true, drift: activeDrift ?? undefined, note: seedNote };
+        },
+        opts.lockWaitMs,
+    );
     if (res.acquired) return res.value;
     return { refreshed: false, drift: drift ?? undefined, note: seedNote ? `${seedNote}; ${BUSY_NOTE}` : BUSY_NOTE };
 }
@@ -143,16 +171,17 @@ export async function ensureFreshGraph(root, opts = {}) {
     if (opts.disabled || envTruthy("PLEXER_NO_REFRESH")) return CLEAN;
     lap("start");
     try {
-        const dir = resolve(root), outDir = contextDirFor(dir, opts.contextDir);
+        const dir = resolve(root),
+            outDir = contextDirFor(dir, opts.contextDir);
         const offload = typeof opts.coldBuild === "function" && !opts.contextDir;
         let seededFrom;
         if (!hasBuiltGraph(outDir)) {
             const { canSeedGraph, seedGraph } = await loadSeedMod();
             let seed = { seeded: false };
             if (canSeedGraph(dir, { contextDir: opts.contextDir })) {
-                const locked = await withGraphLock(outDir, () => (
-                    hasBuiltGraph(outDir) ? { seeded: false } : seedGraph(dir, { contextDir: opts.contextDir })
-                ));
+                const locked = await withGraphLock(outDir, () =>
+                    hasBuiltGraph(outDir) ? { seeded: false } : seedGraph(dir, { contextDir: opts.contextDir }),
+                );
                 seed = locked.acquired ? locked.value : { seeded: false, busy: true };
             }
             seededFrom = seed.from;
@@ -181,7 +210,9 @@ export async function ensureFreshGraph(root, opts = {}) {
 
 export async function ensureFreshChildren(root, children, opts = {}) {
     if (opts.disabled || envTruthy("PLEXER_NO_REFRESH")) return CLEAN;
-    const warnings = [], refreshedIn = [], refreshedChildren = [];
+    const warnings = [],
+        refreshedIn = [],
+        refreshedChildren = [];
     const contextDir = opts.contextDir && isAbsolute(opts.contextDir) ? undefined : opts.contextDir;
     let files = 0;
     for (const child of children) {
@@ -196,14 +227,18 @@ export async function ensureFreshChildren(root, children, opts = {}) {
     }
     if (!refreshedIn.length) return warnings.length ? { refreshed: false, note: warnings.join("; ") } : CLEAN;
     return {
-        refreshed: true, children: refreshedChildren,
-        note: `refreshed ${refreshedIn.join(", ")} ${files ? `(${plural(files, "file")} changed) ` : ""}before answering` + (warnings.length ? `; ${warnings.join("; ")}` : ""),
+        refreshed: true,
+        children: refreshedChildren,
+        note:
+            `refreshed ${refreshedIn.join(", ")} ${files ? `(${plural(files, "file")} changed) ` : ""}before answering` +
+            (warnings.length ? `; ${warnings.join("; ")}` : ""),
     };
 }
 
 export function refreshNote(r) {
     if (!r.refreshed) return r.note ? `[plexer] ${r.note}` : null;
-    if (!r.drift && r.note && (Array.isArray(r.children) || /^(?:refreshed |indexed )/.test(r.note))) return `[plexer] ${r.note}`;
+    if (!r.drift && r.note && (Array.isArray(r.children) || /^(?:refreshed |indexed )/.test(r.note)))
+        return `[plexer] ${r.note}`;
     const n = r.drift ? driftCount(r.drift) : 0;
     const built = `refreshed the graph ${n ? `(${plural(n, "file")} changed) ` : ""}before answering`;
     return r.note ? `[plexer] ${built} — ${r.note}` : `[plexer] ${built}`;

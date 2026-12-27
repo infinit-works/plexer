@@ -34,7 +34,10 @@ import { extractWorkflowLinks } from "./artifact-workflows.js";
 import { listRepoFiles } from "./source-files.js";
 
 export const ARTIFACT_RELATION_PRECEDENCE = Object.freeze({
-    manifest_link: 4, workflow_link: 3, doc_link: 2, asset_link: 1,
+    manifest_link: 4,
+    workflow_link: 3,
+    doc_link: 2,
+    asset_link: 1,
 });
 
 const INSPECT_RELATIONS = ["manifest_link", "workflow_link", "doc_link", "asset_link", "mount_link", "schema_link"];
@@ -63,24 +66,39 @@ function readTextIfNotBinary(absPath, relPath, size, maxBytes) {
 }
 
 function getRepoCatalog(absRoot, opts, defaultMax = undefined) {
-    return opts.repoCatalog ?? listRepoFiles(absRoot, {
-        outDir: opts.outDir, walked: opts.walked, onlyDirs: opts.onlyDirs,
-        ...(opts.maxNonCodeFiles !== undefined || defaultMax !== undefined ? { maxNonCodeFiles: opts.maxNonCodeFiles ?? defaultMax } : {}),
-    });
+    return (
+        opts.repoCatalog ??
+        listRepoFiles(absRoot, {
+            outDir: opts.outDir,
+            walked: opts.walked,
+            onlyDirs: opts.onlyDirs,
+            ...(opts.maxNonCodeFiles !== undefined || defaultMax !== undefined
+                ? { maxNonCodeFiles: opts.maxNonCodeFiles ?? defaultMax }
+                : {}),
+        })
+    );
 }
 
 /** Discover all non-code repository files under `repoRoot`. */
 export function collectArtifactFiles(repoRoot, opts = {}) {
     if (!repoRoot || !existsSync(repoRoot)) return [];
-    return getRepoCatalog(repoRoot, opts, MAX_NON_CODE_ARTIFACTS).nonCode.map(({ relPath, absPath, kind }) => ({ relPath, absPath, kind }));
+    return getRepoCatalog(repoRoot, opts, MAX_NON_CODE_ARTIFACTS).nonCode.map(({ relPath, absPath, kind }) => ({
+        relPath,
+        absPath,
+        kind,
+    }));
 }
 
 /** Read all discovered non-code repository files, stat snapshots, digest, and catalog metadata. */
 export function readArtifactFilesBundle(repoRoot, opts = {}) {
     if (!repoRoot || !existsSync(repoRoot)) {
         return {
-            files: [], artifactSnapshots: {}, artifactsDigest: "empty",
-            repoFileSet: new Set(), repoDirSet: new Set(), adapters: { aiHarness: false, roblox: false, active: [] },
+            files: [],
+            artifactSnapshots: {},
+            artifactsDigest: "empty",
+            repoFileSet: new Set(),
+            repoDirSet: new Set(),
+            adapters: { aiHarness: false, roblox: false, active: [] },
         };
     }
     const catalog = getRepoCatalog(resolve(repoRoot), opts, MAX_NON_CODE_ARTIFACTS);
@@ -92,17 +110,30 @@ export function readArtifactFilesBundle(repoRoot, opts = {}) {
             const st = statSync(item.absPath);
             if (!st.isFile()) continue;
             const content = readTextIfNotBinary(item.absPath, item.relPath, st.size, MAX_ARTIFACT_BYTES);
-            const hash = content !== null ? contentHash(content) : contentHash(`${item.relPath}:${st.size}:${st.mtimeMs}`);
+            const hash =
+                content !== null ? contentHash(content) : contentHash(`${item.relPath}:${st.size}:${st.mtimeMs}`);
             artifactSnapshots[item.relPath] = [st.size, st.mtimeMs, hash];
             hashItems.push(`${item.relPath}\0${item.kind}\0${hash}`);
-            files.push({ relPath: item.relPath, absPath: item.absPath, kind: item.kind, content, size: st.size, mtimeMs: st.mtimeMs, hash });
+            files.push({
+                relPath: item.relPath,
+                absPath: item.absPath,
+                kind: item.kind,
+                content,
+                size: st.size,
+                mtimeMs: st.mtimeMs,
+                hash,
+            });
+        } catch (err) {
+            if (!isFsErr(err)) throw err;
         }
-        catch (err) { if (!isFsErr(err)) throw err; }
     }
     return {
-        files, artifactSnapshots,
+        files,
+        artifactSnapshots,
         artifactsDigest: hashItems.length === 0 ? "empty" : contentHash(hashItems.join("\n")),
-        repoFileSet: catalog.fileSet, repoDirSet: catalog.dirSet, adapters: catalog.adapters,
+        repoFileSet: catalog.fileSet,
+        repoDirSet: catalog.dirSet,
+        adapters: catalog.adapters,
     };
 }
 
@@ -117,7 +148,10 @@ function buildResolverState(absRoot, codeNodes, artifactFiles, catalogMeta) {
     for (const n of codeNodes) {
         if (!n?.id) continue;
         codeNodeById.set(n.id, n);
-        if (n.kind === "file") { if (n.path) codeFilePaths.add(n.path); continue; }
+        if (n.kind === "file") {
+            if (n.path) codeFilePaths.add(n.path);
+            continue;
+        }
         if (!n.path || !n.name) continue;
         let fileSyms = symbolsByFile.get(n.path);
         if (!fileSyms) symbolsByFile.set(n.path, (fileSyms = new Map()));
@@ -126,12 +160,16 @@ function buildResolverState(absRoot, codeNodes, artifactFiles, catalogMeta) {
         if (n.exported) pushMap(exportedByName, n.name, n);
         if (n.owner) pushMap(ownerMemberByKey, `${n.owner}.${n.name}`, n);
     }
-    const uniqueEntries = (m) => new Map([...m].filter(([, list]) => list.length === 1).map(([k, list]) => [k, list[0]]));
+    const uniqueEntries = (m) =>
+        new Map([...m].filter(([, list]) => list.length === 1).map(([k, list]) => [k, list[0]]));
 
     const artifactNodeById = new Map();
     for (const af of artifactFiles) {
         if (!codeNodeById.has(af.relPath))
-            artifactNodeById.set(af.relPath, makeArtifactNode(af.relPath, af.kind, af.content, { size: af.size, hash: af.hash }));
+            artifactNodeById.set(
+                af.relPath,
+                makeArtifactNode(af.relPath, af.kind, af.content, { size: af.size, hash: af.hash }),
+            );
     }
 
     const memoize = (fn) => {
@@ -144,14 +182,23 @@ function buildResolverState(absRoot, codeNodes, artifactFiles, catalogMeta) {
         };
     };
     const diskStatKind = memoize((relPath) => {
-        if (!relPath || relPath === ".." || relPath.startsWith("../") || relPath.startsWith("..\\") || isAbsolute(relPath)) return false;
+        if (
+            !relPath ||
+            relPath === ".." ||
+            relPath.startsWith("../") ||
+            relPath.startsWith("..\\") ||
+            isAbsolute(relPath)
+        )
+            return false;
         try {
             const absTarget = join(absRoot, relPath);
             const st = statSync(absTarget);
             const kind = st.isFile() ? "file" : st.isDirectory() ? "dir" : false;
             return kind && isWithinRoot(absTarget, absRoot, { allowEqual: false }) ? kind : false;
+        } catch (err) {
+            if (isFsErr(err)) return false;
+            throw err;
         }
-        catch (err) { if (isFsErr(err)) return false; throw err; }
     });
     const fileLineCount = memoize((relPath) => {
         const spanM = /L\d+-L(\d+)/.exec(codeNodeById.get(relPath)?.span ?? "");
@@ -163,12 +210,15 @@ function buildResolverState(absRoot, codeNodes, artifactFiles, catalogMeta) {
             if (!st.isFile() || st.size > MAX_ARTIFACT_BYTES) return null;
             const txt = readTextIfNotBinary(absTarget, relPath, st.size, MAX_ARTIFACT_BYTES);
             return txt !== null ? txt.split(/\r?\n/).length : null;
+        } catch (err) {
+            if (isFsErr(err)) return null;
+            throw err;
         }
-        catch (err) { if (isFsErr(err)) return null; throw err; }
     });
 
     const ensureAssetNode = (relPath) => {
-        if (!relPath || codeNodeById.has(relPath) || artifactNodeById.has(relPath) || diskStatKind(relPath) !== "file") return;
+        if (!relPath || codeNodeById.has(relPath) || artifactNodeById.has(relPath) || diskStatKind(relPath) !== "file")
+            return;
         let content = null;
         let size = 0;
         try {
@@ -177,8 +227,10 @@ function buildResolverState(absRoot, codeNodes, artifactFiles, catalogMeta) {
             const st = statSync(absTarget);
             size = st.size;
             content = readTextIfNotBinary(absTarget, relPath, st.size, 64_000);
+        } catch (err) {
+            if (!isFsErr(err)) throw err;
+            content = null;
         }
-        catch (err) { if (!isFsErr(err)) throw err; content = null; }
         artifactNodeById.set(relPath, makeArtifactNode(relPath, "asset", content, { size }));
     };
 
@@ -191,24 +243,35 @@ function buildResolverState(absRoot, codeNodes, artifactFiles, catalogMeta) {
         const line = Number.isInteger(siteLine) && siteLine > 0 ? siteLine : null;
         if (!existing) {
             edgeMap.set(key, {
-                source, target, relation, confidence, ...(line ? { sites: [line] } : {}),
-                rawRef: meta.rawRef, refKind: meta.refKind, broken: Boolean(meta.broken), ...(meta.reason ? { reason: meta.reason } : {}),
+                source,
+                target,
+                relation,
+                confidence,
+                ...(line ? { sites: [line] } : {}),
+                rawRef: meta.rawRef,
+                refKind: meta.refKind,
+                broken: Boolean(meta.broken),
+                ...(meta.reason ? { reason: meta.reason } : {}),
             });
             return;
         }
         if (line) {
             if (!existing.sites) existing.sites = [line];
-            else if (!existing.sites.includes(line)) { existing.sites.push(line); existing.sites.sort((a, b) => a - b); }
+            else if (!existing.sites.includes(line)) {
+                existing.sites.push(line);
+                existing.sites.sort((a, b) => a - b);
+            }
         }
         const existingRank = ARTIFACT_RELATION_PRECEDENCE[existing.relation] ?? 0;
         if (relRank > existingRank) {
-            existing.relation = relation; existing.confidence = confidence;
+            existing.relation = relation;
+            existing.confidence = confidence;
             if (meta.rawRef) existing.rawRef = meta.rawRef;
             if (meta.refKind) existing.refKind = meta.refKind;
             existing.broken = Boolean(meta.broken);
-            if (meta.reason) existing.reason = meta.reason; else delete existing.reason;
-        }
-        else if (relRank === existingRank && meta.broken) {
+            if (meta.reason) existing.reason = meta.reason;
+            else delete existing.reason;
+        } else if (relRank === existingRank && meta.broken) {
             existing.broken = true;
             if (meta.reason) existing.reason = meta.reason;
             if (meta.rawRef) existing.rawRef = meta.rawRef;
@@ -219,23 +282,44 @@ function buildResolverState(absRoot, codeNodes, artifactFiles, catalogMeta) {
     const topLevelDirs = new Set();
     try {
         for (const ent of readdirSync(absRoot, { withFileTypes: true })) {
-            if (ent.isDirectory() && !ent.isSymbolicLink() && ent.name !== outDirBase && ent.name !== "plexer" && !SKIP_DIRS.has(ent.name))
+            if (
+                ent.isDirectory() &&
+                !ent.isSymbolicLink() &&
+                ent.name !== outDirBase &&
+                ent.name !== "plexer" &&
+                !SKIP_DIRS.has(ent.name)
+            )
                 topLevelDirs.add(ent.name);
         }
+    } catch (err) {
+        if (!isFsErr(err)) throw err;
     }
-    catch (err) { if (!isFsErr(err)) throw err; }
 
     const adapters = catalogMeta.adapters ?? detectActiveAdapters(absRoot, catalogMeta.repoFileSet);
     return {
-        absRoot, outDirBasePrefix: `${outDirBase}/`, adapters, repoFileSet: catalogMeta.repoFileSet, repoDirSet: catalogMeta.repoDirSet,
-        topLevelDirs, gitignore: createGitignoreMatcher(absRoot),
-        docsSites: detectDocsSites(absRoot, adapters), selfRepoSlugs: detectSelfRepoSlugs(absRoot, adapters),
-        codeNodeById, codeFilePaths, symbolsByFile,
+        absRoot,
+        outDirBasePrefix: `${outDirBase}/`,
+        adapters,
+        repoFileSet: catalogMeta.repoFileSet,
+        repoDirSet: catalogMeta.repoDirSet,
+        topLevelDirs,
+        gitignore: createGitignoreMatcher(absRoot),
+        docsSites: detectDocsSites(absRoot, adapters),
+        selfRepoSlugs: detectSelfRepoSlugs(absRoot, adapters),
+        codeNodeById,
+        codeFilePaths,
+        symbolsByFile,
         uniqueExportedSymbolByName: uniqueEntries(exportedByName),
         uniqueSymbolByName: uniqueEntries(allByName),
         uniqueOwnerMember: uniqueEntries(ownerMemberByKey),
-        artifactNodeById, htmlDataMounts: new Map(), htmlIdMounts: new Map(),
-        diskStatKind, fileLineCount, ensureAssetNode, edgeMap, recordEdge,
+        artifactNodeById,
+        htmlDataMounts: new Map(),
+        htmlIdMounts: new Map(),
+        diskStatKind,
+        fileLineCount,
+        ensureAssetNode,
+        edgeMap,
+        recordEdge,
     };
 }
 
@@ -245,13 +329,14 @@ function dispatchArtifactExtractor(state, af) {
     if (af.kind === "doc") {
         if (ext === ".rst") extractRstLinks(state, af.relPath, af.content);
         else if (ext === ".adoc" || ext === ".asciidoc") extractAsciidocLinks(state, af.relPath, af.content);
-        else if (ext === ".md" || ext === ".mdx" || /llms(?:-full)?\.txt$/i.test(af.relPath)) extractMarkdownLinks(state, af.relPath, af.content);
-    }
-    else if (af.kind === "web") {
+        else if (ext === ".md" || ext === ".mdx" || /llms(?:-full)?\.txt$/i.test(af.relPath))
+            extractMarkdownLinks(state, af.relPath, af.content);
+    } else if (af.kind === "web") {
         if (ext === ".html" || ext === ".htm") extractHtmlLinks(state, af.relPath, af.content);
-        else if (ext === ".css" || ext === ".scss" || ext === ".sass" || ext === ".less") extractCssLinks(state, af.relPath, af.content);
-    }
-    else if (af.kind === "manifest" || af.kind === "config") extractManifestLinks(state, af.relPath, af.content, { kind: af.kind });
+        else if (ext === ".css" || ext === ".scss" || ext === ".sass" || ext === ".less")
+            extractCssLinks(state, af.relPath, af.content);
+    } else if (af.kind === "manifest" || af.kind === "config")
+        extractManifestLinks(state, af.relPath, af.content, { kind: af.kind });
     else if (af.kind === "workflow") extractWorkflowLinks(state, af.relPath, af.content);
 }
 
@@ -263,12 +348,22 @@ function emitCliBinConsumerLinks(state, artifactFiles) {
         .sort(compareUtf16)
         .map((binName) => {
             const escaped = binName.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-            return { binName, info: bins.get(binName), binRe: new RegExp(`(?<![A-Za-z0-9_-])${escaped}(?![A-Za-z0-9_-])`) };
+            return {
+                binName,
+                info: bins.get(binName),
+                binRe: new RegExp(`(?<![A-Za-z0-9_-])${escaped}(?![A-Za-z0-9_-])`),
+            };
         });
     if (matchers.length === 0) return;
     for (const af of artifactFiles) {
-        if (typeof af.content !== "string" || (af.kind !== "manifest" && af.kind !== "config" && af.kind !== "workflow")) continue;
-        const hits = matchers.filter((m) => m.info && af.relPath !== m.info.manifestRel && af.content.includes(m.binName));
+        if (
+            typeof af.content !== "string" ||
+            (af.kind !== "manifest" && af.kind !== "config" && af.kind !== "workflow")
+        )
+            continue;
+        const hits = matchers.filter(
+            (m) => m.info && af.relPath !== m.info.manifestRel && af.content.includes(m.binName),
+        );
         if (hits.length === 0) continue;
         const lines = af.content.split(/\r?\n/);
         const edgeRel = af.kind === "workflow" ? "workflow_link" : "manifest_link";
@@ -281,10 +376,16 @@ function emitCliBinConsumerLinks(state, artifactFiles) {
                 if (!trimmed || trimmed.startsWith("#")) continue;
                 const noComment = l.replace(/\s+#.*$/, "");
                 if (/\b(?:CMD|ENTRYPOINT|command|entrypoint|args|run)\b/i.test(noComment)) {
-                    if (binRe.test(noComment)) { siteLine = i + 1; break; }
+                    if (binRe.test(noComment)) {
+                        siteLine = i + 1;
+                        break;
+                    }
                     if (/:\s*$/.test(noComment.trim())) inCmdBlockUntil = i + 6;
                 } else if (i <= inCmdBlockUntil) {
-                    if (/^\s*-\s+/.test(noComment) && binRe.test(noComment)) { siteLine = i + 1; break; }
+                    if (/^\s*-\s+/.test(noComment) && binRe.test(noComment)) {
+                        siteLine = i + 1;
+                        break;
+                    }
                     if (trimmed && !trimmed.startsWith("- ")) inCmdBlockUntil = -1;
                 }
             }
@@ -304,7 +405,10 @@ function finalizeArtifactResult(state, existingEdges) {
     return {
         nodes: [...state.artifactNodeById.values()].sort((a, b) => compareUtf16(a.id, b.id)),
         edges: [...state.edgeMap.values()].sort(
-            (a, b) => compareUtf16(a.source, b.source) || compareUtf16(a.relation, b.relation) || compareUtf16(a.target, b.target),
+            (a, b) =>
+                compareUtf16(a.source, b.source) ||
+                compareUtf16(a.relation, b.relation) ||
+                compareUtf16(a.target, b.target),
         ),
     };
 }
@@ -321,14 +425,21 @@ export function extractAndResolveArtifactLinks(repoRoot, codeNodes, opts = {}) {
     const absRoot = resolve(repoRoot);
     let { repoFileSet = null, repoDirSet = null, adapters = null } = opts;
     const src = Array.isArray(opts.artifactFiles)
-        ? (!repoFileSet || !repoDirSet || !adapters ? listRepoFiles(absRoot, { outDir: opts.outDir, walked: opts.walked }) : null)
+        ? !repoFileSet || !repoDirSet || !adapters
+            ? listRepoFiles(absRoot, { outDir: opts.outDir, walked: opts.walked })
+            : null
         : readArtifactFilesBundle(absRoot, opts);
     const artifactFiles = Array.isArray(opts.artifactFiles) ? opts.artifactFiles : src.files;
     repoFileSet ??= src?.repoFileSet ?? src?.fileSet;
     repoDirSet ??= src?.repoDirSet ?? src?.dirSet;
     adapters ??= src?.adapters;
 
-    const state = buildResolverState(absRoot, codeNodes ?? [], artifactFiles, { repoFileSet, repoDirSet, adapters, outDir: opts.outDir });
+    const state = buildResolverState(absRoot, codeNodes ?? [], artifactFiles, {
+        repoFileSet,
+        repoDirSet,
+        adapters,
+        outDir: opts.outDir,
+    });
     for (const af of artifactFiles) if (af.kind === "web") dispatchArtifactExtractor(state, af);
     linkMentions(state, artifactFiles, opts.mentions ?? readMentions(state));
     for (const af of artifactFiles) if (af.kind !== "web") dispatchArtifactExtractor(state, af);
@@ -339,9 +450,18 @@ export function extractAndResolveArtifactLinks(repoRoot, codeNodes, opts = {}) {
 
 /** Inspect cross-artifact links from an existing graph or freshly extracted from `repoRoot`. */
 export function inspectArtifactLinks(repoRoot, graphOrNodes = null, opts = {}) {
-    const edges = (graphOrNodes && !Array.isArray(graphOrNodes) && Array.isArray(graphOrNodes.edges))
-        ? graphOrNodes.edges.filter((e) => INSPECT_RELATION_SET.has(e?.relation))
-        : extractAndResolveArtifactLinks(repoRoot, Array.isArray(graphOrNodes) ? graphOrNodes : (Array.isArray(graphOrNodes?.nodes) ? graphOrNodes.nodes : []), opts).edges;
+    const edges =
+        graphOrNodes && !Array.isArray(graphOrNodes) && Array.isArray(graphOrNodes.edges)
+            ? graphOrNodes.edges.filter((e) => INSPECT_RELATION_SET.has(e?.relation))
+            : extractAndResolveArtifactLinks(
+                  repoRoot,
+                  Array.isArray(graphOrNodes)
+                      ? graphOrNodes
+                      : Array.isArray(graphOrNodes?.nodes)
+                        ? graphOrNodes.nodes
+                        : [],
+                  opts,
+              ).edges;
     const relMap = (fn) => Object.fromEntries(INSPECT_RELATIONS.map((r) => [r, fn(r)]));
     const byRelation = relMap(() => []);
     const brokenByRelation = relMap(() => []);
@@ -349,12 +469,19 @@ export function inspectArtifactLinks(repoRoot, graphOrNodes = null, opts = {}) {
     for (const e of edges) {
         if (!byRelation[e.relation]) continue;
         byRelation[e.relation].push(e);
-        if (e.broken) { broken.push(e); brokenByRelation[e.relation].push(e); }
+        if (e.broken) {
+            broken.push(e);
+            brokenByRelation[e.relation].push(e);
+        }
     }
     return {
-        edges, byRelation, broken, brokenByRelation,
+        edges,
+        byRelation,
+        broken,
+        brokenByRelation,
         summary: {
-            total: edges.length, broken: broken.length,
+            total: edges.length,
+            broken: broken.length,
             byRelation: relMap((r) => byRelation[r].length),
             brokenByRelation: relMap((r) => brokenByRelation[r].length),
         },
@@ -363,13 +490,33 @@ export function inspectArtifactLinks(repoRoot, graphOrNodes = null, opts = {}) {
 
 function parseSingleManifestDeps(relPath, content) {
     const base = relPath.toLowerCase().slice(relPath.lastIndexOf("/") + 1);
-    const make = (ecosystem, dependencies, devDependencies = [], peerDependencies = [], optionalDependencies = [], buildDependencies = []) =>
-        ({ file: relPath, ecosystem, dependencies, devDependencies, peerDependencies, optionalDependencies, buildDependencies });
+    const make = (
+        ecosystem,
+        dependencies,
+        devDependencies = [],
+        peerDependencies = [],
+        optionalDependencies = [],
+        buildDependencies = [],
+    ) => ({
+        file: relPath,
+        ecosystem,
+        dependencies,
+        devDependencies,
+        peerDependencies,
+        optionalDependencies,
+        buildDependencies,
+    });
 
     if (base === "package.json") {
         const pkg = parseJsonc(content);
         return pkg && typeof pkg === "object"
-            ? make("npm", objKeys(pkg.dependencies), objKeys(pkg.devDependencies), objKeys(pkg.peerDependencies), objKeys(pkg.optionalDependencies))
+            ? make(
+                  "npm",
+                  objKeys(pkg.dependencies),
+                  objKeys(pkg.devDependencies),
+                  objKeys(pkg.peerDependencies),
+                  objKeys(pkg.optionalDependencies),
+              )
             : null;
     }
     if (base === "pyproject.toml" || base === "cargo.toml" || base === "wally.toml") {
@@ -384,15 +531,28 @@ function parseSingleManifestDeps(relPath, content) {
                 objKeys(doc?.["build-dependencies"]),
             );
         }
-        if (base === "wally.toml") return make("luau", [...objKeys(doc?.dependencies), ...objKeys(doc?.["server-dependencies"])], objKeys(doc?.["dev-dependencies"]));
-        const parsePyList = (arr) => (Array.isArray(arr)
-            ? arr.filter((r) => typeof r === "string").map((r) => /^\s*([A-Za-z0-9][A-Za-z0-9._-]*)/.exec(r)?.[1]).filter(Boolean)
-            : []);
+        if (base === "wally.toml")
+            return make(
+                "luau",
+                [...objKeys(doc?.dependencies), ...objKeys(doc?.["server-dependencies"])],
+                objKeys(doc?.["dev-dependencies"]),
+            );
+        const parsePyList = (arr) =>
+            Array.isArray(arr)
+                ? arr
+                      .filter((r) => typeof r === "string")
+                      .map((r) => /^\s*([A-Za-z0-9][A-Za-z0-9._-]*)/.exec(r)?.[1])
+                      .filter(Boolean)
+                : [];
         const projDeps = parsePyList(doc?.project?.dependencies);
         const groupDeps = [];
         for (const arr of Object.values(doc?.["dependency-groups"] ?? {})) groupDeps.push(...parsePyList(arr));
         const poetryDeps = objKeys(doc?.tool?.poetry?.dependencies).filter((k) => k.toLowerCase() !== "python");
-        return make("python", [...new Set([...projDeps, ...poetryDeps])], [...new Set([...objKeys(doc?.tool?.poetry?.["dev-dependencies"]), ...groupDeps])]);
+        return make(
+            "python",
+            [...new Set([...projDeps, ...poetryDeps])],
+            [...new Set([...objKeys(doc?.tool?.poetry?.["dev-dependencies"]), ...groupDeps])],
+        );
     }
     if (base === "go.mod") {
         const deps = [];
@@ -401,8 +561,14 @@ function parseSingleManifestDeps(relPath, content) {
             const isIndirect = /\/\/\s*indirect\b/.test(rawLine);
             const line = rawLine.replace(/\/\/.*$/, "").trim();
             if (!line) continue;
-            if (/^require\s*\($/.test(line)) { inBlock = true; continue; }
-            if (inBlock && line === ")") { inBlock = false; continue; }
+            if (/^require\s*\($/.test(line)) {
+                inBlock = true;
+                continue;
+            }
+            if (inBlock && line === ")") {
+                inBlock = false;
+                continue;
+            }
             const m = (inBlock ? /^(\S+)\s+v\S+/ : /^require\s+(\S+)\s+v\S+/).exec(line);
             if (m && !isIndirect) deps.push(m[1]);
         }
@@ -424,10 +590,17 @@ export function inspectManifestDependencies(repoRoot, opts = {}) {
             const parsed = parseSingleManifestDeps(item.relPath, content);
             if (!parsed) continue;
             manifests.push(parsed);
-            for (const d of [...parsed.dependencies, ...parsed.devDependencies, ...parsed.peerDependencies, ...parsed.optionalDependencies, ...(parsed.buildDependencies ?? [])])
+            for (const d of [
+                ...parsed.dependencies,
+                ...parsed.devDependencies,
+                ...parsed.peerDependencies,
+                ...parsed.optionalDependencies,
+                ...(parsed.buildDependencies ?? []),
+            ])
                 allDeclared.add(d);
+        } catch (err) {
+            if (!(err instanceof SyntaxError)) throw err;
         }
-        catch (err) { if (!(err instanceof SyntaxError)) throw err; }
     }
     return { manifests, allDeclared };
 }
@@ -437,9 +610,13 @@ export function inspectRepoScripts(repoRoot, graphOrNodes = null, opts = {}) {
     if (!repoRoot || !existsSync(repoRoot)) return { scriptFiles: [], packageScripts: [], orphanScripts: [] };
     const absRoot = resolve(repoRoot);
     const catalog = getRepoCatalog(absRoot, opts);
-    const edges = (graphOrNodes && !Array.isArray(graphOrNodes) && Array.isArray(graphOrNodes.edges))
-        ? graphOrNodes.edges
-        : extractAndResolveArtifactLinks(absRoot, Array.isArray(graphOrNodes) ? graphOrNodes : [], { ...opts, repoCatalog: catalog }).edges;
+    const edges =
+        graphOrNodes && !Array.isArray(graphOrNodes) && Array.isArray(graphOrNodes.edges)
+            ? graphOrNodes.edges
+            : extractAndResolveArtifactLinks(absRoot, Array.isArray(graphOrNodes) ? graphOrNodes : [], {
+                  ...opts,
+                  repoCatalog: catalog,
+              }).edges;
     const refsByTarget = new Map();
     for (const e of edges) {
         if (e && !e.broken && SCRIPT_REF_RELATIONS.has(e.relation) && e.target)
@@ -455,14 +632,19 @@ export function inspectRepoScripts(repoRoot, graphOrNodes = null, opts = {}) {
     }
     const packageScripts = [];
     for (const item of catalog.byCategory.manifest ?? []) {
-        const txt = item.relPath.toLowerCase().endsWith("package.json") ? readSmallText(item.absPath, MAX_ARTIFACT_BYTES) : null;
+        const txt = item.relPath.toLowerCase().endsWith("package.json")
+            ? readSmallText(item.absPath, MAX_ARTIFACT_BYTES)
+            : null;
         if (!txt) continue;
         try {
             const pkg = JSON.parse(txt);
-            for (const [name, command] of Object.entries(pkg?.scripts && typeof pkg.scripts === "object" ? pkg.scripts : {}))
+            for (const [name, command] of Object.entries(
+                pkg?.scripts && typeof pkg.scripts === "object" ? pkg.scripts : {},
+            ))
                 if (typeof command === "string") packageScripts.push({ file: item.relPath, name, command });
+        } catch (err) {
+            if (!(err instanceof SyntaxError)) throw err;
         }
-        catch (err) { if (!(err instanceof SyntaxError)) throw err; }
     }
     return { scriptFiles, packageScripts, orphanScripts };
 }

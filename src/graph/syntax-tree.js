@@ -23,32 +23,60 @@ class SyntaxNode {
         this.named = null;
     }
 
-    get text() { return this.tree.source.slice(this.startIndex, this.endIndex); }
-    get startPosition() { return this.tree.positionAt(this.startIndex); }
-    get endPosition() { return this.tree.positionAt(this.endIndex); }
-    get childCount() { return this.children.length; }
-    get namedChildren() { return this.named ??= this.children.length ? this.children.filter((c) => c.isNamed) : NONE; }
-    get namedChildCount() { return this.namedChildren.length; }
-    get nextSibling() { return this.sibling("children", 1); }
-    get previousSibling() { return this.sibling("children", -1); }
-    get nextNamedSibling() { return this.sibling("namedChildren", 1); }
-    get previousNamedSibling() { return this.sibling("namedChildren", -1); }
+    get text() {
+        return this.tree.source.slice(this.startIndex, this.endIndex);
+    }
+    get startPosition() {
+        return this.tree.positionAt(this.startIndex);
+    }
+    get endPosition() {
+        return this.tree.positionAt(this.endIndex);
+    }
+    get childCount() {
+        return this.children.length;
+    }
+    get namedChildren() {
+        return (this.named ??= this.children.length ? this.children.filter((c) => c.isNamed) : NONE);
+    }
+    get namedChildCount() {
+        return this.namedChildren.length;
+    }
+    get nextSibling() {
+        return this.sibling("children", 1);
+    }
+    get previousSibling() {
+        return this.sibling("children", -1);
+    }
+    get nextNamedSibling() {
+        return this.sibling("namedChildren", 1);
+    }
+    get previousNamedSibling() {
+        return this.sibling("namedChildren", -1);
+    }
 
-    child(i) { return this.children[i] ?? null; }
-    namedChild(i) { return this.namedChildren[i] ?? null; }
-    fieldNameForChild(i) { return this.children[i]?.fieldName ?? null; }
+    child(i) {
+        return this.children[i] ?? null;
+    }
+    namedChild(i) {
+        return this.namedChildren[i] ?? null;
+    }
+    fieldNameForChild(i) {
+        return this.children[i]?.fieldName ?? null;
+    }
 
     childForFieldName(name) {
         for (const c of this.children) if (c.fieldName === name) return c;
         return null;
     }
 
-    childrenForFieldName(name) { return this.children.filter((c) => c.fieldName === name); }
+    childrenForFieldName(name) {
+        return this.children.filter((c) => c.fieldName === name);
+    }
 
     sibling(list, step) {
         const all = this.parent?.[list];
         const at = all ? all.indexOf(this) : -1;
-        return at < 0 ? null : all[at + step] ?? null;
+        return at < 0 ? null : (all[at + step] ?? null);
     }
 }
 
@@ -62,12 +90,15 @@ class SyntaxTree {
     positionAt(index) {
         if (!this.lineStarts) {
             this.lineStarts = [0];
-            for (let at = this.source.indexOf("\n"); at >= 0; at = this.source.indexOf("\n", at + 1)) this.lineStarts.push(at + 1);
+            for (let at = this.source.indexOf("\n"); at >= 0; at = this.source.indexOf("\n", at + 1))
+                this.lineStarts.push(at + 1);
         }
-        let low = 0, high = this.lineStarts.length - 1;
+        let low = 0,
+            high = this.lineStarts.length - 1;
         while (low < high) {
             const mid = (low + high + 1) >> 1;
-            if (this.lineStarts[mid] <= index) low = mid; else high = mid - 1;
+            if (this.lineStarts[mid] <= index) low = mid;
+            else high = mid - 1;
         }
         return { row: low, column: index - this.lineStarts[low] };
     }
@@ -75,7 +106,8 @@ class SyntaxTree {
 
 /** Copies a tree-sitter tree. `byId` collects the copy of each node, to find the nodes a query returns. */
 function copyTree(wasmTree, source, byId) {
-    const tree = new SyntaxTree(source), cursor = wasmTree.walk();
+    const tree = new SyntaxTree(source),
+        cursor = wasmTree.walk();
     const visit = (parent) => {
         const node = new SyntaxNode(tree, parent, cursor);
         byId?.set(cursor.nodeId, node);
@@ -123,10 +155,13 @@ function brokenLines(node) {
 
 /** The tree of `source`, or of a rewritten one when that has fewer lines that can't be parsed. */
 export function parseBest(parser, source, rewrite) {
-    const text = rewrite(source, false), first = parseTree(parser, text), fixed = first.tree?.rootNode.hasError ? rewrite(source, true) : text;
+    const text = rewrite(source, false),
+        first = parseTree(parser, text),
+        fixed = first.tree?.rootNode.hasError ? rewrite(source, true) : text;
     const second = fixed === text ? null : parseTree(parser, fixed);
     if (!second?.tree) return first;
-    const [kept, dropped] = brokenLines(second.tree.rootNode) < brokenLines(first.tree.rootNode) ? [second, first] : [first, second];
+    const [kept, dropped] =
+        brokenLines(second.tree.rootNode) < brokenLines(first.tree.rootNode) ? [second, first] : [first, second];
     dropped.tree.delete();
     return kept;
 }
@@ -136,13 +171,24 @@ export function parseBest(parser, source, rewrite) {
  * code of the same length. With a query, `root.matches` lists the captures of each match. Returns null when parsing took too long, and then
  * sets `timeoutMs` on `failure`.
  */
-export function parseSyntax(treeSitter, language, source, { query = null, failure = {}, rewrite = (code) => code } = {}) {
+export function parseSyntax(
+    treeSitter,
+    language,
+    source,
+    { query = null, failure = {}, rewrite = (code) => code } = {},
+) {
     const { tree, timedOut, timeoutMs } = parseBest(parserFor(treeSitter, language), source, rewrite);
     if (timedOut) failure.timeoutMs = timeoutMs;
     if (!tree) return null;
     try {
-        const byId = query && new Map(), root = copyTree(tree, source, byId);
-        if (query) root.matches = query.matches(tree.rootNode).map((m) => m.captures.map((c) => ({ name: c.name, node: byId.get(c.node.id) })));
+        const byId = query && new Map(),
+            root = copyTree(tree, source, byId);
+        if (query)
+            root.matches = query
+                .matches(tree.rootNode)
+                .map((m) => m.captures.map((c) => ({ name: c.name, node: byId.get(c.node.id) })));
         return root;
-    } finally { tree.delete(); }
+    } finally {
+        tree.delete();
+    }
 }

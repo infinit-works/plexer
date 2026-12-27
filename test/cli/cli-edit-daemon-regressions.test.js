@@ -1,4 +1,4 @@
-import '../helpers/surface-helpers.js';
+import "../helpers/surface-helpers.js";
 import assert from "node:assert/strict";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -67,19 +67,17 @@ describe("Review fixes: CLI argv, health, batch, edit, exec, daemon & hook clien
             assert.deepEqual(varIn.positionals, ["myPattern"]);
 
             // rename --in src/ <old> <new> preserves both required positionals
-            const renIn = parseCliArgv(
-                ["node", "plexer", "rename", "--in", "src/", "src/foo.js:oldFn", "newFn"],
-                { cwd: repo },
-            );
+            const renIn = parseCliArgv(["node", "plexer", "rename", "--in", "src/", "src/foo.js:oldFn", "newFn"], {
+                cwd: repo,
+            });
             assert.equal(renIn.type, "run");
             assert.deepEqual(renIn.opts.in, ["src/"]);
             assert.deepEqual(renIn.positionals, ["src/foo.js:oldFn", "newFn"]);
 
             // build -e js ts /tmp/repo stops before directory path token
-            const buildExt = parseCliArgv(
-                ["node", "plexer", "build", "-e", "js", "ts", "/tmp/some-repo"],
-                { cwd: repo },
-            );
+            const buildExt = parseCliArgv(["node", "plexer", "build", "-e", "js", "ts", "/tmp/some-repo"], {
+                cwd: repo,
+            });
             assert.equal(buildExt.type, "run");
             assert.deepEqual(buildExt.opts.extensions, ["js", "ts"]);
             assert.deepEqual(buildExt.positionals, ["/tmp/some-repo"]);
@@ -89,10 +87,7 @@ describe("Review fixes: CLI argv, health, batch, edit, exec, daemon & hook clien
             writeFileSync(join(repo, "src", "two.js"), 'export const ref2 = "bar.js";\n', "utf8");
             await buildGraph(repo, { force: true });
 
-            const batchRes = await captureRunCli(
-                ["batch", "grep --in src/ foo.js ;; grep --in src/ bar.js"],
-                repo,
-            );
+            const batchRes = await captureRunCli(["batch", "grep --in src/ foo.js ;; grep --in src/ bar.js"], repo);
             assert.equal(batchRes.exitCode, 0, batchRes.stderr);
             assert.match(batchRes.stdout, /foo\.js/);
             assert.match(batchRes.stdout, /bar\.js/);
@@ -114,19 +109,14 @@ describe("Review fixes: CLI argv, health, batch, edit, exec, daemon & hook clien
                     "  alpha, // comment with (parens) and ; and 'quotes'",
                     "  beta,",
                     '} from "./old.js";',
-                    'const literal = "import { alpha } from \'./old.js\'";',
+                    "const literal = \"import { alpha } from './old.js'\";",
                     "export function run() { return alpha() + beta() + literal.length; }",
                 ].join("\n") + "\n",
                 "utf8",
             );
             writeFileSync(
                 join(repo, "src", "barrel.js"),
-                [
-                    "export {",
-                    "  alpha,",
-                    "  beta,",
-                    '} from "./old.js";',
-                ].join("\n") + "\n",
+                ["export {", "  alpha,", "  beta,", '} from "./old.js";'].join("\n") + "\n",
                 "utf8",
             );
             writeFileSync(join(repo, "src", "dirA", "child.js"), "export const x = 1;\n", "utf8");
@@ -184,12 +174,8 @@ describe("Review fixes: CLI argv, health, batch, edit, exec, daemon & hook clien
             mkdirSync(join(repo, "src"), { recursive: true });
             writeFileSync(
                 join(repo, "src", "mod.cjs"),
-                [
-                    "function calcTotal(x) {",
-                    "    return x * 2;",
-                    "}",
-                    "module.exports = { calcTotal };",
-                ].join("\n") + "\n",
+                ["function calcTotal(x) {", "    return x * 2;", "}", "module.exports = { calcTotal };"].join("\n") +
+                    "\n",
                 "utf8",
             );
             writeFileSync(
@@ -238,9 +224,9 @@ describe("Review fixes: CLI argv, health, batch, edit, exec, daemon & hook clien
                 [
                     "-e",
                     `const d = require(${JSON.stringify(join(repo, "src", "use-destruct.cjs"))});` +
-                    `const n = require(${JSON.stringify(join(repo, "src", "use-ns.cjs"))});` +
-                    `const r = d.run(5);` +
-                    `console.log(JSON.stringify({ val: r.val, extracted: r.extracted, fnType: typeof r.calcTotal, ns: n.callNs(7) }));`,
+                        `const n = require(${JSON.stringify(join(repo, "src", "use-ns.cjs"))});` +
+                        `const r = d.run(5);` +
+                        `console.log(JSON.stringify({ val: r.val, extracted: r.extracted, fnType: typeof r.calcTotal, ns: n.callNs(7) }));`,
                 ],
                 { encoding: "utf8" },
             );
@@ -257,16 +243,8 @@ describe("Review fixes: CLI argv, health, batch, edit, exec, daemon & hook clien
             mkdirSync(join(repo, "src"), { recursive: true });
             writeFileSync(join(repo, "src", "a.js"), "export function foo() { return 1; }\n", "utf8");
             writeFileSync(join(repo, "src", "b.js"), "export function bar() { return 2; }\n", "utf8");
-            writeFileSync(
-                join(repo, "src", "index.js"),
-                "export * from './a.js';\nexport * from './b.js';\n",
-                "utf8",
-            );
-            writeFileSync(
-                join(repo, "src", "named-barrel.js"),
-                "export {\n  foo,\n} from './a.js';\n",
-                "utf8",
-            );
+            writeFileSync(join(repo, "src", "index.js"), "export * from './a.js';\nexport * from './b.js';\n", "utf8");
+            writeFileSync(join(repo, "src", "named-barrel.js"), "export {\n  foo,\n} from './a.js';\n", "utf8");
             writeFileSync(
                 join(repo, "src", "consumer.js"),
                 "import { bar } from './index.js';\nexport function work(foo) { return foo + bar(); }\n",
@@ -278,7 +256,10 @@ describe("Review fixes: CLI argv, health, batch, edit, exec, daemon & hook clien
             assert.equal(res.ok, true, res.error);
 
             assert.match(readFileSync(join(repo, "src", "a.js"), "utf8"), /export function baz\(\)/);
-            assert.match(readFileSync(join(repo, "src", "named-barrel.js"), "utf8"), /export \{\n  baz,\n\} from '\.\/a\.js';/);
+            assert.match(
+                readFileSync(join(repo, "src", "named-barrel.js"), "utf8"),
+                /export \{\n  baz,\n\} from '\.\/a\.js';/,
+            );
             const consumerAfter = readFileSync(join(repo, "src", "consumer.js"), "utf8");
             assert.equal(
                 consumerAfter,
@@ -290,14 +271,26 @@ describe("Review fixes: CLI argv, health, batch, edit, exec, daemon & hook clien
 
     it("reports exit status without claiming success for hidden failures and empty test runs", () => {
         const noise = Array.from({ length: 100 }, (_, i) => `✔ passing case ${i}`);
-        for (const marker of ["  ✖ broken invoice", "  --- FAIL: TestInvoice", "No tests found", "collected 0 items", "4 pending", "ℹ skipped 19", "ok 1 - invoice # SKIP", "AssertionError: mismatch"]) {
+        for (const marker of [
+            "  ✖ broken invoice",
+            "  --- FAIL: TestInvoice",
+            "No tests found",
+            "collected 0 items",
+            "4 pending",
+            "ℹ skipped 19",
+            "ok 1 - invoice # SKIP",
+            "AssertionError: mismatch",
+        ]) {
             const raw = [...noise, marker, ...noise, "wrapper complete"].join("\n");
             const result = compressExecOutput("npm test", raw, { exitCode: 0, maxBytes: 1500 });
             assert.ok(result.text.includes(marker), result.text);
             assert.doesNotMatch(result.text, /test PASS|test FAIL \(exit 0\)/);
             assert.ok(result.compressedBytes <= 1500 && result.truncated);
             assert.match(formatImpactTestResult({ ok: true, output: result.text }), /\[plexer test\] exit 0/);
-            assert.match(formatImpactTestResult({ ok: true, output: "1 passed", rawOutput: raw + "\n1 passed" }), /\[plexer test\] exit 0/);
+            assert.match(
+                formatImpactTestResult({ ok: true, output: "1 passed", rawOutput: raw + "\n1 passed" }),
+                /\[plexer test\] exit 0/,
+            );
         }
         const go = compressExecOutput("go test -v", [...noise, "PASS"].join("\n"));
         assert.match(go.text, /^PASS$/m);
@@ -330,7 +323,10 @@ describe("Review fixes: CLI argv, health, batch, edit, exec, daemon & hook clien
             spillPath: "/tmp/fake-spill.log",
         });
         assert.equal(comp.truncated, true);
-        assert.ok(comp.compressedBytes <= FAILURE_BUDGET_FLOOR_BYTES, `expected <= ${FAILURE_BUDGET_FLOOR_BYTES}, got ${comp.compressedBytes}`);
+        assert.ok(
+            comp.compressedBytes <= FAILURE_BUDGET_FLOOR_BYTES,
+            `expected <= ${FAILURE_BUDGET_FLOOR_BYTES}, got ${comp.compressedBytes}`,
+        );
         assert.match(comp.text, /FINAL_TAIL_MARKER_24/);
         assert.match(comp.text, /ℹ fail 300/);
         assert.match(comp.text, /\/tmp\/fake-spill\.log/);
@@ -378,7 +374,9 @@ describe("Review fixes: CLI argv, health, batch, edit, exec, daemon & hook clien
         const execRes = await runExecCommand(
             ["--max-bytes", "6000", "--no-cache", "--", process.execPath, "-e", script],
             {
-                out: (s) => { capturedOut += s; },
+                out: (s) => {
+                    capturedOut += s;
+                },
                 err: () => {},
             },
         );
@@ -400,18 +398,20 @@ describe("Review fixes: CLI argv, health, batch, edit, exec, daemon & hook clien
             };
 
             await assert.rejects(
-                () => runSerializedForRepo(state, "/tmp/demo-repo", async () => {
-                    throw new Error("boom-repo");
-                }),
+                () =>
+                    runSerializedForRepo(state, "/tmp/demo-repo", async () => {
+                        throw new Error("boom-repo");
+                    }),
                 /boom-repo/,
             );
             const repoAfter = await runSerializedForRepo(state, "/tmp/demo-repo", async () => "ok-repo");
             assert.equal(repoAfter, "ok-repo");
 
             await assert.rejects(
-                () => runSerializedForSession(state, "sess-1", async () => {
-                    throw new Error("boom-session");
-                }),
+                () =>
+                    runSerializedForSession(state, "sess-1", async () => {
+                        throw new Error("boom-session");
+                    }),
                 /boom-session/,
             );
             const sessAfter = await runSerializedForSession(state, "sess-1", async () => "ok-session");
@@ -434,7 +434,10 @@ describe("Review fixes: CLI argv, health, batch, edit, exec, daemon & hook clien
         const rt = { decodeBatchPayload };
         assert.equal(isMutatingBatchCli(rt, "batch", ["batch", "move src/a.js src/b.js", "callers foo"]), true);
         assert.equal(isMutatingBatchCli(rt, "batch", ["batch", "--json", "patch src/a.js:foo --body x"]), true);
-        assert.equal(isMutatingBatchCli(rt, "batch", ["batch", "--max-bytes", "4096", "--json", "rename foo bar"]), true);
+        assert.equal(
+            isMutatingBatchCli(rt, "batch", ["batch", "--max-bytes", "4096", "--json", "rename foo bar"]),
+            true,
+        );
         assert.equal(isMutatingBatchCli(rt, "batch", ["batch", "--stdin"], "move src/a.js src/b.js\n"), true);
         assert.equal(isMutatingBatchCli(rt, "batch", ["batch", "--json", "explore foo ;; grep bar"]), false);
     });
@@ -512,10 +515,7 @@ describe("Review fixes: CLI argv, health, batch, edit, exec, daemon & hook clien
                 assert.doesNotMatch(resBefore.stderr, /Unknown health option/);
 
                 // Run end-to-end with --dir AFTER health AND trailing --no-daemon
-                const resAfter = await captureRunCli(
-                    ["health", "--dir", customCtx, "--no-daemon"],
-                    repo,
-                );
+                const resAfter = await captureRunCli(["health", "--dir", customCtx, "--no-daemon"], repo);
                 assert.equal(resAfter.exitCode, 0, `stderr=${resAfter.stderr} stdout=${resAfter.stdout}`);
                 assert.doesNotMatch(resAfter.stderr, /Unknown health option/);
             } finally {
@@ -528,8 +528,15 @@ describe("Review fixes: CLI argv, health, batch, edit, exec, daemon & hook clien
         await withTmpDirAsync("plexer-rf-daemon-batch-", async (repo) => {
             mkdirSync(join(repo, "src"), { recursive: true });
             // Create a >80KB file so `plexer read --full` exceeds the 64KB OS pipe buffer
-            const bigLines = Array.from({ length: 1600 }, (_, i) => `export const BIG_CONST_${i} = "${"a".repeat(45)}_${i}";`);
-            writeFileSync(join(repo, "src", "big.js"), `${bigLines.join("\n")}\nexport const SENTINEL_END = 42;\n`, "utf8");
+            const bigLines = Array.from(
+                { length: 1600 },
+                (_, i) => `export const BIG_CONST_${i} = "${"a".repeat(45)}_${i}";`,
+            );
+            writeFileSync(
+                join(repo, "src", "big.js"),
+                `${bigLines.join("\n")}\nexport const SENTINEL_END = 42;\n`,
+                "utf8",
+            );
             writeFileSync(join(repo, "src", "small.js"), "export function helloBatch() { return 'ok'; }\n", "utf8");
             await buildGraph(repo, { force: true });
 
@@ -549,7 +556,11 @@ describe("Review fixes: CLI argv, health, batch, edit, exec, daemon & hook clien
                 let ready = false;
                 while (Date.now() < deadline) {
                     if (existsSync(sockPath)) {
-                        const ping = await sendDaemonRpc(sockPath, { id: 1, type: "ping" }, { connectTimeoutMs: 100, rpcTimeoutMs: 300 }).catch(() => null);
+                        const ping = await sendDaemonRpc(
+                            sockPath,
+                            { id: 1, type: "ping" },
+                            { connectTimeoutMs: 100, rpcTimeoutMs: 300 },
+                        ).catch(() => null);
                         if (ping?.ok) {
                             ready = true;
                             break;
@@ -560,31 +571,23 @@ describe("Review fixes: CLI argv, health, batch, edit, exec, daemon & hook clien
                 assert.equal(ready, true, "plexerd test daemon did not become ready");
 
                 // #11a: `plexer batch --stdin` with active daemon
-                const batchStdin = spawnSync(
-                    process.execPath,
-                    [BIN_PLEXER, "batch", "--stdin"],
-                    {
-                        cwd: repo,
-                        env: daemonEnv,
-                        input: "explore helloBatch\ngrep SENTINEL_END\n",
-                        encoding: "utf8",
-                    },
-                );
+                const batchStdin = spawnSync(process.execPath, [BIN_PLEXER, "batch", "--stdin"], {
+                    cwd: repo,
+                    env: daemonEnv,
+                    input: "explore helloBatch\ngrep SENTINEL_END\n",
+                    encoding: "utf8",
+                });
                 assert.equal(batchStdin.status, 0, `stderr=${batchStdin.stderr}`);
                 assert.match(batchStdin.stdout, /helloBatch/);
                 assert.match(batchStdin.stdout, /SENTINEL_END/);
 
                 // #11b: piped `plexer batch` without --stdin flag
-                const batchPiped = spawnSync(
-                    process.execPath,
-                    [BIN_PLEXER, "batch"],
-                    {
-                        cwd: repo,
-                        env: daemonEnv,
-                        input: "explore helloBatch\n",
-                        encoding: "utf8",
-                    },
-                );
+                const batchPiped = spawnSync(process.execPath, [BIN_PLEXER, "batch"], {
+                    cwd: repo,
+                    env: daemonEnv,
+                    input: "explore helloBatch\n",
+                    encoding: "utf8",
+                });
                 assert.equal(batchPiped.status, 0, `stderr=${batchPiped.stderr}`);
                 assert.match(batchPiped.stdout, /helloBatch/);
 
@@ -600,10 +603,17 @@ describe("Review fixes: CLI argv, health, batch, edit, exec, daemon & hook clien
                     },
                 );
                 assert.equal(bigRead.status, 0, `stderr=${bigRead.stderr}`);
-                assert.ok(Buffer.byteLength(bigRead.stdout, "utf8") > 70000, `expected >70KB, got ${Buffer.byteLength(bigRead.stdout, "utf8")}`);
+                assert.ok(
+                    Buffer.byteLength(bigRead.stdout, "utf8") > 70000,
+                    `expected >70KB, got ${Buffer.byteLength(bigRead.stdout, "utf8")}`,
+                );
                 assert.match(bigRead.stdout, /SENTINEL_END = 42/);
             } finally {
-                await sendDaemonRpc(sockPath, { id: 99, type: "shutdown" }, { connectTimeoutMs: 100, rpcTimeoutMs: 300 }).catch(() => null);
+                await sendDaemonRpc(
+                    sockPath,
+                    { id: 99, type: "shutdown" },
+                    { connectTimeoutMs: 100, rpcTimeoutMs: 300 },
+                ).catch(() => null);
                 daemon.kill("SIGTERM");
                 rmSync(sockDir, { recursive: true, force: true });
             }

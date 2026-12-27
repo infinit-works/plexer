@@ -7,7 +7,11 @@ const names = process.argv.slice(2).length ? process.argv.slice(2) : Object.keys
 for (const name of names) {
     await fetchProject(name);
     for (const suite of ["graph", "retrieval", "drift"].filter((s) => CORPUS[name].suites.includes(s))) {
-        const { status } = spawnSync(process.execPath, ["--no-warnings", join(import.meta.dirname, `${suite}.js`), name], { stdio: "inherit" });
+        const { status } = spawnSync(
+            process.execPath,
+            ["--no-warnings", join(import.meta.dirname, `${suite}.js`), name],
+            { stdio: "inherit" },
+        );
         if (status) process.exit(status);
     }
 }

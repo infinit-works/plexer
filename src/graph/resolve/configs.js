@@ -8,12 +8,16 @@ import { tryRealpath, tryStatSync } from "../../util/fs.js";
 import { compareUtf16, isLexicallyWithin, relPosix } from "../../util/paths.js";
 
 const TS_CONFIG_PRIORITY = new Map([
-    ["tsconfig.json", 0], ["tsconfig.app.json", 1], ["jsconfig.json", 2],
-    [".jsconfig", 3], ["tsconfig.base.json", 4],
+    ["tsconfig.json", 0],
+    ["tsconfig.app.json", 1],
+    ["jsconfig.json", 2],
+    [".jsconfig", 3],
+    ["tsconfig.base.json", 4],
 ]);
 
 export const isTsOrJsConfigName = (b) => b === ".jsconfig" || /^(?:ts|js)config(?:\.[^/]+)?\.json$/i.test(b);
-const expandConfigDir = (raw) => (typeof raw === "string" && raw.includes("${configDir}") ? raw.replace(/\$\{configDir\}/g, ".") : raw);
+const expandConfigDir = (raw) =>
+    typeof raw === "string" && raw.includes("${configDir}") ? raw.replace(/\$\{configDir\}/g, ".") : raw;
 
 function rebaseTsConfigPathsMap(pathsMap, absFromBase, absToBase) {
     if (!pathsMap || typeof pathsMap !== "object") return null;
@@ -47,7 +51,9 @@ export function resolveExtendedTsConfigTarget(configFile, extRaw, absRoot = null
 }
 
 function mergeTsConfigExtends(abs, exts, parsedCache, resolvedCache, absRoot, visited) {
-    let baseAbs = null, paths = null, pathsBaseAbs = null;
+    let baseAbs = null,
+        paths = null,
+        pathsBaseAbs = null;
     for (const extRaw of exts) {
         const extPath = resolveExtendedTsConfigTarget(abs, extRaw, absRoot);
         const parent = extPath && resolveTsConfigChain(extPath, parsedCache, resolvedCache, absRoot, visited);
@@ -55,8 +61,10 @@ function mergeTsConfigExtends(abs, exts, parsedCache, resolvedCache, absRoot, vi
         if (parent.absBaseUrl) baseAbs = parent.absBaseUrl;
         if (!parent.paths || typeof parent.paths !== "object") continue;
         const targetBase = parent.absBaseUrl ?? dirname(resolve(extPath));
-        if (!paths) { paths = { ...parent.paths }; pathsBaseAbs = targetBase; }
-        else paths = { ...paths, ...rebaseTsConfigPathsMap(parent.paths, targetBase, pathsBaseAbs ?? targetBase) };
+        if (!paths) {
+            paths = { ...parent.paths };
+            pathsBaseAbs = targetBase;
+        } else paths = { ...paths, ...rebaseTsConfigPathsMap(parent.paths, targetBase, pathsBaseAbs ?? targetBase) };
     }
     return { baseAbs, paths, pathsBaseAbs };
 }
@@ -68,28 +76,44 @@ function resolveTsConfigChain(filePath, parsedCache, resolvedCache, absRoot = nu
     visited.add(abs);
     let parsed = parsedCache.get(abs);
     if (parsed === undefined) {
-        try { parsed = parseJsonc(readFileSync(abs, "utf8")); } catch { parsed = null; }
+        try {
+            parsed = parseJsonc(readFileSync(abs, "utf8"));
+        } catch {
+            parsed = null;
+        }
         parsedCache.set(abs, parsed);
     }
-    if (!parsed || typeof parsed !== "object") { visited.delete(abs); return null; }
+    if (!parsed || typeof parsed !== "object") {
+        visited.delete(abs);
+        return null;
+    }
 
     const exts = [parsed.extends].flat().filter((x) => typeof x === "string");
     const inh = mergeTsConfigExtends(abs, exts, parsedCache, resolvedCache, absRoot, visited);
     visited.delete(abs);
 
     const cfgDir = dirname(abs);
-    const ownBase = typeof parsed.compilerOptions?.baseUrl === "string" ? expandConfigDir(parsed.compilerOptions.baseUrl) : null;
+    const ownBase =
+        typeof parsed.compilerOptions?.baseUrl === "string" ? expandConfigDir(parsed.compilerOptions.baseUrl) : null;
     const absBaseUrl = ownBase !== null ? resolve(cfgDir, ownBase) : inh.baseAbs;
     const anchor = absBaseUrl ?? cfgDir;
-    const inherited = rebaseTsConfigPathsMap(inh.paths, inh.pathsBaseAbs ?? cfgDir, anchor), own = rebaseTsConfigPathsMap(parsed.compilerOptions?.paths, cfgDir, anchor);
-    const result = { absBaseUrl, baseUrl: absBaseUrl ? (relPosix(cfgDir, absBaseUrl) || ".") : null, paths: inherited || own ? { ...inherited, ...own } : null };
+    const inherited = rebaseTsConfigPathsMap(inh.paths, inh.pathsBaseAbs ?? cfgDir, anchor),
+        own = rebaseTsConfigPathsMap(parsed.compilerOptions?.paths, cfgDir, anchor);
+    const result = {
+        absBaseUrl,
+        baseUrl: absBaseUrl ? relPosix(cfgDir, absBaseUrl) || "." : null,
+        paths: inherited || own ? { ...inherited, ...own } : null,
+    };
     resolvedCache.set(abs, result);
     return result;
 }
 
 export function readTsConfigs(root, repoFiles) {
     const absRoot = resolve(root);
-    const configs = [], seen = new Set(), parsedCache = new Map(), resolvedCache = new Map();
+    const configs = [],
+        seen = new Set(),
+        parsedCache = new Map(),
+        resolvedCache = new Map();
     const dotJsCfg = join(root, ".jsconfig");
     const candidates = existsSync(dotJsCfg) ? [...repoFiles, dotJsCfg] : repoFiles;
     for (const f of candidates) {
@@ -101,11 +125,20 @@ export function readTsConfigs(root, repoFiles) {
         const cfg = resolveTsConfigChain(abs, parsedCache, resolvedCache, absRoot);
         if (!cfg) continue;
         configs.push({
-            dir: relPosix(root, dirname(abs)), baseUrl: cfg.baseUrl, paths: cfg.paths,
-            _priority: TS_CONFIG_PRIORITY.get(b) ?? 5, _name: b,
+            dir: relPosix(root, dirname(abs)),
+            baseUrl: cfg.baseUrl,
+            paths: cfg.paths,
+            _priority: TS_CONFIG_PRIORITY.get(b) ?? 5,
+            _name: b,
         });
     }
-    configs.sort((a, b) => b.dir.length - a.dir.length || compareUtf16(a.dir, b.dir) || a._priority - b._priority || compareUtf16(a._name, b._name));
+    configs.sort(
+        (a, b) =>
+            b.dir.length - a.dir.length ||
+            compareUtf16(a.dir, b.dir) ||
+            a._priority - b._priority ||
+            compareUtf16(a._name, b._name),
+    );
     return configs.map(({ dir, baseUrl, paths }) => ({ dir, baseUrl, paths }));
 }
 
@@ -118,11 +151,17 @@ export function readPackageConfigs(root, repoFiles) {
             if (!p || typeof p !== "object") continue;
             const str = (v) => (typeof v === "string" ? v : null);
             pkgs.push({
-                dir: relPosix(root, dirname(f)), name: str(p.name), main: str(p.main),
-                module: str(p.module), types: str(p.types) ?? str(p.typings),
-                exports: p.exports ?? null, imports: p.imports ?? null,
+                dir: relPosix(root, dirname(f)),
+                name: str(p.name),
+                main: str(p.main),
+                module: str(p.module),
+                types: str(p.types) ?? str(p.typings),
+                exports: p.exports ?? null,
+                imports: p.imports ?? null,
             });
-        } catch { /* skip unreadable package.json */ }
+        } catch {
+            /* skip unreadable package.json */
+        }
     }
     return pkgs.sort((a, b) => b.dir.length - a.dir.length || compareUtf16(a.dir, b.dir));
 }

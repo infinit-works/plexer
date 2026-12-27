@@ -37,7 +37,12 @@ export function writeSerializedGraph(json, outDir) {
 
 export function writeGraphStreaming(graph, outDir, opts = {}) {
     const keys = Object.keys(graph);
-    if (keys.length !== 3 || !Object.hasOwn(graph, "meta") || !Object.hasOwn(graph, "nodes") || !Object.hasOwn(graph, "edges")) {
+    if (
+        keys.length !== 3 ||
+        !Object.hasOwn(graph, "meta") ||
+        !Object.hasOwn(graph, "nodes") ||
+        !Object.hasOwn(graph, "edges")
+    ) {
         const { json, graphHash } = serializeGraph(graph, opts);
         writeSerializedGraph(json, outDir);
         return graphHash;
@@ -48,7 +53,10 @@ export function writeGraphStreaming(graph, outDir, opts = {}) {
     const tmp = `${path}.${process.pid}.${++writeSeq}.tmp`;
     const hash = createHash("sha256");
     let fd = null;
-    const emit = (chunk) => { hash.update(chunk); writeAllSync(fd, chunk); };
+    const emit = (chunk) => {
+        hash.update(chunk);
+        writeAllSync(fd, chunk);
+    };
     const emitArray = (items) => {
         emit("[");
         for (let off = 0; off < items.length; off += 256) {
@@ -60,7 +68,8 @@ export function writeGraphStreaming(graph, outDir, opts = {}) {
         emit("]");
     };
     try {
-        const openFlags = fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_EXCL | (fsConstants.O_NOFOLLOW ?? 0);
+        const openFlags =
+            fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_EXCL | (fsConstants.O_NOFOLLOW ?? 0);
         fd = openSync(tmp, openFlags, 0o666);
         emit(`{"meta":${JSON.stringify(graph.meta)},"nodes":`);
         emitArray(nodes);
@@ -78,4 +87,3 @@ export function writeGraphStreaming(graph, outDir, opts = {}) {
         throw e;
     }
 }
-

@@ -1,4 +1,4 @@
-import '../helpers/surface-helpers.js';
+import "../helpers/surface-helpers.js";
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
@@ -39,10 +39,7 @@ describe("Wave 2 Hooks & Plan-Handoff Overhaul", () => {
                     "",
                 ].join("\n"),
             );
-            writeFileSync(
-                join(dir, "src/core.d.ts"),
-                "export declare function normalizeToken(raw: string): string;\n",
-            );
+            writeFileSync(join(dir, "src/core.d.ts"), "export declare function normalizeToken(raw: string): string;\n");
             writeFileSync(
                 join(dir, "src/caller.js"),
                 [
@@ -99,10 +96,7 @@ describe("Wave 2 Hooks & Plan-Handoff Overhaul", () => {
         const artDir = mkdtempSync(join(tmpdir(), "plexer-art-"));
         const sessionId = `test-art-${Date.now()}`;
         try {
-            writeFileSync(
-                join(dir, "src/mod.js"),
-                "export function computeDelta(a, b) {\n    return a - b;\n}\n",
-            );
+            writeFileSync(join(dir, "src/mod.js"), "export function computeDelta(a, b) {\n    return a - b;\n}\n");
             writeFileSync(
                 join(dir, "src/clamp.js"),
                 "export function clampResult(x) {\n    return x < 0 ? 0 : x;\n}\n",
@@ -161,7 +155,10 @@ describe("Wave 2 Hooks & Plan-Handoff Overhaul", () => {
                 { captureStdout: true },
             );
             const execMsg = JSON.parse(execOutRaw || "{}").injectSteps?.[0]?.systemMessage?.systemMessage || "";
-            assert.ok(execMsg.includes("src/clamp.js") && execMsg.includes("batch planned edits"), "executor handoff includes target from artifact plan");
+            assert.ok(
+                execMsg.includes("src/clamp.js") && execMsg.includes("batch planned edits"),
+                "executor handoff includes target from artifact plan",
+            );
 
             // Blast radius suppressed when editing planned file
             const postEditOut = await handleAgyPostTool(
@@ -173,7 +170,10 @@ describe("Wave 2 Hooks & Plan-Handoff Overhaul", () => {
                 },
                 { captureStdout: true },
             );
-            assert.ok(!postEditOut || !String(postEditOut).includes("blast radius"), "planned edit target should suppress blast noise");
+            assert.ok(
+                !postEditOut || !String(postEditOut).includes("blast radius"),
+                "planned edit target should suppress blast noise",
+            );
 
             // [plan review] after edits should clear stale handoffs instead of bouncing back to planning
             const stateBeforeReview = readAgySession(sessionId);
@@ -192,7 +192,11 @@ describe("Wave 2 Hooks & Plan-Handoff Overhaul", () => {
             );
             const afterReview = readAgySession(sessionId);
             assert.equal(afterReview.pendingPlanHandoff, null, "stale handoff cleared on post-edit plan review");
-            assert.equal(JSON.parse(reviewOut || "{}").injectSteps?.length ?? 0, 0, "synthetic plan review injects nothing");
+            assert.equal(
+                JSON.parse(reviewOut || "{}").injectSteps?.length ?? 0,
+                0,
+                "synthetic plan review injects nothing",
+            );
         } finally {
             rmSync(dir, { recursive: true, force: true });
             rmSync(artDir, { recursive: true, force: true });
@@ -211,7 +215,11 @@ describe("Wave 2 Hooks & Plan-Handoff Overhaul", () => {
                 repoRoot: dir,
                 geminiProfile: false,
             });
-            assert.equal(catClaude, null, "Claude single-file cat >220L must pass through without silent 220L truncation");
+            assert.equal(
+                catClaude,
+                null,
+                "Claude single-file cat >220L must pass through without silent 220L truncation",
+            );
 
             // HH-004: no tier silently truncates single-file cat >220L.
             const catDefault = rewriteShellExplorationCommand("cat src/big.js", {
@@ -284,5 +292,4 @@ describe("Wave 2 Hooks & Plan-Handoff Overhaul", () => {
             rmSync(dir, { recursive: true, force: true });
         }
     });
-
 });

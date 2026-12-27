@@ -1,4 +1,4 @@
-import '../helpers/surface-helpers.js';
+import "../helpers/surface-helpers.js";
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { chmodSync, mkdtempSync, mkdirSync, writeFileSync, rmSync, existsSync, readFileSync, lstatSync } from "node:fs";
@@ -39,14 +39,25 @@ describe("Antigravity Hooks, Retraction & Global Setup", () => {
             const legacyShim = join(home, ".gemini", "config", "helpers", "plexer-hooks.cjs");
             mkdirSync(join(home, ".gemini", "config", "helpers"), { recursive: true });
             writeFileSync(legacyShim, "// legacy\n");
-            writeFileSync(hooksJson, JSON.stringify({
-                "other-plugin": { Stop: [] },
-                "plexer-hooks": { Stop: [{ type: "command", command: "node legacy" }] },
-            }, null, 2));
+            writeFileSync(
+                hooksJson,
+                JSON.stringify(
+                    {
+                        "other-plugin": { Stop: [] },
+                        "plexer-hooks": { Stop: [{ type: "command", command: "node legacy" }] },
+                    },
+                    null,
+                    2,
+                ),
+            );
 
             const res = installAntigravitySkill(home);
             assert.ok(res.some((r) => r.id === "antigravity-plugin"));
-            assert.equal(existsSync(join(home, ".gemini", "skills", "plexer", "SKILL.md")), false, "Antigravity plugin install must not create redundant ~/.gemini/skills/plexer when Gemini CLI is absent");
+            assert.equal(
+                existsSync(join(home, ".gemini", "skills", "plexer", "SKILL.md")),
+                false,
+                "Antigravity plugin install must not create redundant ~/.gemini/skills/plexer when Gemini CLI is absent",
+            );
 
             const pluginDir = join(home, ".gemini", "config", "plugins", "plexer");
             assert.equal(lstatSync(pluginDir).isSymbolicLink(), process.platform !== "win32");
@@ -71,10 +82,14 @@ describe("Antigravity Hooks, Retraction & Global Setup", () => {
 
     it("writes Claude Code and Codex hook timeouts in seconds", () => {
         // Both hosts read `timeout` in seconds; 10000 there is ~2.8 hours, not 10s.
-        const timeoutsOf = (hooks) => Object.values(hooks).flat().flatMap((block) => block.hooks.map((h) => h.timeout));
+        const timeoutsOf = (hooks) =>
+            Object.values(hooks)
+                .flat()
+                .flatMap((block) => block.hooks.map((h) => h.timeout));
         const assertSeconds = (timeouts, host) => {
             assert.ok(timeouts.length > 0, `${host}: no hook timeouts written`);
-            for (const t of timeouts) assert.ok(Number.isInteger(t) && t > 0 && t <= 60, `${host}: timeout ${t} is not seconds-scale`);
+            for (const t of timeouts)
+                assert.ok(Number.isInteger(t) && t > 0 && t <= 60, `${host}: timeout ${t} is not seconds-scale`);
         };
         assertSeconds(timeoutsOf(mergePlexerHooks({}).merged.hooks), "Claude Code");
 
@@ -82,7 +97,10 @@ describe("Antigravity Hooks, Retraction & Global Setup", () => {
         try {
             mkdirSync(join(home, ".codex"), { recursive: true });
             installCodexHooks(home);
-            assertSeconds(timeoutsOf(JSON.parse(readFileSync(join(home, ".codex", "hooks.json"), "utf8")).hooks), "Codex");
+            assertSeconds(
+                timeoutsOf(JSON.parse(readFileSync(join(home, ".codex", "hooks.json"), "utf8")).hooks),
+                "Codex",
+            );
         } finally {
             rmSync(home, { recursive: true, force: true });
         }
@@ -97,7 +115,10 @@ describe("Antigravity Hooks, Retraction & Global Setup", () => {
             const utilFile = join(repo, "src", "util.ts");
             const appFile = join(repo, "src", "app.ts");
             writeFileSync(utilFile, "export function computeAnswer(x: number): number { return x + 1; }\n");
-            writeFileSync(appFile, "import { computeAnswer } from './util';\nexport function run(): number { return computeAnswer(41); }\n");
+            writeFileSync(
+                appFile,
+                "import { computeAnswer } from './util';\nexport function run(): number { return computeAnswer(41); }\n",
+            );
 
             await buildGraph(repo);
             const builtStats = readStats(repo);
@@ -108,7 +129,11 @@ describe("Antigravity Hooks, Retraction & Global Setup", () => {
             const transcriptPath = join(repo, "transcript.jsonl");
             writeFileSync(
                 transcriptPath,
-                JSON.stringify({ role: "user", step: 1, content: "<USER_REQUEST>Summarize the history of ancient Rome.</USER_REQUEST>" }) + "\n",
+                JSON.stringify({
+                    role: "user",
+                    step: 1,
+                    content: "<USER_REQUEST>Summarize the history of ancient Rome.</USER_REQUEST>",
+                }) + "\n",
             );
 
             // 1a. OOB Pre-invocation stays completely silent (0 B, no orientation dump)
@@ -124,7 +149,11 @@ describe("Antigravity Hooks, Retraction & Global Setup", () => {
             // 1b. Repo-relevant Pre-invocation emits retrieved context for matched symbol
             writeFileSync(
                 transcriptPath,
-                JSON.stringify({ role: "user", step: 2, content: "<USER_REQUEST>Where is computeAnswer called in app?</USER_REQUEST>" }) + "\n",
+                JSON.stringify({
+                    role: "user",
+                    step: 2,
+                    content: "<USER_REQUEST>Where is computeAnswer called in app?</USER_REQUEST>",
+                }) + "\n",
             );
             const preOut1 = JSON.parse(
                 runHookEvent("agy-pre-invocation", {
@@ -134,7 +163,8 @@ describe("Antigravity Hooks, Retraction & Global Setup", () => {
                 }),
             );
             assert.ok(Array.isArray(preOut1.injectSteps));
-            const preMsg1 = preOut1.injectSteps[0].systemMessage?.systemMessage ?? preOut1.injectSteps[0].ephemeralMessage;
+            const preMsg1 =
+                preOut1.injectSteps[0].systemMessage?.systemMessage ?? preOut1.injectSteps[0].ephemeralMessage;
             assert.ok(preMsg1.includes("computeAnswer") && preMsg1.includes("util.ts"));
 
             // 2. Modify util.ts in an editing session without pre-injected util.ts spans and trigger agy-post-edit
@@ -142,7 +172,11 @@ describe("Antigravity Hooks, Retraction & Global Setup", () => {
             const editTranscriptPath = join(repo, "transcript-edit.jsonl");
             writeFileSync(
                 editTranscriptPath,
-                JSON.stringify({ role: "user", step: 1, content: "<USER_REQUEST>Check blast behavior</USER_REQUEST>" }) + "\n",
+                JSON.stringify({
+                    role: "user",
+                    step: 1,
+                    content: "<USER_REQUEST>Check blast behavior</USER_REQUEST>",
+                }) + "\n",
             );
             writeFileSync(utilFile, "export function computeAnswer(x: number): number { return x + 2; }\n");
             const postOut = JSON.parse(
@@ -167,7 +201,8 @@ describe("Antigravity Hooks, Retraction & Global Setup", () => {
                 }),
             );
             assert.ok(Array.isArray(preOut2.injectSteps));
-            const preMsg2 = preOut2.injectSteps[0].systemMessage?.systemMessage ?? preOut2.injectSteps[0].ephemeralMessage;
+            const preMsg2 =
+                preOut2.injectSteps[0].systemMessage?.systemMessage ?? preOut2.injectSteps[0].ephemeralMessage;
             assert.ok(preMsg2.includes("post-edit impact for src/util.ts") || preMsg2.includes("util.ts"));
 
             // 4. agy-stop returns decision: allow
@@ -203,19 +238,33 @@ describe("Antigravity Hooks, Retraction & Global Setup", () => {
             if (process.platform !== "win32") assert.ok(lstatSync(join(binDir, "plexer")).isSymbolicLink());
             assert.ok(lstatSync(join(home, ".agents", "skills", "plexer")).isSymbolicLink());
             assert.ok(lstatSync(join(home, ".claude", "skills", "plexer")).isSymbolicLink());
-            assert.equal(existsSync(join(home, ".gemini", "skills", "plexer")), false, "runGlobalSetup must not create ~/.gemini/skills/plexer without Gemini CLI or explicit agents: ['gemini']");
+            assert.equal(
+                existsSync(join(home, ".gemini", "skills", "plexer")),
+                false,
+                "runGlobalSetup must not create ~/.gemini/skills/plexer without Gemini CLI or explicit agents: ['gemini']",
+            );
             assert.ok(existsSync(join(home, ".gemini", "config", "plugins", "plexer", "hooks.json")));
             assert.equal(existsSync(join(home, ".gemini", "config", "hooks.json")), false);
-            assert.equal(existsSync(join(home, ".gemini", "config", "mcp_config.json")), false, "MCP must be opt-in by default on CLI/skill hosts");
+            assert.equal(
+                existsSync(join(home, ".gemini", "config", "mcp_config.json")),
+                false,
+                "MCP must be opt-in by default on CLI/skill hosts",
+            );
             assert.equal(existsSync(join(home, ".claude.json")), false, "Claude global MCP must be opt-in by default");
 
             const resGemini = runGlobalSetup({ home, binDir, agents: ["gemini"] });
             assert.ok(resGemini.skills.some((s) => s.id === "gemini-skill"));
-            assert.ok(lstatSync(join(home, ".gemini", "skills", "plexer")).isSymbolicLink(), "setup({ agents: ['gemini'] }) must install ~/.gemini/skills/plexer");
+            assert.ok(
+                lstatSync(join(home, ".gemini", "skills", "plexer")).isSymbolicLink(),
+                "setup({ agents: ['gemini'] }) must install ~/.gemini/skills/plexer",
+            );
 
             const resOptIn = runGlobalSetup({ home, binDir, mcp: true });
             assert.ok(resOptIn.mcp.length >= 2);
-            assert.ok(existsSync(join(home, ".gemini", "config", "mcp_config.json")), "mcp: true must register Antigravity MCP");
+            assert.ok(
+                existsSync(join(home, ".gemini", "config", "mcp_config.json")),
+                "mcp: true must register Antigravity MCP",
+            );
             assert.ok(existsSync(join(home, ".claude.json")), "mcp: true must register Claude global MCP");
         } finally {
             rmSync(home, { recursive: true, force: true });
@@ -265,7 +314,10 @@ describe("Antigravity Hooks, Retraction & Global Setup", () => {
 
             // Scoped to ["claude"]: must not touch .codex or .gemini
             const res = runGlobalSetup({ home, agents: ["claude"] });
-            assert.deepEqual(res.skills.map((s) => s.id), ["claude-skill", "claude-health-skill"]);
+            assert.deepEqual(
+                res.skills.map((s) => s.id),
+                ["claude-skill", "claude-health-skill"],
+            );
             assert.ok(existsSync(join(home, ".claude", "skills", "plexer-health", "SKILL.md")));
             assert.equal(existsSync(join(home, ".gemini", "config", "hooks.json")), false);
             assert.equal(existsSync(join(home, ".codex", "hooks.json")), false);
@@ -277,19 +329,40 @@ describe("Antigravity Hooks, Retraction & Global Setup", () => {
             const malformed = "# User Header\n\n<!-- plexer:start -->\n# User content after unclosed start\n";
             writeFileSync(agentsMd, malformed);
             runRetract(repo, { home, apply: true });
-            assert.equal(readFileSync(agentsMd, "utf8"), malformed, "unclosed marker must not delete trailing user content");
-            assert.equal(existsSync(join(home, ".local", "bin", "plexer")), false, "global bin symlink must be retracted");
-            assert.equal(existsSync(join(home, ".claude", "skills", "plexer")), false, "global skill symlink must be retracted");
+            assert.equal(
+                readFileSync(agentsMd, "utf8"),
+                malformed,
+                "unclosed marker must not delete trailing user content",
+            );
+            assert.equal(
+                existsSync(join(home, ".local", "bin", "plexer")),
+                false,
+                "global bin symlink must be retracted",
+            );
+            assert.equal(
+                existsSync(join(home, ".claude", "skills", "plexer")),
+                false,
+                "global skill symlink must be retracted",
+            );
 
             // Partial JSONL line without trailing newline must not advance transcriptOffset
             const transcriptPath = join(repo, "partial.jsonl");
-            const line1 = JSON.stringify({ type: "USER_INPUT", step_index: 7, content: "<USER_REQUEST>First prompt</USER_REQUEST>" }) + "\n";
+            const line1 =
+                JSON.stringify({
+                    type: "USER_INPUT",
+                    step_index: 7,
+                    content: "<USER_REQUEST>First prompt</USER_REQUEST>",
+                }) + "\n";
             const halfLine = '{"type":"USER_INPUT","step_index":8,"content":"<USER_REQ';
             writeFileSync(transcriptPath, line1 + halfLine);
             const state = emptyAgySession();
             parseAgyTranscript(transcriptPath, state);
             assert.equal(state.lastUserStep, 7, "step_index parsed from complete line");
-            assert.equal(state.transcriptOffset, Buffer.byteLength(line1, "utf8"), "incomplete trailing line not consumed");
+            assert.equal(
+                state.transcriptOffset,
+                Buffer.byteLength(line1, "utf8"),
+                "incomplete trailing line not consumed",
+            );
 
             // resolveAgyRepoDir must prioritize lastTouchedPath / cwd over workspacePaths[0]
             // even when lastTouchedPath is an unindexed git repo and workspacePaths[0] has plexer/INDEX.md
@@ -304,14 +377,22 @@ describe("Antigravity Hooks, Retraction & Global Setup", () => {
                     { workspacePaths: [indexedWs] },
                     { lastTouchedPath: join(unindexedRepo, "src", "foo.ts") },
                 );
-                assert.equal(resolved, unindexedRepo, "must resolve unindexed active repo instead of leaking indexed workspace");
+                assert.equal(
+                    resolved,
+                    unindexedRepo,
+                    "must resolve unindexed active repo instead of leaking indexed workspace",
+                );
 
                 // Reading a skill/config file under ~/.gemini or ~/.agents must not hijack workspacePaths[0]
                 const resolvedWithSkillRead = resolveAgyRepoDir(
                     { workspacePaths: [unindexedRepo] },
                     { lastTouchedPath: join(homedir(), ".gemini/config/skills/review/SKILL.md") },
                 );
-                assert.equal(resolvedWithSkillRead, unindexedRepo, "skill path under .gemini must not hijack workspace root");
+                assert.equal(
+                    resolvedWithSkillRead,
+                    unindexedRepo,
+                    "skill path under .gemini must not hijack workspace root",
+                );
 
                 // Subdirectory with secondary marker (e.g. test/default.project.json) inside a .git repo
                 // must resolve to the enclosing .git root and never be treated as a standalone repo
@@ -383,16 +464,43 @@ describe("Antigravity Hooks, Retraction & Global Setup", () => {
                     }),
                 );
 
-                assert.equal(existsSync(join(coldRepo, "plexer", ".cache", "index.sqlite")), true, "cold repo must auto-build index.sqlite on Turn 1");
-                assert.equal(existsSync(join(coldRepo, "plexer", ".graph", "wiring.json")), false, "Turn 1 must not eagerly write .graph/wiring.json");
-                assert.equal(existsSync(join(coldRepo, "plexer", "INDEX.md")), true, "cold repo must auto-build INDEX.md on Turn 1");
-                assert.equal(existsSync(join(coldRepo, ".gitignore")), false, "auto-build must not create or dirty tracked .gitignore");
-                assert.equal(existsSync(join(coldRepo, ".ignore")), false, "auto-build without --cards must not create .ignore");
+                assert.equal(
+                    existsSync(join(coldRepo, "plexer", ".cache", "index.sqlite")),
+                    true,
+                    "cold repo must auto-build index.sqlite on Turn 1",
+                );
+                assert.equal(
+                    existsSync(join(coldRepo, "plexer", ".graph", "wiring.json")),
+                    false,
+                    "Turn 1 must not eagerly write .graph/wiring.json",
+                );
+                assert.equal(
+                    existsSync(join(coldRepo, "plexer", "INDEX.md")),
+                    true,
+                    "cold repo must auto-build INDEX.md on Turn 1",
+                );
+                assert.equal(
+                    existsSync(join(coldRepo, ".gitignore")),
+                    false,
+                    "auto-build must not create or dirty tracked .gitignore",
+                );
+                assert.equal(
+                    existsSync(join(coldRepo, ".ignore")),
+                    false,
+                    "auto-build without --cards must not create .ignore",
+                );
                 const excludeText = readFileSync(join(coldRepo, ".git", "info", "exclude"), "utf8");
                 assert.ok(excludeText.includes("/plexer/"), "auto-build must write /plexer/ to .git/info/exclude");
-                assert.ok(Array.isArray(hookOut.injectSteps) && hookOut.injectSteps.length === 1, "PreInvocation must inject Turn-1 context on cold repo");
-                const hookMsg = hookOut.injectSteps[0].systemMessage?.systemMessage ?? hookOut.injectSteps[0].ephemeralMessage;
-                assert.ok(hookMsg.includes("compute_revenue_summary"), "PreInvocation must retrieve symbol from transcript_full.jsonl after stripping slash commands");
+                assert.ok(
+                    Array.isArray(hookOut.injectSteps) && hookOut.injectSteps.length === 1,
+                    "PreInvocation must inject Turn-1 context on cold repo",
+                );
+                const hookMsg =
+                    hookOut.injectSteps[0].systemMessage?.systemMessage ?? hookOut.injectSteps[0].ephemeralMessage;
+                assert.ok(
+                    hookMsg.includes("compute_revenue_summary"),
+                    "PreInvocation must retrieve symbol from transcript_full.jsonl after stripping slash commands",
+                );
 
                 // Also verify callTool auto-builds a second cold repo when called via MCP
                 const coldMcpRepo = mkdtempSync(join(tmpdir(), "plexer-mcp-cold-"));
@@ -405,7 +513,10 @@ describe("Antigravity Hooks, Retraction & Global Setup", () => {
                         dir: coldMcpRepo,
                     });
                     assert.equal(mcpRes.isError, false, "MCP callTool on cold repo must succeed");
-                    assert.ok(mcpRes.text.includes("start_server"), "MCP callTool must return indexed symbol from auto-built graph");
+                    assert.ok(
+                        mcpRes.text.includes("start_server"),
+                        "MCP callTool must return indexed symbol from auto-built graph",
+                    );
                 } finally {
                     rmSync(coldMcpRepo, { recursive: true, force: true });
                 }
@@ -419,8 +530,9 @@ describe("Antigravity Hooks, Retraction & Global Setup", () => {
         }
     });
 
-    it("fails open with valid JSON on runtime exit 127 across plugin, Claude, and Codex hook commands, and propagates script exit codes", { skip: process.platform === 'win32' && 'POSIX only' }, () => {
-
+    it("fails open with valid JSON on runtime exit 127 across plugin, Claude, and Codex hook commands, and propagates script exit codes", {
+        skip: process.platform === "win32" && "POSIX only",
+    }, () => {
         const tmp = mkdtempSync(join(tmpdir(), "plexer-hook-run-"));
         const home = mkdtempSync(join(tmpdir(), "plexer-hook-home-"));
         try {
@@ -500,9 +612,9 @@ describe("Antigravity Hooks, Retraction & Global Setup", () => {
         }
     });
 
-    it("routes plexer-hook-run.sh through plexer-hook-client.cjs to live plexerd and fails open when Node is unavailable", { skip: process.platform === 'win32' && 'POSIX only' }, async () => {
-
-
+    it("routes plexer-hook-run.sh through plexer-hook-client.cjs to live plexerd and fails open when Node is unavailable", {
+        skip: process.platform === "win32" && "POSIX only",
+    }, async () => {
         const tmp = mkdtempSync(join(tmpdir(), "plexer-runner-ipc-"));
         const sockPath = join(tmp, "plexerd.sock");
         const pkgRoot = fileURLToPath(new URL("../..", import.meta.url));
@@ -519,19 +631,24 @@ describe("Antigravity Hooks, Retraction & Global Setup", () => {
         writeFileSync(fakeBun, "#!/bin/sh\necho 'fake-bun-invoked' >&2\nexit 127\n");
         chmodSync(fakeBun, 0o755);
 
-        const runAsync = (cmd, args, opts) => new Promise((resolveRun, rejectRun) => {
-            const child = spawn(cmd, args, { cwd: opts.cwd, env: opts.env, stdio: ["pipe", "pipe", "pipe"] });
-            let stdout = "";
-            let stderr = "";
-            child.stdout.setEncoding("utf8");
-            child.stderr.setEncoding("utf8");
-            child.stdout.on("data", (d) => { stdout += d; });
-            child.stderr.on("data", (d) => { stderr += d; });
-            child.on("error", rejectRun);
-            child.on("close", (status) => resolveRun({ status, stdout, stderr }));
-            if (opts.input !== undefined) child.stdin.end(opts.input);
-            else child.stdin.end();
-        });
+        const runAsync = (cmd, args, opts) =>
+            new Promise((resolveRun, rejectRun) => {
+                const child = spawn(cmd, args, { cwd: opts.cwd, env: opts.env, stdio: ["pipe", "pipe", "pipe"] });
+                let stdout = "";
+                let stderr = "";
+                child.stdout.setEncoding("utf8");
+                child.stderr.setEncoding("utf8");
+                child.stdout.on("data", (d) => {
+                    stdout += d;
+                });
+                child.stderr.on("data", (d) => {
+                    stderr += d;
+                });
+                child.on("error", rejectRun);
+                child.on("close", (status) => resolveRun({ status, stdout, stderr }));
+                if (opts.input !== undefined) child.stdin.end(opts.input);
+                else child.stdin.end();
+            });
 
         const daemon = await startDaemon({
             socketPath: sockPath,

@@ -9,7 +9,8 @@ import { buildGraph } from "../../src/graph/build.js";
 
 /** Code that the grammars don't know, with the definitions that must be found in it. */
 const CASES = {
-    "Writer.cs": [`namespace App
+    "Writer.cs": [
+        `namespace App
 {
     public abstract partial class Writer
 #if HAVE_ASYNC
@@ -33,14 +34,22 @@ const CASES = {
         public void Close() { Depth(); }
     }
 }
-`, ["App", "Writer", "Writer.Close", "Writer.Depth"], ["Writer.Close > Writer.Depth"]],
-    "state.h": [`typedef struct State { int size; } State;
+`,
+        ["App", "Writer", "Writer.Close", "Writer.Depth"],
+        ["Writer.Close > Writer.Depth"],
+    ],
+    "state.h": [
+        `typedef struct State { int size; } State;
 typedef __attribute__((aligned(1))) State LooseState;
 APP_API State* state_new(int size);
 static APP_NOINLINE int state_size(const State* state) { return state->size; }
 int state_twice(const State* state) { return 2 * state_size(state); }
-`, ["LooseState", "State", "state_new", "state_size", "state_twice"], ["state_twice > state_size"]],
-    "store.hpp": [`#define EACH(count) \\
+`,
+        ["LooseState", "State", "state_new", "state_size", "state_twice"],
+        ["state_twice > state_size"],
+    ],
+    "store.hpp": [
+        `#define EACH(count) \\
     /* until { */ \\
     for (int i = 0; i < count; i++)
 class API Store // of values
@@ -65,8 +74,12 @@ bool isDigit(int c) {
     return false;
 }
 int later(Store& store) { return store.run(offsetof(Store, step.size)); }
-`, ["EACH", "Store", "Store.next", "Store.run", "isDigit", "later"], ["later > Store.run"]],
-    "Session.swift": [`#if canImport(Network)
+`,
+        ["EACH", "Store", "Store.next", "Store.run", "isDigit", "later"],
+        ["later > Store.run"],
+    ],
+    "Session.swift": [
+        `#if canImport(Network)
 import Network
 #endif
 
@@ -83,8 +96,12 @@ class Session {
 func check(session: Session) {
     #expect(session.start() == nil)
 }
-`, ["Session", "Session.resume", "Session.start", "check"], ["Session.start > Session.resume", "check > Session.start"]],
-    "Bytes.kt": [`package app
+`,
+        ["Session", "Session.resume", "Session.start", "check"],
+        ["Session.start > Session.resume", "check > Session.start"],
+    ],
+    "Bytes.kt": [
+        `package app
 
 class Bytes
 internal constructor(val data: IntArray) {
@@ -99,13 +116,20 @@ internal constructor(val data: IntArray) {
 actual class Path internal actual constructor(internal actual val bytes: Bytes) {
     fun digits(): Int = bytes.first()
 }
-`, ["Bytes", "Bytes.data", "Bytes.digit", "Bytes.first", "Path", "Path.bytes", "Path.digits"], ["Bytes.digit > Bytes.first", "Path.digits > Bytes.first"]],
+`,
+        ["Bytes", "Bytes.data", "Bytes.digit", "Bytes.first", "Path", "Path.bytes", "Path.digits"],
+        ["Bytes.digit > Bytes.first", "Path.digits > Bytes.first"],
+    ],
 };
 
-CASES["search.ts"] = [`const using = new Set<string>();
+CASES["search.ts"] = [
+    `const using = new Set<string>();
 export function used(path: string) { return using.has(path); }
 export function all(paths: string[]) { return paths.filter((path) => used(path)); }
-`, ["all", "used"], ["all > used"]];
+`,
+    ["all", "used"],
+    ["all > used"],
+];
 
 test("definitions and calls are found in code that a grammar does not know", async (t) => {
     const root = mkdtempSync(join(tmpdir(), "plexer-rewrites-"));
@@ -114,20 +138,29 @@ test("definitions and calls are found in code that a grammar does not know", asy
         mkdirSync(dirname(join(root, path)), { recursive: true });
         writeFileSync(join(root, path), source);
     }
-    const { contextDir } = await buildGraph(root), { nodes, edges } = loadGraphCached(contextDir);
+    const { contextDir } = await buildGraph(root),
+        { nodes, edges } = loadGraphCached(contextDir);
     for (const [path, [, names, calls]] of Object.entries(CASES)) {
         const short = (id) => id.replace(`${path}#`, "");
-        assert.deepEqual(nodes.filter((n) => n.path === path && n.kind !== "file").map((n) => short(n.id)).sort(), names, path);
+        assert.deepEqual(
+            nodes
+                .filter((n) => n.path === path && n.kind !== "file")
+                .map((n) => short(n.id))
+                .sort(),
+            names,
+            path,
+        );
         const found = edges.filter((e) => e.relation === "calls").map((e) => `${short(e.source)} > ${short(e.target)}`);
         for (const call of calls) assert.ok(found.includes(call), `${path}: ${call} is missing from ${found}`);
     }
 });
 
 test("code that only the grammar does not know is no syntax error", async () => {
-    for (const path of ["search.ts", "Writer.cs"]) assert.equal((await syntaxErrors(path, CASES[path][0])).errorCount, 0, path);
+    for (const path of ["search.ts", "Writer.cs"])
+        assert.equal((await syntaxErrors(path, CASES[path][0])).errorCount, 0, path);
 });
 
 test("swift: a raw string is no error, also in the files after the first", async () => {
-    const source = 'let list = [1, 2, 3]\n'.repeat(50) + 'let text = #"a "quoted" word"#\n';
+    const source = "let list = [1, 2, 3]\n".repeat(50) + 'let text = #"a "quoted" word"#\n';
     for (let i = 0; i < 3; i++) assert.equal((await syntaxErrors("Text.swift", source)).errorCount, 0);
 });

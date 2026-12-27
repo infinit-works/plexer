@@ -9,8 +9,22 @@ import { freeze, pack, unpack } from "../../bench/truth/scip.js";
 const root = mkdtempSync(join(tmpdir(), "plexer-graph-suite-"));
 after(() => rmSync(root, { recursive: true, force: true }));
 const write = (name, lines) => writeFileSync(join(root, name), lines.join("\n"));
-write("a.ts", ["export function used() {}", "export function other() { used() }", "export interface Shape { area(): number }", "export class Box implements Shape { area() { return 1 } }"]);
-write("b.ts", ["import { used } from './a'", "export function caller(shape) {", "  used()", "  shape.area()", "  thing.other()", "}", "// other", "const text = 'used'"]);
+write("a.ts", [
+    "export function used() {}",
+    "export function other() { used() }",
+    "export interface Shape { area(): number }",
+    "export class Box implements Shape { area() { return 1 } }",
+]);
+write("b.ts", [
+    "import { used } from './a'",
+    "export function caller(shape) {",
+    "  used()",
+    "  shape.area()",
+    "  thing.other()",
+    "}",
+    "// other",
+    "const text = 'used'",
+]);
 
 const definitions = new Map([
     ["used", { file: 0, name: "used", kind: "function", lines: [1] }],
@@ -24,17 +38,59 @@ const uses = [
     { symbol: "used", name: "used", file: 1, line: 3, use: 1 },
     { symbol: "Shape#area", name: "area", file: 1, line: 4, use: 1 },
 ];
-const scopes = { "a.ts": { functions: [[1, 1, 1], [2, 2, 2]], imports: [] }, "b.ts": { functions: [[2, 6, 2]], imports: [[1, 1]] } };
-const frozen = freeze({ files: ["a.ts", "b.ts"], definitions, uses, bases: new Map([["Box#area", ["Shape#area"]]]), scopes });
-const answers = prepare({ ...frozen, refs: unpack(frozen.refs, 4), via: unpack(frozen.via, 3), elsewhere: unpack(frozen.elsewhere, 3), functions: [scopes["a.ts"].functions, scopes["b.ts"].functions] }, root, "typescript");
+const scopes = {
+    "a.ts": {
+        functions: [
+            [1, 1, 1],
+            [2, 2, 2],
+        ],
+        imports: [],
+    },
+    "b.ts": { functions: [[2, 6, 2]], imports: [[1, 1]] },
+};
+const frozen = freeze({
+    files: ["a.ts", "b.ts"],
+    definitions,
+    uses,
+    bases: new Map([["Box#area", ["Shape#area"]]]),
+    scopes,
+});
+const answers = prepare(
+    {
+        ...frozen,
+        refs: unpack(frozen.refs, 4),
+        via: unpack(frozen.via, 3),
+        elsewhere: unpack(frozen.elsewhere, 3),
+        functions: [scopes["a.ts"].functions, scopes["b.ts"].functions],
+    },
+    root,
+    "typescript",
+);
 
-const link = (name, line, sites, file = "b.ts") => ({ name, file: "a.ts", start: line, end: line, by: { file, start: 2, end: 6 }, sites, tier: "t" });
+const link = (name, line, sites, file = "b.ts") => ({
+    name,
+    file: "a.ts",
+    start: line,
+    end: line,
+    by: { file, start: 2, end: 6 },
+    sites,
+    tier: "t",
+});
 const right = [link("used", 1, [3]), link("used", 1, [2], "a.ts"), link("area", 3, [4])];
 const result = (links) => score(answers, claimsOf(answers, links));
 
 test("rows survive packing", () => {
-    const rows = [[2, 1, 5], [0, 3, 1], [2, 1, 5], [2, 0, 9]];
-    assert.deepEqual(unpack(pack(rows), 3), [[0, 3, 1], [2, 0, 9], [2, 1, 5]]);
+    const rows = [
+        [2, 1, 5],
+        [0, 3, 1],
+        [2, 1, 5],
+        [2, 0, 9],
+    ];
+    assert.deepEqual(unpack(pack(rows), 3), [
+        [0, 3, 1],
+        [2, 0, 9],
+        [2, 1, 5],
+    ]);
 });
 
 test("a tool that knows every answer scores 100% and an empty one scores 0", () => {
@@ -63,7 +119,11 @@ test("a name the compiler could not resolve is reported as unchecked", () => {
 });
 
 test("an import alone is not a use", () => {
-    const only = prepare({ ...frozen, refs: [[0, 1, 1, 2]], via: [], elsewhere: [], functions: [[], []] }, root, "typescript");
+    const only = prepare(
+        { ...frozen, refs: [[0, 1, 1, 2]], via: [], elsewhere: [], functions: [[], []] },
+        root,
+        "typescript",
+    );
     const none = score(only, claimsOf(only, [link("used", 1, [1])]));
     assert.deepEqual([none.file.all, none.file.wrong, none.file.unchecked], [0, 0, 0]);
 });
@@ -76,11 +136,13 @@ test("comments and strings are not code", () => {
     assert.equal(codeOnly("a // b\n'c' d", "typescript").replace(/\s+/g, " ").trim(), "a d");
     assert.equal(codeOnly("x = '''y\nz''' # w", "python").trim(), "x =");
     assert.equal(codeOnly("a --[[ b\nc ]] d -- e", "luau").replace(/\s+/g, " ").trim(), "a d");
-    assert.equal(codeOnly("let c = '\"'; b(\"x\") // y", "rust").replace(/\s+/g, " ").trim(), "let c = ; b( )");
+    assert.equal(codeOnly('let c = \'"\'; b("x") // y', "rust").replace(/\s+/g, " ").trim(), "let c = ; b( )");
 });
 
 test("a use by a whole file is not credited to its first function", () => {
-    const { function: byFunction, file } = result([{ name: "used", file: "a.ts", start: 1, end: 1, by: { file: "b.ts", start: 1, end: 8 }, sites: [], tier: "t" }]);
+    const { function: byFunction, file } = result([
+        { name: "used", file: "a.ts", start: 1, end: 1, by: { file: "b.ts", start: 1, end: 8 }, sites: [], tier: "t" },
+    ]);
     assert.equal(file.hit, 1);
     assert.equal(byFunction.hit + byFunction.wrong + byFunction.unchecked, 0);
 });

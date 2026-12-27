@@ -9,9 +9,11 @@ import { parseSpanSpec } from "../../util/spans.js";
 import { truncateFenceSafeBytes } from "../../util/truncate.js";
 
 function mapCwdRelativeTarget(ctx, rootDir, rawTarget, isSpan) {
-    const absRoot = resolve(rootDir), absCwd = resolve(ctx.cwd || absRoot);
+    const absRoot = resolve(rootDir),
+        absCwd = resolve(ctx.cwd || absRoot);
     const cwdRel = toPosixPath(relative(absRoot, absCwd)).replace(/^\.\//, "").replace(/\/+$/, "");
-    if (!cwdRel || cwdRel === "." || cwdRel === ".." || cwdRel.startsWith("../") || isAbsolute(cwdRel)) return rawTarget;
+    if (!cwdRel || cwdRel === "." || cwdRel === ".." || cwdRel.startsWith("../") || isAbsolute(cwdRel))
+        return rawTarget;
     const raw = String(rawTarget ?? "");
     const parsed = isSpan ? parseSpanSpec(raw) : null;
     const filePart = parsed?.file || raw;
@@ -20,7 +22,11 @@ function mapCwdRelativeTarget(ctx, rootDir, rawTarget, isSpan) {
     if (normFile === cwdRel || normFile.startsWith(`${cwdRel}/`)) return rawTarget;
     const suffix = raw.slice(filePart.length);
     const hasFile = (base, p) => {
-        try { return existsSync(resolve(base, p)) && statSync(resolve(base, p)).isFile(); } catch { return false; }
+        try {
+            return existsSync(resolve(base, p)) && statSync(resolve(base, p)).isFile();
+        } catch {
+            return false;
+        }
     };
     const cwdExact = hasFile(absCwd, normFile) ? normFile : resolveModuleIndexPath(normFile, (c) => hasFile(absCwd, c));
     if (!cwdExact) return rawTarget;
@@ -28,30 +34,55 @@ function mapCwdRelativeTarget(ctx, rootDir, rawTarget, isSpan) {
 }
 
 async function extractOnDiskSkeleton(ctx, rootDir, rawFile) {
-    const absRoot = resolve(rootDir), absCwd = resolve(ctx.cwd || absRoot);
+    const absRoot = resolve(rootDir),
+        absCwd = resolve(ctx.cwd || absRoot);
     const clean = toPosixPath(String(rawFile ?? "")).replace(/^\.\//, "");
-    const hasFile = (base, p) => { try { return existsSync(resolve(base, p)) && statSync(resolve(base, p)).isFile(); } catch { return false; } };
-    const absCand = [absCwd, absRoot].map((base) => {
-        const hit = hasFile(base, clean) ? clean : resolveModuleIndexPath(clean, (c) => hasFile(base, c));
-        return hit ? resolve(base, hit) : null;
-    }).find(Boolean);
+    const hasFile = (base, p) => {
+        try {
+            return existsSync(resolve(base, p)) && statSync(resolve(base, p)).isFile();
+        } catch {
+            return false;
+        }
+    };
+    const absCand = [absCwd, absRoot]
+        .map((base) => {
+            const hit = hasFile(base, clean) ? clean : resolveModuleIndexPath(clean, (c) => hasFile(base, c));
+            return hit ? resolve(base, hit) : null;
+        })
+        .find(Boolean);
     if (!absCand) return null;
     try {
         const { extractFile } = await import("../../graph/extract.js");
         const relDisplay = toPosixPath(relative(absCwd, absCand)).replace(/^\.\//, "");
         const extracted = extractFile(readFileSync(absCand, "utf8"), relDisplay);
         const defs = (extracted?.nodes ?? []).filter((n) => n.kind !== "file" && n.name);
-        return defs.length ? {
-            file: relDisplay,
-            entries: defs.map((n) => ({ file: relDisplay, name: n.name, kind: n.kind, span: n.span, exported: Boolean(n.exported), signature: n.signature, summary: n.summary?.split("\n")[0].trim() || undefined })),
-        } : null;
-    } catch { return null; }
+        return defs.length
+            ? {
+                  file: relDisplay,
+                  entries: defs.map((n) => ({
+                      file: relDisplay,
+                      name: n.name,
+                      kind: n.kind,
+                      span: n.span,
+                      exported: Boolean(n.exported),
+                      signature: n.signature,
+                      summary: n.summary?.split("\n")[0].trim() || undefined,
+                  })),
+              }
+            : null;
+    } catch {
+        return null;
+    }
 }
 
 function formatBatchedSkeletons(rawResults, formatSkeleton) {
     const results = rawResults.flatMap((r) =>
         Array.isArray(r.files) && r.files.length > 1
-            ? r.files.map((f) => ({ file: f, entries: (r.entries ?? []).filter((e) => e.file === f), isDirExpanded: true }))
+            ? r.files.map((f) => ({
+                  file: f,
+                  entries: (r.entries ?? []).filter((e) => e.file === f),
+                  isDirExpanded: true,
+              }))
             : [{ ...r, isDirExpanded: false }],
     );
     let blocks = results.map((r) => formatSkeleton(r).trimEnd());
@@ -59,8 +90,14 @@ function formatBatchedSkeletons(rawResults, formatSkeleton) {
     blocks = results.map((r) => formatSkeleton(r, { compact: true }).trimEnd());
     if (Buffer.byteLength(blocks.join("\n\n"), "utf8") <= 7800) return `${blocks.join("\n\n")}\n`;
     const downgrade = [
-        ...results.map((r, i) => (r.isDirExpanded ? i : -1)).filter((i) => i >= 0).reverse(),
-        ...results.map((r, i) => (!r.isDirExpanded ? i : -1)).filter((i) => i >= 1).reverse(),
+        ...results
+            .map((r, i) => (r.isDirExpanded ? i : -1))
+            .filter((i) => i >= 0)
+            .reverse(),
+        ...results
+            .map((r, i) => (!r.isDirExpanded ? i : -1))
+            .filter((i) => i >= 1)
+            .reverse(),
     ];
     for (const i of downgrade) {
         if (Buffer.byteLength(blocks.join("\n\n"), "utf8") <= 7800) break;
@@ -71,10 +108,12 @@ function formatBatchedSkeletons(rawResults, formatSkeleton) {
         for (let i = results.length - 1; i >= 0; i--) {
             if (!results[i].isDirExpanded) continue;
             if (Buffer.byteLength(blocks.filter(Boolean).join("\n\n"), "utf8") <= 7600) break;
-            blocks[i] = null; dropped++;
+            blocks[i] = null;
+            dropped++;
         }
         const kept = blocks.filter(Boolean);
-        if (dropped > 0) kept.push(`… (+${dropped} more files — narrow directory or run \`plexer read --skeleton <file>\`)`);
+        if (dropped > 0)
+            kept.push(`… (+${dropped} more files — narrow directory or run \`plexer read --skeleton <file>\`)`);
         return `${kept.join("\n\n")}\n`;
     }
     return `${blocks.join("\n\n")}\n`;
@@ -82,17 +121,29 @@ function formatBatchedSkeletons(rawResults, formatSkeleton) {
 
 async function printSkeletons(ctx, filesArg, opts) {
     const { rawList, dirArg } = ctx.splitTrailingDir(filesArg);
-    const files = rawList.flatMap((f) => String(f).split(",").map((x) => x.trim()).filter(Boolean));
-    const dir = ctx.queryRoot(dirArg), globalDir = ctx.getGlobalDir();
+    const files = rawList.flatMap((f) =>
+        String(f)
+            .split(",")
+            .map((x) => x.trim())
+            .filter(Boolean),
+    );
+    const dir = ctx.queryRoot(dirArg),
+        globalDir = ctx.getGlobalDir();
     const mappedFiles = files.map((f) => mapCwdRelativeTarget(ctx, dir, f, false));
     const limit = parseNonNegIntOption(opts.limit, "--limit", ctx, 1);
     await ctx.refreshBefore(dir, opts, { bounded: true, targetPaths: mappedFiles });
-    const [{ skeleton, formatSkeleton }, { readWorkspaceMeta }] = await Promise.all([import("../../ask/skeleton.js"), import("../../context/workspace-path.js")]);
+    const [{ skeleton, formatSkeleton }, { readWorkspaceMeta }] = await Promise.all([
+        import("../../ask/skeleton.js"),
+        import("../../context/workspace-path.js"),
+    ]);
     const skelOpts = { contextDir: globalDir };
     const isWs = Boolean(readWorkspaceMeta(dir, globalDir));
     const federateSkeleton = isWs ? (await import("../../workspace/workspace.js")).federateSkeleton : null;
     const runOne = isWs ? (f) => federateSkeleton(dir, globalDir, f, skelOpts) : (f) => skeleton(dir, f, skelOpts);
-    const cap = (r) => (limit && !opts.full && Array.isArray(r?.entries) && r.entries.length > limit ? { ...r, entries: r.entries.slice(0, limit), truncated: true } : r);
+    const cap = (r) =>
+        limit && !opts.full && Array.isArray(r?.entries) && r.entries.length > limit
+            ? { ...r, entries: r.entries.slice(0, limit), truncated: true }
+            : r;
     const results = [];
     for (let i = 0; i < mappedFiles.length; i++) {
         let res = runOne(mappedFiles[i]);
@@ -103,14 +154,18 @@ async function printSkeletons(ctx, filesArg, opts) {
         results.push(cap(res));
     }
     if (opts.json) ctx.outLine(JSON.stringify(files.length === 1 ? results[0] : results, null, 2));
-    else if (files.length === 1 && !(Array.isArray(results[0].files) && results[0].files.length > 1)) ctx.writeOut(formatSkeleton(results[0]));
+    else if (files.length === 1 && !(Array.isArray(results[0].files) && results[0].files.length > 1))
+        ctx.writeOut(formatSkeleton(results[0]));
     else ctx.writeOut(formatBatchedSkeletons(results, formatSkeleton));
     if (results.every((r) => !r.entries?.length && (r.note || r.error))) ctx.exit(1);
 }
 
 async function recordReadSeenSpans(sessionId, r, rendered, agyPipeCap, ctx, dir, snapshotState = null) {
     if (!sessionId || !Array.isArray(r?.blocks)) return;
-    const [{ readEngineSession, saveAgyContext }, { mergeSpan }] = await Promise.all([loadSessionStoreHelpers(dir), import("../../util/spans.js")]);
+    const [{ readEngineSession, saveAgyContext }, { mergeSpan }] = await Promise.all([
+        loadSessionStoreHelpers(dir),
+        import("../../util/spans.js"),
+    ]);
     const st = readEngineSession(sessionId, { sessionCache: ctx.io.sessionCache });
     st.seenSpans = st.seenSpans && typeof st.seenSpans === "object" ? st.seenSpans : {};
     const overPipe = agyPipeCap && rendered && Buffer.byteLength(rendered, "utf8") > 9500;
@@ -122,12 +177,19 @@ async function recordReadSeenSpans(sessionId, r, rendered, agyPipeCap, ctx, dir,
     }
     if (!overPipe) {
         for (const blk of r.blocks) {
-            if (!blk?.error && !blk.alreadySeen && blk.file && blk.startLine && blk.endLine) { mergeSpan(st.seenSpans, blk.file, blk.startLine, blk.endLine); touched = true; }
+            if (!blk?.error && !blk.alreadySeen && blk.file && blk.startLine && blk.endLine) {
+                mergeSpan(st.seenSpans, blk.file, blk.startLine, blk.endLine);
+                touched = true;
+            }
         }
     } else {
         const first = r.blocks.find((b) => b && !b.error && !b.alreadySeen && b.file && b.code);
         if (first) {
-            let bytes = Buffer.byteLength(`${first.file}:${first.span} (of ${first.totalLines} lines)\n\`\`\`\n`, "utf8"), safeEnd = first.startLine - 1;
+            let bytes = Buffer.byteLength(
+                    `${first.file}:${first.span} (of ${first.totalLines} lines)\n\`\`\`\n`,
+                    "utf8",
+                ),
+                safeEnd = first.startLine - 1;
             for (const ln of String(first.code).split("\n")) {
                 const lb = Buffer.byteLength(ln, "utf8") + 1;
                 if (bytes + lb > 4200) break;
@@ -135,7 +197,10 @@ async function recordReadSeenSpans(sessionId, r, rendered, agyPipeCap, ctx, dir,
                 if (m) safeEnd = Number(m[1]);
                 bytes += lb;
             }
-            if (safeEnd >= first.startLine) { mergeSpan(st.seenSpans, first.file, first.startLine, safeEnd); touched = true; }
+            if (safeEnd >= first.startLine) {
+                mergeSpan(st.seenSpans, first.file, first.startLine, safeEnd);
+                touched = true;
+            }
         }
     }
     if (touched) saveAgyContext(sessionId, st, { sessionCache: ctx.io.sessionCache });
@@ -145,8 +210,8 @@ function buildFoldArgsFromSpans(spansArg, opts) {
     const tokens = (Array.isArray(spansArg) ? spansArg : [spansArg]).map(String).filter(Boolean);
     const parsedFirst = parseSpanSpec(tokens[0] || "");
     const fileArg = parsedFirst?.file || tokens[0] || "";
-    const lineRanges = [...(Array.isArray(opts.lines) ? opts.lines : (opts.lines ? [opts.lines] : []))];
-    const focus = [...(Array.isArray(opts.focus) ? opts.focus : (opts.focus ? [opts.focus] : []))];
+    const lineRanges = [...(Array.isArray(opts.lines) ? opts.lines : opts.lines ? [opts.lines] : [])];
+    const focus = [...(Array.isArray(opts.focus) ? opts.focus : opts.focus ? [opts.focus] : [])];
     if (parsedFirst?.hasExplicitRange) lineRanges.push(`L${parsedFirst.start}-L${parsedFirst.end}`);
     else if (parsedFirst?.symbol) focus.push(parsedFirst.symbol);
     for (const tok of tokens.slice(1)) {
@@ -160,11 +225,20 @@ function buildFoldArgsFromSpans(spansArg, opts) {
 
 async function executeFoldedView(ctx, spansArg, opts, maxBytes) {
     const { rawList, dirArg } = ctx.splitTrailingDir(spansArg);
-    const dir = ctx.queryRoot(dirArg), globalDir = ctx.getGlobalDir();
+    const dir = ctx.queryRoot(dirArg),
+        globalDir = ctx.getGlobalDir();
     const { fileArg, focus, lineRanges } = buildFoldArgsFromSpans(rawList, opts);
     await ctx.refreshBefore(dir, opts, { bounded: true, targetPaths: fileArg ? [fileArg] : [] });
-    const r = (await import("../../ask/fold.js")).buildFoldedFileView(dir, fileArg, { contextDir: globalDir, focus, lines: lineRanges.length ? lineRanges : undefined });
-    if (r.error) { ctx.errLine(r.error); ctx.exit(1); return; }
+    const r = (await import("../../ask/fold.js")).buildFoldedFileView(dir, fileArg, {
+        contextDir: globalDir,
+        focus,
+        lines: lineRanges.length ? lineRanges : undefined,
+    });
+    if (r.error) {
+        ctx.errLine(r.error);
+        ctx.exit(1);
+        return;
+    }
     if (opts.json) return ctx.outLine(JSON.stringify(r, null, 2));
     const rendered = maxBytes ? truncateFenceSafeBytes(r.text, maxBytes - 1, { footer: "… [truncated]" }) : r.text;
     ctx.outLine(rendered);
@@ -172,14 +246,19 @@ async function executeFoldedView(ctx, spansArg, opts, maxBytes) {
     const sessionId = ctx.getSessionId();
     if (sessionId && r.expandedRanges?.length) {
         try {
-            const [{ readEngineSession, saveAgyContext }, { mergeSpan }] = await Promise.all([loadSessionStoreHelpers(dir), import("../../util/spans.js")]);
+            const [{ readEngineSession, saveAgyContext }, { mergeSpan }] = await Promise.all([
+                loadSessionStoreHelpers(dir),
+                import("../../util/spans.js"),
+            ]);
             const st = readEngineSession(sessionId, { sessionCache: ctx.io.sessionCache });
             if (st) {
                 st.seenSpans = st.seenSpans && typeof st.seenSpans === "object" ? st.seenSpans : {};
                 for (const [s, e] of r.expandedRanges) mergeSpan(st.seenSpans, r.file, s, e);
                 saveAgyContext(sessionId, st, { sessionCache: ctx.io.sessionCache });
             }
-        } catch { /* non-fatal */ }
+        } catch {
+            /* non-fatal */
+        }
     }
 }
 
@@ -202,10 +281,24 @@ export async function executeReadOrViewAction(ctx, spansArg, opts, isViewAlias =
             const maxBytes = parseNonNegIntOption(opts.maxBytes, "--max-bytes", ctx, 128) ?? 6000;
             const rangeMatch = parsedFirst?.hasExplicitRange ? String(firstRaw).match(/:L?(\d+)(?:-L?(\d+))?$/) : null;
             const startLine = rangeMatch ? Number(rangeMatch[1]) : null;
-            const endLine = rangeMatch && rangeMatch[2] ? Number(rangeMatch[2]) : (startLine ? startLine + 120 : null);
-            const res = querySpillFile(spillCandidate, { query: opts.query || null, section: opts.section || null, startLine, endLine, maxBytes });
-            if (opts.json) { ctx.outLine(JSON.stringify(res, null, 2)); if (!res.ok) ctx.exit(1); return; }
-            if (!res.ok) { ctx.errLine(`✗ ${res.error || "spill query failed"}`); ctx.exit(1); return; }
+            const endLine = rangeMatch && rangeMatch[2] ? Number(rangeMatch[2]) : startLine ? startLine + 120 : null;
+            const res = querySpillFile(spillCandidate, {
+                query: opts.query || null,
+                section: opts.section || null,
+                startLine,
+                endLine,
+                maxBytes,
+            });
+            if (opts.json) {
+                ctx.outLine(JSON.stringify(res, null, 2));
+                if (!res.ok) ctx.exit(1);
+                return;
+            }
+            if (!res.ok) {
+                ctx.errLine(`✗ ${res.error || "spill query failed"}`);
+                ctx.exit(1);
+                return;
+            }
             ctx.outLine(res.text);
             return;
         }
@@ -216,11 +309,15 @@ export async function executeReadOrViewAction(ctx, spansArg, opts, isViewAlias =
         }
     }
     if (opts.skeleton) {
-        const files = (Array.isArray(spansArg) ? spansArg : [spansArg]).flatMap((s) => String(s).split(",")).map((s) => parseSpanSpec(s)?.file || s.trim()).filter(Boolean);
+        const files = (Array.isArray(spansArg) ? spansArg : [spansArg])
+            .flatMap((s) => String(s).split(","))
+            .map((s) => parseSpanSpec(s)?.file || s.trim())
+            .filter(Boolean);
         return printSkeletons(ctx, files, opts);
     }
     const limit = parseNonNegIntOption(opts.limit, "--limit", ctx, 1);
-    const maxBytes = parseNonNegIntOption(opts.maxBytes, "--max-bytes", ctx, 128) ?? (ctx.io.batchMaxBytes || undefined);
+    const maxBytes =
+        parseNonNegIntOption(opts.maxBytes, "--max-bytes", ctx, 128) ?? (ctx.io.batchMaxBytes || undefined);
     if (shouldRouteToFoldedView(spansArg, opts, isViewAlias)) return executeFoldedView(ctx, spansArg, opts, maxBytes);
 
     let { rawList, dirArg } = ctx.splitTrailingDir(spansArg);
@@ -234,22 +331,31 @@ export async function executeReadOrViewAction(ctx, spansArg, opts, isViewAlias =
             rawList = opts.lines.map((rng) => `${rawList[0]}:${String(rng).trim()}`);
         }
     }
-    const dir = ctx.queryRoot(dirArg), globalDir = ctx.getGlobalDir();
+    const dir = ctx.queryRoot(dirArg),
+        globalDir = ctx.getGlobalDir();
     rawList = rawList.map((sp) => mapCwdRelativeTarget(ctx, dir, sp, true));
     const [{ canFastSliceExplicitSpans, readSpans, formatReadSpans }, { readWorkspaceMeta }] = await Promise.all([
-        import("../../ask/read-spans.js"), import("../../context/workspace-path.js"),
+        import("../../ask/read-spans.js"),
+        import("../../context/workspace-path.js"),
     ]);
     const isWs = Boolean(readWorkspaceMeta(dir, globalDir));
-    if (isWs || opts.callers || !canFastSliceExplicitSpans(dir, rawList)) await ctx.refreshBefore(dir, opts, { bounded: true, targetPaths: rawList });
+    if (isWs || opts.callers || !canFastSliceExplicitSpans(dir, rawList))
+        await ctx.refreshBefore(dir, opts, { bounded: true, targetPaths: rawList });
     const agyPipeCap = Boolean(ctx.io.antigravityPipeCap);
     const sessionId = ctx.getSessionId();
-    let sessionState = null, readSnapshots = null, sessionTurn = null, maxTurnGap = undefined;
+    let sessionState = null,
+        readSnapshots = null,
+        sessionTurn = null,
+        maxTurnGap = undefined;
     if (sessionId) {
         try {
             const { readEngineSession } = await loadSessionStoreHelpers(dir);
             sessionState = readEngineSession(sessionId, { sessionCache: ctx.io.sessionCache });
             if (sessionState && typeof sessionState === "object") {
-                sessionState.readSnapshots = sessionState.readSnapshots && typeof sessionState.readSnapshots === "object" ? sessionState.readSnapshots : {};
+                sessionState.readSnapshots =
+                    sessionState.readSnapshots && typeof sessionState.readSnapshots === "object"
+                        ? sessionState.readSnapshots
+                        : {};
                 readSnapshots = sessionState.readSnapshots;
                 const promptTurn = Number(sessionState.promptTurnCount);
                 if (Number.isFinite(promptTurn) && promptTurn > 0) {
@@ -260,21 +366,45 @@ export async function executeReadOrViewAction(ctx, spansArg, opts, isViewAlias =
                     maxTurnGap = 32;
                 }
             }
-        } catch { /* non-fatal */ }
+        } catch {
+            /* non-fatal */
+        }
     }
-    const allowSeenStub = !opts.full && !opts.json && Boolean(sessionState?.seenSpans) && (Boolean(ctx.io.inBatch) || rawList.length >= 2);
+    const allowSeenStub =
+        !opts.full &&
+        !opts.json &&
+        Boolean(sessionState?.seenSpans) &&
+        (Boolean(ctx.io.inBatch) || rawList.length >= 2);
     const readOpts = {
-        full: Boolean(opts.full), callers: Boolean(opts.callers),
+        full: Boolean(opts.full),
+        callers: Boolean(opts.callers),
         ...(opts.hashes ? { hashes: true } : {}),
-        ...(allowSeenStub ? { seenSpans: sessionState.seenSpans, seenMtimes: sessionState.seenMtimes, seenVersions: sessionState.seenVersions, allowSeenStub: true } : {}),
+        ...(allowSeenStub
+            ? {
+                  seenSpans: sessionState.seenSpans,
+                  seenMtimes: sessionState.seenMtimes,
+                  seenVersions: sessionState.seenVersions,
+                  allowSeenStub: true,
+              }
+            : {}),
         ...(readSnapshots ? { readSnapshots, sessionTurn, ...(maxTurnGap !== undefined ? { maxTurnGap } : {}) } : {}),
-        ...(limit !== undefined ? { limit } : {}), ...(maxBytes !== undefined ? { maxBytes } : {}), antigravityPipeCap: agyPipeCap,
+        ...(limit !== undefined ? { limit } : {}),
+        ...(maxBytes !== undefined ? { maxBytes } : {}),
+        antigravityPipeCap: agyPipeCap,
     };
     const r = isWs
         ? (await import("../../workspace/workspace.js")).federateRead(dir, globalDir, rawList, readOpts)
         : readSpans(dir, rawList, { contextDir: globalDir, ...readOpts });
     const rendered = opts.json ? "" : formatReadSpans(r);
-    await recordReadSeenSpans(sessionId, r, rendered, agyPipeCap, ctx, dir, readSnapshots ? { readSnapshots, readTurn: sessionTurn } : null);
+    await recordReadSeenSpans(
+        sessionId,
+        r,
+        rendered,
+        agyPipeCap,
+        ctx,
+        dir,
+        readSnapshots ? { readSnapshots, readTurn: sessionTurn } : null,
+    );
     if (opts.json) ctx.outLine(JSON.stringify(r, null, 2));
     else ctx.writeOut(rendered);
     if (r.blocks.every((b) => b.error)) ctx.exit(1);

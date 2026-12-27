@@ -1,4 +1,4 @@
-import '../helpers/surface-helpers.js';
+import "../helpers/surface-helpers.js";
 /**
  * Regression & parity suite for the Plexer v4.1 session-driven overhaul:
  * - Phase 1: envPropagatesSession skip, surgical exec-compress, exception-driven once-per-file hooks
@@ -40,11 +40,23 @@ describe("Plexer v4.1 Session-Driven Overhaul Regressions", () => {
             },
             { envFlags: { antigravityConversationId: sid } },
         );
-        assert.equal(res.overwrite?.CommandLine, undefined, "PreToolUse must not rewrite CommandLine when env matches sid");
+        assert.equal(
+            res.overwrite?.CommandLine,
+            undefined,
+            "PreToolUse must not rewrite CommandLine when env matches sid",
+        );
     });
 
     it("keeps surgical exec-compress strictly on noisy test/build/lint runners", () => {
-        for (const quiet of ["git diff", "git log", "python3 script.py", "gh pr view 1", "stylua src/", "luau run.luau", "ls -la"]) {
+        for (const quiet of [
+            "git diff",
+            "git log",
+            "python3 script.py",
+            "gh pr view 1",
+            "stylua src/",
+            "luau run.luau",
+            "ls -la",
+        ]) {
             assert.equal(shouldAutoCompressCommand(quiet), false, `routine command "${quiet}" must not auto-wrap`);
         }
         for (const noisy of ["npm test", "pytest -v", "cargo test", "tsc --noEmit"]) {
@@ -53,24 +65,34 @@ describe("Plexer v4.1 Session-Driven Overhaul Regressions", () => {
     });
 
     it("decodes forgiving batch bare spans, symbol targets, colon shorthands, and --files", () => {
-        assert.deepEqual(
-            decodeBatchPayload(["src/Type/init.luau:L90-L150", "src/Edit.luau:collectNestedPlans"]),
-            [["read", "src/Type/init.luau:L90-L150"], ["read", "src/Edit.luau:collectNestedPlans"]],
-        );
-        assert.deepEqual(
-            decodeBatchPayload(["grep:UpperWalkCol", "callers:buildGraph"]),
-            [["grep", "UpperWalkCol"], ["callers", "buildGraph"]],
-        );
-        assert.deepEqual(
-            decodeBatchPayload(["src/b.js:L1-L20"], { files: ["src/a.js:L1-L10"] }),
-            [["read", "src/a.js:L1-L10"], ["read", "src/b.js:L1-L20"]],
-        );
+        assert.deepEqual(decodeBatchPayload(["src/Type/init.luau:L90-L150", "src/Edit.luau:collectNestedPlans"]), [
+            ["read", "src/Type/init.luau:L90-L150"],
+            ["read", "src/Edit.luau:collectNestedPlans"],
+        ]);
+        assert.deepEqual(decodeBatchPayload(["grep:UpperWalkCol", "callers:buildGraph"]), [
+            ["grep", "UpperWalkCol"],
+            ["callers", "buildGraph"],
+        ]);
+        assert.deepEqual(decodeBatchPayload(["src/b.js:L1-L20"], { files: ["src/a.js:L1-L10"] }), [
+            ["read", "src/a.js:L1-L10"],
+            ["read", "src/b.js:L1-L20"],
+        ]);
         const parsedTree = parseCliArgv(["node", "plexer", "tree", "--max-dirs", "5"]);
         assert.equal(parsedTree.command, "map");
     });
 
     it("supports health triage flags (--rule, --severity, --group-by), compact --summary --json, and path args on check", async () => {
-        const parsed = parseHealthArgs(["scan", "--rule", "dep_cycle,ast_clone", "--severity", "high", "--group-by", "rule", "--summary", "--json"]);
+        const parsed = parseHealthArgs([
+            "scan",
+            "--rule",
+            "dep_cycle,ast_clone",
+            "--severity",
+            "high",
+            "--group-by",
+            "rule",
+            "--summary",
+            "--json",
+        ]);
         assert.equal(parsed.error, undefined);
         assert.deepEqual(parsed.opts.rule, ["dep_cycle", "ast_clone"]);
         assert.equal(parsed.opts.severity, "high");
@@ -84,7 +106,11 @@ describe("Plexer v4.1 Session-Driven Overhaul Regressions", () => {
             let out = "";
             const rc = await runHealthCli(["scan", "--no-refresh", "--summary", "--json", "src/app.js"], {
                 repoRoot: tmp,
-                stdout: { write: (s) => { out += s; } },
+                stdout: {
+                    write: (s) => {
+                        out += s;
+                    },
+                },
                 stderr: { write: () => {} },
             });
             assert.equal(rc, 0);
@@ -109,7 +135,10 @@ describe("Plexer v4.1 Session-Driven Overhaul Regressions", () => {
             mkdirSync(join(tmp, "tools"), { recursive: true });
             writeFileSync(join(tmp, "default.project.json"), '{"name":"Demo"}');
             writeFileSync(join(tmp, "tools", "custom-runner.py"), "#!/usr/bin/env python3\n");
-            writeFileSync(join(tmp, "src", "init.luau"), "local function alpha() end\nlocal function beta() end\nreturn { alpha = alpha, beta = beta }\n");
+            writeFileSync(
+                join(tmp, "src", "init.luau"),
+                "local function alpha() end\nlocal function beta() end\nreturn { alpha = alpha, beta = beta }\n",
+            );
             const runner = detectTestRunner(tmp);
             assert.equal(runner.kind, "lune");
             assert.equal(runner.cmd, "lune");

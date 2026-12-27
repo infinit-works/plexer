@@ -1,19 +1,23 @@
 /** What is linked with an edit that other files can notice: the users of what changed, their tests, and the files that repeat something of it. */
-import { createHash } from 'node:crypto';
-import { changedDeclarations } from '../../../blast/outline.js';
-import { computeSymbolPostEditImpact } from '../../../blast/blast.js';
-import { isFileLikeNode } from '../../../util/fs.js';
-import { collectCoupledArtifacts } from '../drift-links.js';
+import { createHash } from "node:crypto";
+import { changedDeclarations } from "../../../blast/outline.js";
+import { computeSymbolPostEditImpact } from "../../../blast/blast.js";
+import { isFileLikeNode } from "../../../util/fs.js";
+import { collectCoupledArtifacts } from "../drift-links.js";
 
 const DOCUMENT = /\.(?:md|mdx|txt|rst|adoc|ini|cfg|conf|lock)$/i;
-const MAX_CALLERS = 5, MAX_LINKED = 3;
+const MAX_CALLERS = 5,
+    MAX_LINKED = 3;
 
 /** The words that an edit takes away or adds: with their quotes, such as the key of a message or the name of a table, or all of them. */
 function changedWords(chunks, pattern) {
-    const [old, now] = ['oldText', 'newText'].map((side) => new Set(chunks.flatMap((chunk) => chunk[side].match(pattern) ?? [])));
+    const [old, now] = ["oldText", "newText"].map(
+        (side) => new Set(chunks.flatMap((chunk) => chunk[side].match(pattern) ?? [])),
+    );
     return [...old.symmetricDifference(now)];
 }
-const QUOTED = /(["'`])[\w$][\w$./:-]*\1/g, WORD = /[\w$@./:-]+/g;
+const QUOTED = /(["'`])[\w$][\w$./:-]*\1/g,
+    WORD = /[\w$@./:-]+/g;
 
 /** The definitions from before the edit that are written differently for others now, as the index has them. */
 function changedSymbols(graph, rel, { names, texts, old, now }) {
@@ -25,9 +29,20 @@ function changedSymbols(graph, rel, { names, texts, old, now }) {
 
 /** The files that use the edited one without calling it: a workflow, a page, a schema, or a document that repeats something of the edit. */
 function linkedByText(graph, rel, { symbols, chunks, isEdited }) {
-    const contextText = [...symbols.map(({ name }) => name), ...changedWords(chunks, WORD)].join('\n');
-    return collectCoupledArtifacts(graph, [rel], [], { contextText, maxItems: MAX_LINKED, touchedOnly: true, excludePath: isEdited })
-        .map(({ path, relation, label, hop, siteLine }) => ({ target: path, relation, kind: label, label, hop, ...(siteLine ? { line: siteLine } : {}) }));
+    const contextText = [...symbols.map(({ name }) => name), ...changedWords(chunks, WORD)].join("\n");
+    return collectCoupledArtifacts(graph, [rel], [], {
+        contextText,
+        maxItems: MAX_LINKED,
+        touchedOnly: true,
+        excludePath: isEdited,
+    }).map(({ path, relation, label, hop, siteLine }) => ({
+        target: path,
+        relation,
+        kind: label,
+        label,
+        hop,
+        ...(siteLine ? { line: siteLine } : {}),
+    }));
 }
 
 /**
@@ -40,21 +55,38 @@ function linkedByText(graph, rel, { symbols, chunks, isEdited }) {
 export function findLinkedFiles({ graph, root, rel, edit, touched, isContract, chunks, isEdited }) {
     if (DOCUMENT.test(rel)) return null;
     const symbols = edit ? changedSymbols(graph, rel, edit) : touched;
-    const { callers, tests } = symbols.length || !edit
-        ? computeSymbolPostEditImpact(graph, root, { file: rel, symbols: symbols.map(({ id }) => id), limit: MAX_CALLERS })
-        : { callers: [], tests: [] };
+    const { callers, tests } =
+        symbols.length || !edit
+            ? computeSymbolPostEditImpact(graph, root, {
+                  file: rel,
+                  symbols: symbols.map(({ id }) => id),
+                  limit: MAX_CALLERS,
+              })
+            : { callers: [], tests: [] };
     const users = callers.filter(({ file, relation }) => !isEdited(file) && !/^(?:imports|reexports)$/.test(relation));
-    const isForOthers = !edit || isContract || symbols.some(({ exported }) => exported) || changedWords(chunks, QUOTED).length > 0;
+    const isForOthers =
+        !edit || isContract || symbols.some(({ exported }) => exported) || changedWords(chunks, QUOTED).length > 0;
     const driftLinks = isForOthers ? linkedByText(graph, rel, { symbols, chunks, isEdited }) : [];
     if (!users.length && !driftLinks.length) return null;
-    return { symbols: symbols.map(({ name, kind, span }) => ({ name, kind, span })), callers: users, tests, driftLinks };
+    return {
+        symbols: symbols.map(({ name, kind, span }) => ({ name, kind, span })),
+        callers: users,
+        tests,
+        driftLinks,
+    };
 }
 
 /** Whether this session has not seen this list yet. */
 export function isNewList(state, root, rel, { symbols, callers, tests, driftLinks }) {
     if (!state) return true;
-    const list = [symbols.map(({ name }) => name), callers.map(({ file, line }) => [file, line]), tests, driftLinks.map(({ target }) => target)];
-    const key = `${root}::${rel}::${createHash('sha256').update(JSON.stringify(list)).digest('hex').slice(0, 16)}`, known = state.emittedImpactKeys ?? [];
+    const list = [
+        symbols.map(({ name }) => name),
+        callers.map(({ file, line }) => [file, line]),
+        tests,
+        driftLinks.map(({ target }) => target),
+    ];
+    const key = `${root}::${rel}::${createHash("sha256").update(JSON.stringify(list)).digest("hex").slice(0, 16)}`,
+        known = state.emittedImpactKeys ?? [];
     if (known.includes(key)) return false;
     state.emittedImpactKeys = [...known, key].slice(-64);
     return true;

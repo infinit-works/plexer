@@ -20,7 +20,8 @@ const HEX_SHA_RE = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/i;
 
 function isSafeGitRefName(ref) {
     if (!ref || typeof ref !== "string" || !ref.startsWith("refs/")) return false;
-    if (/[\0-\x1f\x7f\\:?*[\s~^]/.test(ref) || ref.endsWith("/") || ref.endsWith(".") || ref.endsWith(".lock")) return false;
+    if (/[\0-\x1f\x7f\\:?*[\s~^]/.test(ref) || ref.endsWith("/") || ref.endsWith(".") || ref.endsWith(".lock"))
+        return false;
     return !ref.split("/").some((seg) => !seg || seg === "." || seg === "..");
 }
 
@@ -40,7 +41,9 @@ export function readGitFilePointer(repoRoot) {
     const dotGit = join(repoRoot, ".git");
     const st = lstatSync(dotGit, { throwIfNoEntry: false });
     if (!st || st.isSymbolicLink() || !st.isFile()) return null;
-    const line = readFileSync(dotGit, "utf8").split(/\r?\n/).find((l) => l.startsWith("gitdir:"));
+    const line = readFileSync(dotGit, "utf8")
+        .split(/\r?\n/)
+        .find((l) => l.startsWith("gitdir:"));
     if (!line) return null;
     const target = line.slice(7).trim();
     if (!target || target.includes("\0")) return null;
@@ -50,8 +53,11 @@ export function readGitFilePointer(repoRoot) {
     const commonSt = lstatSync(commonPath, { throwIfNoEntry: false });
     if (commonSt && !commonSt.isSymbolicLink() && commonSt.isFile()) {
         let commonRel = "";
-        try { commonRel = readFileSync(commonPath, "utf8").trim(); }
-        catch (err) { if (err?.code !== "ENOENT" && err?.code !== "EISDIR") throw err; }
+        try {
+            commonRel = readFileSync(commonPath, "utf8").trim();
+        } catch (err) {
+            if (err?.code !== "ENOENT" && err?.code !== "EISDIR") throw err;
+        }
         if (commonRel && !commonRel.includes("\0")) {
             const resolvedCommon = resolveRelOrAbs(gitDir, commonRel);
             if (statSync(resolvedCommon, { throwIfNoEntry: false })?.isDirectory()) commonDir = resolvedCommon;
@@ -111,6 +117,8 @@ export function readCheckoutHeadSha(repoRoot) {
                 }
             }
         }
-    } catch { /* non-fatal */ }
+    } catch {
+        /* non-fatal */
+    }
     return null;
 }

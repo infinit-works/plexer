@@ -28,7 +28,9 @@ function normalizeRegressionMessage(message) {
  * Stable, line-number-independent key combining `(rule, normPath(file), symbol || normalizedRuleMessage)`.
  */
 export function findingRegressionKey(f) {
-    const rule = String(f?.rule || "unknown").trim().toLowerCase();
+    const rule = String(f?.rule || "unknown")
+        .trim()
+        .toLowerCase();
     const file = normPath(String(f?.file || "").replace(/\\/g, "/"));
     const symbol = typeof f?.symbol === "string" ? f.symbol.trim() : "";
     const identity = symbol || normalizeRegressionMessage(f?.message);
@@ -41,29 +43,30 @@ export function findingRegressionKey(f) {
  */
 export function extractFindingNumericMetric(f) {
     if (!f || typeof f !== "object") return null;
-    const rule = String(f.rule || "").trim().toLowerCase();
+    const rule = String(f.rule || "")
+        .trim()
+        .toLowerCase();
     const msg = String(f.message || "");
     const meta = f.meta && typeof f.meta === "object" ? f.meta : null;
 
     if (rule === "cognitive_complexity") {
         if (meta?.complexity != null) return finiteNum(meta.complexity);
-        const m = /(?:cognitive\s+)?complexity\s*(?:\(\s*(\d+)\s*\)|[:=]\s*(\d+)|\s+(\d+))/i.exec(msg)
-            ?? /\(\s*(\d+)\s*\)/.exec(msg);
+        const m =
+            /(?:cognitive\s+)?complexity\s*(?:\(\s*(\d+)\s*\)|[:=]\s*(\d+)|\s+(\d+))/i.exec(msg) ??
+            /\(\s*(\d+)\s*\)/.exec(msg);
         return m ? finiteNum(m[1] ?? m[2] ?? m[3]) : null;
     }
     if (rule === "param_bloat") {
         if (meta?.paramCount != null) return finiteNum(meta.paramCount);
         if (meta?.params != null) return finiteNum(meta.params);
-        const m = /\b(\d+)\s+(?:positional\s+)?param(?:eter)?s?\b/i.exec(msg)
-            ?? /\bparams?\s*[:=(]\s*(\d+)/i.exec(msg);
+        const m = /\b(\d+)\s+(?:positional\s+)?param(?:eter)?s?\b/i.exec(msg) ?? /\bparams?\s*[:=(]\s*(\d+)/i.exec(msg);
         return m ? finiteNum(m[1]) : null;
     }
     if (rule === "file_bloat" || rule === "monolith_accretion") {
         if (meta?.lines != null) return finiteNum(meta.lines);
         if (meta?.loc != null) return finiteNum(meta.loc);
         if (meta?.lineCount != null) return finiteNum(meta.lineCount);
-        const m = /\b(\d+)\s*(?:lines?|loc)\b/i.exec(msg)
-            ?? /\(\s*(\d+)\s*\)/.exec(msg);
+        const m = /\b(\d+)\s*(?:lines?|loc)\b/i.exec(msg) ?? /\(\s*(\d+)\s*\)/.exec(msg);
         return m ? finiteNum(m[1]) : null;
     }
     if (rule === "deep_nesting") {
@@ -139,9 +142,10 @@ function resolveActiveIntroduced(currentResult) {
         const list = currentResult.introducedFindings.filter((f) => !f.waived);
         return { list, count: list.length };
     }
-    const count = typeof currentResult?.introducedCount === "number" && Number.isFinite(currentResult.introducedCount)
-        ? Math.max(0, currentResult.introducedCount)
-        : 0;
+    const count =
+        typeof currentResult?.introducedCount === "number" && Number.isFinite(currentResult.introducedCount)
+            ? Math.max(0, currentResult.introducedCount)
+            : 0;
     return { list: [], count };
 }
 
@@ -154,14 +158,21 @@ function resolveObjectiveScore(obj) {
  * Evaluates `--ratchet` (zero new findings, no objective score drop > 0.1) or
  * `--new-only` (`--fail-on` scoped strictly to newly introduced findings).
  */
-export function evaluateRatchet(currentResult, baselineRun = null, { ratchet = false, newOnly = false, failOn = undefined } = {}) {
+export function evaluateRatchet(
+    currentResult,
+    baselineRun = null,
+    { ratchet = false, newOnly = false, failOn = undefined } = {},
+) {
     const { list: activeIntroduced, count: introducedCount } = resolveActiveIntroduced(currentResult);
     const currentScope = typeof currentResult?.scope === "string" ? currentResult.scope : null;
-    const baselineScope = typeof baselineRun?.scope === "string"
-        ? baselineRun.scope
-        : (typeof baselineRun?.run?.scope === "string" ? baselineRun.run.scope : null);
-    const scopesIncompatible = currentScope === "diff"
-        || Boolean(currentScope && baselineScope && currentScope !== baselineScope);
+    const baselineScope =
+        typeof baselineRun?.scope === "string"
+            ? baselineRun.scope
+            : typeof baselineRun?.run?.scope === "string"
+              ? baselineRun.run.scope
+              : null;
+    const scopesIncompatible =
+        currentScope === "diff" || Boolean(currentScope && baselineScope && currentScope !== baselineScope);
     const currentScore = resolveObjectiveScore(currentResult);
     const baselineScore = !scopesIncompatible && baselineRun ? resolveObjectiveScore(baselineRun) : null;
     let scoreDelta = null;
@@ -182,7 +193,9 @@ export function evaluateRatchet(currentResult, baselineRun = null, { ratchet = f
             reasons.push(`${introducedCount} newly introduced finding(s)`);
         }
         if (!scopesIncompatible && scoreDelta !== null && scoreDelta < -0.1) {
-            reasons.push(`objective score dropped by ${Math.abs(scoreDelta).toFixed(1)} (${baselineScore.toFixed(1)} -> ${currentScore.toFixed(1)})`);
+            reasons.push(
+                `objective score dropped by ${Math.abs(scoreDelta).toFixed(1)} (${baselineScore.toFixed(1)} -> ${currentScore.toFixed(1)})`,
+            );
         }
     } else if (newOnly) {
         const effectiveFailOn = failOn ?? currentResult?.failOn ?? currentResult?.failCheck?.threshold ?? null;

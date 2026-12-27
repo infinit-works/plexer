@@ -97,8 +97,18 @@ function withMissingTableFallback(fn, fallback) {
 }
 
 const HISTORY_COLUMN_MIGRATIONS = Object.freeze([
-    { table: "git_commit_docs", column: "is_bulk", pragma: "PRAGMA table_info(git_commit_docs)", ddl: "ALTER TABLE git_commit_docs ADD COLUMN is_bulk INTEGER NOT NULL DEFAULT 0" },
-    { table: "git_cochange_edges", column: "last_at", pragma: "PRAGMA table_info(git_cochange_edges)", ddl: "ALTER TABLE git_cochange_edges ADD COLUMN last_at INTEGER NOT NULL DEFAULT 0" },
+    {
+        table: "git_commit_docs",
+        column: "is_bulk",
+        pragma: "PRAGMA table_info(git_commit_docs)",
+        ddl: "ALTER TABLE git_commit_docs ADD COLUMN is_bulk INTEGER NOT NULL DEFAULT 0",
+    },
+    {
+        table: "git_cochange_edges",
+        column: "last_at",
+        pragma: "PRAGMA table_info(git_cochange_edges)",
+        ddl: "ALTER TABLE git_cochange_edges ADD COLUMN last_at INTEGER NOT NULL DEFAULT 0",
+    },
 ]);
 
 function ensureGitHistoryTables(store) {
@@ -138,7 +148,7 @@ function computeCochangeEdges(commits) {
             fileTotals.set(f, (fileTotals.get(f) ?? 0) + 1);
         }
         if (files.length < 2) continue;
-        const sorted = files.length > 2 ? [...files].sort() : (files[0] < files[1] ? files : [files[1], files[0]]);
+        const sorted = files.length > 2 ? [...files].sort() : files[0] < files[1] ? files : [files[1], files[0]];
         for (let i = 0; i < sorted.length; i++) {
             const a = sorted[i];
             for (let j = i + 1; j < sorted.length; j++) {
@@ -326,11 +336,18 @@ function safeParseFilesJson(raw) {
 /**
  * Returns top temporal co-change partner files NOT already in `relFiles`.
  */
-export function queryCochangePartners(ctxDir, relFiles, { limit = 8, minScore = MIN_COCHANGE_SCORE, graph = null } = {}) {
+export function queryCochangePartners(
+    ctxDir,
+    relFiles,
+    { limit = 8, minScore = MIN_COCHANGE_SCORE, graph = null } = {},
+) {
     if (!ctxDir) return [];
-    const list = typeof relFiles === "string"
-        ? [relFiles]
-        : (relFiles && typeof relFiles[Symbol.iterator] === "function" ? [...relFiles] : []);
+    const list =
+        typeof relFiles === "string"
+            ? [relFiles]
+            : relFiles && typeof relFiles[Symbol.iterator] === "function"
+              ? [...relFiles]
+              : [];
     const inputSet = new Set(list.map(normalizeRelPath).filter(Boolean));
     if (inputSet.size === 0) return [];
 
@@ -387,7 +404,13 @@ export function queryCochangePartners(ctxDir, relFiles, { limit = 8, minScore = 
         }
     }
     return [...bestByPartner.values()]
-        .sort((a, b) => Number(a.hasStaticEdge) - Number(b.hasStaticEdge) || b.couplingRatio - a.couplingRatio || b.coCommits - a.coCommits || (a.partner < b.partner ? -1 : a.partner > b.partner ? 1 : 0))
+        .sort(
+            (a, b) =>
+                Number(a.hasStaticEdge) - Number(b.hasStaticEdge) ||
+                b.couplingRatio - a.couplingRatio ||
+                b.coCommits - a.coCommits ||
+                (a.partner < b.partner ? -1 : a.partner > b.partner ? 1 : 0),
+        )
         .slice(0, maxResults);
 }
 
@@ -408,15 +431,26 @@ export function analyzeGitHistoryUnified(root, contextDir = null, opts = {}) {
     }
 
     if (contextDir && !opts.noCache) {
-        const syncRes = syncGitHistoryIndex(absRoot, contextDir, { maxCommits: Math.max(MAX_COMMITS_INDEXED, maxCommits) });
+        const syncRes = syncGitHistoryIndex(absRoot, contextDir, {
+            maxCommits: Math.max(MAX_COMMITS_INDEXED, maxCommits),
+        });
         const store = syncRes.available ? openSqliteStore(contextDir, { create: false, readOnly: true }) : null;
         if (store && !store.closed && !opts.since) {
             const rows = withMissingTableFallback(
-                () => prepareStmt(store, "SELECT sha, ts, subject, files_json FROM git_commit_docs ORDER BY ts DESC, rowid ASC LIMIT ?").all(maxCommits),
+                () =>
+                    prepareStmt(
+                        store,
+                        "SELECT sha, ts, subject, files_json FROM git_commit_docs ORDER BY ts DESC, rowid ASC LIMIT ?",
+                    ).all(maxCommits),
                 null,
             );
             if (rows && rows.length > 0) {
-                const commits = rows.map((r) => ({ sha: r.sha, ts: Number(r.ts) || 0, subject: r.subject, files: safeParseFilesJson(r.files_json) }));
+                const commits = rows.map((r) => ({
+                    sha: r.sha,
+                    ts: Number(r.ts) || 0,
+                    subject: r.subject,
+                    files: safeParseFilesJson(r.files_json),
+                }));
                 return buildHistorySummaryFromCommits(commits, head, opts);
             }
         }

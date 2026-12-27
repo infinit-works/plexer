@@ -1,8 +1,8 @@
-import { fileURLToPath } from 'node:url';
-import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from "node:url";
+import { dirname, join, resolve } from "node:path";
 
-const PKG_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..');
-const CLAUDE_DIR = join(PKG_ROOT, 'src', 'claude');
+const PKG_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
+const CLAUDE_DIR = join(PKG_ROOT, "src", "claude");
 
 export function packageRootDir() {
     return PKG_ROOT;

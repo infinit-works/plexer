@@ -4,12 +4,12 @@
  * Runs `ensureFreshGraph` in a separate Node process so synchronous AST extraction,
  * SQLite writes, and git probes never block the daemon's single-threaded IPC event loop.
  */
-import { ensureFreshGraph } from '../graph/refresh.js';
+import { ensureFreshGraph } from "../graph/refresh.js";
 
 let queue = Promise.resolve();
 
 function sendSafe(payload) {
-    if (typeof process.send !== 'function' || !process.connected) return;
+    if (typeof process.send !== "function" || !process.connected) return;
     try {
         process.send(payload);
     } catch {
@@ -17,16 +17,16 @@ function sendSafe(payload) {
     }
 }
 
-process.on('message', (msg) => {
-    if (!msg || typeof msg !== 'object') return;
-    if (msg.type === 'shutdown') {
+process.on("message", (msg) => {
+    if (!msg || typeof msg !== "object") return;
+    if (msg.type === "shutdown") {
         queue.finally(() => process.exit(0));
         return;
     }
     const id = msg.id;
-    const repoRoot = typeof msg.repoRoot === 'string' ? msg.repoRoot : '';
+    const repoRoot = typeof msg.repoRoot === "string" ? msg.repoRoot : "";
     if (!repoRoot) {
-        sendSafe({ id, ok: false, error: 'missing repoRoot' });
+        sendSafe({ id, ok: false, error: "missing repoRoot" });
         return;
     }
     queue = queue.then(async () => {
@@ -37,7 +37,7 @@ process.on('message', (msg) => {
                 ok: true,
                 refreshed: {
                     refreshed: Boolean(refreshed?.refreshed),
-                    note: typeof refreshed?.note === 'string' ? refreshed.note : null,
+                    note: typeof refreshed?.note === "string" ? refreshed.note : null,
                 },
             });
         } catch (err) {
@@ -50,4 +50,4 @@ process.on('message', (msg) => {
     });
 });
 
-process.on('disconnect', () => process.exit(0));
+process.on("disconnect", () => process.exit(0));

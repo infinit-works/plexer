@@ -1,4 +1,4 @@
-import '../helpers/surface-helpers.js';
+import "../helpers/surface-helpers.js";
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
@@ -27,34 +27,40 @@ function makeTempRepo() {
     const repo = mkdtempSync(join(tmpdir(), "plexer-act-v35-"));
     mkdirSync(join(repo, "src"), { recursive: true });
     mkdirSync(join(repo, "pkg"), { recursive: true });
-    writeFileSync(join(repo, "package.json"), JSON.stringify({ name: "act-v35", type: "module", scripts: { test: "node --test" } }));
+    writeFileSync(
+        join(repo, "package.json"),
+        JSON.stringify({ name: "act-v35", type: "module", scripts: { test: "node --test" } }),
+    );
     writeFileSync(join(repo, "README.md"), "# Act v35\nvalidateToken docs\n");
-    writeFileSync(join(repo, "src", "auth.js"), [
-        "export const AUTH = { mode: 'strict' };",
-        "export function validateToken(tok) {",
-        "    return typeof tok === 'string' && tok.includes('.');",
-        "}",
-        "export function validateTokenStrict(tok) {",
-        "    return validateToken(tok) && tok.startsWith('v2.');",
-        "}",
-        "// tail-1",
-        "// tail-2",
-        "// tail-3",
-        "// tail-4",
-    ].join("\n") + "\n");
-    writeFileSync(join(repo, "src", "app.js"), [
-        "import { validateToken } from './auth.js';",
-        "export function handle(t) {",
-        "    return validateToken(t);",
-        "}",
-    ].join("\n") + "\n");
-    writeFileSync(join(repo, "pkg", "mod.luau"), [
-        "local M = {}",
-        "function M.run()",
-        "    return 1",
-        "end",
-        "return M",
-    ].join("\n") + "\n");
+    writeFileSync(
+        join(repo, "src", "auth.js"),
+        [
+            "export const AUTH = { mode: 'strict' };",
+            "export function validateToken(tok) {",
+            "    return typeof tok === 'string' && tok.includes('.');",
+            "}",
+            "export function validateTokenStrict(tok) {",
+            "    return validateToken(tok) && tok.startsWith('v2.');",
+            "}",
+            "// tail-1",
+            "// tail-2",
+            "// tail-3",
+            "// tail-4",
+        ].join("\n") + "\n",
+    );
+    writeFileSync(
+        join(repo, "src", "app.js"),
+        [
+            "import { validateToken } from './auth.js';",
+            "export function handle(t) {",
+            "    return validateToken(t);",
+            "}",
+        ].join("\n") + "\n",
+    );
+    writeFileSync(
+        join(repo, "pkg", "mod.luau"),
+        ["local M = {}", "function M.run()", "    return 1", "end", "return M"].join("\n") + "\n",
+    );
     return repo;
 }
 
@@ -65,7 +71,10 @@ describe("Activation, BRE->ERE, Lossless Shell Rewrite & Guardrails", () => {
         assert.equal(translatePosixBreToEre("reset()"), "reset\\(\\)");
         assert.equal(translatePosixBreToEre("registerCodec("), "registerCodec\\(");
         assert.equal(translatePosixBreToEre("\\(foo\\)\\+"), "(foo)+");
-        assert.equal(translatePosixBreToEre("\\<validateToken\\>"), "(?<![A-Za-z0-9_])(?=[A-Za-z0-9_])validateToken(?<=[A-Za-z0-9_])(?![A-Za-z0-9_])");
+        assert.equal(
+            translatePosixBreToEre("\\<validateToken\\>"),
+            "(?<![A-Za-z0-9_])(?=[A-Za-z0-9_])validateToken(?<=[A-Za-z0-9_])(?![A-Za-z0-9_])",
+        );
         // BRE literal backslash inside [...] and non-anchor ^ / $
         assert.equal(translatePosixBreToEre("[\\]"), "[\\\\]");
         assert.equal(translatePosixBreToEre("[\\d]"), "[\\\\d]");
@@ -89,7 +98,7 @@ describe("Activation, BRE->ERE, Lossless Shell Rewrite & Guardrails", () => {
         });
         assert.equal(unwrapHarmlessShellTail('grep -rn "foo" src/ | grep -v bar'), null);
         assert.equal(unwrapHarmlessShellTail('grep -rn "foo" src/ > out.txt'), null);
-        assert.equal(unwrapHarmlessShellTail('cat src/v2>/dev/null'), null);
+        assert.equal(unwrapHarmlessShellTail("cat src/v2>/dev/null"), null);
         assert.equal(unwrapHarmlessShellTail('grep -rn "foo" src/ || echo ok'), null);
     });
 
@@ -128,7 +137,11 @@ describe("Activation, BRE->ERE, Lossless Shell Rewrite & Guardrails", () => {
             await buildGraph(repo, { force: true });
 
             assert.match(
-                String(rewriteShellExplorationCommand('grep -rn "validateToken" src/ 2>/dev/null | head -n 30', { repoRoot: repo })),
+                String(
+                    rewriteShellExplorationCommand('grep -rn "validateToken" src/ 2>/dev/null | head -n 30', {
+                        repoRoot: repo,
+                    }),
+                ),
                 /plexer(?:\.js['"]?)? grep validateToken --max-lines 30 --in src/,
             );
             assert.match(
@@ -136,7 +149,11 @@ describe("Activation, BRE->ERE, Lossless Shell Rewrite & Guardrails", () => {
                 /plexer(?:\.js['"]?)? grep 'validateToken\|handle' --in src/,
             );
             assert.match(
-                String(rewriteShellExplorationCommand('grep -n -A 6 "function validateTokenStrict" src/auth.js', { repoRoot: repo })),
+                String(
+                    rewriteShellExplorationCommand('grep -n -A 6 "function validateTokenStrict" src/auth.js', {
+                        repoRoot: repo,
+                    }),
+                ),
                 /plexer(?:\.js['"]?)? grep 'function validateTokenStrict' -A 6 --in src\/auth\.js/,
             );
             assert.match(
@@ -144,46 +161,92 @@ describe("Activation, BRE->ERE, Lossless Shell Rewrite & Guardrails", () => {
                 /plexer(?:\.js['"]?)? grep 'M\\\.run' --in pkg --ext \.luau/,
             );
             assert.match(
-                String(rewriteShellExplorationCommand(`awk 'NR>=2 && NR<=6 {print NR": "$0}' src/auth.js`, { repoRoot: repo })),
+                String(
+                    rewriteShellExplorationCommand(`awk 'NR>=2 && NR<=6 {print NR": "$0}' src/auth.js`, {
+                        repoRoot: repo,
+                    }),
+                ),
                 /plexer(?:\.js['"]?)? read src\/auth\.js:L2-L6/,
             );
             assert.match(
-                String(rewriteChainedExplorationToBatch('grep -n "validateToken" src/auth.js && grep -n "handle" src/app.js', { repoRoot: repo })),
+                String(
+                    rewriteChainedExplorationToBatch(
+                        'grep -n "validateToken" src/auth.js && grep -n "handle" src/app.js',
+                        { repoRoot: repo },
+                    ),
+                ),
                 /plexer(?:\.js['"]?)? _batch /,
             );
 
             // Lossless negatives & edge-case regressions
             assert.equal(rewriteShellExplorationCommand('grep -n "validateToken" README.md', { repoRoot: repo }), null);
-            assert.equal(rewriteShellExplorationCommand('grep -rn "validateToken" src/ README.md', { repoRoot: repo }), null);
-            assert.equal(rewriteShellExplorationCommand('grep -rn "validateToken" src/ || echo CLEAN', { repoRoot: repo }), null);
-            assert.equal(rewriteChainedExplorationToBatch('grep -rn "validateToken" src/ || echo CLEAN', { repoRoot: repo }), null);
+            assert.equal(
+                rewriteShellExplorationCommand('grep -rn "validateToken" src/ README.md', { repoRoot: repo }),
+                null,
+            );
+            assert.equal(
+                rewriteShellExplorationCommand('grep -rn "validateToken" src/ || echo CLEAN', { repoRoot: repo }),
+                null,
+            );
+            assert.equal(
+                rewriteChainedExplorationToBatch('grep -rn "validateToken" src/ || echo CLEAN', { repoRoot: repo }),
+                null,
+            );
             assert.equal(rewriteShellExplorationCommand('grep -m 0 "validateToken" src/', { repoRoot: repo }), null);
-            assert.equal(rewriteShellExplorationCommand("awk 'NR==0,NR==5 {print}' src/auth.js", { repoRoot: repo }), null);
-            assert.equal(rewriteShellExplorationCommand('grep -n "validateToken" src/auth.js pkg/*.luau', { repoRoot: repo }), null);
+            assert.equal(
+                rewriteShellExplorationCommand("awk 'NR==0,NR==5 {print}' src/auth.js", { repoRoot: repo }),
+                null,
+            );
+            assert.equal(
+                rewriteShellExplorationCommand('grep -n "validateToken" src/auth.js pkg/*.luau', { repoRoot: repo }),
+                null,
+            );
             assert.equal(rewriteShellExplorationCommand('grep -n "validateToken" *.js', { repoRoot: repo }), null);
-            assert.equal(rewriteChainedExplorationToBatch('cd src && plexer read auth.js:L1-L3 && grep -n handle app.js', { repoRoot: repo }), null);
+            assert.equal(
+                rewriteChainedExplorationToBatch("cd src && plexer read auth.js:L1-L3 && grep -n handle app.js", {
+                    repoRoot: repo,
+                }),
+                null,
+            );
 
             // Combined/attached CLI flags (-wl, -A2) work without being treated as literal patterns
             const plexerBin = resolve(import.meta.dirname, "..", "..", "bin", "plexer.js");
-            const combinedOut = execFileSync(process.execPath, [plexerBin, "grep", "-wl", "validateToken", "--in", "src"], {
-                cwd: repo, encoding: "utf8", env: { ...process.env, PLEXER_NO_DAEMON: "1" },
-            });
+            const combinedOut = execFileSync(
+                process.execPath,
+                [plexerBin, "grep", "-wl", "validateToken", "--in", "src"],
+                {
+                    cwd: repo,
+                    encoding: "utf8",
+                    env: { ...process.env, PLEXER_NO_DAEMON: "1" },
+                },
+            );
             assert.match(combinedOut, /src\/auth\.js/);
             assert.match(combinedOut, /src\/app\.js/);
-            const attachedAOut = execFileSync(process.execPath, [plexerBin, "grep", "-A5", "validateTokenStrict", "--in", "src/auth.js"], {
-                cwd: repo, encoding: "utf8", env: { ...process.env, PLEXER_NO_DAEMON: "1" },
-            });
+            const attachedAOut = execFileSync(
+                process.execPath,
+                [plexerBin, "grep", "-A5", "validateTokenStrict", "--in", "src/auth.js"],
+                {
+                    cwd: repo,
+                    encoding: "utf8",
+                    env: { ...process.env, PLEXER_NO_DAEMON: "1" },
+                },
+            );
             assert.match(attachedAOut, /tail-3/);
 
             // Multi-pattern -e combines into single alternation
             assert.match(
-                String(rewriteShellExplorationCommand('grep -rn -e validateToken -e handle src/', { repoRoot: repo })),
+                String(rewriteShellExplorationCommand("grep -rn -e validateToken -e handle src/", { repoRoot: repo })),
                 /plexer(?:\.js['"]?)? grep '\(\?:validateToken\)\|\(\?:handle\)' --in src/,
             );
 
             // PreToolUse end-to-end chained rewrite
             const res = evaluateAgyPreTool(
-                { toolCall: { name: "run_command", args: { CommandLine: 'grep -n "validateToken" src/auth.js && grep -n "handle" src/app.js' } } },
+                {
+                    toolCall: {
+                        name: "run_command",
+                        args: { CommandLine: 'grep -n "validateToken" src/auth.js && grep -n "handle" src/app.js' },
+                    },
+                },
                 { repoRoot: repo, agyState: emptyAgySession() },
             );
             assert.match(String(res?.overwrite?.CommandLine || ""), /_batch /);
@@ -200,13 +263,23 @@ describe("Activation, BRE->ERE, Lossless Shell Rewrite & Guardrails", () => {
             // Negative control README typo -> strictly 0 B
             const ncStore = new Map();
             const ncRaw = await handleAgyPreInvocation(
-                { conversationId: "nc-1", cwd: repo, workspacePaths: [repo], prompt: "Fix the typo `docs` -> `documentation` in `README.md`." },
+                {
+                    conversationId: "nc-1",
+                    cwd: repo,
+                    workspacePaths: [repo],
+                    prompt: "Fix the typo `docs` -> `documentation` in `README.md`.",
+                },
                 { captureStdout: true, sessionStore: ncStore },
             );
             assert.equal(ncRaw.includes("[plexer]"), false);
 
             const proseRaw = await handleAgyPreInvocation(
-                { conversationId: "prose-1", cwd: repo, workspacePaths: [repo], prompt: "Draft a blog post about optimizing our weekly engineering workflow." },
+                {
+                    conversationId: "prose-1",
+                    cwd: repo,
+                    workspacePaths: [repo],
+                    prompt: "Draft a blog post about optimizing our weekly engineering workflow.",
+                },
                 { captureStdout: true, sessionStore: new Map() },
             );
             assert.equal(proseRaw.includes("[plexer]"), false);
@@ -214,32 +287,80 @@ describe("Activation, BRE->ERE, Lossless Shell Rewrite & Guardrails", () => {
             // High-context transcripts never emit /compact notices
             const highTxPath = join(repo, "plexer", ".cache", "high-ctx.jsonl");
             mkdirSync(join(repo, "plexer", ".cache"), { recursive: true });
-            writeFileSync(highTxPath, `${JSON.stringify({ step_index: 20, type: "PLANNER_RESPONSE", input_tokens: 5000, cache_read_tokens: 195000 })}\n`);
+            writeFileSync(
+                highTxPath,
+                `${JSON.stringify({ step_index: 20, type: "PLANNER_RESPONSE", input_tokens: 5000, cache_read_tokens: 195000 })}\n`,
+            );
             const highRaw = await handleAgyPreInvocation(
-                { conversationId: "high-ctx-1", cwd: repo, workspacePaths: [repo], transcriptPath: highTxPath, invocationNum: 20, prompt: "Inspect `validateToken` in src/auth.js" },
+                {
+                    conversationId: "high-ctx-1",
+                    cwd: repo,
+                    workspacePaths: [repo],
+                    transcriptPath: highTxPath,
+                    invocationNum: 20,
+                    prompt: "Inspect `validateToken` in src/auth.js",
+                },
                 { captureStdout: true, sessionStore: new Map() },
             );
             assert.doesNotMatch(highRaw, /\/compact|pricing cliff/i);
 
             // PostTool raw greps stay silent (no naggy raw-grep advisory tip)
             const stStore = new Map();
-            handleAgyPostTool({ conversationId: "rg-1", cwd: repo, workspacePaths: [repo], toolCall: { name: "run_command", args: { CommandLine: 'grep -n "version" package.json' } } }, { captureStdout: true, sessionStore: stStore });
-            handleAgyPostTool({ conversationId: "rg-1", cwd: repo, workspacePaths: [repo], toolCall: { name: "run_command", args: { CommandLine: 'grep -n "Act" README.md' } } }, { captureStdout: true, sessionStore: stStore });
+            handleAgyPostTool(
+                {
+                    conversationId: "rg-1",
+                    cwd: repo,
+                    workspacePaths: [repo],
+                    toolCall: { name: "run_command", args: { CommandLine: 'grep -n "version" package.json' } },
+                },
+                { captureStdout: true, sessionStore: stStore },
+            );
+            handleAgyPostTool(
+                {
+                    conversationId: "rg-1",
+                    cwd: repo,
+                    workspacePaths: [repo],
+                    toolCall: { name: "run_command", args: { CommandLine: 'grep -n "Act" README.md' } },
+                },
+                { captureStdout: true, sessionStore: stStore },
+            );
             assert.equal(stStore.get("rg-1")?.pendingAdvisory ?? null, null);
-            handleAgyPostTool({ conversationId: "rg-1", cwd: repo, workspacePaths: [repo], toolCall: { name: "run_command", args: { CommandLine: 'grep -rn "foo" src/ | grep -v bar' } } }, { captureStdout: true, sessionStore: stStore });
+            handleAgyPostTool(
+                {
+                    conversationId: "rg-1",
+                    cwd: repo,
+                    workspacePaths: [repo],
+                    toolCall: { name: "run_command", args: { CommandLine: 'grep -rn "foo" src/ | grep -v bar' } },
+                },
+                { captureStdout: true, sessionStore: stStore },
+            );
             assert.equal(stStore.get("rg-1")?.pendingAdvisory ?? null, null);
-            handleAgyPostTool({ conversationId: "rg-1", cwd: repo, workspacePaths: [repo], toolCall: { name: "run_command", args: { CommandLine: 'grep -rn "baz" src/ | grep -v qux' } } }, { captureStdout: true, sessionStore: stStore });
+            handleAgyPostTool(
+                {
+                    conversationId: "rg-1",
+                    cwd: repo,
+                    workspacePaths: [repo],
+                    toolCall: { name: "run_command", args: { CommandLine: 'grep -rn "baz" src/ | grep -v qux' } },
+                },
+                { captureStdout: true, sessionStore: stStore },
+            );
             assert.equal(stStore.get("rg-1")?.pendingAdvisory ?? null, null);
 
             const hookRunner = resolve(import.meta.dirname, "..", "..", "bin", "plexer-hook-run.sh");
             const hookClient = resolve(import.meta.dirname, "..", "..", "bin", "plexer-hook-client.cjs");
             const fastSid = `rg-fast-${process.pid}-${Date.now()}`;
             try {
-                const runHook = (cmd) => execFileSync("sh", [hookRunner, hookClient, "agy-post-tool"], {
-                    input: JSON.stringify({ conversationId: fastSid, cwd: repo, workspacePaths: [repo], toolCall: { name: "run_command", args: { CommandLine: cmd } } }),
-                    encoding: "utf8",
-                    env: { ...process.env, PLEXER_NO_DAEMON: "1" },
-                });
+                const runHook = (cmd) =>
+                    execFileSync("sh", [hookRunner, hookClient, "agy-post-tool"], {
+                        input: JSON.stringify({
+                            conversationId: fastSid,
+                            cwd: repo,
+                            workspacePaths: [repo],
+                            toolCall: { name: "run_command", args: { CommandLine: cmd } },
+                        }),
+                        encoding: "utf8",
+                        env: { ...process.env, PLEXER_NO_DAEMON: "1" },
+                    });
                 runHook('grep -rn "foo" src/ | grep -v bar');
                 runHook('grep -rn "baz" src/ | grep -v qux');
                 assert.equal(readAgySession(fastSid)?.pendingAdvisory ?? null, null);
@@ -262,7 +383,12 @@ describe("Activation, BRE->ERE, Lossless Shell Rewrite & Guardrails", () => {
 
             // 1. Graph-aware --exclude-dir: unindexed dirs pass losslessly; indexed dirs stay raw
             assert.match(
-                String(rewriteShellExplorationCommand('grep -rnI -i "validateToken" --exclude-dir=.git --exclude-dir=.custom_tool --exclude-dir=.vitepress . || true', { repoRoot: repoA })),
+                String(
+                    rewriteShellExplorationCommand(
+                        'grep -rnI -i "validateToken" --exclude-dir=.git --exclude-dir=.custom_tool --exclude-dir=.vitepress . || true',
+                        { repoRoot: repoA },
+                    ),
+                ),
                 /plexer(?:\.js['"]?)? grep validateToken -i/,
             );
             assert.equal(
@@ -272,16 +398,27 @@ describe("Activation, BRE->ERE, Lossless Shell Rewrite & Guardrails", () => {
 
             // 2. Safe non-nested brace-list path expansion; unsafe/nested/traversal braces rejected
             assert.match(
-                String(rewriteShellExplorationCommand('grep -n "validateToken" src/{auth,app}.js', { repoRoot: repoA })),
+                String(
+                    rewriteShellExplorationCommand('grep -n "validateToken" src/{auth,app}.js', { repoRoot: repoA }),
+                ),
                 /plexer(?:\.js['"]?)? grep validateToken --in src\/auth\.js --in src\/app\.js/,
             );
             assert.match(
-                String(rewriteShellExplorationCommand('cat src/{auth,app}.js', { repoRoot: repoA })),
+                String(rewriteShellExplorationCommand("cat src/{auth,app}.js", { repoRoot: repoA })),
                 /plexer(?:\.js['"]?)? read src\/auth\.js:L1-L11 src\/app\.js:L1-L4/,
             );
-            assert.equal(rewriteShellExplorationCommand('grep -n "validateToken" src/{auth,{app}}.js', { repoRoot: repoA }), null);
-            assert.equal(rewriteShellExplorationCommand('{ grep -n "validateToken" src/auth.js; }', { repoRoot: repoA }), null);
-            assert.equal(rewriteShellExplorationCommand('grep -n "validateToken" src/{../auth,app}.js', { repoRoot: repoA }), null);
+            assert.equal(
+                rewriteShellExplorationCommand('grep -n "validateToken" src/{auth,{app}}.js', { repoRoot: repoA }),
+                null,
+            );
+            assert.equal(
+                rewriteShellExplorationCommand('{ grep -n "validateToken" src/auth.js; }', { repoRoot: repoA }),
+                null,
+            );
+            assert.equal(
+                rewriteShellExplorationCommand('grep -n "validateToken" src/{../auth,app}.js', { repoRoot: repoA }),
+                null,
+            );
 
             // 3. Multi-range sed -n and nl/cat | sed -n slices (including chained with echo)
             assert.match(
@@ -293,28 +430,53 @@ describe("Activation, BRE->ERE, Lossless Shell Rewrite & Guardrails", () => {
                 /plexer(?:\.js['"]?)? read src\/auth\.js:L2-L4 src\/auth\.js:L8-L10/,
             );
             assert.match(
-                String(rewriteChainedExplorationToBatch("nl -ba src/auth.js | sed -n '1,3p;8,10p' && echo '---' && nl -ba src/app.js | sed -n '1,4p'", { repoRoot: repoA })),
+                String(
+                    rewriteChainedExplorationToBatch(
+                        "nl -ba src/auth.js | sed -n '1,3p;8,10p' && echo '---' && nl -ba src/app.js | sed -n '1,4p'",
+                        { repoRoot: repoA },
+                    ),
+                ),
                 /plexer(?:\.js['"]?)? _batch /,
             );
             // grep | sed -n MUST remain raw (sed filters grep output lines, not file lines)
-            assert.equal(rewriteShellExplorationCommand('grep -n "validateToken" src/auth.js | sed -n "1,2p"', { repoRoot: repoA }), null);
+            assert.equal(
+                rewriteShellExplorationCommand('grep -n "validateToken" src/auth.js | sed -n "1,2p"', {
+                    repoRoot: repoA,
+                }),
+                null,
+            );
 
             // 4. Double-quoted regex end-of-line $ anchor allowed; shell $VAR / $(cmd) still rejected
             assert.match(
-                String(rewriteShellExplorationCommand('grep -rnE "validateToken($|\\s|\\()" src/', { repoRoot: repoA })),
+                String(
+                    rewriteShellExplorationCommand('grep -rnE "validateToken($|\\s|\\()" src/', { repoRoot: repoA }),
+                ),
                 /plexer(?:\.js['"]?)? grep 'validateToken\(\$\|\\s\|\\\(\)' --in src/,
             );
             assert.equal(rewriteShellExplorationCommand('grep -rn "$HOME" src/', { repoRoot: repoA }), null);
             assert.equal(rewriteShellExplorationCommand('grep -rn "$(whoami)" src/', { repoRoot: repoA }), null);
 
             // 5. Multi-repo indexed grep rewrites across 2 indexed repos; stays raw if any repo is unindexed
-            const multiRw = rewriteShellExplorationCommand(`grep -rn "validateToken" ${repoA} ${repoB} || true`, { repoRoot: repoA });
-            assert.match(String(multiRw), /env -C .*plexer(?:\.js['"]?)? grep validateToken.* && env -C .*plexer(?:\.js['"]?)? grep validateToken/);
-            assert.equal(rewriteShellExplorationCommand(`grep -rn "validateToken" ${repoA} ${unindexedRepo}`, { repoRoot: repoA }), null);
+            const multiRw = rewriteShellExplorationCommand(`grep -rn "validateToken" ${repoA} ${repoB} || true`, {
+                repoRoot: repoA,
+            });
+            assert.match(
+                String(multiRw),
+                /env -C .*plexer(?:\.js['"]?)? grep validateToken.* && env -C .*plexer(?:\.js['"]?)? grep validateToken/,
+            );
+            assert.equal(
+                rewriteShellExplorationCommand(`grep -rn "validateToken" ${repoA} ${unindexedRepo}`, {
+                    repoRoot: repoA,
+                }),
+                null,
+            );
 
             // 6. Safe leading ~/ expansion inside homedir; reject ~user and mid-token ~
-            assert.equal(rewriteShellExplorationCommand('grep -rn "validateToken" ~root/src/', { repoRoot: repoA }), null);
-            assert.equal(rewriteShellExplorationCommand('cat src/auth.js~', { repoRoot: repoA }), null);
+            assert.equal(
+                rewriteShellExplorationCommand('grep -rn "validateToken" ~root/src/', { repoRoot: repoA }),
+                null,
+            );
+            assert.equal(rewriteShellExplorationCommand("cat src/auth.js~", { repoRoot: repoA }), null);
             const homeTmp = mkdtempSync(join(homedir(), ".plexer-tilde-test-"));
             try {
                 mkdirSync(join(homeTmp, "src"), { recursive: true });
@@ -338,23 +500,21 @@ describe("Activation, BRE->ERE, Lossless Shell Rewrite & Guardrails", () => {
 
     it("supports multi-arg plexer batch (including zero-arg & ;; segments), positional plexer blast <file>, and synced instructions", async () => {
         // 1. decodeBatchPayload multi-arg ergonomics
-        assert.deepEqual(
-            decodeBatchPayload(["read src/auth.js:L1-L4", "read --skeleton src/app.js"]),
-            [["read", "src/auth.js:L1-L4"], ["read", "--skeleton", "src/app.js"]],
-        );
-        assert.deepEqual(
-            decodeBatchPayload(["map", "read src/auth.js:L1-L4"]),
-            [["map"], ["read", "src/auth.js:L1-L4"]],
-        );
-        assert.deepEqual(
-            decodeBatchPayload(["read src/auth.js ;; read src/app.js", "status"]),
-            [["read", "src/auth.js"], ["read", "src/app.js"], ["status"]],
-        );
+        assert.deepEqual(decodeBatchPayload(["read src/auth.js:L1-L4", "read --skeleton src/app.js"]), [
+            ["read", "src/auth.js:L1-L4"],
+            ["read", "--skeleton", "src/app.js"],
+        ]);
+        assert.deepEqual(decodeBatchPayload(["map", "read src/auth.js:L1-L4"]), [
+            ["map"],
+            ["read", "src/auth.js:L1-L4"],
+        ]);
+        assert.deepEqual(decodeBatchPayload(["read src/auth.js ;; read src/app.js", "status"]), [
+            ["read", "src/auth.js"],
+            ["read", "src/app.js"],
+            ["status"],
+        ]);
         // Unquoted single command spread over argv still works
-        assert.deepEqual(
-            decodeBatchPayload(["read", "src/auth.js:L1-L4"]),
-            [["read", "src/auth.js:L1-L4"]],
-        );
+        assert.deepEqual(decodeBatchPayload(["read", "src/auth.js:L1-L4"]), [["read", "src/auth.js:L1-L4"]]);
 
         // 2. CLI `plexer batch "cmd1" "cmd2"` and `plexer blast <existing-file>`
         const repo = makeTempRepo();
@@ -383,12 +543,13 @@ describe("Activation, BRE->ERE, Lossless Shell Rewrite & Guardrails", () => {
             assert.match(blastOut, /validateToken|handle/);
 
             assert.throws(
-                () => execFileSync(process.execPath, [binPath, "blast", "nonexistent-ref-xyz"], {
-                    cwd: repo,
-                    encoding: "utf8",
-                    stdio: "pipe",
-                    env: { ...process.env, PLEXER_NO_DAEMON: "1" },
-                }),
+                () =>
+                    execFileSync(process.execPath, [binPath, "blast", "nonexistent-ref-xyz"], {
+                        cwd: repo,
+                        encoding: "utf8",
+                        stdio: "pipe",
+                        env: { ...process.env, PLEXER_NO_DAEMON: "1" },
+                    }),
                 /"nonexistent-ref-xyz" is neither a file nor a base ref/,
             );
 

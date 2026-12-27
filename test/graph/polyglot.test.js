@@ -35,10 +35,14 @@ function readWiring(repo) {
 after(() => {
     closeSqliteStores();
     for (const f of CLEANUP_FILES) {
-        try { rmSync(f, { force: true }); } catch {}
+        try {
+            rmSync(f, { force: true });
+        } catch {}
     }
     for (const d of CLEANUP_DIRS) {
-        try { rmSync(d, { recursive: true, force: true }); } catch {}
+        try {
+            rmSync(d, { recursive: true, force: true });
+        } catch {}
     }
 });
 
@@ -108,11 +112,7 @@ describe("Polyglot CHA, TS/Go/Python/Svelte/Astro/Vue Extraction, Grep Escapes, 
         );
 
         // Go structural interface + params
-        writeFileSync(
-            join(repo, "go.mod"),
-            "module example.com/poly\ngo 1.22\n",
-            "utf8",
-        );
+        writeFileSync(join(repo, "go.mod"), "module example.com/poly\ngo 1.22\n", "utf8");
         writeFileSync(
             join(repo, "src", "go", "notify.go"),
             [
@@ -142,7 +142,7 @@ describe("Polyglot CHA, TS/Go/Python/Svelte/Astro/Vue Extraction, Grep Escapes, 
                 "    def __init__(self, client: WorkerClient):",
                 "        self.client: WorkerClient = client",
                 "    def run_job(self, item: str) -> str:",
-                '        return self.client.execute(item)',
+                "        return self.client.execute(item)",
             ].join("\n") + "\n",
             "utf8",
         );
@@ -153,11 +153,7 @@ describe("Polyglot CHA, TS/Go/Python/Svelte/Astro/Vue Extraction, Grep Escapes, 
             "function performCjsWork(v) { return v + 1; }\nmodule.exports = { performCjsWork };\n",
             "utf8",
         );
-        writeFileSync(
-            join(repo, "src", "cjs", "index.js"),
-            'module.exports = require("./impl");\n',
-            "utf8",
-        );
+        writeFileSync(join(repo, "src", "cjs", "index.js"), 'module.exports = require("./impl");\n', "utf8");
         writeFileSync(
             join(repo, "src", "cjs", "caller.js"),
             'const { performCjsWork } = require("./index");\nfunction callCjs() { return performCjsWork(7); }\n',
@@ -183,11 +179,20 @@ describe("Polyglot CHA, TS/Go/Python/Svelte/Astro/Vue Extraction, Grep Escapes, 
                 e.source.includes("src/ts/checkout.ts#runPayment") &&
                 e.target.includes("LedgerClient.submitEntry"),
         );
-        assert.ok(tsDefaultEdge, "Renamed TS default class import method call must resolve to LedgerClient.submitEntry");
+        assert.ok(
+            tsDefaultEdge,
+            "Renamed TS default class import method call must resolve to LedgerClient.submitEntry",
+        );
 
         const chargeNode = g.nodes.find((n) => n.id.includes("StripeGateway.charge"));
-        assert.ok(chargeNode?.signature?.includes("retry?: number"), `expected optional parameter in TS signature, got: ${chargeNode?.signature}`);
-        assert.ok(chargeNode?.signature?.includes("Promise<boolean>"), `expected Promise<boolean> in TS signature, got: ${chargeNode?.signature}`);
+        assert.ok(
+            chargeNode?.signature?.includes("retry?: number"),
+            `expected optional parameter in TS signature, got: ${chargeNode?.signature}`,
+        );
+        assert.ok(
+            chargeNode?.signature?.includes("Promise<boolean>"),
+            `expected Promise<boolean> in TS signature, got: ${chargeNode?.signature}`,
+        );
 
         // Rust trait CHA
         const rustDispatch = g.edges.find(
@@ -228,14 +233,14 @@ describe("Polyglot CHA, TS/Go/Python/Svelte/Astro/Vue Extraction, Grep Escapes, 
         assert.ok(cjsEdge, "CJS barrel re-export must resolve call to impl.js#performCjsWork");
     });
 
-    it("extracts exact L<n> spans across .svelte, .astro, and .vue <script lang=\"tsx\"> containers & handles complex grep patterns", async () => {
+    it('extracts exact L<n> spans across .svelte, .astro, and .vue <script lang="tsx"> containers & handles complex grep patterns', async () => {
         const repo = makeTempDir("plexer-test-containers-");
         mkdirSync(join(repo, "src"), { recursive: true });
 
         writeFileSync(
             join(repo, "src", "Counter.svelte"),
             [
-                "<script lang=\"ts\">",
+                '<script lang="ts">',
                 "  export function incrementCounter(v: number): number {",
                 "    return v + 1;",
                 "  }",
@@ -324,11 +329,35 @@ describe("Polyglot CHA, TS/Go/Python/Svelte/Astro/Vue Extraction, Grep Escapes, 
 
         // 1. Cross-host hook envelopes (claude, codex, gemini, cursor, antigravity) with cleaned session files
         const hosts = [
-            { event: "prompt", sid: trackAgySid(`cross-claude-${Date.now()}`), payload: (s) => ({ session_id: s, cwd: repo, prompt: "Inspect handleGatewayRequest" }) },
-            { event: "prompt", sid: trackAgySid(`cross-codex-${Date.now()}`), payload: (s) => ({ session_id: s, cwd: repo, prompt: "Inspect handleGatewayRequest" }) },
-            { event: "gemini-before-agent", sid: trackAgySid(`cross-gemini-${Date.now()}`), payload: (s) => ({ session_id: s, cwd: repo, prompt: "Inspect handleGatewayRequest" }) },
-            { event: "cursor-before-submit", sid: trackAgySid(`cross-cursor-${Date.now()}`), payload: (s) => ({ conversation_id: s, workspace_roots: [repo], prompt: "Inspect handleGatewayRequest" }) },
-            { event: "agy-pre-invocation", sid: trackAgySid(`cross-agy-${Date.now()}`), payload: (s) => ({ conversationId: s, workspacePaths: [repo], prompt: "Inspect handleGatewayRequest" }) },
+            {
+                event: "prompt",
+                sid: trackAgySid(`cross-claude-${Date.now()}`),
+                payload: (s) => ({ session_id: s, cwd: repo, prompt: "Inspect handleGatewayRequest" }),
+            },
+            {
+                event: "prompt",
+                sid: trackAgySid(`cross-codex-${Date.now()}`),
+                payload: (s) => ({ session_id: s, cwd: repo, prompt: "Inspect handleGatewayRequest" }),
+            },
+            {
+                event: "gemini-before-agent",
+                sid: trackAgySid(`cross-gemini-${Date.now()}`),
+                payload: (s) => ({ session_id: s, cwd: repo, prompt: "Inspect handleGatewayRequest" }),
+            },
+            {
+                event: "cursor-before-submit",
+                sid: trackAgySid(`cross-cursor-${Date.now()}`),
+                payload: (s) => ({
+                    conversation_id: s,
+                    workspace_roots: [repo],
+                    prompt: "Inspect handleGatewayRequest",
+                }),
+            },
+            {
+                event: "agy-pre-invocation",
+                sid: trackAgySid(`cross-agy-${Date.now()}`),
+                payload: (s) => ({ conversationId: s, workspacePaths: [repo], prompt: "Inspect handleGatewayRequest" }),
+            },
         ];
         for (const h of hosts) {
             const res = spawnSync(process.execPath, [CLI_PATH, "_hook", h.event], {
@@ -349,10 +378,14 @@ describe("Polyglot CHA, TS/Go/Python/Svelte/Astro/Vue Extraction, Grep Escapes, 
         assert.equal(disabledHook.status, 0);
         assert.deepEqual(JSON.parse(disabledHook.stdout), { decision: "allow" });
 
-        const cliStillWorks = spawnSync(process.execPath, [CLI_PATH, "explore", "handleGatewayRequest", repo, "--no-refresh"], {
-            encoding: "utf8",
-            env: { ...process.env, PLEXER_DISABLE_HOOKS: "1", PLEXER_NO_DAEMON: "1" },
-        });
+        const cliStillWorks = spawnSync(
+            process.execPath,
+            [CLI_PATH, "explore", "handleGatewayRequest", repo, "--no-refresh"],
+            {
+                encoding: "utf8",
+                env: { ...process.env, PLEXER_DISABLE_HOOKS: "1", PLEXER_NO_DAEMON: "1" },
+            },
+        );
         assert.equal(cliStillWorks.status, 0, "PLEXER_DISABLE_HOOKS=1 must not break regular plexer CLI");
         assert.match(cliStillWorks.stdout, /handleGatewayRequest/);
 
@@ -394,7 +427,11 @@ describe("Polyglot CHA, TS/Go/Python/Svelte/Astro/Vue Extraction, Grep Escapes, 
             assert.equal(pingOk.ok, true);
             const drainRes = await sendDaemonRpc(sockPath, { id: 2, type: "ping", codeStamp: "stale-mismatch-stamp" });
             assert.equal(drainRes.ok, false);
-            assert.equal(drainRes.restartRequired, false, "a stale client stamp must not drain a daemon running current code");
+            assert.equal(
+                drainRes.restartRequired,
+                false,
+                "a stale client stamp must not drain a daemon running current code",
+            );
             assert.equal(drainRes.reason, "version_mismatch");
             assert.equal(drainRes.codeStamp, currentStamp, "daemon reports its own (current) codeStamp");
             const stillServing = await sendDaemonRpc(sockPath, { id: 3, type: "ping", codeStamp: currentStamp });
@@ -414,7 +451,11 @@ describe("Polyglot CHA, TS/Go/Python/Svelte/Astro/Vue Extraction, Grep Escapes, 
         assert.equal(escapedWs.status, 403, "strictWs sidecar must reject unauthorized ?ws= with 403");
 
         const unindexedHandlers = createSidecarHandlers({ allowedRoots: [unindexedRepo], strictWs: true });
-        assert.equal(unindexedHandlers.apis["/api/treemap"], undefined, "sidecar must not expose removed legacy /api/treemap route");
+        assert.equal(
+            unindexedHandlers.apis["/api/treemap"],
+            undefined,
+            "sidecar must not expose removed legacy /api/treemap route",
+        );
         const missingTreemap = unindexedHandlers.apis["/api/treemap-data"]({ ws: unindexedRepo });
         assert.equal(missingTreemap.status, 404, "sidecar /api/treemap-data must return 404 when repo is unindexed");
     });

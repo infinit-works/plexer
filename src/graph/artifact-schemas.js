@@ -19,12 +19,30 @@ const PROTO_EXT_RE = /\.proto$/i;
 const OPENAPI_EXT_RE = /\.(?:ya?ml|json)$/i;
 const JSON_SCHEMA_PATH_RE = /(?:^|\/)(?:[^/]+\.schema\.json|schemas?\/[^/]+\.json)$/i;
 const I18N_LOCALE_PATH_RE = /(?:^|\/)(?:locales?|i18n|translations?|messages|lang)\/(?:[^/]+\/)?[^/]+\.json$/i;
-const TOOL_CONFIG_JSON_RE = /^(?:package(?:-lock)?|tsconfig(?:\.[^/]+)?|jsconfig(?:\.[^/]+)?|biome|turbo|nx|renovate|vercel|deno|composer|lerna|typedoc)\.json$/i;
+const TOOL_CONFIG_JSON_RE =
+    /^(?:package(?:-lock)?|tsconfig(?:\.[^/]+)?|jsconfig(?:\.[^/]+)?|biome|turbo|nx|renovate|vercel|deno|composer|lerna|typedoc)\.json$/i;
 const OPENAPI_METHODS = ["get", "post", "put", "patch", "delete", "options", "head", "trace"];
 const GRAPHQL_ROOT_TYPES = new Set(["Query", "Mutation", "Subscription"]);
 const GENERIC_SCHEMA_NAMES = new Set([
-    "error", "result", "response", "request", "status", "health", "config", "options",
-    "params", "input", "output", "event", "item", "data", "meta", "info", "page", "node", "edge",
+    "error",
+    "result",
+    "response",
+    "request",
+    "status",
+    "health",
+    "config",
+    "options",
+    "params",
+    "input",
+    "output",
+    "event",
+    "item",
+    "data",
+    "meta",
+    "info",
+    "page",
+    "node",
+    "edge",
 ]);
 
 const MAX_JSON_SCHEMA_DEFS = 32;
@@ -56,7 +74,14 @@ function buildSchemaSymbolIndex(state) {
         const norm = normIdent(n.name);
         if (!norm) continue;
         if (n.kind === "function" || n.kind === "method") pushMap(callablesByNorm, norm, n);
-        else if (n.kind === "class" || n.kind === "struct" || n.kind === "interface" || n.kind === "enum" || n.kind === "type" || n.kind === "module")
+        else if (
+            n.kind === "class" ||
+            n.kind === "struct" ||
+            n.kind === "interface" ||
+            n.kind === "enum" ||
+            n.kind === "type" ||
+            n.kind === "module"
+        )
             pushMap(typesByNorm, norm, n);
     }
     return { callablesByNorm, typesByNorm };
@@ -67,8 +92,7 @@ function parseJsonOrYaml(relPath, content) {
         const lower = relPath.toLowerCase();
         const obj = lower.endsWith(".json") ? parseJsonc(content) : parseLightweightYaml(content);
         return obj && typeof obj === "object" ? obj : null;
-    }
-    catch (err) {
+    } catch (err) {
         if (err instanceof SyntaxError) return null;
         throw err;
     }
@@ -83,7 +107,14 @@ function findHierarchicalKeyLine(lines, keyPath) {
     return startIdx + 1;
 }
 
-function emitOpenApiPathLinks(state, relPath, rawPath, pathItem, lineNum, { routeDefs, routeDefsByMethod, routeDefsAny }) {
+function emitOpenApiPathLinks(
+    state,
+    relPath,
+    rawPath,
+    pathItem,
+    lineNum,
+    { routeDefs, routeDefsByMethod, routeDefsAny },
+) {
     const normPath = normalizeRoutePath(rawPath);
     if (!normPath) return;
     const declaredMethods = OPENAPI_METHODS.filter((m) => pathItem[m] && typeof pathItem[m] === "object");
@@ -131,7 +162,16 @@ function extractOpenApiLinks(state, relPath, content, symIdx) {
             const norm = normIdent(opId);
             const target = resolveUniqueFromMap(symIdx.callablesByNorm, [norm, `handle${norm}`, `resolve${norm}`]);
             if (target && target.path !== relPath) {
-                recordLink(state, relPath, target.id, "schema_link", "inferred", findHierarchicalKeyLine(lines, [rawPath, opId]), opId, "openapi_operation");
+                recordLink(
+                    state,
+                    relPath,
+                    target.id,
+                    "schema_link",
+                    "inferred",
+                    findHierarchicalKeyLine(lines, [rawPath, opId]),
+                    opId,
+                    "openapi_operation",
+                );
             }
         }
     }
@@ -199,7 +239,7 @@ function processGraphQlSchemaLine(ctx, trimmed, lineNum, prevDepth) {
         return;
     }
     const rootM = /^(?:extend\s+)?type\s+(Query|Mutation|Subscription)\b(.*)$/.exec(trimmed);
-    const openText = rootM ? (rootM[2] ?? "") : (ctx.pendingRoot ? trimmed : null);
+    const openText = rootM ? (rootM[2] ?? "") : ctx.pendingRoot ? trimmed : null;
     const openIdx = openText !== null ? openText.indexOf("{") : -1;
     if (openIdx >= 0) {
         ctx.rootBlockDepth = prevDepth + 1;
@@ -207,8 +247,12 @@ function processGraphQlSchemaLine(ctx, trimmed, lineNum, prevDepth) {
         emitGraphQlInlineBlock(state, relPath, lineNum, openText.slice(openIdx + 1), symIdx);
         return;
     }
-    if (rootM) { ctx.pendingRoot = true; return; }
-    if (ctx.pendingRoot && /^(?:type|input|interface|enum|scalar|union|directive|schema)\b/.test(trimmed)) ctx.pendingRoot = false;
+    if (rootM) {
+        ctx.pendingRoot = true;
+        return;
+    }
+    if (ctx.pendingRoot && /^(?:type|input|interface|enum|scalar|union|directive|schema)\b/.test(trimmed))
+        ctx.pendingRoot = false;
     if (ctx.rootBlockDepth > 0 && prevDepth === ctx.rootBlockDepth) {
         if (trimmed.includes("(") && !trimmed.includes(")")) {
             ctx.pendingField = { text: trimmed, line: lineNum };
@@ -222,8 +266,22 @@ function processGraphQlSchemaLine(ctx, trimmed, lineNum, prevDepth) {
 }
 
 function extractGraphQlSchemaLinks(state, relPath, content, getSymIdx) {
-    if (!content.includes("type ") && !content.includes("input ") && !content.includes("interface ") && !content.includes("enum ")) return;
-    const ctx = { state, relPath, symIdx: getSymIdx(), rootBlockDepth: -1, pendingRoot: false, pendingField: null, fieldParenDepth: 0 };
+    if (
+        !content.includes("type ") &&
+        !content.includes("input ") &&
+        !content.includes("interface ") &&
+        !content.includes("enum ")
+    )
+        return;
+    const ctx = {
+        state,
+        relPath,
+        symIdx: getSymIdx(),
+        rootBlockDepth: -1,
+        pendingRoot: false,
+        pendingField: null,
+        fieldParenDepth: 0,
+    };
     const lines = content.split(/\r?\n/);
     let depth = 0;
     for (let i = 0; i < lines.length; i++) {
@@ -263,7 +321,13 @@ function emitProtoRpcMatches(state, relPath, lineNum, text, curService, symIdx) 
 function emitProtoServiceLink(state, relPath, lineNum, svcName, symIdx) {
     const norm = normIdent(svcName);
     const target = resolveUniqueFromMap(symIdx.typesByNorm, [
-        norm, `${norm}impl`, `${norm}server`, `${norm}handler`, `${norm}handlers`, `${norm}service`, `${norm}client`,
+        norm,
+        `${norm}impl`,
+        `${norm}server`,
+        `${norm}handler`,
+        `${norm}handlers`,
+        `${norm}service`,
+        `${norm}client`,
     ]);
     if (target && target.path !== relPath) {
         recordLink(state, relPath, target.id, "schema_link", "inferred", lineNum, svcName, "proto_service");
@@ -295,7 +359,7 @@ function extractProtoSchemaLinks(state, relPath, content, getSymIdx) {
         if (trimmed) {
             const svcM = /^service\s+([A-Z][A-Za-z0-9_]{2,60})\b(.*)$/.exec(trimmed);
             if (svcM) emitProtoServiceLink(state, relPath, i + 1, svcM[1], symIdx);
-            const openText = svcM ? (svcM[2] ?? "") : (pendingService ? trimmed : null);
+            const openText = svcM ? (svcM[2] ?? "") : pendingService ? trimmed : null;
             const openIdx = openText !== null ? openText.indexOf("{") : -1;
             if (openIdx >= 0) {
                 curService = svcM ? svcM[1] : pendingService;
@@ -306,12 +370,17 @@ function extractProtoSchemaLinks(state, relPath, content, getSymIdx) {
             } else if (svcM) {
                 pendingService = svcM[1];
             } else {
-                if (pendingService && /^(?:service|message|enum|syntax|package|option|import)\b/.test(trimmed)) pendingService = null;
-                if (curService && prevDepth === serviceDepth && trimmed.includes("rpc ")) emitProtoRpcMatches(state, relPath, i + 1, trimmed, curService, symIdx);
+                if (pendingService && /^(?:service|message|enum|syntax|package|option|import)\b/.test(trimmed))
+                    pendingService = null;
+                if (curService && prevDepth === serviceDepth && trimmed.includes("rpc "))
+                    emitProtoRpcMatches(state, relPath, i + 1, trimmed, curService, symIdx);
                 else if (prevDepth === 0) emitProtoMessageLink(state, relPath, i + 1, trimmed, symIdx);
             }
         }
-        if (serviceDepth > 0 && depth < serviceDepth) { curService = null; serviceDepth = -1; }
+        if (serviceDepth > 0 && depth < serviceDepth) {
+            curService = null;
+            serviceDepth = -1;
+        }
     }
 }
 
@@ -319,9 +388,16 @@ function isJsonSchemaDocument(relPath, content, parsed) {
     const base = posix.basename(relPath);
     if (TOOL_CONFIG_JSON_RE.test(base)) return false;
     const hasSchemaMarker = Boolean(
-        parsed.properties || parsed.definitions || parsed.$defs || parsed.oneOf || parsed.anyOf
-        || parsed.allOf || parsed.items || parsed.enum || (typeof parsed.type === "string")
-        || (typeof parsed.$schema === "string" && /json-schema\.org/i.test(parsed.$schema)),
+        parsed.properties ||
+            parsed.definitions ||
+            parsed.$defs ||
+            parsed.oneOf ||
+            parsed.anyOf ||
+            parsed.allOf ||
+            parsed.items ||
+            parsed.enum ||
+            typeof parsed.type === "string" ||
+            (typeof parsed.$schema === "string" && /json-schema\.org/i.test(parsed.$schema)),
     );
     if (/\.schema\.json$/i.test(base)) return true;
     if (JSON_SCHEMA_PATH_RE.test(relPath)) return hasSchemaMarker;
@@ -342,9 +418,10 @@ function extractJsonSchemaLinks(state, relPath, content, getSymIdx, schemaBasena
     for (const ref of refs) {
         if (!ref.raw || ref.raw.includes("://")) continue;
         const rawPosix = ref.raw.replace(/\\/g, "/");
-        const resolvedRel = rawPosix.startsWith("./") || rawPosix.startsWith("../")
-            ? posix.normalize(posix.join(posix.dirname(ref.relPath), rawPosix))
-            : null;
+        const resolvedRel =
+            rawPosix.startsWith("./") || rawPosix.startsWith("../")
+                ? posix.normalize(posix.join(posix.dirname(ref.relPath), rawPosix))
+                : null;
         const normRaw = rawPosix.replace(/^\.\//, "");
         const hasDirPart = normRaw.includes("/");
         let suffixUnique = false;
@@ -380,10 +457,20 @@ function extractJsonSchemaLinks(state, relPath, content, getSymIdx, schemaBasena
     for (const name of uniqueSorted) {
         if (GENERIC_SCHEMA_NAMES.has(name.toLowerCase()) || !isCompoundIdentifierName(name)) continue;
         const norm = normIdent(name);
-        const target = resolveUniqueFromMap(symIdx.typesByNorm, [norm])
-            ?? resolveUniqueFromMap(symIdx.callablesByNorm, [`validate${norm}`, `parse${norm}`]);
+        const target =
+            resolveUniqueFromMap(symIdx.typesByNorm, [norm]) ??
+            resolveUniqueFromMap(symIdx.callablesByNorm, [`validate${norm}`, `parse${norm}`]);
         if (target && target.path !== relPath) {
-            recordLink(state, relPath, target.id, "schema_link", "inferred", findValueLine(lines, name), name, "json_schema");
+            recordLink(
+                state,
+                relPath,
+                target.id,
+                "schema_link",
+                "inferred",
+                findValueLine(lines, name),
+                name,
+                "json_schema",
+            );
         }
     }
 }
@@ -394,8 +481,7 @@ function collectLocaleLeafKeys(obj, prefix, depth, out) {
         const full = prefix ? `${prefix}.${k}` : k;
         if (typeof v === "string") {
             if (depth >= 2 || full.length >= 8) out.push(full);
-        }
-        else if (v && typeof v === "object" && !Array.isArray(v)) {
+        } else if (v && typeof v === "object" && !Array.isArray(v)) {
             collectLocaleLeafKeys(v, full, depth + 1, out);
         }
     }
@@ -437,7 +523,9 @@ export function extractSchemaAndI18nArtifactLinks(state, artifactFiles) {
         if (item?.relPath && typeof item.content === "string") schemaCodeSources.set(item.relPath, item.content);
     }
     const sortedArtifacts = Array.isArray(artifactFiles)
-        ? [...artifactFiles].filter((af) => af && typeof af.content === "string").sort((a, b) => compareUtf16(a.relPath, b.relPath))
+        ? [...artifactFiles]
+              .filter((af) => af && typeof af.content === "string")
+              .sort((a, b) => compareUtf16(a.relPath, b.relPath))
         : [];
     const schemaBasenameCounts = new Map();
     const allJsonPaths = [];

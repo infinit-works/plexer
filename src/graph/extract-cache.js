@@ -2,7 +2,14 @@
 import { join, relative } from "node:path";
 import { deserialize, serialize } from "node:v8";
 import {
-    createBatchInserter, decodeRawEdges, encodeRawEdges, getSqliteMeta, prepareStmt, queryNodesByPathFromSqlite, setSqliteMeta, withSqliteTransaction,
+    createBatchInserter,
+    decodeRawEdges,
+    encodeRawEdges,
+    getSqliteMeta,
+    prepareStmt,
+    queryNodesByPathFromSqlite,
+    setSqliteMeta,
+    withSqliteTransaction,
 } from "../storage/sqlite-store.js";
 import { extractorStamp } from "./extractor-stamp.js";
 
@@ -18,12 +25,23 @@ export function readKnownFiles(store) {
 
 /** The nodes and raw edges of files, by path. */
 export function readExtraction(store, paths) {
-    const list = [...paths], found = new Map();
+    const list = [...paths],
+        found = new Map();
     for (let i = 0; i < list.length; i += MAX_PATHS) {
         const part = list.slice(i, i + MAX_PATHS);
-        const rows = store.db.prepare(`SELECT path, mtime_ms, size, content_hash, raw_edges FROM files WHERE path IN (${part.map(() => "?").join(",")})`).all(...part);
+        const rows = store.db
+            .prepare(
+                `SELECT path, mtime_ms, size, content_hash, raw_edges FROM files WHERE path IN (${part.map(() => "?").join(",")})`,
+            )
+            .all(...part);
         for (const { path, size, mtime_ms: mtimeMs, content_hash: hash, raw_edges: rawEdges } of rows) {
-            found.set(path, { size, mtimeMs, hash, nodes: queryNodesByPathFromSqlite(store, path), rawEdges: decodeRawEdges(rawEdges) });
+            found.set(path, {
+                size,
+                mtimeMs,
+                hash,
+                nodes: queryNodesByPathFromSqlite(store, path),
+                rawEdges: decodeRawEdges(rawEdges),
+            });
         }
     }
     return found;
@@ -47,11 +65,18 @@ export function writeExtraction(store, { entries = {}, statUpdates = [], deleted
     withSqliteTransaction(store, () => {
         setSqliteMeta(store, "extractor_stamp", extractorStamp() ?? "");
         if (replaceAll) store.db.exec("DELETE FROM files");
-        const remove = prepareStmt(store, "DELETE FROM files WHERE path = ?"), touch = prepareStmt(store, "UPDATE files SET mtime_ms = ?, size = ? WHERE path = ?");
+        const remove = prepareStmt(store, "DELETE FROM files WHERE path = ?"),
+            touch = prepareStmt(store, "UPDATE files SET mtime_ms = ?, size = ? WHERE path = ?");
         for (const path of deleted) remove.run(path);
         for (const { rel, size, mtimeMs } of statUpdates) touch.run(mtimeMs, size, rel);
-        const batch = createBatchInserter(store, "INSERT OR REPLACE INTO files(path, mtime_ms, size, content_hash, raw_edges)", 5, 140);
-        for (const [path, { size, mtimeMs, hash, rawEdges }] of Object.entries(entries)) batch.push(path, mtimeMs, size, hash, encodeRawEdges(rawEdges));
+        const batch = createBatchInserter(
+            store,
+            "INSERT OR REPLACE INTO files(path, mtime_ms, size, content_hash, raw_edges)",
+            5,
+            140,
+        );
+        for (const [path, { size, mtimeMs, hash, rawEdges }] of Object.entries(entries))
+            batch.push(path, mtimeMs, size, hash, encodeRawEdges(rawEdges));
         batch.flush();
     });
 }

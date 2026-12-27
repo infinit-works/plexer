@@ -8,7 +8,15 @@
  */
 import { readdirSync, watch as fsWatch } from "node:fs";
 import { dirname, join, relative, resolve, sep } from "node:path";
-import { isFileLikeNode, resolveGitDirPath, resolveGitExcludePath, shouldSkipDir, tryLstatSync, tryStatSync, VCS_DIRS } from "../util/fs.js";
+import {
+    isFileLikeNode,
+    resolveGitDirPath,
+    resolveGitExcludePath,
+    shouldSkipDir,
+    tryLstatSync,
+    tryStatSync,
+    VCS_DIRS,
+} from "../util/fs.js";
 import { readWalkConfig } from "../graph/walk-config.js";
 import { contextDirFor, toPosixPath } from "../util/paths.js";
 import { invalidateFileCache, invalidateRepoFileCache } from "../util/read-cache.js";
@@ -26,7 +34,11 @@ const dirPrefix = (absDir) => normCmp(absDir.endsWith(sep) ? absDir : `${absDir}
 const isWatchDisabled = () => process.env.PLEXER_NO_WATCH === "1";
 
 function safeCloseWatcher(watcher) {
-    try { watcher?.close?.(); } catch { /* ignore already-closed watcher */ }
+    try {
+        watcher?.close?.();
+    } catch {
+        /* ignore already-closed watcher */
+    }
 }
 
 function unrefHandle(handle) {
@@ -89,8 +101,10 @@ export function collectWatchedDirsFromGraph(absRoot, graph, outDir = null, maxDi
 export function createWorkspaceWatcher(opts = {}) {
     const watchFn = typeof opts.watchFn === "function" ? opts.watchFn : fsWatch;
     const debounceMs = Number.isFinite(opts.debounceMs) && opts.debounceMs >= 0 ? opts.debounceMs : DEBOUNCE_MS;
-    const maxWatchedDirs = Number.isInteger(opts.maxWatchedDirs) && opts.maxWatchedDirs > 0 ? opts.maxWatchedDirs : MAX_WATCHED_DIRS;
-    const maxWatchedRepos = Number.isInteger(opts.maxWatchedRepos) && opts.maxWatchedRepos > 0 ? opts.maxWatchedRepos : MAX_WATCHED_REPOS;
+    const maxWatchedDirs =
+        Number.isInteger(opts.maxWatchedDirs) && opts.maxWatchedDirs > 0 ? opts.maxWatchedDirs : MAX_WATCHED_DIRS;
+    const maxWatchedRepos =
+        Number.isInteger(opts.maxWatchedRepos) && opts.maxWatchedRepos > 0 ? opts.maxWatchedRepos : MAX_WATCHED_REPOS;
     const onInvalidate = typeof opts.onInvalidate === "function" ? opts.onInvalidate : null;
     const onDebouncedDirty = typeof opts.onDebouncedDirty === "function" ? opts.onDebouncedDirty : null;
 
@@ -123,10 +137,12 @@ export function createWorkspaceWatcher(opts = {}) {
     function scheduleDebouncedDirty(entry) {
         if (closed || !onDebouncedDirty) return;
         if (entry.debounceTimer) clearTimeout(entry.debounceTimer);
-        entry.debounceTimer = unrefHandle(setTimeout(() => {
-            entry.debounceTimer = null;
-            if (!closed) onDebouncedDirty(entry.absRoot);
-        }, debounceMs));
+        entry.debounceTimer = unrefHandle(
+            setTimeout(() => {
+                entry.debounceTimer = null;
+                if (!closed) onDebouncedDirty(entry.absRoot);
+            }, debounceMs),
+        );
     }
 
     function shouldIgnoreSourceEvent(entry, watchedDir, name) {
@@ -150,7 +166,9 @@ export function createWorkspaceWatcher(opts = {}) {
         if (cmpDir.startsWith(entry.gitDirPrefix)) return false;
         const relPosix = toPosixPath(relative(entry.absRoot, absDir));
         if (!relPosix || relPosix === ".." || relPosix.startsWith("../") || relPosix.startsWith("..\\")) return false;
-        return !shouldSkipDir(entry.absRoot, relPosix, entry.includeDirs) && Boolean(tryLstatSync(absDir)?.isDirectory());
+        return (
+            !shouldSkipDir(entry.absRoot, relPosix, entry.includeDirs) && Boolean(tryLstatSync(absDir)?.isDirectory())
+        );
     }
 
     function attachSourceDirWatcher(entry, dir) {
@@ -160,7 +178,9 @@ export function createWorkspaceWatcher(opts = {}) {
             return false;
         }
         try {
-            const watcher = unrefHandle(watchFn(dir, { persistent: false }, (ev, fn) => handleSourceDirEvent(entry, dir, ev, fn)));
+            const watcher = unrefHandle(
+                watchFn(dir, { persistent: false }, (ev, fn) => handleSourceDirEvent(entry, dir, ev, fn)),
+            );
             watcher?.on?.("error", () => degradeToFallback(entry));
             entry.dirWatchers.set(dir, watcher);
             entry.watchedDirsCmp.add(normCmp(dir));
@@ -181,7 +201,11 @@ export function createWorkspaceWatcher(opts = {}) {
                 entry.dynamicDirs.add(dir);
             }
             let children;
-            try { children = readdirSync(dir, { withFileTypes: true }); } catch { continue; }
+            try {
+                children = readdirSync(dir, { withFileTypes: true });
+            } catch {
+                continue;
+            }
             for (const child of children) {
                 if (child.isDirectory()) queue.push(join(dir, child.name));
             }
@@ -228,7 +252,9 @@ export function createWorkspaceWatcher(opts = {}) {
             if (entry.gitWatchedDirs.has(dir)) continue;
             if (!tryStatSync(dir)?.isDirectory()) continue;
             try {
-                const watcher = unrefHandle(watchFn(dir, { persistent: false }, (ev, fn) => handleGitEvent(entry, true, dir, ev, fn)));
+                const watcher = unrefHandle(
+                    watchFn(dir, { persistent: false }, (ev, fn) => handleGitEvent(entry, true, dir, ev, fn)),
+                );
                 watcher?.on?.("error", () => degradeToFallback(entry));
                 entry.gitWatchers.push(watcher);
                 entry.gitWatchedDirs.add(dir);
@@ -237,7 +263,11 @@ export function createWorkspaceWatcher(opts = {}) {
                 return false;
             }
             let children;
-            try { children = readdirSync(dir, { withFileTypes: true }); } catch { continue; }
+            try {
+                children = readdirSync(dir, { withFileTypes: true });
+            } catch {
+                continue;
+            }
             for (const child of children) {
                 if (child.isDirectory()) queue.push(join(dir, child.name));
             }
@@ -272,7 +302,9 @@ export function createWorkspaceWatcher(opts = {}) {
         const gitDir = resolveGitDirPath(entry.absRoot);
         if (!gitDir) return true;
         try {
-            const watcher = unrefHandle(watchFn(gitDir, { persistent: false }, (ev, fn) => handleGitEvent(entry, false, gitDir, ev, fn)));
+            const watcher = unrefHandle(
+                watchFn(gitDir, { persistent: false }, (ev, fn) => handleGitEvent(entry, false, gitDir, ev, fn)),
+            );
             watcher?.on?.("error", () => degradeToFallback(entry));
             entry.gitWatchers.push(watcher);
             entry.gitWatchedDirs.add(gitDir);
@@ -287,13 +319,17 @@ export function createWorkspaceWatcher(opts = {}) {
         const logsDir = join(gitDir, "logs");
         if (tryStatSync(logsDir)?.isDirectory() && entry.gitWatchedDirs.size < MAX_GIT_REF_DIRS) {
             try {
-                const lw = unrefHandle(watchFn(logsDir, { persistent: false }, (ev, fn) => {
-                    if (fn == null || String(fn) === "HEAD") handleGitEvent(entry, true, logsDir, ev, fn);
-                }));
+                const lw = unrefHandle(
+                    watchFn(logsDir, { persistent: false }, (ev, fn) => {
+                        if (fn == null || String(fn) === "HEAD") handleGitEvent(entry, true, logsDir, ev, fn);
+                    }),
+                );
                 lw?.on?.("error", () => degradeToFallback(entry));
                 entry.gitWatchers.push(lw);
                 entry.gitWatchedDirs.add(logsDir);
-            } catch { /* optional logs watcher */ }
+            } catch {
+                /* optional logs watcher */
+            }
         }
         return true;
     }
@@ -350,7 +386,13 @@ export function createWorkspaceWatcher(opts = {}) {
             entry.includeDirs = undefined;
         }
 
-        const desiredDirs = collectWatchedDirsFromGraph(root, graph, outDir || entry.defaultOutDir, maxWatchedDirs, entry.includeDirs);
+        const desiredDirs = collectWatchedDirsFromGraph(
+            root,
+            graph,
+            outDir || entry.defaultOutDir,
+            maxWatchedDirs,
+            entry.includeDirs,
+        );
         for (const dynDir of [...entry.dynamicDirs]) {
             if (isAllowedDynamicSubdir(entry, dynDir)) desiredDirs.add(dynDir);
             else entry.dynamicDirs.delete(dynDir);

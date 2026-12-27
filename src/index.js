@@ -9,9 +9,20 @@ import { resolveSymbol } from "./context/symbol-query.js";
 import { buildGraph } from "./graph/build.js";
 import { checkGraph } from "./graph/check.js";
 import {
-    exploreRepos, federateCheck, federateCheckRepos, federateExplore, federateGrepRepos,
-    federateMap, federateMapRepos, federateRead, federateReadRepos, federateSkeleton, federateSkeletonRepos,
-    forEachScopedRepo, loadWorkspaceGraphs, readWorkspace,
+    exploreRepos,
+    federateCheck,
+    federateCheckRepos,
+    federateExplore,
+    federateGrepRepos,
+    federateMap,
+    federateMapRepos,
+    federateRead,
+    federateReadRepos,
+    federateSkeleton,
+    federateSkeletonRepos,
+    forEachScopedRepo,
+    loadWorkspaceGraphs,
+    readWorkspace,
 } from "./workspace/workspace.js";
 import { readSpans } from "./ask/read-spans.js";
 import { skeleton } from "./ask/skeleton.js";
@@ -29,10 +40,16 @@ const TEST_LINK_CONFIDENCE = { symbol_call: "high", module_import: "medium", ste
 
 function parseCodeWorkspaceFile(wsFilePath) {
     let parsed;
-    try { parsed = parseJsonc(readFileSync(wsFilePath, "utf8")); } catch { return null; }
+    try {
+        parsed = parseJsonc(readFileSync(wsFilePath, "utf8"));
+    } catch {
+        return null;
+    }
     if (!parsed || typeof parsed !== "object" || !Array.isArray(parsed.folders)) return null;
     const baseDir = dirname(wsFilePath);
-    const seenDirs = new Set(), rawEntries = [], baseCounts = new Map();
+    const seenDirs = new Set(),
+        rawEntries = [],
+        baseCounts = new Map();
     for (const folder of parsed.folders) {
         if (typeof folder?.path !== "string" || !folder.path.trim()) continue;
         const absDir = resolve(baseDir, folder.path);
@@ -40,7 +57,10 @@ function parseCodeWorkspaceFile(wsFilePath) {
         const realKey = tryRealpath(absDir);
         if (seenDirs.has(realKey)) continue;
         seenDirs.add(realKey);
-        const base = (typeof folder.name === "string" ? folder.name.trim().replace(/[\\/]+/g, "-") : "") || basename(absDir) || "repo";
+        const base =
+            (typeof folder.name === "string" ? folder.name.trim().replace(/[\\/]+/g, "-") : "") ||
+            basename(absDir) ||
+            "repo";
         baseCounts.set(base, (baseCounts.get(base) ?? 0) + 1);
         rawEntries.push({ dir: absDir, base });
     }
@@ -48,7 +68,8 @@ function parseCodeWorkspaceFile(wsFilePath) {
     return {
         file: wsFilePath,
         repos: rawEntries.map(({ dir, base }) => {
-            const label = (baseCounts.get(base) ?? 0) > 1 && basename(dirname(dir)) ? `${basename(dirname(dir))}/${base}` : base;
+            const label =
+                (baseCounts.get(base) ?? 0) > 1 && basename(dirname(dir)) ? `${basename(dirname(dir))}/${base}` : base;
             const n = (seenLabels.get(label) ?? 0) + 1;
             seenLabels.set(label, n);
             return { label: n > 1 ? `${label}-${n}` : label, dir };
@@ -63,16 +84,30 @@ export function readCodeWorkspace(dirOrFile) {
     if (st.isFile() && abs.toLowerCase().endsWith(".code-workspace")) return parseCodeWorkspaceFile(abs);
     if (!st.isDirectory()) return null;
     let entries;
-    try { entries = readdirSync(abs); } catch (err) { if (err && typeof err === "object" && "code" in err) return null; throw err; }
+    try {
+        entries = readdirSync(abs);
+    } catch (err) {
+        if (err && typeof err === "object" && "code" in err) return null;
+        throw err;
+    }
     const candidates = entries.filter((n) => n.toLowerCase().endsWith(".code-workspace")).sort();
     if (candidates.length === 0) return null;
-    return parseCodeWorkspaceFile(join(abs, candidates.find((c) => c === `${basename(abs)}.code-workspace`) ?? candidates[0]));
+    return parseCodeWorkspaceFile(
+        join(abs, candidates.find((c) => c === `${basename(abs)}.code-workspace`) ?? candidates[0]),
+    );
 }
 
 function callersInGraph(graph, queries, direction, depth, inPrefix, includeTests, repoLabel) {
-    const matches = [], seenIds = new Set();
+    const matches = [],
+        seenIds = new Set();
     const filterOpts = inPrefix ? { in: inPrefix } : {};
-    for (const q of queries) for (const m of resolveSymbol(graph, q, filterOpts)) { if (!seenIds.has(m.id)) { seenIds.add(m.id); matches.push(m); } }
+    for (const q of queries)
+        for (const m of resolveSymbol(graph, q, filterOpts)) {
+            if (!seenIds.has(m.id)) {
+                seenIds.add(m.id);
+                matches.push(m);
+            }
+        }
     if (matches.length === 0) return [];
     const testLinks = includeTests ? linkTestsForGraph(graph) : null;
     const qualify = (p) => (repoLabel && p && !p.startsWith(`${repoLabel}/`) ? `${repoLabel}/${p}` : p);
@@ -81,16 +116,29 @@ function callersInGraph(graph, queries, direction, depth, inPrefix, includeTests
         const entry = {
             ...(repoLabel ? { repo: repoLabel } : {}),
             symbol: repoLabel ? { ...m, path: qualify(m.path) } : m,
-            hits: repoLabel ? rawHits.map((h) => (h.node ? { ...h, node: { ...h.node, path: qualify(h.node.path) } } : h)) : rawHits,
+            hits: repoLabel
+                ? rawHits.map((h) => (h.node ? { ...h, node: { ...h.node, path: qualify(h.node.path) } } : h))
+                : rawHits,
         };
         if (testLinks) {
-            const rawLinks = m.kind === "file" ? testLinks.testsForFile(m.path) : testLinks.testsForSymbol(m.id, m.path, true);
+            const rawLinks =
+                m.kind === "file" ? testLinks.testsForFile(m.path) : testLinks.testsForSymbol(m.id, m.path, true);
             const seen = new Set();
-            const tests = rawLinks.map((t) => { seen.add(t.testFile); return { path: qualify(t.testFile), confidence: TEST_LINK_CONFIDENCE[t.kind] ?? "low", reason: t.kind }; });
+            const tests = rawLinks.map((t) => {
+                seen.add(t.testFile);
+                return { path: qualify(t.testFile), confidence: TEST_LINK_CONFIDENCE[t.kind] ?? "low", reason: t.kind };
+            });
             if (direction === "in") {
                 for (const h of rawHits) {
                     const p = h.node?.path;
-                    if (p && isTestPath(p) && !seen.has(p)) { seen.add(p); tests.push({ path: qualify(p), confidence: h.depth === 1 ? "high" : "medium", reason: h.depth === 1 ? "symbol_call" : "transitive_call" }); }
+                    if (p && isTestPath(p) && !seen.has(p)) {
+                        seen.add(p);
+                        tests.push({
+                            path: qualify(p),
+                            confidence: h.depth === 1 ? "high" : "medium",
+                            reason: h.depth === 1 ? "symbol_call" : "transitive_call",
+                        });
+                    }
                 }
             }
             entry.tests = tests;
@@ -100,7 +148,8 @@ function callersInGraph(graph, queries, direction, depth, inPrefix, includeTests
 }
 
 function requireSingleGraph(dir, cfgContextDir) {
-    const root = resolve(dir), contextDir = contextDirFor(root, cfgContextDir);
+    const root = resolve(dir),
+        contextDir = contextDirFor(root, cfgContextDir);
     const graph = loadGraphCached(contextDir);
     if (!graph) throw new Error(`no graph found at ${contextDir} — run \`plexer build\` first`);
     return { root, contextDir, graph };
@@ -128,17 +177,23 @@ const childCtx = (cfg) => (cfg && isAbsolute(cfg) ? undefined : cfg);
 function loadReposForTarget(target, cfgContextDir, requireBuilt = false) {
     if (target.kind === "workspace") {
         const wg = loadWorkspaceGraphs(target.root, cfgContextDir);
-        if (requireBuilt && wg.loaded.length === 0) throw new Error(`no wiring graph found in workspace ${target.root} — run \`plexer build\` first`);
-        return { loaded: wg.loaded.map(({ child, graph }) => ({ label: child, dir: join(target.root, child), graph })), missing: wg.missing };
+        if (requireBuilt && wg.loaded.length === 0)
+            throw new Error(`no wiring graph found in workspace ${target.root} — run \`plexer build\` first`);
+        return {
+            loaded: wg.loaded.map(({ child, graph }) => ({ label: child, dir: join(target.root, child), graph })),
+            missing: wg.missing,
+        };
     }
     const c = childCtx(cfgContextDir);
-    const loaded = [], missing = [];
+    const loaded = [],
+        missing = [];
     for (const repo of target.repos) {
         const graph = loadGraphCached(contextDirFor(repo.dir, c));
         if (graph) loaded.push({ label: repo.label, dir: repo.dir, graph });
         else missing.push(repo.label);
     }
-    if (requireBuilt && loaded.length === 0) throw new Error(`no wiring graph found for workspace ${target.file} — run \`plexer build\` in its folders`);
+    if (requireBuilt && loaded.length === 0)
+        throw new Error(`no wiring graph found for workspace ${target.file} — run \`plexer build\` in its folders`);
     return { loaded, missing };
 }
 
@@ -146,23 +201,35 @@ function loadReposForTarget(target, cfgContextDir, requireBuilt = false) {
 export class Plexer {
     cfg;
     /** Creates a Plexer facade with optional context directory configuration. */
-    constructor(config = {}) { this.cfg = { contextDir: config.contextDir }; }
+    constructor(config = {}) {
+        this.cfg = { contextDir: config.contextDir };
+    }
     /** Checks graph freshness for a repository or workspace (alias for `checkGraph`). */
-    check(dir, opts = {}) { return this.checkGraph(dir, opts); }
+    check(dir, opts = {}) {
+        return this.checkGraph(dir, opts);
+    }
     /** Checks whether the indexed graph matches files and build configuration on disk. */
     checkGraph(dir, opts = {}) {
         const override = opts.contextDir ?? this.cfg.contextDir;
         const t = resolvePlexerTarget(dir, override);
         if (t.kind === "single") return checkGraph(t.root, { ...opts, contextDir: override });
-        if (t.kind === "workspace") return federateCheck(t.root, override, { ...opts, childCtxDir: childCtx(override) });
+        if (t.kind === "workspace")
+            return federateCheck(t.root, override, { ...opts, childCtxDir: childCtx(override) });
         return federateCheckRepos(t.repos, [], opts, childCtx(override));
     }
     /** Builds or incrementally updates the SQLite code graph for a repository. */
     graph(dir, opts = {}) {
         return buildGraph(dir, {
-            contextDir: opts.contextDir ?? this.cfg.contextDir, extensions: opts.extensions, reuse: opts.reuse, onlyDirs: opts.onlyDirs,
-            cards: opts.cards, graphOnly: opts.graphOnly, exportWiring: opts.exportWiring,
-            includeFixtures: opts.includeFixtures, includeDocs: opts.includeDocs, lockTimeoutMs: opts.lockTimeoutMs,
+            contextDir: opts.contextDir ?? this.cfg.contextDir,
+            extensions: opts.extensions,
+            reuse: opts.reuse,
+            onlyDirs: opts.onlyDirs,
+            cards: opts.cards,
+            graphOnly: opts.graphOnly,
+            exportWiring: opts.exportWiring,
+            includeFixtures: opts.includeFixtures,
+            includeDocs: opts.includeDocs,
+            lockTimeoutMs: opts.lockTimeoutMs,
         });
     }
     /** Answers how something works, how one symbol reaches another, or what a symbol is. */
@@ -171,7 +238,10 @@ export class Plexer {
         const t = resolvePlexerTarget(dir, override);
         if (t.kind === "single") return explore(t.root, query, { ...opts, contextDir: override });
         if (t.kind === "workspace") return federateExplore(t.root, override, query, opts);
-        return exploreRepos(loadReposForTarget(t, override, false).loaded, query, { ...opts, contextDir: childCtx(override) });
+        return exploreRepos(loadReposForTarget(t, override, false).loaded, query, {
+            ...opts,
+            contextDir: childCtx(override),
+        });
     }
     /** Returns indexed symbol outlines for one or more repository files. */
     skeleton(dir, file, opts = {}) {
@@ -195,13 +265,18 @@ export class Plexer {
         return federateReadRepos(loaded, missing, spans, opts, childCtx(override));
     }
     /** Computes git-diff blast radius, impacted symbols, areas, risk score, and what the diff broke. */
-    blast(dir, opts = {}) { return blastRadius(dir, { ...opts, contextDir: opts.contextDir ?? this.cfg.contextDir }); }
+    blast(dir, opts = {}) {
+        return blastRadius(dir, { ...opts, contextDir: opts.contextDir ?? this.cfg.contextDir });
+    }
     /** Searches indexed files with regex or literal patterns grouped by enclosing symbol. */
     grep(dir, pattern, opts = {}) {
         const override = opts.contextDir ?? this.cfg.contextDir;
         const t = resolvePlexerTarget(dir, override);
         const runOne = (p) => {
-            if (t.kind === "single") { const { root, graph } = requireSingleGraph(t.root, override); return grepGraph(graph, root, p, opts); }
+            if (t.kind === "single") {
+                const { root, graph } = requireSingleGraph(t.root, override);
+                return grepGraph(graph, root, p, opts);
+            }
             const { loaded, missing } = loadReposForTarget(t, override, true);
             return federateGrepRepos(loaded, missing, p, opts).result;
         };
@@ -216,10 +291,21 @@ export class Plexer {
         if (queries.length === 0) return [];
         const override = opts.contextDir ?? this.cfg.contextDir;
         const t = resolvePlexerTarget(dir, override);
-        if (t.kind === "single") return callersInGraph(requireSingleGraph(t.root, override).graph, queries, direction, depth, opts.in, opts.includeTests, null);
+        if (t.kind === "single")
+            return callersInGraph(
+                requireSingleGraph(t.root, override).graph,
+                queries,
+                direction,
+                depth,
+                opts.in,
+                opts.includeTests,
+                null,
+            );
         const { loaded, missing } = loadReposForTarget(t, override, true);
         const out = [];
-        forEachScopedRepo(loaded, missing, opts.in, ({ label, graph }, cs) => out.push(...callersInGraph(graph, queries, direction, depth, cs.childIn, opts.includeTests, label)));
+        forEachScopedRepo(loaded, missing, opts.in, ({ label, graph }, cs) =>
+            out.push(...callersInGraph(graph, queries, direction, depth, cs.childIn, opts.includeTests, label)),
+        );
         return out;
     }
     /** Builds a directory-clustered repository map with symbol hubs and optional churn hotspots. */
@@ -228,22 +314,42 @@ export class Plexer {
         const t = resolvePlexerTarget(dir, override);
         if (t.kind === "single") {
             const { root, contextDir, graph } = requireSingleGraph(t.root, override);
-            return buildRepoMap(graph, opts.churn && !opts.gitHistory ? { ...opts, root, gitHistory: analyzeGitHistory(root, contextDir, { since: opts.since }) } : { ...opts, root });
+            return buildRepoMap(
+                graph,
+                opts.churn && !opts.gitHistory
+                    ? { ...opts, root, gitHistory: analyzeGitHistory(root, contextDir, { since: opts.since }) }
+                    : { ...opts, root },
+            );
         }
-        if (t.kind === "workspace") return federateMap(t.root, override, { ...opts, analyzeGitHistory, childCtxDir: childCtx(override) });
+        if (t.kind === "workspace")
+            return federateMap(t.root, override, { ...opts, analyzeGitHistory, childCtxDir: childCtx(override) });
         const { loaded, missing } = loadReposForTarget(t, override, true);
         return federateMapRepos(loaded, missing, { ...opts, analyzeGitHistory }, childCtx(override));
     }
     /** Runs a 5-dimension codebase health scan across a repository or path subset. */
-    health(dir, opts = {}) { return runHealthScan(dir, { ...opts, contextDir: opts.contextDir ?? this.cfg.contextDir }); }
+    health(dir, opts = {}) {
+        return runHealthScan(dir, { ...opts, contextDir: opts.contextDir ?? this.cfg.contextDir });
+    }
     /** Runs a fast diff-scoped health gate against changed files. */
-    healthCheck(dir, opts = {}) { return runHealthCheck(dir, { ...opts, contextDir: opts.contextDir ?? this.cfg.contextDir }); }
+    healthCheck(dir, opts = {}) {
+        return runHealthCheck(dir, { ...opts, contextDir: opts.contextDir ?? this.cfg.contextDir });
+    }
 }
 
 export { buildGraph } from "./graph/build.js";
 export { listSourceFiles } from "./graph/source-files.js";
 export { checkGraph, formatGraphCheckReport } from "./graph/check.js";
-export { readWorkspace, loadWorkspaceGraphs, federateExplore, federateSkeleton, federateGrep, federateCallers, federateRead, federateMap, federateCheck } from "./workspace/workspace.js";
+export {
+    readWorkspace,
+    loadWorkspaceGraphs,
+    federateExplore,
+    federateSkeleton,
+    federateGrep,
+    federateCallers,
+    federateRead,
+    federateMap,
+    federateCheck,
+} from "./workspace/workspace.js";
 export { skeleton, formatSkeleton } from "./ask/skeleton.js";
 export { readSpans, formatReadSpans } from "./ask/read-spans.js";
 export { explore } from "./graph/explore.js";
@@ -259,6 +365,29 @@ export { textReport, markdownReport, mermaidDiagram } from "./blast/render.js";
 export { startVizServer } from "./viz/serve.js";
 export { exportViz } from "./viz/export.js";
 export { startMcpServer } from "./mcp/server.js";
-export { runHealthScan, runHealthCheck, runHealthTree, runHealthFix, runHealthNext, runHealthReview, runHealthTrend } from "./health/index.js";
-export { formatHealthText, formatHealthJson, formatHealthSarif, formatHealthTree, formatHealthFix, formatHealthReview, formatHealthTrend, formatHealthNext } from "./health/format.js";
-export { addGraphLearning, listGraphLearnings, removeGraphLearning, queryMatchingLearnings, formatLearningHints } from "./storage/learnings.js";
+export {
+    runHealthScan,
+    runHealthCheck,
+    runHealthTree,
+    runHealthFix,
+    runHealthNext,
+    runHealthReview,
+    runHealthTrend,
+} from "./health/index.js";
+export {
+    formatHealthText,
+    formatHealthJson,
+    formatHealthSarif,
+    formatHealthTree,
+    formatHealthFix,
+    formatHealthReview,
+    formatHealthTrend,
+    formatHealthNext,
+} from "./health/format.js";
+export {
+    addGraphLearning,
+    listGraphLearnings,
+    removeGraphLearning,
+    queryMatchingLearnings,
+    formatLearningHints,
+} from "./storage/learnings.js";

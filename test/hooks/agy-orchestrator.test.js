@@ -1,11 +1,17 @@
-import '../helpers/surface-helpers.js';
+import "../helpers/surface-helpers.js";
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { buildGraph } from "../../src/index.js";
-import { agySessionPath, detectCompactionReset, emptyAgySession, readAgySession, writeAgySession } from "../../src/hooks/session.js";
+import {
+    agySessionPath,
+    detectCompactionReset,
+    emptyAgySession,
+    readAgySession,
+    writeAgySession,
+} from "../../src/hooks/session.js";
 import { buildPlanExecutionHandoff } from "../../src/hooks/agy/plan-handoff.js";
 import { mergeSpan } from "../../src/util/spans.js";
 import { handleAgyPreInvocation } from "../../src/hooks/engine/agy-prompt.js";
@@ -35,7 +41,8 @@ describe("Antigravity orchestrator support", () => {
                 {
                     step_index: 0,
                     type: "USER_INPUT",
-                    content: "<USER_REQUEST>\nFix billing rate\n</USER_REQUEST>\n<USER_SETTINGS_CHANGE>\nThe user changed setting `Model Selection` from None to Frontier A (XHigh).\n</USER_SETTINGS_CHANGE>",
+                    content:
+                        "<USER_REQUEST>\nFix billing rate\n</USER_REQUEST>\n<USER_SETTINGS_CHANGE>\nThe user changed setting `Model Selection` from None to Frontier A (XHigh).\n</USER_SETTINGS_CHANGE>",
                 },
                 {
                     step_index: 1,
@@ -80,7 +87,8 @@ describe("Antigravity orchestrator support", () => {
                 `${JSON.stringify({
                     step_index: 0,
                     type: "USER_INPUT",
-                    content: "<USER_REQUEST>\nHello\n</USER_REQUEST>\n<USER_SETTINGS_CHANGE>\nThe user changed setting `Model Selection` from Orchestrator (Frontier A) to Frontier B (Medium).\n</USER_SETTINGS_CHANGE>",
+                    content:
+                        "<USER_REQUEST>\nHello\n</USER_REQUEST>\n<USER_SETTINGS_CHANGE>\nThe user changed setting `Model Selection` from Orchestrator (Frontier A) to Frontier B (Medium).\n</USER_SETTINGS_CHANGE>",
                 })}\n`,
                 "utf8",
             );
@@ -111,7 +119,9 @@ describe("Antigravity orchestrator support", () => {
         try {
             const targetFile = join(repo, "src", "calc.js");
             const helperFile = join(repo, "src", "helper.js");
-            const mediumLines = Array.from({ length: 42 }, (_, i) => `export const line_${i + 1} = ${i + 1};`).join("\n");
+            const mediumLines = Array.from({ length: 42 }, (_, i) => `export const line_${i + 1} = ${i + 1};`).join(
+                "\n",
+            );
             writeFileSync(
                 targetFile,
                 `export function computeTaxRate(amount) {\n    return amount * 0.08;\n}\n${mediumLines}\n`,
@@ -255,7 +265,12 @@ describe("Antigravity orchestrator support", () => {
             assert.equal(readAgySession(editSid).orchestratorPhase, "plan");
             const returnPlanMsg = extractSysMsg(
                 await handleAgyPreInvocation(
-                    { conversationId: editSid, workspacePaths: [repo], initialNumSteps: 13, modelName: "frontier-a-xhigh" },
+                    {
+                        conversationId: editSid,
+                        workspacePaths: [repo],
+                        initialNumSteps: 13,
+                        modelName: "frontier-a-xhigh",
+                    },
                     { captureStdout: true },
                 ),
             );
@@ -302,7 +317,6 @@ describe("Antigravity orchestrator support", () => {
             assert.equal((dedupHandoff.text.match(/computeTaxRate \(src\/calc\.js:/g) || []).length, 1);
             assert.match(dedupHandoff.text, /• computeTaxRate|computeTaxRate \(/);
             assert.doesNotMatch(dedupHandoff.text, /• (?:applyDiscount|formatBill)\b/);
-
         } finally {
             for (const sid of [qaSid, editSid, mixedSid]) rmSync(agySessionPath(sid), { force: true });
             rmSync(repo, { recursive: true, force: true });
@@ -316,7 +330,12 @@ describe("Antigravity orchestrator support", () => {
             writeFileSync(join(repo, "README.md"), "# Repo\nFix typo comit -> commit\n");
             await buildGraph(repo, { force: true });
             const plan = "# Plan\n- Update `README.md` to fix typo `comit` -> `commit`.\n";
-            const handoff = buildPlanExecutionHandoff([repo], plan, { seenSpans: {} }, { includeExecuteDirective: true, modelName: "frontier-b-high" });
+            const handoff = buildPlanExecutionHandoff(
+                [repo],
+                plan,
+                { seenSpans: {} },
+                { includeExecuteDirective: true, modelName: "frontier-b-high" },
+            );
             assert.equal(handoff, null);
         } finally {
             rmSync(repo, { recursive: true, force: true });
@@ -373,7 +392,8 @@ describe("Antigravity orchestrator support", () => {
                 `${JSON.stringify({
                     step_index: 2,
                     type: "USER_INPUT",
-                    content: "<USER_REQUEST>\nSwitch planner\n</USER_REQUEST>\n<USER_SETTINGS_CHANGE>\nThe user changed setting `Model Selection` from Frontier A (XHigh) to Frontier D (High).\n</USER_SETTINGS_CHANGE>",
+                    content:
+                        "<USER_REQUEST>\nSwitch planner\n</USER_REQUEST>\n<USER_SETTINGS_CHANGE>\nThe user changed setting `Model Selection` from Frontier A (XHigh) to Frontier D (High).\n</USER_SETTINGS_CHANGE>",
                 })}\n`,
                 "utf8",
             );
@@ -561,7 +581,10 @@ describe("Antigravity orchestrator support", () => {
             assert.ok(compactHandoff?.text);
             assert.ok(Buffer.byteLength(compactHandoff.text, "utf8") <= 1600);
 
-            writeFileSync(join(repo, "src", "noise.py"), "class Widget:\n    def __init__(self):\n        pass\ndef edit_file():\n    return 1\n");
+            writeFileSync(
+                join(repo, "src", "noise.py"),
+                "class Widget:\n    def __init__(self):\n        pass\ndef edit_file():\n    return 1\n",
+            );
             await buildGraph(repo, { force: true });
             const stopSymHandoff = buildPlanExecutionHandoff(
                 [repo],
@@ -569,7 +592,11 @@ describe("Antigravity orchestrator support", () => {
                 emptyAgySession(),
                 { budgetTier: "default", includeExecuteDirective: true },
             );
-            assert.doesNotMatch(String(stopSymHandoff?.text || ""), /src\/noise\.py/, "stop/tool/dunder symbols must not pull unrelated files");
+            assert.doesNotMatch(
+                String(stopSymHandoff?.text || ""),
+                /src\/noise\.py/,
+                "stop/tool/dunder symbols must not pull unrelated files",
+            );
 
             const partialSeenState = emptyAgySession();
             mergeSpan(partialSeenState.seenSpans, "src/a.js", 1, 3);
@@ -580,7 +607,11 @@ describe("Antigravity orchestrator support", () => {
                 { budgetTier: "default", includeExecuteDirective: true },
             );
             assert.ok(noSkeletonHandoff?.text);
-            assert.doesNotMatch(noSkeletonHandoff.text, /val_1|unseen callers|unseen tests/, "partially-seen target file must skip skeleton/caller noise and emit 1-line directive");
+            assert.doesNotMatch(
+                noSkeletonHandoff.text,
+                /val_1|unseen callers|unseen tests/,
+                "partially-seen target file must skip skeleton/caller noise and emit 1-line directive",
+            );
 
             // 4. Post-compaction working-set anchor preserves prior active files into next prompt <= 1800B and clears once consumed
             const cmpSid = `orch-cmp-${process.pid}-${Date.now()}`;

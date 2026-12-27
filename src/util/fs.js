@@ -1,4 +1,25 @@
-import { closeSync, constants as fsConstants, copyFileSync, existsSync, fchmodSync, fsyncSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readlinkSync, readSync, realpathSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync, writeSync } from "node:fs";
+import {
+    closeSync,
+    constants as fsConstants,
+    copyFileSync,
+    existsSync,
+    fchmodSync,
+    fsyncSync,
+    lstatSync,
+    mkdirSync,
+    openSync,
+    readdirSync,
+    readFileSync,
+    readlinkSync,
+    readSync,
+    realpathSync,
+    renameSync,
+    rmSync,
+    statSync,
+    unlinkSync,
+    writeFileSync,
+    writeSync,
+} from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { languageLabelOf } from "./languages.js";
 import { git } from "./git.js";
@@ -7,7 +28,11 @@ import { SENSITIVE_DIR_SEGMENTS, isLexicallyWithin, isSensitivePath, matchGlob, 
 const isFsErr = (err) => Boolean(err && typeof err === "object" && "code" in err);
 
 function safeRealpathSync(p) {
-    try { return realpathSync(p); } catch { return null; }
+    try {
+        return realpathSync(p);
+    } catch {
+        return null;
+    }
 }
 
 function safeReadDanglingLink(cur) {
@@ -30,7 +55,10 @@ function resolveRealpathWithMissingTail(p, depth = 0) {
         const linkTarget = safeReadDanglingLink(cur);
         if (linkTarget !== null) {
             const resolvedLink = resolve(dirname(cur), linkTarget);
-            return resolveRealpathWithMissingTail(tail.length > 0 ? join(resolvedLink, ...tail.reverse()) : resolvedLink, depth + 1);
+            return resolveRealpathWithMissingTail(
+                tail.length > 0 ? join(resolvedLink, ...tail.reverse()) : resolvedLink,
+                depth + 1,
+            );
         }
         const parent = dirname(cur);
         if (parent === cur) return abs;
@@ -45,7 +73,8 @@ export const tryRealpath = (p) => (p && typeof p === "string" ? resolveRealpathW
 
 export function isWithinRoot(candidatePath, allowedRoot, opts = {}) {
     if (!candidatePath || !allowedRoot) return false;
-    const base = tryRealpath(allowedRoot), target = tryRealpath(candidatePath);
+    const base = tryRealpath(allowedRoot),
+        target = tryRealpath(candidatePath);
     return Boolean(base && target && isLexicallyWithin(base, target, opts));
 }
 
@@ -55,29 +84,60 @@ export const FILE_NODE_KINDS = new Set(["file", ...NON_CODE_FILE_NODE_KINDS]);
 export const isFileLikeNode = (node) => Boolean(node && (FILE_NODE_KINDS.has(node.kind) || node.artifact === true));
 
 export function tryFsCall(fallback, fn) {
-    try { return fn(); } catch (err) { if (isFsErr(err)) return fallback; throw err; }
+    try {
+        return fn();
+    } catch (err) {
+        if (isFsErr(err)) return fallback;
+        throw err;
+    }
 }
 
-export const tryCloseSync = (fd) => (typeof fd === "number" && fd >= 0 ? tryFsCall(false, () => { closeSync(fd); return true; }) : false);
-export const tryUnlinkSync = (p) => (p && typeof p === "string" ? tryFsCall(false, () => { unlinkSync(p); return true; }) : false);
-export const tryRmSync = (p, opts = { force: true }) => (p && typeof p === "string" ? tryFsCall(false, () => { rmSync(p, opts); return true; }) : false);
+export const tryCloseSync = (fd) =>
+    typeof fd === "number" && fd >= 0
+        ? tryFsCall(false, () => {
+              closeSync(fd);
+              return true;
+          })
+        : false;
+export const tryUnlinkSync = (p) =>
+    p && typeof p === "string"
+        ? tryFsCall(false, () => {
+              unlinkSync(p);
+              return true;
+          })
+        : false;
+export const tryRmSync = (p, opts = { force: true }) =>
+    p && typeof p === "string"
+        ? tryFsCall(false, () => {
+              rmSync(p, opts);
+              return true;
+          })
+        : false;
 export const tryStatSync = (p) => (p && typeof p === "string" ? tryFsCall(null, () => statSync(p)) : null);
 export function statOf(p) {
     const s = tryStatSync(p);
     return s ? { dev: s.dev, ino: s.ino, mtimeMs: s.mtimeMs, size: s.size } : null;
 }
 export const tryLstatSync = (p) => (p && typeof p === "string" ? tryFsCall(null, () => lstatSync(p)) : null);
-export const tryReadFileSync = (p, enc = "utf8") => (p && typeof p === "string" ? tryFsCall(null, () => readFileSync(p, enc)) : null);
+export const tryReadFileSync = (p, enc = "utf8") =>
+    p && typeof p === "string" ? tryFsCall(null, () => readFileSync(p, enc)) : null;
 
 export function copyFileReflinkSafe(src, dest) {
-    try { copyFileSync(src, dest, fsConstants.COPYFILE_FICLONE); }
-    catch { copyFileSync(src, dest); }
+    try {
+        copyFileSync(src, dest, fsConstants.COPYFILE_FICLONE);
+    } catch {
+        copyFileSync(src, dest);
+    }
 }
 
 let atomicWriteSeq = 0;
 
 export function writeAllSync(fd, data) {
-    const buf = Buffer.isBuffer(data) ? data : (data instanceof Uint8Array ? Buffer.from(data.buffer, data.byteOffset, data.byteLength) : Buffer.from(String(data), "utf8"));
+    const buf = Buffer.isBuffer(data)
+        ? data
+        : data instanceof Uint8Array
+          ? Buffer.from(data.buffer, data.byteOffset, data.byteLength)
+          : Buffer.from(String(data), "utf8");
     let off = 0;
     while (off < buf.length) {
         const n = writeSync(fd, buf, off, buf.length - off);
@@ -87,12 +147,13 @@ export function writeAllSync(fd, data) {
 }
 
 export function writeFileAtomic(absPath, content, opts = {}) {
-    const existingMode = opts?.mode !== undefined
-        ? opts.mode
-        : (() => {
-            const st = tryLstatSync(absPath);
-            return st?.isFile() ? (st.mode & 0o777) : undefined;
-        })();
+    const existingMode =
+        opts?.mode !== undefined
+            ? opts.mode
+            : (() => {
+                  const st = tryLstatSync(absPath);
+                  return st?.isFile() ? st.mode & 0o777 : undefined;
+              })();
     const openFlags = fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_EXCL | (fsConstants.O_NOFOLLOW ?? 0);
     const tmp = `${absPath}.plexer-tmp-${process.pid}-${Date.now()}-${++atomicWriteSeq}`;
     let fd = null;
@@ -100,7 +161,11 @@ export function writeFileAtomic(absPath, content, opts = {}) {
         fd = openSync(tmp, openFlags, existingMode ?? 0o666);
         writeAllSync(fd, content);
         if (existingMode !== undefined && process.platform !== "win32") {
-            try { fchmodSync(fd, existingMode); } catch { /* ignore on fs without chmod */ }
+            try {
+                fchmodSync(fd, existingMode);
+            } catch {
+                /* ignore on fs without chmod */
+            }
         }
         fsyncSync(fd);
         closeSync(fd);
@@ -115,39 +180,102 @@ export function writeFileAtomic(absPath, content, opts = {}) {
 
 export const VCS_DIRS = new Set([".git", ".hg", ".svn"]);
 export const SKIP_DIRS = new Set([
-    ...VCS_DIRS, ...SENSITIVE_DIR_SEGMENTS, "node_modules", "dist", "build", "_build", "out", "target", "vendor", "coverage",
-    "__pycache__", "venv", ".venv", ".tox", ".pytest_cache", ".mypy_cache", ".ruff_cache",
-    ".next", ".nuxt", ".svelte-kit", ".astro", ".cache", ".parcel-cache", ".turbo", ".gradle",
-    ".terraform", ".dart_tool", ".zig-cache", "zig-out", ".stack-work", ".cabal-newstyle", ".graph", ".plexer",
+    ...VCS_DIRS,
+    ...SENSITIVE_DIR_SEGMENTS,
+    "node_modules",
+    "dist",
+    "build",
+    "_build",
+    "out",
+    "target",
+    "vendor",
+    "coverage",
+    "__pycache__",
+    "venv",
+    ".venv",
+    ".tox",
+    ".pytest_cache",
+    ".mypy_cache",
+    ".ruff_cache",
+    ".next",
+    ".nuxt",
+    ".svelte-kit",
+    ".astro",
+    ".cache",
+    ".parcel-cache",
+    ".turbo",
+    ".gradle",
+    ".terraform",
+    ".dart_tool",
+    ".zig-cache",
+    "zig-out",
+    ".stack-work",
+    ".cabal-newstyle",
+    ".graph",
+    ".plexer",
 ]);
 /** Tools write their output into these folders beside the manifest of a project. Elsewhere they are often packages, such as `go/build`. */
 const OUTPUT_DIRS = new Set(["build", "out", "target", "coverage"]);
-const MANIFESTS_WITH_OUTPUT = ["package.json", "Cargo.toml", "pom.xml", "build.gradle", "build.gradle.kts", "setup.py", "pyproject.toml", "pubspec.yaml", "foundry.toml"];
+const MANIFESTS_WITH_OUTPUT = [
+    "package.json",
+    "Cargo.toml",
+    "pom.xml",
+    "build.gradle",
+    "build.gradle.kts",
+    "setup.py",
+    "pyproject.toml",
+    "pubspec.yaml",
+    "foundry.toml",
+];
 const MAX_FILE_BYTES = 1_000_000;
 /** Source code can be larger. Each megabyte takes about a second. */
 const MAX_SOURCE_BYTES = 5_000_000;
 /** Marks at the start of a file that a program wrote, such as a table or a bundle. */
-const GENERATED = /@generated\b|\bauto(?:matically)?[- ]generated\b|\bgenerated by\b|\bdo not edit\b/i, LONG_LINE = /^.{2000}/m;
+const GENERATED = /@generated\b|\bauto(?:matically)?[- ]generated\b|\bgenerated by\b|\bdo not edit\b/i,
+    LONG_LINE = /^.{2000}/m;
 
 const OS_JUNK_FILES = new Set([".DS_Store", "Thumbs.db"]);
 const MINIFIED_BUNDLE_RE = /\.(?:min|bundle)\.(?:js|mjs|cjs|css)$/i;
 const CI_CONFIG_ROOTS = new Set([".github", ".gitlab", ".circleci", ".buildkite"]);
-const CI_SKIP_DIRS = new Set([...VCS_DIRS, ...SENSITIVE_DIR_SEGMENTS, "node_modules", "__pycache__", "venv", ".venv", ".tox", ".pytest_cache", ".mypy_cache", ".ruff_cache", ".cache", ".parcel-cache", ".turbo", ".graph", ".plexer"]);
+const CI_SKIP_DIRS = new Set([
+    ...VCS_DIRS,
+    ...SENSITIVE_DIR_SEGMENTS,
+    "node_modules",
+    "__pycache__",
+    "venv",
+    ".venv",
+    ".tox",
+    ".pytest_cache",
+    ".mypy_cache",
+    ".ruff_cache",
+    ".cache",
+    ".parcel-cache",
+    ".turbo",
+    ".graph",
+    ".plexer",
+]);
 
 export const isMinifiedBundle = (p) => typeof p === "string" && MINIFIED_BUNDLE_RE.test(p);
 
 const isPlexerInternalPath = (rel) =>
-    rel === "plexer/.graph" || rel.startsWith("plexer/.graph/") || rel === "plexer/.cache" || rel.startsWith("plexer/.cache/")
-    || rel.includes("/plexer/.graph/") || rel.includes("/plexer/.cache/");
+    rel === "plexer/.graph" ||
+    rel.startsWith("plexer/.graph/") ||
+    rel === "plexer/.cache" ||
+    rel.startsWith("plexer/.cache/") ||
+    rel.includes("/plexer/.graph/") ||
+    rel.includes("/plexer/.cache/");
 
 function compileGitignoreText(raw) {
     const rules = [];
     for (const rawLine of raw.split(/\r?\n/)) {
         const line = rawLine.replace(/(?<!\\)[ \t]+$/, "");
         if (!line || line.startsWith("#")) continue;
-        let body = line, negated = false;
-        if (body.startsWith("!")) { negated = true; body = body.slice(1); }
-        else if (body.startsWith("\\#") || body.startsWith("\\!")) body = body.slice(1);
+        let body = line,
+            negated = false;
+        if (body.startsWith("!")) {
+            negated = true;
+            body = body.slice(1);
+        } else if (body.startsWith("\\#") || body.startsWith("\\!")) body = body.slice(1);
         else if (body.startsWith("\\ ")) body = body.slice(1);
         if (!body) continue;
         const dirOnly = body.endsWith("/");
@@ -188,7 +316,10 @@ export function createGitignoreMatcher(absRoot, exclude = "") {
         const baseName = parts[parts.length - 1];
         let ignored = false;
         const rootRules = loadDirRules("");
-        if (rootRules.length > 0) { const m = applyGitignoreRulesToRel(clean, baseName, isDir, rootRules); if (m !== null) ignored = m; }
+        if (rootRules.length > 0) {
+            const m = applyGitignoreRulesToRel(clean, baseName, isDir, rootRules);
+            if (m !== null) ignored = m;
+        }
         let scope = "";
         for (let i = 0; i < parts.length - 1; i++) {
             scope = scope ? `${scope}/${parts[i]}` : parts[i];
@@ -223,10 +354,21 @@ export function normalizeWalkIncludes(includes, extraExactFiles = null) {
     const add = (raw, isExact = false) => {
         if (typeof raw !== "string") return;
         const norm = toPosixPath(raw).trim().replace(/^\.\//, "").replace(/\/+$/, "");
-        if (!norm || norm === "." || norm === ".." || norm.startsWith("../") || norm.startsWith("..\\") || isAbsolute(norm)) return;
+        if (
+            !norm ||
+            norm === "." ||
+            norm === ".." ||
+            norm.startsWith("../") ||
+            norm.startsWith("..\\") ||
+            isAbsolute(norm)
+        )
+            return;
         if (isExact) exactFiles.add(norm);
         else if (norm.includes("/")) pathPrefixes.add(norm);
-        else { bareNames.add(norm); return; }
+        else {
+            bareNames.add(norm);
+            return;
+        }
         const parts = norm.split("/").filter(Boolean);
         for (let i = 1; i < parts.length; i++) ancestorDirs.add(parts.slice(0, i).join("/"));
     };
@@ -239,7 +381,13 @@ export function normalizeWalkIncludes(includes, extraExactFiles = null) {
         }
     }
     for (const f of extraExactFiles ?? []) add(f, true);
-    return { _normalized: true, bareNames, pathPrefixes: [...pathPrefixes].sort((a, b) => b.length - a.length || a.localeCompare(b)), exactFiles, ancestorDirs };
+    return {
+        _normalized: true,
+        bareNames,
+        pathPrefixes: [...pathPrefixes].sort((a, b) => b.length - a.length || a.localeCompare(b)),
+        exactFiles,
+        ancestorDirs,
+    };
 }
 
 function findMatchingIncludePrefix(rel, norm) {
@@ -250,12 +398,17 @@ function findMatchingIncludePrefix(rel, norm) {
 /** Whether a folder such as `build` is one of the source code. The root of a repository counts as a project. */
 const isPackage = (root, rel) => {
     const at = rel.lastIndexOf("/");
-    return OUTPUT_DIRS.has(rel.slice(at + 1)) && at > 0 && !MANIFESTS_WITH_OUTPUT.some((name) => existsSync(join(root, rel.slice(0, at), name)));
+    return (
+        OUTPUT_DIRS.has(rel.slice(at + 1)) &&
+        at > 0 &&
+        !MANIFESTS_WITH_OUTPUT.some((name) => existsSync(join(root, rel.slice(0, at), name)))
+    );
 };
 
 /** `rel` is the path of the folder in `root`. */
 function shouldSkipDirSegment(rel, bareNames, root) {
-    const name = rel.slice(rel.lastIndexOf("/") + 1), [top] = rel.split("/", 1);
+    const name = rel.slice(rel.lastIndexOf("/") + 1),
+        [top] = rel.split("/", 1);
     if (VCS_DIRS.has(name) || SENSITIVE_DIR_SEGMENTS.has(String(name).toLowerCase())) return true;
     if (bareNames?.has(name)) return false;
     if (CI_CONFIG_ROOTS.has(top)) return CI_SKIP_DIRS.has(name);
@@ -264,7 +417,7 @@ function shouldSkipDirSegment(rel, bareNames, root) {
 
 /** Whether one of the folders of a path is skipped, starting after its first `known` characters. */
 function crossesSkippedDir(root, rel, known, norm, isDir) {
-    for (let end = known; end < rel.length;) {
+    for (let end = known; end < rel.length; ) {
         const next = rel.indexOf("/", end + 1);
         if (next < 0 && !isDir) return false;
         end = next < 0 ? rel.length : next;
@@ -275,8 +428,15 @@ function crossesSkippedDir(root, rel, known, norm, isDir) {
 
 export function dirVisitMode(root, relDirPosix, dirName, includes, parentMode = "include") {
     const norm = normalizeWalkIncludes(includes);
-    const cleanRel = toPosixPath(relDirPosix || "").replace(/^\.\//, "").replace(/\/+$/, "");
-    if (VCS_DIRS.has(dirName) || SENSITIVE_DIR_SEGMENTS.has(String(dirName).toLowerCase()) || (cleanRel && isPlexerInternalPath(cleanRel))) return "skip";
+    const cleanRel = toPosixPath(relDirPosix || "")
+        .replace(/^\.\//, "")
+        .replace(/\/+$/, "");
+    if (
+        VCS_DIRS.has(dirName) ||
+        SENSITIVE_DIR_SEGMENTS.has(String(dirName).toLowerCase()) ||
+        (cleanRel && isPlexerInternalPath(cleanRel))
+    )
+        return "skip";
     const matched = cleanRel ? findMatchingIncludePrefix(cleanRel, norm) : null;
     if (matched) return crossesSkippedDir(root, cleanRel, matched.length, norm, true) ? "skip" : "include";
     if (cleanRel && norm.ancestorDirs.has(cleanRel)) return "traverse";
@@ -285,14 +445,17 @@ export function dirVisitMode(root, relDirPosix, dirName, includes, parentMode = 
 }
 
 /** Whether the folder at the path `rel` of a repository is skipped, or one that it is in. */
-export const shouldSkipDir = (root, rel, includes) => crossesSkippedDir(root, rel, 0, normalizeWalkIncludes(includes), true);
+export const shouldSkipDir = (root, rel, includes) =>
+    crossesSkippedDir(root, rel, 0, normalizeWalkIncludes(includes), true);
 
 function canonicalWalkRoot(dir) {
     const abs = resolve(dir);
     const st = tryLstatSync(abs);
     if (!st?.isSymbolicLink()) return abs;
     let real;
-    try { real = realpathSync(abs); } catch (err) {
+    try {
+        real = realpathSync(abs);
+    } catch (err) {
         throw new Error(`${err?.code === "ELOOP" ? "symbolic link loop" : "broken symbolic link"}: ${abs}`);
     }
     const realSt = tryStatSync(real);
@@ -313,17 +476,24 @@ function clearCachedStatsForRoot(root) {
 }
 export function takeCachedStat(abs) {
     const s = recentStatCache.get(abs);
-    if (s) { recentStatCache.delete(abs); return s; }
+    if (s) {
+        recentStatCache.delete(abs);
+        return s;
+    }
     return null;
 }
 
 function isGenerated(abs) {
     let fd = null;
     try {
-        const buffer = Buffer.alloc(65_536), head = buffer.toString("utf8", 0, readSync(fd = openSync(abs, "r"), buffer));
+        const buffer = Buffer.alloc(65_536),
+            head = buffer.toString("utf8", 0, readSync((fd = openSync(abs, "r")), buffer));
         return GENERATED.test(head.slice(0, 1000)) || LONG_LINE.test(head);
-    } catch { return false; }
-    finally { if (fd !== null) closeSync(fd); }
+    } catch {
+        return false;
+    } finally {
+        if (fd !== null) closeSync(fd);
+    }
 }
 
 /** Whether a file is not too large to index. The list `leftOut` gets the path and a message for source code that is. */
@@ -332,7 +502,11 @@ export function isIndexableFile(abs, leftOut) {
     if (!stat?.isFile()) return false;
     const { size, mtimeMs } = stat;
     if (size > MAX_FILE_BYTES && (size > MAX_SOURCE_BYTES || !languageLabelOf(abs) || isGenerated(abs))) {
-        if (languageLabelOf(abs)) leftOut?.push([abs, `not indexed, too large (${(size / 1e6).toFixed(1)} MB; at most 5 MB, or 1 MB of generated code)`]);
+        if (languageLabelOf(abs))
+            leftOut?.push([
+                abs,
+                `not indexed, too large (${(size / 1e6).toFixed(1)} MB; at most 5 MB, or 1 MB of generated code)`,
+            ]);
         return false;
     }
     putCachedStat(abs, { size, mtimeMs });
@@ -346,7 +520,11 @@ function skippedPath(root, path, includes, isDir = false) {
     const norm = normalizeWalkIncludes(includes);
     const dirSegs = posix.split("/").filter(Boolean);
     const lastSeg = isDir ? "" : dirSegs.pop() || "";
-    if ((!isDir && (isSensitivePath(posix) || OS_JUNK_FILES.has(lastSeg))) || dirSegs.some((s) => VCS_DIRS.has(s) || SENSITIVE_DIR_SEGMENTS.has(s.toLowerCase()))) return true;
+    if (
+        (!isDir && (isSensitivePath(posix) || OS_JUNK_FILES.has(lastSeg))) ||
+        dirSegs.some((s) => VCS_DIRS.has(s) || SENSITIVE_DIR_SEGMENTS.has(s.toLowerCase()))
+    )
+        return true;
     if (!isDir && norm.exactFiles.has(posix)) return false;
     const matched = findMatchingIncludePrefix(posix, norm);
     if (matched) return crossesSkippedDir(root, posix, matched.length, norm, isDir);
@@ -373,14 +551,26 @@ function gitVisibleFiles(dir, includes, opts = {}, traversal) {
     if (state.activeRoots.has(rootKey)) return [];
     state.activeRoots.add(rootKey);
     const stdout = git(root, ["ls-files", "-t", "--stage", "--cached", "--others", "--exclude-standard", "-z", "--"]);
-    if (stdout === null) { state.activeRoots.delete(rootKey); return null; }
+    if (stdout === null) {
+        state.activeRoots.delete(rootKey);
+        return null;
+    }
     const entries = new Map();
     for (const rec of stdout.split("\0")) {
         if (rec.length < 2 || rec[1] !== " ") continue;
         const body = rec.slice(2);
-        let rel, gitlink = false, nested = false;
-        if (rec[0] === "?") { nested = body.endsWith("/"); rel = nested ? body.slice(0, -1) : body; }
-        else { const tab = body.indexOf("\t"); if (tab === -1) continue; gitlink = body.startsWith("160000 "); rel = body.slice(tab + 1); }
+        let rel,
+            gitlink = false,
+            nested = false;
+        if (rec[0] === "?") {
+            nested = body.endsWith("/");
+            rel = nested ? body.slice(0, -1) : body;
+        } else {
+            const tab = body.indexOf("\t");
+            if (tab === -1) continue;
+            gitlink = body.startsWith("160000 ");
+            rel = body.slice(tab + 1);
+        }
         if (!rel) continue;
         const prior = entries.get(rel);
         entries.set(rel, { gitlink: gitlink || prior?.gitlink === true, nested: nested || prior?.nested === true });
@@ -392,7 +582,9 @@ function gitVisibleFiles(dir, includes, opts = {}, traversal) {
         if (skippedPath(state.topRoot, relFromTop, norm, Boolean(ent.gitlink || ent.nested))) continue;
         if ((ent.gitlink && opts.followSubmodules === true) || (ent.nested && opts.followNestedRepos === true)) {
             if (!existsSync(join(abs, ".git"))) continue;
-            const child = gitVisibleFiles(abs, norm, opts, state) ?? walkFilesystem(abs, norm, state.topRoot, toPosixPath(relFromTop), "include", null, opts);
+            const child =
+                gitVisibleFiles(abs, norm, opts, state) ??
+                walkFilesystem(abs, norm, state.topRoot, toPosixPath(relFromTop), "include", null, opts);
             for (const f of child) out.add(f);
         } else if (isIndexableFile(abs, opts.leftOut)) out.add(abs);
     }
@@ -400,11 +592,23 @@ function gitVisibleFiles(dir, includes, opts = {}, traversal) {
     return [...out].sort();
 }
 
-function walkFilesystem(dir, includes, rootDir = dir, relDir = "", parentMode = "include", gitignore = null, opts = {}) {
+function walkFilesystem(
+    dir,
+    includes,
+    rootDir = dir,
+    relDir = "",
+    parentMode = "include",
+    gitignore = null,
+    opts = {},
+) {
     const norm = normalizeWalkIncludes(includes);
     const matcher = gitignore ?? createGitignoreMatcher(rootDir);
     let entries;
-    try { entries = readdirSync(dir, { withFileTypes: true }); } catch { return []; }
+    try {
+        entries = readdirSync(dir, { withFileTypes: true });
+    } catch {
+        return [];
+    }
     const out = [];
     for (const ent of entries) {
         const full = join(dir, ent.name);
@@ -412,11 +616,20 @@ function walkFilesystem(dir, includes, rootDir = dir, relDir = "", parentMode = 
         if (ent.isDirectory()) {
             const mode = dirVisitMode(rootDir, childRel, ent.name, norm, parentMode);
             if (mode === "skip") continue;
-            const exp = mode === "traverse" || norm.bareNames.has(ent.name) || Boolean(findMatchingIncludePrefix(childRel, norm));
+            const exp =
+                mode === "traverse" ||
+                norm.bareNames.has(ent.name) ||
+                Boolean(findMatchingIncludePrefix(childRel, norm));
             if (!exp && matcher.isIgnored(childRel, true)) continue;
             if ((opts.followSubmodules || opts.followNestedRepos) && existsSync(join(full, ".git"))) {
-                const child = gitVisibleFiles(full, norm, opts, { topRoot: rootDir, activeRoots: new Set([process.platform === "win32" ? rootDir.toLowerCase() : rootDir]) });
-                if (child) { out.push(...child); continue; }
+                const child = gitVisibleFiles(full, norm, opts, {
+                    topRoot: rootDir,
+                    activeRoots: new Set([process.platform === "win32" ? rootDir.toLowerCase() : rootDir]),
+                });
+                if (child) {
+                    out.push(...child);
+                    continue;
+                }
             }
             out.push(...walkFilesystem(full, norm, rootDir, childRel, mode, matcher, opts));
         } else if (ent.isFile()) {
@@ -435,7 +648,8 @@ export function walkDir(dir, includes, opts = {}) {
     const root = canonicalWalkRoot(requested);
     clearCachedStatsForRoot(requested);
     if (root !== requested) clearCachedStatsForRoot(root);
-    const files = gitVisibleFiles(root, includes, opts) ?? walkFilesystem(root, includes, root, "", "include", null, opts);
+    const files =
+        gitVisibleFiles(root, includes, opts) ?? walkFilesystem(root, includes, root, "", "include", null, opts);
     if (requested === root) return files;
     const out = [];
     for (const abs of files) {
@@ -443,18 +657,29 @@ export function walkDir(dir, includes, opts = {}) {
         if (!rel || rel === ".." || rel.startsWith(`..${sep}`) || isAbsolute(rel)) continue;
         const mapped = join(requested, rel);
         const st = recentStatCache.get(abs);
-        if (st) { recentStatCache.delete(abs); putCachedStat(mapped, st); }
+        if (st) {
+            recentStatCache.delete(abs);
+            putCachedStat(mapped, st);
+        }
         out.push(mapped);
     }
     return out;
 }
 
 const graphCacheClearers = new Set();
-export const registerGraphCacheClearer = (fn) => { if (typeof fn === "function") graphCacheClearers.add(fn); };
-export const runGraphCacheClearers = (outDir, opts) => { for (const clear of graphCacheClearers) clear(outDir, opts); };
+export const registerGraphCacheClearer = (fn) => {
+    if (typeof fn === "function") graphCacheClearers.add(fn);
+};
+export const runGraphCacheClearers = (outDir, opts) => {
+    for (const clear of graphCacheClearers) clear(outDir, opts);
+};
 
 export function readJson(p) {
-    try { return JSON.parse(readFileSync(p, "utf8")); } catch { return null; }
+    try {
+        return JSON.parse(readFileSync(p, "utf8"));
+    } catch {
+        return null;
+    }
 }
 
 export function resolveGitDirPath(root) {
@@ -464,7 +689,9 @@ export function resolveGitDirPath(root) {
     if (!st || st.isSymbolicLink()) return null;
     if (st.isDirectory()) return dot;
     if (!st.isFile()) return null;
-    const line = tryReadFileSync(dot, "utf8")?.split(/\r?\n/).find((l) => l.startsWith("gitdir:"));
+    const line = tryReadFileSync(dot, "utf8")
+        ?.split(/\r?\n/)
+        .find((l) => l.startsWith("gitdir:"));
     const target = line?.slice(7).trim();
     if (!target) return null;
     const gitdir = isAbsolute(target) ? target : resolve(root, target);
@@ -473,24 +700,40 @@ export function resolveGitDirPath(root) {
 
 export function resolveGitExcludePath(root) {
     return tryFsCall(null, () => {
-        const dot = join(root, ".git"), gitdir = resolveGitDirPath(root);
+        const dot = join(root, ".git"),
+            gitdir = resolveGitDirPath(root);
         if (!gitdir) return null;
         if (gitdir === dot) return join(dot, "info", "exclude");
         const commondirFile = join(gitdir, "commondir");
         if (existsSync(commondirFile)) {
             const rel = readFileSync(commondirFile, "utf8").trim();
             const common = rel ? (isAbsolute(rel) ? rel : resolve(gitdir, rel)) : null;
-            if (common && basename(common) === ".git" && tryStatSync(common)?.isDirectory() && basename(dirname(gitdir)) === "worktrees"
-                && realpathSync(join(common, "worktrees", basename(gitdir))) === realpathSync(gitdir)) {
+            if (
+                common &&
+                basename(common) === ".git" &&
+                tryStatSync(common)?.isDirectory() &&
+                basename(dirname(gitdir)) === "worktrees" &&
+                realpathSync(join(common, "worktrees", basename(gitdir))) === realpathSync(gitdir)
+            ) {
                 return join(common, "info", "exclude");
             }
         }
         const relToRoot = relative(realpathSync(resolve(root)), realpathSync(gitdir));
-        return relToRoot && relToRoot !== ".." && !relToRoot.startsWith("../") && !relToRoot.startsWith("..\\") && !isAbsolute(relToRoot) ? join(gitdir, "info", "exclude") : null;
+        return relToRoot &&
+            relToRoot !== ".." &&
+            !relToRoot.startsWith("../") &&
+            !relToRoot.startsWith("..\\") &&
+            !isAbsolute(relToRoot)
+            ? join(gitdir, "info", "exclude")
+            : null;
     });
 }
 
-const hasIgnoreLine = (content, bareDir, entry) => content.split(/\r?\n/).some((l) => { const v = l.trim(); return v === entry || v === `${bareDir}/` || v === bareDir; });
+const hasIgnoreLine = (content, bareDir, entry) =>
+    content.split(/\r?\n/).some((l) => {
+        const v = l.trim();
+        return v === entry || v === `${bareDir}/` || v === bareDir;
+    });
 
 export function appendGitignoreEntry(root, bareDir, note) {
     const entry = `/${bareDir}/`;
@@ -501,11 +744,17 @@ export function appendGitignoreEntry(root, bareDir, note) {
     const current = tryReadFileSync(excludePath, "utf8") ?? "";
     if (hasIgnoreLine(current, bareDir, entry)) return;
     const gap = current === "" ? "" : current.endsWith("\n") ? "\n" : "\n\n";
-    tryFsCall(null, () => { mkdirSync(dirname(excludePath), { recursive: true }); writeFileSync(excludePath, `${current}${gap}# ${note}\n${entry}\n`); });
+    tryFsCall(null, () => {
+        mkdirSync(dirname(excludePath), { recursive: true });
+        writeFileSync(excludePath, `${current}${gap}# ${note}\n${entry}\n`);
+    });
 }
 
 export function lruMapSet(map, key, value, maxSize) {
     if (map.has(key)) map.delete(key);
-    else if (map.size >= maxSize) { const oldest = map.keys().next().value; if (oldest !== undefined) map.delete(oldest); }
+    else if (map.size >= maxSize) {
+        const oldest = map.keys().next().value;
+        if (oldest !== undefined) map.delete(oldest);
+    }
     map.set(key, value);
 }

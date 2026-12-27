@@ -16,13 +16,22 @@ function cardPathFor(absOut, sourcePath, keepExt = false) {
     if (typeof sourcePath !== "string" || !sourcePath || isSensitiveOrDotPath(sourcePath)) return null;
     const target = resolve(absOut, `${keepExt ? sourcePath : sourcePath.replace(/\.[^./]+$/, "")}.md`);
     const rel = relPosix(absOut, target);
-    return !rel || rel === ".." || rel.startsWith("../") || rel.startsWith("..\\") || isAbsolute(rel) || isSensitiveOrDotPath(rel) ? null : target;
+    return !rel ||
+        rel === ".." ||
+        rel.startsWith("../") ||
+        rel.startsWith("..\\") ||
+        isAbsolute(rel) ||
+        isSensitiveOrDotPath(rel)
+        ? null
+        : target;
 }
 
 function disambiguateCardPath(absOut, cardPath, usedCards) {
     const base = cardPath.endsWith(".md") ? cardPath.slice(0, -3) : cardPath;
     for (let n = 1; n < 10_000; n++) {
-        const candidate = n === 1 ? cardPath : `${base}~${n}.md`, rel = relPosix(absOut, candidate), key = foldCardKey(rel);
+        const candidate = n === 1 ? cardPath : `${base}~${n}.md`,
+            rel = relPosix(absOut, candidate),
+            key = foldCardKey(rel);
         if (!usedCards.has(key) && key !== foldCardKey(INDEX_FILE)) {
             usedCards.add(key);
             return { cardPath: candidate, card: rel };
@@ -51,7 +60,8 @@ export function writeCards(graph, outDir) {
     if (lstatSync(absOut, { throwIfNoEntry: false })?.isSymbolicLink()) {
         throw new Error(`refusing to write cards into symlinked directory: ${outDir}`);
     }
-    const byPath = new Map(), stemCounts = new Map();
+    const byPath = new Map(),
+        stemCounts = new Map();
     for (const n of graph.nodes) {
         if (!n || typeof n.path !== "string" || !n.path || isArtifactNode(n)) continue;
         if (!byPath.has(n.path)) {
@@ -60,7 +70,10 @@ export function writeCards(graph, outDir) {
         }
         pushMap(byPath, n.path, n);
     }
-    const previous = readCardManifest(absOut), written = new Map(), files = [], usedCards = new Set();
+    const previous = readCardManifest(absOut),
+        written = new Map(),
+        files = [],
+        usedCards = new Set();
     let skipped = 0;
     const sortedPaths = [...byPath.keys()].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
     for (const sourcePath of sortedPaths) {
@@ -68,15 +81,24 @@ export function writeCards(graph, outDir) {
         const stem = sourcePath.replace(/\.[^./]+$/, "");
         const reserved = stem.toLowerCase() === "index";
         const rawCardPath = cardPathFor(absOut, sourcePath, reserved || (stemCounts.get(foldCardKey(stem)) ?? 0) > 1);
-        if (!rawCardPath) { skipped++; continue; }
+        if (!rawCardPath) {
+            skipped++;
+            continue;
+        }
         const chosen = disambiguateCardPath(absOut, rawCardPath, usedCards);
-        if (!chosen) { skipped++; continue; }
+        if (!chosen) {
+            skipped++;
+            continue;
+        }
         const { cardPath, card } = chosen;
         const fileNode = group.find((n) => n.kind === "file");
         const symbols = group.filter((n) => n.kind !== "file");
         const text = renderCard(sourcePath, fileNode, symbols);
         const hash = contentHash(text);
-        if (!canWriteCard(absOut, cardPath, previous.get(card) ?? hash)) { skipped++; continue; }
+        if (!canWriteCard(absOut, cardPath, previous.get(card) ?? hash)) {
+            skipped++;
+            continue;
+        }
         mkdirSync(dirname(cardPath), { recursive: true });
         writeFileSync(cardPath, text);
         written.set(card, hash);
@@ -98,7 +120,8 @@ export function writeIndex(outDir, files, graph) {
         lines.push(`## Files (${files.length} cards, ${withSymbols} with symbols)`, "");
     }
     const file = join(resolve(outDir), INDEX_FILE);
-    if (lstatSync(file, { throwIfNoEntry: false }) && !isGeneratedIndex(file)) throw new Error(`Refusing to overwrite ${file}`);
+    if (lstatSync(file, { throwIfNoEntry: false }) && !isGeneratedIndex(file))
+        throw new Error(`Refusing to overwrite ${file}`);
     mkdirSync(dirname(file), { recursive: true });
     writeFileSync(file, `${lines.join("\n")}\n`);
 }

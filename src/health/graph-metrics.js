@@ -9,14 +9,42 @@ import { globToRegExp, pushMap } from "../util/paths.js";
 import { parseNodeSpan } from "../util/spans.js";
 import { classifyZone, normPath } from "./store.js";
 
-const CODE_REACH_RELATIONS = new Set(["imports", "reexports", "dynamic_load", "calls", "references", "instantiates", "extends", "implements", "decorates", "overrides"]);
-const SYMBOL_USAGE_RELATIONS = new Set(["calls", "references", "imports", "reexports", "instantiates", "extends", "implements", "decorates", "overrides"]);
-const ARTIFACT_ENTRY_RELATIONS = new Set(["manifest_link", "workflow_link", "mount_link", "asset_link", "dynamic_load"]);
+const CODE_REACH_RELATIONS = new Set([
+    "imports",
+    "reexports",
+    "dynamic_load",
+    "calls",
+    "references",
+    "instantiates",
+    "extends",
+    "implements",
+    "decorates",
+    "overrides",
+]);
+const SYMBOL_USAGE_RELATIONS = new Set([
+    "calls",
+    "references",
+    "imports",
+    "reexports",
+    "instantiates",
+    "extends",
+    "implements",
+    "decorates",
+    "overrides",
+]);
+const ARTIFACT_ENTRY_RELATIONS = new Set([
+    "manifest_link",
+    "workflow_link",
+    "mount_link",
+    "asset_link",
+    "dynamic_load",
+]);
 const NON_CODE_KINDS = new Set(["doc", "manifest", "workflow", "web", "asset", "config", "other"]);
 const SKIP_DEAD_KINDS = new Set(["field", "property", "enum_member", "parameter"]);
 
 const ENTRYPOINT_BASENAME_RE = /^(?:index|main|cli|server|app|entry|mod|lib|__init__|__main__|init)\.[a-z0-9]+$/i;
-const LIFECYCLE_OR_FRAMEWORK_NAME_RE = /^(?:constructor|__[a-z0-9_]+__|toString|valueOf|toJSON|dispose|close|init|setup|teardown|beforeEach|afterEach|beforeAll|afterAll|render|mounted|created|connectedCallback|disconnectedCallback|attributeChangedCallback|default|main)$/i;
+const LIFECYCLE_OR_FRAMEWORK_NAME_RE =
+    /^(?:constructor|__[a-z0-9_]+__|toString|valueOf|toJSON|dispose|close|init|setup|teardown|beforeEach|afterEach|beforeAll|afterAll|render|mounted|created|connectedCallback|disconnectedCallback|attributeChangedCallback|default|main)$/i;
 const CODE_EXT_RE = /(?:\.d)?\.[cm]?[jt]sx?$/;
 const BUILD_DIR_RE = /^(?:dist|build|lib|out)\/(?:(?:esm?|cjs|types)\/)?/;
 /** Languages in which a file nobody imports is unused. A Go package or a Rust module is found by its place, and the compiler reports the rest. */
@@ -36,19 +64,26 @@ export function isStrictExtractedEdge(e) {
 }
 
 const dirOf = (p) => posix.dirname(normPath(p));
-const addSet = (map, k, v) => { let s = map.get(k); if (!s) map.set(k, (s = new Set())); s.add(v); };
+const addSet = (map, k, v) => {
+    let s = map.get(k);
+    if (!s) map.set(k, (s = new Set()));
+    s.add(v);
+};
 
 /** The indexed files an entry of package.json stands for: itself, or for a built file like `dist/utils/*.js` its sources in `src`. */
 function sourcesOfEntry(dir, entry, codeFiles) {
     if (codeFiles.has(posix.join(dir, entry))) return [posix.join(dir, entry)];
-    const source = globToRegExp(posix.join(dir, entry.replace(BUILD_DIR_RE, "src/").replace(CODE_EXT_RE, "").replace("*", "**")));
+    const source = globToRegExp(
+        posix.join(dir, entry.replace(BUILD_DIR_RE, "src/").replace(CODE_EXT_RE, "").replace("*", "**")),
+    );
     return [...codeFiles].filter((file) => source.test(file.replace(CODE_EXT_RE, "")));
 }
 
 /** The files that the packages of this repository offer to others. */
 function collectPackageEntrypoints(repoRoot, idx) {
     const entries = new Set();
-    for (const dir of repoRoot ? idx.packageDirs : []) for (const file of entrypointsOfPackage(repoRoot, dir, idx.allCodeFiles)) entries.add(file);
+    for (const dir of repoRoot ? idx.packageDirs : [])
+        for (const file of entrypointsOfPackage(repoRoot, dir, idx.allCodeFiles)) entries.add(file);
     return entries;
 }
 
@@ -61,19 +96,26 @@ function entrypointsOfPackage(repoRoot, dir, codeFiles) {
         const addVal = (val) => {
             if (typeof val === "string") {
                 const cleaned = normPath(val);
-                if (cleaned && !cleaned.startsWith("..")) for (const file of sourcesOfEntry(dir, cleaned, codeFiles)) entries.add(file);
+                if (cleaned && !cleaned.startsWith(".."))
+                    for (const file of sourcesOfEntry(dir, cleaned, codeFiles)) entries.add(file);
             } else if (val && typeof val === "object") {
                 for (const v of Object.values(val)) addVal(v);
             }
         };
         for (const k of ["main", "module", "browser", "bin", "exports"]) addVal(pkg[k]);
-    } catch { /* malformed package.json */ }
+    } catch {
+        /* malformed package.json */
+    }
     return entries;
 }
 
 function buildGraphIndices(graph) {
-    const byId = new Map(), fileNodes = new Map(), symbolsByFile = new Map();
-    const prodFiles = new Set(), allCodeFiles = new Set(), packageDirs = new Set(["."]);
+    const byId = new Map(),
+        fileNodes = new Map(),
+        symbolsByFile = new Map();
+    const prodFiles = new Set(),
+        allCodeFiles = new Set(),
+        packageDirs = new Set(["."]);
     for (const n of graph?.nodes ?? []) {
         if (!n?.id) continue;
         byId.set(n.id, n);
@@ -88,10 +130,15 @@ function buildGraphIndices(graph) {
         }
     }
 
-    const fileAdjOut = new Map(), fileImporters = new Map(), fileReexportedBy = new Map();
-    const runtimeImportOut = new Map(), runtimeImportIn = new Map();
-    const incomingSymbolCross = new Map(), incomingSymbolIntra = new Map();
-    const artifactTargets = new Set(), fileHasStaticEdge = new Set();
+    const fileAdjOut = new Map(),
+        fileImporters = new Map(),
+        fileReexportedBy = new Map();
+    const runtimeImportOut = new Map(),
+        runtimeImportIn = new Map();
+    const incomingSymbolCross = new Map(),
+        incomingSymbolIntra = new Map();
+    const artifactTargets = new Set(),
+        fileHasStaticEdge = new Set();
 
     for (const e of graph?.edges ?? []) {
         if (!e || e.broken || e.relation === "contains") continue;
@@ -111,17 +158,39 @@ function buildGraphIndices(graph) {
             addSet(fileImporters, tgtPath, srcPath);
             if (e.relation === "reexports") addSet(fileReexportedBy, tgtPath, srcPath);
             fileHasStaticEdge.add(srcPath < tgtPath ? `${srcPath}\0${tgtPath}` : `${tgtPath}\0${srcPath}`);
-            if ((e.relation === "imports" || e.relation === "reexports") && !e.typeOnly && prodFiles.has(srcPath) && prodFiles.has(tgtPath)) {
+            if (
+                (e.relation === "imports" || e.relation === "reexports") &&
+                !e.typeOnly &&
+                prodFiles.has(srcPath) &&
+                prodFiles.has(tgtPath)
+            ) {
                 addSet(runtimeImportOut, srcPath, tgtPath);
                 addSet(runtimeImportIn, tgtPath, srcPath);
             }
         }
         if (SYMBOL_USAGE_RELATIONS.has(e.relation) && tgtNode && tgtNode.kind !== "file" && srcPath) {
             if (srcPath !== tgtPath) addSet(incomingSymbolCross, tgtNode.id, srcPath);
-            else if (e.source !== tgtNode.id) incomingSymbolIntra.set(tgtNode.id, (incomingSymbolIntra.get(tgtNode.id) || 0) + 1);
+            else if (e.source !== tgtNode.id)
+                incomingSymbolIntra.set(tgtNode.id, (incomingSymbolIntra.get(tgtNode.id) || 0) + 1);
         }
     }
-    return { byId, packageDirs, fileNodes, symbolsByFile, prodFiles, allCodeFiles, fileAdjOut, fileImporters, fileReexportedBy, runtimeImportOut, runtimeImportIn, incomingSymbolCross, incomingSymbolIntra, artifactTargets, fileHasStaticEdge };
+    return {
+        byId,
+        packageDirs,
+        fileNodes,
+        symbolsByFile,
+        prodFiles,
+        allCodeFiles,
+        fileAdjOut,
+        fileImporters,
+        fileReexportedBy,
+        runtimeImportOut,
+        runtimeImportIn,
+        incomingSymbolCross,
+        incomingSymbolIntra,
+        artifactTargets,
+        fileHasStaticEdge,
+    };
 }
 
 function collectEntrypoints(idx, repoRoot) {
@@ -134,9 +203,15 @@ function collectEntrypoints(idx, repoRoot) {
     }
     for (const p of idx.allCodeFiles) {
         const zone = classifyZone(p);
-        if (zone === "test" || zone === "script" || zone === "config" || zone === "vendor"
-            || (artifactDirPrefixes.length > 0 && artifactDirPrefixes.some((pref) => p.startsWith(pref)))
-            || (p.split("/").length <= 2 && ENTRYPOINT_BASENAME_RE.test(posix.basename(p))) || p.endsWith("/__main__.py")) {
+        if (
+            zone === "test" ||
+            zone === "script" ||
+            zone === "config" ||
+            zone === "vendor" ||
+            (artifactDirPrefixes.length > 0 && artifactDirPrefixes.some((pref) => p.startsWith(pref))) ||
+            (p.split("/").length <= 2 && ENTRYPOINT_BASENAME_RE.test(posix.basename(p))) ||
+            p.endsWith("/__main__.py")
+        ) {
             entrypoints.add(p);
         }
     }
@@ -148,7 +223,10 @@ function bfsReachable(seeds, adjOut) {
     const queue = [...visited];
     for (let head = 0; head < queue.length; head++) {
         for (const nxt of adjOut.get(queue[head]) ?? []) {
-            if (!visited.has(nxt)) { visited.add(nxt); queue.push(nxt); }
+            if (!visited.has(nxt)) {
+                visited.add(nxt);
+                queue.push(nxt);
+            }
         }
     }
     return visited;
@@ -159,10 +237,16 @@ const isIdentPart = (ch) => isIdentStart(ch) || (ch >= 48 && ch <= 57);
 
 function skipSlashComment(text, i, len) {
     const next = text.charCodeAt(i + 1);
-    if (next === 42) { const end = text.indexOf("*/", i + 2); return end === -1 ? len : end + 2; }
+    if (next === 42) {
+        const end = text.indexOf("*/", i + 2);
+        return end === -1 ? len : end + 2;
+    }
     if (next === 47) {
         const prev = i > 0 ? text.charCodeAt(i - 1) : 0;
-        if (prev !== 58 && prev !== 92) { const nl = text.indexOf("\n", i + 2); return nl === -1 ? len : nl + 1; }
+        if (prev !== 58 && prev !== 92) {
+            const nl = text.indexOf("\n", i + 2);
+            return nl === -1 ? len : nl + 1;
+        }
     }
     return -1;
 }
@@ -173,7 +257,10 @@ function skipStringLiteral(text, i, len) {
     let j = i + 1;
     while (j < len) {
         const c = text.charCodeAt(j);
-        if (c === 92 && j + 1 < len) { j += 2; continue; }
+        if (c === 92 && j + 1 < len) {
+            j += 2;
+            continue;
+        }
         if (c === q) return j + 1;
         if (q !== 96 && c === 10) return j + 1;
         j++;
@@ -184,15 +271,22 @@ function skipStringLiteral(text, i, len) {
 function buildIdentCountMap(src) {
     const counts = new Map();
     if (!src) return counts;
-    const text = String(src), len = text.length;
-    for (let i = 0; i < len;) {
+    const text = String(src),
+        len = text.length;
+    for (let i = 0; i < len; ) {
         const ch = text.charCodeAt(i);
         if (ch === 47 && i + 1 < len) {
             const jumped = skipSlashComment(text, i, len);
-            if (jumped !== -1) { i = jumped; continue; }
+            if (jumped !== -1) {
+                i = jumped;
+                continue;
+            }
         }
         const strEnd = skipStringLiteral(text, i, len);
-        if (strEnd !== -1) { i = strEnd; continue; }
+        if (strEnd !== -1) {
+            i = strEnd;
+            continue;
+        }
         if (isIdentStart(ch)) {
             const start = i++;
             while (i < len && isIdentPart(text.charCodeAt(i))) i++;
@@ -226,20 +320,32 @@ function isReferencedByAnyImporter(symName, importers, getIdentCounts) {
 function detectFileDeadSymbols(f, idx, publicApiFiles, getIdentCounts, findings, fileText) {
     const text = fileText(f);
     // What a Go package exports is its public API, unless the package is a program or internal.
-    const isPublicApi = publicApiFiles.has(f) || (f.endsWith(".go") && !GO_MAIN_RE.test(text) && !/(?:^|\/)internal\//.test(f));
+    const isPublicApi =
+        publicApiFiles.has(f) || (f.endsWith(".go") && !GO_MAIN_RE.test(text) && !/(?:^|\/)internal\//.test(f));
     const lines = text.split("\n");
     const isDecorated = (line) => DECORATED_RE.test(lines[line - 1] ?? "") || DECORATED_RE.test(lines[line - 2] ?? "");
     const importers = idx.fileImporters.get(f);
     const reexporters = idx.fileReexportedBy.get(f);
     const stem = posix.basename(f).replace(/\.\w+$/, "");
-    const isTakenWhole = [...(importers ?? [])].some((file) => fileText(file).split("\n").some((line) => WHOLE_IMPORT_RE.test(line) && line.includes(stem)));
+    const isTakenWhole = [...(importers ?? [])].some((file) =>
+        fileText(file)
+            .split("\n")
+            .some((line) => WHOLE_IMPORT_RE.test(line) && line.includes(stem)),
+    );
     const isPublicReexported = Boolean(reexporters && [...reexporters].some((rx) => publicApiFiles.has(rx)));
     const isImplicitExportLang = IMPLICIT_EXPORT_EXT_RE.test(f);
     const fileSyms = idx.symbolsByFile.get(f) ?? [];
     const spans = fileSyms.map((s) => parseNodeSpan(s)).filter((s) => s && s.end > s.start);
 
     for (const sym of fileSyms) {
-        if (!sym.name || sym.name.startsWith("_") || LIFECYCLE_OR_FRAMEWORK_NAME_RE.test(sym.name) || HTTP_HANDLER_NAME_RE.test(sym.name) || SKIP_DEAD_KINDS.has(sym.kind)) continue;
+        if (
+            !sym.name ||
+            sym.name.startsWith("_") ||
+            LIFECYCLE_OR_FRAMEWORK_NAME_RE.test(sym.name) ||
+            HTTP_HANDLER_NAME_RE.test(sym.name) ||
+            SKIP_DEAD_KINDS.has(sym.kind)
+        )
+            continue;
         if (sym.kind === "module") continue;
         const bare = bareSymbolIdent(sym.name);
         const span = parseNodeSpan(sym) ?? { start: 1, end: 1 };
@@ -247,28 +353,54 @@ function detectFileDeadSymbols(f, idx, publicApiFiles, getIdentCounts, findings,
         const intraCallers = idx.incomingSymbolIntra.get(sym.id) ?? 0;
 
         if (sym.exported) {
-            if (isPublicApi || isPublicReexported || isTakenWhole || crossCallers > 0 || isReferencedByAnyImporter(sym.name, importers, getIdentCounts)) continue;
+            if (
+                isPublicApi ||
+                isPublicReexported ||
+                isTakenWhole ||
+                crossCallers > 0 ||
+                isReferencedByAnyImporter(sym.name, importers, getIdentCounts)
+            )
+                continue;
             // A member is used through what contains it.
-            if (sym.owner || spans.some((s) => s.start <= span.start && s.end >= span.end && s.end - s.start > span.end - span.start)) continue;
+            if (
+                sym.owner ||
+                spans.some((s) => s.start <= span.start && s.end >= span.end && s.end - s.start > span.end - span.start)
+            )
+                continue;
             if (isDecorated(span.start)) continue;
             const ownCounts = getIdentCounts(f);
-            const ownRefs = Math.max(ownCounts?.get(sym.name) || 0, bare ? (ownCounts?.get(bare) || 0) : 0);
+            const ownRefs = Math.max(ownCounts?.get(sym.name) || 0, bare ? ownCounts?.get(bare) || 0 : 0);
             const overExported = intraCallers > 0 || ownRefs >= 2;
             if (overExported && isImplicitExportLang) continue;
             findings.push({
-                rule: overExported ? "over_exported" : "dead_export", category: "dead_code",
-                severity: overExported ? "low" : "medium", file: f, line: span.start, endLine: span.end, symbol: sym.name,
+                rule: overExported ? "over_exported" : "dead_export",
+                category: "dead_code",
+                severity: overExported ? "low" : "medium",
+                file: f,
+                line: span.start,
+                endLine: span.end,
+                symbol: sym.name,
                 message: overExported
                     ? `Exported ${sym.kind} \`${sym.name}\` has 0 external callers (used only within ${f}) — remove \`export\`.`
                     : `Unused exported ${sym.kind} \`${sym.name}\` has 0 extracted callers across the repo.`,
             });
-        } else if ((sym.kind === "function" || sym.kind === "class") && !sym.owner && crossCallers === 0 && intraCallers === 0) {
+        } else if (
+            (sym.kind === "function" || sym.kind === "class") &&
+            !sym.owner &&
+            crossCallers === 0 &&
+            intraCallers === 0
+        ) {
             const ownCounts = getIdentCounts(f);
-            const ownRefs = Math.max(ownCounts?.get(sym.name) || 0, bare ? (ownCounts?.get(bare) || 0) : 0);
+            const ownRefs = Math.max(ownCounts?.get(sym.name) || 0, bare ? ownCounts?.get(bare) || 0 : 0);
             if (ownRefs >= 2 || isDecorated(span.start)) continue;
             findings.push({
-                rule: "dead_symbol", category: "dead_code", severity: "low",
-                file: f, line: span.start, endLine: span.end, symbol: sym.name,
+                rule: "dead_symbol",
+                category: "dead_code",
+                severity: "low",
+                file: f,
+                line: span.start,
+                endLine: span.end,
+                symbol: sym.name,
                 message: `Nothing uses the ${sym.kind} \`${sym.name}\`.`,
             });
         }
@@ -286,15 +418,24 @@ function detectDeadCode(idx, repoRoot, fileFilter, fileContents = null) {
         if (fileFilter && !fileFilter(f)) continue;
         const span = parseNodeSpan(idx.fileNodes.get(f)) ?? { start: 1, end: 1 };
         findings.push({
-            rule: "dead_module", category: "dead_code", severity: "medium",
-            file: f, line: 1, endLine: span.end, symbol: posix.basename(f),
+            rule: "dead_module",
+            category: "dead_code",
+            severity: "medium",
+            file: f,
+            line: 1,
+            endLine: span.end,
+            symbol: posix.basename(f),
             message: `No entry point, manifest, workflow or test leads to \`${f}\`.`,
         });
     }
 
     const publicApiFiles = collectPackageEntrypoints(repoRoot, idx);
     for (const p of idx.prodFiles) {
-        if ((p.split("/").length <= 2 || /^sidecars?\//i.test(p)) && /^(?:index|main|lib|mod)\.[a-z0-9]+$/i.test(posix.basename(p))) publicApiFiles.add(p);
+        if (
+            (p.split("/").length <= 2 || /^sidecars?\//i.test(p)) &&
+            /^(?:index|main|lib|mod)\.[a-z0-9]+$/i.test(posix.basename(p))
+        )
+            publicApiFiles.add(p);
     }
     const fileText = (file) => String(fileContents?.get(file) ?? "");
     const identCache = new Map();
@@ -315,7 +456,11 @@ function detectDeadCode(idx, repoRoot, fileFilter, fileContents = null) {
 
 function findStronglyConnectedComponents(nodes, adjOut) {
     let nextIndex = 0;
-    const indexMap = new Map(), lowlink = new Map(), onStack = new Set(), tarjanStack = [], sccs = [];
+    const indexMap = new Map(),
+        lowlink = new Map(),
+        onStack = new Set(),
+        tarjanStack = [],
+        sccs = [];
     for (const start of nodes) {
         if (indexMap.has(start)) continue;
         const callStack = [{ node: start, iter: null, pos: 0 }];
@@ -356,7 +501,11 @@ function findStronglyConnectedComponents(nodes, adjOut) {
 }
 
 function sampleCyclePath(comp, adjOut) {
-    const compSet = new Set(comp), start = comp[0], parent = new Map(), queue = [start], visited = new Set([start]);
+    const compSet = new Set(comp),
+        start = comp[0],
+        parent = new Map(),
+        queue = [start],
+        visited = new Set([start]);
     for (let head = 0; head < queue.length; head++) {
         const u = queue[head];
         for (const v of adjOut.get(u) ?? []) {
@@ -367,7 +516,11 @@ function sampleCyclePath(comp, adjOut) {
                 path.push(start);
                 return path.reverse();
             }
-            if (!visited.has(v)) { visited.add(v); parent.set(v, u); queue.push(v); }
+            if (!visited.has(v)) {
+                visited.add(v);
+                parent.set(v, u);
+                queue.push(v);
+            }
         }
     }
     return comp.slice(0, 4);
@@ -375,7 +528,7 @@ function sampleCyclePath(comp, adjOut) {
 
 function subsystemDirOf(filePath) {
     const parts = normPath(filePath).split("/");
-    return parts.length <= 2 ? (parts[0] || ".") : `${parts[0]}/${parts[1]}`;
+    return parts.length <= 2 ? parts[0] || "." : `${parts[0]}/${parts[1]}`;
 }
 
 function computeEdgeDensity(comp, adjOut) {
@@ -402,18 +555,29 @@ function detectDepCycles(idx, fileFilter) {
         const edgeDensity = computeEdgeDensity(comp, idx.runtimeImportOut);
         const sample = sampleCyclePath(comp, idx.runtimeImportOut);
         findings.push({
-            rule: "dep_cycle", category: "architecture",
+            rule: "dep_cycle",
+            category: "architecture",
             severity: dirs.length >= 5 ? "critical" : dirs.length >= 2 ? "high" : "medium",
-            file: comp[0], line: 1, endLine: 1,
+            file: comp[0],
+            line: 1,
+            endLine: 1,
             symbol: dirs.length >= 2 ? `${dirs.length}-dir cycle` : `${comp.length}-file cycle`,
             message: `${comp.length} files import each other in a circle: ${sample.join(" -> ")}`,
-            meta: { sccSize: comp.length, sccDirs: dirs.length, totalDirs, edgeDensity, dirs, files: comp.slice(0, 20) },
+            meta: {
+                sccSize: comp.length,
+                sccDirs: dirs.length,
+                totalDirs,
+                edgeDensity,
+                dirs,
+                files: comp.slice(0, 20),
+            },
         });
     }
 
     const subDirsAll = new Set(prodList.map(subsystemDirOf));
     const totalSubDirs = Math.max(1, subDirsAll.size);
-    const dirAdj = new Map(), filesBySubDir = new Map();
+    const dirAdj = new Map(),
+        filesBySubDir = new Map();
     for (const u of prodList) {
         const du = subsystemDirOf(u);
         pushMap(filesBySubDir, du, u);
@@ -429,10 +593,22 @@ function detectDepCycles(idx, fileFilter) {
         const edgeDensity = computeEdgeDensity(dComp, dirAdj);
         const sample = sampleCyclePath(dComp, dirAdj);
         findings.push({
-            rule: "dep_cycle", category: "architecture", severity: dComp.length >= 5 ? "critical" : "high",
-            file: memberFiles[0] || dComp[0], line: 1, endLine: 1, symbol: `${dComp.length}-dir cycle`,
+            rule: "dep_cycle",
+            category: "architecture",
+            severity: dComp.length >= 5 ? "critical" : "high",
+            file: memberFiles[0] || dComp[0],
+            line: 1,
+            endLine: 1,
+            symbol: `${dComp.length}-dir cycle`,
             message: `${dComp.length} of ${totalSubDirs} directories import each other in a circle: ${sample.join(" -> ")}`,
-            meta: { sccSize: memberFiles.length, sccDirs: dComp.length, totalDirs: totalSubDirs, edgeDensity, dirs: dComp, files: memberFiles.slice(0, 20) },
+            meta: {
+                sccSize: memberFiles.length,
+                sccDirs: dComp.length,
+                totalDirs: totalSubDirs,
+                edgeDensity,
+                dirs: dComp,
+                files: memberFiles.slice(0, 20),
+            },
         });
     }
     return findings;
@@ -446,11 +622,13 @@ function loadConfiguredLayerRules(repoRoot) {
         if (!existsSync(abs)) continue;
         try {
             const cfg = parseJsonc(readFileSync(abs, "utf8"));
-            for (const entry of (cfg?.layer_rules ?? cfg?.layerRules ?? cfg?.architecture?.layer_rules ?? [])) {
+            for (const entry of cfg?.layer_rules ?? cfg?.layerRules ?? cfg?.architecture?.layer_rules ?? []) {
                 const parsed = parseLayerRuleEntry(entry);
                 if (parsed) rules.push(parsed);
             }
-        } catch { /* malformed config */ }
+        } catch {
+            /* malformed config */
+        }
     }
     return rules;
 }
@@ -465,13 +643,22 @@ function detectLayerViolations(idx, repoRoot, fileFilter) {
     for (const [srcFile, targets] of idx.runtimeImportOut) {
         if (fileFilter && !fileFilter(srcFile)) continue;
         for (const tgtFile of targets) {
-            const matched = compiled.find((r) => r.fromRe.test(srcFile) && r.toRes.some((re) => re.test(tgtFile)))?.reason
-                ?? (compiled.length === 0 && DEFAULT_FOUNDATION_SEG_RE.test(srcFile) && DEFAULT_TOP_LAYER_SEG_RE.test(tgtFile)
-                    ? `Foundation module \`${srcFile}\` should not import top-level layer \`${tgtFile}\`` : null);
+            const matched =
+                compiled.find((r) => r.fromRe.test(srcFile) && r.toRes.some((re) => re.test(tgtFile)))?.reason ??
+                (compiled.length === 0 &&
+                DEFAULT_FOUNDATION_SEG_RE.test(srcFile) &&
+                DEFAULT_TOP_LAYER_SEG_RE.test(tgtFile)
+                    ? `Foundation module \`${srcFile}\` should not import top-level layer \`${tgtFile}\``
+                    : null);
             if (matched) {
                 findings.push({
-                    rule: "layer_violation", category: "architecture", severity: "high",
-                    file: srcFile, line: 1, endLine: 1, symbol: tgtFile,
+                    rule: "layer_violation",
+                    category: "architecture",
+                    severity: "high",
+                    file: srcFile,
+                    line: 1,
+                    endLine: 1,
+                    symbol: tgtFile,
                     message: `Layer violation: ${matched} (${srcFile} -> ${tgtFile}).`,
                 });
             }
@@ -481,18 +668,25 @@ function detectLayerViolations(idx, repoRoot, fileFilter) {
 }
 
 function detectSdpViolations(idx, fileFilter) {
-    const findings = [], dirOut = new Map(), dirIn = new Map(), dirRepFile = new Map();
+    const findings = [],
+        dirOut = new Map(),
+        dirIn = new Map(),
+        dirRepFile = new Map();
     for (const f of idx.prodFiles) if (!dirRepFile.has(dirOf(f))) dirRepFile.set(dirOf(f), f);
     for (const [srcFile, targets] of idx.runtimeImportOut) {
         const sd = dirOf(srcFile);
         for (const tgtFile of targets) {
             const td = dirOf(tgtFile);
-            if (sd !== td) { addSet(dirOut, sd, td); addSet(dirIn, td, sd); }
+            if (sd !== td) {
+                addSet(dirOut, sd, td);
+                addSet(dirIn, td, sd);
+            }
         }
     }
     const instability = new Map();
     for (const d of dirRepFile.keys()) {
-        const ca = dirIn.get(d)?.size ?? 0, ce = dirOut.get(d)?.size ?? 0;
+        const ca = dirIn.get(d)?.size ?? 0,
+            ce = dirOut.get(d)?.size ?? 0;
         instability.set(d, { ca, ce, I: ca + ce > 0 ? ce / (ca + ce) : 0 });
     }
     for (const [sd, targets] of dirOut) {
@@ -501,10 +695,16 @@ function detectSdpViolations(idx, fileFilter) {
         if (!s || s.ca < 3 || s.I > 0.25 || (fileFilter && !fileFilter(rep))) continue;
         for (const td of targets) {
             const t = instability.get(td);
-            if (!t || t.I < 0.75 || t.I - s.I < 0.50) continue;
+            if (!t || t.I < 0.75 || t.I - s.I < 0.5) continue;
             findings.push({
-                rule: "sdp_violation", category: "architecture", severity: "medium",
-                file: rep, line: 1, endLine: 1, symbol: `${sd} -> ${td}`, blastRadius: s.ca,
+                rule: "sdp_violation",
+                category: "architecture",
+                severity: "medium",
+                file: rep,
+                line: 1,
+                endLine: 1,
+                symbol: `${sd} -> ${td}`,
+                blastRadius: s.ca,
                 message: `\`${sd}\`, which ${s.ca} others build on, imports \`${td}\`, which changes with what it imports.`,
             });
         }
@@ -513,10 +713,12 @@ function detectSdpViolations(idx, fileFilter) {
 }
 
 function detectLowCohesion(idx, graph, fileFilter) {
-    const findings = [], intraEdgesByFile = new Map();
+    const findings = [],
+        intraEdgesByFile = new Map();
     for (const e of graph?.edges ?? []) {
         if (!isStrictExtractedEdge(e) || (e.relation !== "calls" && e.relation !== "references")) continue;
-        const s = idx.byId.get(e.source), t = idx.byId.get(e.target);
+        const s = idx.byId.get(e.source),
+            t = idx.byId.get(e.target);
         if (!s?.path || s.path !== t?.path || s.kind === "file" || t.kind === "file") continue;
         const p = normPath(s.path);
         if (idx.prodFiles.has(p)) pushMap(intraEdgesByFile, p, [s.id, t.id]);
@@ -526,11 +728,15 @@ function detectLowCohesion(idx, graph, fileFilter) {
         const loc = parseNodeSpan(idx.fileNodes.get(f))?.end ?? 0;
         if (loc < 700) continue;
         const fns = (idx.symbolsByFile.get(f) ?? []).filter((s) => s.kind === "function" || s.kind === "method");
-        if (fns.length < 6 || fns.filter((s) => s.exported).length / fns.length >= 0.70) continue;
+        if (fns.length < 6 || fns.filter((s) => s.exported).length / fns.length >= 0.7) continue;
         const fnSet = new Set(fns.map((s) => s.id));
         const adj = new Map();
-        for (const [u, v] of intraEdgesByFile.get(f) ?? []) { addSet(adj, u, v); addSet(adj, v, u); }
-        const visited = new Set(), components = [];
+        for (const [u, v] of intraEdgesByFile.get(f) ?? []) {
+            addSet(adj, u, v);
+            addSet(adj, v, u);
+        }
+        const visited = new Set(),
+            components = [];
         for (const fnId of fnSet) {
             if (visited.has(fnId)) continue;
             const queue = [fnId];
@@ -538,17 +744,33 @@ function detectLowCohesion(idx, graph, fileFilter) {
             let count = 0;
             for (let h = 0; h < queue.length; h++) {
                 if (fnSet.has(queue[h])) count++;
-                for (const nxt of adj.get(queue[h]) ?? []) if (!visited.has(nxt)) { visited.add(nxt); queue.push(nxt); }
+                for (const nxt of adj.get(queue[h]) ?? [])
+                    if (!visited.has(nxt)) {
+                        visited.add(nxt);
+                        queue.push(nxt);
+                    }
             }
             components.push(count);
         }
         const multi = components.filter((c) => c >= 2).length;
         if ((multi >= 5 && loc >= 700) || (multi >= 4 && loc >= 1000)) {
             findings.push({
-                rule: "low_cohesion", category: "architecture", severity: loc >= 1200 && multi >= 6 ? "medium" : "low",
-                file: f, line: 1, endLine: loc, symbol: posix.basename(f), blastRadius: idx.runtimeImportIn.get(f)?.size ?? 0,
+                rule: "low_cohesion",
+                category: "architecture",
+                severity: loc >= 1200 && multi >= 6 ? "medium" : "low",
+                file: f,
+                line: 1,
+                endLine: loc,
+                symbol: posix.basename(f),
+                blastRadius: idx.runtimeImportIn.get(f)?.size ?? 0,
                 message: `${fns.length} functions in ${loc} lines form ${components.length} groups that do not call each other.`,
-                meta: { components: components.length, lcom4: components.length, multiSymbolClusters: multi, functions: fns.length, loc },
+                meta: {
+                    components: components.length,
+                    lcom4: components.length,
+                    multiSymbolClusters: multi,
+                    functions: fns.length,
+                    loc,
+                },
             });
         }
     }
@@ -556,7 +778,8 @@ function detectLowCohesion(idx, graph, fileFilter) {
 }
 
 function detectHiddenCoupling(idx, gitHistory, fileFilter) {
-    const findings = [], coChanges = gitHistory?.coChanges;
+    const findings = [],
+        coChanges = gitHistory?.coChanges;
     if (!coChanges || typeof coChanges !== "object") return findings;
     const seenPairs = new Set();
     for (const [rawSrc, partners] of Object.entries(coChanges)) {
@@ -564,15 +787,20 @@ function detectHiddenCoupling(idx, gitHistory, fileFilter) {
         if (!idx.prodFiles.has(src)) continue;
         for (const p of partners ?? []) {
             const tgt = normPath(p.partner);
-            if (!idx.prodFiles.has(tgt) || src === tgt || (p.coCommits || 0) < 4 || (p.couplingRatio || 0) < 0.65) continue;
+            if (!idx.prodFiles.has(tgt) || src === tgt || (p.coCommits || 0) < 4 || (p.couplingRatio || 0) < 0.65)
+                continue;
             const pairKey = src < tgt ? `${src}\0${tgt}` : `${tgt}\0${src}`;
             if (seenPairs.has(pairKey) || idx.fileHasStaticEdge.has(pairKey)) continue;
             seenPairs.add(pairKey);
             if (fileFilter && !fileFilter(src) && !fileFilter(tgt)) continue;
             findings.push({
-                rule: "hidden_coupling", category: "architecture",
+                rule: "hidden_coupling",
+                category: "architecture",
                 severity: p.coCommits >= 8 && p.couplingRatio >= 0.8 ? "high" : "medium",
-                file: src, line: 1, endLine: 1, symbol: tgt,
+                file: src,
+                line: 1,
+                endLine: 1,
+                symbol: tgt,
                 message: `\`${src}\` and \`${tgt}\` changed together in ${p.coCommits} commits (${Math.round(p.couplingRatio * 100)}%), but nothing links them.`,
             });
         }
@@ -580,8 +808,12 @@ function detectHiddenCoupling(idx, gitHistory, fileFilter) {
     return findings;
 }
 
-export function runGraphMetrics(graph, { repoRoot = null, gitHistory = null, fileFilter = null, fileContents = null } = {}) {
-    if (!graph || !Array.isArray(graph.nodes)) return { findings: [], prodFileCount: 0, fanInByFile: new Map(), fanOutByFile: new Map() };
+export function runGraphMetrics(
+    graph,
+    { repoRoot = null, gitHistory = null, fileFilter = null, fileContents = null } = {},
+) {
+    if (!graph || !Array.isArray(graph.nodes))
+        return { findings: [], prodFileCount: 0, fanInByFile: new Map(), fanOutByFile: new Map() };
     const idx = buildGraphIndices(graph);
     const findings = [
         ...detectDeadCode(idx, repoRoot, fileFilter, fileContents),
@@ -591,7 +823,8 @@ export function runGraphMetrics(graph, { repoRoot = null, gitHistory = null, fil
         ...detectLowCohesion(idx, graph, fileFilter),
         ...detectHiddenCoupling(idx, gitHistory, fileFilter),
     ];
-    const fanInByFile = new Map(), fanOutByFile = new Map();
+    const fanInByFile = new Map(),
+        fanOutByFile = new Map();
     for (const f of idx.allCodeFiles) {
         fanInByFile.set(f, idx.runtimeImportIn.get(f)?.size ?? 0);
         fanOutByFile.set(f, idx.runtimeImportOut.get(f)?.size ?? 0);

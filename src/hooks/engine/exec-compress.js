@@ -12,4 +12,4 @@ export {
     isFailureLine,
     isPassingBoilerplateLine,
     shouldAutoCompressCommand,
-} from '../../exec/compress.js';
+} from "../../exec/compress.js";

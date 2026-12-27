@@ -1,4 +1,4 @@
-import '../helpers/surface-helpers.js';
+import "../helpers/surface-helpers.js";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, rmSync, writeFileSync } from "node:fs";
@@ -11,7 +11,13 @@ import { Plexer, buildGraph, edgeWalk, federateCallers } from "../../src/index.j
 import { parseCliArgv } from "../../src/cli/argv.js";
 import { captureRunCli } from "../helpers/cli.js";
 import { runHealthCli } from "../../src/health/cli.js";
-import { antigravityPluginRules, canonicalCoreRules, instructionBody, kiroSteering, windsurfRule } from "../../src/hosts/instructions.js";
+import {
+    antigravityPluginRules,
+    canonicalCoreRules,
+    instructionBody,
+    kiroSteering,
+    windsurfRule,
+} from "../../src/hosts/instructions.js";
 import { runRetract } from "../../src/hosts/retract.js";
 import { globalSetupTargets, runGlobalSetup } from "../../src/hosts/setup.js";
 import { resolveShimPath } from "../../src/util/shim.js";
@@ -39,7 +45,9 @@ describe("Public API, DTS parity, edgeWalk defaults, and federateCallers depth",
         const dts = readFileSync(join(REPO_ROOT, "src", "index.d.ts"), "utf8");
         const jsExports = Object.keys(plexerPublicApi).sort();
         const dtsExports = new Set();
-        for (const m of dts.matchAll(/^export\s+(?:declare\s+)?(?:async\s+)?(?:function|class|const|let|var)\s+([A-Za-z0-9_$]+)/gm)) {
+        for (const m of dts.matchAll(
+            /^export\s+(?:declare\s+)?(?:async\s+)?(?:function|class|const|let|var)\s+([A-Za-z0-9_$]+)/gm,
+        )) {
             dtsExports.add(m[1]);
         }
         assert.deepEqual([...dtsExports].sort(), jsExports);
@@ -78,18 +86,29 @@ describe("Public API, DTS parity, edgeWalk defaults, and federateCallers depth",
         try {
             mkdirSync(join(repo, "src"), { recursive: true });
             writeFileSync(join(repo, "src", "leaf.js"), "export function leafFn() { return 1; }\n", "utf8");
-            writeFileSync(join(repo, "src", "mid.js"), "import { leafFn } from './leaf.js';\nexport function midFn() { return leafFn(); }\n", "utf8");
+            writeFileSync(
+                join(repo, "src", "mid.js"),
+                "import { leafFn } from './leaf.js';\nexport function midFn() { return leafFn(); }\n",
+                "utf8",
+            );
 
             const client = new Plexer();
             await client.graph(repo, { graphOnly: true, exportWiring: true });
-            assert.equal(existsSync(join(repo, "plexer", ".graph", "wiring.json")), true, "Plexer.graph() must forward exportWiring");
+            assert.equal(
+                existsSync(join(repo, "plexer", ".graph", "wiring.json")),
+                true,
+                "Plexer.graph() must forward exportWiring",
+            );
 
             const wiring = JSON.parse(readFileSync(join(repo, "plexer", ".graph", "wiring.json"), "utf8"));
             const leafNode = wiring.nodes.find((n) => n.name === "leafFn");
             assert.ok(leafNode, "expected leafFn node");
 
             const defaultWalk = edgeWalk(wiring, leafNode);
-            assert.ok(Array.isArray(defaultWalk) && defaultWalk.length >= 1, "edgeWalk with omitted direction/depth must walk incoming callers at depth 1");
+            assert.ok(
+                Array.isArray(defaultWalk) && defaultWalk.length >= 1,
+                "edgeWalk with omitted direction/depth must walk incoming callers at depth 1",
+            );
             assert.ok(defaultWalk.some((h) => h.node?.name === "midFn"));
         } finally {
             rmSync(repo, { recursive: true, force: true });
@@ -102,8 +121,16 @@ describe("Public API, DTS parity, edgeWalk defaults, and federateCallers depth",
             const child = join(ws, "svc");
             mkdirSync(join(child, "src"), { recursive: true });
             writeFileSync(join(child, "src", "a.js"), "export function alphaLeaf() { return 1; }\n", "utf8");
-            writeFileSync(join(child, "src", "b.js"), "import { alphaLeaf } from './a.js';\nexport function betaMid() { return alphaLeaf(); }\n", "utf8");
-            writeFileSync(join(child, "src", "c.js"), "import { betaMid } from './b.js';\nexport function gammaTop() { return betaMid(); }\n", "utf8");
+            writeFileSync(
+                join(child, "src", "b.js"),
+                "import { alphaLeaf } from './a.js';\nexport function betaMid() { return alphaLeaf(); }\n",
+                "utf8",
+            );
+            writeFileSync(
+                join(child, "src", "c.js"),
+                "import { betaMid } from './b.js';\nexport function gammaTop() { return betaMid(); }\n",
+                "utf8",
+            );
             await buildGraph(child, { graphOnly: true });
             writeWorkspace(ws, { children: ["svc"] });
 
@@ -112,9 +139,21 @@ describe("Public API, DTS parity, edgeWalk defaults, and federateCallers depth",
             const dStr2 = federateCallers(ws, undefined, "alphaLeaf", { depth: "2" });
 
             const names = (res) => res.matches.flatMap((m) => m.hits.map((h) => h.name || h.id));
-            assert.equal(names(d1).some((n) => String(n).includes("gammaTop")), false, "depth 1 should not include 2-hop caller");
-            assert.equal(names(dAll).some((n) => String(n).includes("gammaTop")), true, "depth 'all' must include 2-hop caller");
-            assert.equal(names(dStr2).some((n) => String(n).includes("gammaTop")), true, "depth '2' must include 2-hop caller");
+            assert.equal(
+                names(d1).some((n) => String(n).includes("gammaTop")),
+                false,
+                "depth 1 should not include 2-hop caller",
+            );
+            assert.equal(
+                names(dAll).some((n) => String(n).includes("gammaTop")),
+                true,
+                "depth 'all' must include 2-hop caller",
+            );
+            assert.equal(
+                names(dStr2).some((n) => String(n).includes("gammaTop")),
+                true,
+                "depth '2' must include 2-hop caller",
+            );
         } finally {
             rmSync(ws, { recursive: true, force: true });
         }
@@ -124,11 +163,27 @@ describe("Public API, DTS parity, edgeWalk defaults, and federateCallers depth",
 describe("CLI argv flags, hints, health help, map --depth, status --refresh, blast --lsp/tiers, and viz", () => {
     it("supports repeatable change-signature flags, --apply aliases, clean refactor/health help, and --no-reuse health hints", async () => {
         const refParsed = parseCliArgv([
-            "node", "plexer", "refactor", "change-signature", "src/a.js:fn",
-            "--add-param", "a = { x: 1, y: 2 }", "--add-param", "b = 3",
-            "--pass-arg", "{ x: 1, y: 2 }", "--pass-arg", "3",
-            "--remove-param", "old1", "--remove-param", "old2",
-            "--rename-param", "u:v", "--rename-param", "p:q",
+            "node",
+            "plexer",
+            "refactor",
+            "change-signature",
+            "src/a.js:fn",
+            "--add-param",
+            "a = { x: 1, y: 2 }",
+            "--add-param",
+            "b = 3",
+            "--pass-arg",
+            "{ x: 1, y: 2 }",
+            "--pass-arg",
+            "3",
+            "--remove-param",
+            "old1",
+            "--remove-param",
+            "old2",
+            "--rename-param",
+            "u:v",
+            "--rename-param",
+            "p:q",
             "--apply",
         ]);
         assert.equal(refParsed.type, "run");
@@ -157,13 +212,27 @@ describe("CLI argv flags, hints, health help, map --depth, status --refresh, bla
         assert.equal(rootHelp.text.includes("src/health/cli.js"), false);
 
         let helpOut = "";
-        await runHealthCli(["--help"], { stdout: { write: (s) => { helpOut += s; } }, stderr: { write: () => {} } });
+        await runHealthCli(["--help"], {
+            stdout: {
+                write: (s) => {
+                    helpOut += s;
+                },
+            },
+            stderr: { write: () => {} },
+        });
         assert.match(helpOut, /--json/);
         assert.match(helpOut, /-f, --format/);
         assert.match(helpOut, /--dir <path>/);
 
         let errOut = "";
-        const badCode = await runHealthCli(["--clear"], { stdout: { write: () => {} }, stderr: { write: (s) => { errOut += s; } } });
+        const badCode = await runHealthCli(["--clear"], {
+            stdout: { write: () => {} },
+            stderr: {
+                write: (s) => {
+                    errOut += s;
+                },
+            },
+        });
         assert.equal(badCode, 2);
         assert.match(errOut, /plexer build --no-reuse/);
         assert.equal(errOut.includes("plexer build --force"), false);
@@ -176,8 +245,16 @@ describe("CLI argv flags, hints, health help, map --depth, status --refresh, bla
             mkdirSync(join(repo, "src", "alpha", "deep"), { recursive: true });
             mkdirSync(join(repo, "src", "beta", "deep"), { recursive: true });
             writeFileSync(join(repo, "package.json"), JSON.stringify({ name: "cli-wiring", type: "module" }), "utf8");
-            writeFileSync(join(repo, "src", "alpha", "deep", "core.js"), "export function computeRate(v) { return v * 2; }\n", "utf8");
-            writeFileSync(join(repo, "src", "beta", "deep", "caller.js"), "import { computeRate } from '../../alpha/deep/core.js';\nexport function runRate() { return computeRate(5); }\n", "utf8");
+            writeFileSync(
+                join(repo, "src", "alpha", "deep", "core.js"),
+                "export function computeRate(v) { return v * 2; }\n",
+                "utf8",
+            );
+            writeFileSync(
+                join(repo, "src", "beta", "deep", "caller.js"),
+                "import { computeRate } from '../../alpha/deep/core.js';\nexport function runRate() { return computeRate(5); }\n",
+                "utf8",
+            );
             gitCommitAll(repo, "init");
 
             await buildGraph(repo, { graphOnly: true });
@@ -187,7 +264,10 @@ describe("CLI argv flags, hints, health help, map --depth, status --refresh, bla
             assert.equal(mapD1.exitCode, 0, mapD1.stderr);
             const m1 = JSON.parse(mapD1.stdout);
             assert.equal(m1.depth, 1);
-            assert.ok(m1.dirs.every((d) => !d.path.includes("/")), `depth 1 paths must have 1 segment: ${JSON.stringify(m1.dirs.map((d) => d.path))}`);
+            assert.ok(
+                m1.dirs.every((d) => !d.path.includes("/")),
+                `depth 1 paths must have 1 segment: ${JSON.stringify(m1.dirs.map((d) => d.path))}`,
+            );
 
             const mapD2 = await captureRunCli(["map", "--depth", "2", "--json"], repo);
             assert.equal(mapD2.exitCode, 0, mapD2.stderr);
@@ -196,11 +276,19 @@ describe("CLI argv flags, hints, health help, map --depth, status --refresh, bla
             assert.ok(m2.dirs.some((d) => d.path === "src/alpha") && m2.dirs.some((d) => d.path === "src/beta"));
 
             // Edit core.js and add a new file to test blast --diff / --file + LSP and status refresh
-            writeFileSync(join(repo, "src", "alpha", "deep", "core.js"), "export function computeRate(v) { return v * 3; }\n", "utf8");
+            writeFileSync(
+                join(repo, "src", "alpha", "deep", "core.js"),
+                "export function computeRate(v) { return v * 3; }\n",
+                "utf8",
+            );
 
             // Mock LSP pool returning an extra reference in src/beta/deep/caller.js
             const mockLspPool = {
-                queryTypeEdges: async () => ({ langId: "javascript", references: [{ file: "src/beta/deep/caller.js", line: 2 }], implementations: [] }),
+                queryTypeEdges: async () => ({
+                    langId: "javascript",
+                    references: [{ file: "src/beta/deep/caller.js", line: 2 }],
+                    implementations: [],
+                }),
                 shutdownAll: async () => {},
             };
 
@@ -208,20 +296,38 @@ describe("CLI argv flags, hints, health help, map --depth, status --refresh, bla
             assert.equal(blastDiff.exitCode, 0, blastDiff.stderr);
             assert.match(blastDiff.stdout, /runRate \(calls, language server\)/);
 
-            const blastFile = await captureRunCli(["blast", "--file", "src/alpha/deep/core.js", "--lsp", "--json"], repo, { lspPool: mockLspPool });
+            const blastFile = await captureRunCli(
+                ["blast", "--file", "src/alpha/deep/core.js", "--lsp", "--json"],
+                repo,
+                { lspPool: mockLspPool },
+            );
             assert.equal(blastFile.exitCode, 0, blastFile.stderr);
             const blastFileJson = JSON.parse(blastFile.stdout);
             assert.equal(blastFileJson.totals.callers, 1);
 
             // status --no-refresh vs --refresh
             const beforeStatus = JSON.parse((await captureRunCli(["status", "--no-refresh", "--json"], repo)).stdout);
-            writeFileSync(join(repo, "src", "beta", "deep", "added.js"), "export function newlyAddedFn() { return 42; }\n", "utf8");
+            writeFileSync(
+                join(repo, "src", "beta", "deep", "added.js"),
+                "export function newlyAddedFn() { return 42; }\n",
+                "utf8",
+            );
 
-            const noRefreshStatus = JSON.parse((await captureRunCli(["status", "--no-refresh", "--json"], repo)).stdout);
-            assert.equal(noRefreshStatus.counts.codeFiles, beforeStatus.counts.codeFiles, "status --no-refresh must not re-index");
+            const noRefreshStatus = JSON.parse(
+                (await captureRunCli(["status", "--no-refresh", "--json"], repo)).stdout,
+            );
+            assert.equal(
+                noRefreshStatus.counts.codeFiles,
+                beforeStatus.counts.codeFiles,
+                "status --no-refresh must not re-index",
+            );
 
             const refreshedStatus = JSON.parse((await captureRunCli(["status", "--refresh", "--json"], repo)).stdout);
-            assert.equal(refreshedStatus.counts.codeFiles, beforeStatus.counts.codeFiles + 1, "status --refresh must refresh index");
+            assert.equal(
+                refreshedStatus.counts.codeFiles,
+                beforeStatus.counts.codeFiles + 1,
+                "status --refresh must refresh index",
+            );
         } finally {
             rmSync(repo, { recursive: true, force: true });
         }
@@ -254,25 +360,44 @@ describe("Rules, host instructions, setup/retract shim wiring, docs, packaging, 
             ["windsurfRule()", windsurfRule()],
             ["kiroSteering()", kiroSteering()],
         ]) {
-            assert.equal(text.includes("Use Turn-0 `[plexer]` context first"), false, `${label} must omit Turn-0 hook phrase`);
-            assert.equal(text.includes("Check `[plexer]` impact/drift first"), false, `${label} must omit impact/drift hook phrase`);
+            assert.equal(
+                text.includes("Use Turn-0 `[plexer]` context first"),
+                false,
+                `${label} must omit Turn-0 hook phrase`,
+            );
+            assert.equal(
+                text.includes("Check `[plexer]` impact/drift first"),
+                false,
+                `${label} must omit impact/drift hook phrase`,
+            );
             assert.match(text, /plexer explore "<question or symbols>"`/);
         }
     });
 
-    it("wires POSIX bin/plexer symlink and native shim in setup.js and cleans both in retract.js", { skip: process.platform === 'win32' && 'POSIX only' }, () => {
-
+    it("wires POSIX bin/plexer symlink and native shim in setup.js and cleans both in retract.js", {
+        skip: process.platform === "win32" && "POSIX only",
+    }, () => {
         const home = makeTempDir("plexer-shim-setup-home-");
         const repo = makeTempDir("plexer-shim-setup-repo-");
         try {
             const targets = globalSetupTargets({ home, bin: true, skills: false, hooks: false, mcp: false });
-            assert.ok(targets.some((t) => t.id === "plexer-shim"), "globalSetupTargets must include plexer-shim");
-            assert.ok(targets.some((t) => t.id === "plexer-shim-sha256"), "globalSetupTargets must include plexer-shim-sha256");
+            assert.ok(
+                targets.some((t) => t.id === "plexer-shim"),
+                "globalSetupTargets must include plexer-shim",
+            );
+            assert.ok(
+                targets.some((t) => t.id === "plexer-shim-sha256"),
+                "globalSetupTargets must include plexer-shim-sha256",
+            );
 
             const binDir = join(home, ".local", "bin");
             runGlobalSetup({ home, binDir, bin: true, skills: false, hooks: false, mcp: false, pkgRoot: REPO_ROOT });
             const linkTarget = readlinkSync(join(binDir, "plexer"));
-            assert.equal(linkTarget, join(REPO_ROOT, "bin", "plexer"), "POSIX global setup must symlink to bin/plexer wrapper");
+            assert.equal(
+                linkTarget,
+                join(REPO_ROOT, "bin", "plexer"),
+                "POSIX global setup must symlink to bin/plexer wrapper",
+            );
 
             const shimPath = resolveShimPath({ home });
             mkdirSync(join(home, ".cache", "plexer", "bin"), { recursive: true });

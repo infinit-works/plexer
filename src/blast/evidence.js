@@ -35,8 +35,7 @@ function labelFor(name, path, span) {
 }
 
 function fold(lines) {
-    if (lines.length <= MAX_LINES)
-        return { lines };
+    if (lines.length <= MAX_LINES) return { lines };
     return { lines: lines.slice(0, MAX_LINES), more: lines.length - MAX_LINES };
 }
 
@@ -46,8 +45,7 @@ function hunksIn(file, span) {
     const out = [];
     let dropped = 0;
     for (const h of file.hunks) {
-        if (span && (h.end < span.start || h.start > span.end))
-            continue;
+        if (span && (h.end < span.start || h.start > span.end)) continue;
         out.push(...asEvidenceLines(h.lines));
         dropped += h.dropped;
     }
@@ -56,12 +54,10 @@ function hunksIn(file, span) {
 
 /** Evidence for one changed symbol: what this diff did to it. */
 export function seedEvidence(seed, file) {
-    if (!file)
-        return null;
+    if (!file) return null;
     const span = seed.wholeFile ? null : spanRange(seed.span);
     const { lines, dropped } = hunksIn(file, span);
-    if (lines.length === 0 && dropped === 0)
-        return null;
+    if (lines.length === 0 && dropped === 0) return null;
     const folded = fold(lines);
     const more = (folded.more ?? 0) + dropped;
     return {
@@ -81,8 +77,9 @@ export function impactedEvidence(sym, reach, read) {
         if (list.length > 0) fullRegexes.push(list[0]);
         for (let i = 1; i < list.length; i++) tailRegexes.push(list[i]);
     }
-    const byName = referenceLine(sym.path, sym.span, fullRegexes, read)
-        ?? (tailRegexes.length > 0 ? referenceLine(sym.path, sym.span, tailRegexes, read) : null);
+    const byName =
+        referenceLine(sym.path, sym.span, fullRegexes, read) ??
+        (tailRegexes.length > 0 ? referenceLine(sym.path, sym.span, tailRegexes, read) : null);
     if (byName) {
         const hit = needles.find((n) => (n.needles ?? (n.re ? [n.re] : [])).some((re) => re.test(byName.text)))?.name;
         return {
@@ -103,8 +100,20 @@ export function impactedEvidence(sym, reach, read) {
 }
 
 export function reachTerms(seeds, changed) {
-    const names = [...new Set(seeds.filter((s) => !s.wholeFile).map((s) => s.name))].sort((a, b) => b.length - a.length);
-    const stems = [...new Set(changed.map((f) => f.path.replace(/\.[^./]+$/, "").split("/").pop() ?? ""))].filter(Boolean);
+    const names = [...new Set(seeds.filter((s) => !s.wholeFile).map((s) => s.name))].sort(
+        (a, b) => b.length - a.length,
+    );
+    const stems = [
+        ...new Set(
+            changed.map(
+                (f) =>
+                    f.path
+                        .replace(/\.[^./]+$/, "")
+                        .split("/")
+                        .pop() ?? "",
+            ),
+        ),
+    ].filter(Boolean);
     const nameNeedles = names.map((name) => ({ name, needles: needlesForName(name) }));
     return {
         names,

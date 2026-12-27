@@ -21,13 +21,16 @@ export function scopesHereClause(scopes) {
     return list.length <= 1 ? "" : ` — scopes here: ${list.map((s) => scopeLabel(s.prefix)).join(" · ")}`;
 }
 
-export const scopesOfGraph = (graph) => (Array.isArray(graph?.meta?.scopes) && graph.meta.scopes.length > 0 ? graph.meta.scopes : CANONICAL_ROOT_SCOPES);
+export const scopesOfGraph = (graph) =>
+    Array.isArray(graph?.meta?.scopes) && graph.meta.scopes.length > 0 ? graph.meta.scopes : CANONICAL_ROOT_SCOPES;
 
 export function assertPrefixIndexed(graph, prefix) {
     const list = Array.isArray(prefix) ? prefix : [prefix];
     for (const p of list) {
         if (!p || graph.nodes.some((n) => pathUnderPrefix(n.path, p))) continue;
         const display = LOOKS_LIKE_FILE_RE.test(p) ? p : `${p}/`;
-        throw new Error(`nothing indexed under "${display}"${scopesHereClause(scopesOfGraph(graph))} (or any path prefix)`);
+        throw new Error(
+            `nothing indexed under "${display}"${scopesHereClause(scopesOfGraph(graph))} (or any path prefix)`,
+        );
     }
 }

@@ -33,22 +33,37 @@ export const loadDrift = (name) => JSON.parse(gunzipSync(data(`drift-${name}.jso
 /** Checked edits plus the hand-labelled ones, whose settings, flags, routes and docs no type checker follows. */
 export function loadEdits(name) {
     const { edits } = loadDrift(name);
-    const labelled = JSON.parse(data("text-links.json")).filter((entry) => entry.project === name).map(({ commit, file, labels }) => {
-        const having = (label) => Object.keys(labels).filter((path) => labels[path] === label);
-        return { kind: "text", commit, file, breaks: Object.fromEntries(having("stale").map((path) => [path, true])), unsure: having("unsure"), judged: Object.keys(labels) };
-    });
+    const labelled = JSON.parse(data("text-links.json"))
+        .filter((entry) => entry.project === name)
+        .map(({ commit, file, labels }) => {
+            const having = (label) => Object.keys(labels).filter((path) => labels[path] === label);
+            return {
+                kind: "text",
+                commit,
+                file,
+                breaks: Object.fromEntries(having("stale").map((path) => [path, true])),
+                unsure: having("unsure"),
+                judged: Object.keys(labels),
+            };
+        });
     return [...edits, ...labelled];
 }
-const git = (cwd, ...args) => execFileSync("git", args, { cwd, encoding: "utf8", maxBuffer: 1 << 28, stdio: ["ignore", "pipe", "pipe"] });
+const git = (cwd, ...args) =>
+    execFileSync("git", args, { cwd, encoding: "utf8", maxBuffer: 1 << 28, stdio: ["ignore", "pipe", "pipe"] });
 
 /** What an agent would send: the changed lines with just enough context to be unique in the file. */
 export function asEditCall(before, after) {
-    const [head, removed, lines] = lineChange(before, after), a = before.split("\n");
+    const [head, removed, lines] = lineChange(before, after),
+        a = before.split("\n");
     for (let context = 1; ; context++) {
-        const from = Math.max(0, head - context), to = Math.min(a.length, head + removed + context);
+        const from = Math.max(0, head - context),
+            to = Math.min(a.length, head + removed + context);
         const old = a.slice(from, to).join("\n");
         if (before.indexOf(old) === before.lastIndexOf(old) || (from === 0 && to === a.length)) {
-            return { old_string: old, new_string: [...a.slice(from, head), ...lines, ...a.slice(head + removed, to)].join("\n") };
+            return {
+                old_string: old,
+                new_string: [...a.slice(from, head), ...lines, ...a.slice(head + removed, to)].join("\n"),
+            };
         }
     }
 }
@@ -62,12 +77,17 @@ const textOf = (payload) => {
 /** Project files named in a text, by longest match so that `a/b.go` is not also counted as `b.go`. */
 export function filesIn(text, files) {
     const found = new Set();
-    for (const [token] of text.matchAll(/[\w@$+.-]+(?:\/[\w@$+.-]+)*\.[A-Za-z]+\b/g)) if (files.has(token)) found.add(token);
+    for (const [token] of text.matchAll(/[\w@$+.-]+(?:\/[\w@$+.-]+)*\.[A-Za-z]+\b/g))
+        if (files.has(token)) found.add(token);
     return found;
 }
 
 /** Lines that say something is broken, with or without the warning sign. Files on other lines are only listed as linked. */
-export const claimLines = (text) => text.split("\n").filter((line) => /⚠|still uses|contract break|\bstale\b|\bbroken\b|with \d+ of \d+ required args/i.test(line)).join("\n");
+export const claimLines = (text) =>
+    text
+        .split("\n")
+        .filter((line) => /⚠|still uses|contract break|\bstale\b|\bbroken\b|with \d+ of \d+ required args/i.test(line))
+        .join("\n");
 
 /** Local variables and nested object keys are not declarations that other files can use. */
 const DECLARED = [
@@ -78,40 +98,81 @@ const DECLARED = [
     /^(?: {0,4}|\t)(?:(?:public|private|protected|static|async|readonly|pub(?:\([^)]*\))?)\s+)*([A-Za-z_]\w*)\??\s*(?::(?!:|=)|\([^)]*\)\s*(?::[^{]+)?\{)/gm,
     /^\t([A-Z]\w*)\s+[\w*[\]]/gm,
 ];
-const declaredIn = (code) => new Set(DECLARED.flatMap((pattern) => [...code.matchAll(pattern)].map((match) => match[1])).filter((name) => name.length > 2));
+const declaredIn = (code) =>
+    new Set(
+        DECLARED.flatMap((pattern) => [...code.matchAll(pattern)].map((match) => match[1])).filter(
+            (name) => name.length > 2,
+        ),
+    );
 
-const filesWith = (names, others) => new Set([...others].filter(([, words]) => names.some((name) => words.has(name))).map(([file]) => file));
+const filesWith = (names, others) =>
+    new Set([...others].filter(([, words]) => names.some((name) => words.has(name))).map(([file]) => file));
 
 /** The other files that contain a name which the edit stopped declaring. */
 export function vanishedNames(before, after, others, lang) {
     const left = declaredIn(codeOnly(after, lang));
-    return filesWith([...declaredIn(codeOnly(before, lang))].filter((name) => !left.has(name)), others);
+    return filesWith(
+        [...declaredIn(codeOnly(before, lang))].filter((name) => !left.has(name)),
+        others,
+    );
 }
 
 /** The other files that contain a name declared on a line which the edit changed or removed. */
 export function touchedNames(before, after, others, lang) {
     const left = Map.groupBy(codeOnly(after, lang).split("\n"), (line) => line);
-    return filesWith([...declaredIn(codeOnly(before, lang).split("\n").filter((line) => !left.get(line)?.pop()).join("\n"))], others);
+    return filesWith(
+        [
+            ...declaredIn(
+                codeOnly(before, lang)
+                    .split("\n")
+                    .filter((line) => !left.get(line)?.pop())
+                    .join("\n"),
+            ),
+        ],
+        others,
+    );
 }
 
 /** A fixed random sample: half real edits, half generated, each spread evenly over its groups. */
 export function sampleOf(edits, limit) {
     const random = seededRng(20261225);
     const spread = (list) => {
-        const groups = Object.values(Object.groupBy(list, (edit) => edit.kind ?? `real ${Object.keys(edit.breaks).length > 0}`)).map((group) => group.map((edit) => [random(), edit]).sort((a, b) => a[0] - b[0]).map(([, edit]) => edit));
-        return Array.from({ length: Math.max(0, ...groups.map((group) => group.length)) }, (_, i) => groups.map((group) => group[i]).filter(Boolean)).flat();
+        const groups = Object.values(
+            Object.groupBy(list, (edit) => edit.kind ?? `real ${Object.keys(edit.breaks).length > 0}`),
+        ).map((group) =>
+            group
+                .map((edit) => [random(), edit])
+                .sort((a, b) => a[0] - b[0])
+                .map(([, edit]) => edit),
+        );
+        return Array.from({ length: Math.max(0, ...groups.map((group) => group.length)) }, (_, i) =>
+            groups.map((group) => group[i]).filter(Boolean),
+        ).flat();
     };
-    const real = spread(edits.filter((edit) => edit.commit)), made = spread(edits.filter((edit) => !edit.commit));
+    const real = spread(edits.filter((edit) => edit.commit)),
+        made = spread(edits.filter((edit) => !edit.commit));
     const fromReal = Math.min(real.length, Math.max(Math.ceil(limit / 2), limit - made.length));
     return [...real.slice(0, fromReal), ...made.slice(0, limit - fromReal)];
 }
 
 /** The texts an agent would pass through when it makes a commit's changes to a file one place at a time. */
 export function stepsOf(before, after, diff) {
-    const texts = [before], a = before.split("\n"), b = after.split("\n");
-    const hunks = [...diff.matchAll(/^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/gm)].map(([, from, removed = 1, to, added = 1]) => ({ from: Number(from) - (Number(removed) ? 1 : 0), removed: Number(removed), to: Number(to) - (Number(added) ? 1 : 0), added: Number(added) }));
+    const texts = [before],
+        a = before.split("\n"),
+        b = after.split("\n");
+    const hunks = [...diff.matchAll(/^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/gm)].map(
+        ([, from, removed = 1, to, added = 1]) => ({
+            from: Number(from) - (Number(removed) ? 1 : 0),
+            removed: Number(removed),
+            to: Number(to) - (Number(added) ? 1 : 0),
+            added: Number(added),
+        }),
+    );
     // From the end of the file, so that earlier line numbers stay valid.
-    for (const { from, removed, to, added } of hunks.reverse()) { a.splice(from, removed, ...b.slice(to, to + added)); texts.push(a.join("\n")); }
+    for (const { from, removed, to, added } of hunks.reverse()) {
+        a.splice(from, removed, ...b.slice(to, to + added));
+        texts.push(a.join("\n"));
+    }
     if (texts.at(-1) !== after) texts.push(after);
     return texts;
 }
@@ -129,58 +190,129 @@ export async function runDrift(name, { tool = "plexer", part = 0, parts = 1, lim
     const root = checkout(name, `${tool}-drift-${part}`);
     // Plexer loads its syntax checker in the background after the first edit, so without this the first notes depend on
     // how busy the machine is.
-    const { warmAstSlopModule } = await load("hooks/engine/ast-guard.js"), { warmGrammars, warmAstGuardGrammars, warmHealthGrammars } = Object.assign({}, ...await Promise.all(["graph/grammars.js", "graph/ast-guard.js", "health/ast-slop.js"].map((path) => load(path).catch(() => ({})))));
-    const samples = [...new Set(edits.map((edit) => edit.file))].filter((file, i, all) => all.findIndex((other) => extname(other) === extname(file)) === i);
-    await Promise.all([warmAstSlopModule(), ...(warmGrammars ? [warmGrammars] : [warmAstGuardGrammars, warmHealthGrammars]).map((warm) => warm(samples))]); // the older one has two functions for it
-    const { lang } = CORPUS[name], age = new Map(git(root, "rev-list", "HEAD").trim().split("\n").map((sha, i) => [sha, i]));
-    const order = [...edits.keys()].sort((a, b) => (edits[a].commit ? age.get(edits[a].commit) : -1) - (edits[b].commit ? age.get(edits[b].commit) : -1));
+    const { warmAstSlopModule } = await load("hooks/engine/ast-guard.js"),
+        { warmGrammars, warmAstGuardGrammars, warmHealthGrammars } = Object.assign(
+            {},
+            ...(await Promise.all(
+                ["graph/grammars.js", "graph/ast-guard.js", "health/ast-slop.js"].map((path) =>
+                    load(path).catch(() => ({})),
+                ),
+            )),
+        );
+    const samples = [...new Set(edits.map((edit) => edit.file))].filter(
+        (file, i, all) => all.findIndex((other) => extname(other) === extname(file)) === i,
+    );
+    await Promise.all([
+        warmAstSlopModule(),
+        ...(warmGrammars ? [warmGrammars] : [warmAstGuardGrammars, warmHealthGrammars]).map((warm) => warm(samples)),
+    ]); // the older one has two functions for it
+    const { lang } = CORPUS[name],
+        age = new Map(
+            git(root, "rev-list", "HEAD")
+                .trim()
+                .split("\n")
+                .map((sha, i) => [sha, i]),
+        );
+    const order = [...edits.keys()].sort(
+        (a, b) => (edits[a].commit ? age.get(edits[a].commit) : -1) - (edits[b].commit ? age.get(edits[b].commit) : -1),
+    );
     // Neighbouring commits stay together, so a rebuild between them is small. Real edits need one each, so they weigh more.
-    const cost = order.map((i) => (edits[i].commit ? 8 : 1)), total = cost.reduce((a, b) => a + b, 0);
+    const cost = order.map((i) => (edits[i].commit ? 8 : 1)),
+        total = cost.reduce((a, b) => a + b, 0);
     let spent = 0;
-    const share = order.filter((_, n) => { const mine = Math.floor((spent / total) * parts) === part; spent += cost[n]; return mine; });
+    const share = order.filter((_, n) => {
+        const mine = Math.floor((spent / total) * parts) === part;
+        spent += cost[n];
+        return mine;
+    });
 
     const rows = [];
-    let at = null, files, words;
+    let at = null,
+        files,
+        words;
     for (const i of share) {
-        const edit = edits[i], start = edit.commit ? `${edit.commit}^` : "main";
+        const edit = edits[i],
+            start = edit.commit ? `${edit.commit}^` : "main";
         if (start !== at) {
             git(root, "checkout", "-q", "-f", start);
             files = new Set(git(root, "ls-files").split("\n").filter(Boolean));
             words = null;
             at = start;
         }
-        const path = join(root, edit.file), before = readFileSync(path, "utf8");
-        const after = edit.commit ? git(root, "show", `${edit.commit}:${edit.file}`) : applyLineChange(before, edit.change);
+        const path = join(root, edit.file),
+            before = readFileSync(path, "utf8");
+        const after = edit.commit
+            ? git(root, "show", `${edit.commit}:${edit.file}`)
+            : applyLineChange(before, edit.change);
         if (before === after) continue;
         // Every edit starts from a graph of the unedited code. Plexer rebuilds in the background when a turn ends, so wait for that.
         await buildGraph(root, { quiet: true, lockTimeoutMs: 120_000 });
-        words ??= new Map([...files].filter((file) => SOURCE[lang].test(file) && existsSync(join(root, file))).map((file) => [file, new Set(readFileSync(join(root, file), "utf8").match(/[A-Za-z_]\w{2,}/g))]));
+        words ??= new Map(
+            [...files]
+                .filter((file) => SOURCE[lang].test(file) && existsSync(join(root, file)))
+                .map((file) => [file, new Set(readFileSync(join(root, file), "utf8").match(/[A-Za-z_]\w{2,}/g))]),
+        );
         const others = new Map([...words].filter(([file]) => file !== edit.file));
 
         const session = { session_id: `bench-${name}-${i}`, prompt_id: "p1", cwd: root };
         const options = { sessionStore: new Map(), captureStdout: true, warmContracts: false, envFlags: {} };
-        const steps = edit.commit ? stepsOf(before, after, git(root, "diff", "-U0", `${edit.commit}^`, edit.commit, "--", edit.file)) : [before, after];
+        const steps = edit.commit
+            ? stepsOf(before, after, git(root, "diff", "-U0", `${edit.commit}^`, edit.commit, "--", edit.file))
+            : [before, after];
         const replies = [];
         for (let step = 1; step < steps.length; step++) {
-            const originalFile = steps[step - 1], call = asEditCall(originalFile, steps[step]);
+            const originalFile = steps[step - 1],
+                call = asEditCall(originalFile, steps[step]);
             writeFileSync(path, steps[step]);
-            replies.push(textOf(await dispatchHostEvent("post-edit", { ...session, hook_event_name: "PostToolUse", tool_name: "Edit", tool_input: { file_path: path, ...call }, tool_response: { filePath: path, oldString: call.old_string, newString: call.new_string, originalFile } }, options)));
+            replies.push(
+                textOf(
+                    await dispatchHostEvent(
+                        "post-edit",
+                        {
+                            ...session,
+                            hook_event_name: "PostToolUse",
+                            tool_name: "Edit",
+                            tool_input: { file_path: path, ...call },
+                            tool_response: {
+                                filePath: path,
+                                oldString: call.old_string,
+                                newString: call.new_string,
+                                originalFile,
+                            },
+                        },
+                        options,
+                    ),
+                ),
+            );
         }
-        const stop = textOf(await dispatchHostEvent("stop", { ...session, hook_event_name: "Stop", stop_hook_active: false }, options));
+        const stop = textOf(
+            await dispatchHostEvent("stop", { ...session, hook_event_name: "Stop", stop_hook_active: false }, options),
+        );
         writeFileSync(path, before);
 
         // Whatever the end of the turn says costs another answer of the model, so all of it is a claim.
-        const output = [...replies, stop].join("\n"), claims = [...replies.map(claimLines), stop].join("\n");
+        const output = [...replies, stop].join("\n"),
+            claims = [...replies.map(claimLines), stop].join("\n");
         // The same servers produce the correct answers, so their help would be Plexer copying them.
         if (/\[lsp\]|lspVerified/.test(output)) throw new Error(`a language server answered for ${name} ${edit.file}`);
-        const other = (set) => [...set].filter((file) => file !== edit.file), judged = (set) => other(set).filter((file) => edit.judged || COVERS[lang].test(file));
+        const other = (set) => [...set].filter((file) => file !== edit.file),
+            judged = (set) => other(set).filter((file) => edit.judged || COVERS[lang].test(file));
         rows[i] = {
-            kind: edit.kind ?? "real", harmless: edit.harmless ?? false, file: edit.file, commit: edit.commit,
-            broken: Object.keys(edit.breaks), unsure: edit.unsure ?? [], judged: edit.judged, ownErrors: edit.ownErrors ?? false,
-            claimed: judged(filesIn(claims, files)), linked: judged(filesIn(output, files)),
-            search: judged(vanishedNames(before, after, others, lang)), touched: judged(touchedNames(before, after, others, lang)),
+            kind: edit.kind ?? "real",
+            harmless: edit.harmless ?? false,
+            file: edit.file,
+            commit: edit.commit,
+            broken: Object.keys(edit.breaks),
+            unsure: edit.unsure ?? [],
+            judged: edit.judged,
+            ownErrors: edit.ownErrors ?? false,
+            claimed: judged(filesIn(claims, files)),
+            linked: judged(filesIn(output, files)),
+            search: judged(vanishedNames(before, after, others, lang)),
+            touched: judged(touchedNames(before, after, others, lang)),
             unjudged: other(filesIn(claims, files)).filter((file) => !edit.judged && !COVERS[lang].test(file)).length,
-            bytes: Buffer.byteLength(output.trim()), note: output.trim(),
+            bytes: Buffer.byteLength(output.trim()),
+            note: output.trim(),
         };
     }
     return rows.filter(Boolean);
@@ -190,15 +322,31 @@ export async function runDrift(name, { tool = "plexer", part = 0, parts = 1, lim
 export function scoreDrift(rows, field) {
     const total = { broke: 0, warned: 0, right: 0, sure: 0, wrong: 0, files: 0, quiet: 0, alarms: 0 };
     for (const row of rows) {
-        const broken = new Set(row.broken), named = row.judged ? row[field].filter((file) => row.judged.includes(file)) : row[field];
+        const broken = new Set(row.broken),
+            named = row.judged ? row[field].filter((file) => row.judged.includes(file)) : row[field];
         const right = named.filter((file) => broken.has(file)).length;
         // A checker that stopped at the edited file's own errors says nothing about the files it never reached, so such an
         // edit does not count for precision at all.
-        if (!row.ownErrors) { total.sure += right; total.wrong += named.filter((file) => !broken.has(file) && !row.unsure.includes(file)).length; }
+        if (!row.ownErrors) {
+            total.sure += right;
+            total.wrong += named.filter((file) => !broken.has(file) && !row.unsure.includes(file)).length;
+        }
         total.right += right;
         total.files += broken.size;
-        if (broken.size) { total.broke++; if (right) total.warned++; } else if (!row.unsure.length && !row.ownErrors) { total.quiet++; if (named.length) total.alarms++; }
+        if (broken.size) {
+            total.broke++;
+            if (right) total.warned++;
+        } else if (!row.unsure.length && !row.ownErrors) {
+            total.quiet++;
+            if (named.length) total.alarms++;
+        }
     }
     const share = (a, b) => (b ? a / b : null);
-    return { ...total, warnedShare: share(total.warned, total.broke), precision: share(total.sure, total.sure + total.wrong), recall: share(total.right, total.files), alarmsPer100: total.quiet ? (100 * total.alarms) / total.quiet : null };
+    return {
+        ...total,
+        warnedShare: share(total.warned, total.broke),
+        precision: share(total.sure, total.sure + total.wrong),
+        recall: share(total.right, total.files),
+        alarmsPer100: total.quiet ? (100 * total.alarms) / total.quiet : null,
+    };
 }

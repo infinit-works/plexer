@@ -6,8 +6,16 @@ import { sqliteHasGraph } from "../storage/sqlite-store.js";
 import { workspacePath } from "../context/workspace-path.js";
 
 const REPO_ROOT_MARKERS = [
-    ".git", "sert.toml", "default.project.json", "rokit.toml", "wally.toml",
-    "package.json", "Cargo.toml", "pyproject.toml", "go.mod", "requirements.txt",
+    ".git",
+    "sert.toml",
+    "default.project.json",
+    "rokit.toml",
+    "wally.toml",
+    "package.json",
+    "Cargo.toml",
+    "pyproject.toml",
+    "go.mod",
+    "requirements.txt",
 ];
 
 export function hasPlexerIndex(dir) {
@@ -16,7 +24,8 @@ export function hasPlexerIndex(dir) {
 }
 
 export function isBoundaryDir(resolved) {
-    if (dirname(resolved) === resolved || resolved === resolve(homedir()) || resolved === resolve(tmpdir())) return true;
+    if (dirname(resolved) === resolved || resolved === resolve(homedir()) || resolved === resolve(tmpdir()))
+        return true;
     // A host can override TMPDIR for one session. The system temp root is
     // still shared by unrelated projects.
     if (resolved === "/tmp" || resolved === "/var/tmp" || resolved === "/private/tmp") return true;
@@ -26,7 +35,8 @@ export function isBoundaryDir(resolved) {
 }
 
 function hasAncestorRepoOrIndex(dir) {
-    let prev = resolve(dir), cur = dirname(prev);
+    let prev = resolve(dir),
+        cur = dirname(prev);
     while (cur !== prev && !isBoundaryDir(cur)) {
         if (existsSync(join(cur, ".git")) || hasPlexerIndex(cur)) return true;
         prev = cur;
@@ -62,7 +72,9 @@ export function findRepoRoot(from) {
         dirs.push(dir);
     }
     if (indexed) return indexed;
-    const levels = dirs.findIndex((dir) => REPO_ROOT_MARKERS.some((m) => existsSync(join(dir, m))) || hasRojoProjectMarker(dir));
+    const levels = dirs.findIndex(
+        (dir) => REPO_ROOT_MARKERS.some((m) => existsSync(join(dir, m))) || hasRojoProjectMarker(dir),
+    );
     return levels < 0 ? null : { root: dirs[levels], levels };
 }
 

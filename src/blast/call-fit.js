@@ -8,11 +8,16 @@ import { escapeRegExp, plural } from "../util/spans.js";
 import { demandsOf, hasDemands } from "./guards.js";
 import { missingIn, requiredIn, writtenType } from "./shape-fit.js";
 
-const LUAU = /\.luau?$/, PYTHON = /\.pyi?$/;
+const LUAU = /\.luau?$/,
+    PYTHON = /\.pyi?$/;
 /** In these files, a function can get fewer arguments than it has parameters. A call can pass more, also in PHP. */
-const LOOSE = /\.[cm]?jsx?$/, PHP = /\.(?:php|phtml)$/;
+const LOOSE = /\.[cm]?jsx?$/,
+    PHP = /\.(?:php|phtml)$/;
 
-const patternOf = (node) => ({ name: field(node, "pattern").text.replace(/^(?:\.\.\.|mut\s+)/, ""), type: writtenType(node) });
+const patternOf = (node) => ({
+    name: field(node, "pattern").text.replace(/^(?:\.\.\.|mut\s+)/, ""),
+    type: writtenType(node),
+});
 
 /** Whether a Luau type allows nothing, also by another name in its file. */
 function canBeNil(type) {
@@ -20,7 +25,10 @@ function canBeNil(type) {
     if (!/^\w+$/.test(type.text)) return false;
     let root = type;
     while (root.parent) root = root.parent;
-    return new RegExp(`^\\s*(?:export\\s+)?type\\s+${type.text}\\s*=.*(?:\\?\\s*$|\\bnil\\b|=\\s*(?:any|unknown)\\s*$)`, "m").test(root.text);
+    return new RegExp(
+        `^\\s*(?:export\\s+)?type\\s+${type.text}\\s*=.*(?:\\?\\s*$|\\bnil\\b|=\\s*(?:any|unknown)\\s*$)`,
+        "m",
+    ).test(root.text);
 }
 
 /**
@@ -32,29 +40,44 @@ const PARAMETERS = {
     identifier: (node) => ({ name: node.text }),
     default_parameter: (node) => ({ name: field(node, "name").text, isOptional: true, value: field(node, "value") }),
     typed_default_parameter: (node) => ({ ...PARAMETERS.default_parameter(node), type: field(node, "type") }),
-    typed_parameter: (node) => ({ ...PARAMETERS[node.namedChildren[0].type](node.namedChildren[0]), type: field(node, "type") }),
+    typed_parameter: (node) => ({
+        ...PARAMETERS[node.namedChildren[0].type](node.namedChildren[0]),
+        type: field(node, "type"),
+    }),
     list_splat_pattern: () => ({ isRest: true }),
     dictionary_splat_pattern: () => ({ takesNames: true }),
     keyword_separator: () => ({ isMark: true }),
     // TypeScript
     required_parameter(node) {
-        const { type } = field(node, "pattern"), value = field(node, "value");
-        return type === "this" ? null : { ...patternOf(node), isRest: type === "rest_pattern", isOptional: Boolean(value), value };
+        const { type } = field(node, "pattern"),
+            value = field(node, "value");
+        return type === "this"
+            ? null
+            : { ...patternOf(node), isRest: type === "rest_pattern", isOptional: Boolean(value), value };
     },
     // Ruby has these too.
-    optional_parameter: (node) => (field(node, "pattern") ? { ...patternOf(node), isOptional: true } : PARAMETERS.default_parameter(node)),
+    optional_parameter: (node) =>
+        field(node, "pattern") ? { ...patternOf(node), isOptional: true } : PARAMETERS.default_parameter(node),
     // Ruby
-    keyword_parameter: (node) => ({ name: field(node, "name").text, isByName: true, isOptional: Boolean(field(node, "value")) }),
+    keyword_parameter: (node) => ({
+        name: field(node, "name").text,
+        isByName: true,
+        isOptional: Boolean(field(node, "value")),
+    }),
     splat_parameter: () => ({ isRest: true }),
     hash_splat_parameter: () => ({ takesNames: true }),
     // Go
     parameter_declaration(node) {
-        const type = field(node, "type"), names = node.childrenForFieldName("name");
+        const type = field(node, "type"),
+            names = node.childrenForFieldName("name");
         return names.length ? names.map(({ text }) => ({ name: text, type })) : { type };
     },
     variadic_parameter_declaration: () => ({ isRest: true }),
     // PHP
-    simple_parameter: (node) => ({ name: field(node, "name").text.slice(1), isOptional: Boolean(field(node, "default_value")) }),
+    simple_parameter: (node) => ({
+        name: field(node, "name").text.slice(1),
+        isOptional: Boolean(field(node, "default_value")),
+    }),
     property_promotion_parameter: (node) => PARAMETERS.simple_parameter(node),
     variadic_parameter: () => ({ isRest: true }),
     // Java
@@ -99,16 +122,21 @@ function literalKind(node) {
 
 /** Whether an argument is surely of the old type and surely not of the new one. In Python, `True` is a number too. */
 function isOfOldType(arg, was, is) {
-    const kind = literalKind(arg), [old, now] = [was, is].map(({ type }) => takenBy(type));
+    const kind = literalKind(arg),
+        [old, now] = [was, is].map(({ type }) => takenBy(type));
     return kind !== null && kind === old && now !== null && now !== kind && !(kind === "boolean" && now === "number");
 }
 
 const nameOfType = (type) => (KINDS[type.type] ? `a ${KINDS[type.type]}` : type.text);
 
 function readParameters(list, isMethod) {
-    const places = [], onlyByName = [], signature = { places, onlyByName, isOpen: false, takesNames: false };
+    const places = [],
+        onlyByName = [],
+        signature = { places, onlyByName, isOpen: false, takesNames: false };
     let isByName = false;
-    for (const one of (list.type === "identifier" ? [list] : named(list)).flatMap((node) => PARAMETERS[node.type]?.(node) ?? [])) {
+    for (const one of (list.type === "identifier" ? [list] : named(list)).flatMap(
+        (node) => PARAMETERS[node.type]?.(node) ?? [],
+    )) {
         if (one.isRest) signature.isOpen = true;
         if (one.takesNames) signature.takesNames = true;
         else if (one.isRest || one.isMark) isByName = true;
@@ -126,7 +154,11 @@ function nameOfFunction(node) {
 }
 
 function decoratorsOf({ parent }) {
-    return parent.type === "decorated_definition" ? named(parent).filter(({ type }) => type === "decorator").map(({ text }) => text) : [];
+    return parent.type === "decorated_definition"
+        ? named(parent)
+              .filter(({ type }) => type === "decorator")
+              .map(({ text }) => text)
+        : [];
 }
 
 /** Whether a Python method gets its instance or class as its first parameter without an argument. */
@@ -137,11 +169,13 @@ function hasReceiver(node) {
 }
 
 /** Python decorators that leave the parameters as they are. Any other one can pass something itself. */
-const KEEPS_PARAMETERS = /^@(?:staticmethod|classmethod|property|override|overload|final|(?:functools\.)?(?:lru_cache|cache|wraps)|(?:abc\.)?abstractmethod|(?:contextlib\.)?(?:async)?contextmanager|(?:typing\.)?(?:override|overload|final))\b/;
+const KEEPS_PARAMETERS =
+    /^@(?:staticmethod|classmethod|property|override|overload|final|(?:functools\.)?(?:lru_cache|cache|wraps)|(?:abc\.)?abstractmethod|(?:contextlib\.)?(?:async)?contextmanager|(?:typing\.)?(?:override|overload|final))\b/;
 
 /** Whether a call gives something to wait for. What another decorator makes of a function is not known. */
 function isAsync(node) {
-    const start = field(node, "name") ?? field(node, "parameters") ?? field(node, "parameter"), before = node.text.slice(0, start.startIndex - node.startIndex);
+    const start = field(node, "name") ?? field(node, "parameters") ?? field(node, "parameter"),
+        before = node.text.slice(0, start.startIndex - node.startIndex);
     if (!/\basync\b/.test(before) && !/^:\s*Promise</.test(field(node, "return_type")?.text)) return false;
     return decoratorsOf(node).every((text) => /^@(?:static|class)method$/.test(text));
 }
@@ -158,14 +192,26 @@ export function functionsOf(path, root) {
     const found = [];
     FUNCTIONS.set(root, found);
     const visit = (node) => {
-        const list = field(node, "parameters") ?? field(node, "parameter"), name = list && nameOfFunction(node);
+        const list = field(node, "parameters") ?? field(node, "parameter"),
+            name = list && nameOfFunction(node);
         if (name && !isGetter(node)) {
             const signature = readParameters(list, PYTHON.test(path) && hasReceiver(node));
             const code = field(node, "body");
             found.push({
-                name: name.text.split(/[.:]/).at(-1), line: name.startPosition.row + 1, signature, root, all: found, code, body: code?.text ?? "",
-                isColon: name.type === "method_index_expression", isAsync: isAsync(node), isWrapped: !decoratorsOf(node).every((text) => KEEPS_PARAMETERS.test(text)), isLoose: LOOSE.test(path), hasTypes: !hasDemands(path),
-                isRuby: path.endsWith(".rb"), isHash: path.endsWith(".rb") && !signature.onlyByName.length && !signature.takesNames,
+                name: name.text.split(/[.:]/).at(-1),
+                line: name.startPosition.row + 1,
+                signature,
+                root,
+                all: found,
+                code,
+                body: code?.text ?? "",
+                isColon: name.type === "method_index_expression",
+                isAsync: isAsync(node),
+                isWrapped: !decoratorsOf(node).every((text) => KEEPS_PARAMETERS.test(text)),
+                isLoose: LOOSE.test(path),
+                hasTypes: !hasDemands(path),
+                isRuby: path.endsWith(".rb"),
+                isHash: path.endsWith(".rb") && !signature.onlyByName.length && !signature.takesNames,
             });
         }
         node.namedChildren.forEach(visit);
@@ -175,24 +221,41 @@ export function functionsOf(path, root) {
 }
 
 const NAME_OF_CALLED = {
-    member_expression: "property", attribute: "attribute", selector_expression: "field", field_expression: "field", scoped_identifier: "name",
-    dot_index_expression: "field", method_index_expression: "method",
+    member_expression: "property",
+    attribute: "attribute",
+    selector_expression: "field",
+    field_expression: "field",
+    scoped_identifier: "name",
+    dot_index_expression: "field",
+    method_index_expression: "method",
 };
 const SPREAD = /^(?:list_splat|spread_element|variadic_argument|vararg_expression|splat_argument)$/;
 
-const CALLS = /^(?:call|(?:function_|member_|scoped_)?call_expression|new_expression|function_call|method_invocation|object_creation_expression)$/;
+const CALLS =
+    /^(?:call|(?:function_|member_|scoped_)?call_expression|new_expression|function_call|method_invocation|object_creation_expression)$/;
 
 function readCall(node, called, path) {
-    const list = field(node, "arguments") ?? child(node, "arguments"), all = list?.type === "generator_expression" ? [list] : named(list);
-    const call = { node, args: [], names: [], isLoose: LOOSE.test(path) || PHP.test(path), isColon: called.type === "method_index_expression" };
+    const list = field(node, "arguments") ?? child(node, "arguments"),
+        all = list?.type === "generator_expression" ? [list] : named(list);
+    const call = {
+        node,
+        args: [],
+        names: [],
+        isLoose: LOOSE.test(path) || PHP.test(path),
+        isColon: called.type === "method_index_expression",
+    };
     // In Luau, `save(load())` passes all results of `load`. In Go, a call that fitted one parameter got one.
     const isMany = (one) => LUAU.test(path) && one === all.at(-1) && one.type === "function_call";
     for (const one of all) {
-        const name = one.type === "pair" && field(one, "key").type !== "hash_key_symbol" ? null : field(one, one.type === "pair" ? "key" : "name");
+        const name =
+            one.type === "pair" && field(one, "key").type !== "hash_key_symbol"
+                ? null
+                : field(one, one.type === "pair" ? "key" : "name");
         if (name && /^(?:keyword_argument|argument|pair)$/.test(one.type)) call.names.push(name.text);
         else if (/^(?:dictionary_splat|hash_splat_argument)$/.test(one.type)) call.hasNamedSpread = true;
         else if (one.type === "block_argument") continue;
-        else if (SPREAD.test(one.type) || one.namedChildren[0]?.type === "variadic_unpacking" || isMany(one)) call.hasSpread = true;
+        else if (SPREAD.test(one.type) || one.namedChildren[0]?.type === "variadic_unpacking" || isMany(one))
+            call.hasSpread = true;
         else call.args.push(one);
     }
     return call;
@@ -200,8 +263,16 @@ function readCall(node, called, path) {
 
 /** What a call calls. For `Store.new` in Ruby, that is the class. */
 function calledIn(node) {
-    const method = field(node, "method"), called = method?.text === "new" ? field(node, "receiver") ?? method : method;
-    return called ?? field(node, "function") ?? field(node, "constructor") ?? field(node, "name") ?? field(node, "type") ?? node.namedChildren[0];
+    const method = field(node, "method"),
+        called = method?.text === "new" ? (field(node, "receiver") ?? method) : method;
+    return (
+        called ??
+        field(node, "function") ??
+        field(node, "constructor") ??
+        field(node, "name") ??
+        field(node, "type") ??
+        node.namedChildren[0]
+    );
 }
 
 /** The calls in a file by their line, and by their line and the name of what they call. */
@@ -209,10 +280,12 @@ export function callsOf(path, root) {
     const found = new Map();
     const visit = (node) => {
         if (CALLS.test(node.type) && field(node, "arguments")?.type !== "template_string") {
-            const called = calledIn(node), name = field(called, NAME_OF_CALLED[called?.type]) ?? called;
+            const called = calledIn(node),
+                name = field(called, NAME_OF_CALLED[called?.type]) ?? called;
             const key = name && `${name.startPosition.row + 1} ${name.text}`;
             const call = key ? readCall(node, called, path) : null;
-            if (key && !/^(?:import|require)$/.test(name.text)) pushMap(found, String(name.startPosition.row + 1), call);
+            if (key && !/^(?:import|require)$/.test(name.text))
+                pushMap(found, String(name.startPosition.row + 1), call);
             if (key) pushMap(found, key, call);
         }
         node.namedChildren.forEach(visit);
@@ -229,33 +302,55 @@ export function callsAt(calls, line, name) {
 
 /** The calls of a function by the variable that a line gives it to, as in `const run = tools.default; run(1);`: `{ line, all }` for each line. */
 export function callsByVariable(calls, root, line, name) {
-    const found = [], isIt = new RegExp(`(?:^|\\.)${escapeRegExp(name)}$`);
+    const found = [],
+        isIt = new RegExp(`(?:^|\\.)${escapeRegExp(name)}$`);
     const visit = (node) => {
         if (node.type === "variable_declarator") found.push(node);
         node.namedChildren.forEach(visit);
     };
     if (root) visit(root);
-    const one = found.find((node) => node.startPosition.row + 1 === line && field(node, "name").type === "identifier" && isIt.test(field(node, "value")?.text));
+    const one = found.find(
+        (node) =>
+            node.startPosition.row + 1 === line &&
+            field(node, "name").type === "identifier" &&
+            isIt.test(field(node, "value")?.text),
+    );
     if (!one?.parent.text.startsWith("const")) return [];
-    const { text } = field(one, "name"), scope = one.parent.parent;
+    const { text } = field(one, "name"),
+        scope = one.parent.parent;
     if (found.filter((node) => field(node, "name").text === text).length > 1) return [];
-    const isOwn = ({ node }) => node.startIndex > one.endIndex && node.endIndex <= scope.endIndex && calledIn(node).text === text;
-    return [...calls].filter(([key]) => key.endsWith(` ${text}`)).map(([key, all]) => ({ line: parseInt(key, 10), all: all.filter(isOwn) }));
+    const isOwn = ({ node }) =>
+        node.startIndex > one.endIndex && node.endIndex <= scope.endIndex && calledIn(node).text === text;
+    return [...calls]
+        .filter(([key]) => key.endsWith(` ${text}`))
+        .map(([key, all]) => ({ line: parseInt(key, 10), all: all.filter(isOwn) }));
 }
 
 const FUNCTION = /function|^(?:method_definition|class_body)$/;
 /** The part of a statement that always runs, by its type. Of the others, all of it does, and of a `try` nothing says so. */
 const ALWAYS_RUN = {
-    if_statement: "condition", ternary_expression: "condition", while_statement: "condition", for_in_statement: "right", for_statement: "initializer",
-    switch_statement: "value", try_statement: null,
+    if_statement: "condition",
+    ternary_expression: "condition",
+    while_statement: "condition",
+    for_in_statement: "right",
+    for_statement: "initializer",
+    switch_statement: "value",
+    try_statement: null,
 };
 
 /** Whether this place in a statement surely runs. */
 function isSurelyRun(node, statement) {
     for (let at = node; at.id !== statement.id; at = at.parent) {
-        const { parent } = at, part = ALWAYS_RUN[parent.type];
-        if (FUNCTION.test(parent.type) || (part !== undefined && (part === null || field(parent, part)?.id !== at.id))) return false;
-        if (parent.type === "binary_expression" && /^(?:&&|\|\||\?\?)$/.test(field(parent, "operator").text) && field(parent, "right").id === at.id) return false;
+        const { parent } = at,
+            part = ALWAYS_RUN[parent.type];
+        if (FUNCTION.test(parent.type) || (part !== undefined && (part === null || field(parent, part)?.id !== at.id)))
+            return false;
+        if (
+            parent.type === "binary_expression" &&
+            /^(?:&&|\|\||\?\?)$/.test(field(parent, "operator").text) &&
+            field(parent, "right").id === at.id
+        )
+            return false;
     }
     return true;
 }
@@ -278,19 +373,29 @@ function isNeeded(name, { body, code, all }, depth = 0) {
     if (!code || /\barguments\b/.test(body)) return false;
     if (demandsOf(code).some((one) => one.name === name && !one.key)) return true;
     const isUse = (node) => {
-        const { parent } = node, isOptional = parent.children.some(({ type }) => type === "optional_chain");
+        const { parent } = node,
+            isOptional = parent.children.some(({ type }) => type === "optional_chain");
         switch (parent.type) {
-            case "member_expression": case "subscript_expression": return field(parent, "object")?.id === node.id && !isOptional;
-            case "call_expression": return field(parent, "function").id === node.id && !isOptional;
-            case "template_substitution": return true; // It would say "undefined".
-            case "binary_expression": return /^(?:[-+*/%]|\*\*)$/.test(field(parent, "operator").text);
-            case "for_in_statement": return field(parent, "right").id === node.id;
+            case "member_expression":
+            case "subscript_expression":
+                return field(parent, "object")?.id === node.id && !isOptional;
+            case "call_expression":
+                return field(parent, "function").id === node.id && !isOptional;
+            case "template_substitution":
+                return true; // It would say "undefined".
+            case "binary_expression":
+                return /^(?:[-+*/%]|\*\*)$/.test(field(parent, "operator").text);
+            case "for_in_statement":
+                return field(parent, "right").id === node.id;
             case "arguments": {
                 const [called, ...others] = all.filter((one) => one.name === field(parent.parent, "function")?.text);
-                const to = others.length ? null : called?.signature.places[named(parent).findIndex(({ id }) => id === node.id)];
+                const to = others.length
+                    ? null
+                    : called?.signature.places[named(parent).findIndex(({ id }) => id === node.id)];
                 return Boolean(to?.name && !to.isOptional && depth < 3 && isNeeded(to.name, called, depth + 1));
             }
-            default: return false;
+            default:
+                return false;
         }
     };
     for (const statement of code.type === "statement_block" ? named(code) : [code]) {
@@ -312,17 +417,29 @@ function demandedOf({ name, value }, { code, hasTypes }) {
 
 /** Why a call does not fit a function by the number and names of its arguments, or null. */
 export function misfit(fn, call) {
-    const { signature: { places, onlyByName, isOpen, takesNames }, isColon, isLoose, isHash, isWrapped, isRuby } = fn;
+    const {
+        signature: { places, onlyByName, isOpen, takesNames },
+        isColon,
+        isLoose,
+        isHash,
+        isWrapped,
+        isRuby,
+    } = fn;
     if (isWrapped) return null;
     // In Ruby, `save(id: 1)` passes a hash to a function without named parameters.
     if (isHash && call.names.length) call = { ...call, args: [...call.args, call.node], names: [] };
     const shift = Number(call.isColon) - Number(isColon); // `store:save(user)` passes `store` as well.
-    const count = call.args.length + shift, most = places.length - shift;
-    if (count > places.length && !isOpen && !isLoose && !call.isLoose) return most > 0 ? `takes at most ${plural(most, "argument")}` : "takes no arguments";
-    const unknown = takesNames ? null : call.names.find((name) => ![...places, ...onlyByName].some((one) => one.name === name));
+    const count = call.args.length + shift,
+        most = places.length - shift;
+    if (count > places.length && !isOpen && !isLoose && !call.isLoose)
+        return most > 0 ? `takes at most ${plural(most, "argument")}` : "takes no arguments";
+    const unknown = takesNames
+        ? null
+        : call.names.find((name) => ![...places, ...onlyByName].some((one) => one.name === name));
     if (unknown) return `has no parameter \`${unknown}\``;
     if (call.hasSpread || call.hasNamedSpread) return null;
-    const isRequired = (one) => (one.isOptional ? demandedOf(one, fn).length > 0 : !isLoose || (one.name && isNeeded(one.name, fn)));
+    const isRequired = (one) =>
+        one.isOptional ? demandedOf(one, fn).length > 0 : !isLoose || (one.name && isNeeded(one.name, fn));
     // In Ruby, `def put(key, size = 1, value)` gives the last argument to `value`.
     const left = isRuby && count >= places.filter((one) => !one.isOptional).length ? [] : places.slice(count);
     const missing = [...left, ...onlyByName].find((one) => !call.names.includes(one.name) && isRequired(one));
@@ -335,14 +452,29 @@ function isUsedAtOnce({ node }) {
     while (at.parent?.type === "parenthesized_expression") at = at.parent;
     const { parent } = at;
     switch (parent?.type) {
-        case "member_expression": return field(parent, "object") === at && !/^(?:then|catch|finally)$/.test(field(parent, "property").text);
-        case "attribute": return !/^(?:send|close|throw)$/.test(field(parent, "attribute").text);
-        case "expression_statement": return node.type === "call"; // In Python, this never runs.
-        case "try_expression": case "binary_expression": case "comparison_operator": case "not_operator": case "unary_expression":
-        case "subscript": case "subscript_expression": return true;
-        case "for_statement": case "for_in_statement": case "for_in_clause": return field(parent, "right") === at;
-        case "if_statement": case "while_statement": return field(parent, "condition") === at || at.type === "parenthesized_expression";
-        default: return false;
+        case "member_expression":
+            return field(parent, "object") === at && !/^(?:then|catch|finally)$/.test(field(parent, "property").text);
+        case "attribute":
+            return !/^(?:send|close|throw)$/.test(field(parent, "attribute").text);
+        case "expression_statement":
+            return node.type === "call"; // In Python, this never runs.
+        case "try_expression":
+        case "binary_expression":
+        case "comparison_operator":
+        case "not_operator":
+        case "unary_expression":
+        case "subscript":
+        case "subscript_expression":
+            return true;
+        case "for_statement":
+        case "for_in_statement":
+        case "for_in_clause":
+            return field(parent, "right") === at;
+        case "if_statement":
+        case "while_statement":
+            return field(parent, "condition") === at || at.type === "parenthesized_expression";
+        default:
+            return false;
     }
 }
 
@@ -354,17 +486,32 @@ export function wrongUse(before, now, call, isEdited) {
     if (now.isWrapped) return null;
     if (now.isAsync && !before.isAsync && isUsedAtOnce(call)) return "has to be awaited";
     if (call.isColon !== now.isColon || before.isColon !== now.isColon) return null;
-    const [old, places] = [before, now].map(({ signature }) => signature.places), at = (name, list) => list.findIndex((one) => one.name === name);
+    const [old, places] = [before, now].map(({ signature }) => signature.places),
+        at = (name, list) => list.findIndex((one) => one.name === name);
     for (const [i, arg] of call.args.entries()) {
-        const was = old[i], is = places[i];
+        const was = old[i],
+            is = places[i];
         if (!was || !is) continue;
-        const from = at(is.name, old), hasMoved = was.name !== is.name && from >= 0 && from < call.args.length && at(was.name, places) >= 0;
-        if (!isEdited && hasMoved && /[^\W_]/.test(is.name)) return `takes \`${is.name}\` where it took \`${was.name}\``;
+        const from = at(is.name, old),
+            hasMoved = was.name !== is.name && from >= 0 && from < call.args.length && at(was.name, places) >= 0;
+        if (!isEdited && hasMoved && /[^\W_]/.test(is.name))
+            return `takes \`${is.name}\` where it took \`${was.name}\``;
         if (arg.type !== "object" && literalKind(arg) === null) continue;
-        const needed = ([parameter, fn]) => new Set([...requiredIn(parameter.type, fn.root), ...demandedOf(parameter, fn).filter(Boolean)]);
-        const [missing] = arg.type === "object" ? missingIn(arg, ...[[was, before], [is, now]].map(needed)) : [];
+        const needed = ([parameter, fn]) =>
+            new Set([...requiredIn(parameter.type, fn.root), ...demandedOf(parameter, fn).filter(Boolean)]);
+        const [missing] =
+            arg.type === "object"
+                ? missingIn(
+                      arg,
+                      ...[
+                          [was, before],
+                          [is, now],
+                      ].map(needed),
+                  )
+                : [];
         if (missing) return `needs \`${missing}\` in its argument`;
-        if (isOfOldType(arg, was, is)) return `takes ${nameOfType(is.type)} for \`${is.name}\`, not ${nameOfType(was.type)}`;
+        if (isOfOldType(arg, was, is))
+            return `takes ${nameOfType(is.type)} for \`${is.name}\`, not ${nameOfType(was.type)}`;
     }
     return null;
 }

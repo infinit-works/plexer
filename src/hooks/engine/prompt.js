@@ -1,29 +1,39 @@
 /** Prompt, session start and compaction for Claude Code, Codex and Cursor. */
-import { existsSync } from 'node:fs';
-import { readWorkspaceMeta } from '../../context/workspace-path.js';
-import { nearestPlexerRoot } from '../../graph/root.js';
-import { contextDirFor } from '../../util/paths.js';
+import { existsSync } from "node:fs";
+import { readWorkspaceMeta } from "../../context/workspace-path.js";
+import { nearestPlexerRoot } from "../../graph/root.js";
+import { contextDirFor } from "../../util/paths.js";
 import {
-    HOST_KINDS, emitHookPayload, fitAgyEphemeral, hooksAreOff, readEngineSession, resolveHookMiddlewareCfg,
-    resolveHostProjectDir, resolveHostSessionId, saveAgyContext,
-} from '../agy-context.js';
-import { capturePreCompactionTargets } from '../agy-transcript.js';
-import { isReadOnlySubagentInput } from '../agy/subagent.js';
-import { MAX_CONTEXT, contextForPrompt, setIndexedWorkspaces, startPrompt } from '../prompt/context.js';
-import { forbidsRepoReads } from '../prompt/limits.js';
-import { hasIndex, refreshWorkspaceDirs } from '../prompt/refresh.js';
-import { workspaceDirsOf } from '../prompt/workspaces.js';
-import { resetSessionForCompaction } from '../session.js';
+    HOST_KINDS,
+    emitHookPayload,
+    fitAgyEphemeral,
+    hooksAreOff,
+    readEngineSession,
+    resolveHookMiddlewareCfg,
+    resolveHostProjectDir,
+    resolveHostSessionId,
+    saveAgyContext,
+} from "../agy-context.js";
+import { capturePreCompactionTargets } from "../agy-transcript.js";
+import { isReadOnlySubagentInput } from "../agy/subagent.js";
+import { MAX_CONTEXT, contextForPrompt, setIndexedWorkspaces, startPrompt } from "../prompt/context.js";
+import { forbidsRepoReads } from "../prompt/limits.js";
+import { hasIndex, refreshWorkspaceDirs } from "../prompt/refresh.js";
+import { workspaceDirsOf } from "../prompt/workspaces.js";
+import { resetSessionForCompaction } from "../session.js";
 
 function formatHostTurn0Output(hostKind, additionalContext) {
-    if (hostKind === 'cursor') return `${JSON.stringify(additionalContext ? { continue: true, additional_context: additionalContext } : { continue: true })}\n`;
+    if (hostKind === "cursor")
+        return `${JSON.stringify(additionalContext ? { continue: true, additional_context: additionalContext } : { continue: true })}\n`;
     const spec = HOST_KINDS[hostKind] ?? HOST_KINDS.claude;
-    return additionalContext ? `${JSON.stringify({ hookSpecificOutput: { hookEventName: spec.turn0Event, additionalContext } })}\n` : spec.emptyTurn0;
+    return additionalContext
+        ? `${JSON.stringify({ hookSpecificOutput: { hookEventName: spec.turn0Event, additionalContext } })}\n`
+        : spec.emptyTurn0;
 }
 
 export function resetCompactSessionState(_dir, _sid, agyState) {
     resetSessionForCompaction(agyState, { captureAnchors: capturePreCompactionTargets });
-    if (agyState && typeof agyState === 'object') {
+    if (agyState && typeof agyState === "object") {
         agyState.readSnapshots = {};
         agyState.readTurn = 0;
     }
@@ -32,43 +42,60 @@ export function resetCompactSessionState(_dir, _sid, agyState) {
 export async function handleSessionStartHook(input, opts = {}) {
     const rawDir = resolveHostProjectDir(input, opts.envFlags);
     const root = nearestPlexerRoot(rawDir)?.root ?? rawDir;
-    if (hooksAreOff(opts.envFlags)) return emitHookPayload('', opts);
+    if (hooksAreOff(opts.envFlags)) return emitHookPayload("", opts);
     const sid = resolveHostSessionId(input, opts.envFlags);
-    if (input?.source === 'compact' || input?.reason === 'compact' || input?.trigger === 'compact') {
+    if (input?.source === "compact" || input?.reason === "compact" || input?.trigger === "compact") {
         const agyState = readEngineSession(sid, opts);
         resetCompactSessionState(root, sid, agyState);
         saveAgyContext(sid, agyState, opts);
     }
-    await refreshWorkspaceDirs([root], { ...opts, detachColdBuild: typeof opts.coldBuild === 'function' });
-    return emitHookPayload('', opts);
+    await refreshWorkspaceDirs([root], { ...opts, detachColdBuild: typeof opts.coldBuild === "function" });
+    return emitHookPayload("", opts);
 }
 
 export async function handlePreCompactHook(input, opts = {}) {
-    if (hooksAreOff(opts.envFlags)) return emitHookPayload('{}\n', opts);
+    if (hooksAreOff(opts.envFlags)) return emitHookPayload("{}\n", opts);
     const sid = resolveHostSessionId(input, opts.envFlags);
     const agyState = readEngineSession(sid, opts);
     capturePreCompactionTargets(agyState);
-    if (agyState.workingSet || agyState.pendingContractChecks?.length || agyState.pendingDriftChecks?.length || agyState.postCompactAnchorFiles?.length > 0) agyState.postCompactWorkingSetReady = true;
+    if (
+        agyState.workingSet ||
+        agyState.pendingContractChecks?.length ||
+        agyState.pendingDriftChecks?.length ||
+        agyState.postCompactAnchorFiles?.length > 0
+    )
+        agyState.postCompactWorkingSetReady = true;
     agyState.preCompactSnapshotAt = Date.now();
     saveAgyContext(sid, agyState, opts);
-    return emitHookPayload('{}\n', opts);
+    return emitHookPayload("{}\n", opts);
 }
 
 export async function handleTurn0Hook(hostKind, input, opts = {}) {
     const answer = (context) => emitHookPayload(formatHostTurn0Output(hostKind, context), opts);
-    if (hooksAreOff(opts.envFlags)) return answer('');
-    const rawDir = resolveHostProjectDir(input, opts.envFlags), root = nearestPlexerRoot(rawDir)?.root ?? rawDir;
-    const rawPrompt = String(input?.prompt ?? input?.userPrompt ?? input?.lastUserInput ?? input?.agentMessage ?? '').trim();
-    const sid = resolveHostSessionId(input, opts.envFlags), agyState = readEngineSession(sid, opts);
+    if (hooksAreOff(opts.envFlags)) return answer("");
+    const rawDir = resolveHostProjectDir(input, opts.envFlags),
+        root = nearestPlexerRoot(rawDir)?.root ?? rawDir;
+    const rawPrompt = String(
+        input?.prompt ?? input?.userPrompt ?? input?.lastUserInput ?? input?.agentMessage ?? "",
+    ).trim();
+    const sid = resolveHostSessionId(input, opts.envFlags),
+        agyState = readEngineSession(sid, opts);
     const workspaceDirs = forbidsRepoReads(rawPrompt) ? [] : workspaceDirsOf(rawDir, root, input, agyState, opts);
     const verified = await refreshWorkspaceDirs(workspaceDirs, { ...opts, prompt: rawPrompt });
-    const indexedDirs = workspaceDirs.filter((dir) => existsSync(contextDirFor(dir)) && (hasIndex(contextDirFor(dir)) || !readWorkspaceMeta(dir, contextDirFor(dir))));
-    let context = '';
+    const indexedDirs = workspaceDirs.filter(
+        (dir) =>
+            existsSync(contextDirFor(dir)) &&
+            (hasIndex(contextDirFor(dir)) || !readWorkspaceMeta(dir, contextDirFor(dir))),
+    );
+    let context = "";
     if (indexedDirs.length) {
         setIndexedWorkspaces(agyState, indexedDirs);
         agyState.isReadOnlySubagent = isReadOnlySubagentInput(input, rawPrompt);
         const cfg = resolveHookMiddlewareCfg(indexedDirs[0], opts);
-        context = fitAgyEphemeral(contextForPrompt(agyState, indexedDirs, { rawPrompt, input, cfg, verified, opts }).join('\n\n'), MAX_CONTEXT);
+        context = fitAgyEphemeral(
+            contextForPrompt(agyState, indexedDirs, { rawPrompt, input, cfg, verified, opts }).join("\n\n"),
+            MAX_CONTEXT,
+        );
     } else startPrompt(agyState);
     saveAgyContext(sid, agyState, opts);
     return answer(context);

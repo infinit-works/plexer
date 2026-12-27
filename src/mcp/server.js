@@ -15,7 +15,11 @@ function createStdoutWriter() {
     let pendingWrites = 0;
     const flushListeners = new Set();
     const onError = (err) => {
-        if (err?.code === "EPIPE" || err?.code === "ERR_STREAM_DESTROYED") { stdoutClosed = true; process.exitCode = 0; return; }
+        if (err?.code === "EPIPE" || err?.code === "ERR_STREAM_DESTROYED") {
+            stdoutClosed = true;
+            process.exitCode = 0;
+            return;
+        }
         throw err;
     };
     process.stdout.on("error", onError);
@@ -29,10 +33,14 @@ function createStdoutWriter() {
             pendingWrites = Math.max(0, pendingWrites - 1);
             if (pendingWrites === 0) for (const fn of [...flushListeners]) fn();
         };
-        try { process.stdout.write(`${JSON.stringify(msg)}\n`, onFlushed); }
-        catch (err) {
+        try {
+            process.stdout.write(`${JSON.stringify(msg)}\n`, onFlushed);
+        } catch (err) {
             onFlushed();
-            if (err?.code === "EPIPE" || err?.code === "ERR_STREAM_DESTROYED") { stdoutClosed = true; return; }
+            if (err?.code === "EPIPE" || err?.code === "ERR_STREAM_DESTROYED") {
+                stdoutClosed = true;
+                return;
+            }
             throw err;
         }
     };
@@ -65,18 +73,29 @@ function createMcpRootsRequester(sessionState, writer) {
     const requestRoots = () => {
         const reqId = `plexer-roots-${++reqCounter}`;
         let done;
-        const p = new Promise((res) => { done = res; });
-        const timer = setTimeout(() => { pendingClientReqs.delete(reqId); done(sessionState.roots ?? []); }, 1000);
+        const p = new Promise((res) => {
+            done = res;
+        });
+        const timer = setTimeout(() => {
+            pendingClientReqs.delete(reqId);
+            done(sessionState.roots ?? []);
+        }, 1000);
         timer.unref?.();
         pendingClientReqs.set(reqId, (msg) => {
-            clearTimeout(timer); pendingClientReqs.delete(reqId);
+            clearTimeout(timer);
+            pendingClientReqs.delete(reqId);
             if (!msg.error && msg.result) {
                 sessionState.roots = (Array.isArray(msg.result.roots) ? msg.result.roots : [])
-                    .map((r) => (typeof r?.uri === "string" && r.uri.startsWith("file://") ? fileUriToPath(r.uri) : null)).filter(Boolean);
+                    .map((r) =>
+                        typeof r?.uri === "string" && r.uri.startsWith("file://") ? fileUriToPath(r.uri) : null,
+                    )
+                    .filter(Boolean);
             } else if (sessionState.roots === null) sessionState.roots = [];
             done(sessionState.roots);
         });
-        sessionState.pendingRoots = p.finally(() => { if (sessionState.pendingRoots === p) sessionState.pendingRoots = null; });
+        sessionState.pendingRoots = p.finally(() => {
+            if (sessionState.pendingRoots === p) sessionState.pendingRoots = null;
+        });
         writer.send({ jsonrpc: "2.0", id: reqId, method: "roots/list", params: {} });
     };
     return { requestRoots, pendingClientReqs };
@@ -95,37 +114,75 @@ const MCP_METHOD_HANDLERS = {
     "notifications/initialized": (_id, _p, ctx) => ctx.requestRoots(),
     "notifications/roots/list_changed": (_id, _p, ctx) => ctx.requestRoots(),
     "notifications/cancelled": () => {},
-    ping: (id, _p, ctx) => { if (id !== undefined) ctx.writer.reply(id, {}); },
+    ping: (id, _p, ctx) => {
+        if (id !== undefined) ctx.writer.reply(id, {});
+    },
     "tools/list": (id, _p, ctx) => {
-        if (id !== undefined) ctx.writer.reply(id, { tools: advertised(ctx.codeMode).map(({ name, description, inputSchema, annotations }) => ({ name, description, inputSchema, ...(annotations ? { annotations } : {}) })) });
+        if (id !== undefined)
+            ctx.writer.reply(id, {
+                tools: advertised(ctx.codeMode).map(({ name, description, inputSchema, annotations }) => ({
+                    name,
+                    description,
+                    inputSchema,
+                    ...(annotations ? { annotations } : {}),
+                })),
+            });
     },
     "tools/call": (id, params, ctx) => {
         if (id === undefined) return;
         ctx.lifecycle.pendingCalls += 1;
-        const run = () => callTool(ctx.root, String(params?.name ?? ""), params?.arguments ?? {}, ctx.dirOverride, ctx.sessionState)
-            .then((r) => ctx.writer.reply(id, { content: [{ type: "text", text: r.text }], isError: r.isError }), (err) => ctx.writer.replyError(id, -32603, err instanceof Error ? err.message : String(err)))
-            .finally(() => { ctx.lifecycle.pendingCalls -= 1; maybeExit(ctx.lifecycle, ctx.writer); });
+        const run = () =>
+            callTool(ctx.root, String(params?.name ?? ""), params?.arguments ?? {}, ctx.dirOverride, ctx.sessionState)
+                .then(
+                    (r) => ctx.writer.reply(id, { content: [{ type: "text", text: r.text }], isError: r.isError }),
+                    (err) => ctx.writer.replyError(id, -32603, err instanceof Error ? err.message : String(err)),
+                )
+                .finally(() => {
+                    ctx.lifecycle.pendingCalls -= 1;
+                    maybeExit(ctx.lifecycle, ctx.writer);
+                });
         // Serialize tool calls so pipelined edits and reads never race on disk or sessionState.
         ctx.callChain = ctx.callChain.then(run, run);
     },
 };
 
-export function startMcpServer(root = process.cwd(), dirOverride, version = readCurrentVersion(import.meta.url), opts = {}) {
+export function startMcpServer(
+    root = process.cwd(),
+    dirOverride,
+    version = readCurrentVersion(import.meta.url),
+    opts = {},
+) {
     const writer = createStdoutWriter();
     const lifecycle = { pendingCalls: 0, stdinEnded: false, exiting: false, onFlush: null };
     lifecycle.onFlush = () => maybeExit(lifecycle, writer);
     writer.addFlushListener(lifecycle.onFlush);
     const sessionState = { seenSpans: {}, seenSpansByRepo: {}, roots: null, pendingRoots: null };
     const { requestRoots, pendingClientReqs } = createMcpRootsRequester(sessionState, writer);
-    const codeMode = opts?.legacyTools === true ? false : (opts?.codeMode !== undefined ? Boolean(opts.codeMode) : true);
-    const ctx = { root, dirOverride, version, codeMode, sessionState, lifecycle, requestRoots, pendingClientReqs, writer, callChain: Promise.resolve() };
+    const codeMode = opts?.legacyTools === true ? false : opts?.codeMode !== undefined ? Boolean(opts.codeMode) : true;
+    const ctx = {
+        root,
+        dirOverride,
+        version,
+        codeMode,
+        sessionState,
+        lifecycle,
+        requestRoots,
+        pendingClientReqs,
+        writer,
+        callChain: Promise.resolve(),
+    };
 
     const handleLine = (rawLine) => {
         const text = rawLine.trim();
         if (!text) return;
         let msg;
-        try { msg = JSON.parse(text); } catch { return writer.replyError(null, -32700, "parse error"); }
-        if (!msg || typeof msg !== "object" || Array.isArray(msg)) return writer.replyError(null, -32600, "invalid request");
+        try {
+            msg = JSON.parse(text);
+        } catch {
+            return writer.replyError(null, -32700, "parse error");
+        }
+        if (!msg || typeof msg !== "object" || Array.isArray(msg))
+            return writer.replyError(null, -32600, "invalid request");
         if (msg.method === undefined && msg.id !== undefined) {
             if (!Object.hasOwn(msg, "result") && !Object.hasOwn(msg, "error")) {
                 return writer.replyError(msg.id, -32600, "invalid request");
@@ -135,7 +192,10 @@ export function startMcpServer(root = process.cwd(), dirOverride, version = read
         }
         const isNotif = msg.id === undefined;
         try {
-            const h = typeof msg.method === "string" && Object.hasOwn(MCP_METHOD_HANDLERS, msg.method) ? MCP_METHOD_HANDLERS[msg.method] : null;
+            const h =
+                typeof msg.method === "string" && Object.hasOwn(MCP_METHOD_HANDLERS, msg.method)
+                    ? MCP_METHOD_HANDLERS[msg.method]
+                    : null;
             if (h) h(msg.id, msg.params, ctx);
             else if (!isNotif) writer.replyError(msg.id, -32601, `method not found: ${msg.method}`);
         } catch (err) {
@@ -144,13 +204,17 @@ export function startMcpServer(root = process.cwd(), dirOverride, version = read
     };
 
     const decoder = new StringDecoder("utf8");
-    let buf = "", bufBytes = 0, droppingOversized = false, ended = false;
+    let buf = "",
+        bufBytes = 0,
+        droppingOversized = false,
+        ended = false;
     const onEnd = () => {
         if (ended) return;
         ended = true;
         buf += decoder.end();
         if (!droppingOversized && buf.trim()) handleLine(buf);
-        buf = ""; bufBytes = 0;
+        buf = "";
+        bufBytes = 0;
         lifecycle.stdinEnded = true;
         maybeExit(lifecycle, writer);
     };
@@ -164,7 +228,9 @@ export function startMcpServer(root = process.cwd(), dirOverride, version = read
                 const rem = rawChunk.length - start;
                 bufBytes += rem;
                 if (bufBytes > MAX_MCP_LINE_BYTES) {
-                    droppingOversized = true; buf = ""; bufBytes = 0;
+                    droppingOversized = true;
+                    buf = "";
+                    bufBytes = 0;
                     writer.replyError(null, -32600, "request exceeds 8MB line limit");
                     return;
                 }
@@ -172,19 +238,23 @@ export function startMcpServer(root = process.cwd(), dirOverride, version = read
                 return;
             }
             if (droppingOversized) {
-                droppingOversized = false; buf = ""; bufBytes = 0;
+                droppingOversized = false;
+                buf = "";
+                bufBytes = 0;
                 start = nl + 1;
                 continue;
             }
             const segLen = nl - start;
             if (bufBytes + segLen > MAX_MCP_LINE_BYTES) {
-                buf = ""; bufBytes = 0;
+                buf = "";
+                bufBytes = 0;
                 writer.replyError(null, -32600, "request exceeds 8MB line limit");
                 start = nl + 1;
                 continue;
             }
             const line = buf + decoder.write(rawChunk.subarray(start, nl));
-            buf = ""; bufBytes = 0;
+            buf = "";
+            bufBytes = 0;
             start = nl + 1;
             handleLine(line);
         }

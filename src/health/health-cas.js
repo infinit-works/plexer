@@ -25,20 +25,40 @@ export function isHealthCasEnabled() {
 }
 
 export function resolveHealthCasDir(overrideDir = null) {
-    return resolvePrivateCasDir({ enabled: isHealthCasEnabled(), overrideDir, envVar: "PLEXER_HEALTH_CAS_DIR", subdir: "health-cas" });
+    return resolvePrivateCasDir({
+        enabled: isHealthCasEnabled(),
+        overrideDir,
+        envVar: "PLEXER_HEALTH_CAS_DIR",
+        subdir: "health-cas",
+    });
 }
 
 const posixRel = (relPath) => (typeof relPath === "string" ? relPath.replace(/\\/g, "/").replace(/^\.\//, "") : "");
 
 const healthCasRelExt = (relPath) => casRelExt(relPath, DOUBLE_DTS_RE);
 
-export function computeHealthCasKey({ version, relPath = "", relExt = healthCasRelExt(relPath), zone, robloxActive, contentHash }) {
+export function computeHealthCasKey({
+    version,
+    relPath = "",
+    relExt = healthCasRelExt(relPath),
+    zone,
+    robloxActive,
+    contentHash,
+}) {
     if (!version || !contentHash) return null;
-    const rel = posixRel(relPath), flags = [robloxActive, INDEX_FILE_RE.test(rel), isCliOutputPath(rel), isSidecarPath(rel)].map((flag) => (flag ? "1" : "0"));
-    return createHash("sha256").update([version, relExt, zone, ...flags, contentHash].join("\0")).digest("hex");
+    const rel = posixRel(relPath),
+        flags = [robloxActive, INDEX_FILE_RE.test(rel), isCliOutputPath(rel), isSidecarPath(rel)].map((flag) =>
+            flag ? "1" : "0",
+        );
+    return createHash("sha256")
+        .update([version, relExt, zone, ...flags, contentHash].join("\0"))
+        .digest("hex");
 }
 
-const canRebasePath = (relPath) => { const p = posixRel(relPath); return p.length > 0 && !p.includes(HEALTH_CAS_PATH_SENTINEL); };
+const canRebasePath = (relPath) => {
+    const p = posixRel(relPath);
+    return p.length > 0 && !p.includes(HEALTH_CAS_PATH_SENTINEL);
+};
 
 function mapHealthItem(item, from, to, copyTypedHashes = false) {
     const out = transformObjectFields(item, RECORD_FIELDS, (v) => replacePathTokens(v, from, to));
@@ -50,14 +70,19 @@ function normalizeHealthCasPayload(relPath, findings, imports = null, subblocks 
     const origRel = posixRel(relPath);
     return {
         v: HEALTH_CAS_FORMAT_VERSION,
-        f: (Array.isArray(findings) ? findings : []).map((item) => mapHealthItem(item, origRel, HEALTH_CAS_PATH_SENTINEL)),
+        f: (Array.isArray(findings) ? findings : []).map((item) =>
+            mapHealthItem(item, origRel, HEALTH_CAS_PATH_SENTINEL),
+        ),
         im: imports ?? null,
-        sb: (Array.isArray(subblocks) ? subblocks : []).map((item) => mapHealthItem(item, origRel, HEALTH_CAS_PATH_SENTINEL, true)),
+        sb: (Array.isArray(subblocks) ? subblocks : []).map((item) =>
+            mapHealthItem(item, origRel, HEALTH_CAS_PATH_SENTINEL, true),
+        ),
     };
 }
 
 function rebaseHealthCasPayload(payload, targetRelPath) {
-    if (!payload || payload.v !== HEALTH_CAS_FORMAT_VERSION || !Array.isArray(payload.f) || !Array.isArray(payload.sb)) return null;
+    if (!payload || payload.v !== HEALTH_CAS_FORMAT_VERSION || !Array.isArray(payload.f) || !Array.isArray(payload.sb))
+        return null;
     const targetRel = posixRel(targetRelPath);
     return {
         findings: payload.f.map((item) => mapHealthItem(item, HEALTH_CAS_PATH_SENTINEL, targetRel)),
@@ -68,13 +93,20 @@ function rebaseHealthCasPayload(payload, targetRelPath) {
 
 export function readHealthCasEntry({ casDir, ...entry }) {
     if (!isHealthCasEnabled() || !canRebasePath(entry.relPath)) return null;
-    const dir = resolveHealthCasDir(casDir), key = computeHealthCasKey(entry);
+    const dir = resolveHealthCasDir(casDir),
+        key = computeHealthCasKey(entry);
     return dir && key ? rebaseHealthCasPayload(readShardedCasJson(dir, key), entry.relPath) : null;
 }
 
 export function writeHealthCasEntry({ findings, imports, subblocks, casDir, ...entry }) {
     if (!isHealthCasEnabled() || !canRebasePath(entry.relPath)) return false;
-    const dir = resolveHealthCasDir(casDir), key = computeHealthCasKey(entry);
+    const dir = resolveHealthCasDir(casDir),
+        key = computeHealthCasKey(entry);
     if (!dir || !key) return false;
-    return writeShardedCasJson(dir, key, () => normalizeHealthCasPayload(entry.relPath, findings, imports, subblocks), LIMITS);
+    return writeShardedCasJson(
+        dir,
+        key,
+        () => normalizeHealthCasPayload(entry.relPath, findings, imports, subblocks),
+        LIMITS,
+    );
 }

@@ -37,7 +37,12 @@ export { buildSpecifierVariants };
 const PY_SPLIT_EXT_RE = /\.pyi?$/i;
 const DIRECTIVE_TEXT_RE = /^["']use\s+(?:strict|client|server)["']\s*;?$/;
 const TYPE_DECL_NODE_TYPES = new Set(["type_alias_declaration", "interface_declaration"]);
-const AST_IDENT_REF_TYPES = new Set(["identifier", "shorthand_property_identifier", "type_identifier", "jsx_identifier"]);
+const AST_IDENT_REF_TYPES = new Set([
+    "identifier",
+    "shorthand_property_identifier",
+    "type_identifier",
+    "jsx_identifier",
+]);
 
 function resolveRelativeImportTarget(fromFileRel, spec) {
     if (!spec || !spec.startsWith(".")) return null;
@@ -99,12 +104,13 @@ function collectAstRefsInNode(rootNode, boundSet = null) {
         }
         if (AST_IDENT_REF_TYPES.has(cur.type)) {
             const p = cur.parent;
-            const isPropName = p && (
-                ((p.type === "member_expression" || p.type === "optional_chain_expression") && p.childForFieldName?.("property")?.id === cur.id)
-                || (p.type === "attribute" && p.childForFieldName?.("attribute")?.id === cur.id)
-                || (p.type === "pair" && p.childForFieldName?.("key")?.id === cur.id)
-                || (p.type === "keyword_argument" && p.childForFieldName?.("name")?.id === cur.id)
-            );
+            const isPropName =
+                p &&
+                (((p.type === "member_expression" || p.type === "optional_chain_expression") &&
+                    p.childForFieldName?.("property")?.id === cur.id) ||
+                    (p.type === "attribute" && p.childForFieldName?.("attribute")?.id === cur.id) ||
+                    (p.type === "pair" && p.childForFieldName?.("key")?.id === cur.id) ||
+                    (p.type === "keyword_argument" && p.childForFieldName?.("name")?.id === cur.id));
             if (!isPropName && cur.text && (!boundSet || !boundSet.has(cur.text))) refs.add(cur.text);
             continue;
         }
@@ -133,9 +139,14 @@ function extractTopLevelDeclInfo(node, content) {
 
     const names = [];
     let isTypeDecl = TYPE_DECL_NODE_TYPES.has(inner.type);
-    if (inner.type === "function_declaration" || inner.type === "generator_function_declaration"
-        || inner.type === "class_declaration" || inner.type === "type_alias_declaration"
-        || inner.type === "interface_declaration" || inner.type === "enum_declaration") {
+    if (
+        inner.type === "function_declaration" ||
+        inner.type === "generator_function_declaration" ||
+        inner.type === "class_declaration" ||
+        inner.type === "type_alias_declaration" ||
+        inner.type === "interface_declaration" ||
+        inner.type === "enum_declaration"
+    ) {
         const nm = inner.childForFieldName?.("name")?.text;
         if (nm) names.push(nm);
         else if (isDefault) names.push("default");
@@ -186,10 +197,26 @@ function parseImportStatementInfo(node, content) {
 
     let clause = null;
     for (let i = 0, n = node.namedChildCount || 0; i < n; i++) {
-        if (node.namedChild(i)?.type === "import_clause") { clause = node.namedChild(i); break; }
+        if (node.namedChild(i)?.type === "import_clause") {
+            clause = node.namedChild(i);
+            break;
+        }
     }
     if (!clause) {
-        return { startIndex: node.startIndex, endIndex: node.endIndex, raw, spec, quote, isTypeOnly, attrs, semi, sideEffect: true, defaultName: null, namespaceName: null, named: [] };
+        return {
+            startIndex: node.startIndex,
+            endIndex: node.endIndex,
+            raw,
+            spec,
+            quote,
+            isTypeOnly,
+            attrs,
+            semi,
+            sideEffect: true,
+            defaultName: null,
+            namespaceName: null,
+            named: [],
+        };
     }
 
     let defaultName = null;
@@ -209,7 +236,20 @@ function parseImportStatementInfo(node, content) {
         }
     };
     walk(clause);
-    return { startIndex: node.startIndex, endIndex: node.endIndex, raw, spec, quote, isTypeOnly, attrs, semi, sideEffect: false, defaultName, namespaceName, named };
+    return {
+        startIndex: node.startIndex,
+        endIndex: node.endIndex,
+        raw,
+        spec,
+        quote,
+        isTypeOnly,
+        attrs,
+        semi,
+        sideEffect: false,
+        defaultName,
+        namespaceName,
+        named,
+    };
 }
 
 function buildImportStatementForUsed(imp, usedSet, fromOldRel, targetFileRel) {
@@ -220,9 +260,8 @@ function buildImportStatementForUsed(imp, usedSet, fromOldRel, targetFileRel) {
     const keptNamed = imp.named.filter((n) => usedSet.has(n.local));
     if (keptNamed.length > 0) parts.push(`{ ${keptNamed.map((n) => n.text).join(", ")} }`);
     if (parts.length === 0) return null;
-    const nextSpec = targetFileRel === fromOldRel
-        ? imp.spec
-        : rewriteRelativeSpecForNewDir(fromOldRel, targetFileRel, imp.spec);
+    const nextSpec =
+        targetFileRel === fromOldRel ? imp.spec : rewriteRelativeSpecForNewDir(fromOldRel, targetFileRel, imp.spec);
     return `${imp.isTypeOnly ? "import type " : "import "}${parts.join(", ")} from ${imp.quote}${nextSpec}${imp.quote}${imp.attrs || ""}${imp.semi}`;
 }
 
@@ -260,7 +299,10 @@ function pickClusterDeclarations(decls) {
             const u = queue.shift();
             comp.push(u);
             for (const v of adj[u]) {
-                if (!visited.has(v)) { visited.add(v); queue.push(v); }
+                if (!visited.has(v)) {
+                    visited.add(v);
+                    queue.push(v);
+                }
             }
         }
         comp.sort((a, b) => a - b);
@@ -337,9 +379,13 @@ function rewriteImporterForSplitAst(content, callerRel, srcRel, dstRel, movedExp
                 let defaultName = null;
                 let nsClause = null;
                 const specs = [];
-                const clauseNode = node.namedChildren?.find((c) => c.type === "import_clause" || c.type === "export_clause");
+                const clauseNode = node.namedChildren?.find(
+                    (c) => c.type === "import_clause" || c.type === "export_clause",
+                );
                 if (node.type === "export_statement" && !clauseNode) {
-                    warnings.push(`Namespace export in ${callerRel} from "${origSpec}" cannot be automatically split; verify references to moved symbols.`);
+                    warnings.push(
+                        `Namespace export in ${callerRel} from "${origSpec}" cannot be automatically split; verify references to moved symbols.`,
+                    );
                     continue;
                 }
                 if (clauseNode) {
@@ -358,7 +404,9 @@ function rewriteImporterForSplitAst(content, callerRel, srcRel, dstRel, movedExp
                     walk(clauseNode);
                 }
                 if (nsClause) {
-                    warnings.push(`Namespace ${keyword} in ${callerRel} from "${origSpec}" cannot be automatically split; verify references to moved symbols.`);
+                    warnings.push(
+                        `Namespace ${keyword} in ${callerRel} from "${origSpec}" cannot be automatically split; verify references to moved symbols.`,
+                    );
                     continue;
                 }
                 const movedSpecs = [];
@@ -376,17 +424,27 @@ function rewriteImporterForSplitAst(content, callerRel, srcRel, dstRel, movedExp
                     const stayParts = [];
                     if (defaultName) stayParts.push(defaultName);
                     if (staySpecs.length > 0) stayParts.push(`{ ${staySpecs.join(", ")} }`);
-                    linesOut.push(`${keyword}${typeMod} ${stayParts.join(", ")} from ${quote}${origSpec}${quote}${attrs}${semi}`);
+                    linesOut.push(
+                        `${keyword}${typeMod} ${stayParts.join(", ")} from ${quote}${origSpec}${quote}${attrs}${semi}`,
+                    );
                 }
-                const allMovedAreTypes = !isTypeOnly && movedSpecs.every((s) => {
-                    const orig = s.replace(/^type\s+/, "").split(/\s+as\s+/)[0].trim();
-                    return movedTypeSet.has(orig);
-                });
-                const movedClause = allMovedAreTypes && isCallerTs
-                    ? `{ ${movedSpecs.join(", ")} }`
-                    : formatTypedSpecList(movedSpecs, movedTypeSet, isCallerTs, isTypeOnly);
+                const allMovedAreTypes =
+                    !isTypeOnly &&
+                    movedSpecs.every((s) => {
+                        const orig = s
+                            .replace(/^type\s+/, "")
+                            .split(/\s+as\s+/)[0]
+                            .trim();
+                        return movedTypeSet.has(orig);
+                    });
+                const movedClause =
+                    allMovedAreTypes && isCallerTs
+                        ? `{ ${movedSpecs.join(", ")} }`
+                        : formatTypedSpecList(movedSpecs, movedTypeSet, isCallerTs, isTypeOnly);
                 const movedTypeMod = isTypeOnly || (allMovedAreTypes && isCallerTs) ? " type" : "";
-                linesOut.push(`${indent}${keyword}${movedTypeMod} ${movedClause} from ${quote}${dstSpec}${quote}${attrs}${semi}`);
+                linesOut.push(
+                    `${indent}${keyword}${movedTypeMod} ${movedClause} from ${quote}${dstSpec}${quote}${attrs}${semi}`,
+                );
                 edits.push({ start: node.startIndex, end: node.endIndex, replacement: linesOut.join(eol) });
             }
         }
@@ -396,7 +454,8 @@ function rewriteImporterForSplitAst(content, callerRel, srcRel, dstRel, movedExp
 
     // Also handle CJS destructured require via masked regex (AST doesn't always isolate all CJS forms simply)
     const masked = maskCodePreservingLayout(content, "js");
-    const cjsRe = /(?:^|\n)([ \t]*)(const|let|var)\s*\{([^}]*)\}\s*=\s*require\s*\(\s*(["'])([^"'\r\n]+)\4\s*\)([ \t]*;?)/g;
+    const cjsRe =
+        /(?:^|\n)([ \t]*)(const|let|var)\s*\{([^}]*)\}\s*=\s*require\s*\(\s*(["'])([^"'\r\n]+)\4\s*\)([ \t]*;?)/g;
     for (const m of content.matchAll(cjsRe)) {
         const full = m[0];
         const leadingNl = full.startsWith("\n") ? 1 : 0;
@@ -409,9 +468,16 @@ function rewriteImporterForSplitAst(content, callerRel, srcRel, dstRel, movedExp
         const origSpec = m[5];
         const semi = m[6] || "";
         const kwStart = start + indent.length;
-        if (masked.slice(kwStart, kwStart + declKw.length) !== declKw || !/\brequire\s*\(/.test(masked.slice(kwStart, end))) continue;
+        if (
+            masked.slice(kwStart, kwStart + declKw.length) !== declKw ||
+            !/\brequire\s*\(/.test(masked.slice(kwStart, end))
+        )
+            continue;
         if (!matchSpecs.has(origSpec)) continue;
-        const specs = inner.split(",").map((s) => s.trim()).filter(Boolean);
+        const specs = inner
+            .split(",")
+            .map((s) => s.trim())
+            .filter(Boolean);
         const movedSpecs = [];
         const staySpecs = [];
         for (const s of specs) {
@@ -422,7 +488,10 @@ function rewriteImporterForSplitAst(content, callerRel, srcRel, dstRel, movedExp
         if (movedSpecs.length === 0) continue;
         const dstSpec = specFor(origSpec);
         const linesOut = [];
-        if (staySpecs.length > 0) linesOut.push(`${indent}${declKw} { ${staySpecs.join(", ")} } = require(${quote}${origSpec}${quote})${semi}`);
+        if (staySpecs.length > 0)
+            linesOut.push(
+                `${indent}${declKw} { ${staySpecs.join(", ")} } = require(${quote}${origSpec}${quote})${semi}`,
+            );
         linesOut.push(`${indent}${declKw} { ${movedSpecs.join(", ")} } = require(${quote}${dstSpec}${quote})${semi}`);
         edits.push({ start, end, replacement: linesOut.join(eol) });
     }
@@ -432,7 +501,15 @@ function rewriteImporterForSplitAst(content, callerRel, srcRel, dstRel, movedExp
 }
 
 function rewriteImporterForSplit(content, callerRel, srcRel, dstRel, movedExportedSet, movedTypeSet, warnings) {
-    const astResult = rewriteImporterForSplitAst(content, callerRel, srcRel, dstRel, movedExportedSet, movedTypeSet, warnings);
+    const astResult = rewriteImporterForSplitAst(
+        content,
+        callerRel,
+        srcRel,
+        dstRel,
+        movedExportedSet,
+        movedTypeSet,
+        warnings,
+    );
     if (astResult !== null) return astResult;
 
     const matchSpecs = buildSpecifierVariants(callerRel, srcRel);
@@ -443,7 +520,8 @@ function rewriteImporterForSplit(content, callerRel, srcRel, dstRel, movedExport
 
     const specFor = (origSpec) => computeSplitDstSpecifier(callerRel, dstRel, origSpec);
 
-    const esmRe = /(?:^|\n)([ \t]*)(import|export)(\s+type)?(\s+)((?:[A-Za-z_$][\w$]*\s*,\s*)?\{[^}]*\}|\*\s+as\s+[A-Za-z_$][\w$]*)(\s+from\s+)(["'])([^"'\r\n]+)\7(\s+(?:with|assert)\s*\{[^}]*\})?([ \t]*;?)/g;
+    const esmRe =
+        /(?:^|\n)([ \t]*)(import|export)(\s+type)?(\s+)((?:[A-Za-z_$][\w$]*\s*,\s*)?\{[^}]*\}|\*\s+as\s+[A-Za-z_$][\w$]*)(\s+from\s+)(["'])([^"'\r\n]+)\7(\s+(?:with|assert)\s*\{[^}]*\})?([ \t]*;?)/g;
     for (const m of content.matchAll(esmRe)) {
         const full = m[0];
         const leadingNl = full.startsWith("\n") ? 1 : 0;
@@ -461,14 +539,16 @@ function rewriteImporterForSplit(content, callerRel, srcRel, dstRel, movedExport
         const kwStart = start + indent.length;
         const fromStart = kwStart + keyword.length + typeMod.length + m[4].length + m[5].length;
         if (
-            masked.slice(kwStart, kwStart + keyword.length) !== keyword
-            || !/\bfrom\b/.test(masked.slice(fromStart, fromStart + m[6].length))
+            masked.slice(kwStart, kwStart + keyword.length) !== keyword ||
+            !/\bfrom\b/.test(masked.slice(fromStart, fromStart + m[6].length))
         ) {
             continue;
         }
         if (!matchSpecs.has(origSpec)) continue;
         if (clause.startsWith("*")) {
-            warnings.push(`Namespace ${keyword} in ${callerRel} from "${origSpec}" cannot be automatically split; verify references to moved symbols.`);
+            warnings.push(
+                `Namespace ${keyword} in ${callerRel} from "${origSpec}" cannot be automatically split; verify references to moved symbols.`,
+            );
             continue;
         }
 
@@ -477,7 +557,8 @@ function rewriteImporterForSplit(content, callerRel, srcRel, dstRel, movedExport
         if (braceStart < 0 || braceEnd < braceStart) continue;
 
         const defaultPart = clause.slice(0, braceStart).replace(/,\s*$/, "").trim();
-        const innerSpecs = clause.slice(braceStart + 1, braceEnd)
+        const innerSpecs = clause
+            .slice(braceStart + 1, braceEnd)
             .split(",")
             .map((s) => s.trim())
             .filter(Boolean);
@@ -485,7 +566,10 @@ function rewriteImporterForSplit(content, callerRel, srcRel, dstRel, movedExport
         const movedSpecs = [];
         const staySpecs = [];
         for (const s of innerSpecs) {
-            const origName = s.replace(/^type\s+/, "").split(/\s+as\s+/)[0].trim();
+            const origName = s
+                .replace(/^type\s+/, "")
+                .split(/\s+as\s+/)[0]
+                .trim();
             if (movedExportedSet.has(origName)) movedSpecs.push(s);
             else staySpecs.push(s);
         }
@@ -497,7 +581,9 @@ function rewriteImporterForSplit(content, callerRel, srcRel, dstRel, movedExport
             const stayParts = [];
             if (defaultPart) stayParts.push(defaultPart);
             if (staySpecs.length > 0) stayParts.push(`{ ${staySpecs.join(", ")} }`);
-            linesOut.push(`${indent}${keyword}${typeMod} ${stayParts.join(", ")} from ${quote}${origSpec}${quote}${attrs}${semi}`);
+            linesOut.push(
+                `${indent}${keyword}${typeMod} ${stayParts.join(", ")} from ${quote}${origSpec}${quote}${attrs}${semi}`,
+            );
         }
         const movedClause = formatTypedSpecList(movedSpecs, movedTypeSet, isCallerTs, Boolean(typeMod));
         linesOut.push(`${indent}${keyword}${typeMod} ${movedClause} from ${quote}${dstSpec}${quote}${attrs}${semi}`);
@@ -529,7 +615,12 @@ function parseSplitFileTopLevel(srcRel, srcBefore) {
             else {
                 const text = srcBefore.slice(node.startIndex, node.endIndex).trim();
                 const isDirective = node.type === "expression_statement" && DIRECTIVE_TEXT_RE.test(text);
-                otherTopNodes.push({ startIndex: node.startIndex, endIndex: node.endIndex, isDirective, refs: isDirective ? new Set() : collectAstRefsInNode(node) });
+                otherTopNodes.push({
+                    startIndex: node.startIndex,
+                    endIndex: node.endIndex,
+                    isDirective,
+                    refs: isDirective ? new Set() : collectAstRefsInNode(node),
+                });
             }
         }
     } finally {
@@ -540,7 +631,12 @@ function parseSplitFileTopLevel(srcRel, srcBefore) {
 
 function selectSplitDeclarations(decls, opts, srcRel) {
     const rawSymbols = opts.symbols
-        ? (Array.isArray(opts.symbols) ? opts.symbols : String(opts.symbols).split(",").map((s) => s.trim()).filter(Boolean))
+        ? Array.isArray(opts.symbols)
+            ? opts.symbols
+            : String(opts.symbols)
+                  .split(",")
+                  .map((s) => s.trim())
+                  .filter(Boolean)
         : null;
 
     let movedIdxSet;
@@ -585,7 +681,10 @@ function insertJsImportAfterShebangAndDirectives(srcAfter, importLine, eol) {
     while (cursor < srcAfter.length) {
         const rest = srcAfter.slice(cursor);
         const ws = /^[ \t]*\r?\n/.exec(rest);
-        if (ws) { cursor += ws[0].length; continue; }
+        if (ws) {
+            cursor += ws[0].length;
+            continue;
+        }
         const dir = /^[ \t]*["']use\s+(?:strict|client|server)["']\s*;?[ \t]*(?:\r?\n|$)/.exec(rest);
         if (dir) {
             cursor += dir[0].length;
@@ -599,7 +698,19 @@ function insertJsImportAfterShebangAndDirectives(srcAfter, importLine, eol) {
     return srcAfter.slice(0, cursor) + importLine + srcAfter.slice(cursor);
 }
 
-function buildSplitFileOutputs({ srcRel, dstRel, srcBefore, eol, imports, decls, otherTopNodes, movedIdxSet, rawSymbols, warnings, opts }) {
+function buildSplitFileOutputs({
+    srcRel,
+    dstRel,
+    srcBefore,
+    eol,
+    imports,
+    decls,
+    otherTopNodes,
+    movedIdxSet,
+    rawSymbols,
+    warnings,
+    opts,
+}) {
     const movedDecls = decls.filter((_, i) => movedIdxSet.has(i));
     const stayDecls = decls.filter((_, i) => !movedIdxSet.has(i));
 
@@ -614,7 +725,9 @@ function buildSplitFileOutputs({ srcRel, dstRel, srcBefore, eol, imports, decls,
     for (const d of stayDecls) for (const r of d.refs) stayRefsAll.add(r);
     for (const node of otherTopNodes) {
         if (node.refs) for (const r of node.refs) stayRefsAll.add(r);
-        else for (const r of collectIdentifiersInCode(srcBefore.slice(node.startIndex, node.endIndex), "js")) stayRefsAll.add(r);
+        else
+            for (const r of collectIdentifiersInCode(srcBefore.slice(node.startIndex, node.endIndex), "js"))
+                stayRefsAll.add(r);
     }
 
     const movedNeedsStay = [...stayNameSet].filter((nm) => movedRefsAll.has(nm) && nm !== "default").sort();
@@ -623,7 +736,9 @@ function buildSplitFileOutputs({ srcRel, dstRel, srcBefore, eol, imports, decls,
     const movedNeedsStaySet = new Set(movedNeedsStay);
 
     if (movedNeedsStay.length > 0 && stayNeedsMoved.length > 0) {
-        warnings.push(`Bidirectional dependency between ${srcRel} (${movedNeedsStay.join(", ")}) and ${dstRel} (${stayNeedsMoved.join(", ")}) creates a circular import.`);
+        warnings.push(
+            `Bidirectional dependency between ${srcRel} (${movedNeedsStay.join(", ")}) and ${dstRel} (${stayNeedsMoved.join(", ")}) creates a circular import.`,
+        );
     }
 
     const dstImportLines = [];
@@ -635,14 +750,17 @@ function buildSplitFileOutputs({ srcRel, dstRel, srcBefore, eol, imports, decls,
         const srcSpecFromDst = computeRelSpecifier(dstRel, srcRel, true);
         const allTypes = isTsFile && movedNeedsStay.every((nm) => declTypeSet.has(nm));
         const kw = allTypes ? "import type" : "import";
-        dstImportLines.push(`${kw} ${formatTypedSpecList(movedNeedsStay, declTypeSet, isTsFile, allTypes)} from "${srcSpecFromDst}";`);
+        dstImportLines.push(
+            `${kw} ${formatTypedSpecList(movedNeedsStay, declTypeSet, isTsFile, allTypes)} from "${srcSpecFromDst}";`,
+        );
     }
 
     const movedExportedSet = new Set();
     const movedTypeSet = new Set();
     const dstDeclBlocks = [];
     for (const d of movedDecls) {
-        const shouldExport = d.exported || d.names.some((nm) => stayNeedsMovedSet.has(nm) || (rawSymbols && rawSymbols.includes(nm)));
+        const shouldExport =
+            d.exported || d.names.some((nm) => stayNeedsMovedSet.has(nm) || (rawSymbols && rawSymbols.includes(nm)));
         if (shouldExport) {
             for (const nm of d.names) {
                 movedExportedSet.add(nm);
@@ -727,9 +845,20 @@ function rewriteSplitCallers({ graph, absRoot, realRoot, srcRel, dstRel, movedEx
         if (!safe) continue;
         const originalBytes = readFileSync(safe.realFile);
         const decoded = decodeStrictUtf8(originalBytes, callerRel);
-        if (decoded.error) { warnings.push(`Skipped ${callerRel}: non-UTF-8 content.`); continue; }
+        if (decoded.error) {
+            warnings.push(`Skipped ${callerRel}: non-UTF-8 content.`);
+            continue;
+        }
         const before = decoded.text;
-        const after = rewriteImporterForSplit(before, callerRel, srcRel, dstRel, movedExportedSet, movedTypeSet, warnings);
+        const after = rewriteImporterForSplit(
+            before,
+            callerRel,
+            srcRel,
+            dstRel,
+            movedExportedSet,
+            movedTypeSet,
+            warnings,
+        );
         if (after !== before) {
             callerPlans.push({
                 file: callerRel,
@@ -753,15 +882,25 @@ function extractPyImportBoundNames(node) {
             const alias = x.childForFieldName?.("alias")?.text;
             const name = x.childForFieldName?.("name")?.text;
             const bound = (alias || name || "").split(".")[0].trim();
-            if (bound) { names.push(bound); items.push({ bound, text: x.text }); }
+            if (bound) {
+                names.push(bound);
+                items.push({ bound, text: x.text });
+            }
             return;
         }
         if (x.type === "dotted_name") {
             const first = x.text.split(".")[0].trim();
-            if (first) { names.push(first); items.push({ bound: first, text: x.text }); }
+            if (first) {
+                names.push(first);
+                items.push({ bound: first, text: x.text });
+            }
             return;
         }
-        if (x.type === "identifier" && x.text) { names.push(x.text); items.push({ bound: x.text, text: x.text }); return; }
+        if (x.type === "identifier" && x.text) {
+            names.push(x.text);
+            items.push({ bound: x.text, text: x.text });
+            return;
+        }
         for (let i = 0, n = x.namedChildCount || 0; i < n; i++) walk(x.namedChild(i));
     };
     if (node.type === "import_from_statement") {
@@ -800,9 +939,10 @@ function parsePyImportInfo(node) {
 }
 
 function extractPyTopLevelDeclInfo(node, content) {
-    const inner = node.type === "decorated_definition"
-        ? (node.childForFieldName?.("definition") ?? node.namedChild(node.namedChildCount - 1))
-        : node;
+    const inner =
+        node.type === "decorated_definition"
+            ? (node.childForFieldName?.("definition") ?? node.namedChild(node.namedChildCount - 1))
+            : node;
     if (!inner) return null;
     const names = [];
     if (inner.type === "function_definition" || inner.type === "class_definition") {
@@ -865,13 +1005,22 @@ function parsePySplitFileTopLevel(srcRel, srcBefore) {
         for (let i = 0, n = root.namedChildCount || 0; i < n; i++) {
             const node = root.namedChild(i);
             if (!node || node.type === "comment") continue;
-            if (node.type === "import_statement" || node.type === "import_from_statement" || node.type === "future_import_statement") {
+            if (
+                node.type === "import_statement" ||
+                node.type === "import_from_statement" ||
+                node.type === "future_import_statement"
+            ) {
                 imports.push(parsePyImportInfo(node));
                 continue;
             }
             const info = extractPyTopLevelDeclInfo(node, srcBefore);
             if (info) decls.push(info);
-            else otherTopNodes.push({ startIndex: node.startIndex, endIndex: node.endIndex, refs: collectAstRefsInNode(node) });
+            else
+                otherTopNodes.push({
+                    startIndex: node.startIndex,
+                    endIndex: node.endIndex,
+                    refs: collectAstRefsInNode(node),
+                });
         }
     } finally {
         parsed.root._tree?.delete?.();
@@ -914,7 +1063,10 @@ function rebasePyRelativeImport(raw, srcRel, dstRel) {
     let baseDir = srcDir;
     for (let k = 1; k < dots.length; k++) {
         if (baseDir === "." || baseDir === "/" || baseDir === "") {
-            return { text: null, error: `Relative Python import "${raw.trim()}" overflows above package/repository root when rebased from ${srcRel} to ${dstRel}.` };
+            return {
+                text: null,
+                error: `Relative Python import "${raw.trim()}" overflows above package/repository root when rebased from ${srcRel} to ${dstRel}.`,
+            };
         }
         baseDir = posix.dirname(baseDir);
     }
@@ -958,7 +1110,10 @@ function insertPyImportLine(content, importLine, eol) {
             insertAt = i;
             continue;
         }
-        if (!t) { i++; continue; }
+        if (!t) {
+            i++;
+            continue;
+        }
         if (/^(?:from\s+\S+\s+import|import\s+)/.test(t)) {
             parenDepth += (codeOnly.match(/\(/g) || []).length - (codeOnly.match(/\)/g) || []).length;
             contLine = t.endsWith("\\");
@@ -977,15 +1132,30 @@ function rebuildPartialPyImport(imp, keepSet, srcRel, targetRel) {
     const kept = imp.items.filter((it) => keepSet.has(it.bound));
     if (kept.length === 0) return { text: "", error: null };
     if (kept.length === imp.items.length) {
-        return targetRel === srcRel ? { text: imp.raw, error: null } : rebasePyRelativeImport(imp.raw, srcRel, targetRel);
+        return targetRel === srcRel
+            ? { text: imp.raw, error: null }
+            : rebasePyRelativeImport(imp.raw, srcRel, targetRel);
     }
-    const baseText = imp.nodeType === "import_from_statement"
-        ? `from ${imp.moduleText} import ${kept.map((it) => it.text).join(", ")}`
-        : `import ${kept.map((it) => it.text).join(", ")}`;
+    const baseText =
+        imp.nodeType === "import_from_statement"
+            ? `from ${imp.moduleText} import ${kept.map((it) => it.text).join(", ")}`
+            : `import ${kept.map((it) => it.text).join(", ")}`;
     return targetRel === srcRel ? { text: baseText, error: null } : rebasePyRelativeImport(baseText, srcRel, targetRel);
 }
 
-function buildPySplitFileOutputs({ srcRel, dstRel, srcBefore, eol, imports, decls, otherTopNodes, allExports, movedIdxSet, warnings, opts }) {
+function buildPySplitFileOutputs({
+    srcRel,
+    dstRel,
+    srcBefore,
+    eol,
+    imports,
+    decls,
+    otherTopNodes,
+    allExports,
+    movedIdxSet,
+    warnings,
+    opts,
+}) {
     const movedDecls = decls.filter((_, i) => movedIdxSet.has(i));
     const stayDecls = decls.filter((_, i) => !movedIdxSet.has(i));
 
@@ -998,14 +1168,16 @@ function buildPySplitFileOutputs({ srcRel, dstRel, srcBefore, eol, imports, decl
     for (const d of stayDecls) for (const r of d.refs) stayRefsAll.add(r);
     for (const node of otherTopNodes) {
         if (node.refs) for (const r of node.refs) stayRefsAll.add(r);
-        else for (const r of collectIdentifiersInCode(srcBefore.slice(node.startIndex, node.endIndex), "py")) stayRefsAll.add(r);
+        else
+            for (const r of collectIdentifiersInCode(srcBefore.slice(node.startIndex, node.endIndex), "py"))
+                stayRefsAll.add(r);
     }
 
     const movedNeedsStay = [...stayNameSet].filter((nm) => movedRefsAll.has(nm)).sort();
     const stayNeedsMoved = [...movedNameSet].filter((nm) => stayRefsAll.has(nm)).sort();
     const movedExportedSet = new Set(
         movedDecls
-            .filter((d) => allExports ? d.names.some((nm) => allExports.has(nm)) : d.exported)
+            .filter((d) => (allExports ? d.names.some((nm) => allExports.has(nm)) : d.exported))
             .flatMap((d) => d.names)
             .filter((nm) => !allExports || allExports.has(nm)),
     );
@@ -1019,7 +1191,9 @@ function buildPySplitFileOutputs({ srcRel, dstRel, srcBefore, eol, imports, decl
     const dstImportLines = [];
     for (const imp of imports) {
         if (imp.isFuture || imp.isWildcard) {
-            const rebased = imp.isFuture ? { text: imp.raw, error: null } : rebasePyRelativeImport(imp.raw, srcRel, dstRel);
+            const rebased = imp.isFuture
+                ? { text: imp.raw, error: null }
+                : rebasePyRelativeImport(imp.raw, srcRel, dstRel);
             if (rebased.error) return { error: rebased.error };
             dstImportLines.push(rebased.text);
         } else if (imp.boundNames.some((nm) => movedRefsAll.has(nm))) {
@@ -1052,7 +1226,9 @@ function buildPySplitFileOutputs({ srcRel, dstRel, srcBefore, eol, imports, decl
         }
     }
 
-    let srcAfter = applyByteEdits(srcBefore, srcEdits).replace(/(?:\r?\n){3,}/g, `${eol}${eol}`).replace(/^(?:\r?\n)+/, "");
+    let srcAfter = applyByteEdits(srcBefore, srcEdits)
+        .replace(/(?:\r?\n){3,}/g, `${eol}${eol}`)
+        .replace(/^(?:\r?\n)+/, "");
     if (reexportNames.length > 0) {
         const reexportLine = `from ${computePyImportModule(srcRel, dstRel)} import ${reexportNames.join(", ")}`;
         srcAfter = insertPyImportLine(srcAfter, reexportLine, eol);
@@ -1077,15 +1253,21 @@ export async function runSplitFile(absRoot, realRoot, ctxDir, posArgs, opts) {
     const srcAbs = srcRes.abs;
     const isPy = PY_SPLIT_EXT_RE.test(srcRel);
     if (!JS_TS_EXT_RE.test(srcRel) && !isPy) {
-        return { ok: false, op: "split-file", error: `split-file currently supports JS/TS and Python modules (got ${srcRel}).`, warnings };
+        return {
+            ok: false,
+            op: "split-file",
+            error: `split-file currently supports JS/TS and Python modules (got ${srcRel}).`,
+            warnings,
+        };
     }
 
     const ext = extname(srcRel);
     const stem = basename(srcRel, ext);
     const srcDir = posix.dirname(toPosixPath(srcRel));
-    const defaultDst = srcDir === "."
-        ? `${stem}${isPy ? "_extracted" : "-extracted"}${ext}`
-        : `${srcDir}/${stem}${isPy ? "_extracted" : "-extracted"}${ext}`;
+    const defaultDst =
+        srcDir === "."
+            ? `${stem}${isPy ? "_extracted" : "-extracted"}${ext}`
+            : `${srcDir}/${stem}${isPy ? "_extracted" : "-extracted"}${ext}`;
     const toArg = String(opts.to || posArgs[1] || "").trim();
     const dstRes = resolveNewRepoFile(absRoot, realRoot, toArg || defaultDst);
     if (dstRes.error) return { ok: false, op: "split-file", error: dstRes.error, warnings };
@@ -1128,7 +1310,12 @@ export async function runSplitFile(absRoot, realRoot, ctxDir, posArgs, opts) {
         return { ok: false, op: "split-file", error: `Failed to parse AST for ${srcRel}.`, warnings };
     }
     if (topLevel.decls.length < 2) {
-        return { ok: false, op: "split-file", error: `File ${srcRel} has fewer than 2 top-level declarations; nothing meaningful to split.`, warnings };
+        return {
+            ok: false,
+            op: "split-file",
+            error: `File ${srcRel} has fewer than 2 top-level declarations; nothing meaningful to split.`,
+            warnings,
+        };
     }
 
     const sel = selectSplitDeclarations(topLevel.decls, opts, srcRel);
@@ -1136,23 +1323,46 @@ export async function runSplitFile(absRoot, realRoot, ctxDir, posArgs, opts) {
 
     const built = isPy
         ? buildPySplitFileOutputs({
-            srcRel, dstRel, srcBefore, eol,
-            imports: topLevel.imports, decls: topLevel.decls, otherTopNodes: topLevel.otherTopNodes,
-            allExports: topLevel.allExports, movedIdxSet: sel.movedIdxSet, warnings, opts,
-        })
+              srcRel,
+              dstRel,
+              srcBefore,
+              eol,
+              imports: topLevel.imports,
+              decls: topLevel.decls,
+              otherTopNodes: topLevel.otherTopNodes,
+              allExports: topLevel.allExports,
+              movedIdxSet: sel.movedIdxSet,
+              warnings,
+              opts,
+          })
         : buildSplitFileOutputs({
-            srcRel, dstRel, srcBefore, eol,
-            imports: topLevel.imports, decls: topLevel.decls, otherTopNodes: topLevel.otherTopNodes,
-            movedIdxSet: sel.movedIdxSet, rawSymbols: sel.rawSymbols, warnings, opts,
-        });
+              srcRel,
+              dstRel,
+              srcBefore,
+              eol,
+              imports: topLevel.imports,
+              decls: topLevel.decls,
+              otherTopNodes: topLevel.otherTopNodes,
+              movedIdxSet: sel.movedIdxSet,
+              rawSymbols: sel.rawSymbols,
+              warnings,
+              opts,
+          });
     if (built.error) return { ok: false, op: "split-file", error: built.error, warnings };
     const { srcAfter, dstContent, movedNameSet, movedExportedSet, movedTypeSet } = built;
 
     const { callerPlans, callersUpdated } = isPy
         ? { callerPlans: [], callersUpdated: 0 }
         : rewriteSplitCallers({
-            graph, absRoot, realRoot, srcRel, dstRel, movedExportedSet, movedTypeSet, warnings,
-        });
+              graph,
+              absRoot,
+              realRoot,
+              srcRel,
+              dstRel,
+              movedExportedSet,
+              movedTypeSet,
+              warnings,
+          });
 
     const plannedRaw = [
         {
@@ -1180,7 +1390,12 @@ export async function runSplitFile(absRoot, realRoot, ctxDir, posArgs, opts) {
         ? `split-file ${srcRel} -> ${dstRel}: moved [${movedList.join(", ")}], re-exported in ${srcRel}`
         : `split-file ${srcRel} -> ${dstRel}: moved [${movedList.join(", ")}], rewrote ${callersUpdated} importer(s)`;
     return finalizeRefactorPlan(
-        absRoot, ctxDir, "split-file", plannedRaw, warnings, summary,
+        absRoot,
+        ctxDir,
+        "split-file",
+        plannedRaw,
+        warnings,
+        summary,
         { sourceFile: srcRel, destinationFile: dstRel, movedSymbols: movedList, callersUpdated },
         opts,
     );

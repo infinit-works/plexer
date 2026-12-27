@@ -175,7 +175,12 @@ export function buildHistorySummaryFromCommits(commits, head, opts = {}) {
         if (stB) addCoupling(pair.b, pair.a, pair.count, stB.commits, pair.lastAt);
     }
     for (const list of Object.values(coChanges)) {
-        list.sort((x, y) => y.couplingRatio - x.couplingRatio || y.coCommits - x.coCommits || (x.partner < y.partner ? -1 : x.partner > y.partner ? 1 : 0));
+        list.sort(
+            (x, y) =>
+                y.couplingRatio - x.couplingRatio ||
+                y.coCommits - x.coCommits ||
+                (x.partner < y.partner ? -1 : x.partner > y.partner ? 1 : 0),
+        );
     }
     return { version: 2, head, maxCommits, minCoCommits, minRatio, since, commitsScanned, files, coChanges };
 }
@@ -215,7 +220,12 @@ export function untouchedCoChanges(history, changedPaths, graph = null) {
             const e = entries[i];
             if (changedSet.has(e.partner)) continue;
             const prev = byPartner.get(e.partner);
-            if (prev && (e.couplingRatio < prev.couplingRatio || (e.couplingRatio === prev.couplingRatio && e.coCommits <= prev.coCommits))) continue;
+            if (
+                prev &&
+                (e.couplingRatio < prev.couplingRatio ||
+                    (e.couplingRatio === prev.couplingRatio && e.coCommits <= prev.coCommits))
+            )
+                continue;
             byPartner.set(e.partner, {
                 source: src,
                 partner: e.partner,
@@ -235,6 +245,10 @@ export function untouchedCoChanges(history, changedPaths, graph = null) {
         }
     }
     return [...byPartner.values()].sort(
-        (a, b) => Number(a.hasStaticEdge) - Number(b.hasStaticEdge) || b.couplingRatio - a.couplingRatio || b.coCommits - a.coCommits || (a.partner < b.partner ? -1 : a.partner > b.partner ? 1 : 0),
+        (a, b) =>
+            Number(a.hasStaticEdge) - Number(b.hasStaticEdge) ||
+            b.couplingRatio - a.couplingRatio ||
+            b.coCommits - a.coCommits ||
+            (a.partner < b.partner ? -1 : a.partner > b.partner ? 1 : 0),
     );
 }

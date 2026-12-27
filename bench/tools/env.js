@@ -4,7 +4,16 @@ import { mkdirSync, symlinkSync, existsSync } from "node:fs";
 import { delimiter, join } from "node:path";
 import { CACHE } from "../corpus.js";
 
-const LANGUAGE_SERVERS = ["typescript-language-server", "tsserver", "pyright-langserver", "basedpyright-langserver", "pylsp", "gopls", "rust-analyzer", "luau-lsp"];
+const LANGUAGE_SERVERS = [
+    "typescript-language-server",
+    "tsserver",
+    "pyright-langserver",
+    "basedpyright-langserver",
+    "pylsp",
+    "gopls",
+    "rust-analyzer",
+    "luau-lsp",
+];
 
 /** System commands plus Node. Fails when a language server is reachable, because those also produce the answers. */
 function cleanPath() {
@@ -23,17 +32,31 @@ export function cleanEnv(tool, extra = {}) {
     return { PATH: cleanPath(), HOME: home, TMPDIR: process.env.TMPDIR ?? "/tmp", LANG: "C.UTF-8", ...extra };
 }
 
-export const lineSpan = (span) => /^L(\d+)(?:-L?(\d+))?$/.exec(span ?? "")?.slice(1).map((n) => (n ? Number(n) : null)) ?? [null, null];
+export const lineSpan = (span) =>
+    /^L(\d+)(?:-L?(\d+))?$/
+        .exec(span ?? "")
+        ?.slice(1)
+        .map((n) => (n ? Number(n) : null)) ?? [null, null];
 
 export function runTool(command, args, { cwd, env, input, timeout = 300_000 }) {
-    return execFileSync(command, args, { cwd, env, input, timeout, encoding: "utf8", maxBuffer: 1 << 28, stdio: ["pipe", "pipe", "pipe"] });
+    return execFileSync(command, args, {
+        cwd,
+        env,
+        input,
+        timeout,
+        encoding: "utf8",
+        maxBuffer: 1 << 28,
+        stdio: ["pipe", "pipe", "pipe"],
+    });
 }
-
 
 /** Runs a search. Tools exit with status 1 when nothing matches; that is an answer, and a crash is not. */
 export function search(run, root, args) {
-    try { return run(root, args); } catch (error) {
-        if (error.status === 1 && !/\bat .+:\d+:\d+/.test(error.stderr) && (error.stdout || !error.stderr)) return error.stdout;
+    try {
+        return run(root, args);
+    } catch (error) {
+        if (error.status === 1 && !/\bat .+:\d+:\d+/.test(error.stderr) && (error.stdout || !error.stderr))
+            return error.stdout;
         throw error;
     }
 }

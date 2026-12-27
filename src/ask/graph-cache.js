@@ -2,7 +2,9 @@
 import { registerGraphCacheClearer } from "../context/graph-store.js";
 
 export const askSourceLinesCache = new Map();
-registerGraphCacheClearer((outDir) => { if (outDir == null) askSourceLinesCache.clear(); });
+registerGraphCacheClearer((outDir) => {
+    if (outDir == null) askSourceLinesCache.clear();
+});
 
 export function setHiddenProps(obj, props) {
     for (const [k, value] of Object.entries(props)) {
@@ -12,7 +14,12 @@ export function setHiddenProps(obj, props) {
 
 /** What tells one state of a graph from another. */
 export function graphCacheStamp(graph) {
-    return { nodeCount: graph.nodes.length, firstId: graph.nodes[0]?.id, edges: graph.edges, edgeCount: graph.edges?.length };
+    return {
+        nodeCount: graph.nodes.length,
+        firstId: graph.nodes[0]?.id,
+        edges: graph.edges,
+        edgeCount: graph.edges?.length,
+    };
 }
 
 export function graphCacheMatches(stamp, graph) {

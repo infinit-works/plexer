@@ -1,35 +1,67 @@
 /**
  * Consolidated PostToolUse & Post-Edit Guard Engine (`src/hooks/engine/post-tool.js`).
  */
-import { existsSync } from 'node:fs';
-import { isAbsolute, join, resolve } from 'node:path';
-import { whenReady } from '../../blast/breaks.js';
-import { nearestPlexerRoot } from '../../graph/root.js';
-import { pickRepoForTargetPath } from '../agy/workspace-paths.js';
-import { contextDirFor } from '../../util/paths.js';
-import { readStats } from '../../util/state.js';
-import { isIgnoredTouchedPath } from '../agy-transcript.js';
+import { existsSync } from "node:fs";
+import { isAbsolute, join, resolve } from "node:path";
+import { whenReady } from "../../blast/breaks.js";
+import { nearestPlexerRoot } from "../../graph/root.js";
+import { pickRepoForTargetPath } from "../agy/workspace-paths.js";
+import { contextDirFor } from "../../util/paths.js";
+import { readStats } from "../../util/state.js";
+import { isIgnoredTouchedPath } from "../agy-transcript.js";
 import {
-    HOST_KINDS, activeWorkspaceDirs, emitHookPayload, findNearestRepoAncestor,
-    hooksAreOff, labelPrefixForRepo, loadAgyContext, pruneStaleAgySessions,
-    readEngineSession, resolveHostProjectDir, resolveHostSessionId,
-    resolveToolTargetPath, saveAgyContext, unquoteArg,
-} from '../agy-context.js';
-import { EDIT_TOOL_RE, PLAN_ENTER_TOOL_RE, PLAN_EXIT_TOOL_RE, READ_TOOL_RE, SHELL_TOOL_RE } from '../tool-names.js';
-import { contractTask, hasPendingContractOrDriftChecks, pendingEdits, verifyContractChecks } from './contract-checks.js';
-import { drainPendingLspDiagnostics, hasWarmPendingLspForFile, waitForWarmPendingLspAdvisory } from './lsp-delta.js';
+    HOST_KINDS,
+    activeWorkspaceDirs,
+    emitHookPayload,
+    findNearestRepoAncestor,
+    hooksAreOff,
+    labelPrefixForRepo,
+    loadAgyContext,
+    pruneStaleAgySessions,
+    readEngineSession,
+    resolveHostProjectDir,
+    resolveHostSessionId,
+    resolveToolTargetPath,
+    saveAgyContext,
+    unquoteArg,
+} from "../agy-context.js";
+import { EDIT_TOOL_RE, PLAN_ENTER_TOOL_RE, PLAN_EXIT_TOOL_RE, READ_TOOL_RE, SHELL_TOOL_RE } from "../tool-names.js";
 import {
-    appendPendingAdvisory, applyEditedFileGuard, buildPostEditGuardAdvisory,
-    clearFailedEditSpans, editTargetsByPath, editedFilePath, editedFilePaths, fitAdvisories,
-    handlePostEdit, handleStop, isPureCommentOrWhitespaceEdit,
-    recordEditBlastForAgy, recordFileEdit, recordSessionEditedFiles, resolveRepoRel,
-    triggerBackgroundSync, underPlexer,
-} from './post-tool/edit-blast.js';
+    contractTask,
+    hasPendingContractOrDriftChecks,
+    pendingEdits,
+    verifyContractChecks,
+} from "./contract-checks.js";
+import { drainPendingLspDiagnostics, hasWarmPendingLspForFile, waitForWarmPendingLspAdvisory } from "./lsp-delta.js";
 import {
-    applyShellPostToolEffects, checkExitCode, extractNormalizedShellCmd,
-    hasToolErrorPayload, inspectShellEffects, isPlanToolCall, recordReadPostTool,
+    appendPendingAdvisory,
+    applyEditedFileGuard,
+    buildPostEditGuardAdvisory,
+    clearFailedEditSpans,
+    editTargetsByPath,
+    editedFilePath,
+    editedFilePaths,
+    fitAdvisories,
+    handlePostEdit,
+    handleStop,
+    isPureCommentOrWhitespaceEdit,
+    recordEditBlastForAgy,
+    recordFileEdit,
+    recordSessionEditedFiles,
+    resolveRepoRel,
+    triggerBackgroundSync,
+    underPlexer,
+} from "./post-tool/edit-blast.js";
+import {
+    applyShellPostToolEffects,
+    checkExitCode,
+    extractNormalizedShellCmd,
+    hasToolErrorPayload,
+    inspectShellEffects,
+    isPlanToolCall,
+    recordReadPostTool,
     stagePlanHandoff,
-} from './post-tool/shell-read.js';
+} from "./post-tool/shell-read.js";
 
 export {
     drainPendingLspDiagnostics,
@@ -37,7 +69,6 @@ export {
     editedFilePaths,
     editedFilePath,
     recordFileEdit,
-   
     triggerBackgroundSync,
     handleStop,
     handlePostEdit,
@@ -50,42 +81,68 @@ export {
 };
 
 function resolveShellExecCwd(toolArgs, fallbackRoot) {
-    const rawCwd = unquoteArg(toolArgs?.workdir ?? toolArgs?.cwd ?? toolArgs?.Cwd ?? '');
+    const rawCwd = unquoteArg(toolArgs?.workdir ?? toolArgs?.cwd ?? toolArgs?.Cwd ?? "");
     if (!rawCwd) return fallbackRoot;
     const resolved = isAbsolute(rawCwd) ? resolve(rawCwd) : resolve(fallbackRoot, rawCwd);
     return existsSync(resolved) ? resolved : fallbackRoot;
 }
 
-const shellEdits = (root, effects) => [...(effects?.shellEdit?.files ?? []), ...(effects?.shellEdit?.gone ?? [])].map((file) => ({ root, file }));
+const shellEdits = (root, effects) =>
+    [...(effects?.shellEdit?.files ?? []), ...(effects?.shellEdit?.gone ?? [])].map((file) => ({ root, file }));
 
 function readShellCall(toolArgs, repoRoot, opts) {
-    const cmd = extractNormalizedShellCmd(toolArgs), shellOpts = { ...opts, execCwd: resolveShellExecCwd(toolArgs, repoRoot) };
+    const cmd = extractNormalizedShellCmd(toolArgs),
+        shellOpts = { ...opts, execCwd: resolveShellExecCwd(toolArgs, repoRoot) };
     return { cmd, shellOpts, effects: cmd ? inspectShellEffects(cmd, repoRoot, shellOpts) : null };
 }
 
 function dispatchAgyShellTool({ agyState, repoRoot, labelDirsFor, input, shell: { cmd, shellOpts, effects } }) {
-    if (!agyState.cliUnavailableReported && cmd && /^(?:plexer\s|\(if \[ -x "\$\(command -v plexer\))/.test(cmd) && Number(checkExitCode(input)) === 127) {
+    if (
+        !agyState.cliUnavailableReported &&
+        cmd &&
+        /^(?:plexer\s|\(if \[ -x "\$\(command -v plexer\))/.test(cmd) &&
+        Number(checkExitCode(input)) === 127
+    ) {
         agyState.cliUnavailableReported = true;
-        appendPendingAdvisory(agyState, '[plexer] Command exited 127. Use available MCP or local tools. Report unchecked work. Check sandbox paths with plexer setup --check --agents antigravity outside the sandbox.');
+        appendPendingAdvisory(
+            agyState,
+            "[plexer] Command exited 127. Use available MCP or local tools. Report unchecked work. Check sandbox paths with plexer setup --check --agents antigravity outside the sandbox.",
+        );
     }
     if (cmd) {
         const effRoot = effects?.shellRead?.repoRoot || repoRoot;
         const prefix = labelPrefixForRepo(labelDirsFor(effRoot), effRoot);
-        appendPendingAdvisory(agyState, applyShellPostToolEffects({ agyState, repoRoot, prefix, cmd, input, opts: shellOpts, effects }));
+        appendPendingAdvisory(
+            agyState,
+            applyShellPostToolEffects({ agyState, repoRoot, prefix, cmd, input, opts: shellOpts, effects }),
+        );
     }
 }
 
 function agyTargets({ input, targetPath, repoRoot, dir }) {
     const targets = editTargetsByPath(input, repoRoot || dir || process.cwd());
-    return { targets, editTargets: targets.size ? [...targets.keys()] : (targetPath ? [targetPath] : []) };
+    return { targets, editTargets: targets.size ? [...targets.keys()] : targetPath ? [targetPath] : [] };
 }
 
-const agyEdits = (call) => agyTargets(call).editTargets.map((path) => {
-    const root = pickRepoForTargetPath(path, call.workspaceDirs, call.repoRoot);
-    return { root, file: resolveRepoRel(root, path)?.rel };
-}).filter(({ file }) => file);
+const agyEdits = (call) =>
+    agyTargets(call)
+        .editTargets.map((path) => {
+            const root = pickRepoForTargetPath(path, call.workspaceDirs, call.repoRoot);
+            return { root, file: resolveRepoRel(root, path)?.rel };
+        })
+        .filter(({ file }) => file);
 
-function dispatchAgyEditTools({ agyState, input, toolArgs, targetPath, workspaceDirs, repoRoot, dir, labelDirsFor, callOpts }) {
+function dispatchAgyEditTools({
+    agyState,
+    input,
+    toolArgs,
+    targetPath,
+    workspaceDirs,
+    repoRoot,
+    dir,
+    labelDirsFor,
+    callOpts,
+}) {
     const { targets, editTargets } = agyTargets({ input, targetPath, repoRoot, dir });
     if (hasToolErrorPayload(input)) {
         for (const ep of editTargets) {
@@ -108,7 +165,12 @@ function dispatchAgyEditTools({ agyState, input, toolArgs, targetPath, workspace
     const warmTargets = [];
     for (const { ep, epRepo, loc } of resolvedEdits) {
         recordEditBlastForAgy(labelDirsFor(epRepo), epRepo, ep, agyState, callOpts, targets.get(ep) ?? toolArgs);
-        if (loc && callOpts.lspPool && callOpts.awaitWarmLsp !== false && hasWarmPendingLspForFile(agyState, epRepo, loc.rel)) {
+        if (
+            loc &&
+            callOpts.lspPool &&
+            callOpts.awaitWarmLsp !== false &&
+            hasWarmPendingLspForFile(agyState, epRepo, loc.rel)
+        ) {
             warmTargets.push({ repoRoot: epRepo, rel: loc.rel });
         }
     }
@@ -116,40 +178,78 @@ function dispatchAgyEditTools({ agyState, input, toolArgs, targetPath, workspace
 }
 
 export function handleAgyPostTool(input, opts = {}) {
-    if (hooksAreOff(opts.envFlags)) return emitHookPayload('{}\n', opts);
+    if (hooksAreOff(opts.envFlags)) return emitHookPayload("{}\n", opts);
     const fallbackEdit = Boolean(opts._fallbackLastEditedFile);
     const directTarget = resolveToolTargetPath(input);
-    const { sid, agyState, dir } = loadAgyContext(input, (fallbackEdit && !directTarget) ? opts : { ...opts, skipTranscriptParse: true });
+    const { sid, agyState, dir } = loadAgyContext(
+        input,
+        fallbackEdit && !directTarget ? opts : { ...opts, skipTranscriptParse: true },
+    );
     const workspaceDirs = activeWorkspaceDirs(input, agyState, dir, opts);
     const isIndexedDir = (d) => Boolean(d && !hooksAreOff(opts.envFlags) && existsSync(contextDirFor(d)));
     const indexedDirs = workspaceDirs.filter(isIndexedDir);
-    const storedIndexed = Array.isArray(agyState?.workspaceIndexedDirs) ? agyState.workspaceIndexedDirs.filter(isIndexedDir) : [];
+    const storedIndexed = Array.isArray(agyState?.workspaceIndexedDirs)
+        ? agyState.workspaceIndexedDirs.filter(isIndexedDir)
+        : [];
     const labelDirsFor = (repo) => {
         const absRepo = resolve(repo);
         if (indexedDirs.some((d) => resolve(d) === absRepo)) return indexedDirs;
         if (storedIndexed.some((d) => resolve(d) === absRepo)) return storedIndexed;
         return [repo];
     };
-    const toolName = String(input?.toolCall?.name ?? input?.tool_name ?? (fallbackEdit ? 'edit_file' : ''));
+    const toolName = String(input?.toolCall?.name ?? input?.tool_name ?? (fallbackEdit ? "edit_file" : ""));
     const toolArgs = input?.toolCall?.args ?? input?.tool_input ?? input?.args ?? {};
-    const targetPath = resolveToolTargetPath(input) || (fallbackEdit ? agyState.lastEditedFile : '');
+    const targetPath = resolveToolTargetPath(input) || (fallbackEdit ? agyState.lastEditedFile : "");
     if (fallbackEdit) agyState.lastEditedFile = null;
-    const repoRoot = pickRepoForTargetPath(targetPath, workspaceDirs, (fallbackEdit && targetPath ? findNearestRepoAncestor(targetPath) : null) ?? dir);
-    const callOpts = { ...opts, sessionId: opts.sessionId || sid, contractTask: contractTask(agyState, input, 'agy') };
+    const repoRoot = pickRepoForTargetPath(
+        targetPath,
+        workspaceDirs,
+        (fallbackEdit && targetPath ? findNearestRepoAncestor(targetPath) : null) ?? dir,
+    );
+    const callOpts = { ...opts, sessionId: opts.sessionId || sid, contractTask: contractTask(agyState, input, "agy") };
 
     const finish = (lines = []) => {
         for (const line of lines) if (line) appendPendingAdvisory(agyState, line);
         saveAgyContext(sid, agyState, opts);
-        return emitHookPayload('{}\n', opts);
+        return emitHookPayload("{}\n", opts);
     };
     if (PLAN_ENTER_TOOL_RE.test(toolName)) {
-        const m = String(input?.modelName ?? input?.model ?? '').trim();
-        Object.assign(agyState, { isOrchestratorModel: true, orchestratorPhase: 'plan', pendingPlanHandoff: null, pendingPlanText: null, pendingPlanWorkspaceDirs: [], pendingPlanSpans: [], pendingPlanAwaitApproval: false, ...(m ? { executorModel: m } : {}) });
+        const m = String(input?.modelName ?? input?.model ?? "").trim();
+        Object.assign(agyState, {
+            isOrchestratorModel: true,
+            orchestratorPhase: "plan",
+            pendingPlanHandoff: null,
+            pendingPlanText: null,
+            pendingPlanWorkspaceDirs: [],
+            pendingPlanSpans: [],
+            pendingPlanAwaitApproval: false,
+            ...(m ? { executorModel: m } : {}),
+        });
         return finish();
     }
-    if (stagePlanHandoff({ workspaceDirs, toolName, toolInput: toolArgs, input, targetPath, agyState, opts: { ...callOpts, deferHandoffBuild: true } }) || hooksAreOff(opts.envFlags)) return finish();
+    if (
+        stagePlanHandoff({
+            workspaceDirs,
+            toolName,
+            toolInput: toolArgs,
+            input,
+            targetPath,
+            agyState,
+            opts: { ...callOpts, deferHandoffBuild: true },
+        }) ||
+        hooksAreOff(opts.envFlags)
+    )
+        return finish();
     if (READ_TOOL_RE.test(toolName)) {
-        recordReadPostTool({ agyState, workspaceDirs: labelDirsFor(repoRoot), repoRoot, targetPath, toolArgs, input, opts: callOpts });
+        recordReadPostTool({
+            agyState,
+            workspaceDirs: labelDirsFor(repoRoot),
+            repoRoot,
+            targetPath,
+            toolArgs,
+            input,
+            opts: callOpts,
+        });
     } else if (SHELL_TOOL_RE.test(toolName)) {
         const shell = readShellCall(toolArgs, repoRoot, callOpts);
         return whenReady(shellEdits(repoRoot, shell.effects), () => {
@@ -158,46 +258,68 @@ export function handleAgyPostTool(input, opts = {}) {
         });
     } else if (EDIT_TOOL_RE.test(toolName)) {
         return whenReady(agyEdits({ input, targetPath, workspaceDirs, repoRoot, dir }), () => {
-            const warmTargets = dispatchAgyEditTools({ agyState, input, toolArgs, targetPath, workspaceDirs, repoRoot, dir, labelDirsFor, callOpts });
+            const warmTargets = dispatchAgyEditTools({
+                agyState,
+                input,
+                toolArgs,
+                targetPath,
+                workspaceDirs,
+                repoRoot,
+                dir,
+                labelDirsFor,
+                callOpts,
+            });
             if (!warmTargets.length) return finish();
-            return Promise.all(warmTargets.map((wt) => waitForWarmPendingLspAdvisory(agyState, wt.repoRoot, wt.rel, callOpts))).then(finish);
+            return Promise.all(
+                warmTargets.map((wt) => waitForWarmPendingLspAdvisory(agyState, wt.repoRoot, wt.rel, callOpts)),
+            ).then(finish);
         });
     }
     return finish();
 }
 
-export const handleAgyPostEdit = (input, opts = {}) => handleAgyPostTool(input, { ...opts, _fallbackLastEditedFile: true });
+export const handleAgyPostEdit = (input, opts = {}) =>
+    handleAgyPostTool(input, { ...opts, _fallbackLastEditedFile: true });
 
 export function handleAgyStop(input, opts = {}) {
     const allow = '{"decision":"allow"}\n';
     if (hooksAreOff(opts.envFlags)) return emitHookPayload(allow, opts);
-    if (!opts.sessionStore && Math.random() < 0.05) { try { pruneStaleAgySessions(); } catch { /* ignore */ } }
+    if (!opts.sessionStore && Math.random() < 0.05) {
+        try {
+            pruneStaleAgySessions();
+        } catch {
+            /* ignore */
+        }
+    }
     const { sid, agyState, dir } = loadAgyContext(input, opts);
     const roots = activeWorkspaceDirs(input, agyState, dir, opts);
     const hasChecks = hasPendingContractOrDriftChecks(agyState);
     return whenReady(pendingEdits(agyState), () => {
-        const reason = hasChecks && verifyContractChecks(agyState, roots, input, 'agy');
+        const reason = hasChecks && verifyContractChecks(agyState, roots, input, "agy");
         if (agyState._dirtyTranscriptOffset || hasChecks) saveAgyContext(sid, agyState, opts);
         for (const wsDir of roots) {
             if (hooksAreOff(opts.envFlags)) continue;
-            if (typeof opts.scheduleRefresh === 'function') { if (existsSync(contextDirFor(wsDir)) && readStats(wsDir)?.dirty) opts.scheduleRefresh(wsDir); }
-            else handleStop(input, wsDir);
+            if (typeof opts.scheduleRefresh === "function") {
+                if (existsSync(contextDirFor(wsDir)) && readStats(wsDir)?.dirty) opts.scheduleRefresh(wsDir);
+            } else handleStop(input, wsDir);
         }
-        return emitHookPayload(reason ? JSON.stringify({ decision: 'continue', reason }) + '\n' : allow, opts);
+        return emitHookPayload(reason ? JSON.stringify({ decision: "continue", reason }) + "\n" : allow, opts);
     });
 }
 
 const emitContextIfAny = (hostKind, ctx, opts) => {
     const spec = HOST_KINDS[hostKind] ?? HOST_KINDS.claude;
-    return emitHookPayload(ctx ? `${JSON.stringify({ hookSpecificOutput: { hookEventName: spec.postToolEvent, additionalContext: ctx } })}\n` : spec.emptyPostTool, opts);
+    return emitHookPayload(
+        ctx
+            ? `${JSON.stringify({ hookSpecificOutput: { hookEventName: spec.postToolEvent, additionalContext: ctx } })}\n`
+            : spec.emptyPostTool,
+        opts,
+    );
 };
 
 function mergeHostPostContext(primary, drainedLsp) {
-    const parts = [
-        ...(Array.isArray(drainedLsp) ? drainedLsp : []),
-        ...(primary ? [primary] : []),
-    ].filter(Boolean);
-    return parts.length ? parts.join('\n') : '';
+    const parts = [...(Array.isArray(drainedLsp) ? drainedLsp : []), ...(primary ? [primary] : [])].filter(Boolean);
+    return parts.length ? parts.join("\n") : "";
 }
 
 function resolveHostLabelDirs(input, agyState, repo, opts) {
@@ -212,10 +334,20 @@ function resolveHostLabelDirs(input, agyState, repo, opts) {
 function handleHostReadTool({ hostKind, root, targetPath, sid, toolInput, input, opts }) {
     const readPath = targetPath && resolve(root, targetPath);
     const targetRepo = nearestPlexerRoot(readPath || root)?.root ?? root;
-    if (hooksAreOff(opts.envFlags) || !existsSync(contextDirFor(targetRepo))) return emitContextIfAny(hostKind, '', opts);
+    if (hooksAreOff(opts.envFlags) || !existsSync(contextDirFor(targetRepo)))
+        return emitContextIfAny(hostKind, "", opts);
     const agyState = readEngineSession(sid, opts);
     const labelDirs = resolveHostLabelDirs(input, agyState, targetRepo, opts);
-    recordReadPostTool({ agyState, workspaceDirs: labelDirs, repoRoot: targetRepo, targetPath: readPath, toolArgs: toolInput, input, hostKind, opts });
+    recordReadPostTool({
+        agyState,
+        workspaceDirs: labelDirs,
+        repoRoot: targetRepo,
+        targetPath: readPath,
+        toolArgs: toolInput,
+        input,
+        hostKind,
+        opts,
+    });
     const drainedLsp = drainPendingLspDiagnostics(agyState, opts);
     saveAgyContext(sid, agyState, opts);
     return emitContextIfAny(hostKind, mergeHostPostContext(null, drainedLsp), opts);
@@ -225,18 +357,25 @@ function handleHostShellTool({ hostKind, rawDir, root, sid, toolInput, input, op
     const cmd = extractNormalizedShellCmd(toolInput);
     const shellOpts = { ...opts, execCwd: resolveShellExecCwd(toolInput, rawDir) };
     const effects = inspectShellEffects(cmd, root, shellOpts);
-    if (!effects && !opts.lspPool) return emitContextIfAny(hostKind, '', opts);
-    return whenReady(shellEdits(root, effects), () => finishHostShellTool({ hostKind, root, sid, cmd, effects, shellOpts, input, opts }));
+    if (!effects && !opts.lspPool) return emitContextIfAny(hostKind, "", opts);
+    return whenReady(shellEdits(root, effects), () =>
+        finishHostShellTool({ hostKind, root, sid, cmd, effects, shellOpts, input, opts }),
+    );
 }
 
 function finishHostShellTool({ hostKind, root, sid, cmd, effects, shellOpts, input, opts }) {
     const agyState = readEngineSession(sid, opts);
-    agyState.seenSpans = agyState.seenSpans && typeof agyState.seenSpans === 'object' ? agyState.seenSpans : {};
+    agyState.seenSpans = agyState.seenSpans && typeof agyState.seenSpans === "object" ? agyState.seenSpans : {};
     const effRoot = effects?.shellRead?.repoRoot || root;
-    const prefix = (effects?.shellEdit || effects?.isGitMut || effects?.shellRead)
-        ? labelPrefixForRepo(resolveHostLabelDirs(input, agyState, effRoot, opts), effRoot)
-        : '';
-    const editOpts = { ...shellOpts, maxBytes: hostKind === 'claude' ? 620 : 780, contractTask: contractTask(agyState, input, hostKind) };
+    const prefix =
+        effects?.shellEdit || effects?.isGitMut || effects?.shellRead
+            ? labelPrefixForRepo(resolveHostLabelDirs(input, agyState, effRoot, opts), effRoot)
+            : "";
+    const editOpts = {
+        ...shellOpts,
+        maxBytes: hostKind === "claude" ? 620 : 780,
+        contractTask: contractTask(agyState, input, hostKind),
+    };
     const msg = applyShellPostToolEffects({ agyState, repoRoot: root, prefix, cmd, input, opts: editOpts, effects });
     const drainedLsp = drainPendingLspDiagnostics(agyState, opts);
     if (effects || drainedLsp.length) saveAgyContext(sid, agyState, opts);
@@ -244,43 +383,84 @@ function finishHostShellTool({ hostKind, root, sid, cmd, effects, shellOpts, inp
 }
 
 function handleHostEditTools({ hostKind, rawDir, root, toolName, toolInput, targetPath, sid, input, opts }) {
-    const targets = editTargetsByPath(input, toolName === 'apply_patch' ? rawDir : root);
-    const editedList = targets.size ? [...targets.keys()] : (targetPath ? [targetPath] : []);
-    const emptyRes = () => (hostKind === 'cursor' ? emitHookPayload('{}\n', opts) : emitContextIfAny(hostKind, '', opts));
+    const targets = editTargetsByPath(input, toolName === "apply_patch" ? rawDir : root);
+    const editedList = targets.size ? [...targets.keys()] : targetPath ? [targetPath] : [];
+    const emptyRes = () =>
+        hostKind === "cursor" ? emitHookPayload("{}\n", opts) : emitContextIfAny(hostKind, "", opts);
     if (hasToolErrorPayload(input)) {
         if (editedList.length > 0) {
             const agyState = readEngineSession(sid, opts);
             for (const edited of editedList) {
                 const absEdited = isAbsolute(edited) ? edited : join(root, edited);
-                const epRepo = hostKind === 'cursor' ? root : (nearestPlexerRoot(absEdited)?.root ?? root);
-                clearFailedEditSpans(agyState, epRepo, edited, labelPrefixForRepo(resolveHostLabelDirs(input, agyState, epRepo, opts), epRepo));
+                const epRepo = hostKind === "cursor" ? root : (nearestPlexerRoot(absEdited)?.root ?? root);
+                clearFailedEditSpans(
+                    agyState,
+                    epRepo,
+                    edited,
+                    labelPrefixForRepo(resolveHostLabelDirs(input, agyState, epRepo, opts), epRepo),
+                );
             }
             saveAgyContext(sid, agyState, opts);
         }
         return emptyRes();
     }
     if (editedList.length === 0) return emptyRes();
-    const edits = editedList.map((edited) => {
-        const absEdited = isAbsolute(edited) ? edited : join(root, edited);
-        const targetRepo = hostKind === 'cursor' ? root : (nearestPlexerRoot(absEdited)?.root ?? root);
-        return { edited, absEdited, targetRepo, rel: resolveRepoRel(targetRepo, absEdited)?.rel ?? '' };
-    }).filter(({ absEdited, targetRepo }) => (hostKind === 'cursor' || !hooksAreOff(opts.envFlags)) && !isIgnoredTouchedPath(absEdited, targetRepo));
-    return whenReady(edits.filter(({ rel }) => rel).map(({ targetRepo, rel }) => ({ root: targetRepo, file: rel })),
-        () => finishHostEditTools({ hostKind, sid, edits, targets, toolInput, input, opts, isOnlyEdit: editedList.length === 1 }));
+    const edits = editedList
+        .map((edited) => {
+            const absEdited = isAbsolute(edited) ? edited : join(root, edited);
+            const targetRepo = hostKind === "cursor" ? root : (nearestPlexerRoot(absEdited)?.root ?? root);
+            return { edited, absEdited, targetRepo, rel: resolveRepoRel(targetRepo, absEdited)?.rel ?? "" };
+        })
+        .filter(
+            ({ absEdited, targetRepo }) =>
+                (hostKind === "cursor" || !hooksAreOff(opts.envFlags)) && !isIgnoredTouchedPath(absEdited, targetRepo),
+        );
+    return whenReady(
+        edits.filter(({ rel }) => rel).map(({ targetRepo, rel }) => ({ root: targetRepo, file: rel })),
+        () =>
+            finishHostEditTools({
+                hostKind,
+                sid,
+                edits,
+                targets,
+                toolInput,
+                input,
+                opts,
+                isOnlyEdit: editedList.length === 1,
+            }),
+    );
 }
 
 function finishHostEditTools({ hostKind, sid, edits, targets, toolInput, input, opts, isOnlyEdit }) {
     const agyState = readEngineSession(sid, opts);
     const advisories = [];
     const warmTargets = [];
-    const guardOpts = { ...opts, maxBytes: hostKind === 'claude' ? 620 : 780, contractTask: contractTask(agyState, input, hostKind),
-        ...(isOnlyEdit ? { originalText: input.tool_response?.originalFile, isNewFile: input.tool_response?.type === 'create' } : {}) };
-    const resolvedEdits = edits.map((edit) => ({ ...edit, prefix: labelPrefixForRepo(resolveHostLabelDirs(input, agyState, edit.targetRepo, opts), edit.targetRepo) }));
+    const guardOpts = {
+        ...opts,
+        maxBytes: hostKind === "claude" ? 620 : 780,
+        contractTask: contractTask(agyState, input, hostKind),
+        ...(isOnlyEdit
+            ? { originalText: input.tool_response?.originalFile, isNewFile: input.tool_response?.type === "create" }
+            : {}),
+    };
+    const resolvedEdits = edits.map((edit) => ({
+        ...edit,
+        prefix: labelPrefixForRepo(resolveHostLabelDirs(input, agyState, edit.targetRepo, opts), edit.targetRepo),
+    }));
     for (const { targetRepo, rel, prefix } of resolvedEdits) {
         if (rel) recordSessionEditedFiles(agyState, [rel], prefix, targetRepo);
     }
     for (const { edited, absEdited, targetRepo, rel, prefix } of resolvedEdits) {
-        const advisory = applyEditedFileGuard({ agyState, repoRoot: targetRepo, absEdited, rel, prefix, toolArgs: targets.get(edited) ?? toolInput, opts: guardOpts, clearTrackers: true });
+        const advisory = applyEditedFileGuard({
+            agyState,
+            repoRoot: targetRepo,
+            absEdited,
+            rel,
+            prefix,
+            toolArgs: targets.get(edited) ?? toolInput,
+            opts: guardOpts,
+            clearTrackers: true,
+        });
         if (advisory) advisories.push(advisory);
         if (rel && opts.lspPool && opts.awaitWarmLsp !== false && hasWarmPendingLspForFile(agyState, targetRepo, rel)) {
             warmTargets.push({ repoRoot: targetRepo, rel });
@@ -288,66 +468,89 @@ function finishHostEditTools({ hostKind, sid, edits, targets, toolInput, input, 
     }
     const finalize = (warmLines = []) => {
         const drainedLsp = drainPendingLspDiagnostics(agyState, opts);
-        const combined = fitAdvisories(mergeHostPostContext(advisories.join('\n'), [...warmLines.filter(Boolean), ...drainedLsp]));
-        if (hostKind === 'cursor') {
+        const combined = fitAdvisories(
+            mergeHostPostContext(advisories.join("\n"), [...warmLines.filter(Boolean), ...drainedLsp]),
+        );
+        if (hostKind === "cursor") {
             appendPendingAdvisory(agyState, combined || null);
             saveAgyContext(sid, agyState, opts);
-            return emitHookPayload('{}\n', opts);
+            return emitHookPayload("{}\n", opts);
         }
         saveAgyContext(sid, agyState, opts);
         return emitContextIfAny(hostKind, combined, opts);
     };
     if (warmTargets.length > 0) {
-        return Promise.all(warmTargets.map((wt) => waitForWarmPendingLspAdvisory(agyState, wt.repoRoot, wt.rel, opts)))
-            .then((lines) => finalize(lines));
+        return Promise.all(
+            warmTargets.map((wt) => waitForWarmPendingLspAdvisory(agyState, wt.repoRoot, wt.rel, opts)),
+        ).then((lines) => finalize(lines));
     }
     return finalize();
 }
 
 export function handleHostPostTool(hostKind, input, opts = {}) {
     const spec = HOST_KINDS[hostKind] ?? HOST_KINDS.claude;
-    const rawDir = resolveHostProjectDir(input, opts.envFlags), root = nearestPlexerRoot(rawDir)?.root ?? rawDir;
+    const rawDir = resolveHostProjectDir(input, opts.envFlags),
+        root = nearestPlexerRoot(rawDir)?.root ?? rawDir;
     if (hooksAreOff(opts.envFlags)) return emitHookPayload(spec.emptyPostTool, opts);
     const toolName = String(input?.tool_name ?? input?.toolName ?? input?.toolCall?.name ?? spec.defaultPostToolName);
     const toolInput = input?.tool_input ?? input?.toolCall?.args ?? input?.args ?? {};
-    const targetPath = unquoteArg(toolInput?.file_path ?? toolInput?.path ?? toolInput?.Path ?? input?.file_path ?? '');
+    const targetPath = unquoteArg(toolInput?.file_path ?? toolInput?.path ?? toolInput?.Path ?? input?.file_path ?? "");
     const sid = resolveHostSessionId(input, opts.envFlags);
 
-    if (READ_TOOL_RE.test(toolName)) return handleHostReadTool({ hostKind, root, targetPath, sid, toolInput, input, opts });
-    if (SHELL_TOOL_RE.test(toolName)) return handleHostShellTool({ hostKind, rawDir, root, sid, toolInput, input, opts });
+    if (READ_TOOL_RE.test(toolName))
+        return handleHostReadTool({ hostKind, root, targetPath, sid, toolInput, input, opts });
+    if (SHELL_TOOL_RE.test(toolName))
+        return handleHostShellTool({ hostKind, rawDir, root, sid, toolInput, input, opts });
     if (PLAN_EXIT_TOOL_RE.test(toolName)) {
         const agyState = readEngineSession(sid, opts);
         const labelDirs = resolveHostLabelDirs(input, agyState, root, opts);
-        const handoff = stagePlanHandoff({ workspaceDirs: labelDirs, toolName, toolInput, input, targetPath, agyState, opts });
-        if (handoff?.text) { agyState.pendingPlanHandoff = null; agyState.pendingPlanSpans = []; }
+        const handoff = stagePlanHandoff({
+            workspaceDirs: labelDirs,
+            toolName,
+            toolInput,
+            input,
+            targetPath,
+            agyState,
+            opts,
+        });
+        if (handoff?.text) {
+            agyState.pendingPlanHandoff = null;
+            agyState.pendingPlanSpans = [];
+        }
         const drainedLsp = drainPendingLspDiagnostics(agyState, opts);
         saveAgyContext(sid, agyState, opts);
-        return emitContextIfAny(hostKind, mergeHostPostContext(handoff?.text ?? '', drainedLsp), opts);
+        return emitContextIfAny(hostKind, mergeHostPostContext(handoff?.text ?? "", drainedLsp), opts);
     }
-    if (EDIT_TOOL_RE.test(toolName) || (hostKind === 'cursor' && toolName === 'afterFileEdit')) {
+    if (EDIT_TOOL_RE.test(toolName) || (hostKind === "cursor" && toolName === "afterFileEdit")) {
         return handleHostEditTools({ hostKind, rawDir, root, toolName, toolInput, targetPath, sid, input, opts });
     }
-    return hostKind === 'cursor' ? emitHookPayload('{}\n', opts) : emitContextIfAny(hostKind, '', opts);
+    return hostKind === "cursor" ? emitHookPayload("{}\n", opts) : emitContextIfAny(hostKind, "", opts);
 }
 
 export function handleHostStopHook(input, opts = {}) {
-    const rawDir = resolveHostProjectDir(input, opts.envFlags), root = nearestPlexerRoot(rawDir)?.root ?? rawDir;
-    if (hooksAreOff(opts.envFlags)) return emitHookPayload('', opts);
+    const rawDir = resolveHostProjectDir(input, opts.envFlags),
+        root = nearestPlexerRoot(rawDir)?.root ?? rawDir;
+    if (hooksAreOff(opts.envFlags)) return emitHookPayload("", opts);
     handleStop(input, root);
-    if (contractTask(null, input, 'claude')) {
-        const sid = resolveHostSessionId(input, opts.envFlags), state = readEngineSession(sid, opts);
+    if (contractTask(null, input, "claude")) {
+        const sid = resolveHostSessionId(input, opts.envFlags),
+            state = readEngineSession(sid, opts);
         if (hasPendingContractOrDriftChecks(state)) {
-            const activeRoots = [...new Set([
-                root,
-                ...(state?.pendingContractChecks ?? []).map((c) => c?.root),
-                ...(state?.pendingDriftChecks ?? []).map((c) => c?.root),
-            ].filter(Boolean))];
+            const activeRoots = [
+                ...new Set(
+                    [
+                        root,
+                        ...(state?.pendingContractChecks ?? []).map((c) => c?.root),
+                        ...(state?.pendingDriftChecks ?? []).map((c) => c?.root),
+                    ].filter(Boolean),
+                ),
+            ];
             return whenReady(pendingEdits(state), () => {
-                const reason = verifyContractChecks(state, activeRoots, input, 'codex');
+                const reason = verifyContractChecks(state, activeRoots, input, "codex");
                 saveAgyContext(sid, state, opts);
-                return emitHookPayload(reason ? JSON.stringify({ decision: 'block', reason }) + '\n' : '', opts);
+                return emitHookPayload(reason ? JSON.stringify({ decision: "block", reason }) + "\n" : "", opts);
             });
         }
     }
-    return emitHookPayload('', opts);
+    return emitHookPayload("", opts);
 }

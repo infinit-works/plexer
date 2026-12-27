@@ -26,7 +26,11 @@ function readBoundedCliInputFile(cwd, fileArg, label) {
 }
 
 function emitEditResult(ctx, opts, res, okText) {
-    if (opts.json) { ctx.outLine(JSON.stringify(res, null, 2)); if (!res.ok) ctx.exit(1); return; }
+    if (opts.json) {
+        ctx.outLine(JSON.stringify(res, null, 2));
+        if (!res.ok) ctx.exit(1);
+        return;
+    }
     if (!res.ok) {
         ctx.errLine(`✗ ${res.error || "edit failed"}`);
         if (res.testResult) {
@@ -44,7 +48,9 @@ function formatPatchLspLine(diags) {
     const top = diags.slice(0, 3).map((d) => {
         const loc = `${d.file || "file"}:L${d.line || 1}`;
         const code = d.code ? `[${d.code}] ` : "";
-        const msg = String(d.message || "").replace(/\s+/g, " ").trim();
+        const msg = String(d.message || "")
+            .replace(/\s+/g, " ")
+            .trim();
         return `${loc} ${code}${msg}`;
     });
     const extra = diags.length > 3 ? ` (+${diags.length - 3} more)` : "";
@@ -78,14 +84,21 @@ function readBatchPatchJson(ctx, opts) {
 
 async function executeBatchPatchAction(ctx, rootDir, commonOpts, opts, applyMultiFilePatch) {
     let raw;
-    try { raw = readBatchPatchJson(ctx, opts); }
-    catch (err) {
-        emitEditResult(ctx, opts, { ok: false, error: `failed to read --batch input: ${err instanceof Error ? err.message : String(err)}` }, "");
+    try {
+        raw = readBatchPatchJson(ctx, opts);
+    } catch (err) {
+        emitEditResult(
+            ctx,
+            opts,
+            { ok: false, error: `failed to read --batch input: ${err instanceof Error ? err.message : String(err)}` },
+            "",
+        );
         return;
     }
     let ops;
-    try { ops = JSON.parse(String(raw || "")); }
-    catch {
+    try {
+        ops = JSON.parse(String(raw || ""));
+    } catch {
         emitEditResult(ctx, opts, { ok: false, error: "invalid --batch JSON: expected a JSON array of patch ops" }, "");
         return;
     }
@@ -94,19 +107,26 @@ async function executeBatchPatchAction(ctx, rootDir, commonOpts, opts, applyMult
         return;
     }
     const r = await applyMultiFilePatch(rootDir, ops, {
-        ...commonOpts, test: Boolean(opts.test), rollbackOnFail: Boolean(opts.rollbackOnFail),
+        ...commonOpts,
+        test: Boolean(opts.test),
+        rollbackOnFail: Boolean(opts.rollbackOnFail),
     });
-    if (!r.dryRun && Array.isArray(r.files) && r.files.length) await invalidateSessionFilesAfterEdit(ctx, r.files.map((f) => f.file).filter(Boolean));
+    if (!r.dryRun && Array.isArray(r.files) && r.files.length)
+        await invalidateSessionFilesAfterEdit(ctx, r.files.map((f) => f.file).filter(Boolean));
     const lspLine = formatPatchLspLine(r.lspDiagnostics);
     const formattedTest = r.testResult ? (r.testResult.formatted ?? formatImpactTestResult(r.testResult)) : "";
     const files = r.files ?? [];
-    const diffLines = files.length > 4
-        ? [
-            `files: ${files.map((f) => `${f.file} (-${f.linesRemoved ?? 0}/+${f.linesAdded ?? 0}L)`).join(", ")}`,
-            ...files.slice(0, 2).map((f) => f.diff).filter(Boolean),
-            `… (${files.length - 2} more file diff(s) omitted; pass --json for full diffs)`,
-        ]
-        : files.map((f) => f.diff).filter(Boolean);
+    const diffLines =
+        files.length > 4
+            ? [
+                  `files: ${files.map((f) => `${f.file} (-${f.linesRemoved ?? 0}/+${f.linesAdded ?? 0}L)`).join(", ")}`,
+                  ...files
+                      .slice(0, 2)
+                      .map((f) => f.diff)
+                      .filter(Boolean),
+                  `… (${files.length - 2} more file diff(s) omitted; pass --json for full diffs)`,
+              ]
+            : files.map((f) => f.diff).filter(Boolean);
     const okText = [
         `${r.dryRun ? "[dry-run] " : ""}patched ${files.length} file(s) atomically`,
         ...diffLines,
@@ -125,18 +145,37 @@ export async function executePatchAction(ctx, target, opts) {
         await executeBatchPatchAction(ctx, rootDir, commonOpts, opts, applyMultiFilePatch);
         return;
     }
-    if (!target) { ctx.errLine("✗ patch requires <target> or --batch <json>"); ctx.exit(1); return; }
-    const isDelete = Boolean(opts.delete) || String(opts.mode || "").trim().toLowerCase() === "delete";
+    if (!target) {
+        ctx.errLine("✗ patch requires <target> or --batch <json>");
+        ctx.exit(1);
+        return;
+    }
+    const isDelete =
+        Boolean(opts.delete) ||
+        String(opts.mode || "")
+            .trim()
+            .toLowerCase() === "delete";
     let body = opts.body;
     if (opts.bodyFile) {
-        try { body = readBoundedCliInputFile(ctx.cwd, opts.bodyFile, "--body-file"); }
-        catch (err) { emitEditResult(ctx, opts, { ok: false, error: err instanceof Error ? err.message : String(err) }, ""); return; }
-    }
-    else if (body === undefined && !isDelete) {
+        try {
+            body = readBoundedCliInputFile(ctx.cwd, opts.bodyFile, "--body-file");
+        } catch (err) {
+            emitEditResult(ctx, opts, { ok: false, error: err instanceof Error ? err.message : String(err) }, "");
+            return;
+        }
+    } else if (body === undefined && !isDelete) {
         if (ctx.io.stdinText !== null) body = ctx.io.stdinText;
         else if (!ctx.io.inBatch && !process.stdin.isTTY) body = readFileSync(0, "utf8");
         if (!body) {
-            emitEditResult(ctx, opts, { ok: false, error: "patch needs the new source: --body, --body-file or stdin. --delete removes the code." }, "");
+            emitEditResult(
+                ctx,
+                opts,
+                {
+                    ok: false,
+                    error: "patch needs the new source: --body, --body-file or stdin. --delete removes the code.",
+                },
+                "",
+            );
             return;
         }
     }
@@ -148,9 +187,12 @@ export async function executePatchAction(ctx, target, opts) {
     };
     if (opts.test || opts.rollbackOnFail) {
         const r = await applyMultiFilePatch(rootDir, [{ target, body, ...opFlags }], {
-            ...commonOpts, test: Boolean(opts.test), rollbackOnFail: Boolean(opts.rollbackOnFail),
+            ...commonOpts,
+            test: Boolean(opts.test),
+            rollbackOnFail: Boolean(opts.rollbackOnFail),
         });
-        if (!r.dryRun && Array.isArray(r.files) && r.files.length) await invalidateSessionFilesAfterEdit(ctx, r.files.map((f) => f.file).filter(Boolean));
+        if (!r.dryRun && Array.isArray(r.files) && r.files.length)
+            await invalidateSessionFilesAfterEdit(ctx, r.files.map((f) => f.file).filter(Boolean));
         const f0 = r.files?.[0];
         const lspLine = formatPatchLspLine(r.lspDiagnostics);
         const formattedTest = r.testResult ? (r.testResult.formatted ?? formatImpactTestResult(r.testResult)) : "";
@@ -175,11 +217,17 @@ export async function executeRenameAction(ctx, oldName, newName, opts) {
     const dir = ctx.queryRoot(".");
     await ctx.refreshBefore(dir, opts, { bounded: true });
     const r = await applyPlexerRename(dir, oldName, newName, {
-        contextDir: ctx.getGlobalDir(), in: opts.in, dryRun: Boolean(opts.dryRun), noRefresh: opts.refresh === false,
-        lspPool: ctx.io?.lspPool, lsp: opts.lsp,
-        test: Boolean(opts.test), rollbackOnFail: Boolean(opts.rollbackOnFail),
+        contextDir: ctx.getGlobalDir(),
+        in: opts.in,
+        dryRun: Boolean(opts.dryRun),
+        noRefresh: opts.refresh === false,
+        lspPool: ctx.io?.lspPool,
+        lsp: opts.lsp,
+        test: Boolean(opts.test),
+        rollbackOnFail: Boolean(opts.rollbackOnFail),
     });
-    if (r.files?.length && !r.dryRun) await invalidateSessionFilesAfterEdit(ctx, r.files.map((f) => f.file).filter(Boolean));
+    if (r.files?.length && !r.dryRun)
+        await invalidateSessionFilesAfterEdit(ctx, r.files.map((f) => f.file).filter(Boolean));
     const formattedTest = r.testResult ? (r.testResult.formatted ?? formatImpactTestResult(r.testResult)) : "";
     const parts = [r.summary];
     if (r.refreshWarning) parts.push(`⚠ graph refresh warning: ${r.refreshWarning}`);
@@ -188,7 +236,10 @@ export async function executeRenameAction(ctx, oldName, newName, opts) {
 }
 
 function collectWarmMoveGrammarPaths(graph, srcArg) {
-    const normSrc = String(srcArg ?? "").replace(/\\/g, "/").replace(/^\.\//, "").replace(/\/+$/, "");
+    const normSrc = String(srcArg ?? "")
+        .replace(/\\/g, "/")
+        .replace(/^\.\//, "")
+        .replace(/\/+$/, "");
     const movedIds = new Set();
     const byId = graph._byId ?? new Map((graph.nodes ?? []).map((n) => [n.id, n]));
     const paths = new Set();
@@ -205,25 +256,43 @@ function collectWarmMoveGrammarPaths(graph, srcArg) {
             if (srcNode?.path) paths.add(srcNode.path);
         }
     }
-    return paths.size > 0 ? [...paths] : (graph.nodes ?? []).filter((n) => n.kind === "file" && n.path).slice(0, 64).map((n) => n.path);
+    return paths.size > 0
+        ? [...paths]
+        : (graph.nodes ?? [])
+              .filter((n) => n.kind === "file" && n.path)
+              .slice(0, 64)
+              .map((n) => n.path);
 }
 
 export async function executeMoveAction(ctx, srcArg, dstArg, opts) {
-    const dir = ctx.queryRoot("."), root = resolve(ctx.cwd, dir), globalDir = ctx.getGlobalDir();
+    const dir = ctx.queryRoot("."),
+        root = resolve(ctx.cwd, dir),
+        globalDir = ctx.getGlobalDir();
     await ctx.refreshBefore(dir, opts, { bounded: true, targetPaths: [srcArg] });
     const [{ loadGraphCached }, { moveFileOrDir }, { warmGrammars }] = await Promise.all([
-        import("../../context/graph-store.js"), import("../../edit/move.js"), import("../../graph/grammars.js"),
+        import("../../context/graph-store.js"),
+        import("../../edit/move.js"),
+        import("../../graph/grammars.js"),
     ]);
     const contextDir = contextDirFor(root, globalDir);
     const graph = loadGraphCached(contextDir);
-    if (!graph?.nodes?.length) { ctx.errLine(`✗ no graph found at ${contextDir} — run \`plexer build\` first`); ctx.exit(1); return; }
+    if (!graph?.nodes?.length) {
+        ctx.errLine(`✗ no graph found at ${contextDir} — run \`plexer build\` first`);
+        ctx.exit(1);
+        return;
+    }
     await warmGrammars(collectWarmMoveGrammarPaths(graph, srcArg));
     let res;
     try {
-        res = moveFileOrDir(root, graph, srcArg, dstArg, { dryRun: Boolean(opts.dryRun), contextDir: globalDir, rebuildGraph: opts.refresh !== false });
+        res = moveFileOrDir(root, graph, srcArg, dstArg, {
+            dryRun: Boolean(opts.dryRun),
+            contextDir: globalDir,
+            rebuildGraph: opts.refresh !== false,
+        });
     } catch (err) {
         let error = err instanceof Error ? err.message : String(err);
-        const rollbackErrors = Array.isArray(err?.rollbackErrors) && err.rollbackErrors.length > 0 ? err.rollbackErrors : undefined;
+        const rollbackErrors =
+            Array.isArray(err?.rollbackErrors) && err.rollbackErrors.length > 0 ? err.rollbackErrors : undefined;
         if (rollbackErrors && !error.includes("rollback errors:")) {
             error = `${error} (rollback errors: ${rollbackErrors.join("; ")})`;
         }
@@ -231,11 +300,15 @@ export async function executeMoveAction(ctx, srcArg, dstArg, opts) {
     }
     if (res._rebuildPromise) await res._rebuildPromise;
     const movedFiles = Array.isArray(res.moved_files) && res.moved_files.length ? res.moved_files : [res.to];
-    if (!res.dry_run) await invalidateSessionFilesAfterEdit(ctx, [res.from, ...movedFiles, ...(res.updated_importers ?? [])]);
+    if (!res.dry_run)
+        await invalidateSessionFilesAfterEdit(ctx, [res.from, ...movedFiles, ...(res.updated_importers ?? [])]);
     let testResult = null;
     if (opts.test && !res.dry_run) {
         const { runImpactTests } = await import("../../test-runner/impact-test.js");
-        testResult = await runImpactTests(root, { contextDir: globalDir, targets: [...movedFiles, ...(res.updated_importers ?? [])] });
+        testResult = await runImpactTests(root, {
+            contextDir: globalDir,
+            targets: [...movedFiles, ...(res.updated_importers ?? [])],
+        });
         res.testResult = testResult;
     }
     const artSuffix = res.updated_artifacts?.length ? `, ${res.updated_artifacts.length} artifact(s)` : "";
@@ -249,14 +322,21 @@ export async function executeMoveAction(ctx, srcArg, dstArg, opts) {
     const summaryText = `${res.dry_run ? "[dry-run] " : ""}moved ${res.from} -> ${res.to} (${res.files_moved} file(s), ${importers.length} file(s) rewritten${artSuffix})${impList}${warnLine}`;
     if (testsFailed) {
         if (!opts.json) ctx.outLine(summaryText);
-        emitEditResult(ctx, opts, { ok: false, testsFailed: true, error: "Move applied, but coupled tests failed.", ...res }, "");
+        emitEditResult(
+            ctx,
+            opts,
+            { ok: false, testsFailed: true, error: "Move applied, but coupled tests failed.", ...res },
+            "",
+        );
         return;
     }
     emitEditResult(ctx, opts, { ok: true, ...res }, `${summaryText}${formattedTest}`);
 }
 
 export async function executeRefactorAction(ctx, op, targetArg, extraArg, opts) {
-    const dir = ctx.queryRoot("."), root = resolve(ctx.cwd, dir), globalDir = ctx.getGlobalDir();
+    const dir = ctx.queryRoot("."),
+        root = resolve(ctx.cwd, dir),
+        globalDir = ctx.getGlobalDir();
     await ctx.refreshBefore(dir, opts, { bounded: true });
     const { runStructuralRefactor, formatRefactorResult } = await import("../../edit/refactor.js");
     const args = [targetArg, extraArg].filter((v) => v !== undefined && v !== null && v !== "");
@@ -294,12 +374,15 @@ export async function executeRefactorAction(ctx, op, targetArg, extraArg, opts) 
         await invalidateSessionFilesAfterEdit(ctx, res.plannedEdits.map((e) => e.file).filter(Boolean));
     }
     if (!res.ok && !opts.json) {
-        const opKey = String(op || "").trim().toLowerCase();
+        const opKey = String(op || "")
+            .trim()
+            .toLowerCase();
         const opHints = {
-            "change-signature": "plexer refactor change-signature <file:symbol|symbol> --add-param 'p = v' --pass-arg 'v' [--remove-param p] [--reorder b,a] [--rename-param old:new] --apply",
+            "change-signature":
+                "plexer refactor change-signature <file:symbol|symbol> --add-param 'p = v' --pass-arg 'v' [--remove-param p] [--reorder b,a] [--rename-param old:new] --apply",
             "split-file": "plexer refactor split-file <file> [dst] --symbols a,b [--to <dst>] [--by-cluster] --apply",
             "prune-dead": "plexer refactor prune-dead [--in <dir>] --apply",
-            "extract": "plexer refactor extract <file:Lx-Ly> <newName> --apply",
+            extract: "plexer refactor extract <file:Lx-Ly> <newName> --apply",
         };
         const hint = opHints[opKey] || "plexer refactor <change-signature|extract|prune-dead|split-file> ... --apply";
         ctx.errLine(`✗ ${res.error}\n  hint: ${hint}`);
@@ -307,6 +390,9 @@ export async function executeRefactorAction(ctx, op, targetArg, extraArg, opts) 
         return;
     }
     const text = formatRefactorResult(res);
-    const withDryRunNote = res.ok && res.dryRun && !text.endsWith('nothing to remove') ? `${text}\n  (nothing written yet: add --apply)` : text;
+    const withDryRunNote =
+        res.ok && res.dryRun && !text.endsWith("nothing to remove")
+            ? `${text}\n  (nothing written yet: add --apply)`
+            : text;
     emitEditResult(ctx, opts, res, withDryRunNote);
 }

@@ -20,16 +20,14 @@ const dirKey = (path, depth) => {
 
 function findSplitSegment(fileNodes, relFn) {
     const total = fileNodes.length;
-    if (!total)
-        return null;
+    if (!total) return null;
     const counts = new Map();
     for (const f of fileNodes) {
         const k = dirKey(relFn(f.path), 1);
         counts.set(k, (counts.get(k) ?? 0) + 1);
     }
     for (const [seg, count] of counts) {
-        if (count / total > SPLIT_THRESHOLD)
-            return seg;
+        if (count / total > SPLIT_THRESHOLD) return seg;
     }
     return null;
 }
@@ -37,12 +35,21 @@ function findSplitSegment(fileNodes, relFn) {
 function topHubs(nodes, inDegree, cap) {
     return nodes
         .map((n) => ({
-            name: n.name, kind: n.kind, path: n.path, span: n.span,
+            name: n.name,
+            kind: n.kind,
+            path: n.path,
+            span: n.span,
             inDegree: inDegree.get(n.id) ?? 0,
             isTest: isTestPath(n.path ?? ""),
         }))
         .filter((h) => h.inDegree > 0)
-        .sort((a, b) => Number(a.isTest) - Number(b.isTest) || b.inDegree - a.inDegree || a.name.localeCompare(b.name) || a.path.localeCompare(b.path))
+        .sort(
+            (a, b) =>
+                Number(a.isTest) - Number(b.isTest) ||
+                b.inDegree - a.inDegree ||
+                a.name.localeCompare(b.name) ||
+                a.path.localeCompare(b.path),
+        )
         .slice(0, cap)
         .map(({ isTest: _, ...rest }) => rest);
 }
@@ -55,8 +62,7 @@ function computeDirEntries(nodes, inDegree, maxDirs, hubsPerDir, stripPrefix) {
     const splitSeg = findSplitSegment(fileNodes, relPath);
     const groups = new Map();
     for (const n of nodes) {
-        if (isFileLikeNode(n) && n.kind !== "file")
-            continue;
+        if (isFileLikeNode(n) && n.kind !== "file") continue;
         const rp = relPath(n.path);
         const key = dirKey(rp, splitSeg !== null && dirKey(rp, 1) === splitSeg ? 2 : 1);
         let g = groups.get(key);
@@ -87,8 +93,7 @@ function attachChurnHotspots(result, graph, fileNodes, inDegree, hotspots, hotsp
     }
     const inDegByPath = new Map();
     for (const n of graph.nodes) {
-        if (n.path)
-            inDegByPath.set(n.path, (inDegByPath.get(n.path) ?? 0) + (inDegree.get(n.id) ?? 0));
+        if (n.path) inDegByPath.set(n.path, (inDegByPath.get(n.path) ?? 0) + (inDegree.get(n.id) ?? 0));
     }
     result.churnHotspots = fileNodes
         .filter((f) => (fileHistory[f.path]?.commits ?? 0) >= 2)
@@ -96,8 +101,11 @@ function attachChurnHotspots(result, graph, fileNodes, inDegree, hotspots, hotsp
             const st = fileHistory[f.path];
             const inDeg = inDegByPath.get(f.path) ?? 0;
             return {
-                path: f.path, commits: st.commits, churnCommits: st.commits,
-                churnScore: st.churnScore, inDegree: inDeg,
+                path: f.path,
+                commits: st.commits,
+                churnCommits: st.commits,
+                churnScore: st.churnScore,
+                inDegree: inDeg,
                 score: Math.round((st.churnScore ?? 0) * Math.log2(2 + inDeg) * 100) / 100,
             };
         })
@@ -133,21 +141,37 @@ function computeStructuralCoupling(graph, fileNodes) {
         weights.set(key, (weights.get(key) ?? 0) + 1);
     }
     return [...weights.entries()]
-        .map(([key, weight]) => { const [a, b] = key.split("\0"); return { a, b, weight }; })
+        .map(([key, weight]) => {
+            const [a, b] = key.split("\0");
+            return { a, b, weight };
+        })
         .sort((x, y) => y.weight - x.weight || x.a.localeCompare(y.a) || x.b.localeCompare(y.b))
         .slice(0, MAX_COUPLING_PAIRS);
 }
 
 /** With `root`, the map also says how to test, build and lint the project. */
-export const buildRepoMap = (graph, opts = {}) => ({ ...layoutOf(graph, opts), ...(opts.root ? { commands: projectCommands(opts.root) } : {}) });
+export const buildRepoMap = (graph, opts = {}) => ({
+    ...layoutOf(graph, opts),
+    ...(opts.root ? { commands: projectCommands(opts.root) } : {}),
+});
 
 function layoutOf(graph, opts) {
     const maxDirs = opts.maxDirs ?? DEFAULT_MAX_DIRS;
     const hubsPerDir = opts.hubsPerDir ?? DEFAULT_HUBS_PER_DIR;
     const hotspotsN = opts.hotspots ?? DEFAULT_HOTSPOTS;
-    const isDefault = maxDirs === DEFAULT_MAX_DIRS && hubsPerDir === DEFAULT_HUBS_PER_DIR
-        && hotspotsN === DEFAULT_HOTSPOTS && !opts.gitHistory && !opts.includeCoupling && !opts.includeClusters;
-    if (isDefault && graph._defaultRepoMap && graph._mapNodeLen === graph.nodes.length && graph._mapEdgeLen === graph.edges.length)
+    const isDefault =
+        maxDirs === DEFAULT_MAX_DIRS &&
+        hubsPerDir === DEFAULT_HUBS_PER_DIR &&
+        hotspotsN === DEFAULT_HOTSPOTS &&
+        !opts.gitHistory &&
+        !opts.includeCoupling &&
+        !opts.includeClusters;
+    if (
+        isDefault &&
+        graph._defaultRepoMap &&
+        graph._mapNodeLen === graph.nodes.length &&
+        graph._mapEdgeLen === graph.edges.length
+    )
         return graph._defaultRepoMap;
     const fileNodes = graph.nodes.filter((n) => n.kind === "file");
     const inDegree = computeInDegree(graph);
@@ -157,8 +181,7 @@ function layoutOf(graph, opts) {
     let scopeGroups;
     if (scopes.length <= 1) {
         ({ dirs, dropped } = computeDirEntries(graph.nodes, inDegree, maxDirs, hubsPerDir, ""));
-    }
-    else {
+    } else {
         const byScope = new Map(scopes.map((s) => [s.prefix, []]));
         for (const n of graph.nodes) byScope.get(scopeOf(n.path, scopes).prefix)?.push(n);
         scopeGroups = scopes
@@ -166,7 +189,12 @@ function layoutOf(graph, opts) {
                 const scopeNodes = byScope.get(s.prefix) ?? [];
                 const computed = computeDirEntries(scopeNodes, inDegree, maxDirs, hubsPerDir, s.prefix);
                 const symCount = scopeNodes.reduce((acc, n) => acc + (isFileLikeNode(n) ? 0 : 1), 0);
-                return { scope: scopeLabel(s.prefix), dirs: computed.dirs, dropped: computed.dropped, _symCount: symCount };
+                return {
+                    scope: scopeLabel(s.prefix),
+                    dirs: computed.dirs,
+                    dropped: computed.dropped,
+                    _symCount: symCount,
+                };
             })
             .filter((s) => s.dirs.length)
             .sort((a, b) => b._symCount - a._symCount || a.scope.localeCompare(b.scope))
@@ -176,15 +204,18 @@ function layoutOf(graph, opts) {
     const hotspots = topHubs(allSymbols, inDegree, hotspotsN);
     const result = {
         totals: {
-            files: fileNodes.length, symbols: allSymbols.length, edges: graph.edges.length,
+            files: fileNodes.length,
+            symbols: allSymbols.length,
+            edges: graph.edges.length,
             languages: sortedLanguages(fileNodes.map((f) => f.path)),
         },
-        dirs, scopes: scopeGroups, hotspots, dropped,
+        dirs,
+        scopes: scopeGroups,
+        hotspots,
+        dropped,
     };
-    if (opts.gitHistory)
-        attachChurnHotspots(result, graph, fileNodes, inDegree, hotspots, hotspotsN, opts.gitHistory);
-    if (opts.includeCoupling)
-        result.coupling = computeStructuralCoupling(graph, fileNodes);
+    if (opts.gitHistory) attachChurnHotspots(result, graph, fileNodes, inDegree, hotspots, hotspotsN, opts.gitHistory);
+    if (opts.includeCoupling) result.coupling = computeStructuralCoupling(graph, fileNodes);
     if (opts.includeClusters)
         result.communities = computeSubsystemCommunities(graph, { maxClusters: Math.min(maxDirs, 16) });
     if (isDefault) {
@@ -202,14 +233,14 @@ function renderRepoMapDirs(dirs, dropped, maxDirsPerGroup, lines) {
     for (const d of shown) {
         const nameOf = (hub) => (d.isFile ? hub.name : `${hub.name} ${hub.path.slice(hub.path.lastIndexOf("/") + 1)}`);
         const facts = [
-            ...(d.isFile ? [d.path] : [`${d.path}/`, plural(d.files, "file")]), ...(d.symbols ? [plural(d.symbols, "symbol")] : []),
+            ...(d.isFile ? [d.path] : [`${d.path}/`, plural(d.files, "file")]),
+            ...(d.symbols ? [plural(d.symbols, "symbol")] : []),
             ...(d.hubs.length ? [d.hubs.map((hub) => `${nameOf(hub)} ${hub.inDegree}←`).join(", ")] : []),
         ];
         lines.push(facts.join(" · "));
     }
     const totalDropped = dropped + (dirs.length - shown.length);
-    if (totalDropped > 0)
-        lines.push(`… ${totalDropped} more (max-dirs shows more)`);
+    if (totalDropped > 0) lines.push(`… ${totalDropped} more (max-dirs shows more)`);
     lines.push("");
 }
 
@@ -221,13 +252,15 @@ function renderRepoMapBody(map, header, maxDirsPerGroup) {
             lines.push(`## ${sg.scope}`);
             renderRepoMapDirs(sg.dirs, sg.dropped, maxDirsPerGroup, lines);
         }
-    }
-    else {
+    } else {
         renderRepoMapDirs(map.dirs, map.dropped, maxDirsPerGroup, lines);
     }
-    if (map.hotspots.length) lines.push(`most used: ${map.hotspots.map((h) => `${h.name} ${h.path}:${h.span} ${h.inDegree}←`).join(", ")}`);
+    if (map.hotspots.length)
+        lines.push(`most used: ${map.hotspots.map((h) => `${h.name} ${h.path}:${h.span} ${h.inDegree}←`).join(", ")}`);
     if (map.churnHotspots?.length) {
-        lines.push(`churn hotspots: ${map.churnHotspots.map((c) => `${c.path} (${c.commits ?? c.churnCommits ?? 0} commits, score ${c.score ?? c.churnScore ?? 0}, ${c.inDegree ?? 0}←)`).join("  ")}`);
+        lines.push(
+            `churn hotspots: ${map.churnHotspots.map((c) => `${c.path} (${c.commits ?? c.churnCommits ?? 0} commits, score ${c.score ?? c.churnScore ?? 0}, ${c.inDegree ?? 0}←)`).join("  ")}`,
+        );
     }
     if (map.coupling?.length)
         lines.push(`coupling: ${map.coupling.map((c) => `${c.a} ↔ ${c.b} (${c.weight})`).join("  ")}`);
@@ -238,7 +271,12 @@ function renderRepoMapBody(map, header, maxDirsPerGroup) {
             lines.push(`  [${c.id}] ${c.files} files · cohesion ${Math.round(c.cohesion * 100)}%${hubs}`);
         }
         if (map.communities.bridges?.length) {
-            lines.push(`cluster bridges: ${map.communities.bridges.slice(0, 8).map((b) => `${b.from} → ${b.to} (${b.weight})`).join("  ")}`);
+            lines.push(
+                `cluster bridges: ${map.communities.bridges
+                    .slice(0, 8)
+                    .map((b) => `${b.from} → ${b.to} (${b.weight})`)
+                    .join("  ")}`,
+            );
         }
     }
     return `${lines.join("\n")}\n`;
@@ -252,8 +290,7 @@ export function formatRepoMap(map) {
         if (Buffer.byteLength(out, "utf8") <= 8800) break;
         out = renderRepoMapBody(map, header, cap);
     }
-    if (Buffer.byteLength(out, "utf8") <= 8800)
-        return out;
+    if (Buffer.byteLength(out, "utf8") <= 8800) return out;
     const lines = out.trimEnd().split("\n");
     const kept = [];
     let bytes = 0;

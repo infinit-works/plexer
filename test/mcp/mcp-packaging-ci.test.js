@@ -1,4 +1,4 @@
-import '../helpers/surface-helpers.js';
+import "../helpers/surface-helpers.js";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -43,7 +43,10 @@ describe("MCP tools, TypeScript declarations, packaging and CI", () => {
             });
             assert.equal(fixApply.isError, true, "plexer_batch must reject health fix with apply:true");
             assert.match(fixApply.text, /read-only/i);
-            assert.ok(readFileSync(join(repo, "src/a.js"), "utf8").includes("console.log"), "source file must remain unmodified");
+            assert.ok(
+                readFileSync(join(repo, "src/a.js"), "utf8").includes("console.log"),
+                "source file must remain unmodified",
+            );
 
             const nestedFixApply = await callTool(repo, "plexer_batch", {
                 ops: [{ op: "health", action: "fix", options: { apply: true } }],
@@ -66,7 +69,11 @@ describe("MCP tools, TypeScript declarations, packaging and CI", () => {
                 ops: [{ op: "health", action: "scan", format: "json" }],
             });
             assert.equal(roScan.isError, false, `read-only health scan in plexer_batch failed: ${roScan.text}`);
-            assert.equal(JSON.parse(roScan.text).runId, null, "read-only batch scan must force stateless:true (no SQLite write)");
+            assert.equal(
+                JSON.parse(roScan.text).runId,
+                null,
+                "read-only batch scan must force stateless:true (no SQLite write)",
+            );
         } finally {
             rmSync(repo, { recursive: true, force: true });
         }
@@ -75,19 +82,54 @@ describe("MCP tools, TypeScript declarations, packaging and CI", () => {
     it("plexer_health MCP schema enumerates Wave 4 actions & formats and excludes removed Wave 3 actions", () => {
         const healthTool = TOOLS.find((t) => t.name === "plexer_health");
         assert.ok(healthTool);
-        assert.deepEqual(healthTool.inputSchema.properties.action.enum, ["scan", "check", "tree", "fix", "review", "trend", "next"]);
+        assert.deepEqual(healthTool.inputSchema.properties.action.enum, [
+            "scan",
+            "check",
+            "tree",
+            "fix",
+            "review",
+            "trend",
+            "next",
+        ]);
         assert.deepEqual(healthTool.inputSchema.properties.action.enum, HEALTH_MCP_ACTIONS);
         assert.deepEqual(healthTool.inputSchema.properties.format.enum, ["text", "json", "sarif"]);
         assert.deepEqual(healthTool.inputSchema.properties.format.enum, HEALTH_MCP_FORMATS);
 
         const removedWave3 = [
-            "status", "backlog", "show", "detect", "prompt",
-            "resolve", "suppress", "skip", "wontfix", "reopen", "autofix", "move", "plan",
+            "status",
+            "backlog",
+            "show",
+            "detect",
+            "prompt",
+            "resolve",
+            "suppress",
+            "skip",
+            "wontfix",
+            "reopen",
+            "autofix",
+            "move",
+            "plan",
         ];
         for (const verb of removedWave3) {
-            assert.equal(healthTool.inputSchema.properties.action.enum.includes(verb), false, `must exclude removed verb ${verb}`);
+            assert.equal(
+                healthTool.inputSchema.properties.action.enum.includes(verb),
+                false,
+                `must exclude removed verb ${verb}`,
+            );
         }
-        for (const prop of ["only", "path", "subdir", "base", "apply", "dry_run", "rule", "lens", "importFile", "save", "fail_on"]) {
+        for (const prop of [
+            "only",
+            "path",
+            "subdir",
+            "base",
+            "apply",
+            "dry_run",
+            "rule",
+            "lens",
+            "importFile",
+            "save",
+            "fail_on",
+        ]) {
             assert.ok(prop in healthTool.inputSchema.properties, `missing Wave 4 property ${prop}`);
         }
     });
@@ -109,7 +151,10 @@ describe("MCP tools, TypeScript declarations, packaging and CI", () => {
             assert.equal(res.isError, false, `plexer_health tree failed: ${res.text}`);
             const data = JSON.parse(res.text);
             assert.equal(data.mode, "tree");
-            assert.ok((data.tree?.file_count ?? 0) >= 2, `expected >= 2 files in treemap, got ${data.tree?.file_count}`);
+            assert.ok(
+                (data.tree?.file_count ?? 0) >= 2,
+                `expected >= 2 files in treemap, got ${data.tree?.file_count}`,
+            );
             assert.equal(data.meta?.file_count, data.tree?.file_count);
 
             // Subdirectory filter works via `subdir` without colliding with `dir`
@@ -207,7 +252,9 @@ describe("MCP tools, TypeScript declarations, packaging and CI", () => {
         const dts = readFileSync(join(REPO_ROOT, "src", "index.d.ts"), "utf8");
         const jsExports = Object.keys(plexerIndex).sort();
         const dtsExports = new Set();
-        for (const m of dts.matchAll(/^export\s+(?:declare\s+)?(?:async\s+)?(?:function|class|const|let|var)\s+([A-Za-z0-9_$]+)/gm)) {
+        for (const m of dts.matchAll(
+            /^export\s+(?:declare\s+)?(?:async\s+)?(?:function|class|const|let|var)\s+([A-Za-z0-9_$]+)/gm,
+        )) {
             dtsExports.add(m[1]);
         }
         assert.deepEqual([...dtsExports].sort(), jsExports);
@@ -221,7 +268,11 @@ describe("MCP tools, TypeScript declarations, packaging and CI", () => {
 
     it("package.json does not declare unused commander dependency", () => {
         const pkg = JSON.parse(readFileSync(join(REPO_ROOT, "package.json"), "utf8"));
-        assert.equal("commander" in (pkg.dependencies ?? {}), false, "unused commander must be removed from dependencies");
+        assert.equal(
+            "commander" in (pkg.dependencies ?? {}),
+            false,
+            "unused commander must be removed from dependencies",
+        );
         assert.ok("tree-sitter-wasm" in (pkg.dependencies ?? {}));
         assert.ok("web-tree-sitter" in (pkg.dependencies ?? {}));
     });

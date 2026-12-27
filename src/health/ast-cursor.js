@@ -4,22 +4,44 @@
 
 export const COMMENT_TYPES = new Set(["comment", "line_comment", "block_comment"]);
 export const FN_TYPES = new Set([
-    "function_declaration", "generator_function_declaration", "function_definition",
-    "function_item", "method_definition", "method_declaration",
-    "arrow_function", "function_expression", "function",
+    "function_declaration",
+    "generator_function_declaration",
+    "function_definition",
+    "function_item",
+    "method_definition",
+    "method_declaration",
+    "arrow_function",
+    "function_expression",
+    "function",
 ]);
 export const BLOCK_TYPES = new Set(["statement_block", "block", "suite", "compound_statement"]);
 export const TERMINATOR_TYPES = new Set([
-    "return_statement", "throw_statement", "break_statement", "continue_statement", "raise_statement",
+    "return_statement",
+    "throw_statement",
+    "break_statement",
+    "continue_statement",
+    "raise_statement",
 ]);
 const BRANCH_NESTING_TYPES = new Set([
-    "if_statement", "for_statement", "for_in_statement", "for_of_statement",
-    "while_statement", "do_statement", "switch_statement", "catch_clause",
-    "except_clause", "ternary_expression", "conditional_expression", "match_expression",
+    "if_statement",
+    "for_statement",
+    "for_in_statement",
+    "for_of_statement",
+    "while_statement",
+    "do_statement",
+    "switch_statement",
+    "catch_clause",
+    "except_clause",
+    "ternary_expression",
+    "conditional_expression",
+    "match_expression",
 ]);
 export const IDENT_REF_TYPES = new Set([
-    "identifier", "type_identifier", "jsx_identifier",
-    "shorthand_property_identifier", "shorthand_property_identifier_pattern",
+    "identifier",
+    "type_identifier",
+    "jsx_identifier",
+    "shorthand_property_identifier",
+    "shorthand_property_identifier_pattern",
 ]);
 
 const LOGIC_OP_QUICK_RE = /&&|\|\|/;
@@ -66,7 +88,10 @@ export function walkTreeCursor(root, onEnter, onExit = null) {
             if (onExit) onExit(cursor);
             if (cursor.gotoNextSibling()) continue;
             while (true) {
-                if (!cursor.gotoParent()) { done = true; break; }
+                if (!cursor.gotoParent()) {
+                    done = true;
+                    break;
+                }
                 if (onExit) onExit(cursor);
                 if (cursor.gotoNextSibling()) break;
             }
@@ -106,12 +131,16 @@ export function extractCommentOnlyLines(root, lines, precomputedRangesByLine = n
     }
     for (const [lineNum, ranges] of rangesByLine) {
         const lineText = lines[lineNum - 1] ?? "";
-        let hasNonWs = false, allInComment = true;
+        let hasNonWs = false,
+            allInComment = true;
         for (let col = 0; col < lineText.length; col++) {
             const ch = lineText[col];
             if (ch === " " || ch === "\t" || ch === "\r") continue;
             hasNonWs = true;
-            if (!ranges.some(([s, e]) => col >= s && col < e)) { allInComment = false; break; }
+            if (!ranges.some(([s, e]) => col >= s && col < e)) {
+                allInComment = false;
+                break;
+            }
         }
         if (hasNonWs && allInComment) commentOnly.add(lineNum);
     }
@@ -132,26 +161,36 @@ export function extractJsTsImportSpecifiers(root, content = null) {
     if (typeof content === "string" && !content.includes("require(") && !content.includes("import(")) return out;
 
     let tryDepth = 0;
-    walkTreeCursor(root, (cursor) => {
-        if (!cursor.nodeIsNamed) return false;
-        const type = cursor.nodeType;
-        if (type === "try_statement") tryDepth += 1;
-        else if (type === "call_expression") {
-            const head = typeof content === "string" ? content.slice(cursor.startIndex, Math.min(cursor.endIndex, cursor.startIndex + 16)) : null;
-            if (!head || /^(?:require|import)\s*\(/.test(head)) {
-                const node = cursor.currentNode;
-                const fn = node.childForFieldName?.("function");
-                const fnText = fn ? nodeSlice(fn, content) : "";
-                if (fn && ((fn.type === "identifier" && fnText === "require") || (fn.type === "import" && tryDepth === 0))) {
-                    const spec = unquote(node.childForFieldName?.("arguments")?.namedChild?.(0));
-                    if (spec) out.push({ spec, line: (node.startPosition?.row ?? 0) + 1 });
+    walkTreeCursor(
+        root,
+        (cursor) => {
+            if (!cursor.nodeIsNamed) return false;
+            const type = cursor.nodeType;
+            if (type === "try_statement") tryDepth += 1;
+            else if (type === "call_expression") {
+                const head =
+                    typeof content === "string"
+                        ? content.slice(cursor.startIndex, Math.min(cursor.endIndex, cursor.startIndex + 16))
+                        : null;
+                if (!head || /^(?:require|import)\s*\(/.test(head)) {
+                    const node = cursor.currentNode;
+                    const fn = node.childForFieldName?.("function");
+                    const fnText = fn ? nodeSlice(fn, content) : "";
+                    if (
+                        fn &&
+                        ((fn.type === "identifier" && fnText === "require") || (fn.type === "import" && tryDepth === 0))
+                    ) {
+                        const spec = unquote(node.childForFieldName?.("arguments")?.namedChild?.(0));
+                        if (spec) out.push({ spec, line: (node.startPosition?.row ?? 0) + 1 });
+                    }
                 }
             }
-        }
-        return false;
-    }, (cursor) => {
-        if (tryDepth > 0 && cursor.nodeIsNamed && cursor.nodeType === "try_statement") tryDepth -= 1;
-    });
+            return false;
+        },
+        (cursor) => {
+            if (tryDepth > 0 && cursor.nodeIsNamed && cursor.nodeType === "try_statement") tryDepth -= 1;
+        },
+    );
     return out;
 }
 
@@ -169,8 +208,15 @@ function scoreBodyNode(cursor, type, curNest, content, checkLocals, decls, metri
     if (BRANCH_NESTING_TYPES.has(type)) {
         const node = cursor.currentNode;
         const isElseIf = type === "if_statement" && node.parent?.type === "else_clause";
-        const isFlat = isElseIf || type === "ternary_expression" || type === "conditional_expression" || (type === "if_statement" && isFlatEarlyGuardIf(node));
-        if (isFlat) { metrics.complexity += 1; return curNest; }
+        const isFlat =
+            isElseIf ||
+            type === "ternary_expression" ||
+            type === "conditional_expression" ||
+            (type === "if_statement" && isFlatEarlyGuardIf(node));
+        if (isFlat) {
+            metrics.complexity += 1;
+            return curNest;
+        }
         metrics.complexity += 1 + curNest;
         const nextNest = curNest + 1;
         if (nextNest > metrics.maxNesting) metrics.maxNesting = nextNest;
@@ -186,7 +232,8 @@ function scoreBodyNode(cursor, type, curNest, content, checkLocals, decls, metri
         const opNode = node.childForFieldName?.("operator");
         const op = opNode ? content.slice(opNode.startIndex, opNode.endIndex) : "";
         if (op === "&&" || op === "||") {
-            const pOpNode = node.parent?.type === "binary_expression" ? node.parent.childForFieldName?.("operator") : null;
+            const pOpNode =
+                node.parent?.type === "binary_expression" ? node.parent.childForFieldName?.("operator") : null;
             if ((pOpNode ? content.slice(pOpNode.startIndex, pOpNode.endIndex) : null) !== op) metrics.complexity += 1;
         }
         return curNest;
@@ -205,23 +252,28 @@ export function analyzeFunctionBodyMetrics(filePath, fnNode, fnName, content, fi
     const body = fnNode.childForFieldName?.("body");
     if (!body) return { complexity: 0, maxNesting: 0 };
     const checkLocals = BLOCK_TYPES.has(body.type);
-    const metrics = { complexity: 0, maxNesting: 0 }, decls = [];
+    const metrics = { complexity: 0, maxNesting: 0 },
+        decls = [];
     const refCounts = checkLocals ? new Map() : null;
 
     const cursor = body.walk();
     try {
-        const nestingStack = [0], nestedFnStack = [false];
-        let done = false, atRoot = true;
+        const nestingStack = [0],
+            nestedFnStack = [false];
+        let done = false,
+            atRoot = true;
         while (!done) {
             const curNest = nestingStack[nestingStack.length - 1];
             const inNestedFn = nestedFnStack[nestedFnStack.length - 1];
-            let nextNest = curNest, nextInNested = inNestedFn;
+            let nextNest = curNest,
+                nextInNested = inNestedFn;
 
             if (cursor.nodeIsNamed) {
                 const type = cursor.nodeType;
                 const isSubFn = !atRoot && FN_TYPES.has(type);
                 nextInNested = inNestedFn || isSubFn;
-                if (!inNestedFn && !isSubFn) nextNest = scoreBodyNode(cursor, type, curNest, content, checkLocals, decls, metrics);
+                if (!inNestedFn && !isSubFn)
+                    nextNest = scoreBodyNode(cursor, type, curNest, content, checkLocals, decls, metrics);
                 if (refCounts && IDENT_REF_TYPES.has(type)) {
                     const nm = content.slice(cursor.startIndex, cursor.endIndex);
                     refCounts.set(nm, (refCounts.get(nm) || 0) + 1);
@@ -229,13 +281,22 @@ export function analyzeFunctionBodyMetrics(filePath, fnNode, fnName, content, fi
             }
             atRoot = false;
             if ((!nextInNested || checkLocals) && cursor.gotoFirstChild()) {
-                nestingStack.push(nextNest); nestedFnStack.push(nextInNested); continue;
+                nestingStack.push(nextNest);
+                nestedFnStack.push(nextInNested);
+                continue;
             }
             if (nestingStack.length > 1 && cursor.gotoNextSibling()) continue;
             while (true) {
-                if (nestingStack.length <= 1) { done = true; break; }
-                nestingStack.pop(); nestedFnStack.pop();
-                if (!cursor.gotoParent()) { done = true; break; }
+                if (nestingStack.length <= 1) {
+                    done = true;
+                    break;
+                }
+                nestingStack.pop();
+                nestedFnStack.pop();
+                if (!cursor.gotoParent()) {
+                    done = true;
+                    break;
+                }
                 if (nestingStack.length > 1 && cursor.gotoNextSibling()) break;
             }
         }
@@ -247,8 +308,12 @@ export function analyzeFunctionBodyMetrics(filePath, fnNode, fnName, content, fi
         for (const d of decls) {
             if ((refCounts.get(d.name) || 0) <= 1) {
                 findings.push({
-                    rule: "unused_local", category: "dead_code", severity: "low",
-                    file: filePath, line: d.line, endLine: d.line,
+                    rule: "unused_local",
+                    category: "dead_code",
+                    severity: "low",
+                    file: filePath,
+                    line: d.line,
+                    endLine: d.line,
                     symbol: fnName ? `${fnName}.${d.name}` : d.name,
                     message: `Unused local variable \`${d.name}\`${fnName ? ` in \`${fnName}\`` : ""}.`,
                 });

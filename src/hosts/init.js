@@ -1,12 +1,12 @@
-import { join } from 'node:path';
-import { homedir } from 'node:os';
-import { HOSTS, detectHosts } from './registry.js';
-import { upsertSection } from './sections.js';
-import { CLI_MCP_OPT_IN_HOSTS, registerMcpConfigs } from './mcp-config.js';
-import { installCodexHooks, installCursorHooks, installGeminiHooks } from './hooks.js';
-import { installAntigravitySkill } from './antigravity.js';
-import { shouldSkipAntigravityAgentsMd } from './plan.js';
-import { writeOwned } from '../util/config-write.js';
+import { join } from "node:path";
+import { homedir } from "node:os";
+import { HOSTS, detectHosts } from "./registry.js";
+import { upsertSection } from "./sections.js";
+import { CLI_MCP_OPT_IN_HOSTS, registerMcpConfigs } from "./mcp-config.js";
+import { installCodexHooks, installCursorHooks, installGeminiHooks } from "./hooks.js";
+import { installAntigravitySkill } from "./antigravity.js";
+import { shouldSkipAntigravityAgentsMd } from "./plan.js";
+import { writeOwned } from "../util/config-write.js";
 
 export function runHostsInit(repo, opts = {}) {
     const home = opts.home ?? homedir();
@@ -24,23 +24,38 @@ export function runHostsInit(repo, opts = {}) {
     const written = [];
     const writtenRelPaths = new Set();
     for (const host of selected) {
-        if ((host.id === 'antigravity' && host.relPath === 'AGENTS.md' && skipAgyAgents) || writtenRelPaths.has(host.relPath)) continue;
+        if (
+            (host.id === "antigravity" && host.relPath === "AGENTS.md" && skipAgyAgents) ||
+            writtenRelPaths.has(host.relPath)
+        )
+            continue;
         writtenRelPaths.add(host.relPath);
         const path = join(repo, host.relPath);
-        const action = host.kind === 'owned'
-            ? (() => { const r = writeOwned(host.id, path, host.content()); return r.action === 'updated' ? 'replaced' : r.action; })()
-            : upsertSection(path, host.content()).action;
+        const action =
+            host.kind === "owned"
+                ? (() => {
+                      const r = writeOwned(host.id, path, host.content());
+                      return r.action === "updated" ? "replaced" : r.action;
+                  })()
+                : upsertSection(path, host.content()).action;
         written.push({ id: host.id, path, action });
     }
     const skipped = HOSTS.filter((h) => !selectedIds.has(h.id)).map((h) => h.id);
-    const mcpHostIds = opts.mcp === false ? [] : selected.map((h) => h.id).filter((id) => opts.mcp === true || !CLI_MCP_OPT_IN_HOSTS.has(id));
+    const mcpHostIds =
+        opts.mcp === false
+            ? []
+            : selected.map((h) => h.id).filter((id) => opts.mcp === true || !CLI_MCP_OPT_IN_HOSTS.has(id));
     const mcp = mcpHostIds.length === 0 ? [] : registerMcpConfigs(repo, mcpHostIds, { home, global: opts.global });
     const wantHooks = opts.hooks !== false;
     const hooks = [
-        ...(wantHooks && opts.global !== false && selectedIds.has('agents') ? installCodexHooks(home) : []),
-        ...(wantHooks && selectedIds.has('gemini') ? installGeminiHooks({ home: opts.global === false ? undefined : home, repo }) : []),
-        ...(wantHooks && selectedIds.has('cursor') ? installCursorHooks(repo) : []),
-        ...(opts.global !== false && selectedIds.has('antigravity') ? installAntigravitySkill(home, { hooks: opts.hooks, skills: opts.skills }) : []),
+        ...(wantHooks && opts.global !== false && selectedIds.has("agents") ? installCodexHooks(home) : []),
+        ...(wantHooks && selectedIds.has("gemini")
+            ? installGeminiHooks({ home: opts.global === false ? undefined : home, repo })
+            : []),
+        ...(wantHooks && selectedIds.has("cursor") ? installCursorHooks(repo) : []),
+        ...(opts.global !== false && selectedIds.has("antigravity")
+            ? installAntigravitySkill(home, { hooks: opts.hooks, skills: opts.skills })
+            : []),
     ];
     return { written, skipped, unknown, mcp, hooks };
 }

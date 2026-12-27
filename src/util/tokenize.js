@@ -1,20 +1,32 @@
 /** Pure zero-I/O tokenization, literal extraction, and morphological stemming. */
 const STOP = new Set(
-    "the a an of to in is are how does do what where which that this it for on and or with i we get set use used using when why can from via into between based by as at be".split(" "),
+    "the a an of to in is are how does do what where which that this it for on and or with i we get set use used using when why can from via into between based by as at be".split(
+        " ",
+    ),
 );
 const PROTECTED_ING = new Set(
-    "string spring thing bring ring king ping sing wing cling fling sling sting swing wring anything nothing something everything".split(" "),
+    "string spring thing bring ring king ping sing wing cling fling sling sting swing wring anything nothing something everything".split(
+        " ",
+    ),
 );
 const PROTECTED_ER_OR = new Set(
-    "number member buffer header footer render filter trigger center master cluster counter integer docker folder pointer order error color vector cursor tensor mirror anchor author vendor factor sensor sector".split(" "),
+    "number member buffer header footer render filter trigger center master cluster counter integer docker folder pointer order error color vector cursor tensor mirror anchor author vendor factor sensor sector".split(
+        " ",
+    ),
 );
 const COMPOUND_STEMS = new Map([
-    ["uint", ["unsign", "integ", "integer"]], ["sint", ["sign", "integ", "integer"]],
-    ["mtime", ["modify", "time"]], ["prop", ["property"]], ["props", ["property"]],
+    ["uint", ["unsign", "integ", "integer"]],
+    ["sint", ["sign", "integ", "integer"]],
+    ["mtime", ["modify", "time"]],
+    ["prop", ["property"]],
+    ["props", ["property"]],
 ]);
 function normalizeId(text) {
     if (!/[A-Z]/.test(text)) return text.toLowerCase();
-    return text.replace(/(?<![A-Z])([A-Z]+)([A-Z](?:[a-rt-z]|s[a-z]))/g, "$1 $2").replace(/([a-z0-9])([A-Z])/g, "$1 $2").toLowerCase();
+    return text
+        .replace(/(?<![A-Z])([A-Z]+)([A-Z](?:[a-rt-z]|s[a-z]))/g, "$1 $2")
+        .replace(/([a-z0-9])([A-Z])/g, "$1 $2")
+        .toLowerCase();
 }
 
 const splitTokens = (text) => (text && typeof text === "string" ? normalizeId(text).split(/[^a-z0-9]+/) : []);
@@ -28,9 +40,14 @@ function undoubled(w) {
 }
 
 function stripStemInflection(raw) {
-    let w = raw.length > 4 && raw.endsWith("ies") ? `${raw.slice(0, -3)}y`
-        : raw.length > 4 && /(ches|shes|xes|zes|ses)$/.test(raw) ? raw.slice(0, -2)
-        : raw.length > 3 && raw.endsWith("s") && !/(ss|us|is)$/.test(raw) ? raw.slice(0, -1) : raw;
+    let w =
+        raw.length > 4 && raw.endsWith("ies")
+            ? `${raw.slice(0, -3)}y`
+            : raw.length > 4 && /(ches|shes|xes|zes|ses)$/.test(raw)
+              ? raw.slice(0, -2)
+              : raw.length > 3 && raw.endsWith("s") && !/(ss|us|is)$/.test(raw)
+                ? raw.slice(0, -1)
+                : raw;
     if (w.length > 5 && w.endsWith("ing") && !PROTECTED_ING.has(w) && /[aeiouy]/.test(w.slice(0, -3))) {
         return undoubled(w.slice(0, -3));
     }

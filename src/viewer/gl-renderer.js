@@ -3,8 +3,13 @@
  * Renders M3E rounded-rect compound containers, curved edges, and 3-tier semantic-zoom cards in ~3 GPU draw calls.
  */
 import {
-  el, state, getCanvasTheme, resolveThemeAccentColor, requestDraw, smoothstep,
-  computeHighwayMix,
+    el,
+    state,
+    getCanvasTheme,
+    resolveThemeAccentColor,
+    requestDraw,
+    smoothstep,
+    computeHighwayMix,
 } from "./state.js";
 import { computePortAnchoredCubic, computePortSlotBias, evalCubic } from "./curves.js";
 
@@ -16,16 +21,22 @@ const GL_COLOR_CACHE = new Map();
 const GL_EDGE_PALETTE_SCRATCH = new Float32Array(18);
 
 function glParseRgb(hex) {
-  let cached = GL_COLOR_CACHE.get(hex);
-  if (cached) return cached;
-  let r = 0.36, g = 0.45, b = 0.91;
-  if (typeof hex === "string" && hex.startsWith("#")) {
-    const h = hex.length === 4 ? hex.slice(1).replace(/./g, "$&$&") : hex.slice(1, 7);
-    const num = parseInt(h, 16);
-    if (!Number.isNaN(num)) { r = ((num >> 16) & 255) / 255; g = ((num >> 8) & 255) / 255; b = (num & 255) / 255; }
-  }
-  GL_COLOR_CACHE.set(hex, (cached = [r, g, b]));
-  return cached;
+    let cached = GL_COLOR_CACHE.get(hex);
+    if (cached) return cached;
+    let r = 0.36,
+        g = 0.45,
+        b = 0.91;
+    if (typeof hex === "string" && hex.startsWith("#")) {
+        const h = hex.length === 4 ? hex.slice(1).replace(/./g, "$&$&") : hex.slice(1, 7);
+        const num = parseInt(h, 16);
+        if (!Number.isNaN(num)) {
+            r = ((num >> 16) & 255) / 255;
+            g = ((num >> 8) & 255) / 255;
+            b = (num & 255) / 255;
+        }
+    }
+    GL_COLOR_CACHE.set(hex, (cached = [r, g, b]));
+    return cached;
 }
 
 const GL_CONTAINER_VS = `#version 300 es
@@ -247,357 +258,634 @@ void main() {
 }`;
 
 const glState = {
-  initialized: false, available: false, lost: false, gl: null, maxDim: 4096,
-  containerProg: null, edgeProg: null, nodeProg: null,
-  quadVbo: null, edgeQuadVbo: null,
-  containerVao: null, containerVbo: null, containerCount: 0, containerVer: -1,
-  detailEdgeVao: null, detailEdgeVbo: null, detailEdgeCount: 0, edgesVer: -1,
-  nodeVao: null, nodeStaticVbo: null, nodeVisVbo: null, nodeCount: 0, nodesPosVer: -1, nodesVisVer: -1,
-  containerArr: null, nodeStaticArr: null, nodeVisArr: null, edgeArr: null,
-  containerTheme: null, edgeTheme: null, nodeTheme: null, containerIsLight: null, nodeIsLight: null,
-  lastFrameKey: "", drawnFrames: 0, skippedFrames: 0,
+    initialized: false,
+    available: false,
+    lost: false,
+    gl: null,
+    maxDim: 4096,
+    containerProg: null,
+    edgeProg: null,
+    nodeProg: null,
+    quadVbo: null,
+    edgeQuadVbo: null,
+    containerVao: null,
+    containerVbo: null,
+    containerCount: 0,
+    containerVer: -1,
+    detailEdgeVao: null,
+    detailEdgeVbo: null,
+    detailEdgeCount: 0,
+    edgesVer: -1,
+    nodeVao: null,
+    nodeStaticVbo: null,
+    nodeVisVbo: null,
+    nodeCount: 0,
+    nodesPosVer: -1,
+    nodesVisVer: -1,
+    containerArr: null,
+    nodeStaticArr: null,
+    nodeVisArr: null,
+    edgeArr: null,
+    containerTheme: null,
+    edgeTheme: null,
+    nodeTheme: null,
+    containerIsLight: null,
+    nodeIsLight: null,
+    lastFrameKey: "",
+    drawnFrames: 0,
+    skippedFrames: 0,
 };
 
-const getWebGL2FrameStats = () => ({ active: isWebGL2Active(), drawn: glState.drawnFrames, skipped: glState.skippedFrames });
+const getWebGL2FrameStats = () => ({
+    active: isWebGL2Active(),
+    drawn: glState.drawnFrames,
+    skipped: glState.skippedFrames,
+});
 
 const perfEnabled = typeof location !== "undefined" && /(?:^|[?&])perf=1(?:&|$)/.test(location.search);
 const perfHudState = perfEnabled ? { dts: [], draws: [], frames: 0, hud: null, lastPaint: 0 } : null;
 export const isPerfHudEnabled = () => perfEnabled;
 
 export function recordVizPerfSample(dt, drawMs, moving, now) {
-  if (!perfHudState) return;
-  perfHudState.frames++;
-  perfHudState.dts.push(dt); if (perfHudState.dts.length > 60) perfHudState.dts.shift();
-  perfHudState.draws.push(drawMs); if (perfHudState.draws.length > 60) perfHudState.draws.shift();
-  if (moving && now - perfHudState.lastPaint < 120) return;
-  perfHudState.lastPaint = now;
-  if (!perfHudState.hud && typeof document !== "undefined") {
-    const d = document.createElement("div");
-    d.id = "perf-hud";
-    d.style.cssText = "position:fixed;top:64px;right:14px;z-index:99;padding:4px 9px;border-radius:8px;font:500 11px/1.35 ui-monospace,monospace;background:var(--m3-s4);color:var(--m3-fg);border:1px solid var(--m3-olv);pointer-events:none;";
-    document.body.appendChild(d);
-    perfHudState.hud = d;
-  }
-  if (!perfHudState.hud) return;
-  const pct = (arr, q) => { const s = [...arr].sort((a, b) => a - b); return s.length ? s[Math.min(s.length - 1, Math.ceil(q * s.length) - 1)] : 0; };
-  const gl = getWebGL2FrameStats();
-  const payload = {
-    frames: perfHudState.frames, moving, glActive: gl.active, glDrawn: gl.drawn, glSkipped: gl.skipped,
-    dtP50: +pct(perfHudState.dts, 0.5).toFixed(2), dtP95: +pct(perfHudState.dts, 0.95).toFixed(2),
-    drawP50: +pct(perfHudState.draws, 0.5).toFixed(2), drawP95: +pct(perfHudState.draws, 0.95).toFixed(2),
-    drawMax: +pct(perfHudState.draws, 1).toFixed(2), ambient: state.ambientFlowOnly,
-  };
-  perfHudState.hud.dataset.perf = JSON.stringify(payload);
-  perfHudState.hud.textContent = `draw p50=${payload.drawP50}ms p95=${payload.drawP95}ms max=${payload.drawMax}ms | dt p95=${payload.dtP95}ms | GL ${gl.active ? `${gl.drawn}d/${gl.skipped}s` : "2D"} | f=${payload.frames}${moving ? "" : " idle"}`;
+    if (!perfHudState) return;
+    perfHudState.frames++;
+    perfHudState.dts.push(dt);
+    if (perfHudState.dts.length > 60) perfHudState.dts.shift();
+    perfHudState.draws.push(drawMs);
+    if (perfHudState.draws.length > 60) perfHudState.draws.shift();
+    if (moving && now - perfHudState.lastPaint < 120) return;
+    perfHudState.lastPaint = now;
+    if (!perfHudState.hud && typeof document !== "undefined") {
+        const d = document.createElement("div");
+        d.id = "perf-hud";
+        d.style.cssText =
+            "position:fixed;top:64px;right:14px;z-index:99;padding:4px 9px;border-radius:8px;font:500 11px/1.35 ui-monospace,monospace;background:var(--m3-s4);color:var(--m3-fg);border:1px solid var(--m3-olv);pointer-events:none;";
+        document.body.appendChild(d);
+        perfHudState.hud = d;
+    }
+    if (!perfHudState.hud) return;
+    const pct = (arr, q) => {
+        const s = [...arr].sort((a, b) => a - b);
+        return s.length ? s[Math.min(s.length - 1, Math.ceil(q * s.length) - 1)] : 0;
+    };
+    const gl = getWebGL2FrameStats();
+    const payload = {
+        frames: perfHudState.frames,
+        moving,
+        glActive: gl.active,
+        glDrawn: gl.drawn,
+        glSkipped: gl.skipped,
+        dtP50: +pct(perfHudState.dts, 0.5).toFixed(2),
+        dtP95: +pct(perfHudState.dts, 0.95).toFixed(2),
+        drawP50: +pct(perfHudState.draws, 0.5).toFixed(2),
+        drawP95: +pct(perfHudState.draws, 0.95).toFixed(2),
+        drawMax: +pct(perfHudState.draws, 1).toFixed(2),
+        ambient: state.ambientFlowOnly,
+    };
+    perfHudState.hud.dataset.perf = JSON.stringify(payload);
+    perfHudState.hud.textContent = `draw p50=${payload.drawP50}ms p95=${payload.drawP95}ms max=${payload.drawMax}ms | dt p95=${payload.dtP95}ms | GL ${gl.active ? `${gl.drawn}d/${gl.skipped}s` : "2D"} | f=${payload.frames}${moving ? "" : " idle"}`;
 }
 
 function glCompileShader(gl, type, src) {
-  const sh = gl.createShader(type);
-  if (!sh) return null;
-  gl.shaderSource(sh, src); gl.compileShader(sh);
-  if (!gl.getShaderParameter(sh, gl.COMPILE_STATUS)) { gl.deleteShader(sh); return null; }
-  return sh;
+    const sh = gl.createShader(type);
+    if (!sh) return null;
+    gl.shaderSource(sh, src);
+    gl.compileShader(sh);
+    if (!gl.getShaderParameter(sh, gl.COMPILE_STATUS)) {
+        gl.deleteShader(sh);
+        return null;
+    }
+    return sh;
 }
 
 function glBuildProgram(gl, vsSrc, fsSrc, uniformNames) {
-  const vs = glCompileShader(gl, gl.VERTEX_SHADER, vsSrc);
-  const fs = glCompileShader(gl, gl.FRAGMENT_SHADER, fsSrc);
-  if (!vs || !fs) { if (vs) gl.deleteShader(vs); if (fs) gl.deleteShader(fs); return null; }
-  const prog = gl.createProgram();
-  gl.attachShader(prog, vs); gl.attachShader(prog, fs); gl.linkProgram(prog);
-  gl.deleteShader(vs); gl.deleteShader(fs);
-  if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) { gl.deleteProgram(prog); return null; }
-  const out = { prog };
-  for (const name of uniformNames) out[name] = gl.getUniformLocation(prog, name);
-  return out;
+    const vs = glCompileShader(gl, gl.VERTEX_SHADER, vsSrc);
+    const fs = glCompileShader(gl, gl.FRAGMENT_SHADER, fsSrc);
+    if (!vs || !fs) {
+        if (vs) gl.deleteShader(vs);
+        if (fs) gl.deleteShader(fs);
+        return null;
+    }
+    const prog = gl.createProgram();
+    gl.attachShader(prog, vs);
+    gl.attachShader(prog, fs);
+    gl.linkProgram(prog);
+    gl.deleteShader(vs);
+    gl.deleteShader(fs);
+    if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) {
+        gl.deleteProgram(prog);
+        return null;
+    }
+    const out = { prog };
+    for (const name of uniformNames) out[name] = gl.getUniformLocation(prog, name);
+    return out;
 }
 
 function glCreateInstancedVao(gl, quadVbo, bufferSpecs) {
-  const vao = gl.createVertexArray();
-  gl.bindVertexArray(vao);
-  gl.bindBuffer(gl.ARRAY_BUFFER, quadVbo);
-  gl.enableVertexAttribArray(0);
-  gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
-  const vbos = bufferSpecs.map(({ stride, attrs }) => {
-    const vbo = gl.createBuffer();
-    gl.bindBuffer(gl.ARRAY_BUFFER, vbo);
-    for (const [loc, size, offset] of attrs) {
-      gl.enableVertexAttribArray(loc);
-      gl.vertexAttribPointer(loc, size, gl.FLOAT, false, stride, offset);
-      gl.vertexAttribDivisor(loc, 1);
-    }
-    return vbo;
-  });
-  gl.bindVertexArray(null);
-  return { vao, vbos };
+    const vao = gl.createVertexArray();
+    gl.bindVertexArray(vao);
+    gl.bindBuffer(gl.ARRAY_BUFFER, quadVbo);
+    gl.enableVertexAttribArray(0);
+    gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
+    const vbos = bufferSpecs.map(({ stride, attrs }) => {
+        const vbo = gl.createBuffer();
+        gl.bindBuffer(gl.ARRAY_BUFFER, vbo);
+        for (const [loc, size, offset] of attrs) {
+            gl.enableVertexAttribArray(loc);
+            gl.vertexAttribPointer(loc, size, gl.FLOAT, false, stride, offset);
+            gl.vertexAttribDivisor(loc, 1);
+        }
+        return vbo;
+    });
+    gl.bindVertexArray(null);
+    return { vao, vbos };
 }
 
 function glSetupProgramsAndBuffers(gl) {
-  glState.containerProg = glBuildProgram(gl, GL_CONTAINER_VS, GL_CONTAINER_FS, [
-    "u_res", "u_cam", "u_invSqrtK", "u_pxWorld",
-    "u_surf0", "u_surf1", "u_surf2", "u_surfPeriph", "u_borderSubtle", "u_focusRingColor",
-  ]);
-  glState.edgeProg = glBuildProgram(gl, GL_EDGE_VS, GL_EDGE_FS, ["u_res", "u_cam", "u_lineWidthPx", "u_minLenPx", "u_edgePalette", "u_heavyColor", "u_baseAlpha"]);
-  glState.nodeProg = glBuildProgram(gl, GL_NODE_VS, GL_NODE_FS, [
-    "u_res", "u_cam", "u_invSqrtK", "u_k", "u_pxWorld",
-    "u_cardBg", "u_cardPeriphBg", "u_cardBorder",
-    "u_healthSevere", "u_healthWarn", "u_focusRingColor",
-    "u_rolePath", "u_roleBroken", "u_roleIn", "u_roleOut",
-  ]);
-  if (!glState.containerProg || !glState.edgeProg || !glState.nodeProg) return false;
+    glState.containerProg = glBuildProgram(gl, GL_CONTAINER_VS, GL_CONTAINER_FS, [
+        "u_res",
+        "u_cam",
+        "u_invSqrtK",
+        "u_pxWorld",
+        "u_surf0",
+        "u_surf1",
+        "u_surf2",
+        "u_surfPeriph",
+        "u_borderSubtle",
+        "u_focusRingColor",
+    ]);
+    glState.edgeProg = glBuildProgram(gl, GL_EDGE_VS, GL_EDGE_FS, [
+        "u_res",
+        "u_cam",
+        "u_lineWidthPx",
+        "u_minLenPx",
+        "u_edgePalette",
+        "u_heavyColor",
+        "u_baseAlpha",
+    ]);
+    glState.nodeProg = glBuildProgram(gl, GL_NODE_VS, GL_NODE_FS, [
+        "u_res",
+        "u_cam",
+        "u_invSqrtK",
+        "u_k",
+        "u_pxWorld",
+        "u_cardBg",
+        "u_cardPeriphBg",
+        "u_cardBorder",
+        "u_healthSevere",
+        "u_healthWarn",
+        "u_focusRingColor",
+        "u_rolePath",
+        "u_roleBroken",
+        "u_roleIn",
+        "u_roleOut",
+    ]);
+    if (!glState.containerProg || !glState.edgeProg || !glState.nodeProg) return false;
 
-  const makeStaticVbo = (verts) => { const b = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, b); gl.bufferData(gl.ARRAY_BUFFER, verts, gl.STATIC_DRAW); return b; };
-  const quadVbo = makeStaticVbo(GL_QUAD_VERTS);
-  const edgeQuadVbo = makeStaticVbo(GL_EDGE_QUAD_VERTS);
-  glState.quadVbo = quadVbo; glState.edgeQuadVbo = edgeQuadVbo;
-  const maxRb = Number(gl.getParameter(gl.MAX_RENDERBUFFER_SIZE)) || 4096;
-  const vpDims = gl.getParameter(gl.MAX_VIEWPORT_DIMS);
-  const maxVp = vpDims ? Math.min(vpDims[0] || maxRb, vpDims[1] || maxRb) : maxRb;
-  glState.maxDim = Math.max(256, Math.min(maxRb, maxVp));
+    const makeStaticVbo = (verts) => {
+        const b = gl.createBuffer();
+        gl.bindBuffer(gl.ARRAY_BUFFER, b);
+        gl.bufferData(gl.ARRAY_BUFFER, verts, gl.STATIC_DRAW);
+        return b;
+    };
+    const quadVbo = makeStaticVbo(GL_QUAD_VERTS);
+    const edgeQuadVbo = makeStaticVbo(GL_EDGE_QUAD_VERTS);
+    glState.quadVbo = quadVbo;
+    glState.edgeQuadVbo = edgeQuadVbo;
+    const maxRb = Number(gl.getParameter(gl.MAX_RENDERBUFFER_SIZE)) || 4096;
+    const vpDims = gl.getParameter(gl.MAX_VIEWPORT_DIMS);
+    const maxVp = vpDims ? Math.min(vpDims[0] || maxRb, vpDims[1] || maxRb) : maxRb;
+    glState.maxDim = Math.max(256, Math.min(maxRb, maxVp));
 
-  const c = glCreateInstancedVao(gl, quadVbo, [{ stride: 48, attrs: [[1, 4, 0], [2, 3, 16], [3, 4, 28], [4, 1, 44]] }]);
-  glState.containerVao = c.vao; glState.containerVbo = c.vbos[0];
+    const c = glCreateInstancedVao(gl, quadVbo, [
+        {
+            stride: 48,
+            attrs: [
+                [1, 4, 0],
+                [2, 3, 16],
+                [3, 4, 28],
+                [4, 1, 44],
+            ],
+        },
+    ]);
+    glState.containerVao = c.vao;
+    glState.containerVbo = c.vbos[0];
 
-  const e = glCreateInstancedVao(gl, edgeQuadVbo, [{ stride: 28, attrs: [[1, 4, 0], [2, 3, 16]] }]);
-  glState.detailEdgeVao = e.vao; glState.detailEdgeVbo = e.vbos[0];
+    const e = glCreateInstancedVao(gl, edgeQuadVbo, [
+        {
+            stride: 28,
+            attrs: [
+                [1, 4, 0],
+                [2, 3, 16],
+            ],
+        },
+    ]);
+    glState.detailEdgeVao = e.vao;
+    glState.detailEdgeVbo = e.vbos[0];
 
-  const n = glCreateInstancedVao(gl, quadVbo, [
-    { stride: 32, attrs: [[1, 4, 0], [2, 4, 16]] },
-    { stride: 16, attrs: [[3, 4, 0]] },
-  ]);
-  glState.nodeVao = n.vao; glState.nodeStaticVbo = n.vbos[0]; glState.nodeVisVbo = n.vbos[1];
-  glState.containerVer = glState.edgesVer = glState.nodesPosVer = glState.nodesVisVer = -1;
-  glState.containerTheme = glState.edgeTheme = glState.nodeTheme = null;
-  glState.containerIsLight = glState.nodeIsLight = null;
-  glState.lastFrameKey = "";
-  return true;
+    const n = glCreateInstancedVao(gl, quadVbo, [
+        {
+            stride: 32,
+            attrs: [
+                [1, 4, 0],
+                [2, 4, 16],
+            ],
+        },
+        { stride: 16, attrs: [[3, 4, 0]] },
+    ]);
+    glState.nodeVao = n.vao;
+    glState.nodeStaticVbo = n.vbos[0];
+    glState.nodeVisVbo = n.vbos[1];
+    glState.containerVer = glState.edgesVer = glState.nodesPosVer = glState.nodesVisVer = -1;
+    glState.containerTheme = glState.edgeTheme = glState.nodeTheme = null;
+    glState.containerIsLight = glState.nodeIsLight = null;
+    glState.lastFrameKey = "";
+    return true;
 }
 
 export function initWebGL2Renderer() {
-  if (glState.initialized) return glState.available && !glState.lost;
-  glState.initialized = true;
-  const canvas = el.glCanvas;
-  if (typeof canvas?.getContext !== "function") return false;
-  try {
-    const gl = canvas.getContext("webgl2", { antialias: false, alpha: true, premultipliedAlpha: true, depth: false, stencil: false, powerPreference: "high-performance" });
-    if (!gl || !glSetupProgramsAndBuffers(gl)) return false;
-    canvas.addEventListener("webglcontextlost", (ev) => { ev.preventDefault(); glState.lost = true; canvas.classList.add("hidden"); requestDraw(); });
-    canvas.addEventListener("webglcontextrestored", () => { glState.lost = !glSetupProgramsAndBuffers(gl); if (!glState.lost) canvas.classList.remove("hidden"); requestDraw(); });
-    glState.gl = gl; glState.available = true;
-    canvas.classList.remove("hidden");
-    return true;
-  } catch (err) {
-    console.warn?.("[plexer-viz] WebGL2 init unavailable:", err?.message || err);
-    glState.available = false;
-    return false;
-  }
+    if (glState.initialized) return glState.available && !glState.lost;
+    glState.initialized = true;
+    const canvas = el.glCanvas;
+    if (typeof canvas?.getContext !== "function") return false;
+    try {
+        const gl = canvas.getContext("webgl2", {
+            antialias: false,
+            alpha: true,
+            premultipliedAlpha: true,
+            depth: false,
+            stencil: false,
+            powerPreference: "high-performance",
+        });
+        if (!gl || !glSetupProgramsAndBuffers(gl)) return false;
+        canvas.addEventListener("webglcontextlost", (ev) => {
+            ev.preventDefault();
+            glState.lost = true;
+            canvas.classList.add("hidden");
+            requestDraw();
+        });
+        canvas.addEventListener("webglcontextrestored", () => {
+            glState.lost = !glSetupProgramsAndBuffers(gl);
+            if (!glState.lost) canvas.classList.remove("hidden");
+            requestDraw();
+        });
+        glState.gl = gl;
+        glState.available = true;
+        canvas.classList.remove("hidden");
+        return true;
+    } catch (err) {
+        console.warn?.("[plexer-viz] WebGL2 init unavailable:", err?.message || err);
+        glState.available = false;
+        return false;
+    }
 }
 
 export const isWebGL2Active = () => glState.available && !glState.lost && glState.gl !== null;
 
 function ensureGlFloatBuf(key, needed, minLen) {
-  if (!glState[key] || glState[key].length < needed) glState[key] = new Float32Array(Math.max(needed, minLen));
-  return glState[key];
+    if (!glState[key] || glState[key].length < needed) glState[key] = new Float32Array(Math.max(needed, minLen));
+    return glState[key];
 }
 
 function uploadGlFloatBuf(gl, vbo, arr, len) {
-  gl.bindBuffer(gl.ARRAY_BUFFER, vbo);
-  gl.bufferData(gl.ARRAY_BUFFER, arr.subarray(0, len), gl.DYNAMIC_DRAW);
+    gl.bindBuffer(gl.ARRAY_BUFFER, vbo);
+    gl.bufferData(gl.ARRAY_BUFFER, arr.subarray(0, len), gl.DYNAMIC_DRAW);
 }
 
 function glSyncContainers(gl, isLight) {
-  if (glState.containerVer === state.glContainersVer && glState.containerIsLight === isLight) return;
-  glState.containerVer = state.glContainersVer;
-  glState.containerIsLight = isLight;
-  const list = state.clusterContainers, count = list?.length ?? 0;
-  glState.containerCount = count;
-  if (count === 0) return;
-  const arr = ensureGlFloatBuf("containerArr", count * 12, 1024);
-  for (let i = 0; i < count; i++) {
-    const c = list[i], rgb = glParseRgb(resolveThemeAccentColor(c.color, isLight)), o = i * 12;
-    arr[o] = c.cx; arr[o + 1] = c.cy; arr[o + 2] = (c.w ?? c.r * 2) * 0.5; arr[o + 3] = (c.h ?? c.r * 2) * 0.5;
-    arr[o + 4] = rgb[0]; arr[o + 5] = rgb[1]; arr[o + 6] = rgb[2];
-    arr[o + 7] = (c.kind === "file" ? 1 : 0) | (c.isPeripheral ? 2 : 0);
-    arr[o + 8] = Math.min(2, c.depth ?? 0);
-    arr[o + 9] = c.alpha ?? 1; arr[o + 10] = c.focusMix ?? 0;
-    arr[o + 11] = c.cornerR ?? 12;
-  }
-  uploadGlFloatBuf(gl, glState.containerVbo, arr, count * 12);
+    if (glState.containerVer === state.glContainersVer && glState.containerIsLight === isLight) return;
+    glState.containerVer = state.glContainersVer;
+    glState.containerIsLight = isLight;
+    const list = state.clusterContainers,
+        count = list?.length ?? 0;
+    glState.containerCount = count;
+    if (count === 0) return;
+    const arr = ensureGlFloatBuf("containerArr", count * 12, 1024);
+    for (let i = 0; i < count; i++) {
+        const c = list[i],
+            rgb = glParseRgb(resolveThemeAccentColor(c.color, isLight)),
+            o = i * 12;
+        arr[o] = c.cx;
+        arr[o + 1] = c.cy;
+        arr[o + 2] = (c.w ?? c.r * 2) * 0.5;
+        arr[o + 3] = (c.h ?? c.r * 2) * 0.5;
+        arr[o + 4] = rgb[0];
+        arr[o + 5] = rgb[1];
+        arr[o + 6] = rgb[2];
+        arr[o + 7] = (c.kind === "file" ? 1 : 0) | (c.isPeripheral ? 2 : 0);
+        arr[o + 8] = Math.min(2, c.depth ?? 0);
+        arr[o + 9] = c.alpha ?? 1;
+        arr[o + 10] = c.focusMix ?? 0;
+        arr[o + 11] = c.cornerR ?? 12;
+    }
+    uploadGlFloatBuf(gl, glState.containerVbo, arr, count * 12);
 }
 
 function pushEdgeSeg(earr, eo, x0, y0, x1, y1, heavy, kind, arcOff) {
-  earr[eo] = x0; earr[eo + 1] = y0; earr[eo + 2] = x1; earr[eo + 3] = y1;
-  earr[eo + 4] = heavy; earr[eo + 5] = kind; earr[eo + 6] = arcOff;
-  return eo + 7;
+    earr[eo] = x0;
+    earr[eo + 1] = y0;
+    earr[eo + 2] = x1;
+    earr[eo + 3] = y1;
+    earr[eo + 4] = heavy;
+    earr[eo + 5] = kind;
+    earr[eo + 6] = arcOff;
+    return eo + 7;
 }
 
 function pushCurvedArrowWings(earr, eo, c, heavy, kind) {
-  const tanX = c.p3x - c.c2x, tanY = c.p3y - c.c2y, tLen = Math.hypot(tanX, tanY) || 1;
-  const dux = tanX / tLen, duy = tanY / tLen;
-  const bx = c.p3x - dux * 4.8, by = c.p3y - duy * 4.8, wx = -duy * 2.25, wy = dux * 2.25;
-  eo = pushEdgeSeg(earr, eo, c.p3x, c.p3y, bx + wx, by + wy, heavy, kind, -1);
-  return pushEdgeSeg(earr, eo, c.p3x, c.p3y, bx - wx, by - wy, heavy, kind, -1);
+    const tanX = c.p3x - c.c2x,
+        tanY = c.p3y - c.c2y,
+        tLen = Math.hypot(tanX, tanY) || 1;
+    const dux = tanX / tLen,
+        duy = tanY / tLen;
+    const bx = c.p3x - dux * 4.8,
+        by = c.p3y - duy * 4.8,
+        wx = -duy * 2.25,
+        wy = dux * 2.25;
+    eo = pushEdgeSeg(earr, eo, c.p3x, c.p3y, bx + wx, by + wy, heavy, kind, -1);
+    return pushEdgeSeg(earr, eo, c.p3x, c.p3y, bx - wx, by - wy, heavy, kind, -1);
 }
 
 function writeCurvedDetailEdges(soa, earr, M, segs) {
-  const { x: xs, y: ys, radius: rad, hw: hws, hh: hhs, edgeSrcIdx: eSrc, edgeTgtIdx: eTgt, edgeWeight: eW, edgeKind: eKind, edgeFlags: eFlags } = soa;
-  let eo = 0, drawn = 0;
-  for (let i = 0; i < M; i++) {
-    const sIdx = eSrc[i], tIdx = eTgt[i];
-    if (sIdx < 0 || tIdx < 0 || sIdx === tIdx) continue;
-    const sHw = (hws ? hws[sIdx] : rad[sIdx]) || 5, sHh = (hhs ? hhs[sIdx] : rad[sIdx]) || 5;
-    const tHw = (hws ? hws[tIdx] : rad[tIdx]) || 5, tHh = (hhs ? hhs[tIdx] : rad[tIdx]) || 5;
-    const c = computePortAnchoredCubic(xs[sIdx], ys[sIdx], sHw, sHh, xs[tIdx], ys[tIdx], tHw, tHh, (eFlags[i] & 4) !== 0, glCubicScratch, computePortSlotBias(sIdx, tIdx));
-    if (c.dist < 3) continue;
-    const heavy = eW[i] > 1 ? 1 : 0, kind = eKind ? eKind[i] : 0, isBroken = kind === 5;
-    let px = c.p0x, py = c.p0y, arc = 0;
-    for (let s = 1; s <= segs; s++) {
-      const u = s / segs;
-      const nx = evalCubic(u, c.p0x, c.c1x, c.c2x, c.p3x), ny = evalCubic(u, c.p0y, c.c1y, c.c2y, c.p3y);
-      eo = pushEdgeSeg(earr, eo, px, py, nx, ny, heavy, kind, isBroken ? arc : 0); drawn++;
-      if (isBroken) arc += Math.hypot(nx - px, ny - py);
-      px = nx; py = ny;
+    const {
+        x: xs,
+        y: ys,
+        radius: rad,
+        hw: hws,
+        hh: hhs,
+        edgeSrcIdx: eSrc,
+        edgeTgtIdx: eTgt,
+        edgeWeight: eW,
+        edgeKind: eKind,
+        edgeFlags: eFlags,
+    } = soa;
+    let eo = 0,
+        drawn = 0;
+    for (let i = 0; i < M; i++) {
+        const sIdx = eSrc[i],
+            tIdx = eTgt[i];
+        if (sIdx < 0 || tIdx < 0 || sIdx === tIdx) continue;
+        const sHw = (hws ? hws[sIdx] : rad[sIdx]) || 5,
+            sHh = (hhs ? hhs[sIdx] : rad[sIdx]) || 5;
+        const tHw = (hws ? hws[tIdx] : rad[tIdx]) || 5,
+            tHh = (hhs ? hhs[tIdx] : rad[tIdx]) || 5;
+        const c = computePortAnchoredCubic(
+            xs[sIdx],
+            ys[sIdx],
+            sHw,
+            sHh,
+            xs[tIdx],
+            ys[tIdx],
+            tHw,
+            tHh,
+            (eFlags[i] & 4) !== 0,
+            glCubicScratch,
+            computePortSlotBias(sIdx, tIdx),
+        );
+        if (c.dist < 3) continue;
+        const heavy = eW[i] > 1 ? 1 : 0,
+            kind = eKind ? eKind[i] : 0,
+            isBroken = kind === 5;
+        let px = c.p0x,
+            py = c.p0y,
+            arc = 0;
+        for (let s = 1; s <= segs; s++) {
+            const u = s / segs;
+            const nx = evalCubic(u, c.p0x, c.c1x, c.c2x, c.p3x),
+                ny = evalCubic(u, c.p0y, c.c1y, c.c2y, c.p3y);
+            eo = pushEdgeSeg(earr, eo, px, py, nx, ny, heavy, kind, isBroken ? arc : 0);
+            drawn++;
+            if (isBroken) arc += Math.hypot(nx - px, ny - py);
+            px = nx;
+            py = ny;
+        }
+        if (c.dist > 16) {
+            eo = pushCurvedArrowWings(earr, eo, c, heavy, kind);
+            drawn += 2;
+        }
     }
-    if (c.dist > 16) { eo = pushCurvedArrowWings(earr, eo, c, heavy, kind); drawn += 2; }
-  }
-  return { eo, drawn };
+    return { eo, drawn };
 }
 
 function writeLargeGraphEdges(soa, earr, M, stride) {
-  const { x: xs, y: ys, radius: rad, hw: hws, hh: hhs, edgeSrcIdx: eSrc, edgeTgtIdx: eTgt, edgeWeight: eW, edgeKind: eKind, edgeFlags: eFlags } = soa;
-  let eo = 0, drawn = 0;
-  for (let i = 0; i < M; i += stride) {
-    const sIdx = eSrc[i], tIdx = eTgt[i];
-    if (sIdx < 0 || tIdx < 0 || sIdx === tIdx) continue;
-    const sHw = (hws ? hws[sIdx] : rad[sIdx]) || 5, sHh = (hhs ? hhs[sIdx] : rad[sIdx]) || 5;
-    const tHw = (hws ? hws[tIdx] : rad[tIdx]) || 5, tHh = (hhs ? hhs[tIdx] : rad[tIdx]) || 5;
-    const c = computePortAnchoredCubic(xs[sIdx], ys[sIdx], sHw, sHh, xs[tIdx], ys[tIdx], tHw, tHh, (eFlags[i] & 4) !== 0, glCubicScratch, computePortSlotBias(sIdx, tIdx));
-    if (c.dist < 2) continue;
-    eo = pushEdgeSeg(earr, eo, c.p0x, c.p0y, c.p3x, c.p3y, eW[i] > 1 ? 1 : 0, eKind ? eKind[i] : 0, 0);
-    drawn++;
-  }
-  return { eo, drawn };
+    const {
+        x: xs,
+        y: ys,
+        radius: rad,
+        hw: hws,
+        hh: hhs,
+        edgeSrcIdx: eSrc,
+        edgeTgtIdx: eTgt,
+        edgeWeight: eW,
+        edgeKind: eKind,
+        edgeFlags: eFlags,
+    } = soa;
+    let eo = 0,
+        drawn = 0;
+    for (let i = 0; i < M; i += stride) {
+        const sIdx = eSrc[i],
+            tIdx = eTgt[i];
+        if (sIdx < 0 || tIdx < 0 || sIdx === tIdx) continue;
+        const sHw = (hws ? hws[sIdx] : rad[sIdx]) || 5,
+            sHh = (hhs ? hhs[sIdx] : rad[sIdx]) || 5;
+        const tHw = (hws ? hws[tIdx] : rad[tIdx]) || 5,
+            tHh = (hhs ? hhs[tIdx] : rad[tIdx]) || 5;
+        const c = computePortAnchoredCubic(
+            xs[sIdx],
+            ys[sIdx],
+            sHw,
+            sHh,
+            xs[tIdx],
+            ys[tIdx],
+            tHw,
+            tHh,
+            (eFlags[i] & 4) !== 0,
+            glCubicScratch,
+            computePortSlotBias(sIdx, tIdx),
+        );
+        if (c.dist < 2) continue;
+        eo = pushEdgeSeg(earr, eo, c.p0x, c.p0y, c.p3x, c.p3y, eW[i] > 1 ? 1 : 0, eKind ? eKind[i] : 0, 0);
+        drawn++;
+    }
+    return { eo, drawn };
 }
 
 function glSyncEdges(gl, soa) {
-  if (state.isMorphingPositions || glState.edgesVer === state.glEdgesVer) return;
-  glState.edgesVer = state.glEdgesVer;
-  const M = soa.edgeCount;
-  if (M === 0) { glState.detailEdgeCount = 0; return; }
-  const useCurved = M <= 4000, segs = M <= 1000 ? 8 : 5;
-  const stride = M > 30000 ? Math.ceil(M / 30000) : 1;
-  const earr = ensureGlFloatBuf("edgeArr", Math.ceil(M / stride) * (useCurved ? segs + 2 : 1) * 7, 4096);
-  const { eo, drawn } = useCurved ? writeCurvedDetailEdges(soa, earr, M, segs) : writeLargeGraphEdges(soa, earr, M, stride);
-  glState.detailEdgeCount = drawn;
-  if (drawn > 0) uploadGlFloatBuf(gl, glState.detailEdgeVbo, earr, eo);
+    if (state.isMorphingPositions || glState.edgesVer === state.glEdgesVer) return;
+    glState.edgesVer = state.glEdgesVer;
+    const M = soa.edgeCount;
+    if (M === 0) {
+        glState.detailEdgeCount = 0;
+        return;
+    }
+    const useCurved = M <= 4000,
+        segs = M <= 1000 ? 8 : 5;
+    const stride = M > 30000 ? Math.ceil(M / 30000) : 1;
+    const earr = ensureGlFloatBuf("edgeArr", Math.ceil(M / stride) * (useCurved ? segs + 2 : 1) * 7, 4096);
+    const { eo, drawn } = useCurved
+        ? writeCurvedDetailEdges(soa, earr, M, segs)
+        : writeLargeGraphEdges(soa, earr, M, stride);
+    glState.detailEdgeCount = drawn;
+    if (drawn > 0) uploadGlFloatBuf(gl, glState.detailEdgeVbo, earr, eo);
 }
 
 function glSyncNodes(gl, soa, isLight) {
-  const N = soa.count;
-  glState.nodeCount = N;
-  if (N === 0) return;
-  if (glState.nodesPosVer !== state.glNodesPosVer || glState.nodeIsLight !== isLight) {
-    glState.nodesPosVer = state.glNodesPosVer;
-    glState.nodeIsLight = isLight;
-    const arr = ensureGlFloatBuf("nodeStaticArr", N * 8, 2048);
-    for (let i = 0; i < N; i++) {
-      const rgb = glParseRgb(resolveThemeAccentColor(soa.paletteColors[soa.colorIdx[i]] ?? "#8fa3ff", isLight)), o = i * 8;
-      arr[o] = soa.x[i]; arr[o + 1] = soa.y[i];
-      arr[o + 2] = soa.hw ? soa.hw[i] : soa.radius[i]; arr[o + 3] = soa.hh ? soa.hh[i] : soa.radius[i];
-      arr[o + 4] = rgb[0]; arr[o + 5] = rgb[1]; arr[o + 6] = rgb[2]; arr[o + 7] = soa.flags[i];
+    const N = soa.count;
+    glState.nodeCount = N;
+    if (N === 0) return;
+    if (glState.nodesPosVer !== state.glNodesPosVer || glState.nodeIsLight !== isLight) {
+        glState.nodesPosVer = state.glNodesPosVer;
+        glState.nodeIsLight = isLight;
+        const arr = ensureGlFloatBuf("nodeStaticArr", N * 8, 2048);
+        for (let i = 0; i < N; i++) {
+            const rgb = glParseRgb(resolveThemeAccentColor(soa.paletteColors[soa.colorIdx[i]] ?? "#8fa3ff", isLight)),
+                o = i * 8;
+            arr[o] = soa.x[i];
+            arr[o + 1] = soa.y[i];
+            arr[o + 2] = soa.hw ? soa.hw[i] : soa.radius[i];
+            arr[o + 3] = soa.hh ? soa.hh[i] : soa.radius[i];
+            arr[o + 4] = rgb[0];
+            arr[o + 5] = rgb[1];
+            arr[o + 6] = rgb[2];
+            arr[o + 7] = soa.flags[i];
+        }
+        uploadGlFloatBuf(gl, glState.nodeStaticVbo, arr, N * 8);
     }
-    uploadGlFloatBuf(gl, glState.nodeStaticVbo, arr, N * 8);
-  }
-  if (glState.nodesVisVer !== state.glNodesVisVer) {
-    glState.nodesVisVer = state.glNodesVisVer;
-    const arr = ensureGlFloatBuf("nodeVisArr", N * 4, 2048);
-    for (let i = 0; i < N; i++) {
-      const f = soa.focusMix[i], p = soa.pathMix[i], c = soa.cycleMix[i], imv = soa.inMix[i], omv = soa.outMix[i];
-      const scaleMult = Math.max(0.75, 1 + soa.scaleOffset[i] + (f > p ? f : p) * 0.04);
-      soa.drawR[i] = Math.max(3, soa.radius[i] * scaleMult);
-      const maxR = Math.max(p, f, c, imv, omv);
-      const role = maxR <= 0.02 ? 0 : (p >= maxR - 0.01 ? 1 : f >= maxR - 0.01 ? 2 : c >= maxR - 0.01 ? 3 : imv >= omv ? 4 : 5) + Math.min(0.95, maxR * 0.95);
-      const o = i * 4;
-      arr[o] = scaleMult; arr[o + 1] = soa.renderAlpha[i]; arr[o + 2] = f; arr[o + 3] = role;
+    if (glState.nodesVisVer !== state.glNodesVisVer) {
+        glState.nodesVisVer = state.glNodesVisVer;
+        const arr = ensureGlFloatBuf("nodeVisArr", N * 4, 2048);
+        for (let i = 0; i < N; i++) {
+            const f = soa.focusMix[i],
+                p = soa.pathMix[i],
+                c = soa.cycleMix[i],
+                imv = soa.inMix[i],
+                omv = soa.outMix[i];
+            const scaleMult = Math.max(0.75, 1 + soa.scaleOffset[i] + (f > p ? f : p) * 0.04);
+            soa.drawR[i] = Math.max(3, soa.radius[i] * scaleMult);
+            const maxR = Math.max(p, f, c, imv, omv);
+            const role =
+                maxR <= 0.02
+                    ? 0
+                    : (p >= maxR - 0.01 ? 1 : f >= maxR - 0.01 ? 2 : c >= maxR - 0.01 ? 3 : imv >= omv ? 4 : 5) +
+                      Math.min(0.95, maxR * 0.95);
+            const o = i * 4;
+            arr[o] = scaleMult;
+            arr[o + 1] = soa.renderAlpha[i];
+            arr[o + 2] = f;
+            arr[o + 3] = role;
+        }
+        uploadGlFloatBuf(gl, glState.nodeVisVbo, arr, N * 4);
     }
-    uploadGlFloatBuf(gl, glState.nodeVisVbo, arr, N * 4);
-  }
 }
 
 export function renderWebGL2Frame(rect, dpr, soa, k, invSqrtK, bgEdgeAlpha, isDenseSymbols, themeArg) {
-  if (!isWebGL2Active()) return false;
-  const gl = glState.gl, canvas = el.glCanvas;
-  const maxDim = glState.maxDim || 4096;
-  const targetW = Math.min(maxDim, Math.round(rect.width * dpr));
-  const targetH = Math.min(maxDim, Math.round(rect.height * dpr));
-  if (targetW <= 0 || targetH <= 0) return true;
-  const resized = canvas.width !== targetW || canvas.height !== targetH;
-  if (resized) { canvas.width = targetW; canvas.height = targetH; glState.lastFrameKey = ""; }
-
-  const theme = themeArg || getCanvasTheme(), isLight = Boolean(theme.isLight);
-  const { detailAlpha } = computeHighwayMix(soa.edgeCount, k, state.channelsAreNeutral);
-  const hoverVeil = 1 - Math.max(state.hoverNodeMix || 0, state.hoverClusterMix || 0) * 0.78;
-  const drawDetailEdges = !state.isMorphingPositions && detailAlpha > 0.01;
-  const fade = soa.edgeCount > 1500 ? (0.30 + 0.70 * smoothstep(0.04, 0.55, k)) : 1.0;
-  const edgeAlphaEff = drawDetailEdges ? bgEdgeAlpha * fade * detailAlpha * hoverVeil : 0;
-  const { x: tx, y: ty } = state.cam;
-  const frameKey = `${targetW}|${targetH}|${tx.toFixed(2)}|${ty.toFixed(2)}|${k.toFixed(4)}|${state.glContainersVer}|${drawDetailEdges ? state.glEdgesVer : 0}|${state.glNodesPosVer}|${state.glNodesVisVer}|${isLight ? 1 : 0}|${theme._blendT ?? -1}|${edgeAlphaEff.toFixed(4)}`;
-  if (!resized && glState.lastFrameKey === frameKey) { glState.skippedFrames++; return true; }
-  glState.lastFrameKey = frameKey;
-  glState.drawnFrames++;
-
-  glSyncContainers(gl, isLight); glSyncEdges(gl, soa); glSyncNodes(gl, soa, isLight);
-  const pxWorld = 1 / Math.max(0.0001, k * dpr);
-  const u3 = (loc, hex) => { const rgb = glParseRgb(hex); gl.uniform3f(loc, rgb[0], rgb[1], rgb[2]); };
-  const runPass = (p, vao, count, bindUniforms) => {
-    if (count <= 0) return;
-    gl.useProgram(p.prog); gl.uniform2f(p.u_res, rect.width, rect.height); gl.uniform3f(p.u_cam, tx, ty, k);
-    bindUniforms(p);
-    gl.bindVertexArray(vao); gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, count);
-  };
-
-  gl.viewport(0, 0, targetW, targetH);
-  gl.clearColor(0, 0, 0, 0); gl.clear(gl.COLOR_BUFFER_BIT);
-  gl.enable(gl.BLEND); gl.blendFuncSeparate(gl.ONE, gl.ONE_MINUS_SRC_ALPHA, gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
-
-  runPass(glState.containerProg, glState.containerVao, glState.containerCount, (p) => {
-    gl.uniform1f(p.u_invSqrtK, invSqrtK); gl.uniform1f(p.u_pxWorld, pxWorld);
-    if (glState.containerTheme !== theme) {
-      glState.containerTheme = theme;
-      const sl = theme.surfaceLevels ?? [theme.hullBg, theme.hullBg, theme.pillBg];
-      u3(p.u_surf0, sl[0]); u3(p.u_surf1, sl[1] ?? sl[0]); u3(p.u_surf2, sl[2] ?? sl[1] ?? sl[0]);
-      u3(p.u_surfPeriph, theme.surfacePeripheral ?? sl[0]);
-      u3(p.u_borderSubtle, theme.borderSubtle ?? theme.gridDot);
-      u3(p.u_focusRingColor, theme.activeRingFocus);
+    if (!isWebGL2Active()) return false;
+    const gl = glState.gl,
+        canvas = el.glCanvas;
+    const maxDim = glState.maxDim || 4096;
+    const targetW = Math.min(maxDim, Math.round(rect.width * dpr));
+    const targetH = Math.min(maxDim, Math.round(rect.height * dpr));
+    if (targetW <= 0 || targetH <= 0) return true;
+    const resized = canvas.width !== targetW || canvas.height !== targetH;
+    if (resized) {
+        canvas.width = targetW;
+        canvas.height = targetH;
+        glState.lastFrameKey = "";
     }
-  });
-  if (drawDetailEdges) {
-    runPass(glState.edgeProg, glState.detailEdgeVao, glState.detailEdgeCount, (p) => {
-      if (glState.edgeTheme !== theme) {
-        glState.edgeTheme = theme;
-        const pal = theme.edgePalette ?? [theme.edgeBase, theme.edgeIn, "#d0bcff", theme.edgeOut, theme.edgePath, theme.edgeBroken];
-        for (let c = 0; c < 6; c++) GL_EDGE_PALETTE_SCRATCH.set(glParseRgb(pal[c] ?? theme.edgeBase), c * 3);
-        gl.uniform3fv(p.u_edgePalette, GL_EDGE_PALETTE_SCRATCH);
-        u3(p.u_heavyColor, theme.edgeHeavy);
-      }
-      gl.uniform1f(p.u_lineWidthPx, Math.min(1.25, Math.max(0.75, 0.88 * Math.sqrt(k))));
-      gl.uniform1f(p.u_minLenPx, k < 0.45 ? 1.5 : 0.4);
-      gl.uniform1f(p.u_baseAlpha, edgeAlphaEff);
+
+    const theme = themeArg || getCanvasTheme(),
+        isLight = Boolean(theme.isLight);
+    const { detailAlpha } = computeHighwayMix(soa.edgeCount, k, state.channelsAreNeutral);
+    const hoverVeil = 1 - Math.max(state.hoverNodeMix || 0, state.hoverClusterMix || 0) * 0.78;
+    const drawDetailEdges = !state.isMorphingPositions && detailAlpha > 0.01;
+    const fade = soa.edgeCount > 1500 ? 0.3 + 0.7 * smoothstep(0.04, 0.55, k) : 1.0;
+    const edgeAlphaEff = drawDetailEdges ? bgEdgeAlpha * fade * detailAlpha * hoverVeil : 0;
+    const { x: tx, y: ty } = state.cam;
+    const frameKey = `${targetW}|${targetH}|${tx.toFixed(2)}|${ty.toFixed(2)}|${k.toFixed(4)}|${state.glContainersVer}|${drawDetailEdges ? state.glEdgesVer : 0}|${state.glNodesPosVer}|${state.glNodesVisVer}|${isLight ? 1 : 0}|${theme._blendT ?? -1}|${edgeAlphaEff.toFixed(4)}`;
+    if (!resized && glState.lastFrameKey === frameKey) {
+        glState.skippedFrames++;
+        return true;
+    }
+    glState.lastFrameKey = frameKey;
+    glState.drawnFrames++;
+
+    glSyncContainers(gl, isLight);
+    glSyncEdges(gl, soa);
+    glSyncNodes(gl, soa, isLight);
+    const pxWorld = 1 / Math.max(0.0001, k * dpr);
+    const u3 = (loc, hex) => {
+        const rgb = glParseRgb(hex);
+        gl.uniform3f(loc, rgb[0], rgb[1], rgb[2]);
+    };
+    const runPass = (p, vao, count, bindUniforms) => {
+        if (count <= 0) return;
+        gl.useProgram(p.prog);
+        gl.uniform2f(p.u_res, rect.width, rect.height);
+        gl.uniform3f(p.u_cam, tx, ty, k);
+        bindUniforms(p);
+        gl.bindVertexArray(vao);
+        gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, count);
+    };
+
+    gl.viewport(0, 0, targetW, targetH);
+    gl.clearColor(0, 0, 0, 0);
+    gl.clear(gl.COLOR_BUFFER_BIT);
+    gl.enable(gl.BLEND);
+    gl.blendFuncSeparate(gl.ONE, gl.ONE_MINUS_SRC_ALPHA, gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+
+    runPass(glState.containerProg, glState.containerVao, glState.containerCount, (p) => {
+        gl.uniform1f(p.u_invSqrtK, invSqrtK);
+        gl.uniform1f(p.u_pxWorld, pxWorld);
+        if (glState.containerTheme !== theme) {
+            glState.containerTheme = theme;
+            const sl = theme.surfaceLevels ?? [theme.hullBg, theme.hullBg, theme.pillBg];
+            u3(p.u_surf0, sl[0]);
+            u3(p.u_surf1, sl[1] ?? sl[0]);
+            u3(p.u_surf2, sl[2] ?? sl[1] ?? sl[0]);
+            u3(p.u_surfPeriph, theme.surfacePeripheral ?? sl[0]);
+            u3(p.u_borderSubtle, theme.borderSubtle ?? theme.gridDot);
+            u3(p.u_focusRingColor, theme.activeRingFocus);
+        }
     });
-  }
-  runPass(glState.nodeProg, glState.nodeVao, glState.nodeCount, (p) => {
-    gl.uniform1f(p.u_invSqrtK, invSqrtK); gl.uniform1f(p.u_k, k); gl.uniform1f(p.u_pxWorld, pxWorld);
-    if (glState.nodeTheme !== theme) {
-      glState.nodeTheme = theme;
-      u3(p.u_cardBg, theme.cardBg ?? theme.pillBg);
-      u3(p.u_cardPeriphBg, theme.cardPeripheralBg ?? theme.hullBg);
-      u3(p.u_cardBorder, theme.cardBorder ?? theme.nodeStroke);
-      u3(p.u_healthSevere, theme.healthSevere); u3(p.u_healthWarn, theme.healthWarn);
-      u3(p.u_focusRingColor, theme.activeRingFocus);
-      u3(p.u_rolePath, theme.edgePath ?? "#6ee7b7"); u3(p.u_roleBroken, theme.edgeBroken ?? "#ffb4ab");
-      u3(p.u_roleIn, theme.edgeIn ?? "#7cd4ff"); u3(p.u_roleOut, theme.edgeOut ?? "#ffba52");
+    if (drawDetailEdges) {
+        runPass(glState.edgeProg, glState.detailEdgeVao, glState.detailEdgeCount, (p) => {
+            if (glState.edgeTheme !== theme) {
+                glState.edgeTheme = theme;
+                const pal = theme.edgePalette ?? [
+                    theme.edgeBase,
+                    theme.edgeIn,
+                    "#d0bcff",
+                    theme.edgeOut,
+                    theme.edgePath,
+                    theme.edgeBroken,
+                ];
+                for (let c = 0; c < 6; c++) GL_EDGE_PALETTE_SCRATCH.set(glParseRgb(pal[c] ?? theme.edgeBase), c * 3);
+                gl.uniform3fv(p.u_edgePalette, GL_EDGE_PALETTE_SCRATCH);
+                u3(p.u_heavyColor, theme.edgeHeavy);
+            }
+            gl.uniform1f(p.u_lineWidthPx, Math.min(1.25, Math.max(0.75, 0.88 * Math.sqrt(k))));
+            gl.uniform1f(p.u_minLenPx, k < 0.45 ? 1.5 : 0.4);
+            gl.uniform1f(p.u_baseAlpha, edgeAlphaEff);
+        });
     }
-  });
-  gl.bindVertexArray(null);
-  return true;
+    runPass(glState.nodeProg, glState.nodeVao, glState.nodeCount, (p) => {
+        gl.uniform1f(p.u_invSqrtK, invSqrtK);
+        gl.uniform1f(p.u_k, k);
+        gl.uniform1f(p.u_pxWorld, pxWorld);
+        if (glState.nodeTheme !== theme) {
+            glState.nodeTheme = theme;
+            u3(p.u_cardBg, theme.cardBg ?? theme.pillBg);
+            u3(p.u_cardPeriphBg, theme.cardPeripheralBg ?? theme.hullBg);
+            u3(p.u_cardBorder, theme.cardBorder ?? theme.nodeStroke);
+            u3(p.u_healthSevere, theme.healthSevere);
+            u3(p.u_healthWarn, theme.healthWarn);
+            u3(p.u_focusRingColor, theme.activeRingFocus);
+            u3(p.u_rolePath, theme.edgePath ?? "#6ee7b7");
+            u3(p.u_roleBroken, theme.edgeBroken ?? "#ffb4ab");
+            u3(p.u_roleIn, theme.edgeIn ?? "#7cd4ff");
+            u3(p.u_roleOut, theme.edgeOut ?? "#ffba52");
+        }
+    });
+    gl.bindVertexArray(null);
+    return true;
 }

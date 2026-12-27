@@ -6,8 +6,15 @@ import { tmpdir } from "node:os";
 import { dirname, isAbsolute, parse, resolve } from "node:path";
 import { isWithinRoot, tryRealpath } from "../util/fs.js";
 import {
-    invalidateEditedSpans, invalidateSpanIfModified,
-    fileReader, isSpanCovered, mergeSpan, parsePointerSpan, parseSpanSpec, recordShownSource, stampSeenMtime,
+    invalidateEditedSpans,
+    invalidateSpanIfModified,
+    fileReader,
+    isSpanCovered,
+    mergeSpan,
+    parsePointerSpan,
+    parseSpanSpec,
+    recordShownSource,
+    stampSeenMtime,
 } from "../util/spans.js";
 import { resolveAgyWorkspaceDirs } from "../hooks/agy/workspace-paths.js";
 import { loadGraphCached } from "../context/graph-store.js";
@@ -19,7 +26,13 @@ import { hasPlexerIndex, isAutoBuildableRepo, nearestPlexerRoot } from "../graph
 import { readWorkspaceMeta } from "../context/workspace-path.js";
 import { readAgyLastRepo } from "../hooks/session.js";
 import { isPlexerMcpTool } from "./tool-names.js";
-import { capMcpBytes, HEALTH_MCP_ACTIONS, HEALTH_MCP_FORMATS, runSingleHealthTool, validateReadOnlyBatchHealthOp } from "./health-tool.js";
+import {
+    capMcpBytes,
+    HEALTH_MCP_ACTIONS,
+    HEALTH_MCP_FORMATS,
+    runSingleHealthTool,
+    validateReadOnlyBatchHealthOp,
+} from "./health-tool.js";
 import { callWorkspaceTool } from "./workspace-tools.js";
 import { replacedMcpName } from "../util/replaced.js";
 import { poolTextBlocks } from "../util/truncate.js";
@@ -39,14 +52,18 @@ const MOD_PATHS = {
     history: "../storage/git-history.js",
 };
 const _mods = {};
-const importMod = (k) => (_mods[k] ??= Array.isArray(MOD_PATHS[k]) ? Promise.all(MOD_PATHS[k].map((p) => import(p))) : import(MOD_PATHS[k]));
+const importMod = (k) =>
+    (_mods[k] ??= Array.isArray(MOD_PATHS[k]) ? Promise.all(MOD_PATHS[k].map((p) => import(p))) : import(MOD_PATHS[k]));
 
 const NO_GRAPH = "no graph found — run `plexer build` first";
 const MCP_HARD_MAX_BYTES = 8800;
 const freshnessInFlight = new Map();
 
 export function invalidateMcpFreshnessCache(repoRoot = null) {
-    if (!repoRoot) { freshnessInFlight.clear(); return; }
+    if (!repoRoot) {
+        freshnessInFlight.clear();
+        return;
+    }
     const prefix = `${resolve(repoRoot)}::`;
     for (const k of freshnessInFlight.keys()) if (k.startsWith(prefix)) freshnessInFlight.delete(k);
 }
@@ -63,66 +80,167 @@ async function ensureFreshGraphCoalesced(targetRoot, opts = {}) {
 }
 
 export const capMcpText = (text, maxBytes = MCP_HARD_MAX_BYTES) => capMcpBytes(text, maxBytes ?? MCP_HARD_MAX_BYTES);
-const READ_ONLY_ANNOTATIONS = { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false };
+const READ_ONLY_ANNOTATIONS = {
+    readOnlyHint: true,
+    destructiveHint: false,
+    idempotentHint: true,
+    openWorldHint: false,
+};
 const HEALTH_ANNOTATIONS = { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false };
 const EDIT_ANNOTATIONS = { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false };
 
-const STR = { type: "string" }, NUM = { type: "number" }, BOOL = { type: "boolean" };
-const prop = (type, description, extra) => ({ ...(type ? { type } : {}), ...(description ? { description } : {}), ...extra });
+const STR = { type: "string" },
+    NUM = { type: "number" },
+    BOOL = { type: "boolean" };
+const prop = (type, description, extra) => ({
+    ...(type ? { type } : {}),
+    ...(description ? { description } : {}),
+    ...extra,
+});
 const mkTool = (name, description, properties, required = null, annotations = READ_ONLY_ANNOTATIONS) => ({
-    name, description, ...(annotations ? { annotations } : {}),
+    name,
+    description,
+    ...(annotations ? { annotations } : {}),
     inputSchema: { type: "object", properties, ...(required ? { required } : {}) },
 });
 
 export const TOOLS = [
-    mkTool("plexer_explore", "Start here. How X works, how X reaches Y, or everything about one symbol: source, call paths, further places.", {
-        query: prop("string", "question or symbol names"), in: prop("string", "path prefix"), dir: STR,
-    }, ["query"]),
-    mkTool("plexer_read", "Read file:Lx-Ly, file:symbol, or file spans (<n>: lines).", {
-        spans: prop(null, "file:Lx-Ly|Lx|symbol|file (csv/array)"), full: prop("boolean", "repeat source, up to 24 KB"),
-        fold: prop("boolean", "AST-fold siblings"), skeleton: prop("boolean", "signatures only"), include_callers: prop("boolean", "cross-file callers"),
-        hashes: prop("boolean", "prefix lines with 2-hex content hash anchors"), dir: STR,
-    }, ["spans"]),
+    mkTool(
+        "plexer_explore",
+        "Start here. How X works, how X reaches Y, or everything about one symbol: source, call paths, further places.",
+        {
+            query: prop("string", "question or symbol names"),
+            in: prop("string", "path prefix"),
+            dir: STR,
+        },
+        ["query"],
+    ),
+    mkTool(
+        "plexer_read",
+        "Read file:Lx-Ly, file:symbol, or file spans (<n>: lines).",
+        {
+            spans: prop(null, "file:Lx-Ly|Lx|symbol|file (csv/array)"),
+            full: prop("boolean", "repeat source, up to 24 KB"),
+            fold: prop("boolean", "AST-fold siblings"),
+            skeleton: prop("boolean", "signatures only"),
+            include_callers: prop("boolean", "cross-file callers"),
+            hashes: prop("boolean", "prefix lines with 2-hex content hash anchors"),
+            dir: STR,
+        },
+        ["spans"],
+    ),
     mkTool("plexer_check_freshness", "Check graph sync with working tree.", { dir: STR }),
-    mkTool("plexer_trace_calls", 'Call/ref/import edges (depth 2|"all" for renames).', {
-        symbol: prop(null, "name, Type.method, path:sym, or path (csv/array)"),
-        direction: prop("string", null, { enum: ["in", "out"] }), depth: prop(null, '1, N, or "all"'),
-        links: prop("boolean", "include doc/manifest/workflow/asset links (default true for direction=in)"),
-        source: BOOL, full: BOOL, in: STR, dir: STR,
-    }, ["symbol"]),
-    mkTool("plexer_find_all", "Regex/literal grep grouped by symbol.", {
-        pattern: prop(null, "pattern(s) or literal(s)"), in: STR, ignore_case: BOOL,
-        fixed: prop("boolean", "literal"), context: NUM, source: BOOL, full: BOOL, dir: STR,
-    }, ["pattern"]),
-    mkTool("plexer_repo_map", "Directories, hotspots, and how to test, build and lint.", { max_dirs: NUM, churn: BOOL, dir: STR }),
-    mkTool("plexer_blast", "Git diff blast radius: callers and tests.", {
-        base: prop("string", "git ref"), depth: prop(null, 'hops or "all"'),
-        format: prop("string", null, { enum: ["text", "markdown", "mermaid"] }), dir: STR,
+    mkTool(
+        "plexer_trace_calls",
+        'Call/ref/import edges (depth 2|"all" for renames).',
+        {
+            symbol: prop(null, "name, Type.method, path:sym, or path (csv/array)"),
+            direction: prop("string", null, { enum: ["in", "out"] }),
+            depth: prop(null, '1, N, or "all"'),
+            links: prop("boolean", "include doc/manifest/workflow/asset links (default true for direction=in)"),
+            source: BOOL,
+            full: BOOL,
+            in: STR,
+            dir: STR,
+        },
+        ["symbol"],
+    ),
+    mkTool(
+        "plexer_find_all",
+        "Regex/literal grep grouped by symbol.",
+        {
+            pattern: prop(null, "pattern(s) or literal(s)"),
+            in: STR,
+            ignore_case: BOOL,
+            fixed: prop("boolean", "literal"),
+            context: NUM,
+            source: BOOL,
+            full: BOOL,
+            dir: STR,
+        },
+        ["pattern"],
+    ),
+    mkTool("plexer_repo_map", "Directories, hotspots, and how to test, build and lint.", {
+        max_dirs: NUM,
+        churn: BOOL,
+        dir: STR,
     }),
-    mkTool("plexer_health", "Codebase health: scan, check, tree, fix, review, trend, next.", {
-        action: prop("string", null, { enum: HEALTH_MCP_ACTIONS }), format: prop("string", null, { enum: HEALTH_MCP_FORMATS }),
-        path: STR, in: STR, subdir: STR, target: STR, only: STR, base: STR, diff: BOOL, fail_on: STR,
-        top: NUM, summary: BOOL, save: BOOL, stateless: BOOL, depth: NUM, sort: STR, detail: BOOL,
-        rule: STR, apply: BOOL, dry_run: BOOL, prepare: BOOL, lens: STR, importFile: STR, dir: STR,
-        options: prop("object", "Extra action flags."),
-    }, null, HEALTH_ANNOTATIONS),
+    mkTool("plexer_blast", "Git diff blast radius: callers and tests.", {
+        base: prop("string", "git ref"),
+        depth: prop(null, 'hops or "all"'),
+        format: prop("string", null, { enum: ["text", "markdown", "mermaid"] }),
+        dir: STR,
+    }),
+    mkTool(
+        "plexer_health",
+        "Codebase health: scan, check, tree, fix, review, trend, next.",
+        {
+            action: prop("string", null, { enum: HEALTH_MCP_ACTIONS }),
+            format: prop("string", null, { enum: HEALTH_MCP_FORMATS }),
+            path: STR,
+            in: STR,
+            subdir: STR,
+            target: STR,
+            only: STR,
+            base: STR,
+            diff: BOOL,
+            fail_on: STR,
+            top: NUM,
+            summary: BOOL,
+            save: BOOL,
+            stateless: BOOL,
+            depth: NUM,
+            sort: STR,
+            detail: BOOL,
+            rule: STR,
+            apply: BOOL,
+            dry_run: BOOL,
+            prepare: BOOL,
+            lens: STR,
+            importFile: STR,
+            dir: STR,
+            options: prop("object", "Extra action flags."),
+        },
+        null,
+        HEALTH_ANNOTATIONS,
+    ),
 ];
 
 const MAX_BATCH_OPS = 12;
 export const CODE_MODE_TOOLS = [
-    mkTool("plexer_batch", "Batch reads within 14 KB. Use {op,...args}: explore(query), read/view(spans: ['file:sym','file:L1-L9'], skeleton: true for signatures), callers/callees(symbol), grep(pattern), map, blast, health, freshness.", {
-        ops: prop("array", null, { minItems: 1, maxItems: MAX_BATCH_OPS, items: { type: "object" } }), dir: STR,
-    }, ["ops"]),
-    mkTool("plexer_edit", "AST-guarded patch, rename, or move.", {
-        action: prop("string", null, { enum: ["patch", "rename", "move"] }),
-        target: prop("string", "file:sym|Lx-Ly"), body: prop("string", "code (patch)"),
-        mode: prop("string", null, { enum: ["replace", "insert_before", "insert_after", "delete"] }),
-        insert_before: BOOL, insert_after: BOOL, delete: BOOL,
-        lsp: BOOL, strict_lsp: BOOL,
-        old_name: prop("string", "rename from"), new_name: prop("string", "rename to"),
-        from: prop("string", "move src"), to: prop("string", "move dst"),
-        in: prop("string", "path scope"), dry_run: BOOL, dir: STR,
-    }, ["action"], EDIT_ANNOTATIONS),
+    mkTool(
+        "plexer_batch",
+        "Batch reads within 14 KB. Use {op,...args}: explore(query), read/view(spans: ['file:sym','file:L1-L9'], skeleton: true for signatures), callers/callees(symbol), grep(pattern), map, blast, health, freshness.",
+        {
+            ops: prop("array", null, { minItems: 1, maxItems: MAX_BATCH_OPS, items: { type: "object" } }),
+            dir: STR,
+        },
+        ["ops"],
+    ),
+    mkTool(
+        "plexer_edit",
+        "AST-guarded patch, rename, or move.",
+        {
+            action: prop("string", null, { enum: ["patch", "rename", "move"] }),
+            target: prop("string", "file:sym|Lx-Ly"),
+            body: prop("string", "code (patch)"),
+            mode: prop("string", null, { enum: ["replace", "insert_before", "insert_after", "delete"] }),
+            insert_before: BOOL,
+            insert_after: BOOL,
+            delete: BOOL,
+            lsp: BOOL,
+            strict_lsp: BOOL,
+            old_name: prop("string", "rename from"),
+            new_name: prop("string", "rename to"),
+            from: prop("string", "move src"),
+            to: prop("string", "move dst"),
+            in: prop("string", "path scope"),
+            dry_run: BOOL,
+            dir: STR,
+        },
+        ["action"],
+        EDIT_ANNOTATIONS,
+    ),
 ];
 
 const optIn = (args) => (typeof args.in === "string" && args.in ? args.in : undefined);
@@ -130,24 +248,50 @@ const resolveTraceDepth = (raw, def = 1) => {
     const d = parseWalkDepth(raw, def);
     return Number.isNaN(d) ? { error: `invalid depth "${raw}" — expected a positive integer or "all"` } : { depth: d };
 };
-const parseMaxDirs = (args) => (typeof args.max_dirs === "number" && Number.isFinite(args.max_dirs) && args.max_dirs > 0 ? args.max_dirs : undefined);
+const parseMaxDirs = (args) =>
+    typeof args.max_dirs === "number" && Number.isFinite(args.max_dirs) && args.max_dirs > 0
+        ? args.max_dirs
+        : undefined;
 const toArray = (raw) => (Array.isArray(raw) ? raw : raw != null ? [raw] : []);
-const parseCommaOrArrayList = (raw) => toArray(raw).flatMap((x) => String(x ?? "").split(",").map((s) => s.trim()).filter(Boolean));
+const parseCommaOrArrayList = (raw) =>
+    toArray(raw).flatMap((x) =>
+        String(x ?? "")
+            .split(",")
+            .map((s) => s.trim())
+            .filter(Boolean),
+    );
 /** Files of the requested spans. A signature list always covers the whole file. */
-const filesOf = (args) => [...new Set(parseCommaOrArrayList(args.spans ?? args.file).map((spec) => parseSpanSpec(spec)?.file).filter(Boolean))];
-const parsePatternList = (raw) => toArray(raw).map((p) => String(p ?? "")).filter(Boolean);
+const filesOf = (args) => [
+    ...new Set(
+        parseCommaOrArrayList(args.spans ?? args.file)
+            .map((spec) => parseSpanSpec(spec)?.file)
+            .filter(Boolean),
+    ),
+];
+const parsePatternList = (raw) =>
+    toArray(raw)
+        .map((p) => String(p ?? ""))
+        .filter(Boolean);
 
 function ensureSeenMtimeState(seenSpans) {
     if (!seenSpans || typeof seenSpans !== "object") return null;
-    if (!seenSpans._seenMtimes) Object.defineProperty(seenSpans, "_seenMtimes", { value: {}, enumerable: false, configurable: true });
-    if (!seenSpans._seenVersions) Object.defineProperty(seenSpans, "_seenVersions", { value: {}, enumerable: false, configurable: true });
+    if (!seenSpans._seenMtimes)
+        Object.defineProperty(seenSpans, "_seenMtimes", { value: {}, enumerable: false, configurable: true });
+    if (!seenSpans._seenVersions)
+        Object.defineProperty(seenSpans, "_seenVersions", { value: {}, enumerable: false, configurable: true });
     return { seenSpans, seenMtimes: seenSpans._seenMtimes, seenVersions: seenSpans._seenVersions };
 }
 
 function ensureReadDeltaState(seenSpans) {
     if (!seenSpans || typeof seenSpans !== "object") return null;
-    if (!seenSpans._readSnapshots) Object.defineProperty(seenSpans, "_readSnapshots", { value: {}, enumerable: false, configurable: true });
-    if (!seenSpans._readTurnState) Object.defineProperty(seenSpans, "_readTurnState", { value: { turn: 0 }, enumerable: false, configurable: true });
+    if (!seenSpans._readSnapshots)
+        Object.defineProperty(seenSpans, "_readSnapshots", { value: {}, enumerable: false, configurable: true });
+    if (!seenSpans._readTurnState)
+        Object.defineProperty(seenSpans, "_readTurnState", {
+            value: { turn: 0 },
+            enumerable: false,
+            configurable: true,
+        });
     return { readSnapshots: seenSpans._readSnapshots, turnState: seenSpans._readTurnState };
 }
 
@@ -162,7 +306,8 @@ function sessionSeenSpansFor(sessionState, targetRoot) {
     const key = tryRealpath(targetRoot) ?? resolve(String(targetRoot ?? ""));
     sessionState.seenSpansByRepo ??= {};
     if (sessionState.seenSpansByRepo[key]) return sessionState.seenSpansByRepo[key];
-    return (sessionState.seenSpansByRepo[key] = Object.keys(sessionState.seenSpansByRepo).length === 0 ? (sessionState.seenSpans ??= {}) : {});
+    return (sessionState.seenSpansByRepo[key] =
+        Object.keys(sessionState.seenSpansByRepo).length === 0 ? (sessionState.seenSpans ??= {}) : {});
 }
 
 // Only delivered source can suppress a later read or serve as a delta baseline.
@@ -179,42 +324,76 @@ function markShownSource(seenSpans, text, root, relPrefix) {
 
 /** What `plexer_trace_calls` asks for: `find` for `findCallers`, `show` for `formatCallers`. */
 function callersRequest(args, seenSpans) {
-    const queries = parseCommaOrArrayList(args.symbol ?? args.file), { depth, error } = resolveTraceDepth(args.depth, 1), direction = args.direction === "out" ? "out" : "in";
+    const queries = parseCommaOrArrayList(args.symbol ?? args.file),
+        { depth, error } = resolveTraceDepth(args.depth, 1),
+        direction = args.direction === "out" ? "out" : "in";
     if (!queries.length || error) return { error: error ?? "plexer_trace_calls requires a symbol" };
-    const isFull = args.full === true, links = typeof args.links === "boolean" ? args.links : direction === "in";
+    const isFull = args.full === true,
+        links = typeof args.links === "boolean" ? args.links : direction === "in";
     return {
-        queries, find: { direction, depth, links, in: optIn(args) },
-        show: { direction, source: isFull || args.source !== false, seenSpans: isFull ? null : seenSpans, budgetBytes: isFull ? CALLERS_FULL_BUDGET_BYTES : CALLERS_BUDGET_BYTES },
+        queries,
+        find: { direction, depth, links, in: optIn(args) },
+        show: {
+            direction,
+            source: isFull || args.source !== false,
+            seenSpans: isFull ? null : seenSpans,
+            budgetBytes: isFull ? CALLERS_FULL_BUDGET_BYTES : CALLERS_BUDGET_BYTES,
+        },
     };
 }
 
 function resolveGrepOptions(args, patternCount) {
     const isFull = args.full === true;
     const hasNumCtx = typeof args.context === "number" && Number.isFinite(args.context);
-    const contextLines = hasNumCtx ? Math.max(0, Math.min(50, Math.trunc(args.context))) : (args.source === false ? 0 : (isFull ? 4 : 2));
+    const contextLines = hasNumCtx
+        ? Math.max(0, Math.min(50, Math.trunc(args.context)))
+        : args.source === false
+          ? 0
+          : isFull
+            ? 4
+            : 2;
     return {
-        isFull, explicitContext: isFull || (hasNumCtx && args.context > 2), contextLines,
-        perPatternBudget: patternCount >= 2 ? Math.max(900, Math.floor((isFull ? 8600 : 4800) / patternCount)) : (isFull ? 4800 : 3600),
+        isFull,
+        explicitContext: isFull || (hasNumCtx && args.context > 2),
+        contextLines,
+        perPatternBudget:
+            patternCount >= 2 ? Math.max(900, Math.floor((isFull ? 8600 : 4800) / patternCount)) : isFull ? 4800 : 3600,
         ignoreCase: typeof args.ignore_case === "boolean" ? args.ignore_case : undefined,
         fixed: typeof args.fixed === "boolean" ? args.fixed : undefined,
     };
 }
 
 async function runBlastOnRepo(root, dirOverride, args) {
-    const contextDir = contextDirFor(root, dirOverride), w = loadGraphCached(contextDir);
+    const contextDir = contextDirFor(root, dirOverride),
+        w = loadGraphCached(contextDir);
     if (!w) return { text: NO_GRAPH, isError: true };
     const parsedDepth = resolveTraceDepth(args.depth, 2);
     if (parsedDepth.error) return { text: parsedDepth.error, isError: true };
-    const [{ blastRadiusIn, warmBlastGrammars }, { changedFiles, refExists }, { markdownReport, mermaidDiagram, textReport }] = await importMod("blast");
+    const [
+        { blastRadiusIn, warmBlastGrammars },
+        { changedFiles, refExists },
+        { markdownReport, mermaidDiagram, textReport },
+    ] = await importMod("blast");
     const base = typeof args.base === "string" && args.base.trim() ? args.base.trim() : undefined;
-    if (base !== undefined && !refExists(root, base)) return { text: `base ref "${base}" is not in this checkout — fetch enough history for the merge base`, isError: true };
+    if (base !== undefined && !refExists(root, base))
+        return {
+            text: `base ref "${base}" is not in this checkout — fetch enough history for the merge base`,
+            isError: true,
+        };
     const diff = changedFiles(root, base);
     if (!diff) return { text: `could not read a diff in ${root} — is this a git repository?`, isError: true };
     await warmBlastGrammars(diff.files, w);
-    const report = blastRadiusIn(w, contextDir, diff.files, diff.basis, parsedDepth.depth, { rootDir: root, baseRef: diff.baseRef });
+    const report = blastRadiusIn(w, contextDir, diff.files, diff.basis, parsedDepth.depth, {
+        rootDir: root,
+        baseRef: diff.baseRef,
+    });
     const fmt = args.format === "markdown" || args.format === "mermaid" ? args.format : "text";
-    if (fmt === "mermaid") return { text: capMcpText(mermaidDiagram(report) ?? "%% no dependents to draw"), isError: false };
-    return { text: capMcpText(fmt === "markdown" ? markdownReport(report, { root }) : textReport(report)), isError: false };
+    if (fmt === "mermaid")
+        return { text: capMcpText(mermaidDiagram(report) ?? "%% no dependents to draw"), isError: false };
+    return {
+        text: capMcpText(fmt === "markdown" ? markdownReport(report, { root }) : textReport(report)),
+        isError: false,
+    };
 }
 
 function applyReadSeenSpans(readResult, seenSpans, forceFull = false, rootDir = null) {
@@ -224,7 +403,8 @@ function applyReadSeenSpans(readResult, seenSpans, forceFull = false, rootDir = 
         if (!b || b.error || !b.file || !b.span || b.isDelta) continue;
         if (st && rootDir) invalidateSpanIfModified(st, b.file, [rootDir]);
         const p = parsePointerSpan(`${b.file}:${b.span}`);
-        if (p && !forceFull && isSpanCovered(seenSpans, p.file, p.start, p.end, 1)) b.code = `// [seen: ${p.file}:L${p.start}-L${p.end}; full:true]`;
+        if (p && !forceFull && isSpanCovered(seenSpans, p.file, p.start, p.end, 1))
+            b.code = `// [seen: ${p.file}:L${p.start}-L${p.end}; full:true]`;
     }
 }
 
@@ -233,7 +413,8 @@ function commitReadSeenSpans(readResult, seenSpans, forceFull, rootDir) {
     for (const b of readResult.blocks) {
         if (!b || b.error || !b.file || !b.span) continue;
         const p = parsePointerSpan(`${b.file}:${b.span}`);
-        if (p && (forceFull || !isSpanCovered(seenSpans, p.file, p.start, p.end, 1))) recordMergedSpan(seenSpans, p.file, p.start, p.end, rootDir);
+        if (p && (forceFull || !isSpanCovered(seenSpans, p.file, p.start, p.end, 1)))
+            recordMergedSpan(seenSpans, p.file, p.start, p.end, rootDir);
     }
 }
 
@@ -241,8 +422,10 @@ function recordGrepShownSpans(seenSpans, groups, rootDir) {
     if (!seenSpans) return;
     for (const g of groups) {
         for (const cb of g.contextBlocks) {
-            const s = cb?.lines?.[0]?.line, e = cb?.lines?.[cb.lines.length - 1]?.line;
-            if (Number.isInteger(s) && Number.isInteger(e) && e >= s) recordMergedSpan(seenSpans, g.path, s, e, rootDir);
+            const s = cb?.lines?.[0]?.line,
+                e = cb?.lines?.[cb.lines.length - 1]?.line;
+            if (Number.isInteger(s) && Number.isInteger(e) && e >= s)
+                recordMergedSpan(seenSpans, g.path, s, e, rootDir);
         }
     }
 }
@@ -267,12 +450,29 @@ async function runGrepBatch(root, args, seenSpans, runPattern) {
     const patterns = parsePatternList(args.pattern);
     if (patterns.length === 0) return { text: "plexer_find_all requires a pattern", isError: true };
     const [, { formatGrepResult, zeroHitNote }] = await importMod("grep");
-    const { isFull, explicitContext, contextLines, perPatternBudget, ignoreCase, fixed } = resolveGrepOptions(args, patterns.length);
+    const { isFull, explicitContext, contextLines, perPatternBudget, ignoreCase, fixed } = resolveGrepOptions(
+        args,
+        patterns.length,
+    );
     const groupsByChunk = [];
     const chunks = patterns.map((pat) => {
         const chunkGroups = [];
-        const { result, coverage } = runPattern(pat, { ignoreCase, fixed, context: contextLines, source: contextLines > 0, in: optIn(args) });
-        const text = result.totalHits === 0 ? zeroHitNote(result) : formatGrepResult(result, { maxBytes: perPatternBudget, seenSpans: !isFull ? seenSpans : null, explicitContext, shownGroups: chunkGroups });
+        const { result, coverage } = runPattern(pat, {
+            ignoreCase,
+            fixed,
+            context: contextLines,
+            source: contextLines > 0,
+            in: optIn(args),
+        });
+        const text =
+            result.totalHits === 0
+                ? zeroHitNote(result)
+                : formatGrepResult(result, {
+                      maxBytes: perPatternBudget,
+                      seenSpans: !isFull ? seenSpans : null,
+                      explicitContext,
+                      shownGroups: chunkGroups,
+                  });
         groupsByChunk.push(chunkGroups);
         return coverage ? `${text}\n${coverage}` : text;
     });
@@ -282,9 +482,10 @@ async function runGrepBatch(root, args, seenSpans, runPattern) {
     return {
         text,
         isError: false,
-        onDelivered: deliveredCount > 0
-            ? () => recordGrepShownSpans(seenSpans, groupsByChunk.slice(0, deliveredCount).flat(), root)
-            : undefined,
+        onDelivered:
+            deliveredCount > 0
+                ? () => recordGrepShownSpans(seenSpans, groupsByChunk.slice(0, deliveredCount).flat(), root)
+                : undefined,
     };
 }
 
@@ -292,18 +493,29 @@ async function runBatchOps(args, { opMap, dispatch, unsupportedText }) {
     const ops = Array.isArray(args.ops) ? args.ops : [];
     if (ops.length === 0) return { text: "plexer_batch requires a non-empty ops array", isError: true };
     if (ops.length > MAX_BATCH_OPS) return { text: `plexer_batch accepts at most ${MAX_BATCH_OPS} ops`, isError: true };
-    const parts = [], deliveries = [];
+    const parts = [],
+        deliveries = [];
     const failed = [];
     let rejectedMutating = false;
     for (const item of ops) {
         const op = String(item?.op || "").toLowerCase();
         const mapped = Object.hasOwn(opMap, op) && opMap[op];
-        const reject = (text) => { failed.push(parts.length + 1); parts.push(text); };
-        if (!mapped) { reject(`[${op}] ${replacedMcpName(op) ?? unsupportedText}`); continue; }
+        const reject = (text) => {
+            failed.push(parts.length + 1);
+            parts.push(text);
+        };
+        if (!mapped) {
+            reject(`[${op}] ${replacedMcpName(op) ?? unsupportedText}`);
+            continue;
+        }
         let subArgs = { ...item };
         if (op === "health") {
             const guard = validateReadOnlyBatchHealthOp(subArgs);
-            if (!guard.ok) { rejectedMutating = true; reject(guard.error); continue; }
+            if (!guard.ok) {
+                rejectedMutating = true;
+                reject(guard.error);
+                continue;
+            }
             subArgs = guard.safeArgs;
         }
         if (op === "view") subArgs.fold = true;
@@ -320,20 +532,32 @@ async function runBatchOps(args, { opMap, dispatch, unsupportedText }) {
             reject(`[${op}] ${err instanceof Error ? err.message : String(err)}`);
         }
     }
-    const summary = failed.length ? `[plexer] ${failed.length} of ${ops.length} operations failed (steps ${failed.join(", ")})\n\n` : "";
-    const shown = poolTextBlocks(parts, 14000 - Buffer.byteLength(summary), { footer: "… [truncated in batch, narrow the request]" });
+    const summary = failed.length
+        ? `[plexer] ${failed.length} of ${ops.length} operations failed (steps ${failed.join(", ")})\n\n`
+        : "";
+    const shown = poolTextBlocks(parts, 14000 - Buffer.byteLength(summary), {
+        footer: "… [truncated in batch, narrow the request]",
+    });
     for (let i = 0; i < shown.length; i++) if (shown[i] === parts[i]) deliveries[i]?.();
     return { text: summary + shown.join("\n\n"), isError: failed.length === ops.length || rejectedMutating };
 }
 
-const isFilesystemRoot = (p) => { if (!p || typeof p !== "string") return false; const c = tryRealpath(p); return c === parse(c).root; };
+const isFilesystemRoot = (p) => {
+    if (!p || typeof p !== "string") return false;
+    const c = tryRealpath(p);
+    return c === parse(c).root;
+};
 const isInsideRoot = (base, target) => Boolean(base && target && !isFilesystemRoot(base) && isWithinRoot(target, base));
 
 function firstIndexedRoot(candidates, dirOverride, requireIndexed = true) {
     for (const raw of candidates) {
         if (!raw || isFilesystemRoot(raw)) continue;
         const resolved = nearestPlexerRoot(raw, dirOverride).root;
-        if (!isFilesystemRoot(resolved) && (!requireIndexed || hasPlexerIndex(resolved) || isAutoBuildableRepo(resolved))) return resolved;
+        if (
+            !isFilesystemRoot(resolved) &&
+            (!requireIndexed || hasPlexerIndex(resolved) || isAutoBuildableRepo(resolved))
+        )
+            return resolved;
     }
     return null;
 }
@@ -341,12 +565,15 @@ function firstIndexedRoot(candidates, dirOverride, requireIndexed = true) {
 function resolveMcpRoot(root, args, dirOverride, sessionState = null, getAgyRoots = null) {
     if (typeof args?.dir === "string" && args.dir.trim()) return nearestPlexerRoot(args.dir.trim(), dirOverride).root;
     if (dirOverride === undefined) {
-        const first = Array.isArray(args?.file ?? args?.spans) ? (args.file ?? args.spans)[0] : (args?.file ?? args?.spans);
+        const first = Array.isArray(args?.file ?? args?.spans)
+            ? (args.file ?? args.spans)[0]
+            : (args?.file ?? args?.spans);
         if (typeof first === "string" && first.trim()) {
             const item = first.split(",")[0].trim();
             const fc = item.match(/^((?:[A-Za-z]:)?[^:]+):/)?.[1] ?? item;
             if (isAbsolute(fc)) {
-                const abs = resolve(fc), dirCand = existsSync(abs) ? dirname(abs) : (existsSync(dirname(abs)) ? dirname(abs) : null);
+                const abs = resolve(fc),
+                    dirCand = existsSync(abs) ? dirname(abs) : existsSync(dirname(abs)) ? dirname(abs) : null;
                 const fromAbs = firstIndexedRoot([dirCand], dirOverride, true);
                 if (fromAbs) return fromAbs;
             }
@@ -354,34 +581,58 @@ function resolveMcpRoot(root, args, dirOverride, sessionState = null, getAgyRoot
     }
     if (root && !isFilesystemRoot(root)) {
         const cand = nearestPlexerRoot(root, dirOverride).root;
-        if (!isFilesystemRoot(cand) && (dirOverride !== undefined || hasPlexerIndex(cand) || isAutoBuildableRepo(cand))) return cand;
+        if (!isFilesystemRoot(cand) && (dirOverride !== undefined || hasPlexerIndex(cand) || isAutoBuildableRepo(cand)))
+            return cand;
     }
     const mcpRoots = Array.isArray(sessionState?.roots) ? sessionState.roots : [];
-    const hit = firstIndexedRoot(mcpRoots, dirOverride, true) ?? firstIndexedRoot(mcpRoots, dirOverride, false)
-        ?? firstIndexedRoot(getAgyRoots ? getAgyRoots() : [readAgyLastRepo(), ...resolveAgyWorkspaceDirs({})].filter(Boolean), dirOverride, false);
+    const hit =
+        firstIndexedRoot(mcpRoots, dirOverride, true) ??
+        firstIndexedRoot(mcpRoots, dirOverride, false) ??
+        firstIndexedRoot(
+            getAgyRoots ? getAgyRoots() : [readAgyLastRepo(), ...resolveAgyWorkspaceDirs({})].filter(Boolean),
+            dirOverride,
+            false,
+        );
     return hit ?? (root ? nearestPlexerRoot(root, dirOverride).root : process.cwd());
 }
 
 function isTrustedMcpTargetRoot(root, targetRoot, sessionState, getAgyRoots) {
-    const startupRoot = root ? resolve(root) : "", mcpRoots = Array.isArray(sessionState?.roots) ? sessionState.roots : [];
+    const startupRoot = root ? resolve(root) : "",
+        mcpRoots = Array.isArray(sessionState?.roots) ? sessionState.roots : [];
     const hasStartup = Boolean(startupRoot && !isFilesystemRoot(startupRoot));
     const tmpWithMcp = mcpRoots.length > 0 && startupRoot === resolve(tmpdir());
-    if (hasStartup || mcpRoots.length > 0) return (hasStartup && !tmpWithMcp && isInsideRoot(startupRoot, targetRoot)) || mcpRoots.some((r) => isInsideRoot(r, targetRoot));
+    if (hasStartup || mcpRoots.length > 0)
+        return (
+            (hasStartup && !tmpWithMcp && isInsideRoot(startupRoot, targetRoot)) ||
+            mcpRoots.some((r) => isInsideRoot(r, targetRoot))
+        );
     if (process.env.PLEXER_MCP_TRUST_INDEXED !== "1") return false;
     return hasPlexerIndex(targetRoot) || getAgyRoots().some((d) => isInsideRoot(d, targetRoot));
 }
 
 async function refreshMcpGraphBounded(targetRoot, ws, dirOverride, seenSpans) {
-    const p = (ws ? ensureFreshChildren(targetRoot, ws.children, { contextDir: dirOverride, autoBuild: true }) : ensureFreshGraphCoalesced(targetRoot, { contextDir: dirOverride, autoBuild: true })).catch((err) => {
-        if (process.env.PLEXER_DEBUG) process.stderr.write(`[plexer mcp] refresh failed: ${err instanceof Error ? err.message : String(err)}\n`);
+    const p = (
+        ws
+            ? ensureFreshChildren(targetRoot, ws.children, { contextDir: dirOverride, autoBuild: true })
+            : ensureFreshGraphCoalesced(targetRoot, { contextDir: dirOverride, autoBuild: true })
+    ).catch((err) => {
+        if (process.env.PLEXER_DEBUG)
+            process.stderr.write(`[plexer mcp] refresh failed: ${err instanceof Error ? err.message : String(err)}\n`);
         return null;
     });
     let timer = null;
-    const bounded = await Promise.race([p, new Promise((res) => { timer = setTimeout(() => res({ timedOut: true }), 200); })]);
+    const bounded = await Promise.race([
+        p,
+        new Promise((res) => {
+            timer = setTimeout(() => res({ timedOut: true }), 200);
+        }),
+    ]);
     if (timer) clearTimeout(timer);
-    if (!bounded || bounded.timedOut) return "[plexer] Graph freshness unverified. Refresh " + (bounded ? "timed out." : "failed.");
+    if (!bounded || bounded.timedOut)
+        return "[plexer] Graph freshness unverified. Refresh " + (bounded ? "timed out." : "failed.");
     if (seenSpans && bounded.refreshed) {
-        for (const rel of [...(bounded.drift?.changed ?? []), ...(bounded.drift?.removed ?? [])]) invalidateEditedSpans(seenSpans, rel, 1);
+        for (const rel of [...(bounded.drift?.changed ?? []), ...(bounded.drift?.removed ?? [])])
+            invalidateEditedSpans(seenSpans, rel, 1);
         for (const ch of Array.isArray(bounded.children) ? bounded.children : []) {
             const pref = ch?.child ? `${ch.child}/` : "";
             for (const rel of [...(ch?.drift?.changed ?? []), ...(ch?.drift?.removed ?? [])]) {
@@ -394,9 +645,24 @@ async function refreshMcpGraphBounded(targetRoot, ws, dirOverride, seenSpans) {
 }
 
 const WORKSPACE_TOOL_DEPS = {
-    NO_GRAPH, capMcpText, optIn, parseCommaOrArrayList, parseMaxDirs, resolveTraceDepth,
-    cappedResult, filesOf, singleRead, finishRead, markShownSource, callersRequest, runGrepBatch,
-    runBatchOps, runBlastOnRepo, callSingleTool, invalidateFreshness: invalidateMcpFreshnessCache, importMod,
+    NO_GRAPH,
+    capMcpText,
+    optIn,
+    parseCommaOrArrayList,
+    parseMaxDirs,
+    resolveTraceDepth,
+    cappedResult,
+    filesOf,
+    singleRead,
+    finishRead,
+    markShownSource,
+    callersRequest,
+    runGrepBatch,
+    runBatchOps,
+    runBlastOnRepo,
+    callSingleTool,
+    invalidateFreshness: invalidateMcpFreshnessCache,
+    importMod,
 };
 
 export async function callTool(root, name, args, dirOverride, sessionState = null) {
@@ -404,9 +670,11 @@ export async function callTool(root, name, args, dirOverride, sessionState = nul
     try {
         if (sessionState?.pendingRoots) await sessionState.pendingRoots;
         let cachedAgyRoots = null;
-        const getAgyRoots = () => (cachedAgyRoots ??= [readAgyLastRepo(), ...resolveAgyWorkspaceDirs({})].filter(Boolean));
+        const getAgyRoots = () =>
+            (cachedAgyRoots ??= [readAgyLastRepo(), ...resolveAgyWorkspaceDirs({})].filter(Boolean));
         const targetRoot = resolveMcpRoot(root, args, dirOverride, sessionState, getAgyRoots);
-        if (isFilesystemRoot(targetRoot) || !isTrustedMcpTargetRoot(root, targetRoot, sessionState, getAgyRoots)) return { text: NO_GRAPH, isError: true };
+        if (isFilesystemRoot(targetRoot) || !isTrustedMcpTargetRoot(root, targetRoot, sessionState, getAgyRoots))
+            return { text: NO_GRAPH, isError: true };
         const ws = readWorkspaceMeta(targetRoot, dirOverride);
         const seenSpans = sessionSeenSpansFor(sessionState, targetRoot);
         const deltaState = ensureReadDeltaState(seenSpans);
@@ -418,13 +686,17 @@ export async function callTool(root, name, args, dirOverride, sessionState = nul
                 if (!Object.hasOwn(seenSpans, key)) {
                     delete st.seenMtimes[key];
                     delete st.seenVersions[key];
-                }
-                else invalidateSpanIfModified(st, key, dirs);
+                } else invalidateSpanIfModified(st, key, dirs);
             }
         }
-        const note = name === "plexer_check_freshness" ? null : await refreshMcpGraphBounded(targetRoot, ws, dirOverride, seenSpans);
-        const { onDelivered, ...res } = (ws ? await callWorkspaceTool(targetRoot, dirOverride, name, args, seenSpans, WORKSPACE_TOOL_DEPS) : null)
-            ?? (await callSingleTool(targetRoot, name, args, dirOverride, seenSpans));
+        const note =
+            name === "plexer_check_freshness"
+                ? null
+                : await refreshMcpGraphBounded(targetRoot, ws, dirOverride, seenSpans);
+        const { onDelivered, ...res } =
+            (ws
+                ? await callWorkspaceTool(targetRoot, dirOverride, name, args, seenSpans, WORKSPACE_TOOL_DEPS)
+                : null) ?? (await callSingleTool(targetRoot, name, args, dirOverride, seenSpans));
         onDelivered?.();
         return note ? { ...res, text: `${note}\n${res.text}` } : res;
     } catch (err) {
@@ -435,10 +707,18 @@ export async function callTool(root, name, args, dirOverride, sessionState = nul
 async function singleTraceCalls(root, args, dirOverride, seenSpans = null) {
     const { queries, find, show, error } = callersRequest(args, seenSpans);
     if (error) return { text: error, isError: true };
-    const contextDir = contextDirFor(root, dirOverride), graph = loadGraphCached(contextDir), read = fileReader(root);
+    const contextDir = contextDirFor(root, dirOverride),
+        graph = loadGraphCached(contextDir),
+        read = fileReader(root);
     if (!graph) return { text: NO_GRAPH, isError: true };
-    const entries = findCallers(graph, read, queries, { ...find, contextDir }), text = formatCallers(entries, read, show);
-    return cappedResult(text, MCP_HARD_MAX_BYTES, !entries.some(({ symbol, possible }) => symbol || possible.length), () => markShownSource(seenSpans, text, root));
+    const entries = findCallers(graph, read, queries, { ...find, contextDir }),
+        text = formatCallers(entries, read, show);
+    return cappedResult(
+        text,
+        MCP_HARD_MAX_BYTES,
+        !entries.some(({ symbol, possible }) => symbol || possible.length),
+        () => markShownSource(seenSpans, text, root),
+    );
 }
 
 function finishRead(r, formatReadSpans, seenSpans, isFull, root, snapshots) {
@@ -458,14 +738,21 @@ async function singleRead(root, args, dirOverride, seenSpans, child = "") {
         const { buildFoldedFileView } = await import("../ask/fold.js");
         const splitTarget = (s) => {
             const ci = s.lastIndexOf(":");
-            return (ci <= 0 || (ci === 1 && /^[A-Za-z]:[\\/]/.test(s)))
+            return ci <= 0 || (ci === 1 && /^[A-Za-z]:[\\/]/.test(s))
                 ? { filePart: s, tgt: "" }
                 : { filePart: s.slice(0, ci), tgt: s.slice(ci + 1) };
         };
         const { filePart, tgt } = splitTarget(specs[0]);
         const isRange = /^L?\d+(?:-L?\d+)?$/i.test(tgt);
-        const extraFocus = specs.slice(1).map((s) => { const p = splitTarget(s); return p.tgt || s; });
-        const folded = buildFoldedFileView(root, filePart, { contextDir: dirOverride, focus: isRange ? extraFocus : [tgt, ...extraFocus].filter(Boolean), lines: isRange ? tgt : undefined });
+        const extraFocus = specs.slice(1).map((s) => {
+            const p = splitTarget(s);
+            return p.tgt || s;
+        });
+        const folded = buildFoldedFileView(root, filePart, {
+            contextDir: dirOverride,
+            focus: isRange ? extraFocus : [tgt, ...extraFocus].filter(Boolean),
+            lines: isRange ? tgt : undefined,
+        });
         if (folded.error) return { text: folded.error, isError: true };
         return cappedResult(folded.text, args.full === true ? 24000 : 12000, false, () => {
             if (!seenSpans || !folded.file) return;
@@ -475,7 +762,8 @@ async function singleRead(root, args, dirOverride, seenSpans, child = "") {
     }
     const { readSpans, formatReadSpans } = await importMod("readSpans");
     const isFull = args.full === true;
-    const deltaState = ensureReadDeltaState(seenSpans), snapshots = [];
+    const deltaState = ensureReadDeltaState(seenSpans),
+        snapshots = [];
     const r = readSpans(root, specs, {
         pendingSnapshots: snapshots,
         contextDir: dirOverride,
@@ -490,7 +778,10 @@ async function singleRead(root, args, dirOverride, seenSpans, child = "") {
 async function singleSkeleton(root, files, dirOverride) {
     const { skeleton, formatSkeleton } = await importMod("skeleton");
     const results = files.map((f) => skeleton(root, f, { contextDir: dirOverride }));
-    const text = results.length === 1 ? formatSkeleton(results[0]) : `${results.map((r) => formatSkeleton(r).trimEnd()).join("\n\n")}\n`;
+    const text =
+        results.length === 1
+            ? formatSkeleton(results[0])
+            : `${results.map((r) => formatSkeleton(r).trimEnd()).join("\n\n")}\n`;
     return { text: capMcpText(text), isError: results.every((r) => !r.entries?.length && Boolean(r.note || r.error)) };
 }
 
@@ -500,14 +791,32 @@ function invalidateAfterEdit(root, seenSpans, files) {
 }
 
 async function editPatch(root, args, dirOverride, seenSpans, dryRun) {
-    if (typeof args.target !== "string" || !args.target.trim()) return { text: "plexer_edit patch requires string `target` (e.g. file:symbol or file:Lx-Ly)", isError: true };
+    if (typeof args.target !== "string" || !args.target.trim())
+        return { text: "plexer_edit patch requires string `target` (e.g. file:symbol or file:Lx-Ly)", isError: true };
     const rawMode = typeof args.mode === "string" ? args.mode.trim().toLowerCase() : "";
     const isDelete = args.delete === true || rawMode === "delete";
-    const insertBefore = args.insert_before === true || args.insertBefore === true || rawMode === "insert_before" || rawMode === "insertbefore";
-    const insertAfter = args.insert_after === true || args.insertAfter === true || rawMode === "insert_after" || rawMode === "insertafter";
-    if (insertBefore && insertAfter) return { text: "plexer_edit patch cannot combine `insert_before` and `insert_after`", isError: true };
-    if (isDelete && (insertBefore || insertAfter)) return { text: "plexer_edit patch cannot combine `delete` with `insert_before` or `insert_after`", isError: true };
-    if (typeof args.body !== "string" && !isDelete) return { text: "plexer_edit patch requires string `body` (or explicit `delete: true` to delete the target span)", isError: true };
+    const insertBefore =
+        args.insert_before === true ||
+        args.insertBefore === true ||
+        rawMode === "insert_before" ||
+        rawMode === "insertbefore";
+    const insertAfter =
+        args.insert_after === true ||
+        args.insertAfter === true ||
+        rawMode === "insert_after" ||
+        rawMode === "insertafter";
+    if (insertBefore && insertAfter)
+        return { text: "plexer_edit patch cannot combine `insert_before` and `insert_after`", isError: true };
+    if (isDelete && (insertBefore || insertAfter))
+        return {
+            text: "plexer_edit patch cannot combine `delete` with `insert_before` or `insert_after`",
+            isError: true,
+        };
+    if (typeof args.body !== "string" && !isDelete)
+        return {
+            text: "plexer_edit patch requires string `body` (or explicit `delete: true` to delete the target span)",
+            isError: true,
+        };
     const { applyPlexerPatch } = await import("../edit/patch.js");
     const r = await applyPlexerPatch(root, args.target, {
         contextDir: dirOverride,
@@ -522,19 +831,28 @@ async function editPatch(root, args, dirOverride, seenSpans, dryRun) {
     });
     if (r.ok && !r.dryRun) invalidateAfterEdit(root, seenSpans, [r.file]);
     const lspSuffix = r.lspDiagnostics?.length ? `\n[plexer lsp] ${r.lspDiagnostics.length} new diagnostic(s)` : "";
-    return { text: r.ok ? `${r.dryRun ? "[dry-run] " : ""}patched ${r.file} (${r.oldSpan})\n${r.diff}${lspSuffix}` : r.error, isError: !r.ok };
+    return {
+        text: r.ok ? `${r.dryRun ? "[dry-run] " : ""}patched ${r.file} (${r.oldSpan})\n${r.diff}${lspSuffix}` : r.error,
+        isError: !r.ok,
+    };
 }
 
 async function editMove(root, args, dirOverride, seenSpans, dryRun) {
-    const fromArg = typeof args.from === "string" ? args.from.trim() : "", toArg = typeof args.to === "string" ? args.to.trim() : "";
+    const fromArg = typeof args.from === "string" ? args.from.trim() : "",
+        toArg = typeof args.to === "string" ? args.to.trim() : "";
     if (!fromArg || !toArg) return { text: "plexer_edit move requires string `from` and `to` paths", isError: true };
-    const ctxDir = contextDirFor(root, dirOverride), graph = loadGraphCached(ctxDir);
+    const ctxDir = contextDirFor(root, dirOverride),
+        graph = loadGraphCached(ctxDir);
     if (!graph?.nodes?.length) return { text: NO_GRAPH, isError: true };
-    const [{ moveFileOrDir }, { warmGrammars }] = await Promise.all([import("../edit/move.js"), import("../graph/grammars.js")]);
+    const [{ moveFileOrDir }, { warmGrammars }] = await Promise.all([
+        import("../edit/move.js"),
+        import("../graph/grammars.js"),
+    ]);
     await warmGrammars(graph.nodes.filter((n) => n.kind === "file" && n.path).map((n) => n.path));
     let res;
-    try { res = moveFileOrDir(root, graph, fromArg, toArg, { dryRun, contextDir: ctxDir, rebuildGraph: true }); }
-    catch (err) {
+    try {
+        res = moveFileOrDir(root, graph, fromArg, toArg, { dryRun, contextDir: ctxDir, rebuildGraph: true });
+    } catch (err) {
         let msg = err instanceof Error ? err.message : String(err);
         if (Array.isArray(err?.rollbackErrors) && err.rollbackErrors.length > 0 && !msg.includes("rollback errors:")) {
             msg = `${msg} (rollback errors: ${err.rollbackErrors.join("; ")})`;
@@ -545,17 +863,31 @@ async function editMove(root, args, dirOverride, seenSpans, dryRun) {
     if (!res.dry_run) invalidateAfterEdit(root, seenSpans, [res.from, res.to, ...(res.updated_importers ?? [])]);
     const artSuffix = res.updated_artifacts?.length ? `, ${res.updated_artifacts.length} artifact(s)` : "";
     const impList = res.updated_importers?.length ? `\n  updated: ${res.updated_importers.join(", ")}` : "";
-    return { text: `${res.dry_run ? "[dry-run] " : ""}moved ${res.from} -> ${res.to} (${res.files_moved} file(s), ${res.updated_importers.length} file(s) rewritten${artSuffix})${impList}`, isError: false };
+    return {
+        text: `${res.dry_run ? "[dry-run] " : ""}moved ${res.from} -> ${res.to} (${res.files_moved} file(s), ${res.updated_importers.length} file(s) rewritten${artSuffix})${impList}`,
+        isError: false,
+    };
 }
 
 async function singleEdit(root, args, dirOverride, seenSpans = null) {
-    const action = String(args.action || "").toLowerCase(), dryRun = args.dry_run === true || args.dryRun === true;
+    const action = String(args.action || "").toLowerCase(),
+        dryRun = args.dry_run === true || args.dryRun === true;
     if (action === "patch" || action === "edit") return editPatch(root, args, dirOverride, seenSpans, dryRun);
     if (action === "move") return editMove(root, args, dirOverride, seenSpans, dryRun);
     if (action === "rename") {
         const { applyPlexerRename } = await import("../edit/rename.js");
-        const r = await applyPlexerRename(root, args.old_name ?? args.oldName, args.new_name ?? args.newName, { contextDir: dirOverride, in: args.in, lsp: args.lsp === true, dryRun });
-        if (r.ok && !r.dryRun) invalidateAfterEdit(root, seenSpans, (r.files ?? []).map((f) => f?.file));
+        const r = await applyPlexerRename(root, args.old_name ?? args.oldName, args.new_name ?? args.newName, {
+            contextDir: dirOverride,
+            in: args.in,
+            lsp: args.lsp === true,
+            dryRun,
+        });
+        if (r.ok && !r.dryRun)
+            invalidateAfterEdit(
+                root,
+                seenSpans,
+                (r.files ?? []).map((f) => f?.file),
+            );
         return { text: r.ok ? r.summary : r.error, isError: !r.ok };
     }
     return { text: `unknown plexer_edit action "${action}" (expected edit|patch|rename|move)`, isError: true };
@@ -563,15 +895,21 @@ async function singleEdit(root, args, dirOverride, seenSpans = null) {
 
 const SINGLE_BATCH_OP_TO_TOOL = {
     explore: "plexer_explore",
-    read: "plexer_read", view: "plexer_read",
-    callers: "plexer_trace_calls", callees: "plexer_trace_calls",
-    grep: "plexer_find_all", map: "plexer_repo_map", blast: "plexer_blast", health: "plexer_health",
+    read: "plexer_read",
+    view: "plexer_read",
+    callers: "plexer_trace_calls",
+    callees: "plexer_trace_calls",
+    grep: "plexer_find_all",
+    map: "plexer_repo_map",
+    blast: "plexer_blast",
+    health: "plexer_health",
     freshness: "plexer_check_freshness",
 };
 
 const SINGLE_TOOL_HANDLERS = {
     plexer_explore: async (root, args, dirOverride, seenSpans) => {
-        const { explore } = await importMod("explore"), { text } = explore(root, args.query, { contextDir: dirOverride, in: optIn(args) });
+        const { explore } = await importMod("explore"),
+            { text } = explore(root, args.query, { contextDir: dirOverride, in: optIn(args) });
         return cappedResult(text, MCP_HARD_MAX_BYTES, false, () => markShownSource(seenSpans, text, root));
     },
     plexer_read: singleRead,
@@ -589,19 +927,39 @@ const SINGLE_TOOL_HANDLERS = {
     plexer_repo_map: async (root, args, dirOverride) => {
         const w = loadGraphCached(contextDirFor(root, dirOverride));
         if (!w) return { text: NO_GRAPH, isError: true };
-        const [{ buildRepoMap, formatRepoMap }, { analyzeGitHistory }] = await Promise.all([importMod("map"), args.churn === true ? importMod("history") : Promise.resolve({})]);
-        return { text: formatRepoMap(buildRepoMap(w, { root, maxDirs: parseMaxDirs(args), gitHistory: args.churn === true ? analyzeGitHistory(root, contextDirFor(root, dirOverride)) : undefined })), isError: false };
+        const [{ buildRepoMap, formatRepoMap }, { analyzeGitHistory }] = await Promise.all([
+            importMod("map"),
+            args.churn === true ? importMod("history") : Promise.resolve({}),
+        ]);
+        return {
+            text: formatRepoMap(
+                buildRepoMap(w, {
+                    root,
+                    maxDirs: parseMaxDirs(args),
+                    gitHistory:
+                        args.churn === true ? analyzeGitHistory(root, contextDirFor(root, dirOverride)) : undefined,
+                }),
+            ),
+            isError: false,
+        };
     },
     plexer_blast: (root, args, dirOverride) => runBlastOnRepo(root, dirOverride, args),
-    plexer_health: (root, args, dirOverride) => runSingleHealthTool(root, args, dirOverride, { noGraphMessage: NO_GRAPH, onMutate: invalidateMcpFreshnessCache }),
-    plexer_batch: (root, args, dirOverride, seenSpans) => runBatchOps(args, {
-        opMap: SINGLE_BATCH_OP_TO_TOOL, unsupportedText: "unsupported batch op",
-        dispatch: (_op, mapped, subArgs) => callSingleTool(root, mapped, subArgs, dirOverride, seenSpans),
-    }),
+    plexer_health: (root, args, dirOverride) =>
+        runSingleHealthTool(root, args, dirOverride, {
+            noGraphMessage: NO_GRAPH,
+            onMutate: invalidateMcpFreshnessCache,
+        }),
+    plexer_batch: (root, args, dirOverride, seenSpans) =>
+        runBatchOps(args, {
+            opMap: SINGLE_BATCH_OP_TO_TOOL,
+            unsupportedText: "unsupported batch op",
+            dispatch: (_op, mapped, subArgs) => callSingleTool(root, mapped, subArgs, dirOverride, seenSpans),
+        }),
     plexer_edit: singleEdit,
 };
 
 function callSingleTool(root, name, args, dirOverride, seenSpans = null) {
-    const handler = typeof name === "string" && Object.hasOwn(SINGLE_TOOL_HANDLERS, name) ? SINGLE_TOOL_HANDLERS[name] : null;
+    const handler =
+        typeof name === "string" && Object.hasOwn(SINGLE_TOOL_HANDLERS, name) ? SINGLE_TOOL_HANDLERS[name] : null;
     return handler ? handler(root, args, dirOverride, seenSpans) : { text: `unknown tool: ${name}`, isError: true };
 }

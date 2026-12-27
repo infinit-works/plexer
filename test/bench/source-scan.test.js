@@ -22,24 +22,40 @@ function benchmarkNames() {
     for (const [name, { repo, sha, suites }] of Object.entries(CORPUS)) {
         if (repo) names.add(repo);
         if (sha) names.add(sha.slice(0, 12));
-        if (suites.includes("drift") && existsSync(join(root, "bench/truth/data", `drift-${name}.json.gz`))) for (const edit of loadEdits(name)) if (edit.commit || (edit.name.length >= 14 && !PUBLIC_API.has(edit.name))) names.add(edit.commit?.slice(0, 12) ?? edit.name);
+        if (suites.includes("drift") && existsSync(join(root, "bench/truth/data", `drift-${name}.json.gz`)))
+            for (const edit of loadEdits(name))
+                if (edit.commit || (edit.name.length >= 14 && !PUBLIC_API.has(edit.name)))
+                    names.add(edit.commit?.slice(0, 12) ?? edit.name);
         let questions = [];
-        try { ({ questions } = JSON.parse(readFileSync(join(root, "bench/truth/data", `retrieval-${name}.json`), "utf8"))); } catch (error) { if (error.code !== "ENOENT") throw error; }
+        try {
+            ({ questions } = JSON.parse(
+                readFileSync(join(root, "bench/truth/data", `retrieval-${name}.json`), "utf8"),
+            ));
+        } catch (error) {
+            if (error.code !== "ENOENT") throw error;
+        }
         for (const { commit, targets } of questions) {
             names.add(commit.slice(0, 12));
-            for (const target of targets) if (target.name.length >= 14 && !PUBLIC_API.has(target.name)) names.add(target.name);
+            for (const target of targets)
+                if (target.name.length >= 14 && !PUBLIC_API.has(target.name)) names.add(target.name);
         }
     }
     for (const file of readdirSync(join(root, "bench/truth/data")).filter((name) => name.startsWith("plain-"))) {
-        for (const { accept } of JSON.parse(readFileSync(join(root, "bench/truth/data", file), "utf8")).questions) for (const { name } of accept) if (name.length >= 14) names.add(name);
+        for (const { accept } of JSON.parse(readFileSync(join(root, "bench/truth/data", file), "utf8")).questions)
+            for (const { name } of accept) if (name.length >= 14) names.add(name);
     }
     return [...names];
 }
 
 test("no shipped file mentions a benchmark project, commit or answer", () => {
     const names = benchmarkNames();
-    const files = SHIPPED.flatMap((path) => [...textFiles(join(root, path))]).filter((file) => /\.(?:js|cjs|mjs|ts|json|md|sh|html|css)$/.test(file));
+    const files = SHIPPED.flatMap((path) => [...textFiles(join(root, path))]).filter((file) =>
+        /\.(?:js|cjs|mjs|ts|json|md|sh|html|css)$/.test(file),
+    );
     assert.ok(names.length > 100 && files.length > 150);
-    const found = files.flatMap((file) => { const text = readFileSync(file, "utf8"); return names.filter((name) => text.includes(name)).map((name) => `${file}: ${name}`); });
+    const found = files.flatMap((file) => {
+        const text = readFileSync(file, "utf8");
+        return names.filter((name) => text.includes(name)).map((name) => `${file}: ${name}`);
+    });
     assert.deepEqual(found, []);
 });

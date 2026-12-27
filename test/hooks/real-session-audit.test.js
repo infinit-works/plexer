@@ -1,4 +1,4 @@
-import '../helpers/surface-helpers.js';
+import "../helpers/surface-helpers.js";
 import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -24,8 +24,12 @@ async function runCliCaptured(argv, cwd) {
     await runCli(["node", "plexer", ...argv], {
         cwd,
         isCaptured: true,
-        writeOut: (s) => { stdout += String(s ?? ""); },
-        writeErr: (s) => { stderr += String(s ?? ""); },
+        writeOut: (s) => {
+            stdout += String(s ?? "");
+        },
+        writeErr: (s) => {
+            stderr += String(s ?? "");
+        },
         exit: (c = 0) => {
             exitCode = c;
             const err = new Error(`exit ${c}`);
@@ -41,24 +45,40 @@ async function runCliCaptured(argv, cwd) {
 
 describe("Real-session audit fixes (Pillars 1-4)", () => {
     it("Pillar 1: /compact <task> allows Turn-0 while bare /compact skips, and CHECKPOINT sets _justCompacted", async () => {
-
         const repo = makeTempDir("plexer-compact-t0-");
         const transcriptPath = join(repo, "transcript.jsonl");
         try {
             mkdirSync(join(repo, "src"), { recursive: true });
             writeFileSync(join(repo, "package.json"), JSON.stringify({ name: "compact-demo" }));
-            writeFileSync(join(repo, "src", "shadow.js"), [
-                "export function computeShadowClipBounds(panelRect, shadowRadius) {",
-                "  return { x: panelRect.x - shadowRadius, y: panelRect.y - shadowRadius };",
-                "}",
-            ].join("\n"));
+            writeFileSync(
+                join(repo, "src", "shadow.js"),
+                [
+                    "export function computeShadowClipBounds(panelRect, shadowRadius) {",
+                    "  return { x: panelRect.x - shadowRadius, y: panelRect.y - shadowRadius };",
+                    "}",
+                ].join("\n"),
+            );
             await buildGraph(repo);
 
             // Simulate Antigravity transcript with USER_INPUT /compact <task> followed by CHECKPOINT
-            writeFileSync(transcriptPath, [
-                JSON.stringify({ step_index: 1, type: "USER_INPUT", source: "USER_EXPLICIT", content: "<USER_REQUEST>\n/compact fix computeShadowClipBounds clipping in src/shadow.js\n</USER_REQUEST>" }),
-                JSON.stringify({ step_index: 2, type: "CHECKPOINT", source: "SYSTEM", content: "# Resuming from a compaction" }),
-            ].join("\n") + "\n");
+            writeFileSync(
+                transcriptPath,
+                [
+                    JSON.stringify({
+                        step_index: 1,
+                        type: "USER_INPUT",
+                        source: "USER_EXPLICIT",
+                        content:
+                            "<USER_REQUEST>\n/compact fix computeShadowClipBounds clipping in src/shadow.js\n</USER_REQUEST>",
+                    }),
+                    JSON.stringify({
+                        step_index: 2,
+                        type: "CHECKPOINT",
+                        source: "SYSTEM",
+                        content: "# Resuming from a compaction",
+                    }),
+                ].join("\n") + "\n",
+            );
 
             const st = emptyAgySession();
             parseAgyTranscript(transcriptPath, st);
@@ -66,16 +86,23 @@ describe("Real-session audit fixes (Pillars 1-4)", () => {
             assert.match(st.lastUserPrompt, /computeShadowClipBounds/);
 
             const store = new Map();
-            const rawRes = await handleAgyPreInvocation({
-                conversationId: "compact-t0-test",
-                cwd: repo,
-                workspacePaths: [repo],
-                transcriptPath,
-                prompt: "/compact fix computeShadowClipBounds clipping in src/shadow.js",
-            }, { captureStdout: true, sessionStore: store, envFlags: { disableHooks: false } });
+            const rawRes = await handleAgyPreInvocation(
+                {
+                    conversationId: "compact-t0-test",
+                    cwd: repo,
+                    workspacePaths: [repo],
+                    transcriptPath,
+                    prompt: "/compact fix computeShadowClipBounds clipping in src/shadow.js",
+                },
+                { captureStdout: true, sessionStore: store, envFlags: { disableHooks: false } },
+            );
             const res = JSON.parse(rawRes || "{}");
             const injected = (res.injectSteps || []).map((s) => s.systemMessage?.systemMessage || "").join("\n");
-            assert.match(injected, /computeShadowClipBounds/, `Expected Turn-0 retrieval after /compact <task>, got:\n${injected}`);
+            assert.match(
+                injected,
+                /computeShadowClipBounds/,
+                `Expected Turn-0 retrieval after /compact <task>, got:\n${injected}`,
+            );
         } finally {
             rmSync(repo, { recursive: true, force: true });
         }
@@ -87,37 +114,49 @@ describe("Real-session audit fixes (Pillars 1-4)", () => {
             mkdirSync(join(repo, "src", "UI", "Theme"), { recursive: true });
             mkdirSync(join(repo, "Packages", "FluxPrimitives", "src"), { recursive: true });
             writeFileSync(join(repo, "default.project.json"), JSON.stringify({ name: "demo", tree: { $path: "src" } }));
-            writeFileSync(join(repo, "src", "UI", "Theme", "init.luau"), [
-                "local Theme = {}",
-                "function Theme.applyPalette(token: string)",
-                "  return token",
-                "end",
-                "return Theme",
-            ].join("\n"));
-            writeFileSync(join(repo, "src", "App.luau"), [
-                "local Theme = require('./UI/Theme')",
-                "local function renderApp()",
-                "  return Theme.applyPalette('surface')",
-                "end",
-                "return { renderApp = renderApp }",
-            ].join("\n"));
-            writeFileSync(join(repo, "src", "Extra.luau"), [
-                "local function helperOne(a)",
-                "  return a + 1",
-                "end",
-                "local function helperTwo(b)",
-                "  return helperOne(b) * 2",
-                "end",
-                "return { helperOne = helperOne, helperTwo = helperTwo }",
-            ].join("\n"));
+            writeFileSync(
+                join(repo, "src", "UI", "Theme", "init.luau"),
+                [
+                    "local Theme = {}",
+                    "function Theme.applyPalette(token: string)",
+                    "  return token",
+                    "end",
+                    "return Theme",
+                ].join("\n"),
+            );
+            writeFileSync(
+                join(repo, "src", "App.luau"),
+                [
+                    "local Theme = require('./UI/Theme')",
+                    "local function renderApp()",
+                    "  return Theme.applyPalette('surface')",
+                    "end",
+                    "return { renderApp = renderApp }",
+                ].join("\n"),
+            );
+            writeFileSync(
+                join(repo, "src", "Extra.luau"),
+                [
+                    "local function helperOne(a)",
+                    "  return a + 1",
+                    "end",
+                    "local function helperTwo(b)",
+                    "  return helperOne(b) * 2",
+                    "end",
+                    "return { helperOne = helperOne, helperTwo = helperTwo }",
+                ].join("\n"),
+            );
             // Nested Wally package inside Packages/ (skipped by parent repo)
-            writeFileSync(join(repo, "Packages", "FluxPrimitives", "src", "WindowManager.luau"), [
-                "local WindowManager = {}",
-                "function WindowManager.focusWindow(id: string)",
-                "  return id",
-                "end",
-                "return WindowManager",
-            ].join("\n"));
+            writeFileSync(
+                join(repo, "Packages", "FluxPrimitives", "src", "WindowManager.luau"),
+                [
+                    "local WindowManager = {}",
+                    "function WindowManager.focusWindow(id: string)",
+                    "  return id",
+                    "end",
+                    "return WindowManager",
+                ].join("\n"),
+            );
 
             await buildGraph(repo);
 
@@ -193,24 +232,45 @@ describe("Real-session audit fixes (Pillars 1-4)", () => {
             writeFileSync(join(repo, "src", "m1.js"), "export const a = 1;\n");
             writeFileSync(join(repo, "src", "m2.js"), "export const b = 2;\n");
             writeFileSync(join(repo, "src", "m3.js"), "export const c = 3;\n");
-            writeFileSync(join(repo, "docs", "DECISIONS.md"), "# Decisions\nSee `src/core.js`, `src/m1.js`, `src/m2.js`, `src/m3.js`, and `README.md`.\n");
+            writeFileSync(
+                join(repo, "docs", "DECISIONS.md"),
+                "# Decisions\nSee `src/core.js`, `src/m1.js`, `src/m2.js`, `src/m3.js`, and `README.md`.\n",
+            );
             writeFileSync(join(repo, "README.md"), "# Demo\nUses `src/core.js` and `docs/DECISIONS.md`.\n");
             await buildGraph(repo);
 
             const st = emptyAgySession();
             // Editing pure doc file docs/DECISIONS.md -> suppressed
-            const docEdit = buildPostEditGuardAdvisory(repo, join(repo, "docs", "DECISIONS.md"), "docs/DECISIONS.md", st, {
-                Target: "# Decisions",
-                Replacement: "# Architecture Decisions",
-            }, { warmContracts: false });
+            const docEdit = buildPostEditGuardAdvisory(
+                repo,
+                join(repo, "docs", "DECISIONS.md"),
+                "docs/DECISIONS.md",
+                st,
+                {
+                    Target: "# Decisions",
+                    Replacement: "# Architecture Decisions",
+                },
+                { warmContracts: false },
+            );
             assert.equal(docEdit.advisory, null, `Expected null advisory for pure doc edit, got: ${docEdit.advisory}`);
 
             // Editing code file with ONLY doc drift link (no code callers, no workflow/manifest link) -> suppressed
-            const codeDocOnly = buildPostEditGuardAdvisory(repo, join(repo, "src", "core.js"), "src/core.js", st, {
-                Target: "return x + 1;",
-                Replacement: "return x + 2;",
-            }, { warmContracts: false });
-            assert.equal(codeDocOnly.advisory, null, `Expected null advisory when only doc drift exists, got: ${codeDocOnly.advisory}`);
+            const codeDocOnly = buildPostEditGuardAdvisory(
+                repo,
+                join(repo, "src", "core.js"),
+                "src/core.js",
+                st,
+                {
+                    Target: "return x + 1;",
+                    Replacement: "return x + 2;",
+                },
+                { warmContracts: false },
+            );
+            assert.equal(
+                codeDocOnly.advisory,
+                null,
+                `Expected null advisory when only doc drift exists, got: ${codeDocOnly.advisory}`,
+            );
 
             // buildMidLoopHint must strip doc-only callers (README.md, DECISIONS.md)
         } finally {
@@ -222,8 +282,15 @@ describe("Real-session audit fixes (Pillars 1-4)", () => {
         const repo = makeTempDir("plexer-p4-");
         try {
             mkdirSync(join(repo, "src"), { recursive: true });
-            writeFileSync(join(repo, "place.project.json"), JSON.stringify({ name: "place-demo", tree: { $path: "src" } }));
-            assert.equal(isAutoBuildableRepo(repo), true, "Non-git repo with place.project.json must be auto-buildable");
+            writeFileSync(
+                join(repo, "place.project.json"),
+                JSON.stringify({ name: "place-demo", tree: { $path: "src" } }),
+            );
+            assert.equal(
+                isAutoBuildableRepo(repo),
+                true,
+                "Non-git repo with place.project.json must be auto-buildable",
+            );
 
             const bigBody = Array.from({ length: 360 }, (_, i) => `local v${i} = ${i}`).join("\n") + "\n";
             const f1 = join(repo, "src", "BigA.luau");
@@ -232,11 +299,17 @@ describe("Real-session audit fixes (Pillars 1-4)", () => {
             writeFileSync(f2, bigBody);
 
             const st = emptyAgySession();
-            const r1 = evaluateAgyPreTool({ toolCall: { name: "read_file", args: { Path: f1 } } }, { repoRoot: repo, agyState: st });
+            const r1 = evaluateAgyPreTool(
+                { toolCall: { name: "read_file", args: { Path: f1 } } },
+                { repoRoot: repo, agyState: st },
+            );
             assert.match(r1?.additionalContext || "", /plexer read --skeleton/);
 
             // Second distinct >=350L file ALSO gets the tip (not locked out after first file)
-            const r2 = evaluateAgyPreTool({ toolCall: { name: "read_file", args: { Path: f2 } } }, { repoRoot: repo, agyState: st });
+            const r2 = evaluateAgyPreTool(
+                { toolCall: { name: "read_file", args: { Path: f2 } } },
+                { repoRoot: repo, agyState: st },
+            );
             assert.match(r2?.additionalContext || "", /plexer read --skeleton/);
         } finally {
             rmSync(repo, { recursive: true, force: true });

@@ -14,7 +14,14 @@ import { warmGrammars } from "../graph/grammars.js";
 import { classifyZone, normPath } from "./store.js";
 
 const DEBUG_FIX_CALLEE_RE = /^console\.(?:log|debug|trace)$/;
-const SAFE_STMT_CONTAINERS = new Set(["statement_block", "program", "switch_case", "switch_default", "block", "module"]);
+const SAFE_STMT_CONTAINERS = new Set([
+    "statement_block",
+    "program",
+    "switch_case",
+    "switch_default",
+    "block",
+    "module",
+]);
 const HOISTED_OR_TYPE_DECL_TYPES = new Set([
     "function_declaration",
     "generator_function_declaration",
@@ -87,11 +94,23 @@ const TEST_ONLY_RE = /(?<![.\w$])(describe|it|test|suite|context)\.only(?=\s*\()
 const STRING_NODE_TYPES = new Set(["string", "string_fragment", "template_string", "template_chars"]);
 
 export const BUILTIN_FIXERS = Object.freeze([
-    { id: "debug-logs", rule: "debug_log", description: "Remove standalone console.log/console.debug/debugger statements" },
+    {
+        id: "debug-logs",
+        rule: "debug_log",
+        description: "Remove standalone console.log/console.debug/debugger statements",
+    },
     { id: "unused-imports", rule: "unused_import", description: "Remove unused ES import specifiers or declarations" },
-    { id: "dead-exports", rule: "over_exported", description: "Strip `export` from symbols used only inside their own file" },
+    {
+        id: "dead-exports",
+        rule: "over_exported",
+        description: "Strip `export` from symbols used only inside their own file",
+    },
     { id: "commented-code", rule: "commented_code", description: "Remove >=4-line commented-out code blocks" },
-    { id: "unreachable-code", rule: "unreachable_code", description: "Remove non-hoisted unreachable statements after terminators" },
+    {
+        id: "unreachable-code",
+        rule: "unreachable_code",
+        description: "Remove non-hoisted unreachable statements after terminators",
+    },
     {
         id: "identical-branch",
         rule: "identical_branch",
@@ -122,15 +141,19 @@ function escapeRegExp(str) {
 
 function fixerMatchesRule(fixer, rule) {
     if (!rule) return true;
-    return fixer.id === rule
-        || fixer.rule === rule
-        || (Array.isArray(fixer.rules) && fixer.rules.includes(rule))
-        || (Array.isArray(fixer.aliases) && fixer.aliases.includes(rule));
+    return (
+        fixer.id === rule ||
+        fixer.rule === rule ||
+        (Array.isArray(fixer.rules) && fixer.rules.includes(rule)) ||
+        (Array.isArray(fixer.aliases) && fixer.aliases.includes(rule))
+    );
 }
 
 function applyByteEdits(content, edits) {
     if (edits.length === 0) return { content, appliedCount: 0 };
-    let out = content, lastStart = Infinity, appliedCount = 0;
+    let out = content,
+        lastStart = Infinity,
+        appliedCount = 0;
     for (const e of [...edits].sort((a, b) => b.start - a.start || b.end - a.end)) {
         if (e.end > lastStart) continue;
         out = out.slice(0, e.start) + e.replacement + out.slice(e.end);
@@ -141,7 +164,8 @@ function applyByteEdits(content, edits) {
 }
 
 export function expandLineRemoval(content, startIdx, endIdx) {
-    let s = startIdx, e = endIdx;
+    let s = startIdx,
+        e = endIdx;
     while (s > 0 && (content[s - 1] === " " || content[s - 1] === "\t")) s--;
     if (s > 0 && content[s - 1] !== "\n") return { start: startIdx, end: endIdx };
     while (e < content.length && (content[e] === " " || content[e] === "\t" || content[e] === ";")) e++;
@@ -169,8 +193,13 @@ function subtreeHasSideEffect(node) {
 function isPureInitializer(node) {
     if (!node || node.hasError) return false;
     if (PURE_INIT_LITERAL_TYPES.has(node.type)) return true;
-    if (node.type === "parenthesized_expression" || node.type === "unary_expression" || node.type === "binary_expression") {
-        if (node.type === "unary_expression" && !PURE_UNARY_OPS.has(node.childForFieldName?.("operator")?.text ?? "")) return false;
+    if (
+        node.type === "parenthesized_expression" ||
+        node.type === "unary_expression" ||
+        node.type === "binary_expression"
+    ) {
+        if (node.type === "unary_expression" && !PURE_UNARY_OPS.has(node.childForFieldName?.("operator")?.text ?? ""))
+            return false;
         for (let i = 0, n = node.namedChildCount || 0; i < n; i++) {
             const ch = node.namedChild(i);
             if (ch && !COMMENT_TYPES.has(ch.type) && !isPureInitializer(ch)) return false;
@@ -180,7 +209,14 @@ function isPureInitializer(node) {
     if (node.type === "template_string") {
         for (let i = 0, n = node.namedChildCount || 0; i < n; i++) {
             const ch = node.namedChild(i);
-            if (!ch || COMMENT_TYPES.has(ch.type) || ch.type === "string_fragment" || ch.type === "template_chars" || ch.type === "escape_sequence") continue;
+            if (
+                !ch ||
+                COMMENT_TYPES.has(ch.type) ||
+                ch.type === "string_fragment" ||
+                ch.type === "template_chars" ||
+                ch.type === "escape_sequence"
+            )
+                continue;
             if (ch.type === "template_substitution") {
                 for (let j = 0, m = ch.namedChildCount || 0; j < m; j++) {
                     if (!isPureInitializer(ch.namedChild(j))) return false;
@@ -220,17 +256,22 @@ function isPureInitializer(node) {
 
 function collectDebugLogEdits(root, content, targetFindings) {
     const targetLines = new Set(targetFindings.map((f) => f.line));
-    const edits = [], stack = [root];
+    const edits = [],
+        stack = [root];
     while (stack.length > 0) {
         const node = stack.pop();
         if (!node) continue;
         if (targetLines.has((node.startPosition?.row ?? 0) + 1)) {
             const callExpr = node.type === "expression_statement" ? node.namedChild(0) : null;
-            const isDebugCall = callExpr?.type === "call_expression"
-                && DEBUG_FIX_CALLEE_RE.test(callExpr.childForFieldName?.("function")?.text?.trim() ?? "");
-            const isDebugStmt = node.type === "debugger_statement" || (isDebugCall && !subtreeHasSideEffect(callExpr.childForFieldName?.("arguments")));
+            const isDebugCall =
+                callExpr?.type === "call_expression" &&
+                DEBUG_FIX_CALLEE_RE.test(callExpr.childForFieldName?.("function")?.text?.trim() ?? "");
+            const isDebugStmt =
+                node.type === "debugger_statement" ||
+                (isDebugCall && !subtreeHasSideEffect(callExpr.childForFieldName?.("arguments")));
             if (isDebugStmt) {
-                if (SAFE_STMT_CONTAINERS.has(node.parent?.type)) edits.push({ ...expandLineRemoval(content, node.startIndex, node.endIndex), replacement: "" });
+                if (SAFE_STMT_CONTAINERS.has(node.parent?.type))
+                    edits.push({ ...expandLineRemoval(content, node.startIndex, node.endIndex), replacement: "" });
                 continue;
             }
         }
@@ -246,20 +287,33 @@ function collectUnusedImportEdits(root, content, targetFindings) {
         const node = root.namedChild(i);
         if (node?.type !== "import_statement") continue;
         let clause = null;
-        for (let j = 0, m = node.namedChildCount || 0; j < m; j++) if (node.namedChild(j)?.type === "import_clause") { clause = node.namedChild(j); break; }
+        for (let j = 0, m = node.namedChildCount || 0; j < m; j++)
+            if (node.namedChild(j)?.type === "import_clause") {
+                clause = node.namedChild(j);
+                break;
+            }
         if (!clause) continue;
         const namedSpecs = [];
-        let defaultId = null, namespaceNode = null;
+        let defaultId = null,
+            namespaceNode = null;
         const walk = (x, depth = 0) => {
             if (!x) return;
             if (x.type === "identifier" && depth === 1) defaultId = x;
             else if (x.type === "namespace_import") namespaceNode = x;
-            else if (x.type === "import_specifier") namedSpecs.push({ node: x, local: (x.childForFieldName?.("alias") ?? x.childForFieldName?.("name") ?? x.namedChild(0))?.text ?? "" });
+            else if (x.type === "import_specifier")
+                namedSpecs.push({
+                    node: x,
+                    local:
+                        (x.childForFieldName?.("alias") ?? x.childForFieldName?.("name") ?? x.namedChild(0))?.text ??
+                        "",
+                });
             else for (let k = 0, c = x.namedChildCount || 0; k < c; k++) walk(x.namedChild(k), depth + 1);
         };
         walk(clause, 0);
         const defUnused = defaultId ? unusedNames.has(defaultId.text) : true;
-        const nsUnused = namespaceNode ? unusedNames.has(namespaceNode.namedChild(namespaceNode.namedChildCount - 1)?.text) : true;
+        const nsUnused = namespaceNode
+            ? unusedNames.has(namespaceNode.namedChild(namespaceNode.namedChildCount - 1)?.text)
+            : true;
         const kept = namedSpecs.filter((s) => !unusedNames.has(s.local));
         if (!((defaultId && defUnused) || (namespaceNode && nsUnused) || kept.length < namedSpecs.length)) continue;
         if (defUnused && nsUnused && kept.length === 0) {
@@ -286,7 +340,10 @@ function collectDeadExportEdits(root, content, targetFindings) {
         if (!decl) continue;
         const isVar = decl.type === "lexical_declaration" || decl.type === "variable_declaration";
         if (isVar && (decl.namedChildCount !== 1 || decl.namedChild(0)?.type !== "variable_declarator")) continue;
-        const declName = decl.childForFieldName?.("name")?.text ?? (isVar ? decl.namedChild(0)?.childForFieldName?.("name")?.text : null) ?? null;
+        const declName =
+            decl.childForFieldName?.("name")?.text ??
+            (isVar ? decl.namedChild(0)?.childForFieldName?.("name")?.text : null) ??
+            null;
         if (!targetLines.has((node.startPosition?.row ?? 0) + 1) && !(declName && targetSyms.has(declName))) continue;
         if (/^export\s+$/.test(content.slice(node.startIndex, decl.startIndex))) {
             edits.push({ start: node.startIndex, end: decl.startIndex, replacement: "" });
@@ -301,11 +358,17 @@ function collectCommentedCodeEdits(root, content, targetFindings) {
     const lineOffsets = computeLineOffsets(content);
     const edits = [];
     for (const f of targetFindings) {
-        const s = Math.max(1, f.line), e = Math.min(lineOffsets.length - 1, Math.max(s, f.endLine ?? s));
+        const s = Math.max(1, f.line),
+            e = Math.min(lineOffsets.length - 1, Math.max(s, f.endLine ?? s));
         let ok = true;
-        for (let ln = s; ln <= e; ln++) if (!astCommentLines.has(ln)) { ok = false; break; }
+        for (let ln = s; ln <= e; ln++)
+            if (!astCommentLines.has(ln)) {
+                ok = false;
+                break;
+            }
         if (!ok) continue;
-        const start = lineOffsets[s - 1], end = lineOffsets[e];
+        const start = lineOffsets[s - 1],
+            end = lineOffsets[e];
         if (start !== undefined && end !== undefined && end > start) edits.push({ start, end, replacement: "" });
     }
     return edits;
@@ -398,9 +461,8 @@ function collectIdenticalBranchEdits(root, content, targetFindings) {
             const cond = node.childForFieldName?.("condition");
             const cons = node.childForFieldName?.("consequence");
             const altClause = node.childForFieldName?.("alternative");
-            const alt = altClause?.type === "else_clause" && altClause.namedChildCount === 1
-                ? altClause.namedChild(0)
-                : null;
+            const alt =
+                altClause?.type === "else_clause" && altClause.namedChildCount === 1 ? altClause.namedChild(0) : null;
             if (cond && cons && alt && alt.type !== "if_statement" && isPureConditionExpr(cond)) {
                 const normA = normalizeAstNodeText(cons, content);
                 if (normA.length > 0 && normA === normalizeAstNodeText(alt, content)) {
@@ -424,7 +486,11 @@ function extractTopLevelPrivateDeclName(node) {
         const nameNode = node.childForFieldName?.("name");
         return nameNode?.type === "identifier" ? nameNode.text : null;
     }
-    if (node.type === "lexical_declaration" && node.namedChildCount === 1 && node.namedChild(0)?.type === "variable_declarator") {
+    if (
+        node.type === "lexical_declaration" &&
+        node.namedChildCount === 1 &&
+        node.namedChild(0)?.type === "variable_declarator"
+    ) {
         const declarator = node.namedChild(0);
         const initNode = declarator.childForFieldName?.("value");
         if (!isPureInitializer(initNode)) return null;
@@ -497,7 +563,8 @@ const BUILTIN_COLLECTORS = [
 export function listAvailableFixers(repoRoot) {
     const list = [...BUILTIN_FIXERS];
     if (isRobloxAdapterActive(repoRoot)) {
-        for (const af of LUAU_ROBLOX_FIXERS) list.push({ id: af.id, rule: af.rule ?? af.id, description: af.description, adapter: "roblox-luau" });
+        for (const af of LUAU_ROBLOX_FIXERS)
+            list.push({ id: af.id, rule: af.rule ?? af.id, description: af.description, adapter: "roblox-luau" });
     }
     return list;
 }
@@ -522,7 +589,8 @@ function collectSameLineByteEdits(before, after) {
     const edits = [];
     let offset = 0;
     for (let i = 0; i < beforeLines.length; i++) {
-        const b = beforeLines[i], a = afterLines[i];
+        const b = beforeLines[i],
+            a = afterLines[i];
         if (b !== a) edits.push({ start: offset, end: offset + b.length, replacement: a });
         offset += b.length + 1;
     }
@@ -537,30 +605,44 @@ function remapTargetLinesAfterEdits(content, byteEdits, targetFindings) {
         let deltaLines = 0;
         for (const e of applied) {
             if (e.end > pos) break;
-            let removed = 0, added = 0;
+            let removed = 0,
+                added = 0;
             for (let k = e.start; k < e.end; k++) if (content[k] === "\n") removed++;
             for (let k = 0; k < e.replacement.length; k++) if (e.replacement[k] === "\n") added++;
             deltaLines += added - removed;
         }
         return Math.max(1, ln + deltaLines);
     };
-    return targetFindings.map((f) => ({ ...f, line: shiftForLine(f.line), endLine: f.endLine != null ? shiftForLine(f.endLine) : undefined }));
+    return targetFindings.map((f) => ({
+        ...f,
+        line: shiftForLine(f.line),
+        endLine: f.endLine != null ? shiftForLine(f.endLine) : undefined,
+    }));
 }
 
 function stageFileFix(absRoot, realRoot, relFile, fileFindings, selectedIds, adapterFixers) {
     const safe = resolveSafeRepoFile(absRoot, realRoot, relFile, { allowDot: true, noSymlinks: true });
     if (!safe || !existsSync(safe.realFile)) return null;
     let originalBytes;
-    try { originalBytes = readFileSync(safe.realFile); } catch { return null; }
+    try {
+        originalBytes = readFileSync(safe.realFile);
+    } catch {
+        return null;
+    }
     const before = originalBytes.toString("utf8");
-    const appliedRules = [], allByteEdits = [], warnings = [];
+    const appliedRules = [],
+        allByteEdits = [],
+        warnings = [];
     const root = parseAstSync(relFile, before)?.root ?? null;
     try {
         for (const [id, ruleSet, needsRoot, collector] of BUILTIN_COLLECTORS) {
             if (!selectedIds.has(id) || (needsRoot && !root)) continue;
             const targets = fileFindings.filter((f) => ruleSet.has(f.rule));
             const ed = targets.length > 0 ? collector(root, before, targets, relFile) : [];
-            if (ed.length > 0) { allByteEdits.push(...ed); appliedRules.push(id); }
+            if (ed.length > 0) {
+                allByteEdits.push(...ed);
+                appliedRules.push(id);
+            }
         }
     } finally {
         root?._tree?.delete?.();
@@ -584,7 +666,11 @@ function stageFileFix(absRoot, realRoot, relFile, fileFindings, selectedIds, ada
     let current = appliedRes.content;
     let totalEdits = appliedRes.appliedCount;
     for (const af of postAdapterFallbacks) {
-        const targets = remapTargetLinesAfterEdits(before, allByteEdits, fileFindings.filter((f) => f.rule === (af.rule ?? af.id)));
+        const targets = remapTargetLinesAfterEdits(
+            before,
+            allByteEdits,
+            fileFindings.filter((f) => f.rule === (af.rule ?? af.id)),
+        );
         const res = af.applyFile(relFile, current, targets);
         if (res.changed) {
             current = res.content;
@@ -596,9 +682,26 @@ function stageFileFix(absRoot, realRoot, relFile, fileFindings, selectedIds, ada
     if (current === before || totalEdits === 0) return null;
     const syntax = checkSyntaxDeltaSync(relFile, before, current);
     if (syntax && !syntax.ok) {
-        return { skipped: { file: relFile, rules: appliedRules, line: syntax.firstErrorLine, snippet: syntax.firstErrorSnippet } };
+        return {
+            skipped: {
+                file: relFile,
+                rules: appliedRules,
+                line: syntax.firstErrorLine,
+                snippet: syntax.firstErrorSnippet,
+            },
+        };
     }
-    return { staged: { relFile, realFile: safe.realFile, originalBytes, nextContent: current, rules: appliedRules, edits: totalEdits, warnings } };
+    return {
+        staged: {
+            relFile,
+            realFile: safe.realFile,
+            originalBytes,
+            nextContent: current,
+            rules: appliedRules,
+            edits: totalEdits,
+            warnings,
+        },
+    };
 }
 
 function writeStagedFilesAtomic(staged, changes) {
@@ -677,14 +780,12 @@ export async function applyHealthFixes(
 ) {
     const absRoot = resolve(repoRoot);
     const available = listAvailableFixers(absRoot);
-    const requested = [
-        ...(Array.isArray(rules) ? rules : []),
-        ...(rule ? [rule] : []),
-    ].map((r) => String(r || "").trim()).filter(Boolean);
+    const requested = [...(Array.isArray(rules) ? rules : []), ...(rule ? [rule] : [])]
+        .map((r) => String(r || "").trim())
+        .filter(Boolean);
     const unknown = requested.filter((r) => !available.some((f) => fixerMatchesRule(f, r)));
-    const selected = requested.length > 0
-        ? available.filter((f) => requested.some((r) => fixerMatchesRule(f, r)))
-        : available;
+    const selected =
+        requested.length > 0 ? available.filter((f) => requested.some((r) => fixerMatchesRule(f, r))) : available;
     if (requested.length > 0 && (unknown.length > 0 || selected.length === 0)) {
         const bad = unknown.length > 0 ? unknown.join(", ") : requested.join(", ");
         return {
@@ -707,14 +808,23 @@ export async function applyHealthFixes(
     const touchedFiles = [...byFile.keys()];
     await warmGrammars(touchedFiles);
     const selectedIds = new Set(selected.map((s) => s.id));
-    const adapterFixers = isRobloxAdapterActive(absRoot) ? LUAU_ROBLOX_FIXERS.filter((af) => selectedIds.has(af.id)) : [];
-    const changes = [], staged = [], skippedSyntaxErrors = [], warnings = [], realRoot = tryRealpath(absRoot) || absRoot;
+    const adapterFixers = isRobloxAdapterActive(absRoot)
+        ? LUAU_ROBLOX_FIXERS.filter((af) => selectedIds.has(af.id))
+        : [];
+    const changes = [],
+        staged = [],
+        skippedSyntaxErrors = [],
+        warnings = [],
+        realRoot = tryRealpath(absRoot) || absRoot;
 
     // Stage all syntax-verified edits and capture exact original Buffers in memory before any write.
     for (const [relFile, fileFindings] of byFile) {
         const res = stageFileFix(absRoot, realRoot, relFile, fileFindings, selectedIds, adapterFixers);
         if (!res) continue;
-        if (res.skipped) { skippedSyntaxErrors.push(res.skipped); continue; }
+        if (res.skipped) {
+            skippedSyntaxErrors.push(res.skipped);
+            continue;
+        }
         staged.push(res.staged);
         if (res.staged.warnings?.length) warnings.push(...res.staged.warnings);
         changes.push({ file: relFile, rules: res.staged.rules, edits: res.staged.edits, written: false });

@@ -4,8 +4,25 @@
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { resolve } from "node:path";
 import { refExists } from "../blast/diff.js";
-import { formatHealthFix, formatHealthJson, formatHealthNext, formatHealthReview, formatHealthSarif, formatHealthText, formatHealthTree, formatHealthTrend } from "./format.js";
-import { runHealthCheck, runHealthFix, runHealthNext, runHealthReview, runHealthScan, runHealthTree, runHealthTrend } from "./index.js";
+import {
+    formatHealthFix,
+    formatHealthJson,
+    formatHealthNext,
+    formatHealthReview,
+    formatHealthSarif,
+    formatHealthText,
+    formatHealthTree,
+    formatHealthTrend,
+} from "./format.js";
+import {
+    runHealthCheck,
+    runHealthFix,
+    runHealthNext,
+    runHealthReview,
+    runHealthScan,
+    runHealthTree,
+    runHealthTrend,
+} from "./index.js";
 import { evaluateRatchet } from "./regression.js";
 import { evaluateFailThreshold } from "./scoring.js";
 
@@ -61,30 +78,98 @@ function writeStream(stream, text, fallback) {
 }
 
 const BOOL_FLAGS = {
-    "-h": (o) => { o.help = true; }, "--help": (o) => { o.help = true; },
-    "--json": (o) => { o.format = "json"; }, "--summary": (o) => { o.summary = true; },
-    "--compact": (o) => { o.compact = true; if (!o.topExplicit) o.top = 15; },
-    "--save": (o) => { o.save = true; }, "--no-save": (o) => { o.save = false; },
-    "--no-refresh": (o) => { o.noRefresh = true; }, "--stateless": (o) => { o.stateless = true; },
-    "--apply": (o) => { o.apply = true; o.dryRun = false; }, "--dry-run": (o) => { o.dryRun = true; o.apply = false; },
-    "--detail": (o) => { o.detail = true; }, "--prepare": (o) => { o.prepare = true; },
-    "--new-only": (o) => { o.newOnly = true; }, "--ratchet": (o) => { o.ratchet = true; },
-    "--include-preexisting": (o) => { o.includePreexisting = true; },
-    "--test": (o) => { o.test = true; }, "--rollback-on-fail": (o) => { o.rollbackOnFail = true; },
+    "-h": (o) => {
+        o.help = true;
+    },
+    "--help": (o) => {
+        o.help = true;
+    },
+    "--json": (o) => {
+        o.format = "json";
+    },
+    "--summary": (o) => {
+        o.summary = true;
+    },
+    "--compact": (o) => {
+        o.compact = true;
+        if (!o.topExplicit) o.top = 15;
+    },
+    "--save": (o) => {
+        o.save = true;
+    },
+    "--no-save": (o) => {
+        o.save = false;
+    },
+    "--no-refresh": (o) => {
+        o.noRefresh = true;
+    },
+    "--stateless": (o) => {
+        o.stateless = true;
+    },
+    "--apply": (o) => {
+        o.apply = true;
+        o.dryRun = false;
+    },
+    "--dry-run": (o) => {
+        o.dryRun = true;
+        o.apply = false;
+    },
+    "--detail": (o) => {
+        o.detail = true;
+    },
+    "--prepare": (o) => {
+        o.prepare = true;
+    },
+    "--new-only": (o) => {
+        o.newOnly = true;
+    },
+    "--ratchet": (o) => {
+        o.ratchet = true;
+    },
+    "--include-preexisting": (o) => {
+        o.includePreexisting = true;
+    },
+    "--test": (o) => {
+        o.test = true;
+    },
+    "--rollback-on-fail": (o) => {
+        o.rollbackOnFail = true;
+    },
 };
 
 const VALUE_FLAGS = [
-    "--diff", "--in", "--path", "--only", "--category", "--dimension", "--dimensions", "--rule", "--severity", "--group-by",
-    "--top", "--limit", "--depth", "--fail-on", "--format", "-f", "--sort", "--import", "--dir",
+    "--diff",
+    "--in",
+    "--path",
+    "--only",
+    "--category",
+    "--dimension",
+    "--dimensions",
+    "--rule",
+    "--severity",
+    "--group-by",
+    "--top",
+    "--limit",
+    "--depth",
+    "--fail-on",
+    "--format",
+    "-f",
+    "--sort",
+    "--import",
+    "--dir",
 ];
 const VALID_SEVERITIES = new Set(["critical", "high", "medium", "low", "info"]);
 const VALID_GROUP_BY = new Set(["rule", "file", "category"]);
 const ALL_KNOWN_FLAGS = [...Object.keys(BOOL_FLAGS), ...VALUE_FLAGS];
 const UNKNOWN_FLAG_HINTS = {
-    "--clear": "To avoid persisting snapshots, use `--stateless` or `--no-save`; to rebuild the graph index, run `plexer build --no-reuse`.",
-    "--reset": "To avoid persisting snapshots, use `--stateless` or `--no-save`; to rebuild the graph index, run `plexer build --no-reuse`.",
-    "--clean": "To avoid persisting snapshots, use `--stateless` or `--no-save`; to rebuild the graph index, run `plexer build --no-reuse`.",
-    "--purge": "To avoid persisting snapshots, use `--stateless` or `--no-save`; to rebuild the graph index, run `plexer build --no-reuse`.",
+    "--clear":
+        "To avoid persisting snapshots, use `--stateless` or `--no-save`; to rebuild the graph index, run `plexer build --no-reuse`.",
+    "--reset":
+        "To avoid persisting snapshots, use `--stateless` or `--no-save`; to rebuild the graph index, run `plexer build --no-reuse`.",
+    "--clean":
+        "To avoid persisting snapshots, use `--stateless` or `--no-save`; to rebuild the graph index, run `plexer build --no-reuse`.",
+    "--purge":
+        "To avoid persisting snapshots, use `--stateless` or `--no-save`; to rebuild the graph index, run `plexer build --no-reuse`.",
     "--no-cache": "Use `--stateless` (skip SQLite writes) or `--no-refresh` (skip graph refresh).",
     "--nosave": "Did you mean `--no-save` or `--stateless`?",
     "--no-persist": "Did you mean `--no-save` or `--stateless`?",
@@ -110,7 +195,8 @@ const UNKNOWN_FLAG_HINTS = {
 };
 
 function editDistance(a, b) {
-    const m = a.length, n = b.length;
+    const m = a.length,
+        n = b.length;
     if (Math.abs(m - n) > 2) return 3;
     const prev = Array.from({ length: n + 1 }, (_, j) => j);
     for (let i = 1; i <= m; i++) {
@@ -130,10 +216,14 @@ function formatUnknownHealthOptionError(tok) {
     const lower = flagName.toLowerCase();
     let hint = UNKNOWN_FLAG_HINTS[lower] || "";
     if (!hint && lower.length >= 3) {
-        let best = null, bestDist = 3;
+        let best = null,
+            bestDist = 3;
         for (const cand of ALL_KNOWN_FLAGS) {
             const d = editDistance(lower, cand);
-            if (d < bestDist) { bestDist = d; best = cand; }
+            if (d < bestDist) {
+                bestDist = d;
+                best = cand;
+            }
         }
         if (best) hint = `Did you mean \`${best}\`?`;
     }
@@ -154,12 +244,38 @@ function expandHealthRawArgs(rawArgs) {
 
 function createDefaultHealthOpts(defaultJson) {
     return {
-        verb: "scan", positionals: [], diff: false, base: undefined, in: [], only: undefined,
-        rule: [], severity: undefined, groupBy: undefined,
-        top: 25, topExplicit: false, summary: false, compact: false, failOn: undefined, format: defaultJson ? "json" : "text",
-        save: undefined, noRefresh: false, stateless: false, apply: false, dryRun: true,
-        newOnly: false, ratchet: false, includePreexisting: false, test: false, rollbackOnFail: false,
-        depth: 2, sort: "issues", detail: false, prepare: false, importFile: undefined, help: false, contextDir: undefined,
+        verb: "scan",
+        positionals: [],
+        diff: false,
+        base: undefined,
+        in: [],
+        only: undefined,
+        rule: [],
+        severity: undefined,
+        groupBy: undefined,
+        top: 25,
+        topExplicit: false,
+        summary: false,
+        compact: false,
+        failOn: undefined,
+        format: defaultJson ? "json" : "text",
+        save: undefined,
+        noRefresh: false,
+        stateless: false,
+        apply: false,
+        dryRun: true,
+        newOnly: false,
+        ratchet: false,
+        includePreexisting: false,
+        test: false,
+        rollbackOnFail: false,
+        depth: 2,
+        sort: "issues",
+        detail: false,
+        prepare: false,
+        importFile: undefined,
+        help: false,
+        contextDir: undefined,
     };
 }
 
@@ -235,23 +351,59 @@ const VALUE_FLAG_HANDLERS = {
     "--dimension": (st, tok) => parseStringFieldFlag(st, tok, "only"),
     "--dimensions": (st, tok) => parseStringFieldFlag(st, tok, "only"),
     "--rule": (st) => parseRuleListFlag(st),
-    "--severity": (st) => parseEnumFlag(st, { flag: "--severity", field: "severity", valid: VALID_SEVERITIES, allowed: "critical, high, medium, low, info" }),
-    "--group-by": (st) => parseEnumFlag(st, { flag: "--group-by", field: "groupBy", valid: VALID_GROUP_BY, allowed: "rule, file, category" }),
+    "--severity": (st) =>
+        parseEnumFlag(st, {
+            flag: "--severity",
+            field: "severity",
+            valid: VALID_SEVERITIES,
+            allowed: "critical, high, medium, low, info",
+        }),
+    "--group-by": (st) =>
+        parseEnumFlag(st, {
+            flag: "--group-by",
+            field: "groupBy",
+            valid: VALID_GROUP_BY,
+            allowed: "rule, file, category",
+        }),
     "--top": (st, tok) => parsePositiveIntFlag(st, tok, "top"),
     "--limit": (st, tok) => parsePositiveIntFlag(st, tok, "top"),
     "--depth": (st) => parsePositiveIntFlag(st, "--depth", "depth"),
     "--fail-on": (st) => parseStringFieldFlag(st, "--fail-on", "failOn"),
     "--format": (st) => {
-        const err = parseEnumFlag(st, { flag: "--format", field: "format", valid: VALID_FORMATS, allowed: "text, compact, json, sarif" });
-        if (!err && st.opts.format === "compact") { st.opts.format = "text"; st.opts.compact = true; if (!st.opts.topExplicit) st.opts.top = 15; }
+        const err = parseEnumFlag(st, {
+            flag: "--format",
+            field: "format",
+            valid: VALID_FORMATS,
+            allowed: "text, compact, json, sarif",
+        });
+        if (!err && st.opts.format === "compact") {
+            st.opts.format = "text";
+            st.opts.compact = true;
+            if (!st.opts.topExplicit) st.opts.top = 15;
+        }
         return err;
     },
     "-f": (st) => {
-        const err = parseEnumFlag(st, { flag: "--format", field: "format", valid: VALID_FORMATS, allowed: "text, compact, json, sarif" });
-        if (!err && st.opts.format === "compact") { st.opts.format = "text"; st.opts.compact = true; if (!st.opts.topExplicit) st.opts.top = 15; }
+        const err = parseEnumFlag(st, {
+            flag: "--format",
+            field: "format",
+            valid: VALID_FORMATS,
+            allowed: "text, compact, json, sarif",
+        });
+        if (!err && st.opts.format === "compact") {
+            st.opts.format = "text";
+            st.opts.compact = true;
+            if (!st.opts.topExplicit) st.opts.top = 15;
+        }
         return err;
     },
-    "--sort": (st) => parseEnumFlag(st, { flag: "--sort", field: "sort", valid: VALID_SORTS, allowed: "issues, loc, coupling, churn" }),
+    "--sort": (st) =>
+        parseEnumFlag(st, {
+            flag: "--sort",
+            field: "sort",
+            valid: VALID_SORTS,
+            allowed: "issues, loc, coupling, churn",
+        }),
     "--import": (st) => parseStringFieldFlag(st, "--import", "importFile", true),
     "--dir": (st) => parseStringFieldFlag(st, "--dir", "contextDir"),
 };
@@ -260,10 +412,16 @@ export function parseHealthArgs(rawArgs = [], defaultJson = false) {
     const args = expandHealthRawArgs(rawArgs);
     const opts = createDefaultHealthOpts(defaultJson);
     const state = { args, idx: 0, opts };
-    if (args.length > 0 && VERBS.has(args[0])) { opts.verb = args[0]; state.idx = 1; }
+    if (args.length > 0 && VERBS.has(args[0])) {
+        opts.verb = args[0];
+        state.idx = 1;
+    }
     for (; state.idx < args.length; state.idx++) {
         const tok = args[state.idx];
-        if (Object.hasOwn(BOOL_FLAGS, tok)) { BOOL_FLAGS[tok](opts); continue; }
+        if (Object.hasOwn(BOOL_FLAGS, tok)) {
+            BOOL_FLAGS[tok](opts);
+            continue;
+        }
         if (Object.hasOwn(VALUE_FLAG_HANDLERS, tok)) {
             const err = VALUE_FLAG_HANDLERS[tok](state, tok);
             if (err) return err;
@@ -283,7 +441,8 @@ function applyTriageFilters(res, opts) {
     const maxSevRank = opts.severity ? (SEV_RANK_FILTER[opts.severity] ?? 4) : 4;
     const matches = (f) => {
         if (ruleSet && !ruleSet.has(String(f.rule || "").toLowerCase())) return false;
-        if (opts.severity && (SEV_RANK_FILTER[String(f.severity || "low").toLowerCase()] ?? 4) > maxSevRank) return false;
+        if (opts.severity && (SEV_RANK_FILTER[String(f.severity || "low").toLowerCase()] ?? 4) > maxSevRank)
+            return false;
         return true;
     };
     const findings = (res.findings ?? []).filter(matches);
@@ -304,17 +463,22 @@ function applyTriageFilters(res, opts) {
         next.failCheck = evaluateFailThreshold(failTarget, opts.failOn);
     }
     if (res.ratchet?.active || opts.ratchet || opts.newOnly) {
-        const nextRatchet = evaluateRatchet(
-            { ...next, failOn: opts.failOn },
-            res.baseline ?? null,
-            { ratchet: Boolean(opts.ratchet), newOnly: Boolean(opts.newOnly), failOn: opts.failOn },
-        );
+        const nextRatchet = evaluateRatchet({ ...next, failOn: opts.failOn }, res.baseline ?? null, {
+            ratchet: Boolean(opts.ratchet),
+            newOnly: Boolean(opts.newOnly),
+            failOn: opts.failOn,
+        });
         // Preserve unfiltered baseline score-drop failures even when --rule/--severity narrows displayed findings.
         const scoreDropReasons = (res.ratchet?.reasons ?? []).filter((r) => /^objective score dropped/i.test(r));
-        if (scoreDropReasons.length > 0 && nextRatchet.active && !nextRatchet.reasons.some((r) => /^objective score dropped/i.test(r))) {
+        if (
+            scoreDropReasons.length > 0 &&
+            nextRatchet.active &&
+            !nextRatchet.reasons.some((r) => /^objective score dropped/i.test(r))
+        ) {
             nextRatchet.reasons.push(...scoreDropReasons);
             nextRatchet.passed = false;
-            if (nextRatchet.scoreDelta == null && res.ratchet?.scoreDelta != null) nextRatchet.scoreDelta = res.ratchet.scoreDelta;
+            if (nextRatchet.scoreDelta == null && res.ratchet?.scoreDelta != null)
+                nextRatchet.scoreDelta = res.ratchet.scoreDelta;
         }
         next.ratchet = nextRatchet;
     }
@@ -340,33 +504,45 @@ function resolveCheckPositionals(repoRoot, opts) {
 
 function emitScanOrCheck(res, opts, stdout, stderr) {
     if (res.failCheck?.invalid) {
-        writeStream(stderr, `plexer health: invalid --fail-on severity "${res.failCheck.threshold}".\n`, process.stderr);
+        writeStream(
+            stderr,
+            `plexer health: invalid --fail-on severity "${res.failCheck.threshold}".\n`,
+            process.stderr,
+        );
         return 2;
     }
     const filtered = applyTriageFilters(res, opts);
-    const out = opts.format === "json"
-        ? formatHealthJson(filtered, { summary: opts.summary, groupBy: opts.groupBy, top: opts.top })
-        : opts.format === "sarif"
-            ? formatHealthSarif(filtered)
-            : formatHealthText(filtered, {
-                top: opts.top,
-                summary: opts.summary,
-                compact: Boolean(opts.compact),
-                groupBy: opts.groupBy,
-                includePreexisting: Boolean(opts.includePreexisting),
-            });
+    const out =
+        opts.format === "json"
+            ? formatHealthJson(filtered, { summary: opts.summary, groupBy: opts.groupBy, top: opts.top })
+            : opts.format === "sarif"
+              ? formatHealthSarif(filtered)
+              : formatHealthText(filtered, {
+                    top: opts.top,
+                    summary: opts.summary,
+                    compact: Boolean(opts.compact),
+                    groupBy: opts.groupBy,
+                    includePreexisting: Boolean(opts.includePreexisting),
+                });
     writeStream(stdout, out, process.stdout);
     const ratchetFailed = Boolean(filtered.ratchet?.active && filtered.ratchet.passed === false);
-    return (filtered.failCheck?.failed || ratchetFailed) ? 1 : 0;
+    return filtered.failCheck?.failed || ratchetFailed ? 1 : 0;
 }
 
 export async function runHealthCli(args = [], ctx = {}) {
-    const stdout = ctx.stdout ?? process.stdout, stderr = ctx.stderr ?? process.stderr;
+    const stdout = ctx.stdout ?? process.stdout,
+        stderr = ctx.stderr ?? process.stderr;
     const repoRoot = resolve(ctx.repoRoot ?? ctx.cwd ?? process.cwd());
     const parsed = parseHealthArgs(args, Boolean(ctx.json));
-    if (parsed.error) { writeStream(stderr, `plexer health: ${parsed.error}\n`, process.stderr); return 2; }
+    if (parsed.error) {
+        writeStream(stderr, `plexer health: ${parsed.error}\n`, process.stderr);
+        return 2;
+    }
     const { opts } = parsed;
-    if (opts.help) { writeStream(stdout, HEALTH_HELP, process.stdout); return 0; }
+    if (opts.help) {
+        writeStream(stdout, HEALTH_HELP, process.stdout);
+        return 0;
+    }
     const contextDir = opts.contextDir ?? ctx.contextDir;
 
     try {
@@ -374,50 +550,87 @@ export async function runHealthCli(args = [], ctx = {}) {
         if (opts.verb === "scan") {
             if (!opts.diff && (opts.ratchet || opts.newOnly)) {
                 const flags = [opts.ratchet && "--ratchet", opts.newOnly && "--new-only"].filter(Boolean).join(" / ");
-                writeStream(stderr, `plexer health: ${flags} requires \`--diff\` or the \`check\` subcommand.\n`, process.stderr);
+                writeStream(
+                    stderr,
+                    `plexer health: ${flags} requires \`--diff\` or the \`check\` subcommand.\n`,
+                    process.stderr,
+                );
                 return 2;
             }
             const inList = [...opts.in, ...opts.positionals];
-            return emitScanOrCheck(await runHealthScan(repoRoot, {
-                contextDir, diff: opts.diff, base: opts.base, in: inList.length > 0 ? inList : undefined,
-                only: opts.only, failOn: opts.failOn, save: opts.save, stateless: opts.stateless,
-                newOnly: opts.newOnly, ratchet: opts.ratchet,
-            }), opts, stdout, stderr);
+            return emitScanOrCheck(
+                await runHealthScan(repoRoot, {
+                    contextDir,
+                    diff: opts.diff,
+                    base: opts.base,
+                    in: inList.length > 0 ? inList : undefined,
+                    only: opts.only,
+                    failOn: opts.failOn,
+                    save: opts.save,
+                    stateless: opts.stateless,
+                    newOnly: opts.newOnly,
+                    ratchet: opts.ratchet,
+                }),
+                opts,
+                stdout,
+                stderr,
+            );
         }
         if (opts.verb === "check") {
             const { base, inList } = resolveCheckPositionals(repoRoot, opts);
-            return emitScanOrCheck(await runHealthCheck(repoRoot, {
-                contextDir, base, in: inList.length > 0 ? inList : undefined,
-                only: opts.only, failOn: opts.failOn,
-                newOnly: opts.newOnly, ratchet: opts.ratchet, stateless: opts.stateless || opts.save === false,
-            }), opts, stdout, stderr);
+            return emitScanOrCheck(
+                await runHealthCheck(repoRoot, {
+                    contextDir,
+                    base,
+                    in: inList.length > 0 ? inList : undefined,
+                    only: opts.only,
+                    failOn: opts.failOn,
+                    newOnly: opts.newOnly,
+                    ratchet: opts.ratchet,
+                    stateless: opts.stateless || opts.save === false,
+                }),
+                opts,
+                stdout,
+                stderr,
+            );
         }
         if (opts.verb === "trend") {
             const res = runHealthTrend(repoRoot, { contextDir, limit: opts.top || 10 });
-            writeStream(stdout, opts.format === "json" ? formatHealthJson(res) : formatHealthTrend(res), process.stdout);
+            writeStream(
+                stdout,
+                opts.format === "json" ? formatHealthJson(res) : formatHealthTrend(res),
+                process.stdout,
+            );
             return 0;
         }
         if (opts.verb === "tree") {
             const res = await runHealthTree(repoRoot, {
-                contextDir, dir: opts.positionals[0] ?? opts.in[0] ?? "", stateless: opts.stateless || opts.save === false,
+                contextDir,
+                dir: opts.positionals[0] ?? opts.in[0] ?? "",
+                stateless: opts.stateless || opts.save === false,
             });
-            writeStream(stdout, opts.format === "json" ? formatHealthJson(res) : formatHealthTree(res, { depth: opts.depth, sort: opts.sort, detail: opts.detail }), process.stdout);
+            writeStream(
+                stdout,
+                opts.format === "json"
+                    ? formatHealthJson(res)
+                    : formatHealthTree(res, { depth: opts.depth, sort: opts.sort, detail: opts.detail }),
+                process.stdout,
+            );
             return 0;
         }
         if (opts.verb === "next") {
             const inList = [...opts.in, ...opts.positionals];
             const res = await runHealthNext(repoRoot, {
-                contextDir, in: inList.length > 0 ? inList : undefined, only: opts.only,
+                contextDir,
+                in: inList.length > 0 ? inList : undefined,
+                only: opts.only,
                 limit: opts.top || 5,
             });
             writeStream(stdout, opts.format === "json" ? formatHealthJson(res) : formatHealthNext(res), process.stdout);
             return 0;
         }
         if (opts.verb === "fix") {
-            const requestedRules = [
-                ...(opts.positionals[0] ? [opts.positionals[0]] : []),
-                ...opts.rule,
-            ];
+            const requestedRules = [...(opts.positionals[0] ? [opts.positionals[0]] : []), ...opts.rule];
             const res = await runHealthFix(repoRoot, {
                 contextDir,
                 rule: requestedRules.length === 1 ? requestedRules[0] : null,
@@ -425,7 +638,9 @@ export async function runHealthCli(args = [], ctx = {}) {
                 only: opts.only,
                 severity: opts.severity,
                 in: opts.in.length > 0 ? opts.in : undefined,
-                apply: opts.apply, test: opts.test, rollbackOnFail: opts.rollbackOnFail,
+                apply: opts.apply,
+                test: opts.test,
+                rollbackOnFail: opts.rollbackOnFail,
             });
             writeStream(stdout, opts.format === "json" ? formatHealthJson(res) : formatHealthFix(res), process.stdout);
             return res.ok ? 0 : 1;
@@ -447,15 +662,42 @@ export async function runHealthCli(args = [], ctx = {}) {
                         importPayload = readFileSync(reviewPath, "utf8");
                         importIsPayload = true;
                     } catch (err) {
-                        const detail = err?.code === "ENOENT" ? `Review file not found: ${trimmed}` : `Unable to read review file "${trimmed}": ${err?.message || err}`;
-                        if (opts.format === "json") writeStream(stdout, formatHealthJson({ ok: false, mode: "import", error: detail, accepted: [], rejected: [] }), process.stdout);
+                        const detail =
+                            err?.code === "ENOENT"
+                                ? `Review file not found: ${trimmed}`
+                                : `Unable to read review file "${trimmed}": ${err?.message || err}`;
+                        if (opts.format === "json")
+                            writeStream(
+                                stdout,
+                                formatHealthJson({
+                                    ok: false,
+                                    mode: "import",
+                                    error: detail,
+                                    accepted: [],
+                                    rejected: [],
+                                }),
+                                process.stdout,
+                            );
                         else writeStream(stderr, `plexer health: ${detail}\n`, process.stderr);
                         return 1;
                     }
                 }
             }
-            const res = await runHealthReview(repoRoot, { contextDir, diff: opts.diff, base: opts.base, prepare: opts.prepare, importFile: importPayload, importFromStdin, importIsPayload, top: opts.top });
-            writeStream(stdout, opts.format === "json" ? formatHealthJson(res) : formatHealthReview(res), process.stdout);
+            const res = await runHealthReview(repoRoot, {
+                contextDir,
+                diff: opts.diff,
+                base: opts.base,
+                prepare: opts.prepare,
+                importFile: importPayload,
+                importFromStdin,
+                importIsPayload,
+                top: opts.top,
+            });
+            writeStream(
+                stdout,
+                opts.format === "json" ? formatHealthJson(res) : formatHealthReview(res),
+                process.stdout,
+            );
             return res.ok === false ? 1 : 0;
         }
         writeStream(stderr, `plexer health: unknown verb "${opts.verb}".\n`, process.stderr);

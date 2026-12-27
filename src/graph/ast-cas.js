@@ -2,7 +2,14 @@
 import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
 import { posix } from "node:path";
-import { casRelExt, readShardedCasJson, replacePathTokens, resolvePrivateCasDir, transformObjectFields, writeShardedCasJson } from "../util/cas.js";
+import {
+    casRelExt,
+    readShardedCasJson,
+    replacePathTokens,
+    resolvePrivateCasDir,
+    transformObjectFields,
+    writeShardedCasJson,
+} from "../util/cas.js";
 
 const CAS_FORMAT_VERSION = 1;
 export const CAS_PATH_SENTINEL = "__PLEXER_CAS_PATH__";
@@ -28,14 +35,19 @@ export function hasAstCasDir() {
 
 /** The same text gives other results in a file with another extension, and in a `.lua` file that is Luau. */
 function computeAstCasKey({ stamp, relPath, hash, isLuau }) {
-    return createHash("sha256").update(`${stamp}\0${casRelExt(relPath, DOUBLE_DTS_RE)}\0${hash}\0${isLuau ? "luau" : ""}`).digest("hex");
+    return createHash("sha256")
+        .update(`${stamp}\0${casRelExt(relPath, DOUBLE_DTS_RE)}\0${hash}\0${isLuau ? "luau" : ""}`)
+        .digest("hex");
 }
 
 const canRebasePath = (rel) => !rel.includes(CAS_PATH_SENTINEL) && !rel.includes(CAS_BASENAME_SENTINEL);
 
 /** The nodes and raw edges of a file, with the name of the file itself changed from `from` to `to`. */
 function moved({ nodes, rawEdges }, from, to) {
-    const rename = (item, fields) => transformObjectFields(item, fields, (value) => replacePathTokens(value, from.path, to.path, { structured: true }));
+    const rename = (item, fields) =>
+        transformObjectFields(item, fields, (value) =>
+            replacePathTokens(value, from.path, to.path, { structured: true }),
+        );
     return {
         nodes: nodes.map((node) => {
             const copy = rename(node, NODE_FIELDS);
@@ -48,16 +60,22 @@ function moved({ nodes, rawEdges }, from, to) {
 const NOWHERE = { path: CAS_PATH_SENTINEL, name: CAS_BASENAME_SENTINEL };
 const placeOf = (path) => ({ path, name: posix.basename(path) });
 
-export const normalizeCasPayload = (rel, nodes, rawEdges) => ({ v: CAS_FORMAT_VERSION, ...moved({ nodes, rawEdges }, placeOf(rel), NOWHERE) });
+export const normalizeCasPayload = (rel, nodes, rawEdges) => ({
+    v: CAS_FORMAT_VERSION,
+    ...moved({ nodes, rawEdges }, placeOf(rel), NOWHERE),
+});
 
 export function rebaseCasPayload(payload, rel) {
-    const isValid = payload?.v === CAS_FORMAT_VERSION && Array.isArray(payload.nodes) && Array.isArray(payload.rawEdges);
+    const isValid =
+        payload?.v === CAS_FORMAT_VERSION && Array.isArray(payload.nodes) && Array.isArray(payload.rawEdges);
     return isValid ? moved(payload, NOWHERE, placeOf(rel)) : null;
 }
 
 export function readAstCasEntry({ stamp, relPath, hash, isLuau }) {
     const dir = resolveAstCasDir();
-    return dir && canRebasePath(relPath) ? rebaseCasPayload(readShardedCasJson(dir, computeAstCasKey({ stamp, relPath, hash, isLuau })), relPath) : null;
+    return dir && canRebasePath(relPath)
+        ? rebaseCasPayload(readShardedCasJson(dir, computeAstCasKey({ stamp, relPath, hash, isLuau })), relPath)
+        : null;
 }
 
 /** Stores what was extracted now, so that other checkouts with the same files don't have to do it again. */
@@ -66,6 +84,11 @@ export function shareExtraction(items, results, { writeStamp: stamp }) {
     if (!stamp || !dir) return;
     results.forEach(({ rel, hash, nodes, rawEdges, isShared, error, warning }, i) => {
         if (!nodes.length || isShared || error || warning || !canRebasePath(rel)) return;
-        writeShardedCasJson(dir, computeAstCasKey({ stamp, relPath: rel, hash, isLuau: items[i].isLuau }), () => normalizeCasPayload(rel, nodes, rawEdges), LIMITS);
+        writeShardedCasJson(
+            dir,
+            computeAstCasKey({ stamp, relPath: rel, hash, isLuau: items[i].isLuau }),
+            () => normalizeCasPayload(rel, nodes, rawEdges),
+            LIMITS,
+        );
     });
 }

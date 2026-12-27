@@ -17,11 +17,9 @@ const CLAUSE_BREAK = /\s(?:\(|—|-\s)|:\s|\s(?:via|and|for|with|using|in|across
 /** Trim a label to fit inside a diagram node. */
 export function shortLabel(label) {
     const bare = label.trim();
-    if (bare.length <= MAX_LABEL)
-        return bare;
+    if (bare.length <= MAX_LABEL) return bare;
     const at = CLAUSE_BREAK.exec(bare);
-    if (at && at.index >= 8 && at.index <= MAX_LABEL)
-        return bare.slice(0, at.index).trimEnd();
+    if (at && at.index >= 8 && at.index <= MAX_LABEL) return bare.slice(0, at.index).trimEnd();
     // No usable joint: a word-boundary cut, marked, because this one really does stop
     // mid-phrase and a reader must not take the fragment for the whole name.
     const cut = bare.lastIndexOf(" ", MAX_LABEL);

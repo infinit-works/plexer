@@ -1,4 +1,4 @@
-import '../helpers/surface-helpers.js';
+import "../helpers/surface-helpers.js";
 /**
  * Focused regression tests for core, daemon, native shim, graph, storage,
  * search, ask, util, viz, and MCP audit fixes.
@@ -76,7 +76,13 @@ test("workspace-cache.js: newly created subdir gets dynamically watched and dete
             debounceMs: 10,
             watchFn: (dir, _opts, cb) => {
                 listeners.set(resolve(dir), cb);
-                return { close() { listeners.delete(resolve(dir)); }, on() {}, unref() {} };
+                return {
+                    close() {
+                        listeners.delete(resolve(dir));
+                    },
+                    on() {},
+                    unref() {},
+                };
             },
         });
         try {
@@ -133,11 +139,18 @@ test("plexerd.js: leading global value flags (--session, -C) and health --save r
         await new Promise((r) => srv.listen(staleSock, r));
         // Close server cleanly, wait — Node unlinks on close, so create a second socket in a child process and SIGKILL it
         await new Promise((r) => srv.close(r));
-        const killer = spawnSync(process.execPath, ["-e", `
+        const killer = spawnSync(
+            process.execPath,
+            [
+                "-e",
+                `
             const net = require("node:net");
             const s = net.createServer();
             s.listen(${JSON.stringify(staleSock)}, () => { process.kill(process.pid, "SIGKILL"); });
-        `], { timeout: 5000 });
+        `,
+            ],
+            { timeout: 5000 },
+        );
         assert.equal(killer.signal, "SIGKILL");
         assert.equal(existsSync(staleSock), true, "SIGKILL should leave stale socket on disk");
 
@@ -156,7 +169,11 @@ test("plexerd.js: leading global value flags (--session, -C) and health --save r
         assert.equal(cli.status, 0, `expected exit 0, stderr=${cli.stderr}`);
         // Shut down spawned daemon cleanly
         const { sendDaemonRpc } = await import("../../src/util/socket-path.js");
-        await sendDaemonRpc(staleSock, { id: 99, type: "shutdown" }, { connectTimeoutMs: 100, rpcTimeoutMs: 500 }).catch(() => null);
+        await sendDaemonRpc(
+            staleSock,
+            { id: 99, type: "shutdown" },
+            { connectTimeoutMs: 100, rpcTimeoutMs: 500 },
+        ).catch(() => null);
     } finally {
         if (daemon) await daemon.close();
         rmSync(tmp, { recursive: true, force: true });
@@ -179,8 +196,16 @@ test("fingerprint.js: resolveExtendedTsConfigTarget bounds extends inside absRoo
 
         assert.equal(resolveExtendedTsConfigTarget(cfg, "./tsconfig.base.json", repo), inside);
         assert.equal(resolveExtendedTsConfigTarget(cfg, "./node_modules/pkg/tsconfig.json", repo), inNm);
-        assert.equal(resolveExtendedTsConfigTarget(cfg, "../outside.json", repo), null, "outside relative extends must be ignored");
-        assert.equal(resolveExtendedTsConfigTarget(cfg, outside, repo), null, "outside absolute extends must be ignored");
+        assert.equal(
+            resolveExtendedTsConfigTarget(cfg, "../outside.json", repo),
+            null,
+            "outside relative extends must be ignored",
+        );
+        assert.equal(
+            resolveExtendedTsConfigTarget(cfg, outside, repo),
+            null,
+            "outside absolute extends must be ignored",
+        );
     } finally {
         rmSync(tmp, { recursive: true, force: true });
     }
@@ -223,12 +248,20 @@ test("explore finds Markdown sections after a doc edit and after a full rebuild 
         await buildGraph(tmp);
         assert.equal(pointersFor(tmp, "install and run tests")[0], "GUIDE.md:L1-L3");
 
-        writeFileSync(join(tmp, "GUIDE.md"), "# Setup\nInstall and run tests.\n\n# Rollback\nRevert the deployment.\n", "utf8");
+        writeFileSync(
+            join(tmp, "GUIDE.md"),
+            "# Setup\nInstall and run tests.\n\n# Rollback\nRevert the deployment.\n",
+            "utf8",
+        );
         await buildGraph(tmp);
         assert.equal(pointersFor(tmp, "revert the deployment")[0], "GUIDE.md:L4-L6");
 
         await buildGraph(tmp, { reuse: false });
-        assert.equal(pointersFor(tmp, "revert the deployment")[0], "GUIDE.md:L4-L6", "a full rebuild must keep unchanged docs");
+        assert.equal(
+            pointersFor(tmp, "revert the deployment")[0],
+            "GUIDE.md:L4-L6",
+            "a full rebuild must keep unchanged docs",
+        );
     } finally {
         closeSqliteStores();
         rmSync(tmp, { recursive: true, force: true });
@@ -240,21 +273,25 @@ test("ask/read-spans.js & fold.js: $-prefixed symbol spans, '/' suffix boundary,
     try {
         mkdirSync(join(tmp, "src"), { recursive: true });
         writeFileSync(join(tmp, "src", "barfoo.js"), "export function $helper() {\n  return 42;\n}\n", "utf8");
-        writeFileSync(join(tmp, "src", "cls.js"), [
-            "export class Box {",
-            "  alpha() {",
-            "    const a = 1;",
-            "    const b = 2;",
-            "    const c = 3;",
-            "    const d = 4;",
-            "    return a + b + c + d;",
-            "  }",
-            "  beta() {",
-            "    return 2;",
-            "  }",
-            "}",
-            "",
-        ].join("\n"), "utf8");
+        writeFileSync(
+            join(tmp, "src", "cls.js"),
+            [
+                "export class Box {",
+                "  alpha() {",
+                "    const a = 1;",
+                "    const b = 2;",
+                "    const c = 3;",
+                "    const d = 4;",
+                "    return a + b + c + d;",
+                "  }",
+                "  beta() {",
+                "    return 2;",
+                "  }",
+                "}",
+                "",
+            ].join("\n"),
+            "utf8",
+        );
         await buildGraph(tmp, { force: true });
 
         // $ symbol span
@@ -271,7 +308,11 @@ test("ask/read-spans.js & fold.js: $-prefixed symbol spans, '/' suffix boundary,
         const folded = buildFoldedFileView(tmp, "src/cls.js", { focus: ["beta"] });
         assert.equal(folded.error, undefined);
         const coversEnd = folded.expandedRanges.some(([s, e]) => s <= 12 && e >= 12);
-        assert.equal(coversEnd, true, `closing brace line 12 should be recorded in expandedRanges: ${JSON.stringify(folded.expandedRanges)}`);
+        assert.equal(
+            coversEnd,
+            true,
+            `closing brace line 12 should be recorded in expandedRanges: ${JSON.stringify(folded.expandedRanges)}`,
+        );
     } finally {
         rmSync(tmp, { recursive: true, force: true });
     }
@@ -281,15 +322,25 @@ test("the word index stays compact and correct after many edits of one file", as
     const tmp = makeTempDir("compact");
     try {
         mkdirSync(join(tmp, "src"), { recursive: true });
-        writeFileSync(join(tmp, "src", "a.js"), "export function one() { return 1; }\nexport function two() { return 2; }\n", "utf8");
+        writeFileSync(
+            join(tmp, "src", "a.js"),
+            "export function one() { return 1; }\nexport function two() { return 2; }\n",
+            "utf8",
+        );
         writeFileSync(join(tmp, "src", "b.js"), "export function parseInvoice(text) { return text.trim(); }\n", "utf8");
         await buildGraph(tmp, { force: true });
         for (let i = 0; i < 6; i++) {
-            writeFileSync(join(tmp, "src", "a.js"), `export function one() { return ${i}; }\nexport function edition${i}() { return 2; }\n`, "utf8");
+            writeFileSync(
+                join(tmp, "src", "a.js"),
+                `export function one() { return ${i}; }\nexport function edition${i}() { return 2; }\n`,
+                "utf8",
+            );
             await buildGraph(tmp);
         }
 
-        const { last, count } = openSqliteStore(contextDirFor(tmp), { create: false, readOnly: true }).db.prepare("SELECT MAX(id) AS last, COUNT(*) AS count FROM search_docs").get();
+        const { last, count } = openSqliteStore(contextDirFor(tmp), { create: false, readOnly: true })
+            .db.prepare("SELECT MAX(id) AS last, COUNT(*) AS count FROM search_docs")
+            .get();
         assert.equal(last, count, `symbols should be numbered 1..${count}, got max=${last}`);
         assert.equal(pointersFor(tmp, "parse invoice")[0], "src/b.js:L1-L1", "an untouched file must still be found");
         assert.deepEqual(pointersFor(tmp, "edition5"), ["src/a.js:L2-L2"]);
@@ -397,25 +448,49 @@ test("mcp/*: instructions <= 1000 chars, trend action, batch description, drive-
             await buildGraph(repoA, { force: true });
             await buildGraph(repoB, { force: true });
             mkdirSync(join(wsRoot, "plexer"), { recursive: true });
-            writeFileSync(join(wsRoot, "plexer", "workspace.json"), JSON.stringify({
-                version: 1,
-                children: ["repoA", "repoB"],
-            }), "utf8");
+            writeFileSync(
+                join(wsRoot, "plexer", "workspace.json"),
+                JSON.stringify({
+                    version: 1,
+                    children: ["repoA", "repoB"],
+                }),
+                "utf8",
+            );
 
             const sess = { seenSpans: {}, seenSpansByRepo: {}, roots: [wsRoot], pendingRoots: null };
-            const crossMove = await callTool(wsRoot, "plexer_edit", {
-                action: "move", from: "repoA/src/a.js", to: "repoB/src/moved.js",
-            }, undefined, sess);
+            const crossMove = await callTool(
+                wsRoot,
+                "plexer_edit",
+                {
+                    action: "move",
+                    from: "repoA/src/a.js",
+                    to: "repoB/src/moved.js",
+                },
+                undefined,
+                sess,
+            );
             assert.equal(crossMove.isError, true);
             assert.match(crossMove.text, /cannot move across workspace repos/i);
             assert.equal(existsSync(join(repoA, "repoB", "src", "moved.js")), false);
 
             sess.seenSpansByRepo[resolve(wsRoot)] = { "repoA/src/a.js": [[1, 1]] };
-            const editRes = await callTool(wsRoot, "plexer_edit", {
-                action: "patch", target: "repoA/src/a.js:L1-L1", body: "export const a = 99;",
-            }, undefined, sess);
+            const editRes = await callTool(
+                wsRoot,
+                "plexer_edit",
+                {
+                    action: "patch",
+                    target: "repoA/src/a.js:L1-L1",
+                    body: "export const a = 99;",
+                },
+                undefined,
+                sess,
+            );
             assert.equal(editRes.isError, false, editRes.text);
-            assert.equal(sess.seenSpansByRepo[resolve(wsRoot)]["repoA/src/a.js"], undefined, "workspace-prefixed seenSpans must be invalidated on edit");
+            assert.equal(
+                sess.seenSpansByRepo[resolve(wsRoot)]["repoA/src/a.js"],
+                undefined,
+                "workspace-prefixed seenSpans must be invalidated on edit",
+            );
         } finally {
             closeSqliteStores();
             rmSync(wsRoot, { recursive: true, force: true });
@@ -426,85 +501,106 @@ test("mcp/*: instructions <= 1000 chars, trend action, batch description, drive-
     }
 });
 
-test(
-    "native/plexer-shim.c: hook RPC timeout fails open without exec'ing fallback, and exit 125 rewinds stdin when hook_client_path is omitted",
-    { skip: process.platform === "win32" || !detectCompiler() },
-    async () => {
-        const tmp = makeTempDir("shim");
-        let srv = null;
-        try {
-            const built = buildNativeShim({ pkgRoot: REPO_ROOT, xdgCacheHome: tmp });
-            assert.equal(built.ok, true, `buildNativeShim failed: ${built.reason || "unknown"}`);
-            const shimBin = built.path;
-            const sockPath = join(tmp, "slow.sock");
-            const markerFile = join(tmp, "fallback-ran.txt");
-            const fakeClient = join(tmp, "fake-hook-client.cjs");
-            writeFileSync(fakeClient, `require("node:fs").writeFileSync(${JSON.stringify(markerFile)}, "ran"); console.log('{"fallback":true}');\n`, "utf8");
+test("native/plexer-shim.c: hook RPC timeout fails open without exec'ing fallback, and exit 125 rewinds stdin when hook_client_path is omitted", {
+    skip: process.platform === "win32" || !detectCompiler(),
+}, async () => {
+    const tmp = makeTempDir("shim");
+    let srv = null;
+    try {
+        const built = buildNativeShim({ pkgRoot: REPO_ROOT, xdgCacheHome: tmp });
+        assert.equal(built.ok, true, `buildNativeShim failed: ${built.reason || "unknown"}`);
+        const shimBin = built.path;
+        const sockPath = join(tmp, "slow.sock");
+        const markerFile = join(tmp, "fallback-ran.txt");
+        const fakeClient = join(tmp, "fake-hook-client.cjs");
+        writeFileSync(
+            fakeClient,
+            `require("node:fs").writeFileSync(${JSON.stringify(markerFile)}, "ran"); console.log('{"fallback":true}');\n`,
+            "utf8",
+        );
 
-            srv = createServer((conn) => {
-                // Hold connection open past timeout without replying
-                conn.on("data", () => {});
-            });
-            await new Promise((r) => srv.listen(sockPath, r));
-            const res = spawnSync(shimBin, ["--hook", "agy-post-tool", fakeClient], {
-                input: JSON.stringify({ toolCall: { name: "edit_file", args: { Path: "a.js" } } }),
-                encoding: "utf8",
-                timeout: 5000,
-                env: {
-                    ...process.env,
-                    PLEXER_NO_DAEMON: "0",
-                    PLEXER_DAEMON_SOCK: sockPath,
-                    PLEXER_HOOK_RPC_TIMEOUT_MS: "150",
-                },
-            });
-            assert.equal(res.status, 0, `timeout should fail open with exit 0, got ${res.status}`);
-            assert.equal(res.stdout.trim(), "{}");
-            assert.equal(existsSync(markerFile), false, "timeout must NOT double-execute fallback hook client");
+        srv = createServer((conn) => {
+            // Hold connection open past timeout without replying
+            conn.on("data", () => {});
+        });
+        await new Promise((r) => srv.listen(sockPath, r));
+        const res = spawnSync(shimBin, ["--hook", "agy-post-tool", fakeClient], {
+            input: JSON.stringify({ toolCall: { name: "edit_file", args: { Path: "a.js" } } }),
+            encoding: "utf8",
+            timeout: 5000,
+            env: {
+                ...process.env,
+                PLEXER_NO_DAEMON: "0",
+                PLEXER_DAEMON_SOCK: sockPath,
+                PLEXER_HOOK_RPC_TIMEOUT_MS: "150",
+            },
+        });
+        assert.equal(res.status, 0, `timeout should fail open with exit 0, got ${res.status}`);
+        assert.equal(res.stdout.trim(), "{}");
+        assert.equal(existsSync(markerFile), false, "timeout must NOT double-execute fallback hook client");
 
-            // Missing socket + watched pre-tool-use event + NO hook_client_path -> rewinds seekable stdin before returning 125
-            const payload = JSON.stringify({ toolCall: { name: "read_file", args: { Path: "a.js" } } });
-            const inFile = join(tmp, "stdin-payload.json");
-            writeFileSync(inFile, payload, "utf8");
-            const sh = spawnSync("sh", ["-c", `
+        // Missing socket + watched pre-tool-use event + NO hook_client_path -> rewinds seekable stdin before returning 125
+        const payload = JSON.stringify({ toolCall: { name: "read_file", args: { Path: "a.js" } } });
+        const inFile = join(tmp, "stdin-payload.json");
+        writeFileSync(inFile, payload, "utf8");
+        const sh = spawnSync(
+            "sh",
+            [
+                "-c",
+                `
                 "${shimBin}" --hook agy-pre-tool
                 rc=$?
                 rest=$(cat)
                 printf "%s|%s" "$rc" "$rest"
-            `, "--"], {
+            `,
+                "--",
+            ],
+            {
                 stdio: ["pipe", "pipe", "pipe"],
                 encoding: "utf8",
                 timeout: 5000,
                 env: { ...process.env, PLEXER_NO_DAEMON: "0", PLEXER_DAEMON_SOCK: join(tmp, "missing.sock") },
-            });
-            // Also verify via file redirection (shared open file description):
-            const shFile = spawnSync("sh", ["-c", `
+            },
+        );
+        // Also verify via file redirection (shared open file description):
+        const shFile = spawnSync(
+            "sh",
+            [
+                "-c",
+                `
                 exec < "${inFile}"
                 "${shimBin}" --hook agy-pre-tool
                 rc=$?
                 rest=$(cat)
                 printf "%s|%s" "$rc" "$rest"
-            `], {
+            `,
+            ],
+            {
                 encoding: "utf8",
                 timeout: 5000,
                 env: { ...process.env, PLEXER_NO_DAEMON: "0", PLEXER_DAEMON_SOCK: join(tmp, "missing.sock") },
-            });
-            assert.ok(sh.stdout.startsWith("125|"));
-            assert.equal(shFile.stdout, `125|${payload}`, "shim must rewind seekable stdin before returning 125 when hook_client_path is omitted");
+            },
+        );
+        assert.ok(sh.stdout.startsWith("125|"));
+        assert.equal(
+            shFile.stdout,
+            `125|${payload}`,
+            "shim must rewind seekable stdin before returning 125 when hook_client_path is omitted",
+        );
 
-            // And with hook_client_path provided, missing socket execs fallback client with full rewound pipe stdin
-            const echoClient = join(tmp, "echo-hook-client.cjs");
-            writeFileSync(echoClient, 'process.stdout.write(require("node:fs").readFileSync(0, "utf8"));\n', "utf8");
-            const execFb = spawnSync(shimBin, ["--hook", "agy-pre-tool", echoClient], {
-                input: payload,
-                encoding: "utf8",
-                timeout: 5000,
-                env: { ...process.env, PLEXER_NO_DAEMON: "0", PLEXER_DAEMON_SOCK: join(tmp, "missing.sock") },
-            });
-            assert.equal(execFb.status, 0);
-            assert.equal(execFb.stdout, payload, "fallback exec must receive full rewound stdin");
-        } finally {
-            if (srv) await new Promise((r) => srv.close(r));
-            rmSync(tmp, { recursive: true, force: true });
-        }
-    },
-);
+        // And with hook_client_path provided, missing socket execs fallback client with full rewound pipe stdin
+        const echoClient = join(tmp, "echo-hook-client.cjs");
+        writeFileSync(echoClient, 'process.stdout.write(require("node:fs").readFileSync(0, "utf8"));\n', "utf8");
+        const execFb = spawnSync(shimBin, ["--hook", "agy-pre-tool", echoClient], {
+            input: payload,
+            encoding: "utf8",
+            timeout: 5000,
+            env: { ...process.env, PLEXER_NO_DAEMON: "0", PLEXER_DAEMON_SOCK: join(tmp, "missing.sock") },
+        });
+        assert.equal(execFb.status, 0);
+        assert.equal(execFb.stdout, payload, "fallback exec must receive full rewound stdin");
+    } finally {
+        if (srv) await new Promise((r) => srv.close(r));
+        rmSync(tmp, { recursive: true, force: true });
+    }
+});

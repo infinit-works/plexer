@@ -13,9 +13,11 @@ import { posix, resolve } from "node:path";
 import { isWithinRoot, tryStatSync } from "../util/fs.js";
 import { stripShellComment as stripHashCommentOutsideQuotes } from "./artifact-shared.js";
 
-const JS_CONST_LIT_RE = /^\s*(?:export\s+)?(?:const|let|var)\s+([A-Za-z_]\w*)\s*(?::[^=]+)?=\s*["']([^"'\n]{1,140})["']\s*;?/;
+const JS_CONST_LIT_RE =
+    /^\s*(?:export\s+)?(?:const|let|var)\s+([A-Za-z_]\w*)\s*(?::[^=]+)?=\s*["']([^"'\n]{1,140})["']\s*;?/;
 const JS_CONST_TMPL_RE = /^\s*(?:export\s+)?(?:const|let|var)\s+([A-Za-z_]\w*)\s*(?::[^=]+)?=\s*`([^`\n]{1,180})`\s*;?/;
-const JS_CONST_CONCAT_RE = /^\s*(?:export\s+)?(?:const|let|var)\s+([A-Za-z_]\w*)\s*(?::[^=]+)?=\s*([A-Za-z_]\w*)\s*\+\s*["']([^"'\n]{1,120})["']\s*;?/;
+const JS_CONST_CONCAT_RE =
+    /^\s*(?:export\s+)?(?:const|let|var)\s+([A-Za-z_]\w*)\s*(?::[^=]+)?=\s*([A-Za-z_]\w*)\s*\+\s*["']([^"'\n]{1,120})["']\s*;?/;
 const PY_CONST_LIT_RE = /^\s*([A-Z][A-Z0-9_]{1,64})\s*(?::[^=]+)?=\s*["']([^"'\n]{1,140})["']/;
 const PY_CONST_FSTR_RE = /^\s*([A-Z][A-Z0-9_]{1,64})\s*(?::[^=]+)?=\s*f["']([^"'\n]{1,180})["']/;
 
@@ -23,25 +25,54 @@ const JS_NAMED_IMPORT_RE = /^\s*import\s*\{([^}\n]+)\}\s*from\s*["']([^"'\n]+)["
 const JS_DEFAULT_IMPORT_RE = /^\s*import\s+([A-Za-z_]\w*)\s+from\s*["']([^"'\n]+)["']/;
 const PY_FROM_IMPORT_RE = /^\s*from\s+([A-Za-z_][\w.]*)\s+import\s+([^\n#]+)/;
 
-const JS_FN_RETURN_TMPL_RE = /\b(?:export\s+)?function\s+([A-Za-z_]\w*)\s*\(\s*\)\s*\{\s*return\s+`([^`\n]{1,180})`\s*;?\s*\}/g;
-const JS_FN_RETURN_LIT_RE = /\b(?:export\s+)?function\s+([A-Za-z_]\w*)\s*\(\s*\)\s*\{\s*return\s+["']([^"'\n]{1,140})["']\s*;?\s*\}/g;
+const JS_FN_RETURN_TMPL_RE =
+    /\b(?:export\s+)?function\s+([A-Za-z_]\w*)\s*\(\s*\)\s*\{\s*return\s+`([^`\n]{1,180})`\s*;?\s*\}/g;
+const JS_FN_RETURN_LIT_RE =
+    /\b(?:export\s+)?function\s+([A-Za-z_]\w*)\s*\(\s*\)\s*\{\s*return\s+["']([^"'\n]{1,140})["']\s*;?\s*\}/g;
 
 const GENERIC_ROUTE_PATHS = new Set(["/health/check", "/api/health", "/api/status", "/v1/health"]);
 const HTTP_METHOD_MAP = Object.freeze({
-    get: "GET", post: "POST", put: "PUT", patch: "PATCH", delete: "DELETE", del: "DELETE", all: "ALL", head: "HEAD", options: "OPTIONS",
+    get: "GET",
+    post: "POST",
+    put: "PUT",
+    patch: "PATCH",
+    delete: "DELETE",
+    del: "DELETE",
+    all: "ALL",
+    head: "HEAD",
+    options: "OPTIONS",
 });
 const HTTP_CLIENT_RECEIVERS = new Set([
-    "axios", "got", "requests", "httpx", "client", "http", "https", "api", "fetcher",
-    "superagent", "ky", "agent", "undici", "urllib", "session", "rest", "fetch",
+    "axios",
+    "got",
+    "requests",
+    "httpx",
+    "client",
+    "http",
+    "https",
+    "api",
+    "fetcher",
+    "superagent",
+    "ky",
+    "agent",
+    "undici",
+    "urllib",
+    "session",
+    "rest",
+    "fetch",
 ]);
 
 /** Whether a receiver is named like an HTTP client. Its last word says what it is: `apiClient`, `axiosInstance`, but not `apiRouter`. */
 function isHttpClientName(name) {
-    const words = name.replace(/([a-z0-9])([A-Z])/g, "$1 $2").toLowerCase().split(/[^a-z0-9]+/);
+    const words = name
+        .replace(/([a-z0-9])([A-Z])/g, "$1 $2")
+        .toLowerCase()
+        .split(/[^a-z0-9]+/);
     return HTTP_CLIENT_RECEIVERS.has(words.filter((word) => word && word !== "instance").pop());
 }
 
-const ROUTE_DEF_RE = /(?:(?:([A-Za-z_$][\w$]*)\s*\.\s*(get|post|put|patch|delete|del|all|route|handle|HandleFunc|GET|POST|PUT|PATCH|DELETE)\s*\(\s*)|@(?:app|router|bp|blueprint)\.(route|get|post|put|patch|delete)\s*\(\s*)["'`](\/(?:[a-zA-Z0-9._:{}$<>-]+(?:\/[a-zA-Z0-9._:{}$<>-]+)*)?)["'`]/g;
+const ROUTE_DEF_RE =
+    /(?:(?:([A-Za-z_$][\w$]*)\s*\.\s*(get|post|put|patch|delete|del|all|route|handle|HandleFunc|GET|POST|PUT|PATCH|DELETE)\s*\(\s*)|@(?:app|router|bp|blueprint)\.(route|get|post|put|patch|delete)\s*\(\s*)["'`](\/(?:[a-zA-Z0-9._:{}$<>-]+(?:\/[a-zA-Z0-9._:{}$<>-]+)*)?)["'`]/g;
 
 /** Match HTTP route definitions on a single source line, rejecting known HTTP client receivers (shared single source of truth). */
 export function matchRouteDefsOnLine(line, isPy = false) {
@@ -57,7 +88,9 @@ export function matchRouteDefsOnLine(line, isPy = false) {
         if (directMethod) methods.push(directMethod);
         else if (verb === "route" && !isPy) {
             const tail = line.slice(m.index + m[0].length);
-            for (const cm of tail.matchAll(/\)\s*\.\s*(get|post|put|patch|delete|del|all|GET|POST|PUT|PATCH|DELETE)\s*\(/g)) {
+            for (const cm of tail.matchAll(
+                /\)\s*\.\s*(get|post|put|patch|delete|del|all|GET|POST|PUT|PATCH|DELETE)\s*\(/g,
+            )) {
                 const nm = normalizeHttpMethod(cm[1]);
                 if (nm && !methods.includes(nm)) methods.push(nm);
             }
@@ -84,7 +117,9 @@ export function normalizeRouteParams(path) {
 }
 
 export function normalizeRoutePath(raw) {
-    let clean = String(raw || "").split(/[?#]/)[0].trim();
+    let clean = String(raw || "")
+        .split(/[?#]/)[0]
+        .trim();
     if (!clean) return "";
     // Strip regex anchors from gateway/nginx location rules (e.g., ^/api/v3/foo/[^/]+/bar$)
     clean = clean.replace(/^\^/, "").replace(/\$$/, "");
@@ -101,14 +136,31 @@ function resolveImportFile(fromRel, spec, fileSet) {
         const joined = posix.normalize(baseDir === "." ? spec : posix.join(baseDir, spec));
         const cands = [
             joined,
-            `${joined}.js`, `${joined}.ts`, `${joined}.mjs`, `${joined}.cjs`, `${joined}.tsx`, `${joined}.jsx`,
-            `${joined}/index.js`, `${joined}/index.ts`, `${joined}/index.mjs`, `${joined}/index.cjs`, `${joined}/index.tsx`, `${joined}/index.jsx`,
+            `${joined}.js`,
+            `${joined}.ts`,
+            `${joined}.mjs`,
+            `${joined}.cjs`,
+            `${joined}.tsx`,
+            `${joined}.jsx`,
+            `${joined}/index.js`,
+            `${joined}/index.ts`,
+            `${joined}/index.mjs`,
+            `${joined}/index.cjs`,
+            `${joined}/index.tsx`,
+            `${joined}/index.jsx`,
         ];
         return cands.find((c) => fileSet.has(c)) ?? null;
     }
     if (/^[A-Za-z_][\w.]*$/.test(spec) && spec.includes(".")) {
         const modPath = spec.replace(/\./g, "/");
-        const cands = [`${modPath}.py`, `${modPath}.pyi`, `src/${modPath}.py`, `src/${modPath}.pyi`, `${modPath}/__init__.py`, `src/${modPath}/__init__.py`];
+        const cands = [
+            `${modPath}.py`,
+            `${modPath}.pyi`,
+            `src/${modPath}.py`,
+            `src/${modPath}.pyi`,
+            `${modPath}/__init__.py`,
+            `src/${modPath}/__init__.py`,
+        ];
         return cands.find((c) => fileSet.has(c)) ?? null;
     }
     return null;
@@ -117,12 +169,14 @@ function resolveImportFile(fromRel, spec, fileSet) {
 /** The names in `limit, type Key as Name`, each with the one it gets in the file. */
 function importedNames(list) {
     return list.split(",").map((part) => {
-        const text = part.trim().replace(/^type\s+/, ""), [, name = text, local = text] = /^([A-Za-z_]\w*)\s+as\s+([A-Za-z_]\w*)$/.exec(text) ?? [];
+        const text = part.trim().replace(/^type\s+/, ""),
+            [, name = text, local = text] = /^([A-Za-z_]\w*)\s+as\s+([A-Za-z_]\w*)$/.exec(text) ?? [];
         return [name, local];
     });
 }
 
-const JS_HOLE_RE = /\$\{([A-Za-z_]\w*)\}/g, PY_HOLE_RE = /\{([A-Za-z_]\w*)\}/g;
+const JS_HOLE_RE = /\$\{([A-Za-z_]\w*)\}/g,
+    PY_HOLE_RE = /\{([A-Za-z_]\w*)\}/g;
 
 /** A template with the values of its names. A name without a value can only be a part of a path: `/orders/:param`. */
 function interpolateTemplate(raw, consts, holes) {
@@ -136,7 +190,8 @@ function interpolateTemplate(raw, consts, holes) {
 }
 
 const JS_MOUNT_RE = /\.\s*use\s*\(\s*([^,\n]+?)\s*,\s*([A-Za-z_]\w*)(?:\s*\([^)\n]*\))?\s*\)/g;
-const PY_MOUNT_RE = /\.\s*(?:include_router|register_blueprint)\s*\(\s*([A-Za-z_]\w*)\s*,\s*(?:prefix|url_prefix)\s*=\s*([^),\n]+)/g;
+const PY_MOUNT_RE =
+    /\.\s*(?:include_router|register_blueprint)\s*\(\s*([A-Za-z_]\w*)\s*,\s*(?:prefix|url_prefix)\s*=\s*([^),\n]+)/g;
 const IS_IDENTIFIER = /^[A-Za-z_]\w*$/;
 
 /**
@@ -148,33 +203,46 @@ const IS_IDENTIFIER = /^[A-Za-z_]\w*$/;
  *   mounts     `[prefix, router]`, for a router from another file that gets a prefix here: `app.use("/api", users)`
  */
 export function constantsIn(path, content, lines = content.split(/\r?\n/)) {
-    const isPy = path.endsWith(".py"), known = new Map(), pending = [], imports = [], mounts = [];
+    const isPy = path.endsWith(".py"),
+        known = new Map(),
+        pending = [],
+        imports = [],
+        mounts = [];
     const add = (module, names) => {
         const usable = names.filter(([, local]) => IS_IDENTIFIER.test(local));
         if (usable.length && /^\.\.?\/|^[A-Za-z_][\w.]*\.[\w.]*$/.test(module)) imports.push([module, usable]);
     };
     const readConstant = (line) => {
         const text = (isPy ? PY_CONST_LIT_RE : JS_CONST_LIT_RE).exec(line);
-        if (text) { known.set(text[1], text[2]); return; }
-        const template = (isPy ? PY_CONST_FSTR_RE : JS_CONST_TMPL_RE).exec(line), sum = template || isPy ? null : JS_CONST_CONCAT_RE.exec(line);
+        if (text) {
+            known.set(text[1], text[2]);
+            return;
+        }
+        const template = (isPy ? PY_CONST_FSTR_RE : JS_CONST_TMPL_RE).exec(line),
+            sum = template || isPy ? null : JS_CONST_CONCAT_RE.exec(line);
         if (template) pending.push({ name: template[1], kind: "tmpl", raw: template[2], isPy });
         else if (sum) pending.push({ name: sum[1], kind: "concat", lhs: sum[2], rhs: sum[3] });
     };
     for (const line of lines) {
         if (line.includes("=")) readConstant(line);
         if (!line.includes("import")) continue;
-        const named = JS_NAMED_IMPORT_RE.exec(line), whole = JS_DEFAULT_IMPORT_RE.exec(line), python = PY_FROM_IMPORT_RE.exec(line);
+        const named = JS_NAMED_IMPORT_RE.exec(line),
+            whole = JS_DEFAULT_IMPORT_RE.exec(line),
+            python = PY_FROM_IMPORT_RE.exec(line);
         if (named) add(named[2], importedNames(named[1]));
         else if (whole) add(whole[2], [["default", whole[1]]]);
         else if (python) add(python[1], importedNames(python[2].replace(/[()]/g, "")));
     }
     if (!isPy && content.includes("return")) {
         for (const [, name, text] of content.matchAll(JS_FN_RETURN_LIT_RE)) known.set(`${name}()`, text);
-        for (const [, name, raw] of content.matchAll(JS_FN_RETURN_TMPL_RE)) pending.push({ name: `${name}()`, kind: "tmpl", raw, isPy });
+        for (const [, name, raw] of content.matchAll(JS_FN_RETURN_TMPL_RE))
+            pending.push({ name: `${name}()`, kind: "tmpl", raw, isPy });
     }
     const local = new Set(imports.flatMap(([, names]) => names.map(([, name]) => name)));
-    for (const [, prefix, router] of local.size ? content.matchAll(JS_MOUNT_RE) : []) if (local.has(router)) mounts.push([prefix, router]);
-    for (const [, router, prefix] of local.size ? content.matchAll(PY_MOUNT_RE) : []) if (local.has(router)) mounts.push([prefix, router]);
+    for (const [, prefix, router] of local.size ? content.matchAll(JS_MOUNT_RE) : [])
+        if (local.has(router)) mounts.push([prefix, router]);
+    for (const [, router, prefix] of local.size ? content.matchAll(PY_MOUNT_RE) : [])
+        if (local.has(router)) mounts.push([prefix, router]);
     return { known: [...known], pending, imports, mounts };
 }
 
@@ -215,11 +283,21 @@ function resolvePendingConstants(constsByFile, pendingByFile) {
  * constant that is put together from an imported one. Returns `{ constsByFile, importsByFile }`, both by path and then by name.
  */
 export function buildConstantIndex(files) {
-    const paths = new Set(files.map(({ relPath }) => relPath)), constsByFile = new Map(), importsByFile = new Map(), pendingByFile = new Map();
+    const paths = new Set(files.map(({ relPath }) => relPath)),
+        constsByFile = new Map(),
+        importsByFile = new Map(),
+        pendingByFile = new Map();
     for (const { relPath, known = [], pending, imports = [] } of files) {
         constsByFile.set(relPath, new Map(known));
-        const found = imports.map(([module, names]) => [resolveImportFile(relPath, module, paths), names]).filter(([file]) => file);
-        importsByFile.set(relPath, new Map(found.flatMap(([file, names]) => names.map(([importedName, local]) => [local, { file, importedName }]))));
+        const found = imports
+            .map(([module, names]) => [resolveImportFile(relPath, module, paths), names])
+            .filter(([file]) => file);
+        importsByFile.set(
+            relPath,
+            new Map(
+                found.flatMap(([file, names]) => names.map(([importedName, local]) => [local, { file, importedName }])),
+            ),
+        );
         if (pending) pendingByFile.set(relPath, pending);
     }
     for (let round = 0; round < 2; round++) {
@@ -239,7 +317,13 @@ export function resolveExprValue(rawExpr, consts, isPy = false) {
     if (!isPy && expr.startsWith("`") && expr.endsWith("`")) {
         return interpolateTemplate(expr.slice(1, -1), consts, /\$\{([^}]+)\}/g);
     }
-    if (isPy && expr.length >= 3 && (expr[0] === "f" || expr[0] === "F") && (expr[1] === '"' || expr[1] === "'") && expr[expr.length - 1] === expr[1]) {
+    if (
+        isPy &&
+        expr.length >= 3 &&
+        (expr[0] === "f" || expr[0] === "F") &&
+        (expr[1] === '"' || expr[1] === "'") &&
+        expr[expr.length - 1] === expr[1]
+    ) {
         return interpolateTemplate(expr.slice(2, -1), consts, PY_HOLE_RE);
     }
     const concatM = /^([A-Za-z_]\w*)\s*\+\s*["']([^"'\n]+)["']$/.exec(expr);
@@ -252,7 +336,10 @@ export function collectMountedRouterPrefixes(files, { constsByFile, importsByFil
     const prefixes = new Map();
     for (const { relPath, mounts = [] } of files) {
         for (const [expression, router] of mounts) {
-            const file = importsByFile.get(relPath).get(router)?.file, prefix = resolveExprValue(expression, constsByFile.get(relPath), relPath.endsWith(".py"))?.trim().replace(/\/+$/, "");
+            const file = importsByFile.get(relPath).get(router)?.file,
+                prefix = resolveExprValue(expression, constsByFile.get(relPath), relPath.endsWith(".py"))
+                    ?.trim()
+                    .replace(/\/+$/, "");
             if (!file || !prefix?.startsWith("/")) continue;
             if (!prefixes.has(file)) prefixes.set(file, new Set());
             if (prefixes.get(file).size < 8) prefixes.get(file).add(prefix);
@@ -297,7 +384,8 @@ export function extractArtifactEnvKeys(content) {
 export function extractArtifactTopicRefs(content) {
     const topics = new Map(); // topic -> firstLine
     const lines = String(content || "").split(/\r?\n/);
-    const kvRe = /^\s*["']?(?:topic|queue|channel|subject|event|routing_key)["']?\s*:\s*["']?([A-Za-z][A-Za-z0-9_.:/-]{3,80})["']?/i;
+    const kvRe =
+        /^\s*["']?(?:topic|queue|channel|subject|event|routing_key)["']?\s*:\s*["']?([A-Za-z][A-Za-z0-9_.:/-]{3,80})["']?/i;
     for (let i = 0; i < lines.length; i++) {
         const m = kvRe.exec(lines[i]);
         if (m && (m[1].includes(".") || m[1].includes(":") || m[1].includes("/"))) {
@@ -316,13 +404,18 @@ function readSafeRepoDep(rootDir, relCandidates) {
         if (!isWithinRoot(abs, rootDir)) continue;
         const st = tryStatSync(abs);
         if (!st?.isFile() || st.size > MAX_CONTRACT_DEP_BYTES) continue;
-        try { return readFileSync(abs, "utf8"); } catch { return null; }
+        try {
+            return readFileSync(abs, "utf8");
+        } catch {
+            return null;
+        }
     }
     return null;
 }
 
 function copyImportedBindings(list, depConsts, consts) {
-    for (const [name, local] of importedNames(list)) if (depConsts.has(name) && !consts.has(local)) consts.set(local, depConsts.get(name));
+    for (const [name, local] of importedNames(list))
+        if (depConsts.has(name) && !consts.has(local)) consts.set(local, depConsts.get(name));
 }
 
 function parseDepLiteralConsts(depSrc, re) {
@@ -350,11 +443,26 @@ function resolvePyImportCandidates(modSpec, baseDir) {
 }
 
 const MAX_SNAPSHOT_ONE_HOP_IMPORTS = 16;
-const JS_MODULE_SUFFIXES = ["", ".js", ".ts", ".mjs", ".cjs", ".tsx", ".jsx", "/index.js", "/index.ts", "/index.mjs", "/index.cjs", "/index.tsx", "/index.jsx"];
+const JS_MODULE_SUFFIXES = [
+    "",
+    ".js",
+    ".ts",
+    ".mjs",
+    ".cjs",
+    ".tsx",
+    ".jsx",
+    "/index.js",
+    "/index.ts",
+    "/index.mjs",
+    "/index.cjs",
+    "/index.tsx",
+    "/index.jsx",
+];
 
 /** Texts of the files a source imports by relative path. `missing` is true when one of them does not exist yet. */
 export function readImportedFiles(rootDir, relPath, text) {
-    const isPy = /\.pyi?$/i.test(relPath), baseDir = posix.dirname(relPath);
+    const isPy = /\.pyi?$/i.test(relPath),
+        baseDir = posix.dirname(relPath);
     const specifiers = isPy
         ? [...text.matchAll(/^\s*from\s+(\.{1,3}[A-Za-z0-9_.]*)\s+import\b/gm)]
         : [...text.matchAll(/(?:\bfrom|\bimport|\brequire)\s*\(?\s*["'](\.{1,2}\/[^"'\n]+)["']/g)];
@@ -362,7 +470,8 @@ export function readImportedFiles(rootDir, relPath, text) {
     let missing = false;
     for (const [, spec] of specifiers.slice(0, MAX_SNAPSHOT_ONE_HOP_IMPORTS)) {
         const target = posix.normalize(posix.join(baseDir, spec));
-        const candidates = isPy ? resolvePyImportCandidates(spec, baseDir)
+        const candidates = isPy
+            ? resolvePyImportCandidates(spec, baseDir)
             : [...JS_MODULE_SUFFIXES.map((suffix) => target + suffix), target.replace(/\.([mc]?)js$/, ".$1ts")];
         const found = readSafeRepoDep(rootDir, candidates);
         if (found === null) missing = true;
@@ -379,7 +488,10 @@ function loadSnapshotOneHopConsts(rootDir, baseDir, lines, isPy, consts) {
             const jm = JS_NAMED_IMPORT_RE.exec(line);
             if (!jm || (!jm[2].startsWith("./") && !jm[2].startsWith("../"))) continue;
             const joined = posix.normalize(baseDir === "." ? jm[2] : posix.join(baseDir, jm[2]));
-            const depSrc = readSafeRepoDep(rootDir, JS_MODULE_SUFFIXES.map((suffix) => joined + suffix));
+            const depSrc = readSafeRepoDep(
+                rootDir,
+                JS_MODULE_SUFFIXES.map((suffix) => joined + suffix),
+            );
             if (!depSrc) continue;
             loaded++;
             copyImportedBindings(jm[1], parseDepLiteralConsts(depSrc, JS_CONST_LIT_RE), consts);
@@ -395,14 +507,17 @@ function loadSnapshotOneHopConsts(rootDir, baseDir, lines, isPy, consts) {
 }
 
 /** An environment variable whose name is in a constant or comes from a function. */
-export const CODE_ENV_EXPR_RE = /\b(?:process\.env|import\.meta\.env|env\?\.|env)\s*\[\s*([A-Za-z_]\w*(?:\(\))?)\s*\]|\b(?:os\.environ(?:\.get)?\s*[\[(]|os\.(?:getenv|Getenv|LookupEnv)\s*\(|env::var\s*\()\s*([A-Za-z_]\w*(?:\(\))?)/g;
+export const CODE_ENV_EXPR_RE =
+    /\b(?:process\.env|import\.meta\.env|env\?\.|env)\s*\[\s*([A-Za-z_]\w*(?:\(\))?)\s*\]|\b(?:os\.environ(?:\.get)?\s*[\[(]|os\.(?:getenv|Getenv|LookupEnv)\s*\(|env::var\s*\()\s*([A-Za-z_]\w*(?:\(\))?)/g;
 
 function collectSnapshotEnvKeys(src, consts, isPy = false) {
     const envKeys = new Set();
     for (const m of src.matchAll(/\b(?:process\.env\.|import\.meta\.env\.|env\?\.)([A-Z][A-Z0-9_]{3,})\b/g)) {
         if (m[1].includes("_")) envKeys.add(m[1]);
     }
-    for (const m of src.matchAll(/\b(?:process\.env|os\.environ(?:\.get)?|os\.getenv|os\.Getenv|os\.LookupEnv|env::var)\s*[\[(]\s*["']([A-Z][A-Z0-9_]{3,})["']/g)) {
+    for (const m of src.matchAll(
+        /\b(?:process\.env|os\.environ(?:\.get)?|os\.getenv|os\.Getenv|os\.LookupEnv|env::var)\s*[\[(]\s*["']([A-Z][A-Z0-9_]{3,})["']/g,
+    )) {
         if (m[1].includes("_")) envKeys.add(m[1]);
     }
     if (consts?.size > 0) {
@@ -424,7 +539,9 @@ function collectSnapshotSurface(src, isPy = false, mountPrefixes = []) {
     const schemaCols = new Set();
 
     for (const m of src.matchAll(/["'](--[a-z][a-z0-9-]{1,30})["']/g)) cliFlags.add(m[1]);
-    for (const m of src.matchAll(/add_argument\s*\(\s*(?:["']-\w["']\s*,\s*)?["'](--[a-z][a-z0-9-]{1,30})["'](?:[^()]|\([^()]*\)){0,300}?\brequired\s*=\s*True\b/g)) {
+    for (const m of src.matchAll(
+        /add_argument\s*\(\s*(?:["']-\w["']\s*,\s*)?["'](--[a-z][a-z0-9-]{1,30})["'](?:[^()]|\([^()]*\)){0,300}?\brequired\s*=\s*True\b/g,
+    )) {
         cliFlags.add(m[1]);
         requiredCliFlags.add(m[1]);
     }
@@ -441,14 +558,18 @@ function collectSnapshotSurface(src, isPy = false, mountPrefixes = []) {
             }
         }
     }
-    for (const m of src.matchAll(/(?:throw\s+new\s+\w*Error|raise\s+\w*Error)\s*\(\s*["'`]([A-Za-z_][A-Za-z0-9_-]{2,40})\s+(?:is\s+required|must\s+be|missing|required)/gi)) {
+    for (const m of src.matchAll(
+        /(?:throw\s+new\s+\w*Error|raise\s+\w*Error)\s*\(\s*["'`]([A-Za-z_][A-Za-z0-9_-]{2,40})\s+(?:is\s+required|must\s+be|missing|required)/gi,
+    )) {
         requiredGuards.add(m[1]);
     }
     for (const m of src.matchAll(/["'](--[a-z][a-z0-9-]{1,30})\s+(?:is\s+required|required|must\s+be)["']/gi)) {
         cliFlags.add(m[1]);
         requiredCliFlags.add(m[1]);
     }
-    for (const m of src.matchAll(/(?:^|[^A-Za-z0-9_])(?:(?:[A-Z0-9_]*_)?(?:COLUMNS|FIELDS)|(?:columns|fields))\s*=\s*[\[(]([^\]\)\n]{4,300})[\])]/g)) {
+    for (const m of src.matchAll(
+        /(?:^|[^A-Za-z0-9_])(?:(?:[A-Z0-9_]*_)?(?:COLUMNS|FIELDS)|(?:columns|fields))\s*=\s*[\[(]([^\]\)\n]{4,300})[\])]/g,
+    )) {
         for (const q of m[1].matchAll(/["']([a-zA-Z_][a-zA-Z0-9_]{2,40})["']/g)) schemaCols.add(q[1]);
     }
     return { cliFlags, requiredCliFlags, httpPaths, httpMethods, requiredGuards, schemaCols };
@@ -490,7 +611,11 @@ export function extractCodeContractSnapshot(text, relPath = "", opts = null) {
     }
 
     const envKeys = collectSnapshotEnvKeys(src, consts, isPy);
-    const { cliFlags, requiredCliFlags, httpPaths, httpMethods, requiredGuards, schemaCols } = collectSnapshotSurface(src, isPy, opts?.mountPrefixes);
+    const { cliFlags, requiredCliFlags, httpPaths, httpMethods, requiredGuards, schemaCols } = collectSnapshotSurface(
+        src,
+        isPy,
+        opts?.mountPrefixes,
+    );
     return { envKeys, cliFlags, requiredCliFlags, httpPaths, httpMethods, requiredGuards, schemaCols };
 }
 
@@ -500,9 +625,10 @@ export function extractCodeContractSnapshot(text, relPath = "", opts = null) {
  */
 export function diffCodeContractSnapshots(beforeText, afterText, relPath = "", opts = null) {
     if (!beforeText || !afterText || beforeText === afterText) return null;
-    const beforeOpts = opts && ("beforeDeps" in opts || opts.skipBeforeDiskDeps)
-        ? { ...opts, rootDir: opts.beforeRootDir ?? null, preloadedConsts: opts.beforeDeps ?? null }
-        : opts;
+    const beforeOpts =
+        opts && ("beforeDeps" in opts || opts.skipBeforeDiskDeps)
+            ? { ...opts, rootDir: opts.beforeRootDir ?? null, preloadedConsts: opts.beforeDeps ?? null }
+            : opts;
     const b = extractCodeContractSnapshot(beforeText, relPath, beforeOpts);
     const a = extractCodeContractSnapshot(afterText, relPath, opts);
 
@@ -519,9 +645,15 @@ export function diffCodeContractSnapshots(beforeText, afterText, relPath = "", o
     const removedSchemaCols = diffSet(b.schemaCols, a.schemaCols);
 
     const hasChange = Boolean(
-        removedEnvKeys.length || removedCliFlags.length || addedCliFlags.length
-        || addedRequiredCliFlags.length || removedHttpPaths.length || removedHttpMethods.length
-        || addedRequiredFields.length || addedSchemaCols.length || removedSchemaCols.length,
+        removedEnvKeys.length ||
+            removedCliFlags.length ||
+            addedCliFlags.length ||
+            addedRequiredCliFlags.length ||
+            removedHttpPaths.length ||
+            removedHttpMethods.length ||
+            addedRequiredFields.length ||
+            addedSchemaCols.length ||
+            removedSchemaCols.length,
     );
     if (!hasChange) return null;
     return {

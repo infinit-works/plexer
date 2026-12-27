@@ -17,8 +17,13 @@ const project = (root) => stored.get(root) ?? root.split("/").at(-1);
 
 /** Starts from nothing: a re-index would keep facts from the previous commit's database. */
 export function index(root) {
-    for (const file of readdirSync(store()).filter((name) => name.startsWith(`${project(root)}.db`))) rmSync(join(store(), file), { force: true });
-    stored.set(root, JSON.parse(run(root, ["cli", "--quiet", "index_repository", "--repo-path", root, "--name", project(root)])).project);
+    for (const file of readdirSync(store()).filter((name) => name.startsWith(`${project(root)}.db`)))
+        rmSync(join(store(), file), { force: true });
+    stored.set(
+        root,
+        JSON.parse(run(root, ["cli", "--quiet", "index_repository", "--repo-path", root, "--name", project(root)]))
+            .project,
+    );
 }
 
 function store() {
@@ -36,22 +41,36 @@ function database(root) {
 
 export function graph(root) {
     const db = database(root);
-    const rows = db.prepare(`SELECT t.name, t.file_path file, t.start_line start, t.end_line end, s.file_path user, s.start_line userStart, s.end_line userEnd,
+    const rows = db
+        .prepare(`SELECT t.name, t.file_path file, t.start_line start, t.end_line end, s.file_path user, s.start_line userStart, s.end_line userEnd,
         json_extract(e.properties, '$.line') line, e.type FROM edges e JOIN nodes t ON t.id = e.target_id JOIN nodes s ON s.id = e.source_id
-        WHERE e.type IN (SELECT value FROM json_each(?))`).all(JSON.stringify(USES));
-    const nodes = db.prepare("SELECT name, file_path file, start_line start, end_line end FROM nodes WHERE start_line > 0").all();
+        WHERE e.type IN (SELECT value FROM json_each(?))`)
+        .all(JSON.stringify(USES));
+    const nodes = db
+        .prepare("SELECT name, file_path file, start_line start, end_line end FROM nodes WHERE start_line > 0")
+        .all();
     db.close();
-    const links = rows.map((row) => ({ name: row.name, file: row.file, start: row.start, end: row.end, by: { file: row.user, start: row.userStart, end: row.userEnd }, sites: row.line ? [row.line] : [], tier: row.type }));
+    const links = rows.map((row) => ({
+        name: row.name,
+        file: row.file,
+        start: row.start,
+        end: row.end,
+        by: { file: row.user, start: row.userStart, end: row.userEnd },
+        sites: row.line ? [row.line] : [],
+        tier: row.type,
+    }));
     return { nodes, links };
 }
 
 /** `query` is the documented way to search by sentence. Its semantic search takes single keywords instead. */
-const searchGraph = (root, question, extra = []) => search(run, root, ["cli", "--quiet", "search_graph", "--project", project(root), "--query", question, ...extra])
-    // Rows start with the project name, which here holds this cache's long path. A normal checkout has a short one.
-    .replaceAll(project(root), root.split("/").at(-1));
+const searchGraph = (root, question, extra = []) =>
+    search(run, root, ["cli", "--quiet", "search_graph", "--project", project(root), "--query", question, ...extra])
+        // Rows start with the project name, which here holds this cache's long path. A normal checkout has a short one.
+        .replaceAll(project(root), root.split("/").at(-1));
 export const searches = {
-    "search_graph": (root, question) => searchGraph(root, question),
-    "search_graph, more rows": (root, question) => searchGraph(root, question, ["--max-output-tokens", "8000", "--limit", "200"]),
+    search_graph: (root, question) => searchGraph(root, question),
+    "search_graph, more rows": (root, question) =>
+        searchGraph(root, question, ["--max-output-tokens", "8000", "--limit", "200"]),
 };
 export const defaultSearch = "search_graph";
 
@@ -60,10 +79,24 @@ export const speed = {
     build: (root) => ["cli", "--quiet", "index_repository", "--repo-path", root, "--name", project(root)],
     update: (root) => ["cli", "--quiet", "index_repository", "--repo-path", root, "--name", project(root)],
     ask: (root, question) => ["cli", "--quiet", "search_graph", "--project", project(root), "--query", question],
-    callers: (root, name) => ["cli", "--quiet", "trace_path", "--project", project(root), "--function-name", name, "--direction", "inbound", "--depth", "1"],
+    callers: (root, name) => [
+        "cli",
+        "--quiet",
+        "trace_path",
+        "--project",
+        project(root),
+        "--function-name",
+        name,
+        "--direction",
+        "inbound",
+        "--depth",
+        "1",
+    ],
     // Its command line is slower without the background service that agent sessions keep running.
-    before: ["daemon", "start"], after: ["daemon", "stop"],
-    server: () => [], serverEnv: {},
+    before: ["daemon", "start"],
+    after: ["daemon", "stop"],
+    server: () => [],
+    serverEnv: {},
     call: (root, question) => ({ name: "search_graph", arguments: { project: project(root), query: question } }),
     remove: [join(env.HOME, ".cache", "codebase-memory-mcp")],
 };

@@ -1,4 +1,4 @@
-import '../helpers/surface-helpers.js';
+import "../helpers/surface-helpers.js";
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { once } from "node:events";
@@ -14,7 +14,9 @@ import { buildNativeShim, detectCompiler } from "../../src/util/shim.js";
 const run = promisify(execFile);
 const supported = process.platform !== "win32" && Boolean(detectCompiler());
 
-test("native shim dispatches CLI and hook requests once even when the reply is lost", { skip: !supported }, async () => {
+test("native shim dispatches CLI and hook requests once even when the reply is lost", {
+    skip: !supported,
+}, async () => {
     const dir = mkdtempSync(join(tmpdir(), "plexer-ipc-"));
     const pkgRoot = fileURLToPath(new URL("../../", import.meta.url));
     const socket = join(dir, "daemon.sock");
@@ -40,8 +42,13 @@ test("native shim dispatches CLI and hook requests once even when the reply is l
         server.listen(socket);
         await once(server, "listening");
         const env = {
-            ...process.env, PLEXER_NO_DAEMON: "0", PLEXER_DIR: "", PLEXER_DAEMON_SOCK: socket,
-            PLEXER_TEST_STDIN: "{}", PLEXER_DISABLED: "0", PLEXER_DISABLE_HOOKS: "0",
+            ...process.env,
+            PLEXER_NO_DAEMON: "0",
+            PLEXER_DIR: "",
+            PLEXER_DAEMON_SOCK: socket,
+            PLEXER_TEST_STDIN: "{}",
+            PLEXER_DISABLED: "0",
+            PLEXER_DISABLE_HOOKS: "0",
         };
         const options = { env, cwd: dir, timeout: 10000 };
         for (reply of ["ok", "drop", "truncated"]) {

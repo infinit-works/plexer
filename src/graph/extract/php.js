@@ -4,10 +4,19 @@
 import * as H from "./lang-helpers.js";
 
 const KINDS = {
-    function_definition: "function", method_declaration: "method", class_declaration: "class",
-    interface_declaration: "interface", trait_declaration: "trait", enum_declaration: "enum",
+    function_definition: "function",
+    method_declaration: "method",
+    class_declaration: "class",
+    interface_declaration: "interface",
+    trait_declaration: "trait",
+    enum_declaration: "enum",
 };
-const PHP_INCLUDE_TYPES = new Set(["include_expression", "include_once_expression", "require_expression", "require_once_expression"]);
+const PHP_INCLUDE_TYPES = new Set([
+    "include_expression",
+    "include_once_expression",
+    "require_expression",
+    "require_once_expression",
+]);
 
 function phpImportSpecifier(node) {
     if (PHP_INCLUDE_TYPES.has(node.type)) {
@@ -27,14 +36,21 @@ function phpImportSpecifier(node) {
     const q = H.findChild(node, "qualified_name", "name");
     if (!q) return null;
     const itemName = q.text.replace(/^\\/, "");
-    const parent = node.parent?.type === "namespace_use_group" && node.parent.parent?.type === "namespace_use_declaration" ? node.parent.parent : null;
+    const parent =
+        node.parent?.type === "namespace_use_group" && node.parent.parent?.type === "namespace_use_declaration"
+            ? node.parent.parent
+            : null;
     const prefix = parent ? (H.childText(parent, "namespace_name")?.replace(/^\\|\\$/g, "") ?? "") : "";
     return prefix ? `${prefix}\\${itemName}` : itemName;
 }
 
 /** `$find = function () { … }` has the name of its variable. */
 function closureName(node) {
-    const { parent } = node, left = parent.type === "assignment_expression" && parent.childForFieldName("right") === node ? parent.childForFieldName("left") : null;
+    const { parent } = node,
+        left =
+            parent.type === "assignment_expression" && parent.childForFieldName("right") === node
+                ? parent.childForFieldName("left")
+                : null;
     return left?.type === "variable_name" ? left.text.slice(1) : "{closure}";
 }
 

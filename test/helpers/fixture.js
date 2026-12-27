@@ -1,8 +1,8 @@
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { dirname, join } from 'node:path';
-import { makeTrackedTempDir } from './git-fixture.js';
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { makeTrackedTempDir } from "./git-fixture.js";
 
-const FIXTURES = join(import.meta.dirname, '../fixtures');
+const FIXTURES = join(import.meta.dirname, "../fixtures");
 
 /** Write `{ path: content }` below `root`, creating directories as needed. */
 export function writeFiles(root, files) {
@@ -17,7 +17,7 @@ export function writeFiles(root, files) {
  * A fixture repository is one text file, so `node --test` does not run its sources as tests.
  */
 export function readFixture(name) {
-    const text = readFileSync(join(FIXTURES, `${name}.txt`), 'utf8').replaceAll('\r\n', '\n');
+    const text = readFileSync(join(FIXTURES, `${name}.txt`), "utf8").replaceAll("\r\n", "\n");
     const parts = text.split(/^-- (\S+) --\n/m);
     const files = {};
     for (let i = 1; i < parts.length; i += 2) files[parts[i]] = parts[i + 1];

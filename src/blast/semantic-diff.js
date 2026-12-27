@@ -25,7 +25,8 @@ import { formatBreaks, uncheckedNote } from "./breaks.js";
 import { changedFiles, readPreImageFilesBatch, refExists, resolveBaseRef } from "./diff.js";
 
 const CALLER_REL_RANK = { calls: 0, reexports: 1, implements: 2, extends: 3, references: 4, imports: 5 };
-const EXPORT_PREFIX_RE = /^(?:export\s+default\s+|export\s+|pub(?:\s*\([^)]*\))?\s+|public\s+|private\s+|protected\s+)/i;
+const EXPORT_PREFIX_RE =
+    /^(?:export\s+default\s+|export\s+|pub(?:\s*\([^)]*\))?\s+|public\s+|private\s+|protected\s+)/i;
 const CONTAINER_KINDS = new Set(["class", "interface", "struct", "trait", "enum", "module", "impl"]);
 
 function extractSymbolsFromSource(relPath, source) {
@@ -89,8 +90,10 @@ function rangesOverlapSpan(ranges, span) {
 
 function compareFileSymbols(file, preSource, postSource) {
     const prePath = file.oldPath ?? file.path;
-    const beforeNodes = file.status === "added" || preSource == null ? [] : extractSymbolsFromSource(prePath, preSource);
-    const afterNodes = file.status === "deleted" || postSource == null ? [] : extractSymbolsFromSource(file.path, postSource);
+    const beforeNodes =
+        file.status === "added" || preSource == null ? [] : extractSymbolsFromSource(prePath, preSource);
+    const afterNodes =
+        file.status === "deleted" || postSource == null ? [] : extractSymbolsFromSource(file.path, postSource);
 
     const beforeMap = new Map();
     for (const n of beforeNodes) beforeMap.set(localSymbolKey(n), n);
@@ -137,10 +140,14 @@ function compareFileSymbols(file, preSource, postSource) {
     for (const [key, after] of afterMap) {
         const before = beforeMap.get(key);
         if (!before) continue;
-        const { signatureChanged, sigDelta, exportChanged, exportDelta } = computeSignatureAndExportDelta(before, after);
-        const bodyChanged = before.body_hash && after.body_hash
-            ? before.body_hash !== after.body_hash
-            : (rangesOverlapSpan(file.ranges, after.span) || rangesOverlapSpan(file.oldRanges, before.span));
+        const { signatureChanged, sigDelta, exportChanged, exportDelta } = computeSignatureAndExportDelta(
+            before,
+            after,
+        );
+        const bodyChanged =
+            before.body_hash && after.body_hash
+                ? before.body_hash !== after.body_hash
+                : rangesOverlapSpan(file.ranges, after.span) || rangesOverlapSpan(file.oldRanges, before.span);
         const kindChanged = before.kind !== after.kind;
         if (!bodyChanged && !signatureChanged && !exportChanged && !kindChanged) continue;
         changedKeys.add(key);
@@ -185,7 +192,8 @@ function compareFileSymbols(file, preSource, postSource) {
         return parentHunks.some((h) => !childSpans.some((c) => h.start >= c.start && h.end <= c.end));
     });
 
-    const bySpanStart = (a, b) => (spanRange(a.span)?.start ?? 0) - (spanRange(b.span)?.start ?? 0) || a.name.localeCompare(b.name);
+    const bySpanStart = (a, b) =>
+        (spanRange(a.span)?.start ?? 0) - (spanRange(b.span)?.start ?? 0) || a.name.localeCompare(b.name);
     added.sort(bySpanStart);
     removed.sort(bySpanStart);
     modified.sort(bySpanStart);
@@ -197,7 +205,11 @@ function collectFileCallers(graph, blast, file, symDiff, textOf) {
     const prePath = file.oldPath ?? filePath;
     const directMap = new Map();
     const changedSyms = [...symDiff.added, ...symDiff.removed, ...symDiff.modified];
-    const changedIds = new Set([filePath, prePath, ...changedSyms.flatMap(({ id, key }) => [id, `${filePath}#${key}`, `${prePath}#${key}`])]);
+    const changedIds = new Set([
+        filePath,
+        prePath,
+        ...changedSyms.flatMap(({ id, key }) => [id, `${filePath}#${key}`, `${prePath}#${key}`]),
+    ]);
 
     const recordCaller = (node, relation, depth = 1, typeOnly = false) => {
         if (!node?.path || changedIds.has(node.id)) return;
@@ -236,10 +248,11 @@ function collectFileCallers(graph, blast, file, symDiff, textOf) {
     if (graph?.nodes?.length) {
         const byId = graph._byId ?? new Map(graph.nodes.map((n) => [n.id, n]));
         const targetIds = new Set(changedIds);
-        const includeFileNode = changedSyms.length === 0
-            || file.status === "deleted"
-            || file.status === "renamed"
-            || changedSyms.some((s) => s.exported || s.defaultExport || s.oldExported);
+        const includeFileNode =
+            changedSyms.length === 0 ||
+            file.status === "deleted" ||
+            file.status === "renamed" ||
+            changedSyms.some((s) => s.exported || s.defaultExport || s.oldExported);
         if (!includeFileNode) for (const path of [filePath, prePath]) targetIds.delete(path);
         const inEdges = [];
         if (graph._inEdges) {
@@ -248,7 +261,13 @@ function collectFileCallers(graph, blast, file, symDiff, textOf) {
             for (const e of graph.edges ?? []) if (targetIds.has(e.target)) inEdges.push(e);
         }
         for (const e of inEdges) {
-            if (!e || e.relation === "contains" || NON_SCHEMA_ARTIFACT_LINK_RELATIONS.has(e.relation) || isInterfaceDispatchEdge(e)) continue;
+            if (
+                !e ||
+                e.relation === "contains" ||
+                NON_SCHEMA_ARTIFACT_LINK_RELATIONS.has(e.relation) ||
+                isInterfaceDispatchEdge(e)
+            )
+                continue;
             const src = byId.get(e.source);
             if (src) recordCaller(src, e.relation, 1, Boolean(e.typeOnly));
         }
@@ -259,11 +278,19 @@ function collectFileCallers(graph, blast, file, symDiff, textOf) {
         if (c.kind !== "file") pathsWithSymbolCaller.add(c.path);
     }
     // A file that imports something else from this one does not use what changed.
-    const isOnlyImport = (c) => c.kind === "file" && c.relation === "imports"
-        && (pathsWithSymbolCaller.has(c.path) || (changedSyms.length > 0 && !mentionsOne(changedSyms.map(({ name }) => name.split(".").pop()), textOf(c.path))));
+    const isOnlyImport = (c) =>
+        c.kind === "file" &&
+        c.relation === "imports" &&
+        (pathsWithSymbolCaller.has(c.path) ||
+            (changedSyms.length > 0 &&
+                !mentionsOne(
+                    changedSyms.map(({ name }) => name.split(".").pop()),
+                    textOf(c.path),
+                )));
     const filtered = [...directMap.values()].filter((c) => !isOnlyImport(c));
     const sorted = filtered.sort(
-        (a, b) => a.depth - b.depth || a._rank - b._rank || a.path.localeCompare(b.path) || a.name.localeCompare(b.name),
+        (a, b) =>
+            a.depth - b.depth || a._rank - b._rank || a.path.localeCompare(b.path) || a.name.localeCompare(b.name),
     );
     const directCallerCount = sorted.filter((c) => c.depth === 1).length;
     const callers = sorted.map(({ _rank, ...rest }) => rest);
@@ -302,7 +329,12 @@ function collectFileCoupledTests(graph, blast, testLinks, file, absRoot) {
         const targets = new Set([filePath, ...pathNodes.map((n) => n.id)]);
         for (const tid of targets) {
             for (const e of graph._inEdges.get(tid) ?? []) {
-                if (e.relation === "contains" || NON_SCHEMA_ARTIFACT_LINK_RELATIONS.has(e.relation) || isInterfaceDispatchEdge(e)) continue;
+                if (
+                    e.relation === "contains" ||
+                    NON_SCHEMA_ARTIFACT_LINK_RELATIONS.has(e.relation) ||
+                    isInterfaceDispatchEdge(e)
+                )
+                    continue;
                 const src = byId.get(e.source);
                 if (src?.path && isTestPath(src.path)) keepIfReal(src.path);
             }
@@ -405,12 +437,12 @@ export async function computeSemanticDiff(rootDir, { base, contextDir, depth = 1
 
     const blast = activeGraph
         ? blastRadiusIn(activeGraph, ctxDir, diff.files, diff.basis, parsedDepth, {
-            rootDir: absRoot,
-            baseRef: effectiveBaseRef,
-            preImageByPath: preImageMap,
-            postRef: base !== undefined ? "HEAD" : null,
-            includeHistory: false,
-        })
+              rootDir: absRoot,
+              baseRef: effectiveBaseRef,
+              preImageByPath: preImageMap,
+              postRef: base !== undefined ? "HEAD" : null,
+              includeHistory: false,
+          })
         : null;
     const testLinks = activeGraph ? linkTestsForGraph(activeGraph) : null;
 
@@ -437,7 +469,11 @@ export async function computeSemanticDiff(rootDir, { base, contextDir, depth = 1
             } else {
                 const safe = resolveSafeRepoFile(absRoot, realRoot, f.path, { maxBytes: MAX_SOURCE_READ_BYTES });
                 if (safe) {
-                    try { postSource = readFileSync(safe.realFile, "utf8"); } catch { postSource = null; }
+                    try {
+                        postSource = readFileSync(safe.realFile, "utf8");
+                    } catch {
+                        postSource = null;
+                    }
                 }
             }
         }
@@ -449,10 +485,16 @@ export async function computeSemanticDiff(rootDir, { base, contextDir, depth = 1
         signatureChanges += symDiff.modified.filter((m) => m.signatureChanged).length;
         exportChanges += symDiff.modified.filter((m) => m.exportChanged).length;
 
-        const { directCallerCount, totalCallerCount, callers } = collectFileCallers(activeGraph, blast, f, symDiff, (path) => {
-            const safe = resolveSafeRepoFile(absRoot, realRoot, path, { maxBytes: MAX_SOURCE_READ_BYTES });
-            return safe ? tryFsCall("", () => readUtf8Cached(safe.realFile)) : "";
-        });
+        const { directCallerCount, totalCallerCount, callers } = collectFileCallers(
+            activeGraph,
+            blast,
+            f,
+            symDiff,
+            (path) => {
+                const safe = resolveSafeRepoFile(absRoot, realRoot, path, { maxBytes: MAX_SOURCE_READ_BYTES });
+                return safe ? tryFsCall("", () => readUtf8Cached(safe.realFile)) : "";
+            },
+        );
         for (const c of callers) {
             const prev = aggregateCallerMap.get(c.id);
             if (!prev || c.depth < prev.depth) aggregateCallerMap.set(c.id, c);
@@ -465,7 +507,10 @@ export async function computeSemanticDiff(rootDir, { base, contextDir, depth = 1
         if (uncovered) uncoveredProdFiles.push(f.path);
 
         const fileDriftLinks = allDriftLinks.filter(
-            (l) => l.target === f.path || l.source === f.path || (f.oldPath && (l.target === f.oldPath || l.source === f.oldPath)),
+            (l) =>
+                l.target === f.path ||
+                l.source === f.path ||
+                (f.oldPath && (l.target === f.oldPath || l.source === f.oldPath)),
         );
         const { linesAdded, linesDeleted } = countHunkLines(f);
 
@@ -489,10 +534,11 @@ export async function computeSemanticDiff(rootDir, { base, contextDir, depth = 1
     }
 
     const topCallers = [...aggregateCallerMap.values()].sort(
-        (a, b) => a.depth - b.depth
-            || (CALLER_REL_RANK[a.relation] ?? 9) - (CALLER_REL_RANK[b.relation] ?? 9)
-            || a.path.localeCompare(b.path)
-            || a.name.localeCompare(b.name),
+        (a, b) =>
+            a.depth - b.depth ||
+            (CALLER_REL_RANK[a.relation] ?? 9) - (CALLER_REL_RANK[b.relation] ?? 9) ||
+            a.path.localeCompare(b.path) ||
+            a.name.localeCompare(b.name),
     );
     const coupledTests = [...aggregateTests].sort();
     uncoveredProdFiles.sort();
@@ -529,7 +575,15 @@ export async function computeSemanticDiff(rootDir, { base, contextDir, depth = 1
     };
 }
 
-const STATUS_CODE = { added: "A", deleted: "D", renamed: "R", copied: "C", typechange: "T", unmerged: "U", modified: "M" };
+const STATUS_CODE = {
+    added: "A",
+    deleted: "D",
+    renamed: "R",
+    copied: "C",
+    typechange: "T",
+    unmerged: "U",
+    modified: "M",
+};
 
 function formatFileHeader(f) {
     const code = STATUS_CODE[f.status] ?? "M";
@@ -562,7 +616,10 @@ function formatSymbolLines(f) {
         out.push(`  - ${s.name} (${s.kind} ${s.span})${exp}`);
     }
     if (f.callers.length > 0) {
-        const shown = f.callers.slice(0, 4).map((c) => `${c.name} (${c.path}:${c.span})`).join(", ");
+        const shown = f.callers
+            .slice(0, 4)
+            .map((c) => `${c.name} (${c.path}:${c.span})`)
+            .join(", ");
         const extra = f.totalCallerCount > 4 ? ` +${f.totalCallerCount - 4} more` : "";
         out.push(`  callers: ${shown}${extra}`);
     }
@@ -606,10 +663,13 @@ export function formatSemanticDiff(res, { maxBytes = 6000 } = {}) {
 
     const footerLines = [];
     if (res.driftLinks?.length > 0) {
-        const shown = res.driftLinks.slice(0, 5).map((l) => {
-            const site = l.sites?.[0] ? `:L${l.sites[0]}` : "";
-            return `${l.source}${site} -> ${l.target} (${l.relation})`;
-        }).join(", ");
+        const shown = res.driftLinks
+            .slice(0, 5)
+            .map((l) => {
+                const site = l.sites?.[0] ? `:L${l.sites[0]}` : "";
+                return `${l.source}${site} -> ${l.target} (${l.relation})`;
+            })
+            .join(", ");
         const more = res.driftLinks.length > 5 ? ` (+${res.driftLinks.length - 5} more)` : "";
         footerLines.push(`drift links: ${shown}${more}`);
     }
@@ -645,7 +705,10 @@ export function formatSemanticDiff(res, { maxBytes = 6000 } = {}) {
         if (omittedDetails > 0) {
             const note = `  ... (+${omittedDetails} more item${omittedDetails === 1 ? "" : "s"})`;
             const nBytes = 1 + Buffer.byteLength(note, "utf8");
-            if (used + nBytes <= bodyBudget) { lines.push(note); used += nBytes; }
+            if (used + nBytes <= bodyBudget) {
+                lines.push(note);
+                used += nBytes;
+            }
         }
     }
 

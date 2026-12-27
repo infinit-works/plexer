@@ -19,13 +19,17 @@ const isValidCasKey = (key) => typeof key === "string" && VALID_CAS_KEY_RE.test(
 export function readShardedCasJson(dir, key) {
     if (!dir || !isValidCasKey(key)) return null;
     const filePath = casEntryPath(dir, key);
-    try { return JSON.parse(readFileSync(filePath, "utf8")); }
-    catch { return null; }
+    try {
+        return JSON.parse(readFileSync(filePath, "utf8"));
+    } catch {
+        return null;
+    }
 }
 
 export function writeShardedCasJson(dir, key, payload, limits) {
     if (!dir || !isValidCasKey(key)) return false;
-    const filePath = casEntryPath(dir, key), shardDir = join(dir, key.slice(0, 2));
+    const filePath = casEntryPath(dir, key),
+        shardDir = join(dir, key.slice(0, 2));
     if (existsSync(filePath)) return true;
     const tmpPath = join(shardDir, `.${key}.${process.pid}.${++tmpSeq}.tmp`);
     try {
@@ -36,8 +40,9 @@ export function writeShardedCasJson(dir, key, payload, limits) {
             ensurePrivateCasDir(shardDir);
             writeFileSync(tmpPath, json, { encoding: "utf8", mode: 0o600, flag: "wx" });
         };
-        try { write(); }
-        catch (error) {
+        try {
+            write();
+        } catch (error) {
             if (error?.code !== "ENOENT") throw error;
             for (const known of [dir, shardDir]) ensuredDirs.delete(known);
             write();
@@ -76,7 +81,11 @@ function ensurePrivateCasDir(dirPath) {
             throw new Error(`Unsafe CAS directory: ${dirPath}`);
         }
         if ((st.mode & 0o077) !== 0) {
-            try { chmodSync(dirPath, st.mode & 0o700); } catch { /* ignore */ }
+            try {
+                chmodSync(dirPath, st.mode & 0o700);
+            } catch {
+                /* ignore */
+            }
         }
     }
     if (ensuredDirs.size > 1024) ensuredDirs.clear();
@@ -120,10 +129,12 @@ export function transformObjectFields(obj, fieldNames, transformFn) {
 
 /** Deletes the oldest entries of a shard until the rest fits in its part of the limits. The newest one always stays. */
 function pruneShard(shardDir, { maxBytes, maxEntries }) {
-    const entries = [], now = Date.now();
+    const entries = [],
+        now = Date.now();
     let bytes = 0;
     for (const name of readdirSync(shardDir)) {
-        const path = join(shardDir, name), stat = tryLstatSync(path);
+        const path = join(shardDir, name),
+            stat = tryLstatSync(path);
         if (name.endsWith(".tmp") && now - stat?.mtimeMs > STALE_TMP_MS) tryUnlinkSync(path);
         if (!stat || !name.endsWith(".json")) continue;
         entries.push({ path, size: stat.size, mtimeMs: stat.mtimeMs });

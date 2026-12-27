@@ -34,38 +34,69 @@ const VALID_MEMO_TTL_MS = 25;
 
 const NODE_COLS_SQL = "id, path, kind, name, span, signature, exported, owner, body_hash, chars, summary, extra_json";
 const EDGE_COLS_SQL = "source, relation, target, confidence, type_only, sites_blob, meta_json";
-const WALK_NO_DISPATCH_RELATIONS_SQL = "'calls','references','imports','dynamic_load','implements','extends','reexports','schema_link'";
-const WALK_ALL_RELATIONS_SQL = "'calls','references','imports','dynamic_load','implements','extends','reexports','interface_dispatch','schema_link'";
+const WALK_NO_DISPATCH_RELATIONS_SQL =
+    "'calls','references','imports','dynamic_load','implements','extends','reexports','schema_link'";
+const WALK_ALL_RELATIONS_SQL =
+    "'calls','references','imports','dynamic_load','implements','extends','reexports','interface_dispatch','schema_link'";
 
 const dirCaches = new Map();
 
-const clearDirCache = (outDir) => { if (outDir != null) dirCaches.delete(resolve(outDir)); else dirCaches.clear(); };
+const clearDirCache = (outDir) => {
+    if (outDir != null) dirCaches.delete(resolve(outDir));
+    else dirCaches.clear();
+};
 registerGraphCacheClearer(clearDirCache);
 registerSqliteQueryCacheInvalidator(clearDirCache);
 
+const decodeNodeObj = (r) =>
+    decodeNodeRow(
+        r.id,
+        r.path,
+        r.kind,
+        r.name,
+        r.span,
+        r.signature,
+        r.exported,
+        r.owner,
+        r.body_hash,
+        r.chars,
+        r.summary,
+        r.extra_json,
+    );
 
-const decodeNodeObj = (r) => decodeNodeRow(r.id, r.path, r.kind, r.name, r.span, r.signature, r.exported, r.owner, r.body_hash, r.chars, r.summary, r.extra_json);
-
-const queryDecodedNodes = (store, sql, args) => queryDecodedRows(
-    store, sql, args,
-    (r) => decodeNodeRow(r[0], r[1], r[2], r[3], r[4], r[5], r[6], r[7], r[8], r[9], r[10], r[11], r[12]),
-    decodeNodeObj,
-);
-const queryDecodedEdges = (store, sql, args) => queryDecodedRows(
-    store, sql, args,
-    (r) => decodeEdgeRow(r[0], r[1], r[2], r[3], r[4], r[5], r[6]),
-    (r) => decodeEdgeRow(r.source, r.relation, r.target, r.confidence, r.type_only, r.sites_blob, r.meta_json),
-);
+const queryDecodedNodes = (store, sql, args) =>
+    queryDecodedRows(
+        store,
+        sql,
+        args,
+        (r) => decodeNodeRow(r[0], r[1], r[2], r[3], r[4], r[5], r[6], r[7], r[8], r[9], r[10], r[11], r[12]),
+        decodeNodeObj,
+    );
+const queryDecodedEdges = (store, sql, args) =>
+    queryDecodedRows(
+        store,
+        sql,
+        args,
+        (r) => decodeEdgeRow(r[0], r[1], r[2], r[3], r[4], r[5], r[6]),
+        (r) => decodeEdgeRow(r.source, r.relation, r.target, r.confidence, r.type_only, r.sites_blob, r.meta_json),
+    );
 
 function sortFileNodes(nodes) {
-    return nodes.sort((a, b) =>
-        spanStart(a.span, 0) - spanStart(b.span, 0)
-        || (a.kind === "file" ? -1 : b.kind === "file" ? 1 : 0)
-        || compareUtf16(a.id, b.id));
+    return nodes.sort(
+        (a, b) =>
+            spanStart(a.span, 0) - spanStart(b.span, 0) ||
+            (a.kind === "file" ? -1 : b.kind === "file" ? 1 : 0) ||
+            compareUtf16(a.id, b.id),
+    );
 }
 
 function sortEdgesDeterministic(edges) {
-    return edges.sort((a, b) => compareUtf16(a.source, b.source) || compareUtf16(a.relation, b.relation) || compareUtf16(a.target, b.target));
+    return edges.sort(
+        (a, b) =>
+            compareUtf16(a.source, b.source) ||
+            compareUtf16(a.relation, b.relation) ||
+            compareUtf16(a.target, b.target),
+    );
 }
 
 function createEmptyDirCache(rev) {
@@ -88,7 +119,7 @@ function getValidStoreAndCache(outDir) {
     const absDir = resolve(outDir);
     const now = Date.now();
     const existing = dirCaches.get(absDir);
-    if (existing?.store && !existing.store.closed && (now - existing.validatedAt) < VALID_MEMO_TTL_MS) {
+    if (existing?.store && !existing.store.closed && now - existing.validatedAt < VALID_MEMO_TTL_MS) {
         return { store: existing.store, cache: existing, absDir };
     }
     if (!sqliteStoreExists(absDir)) {
@@ -151,7 +182,6 @@ function normalizeRelationList(relations) {
     return null;
 }
 
-
 export function getSqliteNodeCount(outDir) {
     const ctx = getValidStoreAndCache(outDir);
     if (!ctx) return 0;
@@ -170,7 +200,10 @@ export function queryGraphMetaSqlite(outDir) {
     return meta;
 }
 
-export function shouldUseZeroHydration(outDir, { hasWarmGraph = false, threshold = LARGE_REPO_HYDRATION_THRESHOLD } = {}) {
+export function shouldUseZeroHydration(
+    outDir,
+    { hasWarmGraph = false, threshold = LARGE_REPO_HYDRATION_THRESHOLD } = {},
+) {
     if (!outDir || !sqliteStoreExists(outDir)) return false;
     const ctx = getValidStoreAndCache(outDir);
     if (!ctx) return false;
@@ -188,11 +221,9 @@ export function queryFileNodesSqlite(outDir, relPath) {
         lruMapSet(ctx.cache.fileNodes, relPath, cached, MAX_FILE_NODES_CACHE);
         return cached.slice();
     }
-    const rows = sortFileNodes(queryDecodedNodes(
-        ctx.store,
-        `SELECT ${NODE_COLS_SQL} FROM graph_nodes WHERE path = ?`,
-        [relPath],
-    ));
+    const rows = sortFileNodes(
+        queryDecodedNodes(ctx.store, `SELECT ${NODE_COLS_SQL} FROM graph_nodes WHERE path = ?`, [relPath]),
+    );
     lruMapSet(ctx.cache.fileNodes, relPath, rows, MAX_FILE_NODES_CACHE);
     for (const n of rows) lruMapSet(ctx.cache.nodeById, n.id, n, MAX_NODE_BY_ID_CACHE);
     return rows.slice();
@@ -219,7 +250,11 @@ export function queryNodesByIdsSqlite(outDir, ids) {
         for (let off = 0; off < missing.length; off += 250) {
             const slice = missing.slice(off, off + 250);
             const ph = slice.map(() => "?").join(",");
-            const rows = queryDecodedNodes(ctx.store, `SELECT ${NODE_COLS_SQL} FROM graph_nodes WHERE id IN (${ph})`, slice);
+            const rows = queryDecodedNodes(
+                ctx.store,
+                `SELECT ${NODE_COLS_SQL} FROM graph_nodes WHERE id IN (${ph})`,
+                slice,
+            );
             for (const n of rows) {
                 found.add(n.id);
                 out.set(n.id, n);
@@ -252,7 +287,8 @@ export function queryIncomingEdgesSqlite(outDir, targetIds, { relations = null, 
     const ctx = getValidStoreAndCache(outDir);
     if (!ctx) return [];
 
-    const cap = maxEdges === Infinity || maxEdges === null || Number(maxEdges) <= 0 ? Infinity : Math.floor(Number(maxEdges));
+    const cap =
+        maxEdges === Infinity || maxEdges === null || Number(maxEdges) <= 0 ? Infinity : Math.floor(Number(maxEdges));
     const relClause = relList ? ` AND relation IN (${relList.map(() => "?").join(",")})` : "";
     const out = [];
     for (let off = 0; off < idList.length; off += EDGE_IN_CHUNK_MAX) {
@@ -296,7 +332,10 @@ export function queryCodeFileEntriesSqlite(outDir, { prefix = null } = {}) {
     if (!ctx) return [];
     let entries = ctx.cache.codeFileEntries;
     if (!entries) {
-        const rows = prepareStmt(ctx.store, "SELECT id, path FROM graph_nodes WHERE kind = 'file' AND path != '' ORDER BY id").all();
+        const rows = prepareStmt(
+            ctx.store,
+            "SELECT id, path FROM graph_nodes WHERE kind = 'file' AND path != '' ORDER BY id",
+        ).all();
         entries = rows.map((r) => ({ id: r.id, kind: "file", path: r.path }));
         ctx.cache.codeFileEntries = entries;
     }
@@ -316,7 +355,10 @@ export function queryIndexedFilesSqlite(outDir, { prefix = null, codeFilesOnly =
     } else {
         allPaths = ctx.cache.indexedFiles;
         if (!allPaths) {
-            const rows = prepareStmt(ctx.store, "SELECT DISTINCT path FROM graph_nodes WHERE path != '' ORDER BY path").all();
+            const rows = prepareStmt(
+                ctx.store,
+                "SELECT DISTINCT path FROM graph_nodes WHERE path != '' ORDER BY path",
+            ).all();
             allPaths = rows.map((r) => r.path);
             ctx.cache.indexedFiles = allPaths;
         }

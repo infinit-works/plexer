@@ -7,13 +7,35 @@ import { BATCH_MAX_BYTES, poolTextBlocks } from "../util/truncate.js";
 export { BATCH_MAX_BYTES };
 export const BATCH_READ_MAX_BYTES = 16000;
 export const BATCH_SUBCOMMAND_ALIASES = {
-    search: "grep", refs: "callers", deps: "callees",
-    tree: "map", ls: "map", files: "map", overview: "map", edit: "patch",
+    search: "grep",
+    refs: "callers",
+    deps: "callees",
+    tree: "map",
+    ls: "map",
+    files: "map",
+    overview: "map",
+    edit: "patch",
 };
 export const BATCHABLE_SUBCOMMANDS = new Set([
-    "read", "view", "callers", "callees", "impact",
-    "grep", "map", "blast", "diff", "status", "patch", "edit", "rename", "move",
-    "test", "explore", "diag", "health", "refactor",
+    "read",
+    "view",
+    "callers",
+    "callees",
+    "impact",
+    "grep",
+    "map",
+    "blast",
+    "diff",
+    "status",
+    "patch",
+    "edit",
+    "rename",
+    "move",
+    "test",
+    "explore",
+    "diag",
+    "health",
+    "refactor",
 ]);
 /** A replaced name runs too: it prints what to use instead, and the other commands still answer. */
 const isBatchable = (name) => BATCHABLE_SUBCOMMANDS.has(name) || replacedCommand(name) !== null;
@@ -21,11 +43,14 @@ export const MUTATING_BATCH_OPS = new Set(["patch", "edit", "rename", "move", "r
 export const isMutatingBatchSub = (sub) => MUTATING_BATCH_OPS.has(sub) || sub === "health" || sub === "test";
 const ZERO_ARG_BATCH_SUBCOMMANDS = new Set(["map", "status", "blast", "diff", "test", "diag"]);
 const FLAG_OP_KEYS = ["read", "view", "grep", "callers", "blast"];
-const IMPLICIT_FILE_EXT_RE = /\.(?:[cm]?[jt]sx?|luau?|pyi?|rs|go|rb|php|java|kt|swift|c|cc|cpp|h|hpp|cs|sh|bash|zsh|css|scss|less|html?|svelte|vue|astro|md|mdx|jsonc?|ya?ml|toml|sql|xml|svg)$/i;
+const IMPLICIT_FILE_EXT_RE =
+    /\.(?:[cm]?[jt]sx?|luau?|pyi?|rs|go|rb|php|java|kt|swift|c|cc|cpp|h|hpp|cs|sh|bash|zsh|css|scss|less|html?|svelte|vue|astro|md|mdx|jsonc?|ya?ml|toml|sql|xml|svg)$/i;
 const WIN_DRIVE_PREFIX_RE = /^[A-Za-z]:[\\/]/;
 
 function tryParseShorthandBatchItem(raw) {
-    const s = String(raw ?? "").trim().replace(/^plexer\s+/, "");
+    const s = String(raw ?? "")
+        .trim()
+        .replace(/^plexer\s+/, "");
     if (!s || s.startsWith("[") || s.startsWith("{") || s.startsWith("-")) return null;
     // Colon-prefixed op shorthand: "grep:UpperWalkCol", "callers:foo", "read:src/a.js:L1-L50"
     const colonIdx = s.indexOf(":");
@@ -64,26 +89,56 @@ export function tokenizeBatchSegment(segment, { preserveBackslashes = false } = 
     const src = String(segment ?? "");
     const dqEscapes = preserveBackslashes ? '"\\' : '"\\$`';
     const tokens = [];
-    let current = "", inToken = false, quote = null;
-    for (let i = 0; i < src.length;) {
+    let current = "",
+        inToken = false,
+        quote = null;
+    for (let i = 0; i < src.length; ) {
         const ch = src[i];
         if (quote === "'") {
-            if (ch === "'") quote = null; else current += ch;
-            inToken = true; i++; continue;
+            if (ch === "'") quote = null;
+            else current += ch;
+            inToken = true;
+            i++;
+            continue;
         }
         if (quote === '"') {
-            if (ch === '"') { quote = null; i++; }
-            else if (ch === "\\" && i + 1 < src.length && dqEscapes.includes(src[i + 1])) { current += src[i + 1]; i += 2; }
-            else { current += ch; i++; }
-            inToken = true; continue;
+            if (ch === '"') {
+                quote = null;
+                i++;
+            } else if (ch === "\\" && i + 1 < src.length && dqEscapes.includes(src[i + 1])) {
+                current += src[i + 1];
+                i += 2;
+            } else {
+                current += ch;
+                i++;
+            }
+            inToken = true;
+            continue;
         }
-        if (ch === "'" || ch === '"') { quote = ch; inToken = true; i++; continue; }
-        if (!preserveBackslashes && ch === "\\" && i + 1 < src.length) { current += src[i + 1]; inToken = true; i += 2; continue; }
+        if (ch === "'" || ch === '"') {
+            quote = ch;
+            inToken = true;
+            i++;
+            continue;
+        }
+        if (!preserveBackslashes && ch === "\\" && i + 1 < src.length) {
+            current += src[i + 1];
+            inToken = true;
+            i += 2;
+            continue;
+        }
         if (/\s/.test(ch)) {
-            if (inToken) { tokens.push(current); current = ""; inToken = false; }
-            i++; continue;
+            if (inToken) {
+                tokens.push(current);
+                current = "";
+                inToken = false;
+            }
+            i++;
+            continue;
         }
-        current += ch; inToken = true; i++;
+        current += ch;
+        inToken = true;
+        i++;
     }
     if (inToken) tokens.push(current);
     return tokens;
@@ -92,39 +147,92 @@ export function tokenizeBatchSegment(segment, { preserveBackslashes = false } = 
 function splitBatchLinesAndSegments(text) {
     const joined = String(text ?? "");
     const segments = [];
-    let cur = "", quote = null;
-    const flush = () => { const s = cur.trim().replace(/^plexer\s+/, ""); if (s) segments.push(s); cur = ""; };
-    for (let i = 0; i < joined.length;) {
+    let cur = "",
+        quote = null;
+    const flush = () => {
+        const s = cur.trim().replace(/^plexer\s+/, "");
+        if (s) segments.push(s);
+        cur = "";
+    };
+    for (let i = 0; i < joined.length; ) {
         const ch = joined[i];
         if (quote) {
-            if (quote === '"' && ch === "\\" && i + 1 < joined.length) { cur += ch + joined[i + 1]; i += 2; continue; }
+            if (quote === '"' && ch === "\\" && i + 1 < joined.length) {
+                cur += ch + joined[i + 1];
+                i += 2;
+                continue;
+            }
             if (ch === quote) quote = null;
-            cur += ch; i++; continue;
+            cur += ch;
+            i++;
+            continue;
         }
-        if (ch === "'" || ch === '"') { quote = ch; cur += ch; i++; continue; }
-        if (ch === "\\" && i + 1 < joined.length) { cur += ch + joined[i + 1]; i += 2; continue; }
-        if (ch === "#" && cur.trim() === "") { while (i < joined.length && joined[i] !== "\n") i++; i++; continue; }
-        if (ch === "\r" || ch === "\n") { flush(); i++; continue; }
-        if (ch === ";" && joined[i + 1] === ";") { flush(); i += 2; continue; }
-        cur += ch; i++;
+        if (ch === "'" || ch === '"') {
+            quote = ch;
+            cur += ch;
+            i++;
+            continue;
+        }
+        if (ch === "\\" && i + 1 < joined.length) {
+            cur += ch + joined[i + 1];
+            i += 2;
+            continue;
+        }
+        if (ch === "#" && cur.trim() === "") {
+            while (i < joined.length && joined[i] !== "\n") i++;
+            i++;
+            continue;
+        }
+        if (ch === "\r" || ch === "\n") {
+            flush();
+            i++;
+            continue;
+        }
+        if (ch === ";" && joined[i + 1] === ";") {
+            flush();
+            i += 2;
+            continue;
+        }
+        cur += ch;
+        i++;
     }
     flush();
     return segments;
 }
 
 export const OBJ_BOOL_FLAGS = [
-    ["full", "--full"], ["raw", "--raw"], ["fold", "--fold"], ["skeleton", "--skeleton"],
-    ["callers", "--callers"], ["json", "--json"], ["fixed", "--fixed"],
-    ["ignoreCase", "--ignore-case"], ["wordRegexp", "--word-regexp"],
-    ["filesWithMatches", "--files-with-matches"], ["count", "--count"],
-    ["links", "--links"], ["all", "--all"], ["dryRun", "--dry-run"], ["dry_run", "--dry-run"],
-    ["friction", "--friction"], ["noRefresh", "--no-refresh"],
+    ["full", "--full"],
+    ["raw", "--raw"],
+    ["fold", "--fold"],
+    ["skeleton", "--skeleton"],
+    ["callers", "--callers"],
+    ["json", "--json"],
+    ["fixed", "--fixed"],
+    ["ignoreCase", "--ignore-case"],
+    ["wordRegexp", "--word-regexp"],
+    ["filesWithMatches", "--files-with-matches"],
+    ["count", "--count"],
+    ["links", "--links"],
+    ["all", "--all"],
+    ["dryRun", "--dry-run"],
+    ["dry_run", "--dry-run"],
+    ["friction", "--friction"],
+    ["noRefresh", "--no-refresh"],
 ];
 export const OBJ_VAL_FLAGS = [
-    ["limit", "--limit"], ["depth", "--depth"], ["direction", "--direction"],
-    ["context", "-C"], ["beforeContext", "-B"], ["afterContext", "-A"],
-    ["maxCount", "-m"], ["maxLines", "--max-lines"], ["maxBytes", "--max-bytes"],
-    ["confidence", "--confidence"], ["ext", "--ext"], ["focus", "--focus"], ["lines", "--lines"],
+    ["limit", "--limit"],
+    ["depth", "--depth"],
+    ["direction", "--direction"],
+    ["context", "-C"],
+    ["beforeContext", "-B"],
+    ["afterContext", "-A"],
+    ["maxCount", "-m"],
+    ["maxLines", "--max-lines"],
+    ["maxBytes", "--max-bytes"],
+    ["confidence", "--confidence"],
+    ["ext", "--ext"],
+    ["focus", "--focus"],
+    ["lines", "--lines"],
     ["budget", "--budget"],
 ];
 
@@ -138,7 +246,9 @@ export function tryParseJsonList(text, extraKeys = []) {
             }
         }
         return null;
-    } catch { return null; }
+    } catch {
+        return null;
+    }
 }
 
 function objectItemToArgv(item) {
@@ -153,11 +263,24 @@ function objectItemToArgv(item) {
     } else if (item.src && item.dst) {
         argv.push(String(item.src), String(item.dst));
     } else {
-        let targets = item.args ?? item.targets ?? item.target ?? item.spans ?? item.span
-            ?? item.queries ?? item.query ?? item.patterns ?? item.pattern
-            ?? item.symbols ?? item.symbol ?? item.files ?? item.file ?? item.path;
+        let targets =
+            item.args ??
+            item.targets ??
+            item.target ??
+            item.spans ??
+            item.span ??
+            item.queries ??
+            item.query ??
+            item.patterns ??
+            item.pattern ??
+            item.symbols ??
+            item.symbol ??
+            item.files ??
+            item.file ??
+            item.path;
         if (typeof targets === "string" && (item.start != null || item.startLine != null)) {
-            const s = Number(item.start ?? item.startLine), e = Number(item.end ?? item.endLine ?? s);
+            const s = Number(item.start ?? item.startLine),
+                e = Number(item.end ?? item.endLine ?? s);
             if (Number.isInteger(s) && s >= 1) targets = `${targets}:L${s}-L${Math.max(s, e)}`;
         }
         if (Array.isArray(targets)) {
@@ -170,7 +293,8 @@ function objectItemToArgv(item) {
     if (item.source === false) argv.push("--no-source");
     for (const [k, flag] of OBJ_VAL_FLAGS) if (item[k] != null) argv.push(flag, String(item[k]));
     const scopeIn = item.in ?? (item.pattern && item.path ? item.path : undefined);
-    if (scopeIn != null) for (const sc of (Array.isArray(scopeIn) ? scopeIn : [scopeIn])) if (sc) argv.push("--in", String(sc));
+    if (scopeIn != null)
+        for (const sc of Array.isArray(scopeIn) ? scopeIn : [scopeIn]) if (sc) argv.push("--in", String(sc));
     return argv;
 }
 
@@ -178,7 +302,9 @@ function normalizeDecodedList(parsed) {
     const commands = parsed.map((item) => {
         if (Array.isArray(item)) return normalizeBatchArgv(item.map(String));
         if (item && typeof item === "object") return normalizeBatchArgv(objectItemToArgv(item));
-        const raw = String(item ?? "").trim().replace(/^plexer\s+/, "");
+        const raw = String(item ?? "")
+            .trim()
+            .replace(/^plexer\s+/, "");
         return tryParseShorthandBatchItem(raw) ?? normalizeBatchArgv(tokenizeBatchSegment(raw));
     });
     const invalid = commands.indexOf(null);
@@ -193,12 +319,15 @@ function tryParseJsonArray(text) {
 function isStandaloneBatchSegment(seg) {
     const head = seg.split(/\s+/)[0];
     const mapped = BATCH_SUBCOMMAND_ALIASES[head] ?? head;
-    if (isBatchable(mapped) && (/\s/.test(seg) || ZERO_ARG_BATCH_SUBCOMMANDS.has(mapped) || replacedCommand(mapped))) return true;
+    if (isBatchable(mapped) && (/\s/.test(seg) || ZERO_ARG_BATCH_SUBCOMMANDS.has(mapped) || replacedCommand(mapped)))
+        return true;
     return Boolean(tryParseShorthandBatchItem(seg));
 }
 
 function isStandaloneBatchArgItem(item) {
-    const s = String(item ?? "").trim().replace(/^plexer\s+/, "");
+    const s = String(item ?? "")
+        .trim()
+        .replace(/^plexer\s+/, "");
     if (!s || s.startsWith("[") || s.startsWith("{")) return false;
     const segs = splitBatchLinesAndSegments(s);
     return segs.length > 0 && segs.every(isStandaloneBatchSegment);
@@ -239,7 +368,9 @@ export function decodeBatchPayload(rawArgs, opts = {}) {
     if (Array.isArray(rawArgs) && rawArgs.length >= 1 && rawArgs.every(isStandaloneBatchArgItem)) {
         return [
             ...fromFlags,
-            ...rawArgs.flatMap((item) => splitBatchLinesAndSegments(String(item ?? "")).flatMap(decodeBatchSegmentTokens)),
+            ...rawArgs.flatMap((item) =>
+                splitBatchLinesAndSegments(String(item ?? "")).flatMap(decodeBatchSegmentTokens),
+            ),
         ];
     }
     const rawStr = Array.isArray(rawArgs) ? rawArgs.join(" ").trim() : String(rawArgs ?? "").trim();
@@ -270,9 +401,13 @@ export function adaptiveBatchMaxBytes(commands, { antigravityPipeCap = false } =
         for (let i = 1; i < argv.length; i++) {
             const tok = String(argv[i] ?? "");
             if (!tok) continue;
-            if (tok === "--") { spansInCmd += argv.length - i - 1; break; }
+            if (tok === "--") {
+                spansInCmd += argv.length - i - 1;
+                break;
+            }
             if (tok.startsWith("-")) {
-                if (/^(?:--limit|-n|--max-bytes|--focus|-f|--lines|-l|--query|--section|--dir|--session)$/.test(tok)) i++;
+                if (/^(?:--limit|-n|--max-bytes|--focus|-f|--lines|-l|--query|--section|--dir|--session)$/.test(tok))
+                    i++;
                 continue;
             }
             spansInCmd++;

@@ -1,35 +1,60 @@
 /**
  * Subagent prompt normalization, sandbox posture detection, and external-path scoping for Antigravity.
  */
-import { existsSync, openSync, readSync } from 'node:fs';
-import { isAbsolute, resolve } from 'node:path';
-import { tryCloseSync, tryRealpath } from '../../util/fs.js';
-import { EDIT_TOOL_RE, READ_ONLY_TOOL_RE, SHELL_TOOL_RE } from '../tool-names.js';
+import { existsSync, openSync, readSync } from "node:fs";
+import { isAbsolute, resolve } from "node:path";
+import { tryCloseSync, tryRealpath } from "../../util/fs.js";
+import { EDIT_TOOL_RE, READ_ONLY_TOOL_RE, SHELL_TOOL_RE } from "../tool-names.js";
 
-const READ_ONLY_SANDBOX_RE = /(?:\(\s*read-only\b|\[\s*read-only\s*\]|\b(?:(?:stay|remain|strictly|purely|operate|run)\s+read-only|read-only\s+(?:tools?|task|brief|pass|check|inspection|analysis|sandbox|access|mode|agent|analyst|worker|role|scope|audit|review|research|subagent|verifier|on\s+(?:the\s+)?(?:repo|repository|workspace|codebase))|without `?(?:run_command|shell)`?|no (?:shell|command|terminal) tool|cannot run commands|you do not have `?(?:run_command|edit_file|write_file|replace_file_content)`?|(?:without|no)\s+(?:edit(?:ing)?|writ(?:ing|e)|modify(?:ing)?)\s+(?:tools?|access|permissions?|(?:any\s+)?(?:workspace\s+|repo\s+|repository\s+|project\s+|codebase\s+)*files|code|the\s+(?:repo|repository|workspace|codebase))|(?:you\s+are|act(?:ing)?\s+as|running\s+as|as)\s+(?:a|an)\s+research\s+subagent|(?:do not|don't|never)\s+(?:edit|modify|change|touch|write(?:\s+to)?)\s+(?:anything|(?:any\s+)?(?:workspace\s+|repo\s+|repository\s+|project\s+|codebase\s+)*files(?!\s+outside\b)))\b|(?:^|\n)\s*research\s+subagent\b)/i;
-const READ_ONLY_LEAD_RE = /(?:^|\n)\s*(?:(?:You are (?:an?\s+)?(?:research|audit|review|analysis|inspection|read-only)\b[^.\n]*[.\n]\s*)?(?:(?:task|goal|brief|objective)\s*:\s*)?(?:please\s+)?)(?:audit|research|investigate|inspect|analyze|analyse|review|survey|catalog|catalogue|inventory|map\s+out|examine)\b/i;
-const READ_ONLY_REPORT_CUE_RE = /(?:\b(?:return|provide|produce|deliver|output|write|give|send)\s+(?:a|an)\s+(?:[a-z0-9,-]+\s+){0,4}(?:report|summary|audit|analysis|brief|findings|breakdown|assessment)\b|(?:^|\n)\s*(?:report|findings)\s*:|\breport\s*:\s*(?:\n|$|\S)|\breport\s+back\s+(?:with|on)\b)/i;
-const NEGATED_EDIT_CLAUSE_RE = /\b(?:do\s+not|don't|never|without|not\s+to)\s+(?:[a-z]+\s+){0,2}(?:apply|implement|fix|patch|repair|edit|modify|update|refactor|rewrite|migrate|create|add|remove|delete|rename|wire|write)\b/gi;
-const ACTIONABLE_EDIT_RE = /(?:^|[.!?\n]\s*)(?:please\s+)?(?:apply|implement|fix|patch|repair|edit|modify|update|refactor|rewrite|migrate|create|add|remove|delete|rename|wire)\b|\b(?:and|then)\s+(?:then\s+)?(?:apply|implement|fix|patch|repair|edit|modify|update|refactor|rewrite|migrate|create|add|remove|delete|rename|wire)\b/i;
-const TRANSCRIPT_READ_ONLY_RE = /(?:<(?:Research|Reviewer|Code-Reviewer|Auditor|Verifier|Explorer|Analyst)\s*\([^)\n]+\)>|\b(?:read-only\s+(?:tools?|subagent|mode|agent|role|sandbox|access|audit|review|research|scope|verifier)|research\s+subagent|without\s+(?:edit|write)(?:ing)?\s+(?:tools?|access|permissions?|files?)|no\s+(?:edit|write)\s+tools?|(?:you\s+do\s+not\s+have|lack)\s+`?(?:edit_file|write_file|replace_file_content)`?)\b)/i;
+const READ_ONLY_SANDBOX_RE =
+    /(?:\(\s*read-only\b|\[\s*read-only\s*\]|\b(?:(?:stay|remain|strictly|purely|operate|run)\s+read-only|read-only\s+(?:tools?|task|brief|pass|check|inspection|analysis|sandbox|access|mode|agent|analyst|worker|role|scope|audit|review|research|subagent|verifier|on\s+(?:the\s+)?(?:repo|repository|workspace|codebase))|without `?(?:run_command|shell)`?|no (?:shell|command|terminal) tool|cannot run commands|you do not have `?(?:run_command|edit_file|write_file|replace_file_content)`?|(?:without|no)\s+(?:edit(?:ing)?|writ(?:ing|e)|modify(?:ing)?)\s+(?:tools?|access|permissions?|(?:any\s+)?(?:workspace\s+|repo\s+|repository\s+|project\s+|codebase\s+)*files|code|the\s+(?:repo|repository|workspace|codebase))|(?:you\s+are|act(?:ing)?\s+as|running\s+as|as)\s+(?:a|an)\s+research\s+subagent|(?:do not|don't|never)\s+(?:edit|modify|change|touch|write(?:\s+to)?)\s+(?:anything|(?:any\s+)?(?:workspace\s+|repo\s+|repository\s+|project\s+|codebase\s+)*files(?!\s+outside\b)))\b|(?:^|\n)\s*research\s+subagent\b)/i;
+const READ_ONLY_LEAD_RE =
+    /(?:^|\n)\s*(?:(?:You are (?:an?\s+)?(?:research|audit|review|analysis|inspection|read-only)\b[^.\n]*[.\n]\s*)?(?:(?:task|goal|brief|objective)\s*:\s*)?(?:please\s+)?)(?:audit|research|investigate|inspect|analyze|analyse|review|survey|catalog|catalogue|inventory|map\s+out|examine)\b/i;
+const READ_ONLY_REPORT_CUE_RE =
+    /(?:\b(?:return|provide|produce|deliver|output|write|give|send)\s+(?:a|an)\s+(?:[a-z0-9,-]+\s+){0,4}(?:report|summary|audit|analysis|brief|findings|breakdown|assessment)\b|(?:^|\n)\s*(?:report|findings)\s*:|\breport\s*:\s*(?:\n|$|\S)|\breport\s+back\s+(?:with|on)\b)/i;
+const NEGATED_EDIT_CLAUSE_RE =
+    /\b(?:do\s+not|don't|never|without|not\s+to)\s+(?:[a-z]+\s+){0,2}(?:apply|implement|fix|patch|repair|edit|modify|update|refactor|rewrite|migrate|create|add|remove|delete|rename|wire|write)\b/gi;
+const ACTIONABLE_EDIT_RE =
+    /(?:^|[.!?\n]\s*)(?:please\s+)?(?:apply|implement|fix|patch|repair|edit|modify|update|refactor|rewrite|migrate|create|add|remove|delete|rename|wire)\b|\b(?:and|then)\s+(?:then\s+)?(?:apply|implement|fix|patch|repair|edit|modify|update|refactor|rewrite|migrate|create|add|remove|delete|rename|wire)\b/i;
+const TRANSCRIPT_READ_ONLY_RE =
+    /(?:<(?:Research|Reviewer|Code-Reviewer|Auditor|Verifier|Explorer|Analyst)\s*\([^)\n]+\)>|\b(?:read-only\s+(?:tools?|subagent|mode|agent|role|sandbox|access|audit|review|research|scope|verifier)|research\s+subagent|without\s+(?:edit|write)(?:ing)?\s+(?:tools?|access|permissions?|files?)|no\s+(?:edit|write)\s+tools?|(?:you\s+do\s+not\s+have|lack)\s+`?(?:edit_file|write_file|replace_file_content)`?)\b)/i;
 const READ_ONLY_AGENTS = new Set([
-    'research', 'researcher', 'ask', 'plan', 'code-reviewer', 'reviewer',
-    'verifier', 'auditor', 'explorer', 'analyst',
+    "research",
+    "researcher",
+    "ask",
+    "plan",
+    "code-reviewer",
+    "reviewer",
+    "verifier",
+    "auditor",
+    "explorer",
+    "analyst",
 ]);
-const READ_ONLY_AGENT_RE = /(?:^|[-_\s])(?:review(?:er)?|verif(?:ier|y)|audit(?:or)?|research(?:er)?|explor(?:er|ation)|analy(?:st|zer)|read[-_\s]?only)(?:$|[-_\s])/i;
+const READ_ONLY_AGENT_RE =
+    /(?:^|[-_\s])(?:review(?:er)?|verif(?:ier|y)|audit(?:or)?|research(?:er)?|explor(?:er|ation)|analy(?:st|zer)|read[-_\s]?only)(?:$|[-_\s])/i;
 const TRANSCRIPT_HEAD_BYTES = 8192;
 const IGNORED_OS_ABS_PREFIX_RE = /^\/(?:dev|proc|sys|bin|sbin|usr\/bin|usr\/sbin|usr\/local\/bin)(?:\/|$)/i;
 const POSIX_ABS_PATH_RE = /(?:^|[\s`"'(\[])(\/(?:[A-Za-z0-9._-]+\/)+[A-Za-z0-9._-]*)(?=$|[\s`"'),;:!?\]])/g;
 
 function hasReadOnlyRoleFields(obj) {
-    if (!obj || typeof obj !== 'object') return false;
-    if (obj.readOnly === true || obj.readonly === true || obj.sandboxMode === 'read-only') return true;
+    if (!obj || typeof obj !== "object") return false;
+    if (obj.readOnly === true || obj.readonly === true || obj.sandboxMode === "read-only") return true;
     const roleFields = [
-        obj.agentName, obj.agent_name, obj.subagentType, obj.subagent_type,
-        obj.role, obj.agentRole, obj.agent_role, obj.mode, obj.profile, obj.persona,
+        obj.agentName,
+        obj.agent_name,
+        obj.subagentType,
+        obj.subagent_type,
+        obj.role,
+        obj.agentRole,
+        obj.agent_role,
+        obj.mode,
+        obj.profile,
+        obj.persona,
     ];
     for (const raw of roleFields) {
-        const agent = String(raw ?? '').trim().toLowerCase();
+        const agent = String(raw ?? "")
+            .trim()
+            .toLowerCase();
         if (agent && (READ_ONLY_AGENTS.has(agent) || READ_ONLY_AGENT_RE.test(agent))) return true;
     }
     return false;
@@ -37,79 +62,120 @@ function hasReadOnlyRoleFields(obj) {
 
 function hasReadOnlyToolSet(tools) {
     if (!Array.isArray(tools)) return false;
-    const names = tools.map((t) => String(typeof t === 'string' ? t : (t?.name ?? '')).trim()).filter(Boolean);
+    const names = tools.map((t) => String(typeof t === "string" ? t : (t?.name ?? "")).trim()).filter(Boolean);
     if (names.length === 0) return false;
     if (names.some((t) => SHELL_TOOL_RE.test(t) || EDIT_TOOL_RE.test(t))) return false;
     return names.some((t) => READ_ONLY_TOOL_RE.test(t));
 }
 
 function isReadOnlyPromptText(rawPrompt) {
-    const text = String(rawPrompt || '').trim();
+    const text = String(rawPrompt || "").trim();
     if (!text) return false;
     if (READ_ONLY_SANDBOX_RE.test(text)) return true;
     if (!READ_ONLY_LEAD_RE.test(text) || !READ_ONLY_REPORT_CUE_RE.test(text)) return false;
-    const stripped = text.replace(NEGATED_EDIT_CLAUSE_RE, ' ');
+    const stripped = text.replace(NEGATED_EDIT_CLAUSE_RE, " ");
     return !ACTIONABLE_EDIT_RE.test(stripped);
 }
 
 function hasReadOnlyTranscriptHead(transcriptPath) {
-    if (typeof transcriptPath !== 'string' || !transcriptPath.trim() || !existsSync(transcriptPath)) return false;
+    if (typeof transcriptPath !== "string" || !transcriptPath.trim() || !existsSync(transcriptPath)) return false;
     let fd = null;
     try {
-        fd = openSync(transcriptPath, 'r');
+        fd = openSync(transcriptPath, "r");
         const buf = Buffer.allocUnsafe(TRANSCRIPT_HEAD_BYTES);
         const bytesRead = readSync(fd, buf, 0, TRANSCRIPT_HEAD_BYTES, 0);
         if (bytesRead <= 0) return false;
-        const head = buf.subarray(0, bytesRead).toString('utf8');
-        const lines = head.split('\n');
+        const head = buf.subarray(0, bytesRead).toString("utf8");
+        const lines = head.split("\n");
         let inspected = 0;
         for (const rawLine of lines) {
             const line = rawLine.trim();
             if (!line) continue;
             let parsed;
-            try { parsed = JSON.parse(line); } catch { continue; }
+            try {
+                parsed = JSON.parse(line);
+            } catch {
+                continue;
+            }
             inspected++;
             if (hasReadOnlyRoleFields(parsed) || hasReadOnlyRoleFields(parsed?.metadata)) return true;
-            const entryTools = parsed?.tools ?? parsed?.availableTools ?? parsed?.available_tools ?? parsed?.toolNames ?? parsed?.tool_names
-                ?? parsed?.metadata?.tools ?? parsed?.metadata?.availableTools;
+            const entryTools =
+                parsed?.tools ??
+                parsed?.availableTools ??
+                parsed?.available_tools ??
+                parsed?.toolNames ??
+                parsed?.tool_names ??
+                parsed?.metadata?.tools ??
+                parsed?.metadata?.availableTools;
             if (Array.isArray(entryTools) && entryTools.length > 0 && hasReadOnlyToolSet(entryTools)) return true;
-            const role = String(parsed?.role ?? parsed?.type ?? parsed?.author ?? parsed?.message?.role ?? '').toLowerCase();
-            const isDirectUser = role === 'user' || role === 'human' || role === 'user_input' || Boolean(parsed?.user_input || parsed?.userPrompt);
+            const role = String(
+                parsed?.role ?? parsed?.type ?? parsed?.author ?? parsed?.message?.role ?? "",
+            ).toLowerCase();
+            const isDirectUser =
+                role === "user" ||
+                role === "human" ||
+                role === "user_input" ||
+                Boolean(parsed?.user_input || parsed?.userPrompt);
             if (isDirectUser) break;
-            const stepType = String(parsed?.type ?? '').toUpperCase();
-            const stepSrc = String(parsed?.source ?? '').toUpperCase();
-            const isStep0OrSystem = parsed?.step_index === 0 || role === 'system' || stepSrc === 'SYSTEM' || stepType === 'SYSTEM_MESSAGE' || stepType === 'INIT' || stepType === 'SESSION_START';
+            const stepType = String(parsed?.type ?? "").toUpperCase();
+            const stepSrc = String(parsed?.source ?? "").toUpperCase();
+            const isStep0OrSystem =
+                parsed?.step_index === 0 ||
+                role === "system" ||
+                stepSrc === "SYSTEM" ||
+                stepType === "SYSTEM_MESSAGE" ||
+                stepType === "INIT" ||
+                stepType === "SESSION_START";
             if (isStep0OrSystem) {
-                const rawContent = parsed?.content ?? parsed?.text ?? parsed?.systemPrompt ?? parsed?.system_prompt ?? parsed?.message?.content ?? '';
-                const text = Array.isArray(rawContent) ? rawContent.map((c) => (typeof c === 'string' ? c : c?.text ?? '')).join('\n') : (typeof rawContent === 'string' ? rawContent : '');
+                const rawContent =
+                    parsed?.content ??
+                    parsed?.text ??
+                    parsed?.systemPrompt ??
+                    parsed?.system_prompt ??
+                    parsed?.message?.content ??
+                    "";
+                const text = Array.isArray(rawContent)
+                    ? rawContent.map((c) => (typeof c === "string" ? c : (c?.text ?? ""))).join("\n")
+                    : typeof rawContent === "string"
+                      ? rawContent
+                      : "";
                 if (text) {
                     if (TRANSCRIPT_READ_ONLY_RE.test(text)) return true;
-                    const msgMatch = text.includes('[Message]') && /\[Message\][^\n]*?\bcontent=([\s\S]*)$/i.exec(text);
-                    if (msgMatch?.[1] && isReadOnlyPromptText(msgMatch[1].replace(/\s*<\/SYSTEM_MESSAGE>\s*$/i, '').trim())) return true;
+                    const msgMatch = text.includes("[Message]") && /\[Message\][^\n]*?\bcontent=([\s\S]*)$/i.exec(text);
+                    if (
+                        msgMatch?.[1] &&
+                        isReadOnlyPromptText(msgMatch[1].replace(/\s*<\/SYSTEM_MESSAGE>\s*$/i, "").trim())
+                    )
+                        return true;
                 }
             }
             if (inspected >= 6) break;
         }
         return false;
     } catch (err) {
-        if (err?.code === 'ENOENT' || err?.code === 'EACCES' || err?.code === 'EISDIR' || err?.code === 'EPERM') return false;
+        if (err?.code === "ENOENT" || err?.code === "EACCES" || err?.code === "EISDIR" || err?.code === "EPERM")
+            return false;
         return false;
+    } finally {
+        if (fd !== null) tryCloseSync(fd);
     }
-    finally { if (fd !== null) tryCloseSync(fd); }
 }
 
 function extractPromptAbsolutePaths(rawPrompt) {
-    const text = String(rawPrompt || '');
+    const text = String(rawPrompt || "");
     if (!text) return [];
     const seen = new Set();
     const out = [];
     for (const m of text.matchAll(POSIX_ABS_PATH_RE)) {
-        const raw = (m[1] || '').replace(/[.,;:!?)'"`]+$/, '').replace(/\/+$/, '');
+        const raw = (m[1] || "").replace(/[.,;:!?)'"`]+$/, "").replace(/\/+$/, "");
         if (!raw || raw.length < 3 || IGNORED_OS_ABS_PREFIX_RE.test(raw)) continue;
         const idx = m.index ?? 0;
         const before = text.slice(Math.max(0, idx - 8), idx + 1);
         if (/https?:\/?$/i.test(before) || /:\/\/?$/.test(before)) continue;
-        if (!seen.has(raw)) { seen.add(raw); out.push(raw); }
+        if (!seen.has(raw)) {
+            seen.add(raw);
+            out.push(raw);
+        }
     }
     return out;
 }
@@ -121,9 +187,9 @@ export function filterDirsForExternalSubagentPrompt(rawPrompt, dirs = []) {
     }
     const normSetFor = (p) => {
         const out = new Set();
-        const res = resolve(p).replace(/\\/g, '/').replace(/\/+$/, '');
+        const res = resolve(p).replace(/\\/g, "/").replace(/\/+$/, "");
         if (res) out.add(res);
-        const real = tryRealpath(p).replace(/\\/g, '/').replace(/\/+$/, '');
+        const real = tryRealpath(p).replace(/\\/g, "/").replace(/\/+$/, "");
         if (real) out.add(real);
         return [...out];
     };
@@ -145,7 +211,7 @@ export function filterDirsForExternalSubagentPrompt(rawPrompt, dirs = []) {
     return { hasExternalPaths, matchingDirs: dirs.filter((d) => matching.has(d)) };
 }
 
-export function isReadOnlySubagentInput(input, rawPrompt = '') {
+export function isReadOnlySubagentInput(input, rawPrompt = "") {
     if (hasReadOnlyRoleFields(input)) return true;
     const tools = input?.tools ?? input?.availableTools ?? input?.available_tools;
     if (Array.isArray(tools) && hasReadOnlyToolSet(tools)) return true;

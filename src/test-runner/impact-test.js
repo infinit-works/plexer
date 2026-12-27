@@ -25,17 +25,42 @@ import { isTestPath, toPosixPath } from "../util/paths.js";
 import { isOutsideRelativePath, spanRange } from "../util/spans.js";
 import { truncateUtf8Bytes } from "../util/truncate.js";
 
-const NON_CODE_TEST_EXT_RE = /\.(?:json|jsonc|json5|ya?ml|toml|md|mdx|rst|txt|csv|tsv|xml|html?|css|scss|sass|less|svg|png|jpe?g|gif|webp|wasm|pdf|lock|log|snap|golden)$/i;
-const NON_RUNNABLE_TEST_DIR_RE = /(?:^|\/)(?:archive|archives|fixtures?|testdata|__snapshots__|snapshots?|__mocks__|mocks?)\//i;
-const HELPER_DIR_RE = /(?:^|\/)helpers?\//i, NAMED_AS_TEST_RE = /(?:^test_|_test\.|[.-](?:test|spec)\.|Tests?\.)/;
-const NON_RUNNABLE_TEST_FILE_RE = /^(?:conftest\.py|__init__\.py|setup(?:[-_.]?tests?)?\.[cm]?[jt]sx?|(?:jest|vitest)\.setup\.[cm]?[jt]sx?|test[-_]?helpers?\.[a-z0-9]+|helpers?\.[cm]?[jt]sx?|fixtures?\.[a-z0-9]+)$/i;
+const NON_CODE_TEST_EXT_RE =
+    /\.(?:json|jsonc|json5|ya?ml|toml|md|mdx|rst|txt|csv|tsv|xml|html?|css|scss|sass|less|svg|png|jpe?g|gif|webp|wasm|pdf|lock|log|snap|golden)$/i;
+const NON_RUNNABLE_TEST_DIR_RE =
+    /(?:^|\/)(?:archive|archives|fixtures?|testdata|__snapshots__|snapshots?|__mocks__|mocks?)\//i;
+const HELPER_DIR_RE = /(?:^|\/)helpers?\//i,
+    NAMED_AS_TEST_RE = /(?:^test_|_test\.|[.-](?:test|spec)\.|Tests?\.)/;
+const NON_RUNNABLE_TEST_FILE_RE =
+    /^(?:conftest\.py|__init__\.py|setup(?:[-_.]?tests?)?\.[cm]?[jt]sx?|(?:jest|vitest)\.setup\.[cm]?[jt]sx?|test[-_]?helpers?\.[a-z0-9]+|helpers?\.[cm]?[jt]sx?|fixtures?\.[a-z0-9]+)$/i;
 const LUAU_MARKER_FILES = ["default.project.json", "rokit.toml", "aftman.toml", "pesde.toml", "wally.toml", ".luaurc"];
 const NODE_VALUE_FLAGS = new Set([
-    "--import", "--loader", "--require", "-r", "--env-file", "--env-file-if-exists",
-    "--conditions", "-C", "--test-reporter", "--test-reporter-destination",
-    "--test-name-pattern", "--test-skip-pattern", "--test-shard", "--test-timeout", "--test-concurrency", "--max-old-space-size",
+    "--import",
+    "--loader",
+    "--require",
+    "-r",
+    "--env-file",
+    "--env-file-if-exists",
+    "--conditions",
+    "-C",
+    "--test-reporter",
+    "--test-reporter-destination",
+    "--test-name-pattern",
+    "--test-skip-pattern",
+    "--test-shard",
+    "--test-timeout",
+    "--test-concurrency",
+    "--max-old-space-size",
 ]);
-const NODE_BOOL_FLAG_PREFIXES = ["--experimental-", "--no-", "--enable-", "--expose-", "--trace-", "--inspect", "--test-"];
+const NODE_BOOL_FLAG_PREFIXES = [
+    "--experimental-",
+    "--no-",
+    "--enable-",
+    "--expose-",
+    "--trace-",
+    "--inspect",
+    "--test-",
+];
 const MAX_CAPTURE_BYTES = 2 * 1024 * 1024;
 const ORPHAN_PIPE_GRACE_MS = 150;
 const KILL_ESCALATION_MS = 500;
@@ -67,7 +92,8 @@ function extractNodeTestFlags(script) {
     const flags = [];
     for (let i = nodeIdx + 1; i < tokens.length; i++) {
         const tok = unquoteShellToken(tokens[i]);
-        if (tok === "--" || tok === "|" || tok === ">" || tok === "2>&1" || tok === "&&" || tok === "||" || tok === ";") break;
+        if (tok === "--" || tok === "|" || tok === ">" || tok === "2>&1" || tok === "&&" || tok === "||" || tok === ";")
+            break;
         if (tok === "--test") continue;
         if (!tok.startsWith("-")) continue;
         const eqIdx = tok.indexOf("=");
@@ -93,7 +119,11 @@ function hasExtensionShallow(absRoot, extRe) {
     const dirs = [absRoot, join(absRoot, "src"), join(absRoot, "test"), join(absRoot, "tests")];
     for (const d of dirs) {
         let entries;
-        try { entries = readdirSync(d, { withFileTypes: true }); } catch { continue; }
+        try {
+            entries = readdirSync(d, { withFileTypes: true });
+        } catch {
+            continue;
+        }
         for (const ent of entries) {
             if (ent.isFile() && extRe.test(ent.name)) return true;
         }
@@ -131,7 +161,11 @@ function jsTestRunner(absRoot, kind) {
 }
 
 function fileTextContains(absPath, re) {
-    try { return existsSync(absPath) && re.test(readFileSync(absPath, "utf8")); } catch { return false; }
+    try {
+        return existsSync(absPath) && re.test(readFileSync(absPath, "utf8"));
+    } catch {
+        return false;
+    }
 }
 
 function makeUnittestRunner() {
@@ -182,8 +216,10 @@ export function detectTestRunner(rootDir) {
         const hasRunnerSegment = (re) => scriptCmds.some((seg) => !/^(?:echo|printf)\b/i.test(seg) && re.test(seg));
         const deps = { ...(pkg.dependencies ?? {}), ...(pkg.devDependencies ?? {}) };
 
-        if (hasRunnerSegment(/^(?:\S*\/)?vitest\b|\b(?:npx|pnpm\s+exec|yarn\s+exec)\s+(?:--no-install\s+)?vitest\b/i)) return jsTestRunner(absRoot, "vitest");
-        if (hasRunnerSegment(/^(?:\S*\/)?jest\b|\b(?:npx|pnpm\s+exec|yarn\s+exec)\s+(?:--no-install\s+)?jest\b/i)) return jsTestRunner(absRoot, "jest");
+        if (hasRunnerSegment(/^(?:\S*\/)?vitest\b|\b(?:npx|pnpm\s+exec|yarn\s+exec)\s+(?:--no-install\s+)?vitest\b/i))
+            return jsTestRunner(absRoot, "vitest");
+        if (hasRunnerSegment(/^(?:\S*\/)?jest\b|\b(?:npx|pnpm\s+exec|yarn\s+exec)\s+(?:--no-install\s+)?jest\b/i))
+            return jsTestRunner(absRoot, "jest");
         if (hasRunnerSegment(/^(?:\S*\/)?bun\s+test\b/i)) {
             return {
                 kind: "bun",
@@ -225,11 +261,11 @@ export function detectTestRunner(rootDir) {
     const hasConftest = existsSync(join(absRoot, "conftest.py"));
     const hasSetupCfg = existsSync(join(absRoot, "setup.cfg"));
     if (
-        hasPyproject
-        || hasPytestIni
-        || hasConftest
-        || hasSetupCfg
-        || hasExtensionShallow(absRoot, /^test_[^/]+\.py$|_test\.py$/i)
+        hasPyproject ||
+        hasPytestIni ||
+        hasConftest ||
+        hasSetupCfg ||
+        hasExtensionShallow(absRoot, /^test_[^/]+\.py$|_test\.py$/i)
     ) {
         const pytestBin = resolveBinary("pytest", { absRoot, checkVenvBin: true });
         if (pytestBin) {
@@ -242,9 +278,10 @@ export function detectTestRunner(rootDir) {
                 supportsFileArgs: true,
             };
         }
-        const explicitPytestCfg = hasPytestIni
-            || (hasPyproject && fileTextContains(join(absRoot, "pyproject.toml"), /\[tool\.pytest/i))
-            || (hasSetupCfg && fileTextContains(join(absRoot, "setup.cfg"), /\[(?:tool:)?pytest\]/i));
+        const explicitPytestCfg =
+            hasPytestIni ||
+            (hasPyproject && fileTextContains(join(absRoot, "pyproject.toml"), /\[tool\.pytest/i)) ||
+            (hasSetupCfg && fileTextContains(join(absRoot, "setup.cfg"), /\[(?:tool:)?pytest\]/i));
         if (explicitPytestCfg) {
             return {
                 kind: "pytest",
@@ -326,7 +363,7 @@ function toUnittestTarget(relPath) {
 function buildInvocations(runner, testFiles, all, timeoutMs = 60000) {
     if (runner.timeoutFlag) {
         const timeoutSec = String(Math.max(1, Math.ceil((Number(timeoutMs) || 60000) / 1000)));
-        const fileArgs = (all || testFiles.length === 0 || !runner.supportsFileArgs) ? [] : testFiles;
+        const fileArgs = all || testFiles.length === 0 || !runner.supportsFileArgs ? [] : testFiles;
         const args = [...runner.baseArgs, runner.timeoutFlag, timeoutSec, ...fileArgs];
         return [{ cmd: runner.cmd, args, display: `${basename(runner.cmd)} ${args.join(" ")}` }];
     }
@@ -354,10 +391,14 @@ function buildInvocations(runner, testFiles, all, timeoutMs = 60000) {
         return [{ cmd: runner.cmd, args, display: `python3 ${args.join(" ")}` }];
     }
     if (runner.kind === "go-test") {
-        const pkgs = [...new Set(testFiles.map((f) => {
-            const d = posix.dirname(toPosixPath(f).replace(/^\.\//, ""));
-            return !d || d === "." ? "." : (d.startsWith("./") ? d : `./${d}`);
-        }))].sort();
+        const pkgs = [
+            ...new Set(
+                testFiles.map((f) => {
+                    const d = posix.dirname(toPosixPath(f).replace(/^\.\//, ""));
+                    return !d || d === "." ? "." : d.startsWith("./") ? d : `./${d}`;
+                }),
+            ),
+        ].sort();
         const args = ["test", ...pkgs];
         return [{ cmd: runner.cmd, args, display: `go ${args.join(" ")}` }];
     }
@@ -380,9 +421,10 @@ function buildInvocations(runner, testFiles, all, timeoutMs = 60000) {
         }
         if (filters.length > 0) {
             const uniqueFilters = [...new Set(filters)];
-            const args = uniqueFilters.length === 1
-                ? ["test", "--lib", uniqueFilters[0]]
-                : ["test", "--lib", "--", ...uniqueFilters];
+            const args =
+                uniqueFilters.length === 1
+                    ? ["test", "--lib", uniqueFilters[0]]
+                    : ["test", "--lib", "--", ...uniqueFilters];
             invocations.push({ cmd: runner.cmd, args, display: `cargo ${args.join(" ")}` });
         }
         return invocations.length > 0 ? invocations : [{ cmd: runner.cmd, args: ["test"], display: "cargo test" }];
@@ -434,16 +476,21 @@ function collectCoupledTestsFromBlast(absRoot, graph, blast, seedFiles) {
         }
     }
 
-    return [...ranked.entries()]
-        .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
-        .map(([p]) => p);
+    return [...ranked.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])).map(([p]) => p);
 }
 
 /** Runnable tests that also reach the changed code, but over more steps than the ones chosen. */
 function findDistantTests(absRoot, graph, files, chosen) {
     const seeds = files.flatMap((f) => {
-        const symbols = (graph?._nodesByPath?.get(f.path) ?? graph?.nodes?.filter((n) => n.path === f.path) ?? []).filter((n) => n.kind !== "file");
-        const touched = (n) => { const span = spanRange(n.span); return span && f.ranges.some((r) => r.start <= span.end && r.end >= span.start); };
+        const symbols = (
+            graph?._nodesByPath?.get(f.path) ??
+            graph?.nodes?.filter((n) => n.path === f.path) ??
+            []
+        ).filter((n) => n.kind !== "file");
+        const touched = (n) => {
+            const span = spanRange(n.span);
+            return span && f.ranges.some((r) => r.start <= span.end && r.end >= span.start);
+        };
         return f.ranges?.length ? symbols.filter(touched) : symbols;
     });
     if (seeds.length === 0) return [];
@@ -515,9 +562,10 @@ function resolveExplicitTargets(absRoot, ctxDir, graph, targets) {
     }
 
     const seedFiles = [...syntheticByPath.values()];
-    const blast = graph && seedFiles.length > 0
-        ? blastRadiusIn(graph, ctxDir, seedFiles, "targets", 3, { rootDir: absRoot, includeHistory: false })
-        : null;
+    const blast =
+        graph && seedFiles.length > 0
+            ? blastRadiusIn(graph, ctxDir, seedFiles, "targets", 3, { rootDir: absRoot, includeHistory: false })
+            : null;
     const fromBlast = collectCoupledTestsFromBlast(absRoot, graph, blast, seedFiles);
     const merged = new Set([...directTests, ...fromBlast]);
 
@@ -605,13 +653,14 @@ export async function runImpactTests(
             const diffFiles = diff?.files ?? [];
             changedPaths = diffFiles.map((f) => f.path).sort();
             if (activeGraph) await warmBlastGrammars(diffFiles, activeGraph);
-            const blast = activeGraph && diffFiles.length > 0
-                ? blastRadiusIn(activeGraph, ctxDir, diffFiles, diff.basis, 3, {
-                    rootDir: absRoot,
-                    baseRef: diff.baseRef,
-                    includeHistory: false,
-                })
-                : null;
+            const blast =
+                activeGraph && diffFiles.length > 0
+                    ? blastRadiusIn(activeGraph, ctxDir, diffFiles, diff.basis, 3, {
+                          rootDir: absRoot,
+                          baseRef: diff.baseRef,
+                          includeHistory: false,
+                      })
+                    : null;
             coupledTests = collectCoupledTestsFromBlast(absRoot, activeGraph, blast, diffFiles);
             distantTests = findDistantTests(absRoot, activeGraph, diffFiles, coupledTests);
         }
@@ -688,7 +737,7 @@ export async function runImpactTests(
     const durationMs = Date.now() - startedAt;
     const stdout = stdoutParts.join("\n");
     const stderr = stderrParts.join("\n");
-    const rawOutput = !stderr ? stdout : (!stdout ? stderr : `${stdout}${stdout.endsWith("\n") ? "" : "\n"}${stderr}`);
+    const rawOutput = !stderr ? stdout : !stdout ? stderr : `${stdout}${stdout.endsWith("\n") ? "" : "\n"}${stderr}`;
     const normalized = normalizeTerminalOutput(rawOutput);
 
     let localized = null;
@@ -703,7 +752,9 @@ export async function runImpactTests(
         rootCause = formatLocalizedFailure(localized, { maxBytes: rcBudget });
     }
 
-    const outBudget = rootCause ? Math.max(400, budget - Buffer.byteLength(rootCause, "utf8") - 160) : Math.max(400, budget - 160);
+    const outBudget = rootCause
+        ? Math.max(400, budget - Buffer.byteLength(rootCause, "utf8") - 160)
+        : Math.max(400, budget - 160);
     const filtered = normalized
         ? filterTestOutput(normalized, { exitCode: finalExitCode, maxBytes: outBudget })
         : { text: "", truncated: false, filtered: false };
@@ -732,7 +783,9 @@ export async function runImpactTests(
 function distantTestsLine(tests) {
     if (!tests?.length) return [];
     const shown = tests.slice(0, 3).join(", ") + (tests.length > 3 ? ", …" : "");
-    return [`not run: ${tests.length} test file${tests.length === 1 ? "" : "s"} further away (${shown}). \`plexer test --all\` runs everything.`];
+    return [
+        `not run: ${tests.length} test file${tests.length === 1 ? "" : "s"} further away (${shown}). \`plexer test --all\` runs everything.`,
+    ];
 }
 
 export function formatImpactTestResult(res) {
@@ -750,7 +803,8 @@ export function formatImpactTestResult(res) {
     }
 
     if (res.dryRun) {
-        const tests = res.coupledTests ?? [], unlisted = tests.filter((file) => !res.command.includes(file));
+        const tests = res.coupledTests ?? [],
+            unlisted = tests.filter((file) => !res.command.includes(file));
         const lines = [
             `[plexer test] DRY RUN · ${res.runner?.name || "runner"} · ${res.all ? "all tests" : `${tests.length} test file${tests.length === 1 ? "" : "s"}`}`,
             `cmd: ${res.command}`,
@@ -761,8 +815,12 @@ export function formatImpactTestResult(res) {
     }
 
     const status = res.ok
-        ? (hasPassingTestSummary(stripAnsi(res.rawOutput ?? res.output ?? "")) ? "PASS" : "exit 0")
-        : (res.timedOut ? "TIMEOUT" : `FAIL (exit ${res.exitCode})`);
+        ? hasPassingTestSummary(stripAnsi(res.rawOutput ?? res.output ?? ""))
+            ? "PASS"
+            : "exit 0"
+        : res.timedOut
+          ? "TIMEOUT"
+          : `FAIL (exit ${res.exitCode})`;
     const scope = res.all
         ? "all tests"
         : `${res.coupledTests?.length ?? 0} coupled test${(res.coupledTests?.length ?? 0) === 1 ? "" : "s"}`;
@@ -778,7 +836,5 @@ export function formatImpactTestResult(res) {
         parts.push("", res.output);
     }
     const rendered = parts.join("\n");
-    return Buffer.byteLength(rendered, "utf8") <= budget
-        ? rendered
-        : truncateUtf8Bytes(rendered, budget, "...");
+    return Buffer.byteLength(rendered, "utf8") <= budget ? rendered : truncateUtf8Bytes(rendered, budget, "...");
 }

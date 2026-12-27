@@ -250,7 +250,11 @@ export interface GrepGroup {
     inDegree: number;
     hits: GrepLineHit[];
     omittedHits: number;
-    contextBlocks?: Array<{ start: number; end: number; lines: Array<{ line: number; text: string; isMatch: boolean }> }>;
+    contextBlocks?: Array<{
+        start: number;
+        end: number;
+        lines: Array<{ line: number; text: string; isMatch: boolean }>;
+    }>;
 }
 
 export interface GrepResult {
@@ -365,7 +369,14 @@ export interface RepoMapResult {
     }>;
     hotspots: RepoMapHub[];
     dropped: number;
-    churnHotspots?: Array<{ path: string; commits: number; churnCommits: number; churnScore: number; inDegree: number; score: number }>;
+    churnHotspots?: Array<{
+        path: string;
+        commits: number;
+        churnCommits: number;
+        churnScore: number;
+        inDegree: number;
+        score: number;
+    }>;
     coupling?: Array<{ a: string; b: string; weight: number }>;
     communities?: SubsystemCommunitiesResult;
     /** How to test, build and check the project, from its own files. */
@@ -567,12 +578,7 @@ export interface ExportVizResult {
     tabs: VizTab[];
 }
 
-export type HealthDimensionId =
-    | "architecture"
-    | "dead_code"
-    | "duplication"
-    | "slop_correctness"
-    | "integrity_tests";
+export type HealthDimensionId = "architecture" | "dead_code" | "duplication" | "slop_correctness" | "integrity_tests";
 
 export type HealthSeverity = "critical" | "high" | "medium" | "low" | "info";
 
@@ -918,20 +924,72 @@ export class Plexer {
 
 /** Builds or incrementally updates the SQLite code graph for a repository. */
 export function buildGraph(dir: string, opts?: BuildGraphOptions): Promise<BuildGraphResult>;
-export function listSourceFiles(root: string, outDir: string, repoFiles?: string[], onlyDirs?: Set<string>, extensions?: string[], opts?: { includeFixtures?: boolean; followNestedRepos?: boolean }): string[];
+export function listSourceFiles(
+    root: string,
+    outDir: string,
+    repoFiles?: string[],
+    onlyDirs?: Set<string>,
+    extensions?: string[],
+    opts?: { includeFixtures?: boolean; followNestedRepos?: boolean },
+): string[];
 /** Verifies that the indexed graph matches current source files and config on disk. */
 export function checkGraph(dir: string, opts?: CheckGraphOptions): Promise<CheckGraphResult>;
 export function formatGraphCheckReport(report: CheckGraphResult): string;
 export function readCodeWorkspace(dirOrFile: string): CodeWorkspaceSpec | null;
 export function readWorkspace(root: string, override?: string): WorkspaceSpec | null;
 export function loadWorkspaceGraphs(root: string, override?: string): LoadedWorkspaceGraphs;
-export function federateExplore(root: string, override: string | undefined, query: string, opts?: Omit<ExploreOptions, "contextDir">): ExploreResult;
-export function federateSkeleton(root: string, override: string | undefined, file: string, opts?: SkeletonOptions): SkeletonResult;
-export function federateGrep(root: string, override: string | undefined, pattern: string, opts?: GrepOptions): { result: GrepResult; coverage: string };
-export function federateCallers(root: string, override: string | undefined, symbol: string | string[], opts?: CallersOptions & { source?: boolean; full?: boolean }): { text: string; found: boolean; matches: Array<Record<string, unknown>>; blocks: Array<{ repo: string; text: string }>; coverage: string };
-export function federateRead(root: string, override: string | undefined, spanSpecs: string | string[], opts?: ReadOptions): ReadSpansResult;
-export function federateMap(root: string, override: string | undefined, opts?: RepoMapOptions & { json?: false; analyzeGitHistory?: (root: string, contextDir?: string, opts?: { since?: string }) => Record<string, unknown> }): string;
-export function federateMap(root: string, override: string | undefined, opts: RepoMapOptions & { json: true; analyzeGitHistory?: (root: string, contextDir?: string, opts?: { since?: string }) => Record<string, unknown> }): FederatedMapJsonResult;
+export function federateExplore(
+    root: string,
+    override: string | undefined,
+    query: string,
+    opts?: Omit<ExploreOptions, "contextDir">,
+): ExploreResult;
+export function federateSkeleton(
+    root: string,
+    override: string | undefined,
+    file: string,
+    opts?: SkeletonOptions,
+): SkeletonResult;
+export function federateGrep(
+    root: string,
+    override: string | undefined,
+    pattern: string,
+    opts?: GrepOptions,
+): { result: GrepResult; coverage: string };
+export function federateCallers(
+    root: string,
+    override: string | undefined,
+    symbol: string | string[],
+    opts?: CallersOptions & { source?: boolean; full?: boolean },
+): {
+    text: string;
+    found: boolean;
+    matches: Array<Record<string, unknown>>;
+    blocks: Array<{ repo: string; text: string }>;
+    coverage: string;
+};
+export function federateRead(
+    root: string,
+    override: string | undefined,
+    spanSpecs: string | string[],
+    opts?: ReadOptions,
+): ReadSpansResult;
+export function federateMap(
+    root: string,
+    override: string | undefined,
+    opts?: RepoMapOptions & {
+        json?: false;
+        analyzeGitHistory?: (root: string, contextDir?: string, opts?: { since?: string }) => Record<string, unknown>;
+    },
+): string;
+export function federateMap(
+    root: string,
+    override: string | undefined,
+    opts: RepoMapOptions & {
+        json: true;
+        analyzeGitHistory?: (root: string, contextDir?: string, opts?: { since?: string }) => Record<string, unknown>;
+    },
+): FederatedMapJsonResult;
 export function federateCheck(root: string, override?: string, opts?: CheckGraphOptions): Promise<FederatedCheckResult>;
 export interface ExploreOptions {
     /** Hard cap on `text`, in UTF-8 bytes. Defaults to 8000. */
@@ -968,11 +1026,40 @@ export function readSpans(dir: string, spanSpecs: string | string[], opts?: Read
 export function formatReadSpans(result: ReadSpansResult): string;
 /** Searches indexed files in memory and groups hits by enclosing symbol. */
 export function grepGraph(graph: WiringGraph, root: string, pattern: string, opts?: GrepOptions): GrepResult;
-export function formatGrepResult(result: GrepResult, opts?: { maxBytes?: number; contextCapBytes?: number; explicitContext?: boolean; context?: number; beforeContext?: number; afterContext?: number; filesWithMatches?: boolean; countOnly?: boolean; maxLines?: number; seenSpans?: Record<string, Array<[number, number]>> | null }): string;
-export function runGrepCommand(pattern: string | string[], dir: string, opts?: GrepOptions & { globalDir?: string; json?: boolean; sessionId?: string | null; seenSpans?: Record<string, Array<[number, number]>> | null; skipIgnoredScan?: boolean }): void;
+export function formatGrepResult(
+    result: GrepResult,
+    opts?: {
+        maxBytes?: number;
+        contextCapBytes?: number;
+        explicitContext?: boolean;
+        context?: number;
+        beforeContext?: number;
+        afterContext?: number;
+        filesWithMatches?: boolean;
+        countOnly?: boolean;
+        maxLines?: number;
+        seenSpans?: Record<string, Array<[number, number]>> | null;
+    },
+): string;
+export function runGrepCommand(
+    pattern: string | string[],
+    dir: string,
+    opts?: GrepOptions & {
+        globalDir?: string;
+        json?: boolean;
+        sessionId?: string | null;
+        seenSpans?: Record<string, Array<[number, number]>> | null;
+        skipIgnoredScan?: boolean;
+    },
+): void;
 export function resolveSymbol(graph: WiringGraph, query: string, opts?: { in?: string }): GraphNode[];
 /** Walks incoming or outgoing graph edges from a node up to `maxDepth` hops (defaults to `"in"`, `1`). */
-export function edgeWalk(graph: WiringGraph, start: GraphNode, direction?: "in" | "out", maxDepth?: number): EdgeWalkHit[];
+export function edgeWalk(
+    graph: WiringGraph,
+    start: GraphNode,
+    direction?: "in" | "out",
+    maxDepth?: number,
+): EdgeWalkHit[];
 export function buildRepoMap(graph: WiringGraph, opts?: RepoMapOptions): RepoMapResult;
 export function formatRepoMap(map: RepoMapResult): string;
 /** Computes deterministic weighted label-propagation subsystem communities and cross-cluster bridges. */
@@ -988,12 +1075,17 @@ export function fuseLspReferencesForSymbol(opts?: {
     symbol?: GraphNode;
     forceWarm?: boolean;
     timeoutMs?: number;
-}): Promise<{ used: boolean; langId: string | null; references: unknown[]; implementations: unknown[]; hits: unknown[] }>;
+}): Promise<{
+    used: boolean;
+    langId: string | null;
+    references: unknown[];
+    implementations: unknown[];
+    hits: unknown[];
+}>;
 /** Merges LSP-verified reference hits into static graph caller hits without duplicating targets. */
-export function mergeLspHitsIntoCallers<T extends { node?: { id?: string }; lspVerified?: boolean; confidence?: string; sites?: number[] }>(
-    staticHits: T[],
-    lspHits: T[],
-): T[];
+export function mergeLspHitsIntoCallers<
+    T extends { node?: { id?: string }; lspVerified?: boolean; confidence?: string; sites?: number[] },
+>(staticHits: T[], lspHits: T[]): T[];
 /** Computes diff-based blast radius from a repository directory. */
 export function blastRadius(dir: string, opts?: BlastOptions): BlastResult;
 /** Computes blast radius against an explicit list of changed files in a loaded graph. */
@@ -1001,7 +1093,13 @@ export function blastRadius(
     graph: WiringGraph,
     changed: BlastChangedFile[],
     basis?: string,
-    opts?: { depth?: number | "all" | string; modules?: unknown; layerRules?: LayerRuleInput[]; gitHistory?: Record<string, unknown>; contractBreaks?: Array<Record<string, unknown>> },
+    opts?: {
+        depth?: number | "all" | string;
+        modules?: unknown;
+        layerRules?: LayerRuleInput[];
+        gitHistory?: Record<string, unknown>;
+        contractBreaks?: Array<Record<string, unknown>>;
+    },
 ): BlastResult;
 /** Options for `blastRadiusIn`. */
 export interface BlastInOptions {
@@ -1038,7 +1136,9 @@ export function markdownReport(blast: BlastResult, opts?: { root?: string }): st
 /** Renders a `BlastResult` as a Mermaid flowchart, or `null` when nothing is impacted. */
 export function mermaidDiagram(blast: BlastResult): string | null;
 /** Starts the local interactive HTTP visualization server for a codebase graph. */
-export function startVizServer(opts: VizServerOptions): Promise<{ url: string; port: number; close: () => Promise<void> }>;
+export function startVizServer(
+    opts: VizServerOptions,
+): Promise<{ url: string; port: number; close: () => Promise<void> }>;
 /** Writes a standalone self-contained HTML visualization bundle to `opts.outDir`. */
 export function exportViz(opts: ExportVizOptions): ExportVizResult;
 /** Starts the Plexer Model Context Protocol (MCP) server over stdio. */
@@ -1049,7 +1149,10 @@ export function startMcpServer(
     opts?: { codeMode?: boolean; legacyTools?: boolean },
 ): void;
 /** Runs a full 5-dimension deterministic codebase health scan. */
-export function runHealthScan(repoRoot: string, opts?: HealthScanOptions): Promise<HealthScanResult | HealthCheckResult>;
+export function runHealthScan(
+    repoRoot: string,
+    opts?: HealthScanOptions,
+): Promise<HealthScanResult | HealthCheckResult>;
 /** Runs a fast diff-scoped anti-slop and integrity health gate. */
 export function runHealthCheck(repoRoot: string, opts?: HealthCheckOptions): Promise<HealthCheckResult>;
 /** Builds a directory/file hotspot tree for codebase health metrics. */
@@ -1063,9 +1166,15 @@ export function runHealthReview(repoRoot: string, opts?: HealthReviewOptions): P
 /** Returns objective score and finding-count trend across recent saved health runs. */
 export function runHealthTrend(repoRoot: string, opts?: HealthTrendOptions): HealthTrendResult;
 /** Formats a health scan or check result as CLI text. */
-export function formatHealthText(report: HealthResult, opts?: { top?: number; summary?: boolean; groupBy?: string | null; includePreexisting?: boolean }): string;
+export function formatHealthText(
+    report: HealthResult,
+    opts?: { top?: number; summary?: boolean; groupBy?: string | null; includePreexisting?: boolean },
+): string;
 /** Formats a health treemap result as CLI text. */
-export function formatHealthTree(treemapPayload: HealthTreeResult, opts?: { depth?: number; sort?: string; detail?: boolean }): string;
+export function formatHealthTree(
+    treemapPayload: HealthTreeResult,
+    opts?: { depth?: number; sort?: string; detail?: boolean },
+): string;
 /** Formats a `runHealthFix` result as CLI text. */
 export function formatHealthFix(fixResult: HealthFixResult): string;
 /** Formats a `runHealthReview` result as CLI text. */
@@ -1075,7 +1184,17 @@ export function formatHealthTrend(trend: HealthTrendResult): string;
 /** Formats a stateless `runHealthNext` remediation queue as compact CLI text. */
 export function formatHealthNext(report: HealthNextResult): string;
 /** Formats a health result as JSON, optionally condensed to a grouped summary. */
-export function formatHealthJson(report: HealthResult | HealthTreeResult | HealthFixResult | HealthNextResult | HealthReviewResult | HealthTrendResult | null, opts?: { summary?: boolean; groupBy?: string | null; top?: number }): string;
+export function formatHealthJson(
+    report:
+        | HealthResult
+        | HealthTreeResult
+        | HealthFixResult
+        | HealthNextResult
+        | HealthReviewResult
+        | HealthTrendResult
+        | null,
+    opts?: { summary?: boolean; groupBy?: string | null; top?: number },
+): string;
 export function formatHealthSarif(report: HealthResult): string;
 
 export interface GraphLearning {
@@ -1107,4 +1226,3 @@ export function queryMatchingLearnings(
 ): GraphLearning[];
 /** Formats matched local learnings as compact `[plexer note ...]` lines. */
 export function formatLearningHints(rows: GraphLearning[]): string;
-

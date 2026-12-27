@@ -29,8 +29,12 @@ function isWorkspaceIndex(file) {
     if (!stat?.isFile() || stat.nlink !== 1 || stat.size > 1024 * 1024) return false;
     try {
         const ws = JSON.parse(readFileSync(file, "utf8"));
-        return ws?.version === 1 && Object.keys(ws).length === 2 && Array.isArray(ws.children)
-            && ws.children.every((child) => typeof child === "string");
+        return (
+            ws?.version === 1 &&
+            Object.keys(ws).length === 2 &&
+            Array.isArray(ws.children) &&
+            ws.children.every((child) => typeof child === "string")
+        );
     } catch (err) {
         if (err instanceof SyntaxError) return false;
         throw err;
@@ -38,20 +42,26 @@ function isWorkspaceIndex(file) {
 }
 
 export function assertCacheTarget(root, out = contextDirFor(root)) {
-    const refuse = () => { throw new Error(`Refusing unsafe Plexer cache directory: ${out}`); };
+    const refuse = () => {
+        throw new Error(`Refusing unsafe Plexer cache directory: ${out}`);
+    };
     const stat = inspect(out);
     if (!stat) return;
     if (!stat.isDirectory()) refuse();
     const actual = realpathSync(out);
     const rel = relative(actual, realpathSync(root));
     const home = homedir();
-    if ((!isAbsolute(rel) && rel !== ".." && !rel.startsWith(".." + sep))
-        || (home && inspect(home) && !relative(actual, realpathSync(home)))) refuse();
+    if (
+        (!isAbsolute(rel) && rel !== ".." && !rel.startsWith(".." + sep)) ||
+        (home && inspect(home) && !relative(actual, realpathSync(home)))
+    )
+        refuse();
     const entries = readdirSync(out, { withFileTypes: true });
     let generated = false;
     for (const entry of entries) {
         const name = entry.name;
-        if (name.toLowerCase() === ".git" || entry.isSymbolicLink() || (internal.has(name) && !entry.isDirectory())) refuse();
+        if (name.toLowerCase() === ".git" || entry.isSymbolicLink() || (internal.has(name) && !entry.isDirectory()))
+            refuse();
         if (name === "INDEX.md") {
             if (!isGeneratedIndex(join(out, name))) refuse();
             generated = true;
@@ -84,7 +94,11 @@ export function removeCacheFiles(root, out, { apply = true, keepConfig = false }
     if (inspect(cache)) {
         for (const file of readdirSync(cache)) {
             if ((file === "config.json" || file === "middleware.json") && keepConfig) continue;
-            if (/^(?:index\.sqlite(?:-wal|-shm)?|(?:dossier|git-history|owners|config|middleware|stats)\.json|fingerprint\.[a-f0-9]+\.(?:json|delta\.jsonl)|.+\.(?:tmp|seed\.\d+|wt\.\d+\.\d+\.tmp))$/.test(file)) {
+            if (
+                /^(?:index\.sqlite(?:-wal|-shm)?|(?:dossier|git-history|owners|config|middleware|stats)\.json|fingerprint\.[a-f0-9]+\.(?:json|delta\.jsonl)|.+\.(?:tmp|seed\.\d+|wt\.\d+\.\d+\.tmp))$/.test(
+                    file,
+                )
+            ) {
                 remove(join(cache, file));
             }
         }

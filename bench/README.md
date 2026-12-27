@@ -13,26 +13,26 @@ Add `-- --suite graph --project chi` to run a part. `PLEXER_BENCH_ROOT=../old np
 
 ## What is measured
 
-| Suite | Question | Correct answer |
-| :-- | :-- | :-- |
-| Graph | Who uses this function or type? | The language's own compiler index |
-| Retrieval | Given a request, does the first answer contain the code to change? | The functions a real commit changed; the request is its message |
+| Suite                         | Question                                                                     | Correct answer                                                                               |
+| :---------------------------- | :--------------------------------------------------------------------------- | :------------------------------------------------------------------------------------------- |
+| Graph                         | Who uses this function or type?                                              | The language's own compiler index                                                            |
+| Retrieval                     | Given a request, does the first answer contain the code to change?           | The functions a real commit changed; the request is its message                              |
 | Retrieval, everyday questions | Given a question the way people type it, does the answer show a right place? | Places picked by a model that read the code and saw no tool's answer; any one of them counts |
-| Drift | After an edit, is the broken code named, and nothing else? | New type errors in other files; labels for settings, flags, routes and docs |
-| Speed | How long do builds, questions, updates and hooks take? | |
-| Live | Does Claude Code solve real tasks for less? | The project's own tests |
+| Drift                         | After an edit, is the broken code named, and nothing else?                   | New type errors in other files; labels for settings, flags, routes and docs                  |
+| Speed                         | How long do builds, questions, updates and hooks take?                       |                                                                                              |
+| Live                          | Does Claude Code solve real tasks for less?                                  | The project's own tests                                                                      |
 
 The exact rules are in the comment at the top of each suite's file.
 
 ## Projects
 
-| | Tuning | Sealed |
-| :-- | :-- | :-- |
-| TypeScript | hono | zod |
-| Python | flask | click, httpx |
-| Go | chi | cobra, gin |
-| Rust | ripgrep | clap |
-| Luau | Ion | flux |
+|            | Tuning  | Sealed       |
+| :--------- | :------ | :----------- |
+| TypeScript | hono    | zod          |
+| Python     | flask   | click, httpx |
+| Go         | chi     | cobra, gin   |
+| Rust       | ripgrep | clap         |
+| Luau       | Ion     | flux         |
 
 All are pinned in [corpus.lock.json](corpus.lock.json) and downloaded to `~/.cache/plexer-bench`. We read failures only in tuning projects. A sealed project whose failures we read becomes a tuning project.
 
@@ -51,13 +51,13 @@ All are pinned in [corpus.lock.json](corpus.lock.json) and downloaded to `~/.cac
 
 ## Settings of each tool
 
-| Tool | Version | Index | Main search | Also measured | Why |
-| :-- | :-- | :-- | :-- | :-- | :-- |
-| Plexer | this checkout | `plexer build` | `plexer explore "<request>"` | what the prompt hook adds before Claude Code reads the request | `SKILL.md` tells agents to start with `explore` |
-| Plexer `0e05d44` | the commit before this benchmark | same | same | same | shows what changed since |
-| codegraph | 1.6.7 | `codegraph init .`, `sync` after edits | `codegraph explore "<request>"` | `query --limit 50`, `context` | README: "Reach for `codegraph_explore` for almost anything", and `context` is "for a task description" |
-| codebase-memory | 0.13.0 | `cli index_repository` | `cli search_graph --query "<request>"` | `--max-output-tokens 8000 --limit 200` | README: every tool "can be invoked as a local, one-shot command"; semantic search takes keywords, so sentences go to `--query` |
-| no graph | | none | functions ranked by the words they share with the request (BM25), as a list of places | the same ranking with source code printed | the floor any graph should beat. The graph suite uses a whole-word search instead, given the names to look for |
+| Tool             | Version                          | Index                                  | Main search                                                                           | Also measured                                                  | Why                                                                                                                            |
+| :--------------- | :------------------------------- | :------------------------------------- | :------------------------------------------------------------------------------------ | :------------------------------------------------------------- | :----------------------------------------------------------------------------------------------------------------------------- |
+| Plexer           | this checkout                    | `plexer build`                         | `plexer explore "<request>"`                                                          | what the prompt hook adds before Claude Code reads the request | `SKILL.md` tells agents to start with `explore`                                                                                |
+| Plexer `0e05d44` | the commit before this benchmark | same                                   | same                                                                                  | same                                                           | shows what changed since                                                                                                       |
+| codegraph        | 1.6.7                            | `codegraph init .`, `sync` after edits | `codegraph explore "<request>"`                                                       | `query --limit 50`, `context`                                  | README: "Reach for `codegraph_explore` for almost anything", and `context` is "for a task description"                         |
+| codebase-memory  | 0.13.0                           | `cli index_repository`                 | `cli search_graph --query "<request>"`                                                | `--max-output-tokens 8000 --limit 200`                         | README: every tool "can be invoked as a local, one-shot command"; semantic search takes keywords, so sentences go to `--query` |
+| no graph         |                                  | none                                   | functions ranked by the words they share with the request (BM25), as a list of places | the same ranking with source code printed                      | the floor any graph should beat. The graph suite uses a whole-word search instead, given the names to look for                 |
 
 Nothing limits a tool except the size at which an answer is scored. The graph suite reads each tool's whole index, so no output limit applies there. Codegraph's telemetry is off. Its background service is off too; the fairness review measured no slowdown from that.
 

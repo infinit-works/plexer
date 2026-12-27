@@ -1,11 +1,31 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
-import { computeHealthCasKey, HEALTH_CAS_PATH_SENTINEL, isHealthCasEnabled, readHealthCasEntry, resolveHealthCasDir, writeHealthCasEntry } from "../../src/health/health-cas.js";
-import { HEALTH_AST_CACHE_VERSION, loadHealthAstCache, loadHealthTrend, rankFindingsByRisk, RULE_CATEGORY_MAP, saveHealthAstCacheDelta, saveHealthRun } from "../../src/health/store.js";
-import { closeSqliteStores, openSqliteStore, setSqliteMeta, withSqliteTransaction } from "../../src/storage/sqlite-store.js";
+import {
+    computeHealthCasKey,
+    HEALTH_CAS_PATH_SENTINEL,
+    isHealthCasEnabled,
+    readHealthCasEntry,
+    resolveHealthCasDir,
+    writeHealthCasEntry,
+} from "../../src/health/health-cas.js";
+import {
+    HEALTH_AST_CACHE_VERSION,
+    loadHealthAstCache,
+    loadHealthTrend,
+    rankFindingsByRisk,
+    RULE_CATEGORY_MAP,
+    saveHealthAstCacheDelta,
+    saveHealthRun,
+} from "../../src/health/store.js";
+import {
+    closeSqliteStores,
+    openSqliteStore,
+    setSqliteMeta,
+    withSqliteTransaction,
+} from "../../src/storage/sqlite-store.js";
 
 process.env.PLEXER_NO_HEALTH_CAS = "0"; // Each test has its own folder.
 
@@ -120,8 +140,16 @@ describe("Workstream H1 — Health AST CAS", () => {
 
             if (process.platform !== "win32") {
                 assert.equal(statSync(casDir).mode & 0o777, 0o700, "CAS root dir must have 0o700 permissions");
-                assert.equal(statSync(files[0].shardDir).mode & 0o777, 0o700, "CAS shard dir must have 0o700 permissions");
-                assert.equal(statSync(files[0].filePath).mode & 0o777, 0o600, "CAS entry file must have 0o600 permissions");
+                assert.equal(
+                    statSync(files[0].shardDir).mode & 0o777,
+                    0o700,
+                    "CAS shard dir must have 0o700 permissions",
+                );
+                assert.equal(
+                    statSync(files[0].filePath).mode & 0o777,
+                    0o600,
+                    "CAS entry file must have 0o600 permissions",
+                );
             }
 
             // Read back under a completely different relPath with same extension, zone, robloxActive, contentHash
@@ -186,34 +214,46 @@ describe("Workstream H1 — Health AST CAS", () => {
             withEnv({ PLEXER_NO_HEALTH_CAS: "1", PLEXER_HEALTH_CAS_DIR: disabledDir }, () => {
                 assert.equal(isHealthCasEnabled(), false);
                 assert.equal(resolveHealthCasDir(), null);
-                assert.equal(writeHealthCasEntry({
-                    version: "v1",
-                    relPath: "src/a.js",
-                    zone: "production",
-                    robloxActive: false,
-                    contentHash: "h1",
-                    findings: [],
-                    casDir: disabledDir,
-                }), false);
-                assert.equal(readHealthCasEntry({
-                    version: "v1",
-                    relPath: "src/a.js",
-                    zone: "production",
-                    robloxActive: false,
-                    contentHash: "h1",
-                    casDir: disabledDir,
-                }), null);
+                assert.equal(
+                    writeHealthCasEntry({
+                        version: "v1",
+                        relPath: "src/a.js",
+                        zone: "production",
+                        robloxActive: false,
+                        contentHash: "h1",
+                        findings: [],
+                        casDir: disabledDir,
+                    }),
+                    false,
+                );
+                assert.equal(
+                    readHealthCasEntry({
+                        version: "v1",
+                        relPath: "src/a.js",
+                        zone: "production",
+                        robloxActive: false,
+                        contentHash: "h1",
+                        casDir: disabledDir,
+                    }),
+                    null,
+                );
                 assert.equal(existsSync(disabledDir), false, "disabled CAS must not create cache directory");
             });
 
-            withEnv({ PLEXER_NO_HEALTH_CAS: undefined, PLEXER_HEALTH_CAS_DIR: envOverrideDir, XDG_CACHE_HOME: xdgDir }, () => {
-                assert.equal(isHealthCasEnabled(), true);
-                assert.equal(resolveHealthCasDir(), envOverrideDir);
-            });
+            withEnv(
+                { PLEXER_NO_HEALTH_CAS: undefined, PLEXER_HEALTH_CAS_DIR: envOverrideDir, XDG_CACHE_HOME: xdgDir },
+                () => {
+                    assert.equal(isHealthCasEnabled(), true);
+                    assert.equal(resolveHealthCasDir(), envOverrideDir);
+                },
+            );
 
-            withEnv({ PLEXER_NO_HEALTH_CAS: undefined, PLEXER_HEALTH_CAS_DIR: undefined, XDG_CACHE_HOME: xdgDir }, () => {
-                assert.equal(resolveHealthCasDir(), join(xdgDir, "plexer", "health-cas"));
-            });
+            withEnv(
+                { PLEXER_NO_HEALTH_CAS: undefined, PLEXER_HEALTH_CAS_DIR: undefined, XDG_CACHE_HOME: xdgDir },
+                () => {
+                    assert.equal(resolveHealthCasDir(), join(xdgDir, "plexer", "health-cas"));
+                },
+            );
         });
     });
 
@@ -237,7 +277,14 @@ describe("Workstream H1 — Health AST CAS", () => {
             const all = new Set([kBase, kVer, kZone, kRoblox, kExt, kHash]);
             assert.equal(all.size, 6, "every key dimension must produce a distinct SHA-256 key");
 
-            assert.equal(writeHealthCasEntry({ ...base, findings: [{ rule: "empty_catch", file: base.relPath, line: 2 }], casDir }), true);
+            assert.equal(
+                writeHealthCasEntry({
+                    ...base,
+                    findings: [{ rule: "empty_catch", file: base.relPath, line: 2 }],
+                    casDir,
+                }),
+                true,
+            );
             assert.notEqual(readHealthCasEntry({ ...base, casDir }), null);
             assert.equal(readHealthCasEntry({ ...base, version: "v4.7", casDir }), null);
             assert.equal(readHealthCasEntry({ ...base, zone: "test", casDir }), null);
@@ -263,7 +310,12 @@ describe("Workstream H1 — Per-Row SQLite health_file_cache & RULE_CATEGORY_MAP
         withTempDir((tmp) => {
             const ctxDir = join(tmp, "ctx");
             const initial = {
-                "src/a.js": { h: "h-a1", f: [{ rule: "empty_catch", file: "src/a.js", line: 3 }], im: ["./b.js"], sb: [] },
+                "src/a.js": {
+                    h: "h-a1",
+                    f: [{ rule: "empty_catch", file: "src/a.js", line: 3 }],
+                    im: ["./b.js"],
+                    sb: [],
+                },
                 "src/b.js": { h: "h-b1", f: [], im: [], sb: [] },
                 "src/c.js": { h: "h-c1", f: [{ rule: "debug_log", file: "src/c.js", line: 9 }], im: null, sb: [] },
             };
@@ -291,22 +343,25 @@ describe("Workstream H1 — Per-Row SQLite health_file_cache & RULE_CATEGORY_MAP
             // Verify rows exist individually in SQLite health_file_cache table
             const store = openSqliteStore(ctxDir, { create: false, readOnly: true });
             const dbRows = store.db.prepare("SELECT path, hash, version FROM health_file_cache ORDER BY path").all();
-            assert.deepEqual(dbRows.map((r) => [r.path, r.hash]), [
-                ["src/a.js", "h-a1"],
-                ["src/b.js", "h-b2"],
-                ["src/d.js", "h-d1"],
-            ]);
+            assert.deepEqual(
+                dbRows.map((r) => [r.path, r.hash]),
+                [
+                    ["src/a.js", "h-a1"],
+                    ["src/b.js", "h-b2"],
+                    ["src/d.js", "h-d1"],
+                ],
+            );
 
             // Version bump invalidates stale rows completely
             assert.equal(loadHealthAstCache(ctxDir, { version: 2 }), null);
 
             // Upserting a row at version 2 returns only the version-2 row while ignoring version-1 rows
-            assert.equal(saveHealthAstCacheDelta(
-                ctxDir,
-                new Map([["src/d.js", { h: "h-d2", f: [], im: [], sb: [] }]]),
-                [],
-                { version: 2 },
-            ), true);
+            assert.equal(
+                saveHealthAstCacheDelta(ctxDir, new Map([["src/d.js", { h: "h-d2", f: [], im: [], sb: [] }]]), [], {
+                    version: 2,
+                }),
+                true,
+            );
             assert.deepEqual(loadHealthAstCache(ctxDir, { version: 2 }), {
                 "src/d.js": { h: "h-d2", f: [], im: [], sb: [] },
             });
@@ -319,10 +374,14 @@ describe("Workstream H1 — Per-Row SQLite health_file_cache & RULE_CATEGORY_MAP
             const store = openSqliteStore(ctxDir, { create: true });
             const legacyFiles = { "src/legacy.js": { h: "old1", f: [], im: null, sb: [] } };
             withSqliteTransaction(store, () => {
-                setSqliteMeta(store, "health_ast_cache_v1_json", JSON.stringify({
-                    version: HEALTH_AST_CACHE_VERSION,
-                    files: legacyFiles,
-                }));
+                setSqliteMeta(
+                    store,
+                    "health_ast_cache_v1_json",
+                    JSON.stringify({
+                        version: HEALTH_AST_CACHE_VERSION,
+                        files: legacyFiles,
+                    }),
+                );
             });
             assert.deepEqual(loadHealthAstCache(ctxDir), legacyFiles);
         });
@@ -349,7 +408,32 @@ describe("Workstream H1 — loadHealthTrend", () => {
                 scope: "repo",
                 objectiveScore: 72.5,
                 dimScores: { slop_correctness: 70 },
-                findings: [{ rule: "empty_catch", category: "slop_correctness", severity: "high", file: "src/a.js", line: 1, message: "m1" }, { rule: "debug_log", category: "slop_correctness", severity: "low", file: "src/a.js", line: 2, message: "m2" }, { rule: "debug_log", category: "slop_correctness", severity: "low", file: "src/a.js", line: 3, message: "m3" }],
+                findings: [
+                    {
+                        rule: "empty_catch",
+                        category: "slop_correctness",
+                        severity: "high",
+                        file: "src/a.js",
+                        line: 1,
+                        message: "m1",
+                    },
+                    {
+                        rule: "debug_log",
+                        category: "slop_correctness",
+                        severity: "low",
+                        file: "src/a.js",
+                        line: 2,
+                        message: "m2",
+                    },
+                    {
+                        rule: "debug_log",
+                        category: "slop_correctness",
+                        severity: "low",
+                        file: "src/a.js",
+                        line: 3,
+                        message: "m3",
+                    },
+                ],
             });
             const t1 = loadHealthTrend(ctxDir);
             assert.equal(t1.direction, "initial");
@@ -363,7 +447,16 @@ describe("Workstream H1 — loadHealthTrend", () => {
                 scope: "repo",
                 objectiveScore: 82.5,
                 dimScores: { slop_correctness: 85 },
-                findings: [{ rule: "debug_log", category: "slop_correctness", severity: "low", file: "src/a.js", line: 3, message: "m3" }],
+                findings: [
+                    {
+                        rule: "debug_log",
+                        category: "slop_correctness",
+                        severity: "low",
+                        file: "src/a.js",
+                        line: 3,
+                        message: "m3",
+                    },
+                ],
             });
             const t2 = loadHealthTrend(ctxDir);
             assert.equal(t2.direction, "improving");
@@ -380,7 +473,12 @@ describe("Workstream H1 — loadHealthTrend", () => {
                 objectiveScore: 78.2,
                 dimScores: { slop_correctness: 78 },
                 findings: Array.from({ length: 4 }, (_, i) => ({
-                    rule: "empty_catch", category: "slop_correctness", severity: "high", file: "src/a.js", line: i + 1, message: `m${i}`,
+                    rule: "empty_catch",
+                    category: "slop_correctness",
+                    severity: "high",
+                    file: "src/a.js",
+                    line: i + 1,
+                    message: `m${i}`,
                 })),
             });
             const t3 = loadHealthTrend(ctxDir);
@@ -388,7 +486,10 @@ describe("Workstream H1 — loadHealthTrend", () => {
             assert.equal(t3.scoreDelta, -4.3);
             assert.equal(t3.findingsDelta, 3);
             assert.equal(t3.runs.length, 3);
-            assert.deepEqual(t3.runs.map((r) => r.gitSha), ["aaa111111111", "bbb222222222", "ccc333333333"]);
+            assert.deepEqual(
+                t3.runs.map((r) => r.gitSha),
+                ["aaa111111111", "bbb222222222", "ccc333333333"],
+            );
 
             // Separate scope does not pollute repo trend
             saveHealthRun(ctxDir, { gitSha: "ddd444444444", scope: "src/sub", objectiveScore: 99, findings: [] });
@@ -402,7 +503,12 @@ describe("Workstream H1 — loadHealthTrend", () => {
                 objectiveScore: 78.2,
                 dimScores: { slop_correctness: 78 },
                 findings: Array.from({ length: 4 }, (_, i) => ({
-                    rule: "empty_catch", category: "slop_correctness", severity: "high", file: "src/a.js", line: i + 1, message: `m${i}`,
+                    rule: "empty_catch",
+                    category: "slop_correctness",
+                    severity: "high",
+                    file: "src/a.js",
+                    line: i + 1,
+                    message: `m${i}`,
                 })),
             });
             const t4 = loadHealthTrend(ctxDir, { scope: "repo", limit: 3 });
@@ -410,7 +516,10 @@ describe("Workstream H1 — loadHealthTrend", () => {
             assert.equal(t4.scoreDelta, 0);
             assert.equal(t4.findingsDelta, 0);
             assert.equal(t4.runs.length, 3, "limit must cap returned history to most recent N runs");
-            assert.deepEqual(t4.runs.map((r) => r.gitSha), ["bbb222222222", "ccc333333333", "eee555555555"]);
+            assert.deepEqual(
+                t4.runs.map((r) => r.gitSha),
+                ["bbb222222222", "ccc333333333", "eee555555555"],
+            );
         });
     });
 });
@@ -419,14 +528,31 @@ describe("Workstream H1 — rankFindingsByRisk", () => {
     it("prioritizes high-churn + high-fanIn + uncovered files and places introduced: true first", () => {
         const input = [
             { rule: "empty_catch", severity: "high", file: "src/cold.js", line: 10, message: "cold file" },
-            { rule: "floating_promise", severity: "medium", file: "src/hot-hub.js", line: 22, message: "hot uncovered hub" },
-            { rule: "debug_log", severity: "low", file: "src/new-change.js", line: 5, introduced: true, message: "newly introduced" },
+            {
+                rule: "floating_promise",
+                severity: "medium",
+                file: "src/hot-hub.js",
+                line: 22,
+                message: "hot uncovered hub",
+            },
+            {
+                rule: "debug_log",
+                severity: "low",
+                file: "src/new-change.js",
+                line: 5,
+                introduced: true,
+                message: "newly introduced",
+            },
             { rule: "empty_catch", severity: "high", file: "src/cold.js", line: 4, message: "earlier line tiebreaker" },
         ];
         const snapshot = structuredClone(input);
 
         const ranked = rankFindingsByRisk(input, {
-            churnByFile: new Map([["src/hot-hub.js", 15], ["src/cold.js", 0], ["src/new-change.js", 0]]),
+            churnByFile: new Map([
+                ["src/hot-hub.js", 15],
+                ["src/cold.js", 0],
+                ["src/new-change.js", 0],
+            ]),
             fanInByFile: { "src/hot-hub.js": 15, "src/cold.js": 0, "src/new-change.js": 0 },
             uncoveredFiles: new Set(["src/hot-hub.js"]),
         });
@@ -435,12 +561,10 @@ describe("Workstream H1 — rankFindingsByRisk", () => {
         assert.deepEqual(input, snapshot);
 
         // Order: introduced: true first -> hot-hub (riskScore 24.3) -> cold L4 (riskScore 3.0) -> cold L10 (riskScore 3.0)
-        assert.deepEqual(ranked.map((f) => `${f.file}:${f.line}`), [
-            "src/new-change.js:5",
-            "src/hot-hub.js:22",
-            "src/cold.js:4",
-            "src/cold.js:10",
-        ]);
+        assert.deepEqual(
+            ranked.map((f) => `${f.file}:${f.line}`),
+            ["src/new-change.js:5", "src/hot-hub.js:22", "src/cold.js:4", "src/cold.js:10"],
+        );
 
         // Verify exact formula rounding to 1 decimal:
         // hot-hub: 1.2 * (1 + log2(16)) * (1 + 0.5 * log2(16)) * 1.35 = 1.2 * 5 * 3 * 1.35 = 24.3
@@ -457,9 +581,7 @@ describe("Workstream H1 — rankFindingsByRisk", () => {
     });
 
     it("supports gitHistory file objects and preserves existing finding meta without polluting when signals are omitted", () => {
-        const input = [
-            { rule: "unsafe_sink", severity: "high", file: "src/api.js", line: 8, meta: { sink: "eval" } },
-        ];
+        const input = [{ rule: "unsafe_sink", severity: "high", file: "src/api.js", line: 8, meta: { sink: "eval" } }];
         const withGitObj = rankFindingsByRisk(input, {
             churnByFile: { "src/api.js": { commits: 7, churnScore: 7 } },
         });

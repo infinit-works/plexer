@@ -1,16 +1,32 @@
-import { ISOLATED_TMP } from '../helpers/surface-helpers.js';
+import { ISOLATED_TMP } from "../helpers/surface-helpers.js";
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { execFile, execFileSync } from "node:child_process";
 import { promisify } from "node:util";
 
 const execFileAsync = promisify(execFile);
-import { existsSync, lstatSync, mkdtempSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import {
+    existsSync,
+    lstatSync,
+    mkdtempSync,
+    mkdirSync,
+    readFileSync,
+    rmSync,
+    symlinkSync,
+    writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { buildGraph } from "../../src/index.js";
 import { startDaemon } from "../../src/daemon/plexerd.js";
-import { agyLastRepoPath, agySessionPath, detectCompactionReset, emptyAgySession, readAgySession, writeAgyLastRepo } from "../../src/hooks/session.js";
+import {
+    agyLastRepoPath,
+    agySessionPath,
+    detectCompactionReset,
+    emptyAgySession,
+    readAgySession,
+    writeAgyLastRepo,
+} from "../../src/hooks/session.js";
 import { resolveAgyRepoDir } from "../../src/hooks/agy-context.js";
 import { handleAgyPreInvocation } from "../../src/hooks/engine/agy-prompt.js";
 import { handleAgyPreTool } from "../../src/hooks/dispatch.js";
@@ -93,7 +109,10 @@ async function createFixtureRepo() {
     writeFileSync(join(repo, "src", "ledger.js"), `${makeLongModuleLines().join("\n")}\n`);
     writeFileSync(join(repo, "src", "consumer.js"), `${consumerLines.join("\n")}\n`);
     writeFileSync(join(repo, "src", "icon.png"), Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x00, 0x01]));
-    writeFileSync(join(repo, ".system_generated", "steps", "5", "output.txt"), "step output line 1\nstep output line 2\n");
+    writeFileSync(
+        join(repo, ".system_generated", "steps", "5", "output.txt"),
+        "step output line 1\nstep output line 2\n",
+    );
 
     execFileSync("git", ["init", "-q"], { cwd: repo });
     await buildGraph(repo, { force: true });
@@ -194,7 +213,9 @@ describe("Antigravity-First Plugin, PreToolUse Overwrite, Session State & Daemon
                         workspacePaths: [repo],
                         toolCall: {
                             name: "run_command",
-                            args: { CommandLine: "plexer read src/small.js:1-20 && plexer callers settleCustomerBilling" },
+                            args: {
+                                CommandLine: "plexer read src/small.js:1-20 && plexer callers settleCustomerBilling",
+                            },
                         },
                     },
                     { captureStdout: true },
@@ -231,10 +252,7 @@ describe("Antigravity-First Plugin, PreToolUse Overwrite, Session State & Daemon
             });
             assert.ok(Buffer.byteLength(outBigBatch, "utf8") <= 9000, "pooled _batch output must stay <= 9000 bytes");
 
-            const ignoredCmds = [
-                '"echo a" && "echo b"',
-                "plexer read src/small.js:1-20 | head -n 5",
-            ];
+            const ignoredCmds = ['"echo a" && "echo b"', "plexer read src/small.js:1-20 | head -n 5"];
             for (const CommandLine of ignoredCmds) {
                 const res = JSON.parse(
                     handleAgyPreTool(
@@ -302,15 +320,25 @@ describe("Antigravity-First Plugin, PreToolUse Overwrite, Session State & Daemon
 
             // Lean Turn-0 records only the inlined primary span; the same-file helper stays a pointer.
             const leanSeen = readAgySession(sidMatched).seenSpans?.["src/small.js"] ?? [];
-            assert.ok(isSpanCovered({ "src/small.js": leanSeen }, "src/small.js", 7, 11, 0), "lean Turn-0 must record the inlined settleCustomerBilling span");
-            assert.equal(leanSeen.some(([start]) => start <= 3), false, "lean Turn-0 must not record the omitted helper lines (L3)");
+            assert.ok(
+                isSpanCovered({ "src/small.js": leanSeen }, "src/small.js", 7, 11, 0),
+                "lean Turn-0 must record the inlined settleCustomerBilling span",
+            );
+            assert.equal(
+                leanSeen.some(([start]) => start <= 3),
+                false,
+                "lean Turn-0 must not record the omitted helper lines (L3)",
+            );
             // The agent reads the function and its caller, then asks about the function
             for (const file of ["small.js", "consumer.js"]) {
                 handleAgyPostTool(
                     {
                         conversationId: sidMatched,
                         workspacePaths: [repo],
-                        toolCall: { name: "read_file", args: { Path: join(repo, "src", file), StartLine: 1, EndLine: 80 } },
+                        toolCall: {
+                            name: "read_file",
+                            args: { Path: join(repo, "src", file), StartLine: 1, EndLine: 80 },
+                        },
                     },
                     { captureStdout: true },
                 );
@@ -385,25 +413,30 @@ describe("Antigravity-First Plugin, PreToolUse Overwrite, Session State & Daemon
         const emptyNonGitDir = mkdtempSync(join(tmpdir(), "plexer-non-git-"));
         const home = mkdtempSync(join(tmpdir(), "plexer-sym-home-"));
         try {
-            const resolved = resolveAgyRepoDir(
-                { workspacePaths: [emptyNonGitDir] },
-                emptyAgySession(),
-                { pluginRoot: PKG_ROOT, callerCwd: PKG_ROOT },
-            );
+            const resolved = resolveAgyRepoDir({ workspacePaths: [emptyNonGitDir] }, emptyAgySession(), {
+                pluginRoot: PKG_ROOT,
+                callerCwd: PKG_ROOT,
+            });
             assert.equal(resolved, emptyNonGitDir);
 
             // Empty workspacePaths must never bleed back to plexer-agy-last-repo.json or plugin CWD
             const lastRepoFile = agyLastRepoPath();
-            assert.ok(lastRepoFile.startsWith(ISOLATED_TMP), "agyLastRepoPath() must live in the per-process isolated tmpdir, never the user's real state");
+            assert.ok(
+                lastRepoFile.startsWith(ISOLATED_TMP),
+                "agyLastRepoPath() must live in the per-process isolated tmpdir, never the user's real state",
+            );
             const prevLastRepo = existsSync(lastRepoFile) ? readFileSync(lastRepoFile, "utf8") : null;
             try {
                 writeAgyLastRepo(PKG_ROOT);
-                const resolvedEmptyWs = resolveAgyRepoDir(
-                    { workspacePaths: [] },
-                    emptyAgySession(),
-                    { pluginRoot: PKG_ROOT, callerCwd: PKG_ROOT },
+                const resolvedEmptyWs = resolveAgyRepoDir({ workspacePaths: [] }, emptyAgySession(), {
+                    pluginRoot: PKG_ROOT,
+                    callerCwd: PKG_ROOT,
+                });
+                assert.equal(
+                    resolvedEmptyWs,
+                    null,
+                    "empty workspacePaths must return null instead of lastRepo/plugin CWD",
                 );
-                assert.equal(resolvedEmptyWs, null, "empty workspacePaths must return null instead of lastRepo/plugin CWD");
             } finally {
                 if (prevLastRepo === null) rmSync(lastRepoFile, { force: true });
                 else writeFileSync(lastRepoFile, prevLastRepo, "utf8");
@@ -417,8 +450,14 @@ describe("Antigravity-First Plugin, PreToolUse Overwrite, Session State & Daemon
             symlinkSync(geminiSkills, join(home, ".gemini", "config", "skills"), linkType);
 
             installAntigravitySkill(home, { hooks: true, skills: false, pkgRoot: PKG_ROOT });
-            assert.equal(lstatSync(join(home, ".gemini", "config", "plugins", "plexer")).isSymbolicLink(), process.platform !== "win32");
-            assert.ok(existsSync(join(geminiSkills, "plexer", "SKILL.md")), "must never unlink shared ~/.gemini/skills/plexer via symlinked config/skills");
+            assert.equal(
+                lstatSync(join(home, ".gemini", "config", "plugins", "plexer")).isSymbolicLink(),
+                process.platform !== "win32",
+            );
+            assert.ok(
+                existsSync(join(geminiSkills, "plexer", "SKILL.md")),
+                "must never unlink shared ~/.gemini/skills/plexer via symlinked config/skills",
+            );
         } finally {
             rmSync(emptyNonGitDir, { recursive: true, force: true });
             rmSync(home, { recursive: true, force: true });
@@ -460,7 +499,10 @@ describe("Antigravity-First Plugin, PreToolUse Overwrite, Session State & Daemon
                         PLEXER_TEST_STDIN: JSON.stringify({
                             conversationId: sid,
                             workspacePaths: [repo],
-                            toolCall: { name: "read_file", args: { Path: join(repo, "src", "small.js"), StartLine: 5, EndLine: 25 } },
+                            toolCall: {
+                                name: "read_file",
+                                args: { Path: join(repo, "src", "small.js"), StartLine: 5, EndLine: 25 },
+                            },
                         }),
                     },
                 }),
@@ -473,9 +515,15 @@ describe("Antigravity-First Plugin, PreToolUse Overwrite, Session State & Daemon
                 }),
             ]);
             const warmMs = performance.now() - t0;
-            assert.deepEqual(JSON.parse(preToolRes.stdout), { decision: "allow", overwrite: { StartLine: 1, EndLine: 80 } });
+            assert.deepEqual(JSON.parse(preToolRes.stdout), {
+                decision: "allow",
+                overwrite: { StartLine: 1, EndLine: 80 },
+            });
             assert.deepEqual(JSON.parse(stopRes.stdout), { decision: "allow" });
-            assert.ok(warmMs < 2500, `expected parallel warm socket round-trips within CI budget, got ${warmMs.toFixed(1)}ms`);
+            assert.ok(
+                warmMs < 2500,
+                `expected parallel warm socket round-trips within CI budget, got ${warmMs.toFixed(1)}ms`,
+            );
 
             const cliFastRes = await execFileAsync(process.execPath, [CLI_BIN, "callers", "settleCustomerBilling"], {
                 cwd: repo,
@@ -491,12 +539,20 @@ describe("Antigravity-First Plugin, PreToolUse Overwrite, Session State & Daemon
                     PLEXER_TEST_STDIN: JSON.stringify({
                         conversationId: sid,
                         workspacePaths: [repo],
-                        toolCall: { name: "run_command", args: { CommandLine: "plexer read src/small.js:1-10 && plexer callers settleCustomerBilling" } },
+                        toolCall: {
+                            name: "run_command",
+                            args: {
+                                CommandLine: "plexer read src/small.js:1-10 && plexer callers settleCustomerBilling",
+                            },
+                        },
                     }),
                 },
             });
             const noDaemonFallback = JSON.parse(noDaemonRes.stdout);
-            assert.match(noDaemonFallback.overwrite?.CommandLine || "", /(?:^plexer|^"\$@"|plexer\.js['"]?) _batch [A-Za-z0-9_-]+$/m);
+            assert.match(
+                noDaemonFallback.overwrite?.CommandLine || "",
+                /(?:^plexer|^"\$@"|plexer\.js['"]?) _batch [A-Za-z0-9_-]+$/m,
+            );
         } finally {
             await daemon.close();
             rmSync(sockDir, { recursive: true, force: true });
@@ -549,8 +605,14 @@ describe("Antigravity-First Plugin, PreToolUse Overwrite, Session State & Daemon
         const endLine = computeBoundedLinesEndLine(lines, 1, 800, true);
         let formattedBytes = 0;
         for (let i = 0; i < endLine; i++) formattedBytes += Buffer.byteLength(`${i + 1}: ${lines[i]}\n`, "utf8");
-        assert.ok(formattedBytes <= AGY_READ_MAX_BYTES, `formatted bytes ${formattedBytes} must not exceed ${AGY_READ_MAX_BYTES}`);
+        assert.ok(
+            formattedBytes <= AGY_READ_MAX_BYTES,
+            `formatted bytes ${formattedBytes} must not exceed ${AGY_READ_MAX_BYTES}`,
+        );
         const nextLineBytes = formattedBytes + Buffer.byteLength(`${endLine + 1}: ${lines[endLine]}\n`, "utf8");
-        assert.ok(nextLineBytes > AGY_READ_MAX_BYTES, `next line (${endLine + 1}) must cross ${AGY_READ_MAX_BYTES} byte cap`);
+        assert.ok(
+            nextLineBytes > AGY_READ_MAX_BYTES,
+            `next line (${endLine + 1}) must cross ${AGY_READ_MAX_BYTES} byte cap`,
+        );
     });
 });

@@ -22,13 +22,21 @@ const MAX_STDERR = 16 * 1024;
 function workerCount(files) {
     if (files < MIN_FILES_FOR_WORKERS || process.env.PLEXER_NO_WORKERS === "1") return 0;
     const wanted = Number.parseInt(process.env.PLEXER_WORKERS ?? "", 10);
-    return Math.min(wanted >= 1 ? wanted : MAX_WORKERS, wanted >= 1 ? Infinity : Math.max(1, availableParallelism() - 1), Math.floor(files / MIN_FILES_PER_WORKER));
+    return Math.min(
+        wanted >= 1 ? wanted : MAX_WORKERS,
+        wanted >= 1 ? Infinity : Math.max(1, availableParallelism() - 1),
+        Math.floor(files / MIN_FILES_PER_WORKER),
+    );
 }
 
 /** Parts with about as many bytes each. Files of one language stay together, so that few processes have to load its grammar. */
 function split(items, count) {
-    const sorted = items.toSorted((a, b) => compareUtf16(languageLabelOf(a.rel) ?? "", languageLabelOf(b.rel) ?? "") || compareUtf16(a.rel, b.rel));
-    const total = items.reduce((sum, { size }) => sum + size, 0) || 1, parts = Array.from({ length: count }, () => []);
+    const sorted = items.toSorted(
+        (a, b) =>
+            compareUtf16(languageLabelOf(a.rel) ?? "", languageLabelOf(b.rel) ?? "") || compareUtf16(a.rel, b.rel),
+    );
+    const total = items.reduce((sum, { size }) => sum + size, 0) || 1,
+        parts = Array.from({ length: count }, () => []);
     let before = 0;
     for (const item of sorted) {
         parts[Math.min(count - 1, Math.floor((before / total) * count))].push(item);
@@ -41,24 +49,36 @@ function startWorker(items, options, children) {
     // Without NODE_TEST_CONTEXT, or a worker under `node --test` would write test results.
     const { NODE_TEST_CONTEXT, ...env } = process.env;
     const isShort = items.reduce((sum, { size }) => sum + size, 0) < MIN_BYTES_TO_OPTIMIZE;
-    const child = fork(WORKER, [], { execArgv: ["--v8-pool-size=2", ...(isShort ? ["--liftoff-only"] : [])], serialization: "advanced", stdio: ["ignore", "ignore", "pipe", "ipc"], env });
+    const child = fork(WORKER, [], {
+        execArgv: ["--v8-pool-size=2", ...(isShort ? ["--liftoff-only"] : [])],
+        serialization: "advanced",
+        stdio: ["ignore", "ignore", "pipe", "ipc"],
+        env,
+    });
     let stderr = "";
     children.push(child);
     return new Promise((resolve, reject) => {
-        child.stderr.on("data", (text) => { stderr = `${stderr}${text}`.slice(0, MAX_STDERR); });
+        child.stderr.on("data", (text) => {
+            stderr = `${stderr}${text}`.slice(0, MAX_STDERR);
+        });
         child.once("message", ({ results, fatal }) => {
             for (const handle of [child, child.channel, child.stderr]) handle?.unref(); // It still writes for other checkouts.
             if (fatal) reject(new Error(fatal));
             else resolve(results);
         });
         child.once("error", reject);
-        child.once("close", (code) => reject(new Error(`extract-worker closed with code ${code}${stderr ? `: ${stderr.trim()}` : ""}`)));
+        child.once("close", (code) =>
+            reject(new Error(`extract-worker closed with code ${code}${stderr ? `: ${stderr.trim()}` : ""}`)),
+        );
         child.send({ items, options });
     });
 }
 
 async function extractHere(items, options) {
-    await warmGrammars(items.map(({ rel }) => rel), items.some(({ isLuau }) => isLuau));
+    await warmGrammars(
+        items.map(({ rel }) => rel),
+        items.some(({ isLuau }) => isLuau),
+    );
     const results = items.map((item) => extractFromDisk(item, options));
     shareExtraction(items, results, options);
     return results;
@@ -70,7 +90,11 @@ async function extractAll(items, options, meanwhile) {
     if (count < 2) return extractHere(items, options);
     const children = [];
     try {
-        const running = Promise.all(split(items, count).map((part) => startWorker(part, options, children).catch(() => extractHere(part, options))));
+        const running = Promise.all(
+            split(items, count).map((part) =>
+                startWorker(part, options, children).catch(() => extractHere(part, options)),
+            ),
+        );
         running.catch(() => {}); // Reported below, after `meanwhile`.
         meanwhile?.();
         const byPath = new Map((await running).flat().map((result) => [result.rel, result]));
@@ -90,13 +114,22 @@ async function extractAll(items, options, meanwhile) {
  *   isLuau        whether `.lua` files are Luau, as a function of the path, and with `luauChanged` whether that is new
  */
 export async function extractSourceFiles(files, known, opts = {}) {
-    const { reuse = true, changed, countWords, isLuau, luauChanged, meanwhile } = opts, trustStat = (opts.trustStat ?? true) && process.env.PLEXER_REFRESH !== "hash";
-    const stamp = isAstCasEnabled() ? opts.casStamp ?? extractorStamp() : null, options = { readStamp: reuse && hasAstCasDir() ? stamp : null, writeStamp: stamp, countWords };
-    const clean = new Set(), statUpdates = [], items = [];
+    const { reuse = true, changed, countWords, isLuau, luauChanged, meanwhile } = opts,
+        trustStat = (opts.trustStat ?? true) && process.env.PLEXER_REFRESH !== "hash";
+    const stamp = isAstCasEnabled() ? (opts.casStamp ?? extractorStamp()) : null,
+        options = { readStamp: reuse && hasAstCasDir() ? stamp : null, writeStamp: stamp, countWords };
+    const clean = new Set(),
+        statUpdates = [],
+        items = [];
     for (const { rel, abs, size, mtimeMs } of files) {
-        const before = known?.get(rel), isLua = /\.lua$/i.test(rel);
+        const before = known?.get(rel),
+            isLua = /\.lua$/i.test(rel);
         if (before?.hash && !(isLua && luauChanged)) {
-            const isUntouched = trustStat && (changed ? !changed.has(rel) : before.size === size && before.mtimeMs === mtimeMs && !before.hash.startsWith(AGAIN));
+            const isUntouched =
+                trustStat &&
+                (changed
+                    ? !changed.has(rel)
+                    : before.size === size && before.mtimeMs === mtimeMs && !before.hash.startsWith(AGAIN));
             if (isUntouched || contentOf(abs) === before.hash) {
                 clean.add(rel);
                 if (!isUntouched) statUpdates.push({ rel, size, mtimeMs, hash: before.hash });
@@ -106,7 +139,11 @@ export async function extractSourceFiles(files, known, opts = {}) {
         items.push({ rel, abs, size, mtimeMs, isLuau: isLua && Boolean(isLuau?.(rel)), before: before?.hash });
     }
     const results = items.length ? await extractAll(items, options, meanwhile) : [];
-    const entries = {}, nodes = [], rawEdges = [], errors = [], words = countWords ? new Map() : undefined;
+    const entries = {},
+        nodes = [],
+        rawEdges = [],
+        errors = [],
+        words = countWords ? new Map() : undefined;
     for (const { rel, error, warning, isShared, words: found, ...entry } of results) {
         entries[rel] = entry;
         for (const node of entry.nodes) nodes.push(node);
@@ -114,14 +151,25 @@ export async function extractSourceFiles(files, known, opts = {}) {
         if (error ?? warning) errors.push(error ?? warning);
         if (found) words.set(rel, found);
     }
-    return { nodes, rawEdges, entries, errors, words, clean, statUpdates, shared: results.filter(({ isShared }) => isShared).length };
+    return {
+        nodes,
+        rawEdges,
+        entries,
+        errors,
+        words,
+        clean,
+        statUpdates,
+        shared: results.filter(({ isShared }) => isShared).length,
+    };
 }
 
 function contentOf(abs) {
     try {
         const source = readSourceFile(abs);
         return source === null ? null : contentHash(source);
-    } catch { return null; }
+    } catch {
+        return null;
+    }
 }
 
 /** Whether `.lua` files of a Rojo project are Luau, as a function of the path, and a key for what that depends on. */

@@ -1,4 +1,4 @@
-import '../helpers/surface-helpers.js';
+import "../helpers/surface-helpers.js";
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -35,10 +35,22 @@ function makeIo(stdin = undefined) {
     let err = "";
     return {
         stdin,
-        stdout: { write(chunk) { out += String(chunk); } },
-        stderr: { write(chunk) { err += String(chunk); } },
-        getOut() { return out; },
-        getErr() { return err; },
+        stdout: {
+            write(chunk) {
+                out += String(chunk);
+            },
+        },
+        stderr: {
+            write(chunk) {
+                err += String(chunk);
+            },
+        },
+        getOut() {
+            return out;
+        },
+        getErr() {
+            return err;
+        },
     };
 }
 
@@ -64,12 +76,7 @@ describe("Approved decisions Q5, Q6, Q7, Q14, Q18b, Q20", () => {
             mkdirSync(join(repo, "src"), { recursive: true });
             writeFileSync(
                 join(repo, "src", "calc.js"),
-                [
-                    "export function add(a, b) {",
-                    "    return a + b;",
-                    "}",
-                    "",
-                ].join("\n"),
+                ["export function add(a, b) {", "    return a + b;", "}", ""].join("\n"),
                 "utf8",
             );
             await buildGraph(repo, { force: true });
@@ -157,43 +164,47 @@ describe("Approved decisions Q5, Q6, Q7, Q14, Q18b, Q20", () => {
         });
         assert.equal(sarifText.includes("github.com/google/plexer"), false);
         const sarif = JSON.parse(sarifText);
-        assert.equal(
-            sarif.runs[0].tool.driver.informationUri,
-            "https://github.com/infinit-works/plexer",
-        );
+        assert.equal(sarif.runs[0].tool.driver.informationUri, "https://github.com/infinit-works/plexer");
     });
 
     it("Q7: `debug_log` applies CLI_OUTPUT_PATH_RE parity in fastGuard while always flagging `debugger`", async () => {
         await warmGrammars(["src/cli/tool.js", "bin/run.js", "src/core/service.js", "test/unit.test.js"]);
 
-        const consoleOnly = [
-            "export function run() {",
-            '    console.log("hello cli");',
-            "}",
-            "",
-        ].join("\n");
+        const consoleOnly = ["export function run() {", '    console.log("hello cli");', "}", ""].join("\n");
 
         // CLI & bin paths exempt console.log in BOTH full and fastGuard modes
         for (const p of ["src/cli/tool.js", "bin/run.js"]) {
             const full = checkFileAstSlop(p, consoleOnly, { fastGuard: false });
             const fast = checkFileAstSlop(p, consoleOnly, { fastGuard: true, touchedLines: new Set([1, 2, 3]) });
-            assert.equal(full.some((f) => f.rule === "debug_log"), false, `full scan must exempt console.log in ${p}`);
-            assert.equal(fast.some((f) => f.rule === "debug_log"), false, `fastGuard must exempt console.log in ${p}`);
+            assert.equal(
+                full.some((f) => f.rule === "debug_log"),
+                false,
+                `full scan must exempt console.log in ${p}`,
+            );
+            assert.equal(
+                fast.some((f) => f.rule === "debug_log"),
+                false,
+                `fastGuard must exempt console.log in ${p}`,
+            );
         }
 
         // Production non-CLI path flags console.log in BOTH full and fastGuard modes
         const prodFull = checkFileAstSlop("src/core/service.js", consoleOnly, { fastGuard: false });
-        const prodFast = checkFileAstSlop("src/core/service.js", consoleOnly, { fastGuard: true, touchedLines: new Set([2]) });
-        assert.equal(prodFull.some((f) => f.rule === "debug_log"), true);
-        assert.equal(prodFast.some((f) => f.rule === "debug_log"), true);
+        const prodFast = checkFileAstSlop("src/core/service.js", consoleOnly, {
+            fastGuard: true,
+            touchedLines: new Set([2]),
+        });
+        assert.equal(
+            prodFull.some((f) => f.rule === "debug_log"),
+            true,
+        );
+        assert.equal(
+            prodFast.some((f) => f.rule === "debug_log"),
+            true,
+        );
 
         // `debugger` is ALWAYS flagged regardless of CLI/bin/test path in both full and fastGuard modes
-        const withDebugger = [
-            "export function inspect() {",
-            "    debugger;",
-            "}",
-            "",
-        ].join("\n");
+        const withDebugger = ["export function inspect() {", "    debugger;", "}", ""].join("\n");
         for (const p of ["src/cli/tool.js", "bin/run.js", "test/unit.test.js", "src/core/service.js"]) {
             const full = checkFileAstSlop(p, withDebugger, { fastGuard: false });
             const fast = checkFileAstSlop(p, withDebugger, { fastGuard: true, touchedLines: new Set([2]) });
@@ -273,17 +284,25 @@ describe("Approved decisions Q5, Q6, Q7, Q14, Q18b, Q20", () => {
         }
     });
 
-    it("Q18b: `bin/plexer-hook-run.sh` removes implicit XDG agent-node probe, honors AGENT_HOOK_NODE, and fails open on 126/127", { skip: process.platform === 'win32' && 'POSIX only' }, () => {
-
-
+    it("Q18b: `bin/plexer-hook-run.sh` removes implicit XDG agent-node probe, honors AGENT_HOOK_NODE, and fails open on 126/127", {
+        skip: process.platform === "win32" && "POSIX only",
+    }, () => {
         const scriptText = readFileSync(HOOK_RUNNER, "utf8");
         assert.equal(scriptText.includes("agent-node"), false, "plexer-hook-run.sh must not probe XDG agent-node");
-        assert.equal(scriptText.includes("used_agent_node"), false, "plexer-hook-run.sh must not retain used_agent_node");
+        assert.equal(
+            scriptText.includes("used_agent_node"),
+            false,
+            "plexer-hook-run.sh must not retain used_agent_node",
+        );
 
         const tmp = makeTempDir("plexer-q18b-");
         try {
             const markerScript = join(tmp, "marker.cjs");
-            writeFileSync(markerScript, 'process.stdout.write(JSON.stringify({ ok: true, from: "path-node" }) + "\\n");\n', "utf8");
+            writeFileSync(
+                markerScript,
+                'process.stdout.write(JSON.stringify({ ok: true, from: "path-node" }) + "\\n");\n',
+                "utf8",
+            );
 
             // Poison XDG_DATA_HOME/agent-node/current/bin/node — must be completely ignored!
             const fakeXdg = join(tmp, "xdg");
@@ -406,9 +425,18 @@ describe("Approved decisions Q5, Q6, Q7, Q14, Q18b, Q20", () => {
 
             const fullPlan = planInit(repo, { home: fakeHome });
             const dryRunDefault = selectedWrites(fullPlan, ["antigravity"], { global: true, hooks: true });
-            assert.equal(dryRunDefault.some((w) => w.path === agentsMdPath), false);
-            assert.equal(dryRunDefault.some((w) => w.id === "antigravity-plugin"), true);
-            assert.equal(dryRunDefault.some((w) => w.id === "antigravity-skill"), false);
+            assert.equal(
+                dryRunDefault.some((w) => w.path === agentsMdPath),
+                false,
+            );
+            assert.equal(
+                dryRunDefault.some((w) => w.id === "antigravity-plugin"),
+                true,
+            );
+            assert.equal(
+                dryRunDefault.some((w) => w.id === "antigravity-skill"),
+                false,
+            );
 
             const actualDefault = runHostsInit(repo, { home: fakeHome, agents: ["antigravity"] });
             assert.equal(actualDefault.written.length, 0, "runHostsInit must skip repo AGENTS.md for solo antigravity");
@@ -417,14 +445,29 @@ describe("Approved decisions Q5, Q6, Q7, Q14, Q18b, Q20", () => {
 
             // With hooks: false -> AGENTS.md IS planned & written, antigravity-plugin is omitted
             const dryRunNoHooks = selectedWrites(fullPlan, ["antigravity"], { global: true, hooks: false });
-            assert.equal(dryRunNoHooks.some((w) => w.path === agentsMdPath), true);
-            assert.equal(dryRunNoHooks.some((w) => w.id === "antigravity-plugin"), false);
-            assert.equal(dryRunNoHooks.some((w) => w.id === "antigravity-skill"), true);
+            assert.equal(
+                dryRunNoHooks.some((w) => w.path === agentsMdPath),
+                true,
+            );
+            assert.equal(
+                dryRunNoHooks.some((w) => w.id === "antigravity-plugin"),
+                false,
+            );
+            assert.equal(
+                dryRunNoHooks.some((w) => w.id === "antigravity-skill"),
+                true,
+            );
 
             // With global: false -> AGENTS.md IS planned & written, global targets omitted
             const dryRunNoGlobal = selectedWrites(fullPlan, ["antigravity"], { global: false });
-            assert.equal(dryRunNoGlobal.some((w) => w.path === agentsMdPath), true);
-            assert.equal(dryRunNoGlobal.some((w) => w.scope === "global"), false);
+            assert.equal(
+                dryRunNoGlobal.some((w) => w.path === agentsMdPath),
+                true,
+            );
+            assert.equal(
+                dryRunNoGlobal.some((w) => w.scope === "global"),
+                false,
+            );
 
             // Combined antigravity + agents -> AGENTS.md appears exactly once
             const dryRunBoth = selectedWrites(fullPlan, ["antigravity", "agents"], { global: true, hooks: true });

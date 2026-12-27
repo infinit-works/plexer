@@ -15,7 +15,8 @@ import { Project } from "./project.js";
 
 /** The files, and one of each kind that can use them. */
 function filesToRead({ root, file }) {
-    const store = openSqliteStore(contextDirFor(root), { create: false, readOnly: true }), known = store && readKnownFiles(store);
+    const store = openSqliteStore(contextDirFor(root), { create: false, readOnly: true }),
+        known = store && readKnownFiles(store);
     const kinds = known ? new Map([...known.keys()].map((path) => [extname(path), path])) : new Map();
     return known ? [file, ...[...kinds.values()].filter((user) => reachable(user, file))] : [];
 }
@@ -29,19 +30,30 @@ export function whenReady(edits, then) {
 /** What an edit broke, by its cause, as `{ symbol, reason, file, callers: [{ file, line }] }`, with the number of `unchecked` files when there are too many. */
 export function breaksOf(edit, options) {
     if (!edit) return [];
-    const causes = new Map(), file = edit.path;
+    const causes = new Map(),
+        file = edit.path;
     for (const { symbol, reason, ...caller } of findBrokenUses(edit, options)) {
-        const cause = `${symbol} ${reason}`, place = { file: caller.file, line: caller.line };
-        if (!causes.has(cause)) causes.set(cause, { symbol, reason, file, callers: [], ...(edit.project.unchecked && { unchecked: edit.project.unchecked }) });
+        const cause = `${symbol} ${reason}`,
+            place = { file: caller.file, line: caller.line };
+        if (!causes.has(cause))
+            causes.set(cause, {
+                symbol,
+                reason,
+                file,
+                callers: [],
+                ...(edit.project.unchecked && { unchecked: edit.project.unchecked }),
+            });
         const { callers } = causes.get(cause);
         if (!callers.some((one) => one.file === place.file && one.line === place.line)) callers.push(place);
     }
-    for (const { callers } of causes.values()) callers.sort((a, b) => (a.file === b.file ? a.line - b.line : a.file < b.file ? -1 : 1));
+    for (const { callers } of causes.values())
+        callers.sort((a, b) => (a.file === b.file ? a.line - b.line : a.file < b.file ? -1 : 1));
     return [...causes.values()];
 }
 
 /** The same for an edit by its texts. */
-export const findBreaks = (root, file, beforeText, afterText, options) => breaksOf(readEdit(root, file, beforeText, afterText), options);
+export const findBreaks = (root, file, beforeText, afterText, options) =>
+    breaksOf(readEdit(root, file, beforeText, afterText), options);
 
 /** Where others look for a module: `store` for `store.ts`, `store.tsx` and `store/index.ts`. */
 const placeOf = (path) => path.replace(/(?:\/(?:index|__init__|mod|init))?\.\w+$/, "");
@@ -51,8 +63,11 @@ const replaces = (gone) => (path) => path !== gone && placeOf(path) === placeOf(
 
 /** What a file broke that a command deleted or moved. When another file is in its place now, nothing is certain. */
 export function findBreaksOfGone(root, file, beforeText, options) {
-    const place = placeOf(file), folders = [posix.dirname(place), place];
-    const near = folders.flatMap((folder) => (tryFsCall([], () => readdirSync(join(root, folder)))).map((name) => posix.join(folder, name)));
+    const place = placeOf(file),
+        folders = [posix.dirname(place), place];
+    const near = folders.flatMap((folder) =>
+        tryFsCall([], () => readdirSync(join(root, folder))).map((name) => posix.join(folder, name)),
+    );
     return near.some(replaces(file)) ? [] : findBreaks(root, file, beforeText, "", options);
 }
 
@@ -64,32 +79,62 @@ const TIME_LIMIT = 6000;
  * for. `before` can give the old texts by path. With `postRef`, the new ones come from there and not from the disk.
  */
 export function findDiffBreaks(root, changed, { baseRef = null, before = null, postRef = null } = {}) {
-    const files = changed.filter(({ path, status }) => path && status !== "added").sort((a, b) => isTestPath(a.path) - isTestPath(b.path));
-    const old = before ?? readPreImageFilesBatch(root, baseRef || "HEAD", files.map(({ path, oldPath }) => oldPath ?? path));
-    const now = postRef ? readPreImageFilesBatch(root, postRef, files.map(({ path }) => path)) : null;
-    const textOf = (path) => (now ? now.get(path) : tryFsCall(null, () => readSourceFileUncached(join(root, path)))) ?? "";
-    const options = { edited: changed.map(({ path }) => path), isIndexed: true }, project = Project.open(root);
-    const breaks = [], unchecked = [], end = performance.now() + TIME_LIMIT;
+    const files = changed
+        .filter(({ path, status }) => path && status !== "added")
+        .sort((a, b) => isTestPath(a.path) - isTestPath(b.path));
+    const old =
+        before ??
+        readPreImageFilesBatch(
+            root,
+            baseRef || "HEAD",
+            files.map(({ path, oldPath }) => oldPath ?? path),
+        );
+    const now = postRef
+        ? readPreImageFilesBatch(
+              root,
+              postRef,
+              files.map(({ path }) => path),
+          )
+        : null;
+    const textOf = (path) =>
+        (now ? now.get(path) : tryFsCall(null, () => readSourceFileUncached(join(root, path)))) ?? "";
+    const options = { edited: changed.map(({ path }) => path), isIndexed: true },
+        project = Project.open(root);
+    const breaks = [],
+        unchecked = [],
+        end = performance.now() + TIME_LIMIT;
     for (const { path, oldPath, status } of files) {
-        const beforeText = old.get(oldPath ?? path), text = status === "deleted" ? "" : textOf(path);
+        const beforeText = old.get(oldPath ?? path),
+            text = status === "deleted" ? "" : textOf(path);
         if (!beforeText || (!text && status !== "deleted") || (text === beforeText && !oldPath)) continue;
-        if (performance.now() > end) { unchecked.push(path); continue; }
+        if (performance.now() > end) {
+            unchecked.push(path);
+            continue;
+        }
         const findIn = (file, now) => breaksOf(readEdit(root, file, beforeText, now, project?.again), options);
-        const gone = oldPath ?? (status === "deleted" ? path : null), next = gone && changed.map((one) => one.path).filter(Boolean).find(replaces(gone));
-        breaks.push(...(next ? findIn(next, textOf(next)) : [...(oldPath ? findIn(oldPath, "") : []), ...findIn(path, text)]));
+        const gone = oldPath ?? (status === "deleted" ? path : null),
+            next =
+                gone &&
+                changed
+                    .map((one) => one.path)
+                    .filter(Boolean)
+                    .find(replaces(gone));
+        breaks.push(
+            ...(next ? findIn(next, textOf(next)) : [...(oldPath ? findIn(oldPath, "") : []), ...findIn(path, text)]),
+        );
     }
     return { breaks, unchecked };
 }
 
 /** What an edit broke and where, as `cost is gone -> buyer.js:L4, shop.js:L2`. */
-export const describeBreak = ({ symbol, reason, callers, unchecked }) => (
-    `${symbol} ${reason} -> ${callers.map(({ file, line }) => `${file}:L${line}`).join(", ")}${notChecked(unchecked)}`
-);
+export const describeBreak = ({ symbol, reason, callers, unchecked }) =>
+    `${symbol} ${reason} -> ${callers.map(({ file, line }) => `${file}:L${line}`).join(", ")}${notChecked(unchecked)}`;
 
 /** What to add when more files use something than a check reads. */
 const notChecked = (count) => (count ? ` (${count} more files not checked)` : "");
 
-export const uncheckedNote = (paths) => `The diff is too large to check all of it for broken callers. Not checked: ${paths.slice(0, 5).join(", ")}${paths.length > 5 ? ` and ${paths.length - 5} more` : ""}`;
+export const uncheckedNote = (paths) =>
+    `The diff is too large to check all of it for broken callers. Not checked: ${paths.slice(0, 5).join(", ")}${paths.length > 5 ? ` and ${paths.length - 5} more` : ""}`;
 
 /** One line for each cause, with as many places as fit. */
 export function formatBreaks(breaks, { maxBytes = 420 } = {}) {
@@ -97,8 +142,10 @@ export function formatBreaks(breaks, { maxBytes = 420 } = {}) {
     let left = maxBytes;
     for (const { symbol, reason, callers, unchecked } of breaks) {
         const places = callers.map(({ file, line }) => `${file}:L${line}`);
-        const moreThan = (count) => (count < places.length ? ` and ${places.length - count} more` : "") + notChecked(unchecked);
-        const withPlaces = (count) => `⚠ contract break: ${symbol} ${reason} -> ${places.slice(0, count).join(", ")}${moreThan(count)}`;
+        const moreThan = (count) =>
+            (count < places.length ? ` and ${places.length - count} more` : "") + notChecked(unchecked);
+        const withPlaces = (count) =>
+            `⚠ contract break: ${symbol} ${reason} -> ${places.slice(0, count).join(", ")}${moreThan(count)}`;
         let count = places.length;
         while (count > 1 && Buffer.byteLength(withPlaces(count)) > left) count--;
         const line = truncateUtf8Bytes(withPlaces(count), maxBytes);

@@ -27,7 +27,10 @@ function isExecutableFile(candidate) {
 
 function winPathExts(env = process.env) {
     const raw = env?.PATHEXT || ".COM;.EXE;.BAT;.CMD";
-    return raw.split(";").map((s) => s.trim()).filter(Boolean);
+    return raw
+        .split(";")
+        .map((s) => s.trim())
+        .filter(Boolean);
 }
 
 function checkCandidateWithExts(basePath, env = process.env) {
@@ -51,17 +54,14 @@ export function clearBinaryCache() {
  * Resolve an executable across safe repo-local `.venv`/`node_modules/.bin` and `PATH`.
  * Repo-local candidates are verified via realpath containment within `absRoot`.
  */
-export function resolveBinary(bin, {
-    absRoot = null,
-    checkNodeModulesBin = false,
-    checkVenvBin = false,
-    env = process.env,
-    cache = binaryCache,
-} = {}) {
+export function resolveBinary(
+    bin,
+    { absRoot = null, checkNodeModulesBin = false, checkVenvBin = false, env = process.env, cache = binaryCache } = {},
+) {
     if (!bin || typeof bin !== "string") return null;
 
     if (bin.includes("/") || bin.includes("\\")) {
-        const direct = isAbsolute(bin) ? bin : (absRoot ? resolve(absRoot, bin) : resolve(bin));
+        const direct = isAbsolute(bin) ? bin : absRoot ? resolve(absRoot, bin) : resolve(bin);
         return checkCandidateWithExts(direct, env);
     }
 
@@ -79,7 +79,7 @@ export function resolveBinary(bin, {
     }
 
     const pathEnv = env?.PATH || "";
-    const pathext = process.platform === "win32" ? (env?.PATHEXT || "") : "";
+    const pathext = process.platform === "win32" ? env?.PATHEXT || "" : "";
     const cacheKey = `${pathEnv}\0${pathext}\0${bin}`;
     if (cache && cache.has(cacheKey)) return cache.get(cacheKey);
 
@@ -87,7 +87,10 @@ export function resolveBinary(bin, {
     for (const dir of pathEnv.split(delimiter)) {
         if (!dir) continue;
         const hit = checkCandidateWithExts(join(dir, bin), env);
-        if (hit) { resolved = hit; break; }
+        if (hit) {
+            resolved = hit;
+            break;
+        }
     }
 
     if (cache) lruMapSet(cache, cacheKey, resolved, BINARY_CACHE_MAX);

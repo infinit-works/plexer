@@ -1,4 +1,4 @@
-import '../helpers/surface-helpers.js';
+import "../helpers/surface-helpers.js";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -31,8 +31,11 @@ describe("High-tier budget routing, CLI ergonomics, and anti-drift extractor upg
         assert.equal(resolveBudgetTier({ modelName: "frontier-b", effort: "low" }), "compact");
         assert.equal(resolveBudgetTier({ modelName: "gemini-pro-orchestrator" }), "default");
         assert.equal(resolveBudgetTier({}), "default");
-        assert.equal(resolveBudgetTier({ modelName: "frontier-a-high" }, { budgetTier: "compact" }), "compact", "explicit tier wins");
-
+        assert.equal(
+            resolveBudgetTier({ modelName: "frontier-a-high" }, { budgetTier: "compact" }),
+            "compact",
+            "explicit tier wins",
+        );
     });
 
     it("adds actionable Autofix summary to default formatHealthText and dry-run line previews to formatRefactorResult", () => {
@@ -46,7 +49,10 @@ describe("High-tier budget routing, CLI ergonomics, and anti-drift extractor upg
         });
         assert.match(txt, /Autofix: 2 finding\(s\)/);
         assert.match(txt, /plexer health fix --apply/);
-        assert.match(txt, /Split: 1 oversized module\(s\) \(src\/big\.py\) — run `plexer refactor split-file <file> --by-cluster --apply`/);
+        assert.match(
+            txt,
+            /Split: 1 oversized module\(s\) \(src\/big\.py\) — run `plexer refactor split-file <file> --by-cluster --apply`/,
+        );
 
         const refTxt = formatRefactorResult({
             ok: true,
@@ -74,21 +80,17 @@ describe("High-tier budget routing, CLI ergonomics, and anti-drift extractor upg
             mkdirSync(join(repo, ".github", "workflows"), { recursive: true });
             mkdirSync(join(repo, "docs"), { recursive: true });
 
-            writeFileSync(
-                join(repo, "config", "rules.json"),
-                '{"maxRetries": 3}\n',
-                "utf8",
-            );
+            writeFileSync(join(repo, "config", "rules.json"), '{"maxRetries": 3}\n', "utf8");
             writeFileSync(
                 join(repo, "src", "loader.js"),
                 [
                     'import path from "node:path";',
-                    'export function loadRules(root) {',
+                    "export function loadRules(root) {",
                     '    const cfgPath = path.join(root, "config", "rules.json");',
                     '    const timeout = process.env.BILLING_SYNC_TIMEOUT_MS || "5000";',
                     '    const env = process.env.NODE_ENV || "prod";',
-                    '    return { cfgPath, timeout, env };',
-                    '}',
+                    "    return { cfgPath, timeout, env };",
+                    "}",
                 ].join("\n"),
                 "utf8",
             );
@@ -107,11 +109,7 @@ describe("High-tier budget routing, CLI ergonomics, and anti-drift extractor upg
             );
             writeFileSync(
                 join(repo, "docs", "ops.md"),
-                [
-                    "# Operations",
-                    "",
-                    "Tune `BILLING_SYNC_TIMEOUT_MS` for slow upstream syncs.",
-                ].join("\n"),
+                ["# Operations", "", "Tune `BILLING_SYNC_TIMEOUT_MS` for slow upstream syncs."].join("\n"),
                 "utf8",
             );
 
@@ -119,12 +117,16 @@ describe("High-tier budget routing, CLI ergonomics, and anti-drift extractor upg
             const graph = loadGraphCached(contextDirFor(repo));
 
             const joinEdge = graph.edges.find(
-                (e) => e.source === "src/loader.js" && e.target === "config/rules.json" && e.refKind === "code_path_join",
+                (e) =>
+                    e.source === "src/loader.js" && e.target === "config/rules.json" && e.refKind === "code_path_join",
             );
             assert.ok(joinEdge, "multi-arg path.join must link src/loader.js -> config/rules.json");
 
             const wfEnvEdge = graph.edges.find(
-                (e) => e.source === ".github/workflows/deploy.yml" && e.target === "src/loader.js" && e.refKind === "env_contract",
+                (e) =>
+                    e.source === ".github/workflows/deploy.yml" &&
+                    e.target === "src/loader.js" &&
+                    e.refKind === "env_contract",
             );
             assert.ok(wfEnvEdge, "specific env var BILLING_SYNC_TIMEOUT_MS must link deploy.yml -> src/loader.js");
             assert.deepEqual(wfEnvEdge.sites, [6]);
@@ -215,7 +217,10 @@ describe("High-tier budget routing, CLI ergonomics, and anti-drift extractor upg
             // Verify real Python interpreter imports both modules cleanly (syntax + relative imports + re-export)
             const pyOut = execFileSync(
                 "python3",
-                ["-c", 'from demo.cli import DeployPlan, run_deploy, run_status; print(run_deploy(DeployPlan("prod", ["a"])), run_status({"x": "1"}))'],
+                [
+                    "-c",
+                    'from demo.cli import DeployPlan, run_deploy, run_status; print(run_deploy(DeployPlan("prod", ["a"])), run_status({"x": "1"}))',
+                ],
                 { env: { ...process.env, PYTHONPATH: join(repo, "src") }, encoding: "utf8" },
             ).trim();
             assert.equal(pyOut, "[prod]:a 1");

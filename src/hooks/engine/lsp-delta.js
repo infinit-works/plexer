@@ -2,13 +2,13 @@
  * Post-edit LSP diagnostics delta tracking & deferred pending-file draining
  * (`src/hooks/engine/lsp-delta.js`).
  */
-import { resolve } from 'node:path';
+import { resolve } from "node:path";
 import {
     diagnosticFingerprint,
     filterDeltaDiagnostics,
     formatPostEditLspAdvisory,
     isNegativeTestFixturePath,
-} from '../../lsp/format.js';
+} from "../../lsp/format.js";
 
 const MAX_LAST_LSP_DIAGS = 64;
 const MAX_PENDING_LSP_FILES = 16;
@@ -17,8 +17,8 @@ const DEFAULT_WARM_LSP_WAIT_MS = 200;
 const WARM_LSP_POLL_MS = 20;
 
 function setLastLspDiags(agyState, lspKey, fingerprints) {
-    if (!agyState || typeof agyState !== 'object') return;
-    const map = agyState.lastLspDiags && typeof agyState.lastLspDiags === 'object' ? agyState.lastLspDiags : {};
+    if (!agyState || typeof agyState !== "object") return;
+    const map = agyState.lastLspDiags && typeof agyState.lastLspDiags === "object" ? agyState.lastLspDiags : {};
     delete map[lspKey];
     if (fingerprints?.length) {
         map[lspKey] = fingerprints.slice(0, 128);
@@ -29,7 +29,7 @@ function setLastLspDiags(agyState, lspKey, fingerprints) {
 }
 
 function updatePendingLspFiles(agyState, key, nextEntry = null) {
-    if (!agyState || typeof agyState !== 'object') return;
+    if (!agyState || typeof agyState !== "object") return;
     const prev = Array.isArray(agyState.pendingLspFiles) ? agyState.pendingLspFiles : [];
     const next = prev.filter((item) => item && `${item.absRoot}::${item.rel}` !== key);
     if (nextEntry) next.push(nextEntry);
@@ -41,7 +41,7 @@ function isCachedLspFresh(cached, pending) {
     if (cached.updatedAt === undefined && cached.version === undefined && cached.seq === undefined) return true;
     if (pending.targetVersion != null && cached.version != null) return cached.version >= pending.targetVersion;
     if (pending.prevVersion != null && cached.version != null && cached.version > pending.prevVersion) return true;
-    if (typeof cached.seq === 'number' && typeof pending.prevSeq === 'number' && cached.seq > 0) {
+    if (typeof cached.seq === "number" && typeof pending.prevSeq === "number" && cached.seq > 0) {
         return cached.seq > pending.prevSeq;
     }
     const upd = Number(cached.updatedAt ?? 0);
@@ -63,7 +63,9 @@ function applyLspDiagnosticsSnapshot(agyState, pending, cached) {
         relFile: pending.rel,
     });
     setLastLspDiags(agyState, lspKey, diags.map(diagnosticFingerprint));
-    return delta.length > 0 ? (formatPostEditLspAdvisory(delta, pending.rel, { maxItems: 3, maxBytes: 260 }) || null) : null;
+    return delta.length > 0
+        ? formatPostEditLspAdvisory(delta, pending.rel, { maxItems: 3, maxBytes: 260 }) || null
+        : null;
 }
 
 export function collectPostEditLspAdvisory(ctx) {
@@ -75,7 +77,7 @@ export function collectPostEditLspAdvisory(ctx) {
         const beforeSnap = opts.lspPool.getCachedDiagnostics(repoRoot, rel);
         const prevUpdatedAt = Number(beforeSnap?.updatedAt ?? 0);
         const prevVersion = beforeSnap?.version ?? null;
-        const prevSeq = typeof beforeSnap?.seq === 'number' ? beforeSnap.seq : null;
+        const prevSeq = typeof beforeSnap?.seq === "number" ? beforeSnap.seq : null;
         const afterTs = Date.now();
         const notifyRes = opts.lspPool.notifyFileChanged(repoRoot, rel, afterText);
         const pending = {
@@ -95,21 +97,27 @@ export function collectPostEditLspAdvisory(ctx) {
             return applyLspDiagnosticsSnapshot(agyState, pending, cached);
         }
         if (!notifyRes || notifyRes.warm || notifyRes.queued) updatePendingLspFiles(agyState, key, pending);
-    } catch { /* LSP advisory is strictly best-effort and non-blocking */ }
+    } catch {
+        /* LSP advisory is strictly best-effort and non-blocking */
+    }
     return null;
 }
 
 export function hasWarmPendingLspForFile(agyState, repoRoot, rel) {
     if (!agyState || !Array.isArray(agyState.pendingLspFiles) || !repoRoot || !rel) return false;
     const key = `${resolve(repoRoot)}::${rel}`;
-    return agyState.pendingLspFiles.some((item) => item && item.warm === true && `${item.absRoot}::${item.rel}` === key);
+    return agyState.pendingLspFiles.some(
+        (item) => item && item.warm === true && `${item.absRoot}::${item.rel}` === key,
+    );
 }
 
 export async function waitForWarmPendingLspAdvisory(agyState, repoRoot, rel, opts = {}) {
     if (!opts?.lspPool || !agyState || !Array.isArray(agyState.pendingLspFiles) || !repoRoot || !rel) return null;
     const absRoot = resolve(repoRoot);
     const key = `${absRoot}::${rel}`;
-    const pending = agyState.pendingLspFiles.find((item) => item && item.warm === true && `${item.absRoot}::${item.rel}` === key);
+    const pending = agyState.pendingLspFiles.find(
+        (item) => item && item.warm === true && `${item.absRoot}::${item.rel}` === key,
+    );
     if (!pending) return null;
     const rawWait = Number(opts.warmLspWaitMs ?? DEFAULT_WARM_LSP_WAIT_MS);
     const timeoutMs = Number.isFinite(rawWait) && rawWait > 0 ? Math.min(rawWait, 1000) : 0;
@@ -148,7 +156,9 @@ export function drainPendingLspDiagnostics(agyState, opts = {}) {
                 if (line) advisories.push(line);
                 continue;
             }
-        } catch { /* best-effort */ }
+        } catch {
+            /* best-effort */
+        }
         if (now - Number(pending.afterTs ?? 0) < PENDING_LSP_TTL_MS) remaining.push(pending);
     }
     agyState.pendingLspFiles = remaining.slice(-MAX_PENDING_LSP_FILES);

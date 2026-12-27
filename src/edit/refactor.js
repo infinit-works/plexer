@@ -39,7 +39,12 @@ export async function runStructuralRefactor(rootDir, op, args = [], opts = {}) {
         mergedOpts = { ...args, ...mergedOpts };
     }
 
-    const canonicalOp = OP_ALIASES.get(String(op || "").trim().toLowerCase()) ?? null;
+    const canonicalOp =
+        OP_ALIASES.get(
+            String(op || "")
+                .trim()
+                .toLowerCase(),
+        ) ?? null;
     if (!canonicalOp) {
         return {
             ok: false,
@@ -72,12 +77,14 @@ export async function runStructuralRefactor(rootDir, op, args = [], opts = {}) {
 export function formatRefactorResult(res) {
     if (!res || typeof res !== "object") return "refactor: no result";
     const lines = [];
-    const tag = res.dryRun ? "[dry-run] " : (res.applied ? "[applied] " : "");
+    const tag = res.dryRun ? "[dry-run] " : res.applied ? "[applied] " : "";
     if (!res.ok) {
         lines.push(`${tag}refactor ${res.op || ""}: FAILED — ${res.error || "unknown error"}`.trim());
         if (Array.isArray(res.syntaxFailures) && res.syntaxFailures.length > 0) {
             for (const sf of res.syntaxFailures) {
-                lines.push(`  syntax error: ${sf.file}:L${sf.firstErrorLine ?? 1}${sf.firstErrorSnippet ? ` ("${sf.firstErrorSnippet}")` : ""}`);
+                lines.push(
+                    `  syntax error: ${sf.file}:L${sf.firstErrorLine ?? 1}${sf.firstErrorSnippet ? ` ("${sf.firstErrorSnippet}")` : ""}`,
+                );
             }
         }
     } else {
@@ -92,7 +99,10 @@ export function formatRefactorResult(res) {
                 const maxLen = Math.max(bLines.length, aLines.length);
                 let firstDiff = -1;
                 for (let idx = 0; idx < maxLen; idx++) {
-                    if (bLines[idx] !== aLines[idx]) { firstDiff = idx; break; }
+                    if (bLines[idx] !== aLines[idx]) {
+                        firstDiff = idx;
+                        break;
+                    }
                 }
                 if (firstDiff >= 0 && aLines[firstDiff] !== undefined) {
                     const snippet = aLines[firstDiff].trim().slice(0, 96);

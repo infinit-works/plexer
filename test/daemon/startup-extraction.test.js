@@ -1,4 +1,4 @@
-import '../helpers/surface-helpers.js';
+import "../helpers/surface-helpers.js";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
@@ -20,7 +20,9 @@ function tempRepo(t) {
 function runPipe(t, reply, { hook = false, warm = false } = {}) {
     const cwd = tempRepo(t);
     const preload = join(cwd, "daemon.mjs");
-    writeFileSync(preload, `
+    writeFileSync(
+        preload,
+        `
         import child from "node:child_process";
         import { syncBuiltinESMExports } from "node:module";
         import { createServer } from "node:net";
@@ -44,13 +46,27 @@ function runPipe(t, reply, { hook = false, warm = false } = {}) {
             return serve();
         };
         syncBuiltinESMExports();
-    `);
-    const cli = fileURLToPath(new URL(hook ? "../../bin/plexer-hook-client.cjs" : "../../bin/plexer.js", import.meta.url));
+    `,
+    );
+    const cli = fileURLToPath(
+        new URL(hook ? "../../bin/plexer-hook-client.cjs" : "../../bin/plexer.js", import.meta.url),
+    );
     const command = hook ? "agy-stop" : "status";
-    const env = { ...process.env, PLEXER_NO_DAEMON: "0", PLEXER_DAEMON_SOCK: "\\\\.\\pipe\\plexer-test-" + randomUUID(), REPLY: reply };
+    const env = {
+        ...process.env,
+        PLEXER_NO_DAEMON: "0",
+        PLEXER_DAEMON_SOCK: "\\\\.\\pipe\\plexer-test-" + randomUUID(),
+        REPLY: reply,
+    };
     delete env.PLEXER_DIR;
     env.WARM = warm ? "1" : "0";
-    const result = spawnSync(process.execPath, ["--import", pathToFileURL(preload).href, cli, command], { cwd, env, input: "{}", encoding: "utf8", timeout: 10000 });
+    const result = spawnSync(process.execPath, ["--import", pathToFileURL(preload).href, cli, command], {
+        cwd,
+        env,
+        input: "{}",
+        encoding: "utf8",
+        timeout: 10000,
+    });
     assert.ifError(result.error);
     const events = result.stderr.split(/\r?\n/).filter((s) => ["_daemon", "direct", command].includes(s));
     assert.deepEqual(events, warm ? [command] : ["_daemon", command], result.stderr);
@@ -86,7 +102,8 @@ test("failed hook replies allow the host to continue without replaying the stop 
 
 test("serial extraction hashes a source once for the cache and the file node", async (t) => {
     const root = tempRepo(t);
-    const rel = "cart.ts", abs = join(root, rel);
+    const rel = "cart.ts",
+        abs = join(root, rel);
     const source = "// café\nexport function amount(x: number) { return x * 2; }\n";
     writeFileSync(abs, source);
     const { size, mtimeMs } = statSync(abs);

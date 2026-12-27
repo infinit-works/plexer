@@ -29,14 +29,17 @@ export const normalizeRelFile = (p) => (p && typeof p === "string" ? p.replace(/
 export const escapeRegExp = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 export const wordRe = (name) => new RegExp(`\\b${escapeRegExp(name)}\\b`);
 export const hasFullFlag = (argv) => Array.isArray(argv) && argv.some((tok) => tok === "--full" || tok === "--raw");
-export const preserveFullFlag = (origArgv, nextArgv) => (Array.isArray(nextArgv) && hasFullFlag(origArgv) && !hasFullFlag(nextArgv) ? [...nextArgv, "--full"] : nextArgv);
-export const isOutsideRelativePath = (rel) => !rel || rel === ".." || rel.startsWith("../") || rel.startsWith("..\\") || isAbsolute(rel);
+export const preserveFullFlag = (origArgv, nextArgv) =>
+    Array.isArray(nextArgv) && hasFullFlag(origArgv) && !hasFullFlag(nextArgv) ? [...nextArgv, "--full"] : nextArgv;
+export const isOutsideRelativePath = (rel) =>
+    !rel || rel === ".." || rel.startsWith("../") || rel.startsWith("..\\") || isAbsolute(rel);
 
 export function spanRange(span) {
     if (!span || typeof span !== "string") return null;
     const m = /^L?(\d+)(?:-L?(\d+))?$/.exec(span.trim());
     if (!m) return null;
-    const s = Number(m[1]), e = m[2] === undefined ? s : Number(m[2]);
+    const s = Number(m[1]),
+        e = m[2] === undefined ? s : Number(m[2]);
     return Number.isFinite(s) && Number.isFinite(e) && s >= 1 ? { start: Math.min(s, e), end: Math.max(s, e) } : null;
 }
 
@@ -60,7 +63,8 @@ export function offsetToLine(lineStarts, offset) {
 }
 
 export function parseNodeSpan(node) {
-    const start = Number(node?.startLine), end = Number(node?.endLine);
+    const start = Number(node?.startLine),
+        end = Number(node?.endLine);
     if (Number.isFinite(start) && Number.isFinite(end) && start >= 1 && end >= start) return { start, end };
     const r = spanRange(node?.span);
     return r && r.end >= r.start ? r : null;
@@ -78,7 +82,12 @@ export function unquoteArg(val, emptyFallback = "") {
     if (!t) return emptyFallback;
     if (t.length >= 2 && (t[0] === '"' || t[0] === "'") && t[t.length - 1] === t[0]) {
         if (t[0] === '"') {
-            try { const p = JSON.parse(t); if (typeof p === "string") return p; } catch { /* fall through */ }
+            try {
+                const p = JSON.parse(t);
+                if (typeof p === "string") return p;
+            } catch {
+                /* fall through */
+            }
         }
         return t.slice(1, -1);
     }
@@ -89,16 +98,23 @@ export function parseSpan(pointer) {
     if (!pointer || typeof pointer !== "string") return null;
     const m = /^(.+?):L?(\d+)-L?(\d+)$/.exec(pointer);
     if (!m) return null;
-    const s = Number(m[2]), e = Number(m[3]);
-    return Number.isFinite(s) && Number.isFinite(e) && s >= 1 ? { path: m[1], start: Math.min(s, e), end: Math.max(s, e) } : null;
+    const s = Number(m[2]),
+        e = Number(m[3]);
+    return Number.isFinite(s) && Number.isFinite(e) && s >= 1
+        ? { path: m[1], start: Math.min(s, e), end: Math.max(s, e) }
+        : null;
 }
 
 export function parsePointerSpan(ptr) {
     if (!ptr || typeof ptr !== "string") return null;
     const m = /^(.+?):L?(\d+)(?:-L?(\d+))?$/.exec(ptr.split(",")[0].trim());
     if (!m) return null;
-    const file = normalizeRelFile(m[1]), s = Number(m[2]), e = m[3] ? Number(m[3]) : s;
-    return file && Number.isFinite(s) && Number.isFinite(e) && s >= 1 ? { file, start: Math.min(s, e), end: Math.max(s, e) } : null;
+    const file = normalizeRelFile(m[1]),
+        s = Number(m[2]),
+        e = m[3] ? Number(m[3]) : s;
+    return file && Number.isFinite(s) && Number.isFinite(e) && s >= 1
+        ? { file, start: Math.min(s, e), end: Math.max(s, e) }
+        : null;
 }
 
 export function parseSpanSpec(spec) {
@@ -106,12 +122,18 @@ export function parseSpanSpec(spec) {
     if (!trimmed) return null;
     const mRange = /^(.+?):L?(\d+)(?:-L?(\d+))?$/.exec(trimmed);
     if (mRange?.[1]) {
-        const file = normalizeRelFile(mRange[1]), s = Math.max(1, Number(mRange[2])), e = mRange[3] !== undefined ? Math.max(1, Number(mRange[3])) : s;
-        return file ? { raw: trimmed, file, start: Math.min(s, e), end: Math.max(s, e), hasExplicitRange: true, symbol: null } : null;
+        const file = normalizeRelFile(mRange[1]),
+            s = Math.max(1, Number(mRange[2])),
+            e = mRange[3] !== undefined ? Math.max(1, Number(mRange[3])) : s;
+        return file
+            ? { raw: trimmed, file, start: Math.min(s, e), end: Math.max(s, e), hasExplicitRange: true, symbol: null }
+            : null;
     }
     const mSym = /^(.+?):([A-Za-z_$][A-Za-z0-9_$.:#]*)$/.exec(trimmed);
     const file = normalizeRelFile(mSym?.[1] ?? trimmed);
-    return file ? { raw: trimmed, file, start: null, end: null, hasExplicitRange: false, symbol: mSym?.[2] ?? null } : null;
+    return file
+        ? { raw: trimmed, file, start: null, end: null, hasExplicitRange: false, symbol: mSym?.[2] ?? null }
+        : null;
 }
 
 export function needlesForName(name) {
@@ -123,7 +145,8 @@ export function needlesForName(name) {
 }
 
 export function referenceLine(path, span, needles, read) {
-    const range = spanRange(span), lines = read(path);
+    const range = spanRange(span),
+        lines = read(path);
     if (!range || !lines) return null;
     const end = Math.min(lines.length, range.end);
     for (let idx = Math.max(0, range.start - 1); idx < end; idx++) {
@@ -132,23 +155,30 @@ export function referenceLine(path, span, needles, read) {
     return null;
 }
 
-const HEADER_CONTEXT_RE = /\.(?:command|on|connect|handle)\s*\(|^\s*(?:export\s+|local\s+|async\s+|pub\s+)*(?:function|fn|def)\b|^\s*[A-Za-z_$][\w$.]*\s*=\s*(?:async\s+)?function\b/;
+const HEADER_CONTEXT_RE =
+    /\.(?:command|on|connect|handle)\s*\(|^\s*(?:export\s+|local\s+|async\s+|pub\s+)*(?:function|fn|def)\b|^\s*[A-Za-z_$][\w$.]*\s*=\s*(?:async\s+)?function\b/;
 const ROBLOX_HEADER_CONTEXT_RE = /:(?:Connect|Once)\s*\(|^\s*name\s*=\s*["'][^"']+["']/;
 
 export function referenceLines(path, span, needles, read, opts = {}) {
-    const range = spanRange(span), lines = read(path);
+    const range = spanRange(span),
+        lines = read(path);
     if (!range || !lines || !needles?.length) return [];
     const maxMatches = opts.maxMatches ?? 6;
     const excludeRanges = opts.excludeRanges ?? [];
     const contextRadius = opts.contextLines ?? 0;
     const isExcluded = (ln) => excludeRanges.some((r) => ln >= r.start && ln <= r.end);
-    const start = Math.max(1, range.start), end = Math.min(lines.length, range.end);
-    const matched = [], imports = [];
+    const start = Math.max(1, range.start),
+        end = Math.min(lines.length, range.end);
+    const matched = [],
+        imports = [];
     for (let ln = start; ln <= end; ln++) {
         if (isExcluded(ln)) continue;
         const text = lines[ln - 1];
         if (!needles.some((re) => re.test(text))) continue;
-        if (/^\s*import\b.*\bfrom\b/.test(text)) { imports.push({ n: ln, text }); continue; }
+        if (/^\s*import\b.*\bfrom\b/.test(text)) {
+            imports.push({ n: ln, text });
+            continue;
+        }
         matched.push({ n: ln, text });
         if (matched.length >= maxMatches) break;
     }
@@ -164,19 +194,29 @@ export function referenceLines(path, span, needles, read, opts = {}) {
         for (let k = winStart - 1; k >= searchTop; k--) {
             if (isExcluded(k)) break;
             const c = lines[k - 1];
-            const above = useRoblox && k < start && (c.match(/^\s*/)?.[0]?.length ?? 0) <= startIndent && /^\s*name\s*=\s*["'][^"']+["']/.test(c);
-            const inSpan = k >= start
-                && !(useRoblox && k === start && /^\s*run\s*=\s*function\b/.test(c))
-                && (HEADER_CONTEXT_RE.test(c) || (useRoblox && ROBLOX_HEADER_CONTEXT_RE.test(c)));
-            if (above || inSpan) { headerLine = { n: k, text: c }; break; }
+            const above =
+                useRoblox &&
+                k < start &&
+                (c.match(/^\s*/)?.[0]?.length ?? 0) <= startIndent &&
+                /^\s*name\s*=\s*["'][^"']+["']/.test(c);
+            const inSpan =
+                k >= start &&
+                !(useRoblox && k === start && /^\s*run\s*=\s*function\b/.test(c)) &&
+                (HEADER_CONTEXT_RE.test(c) || (useRoblox && ROBLOX_HEADER_CONTEXT_RE.test(c)));
+            if (above || inSpan) {
+                headerLine = { n: k, text: c };
+                break;
+            }
         }
         const windowLines = [];
         if (headerLine) {
             windowLines.push(headerLine);
-            if (headerLine.n + 1 < winStart) windowLines.push({ n: 0, text: `… (lines L${headerLine.n + 1}-L${winStart - 1} omitted)` });
+            if (headerLine.n + 1 < winStart)
+                windowLines.push({ n: 0, text: `… (lines L${headerLine.n + 1}-L${winStart - 1} omitted)` });
         }
         if (contextRadius > 0 || windowLines.length > 0) {
-            for (let k = winStart; k <= winEnd; k++) if (k === m.n || !isExcluded(k)) windowLines.push({ n: k, text: lines[k - 1] });
+            for (let k = winStart; k <= winEnd; k++)
+                if (k === m.n || !isExcluded(k)) windowLines.push({ n: k, text: lines[k - 1] });
             return { ...m, ...(headerLine ? { header: headerLine } : {}), window: windowLines };
         }
         return headerLine ? { ...m, header: headerLine } : m;
@@ -184,17 +224,36 @@ export function referenceLines(path, span, needles, read, opts = {}) {
 }
 
 const ALLOWED_DOT_DIRS = new Set([".github", ".gitlab", ".circleci", ".husky", ".vscode"]);
-const ALLOWED_DOT_FILES = new Set([".luaurc", ".editorconfig", ".gitignore", ".ignore", ".nvmrc", ".node-version", ".python-version", ".tool-versions", ".swcrc"]);
+const ALLOWED_DOT_FILES = new Set([
+    ".luaurc",
+    ".editorconfig",
+    ".gitignore",
+    ".ignore",
+    ".nvmrc",
+    ".node-version",
+    ".python-version",
+    ".tool-versions",
+    ".swcrc",
+]);
 const ALLOWED_DOT_FILE_PREFIX_RE = /^\.(?:eslintrc|prettierrc|stylelintrc|babelrc)/i;
 
 export function isHiddenDotPath(relPosix) {
-    const parts = String(relPosix ?? "").replace(/^\.\//, "").split(/[\\/]+/).filter(Boolean);
+    const parts = String(relPosix ?? "")
+        .replace(/^\.\//, "")
+        .split(/[\\/]+/)
+        .filter(Boolean);
     if (parts.length === 0) return true;
     for (let i = 0; i < parts.length; i++) {
         if (!parts[i].startsWith(".")) continue;
         const lower = parts[i].toLowerCase();
         if (ALLOWED_DOT_DIRS.has(lower)) continue;
-        if (i === parts.length - 1 && (ALLOWED_DOT_FILES.has(lower) || ALLOWED_DOT_FILE_PREFIX_RE.test(lower) || ENV_TEMPLATE_BASENAME_RE.test(lower))) continue;
+        if (
+            i === parts.length - 1 &&
+            (ALLOWED_DOT_FILES.has(lower) ||
+                ALLOWED_DOT_FILE_PREFIX_RE.test(lower) ||
+                ENV_TEMPLATE_BASENAME_RE.test(lower))
+        )
+            continue;
         return true;
     }
     return false;
@@ -211,12 +270,21 @@ export function resolveSafeRepoFile(absRoot, realRoot, relPath, opts = {}) {
         if (opts.noSymlinks && lstatSync(absFile).isSymbolicLink()) return null;
         const realFile = realpathSync(absFile);
         const realRel = relative(realRoot, realFile);
-        if (isOutsideRelativePath(realRel) || isSensitivePath(realRel) || (!opts.allowDot && isHiddenDotPath(realRel))) return null;
+        if (isOutsideRelativePath(realRel) || isSensitivePath(realRel) || (!opts.allowDot && isHiddenDotPath(realRel)))
+            return null;
         const st = statSync(realFile);
         const maxBytes = opts.maxBytes ?? MAX_SOURCE_READ_BYTES;
-        return st.isFile() && !(maxBytes > 0 && st.size > maxBytes) ? { absFile, realFile, rel, realRel, stat: st } : null;
+        return st.isFile() && !(maxBytes > 0 && st.size > maxBytes)
+            ? { absFile, realFile, rel, realRel, stat: st }
+            : null;
     } catch (err) {
-        if (err && typeof err === "object" && "code" in err && /^(?:ENOENT|EISDIR|ENOTDIR|EACCES|EPERM|EINVAL|ELOOP|ENAMETOOLONG)$/.test(String(err.code))) return null;
+        if (
+            err &&
+            typeof err === "object" &&
+            "code" in err &&
+            /^(?:ENOENT|EISDIR|ENOTDIR|EACCES|EPERM|EINVAL|ELOOP|ENAMETOOLONG)$/.test(String(err.code))
+        )
+            return null;
         throw err;
     }
 }
@@ -254,7 +322,9 @@ export function fileReader(root, opts = {}) {
         try {
             const safe = resolveSafeRepoFile(absRoot, realRoot, path, opts);
             if (safe) lines = readVerifiedLines(safe, shared, opts.maxCachedFiles);
-        } catch { lines = null; }
+        } catch {
+            lines = null;
+        }
         cache.set(path, lines);
         return lines;
     };
@@ -276,14 +346,24 @@ export function isSpanCovered(seenSpans, relFile, startLine, endLine, threshold 
 
 export { readAgySession as readSessionState } from "./session.js";
 
-export function computeBoundedLinesEndLine(lines, startLine = 1, maxRequestedEnd = Infinity, arrayStartsAtStartLine = false) {
+export function computeBoundedLinesEndLine(
+    lines,
+    startLine = 1,
+    maxRequestedEnd = Infinity,
+    arrayStartsAtStartLine = false,
+) {
     if (!Array.isArray(lines) || lines.length === 0) return Math.max(1, startLine);
-    const reqCap = Number.isFinite(maxRequestedEnd) && maxRequestedEnd >= startLine
-        ? Math.min(maxRequestedEnd, startLine + AGY_READ_MAX_LINES - 1)
-        : startLine + AGY_READ_MAX_LINES - 1;
-    const maxCount = Math.min(arrayStartsAtStartLine ? lines.length : lines.length - (startLine - 1), reqCap - startLine + 1);
+    const reqCap =
+        Number.isFinite(maxRequestedEnd) && maxRequestedEnd >= startLine
+            ? Math.min(maxRequestedEnd, startLine + AGY_READ_MAX_LINES - 1)
+            : startLine + AGY_READ_MAX_LINES - 1;
+    const maxCount = Math.min(
+        arrayStartsAtStartLine ? lines.length : lines.length - (startLine - 1),
+        reqCap - startLine + 1,
+    );
     const baseIdx = arrayStartsAtStartLine ? 0 : Math.max(0, startLine - 1);
-    let bytes = 0, end = startLine - 1;
+    let bytes = 0,
+        end = startLine - 1;
     for (let i = 0; i < maxCount; i++) {
         const lineNum = startLine + i;
         // Antigravity formats each read_file line as `${lineNum}: ${line}\n` before applying the 46080-byte cap.
@@ -308,20 +388,25 @@ export function mergeSpan(seenSpans, relFile, startLine, endLine) {
     const merged = [];
     for (const [cs, ce] of existing) {
         const prev = merged[merged.length - 1];
-        if (prev && cs <= prev[1] + 1) { if (ce > prev[1]) prev[1] = ce; }
-        else merged.push([cs, ce]);
+        if (prev && cs <= prev[1] + 1) {
+            if (ce > prev[1]) prev[1] = ce;
+        } else merged.push([cs, ce]);
     }
     while (merged.length > MAX_INTERVALS_PER_FILE) merged.shift();
-    const changed = !prevList || prevList.length !== merged.length
-        || prevList.some((p, i) => !Array.isArray(p) || p[0] !== merged[i][0] || p[1] !== merged[i][1]);
+    const changed =
+        !prevList ||
+        prevList.length !== merged.length ||
+        prevList.some((p, i) => !Array.isArray(p) || p[0] !== merged[i][0] || p[1] !== merged[i][1]);
     seenSpans[file] = merged;
     const keys = Object.keys(seenSpans);
     for (let i = 0; i < keys.length - MAX_SEEN_FILES; i++) delete seenSpans[keys[i]];
     return changed;
 }
 
-const prefixSpanKey = (file, relPrefix = "") => (!relPrefix || file.startsWith(relPrefix) ? file : `${relPrefix}${file}`);
-const SOURCE_HEADING_RE = /^(?:.* — )?(.+):L\d+(?:-L?\d+)?(?:\s|$)/, SOURCE_LINE_RE = /^(\d+): /;
+const prefixSpanKey = (file, relPrefix = "") =>
+    !relPrefix || file.startsWith(relPrefix) ? file : `${relPrefix}${file}`;
+const SOURCE_HEADING_RE = /^(?:.* — )?(.+):L\d+(?:-L?\d+)?(?:\s|$)/,
+    SOURCE_LINE_RE = /^(\d+): /;
 
 /** Records the numbered source lines of an `explore` answer as seen. Returns the files they come from. */
 export function recordShownSource(seenSpans, text, relPrefix = "") {
@@ -426,10 +511,13 @@ export function invalidateSpanIfModified(agyState, spanKey, absPathOrDirs) {
 }
 
 export function clearReadWarnings(state, key) {
-    const prefix = key + ':';
-    for (const [list, last] of [['blockedReadKeys', 'lastBlockedReadKey'], ['warnedReadKeys', 'lastWarnedReadKey']]) {
-        if (Array.isArray(state[list])) state[list] = state[list].filter(k => !k.startsWith(prefix));
-        if (typeof state[last] === 'string' && state[last].startsWith(prefix)) state[last] = null;
+    const prefix = key + ":";
+    for (const [list, last] of [
+        ["blockedReadKeys", "lastBlockedReadKey"],
+        ["warnedReadKeys", "lastWarnedReadKey"],
+    ]) {
+        if (Array.isArray(state[list])) state[list] = state[list].filter((k) => !k.startsWith(prefix));
+        if (typeof state[last] === "string" && state[last].startsWith(prefix)) state[last] = null;
     }
 }
 
@@ -437,31 +525,41 @@ export function invalidateEditedSpans(seenSpans, relFile, firstChangedLine = 1, 
     const normTarget = normalizeRelFile(relFile);
     if (!seenSpans || typeof seenSpans !== "object" || !normTarget) return false;
     const cutoff = Number.isFinite(Number(firstChangedLine)) ? Math.floor(Number(firstChangedLine)) : 1;
-    const hasEnd = lastChangedLine != null && Number.isFinite(Number(lastChangedLine)) && Math.floor(Number(lastChangedLine)) >= cutoff;
+    const hasEnd =
+        lastChangedLine != null &&
+        Number.isFinite(Number(lastChangedLine)) &&
+        Math.floor(Number(lastChangedLine)) >= cutoff;
     const endCutoff = hasEnd ? Math.floor(Number(lastChangedLine)) : null;
     const lineDelta = Number.isFinite(Number(opts?.lineDelta)) ? Math.floor(Number(opts.lineDelta)) : null;
     const prefixLabel = opts?.label ? `${normalizeRelFile(opts.label).replace(/\/+$/, "")}/` : "";
     let changed = false;
     for (const key of Object.keys(seenSpans)) {
         const nk = normalizeRelFile(key);
-        const matches = nk === normTarget
-            || (prefixLabel && (nk === `${prefixLabel}${normTarget}` || normTarget === `${prefixLabel}${nk}`));
+        const matches =
+            nk === normTarget ||
+            (prefixLabel && (nk === `${prefixLabel}${normTarget}` || normTarget === `${prefixLabel}${nk}`));
         if (!matches) continue;
         changed = true;
-        if (cutoff <= 1 && !hasEnd) { delete seenSpans[key]; continue; }
+        if (cutoff <= 1 && !hasEnd) {
+            delete seenSpans[key];
+            continue;
+        }
         const kept = [];
         for (const pair of Array.isArray(seenSpans[key]) ? seenSpans[key] : []) {
             if (!Array.isArray(pair) || pair.length < 2) continue;
-            const s = Number(pair[0]), e = Number(pair[1]);
+            const s = Number(pair[0]),
+                e = Number(pair[1]);
             if (hasEnd) {
                 if (e < cutoff) kept.push([s, e]);
                 else if (s > endCutoff && lineDelta !== null) {
-                    const ns = s + lineDelta, ne = e + lineDelta;
+                    const ns = s + lineDelta,
+                        ne = e + lineDelta;
                     if (ns >= 1 && ne >= ns) kept.push([ns, ne]);
                 } else {
                     if (s < cutoff) kept.push([s, cutoff - 1]);
                     if (e > endCutoff && lineDelta !== null) {
-                        const ns = endCutoff + 1 + lineDelta, ne = e + lineDelta;
+                        const ns = endCutoff + 1 + lineDelta,
+                            ne = e + lineDelta;
                         if (ns >= 1 && ne >= ns) kept.push([ns, ne]);
                     }
                 }

@@ -20,48 +20,102 @@ import { readSourceFileCached } from "../util/read-cache.js";
 import { fileReader } from "../util/spans.js";
 import { checkLuauRobloxFile, isRobloxAdapterActive } from "./adapters/luau-roblox.js";
 import {
-    barePackageName, checkFileAstSlop, checkSyntaxErrors,
-    collectDeclaredNpmDeps, extractJsTsImportSpecifiers, isCliOutputPath, isSidecarPath,
-    isVirtualOrHostDep, parseAstSync,
+    barePackageName,
+    checkFileAstSlop,
+    checkSyntaxErrors,
+    collectDeclaredNpmDeps,
+    extractJsTsImportSpecifiers,
+    isCliOutputPath,
+    isSidecarPath,
+    isVirtualOrHostDep,
+    parseAstSync,
 } from "./ast-slop.js";
 import { warmGrammars } from "../graph/grammars.js";
 import { applyHealthFixes } from "./autofix.js";
 import { detectAstClones, extractSubBlockShingles, findFastHelperReinvention } from "./clones.js";
-import { detectEnvVarDrift, detectFloatingPromises, runFileHealthDetectorsCached, runGraphHealthDetectors } from "./detectors.js";
+import {
+    detectEnvVarDrift,
+    detectFloatingPromises,
+    runFileHealthDetectorsCached,
+    runGraphHealthDetectors,
+} from "./detectors.js";
 import { buildTreemapData } from "./format.js";
 import { isStrictExtractedEdge, runGraphMetrics } from "./graph-metrics.js";
 import { readHealthCasEntry, writeHealthCasEntry } from "./health-cas.js";
-import { checkHollowTestsInFile, checkMonolithAccretion, makeBrokenArtifactFinding, runIntegrityChecks } from "./integrity.js";
+import {
+    checkHollowTestsInFile,
+    checkMonolithAccretion,
+    makeBrokenArtifactFinding,
+    runIntegrityChecks,
+} from "./integrity.js";
 import { classifyDiffRegressions, evaluateRatchet } from "./regression.js";
 import { getLatestHealthReview, importHealthReview, prepareHealthReview } from "./review.js";
 import { computeHealthScore, dimensionForFinding, evaluateFailThreshold, extractDimScoresMap } from "./scoring.js";
 import {
-    applyWaivers, classifyZone, currentGitSha, dedupeAndSortFindings, HEALTH_AST_CACHE_VERSION,
-    loadHealthAstCache, loadHealthTrend, loadLatestHealthRun, normPath, rankFindingsByRisk,
-    saveHealthAstCacheDelta, saveHealthRun, SEVERITY_ORDER,
+    applyWaivers,
+    classifyZone,
+    currentGitSha,
+    dedupeAndSortFindings,
+    HEALTH_AST_CACHE_VERSION,
+    loadHealthAstCache,
+    loadHealthTrend,
+    loadLatestHealthRun,
+    normPath,
+    rankFindingsByRisk,
+    saveHealthAstCacheDelta,
+    saveHealthRun,
+    SEVERITY_ORDER,
 } from "./store.js";
 
 const MAX_AST_FILE_BYTES = 512 * 1024;
 const WORKER_FILE_URL = new URL("./ast-worker.js", import.meta.url);
 const CATEGORY_ALIASES = Object.freeze({
-    arch: "architecture", coupling: "architecture", dead: "dead_code", bloat: "dead_code",
-    dup: "duplication", clones: "duplication", slop: "slop_correctness", correctness: "slop_correctness",
-    integrity: "integrity_tests", tests: "integrity_tests",
+    arch: "architecture",
+    coupling: "architecture",
+    dead: "dead_code",
+    bloat: "dead_code",
+    dup: "duplication",
+    clones: "duplication",
+    slop: "slop_correctness",
+    correctness: "slop_correctness",
+    integrity: "integrity_tests",
+    tests: "integrity_tests",
 });
-const ARTIFACT_RELS = new Set(["doc_link", "manifest_link", "workflow_link", "asset_link", "code_io_link", "web_link", "schema_link", "dynamic_load"]);
+const ARTIFACT_RELS = new Set([
+    "doc_link",
+    "manifest_link",
+    "workflow_link",
+    "asset_link",
+    "code_io_link",
+    "web_link",
+    "schema_link",
+    "dynamic_load",
+]);
 const memAstEntryCache = new Map();
 
 export { runFileHealthDetectorsCached };
 
 function buildPathFilter(inPaths) {
     if (!inPaths || (Array.isArray(inPaths) && inPaths.length === 0)) return null;
-    const prefixes = (Array.isArray(inPaths) ? inPaths : [inPaths]).map((p) => normalizePathPrefix(p)).flat().filter(Boolean);
+    const prefixes = (Array.isArray(inPaths) ? inPaths : [inPaths])
+        .map((p) => normalizePathPrefix(p))
+        .flat()
+        .filter(Boolean);
     return prefixes.length > 0 ? (fp) => pathUnderPrefix(normPath(fp), prefixes) : null;
 }
 
 function buildCategoryFilter(only) {
     if (!only) return null;
-    const set = new Set((Array.isArray(only) ? only : String(only).split(",")).map((e) => String(e || "").trim().toLowerCase()).filter(Boolean).map((k) => CATEGORY_ALIASES[k] ?? k));
+    const set = new Set(
+        (Array.isArray(only) ? only : String(only).split(","))
+            .map((e) =>
+                String(e || "")
+                    .trim()
+                    .toLowerCase(),
+            )
+            .filter(Boolean)
+            .map((k) => CATEGORY_ALIASES[k] ?? k),
+    );
     return set.size > 0 ? (f) => set.has(dimensionForFinding(f)) || set.has(String(f.rule || "").toLowerCase()) : null;
 }
 
@@ -69,7 +123,11 @@ function resolveGraphOrThrow(repoRoot, contextDirOverride) {
     const absRoot = resolve(repoRoot);
     const contextDir = contextDirFor(absRoot, contextDirOverride);
     const graph = loadGraphCached(contextDir);
-    if (!graph) { const err = new Error("No plexer index found — run `plexer build` first."); err.code = "NO_GRAPH"; throw err; }
+    if (!graph) {
+        const err = new Error("No plexer index found — run `plexer build` first.");
+        err.code = "NO_GRAPH";
+        throw err;
+    }
     return { absRoot, contextDir, graph };
 }
 
@@ -87,11 +145,14 @@ function readCodeFileTextBounded(absFile) {
 }
 
 function readIndexedCodeFiles(absRoot, graph, fileFilter) {
-    const fileContents = new Map(), codePaths = [];
+    const fileContents = new Map(),
+        codePaths = [];
     for (const n of graph.nodes ?? []) {
         if (n.kind !== "file" || !n.path) continue;
-        const p = normPath(n.path), z = classifyZone(p);
-        if (z === "vendor" || z === "generated" || (z === "archive" && !fileFilter) || (fileFilter && !fileFilter(p))) continue;
+        const p = normPath(n.path),
+            z = classifyZone(p);
+        if (z === "vendor" || z === "generated" || (z === "archive" && !fileFilter) || (fileFilter && !fileFilter(p)))
+            continue;
         const abs = join(absRoot, p);
         if (!existsSync(abs)) continue;
         const text = readCodeFileTextBounded(abs);
@@ -104,13 +165,19 @@ function readIndexedCodeFiles(absRoot, graph, fileFilter) {
 
 function computeFileFanMaps(graph) {
     const byId = new Map((graph?.nodes ?? []).map((n) => [n.id, n]));
-    const fanIn = new Map(), fanOut = new Map();
+    const fanIn = new Map(),
+        fanOut = new Map();
     for (const e of graph?.edges ?? []) {
         if (!isStrictExtractedEdge(e) || (e.relation !== "imports" && e.relation !== "reexports")) continue;
-        const s = byId.get(e.source), t = byId.get(e.target);
+        const s = byId.get(e.source),
+            t = byId.get(e.target);
         if (s?.kind === "file" && t?.kind === "file") {
-            const sp = normPath(s.path), tp = normPath(t.path);
-            if (sp !== tp) { fanOut.set(sp, (fanOut.get(sp) || 0) + 1); fanIn.set(tp, (fanIn.get(tp) || 0) + 1); }
+            const sp = normPath(s.path),
+                tp = normPath(t.path);
+            if (sp !== tp) {
+                fanOut.set(sp, (fanOut.get(sp) || 0) + 1);
+                fanIn.set(tp, (fanIn.get(tp) || 0) + 1);
+            }
         }
     }
     return { fanIn, fanOut };
@@ -134,39 +201,61 @@ function hydrateCachedEntry(cached, rawFindings, precomputedImports, precomputed
 
 const DEFAULT_AST_WORKER_TIMEOUT_MS = 30_000;
 
-async function analyzeUncachedFilesInWorkers(uncached, { repoRoot, robloxActive, timeoutMs = DEFAULT_AST_WORKER_TIMEOUT_MS }) {
-    const workerCount = Math.min(8, Math.max(2, Math.max(1, availableParallelism?.() ?? 2) - 1), Math.ceil(uncached.length / 10));
+async function analyzeUncachedFilesInWorkers(
+    uncached,
+    { repoRoot, robloxActive, timeoutMs = DEFAULT_AST_WORKER_TIMEOUT_MS },
+) {
+    const workerCount = Math.min(
+        8,
+        Math.max(2, Math.max(1, availableParallelism?.() ?? 2) - 1),
+        Math.ceil(uncached.length / 10),
+    );
     const buckets = Array.from({ length: workerCount }, () => []);
-    [...uncached].sort((a, b) => b.content.length - a.content.length).forEach((item, i) => buckets[i % workerCount].push(item));
+    [...uncached]
+        .sort((a, b) => b.content.length - a.content.length)
+        .forEach((item, i) => buckets[i % workerCount].push(item));
     const activeWorkers = [];
     const terminateAll = () => {
         for (const w of activeWorkers) w.terminate().catch(() => {});
     };
     try {
-        const chunks = await Promise.all(buckets.filter((b) => b.length > 0).map((items) => new Promise((resolveJob, rejectJob) => {
-            const w = new Worker(WORKER_FILE_URL, { workerData: { items, repoRoot, robloxActive } });
-            activeWorkers.push(w);
-            let settled = false;
-            const timer = timeoutMs > 0 ? setTimeout(() => {
-                w.terminate().catch(() => {});
-                finish(new Error(`Health AST worker timed out after ${timeoutMs}ms`));
-            }, timeoutMs) : null;
-            timer?.unref?.();
-            const finish = (err, val) => {
-                if (settled) return;
-                settled = true;
-                if (timer) clearTimeout(timer);
-                if (err) {
-                    terminateAll();
-                    rejectJob(err);
-                } else {
-                    resolveJob(val);
-                }
-            };
-            w.on("message", (msg) => { w.terminate().catch(() => {}); msg?.error ? finish(new Error(msg.error)) : finish(null, Array.isArray(msg) ? msg : []); });
-            w.on("error", (err) => finish(err));
-            w.on("exit", (code) => finish(new Error(`Health AST worker exited with code ${code}`)));
-        })));
+        const chunks = await Promise.all(
+            buckets
+                .filter((b) => b.length > 0)
+                .map(
+                    (items) =>
+                        new Promise((resolveJob, rejectJob) => {
+                            const w = new Worker(WORKER_FILE_URL, { workerData: { items, repoRoot, robloxActive } });
+                            activeWorkers.push(w);
+                            let settled = false;
+                            const timer =
+                                timeoutMs > 0
+                                    ? setTimeout(() => {
+                                          w.terminate().catch(() => {});
+                                          finish(new Error(`Health AST worker timed out after ${timeoutMs}ms`));
+                                      }, timeoutMs)
+                                    : null;
+                            timer?.unref?.();
+                            const finish = (err, val) => {
+                                if (settled) return;
+                                settled = true;
+                                if (timer) clearTimeout(timer);
+                                if (err) {
+                                    terminateAll();
+                                    rejectJob(err);
+                                } else {
+                                    resolveJob(val);
+                                }
+                            };
+                            w.on("message", (msg) => {
+                                w.terminate().catch(() => {});
+                                msg?.error ? finish(new Error(msg.error)) : finish(null, Array.isArray(msg) ? msg : []);
+                            });
+                            w.on("error", (err) => finish(err));
+                            w.on("exit", (code) => finish(new Error(`Health AST worker exited with code ${code}`)));
+                        }),
+                ),
+        );
         return chunks.flat();
     } catch (err) {
         terminateAll();
@@ -182,7 +271,13 @@ function partitionCachedAstFiles(absRoot, fileContents, prevAstCache, { noCache,
         const memKey = `${absRoot}\0${relPath}\0${h}`;
         const memHit = noCache ? null : memAstEntryCache.get(memKey);
         if (memHit) {
-            hydrateCachedEntry(memHit, state.rawFindings, state.precomputedImports, state.precomputedSubblocks, relPath);
+            hydrateCachedEntry(
+                memHit,
+                state.rawFindings,
+                state.precomputedImports,
+                state.precomputedSubblocks,
+                relPath,
+            );
             state.nextAstCache[relPath] = memHit.disk;
             continue;
         }
@@ -195,11 +290,23 @@ function partitionCachedAstFiles(absRoot, fileContents, prevAstCache, { noCache,
             continue;
         }
         if (!noCache) {
-            const casHit = readHealthCasEntry({ version: HEALTH_AST_CACHE_VERSION, relPath, zone: z, robloxActive, contentHash: h });
+            const casHit = readHealthCasEntry({
+                version: HEALTH_AST_CACHE_VERSION,
+                relPath,
+                zone: z,
+                robloxActive,
+                contentHash: h,
+            });
             if (casHit) {
                 const disk = { h, f: casHit.findings, im: casHit.imports, sb: casHit.subblocks };
                 const entry = { f: casHit.findings, im: casHit.imports, sb: casHit.subblocks, sbTyped: null, disk };
-                hydrateCachedEntry(entry, state.rawFindings, state.precomputedImports, state.precomputedSubblocks, relPath);
+                hydrateCachedEntry(
+                    entry,
+                    state.rawFindings,
+                    state.precomputedImports,
+                    state.precomputedSubblocks,
+                    relPath,
+                );
                 putMemAstEntry(memKey, entry);
                 state.nextAstCache[relPath] = disk;
                 state.deltaUpserts[relPath] = disk;
@@ -214,14 +321,24 @@ function partitionCachedAstFiles(absRoot, fileContents, prevAstCache, { noCache,
 function analyzeSingleFileInProcess(item, { absRoot, robloxActive, noCache }, state) {
     const { relPath, content, h, z, memKey } = item;
     const root = parseAstSync(relPath, content)?.root ?? null;
-    const fileFindings = [], fileSubblocks = [], fileSubblocksTyped = [];
+    const fileFindings = [],
+        fileSubblocks = [],
+        fileSubblocksTyped = [];
     let fileImports = null;
     try {
         if (root && /\.(?:[cm]?js|jsx|[cm]?ts|tsx)$/i.test(relPath)) {
             fileImports = extractJsTsImportSpecifiers(root, content);
             state.precomputedImports.set(relPath, fileImports);
         }
-        fileFindings.push(...checkFileAstSlop(relPath, content, { root, graph: null, repoRoot: absRoot, skipPhantomDeps: true, fastGuard: false }));
+        fileFindings.push(
+            ...checkFileAstSlop(relPath, content, {
+                root,
+                graph: null,
+                repoRoot: absRoot,
+                skipPhantomDeps: true,
+                fastGuard: false,
+            }),
+        );
         if (root) {
             if (z === "production") {
                 for (const b of extractSubBlockShingles(relPath, root, undefined, undefined, content)) {
@@ -240,7 +357,14 @@ function analyzeSingleFileInProcess(item, { absRoot, robloxActive, noCache }, st
     state.rawFindings.push(...fileFindings);
     const diskEntry = { h, f: fileFindings, im: fileImports, sb: fileSubblocks };
     state.nextAstCache[relPath] = diskEntry;
-    if (!noCache) putMemAstEntry(memKey, { f: fileFindings, im: fileImports, sb: fileSubblocks, sbTyped: fileSubblocksTyped, disk: diskEntry });
+    if (!noCache)
+        putMemAstEntry(memKey, {
+            f: fileFindings,
+            im: fileImports,
+            sb: fileSubblocks,
+            sbTyped: fileSubblocksTyped,
+            disk: diskEntry,
+        });
 }
 
 const scanResultLru = new Map();
@@ -248,8 +372,14 @@ const scanStatResultLru = new Map();
 const savedRunIdsByScope = new Map();
 const SCAN_RESULT_LRU_MAX = 16;
 const HEALTH_CONFIG_FILES = [
-    ".plexerignore", ".plexer.json", ".plexerrc.json", "plexer.json", "package.json",
-    ".env.example", ".env.template", ".env.sample",
+    ".plexerignore",
+    ".plexer.json",
+    ".plexerrc.json",
+    "plexer.json",
+    "package.json",
+    ".env.example",
+    ".env.template",
+    ".env.sample",
 ];
 
 function statFpToken(absPath) {
@@ -264,11 +394,16 @@ function statFpToken(absPath) {
 
 function computeScanStatFingerprint({ absRoot, contextDir, scopeLabel, robloxActive, noGit, graph, fileFilter }) {
     const h = createHash("sha1");
-    h.update(`stat|${HEALTH_AST_CACHE_VERSION}|${absRoot}|${contextDir}|${scopeLabel}|${robloxActive ? 1 : 0}|${noGit ? 1 : 0}|${graph?.nodes?.length ?? 0}|${graph?.edges?.length ?? 0}|${graph?.generated_at ?? ""}`);
+    h.update(
+        `stat|${HEALTH_AST_CACHE_VERSION}|${absRoot}|${contextDir}|${scopeLabel}|${robloxActive ? 1 : 0}|${noGit ? 1 : 0}|${graph?.nodes?.length ?? 0}|${graph?.edges?.length ?? 0}|${graph?.generated_at ?? ""}`,
+    );
     if (!noGit) h.update("\0git\0").update(readCheckoutHeadSha(absRoot) ?? "");
     for (const cfgName of HEALTH_CONFIG_FILES) {
         const cfgPath = join(absRoot, cfgName);
-        if (!existsSync(cfgPath)) { h.update(`\0${cfgName}\0-`); continue; }
+        if (!existsSync(cfgPath)) {
+            h.update(`\0${cfgName}\0-`);
+            continue;
+        }
         const tok = statFpToken(cfgPath);
         if (!tok) return null;
         h.update(`\0${cfgName}\0${tok}`);
@@ -279,7 +414,13 @@ function computeScanStatFingerprint({ absRoot, contextDir, scopeLabel, robloxAct
         const p = normPath(n.path);
         if (n.kind === "file") {
             const z = classifyZone(p);
-            if (z === "vendor" || z === "generated" || (z === "archive" && !fileFilter) || (fileFilter && !fileFilter(p))) continue;
+            if (
+                z === "vendor" ||
+                z === "generated" ||
+                (z === "archive" && !fileFilter) ||
+                (fileFilter && !fileFilter(p))
+            )
+                continue;
             paths.add(p);
         } else if (n.kind === "artifact" || n.kind === "doc" || p.endsWith("/package.json")) {
             paths.add(p);
@@ -294,15 +435,20 @@ function computeScanStatFingerprint({ absRoot, contextDir, scopeLabel, robloxAct
 
 function computeScanContentFingerprint({ absRoot, contextDir, scopeLabel, robloxActive, noGit, graph, fileContents }) {
     const h = createHash("sha1");
-    h.update(`${HEALTH_AST_CACHE_VERSION}|${absRoot}|${contextDir}|${scopeLabel}|${robloxActive ? 1 : 0}|${noGit ? 1 : 0}|${graph?.nodes?.length ?? 0}|${graph?.edges?.length ?? 0}|${graph?.generated_at ?? ""}`);
+    h.update(
+        `${HEALTH_AST_CACHE_VERSION}|${absRoot}|${contextDir}|${scopeLabel}|${robloxActive ? 1 : 0}|${noGit ? 1 : 0}|${graph?.nodes?.length ?? 0}|${graph?.edges?.length ?? 0}|${graph?.generated_at ?? ""}`,
+    );
     if (!noGit) {
         h.update("\0git\0").update(readCheckoutHeadSha(absRoot) ?? "");
     }
     for (const cfgName of HEALTH_CONFIG_FILES) {
         const cfgPath = join(absRoot, cfgName);
         if (existsSync(cfgPath)) {
-            try { h.update("\0").update(cfgName).update("\0").update(readFileSync(cfgPath, "utf8")); }
-            catch { /* ignore unreadable config */ }
+            try {
+                h.update("\0").update(cfgName).update("\0").update(readFileSync(cfgPath, "utf8"));
+            } catch {
+                /* ignore unreadable config */
+            }
         }
     }
     for (const rel of [...fileContents.keys()].sort()) {
@@ -322,7 +468,8 @@ function buildPreviousScoreDelta(contextDir, scopeLabel, score) {
     const prevMs = prev.createdAt ? Date.parse(prev.createdAt) : NaN;
     if (Number.isFinite(prevMs) && Math.abs(Date.now() - prevMs) > 30 * 60_000) return null;
     const prevActive = Array.isArray(prev.findings) ? prev.findings.filter((f) => !f.waived).length : null;
-    if (prev.objectiveScore === score.objective && (prevActive === null || prevActive === score.activeCount)) return null;
+    if (prev.objectiveScore === score.objective && (prevActive === null || prevActive === score.activeCount))
+        return null;
     return {
         objective: prev.objectiveScore,
         deltaScore: (score.objective ?? 100) - prev.objectiveScore,
@@ -330,30 +477,45 @@ function buildPreviousScoreDelta(contextDir, scopeLabel, score) {
     };
 }
 
-function tryReturnCachedHealthScan(scanFp, opts, { absRoot, contextDir, scopeLabel, catFilter, shouldSave, t0 }, lruMap = scanResultLru) {
+function tryReturnCachedHealthScan(
+    scanFp,
+    opts,
+    { absRoot, contextDir, scopeLabel, catFilter, shouldSave, t0 },
+    lruMap = scanResultLru,
+) {
     const cachedScan = scanFp ? lruMap.get(scanFp) : null;
     if (!cachedScan) return null;
     const saveKey = `${contextDir}\0${scopeLabel}\0${cachedScan.contentFp ?? scanFp}`;
     let savedRunId = savedRunIdsByScope.get(saveKey) ?? null;
     if (shouldSave && (savedRunId === null || opts.save === true)) {
         savedRunId = saveHealthRun(contextDir, {
-            gitSha: currentGitSha(absRoot), scope: scopeLabel, objectiveScore: cachedScan.score.objective,
-            dimScores: extractDimScoresMap(cachedScan.score), findings: cachedScan.allFindings, waivedCount: cachedScan.score.waivedCount,
+            gitSha: currentGitSha(absRoot),
+            scope: scopeLabel,
+            objectiveScore: cachedScan.score.objective,
+            dimScores: extractDimScoresMap(cachedScan.score),
+            findings: cachedScan.allFindings,
+            waivedCount: cachedScan.score.waivedCount,
         }).runId;
         if (savedRunId !== null) putSavedRunId(saveKey, savedRunId);
     }
     const findings = catFilter ? cachedScan.allFindings.filter(catFilter) : cachedScan.allFindings;
     const failCheck = evaluateFailThreshold(findings, opts.failOn);
     return {
-        mode: "scan", scope: scopeLabel, runId: shouldSave ? savedRunId : null,
-        durationMs: Math.round(performance.now() - t0), score: cachedScan.score, findings,
-        review: getLatestHealthReview(contextDir), failCheck,
+        mode: "scan",
+        scope: scopeLabel,
+        runId: shouldSave ? savedRunId : null,
+        durationMs: Math.round(performance.now() - t0),
+        score: cachedScan.score,
+        findings,
+        review: getLatestHealthReview(contextDir),
+        failCheck,
     };
 }
 
 export async function runHealthScan(repoRoot, opts = {}) {
     const t0 = performance.now();
-    if (opts.diff) return runHealthCheck(repoRoot, { ...opts, base: typeof opts.diff === "string" ? opts.diff : opts.base });
+    if (opts.diff)
+        return runHealthCheck(repoRoot, { ...opts, base: typeof opts.diff === "string" ? opts.diff : opts.base });
     const { absRoot, contextDir, graph } = resolveGraphOrThrow(repoRoot, opts.contextDir);
     const inScope = opts.in ?? (opts.path ? [opts.path] : null);
     const scopeLabel = inScope ? (Array.isArray(inScope) ? inScope.join(",") : String(inScope)) : "repo";
@@ -362,27 +524,68 @@ export async function runHealthScan(repoRoot, opts = {}) {
     const shouldSave = !opts.stateless && opts.save !== false && (Boolean(opts.save) || (!inScope && !catFilter));
     const robloxActive = isRobloxAdapterActive(absRoot);
     const statFp = !opts.noCache
-        ? computeScanStatFingerprint({ absRoot, contextDir, scopeLabel, robloxActive, noGit: Boolean(opts.noGit), graph, fileFilter })
+        ? computeScanStatFingerprint({
+              absRoot,
+              contextDir,
+              scopeLabel,
+              robloxActive,
+              noGit: Boolean(opts.noGit),
+              graph,
+              fileFilter,
+          })
         : null;
-    const statCached = tryReturnCachedHealthScan(statFp, opts, { absRoot, contextDir, scopeLabel, catFilter, shouldSave, t0 }, scanStatResultLru);
+    const statCached = tryReturnCachedHealthScan(
+        statFp,
+        opts,
+        { absRoot, contextDir, scopeLabel, catFilter, shouldSave, t0 },
+        scanStatResultLru,
+    );
     if (statCached) return statCached;
     const { fileContents, codePaths } = readIndexedCodeFiles(absRoot, graph, fileFilter);
     const scanFp = !opts.noCache
-        ? computeScanContentFingerprint({ absRoot, contextDir, scopeLabel, robloxActive, noGit: Boolean(opts.noGit), graph, fileContents })
+        ? computeScanContentFingerprint({
+              absRoot,
+              contextDir,
+              scopeLabel,
+              robloxActive,
+              noGit: Boolean(opts.noGit),
+              graph,
+              fileContents,
+          })
         : null;
-    const cachedResult = tryReturnCachedHealthScan(scanFp, opts, { absRoot, contextDir, scopeLabel, catFilter, shouldSave, t0 });
+    const cachedResult = tryReturnCachedHealthScan(scanFp, opts, {
+        absRoot,
+        contextDir,
+        scopeLabel,
+        catFilter,
+        shouldSave,
+        t0,
+    });
     if (cachedResult) {
         if (statFp) putScanStatResultLru(statFp, scanResultLru.get(scanFp));
         return cachedResult;
     }
     const gitHistory = opts.noGit ? null : analyzeGitHistory(absRoot, contextDir);
-    const state = { rawFindings: [], precomputedImports: new Map(), precomputedSubblocks: [], nextAstCache: {}, deltaUpserts: {} };
+    const state = {
+        rawFindings: [],
+        precomputedImports: new Map(),
+        precomputedSubblocks: [],
+        nextAstCache: {},
+        deltaUpserts: {},
+    };
     const prevAstCache = opts.noCache ? {} : (loadHealthAstCache(contextDir) ?? {});
-    const uncached = partitionCachedAstFiles(absRoot, fileContents, prevAstCache, { noCache: Boolean(opts.noCache), robloxActive }, state);
+    const uncached = partitionCachedAstFiles(
+        absRoot,
+        fileContents,
+        prevAstCache,
+        { noCache: Boolean(opts.noCache), robloxActive },
+        state,
+    );
 
-    const workerPromise = uncached.length >= 24 && process.env.PLEXER_NO_WORKERS !== "1"
-        ? analyzeUncachedFilesInWorkers(uncached, { repoRoot: null, robloxActive }).catch(() => null)
-        : null;
+    const workerPromise =
+        uncached.length >= 24 && process.env.PLEXER_NO_WORKERS !== "1"
+            ? analyzeUncachedFilesInWorkers(uncached, { repoRoot: null, robloxActive }).catch(() => null)
+            : null;
     const gm = runGraphMetrics(graph, { repoRoot: absRoot, gitHistory, fileFilter, fileContents });
     state.rawFindings.push(...gm.findings);
     const workerResults = workerPromise ? await workerPromise : null;
@@ -392,12 +595,27 @@ export async function runHealthScan(repoRoot, opts = {}) {
             const z = classifyZone(relPath);
             const diskEntry = { h, f, im, sb };
             const memEntry = { f, im, sb, sbTyped: null, disk: diskEntry };
-            hydrateCachedEntry(memEntry, state.rawFindings, state.precomputedImports, state.precomputedSubblocks, relPath);
+            hydrateCachedEntry(
+                memEntry,
+                state.rawFindings,
+                state.precomputedImports,
+                state.precomputedSubblocks,
+                relPath,
+            );
             state.nextAstCache[relPath] = diskEntry;
             state.deltaUpserts[relPath] = diskEntry;
             if (!opts.noCache) {
                 putMemAstEntry(`${absRoot}\0${relPath}\0${h}`, memEntry);
-                writeHealthCasEntry({ version: HEALTH_AST_CACHE_VERSION, relPath, zone: z, robloxActive, contentHash: h, findings: f, imports: im, subblocks: sb });
+                writeHealthCasEntry({
+                    version: HEALTH_AST_CACHE_VERSION,
+                    relPath,
+                    zone: z,
+                    robloxActive,
+                    contentHash: h,
+                    findings: f,
+                    imports: im,
+                    subblocks: sb,
+                });
             }
         }
     } else if (uncached.length > 0) {
@@ -408,7 +626,16 @@ export async function runHealthScan(repoRoot, opts = {}) {
             if (diskEntry) {
                 state.deltaUpserts[item.relPath] = diskEntry;
                 if (!opts.noCache) {
-                    writeHealthCasEntry({ version: HEALTH_AST_CACHE_VERSION, relPath: item.relPath, zone: item.z, robloxActive, contentHash: item.h, findings: diskEntry.f, imports: diskEntry.im, subblocks: diskEntry.sb });
+                    writeHealthCasEntry({
+                        version: HEALTH_AST_CACHE_VERSION,
+                        relPath: item.relPath,
+                        zone: item.z,
+                        robloxActive,
+                        contentHash: item.h,
+                        findings: diskEntry.f,
+                        imports: diskEntry.im,
+                        subblocks: diskEntry.sb,
+                    });
                 }
             }
         }
@@ -421,12 +648,35 @@ export async function runHealthScan(repoRoot, opts = {}) {
     }
 
     const store = openSqliteStore(contextDir, { create: false, readOnly: true });
-    state.rawFindings.push(...detectAstClones({ store, read: fileReader(absRoot), precomputedSubblocks: state.precomputedSubblocks, fileFilter }));
-    state.rawFindings.push(...runIntegrityChecks(absRoot, graph, { fileContents, precomputedImports: state.precomputedImports, skipHollowTests: true, skipPhantomDeps: true, fileFilter }));
-    state.rawFindings.push(...runGraphHealthDetectors(absRoot, graph, fileContents, { fileFilter, diffMode: false, noCache: Boolean(opts.noCache) }));
+    state.rawFindings.push(
+        ...detectAstClones({
+            store,
+            read: fileReader(absRoot),
+            precomputedSubblocks: state.precomputedSubblocks,
+            fileFilter,
+        }),
+    );
+    state.rawFindings.push(
+        ...runIntegrityChecks(absRoot, graph, {
+            fileContents,
+            precomputedImports: state.precomputedImports,
+            skipHollowTests: true,
+            skipPhantomDeps: true,
+            fileFilter,
+        }),
+    );
+    state.rawFindings.push(
+        ...runGraphHealthDetectors(absRoot, graph, fileContents, {
+            fileFilter,
+            diffMode: false,
+            noCache: Boolean(opts.noCache),
+        }),
+    );
 
     await warmGrammars(state.rawFindings.filter((f) => f.rule === "syntax_error").map((f) => f.file));
-    const rawFindings = opts.noGit ? state.rawFindings : dropSyntaxErrorsOfLastCommit(absRoot, state.rawFindings, fileContents);
+    const rawFindings = opts.noGit
+        ? state.rawFindings
+        : dropSyntaxErrorsOfLastCommit(absRoot, state.rawFindings, fileContents);
     const allFindings = applyWaivers(dedupeAndSortFindings(rawFindings), { repoRoot: absRoot, fileContents });
     const score = computeHealthScore(allFindings, { prodFileCount: Math.max(1, gm.prodFileCount || codePaths.length) });
     const findings = catFilter ? allFindings.filter(catFilter) : allFindings;
@@ -442,8 +692,12 @@ export async function runHealthScan(repoRoot, opts = {}) {
             }
         }
         savedRunId = saveHealthRun(contextDir, {
-            gitSha: currentGitSha(absRoot), scope: scopeLabel, objectiveScore: score.objective,
-            dimScores: extractDimScoresMap(score), findings: allFindings, waivedCount: score.waivedCount,
+            gitSha: currentGitSha(absRoot),
+            scope: scopeLabel,
+            objectiveScore: score.objective,
+            dimScores: extractDimScoresMap(score),
+            findings: allFindings,
+            waivedCount: score.waivedCount,
         }).runId;
     }
     const cacheEntry = { allFindings, score, contentFp: scanFp };
@@ -451,8 +705,14 @@ export async function runHealthScan(repoRoot, opts = {}) {
     if (scanFp) putScanResultLru(scanFp, cacheEntry);
     if (statFp) putScanStatResultLru(statFp, cacheEntry);
     return {
-        mode: "scan", scope: scopeLabel, runId: savedRunId, durationMs: Math.round(performance.now() - t0),
-        score, findings, review: getLatestHealthReview(contextDir), failCheck,
+        mode: "scan",
+        scope: scopeLabel,
+        runId: savedRunId,
+        durationMs: Math.round(performance.now() - t0),
+        score,
+        findings,
+        review: getLatestHealthReview(contextDir),
+        failCheck,
         ...(previousScore ? { previousScore } : {}),
     };
 }
@@ -465,15 +725,25 @@ function dropSyntaxErrorsOfLastCommit(absRoot, findings, fileContents) {
     const committed = readPreImageFilesBatch(absRoot, "HEAD", files);
     const knownLines = new Map();
     for (const [file, text] of committed) {
-        const root = parseAstSync(file, text)?.root, found = [], lines = text.split("\n");
-        try { checkSyntaxErrors(file, root, null, found); } finally { root?._tree?.delete?.(); }
+        const root = parseAstSync(file, text)?.root,
+            found = [],
+            lines = text.split("\n");
+        try {
+            checkSyntaxErrors(file, root, null, found);
+        } finally {
+            root?._tree?.delete?.();
+        }
         knownLines.set(file, new Set(found.map((f) => lines[f.line - 1])));
     }
-    return findings.filter((f) => !isSyntax(f) || !knownLines.get(f.file)?.has(fileContents.get(f.file)?.split("\n")[f.line - 1]));
+    return findings.filter(
+        (f) => !isSyntax(f) || !knownLines.get(f.file)?.has(fileContents.get(f.file)?.split("\n")[f.line - 1]),
+    );
 }
 
 function checkChangedArtifactLinks(absRoot, graph, changedSet, rawFindings) {
-    const hasSource = (graph?.edges ?? []).some((e) => e && (e.broken || ARTIFACT_RELS.has(e.relation)) && changedSet.has(normPath(e.source)));
+    const hasSource = (graph?.edges ?? []).some(
+        (e) => e && (e.broken || ARTIFACT_RELS.has(e.relation)) && changedSet.has(normPath(e.source)),
+    );
     if (!hasSource) return;
     for (const e of inspectArtifactLinks(absRoot, graph).broken) {
         const src = normPath(e.source);
@@ -509,7 +779,13 @@ function collectLivePhantomDepsForFile(relPath, imports, declaredDeps) {
         const spec = typeof item === "string" ? item : item?.spec;
         if (!spec) continue;
         const pkg = barePackageName(spec);
-        if (!pkg || isVirtualOrHostDep(spec, pkg, relPath) || declaredDeps.has(pkg) || declaredDeps.has(`@types/${pkg}`)) continue;
+        if (
+            !pkg ||
+            isVirtualOrHostDep(spec, pkg, relPath) ||
+            declaredDeps.has(pkg) ||
+            declaredDeps.has(`@types/${pkg}`)
+        )
+            continue;
         const line = Math.max(1, Number(typeof item === "object" ? item?.line : 1) || 1);
         out.push({
             rule: "phantom_dep",
@@ -535,7 +811,13 @@ function lookupCachedCheckItem(item, { noCache, prevAstCache, deltaUpserts, canP
         putMemAstEntry(memKey, { f: sqlHit.f, im: sqlHit.im, sb: sqlHit.sb, sbTyped: null, disk: sqlHit });
         return { f: sqlHit.f, im: sqlHit.im ?? null };
     }
-    const casHit = readHealthCasEntry({ version: HEALTH_AST_CACHE_VERSION, relPath, zone: z, robloxActive, contentHash: h });
+    const casHit = readHealthCasEntry({
+        version: HEALTH_AST_CACHE_VERSION,
+        relPath,
+        zone: z,
+        robloxActive,
+        contentHash: h,
+    });
     if (!casHit) return null;
     const disk = { h, f: casHit.findings, im: casHit.imports, sb: casHit.subblocks };
     putMemAstEntry(memKey, { f: casHit.findings, im: casHit.imports, sb: casHit.subblocks, sbTyped: null, disk });
@@ -549,7 +831,16 @@ function persistCheckAstResult(item, result, ctx) {
     const disk = { h, f, im, sb };
     if (ctx.canPersistCache) {
         putMemAstEntry(memKey, { f, im, sb, sbTyped, disk });
-        writeHealthCasEntry({ version: HEALTH_AST_CACHE_VERSION, relPath, zone: z, robloxActive: ctx.robloxActive, contentHash: h, findings: f, imports: im, subblocks: sb });
+        writeHealthCasEntry({
+            version: HEALTH_AST_CACHE_VERSION,
+            relPath,
+            zone: z,
+            robloxActive: ctx.robloxActive,
+            contentHash: h,
+            findings: f,
+            imports: im,
+            subblocks: sb,
+        });
     }
     if (ctx.deltaUpserts && ctx.canPersistCache) ctx.deltaUpserts[relPath] = disk;
     ctx.byRel.set(relPath, f);
@@ -558,11 +849,19 @@ function persistCheckAstResult(item, result, ctx) {
 
 async function analyzeCheckFilesInWorkers(absRoot, uncached, ctx) {
     if (uncached.length < 24 || process.env.PLEXER_NO_WORKERS === "1") return false;
-    const workerResults = await analyzeUncachedFilesInWorkers(uncached, { repoRoot: null, robloxActive: ctx.robloxActive }).catch(() => null);
+    const workerResults = await analyzeUncachedFilesInWorkers(uncached, {
+        repoRoot: null,
+        robloxActive: ctx.robloxActive,
+    }).catch(() => null);
     if (!workerResults) return false;
     const byPath = new Map(uncached.map((u) => [u.relPath, u]));
     for (const { relPath, h, f, im, sb } of workerResults) {
-        const item = byPath.get(relPath) ?? { relPath, h, z: classifyZone(relPath), memKey: `${absRoot}\0${relPath}\0${h}` };
+        const item = byPath.get(relPath) ?? {
+            relPath,
+            h,
+            z: classifyZone(relPath),
+            memKey: `${absRoot}\0${relPath}\0${h}`,
+        };
         persistCheckAstResult(item, { f, im, sb }, ctx);
     }
     return true;
@@ -571,11 +870,21 @@ async function analyzeCheckFilesInWorkers(absRoot, uncached, ctx) {
 function analyzeSingleCheckFile(absRoot, item, { robloxActive }) {
     const { relPath, content, z } = item;
     const root = parseAstSync(relPath, content)?.root ?? null;
-    const f = [], sb = [], sbTyped = [];
+    const f = [],
+        sb = [],
+        sbTyped = [];
     let im = null;
     try {
         if (root && /\.(?:[cm]?js|jsx|[cm]?ts|tsx)$/i.test(relPath)) im = extractJsTsImportSpecifiers(root, content);
-        f.push(...checkFileAstSlop(relPath, content, { root, graph: null, repoRoot: absRoot, skipPhantomDeps: true, fastGuard: false }));
+        f.push(
+            ...checkFileAstSlop(relPath, content, {
+                root,
+                graph: null,
+                repoRoot: absRoot,
+                skipPhantomDeps: true,
+                fastGuard: false,
+            }),
+        );
         if (root && z === "production") {
             for (const b of extractSubBlockShingles(relPath, root, undefined, undefined, content)) {
                 sbTyped.push(b);
@@ -632,19 +941,34 @@ async function analyzeCheckFileSet(absRoot, items, { graph, robloxActive, noCach
 function filterCheckTouchedFiles(diffFiles, inFilter) {
     return diffFiles.filter((f) => {
         if (!f || f.status === "deleted") return false;
-        const p = normPath(f.path), z = classifyZone(p);
-        return z !== "vendor" && z !== "generated" && (z !== "archive" || Boolean(inFilter)) && (!inFilter || inFilter(p));
+        const p = normPath(f.path),
+            z = classifyZone(p);
+        return (
+            z !== "vendor" && z !== "generated" && (z !== "archive" || Boolean(inFilter)) && (!inFilter || inFilter(p))
+        );
     });
 }
 
 function buildEmptyCheckResult({ repoRoot, absRoot, contextDir, diff, opts, t0 }) {
     if (!openSqliteStore(contextDir, { create: false, readOnly: true })) resolveGraphOrThrow(repoRoot, opts.contextDir);
-    const emptyRatchet = evaluateRatchet({ findings: [], score: { objective: 100 } }, null, { ratchet: Boolean(opts.ratchet), newOnly: Boolean(opts.newOnly) });
+    const emptyRatchet = evaluateRatchet({ findings: [], score: { objective: 100 } }, null, {
+        ratchet: Boolean(opts.ratchet),
+        newOnly: Boolean(opts.newOnly),
+    });
     const emptyResult = {
-        mode: "check", scope: "diff", basis: diff.basis, changedFilesCount: 0, changedFiles: [],
-        durationMs: Math.round(performance.now() - t0), score: computeHealthScore([], { prodFileCount: 1 }),
-        findings: [], introducedFindings: [], introducedCount: 0, preExistingCount: 0,
-        ratchet: emptyRatchet, failCheck: evaluateFailThreshold([], opts.failOn),
+        mode: "check",
+        scope: "diff",
+        basis: diff.basis,
+        changedFilesCount: 0,
+        changedFiles: [],
+        durationMs: Math.round(performance.now() - t0),
+        score: computeHealthScore([], { prodFileCount: 1 }),
+        findings: [],
+        introducedFindings: [],
+        introducedCount: 0,
+        preExistingCount: 0,
+        ratchet: emptyRatchet,
+        failCheck: evaluateFailThreshold([], opts.failOn),
     };
     return emptyResult;
 }
@@ -662,15 +986,21 @@ function extractDiffTouchedLines(ranges) {
 async function checkPureDeletionSyntax(relPath, content, rawFindings) {
     await warmGrammars([relPath]);
     const root = parseAstSync(relPath, content)?.root ?? null;
-    try { if (root) checkSyntaxErrors(relPath, root, null, rawFindings); }
-    finally { root?._tree?.delete?.(); }
+    try {
+        if (root) checkSyntaxErrors(relPath, root, null, rawFindings);
+    } finally {
+        root?._tree?.delete?.();
+    }
 }
 
 async function collectCheckTouchedItems(absRoot, touchedFiles, rawFindings) {
-    const fileContents = new Map(), touchedLinesByFile = new Map();
-    const activeItems = [], modifiedPaths = [];
+    const fileContents = new Map(),
+        touchedLinesByFile = new Map();
+    const activeItems = [],
+        modifiedPaths = [];
     for (const df of touchedFiles) {
-        const relPath = normPath(df.path), absFile = join(absRoot, relPath);
+        const relPath = normPath(df.path),
+            absFile = join(absRoot, relPath);
         if (!existsSync(absFile)) continue;
         const content = readCodeFileTextBounded(absFile);
         if (content === null) continue;
@@ -708,8 +1038,19 @@ async function runCheckReinventionPass(absRoot, contextDir, reinventionItems, ra
     const read = fileReader(absRoot);
     for (const item of reinventionItems) {
         const root = parseAstSync(item.relPath, item.content)?.root ?? null;
-        try { if (root) rawFindings.push(...findFastHelperReinvention(item.relPath, root, { store, read, touchedLines: item.lineScope, threshold: 0.85 })); }
-        finally { root?._tree?.delete?.(); }
+        try {
+            if (root)
+                rawFindings.push(
+                    ...findFastHelperReinvention(item.relPath, root, {
+                        store,
+                        read,
+                        touchedLines: item.lineScope,
+                        threshold: 0.85,
+                    }),
+                );
+        } finally {
+            root?._tree?.delete?.();
+        }
     }
 }
 
@@ -732,30 +1073,49 @@ async function collectCheckPreImageFindings(absRoot, modifiedPaths, rawFindings,
         }
         if (preItems.length > 0) {
             const analyzedPre = await analyzeCheckFileSet(absRoot, preItems, {
-                graph, robloxActive, noCache: true, prevAstCache: null, deltaUpserts: null,
+                graph,
+                robloxActive,
+                noCache: true,
+                prevAstCache: null,
+                deltaUpserts: null,
             });
             for (const list of analyzedPre.values()) out.push(...list);
             for (const item of preItems) {
                 if (item.z === "test" || item.z === "production") {
-                    out.push(...runFileHealthDetectorsCached(item.relPath, item.content, {
-                        zone: item.z, diffMode: true, touchedLines: null, noCache: true,
-                    }));
+                    out.push(
+                        ...runFileHealthDetectorsCached(item.relPath, item.content, {
+                            zone: item.z,
+                            diffMode: true,
+                            touchedLines: null,
+                            noCache: true,
+                        }),
+                    );
                 }
             }
             if (graph) out.push(...detectFloatingPromises(graph, preFileContents));
             out.push(...detectEnvVarDrift(absRoot, preFileContents));
         }
-    } catch { /* pre-image lookup is best-effort */ }
+    } catch {
+        /* pre-image lookup is best-effort */
+    }
     return out;
 }
 
 export async function runHealthCheck(repoRoot, opts = {}) {
     const t0 = performance.now();
-    const absRoot = resolve(repoRoot), contextDir = contextDirFor(absRoot, opts.contextDir);
+    const absRoot = resolve(repoRoot),
+        contextDir = contextDirFor(absRoot, opts.contextDir);
 
-    const catFilter = buildCategoryFilter(opts.only), inFilter = buildPathFilter(opts.in);
+    const catFilter = buildCategoryFilter(opts.only),
+        inFilter = buildPathFilter(opts.in);
     const diff = changedFiles(absRoot, opts.base);
-    if (!diff) { const err = new Error(opts.base ? `Could not resolve git base ref "${opts.base}".` : "Could not inspect git diff."); err.code = "GIT_DIFF_FAILED"; throw err; }
+    if (!diff) {
+        const err = new Error(
+            opts.base ? `Could not resolve git base ref "${opts.base}".` : "Could not inspect git diff.",
+        );
+        err.code = "GIT_DIFF_FAILED";
+        throw err;
+    }
 
     const touchedFiles = filterCheckTouchedFiles(diff.files, inFilter);
     if (touchedFiles.length === 0) return buildEmptyCheckResult({ repoRoot, absRoot, contextDir, diff, opts, t0 });
@@ -767,19 +1127,35 @@ export async function runHealthCheck(repoRoot, opts = {}) {
     const deltaUpserts = {};
     const rawFindings = [];
 
-    const { fileContents, touchedLinesByFile, activeItems, modifiedPaths } = await collectCheckTouchedItems(absRoot, touchedFiles, rawFindings);
+    const { fileContents, touchedLinesByFile, activeItems, modifiedPaths } = await collectCheckTouchedItems(
+        absRoot,
+        touchedFiles,
+        rawFindings,
+    );
     const analyzedPost = await analyzeCheckFileSet(absRoot, activeItems, {
-        graph, robloxActive, noCache: Boolean(opts.noCache), prevAstCache, deltaUpserts,
+        graph,
+        robloxActive,
+        noCache: Boolean(opts.noCache),
+        prevAstCache,
+        deltaUpserts,
     });
     const reinventionItems = collectAnalyzedCheckFindings(activeItems, analyzedPost, rawFindings);
     await runCheckReinventionPass(absRoot, contextDir, reinventionItems, rawFindings);
 
-    rawFindings.push(...runGraphHealthDetectors(absRoot, graph, fileContents, { touchedLinesByFile, diffMode: true, noCache: Boolean(opts.noCache) }));
+    rawFindings.push(
+        ...runGraphHealthDetectors(absRoot, graph, fileContents, {
+            touchedLinesByFile,
+            diffMode: true,
+            noCache: Boolean(opts.noCache),
+        }),
+    );
     rawFindings.push(...checkMonolithAccretion(touchedFiles, absRoot));
     checkChangedArtifactLinks(absRoot, graph, new Set(changedPaths), rawFindings);
 
     const preImageFindings = await collectCheckPreImageFindings(absRoot, modifiedPaths, rawFindings, {
-        base: opts.base, graph, robloxActive,
+        base: opts.base,
+        graph,
+        robloxActive,
     });
     if (!opts.stateless && Object.keys(deltaUpserts).length > 0) saveHealthAstCacheDelta(contextDir, deltaUpserts, []);
 
@@ -792,19 +1168,29 @@ export async function runHealthCheck(repoRoot, opts = {}) {
     const findings = catFilter ? rankedAll.filter(catFilter) : rankedAll;
     const introducedFindings = findings.filter((f) => f.introduced && !f.waived);
     const preExistingCount = findings.filter((f) => !f.introduced && !f.waived).length;
-    const ratchet = evaluateRatchet(
-        { scope: "diff", findings, score, failOn: opts.failOn },
-        null,
-        { ratchet: Boolean(opts.ratchet), newOnly: Boolean(opts.newOnly) },
-    );
-    if (opts.ratchet) ratchet.scopeNote = "Diff check evaluates newly introduced findings only; run a full scan to compare repo objective score.";
+    const ratchet = evaluateRatchet({ scope: "diff", findings, score, failOn: opts.failOn }, null, {
+        ratchet: Boolean(opts.ratchet),
+        newOnly: Boolean(opts.newOnly),
+    });
+    if (opts.ratchet)
+        ratchet.scopeNote =
+            "Diff check evaluates newly introduced findings only; run a full scan to compare repo objective score.";
     const failTarget = opts.newOnly ? introducedFindings : findings;
     const failCheck = evaluateFailThreshold(failTarget, opts.failOn);
     const result = {
-        mode: "check", scope: "diff", basis: diff.basis, changedFilesCount: changedPaths.length, changedFiles: changedPaths,
-        durationMs: Math.round(performance.now() - t0), score, findings,
-        introducedFindings, introducedCount: introducedFindings.length, preExistingCount,
-        ratchet, failCheck,
+        mode: "check",
+        scope: "diff",
+        basis: diff.basis,
+        changedFilesCount: changedPaths.length,
+        changedFiles: changedPaths,
+        durationMs: Math.round(performance.now() - t0),
+        score,
+        findings,
+        introducedFindings,
+        introducedCount: introducedFindings.length,
+        preExistingCount,
+        ratchet,
+        failCheck,
     };
     return result;
 }
@@ -814,10 +1200,20 @@ function hydratePersistedRunScore(latest, prodCount) {
     const obj = latest?.run?.objectiveScore;
     if (typeof obj === "number" && Number.isFinite(obj)) {
         score.objective = Math.round(obj * 10) / 10;
-        score.grade = score.objective >= 90 ? "A" : score.objective >= 80 ? "B" : score.objective >= 70 ? "C" : score.objective >= 55 ? "D" : "F";
+        score.grade =
+            score.objective >= 90
+                ? "A"
+                : score.objective >= 80
+                  ? "B"
+                  : score.objective >= 70
+                    ? "C"
+                    : score.objective >= 55
+                      ? "D"
+                      : "F";
     }
     for (const [dimId, val] of Object.entries(latest?.run?.dimScores ?? {})) {
-        if (score.dimensions?.[dimId] && typeof val === "number" && Number.isFinite(val)) score.dimensions[dimId].score = Math.round(val * 10) / 10;
+        if (score.dimensions?.[dimId] && typeof val === "number" && Number.isFinite(val))
+            score.dimensions[dimId].score = Math.round(val * 10) / 10;
     }
     return score;
 }
@@ -829,7 +1225,9 @@ export async function runHealthTree(repoRoot, opts = {}) {
     let findings, score;
     if (latest) {
         findings = latest.findings;
-        const prodCount = (graph.nodes ?? []).filter((n) => n.kind === "file" && classifyZone(n.path) === "production").length;
+        const prodCount = (graph.nodes ?? []).filter(
+            (n) => n.kind === "file" && classifyZone(n.path) === "production",
+        ).length;
         score = hydratePersistedRunScore(latest, prodCount);
     } else {
         const scanRes = await runHealthScan(absRoot, { contextDir, stateless: Boolean(opts.stateless) });
@@ -838,17 +1236,35 @@ export async function runHealthTree(repoRoot, opts = {}) {
     }
     const { fanIn, fanOut } = computeFileFanMaps(graph);
     const gitHistory = opts.noGit ? null : analyzeGitHistory(absRoot, contextDir);
-    return { mode: "tree", ...buildTreemapData(graph, findings, score, { fanInByFile: fanIn, fanOutByFile: fanOut, gitHistory, scopeDir: typeof scopeDir === "string" ? scopeDir : "", scanned: true }) };
+    return {
+        mode: "tree",
+        ...buildTreemapData(graph, findings, score, {
+            fanInByFile: fanIn,
+            fanOutByFile: fanOut,
+            gitHistory,
+            scopeDir: typeof scopeDir === "string" ? scopeDir : "",
+            scanned: true,
+        }),
+    };
 }
 
 export function buildHealthTreemapFromSqlite(repoRoot, contextDir, graph) {
     if (!repoRoot || !contextDir || !graph) return null;
     const latest = loadLatestHealthRun(contextDir, "repo");
     const findings = latest?.findings ?? [];
-    const prodCount = (graph.nodes ?? []).filter((n) => n.kind === "file" && classifyZone(n.path) === "production").length;
-    const score = latest ? hydratePersistedRunScore(latest, prodCount) : computeHealthScore(findings, { prodFileCount: Math.max(1, prodCount) });
+    const prodCount = (graph.nodes ?? []).filter(
+        (n) => n.kind === "file" && classifyZone(n.path) === "production",
+    ).length;
+    const score = latest
+        ? hydratePersistedRunScore(latest, prodCount)
+        : computeHealthScore(findings, { prodFileCount: Math.max(1, prodCount) });
     const { fanIn, fanOut } = computeFileFanMaps(graph);
-    return buildTreemapData(graph, findings, score, { fanInByFile: fanIn, fanOutByFile: fanOut, gitHistory: analyzeGitHistory(resolve(repoRoot), contextDir), scanned: Boolean(latest) });
+    return buildTreemapData(graph, findings, score, {
+        fanInByFile: fanIn,
+        fanOutByFile: fanOut,
+        gitHistory: analyzeGitHistory(resolve(repoRoot), contextDir),
+        scanned: Boolean(latest),
+    });
 }
 
 export function buildHealthSummaryFromSqlite(contextDir) {
@@ -856,54 +1272,106 @@ export function buildHealthSummaryFromSqlite(contextDir) {
     const latest = loadLatestHealthRun(contextDir, "repo");
     if (!latest) return { scanned: false, open_count: 0, waived_count: 0, by_file: {}, scores: null };
     const byFile = Object.create(null);
-    let activeCount = 0, waivedCount = 0;
+    let activeCount = 0,
+        waivedCount = 0;
     for (const f of latest.findings) {
-        if (f.waived) { waivedCount++; continue; }
+        if (f.waived) {
+            waivedCount++;
+            continue;
+        }
         activeCount++;
         const p = normPath(f.file);
         if (!p) continue;
         const sev = f.severity || "low";
-        const entry = (byFile[p] ??= { count: 0, total_issues: 0, max_severity: sev, zone: classifyZone(p), issues: [] });
+        const entry = (byFile[p] ??= {
+            count: 0,
+            total_issues: 0,
+            max_severity: sev,
+            zone: classifyZone(p),
+            issues: [],
+        });
         if ((SEVERITY_ORDER[sev] ?? 0) > (SEVERITY_ORDER[entry.max_severity] ?? 0)) entry.max_severity = sev;
         entry.total_issues = ++entry.count;
         entry.issues.push({
-            rule: f.rule, detector: f.rule, category: f.category, severity: sev,
-            line: f.line, endLine: f.endLine, span: f.endLine > f.line ? `L${f.line}-L${f.endLine}` : `L${f.line}`,
-            summary: f.message, message: f.message,
+            rule: f.rule,
+            detector: f.rule,
+            category: f.category,
+            severity: sev,
+            line: f.line,
+            endLine: f.endLine,
+            span: f.endLine > f.line ? `L${f.line}-L${f.endLine}` : `L${f.line}`,
+            summary: f.message,
+            message: f.message,
         });
     }
     for (const entry of Object.values(byFile)) {
-        entry.issues.sort((a, b) => (SEVERITY_ORDER[b.severity] ?? 0) - (SEVERITY_ORDER[a.severity] ?? 0) || (a.line ?? 0) - (b.line ?? 0));
+        entry.issues.sort(
+            (a, b) =>
+                (SEVERITY_ORDER[b.severity] ?? 0) - (SEVERITY_ORDER[a.severity] ?? 0) || (a.line ?? 0) - (b.line ?? 0),
+        );
         if (entry.issues.length > 50) entry.issues = entry.issues.slice(0, 50);
     }
     return {
-        scanned: true, run_id: latest.run.id, open_count: activeCount, waived_count: waivedCount, by_file: byFile,
-        scores: { objective: latest.run.objectiveScore, dimensions: latest.run.dimScores, waived_count: waivedCount, active_count: activeCount },
+        scanned: true,
+        run_id: latest.run.id,
+        open_count: activeCount,
+        waived_count: waivedCount,
+        by_file: byFile,
+        scores: {
+            objective: latest.run.objectiveScore,
+            dimensions: latest.run.dimScores,
+            waived_count: waivedCount,
+            active_count: activeCount,
+        },
     };
 }
 
 const NEXT_SEVERITY_WEIGHT = Object.freeze({ critical: 10, high: 5, medium: 2.2, low: 0.7, info: 0.2 });
 const NEXT_AUTOFIX_RULES = new Set([
-    "debug_log", "unused_import", "over_exported", "commented_code",
-    "unreachable_code", "identical_branch", "identical_branches", "dead_private_symbol",
-    "test_only", "luau_deprecated_wait",
+    "debug_log",
+    "unused_import",
+    "over_exported",
+    "commented_code",
+    "unreachable_code",
+    "identical_branch",
+    "identical_branches",
+    "dead_private_symbol",
+    "test_only",
+    "luau_deprecated_wait",
 ]);
 
 export async function runHealthNext(repoRoot, opts = {}) {
     const limit = Number.isInteger(opts.limit) && opts.limit > 0 ? Math.min(opts.limit, 25) : 5;
     const scanRes = await runHealthScan(repoRoot, {
-        contextDir: opts.contextDir, in: opts.in, only: opts.only,
+        contextDir: opts.contextDir,
+        in: opts.in,
+        only: opts.only,
         stateless: true,
     });
     const active = (scanRes.findings ?? []).filter((f) => !f.waived);
-    const nonNoise = active.filter((f) => !(f.rule === "cognitive_complexity" && (f.severity === "low" || f.severity === "info")));
+    const nonNoise = active.filter(
+        (f) => !(f.rule === "cognitive_complexity" && (f.severity === "low" || f.severity === "info")),
+    );
     const pool = nonNoise.length > 0 ? nonNoise : active;
 
     const byFile = new Map();
     for (const f of pool) {
         const file = normPath(f.file) || "<repo>";
         let g = byFile.get(file);
-        if (!g) byFile.set(file, (g = { file, findings: [], roi: 0, maxSeverity: "info", autofixable: false, autofixRule: null, autofixSeverity: -1, topRule: f.rule }));
+        if (!g)
+            byFile.set(
+                file,
+                (g = {
+                    file,
+                    findings: [],
+                    roi: 0,
+                    maxSeverity: "info",
+                    autofixable: false,
+                    autofixRule: null,
+                    autofixSeverity: -1,
+                    topRule: f.rule,
+                }),
+            );
         g.findings.push(f);
         const sev = f.severity || "low";
         const sevRank = SEVERITY_ORDER[sev] ?? 0;
@@ -926,9 +1394,14 @@ export async function runHealthNext(repoRoot, opts = {}) {
 
     const items = [...byFile.values()]
         .map((g) => {
-            g.findings.sort((a, b) => (SEVERITY_ORDER[b.severity] ?? 0) - (SEVERITY_ORDER[a.severity] ?? 0) || (a.line ?? 0) - (b.line ?? 0));
+            g.findings.sort(
+                (a, b) =>
+                    (SEVERITY_ORDER[b.severity] ?? 0) - (SEVERITY_ORDER[a.severity] ?? 0) ||
+                    (a.line ?? 0) - (b.line ?? 0),
+            );
             const first = g.findings[0];
-            const s = Number(first?.line || 1), e = Number(first?.endLine || s);
+            const s = Number(first?.line || 1),
+                e = Number(first?.endLine || s);
             return {
                 file: g.file,
                 span: e > s ? `L${s}-L${e}` : `L${s}`,
@@ -954,17 +1427,27 @@ export async function runHealthNext(repoRoot, opts = {}) {
 
 export async function runHealthFix(repoRoot, opts = {}) {
     const scanRes = await runHealthScan(repoRoot, {
-        contextDir: opts.contextDir, in: opts.in, only: opts.only, stateless: true, noGit: true,
+        contextDir: opts.contextDir,
+        in: opts.in,
+        only: opts.only,
+        stateless: true,
+        noGit: true,
     });
     const minSevRank = opts.severity ? SEVERITY_ORDER[String(opts.severity).toLowerCase()] : undefined;
-    const findings = minSevRank !== undefined
-        ? (scanRes.findings ?? []).filter((f) => (SEVERITY_ORDER[String(f.severity || "low").toLowerCase()] ?? 0) >= minSevRank)
-        : scanRes.findings;
+    const findings =
+        minSevRank !== undefined
+            ? (scanRes.findings ?? []).filter(
+                  (f) => (SEVERITY_ORDER[String(f.severity || "low").toLowerCase()] ?? 0) >= minSevRank,
+              )
+            : scanRes.findings;
     return {
         mode: "fix",
         ...(await applyHealthFixes(repoRoot, findings, {
-            rule: opts.rule ?? null, rules: opts.rules ?? null, apply: Boolean(opts.apply),
-            test: Boolean(opts.test), rollbackOnFail: Boolean(opts.rollbackOnFail),
+            rule: opts.rule ?? null,
+            rules: opts.rules ?? null,
+            apply: Boolean(opts.apply),
+            test: Boolean(opts.test),
+            rollbackOnFail: Boolean(opts.rollbackOnFail),
             contextDir: opts.contextDir ?? null,
         })),
     };
@@ -981,11 +1464,20 @@ export function runHealthTrend(repoRoot, opts = {}) {
 export async function runHealthReview(repoRoot, opts = {}) {
     const { absRoot, contextDir, graph } = resolveGraphOrThrow(repoRoot, opts.contextDir);
     if (opts.importFile != null) {
-        return importHealthReview(absRoot, contextDir, graph, opts.importFile, { fromStdin: Boolean(opts.importFromStdin), isPayload: Boolean(opts.importIsPayload) });
+        return importHealthReview(absRoot, contextDir, graph, opts.importFile, {
+            fromStdin: Boolean(opts.importFromStdin),
+            isPayload: Boolean(opts.importIsPayload),
+        });
     }
     if (opts.prepare) {
-        const diffFiles = opts.diff ? (changedFiles(absRoot, typeof opts.diff === "string" ? opts.diff : opts.base)?.files ?? []) : null;
-        return prepareHealthReview(absRoot, graph, { diffFiles, maxFiles: opts.top ?? 20, lenses: opts.lenses ?? null });
+        const diffFiles = opts.diff
+            ? (changedFiles(absRoot, typeof opts.diff === "string" ? opts.diff : opts.base)?.files ?? [])
+            : null;
+        return prepareHealthReview(absRoot, graph, {
+            diffFiles,
+            maxFiles: opts.top ?? 20,
+            lenses: opts.lenses ?? null,
+        });
     }
     return getLatestHealthReview(contextDir);
 }

@@ -1,4 +1,4 @@
-import '../helpers/surface-helpers.js';
+import "../helpers/surface-helpers.js";
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
@@ -11,7 +11,7 @@ import { buildGraph } from "../../src/graph/build.js";
 import { contextDirFor } from "../../src/util/paths.js";
 import { warmGrammars } from "../../src/graph/grammars.js";
 import { computeHealthCasKey } from "../../src/health/health-cas.js";
-import { runHealthCheck, } from "../../src/health/index.js";
+import { runHealthCheck } from "../../src/health/index.js";
 import { runHealthCli } from "../../src/health/cli.js";
 import { evaluateRatchet } from "../../src/health/regression.js";
 import { saveHealthRun } from "../../src/health/store.js";
@@ -59,10 +59,20 @@ function runProcess(bin, args, { cwd = REPO_ROOT, env = {}, input = undefined, t
             child.kill("SIGKILL");
             rejectRun(new Error(`process timeout: ${bin} ${args.join(" ")}`));
         }, timeout);
-        child.stdout.on("data", (d) => { stdout += d.toString("utf8"); });
-        child.stderr.on("data", (d) => { stderr += d.toString("utf8"); });
-        child.on("error", (err) => { clearTimeout(timer); rejectRun(err); });
-        child.on("close", (code) => { clearTimeout(timer); resolveRun({ code, stdout, stderr }); });
+        child.stdout.on("data", (d) => {
+            stdout += d.toString("utf8");
+        });
+        child.stderr.on("data", (d) => {
+            stderr += d.toString("utf8");
+        });
+        child.on("error", (err) => {
+            clearTimeout(timer);
+            rejectRun(err);
+        });
+        child.on("close", (code) => {
+            clearTimeout(timer);
+            resolveRun({ code, stdout, stderr });
+        });
         if (input !== undefined) child.stdin.write(input);
         child.stdin.end();
     });
@@ -93,7 +103,11 @@ describe("Phase 2B — Health v2 fixes", () => {
             { ratchet: true },
         );
         assert.equal(diffRatchet.active, true);
-        assert.equal(diffRatchet.passed, true, "diff ratchet with 0 introduced must pass even when diffScore < repoBaselineScore");
+        assert.equal(
+            diffRatchet.passed,
+            true,
+            "diff ratchet with 0 introduced must pass even when diffScore < repoBaselineScore",
+        );
         assert.equal(diffRatchet.scoreDelta, null);
 
         // 2. End-to-end git repo: pre-existing unsafe_sink + repo baseline score 99 + triage filter on --ratchet
@@ -144,10 +158,18 @@ describe("Phase 2B — Health v2 fixes", () => {
             const checkRes = await runHealthCheck(repo, { ratchet: true, noGit: true });
             const evalFinding = checkRes.findings.find((f) => f.rule === "unsafe_eval");
             if (evalFinding) {
-                assert.equal(evalFinding.introduced, false, "pre-existing unsafe_eval must be classified introduced: false");
+                assert.equal(
+                    evalFinding.introduced,
+                    false,
+                    "pre-existing unsafe_eval must be classified introduced: false",
+                );
             }
             assert.equal(checkRes.introducedCount, 0);
-            assert.equal(checkRes.ratchet.passed, true, "diff-mode --ratchet with 0 introduced must pass despite 99.0 repo baseline");
+            assert.equal(
+                checkRes.ratchet.passed,
+                true,
+                "diff-mode --ratchet with 0 introduced must pass despite 99.0 repo baseline",
+            );
 
             // Now introduce a new debug_log and verify CLI --ratchet fails unfiltered, but passes when filtered out by --rule
             writeFileSync(
@@ -166,7 +188,9 @@ describe("Phase 2B — Health v2 fixes", () => {
             let outUnfiltered = "";
             const rcUnfiltered = await runHealthCli(["check", "--ratchet", "--json"], {
                 repoRoot: repo,
-                stdout: (s) => { outUnfiltered += s; },
+                stdout: (s) => {
+                    outUnfiltered += s;
+                },
                 stderr: () => {},
             });
             assert.equal(rcUnfiltered, 1, "unfiltered --ratchet should fail on newly introduced debug_log");
@@ -175,10 +199,16 @@ describe("Phase 2B — Health v2 fixes", () => {
             let outFiltered = "";
             const rcFiltered = await runHealthCli(["check", "--ratchet", "--rule", "empty_catch", "--json"], {
                 repoRoot: repo,
-                stdout: (s) => { outFiltered += s; },
+                stdout: (s) => {
+                    outFiltered += s;
+                },
                 stderr: () => {},
             });
-            assert.equal(rcFiltered, 0, "recomputed --ratchet after --rule triage filter must pass when no matching introduced findings remain");
+            assert.equal(
+                rcFiltered,
+                0,
+                "recomputed --ratchet after --rule triage filter must pass when no matching introduced findings remain",
+            );
             const parsedFiltered = JSON.parse(outFiltered);
             assert.equal(parsedFiltered.ratchet.passed, true);
             assert.equal(parsedFiltered.ratchet.introducedCount, 0);
@@ -190,10 +220,21 @@ describe("Phase 2B — Health v2 fixes", () => {
     it("documents all 8 fixers and new health verbs/flags in skills/plexer-health/SKILL.md and fixes cli.js header", () => {
         const skill = readFileSync(join(REPO_ROOT, "skills", "plexer-health", "SKILL.md"), "utf8");
         for (const token of [
-            "debug-logs", "unused-imports", "dead-exports", "commented-code",
-            "unreachable-code", "identical-branch", "dead-private-symbol", "test-only",
-            "plexer health trend", "--new-only", "--ratchet", "--include-preexisting",
-            "--test", "--rollback-on-fail", "--format sarif",
+            "debug-logs",
+            "unused-imports",
+            "dead-exports",
+            "commented-code",
+            "unreachable-code",
+            "identical-branch",
+            "dead-private-symbol",
+            "test-only",
+            "plexer health trend",
+            "--new-only",
+            "--ratchet",
+            "--include-preexisting",
+            "--test",
+            "--rollback-on-fail",
+            "--format sarif",
         ]) {
             assert.ok(skill.includes(token), `skills/plexer-health/SKILL.md must document ${token}`);
         }
@@ -214,20 +255,52 @@ describe("Phase 2B — Viz & Sidecar fixes", () => {
 
             // 1. healthRevStamp ignores non-repo scope runs and reacts to repo scope runs
             const stamp0 = healthRevStamp(repo, ctxDir);
-            saveHealthRun(ctxDir, { gitSha: "aaa", scope: "diff", objectiveScore: 80, dimScores: {}, findings: [], waivedCount: 0 });
+            saveHealthRun(ctxDir, {
+                gitSha: "aaa",
+                scope: "diff",
+                objectiveScore: 80,
+                dimScores: {},
+                findings: [],
+                waivedCount: 0,
+            });
             const stampAfterDiff = healthRevStamp(repo, ctxDir);
             assert.equal(stampAfterDiff, stamp0, "healthRevStamp must scope to repo runs like /api/health");
 
-            saveHealthRun(ctxDir, { gitSha: "bbb", scope: "repo", objectiveScore: 95, dimScores: {}, findings: [], waivedCount: 0 });
+            saveHealthRun(ctxDir, {
+                gitSha: "bbb",
+                scope: "repo",
+                objectiveScore: 95,
+                dimScores: {},
+                findings: [],
+                waivedCount: 0,
+            });
             const stampAfterRepo = healthRevStamp(repo, ctxDir);
-            assert.notEqual(stampAfterRepo, stamp0, "healthRevStamp must change when a repo-scoped health run is saved");
+            assert.notEqual(
+                stampAfterRepo,
+                stamp0,
+                "healthRevStamp must change when a repo-scoped health run is saved",
+            );
 
             // 2. ensureAllVizWatchers watches .plexerignore without keeping repoRoot fallback watcher
             const watchers = new Map();
             ensureAllVizWatchers(ctxDir, watchers, () => {}, repo);
-            assert.equal(watchers.has(resolve(repo)), false, "fallback repoRoot watcher key must remain absent when ctxDir exists");
-            assert.equal(watchers.has(join(resolve(repo), ".plexerignore")), true, ".plexerignore must be watched directly");
-            for (const entry of watchers.values()) { try { entry.watcher.close(); } catch { /* ignore */ } }
+            assert.equal(
+                watchers.has(resolve(repo)),
+                false,
+                "fallback repoRoot watcher key must remain absent when ctxDir exists",
+            );
+            assert.equal(
+                watchers.has(join(resolve(repo), ".plexerignore")),
+                true,
+                ".plexerignore must be watched directly",
+            );
+            for (const entry of watchers.values()) {
+                try {
+                    entry.watcher.close();
+                } catch {
+                    /* ignore */
+                }
+            }
             watchers.clear();
 
             // 3. Sidecar /api/code-graph and /api/treemap-data return 304 on matching if-none-match
@@ -238,17 +311,27 @@ describe("Phase 2B — Viz & Sidecar fixes", () => {
                     this.headers = init.headers ?? {};
                 }
             }
-            const handlers = createSidecarHandlers({ ResponseClass: MockResponse, allowedRoots: [repo], strictWs: true });
+            const handlers = createSidecarHandlers({
+                ResponseClass: MockResponse,
+                allowedRoots: [repo],
+                strictWs: true,
+            });
             const cg1 = handlers.apis["/api/code-graph"]({ ws: repo });
             assert.equal(cg1.status, 200);
             assert.ok(cg1.headers.etag, "code-graph response must include etag");
-            const cg304 = handlers.apis["/api/code-graph"]({ ws: repo }, { headers: { "if-none-match": cg1.headers.etag } });
+            const cg304 = handlers.apis["/api/code-graph"](
+                { ws: repo },
+                { headers: { "if-none-match": cg1.headers.etag } },
+            );
             assert.equal(cg304.status, 304, "matching if-none-match on /api/code-graph must return 304");
 
             const tm1 = handlers.apis["/api/treemap-data"]({ ws: repo });
             assert.equal(tm1.status, 200);
             assert.ok(tm1.headers.etag, "treemap-data response must include etag");
-            const tm304 = handlers.apis["/api/treemap-data"]({ ws: repo, headers: { "If-None-Match": `W/${tm1.headers.etag}` } });
+            const tm304 = handlers.apis["/api/treemap-data"]({
+                ws: repo,
+                headers: { "If-None-Match": `W/${tm1.headers.etag}` },
+            });
             assert.equal(tm304.status, 304, "matching weak if-none-match on /api/treemap-data must return 304");
         } finally {
             rmSync(repo, { recursive: true, force: true });
@@ -269,7 +352,9 @@ describe("Phase 3 — Native Shim, Daemon & Admin CLI P0 fixes", () => {
         const openSockets = new Set();
         const server = createServer((sock) => {
             openSockets.add(sock);
-            sock.on("data", () => { receivedCount += 1; });
+            sock.on("data", () => {
+                receivedCount += 1;
+            });
             sock.on("close", () => openSockets.delete(sock));
             // Deliberately never respond to simulate >timeout in-flight daemon RPC
         });
@@ -281,17 +366,29 @@ describe("Phase 3 — Native Shim, Daemon & Admin CLI P0 fixes", () => {
                 cwd: repo,
                 env: { PLEXER_DAEMON_SOCK: sockPath, PLEXER_CLI_RPC_TIMEOUT_MS: "150", PLEXER_NO_DAEMON: "0" },
             });
-            assert.equal(jsTimeout.code, 124, `bin/plexer.js must exit 124 on in-flight RPC timeout, got ${jsTimeout.code} (${jsTimeout.stderr})`);
+            assert.equal(
+                jsTimeout.code,
+                124,
+                `bin/plexer.js must exit 124 on in-flight RPC timeout, got ${jsTimeout.code} (${jsTimeout.stderr})`,
+            );
             assert.match(jsTimeout.stderr, /timed out while request was in flight/i);
             assert.ok(receivedCount >= 1, "hanging daemon should have received the status RPC");
 
             // 2. bin/plexer.js bypasses daemon for mutating/test/diag/health batch payloads (0 hits to hanging daemon)
             const countBeforeBypass = receivedCount;
-            const jsBatchBypass = await runProcess(process.execPath, [CLI_BIN, "batch", "read src/a.js:L1-L1", "health --help"], {
-                cwd: repo,
-                env: { PLEXER_DAEMON_SOCK: sockPath, PLEXER_CLI_RPC_TIMEOUT_MS: "150", PLEXER_NO_DAEMON: "0" },
-            });
-            assert.equal(receivedCount, countBeforeBypass, "mutating/health batch payload must bypass daemon completely");
+            const jsBatchBypass = await runProcess(
+                process.execPath,
+                [CLI_BIN, "batch", "read src/a.js:L1-L1", "health --help"],
+                {
+                    cwd: repo,
+                    env: { PLEXER_DAEMON_SOCK: sockPath, PLEXER_CLI_RPC_TIMEOUT_MS: "150", PLEXER_NO_DAEMON: "0" },
+                },
+            );
+            assert.equal(
+                receivedCount,
+                countBeforeBypass,
+                "mutating/health batch payload must bypass daemon completely",
+            );
             assert.notEqual(jsBatchBypass.code, 124);
 
             // 3. C99 native shim matches parity: exits 124 on in-flight RPC timeout and bypasses daemon for JSON DAG mutating batch
@@ -302,7 +399,11 @@ describe("Phase 3 — Native Shim, Daemon & Admin CLI P0 fixes", () => {
                     cwd: repo,
                     env: { PLEXER_DAEMON_SOCK: sockPath, PLEXER_CLI_RPC_TIMEOUT_MS: "150", PLEXER_NO_DAEMON: "0" },
                 });
-                assert.equal(shimTimeout.code, 124, `native shim must exit 124 on in-flight RPC timeout, got ${shimTimeout.code} (${shimTimeout.stderr})`);
+                assert.equal(
+                    shimTimeout.code,
+                    124,
+                    `native shim must exit 124 on in-flight RPC timeout, got ${shimTimeout.code} (${shimTimeout.stderr})`,
+                );
                 assert.match(shimTimeout.stderr, /timed out while request was in flight/i);
                 assert.ok(receivedCount > countBeforeShimTimeout, "shim should have sent request before timing out");
 
@@ -313,7 +414,11 @@ describe("Phase 3 — Native Shim, Daemon & Admin CLI P0 fixes", () => {
                     input: dagPayload,
                     env: { PLEXER_DAEMON_SOCK: sockPath, PLEXER_CLI_RPC_TIMEOUT_MS: "150", PLEXER_NO_DAEMON: "0" },
                 });
-                assert.equal(receivedCount, countBeforeShimBypass, "native shim must bypass daemon for JSON DAG with health/mutating step");
+                assert.equal(
+                    receivedCount,
+                    countBeforeShimBypass,
+                    "native shim must bypass daemon for JSON DAG with health/mutating step",
+                );
                 assert.notEqual(shimBypass.code, 124);
             }
         } finally {
@@ -334,14 +439,24 @@ describe("Phase 3 — Native Shim, Daemon & Admin CLI P0 fixes", () => {
         const { executeBatchAction } = await import("../../src/cli/commands/admin.js");
         assert.ok(MUTATING_BATCH_OPS.has("edit"));
         const observations = [];
-        await executeBatchAction({
-            io: {}, getGlobalDir: () => undefined, getSessionId: () => null,
-            async runCliFn(argv, io) {
-                observations.push([argv[2], io.checkedGraphs?.has("repo")]);
-                io.checkedGraphs?.add("repo");
+        await executeBatchAction(
+            {
+                io: {},
+                getGlobalDir: () => undefined,
+                getSessionId: () => null,
+                async runCliFn(argv, io) {
+                    observations.push([argv[2], io.checkedGraphs?.has("repo")]);
+                    io.checkedGraphs?.add("repo");
+                },
             },
-        }, ["callers alpha ;; callers beta ;; edit lib.js:L1 ;; callers gamma"]);
-        assert.deepEqual(observations, [["callers", false], ["callers", true], ["patch", undefined], ["callers", false]]);
+            ["callers alpha ;; callers beta ;; edit lib.js:L1 ;; callers gamma"],
+        );
+        assert.deepEqual(observations, [
+            ["callers", false],
+            ["callers", true],
+            ["patch", undefined],
+            ["callers", false],
+        ]);
     });
 });
 
@@ -371,19 +486,39 @@ describe("Phase 3 — Autonomous Activation, Hooks & LSP fixes", () => {
         try {
             mkdirSync(join(repoA, "src"), { recursive: true });
             mkdirSync(join(repoB, "src"), { recursive: true });
-            writeFileSync(join(repoA, "package.json"), JSON.stringify({ name: "repo-a", scripts: { test: "node --test" } }), "utf8");
-            writeFileSync(join(repoA, "src", "billing.js"), "export function computeInvoiceTotal(items) { return items.reduce((a, b) => a + b, 0); }\n", "utf8");
-            writeFileSync(join(repoB, "src", "shipping.js"), "export function estimateFreightCost(weightKg) { return weightKg * 4; }\n", "utf8");
+            writeFileSync(
+                join(repoA, "package.json"),
+                JSON.stringify({ name: "repo-a", scripts: { test: "node --test" } }),
+                "utf8",
+            );
+            writeFileSync(
+                join(repoA, "src", "billing.js"),
+                "export function computeInvoiceTotal(items) { return items.reduce((a, b) => a + b, 0); }\n",
+                "utf8",
+            );
+            writeFileSync(
+                join(repoB, "src", "shipping.js"),
+                "export function estimateFreightCost(weightKg) { return weightKg * 4; }\n",
+                "utf8",
+            );
             await buildGraph(repoA, { graphOnly: true });
             await buildGraph(repoB, { graphOnly: true });
 
             const store = new Map();
             let capsuleCalls = 0;
             const workingCapsule = {
-                formatCapsule() { capsuleCalls += 1; return "[plexer capsule] active"; },
+                formatCapsule() {
+                    capsuleCalls += 1;
+                    return "[plexer capsule] active";
+                },
             };
             const turn1Raw = await handleAgyPreInvocation(
-                { conversationId: "t0-dossier", cwd: repoA, workspacePaths: [repoA], prompt: "Fix computeInvoiceTotal in src/billing.js to ignore negative items" },
+                {
+                    conversationId: "t0-dossier",
+                    cwd: repoA,
+                    workspacePaths: [repoA],
+                    prompt: "Fix computeInvoiceTotal in src/billing.js to ignore negative items",
+                },
                 { sessionStore: store, captureStdout: true, workingCapsule },
             );
             const turn1Msg = JSON.parse(turn1Raw).injectSteps?.[0]?.systemMessage?.systemMessage ?? "";
@@ -405,18 +540,36 @@ describe("Phase 3 — Autonomous Activation, Hooks & LSP fixes", () => {
             writeFileSync(wsFile, JSON.stringify({ folders: [{ path: "repo-a" }, { path: "repo-b" }] }), "utf8");
             const wsOut = await handleTurn0Hook(
                 "claude",
-                { session_id: "ws-multi-1", cwd: repoA, prompt: "Where is estimateFreightCost implemented in src/shipping.js?" },
+                {
+                    session_id: "ws-multi-1",
+                    cwd: repoA,
+                    prompt: "Where is estimateFreightCost implemented in src/shipping.js?",
+                },
                 { sessionStore: new Map(), captureStdout: true, workspaceFile: wsFile },
             );
-            assert.ok(wsOut.includes("estimateFreightCost"), "handleTurn0Hook should resolve multi-root .code-workspace folders");
+            assert.ok(
+                wsOut.includes("estimateFreightCost"),
+                "handleTurn0Hook should resolve multi-root .code-workspace folders",
+            );
 
             // Multi-root handleTurn0Hook via ANTIGRAVITY_WORKSPACE_PATHS
             const envOut = await handleTurn0Hook(
                 "claude",
-                { session_id: "ws-multi-2", cwd: repoA, prompt: "Where is estimateFreightCost implemented in src/shipping.js?" },
-                { sessionStore: new Map(), captureStdout: true, envFlags: { antigravityWorkspacePaths: `${repoA},${repoB}` } },
+                {
+                    session_id: "ws-multi-2",
+                    cwd: repoA,
+                    prompt: "Where is estimateFreightCost implemented in src/shipping.js?",
+                },
+                {
+                    sessionStore: new Map(),
+                    captureStdout: true,
+                    envFlags: { antigravityWorkspacePaths: `${repoA},${repoB}` },
+                },
             );
-            assert.ok(envOut.includes("estimateFreightCost"), "handleTurn0Hook should resolve ANTIGRAVITY_WORKSPACE_PATHS");
+            assert.ok(
+                envOut.includes("estimateFreightCost"),
+                "handleTurn0Hook should resolve ANTIGRAVITY_WORKSPACE_PATHS",
+            );
         } finally {
             rmSync(base, { recursive: true, force: true });
         }
@@ -426,10 +579,15 @@ describe("Phase 3 — Autonomous Activation, Hooks & LSP fixes", () => {
         const repo = makeTempDir("plexer-hooks-peak-");
         try {
             mkdirSync(join(repo, "src"), { recursive: true });
-            const bigLines = Array.from({ length: 270 }, (_, i) => `export const line_${i + 1} = ${i + 1};`).join("\n") + "\n";
+            const bigLines =
+                Array.from({ length: 270 }, (_, i) => `export const line_${i + 1} = ${i + 1};`).join("\n") + "\n";
             writeFileSync(join(repo, "src", "big.js"), bigLines, "utf8");
             writeFileSync(join(repo, "src", "a.js"), "export function fa() { return 1; }\n", "utf8");
-            writeFileSync(join(repo, "src", "b.js"), "import { fa } from './a.js';\nexport function fb() { return fa(); }\n", "utf8");
+            writeFileSync(
+                join(repo, "src", "b.js"),
+                "import { fa } from './a.js';\nexport function fb() { return fa(); }\n",
+                "utf8",
+            );
             writeFileSync(join(repo, "src", "c.js"), "export function fc() { return 3; }\n", "utf8");
             await buildGraph(repo, { graphOnly: true });
 
@@ -461,16 +619,30 @@ describe("Phase 3 — Autonomous Activation, Hooks & LSP fixes", () => {
 
             // 3. Native read_file on edited file records editedFilesInSession without naggy read-delta tip
             const agyStore = new Map();
-            handleAgyPostTool({
-                conversationId: "read-bridge-1",
-                cwd: repo,
-                workspacePaths: [repo],
-                toolCall: { name: "edit_file", args: { Path: join(repo, "src", "big.js"), Target: "line_1 = 1;", Replacement: "line_1 = 99;" } },
-            }, { sessionStore: agyStore, captureStdout: true });
+            handleAgyPostTool(
+                {
+                    conversationId: "read-bridge-1",
+                    cwd: repo,
+                    workspacePaths: [repo],
+                    toolCall: {
+                        name: "edit_file",
+                        args: { Path: join(repo, "src", "big.js"), Target: "line_1 = 1;", Replacement: "line_1 = 99;" },
+                    },
+                },
+                { sessionStore: agyStore, captureStdout: true },
+            );
             const readTipState = agyStore.get("read-bridge-1");
-            assert.ok(readTipState?.editedFilesInSession?.includes("src/big.js"), "handleAgyPostTool must record editedFilesInSession");
+            assert.ok(
+                readTipState?.editedFilesInSession?.includes("src/big.js"),
+                "handleAgyPostTool must record editedFilesInSession",
+            );
             const readRes1 = evaluateAgyPreTool(
-                { toolCall: { name: "read_file", args: { Path: join(repo, "src", "big.js"), StartLine: 1, EndLine: 270 } } },
+                {
+                    toolCall: {
+                        name: "read_file",
+                        args: { Path: join(repo, "src", "big.js"), StartLine: 1, EndLine: 270 },
+                    },
+                },
                 { repoRoot: repo, agyState: readTipState, geminiProfile: true },
             );
             assert.equal(readRes1.decision, "allow");
@@ -489,7 +661,11 @@ describe("Phase 3 — Autonomous Activation, Hooks & LSP fixes", () => {
                 "*** End Patch",
             ].join("\n");
             const parsedPaths = editedFilePaths({ tool_input: { command: patchCmd } }, repo);
-            assert.deepEqual(parsedPaths, [join(repo, "src", "a.js"), join(repo, "src", "d.js"), join(repo, "src", "c.js")]);
+            assert.deepEqual(parsedPaths, [
+                join(repo, "src", "a.js"),
+                join(repo, "src", "d.js"),
+                join(repo, "src", "c.js"),
+            ]);
 
             // 6. Bounded warm LSP await (200ms) + pendingLspFiles drain in handleHostPostTool & evaluateAgyPreTool
             let snap = { warm: true, version: 1, updatedAt: Date.now() - 1000, diagnostics: [] };
@@ -500,19 +676,41 @@ describe("Phase 3 — Autonomous Activation, Hooks & LSP fixes", () => {
                             warm: true,
                             version: 2,
                             updatedAt: Date.now(),
-                            diagnostics: [{ file: "src/a.js", line: 1, col: 1, severity: "error", code: "TS2322", message: "Type mismatch" }],
+                            diagnostics: [
+                                {
+                                    file: "src/a.js",
+                                    line: 1,
+                                    col: 1,
+                                    severity: "error",
+                                    code: "TS2322",
+                                    message: "Type mismatch",
+                                },
+                            ],
                         };
                     }, 35);
                     return { warm: true, version: 2, queued: false };
                 },
-                getCachedDiagnostics() { return snap; },
+                getCachedDiagnostics() {
+                    return snap;
+                },
             };
-            const agyState = {}, opts = { lspPool: delayedWarmPool, warmLspWaitMs: 200 };
+            const agyState = {},
+                opts = { lspPool: delayedWarmPool, warmLspWaitMs: 200 };
             collectPostEditLspAdvisory({
-                repoRoot: repo, absRoot: repo, rel: "src/a.js", afterText: "export function fa() { return 'bad'; }\n", touchedLines: [1], agyState, opts,
+                repoRoot: repo,
+                absRoot: repo,
+                rel: "src/a.js",
+                afterText: "export function fa() { return 'bad'; }\n",
+                touchedLines: [1],
+                agyState,
+                opts,
             });
             const asyncLine = await waitForWarmPendingLspAdvisory(agyState, repo, "src/a.js", opts);
-            assert.match(asyncLine || "", /TS2322/, "bounded warm LSP await should capture diagnostics arriving within 200ms");
+            assert.match(
+                asyncLine || "",
+                /TS2322/,
+                "bounded warm LSP await should capture diagnostics arriving within 200ms",
+            );
 
             // Immediate handleHostPostTool with warm LSP returns Promise carrying fresh diagnostics
             snap = { warm: true, version: 2, updatedAt: Date.now() - 1000, diagnostics: [] };
@@ -523,30 +721,68 @@ describe("Phase 3 — Autonomous Activation, Hooks & LSP fixes", () => {
                             warm: true,
                             version: 3,
                             updatedAt: Date.now(),
-                            diagnostics: [{ file: "src/a.js", line: 1, col: 1, severity: "error", code: "TS2304", message: "Cannot find name foo" }],
+                            diagnostics: [
+                                {
+                                    file: "src/a.js",
+                                    line: 1,
+                                    col: 1,
+                                    severity: "error",
+                                    code: "TS2304",
+                                    message: "Cannot find name foo",
+                                },
+                            ],
                         };
                     }, 30);
                     return { warm: true, version: 3, queued: false };
                 },
-                getCachedDiagnostics() { return snap; },
+                getCachedDiagnostics() {
+                    return snap;
+                },
             };
-            const hostPostOut = await handleHostPostTool("claude", {
-                session_id: "lsp-host-1",
-                cwd: repo,
-                tool_name: "Edit",
-                tool_input: { file_path: join(repo, "src", "a.js"), old_string: "return 1;", new_string: "return foo;" },
-            }, { sessionStore: new Map(), captureStdout: true, lspPool: hostPool, warmLspWaitMs: 200 });
-            assert.match(hostPostOut, /TS2304/, "handleHostPostTool should include warm LSP diagnostics after bounded await");
+            const hostPostOut = await handleHostPostTool(
+                "claude",
+                {
+                    session_id: "lsp-host-1",
+                    cwd: repo,
+                    tool_name: "Edit",
+                    tool_input: {
+                        file_path: join(repo, "src", "a.js"),
+                        old_string: "return 1;",
+                        new_string: "return foo;",
+                    },
+                },
+                { sessionStore: new Map(), captureStdout: true, lspPool: hostPool, warmLspWaitMs: 200 },
+            );
+            assert.match(
+                hostPostOut,
+                /TS2304/,
+                "handleHostPostTool should include warm LSP diagnostics after bounded await",
+            );
 
             // Pending LSP drain on non-Agy PreTool (evaluateAgyPreTool) and PostTool (Read)
             const drainState = {
-                pendingLspFiles: [{ absRoot: resolve(repo), rel: "src/a.js", touchedLines: [1], afterTs: Date.now() - 10, prevUpdatedAt: 0, prevVersion: 1, targetVersion: 3, warm: true }],
+                pendingLspFiles: [
+                    {
+                        absRoot: resolve(repo),
+                        rel: "src/a.js",
+                        touchedLines: [1],
+                        afterTs: Date.now() - 10,
+                        prevUpdatedAt: 0,
+                        prevVersion: 1,
+                        targetVersion: 3,
+                        warm: true,
+                    },
+                ],
             };
             const preDrain = evaluateAgyPreTool(
                 { tool_name: "Read", tool_input: { file_path: join(repo, "src", "b.js") } },
                 { repoRoot: repo, agyState: drainState, lspPool: hostPool, hostKind: "claude" },
             );
-            assert.match(preDrain.additionalContext || "", /TS2304/, "evaluateAgyPreTool must drain pendingLspFiles when lspPool is provided");
+            assert.match(
+                preDrain.additionalContext || "",
+                /TS2304/,
+                "evaluateAgyPreTool must drain pendingLspFiles when lspPool is provided",
+            );
             assert.equal(drainState.pendingLspFiles.length, 0);
         } finally {
             rmSync(repo, { recursive: true, force: true });
@@ -565,7 +801,16 @@ describe("Phase 3 — MCP & Types fixes", () => {
         // 2. src/index.d.ts ReadOptions & ReadSpanBlock sync
         const dts = readFileSync(join(REPO_ROOT, "src", "index.d.ts"), "utf8");
         const readOptsBlock = /export interface ReadOptions \{([\s\S]*?)\n\}/.exec(dts)?.[1] ?? "";
-        for (const field of ["callers", "limit", "graph", "readSnapshots", "sessionTurn", "maxTurnGap", "contextLines", "maxDeltaRatio"]) {
+        for (const field of [
+            "callers",
+            "limit",
+            "graph",
+            "readSnapshots",
+            "sessionTurn",
+            "maxTurnGap",
+            "contextLines",
+            "maxDeltaRatio",
+        ]) {
             assert.ok(readOptsBlock.includes(`${field}?:`), `ReadOptions must declare ${field}`);
         }
         const readBlockDef = /export interface ReadSpanBlock \{([\s\S]*?)\n\}/.exec(dts)?.[1] ?? "";
@@ -588,11 +833,21 @@ describe("Phase 3 — MCP & Types fixes", () => {
 
             // Write workspace.json in base/plexer
             mkdirSync(join(base, "plexer"), { recursive: true });
-            writeFileSync(join(base, "plexer", "workspace.json"), JSON.stringify({ version: 1, children: ["svc"] }), "utf8");
+            writeFileSync(
+                join(base, "plexer", "workspace.json"),
+                JSON.stringify({ version: 1, children: ["svc"] }),
+                "utf8",
+            );
 
-            const batch = await callTool(base, "plexer_batch", {
-                ops: [{ op: "explore", query: "entryCalc" }],
-            }, undefined, {});
+            const batch = await callTool(
+                base,
+                "plexer_batch",
+                {
+                    ops: [{ op: "explore", query: "entryCalc" }],
+                },
+                undefined,
+                {},
+            );
             assert.equal(batch.isError, false, `workspace plexer_batch explore should succeed: ${batch.text}`);
             assert.ok(batch.text.includes("entryCalc") && batch.text.includes("leafCalc"));
 
@@ -604,7 +859,13 @@ describe("Phase 3 — MCP & Types fixes", () => {
                 await buildGraph(singleRepo, { graphOnly: true });
 
                 const sessionState = {};
-                const r1 = await callTool(singleRepo, "plexer_read", { spans: "src/calc.js:L1-L45" }, undefined, sessionState);
+                const r1 = await callTool(
+                    singleRepo,
+                    "plexer_read",
+                    { spans: "src/calc.js:L1-L45" },
+                    undefined,
+                    sessionState,
+                );
                 assert.equal(r1.isError, false, `initial plexer_read failed: ${r1.text}`);
                 assert.ok(r1.text.includes("return x * 2;"));
 
@@ -612,11 +873,20 @@ describe("Phase 3 — MCP & Types fixes", () => {
                 editedLines[0] = "export function leafCalc(x) { return x * 3; }";
                 writeFileSync(join(singleRepo, "src", "calc.js"), editedLines.join("\n") + "\n", "utf8");
 
-                const r2 = await callTool(singleRepo, "plexer_read", { spans: "src/calc.js:L1-L45" }, undefined, sessionState);
+                const r2 = await callTool(
+                    singleRepo,
+                    "plexer_read",
+                    { spans: "src/calc.js:L1-L45" },
+                    undefined,
+                    sessionState,
+                );
                 assert.equal(r2.isError, false, `second plexer_read failed: ${r2.text}`);
                 assert.ok(r2.text.includes("return x * 3;"), "re-read after edit must reflect updated line");
                 assert.ok(
-                    r2.text.includes("unchanged") || r2.text.includes("delta") || r2.text.includes("-1:") || r2.text.length < r1.text.length,
+                    r2.text.includes("unchanged") ||
+                        r2.text.includes("delta") ||
+                        r2.text.includes("-1:") ||
+                        r2.text.length < r1.text.length,
                     `MCP plexer_read should emit compact read-delta diff after small edit (len ${r2.text.length} vs ${r1.text.length}):\n${r2.text}`,
                 );
             } finally {
@@ -642,7 +912,11 @@ describe("Phase 3 — MCP & Types fixes", () => {
             ].join("\n");
             const findings = checkFileAstSlop("src/pkg/facade.py", facadeCode, { repoRoot: repo });
             const unused = findings.filter((f) => f.rule === "unused_import").map((f) => f.symbol);
-            assert.deepEqual(unused, ["json"], `only genuinely unused stdlib import should be flagged, got ${JSON.stringify(unused)}`);
+            assert.deepEqual(
+                unused,
+                ["json"],
+                `only genuinely unused stdlib import should be flagged, got ${JSON.stringify(unused)}`,
+            );
         } finally {
             rmSync(repo, { recursive: true, force: true });
         }
@@ -657,7 +931,11 @@ describe("Phase 3 — MCP & Types fixes", () => {
             mkdirSync(join(base, "plexer"), { recursive: true });
             mkdirSync(subA, { recursive: true });
             mkdirSync(subB, { recursive: true });
-            writeFileSync(join(base, "plexer", "workspace.json"), JSON.stringify({ version: 1, children: ["svc-a", "svc-b"] }), "utf8");
+            writeFileSync(
+                join(base, "plexer", "workspace.json"),
+                JSON.stringify({ version: 1, children: ["svc-a", "svc-b"] }),
+                "utf8",
+            );
 
             const dirs = resolveAgyWorkspaceDirs({ workspacePaths: [base] });
             assert.equal(dirs.length, 2, `expected 2 expanded child repos, got ${JSON.stringify(dirs)}`);
@@ -667,5 +945,4 @@ describe("Phase 3 — MCP & Types fixes", () => {
             rmSync(base, { recursive: true, force: true });
         }
     });
-
 });

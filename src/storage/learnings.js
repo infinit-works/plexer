@@ -30,7 +30,11 @@ CREATE INDEX IF NOT EXISTS idx_graph_learnings_scope ON graph_learnings(scope_pa
 CREATE INDEX IF NOT EXISTS idx_graph_learnings_symbol ON graph_learnings(symbol);`;
 
 const ensuredDbs = new WeakSet();
-const cleanText = (v, maxLen) => String(v ?? "").replace(/\s+/g, " ").trim().slice(0, maxLen);
+const cleanText = (v, maxLen) =>
+    String(v ?? "")
+        .replace(/\s+/g, " ")
+        .trim()
+        .slice(0, maxLen);
 
 function ensureLearningsTable(store) {
     if (!store?.db || ensuredDbs.has(store.db)) return;
@@ -42,7 +46,10 @@ function hasLearningsTable(store) {
     if (!store?.db) return false;
     if (ensuredDbs.has(store.db)) return true;
     const found = Boolean(
-        prepareStmt(store, "SELECT 1 AS ok FROM sqlite_master WHERE type = 'table' AND name = 'graph_learnings' LIMIT 1").get()?.ok,
+        prepareStmt(
+            store,
+            "SELECT 1 AS ok FROM sqlite_master WHERE type = 'table' AND name = 'graph_learnings' LIMIT 1",
+        ).get()?.ok,
     );
     if (found) ensuredDbs.add(store.db);
     return found;
@@ -68,7 +75,11 @@ export function addGraphLearning(outDir, { scopePath = "", symbol = "", kind = "
             "SELECT id, scope_path, symbol, kind, note, created_at, updated_at FROM graph_learnings WHERE scope_path = ? AND symbol = ? AND note = ? LIMIT 1",
         ).get(cleanScope, cleanSym, cleanNote);
         if (existing) {
-            prepareStmt(store, "UPDATE graph_learnings SET kind = ?, updated_at = ? WHERE id = ?").run(cleanKind, now, existing.id);
+            prepareStmt(store, "UPDATE graph_learnings SET kind = ?, updated_at = ? WHERE id = ?").run(
+                cleanKind,
+                now,
+                existing.id,
+            );
             saved = { ...existing, kind: cleanKind, updated_at: now, updated: true };
             return;
         }
@@ -110,7 +121,9 @@ export function listGraphLearnings(outDir, { scopePath = "", symbol = "", limit 
         const clauses = [];
         const args = [];
         if (normScope) {
-            clauses.push("(scope_path = '' OR scope_path = ? OR substr(?, 1, length(scope_path) + 1) = scope_path || '/' OR substr(scope_path, 1, length(?) + 1) = ? || '/')");
+            clauses.push(
+                "(scope_path = '' OR scope_path = ? OR substr(?, 1, length(scope_path) + 1) = scope_path || '/' OR substr(scope_path, 1, length(?) + 1) = ? || '/')",
+            );
             args.push(normScope, normScope, normScope, normScope);
         }
         if (normSym) {
@@ -146,7 +159,15 @@ export function removeGraphLearning(outDir, id) {
 export function queryMatchingLearnings(outDir, { files = [], symbols = [], limit = 2 } = {}) {
     if (!sqliteDbExists(outDir)) return [];
     const normFiles = [...new Set((files ?? []).map((f) => normalizeRelFile(f)).filter(Boolean))];
-    const normSyms = new Set((symbols ?? []).map((s) => String(s || "").trim().toLowerCase()).filter(Boolean));
+    const normSyms = new Set(
+        (symbols ?? [])
+            .map((s) =>
+                String(s || "")
+                    .trim()
+                    .toLowerCase(),
+            )
+            .filter(Boolean),
+    );
     if (normFiles.length === 0 && normSyms.size === 0) return [];
     try {
         const store = openSqliteStore(outDir, { create: false, readOnly: true });
@@ -161,12 +182,14 @@ export function queryMatchingLearnings(outDir, { files = [], symbols = [], limit
         for (const r of rows) {
             const symMatch = Boolean(r.symbol && normSyms.has(r.symbol.toLowerCase()));
             const exactFile = Boolean(r.scope_path && normFileSet.has(r.scope_path));
-            const dirMatch = Boolean(r.scope_path && !exactFile && normFiles.some((f) => f.startsWith(`${r.scope_path}/`)));
+            const dirMatch = Boolean(
+                r.scope_path && !exactFile && normFiles.some((f) => f.startsWith(`${r.scope_path}/`)),
+            );
             if (!symMatch && !exactFile && !dirMatch) continue;
             const rank = (symMatch ? 4 : 0) + (exactFile ? 2 : 0) + (dirMatch ? 1 : 0);
             scored.push({ row: r, rank });
         }
-        scored.sort((a, b) => (b.rank - a.rank) || (b.row.updated_at - a.row.updated_at) || (b.row.id - a.row.id));
+        scored.sort((a, b) => b.rank - a.rank || b.row.updated_at - a.row.updated_at || b.row.id - a.row.id);
         return scored.slice(0, Math.max(1, Math.min(5, Number(limit) || 2))).map((x) => x.row);
     } catch (err) {
         if (isStorageErr(err)) return [];

@@ -26,14 +26,73 @@ import {
 } from "./artifact-shared.js";
 
 const COMMON_NON_SYMBOL_WORDS = new Set([
-    "true", "false", "null", "undefined", "void", "never", "unknown", "boolean", "string",
-    "number", "object", "array", "symbol", "bigint", "function", "class", "interface", "enum",
-    "const", "return", "async", "await", "import", "export", "default", "module", "require",
-    "error", "promise", "buffer", "stream", "event", "process", "console", "window", "document",
-    "global", "json", "math", "date", "regexp", "proxy", "reflect", "uint8array", "int32array",
-    "float32array", "float64array", "arraybuffer", "sharedarraybuffer", "weakmap", "weakset",
-    "readme", "changelog", "license", "dockerfile", "makefile", "gitignore", "package",
-    "stdout", "stderr", "stdin", "localhost", "utf8", "utf-8", "ascii", "base64", "sha256",
+    "true",
+    "false",
+    "null",
+    "undefined",
+    "void",
+    "never",
+    "unknown",
+    "boolean",
+    "string",
+    "number",
+    "object",
+    "array",
+    "symbol",
+    "bigint",
+    "function",
+    "class",
+    "interface",
+    "enum",
+    "const",
+    "return",
+    "async",
+    "await",
+    "import",
+    "export",
+    "default",
+    "module",
+    "require",
+    "error",
+    "promise",
+    "buffer",
+    "stream",
+    "event",
+    "process",
+    "console",
+    "window",
+    "document",
+    "global",
+    "json",
+    "math",
+    "date",
+    "regexp",
+    "proxy",
+    "reflect",
+    "uint8array",
+    "int32array",
+    "float32array",
+    "float64array",
+    "arraybuffer",
+    "sharedarraybuffer",
+    "weakmap",
+    "weakset",
+    "readme",
+    "changelog",
+    "license",
+    "dockerfile",
+    "makefile",
+    "gitignore",
+    "package",
+    "stdout",
+    "stderr",
+    "stdin",
+    "localhost",
+    "utf8",
+    "utf-8",
+    "ascii",
+    "base64",
+    "sha256",
 ]);
 const FRONTMATTER_ASSET_KEYS = new Set(["src", "image", "icon", "logo", "favicon", "ogimage", "cover", "banner"]);
 const FRONTMATTER_LINK_KEYS = new Set([...FRONTMATTER_ASSET_KEYS, "link", "href", "file"]);
@@ -43,10 +102,43 @@ const IGNORED_DATA_ATTR_PREFIXES = ["testid", "test", "cy", "qa", "bs-", "aria-"
 const HTML_RAW_TAG_CLOSE_RE = { script: /<\/script(?:\s[^>]*)?>/i, style: /<\/style(?:\s[^>]*)?>/i };
 const HTML_START_TAG_RE = /^<([A-Za-z][A-Za-z0-9:-]*)(?=[\s/>]|$)/;
 const SHELL_FENCE_LANGS = new Set(["bash", "sh", "zsh", "shell", "console"]);
-const CODE_FENCE_LANGS = new Set(["js", "javascript", "mjs", "cjs", "ts", "typescript", "tsx", "jsx", "py", "python", "go", "golang", "rs", "rust", "luau", "lua"]);
+const CODE_FENCE_LANGS = new Set([
+    "js",
+    "javascript",
+    "mjs",
+    "cjs",
+    "ts",
+    "typescript",
+    "tsx",
+    "jsx",
+    "py",
+    "python",
+    "go",
+    "golang",
+    "rs",
+    "rust",
+    "luau",
+    "lua",
+]);
 const CONFIG_FENCE_LANGS = new Set(["json", "jsonc", "yaml", "yml", "toml", "env", "dotenv", "ini"]);
-const FENCE_CODE_SUFFIXES = [".js", ".ts", ".tsx", ".jsx", ".mjs", ".cjs", ".py", ".luau", ".lua", "/index.js", "/index.ts", "/init.luau", "/init.lua", "/__init__.py"];
-const FENCE_IMPORT_RE = /(?:(?:import|export)\s+(?:type\s+)?(?:[^"'\n]*?\s+from\s+)?|\brequire\s*\(\s*|\bimport\s*\(\s*)["'](\.\.?\/[^"'\n]+)["']/g;
+const FENCE_CODE_SUFFIXES = [
+    ".js",
+    ".ts",
+    ".tsx",
+    ".jsx",
+    ".mjs",
+    ".cjs",
+    ".py",
+    ".luau",
+    ".lua",
+    "/index.js",
+    "/index.ts",
+    "/init.luau",
+    "/init.lua",
+    "/__init__.py",
+];
+const FENCE_IMPORT_RE =
+    /(?:(?:import|export)\s+(?:type\s+)?(?:[^"'\n]*?\s+from\s+)?|\brequire\s*\(\s*|\bimport\s*\(\s*)["'](\.\.?\/[^"'\n]+)["']/g;
 const FENCE_PY_IMPORT_RE = /^\s*(?:from\s+([A-Za-z_][A-Za-z0-9_.]*)\s+import\b|import\s+([A-Za-z_][A-Za-z0-9_.]*))/;
 const FENCE_SYMBOL_CALL_RE = /\b(?:new\s+)?([A-Za-z_$][A-Za-z0-9_$]{4,60})\s*\(/g;
 const FENCE_NAMED_IMPORT_RE = /\bimport\s*\{([^}\n]+)\}\s*from\b/g;
@@ -104,24 +196,35 @@ function resolveDocTargetWithSite(state, sourceDir, decodedPath, site, isAssetHi
     if (isRootRel && site) {
         const siteNorm = normalizeRepoRelPath(site.rootDir, stripped, false);
         const inSite = site.rootDir ? `${site.rootDir}/${stripped}` : stripped;
-        const ignored = state.gitignore && (
-            state.gitignore.isIgnored(inSite, false) || state.gitignore.isIgnored(inSite, true)
-            || (!extname(inSite) && (state.gitignore.isIgnored(`${inSite}.md`, false) || state.gitignore.isIgnored(`${inSite}/index.md`, false)))
-            || (site.publicDirs || []).some((pub) => state.gitignore.isIgnored(`${pub}/${stripped}`, false))
-        );
+        const ignored =
+            state.gitignore &&
+            (state.gitignore.isIgnored(inSite, false) ||
+                state.gitignore.isIgnored(inSite, true) ||
+                (!extname(inSite) &&
+                    (state.gitignore.isIgnored(`${inSite}.md`, false) ||
+                        state.gitignore.isIgnored(`${inSite}/index.md`, false))) ||
+                (site.publicDirs || []).some((pub) => state.gitignore.isIgnored(`${pub}/${stripped}`, false)));
         if (ignored) return { hit: null, normalized: siteNorm, ignoredRoute: true, siteSubRoute: stripped };
         const repoFallback = normalizeRepoRelPath("", stripped, true);
-        return (isAssetHint ? tryPublic(site.publicDirs || []) : null)
-            ?? tryDoc(siteNorm)
-            ?? tryPublic(site.publicDirs || [])
-            ?? tryDoc(repoFallback)
-            ?? { hit: null, normalized: siteNorm ?? repoFallback, ignoredRoute: false, siteSubRoute: stripped };
+        return (
+            (isAssetHint ? tryPublic(site.publicDirs || []) : null) ??
+            tryDoc(siteNorm) ??
+            tryPublic(site.publicDirs || []) ??
+            tryDoc(repoFallback) ?? {
+                hit: null,
+                normalized: siteNorm ?? repoFallback,
+                ignoredRoute: false,
+                siteSubRoute: stripped,
+            }
+        );
     }
 
     const normalized = normalizeRepoRelPath(sourceDir, decodedPath, isRootRel);
     if (!normalized) return { hit: null, normalized: null, ignoredRoute: false };
     if (state.gitignore?.isIgnored(normalized, false)) return { hit: null, normalized, ignoredRoute: true };
-    const hit = resolveDiskOrCodeTarget(state, normalized) ?? (extname(normalized) ? null : tryResolveWithSuffixes(state, normalized, DOC_CLEAN_URL_SUFFIXES, false));
+    const hit =
+        resolveDiskOrCodeTarget(state, normalized) ??
+        (extname(normalized) ? null : tryResolveWithSuffixes(state, normalized, DOC_CLEAN_URL_SUFFIXES, false));
     if (hit) return { hit, normalized, ignoredRoute: false };
     return (isRootRel && !site ? tryPublic(["public"]) : null) ?? { hit: null, normalized, ignoredRoute: false };
 }
@@ -142,12 +245,19 @@ function resolveDocLink(state, sourceRel, sourceDir, rawTarget, lineNum, resolve
     const anchor = hashIdx >= 0 ? effective.slice(hashIdx + 1) : "";
     if (!cleanPath) return;
     let decodedPath = cleanPath;
-    try { decodedPath = decodeURIComponent(cleanPath); }
-    catch { decodedPath = cleanPath; }
+    try {
+        decodedPath = decodeURIComponent(cleanPath);
+    } catch {
+        decodedPath = cleanPath;
+    }
 
     const isAssetHint = Boolean(opts.isAsset || STATIC_ASSET_EXT_RE.test(decodedPath));
     const { hit, normalized, ignoredRoute, siteSubRoute } = resolveDocTargetWithSite(
-        state, sourceDir, decodedPath, isSelfRepoUrl ? null : (opts.site ?? null), isAssetHint,
+        state,
+        sourceDir,
+        decodedPath,
+        isSelfRepoUrl ? null : (opts.site ?? null),
+        isAssetHint,
     );
     const outDirPrefix = state.outDirBasePrefix ?? "plexer/";
     if (!normalized || normalized === sourceRel || normalized.startsWith(outDirPrefix)) return;
@@ -159,20 +269,51 @@ function resolveDocLink(state, sourceRel, sourceDir, rawTarget, lineNum, resolve
         if (hit.kind !== "dir") resolvedOnLine.add(hit.target);
         const spanM = anchor && hit.kind !== "dir" ? /^L(\d+)(?:-L?(\d+))?$/i.exec(anchor) : null;
         if (spanM) {
-            const check = validateLineRangeOnFile(state, hit.target, Number(spanM[1]), spanM[2] ? Number(spanM[2]) : Number(spanM[1]));
+            const check = validateLineRangeOnFile(
+                state,
+                hit.target,
+                Number(spanM[1]),
+                spanM[2] ? Number(spanM[2]) : Number(spanM[1]),
+            );
             if (!check.valid) {
-                recordLink(state, sourceRel, hit.target, "doc_link", "extracted", lineNum, rawTarget, refKind, check.reason);
+                recordLink(
+                    state,
+                    sourceRel,
+                    hit.target,
+                    "doc_link",
+                    "extracted",
+                    lineNum,
+                    rawTarget,
+                    refKind,
+                    check.reason,
+                );
                 return;
             }
-        } else if (anchor && hit.kind !== "dir" && state.codeFilePaths.has(hit.target) && /^[A-Za-z_$][\w$.]*$/.test(anchor)) {
+        } else if (
+            anchor &&
+            hit.kind !== "dir" &&
+            state.codeFilePaths.has(hit.target) &&
+            /^[A-Za-z_$][\w$.]*$/.test(anchor)
+        ) {
             const fileSyms = state.symbolsByFile.get(hit.target);
-            const direct = fileSyms?.get(anchor) ?? (anchor.includes(".") ? fileSyms?.get(anchor.split(".").pop()) : null);
+            const direct =
+                fileSyms?.get(anchor) ?? (anchor.includes(".") ? fileSyms?.get(anchor.split(".").pop()) : null);
             if (direct?.length) {
                 recordLink(state, sourceRel, direct[0].id, relation, "extracted", lineNum, rawTarget, refKind);
                 return;
             }
             if (fileSyms?.size && !opts.softBroken) {
-                recordLink(state, sourceRel, `${hit.target}#${anchor}`, relation, "extracted", lineNum, rawTarget, refKind, "missing_symbol");
+                recordLink(
+                    state,
+                    sourceRel,
+                    `${hit.target}#${anchor}`,
+                    relation,
+                    "extracted",
+                    lineNum,
+                    rawTarget,
+                    refKind,
+                    "missing_symbol",
+                );
                 return;
             }
         }
@@ -181,21 +322,38 @@ function resolveDocLink(state, sourceRel, sourceDir, rawTarget, lineNum, resolve
     }
     if (ignoredRoute) {
         const apiSymId = siteSubRoute ? tryResolveGeneratedApiSymbol(state, siteSubRoute, anchor) : null;
-        if (apiSymId) recordLink(state, sourceRel, apiSymId, "doc_link", "inferred", lineNum, rawTarget, "doc_api_route");
-    }
-    else if (!opts.softBroken) {
-        recordLink(state, sourceRel, normalized, isAssetHint ? "asset_link" : "doc_link", "extracted", lineNum, rawTarget, refKind, "missing_target");
+        if (apiSymId)
+            recordLink(state, sourceRel, apiSymId, "doc_link", "inferred", lineNum, rawTarget, "doc_api_route");
+    } else if (!opts.softBroken) {
+        recordLink(
+            state,
+            sourceRel,
+            normalized,
+            isAssetHint ? "asset_link" : "doc_link",
+            "extracted",
+            lineNum,
+            rawTarget,
+            refKind,
+            "missing_target",
+        );
     }
 }
 
 function resolveBacktickPathCandidate(state, sourceRel, sourceDir, token, lineNum, resolvedOnLine, softBroken) {
     const raw = token.trim().replace(/^[([{"']+|[)\]}"',;]+$/g, "");
-    if (!raw || raw.length > 220 || raw.startsWith("-") || raw.startsWith("@") || /\s/.test(raw) || hasExternalSchemeOrPlaceholder(raw))
+    if (
+        !raw ||
+        raw.length > 220 ||
+        raw.startsWith("-") ||
+        raw.startsWith("@") ||
+        /\s/.test(raw) ||
+        hasExternalSchemeOrPlaceholder(raw)
+    )
         return false;
 
     const lineM = /^(.+?):L?(\d+)(?:-L?(\d+))?$/i.exec(raw);
     const symM = !lineM ? /^(.+?\.[A-Za-z0-9]{1,8})[:#]([A-Za-z_$][\w$.]*)$/.exec(raw) : null;
-    const filePart = lineM ? lineM[1] : (symM ? symM[1] : raw);
+    const filePart = lineM ? lineM[1] : symM ? symM[1] : raw;
     const lineStart = lineM ? Number(lineM[2]) : null;
     const lineEnd = lineM ? (lineM[3] ? Number(lineM[3]) : lineStart) : null;
     const symPart = symM ? symM[2] : null;
@@ -204,13 +362,22 @@ function resolveBacktickPathCandidate(state, sourceRel, sourceDir, token, lineNu
     if (slashIdx > 0 && MIME_PREFIXES.has(filePart.slice(0, slashIdx).toLowerCase())) return false;
     const cleanFile = filePart.replace(/^\.\//, "").replace(/\/+$/, "");
     const outDirPrefix = state.outDirBasePrefix ?? "plexer/";
-    if (!cleanFile || cleanFile === ".." || cleanFile.startsWith("../") || cleanFile.startsWith("..\\") || cleanFile.startsWith("/") || cleanFile.startsWith(outDirPrefix)) return false;
+    if (
+        !cleanFile ||
+        cleanFile === ".." ||
+        cleanFile.startsWith("../") ||
+        cleanFile.startsWith("..\\") ||
+        cleanFile.startsWith("/") ||
+        cleanFile.startsWith(outDirPrefix)
+    )
+        return false;
     if (!cleanFile.includes("/") && !KNOWN_FILE_EXT_RE.test(cleanFile)) return false;
 
     const repoNorm = normalizeRepoRelPath("", cleanFile, true);
     const localNorm = sourceDir ? normalizeRepoRelPath(sourceDir, cleanFile, false) : null;
-    const hit = (repoNorm ? resolveDiskOrCodeTarget(state, repoNorm) : null)
-        ?? (localNorm && localNorm !== repoNorm ? resolveDiskOrCodeTarget(state, localNorm) : null);
+    const hit =
+        (repoNorm ? resolveDiskOrCodeTarget(state, repoNorm) : null) ??
+        (localNorm && localNorm !== repoNorm ? resolveDiskOrCodeTarget(state, localNorm) : null);
 
     if (hit) {
         if (hit.target === sourceRel && !lineStart && !symPart) return true;
@@ -218,15 +385,42 @@ function resolveBacktickPathCandidate(state, sourceRel, sourceDir, token, lineNu
         if (lineStart !== null && hit.kind !== "dir" && !softBroken) {
             const check = validateLineRangeOnFile(state, hit.target, lineStart, lineEnd);
             if (!check.valid) {
-                recordLink(state, sourceRel, hit.target, "doc_link", "extracted", lineNum, raw, "md_path", check.reason);
+                recordLink(
+                    state,
+                    sourceRel,
+                    hit.target,
+                    "doc_link",
+                    "extracted",
+                    lineNum,
+                    raw,
+                    "md_path",
+                    check.reason,
+                );
                 return true;
             }
         }
         if (symPart && state.codeFilePaths.has(hit.target)) {
             const fileSyms = state.symbolsByFile.get(hit.target);
-            const direct = fileSyms?.get(symPart) ?? (symPart.includes(".") ? fileSyms?.get(symPart.split(".").pop()) : null);
-            if (direct?.length) { recordLink(state, sourceRel, direct[0].id, "doc_link", "extracted", lineNum, raw, "md_path"); return true; }
-            if (fileSyms?.size && !softBroken) { recordLink(state, sourceRel, `${hit.target}#${symPart}`, "doc_link", "extracted", lineNum, raw, "md_path", "missing_symbol"); return true; }
+            const direct =
+                fileSyms?.get(symPart) ?? (symPart.includes(".") ? fileSyms?.get(symPart.split(".").pop()) : null);
+            if (direct?.length) {
+                recordLink(state, sourceRel, direct[0].id, "doc_link", "extracted", lineNum, raw, "md_path");
+                return true;
+            }
+            if (fileSyms?.size && !softBroken) {
+                recordLink(
+                    state,
+                    sourceRel,
+                    `${hit.target}#${symPart}`,
+                    "doc_link",
+                    "extracted",
+                    lineNum,
+                    raw,
+                    "md_path",
+                    "missing_symbol",
+                );
+                return true;
+            }
         }
         recordLink(state, sourceRel, hit.target, "doc_link", "extracted", lineNum, raw, "md_path");
         return true;
@@ -234,7 +428,12 @@ function resolveBacktickPathCandidate(state, sourceRel, sourceDir, token, lineNu
 
     if (softBroken || !repoNorm || !repoNorm.includes("/")) return false;
     const topSeg = repoNorm.slice(0, repoNorm.indexOf("/"));
-    if (topSeg.startsWith(".") || !state.topLevelDirs.has(topSeg) || !KNOWN_FILE_EXT_RE.test(repoNorm) || state.gitignore?.isIgnored(repoNorm, false))
+    if (
+        topSeg.startsWith(".") ||
+        !state.topLevelDirs.has(topSeg) ||
+        !KNOWN_FILE_EXT_RE.test(repoNorm) ||
+        state.gitignore?.isIgnored(repoNorm, false)
+    )
         return false;
     recordLink(state, sourceRel, repoNorm, "doc_link", "extracted", lineNum, raw, "md_path", "missing_target");
     return true;
@@ -245,14 +444,20 @@ function resolveBacktickSymbolCandidate(state, sourceRel, spanText, lineNum, par
     if (!trimmed || trimmed.includes("/") || trimmed.includes(" ") || trimmed.length > 80) return;
     const hasParens = trimmed.endsWith("()");
     const ident = hasParens ? trimmed.slice(0, -2) : trimmed;
-    if (!/^[A-Za-z_$][A-Za-z0-9_$]*(?:\.[A-Za-z_$][A-Za-z0-9_$]*)?$/.test(ident) || COMMON_NON_SYMBOL_WORDS.has(ident.toLowerCase()))
+    if (
+        !/^[A-Za-z_$][A-Za-z0-9_$]*(?:\.[A-Za-z_$][A-Za-z0-9_$]*)?$/.test(ident) ||
+        COMMON_NON_SYMBOL_WORDS.has(ident.toLowerCase())
+    )
         return;
 
     let targetId = null;
     for (const filePath of paragraphFiles) {
         const fileSyms = state.symbolsByFile.get(filePath);
         const hits = fileSyms?.get(ident) ?? (ident.includes(".") ? fileSyms?.get(ident.split(".").pop()) : null);
-        if (hits?.length === 1) { targetId = hits[0].id; break; }
+        if (hits?.length === 1) {
+            targetId = hits[0].id;
+            break;
+        }
     }
     if (!targetId && sectionFiles?.size) {
         const sectionHits = [];
@@ -266,8 +471,7 @@ function resolveBacktickSymbolCandidate(state, sourceRel, spanText, lineNum, par
     }
     if (!targetId) {
         if (ident.includes(".")) targetId = state.uniqueOwnerMember.get(ident)?.id ?? null;
-        else if (hasParens || isCompoundIdentifierName(ident))
-            targetId = resolveUniqueSymbol(state, ident)?.id ?? null;
+        else if (hasParens || isCompoundIdentifierName(ident)) targetId = resolveUniqueSymbol(state, ident)?.id ?? null;
     }
     if (targetId) recordLink(state, sourceRel, targetId, "doc_link", "inferred", lineNum, trimmed, "md_symbol");
 }
@@ -292,7 +496,8 @@ function emitDocContractRoute(state, sourceRel, rawRoute, lineNum, refKind) {
     if (!norm) return false;
     const owners = resolvePreferredOwners(state.codeContracts?.routeDefs?.get(norm), 3);
     if (owners.length === 0) return false;
-    for (const codeRel of owners) recordLink(state, sourceRel, codeRel, "doc_link", "extracted", lineNum, rawRoute, refKind);
+    for (const codeRel of owners)
+        recordLink(state, sourceRel, codeRel, "doc_link", "extracted", lineNum, rawRoute, refKind);
     return true;
 }
 
@@ -301,14 +506,18 @@ function emitDocContractSqlTable(state, sourceRel, rawName, lineNum) {
     if (!lower || COMMON_NON_SYMBOL_WORDS.has(lower) || SQL_KEYWORD_SKIP.has(lower)) return false;
     const owners = resolvePreferredOwners(state.codeContracts?.sqlDefs?.get(lower), 2);
     if (owners.length === 0) return false;
-    for (const targetRel of owners) recordLink(state, sourceRel, targetRel, "doc_link", "inferred", lineNum, rawName, "doc_sql_table");
+    for (const targetRel of owners)
+        recordLink(state, sourceRel, targetRel, "doc_link", "inferred", lineNum, rawName, "doc_sql_table");
     return true;
 }
 
 function resolveBacktickContractAnchor(state, sourceRel, span, lineNum) {
     if (!state.codeContracts) return false;
     let matched = false;
-    const routeM = /^(?:(?:GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\s+)?(\/[a-zA-Z0-9._:{}-]+(?:\/[a-zA-Z0-9._:{}-]+)+)(?:\?.*)?$/i.exec(span);
+    const routeM =
+        /^(?:(?:GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\s+)?(\/[a-zA-Z0-9._:{}-]+(?:\/[a-zA-Z0-9._:{}-]+)+)(?:\?.*)?$/i.exec(
+            span,
+        );
     if (routeM && emitDocContractRoute(state, sourceRel, routeM[1], lineNum, "doc_route")) matched = true;
     if (span.includes("--")) {
         for (const m of span.matchAll(CLI_FLAG_TOKEN_RE)) {
@@ -328,25 +537,40 @@ function resolveBacktickContractAnchor(state, sourceRel, span, lineNum) {
 
 function extractFenceShellLine(mdCtx, rawLine, lineNum) {
     const { state, sourceRel } = mdCtx;
-    const trimmed = rawLine.trim().replace(/^\$\s+/, "").trim();
+    const trimmed = rawLine
+        .trim()
+        .replace(/^\$\s+/, "")
+        .trim();
     if (!trimmed || trimmed.startsWith("#")) return;
     emitShellCommandPaths(state, sourceRel, "", trimmed, lineNum, {
-        relation: "doc_link", refKind: "md_fence_shell", writeRefKind: "md_fence_shell",
-        pkgScriptRefKind: "md_fence_pkg_script", followPkgScripts: true, transitivePkgScripts: false, forceOptional: true,
+        relation: "doc_link",
+        refKind: "md_fence_shell",
+        writeRefKind: "md_fence_shell",
+        pkgScriptRefKind: "md_fence_pkg_script",
+        followPkgScripts: true,
+        transitivePkgScripts: false,
+        forceOptional: true,
     });
     if (trimmed.includes("--")) {
-        for (const m of trimmed.matchAll(CLI_FLAG_TOKEN_RE)) emitDocContractCliFlag(state, sourceRel, m[1], lineNum, "md_fence_cli_flag");
+        for (const m of trimmed.matchAll(CLI_FLAG_TOKEN_RE))
+            emitDocContractCliFlag(state, sourceRel, m[1], lineNum, "md_fence_cli_flag");
     }
     if (trimmed.includes("_")) {
-        for (const m of trimmed.matchAll(ENV_IDENT_RE)) emitDocContractEnv(state, sourceRel, m[1], lineNum, "md_fence_env");
+        for (const m of trimmed.matchAll(ENV_IDENT_RE))
+            emitDocContractEnv(state, sourceRel, m[1], lineNum, "md_fence_env");
     }
 }
 
 function resolveFenceImportPath(state, sourceRel, sourceDir, rawSpec, lineNum) {
     const localNorm = sourceDir ? normalizeRepoRelPath(sourceDir, rawSpec, false) : null;
     const repoNorm = normalizeRepoRelPath("", rawSpec.replace(/^\.\//, ""), true);
-    const hit = (localNorm && localNorm !== sourceRel ? tryResolveWithSuffixes(state, localNorm, FENCE_CODE_SUFFIXES, false) : null)
-        ?? (repoNorm && repoNorm !== sourceRel ? tryResolveWithSuffixes(state, repoNorm, FENCE_CODE_SUFFIXES, false) : null);
+    const hit =
+        (localNorm && localNorm !== sourceRel
+            ? tryResolveWithSuffixes(state, localNorm, FENCE_CODE_SUFFIXES, false)
+            : null) ??
+        (repoNorm && repoNorm !== sourceRel
+            ? tryResolveWithSuffixes(state, repoNorm, FENCE_CODE_SUFFIXES, false)
+            : null);
     if (hit && hit.kind !== "dir" && hit.target !== sourceRel) {
         recordLink(state, sourceRel, hit.target, "doc_link", "extracted", lineNum, rawSpec, "md_fence_import");
     }
@@ -357,23 +581,33 @@ function extractFenceCodeLine(mdCtx, rawLine, lineNum, fenceState) {
     const trimmed = rawLine.trim();
     if (!trimmed || trimmed.startsWith("//") || trimmed.startsWith("#") || trimmed.startsWith("--")) return;
     if (trimmed.includes("./") || trimmed.includes("../")) {
-        for (const m of rawLine.matchAll(FENCE_IMPORT_RE)) resolveFenceImportPath(state, sourceRel, sourceDir, m[1], lineNum);
+        for (const m of rawLine.matchAll(FENCE_IMPORT_RE))
+            resolveFenceImportPath(state, sourceRel, sourceDir, m[1], lineNum);
     }
     if (fenceState.lang === "py" || fenceState.lang === "python") {
         const pyM = FENCE_PY_IMPORT_RE.exec(rawLine);
         const mod = pyM?.[1] ?? pyM?.[2];
         if (mod && !mod.startsWith(".")) {
             const modPath = mod.replace(/\./g, "/");
-            for (const cand of [`${modPath}.py`, `src/${modPath}.py`, `${modPath}/__init__.py`, `src/${modPath}/__init__.py`]) {
+            for (const cand of [
+                `${modPath}.py`,
+                `src/${modPath}.py`,
+                `${modPath}/__init__.py`,
+                `src/${modPath}/__init__.py`,
+            ]) {
                 const hit = resolveDiskOrCodeTarget(state, cand);
-                if (hit && hit.kind !== "dir") { recordLink(state, sourceRel, hit.target, "doc_link", "extracted", lineNum, mod, "md_fence_import"); break; }
+                if (hit && hit.kind !== "dir") {
+                    recordLink(state, sourceRel, hit.target, "doc_link", "extracted", lineNum, mod, "md_fence_import");
+                    break;
+                }
             }
         }
     }
     if (fenceState.symCount >= MAX_FENCE_SYMBOLS) return;
     const trySym = (name) => {
         if (fenceState.symCount >= MAX_FENCE_SYMBOLS || fenceState.seenSyms.has(name)) return;
-        if (name.length < 5 || !isCompoundIdentifierName(name) || COMMON_NON_SYMBOL_WORDS.has(name.toLowerCase())) return;
+        if (name.length < 5 || !isCompoundIdentifierName(name) || COMMON_NON_SYMBOL_WORDS.has(name.toLowerCase()))
+            return;
         const sym = state.uniqueExportedSymbolByName.get(name);
         if (sym && sym.path !== sourceRel) {
             fenceState.seenSyms.add(name);
@@ -384,7 +618,11 @@ function extractFenceCodeLine(mdCtx, rawLine, lineNum, fenceState) {
     if (rawLine.includes("import") && rawLine.includes("{")) {
         for (const m of rawLine.matchAll(FENCE_NAMED_IMPORT_RE)) {
             for (const part of m[1].split(",")) {
-                const name = part.trim().split(/\s+as\s+/i)[0]?.replace(/^type\s+/, "").trim();
+                const name = part
+                    .trim()
+                    .split(/\s+as\s+/i)[0]
+                    ?.replace(/^type\s+/, "")
+                    .trim();
                 if (name && /^[A-Za-z_$][A-Za-z0-9_$]*$/.test(name)) trySym(name);
             }
         }
@@ -397,10 +635,12 @@ function extractFenceCodeLine(mdCtx, rawLine, lineNum, fenceState) {
 function extractFenceConfigLine(mdCtx, rawLine, lineNum) {
     const { state, sourceRel } = mdCtx;
     if (rawLine.includes("_")) {
-        for (const m of rawLine.matchAll(ENV_IDENT_RE)) emitDocContractEnv(state, sourceRel, m[1], lineNum, "md_fence_env");
+        for (const m of rawLine.matchAll(ENV_IDENT_RE))
+            emitDocContractEnv(state, sourceRel, m[1], lineNum, "md_fence_env");
     }
     if (rawLine.includes("/")) {
-        for (const m of rawLine.matchAll(ROUTE_TOKEN_RE)) emitDocContractRoute(state, sourceRel, m[1], lineNum, "md_fence_route");
+        for (const m of rawLine.matchAll(ROUTE_TOKEN_RE))
+            emitDocContractRoute(state, sourceRel, m[1], lineNum, "md_fence_route");
     }
 }
 
@@ -421,13 +661,27 @@ function extractMarkdownFrontmatter(lines, mdCtx) {
     };
     const visit = (node) => {
         if (!node || typeof node !== "object") return;
-        if (Array.isArray(node)) { for (const item of node) visit(item); return; }
+        if (Array.isArray(node)) {
+            for (const item of node) visit(item);
+            return;
+        }
         for (const [k, v] of Object.entries(node)) {
             const key = k.toLowerCase();
             if (typeof v === "string" && FRONTMATTER_LINK_KEYS.has(key) && v.trim()) {
-                resolveDocLink(mdCtx.state, mdCtx.sourceRel, mdCtx.sourceDir, v.trim(), findFmLine(k, v.trim()), mdCtx.paragraphFiles, {
-                    site: mdCtx.site, isAsset: FRONTMATTER_ASSET_KEYS.has(key), refKind: "md_frontmatter", softBroken: mdCtx.softBroken,
-                });
+                resolveDocLink(
+                    mdCtx.state,
+                    mdCtx.sourceRel,
+                    mdCtx.sourceDir,
+                    v.trim(),
+                    findFmLine(k, v.trim()),
+                    mdCtx.paragraphFiles,
+                    {
+                        site: mdCtx.site,
+                        isAsset: FRONTMATTER_ASSET_KEYS.has(key),
+                        refKind: "md_frontmatter",
+                        softBroken: mdCtx.softBroken,
+                    },
+                );
             } else if (v && typeof v === "object") visit(v);
         }
     };
@@ -438,15 +692,32 @@ function extractMarkdownFrontmatter(lines, mdCtx) {
 function emitMarkdownInclude(mdCtx, raw, lineNum, isSnippet) {
     const { state, sourceRel, sourceDir, site, softBroken, paragraphFiles } = mdCtx;
     if (!raw.startsWith("@/")) {
-        resolveDocLink(state, sourceRel, sourceDir, raw, lineNum, paragraphFiles, { site, softBroken, refKind: "md_include" });
+        resolveDocLink(state, sourceRel, sourceDir, raw, lineNum, paragraphFiles, {
+            site,
+            softBroken,
+            refKind: "md_include",
+        });
         return;
     }
     if (isSnippet) {
         const norm = normalizeRepoRelPath("", site?.rootDir ? `${site.rootDir}/${raw.slice(2)}` : raw.slice(2), true);
-        if (norm) resolveDocLink(state, sourceRel, "", norm, lineNum, paragraphFiles, { site: null, softBroken, refKind: "md_include" });
+        if (norm)
+            resolveDocLink(state, sourceRel, "", norm, lineNum, paragraphFiles, {
+                site: null,
+                softBroken,
+                refKind: "md_include",
+            });
         return;
     }
-    resolveDocLink(state, sourceRel, sourceDir, site?.rootDir ? `/${raw.slice(2)}` : raw.slice(2), lineNum, paragraphFiles, { site, softBroken, refKind: "md_include" });
+    resolveDocLink(
+        state,
+        sourceRel,
+        sourceDir,
+        site?.rootDir ? `/${raw.slice(2)}` : raw.slice(2),
+        lineNum,
+        paragraphFiles,
+        { site, softBroken, refKind: "md_include" },
+    );
 }
 
 function extractMarkdownBacktickSpans(mdCtx, lineNoTargets, lineNum) {
@@ -458,30 +729,51 @@ function extractMarkdownBacktickSpans(mdCtx, lineNoTargets, lineNum) {
         if (!span || span.length > 220) continue;
         if (/\s/.test(span)) {
             resolveBacktickContractAnchor(state, sourceRel, span, lineNum);
-            const isExampleCmd = /(?:^|\s)(?:for example|e\.g\.|example:)/i.test(lineNoTargets) || span.includes(";;") || /["']/.test(span);
+            const isExampleCmd =
+                /(?:^|\s)(?:for example|e\.g\.|example:)/i.test(lineNoTargets) ||
+                span.includes(";;") ||
+                /["']/.test(span);
             for (const tok of span.split(/\s+/)) {
                 if (tok.includes("/") || KNOWN_FILE_EXT_RE.test(tok.replace(/['",;)]+$/, "")))
-                    resolveBacktickPathCandidate(state, sourceRel, sourceDir, tok, lineNum, paragraphFiles, softBroken || isExampleCmd);
+                    resolveBacktickPathCandidate(
+                        state,
+                        sourceRel,
+                        sourceDir,
+                        tok,
+                        lineNum,
+                        paragraphFiles,
+                        softBroken || isExampleCmd,
+                    );
             }
-        }
-        else if (!resolveBacktickPathCandidate(state, sourceRel, sourceDir, span, lineNum, paragraphFiles, softBroken)) {
+        } else if (
+            !resolveBacktickPathCandidate(state, sourceRel, sourceDir, span, lineNum, paragraphFiles, softBroken)
+        ) {
             if (!resolveBacktickContractAnchor(state, sourceRel, span, lineNum)) deferredSymbols.push(span);
         }
     }
     for (const p of paragraphFiles) sectionFiles.add(p);
-    for (const sym of deferredSymbols) resolveBacktickSymbolCandidate(state, sourceRel, sym, lineNum, paragraphFiles, sectionFiles);
+    for (const sym of deferredSymbols)
+        resolveBacktickSymbolCandidate(state, sourceRel, sym, lineNum, paragraphFiles, sectionFiles);
 }
 
 function maskInlineCodeSpans(line) {
     if (!line.includes("`")) return line;
-    let out = "", i = 0;
+    let out = "",
+        i = 0;
     while (i < line.length) {
-        if (line[i] !== "`") { out += line[i++]; continue; }
+        if (line[i] !== "`") {
+            out += line[i++];
+            continue;
+        }
         let tickLen = 0;
         while (i + tickLen < line.length && line[i + tickLen] === "`") tickLen++;
         const closer = "`".repeat(tickLen);
         const end = line.indexOf(closer, i + tickLen);
-        if (end < 0) { out += line.slice(i, i + tickLen); i += tickLen; continue; }
+        if (end < 0) {
+            out += line.slice(i, i + tickLen);
+            i += tickLen;
+            continue;
+        }
         out += " ".repeat(end + tickLen - i);
         i = end + tickLen;
     }
@@ -496,17 +788,27 @@ function scanBalancedMdLinks(masked, rawLine, onLink) {
         const sep = masked.indexOf("](", pos);
         if (sep < 0) break;
         const openBracket = masked.lastIndexOf("[", sep);
-        if (openBracket < cursor) { pos = sep + 2; continue; }
+        if (openBracket < cursor) {
+            pos = sep + 2;
+            continue;
+        }
         const isImg = openBracket > 0 && masked[openBracket - 1] === "!";
         const start = isImg ? openBracket - 1 : openBracket;
-        let depth = 1, j = sep + 2;
+        let depth = 1,
+            j = sep + 2;
         while (j < masked.length && depth > 0) {
-            if (masked[j] === "\\") { j += 2; continue; }
+            if (masked[j] === "\\") {
+                j += 2;
+                continue;
+            }
             if (masked[j] === "(") depth++;
             else if (masked[j] === ")") depth--;
             j++;
         }
-        if (depth !== 0) { pos = sep + 2; continue; }
+        if (depth !== 0) {
+            pos = sep + 2;
+            continue;
+        }
         const inside = rawLine.slice(sep + 2, j - 1);
         onLink(isImg, inside);
         pieces.push(rawLine.slice(cursor, start), rawLine.slice(start, sep + 1));
@@ -520,17 +822,23 @@ function scanBalancedMdLinks(masked, rawLine, onLink) {
 
 function extractMarkdownLineLinks(mdCtx, line, lineNum) {
     const { state, sourceRel, sourceDir, site, softBroken, paragraphFiles } = mdCtx;
-    const emit = (target, opts) => resolveDocLink(state, sourceRel, sourceDir, target, lineNum, paragraphFiles, { site, softBroken, ...opts });
+    const emit = (target, opts) =>
+        resolveDocLink(state, sourceRel, sourceDir, target, lineNum, paragraphFiles, { site, softBroken, ...opts });
 
     if (line.includes("@include:")) {
         for (const m of line.matchAll(/<!--\s*@include:\s*([^\s{#>]+)(?:\{[^}]*\})?(?:#[^\s>]+)?\s*-->/g))
             emitMarkdownInclude(mdCtx, m[1].trim(), lineNum, false);
     }
     const snipM = /^\s*<<<\s+([^\s{#\[]+)/.exec(line);
-    if (snipM) { emitMarkdownInclude(mdCtx, snipM[1].trim(), lineNum, true); return; }
+    if (snipM) {
+        emitMarkdownInclude(mdCtx, snipM[1].trim(), lineNum, true);
+        return;
+    }
     const maskedLine = maskInlineCodeSpans(line);
     if (maskedLine.includes("<")) {
-        for (const m of maskedLine.matchAll(/<(img|source|video|audio|a|Frame|Card|Link)\b[^>]*?\b(src|srcset|href|link)\s*=\s*["']([^"']+)["']/gi)) {
+        for (const m of maskedLine.matchAll(
+            /<(img|source|video|audio|a|Frame|Card|Link)\b[^>]*?\b(src|srcset|href|link)\s*=\s*["']([^"']+)["']/gi,
+        )) {
             const attr = m[2].toLowerCase();
             const val = attr === "srcset" ? m[3].trim().split(/[\s,]+/)[0] : m[3].trim();
             const isAsset = attr === "src" || attr === "srcset" || HTML_ASSET_TAGS.has(m[1].toLowerCase());
@@ -540,9 +848,9 @@ function extractMarkdownLineLinks(mdCtx, line, lineNum) {
 
     const lineNoTargets = maskedLine.includes("](")
         ? scanBalancedMdLinks(maskedLine, line, (isImg, inside) => {
-            const target = parseMarkdownLinkTarget(inside);
-            if (target) emit(target, { isAsset: isImg, refKind: "md_link" });
-        })
+              const target = parseMarkdownLinkTarget(inside);
+              if (target) emit(target, { isAsset: isImg, refKind: "md_link" });
+          })
         : line;
     const refDefM = /^\s{0,3}\[[^\]\n]+\]:\s*(\S+)/.exec(maskedLine);
     if (refDefM) {
@@ -557,7 +865,8 @@ function extractMdxImports(mdCtx, text) {
     const lineStarts = [0];
     for (let i = text.indexOf("\n"); i !== -1; i = text.indexOf("\n", i + 1)) lineStarts.push(i + 1);
     const lineOf = (pos) => {
-        let lo = 0, hi = lineStarts.length - 1;
+        let lo = 0,
+            hi = lineStarts.length - 1;
         while (lo < hi) {
             const mid = (lo + hi + 1) >> 1;
             if (lineStarts[mid] <= pos) lo = mid;
@@ -565,13 +874,17 @@ function extractMdxImports(mdCtx, text) {
         }
         return lo + 1;
     };
-    const stmtRe = /(?:^|\n)[ \t]*(?:import|export)\s+(?:type\s+)?(?:[^;'"\n]{0,200}(?:\n[^;'"\n]{0,200}){0,8}\s+from\s+)?["'](\.\.?\/[^"'\n]+)["']/g;
+    const stmtRe =
+        /(?:^|\n)[ \t]*(?:import|export)\s+(?:type\s+)?(?:[^;'"\n]{0,200}(?:\n[^;'"\n]{0,200}){0,8}\s+from\s+)?["'](\.\.?\/[^"'\n]+)["']/g;
     for (const m of text.matchAll(stmtRe)) {
         const spec = m[1].trim();
         if (!spec) continue;
         const lineNum = lineOf(m.index + m[0].lastIndexOf(spec));
         resolveDocLink(mdCtx.state, mdCtx.sourceRel, mdCtx.sourceDir, spec, lineNum, new Set(), {
-            site: mdCtx.site, isAsset: STATIC_ASSET_EXT_RE.test(spec), refKind: "mdx_import", softBroken: mdCtx.softBroken,
+            site: mdCtx.site,
+            isAsset: STATIC_ASSET_EXT_RE.test(spec),
+            refKind: "mdx_import",
+            softBroken: mdCtx.softBroken,
         });
     }
 }
@@ -608,12 +921,19 @@ export function extractMarkdownLinks(state, sourceRel, content) {
                 fenceChar = fenceM[1][0];
                 fenceLen = fenceM[1].length;
                 const lang = (fenceM[2] || "").toLowerCase().replace(/^language-/, "");
-                const kind = SHELL_FENCE_LANGS.has(lang) ? "shell"
-                    : CODE_FENCE_LANGS.has(lang) ? "code"
-                        : CONFIG_FENCE_LANGS.has(lang) ? "config" : null;
+                const kind = SHELL_FENCE_LANGS.has(lang)
+                    ? "shell"
+                    : CODE_FENCE_LANGS.has(lang)
+                      ? "code"
+                      : CONFIG_FENCE_LANGS.has(lang)
+                        ? "config"
+                        : null;
                 fenceState = kind ? { kind, lang, symCount: 0, seenSyms: new Set() } : null;
-            }
-            else if (fenceM[1][0] === fenceChar && fenceM[1].length >= fenceLen && /^\s*$/.test(line.slice(fenceM[0].length))) {
+            } else if (
+                fenceM[1][0] === fenceChar &&
+                fenceM[1].length >= fenceLen &&
+                /^\s*$/.test(line.slice(fenceM[0].length))
+            ) {
                 inFence = false;
                 fenceState = null;
             }
@@ -626,7 +946,10 @@ export function extractMarkdownLinks(state, sourceRel, content) {
             continue;
         }
         if (cleanMdxLines) cleanMdxLines[i] = line;
-        if (!line.trim()) { mdCtx.paragraphFiles.clear(); continue; }
+        if (!line.trim()) {
+            mdCtx.paragraphFiles.clear();
+            continue;
+        }
         if (/^\s{0,3}#{1,6}\s+/.test(line)) {
             mdCtx.sectionFiles.clear();
             mdCtx.paragraphFiles.clear();
@@ -639,23 +962,34 @@ export function extractMarkdownLinks(state, sourceRel, content) {
 
 /** The nearest directory with a Sphinx `conf.py`: a path like `/guide/intro` in its pages starts there. */
 function sphinxRootOf(state, sourceDir) {
-    for (let dir = sourceDir; dir; dir = dirnameRel(dir)) if (resolveDiskOrCodeTarget(state, `${dir}/conf.py`)) return dir;
+    for (let dir = sourceDir; dir; dir = dirnameRel(dir))
+        if (resolveDiskOrCodeTarget(state, `${dir}/conf.py`)) return dir;
     return resolveDiskOrCodeTarget(state, "conf.py") ? "" : null;
 }
 
 function resolveSimpleTarget(state, sourceRel, sourceDir, rawRef, lineNum, opts = {}) {
     const trimmed = String(rawRef || "").trim();
-    if (!trimmed || opts.skipPrefixes?.some((p) => trimmed.startsWith(p)) || hasExternalSchemeOrPlaceholder(trimmed)) return;
+    if (!trimmed || opts.skipPrefixes?.some((p) => trimmed.startsWith(p)) || hasExternalSchemeOrPlaceholder(trimmed))
+        return;
     const noHash = trimmed.split("#")[0].split("?")[0].trim();
     if (!noHash || noHash === "/") return;
 
     const stripped = noHash.replace(/^\/+/, "");
     const sphinxRoot = noHash.startsWith("/") && sourceRel.endsWith(".rst") ? sphinxRootOf(state, sourceDir) : null;
-    const baseCands = sphinxRoot !== null
-        ? [normalizeRepoRelPath(sphinxRoot, stripped, false)]
-        : noHash.startsWith("/")
-        ? [stripped, `public/${stripped}`, `static/${stripped}`, ...(opts.trySourceDirOnRoot && sourceDir ? [normalizeRepoRelPath(sourceDir, stripped, false)] : [])]
-        : [normalizeRepoRelPath(sourceDir, noHash, false), ...(sourceDir && opts.tryRepoRoot ? [normalizeRepoRelPath("", stripped, true)] : [])];
+    const baseCands =
+        sphinxRoot !== null
+            ? [normalizeRepoRelPath(sphinxRoot, stripped, false)]
+            : noHash.startsWith("/")
+              ? [
+                    stripped,
+                    `public/${stripped}`,
+                    `static/${stripped}`,
+                    ...(opts.trySourceDirOnRoot && sourceDir ? [normalizeRepoRelPath(sourceDir, stripped, false)] : []),
+                ]
+              : [
+                    normalizeRepoRelPath(sourceDir, noHash, false),
+                    ...(sourceDir && opts.tryRepoRoot ? [normalizeRepoRelPath("", stripped, true)] : []),
+                ];
 
     const probeFn = opts.expandCands ?? ((base) => [base, ...(opts.probeExts ?? []).map((s) => `${base}${s}`)]);
     for (const base of baseCands) {
@@ -663,7 +997,16 @@ function resolveSimpleTarget(state, sourceRel, sourceDir, rawRef, lineNum, opts 
         for (const cand of probeFn(base)) {
             const hit = resolveDiskOrCodeTarget(state, cand);
             if (hit && hit.target !== sourceRel) {
-                recordLink(state, sourceRel, hit.target, opts.relation ?? "doc_link", "extracted", lineNum, trimmed, opts.refKind ?? "doc_ref");
+                recordLink(
+                    state,
+                    sourceRel,
+                    hit.target,
+                    opts.relation ?? "doc_link",
+                    "extracted",
+                    lineNum,
+                    trimmed,
+                    opts.refKind ?? "doc_ref",
+                );
                 return;
             }
         }
@@ -671,7 +1014,17 @@ function resolveSimpleTarget(state, sourceRel, sourceDir, rawRef, lineNum, opts 
     const primary = baseCands[0];
     if (opts.optional || !primary || primary === sourceRel || state.gitignore?.isIgnored(primary, false)) return;
     if (opts.brokenGuard && !opts.brokenGuard(trimmed, noHash)) return;
-    recordLink(state, sourceRel, primary, opts.relation ?? "doc_link", "extracted", lineNum, trimmed, opts.refKind ?? "doc_ref", "missing_target");
+    recordLink(
+        state,
+        sourceRel,
+        primary,
+        opts.relation ?? "doc_link",
+        "extracted",
+        lineNum,
+        trimmed,
+        opts.refKind ?? "doc_ref",
+        "missing_target",
+    );
 }
 
 function extractRegexDocRules(state, sourceRel, content, lineRule, inlineRules) {
@@ -682,14 +1035,22 @@ function extractRegexDocRules(state, sourceRel, content, lineRule, inlineRules) 
         const topM = lineRule.re.exec(line);
         if (topM) {
             const { raw, opts } = lineRule.build(topM);
-            resolveSimpleTarget(state, sourceRel, sourceDir, raw, i + 1, { tryRepoRoot: true, trySourceDirOnRoot: true, ...opts });
+            resolveSimpleTarget(state, sourceRel, sourceDir, raw, i + 1, {
+                tryRepoRoot: true,
+                trySourceDirOnRoot: true,
+                ...opts,
+            });
             continue;
         }
         for (const rule of inlineRules) {
             if (rule.guard && !line.includes(rule.guard)) continue;
             for (const m of line.matchAll(rule.re)) {
                 const built = rule.build(m);
-                if (built) resolveSimpleTarget(state, sourceRel, sourceDir, built.raw, i + 1, { trySourceDirOnRoot: true, ...built.opts });
+                if (built)
+                    resolveSimpleTarget(state, sourceRel, sourceDir, built.raw, i + 1, {
+                        trySourceDirOnRoot: true,
+                        ...built.opts,
+                    });
             }
         }
     }
@@ -697,30 +1058,77 @@ function extractRegexDocRules(state, sourceRel, content, lineRule, inlineRules) 
 
 const RST_LINE_RULE = {
     re: /^\s*\.\.\s+(include|literalinclude|image|figure)::\s+(\S+)/i,
-    build: (m) => ({ raw: m[2], opts: { relation: /image|figure/i.test(m[1]) ? "asset_link" : "doc_link", refKind: `rst_${m[1].toLowerCase()}` } }),
+    build: (m) => ({
+        raw: m[2],
+        opts: {
+            relation: /image|figure/i.test(m[1]) ? "asset_link" : "doc_link",
+            refKind: `rst_${m[1].toLowerCase()}`,
+        },
+    }),
 };
 const RST_INLINE_RULES = [
-    { guard: ":doc:", re: /:doc:`(?:[^`<]*<)?([^`<>]+)>?`/g, build: (m) => ({ raw: m[1].trim(), opts: { relation: "doc_link", refKind: "rst_doc", probeExts: [".rst", "/index.rst"], tryRepoRoot: true } }) },
+    {
+        guard: ":doc:",
+        re: /:doc:`(?:[^`<]*<)?([^`<>]+)>?`/g,
+        build: (m) => ({
+            raw: m[1].trim(),
+            opts: { relation: "doc_link", refKind: "rst_doc", probeExts: [".rst", "/index.rst"], tryRepoRoot: true },
+        }),
+    },
 ];
-const ADOC_LINE_RULE = { re: /^\s*include::([^\[\s]+)\[/, build: (m) => ({ raw: m[1], opts: { relation: "doc_link", refKind: "adoc_include" } }) };
+const ADOC_LINE_RULE = {
+    re: /^\s*include::([^\[\s]+)\[/,
+    build: (m) => ({ raw: m[1], opts: { relation: "doc_link", refKind: "adoc_include" } }),
+};
 const ADOC_INLINE_RULES = [
-    { re: /\bxref:([^\[\s#]+)(?:#[^\[\s]*)?\[/g, build: (m) => ({ raw: m[1], opts: { relation: "doc_link", refKind: "adoc_xref", probeExts: [".adoc", ".asciidoc"], tryRepoRoot: true } }) },
-    { re: /\bimage::?([^\[\s]+)\[/g, build: (m) => ({ raw: m[1], opts: { relation: "asset_link", refKind: "adoc_image", tryRepoRoot: true } }) },
-    { re: /\blink:([^\[\s]+)\[/g, build: (m) => (/^https?:\/\//i.test(m[1]) ? null : { raw: m[1], opts: { relation: STATIC_ASSET_EXT_RE.test(m[1]) ? "asset_link" : "doc_link", refKind: "adoc_link", optional: true } }) },
+    {
+        re: /\bxref:([^\[\s#]+)(?:#[^\[\s]*)?\[/g,
+        build: (m) => ({
+            raw: m[1],
+            opts: { relation: "doc_link", refKind: "adoc_xref", probeExts: [".adoc", ".asciidoc"], tryRepoRoot: true },
+        }),
+    },
+    {
+        re: /\bimage::?([^\[\s]+)\[/g,
+        build: (m) => ({ raw: m[1], opts: { relation: "asset_link", refKind: "adoc_image", tryRepoRoot: true } }),
+    },
+    {
+        re: /\blink:([^\[\s]+)\[/g,
+        build: (m) =>
+            /^https?:\/\//i.test(m[1])
+                ? null
+                : {
+                      raw: m[1],
+                      opts: {
+                          relation: STATIC_ASSET_EXT_RE.test(m[1]) ? "asset_link" : "doc_link",
+                          refKind: "adoc_link",
+                          optional: true,
+                      },
+                  },
+    },
 ];
 
-export const extractRstLinks = (state, sourceRel, content) => extractRegexDocRules(state, sourceRel, content, RST_LINE_RULE, RST_INLINE_RULES);
-export const extractAsciidocLinks = (state, sourceRel, content) => extractRegexDocRules(state, sourceRel, content, ADOC_LINE_RULE, ADOC_INLINE_RULES);
+export const extractRstLinks = (state, sourceRel, content) =>
+    extractRegexDocRules(state, sourceRel, content, RST_LINE_RULE, RST_INLINE_RULES);
+export const extractAsciidocLinks = (state, sourceRel, content) =>
+    extractRegexDocRules(state, sourceRel, content, ADOC_LINE_RULE, ADOC_INLINE_RULES);
 
 function stripDelimitedComments(text, openTok, closeTok) {
     if (!text.includes(openTok)) return text;
-    let out = "", pos = 0;
+    let out = "",
+        pos = 0;
     while (pos < text.length) {
         const start = text.indexOf(openTok, pos);
-        if (start < 0) { out += text.slice(pos); break; }
+        if (start < 0) {
+            out += text.slice(pos);
+            break;
+        }
         out += text.slice(pos, start);
         const end = text.indexOf(closeTok, start + openTok.length);
-        if (end < 0) { out += text.slice(start); break; }
+        if (end < 0) {
+            out += text.slice(start);
+            break;
+        }
         const block = text.slice(start, end + closeTok.length);
         out += block.replace(/[^\n]/g, " ");
         pos = end + closeTok.length;
@@ -729,7 +1137,8 @@ function stripDelimitedComments(text, openTok, closeTok) {
 }
 
 function stripCssLineComments(text) {
-    let out = "", quote = null;
+    let out = "",
+        quote = null;
     for (let i = 0; i < text.length; i++) {
         const ch = text[i];
         if (quote) {
@@ -738,7 +1147,11 @@ function stripCssLineComments(text) {
             else if (ch === quote) quote = null;
             continue;
         }
-        if (ch === '"' || ch === "'") { quote = ch; out += ch; continue; }
+        if (ch === '"' || ch === "'") {
+            quote = ch;
+            out += ch;
+            continue;
+        }
         if (ch === "/" && text[i + 1] === "/") {
             const nl = text.indexOf("\n", i);
             if (nl < 0) break;
@@ -759,13 +1172,18 @@ function recordHtmlMountAnchors(state, sourceRel, line, lineNum) {
     if (state.htmlDataMounts && line.includes("data-")) {
         for (const m of line.matchAll(/\bdata-([a-z][a-z0-9-]*)(?=\s*=|\s|>|\/|$)/gi)) {
             const suffix = m[1].toLowerCase();
-            if (suffix.length < 2 || IGNORED_DATA_ATTR_PREFIXES.some((p) => (p.endsWith("-") ? suffix.startsWith(p) : suffix === p))) continue;
+            if (
+                suffix.length < 2 ||
+                IGNORED_DATA_ATTR_PREFIXES.some((p) => (p.endsWith("-") ? suffix.startsWith(p) : suffix === p))
+            )
+                continue;
             push(state.htmlDataMounts, `data-${suffix}`, { file: sourceRel, line: lineNum, attr: `data-${suffix}` });
         }
     }
     if (state.htmlIdMounts && /\bid\s*=/i.test(line)) {
         for (const m of line.matchAll(/\bid\s*=\s*["']([A-Za-z][A-Za-z0-9_-]{3,})["']/gi)) {
-            if (m[1].includes("-") || m[1].includes("_")) push(state.htmlIdMounts, m[1], { file: sourceRel, line: lineNum, id: m[1] });
+            if (m[1].includes("-") || m[1].includes("_"))
+                push(state.htmlIdMounts, m[1], { file: sourceRel, line: lineNum, id: m[1] });
         }
     }
 }
@@ -787,8 +1205,9 @@ function extractHtmlOpenTagSegments(line, s, lineNum) {
             let closed = false;
             while (pos < line.length) {
                 const ch = line[pos++];
-                if (s.quote) { if (ch === s.quote) s.quote = ""; }
-                else if (ch === '"' || ch === "'") s.quote = ch;
+                if (s.quote) {
+                    if (ch === s.quote) s.quote = "";
+                } else if (ch === '"' || ch === "'") s.quote = ch;
                 else if (ch === ">") {
                     const chunk = line.slice(segStart, pos);
                     segments.push(chunk);
@@ -813,10 +1232,16 @@ function extractHtmlOpenTagSegments(line, s, lineNum) {
         const lt = line.indexOf("<", pos);
         if (lt === -1) break;
         const startM = HTML_START_TAG_RE.exec(line.slice(lt));
-        if (!startM) { pos = lt + 1; continue; }
+        if (!startM) {
+            pos = lt + 1;
+            continue;
+        }
         const tag = startM[1].toLowerCase();
-        s.inTag = true; s.quote = ""; s.pendingRawTag = (tag === "script" || tag === "style") ? tag : null;
-        s.openTagBuf = ""; s.openTagLine = lineNum;
+        s.inTag = true;
+        s.quote = "";
+        s.pendingRawTag = tag === "script" || tag === "style" ? tag : null;
+        s.openTagBuf = "";
+        s.openTagLine = lineNum;
         pos = lt;
     }
     return { tagText: segments.join(" "), completedTags };
@@ -826,7 +1251,8 @@ function extractHtmlOpenTagSegments(line, s, lineNum) {
 export function extractHtmlLinks(state, sourceRel, content) {
     const lines = stripDelimitedComments(content, "<!--", "-->").split(/\r?\n/);
     const sourceDir = dirnameRel(sourceRel);
-    const tagAttrRe = /<(script|link|img|source|video|audio|a)\b[^>]*?\b(src|srcset|href|poster)\s*=\s*["']([^"']+)["']/gi;
+    const tagAttrRe =
+        /<(script|link|img|source|video|audio|a)\b[^>]*?\b(src|srcset|href|poster)\s*=\s*["']([^"']+)["']/gi;
     const scanState = { inRawTag: null, inTag: false, pendingRawTag: null, quote: "", openTagBuf: "", openTagLine: 0 };
 
     for (let i = 0; i < lines.length; i++) {
@@ -839,7 +1265,13 @@ export function extractHtmlLinks(state, sourceRel, content) {
                 const attr = m[2].toLowerCase();
                 const rawVal = m[3].trim();
                 if (!rawVal) continue;
-                const targets = attr === "srcset" ? rawVal.split(",").map((p) => p.trim().split(/\s+/)[0]).filter(Boolean) : [rawVal];
+                const targets =
+                    attr === "srcset"
+                        ? rawVal
+                              .split(",")
+                              .map((p) => p.trim().split(/\s+/)[0])
+                              .filter(Boolean)
+                        : [rawVal];
                 const isAnchor = tag === "a";
                 for (const target of targets) {
                     const noExt = !extname(target.split(/[?#]/)[0]);
@@ -870,23 +1302,40 @@ export function extractCssLinks(state, sourceRel, content) {
         const dir = posix.dirname(base);
         const file = posix.basename(base);
         const pfx = dir === "." ? "" : `${dir}/`;
-        if (!extname(file)) return [base, `${base}.scss`, `${base}.sass`, `${base}.css`, `${pfx}_${file}.scss`, `${pfx}_${file}.sass`, `${base}/index.scss`, `${base}/_index.scss`];
+        if (!extname(file))
+            return [
+                base,
+                `${base}.scss`,
+                `${base}.sass`,
+                `${base}.css`,
+                `${pfx}_${file}.scss`,
+                `${pfx}_${file}.sass`,
+                `${base}/index.scss`,
+                `${base}/_index.scss`,
+            ];
         return file.startsWith("_") ? [base] : [base, `${pfx}_${file}`];
     };
-    const emitCss = (spec, lineNum, refKind, useSass) => resolveSimpleTarget(state, sourceRel, sourceDir, spec, lineNum, {
-        relation: "asset_link", refKind, skipPrefixes: ["sass:", "pkg:"],
-        expandCands: (base) => expandCss(base, useSass),
-        brokenGuard: (s, noHash) => s.startsWith("./") || s.startsWith("../") || Boolean(extname(noHash)),
-    });
+    const emitCss = (spec, lineNum, refKind, useSass) =>
+        resolveSimpleTarget(state, sourceRel, sourceDir, spec, lineNum, {
+            relation: "asset_link",
+            refKind,
+            skipPrefixes: ["sass:", "pkg:"],
+            expandCands: (base) => expandCss(base, useSass),
+            brokenGuard: (s, noHash) => s.startsWith("./") || s.startsWith("../") || Boolean(extname(noHash)),
+        });
 
     for (let i = 0; i < lines.length; i++) {
         const line = lines[i];
         if (line.includes("@import") || line.includes("@use") || line.includes("@forward")) {
-            for (const m of line.matchAll(/@(import|use|forward)\s+(?:url\(\s*(?:(['"])([^'"]+)\2|([^)\s'"]+))\s*\)|(['"])([^'"]+)\5)/gi))
+            for (const m of line.matchAll(
+                /@(import|use|forward)\s+(?:url\(\s*(?:(['"])([^'"]+)\2|([^)\s'"]+))\s*\)|(['"])([^'"]+)\5)/gi,
+            ))
                 emitCss((m[3] ?? m[4] ?? m[6] ?? "").trim(), i + 1, `css_${m[1].toLowerCase()}`, isSass);
         }
         if (line.includes("url(")) {
-            for (const m of line.replace(/@import\s+url\([^)]*\)/gi, "").matchAll(/\burl\(\s*(?:(['"])([^'"]+)\1|([^)\s'"]+))\s*\)/gi)) {
+            for (const m of line
+                .replace(/@import\s+url\([^)]*\)/gi, "")
+                .matchAll(/\burl\(\s*(?:(['"])([^'"]+)\1|([^)\s'"]+))\s*\)/gi)) {
                 const spec = (m[2] ?? m[3] ?? "").trim();
                 if (spec && !spec.startsWith("data:") && !spec.startsWith("#") && !spec.startsWith("var("))
                     emitCss(spec, i + 1, "css_url", false);

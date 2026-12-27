@@ -1,4 +1,4 @@
-import '../helpers/surface-helpers.js';
+import "../helpers/surface-helpers.js";
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -30,11 +30,18 @@ function sessionFixture(t) {
     const sessionCache = new Map([["test", { seenSpans: {} }]]);
     sessionCache._deferDiskWrite = true;
     const ctx = {
-        io: { sessionCache }, getSessionId: () => "test", queryRoot: () => root,
-        getGlobalDir: () => undefined, refreshBefore: async () => {},
+        io: { sessionCache },
+        getSessionId: () => "test",
+        queryRoot: () => root,
+        getGlobalDir: () => undefined,
+        refreshBefore: async () => {},
         splitTrailingDir: (rawList) => ({ rawList }),
-        outLine: (text) => { ctx.output = text + "\n"; },
-        writeOut: (text) => { ctx.output = text; },
+        outLine: (text) => {
+            ctx.output = text + "\n";
+        },
+        writeOut: (text) => {
+            ctx.output = text;
+        },
     };
     return { ctx, root, session: sessionCache.get("test") };
 }
@@ -75,8 +82,15 @@ test("truncating a mixed batch preserves edit invalidation", async (t) => {
 
 test("a read does not repeat what explore printed in the same session, until the file changes", async (t) => {
     const { ctx, root, session } = sessionFixture(t);
-    Object.assign(ctx, { cwd: root, exit: (code) => assert.fail(`exit ${code}: ${ctx.output}`), errLine: (text) => { ctx.output = text; } });
-    const source = (value) => `export function quantityValue() {\n${"    // step\n".repeat(20)}    return ${value};\n}\n`;
+    Object.assign(ctx, {
+        cwd: root,
+        exit: (code) => assert.fail(`exit ${code}: ${ctx.output}`),
+        errLine: (text) => {
+            ctx.output = text;
+        },
+    });
+    const source = (value) =>
+        `export function quantityValue() {\n${"    // step\n".repeat(20)}    return ${value};\n}\n`;
     const readBoth = () => executeReadOrViewAction(ctx, ["demo.js:L1-L23", "other.js:L1-L1"], {});
     writeFileSync(join(root, "demo.js"), source(1));
     writeFileSync(join(root, "other.js"), "export const other = 1;\n");
@@ -107,7 +121,10 @@ test("batch includes separators and the trailing newline in its shared cap", () 
     for (const budget of [256, BATCH_MAX_BYTES]) {
         const output = poolBatchOutputs(blocks, budget);
         checkBudget(output, budget);
-        assert.deepEqual(output.match(/item\d/g), blocks.map((s) => s.slice(0, 5)));
+        assert.deepEqual(
+            output.match(/item\d/g),
+            blocks.map((s) => s.slice(0, 5)),
+        );
         assert.ok(output.endsWith("\n"));
         checkBudget(poolBatchOutputs(Array(8).fill("short\n".repeat(250)), budget), budget);
     }
@@ -128,9 +145,14 @@ test("pool preserves short blocks and redistributes their unused bytes in order"
 test("a minimum line count or oversized suffix cannot override a tiny UTF-8 cap", () => {
     const text = "  ```js\n" + "🍐".repeat(4096) + "\n```";
     for (let budget = 0; budget <= 128; budget++) {
-        checkBudget(truncateFenceSafeBytes(text, budget, {
-            minKeepLines: 2, footer: "… truncated", reserveBytes: 0,
-        }), budget);
+        checkBudget(
+            truncateFenceSafeBytes(text, budget, {
+                minKeepLines: 2,
+                footer: "… truncated",
+                reserveBytes: 0,
+            }),
+            budget,
+        );
         checkBudget(truncateUtf8Bytes("🍐".repeat(40), budget, "… truncated"), budget);
         checkBudget(poolBatchOutputs([text, text], budget), budget);
     }
@@ -138,7 +160,10 @@ test("a minimum line count or oversized suffix cannot override a tiny UTF-8 cap"
 });
 
 test("DAG counts its summary and leaves complete fences around step output", async () => {
-    const steps = [{ id: "a", cmd: "read a.js" }, { id: "b", cmd: "read b.js" }];
+    const steps = [
+        { id: "a", cmd: "read a.js" },
+        { id: "b", cmd: "read b.js" },
+    ];
     const run = async () => ({ exitCode: 0, stdout: "```js\n" + "x\n".repeat(500) + "```", stderr: "" });
     for (const maxBytes of [0, 2, 48, 256, 512]) {
         const { output, ran } = await executeDagBatch(steps, run, { maxBytes });

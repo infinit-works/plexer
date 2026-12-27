@@ -12,14 +12,10 @@ export function readWalkConfig(d, override) {
     const cfg = readBuildConfig(absRoot, override);
     const manualIncludes = readIncludeDirs(absRoot, cfg);
     const manifestMounts = discoverManifestMounts(absRoot);
-    const mergedRaw = [
-        ...(manualIncludes ? [...manualIncludes] : []),
-        ...(manifestMounts.includePrefixes ?? []),
-    ];
+    const mergedRaw = [...(manualIncludes ? [...manualIncludes] : []), ...(manifestMounts.includePrefixes ?? [])];
     const hasExact = (manifestMounts.exactFiles?.length ?? 0) > 0;
-    const includeDirs = mergedRaw.length > 0 || hasExact
-        ? normalizeWalkIncludes(mergedRaw, manifestMounts.exactFiles)
-        : undefined;
+    const includeDirs =
+        mergedRaw.length > 0 || hasExact ? normalizeWalkIncludes(mergedRaw, manifestMounts.exactFiles) : undefined;
     return {
         includeDirs,
         manualIncludeDirs: manualIncludes,

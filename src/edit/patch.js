@@ -1,67 +1,87 @@
-import { existsSync, readFileSync } from 'node:fs';
-import { isAbsolute, relative, resolve } from 'node:path';
-import { loadGraphCached } from '../context/graph-store.js';
-import { extractAnyFile } from '../graph/extract-any.js';
-import { ensureFreshGraph } from '../graph/refresh.js';
-import { checkSyntaxDelta } from '../graph/ast-guard.js';
-import { warmGrammars } from '../graph/grammars.js';
-import { diagnosticFingerprint, filterDeltaDiagnostics } from '../lsp/format.js';
-import { isFileLikeNode, tryLstatSync, tryRealpath, tryStatSync, writeFileAtomic } from '../util/fs.js';
-import { qualifiedName } from '../util/graph-types.js';
-import { contextDirFor } from '../util/paths.js';
-import { computeLineStarts, isHiddenDotPath, isOutsideRelativePath, isSensitivePath, lineAnchorHash, offsetToLine, parseNodeSpan, resolveSafeRepoFile } from '../util/spans.js';
-import { checkCasUnchanged, decodeStrictUtf8, runTestsAndMaybeRollback, splitLinesPreservingEols } from './refactor/shared.js';
+import { existsSync, readFileSync } from "node:fs";
+import { isAbsolute, relative, resolve } from "node:path";
+import { loadGraphCached } from "../context/graph-store.js";
+import { extractAnyFile } from "../graph/extract-any.js";
+import { ensureFreshGraph } from "../graph/refresh.js";
+import { checkSyntaxDelta } from "../graph/ast-guard.js";
+import { warmGrammars } from "../graph/grammars.js";
+import { diagnosticFingerprint, filterDeltaDiagnostics } from "../lsp/format.js";
+import { isFileLikeNode, tryLstatSync, tryRealpath, tryStatSync, writeFileAtomic } from "../util/fs.js";
+import { qualifiedName } from "../util/graph-types.js";
+import { contextDirFor } from "../util/paths.js";
+import {
+    computeLineStarts,
+    isHiddenDotPath,
+    isOutsideRelativePath,
+    isSensitivePath,
+    lineAnchorHash,
+    offsetToLine,
+    parseNodeSpan,
+    resolveSafeRepoFile,
+} from "../util/spans.js";
+import {
+    checkCasUnchanged,
+    decodeStrictUtf8,
+    runTestsAndMaybeRollback,
+    splitLinesPreservingEols,
+} from "./refactor/shared.js";
 
-const normalizeRel = (p) => String(p || '').replace(/\\/g, '/').replace(/^\.\//, '');
+const normalizeRel = (p) =>
+    String(p || "")
+        .replace(/\\/g, "/")
+        .replace(/^\.\//, "");
 
 const PATCH_MODE_ALIASES = Object.freeze({
-    replace: 'replace',
-    delete: 'delete',
-    'insert-before': 'insertBefore',
-    insertbefore: 'insertBefore',
-    insert_before: 'insertBefore',
-    'insert-after': 'insertAfter',
-    insertafter: 'insertAfter',
-    insert_after: 'insertAfter',
+    replace: "replace",
+    delete: "delete",
+    "insert-before": "insertBefore",
+    insertbefore: "insertBefore",
+    insert_before: "insertBefore",
+    "insert-after": "insertAfter",
+    insertafter: "insertAfter",
+    insert_after: "insertAfter",
 });
 
 function joinLinesWithEols(lines, eols, defaultEol, hadTrailingNewline) {
-    if (lines.length === 0) return '';
-    let out = '';
+    if (lines.length === 0) return "";
+    let out = "";
     for (let i = 0; i < lines.length; i++) {
-        const lineEol = eols[i] !== undefined ? eols[i] : (i < lines.length - 1 ? defaultEol : (hadTrailingNewline ? defaultEol : ''));
+        const lineEol =
+            eols[i] !== undefined ? eols[i] : i < lines.length - 1 ? defaultEol : hadTrailingNewline ? defaultEol : "";
         out += lines[i] + lineEol;
     }
-    if (hadTrailingNewline && !out.endsWith('\n')) out += defaultEol;
-    if (!hadTrailingNewline && out.endsWith('\n') && eols[lines.length - 1] === '') {
+    if (hadTrailingNewline && !out.endsWith("\n")) out += defaultEol;
+    if (!hadTrailingNewline && out.endsWith("\n") && eols[lines.length - 1] === "") {
         // Never fabricate a trailing newline absent from the original file.
-        out = out.replace(/\r?\n$/, '');
+        out = out.replace(/\r?\n$/, "");
     }
     return out;
 }
 
 function resolvePatchMode(spec) {
     const flagModes = [];
-    if (spec?.delete) flagModes.push('delete');
-    if (spec?.insertBefore) flagModes.push('insertBefore');
-    if (spec?.insertAfter) flagModes.push('insertAfter');
+    if (spec?.delete) flagModes.push("delete");
+    if (spec?.insertBefore) flagModes.push("insertBefore");
+    if (spec?.insertAfter) flagModes.push("insertAfter");
     if (flagModes.length > 1) {
-        return { error: `Conflicting patch mode flags: ${flagModes.join(', ')}. Specify only one mode.` };
+        return { error: `Conflicting patch mode flags: ${flagModes.join(", ")}. Specify only one mode.` };
     }
     let mode;
-    if (spec?.mode !== undefined && spec?.mode !== null && spec?.mode !== '') {
+    if (spec?.mode !== undefined && spec?.mode !== null && spec?.mode !== "") {
         const parsedMode = PATCH_MODE_ALIASES[String(spec.mode).trim().toLowerCase()];
         if (!parsedMode) {
-            return { error: `Invalid patch mode "${spec.mode}". Expected replace, insert-before, insert-after, or delete.` };
+            return {
+                error: `Invalid patch mode "${spec.mode}". Expected replace, insert-before, insert-after, or delete.`,
+            };
         }
         if (flagModes.length === 1 && flagModes[0] !== parsedMode) {
             return { error: `Conflicting patch mode "${spec.mode}" and flag "${flagModes[0]}".` };
         }
         mode = parsedMode;
     } else {
-        mode = flagModes[0] ?? 'replace';
+        mode = flagModes[0] ?? "replace";
     }
-    if (mode !== 'delete' && (spec?.body === undefined || spec?.body === null || typeof spec.body !== 'string')) {
+    if (mode !== "delete" && (spec?.body === undefined || spec?.body === null || typeof spec.body !== "string")) {
         return { error: `Patch mode "${mode}" requires a string body.` };
     }
     return { mode };
@@ -69,24 +89,32 @@ function resolvePatchMode(spec) {
 
 async function readPreEditLspBaseline(lspPool, absRoot, rel, absFile, forceRun, timeoutMs, strictLsp) {
     const fileMtimeMs = absFile ? tryStatSync(absFile)?.mtimeMs : undefined;
-    const cached = typeof lspPool.getCachedDiagnostics === 'function' ? lspPool.getCachedDiagnostics(absRoot, rel) : null;
-    const cacheFresh = cached && (
-        cached.mtimeMs !== undefined && fileMtimeMs !== undefined
+    const cached =
+        typeof lspPool.getCachedDiagnostics === "function" ? lspPool.getCachedDiagnostics(absRoot, rel) : null;
+    const cacheFresh =
+        cached &&
+        (cached.mtimeMs !== undefined && fileMtimeMs !== undefined
             ? cached.mtimeMs === fileMtimeMs
-            : (cached.updatedAt !== undefined && fileMtimeMs !== undefined ? cached.updatedAt >= fileMtimeMs : Boolean(cached.updatedAt === undefined ? cached.warm : cached.updatedAt > 0))
-    );
+            : cached.updatedAt !== undefined && fileMtimeMs !== undefined
+              ? cached.updatedAt >= fileMtimeMs
+              : Boolean(cached.updatedAt === undefined ? cached.warm : cached.updatedAt > 0));
     const hasUpdated = cached?.updatedAt === undefined ? Boolean(cached?.warm) : cached.updatedAt > 0;
     if (cached?.warm && cacheFresh && (hasUpdated || !forceRun)) {
-        return { hasBaseline: hasUpdated, source: 'cache', fingerprints: (cached.diagnostics ?? []).map(diagnosticFingerprint), error: null };
+        return {
+            hasBaseline: hasUpdated,
+            source: "cache",
+            fingerprints: (cached.diagnostics ?? []).map(diagnosticFingerprint),
+            error: null,
+        };
     }
-    if (!forceRun || typeof lspPool.runDiagnostics !== 'function') {
-        return { hasBaseline: false, source: 'none', fingerprints: [], error: null };
+    if (!forceRun || typeof lspPool.runDiagnostics !== "function") {
+        return { hasBaseline: false, source: "none", fingerprints: [], error: null };
     }
     try {
         const res = await lspPool.runDiagnostics(absRoot, { file: rel, preferLsp: true, timeoutMs });
-        const source = res?.source ?? 'none';
+        const source = res?.source ?? "none";
         return {
-            hasBaseline: Boolean(res && source !== 'none'),
+            hasBaseline: Boolean(res && source !== "none"),
             source,
             fingerprints: (res?.diagnostics ?? []).map(diagnosticFingerprint),
             error: null,
@@ -94,9 +122,14 @@ async function readPreEditLspBaseline(lspPool, absRoot, rel, absFile, forceRun, 
     } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
         if (strictLsp) {
-            return { hasBaseline: false, source: 'none', fingerprints: [], error: `LSP baseline failed on ${rel}: ${msg}` };
+            return {
+                hasBaseline: false,
+                source: "none",
+                fingerprints: [],
+                error: `LSP baseline failed on ${rel}: ${msg}`,
+            };
         }
-        return { hasBaseline: false, source: 'none', fingerprints: [], error: msg };
+        return { hasBaseline: false, source: "none", fingerprints: [], error: msg };
     }
 }
 
@@ -105,7 +138,7 @@ async function openPatchLspSession(absRoot, targets, opts) {
     let tempPool = null;
     let lspPool;
     try {
-        lspPool = opts.lspPool ?? (tempPool = (await import('../lsp/pool.js')).createLspPool());
+        lspPool = opts.lspPool ?? (tempPool = (await import("../lsp/pool.js")).createLspPool());
     } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
         return { session: null, error: opts.strictLsp ? `strictLsp: failed to start LSP pool (${msg})` : null };
@@ -116,9 +149,17 @@ async function openPatchLspSession(absRoot, targets, opts) {
     const unavailable = [];
     try {
         for (const t of targets) {
-            const base = await readPreEditLspBaseline(lspPool, absRoot, t.rel, t.abs, forceRun, timeoutMs, Boolean(opts.strictLsp));
+            const base = await readPreEditLspBaseline(
+                lspPool,
+                absRoot,
+                t.rel,
+                t.abs,
+                forceRun,
+                timeoutMs,
+                Boolean(opts.strictLsp),
+            );
             beforeByRel.set(t.rel, base);
-            if (opts.strictLsp && (base.source === 'none' || base.error)) {
+            if (opts.strictLsp && (base.source === "none" || base.error)) {
                 unavailable.push(base.error || `${t.rel}: LSP returned source "none"`);
             }
         }
@@ -129,28 +170,34 @@ async function openPatchLspSession(absRoot, targets, opts) {
     }
     if (opts.strictLsp && unavailable.length > 0) {
         if (tempPool) await tempPool.shutdownAll();
-        return { session: null, error: `strictLsp rejected patch: LSP unavailable (${unavailable.join('; ')}). Zero files were written.` };
+        return {
+            session: null,
+            error: `strictLsp rejected patch: LSP unavailable (${unavailable.join("; ")}). Zero files were written.`,
+        };
     }
     return { session: { lspPool, tempPool, forceRun, timeoutMs, beforeByRel }, error: null };
 }
 
 async function readPostEditLspDiags(session, absRoot, target, notified, strictLsp) {
     const { lspPool, forceRun, timeoutMs } = session;
-    if (!notified?.warm && !forceRun) return { diagnostics: [], source: 'none', error: null };
-    if (typeof lspPool.runDiagnostics === 'function') {
+    if (!notified?.warm && !forceRun) return { diagnostics: [], source: "none", error: null };
+    if (typeof lspPool.runDiagnostics === "function") {
         try {
             const res = await lspPool.runDiagnostics(absRoot, { file: target.rel, preferLsp: true, timeoutMs });
-            const source = res?.source ?? (Array.isArray(res?.diagnostics) ? 'lsp' : 'none');
+            const source = res?.source ?? (Array.isArray(res?.diagnostics) ? "lsp" : "none");
             if (Array.isArray(res?.diagnostics)) return { diagnostics: res.diagnostics, source, error: null };
-            if (strictLsp && source === 'none') return { diagnostics: [], source: 'none', error: `${target.rel}: LSP returned source "none"` };
+            if (strictLsp && source === "none")
+                return { diagnostics: [], source: "none", error: `${target.rel}: LSP returned source "none"` };
         } catch (err) {
             const msg = err instanceof Error ? err.message : String(err);
-            if (strictLsp) return { diagnostics: [], source: 'none', error: `${target.rel}: ${msg}` };
+            if (strictLsp) return { diagnostics: [], source: "none", error: `${target.rel}: ${msg}` };
         }
     }
-    const cached = typeof lspPool.getCachedDiagnostics === 'function' ? lspPool.getCachedDiagnostics(absRoot, target.rel) : null;
-    if (cached?.diagnostics) return { diagnostics: cached.diagnostics, source: cached.warm ? 'cache' : 'none', error: null };
-    return { diagnostics: [], source: 'none', error: null };
+    const cached =
+        typeof lspPool.getCachedDiagnostics === "function" ? lspPool.getCachedDiagnostics(absRoot, target.rel) : null;
+    if (cached?.diagnostics)
+        return { diagnostics: cached.diagnostics, source: cached.warm ? "cache" : "none", error: null };
+    return { diagnostics: [], source: "none", error: null };
 }
 
 async function collectPostEditLspDelta(session, absRoot, targets, strictLsp = false) {
@@ -158,9 +205,10 @@ async function collectPostEditLspDelta(session, absRoot, targets, strictLsp = fa
     const { lspPool } = session;
     const notifiedByRel = new Map();
     for (const t of targets) {
-        const notified = typeof lspPool.notifyFileChanged === 'function'
-            ? lspPool.notifyFileChanged(absRoot, t.rel, t.afterText, { save: true })
-            : { warm: false };
+        const notified =
+            typeof lspPool.notifyFileChanged === "function"
+                ? lspPool.notifyFileChanged(absRoot, t.rel, t.afterText, { save: true })
+                : { warm: false };
         notifiedByRel.set(t.rel, notified);
     }
     const delta = [];
@@ -171,7 +219,7 @@ async function collectPostEditLspDelta(session, absRoot, targets, strictLsp = fa
         if (!pre.hasBaseline) baselineMissing = true;
         const notified = notifiedByRel.get(t.rel) ?? { warm: false };
         const post = await readPostEditLspDiags(session, absRoot, t, notified, strictLsp);
-        if (strictLsp && (post.source === 'none' || post.error)) {
+        if (strictLsp && (post.source === "none" || post.error)) {
             unavailableErrors.push(post.error || `${t.rel}: LSP returned source "none"`);
         }
         const filtered = filterDeltaDiagnostics(post.diagnostics, {
@@ -183,7 +231,10 @@ async function collectPostEditLspDelta(session, absRoot, targets, strictLsp = fa
     }
     return {
         lspDiagnostics: delta,
-        lspUnavailableError: unavailableErrors.length > 0 ? `strictLsp: LSP unavailable during post-edit check (${unavailableErrors.join('; ')})` : null,
+        lspUnavailableError:
+            unavailableErrors.length > 0
+                ? `strictLsp: LSP unavailable during post-edit check (${unavailableErrors.join("; ")})`
+                : null,
         lspBaselineMissing: baselineMissing,
     };
 }
@@ -193,43 +244,53 @@ function maybeRollbackForLspGuard(lspDiagnostics, lspUnavailableError, opts, fil
     if (lspUnavailableError) {
         const restored = new Set();
         const restoreErrors = restoreStagedFiles(files, restored);
-        if (session && typeof session.lspPool.notifyFileChanged === 'function') {
+        if (session && typeof session.lspPool.notifyFileChanged === "function") {
             for (const f of files) {
                 if (!restored.has(f)) continue;
-                try { session.lspPool.notifyFileChanged(absRoot, f.rel, f.beforeText, { save: true }); }
-                catch { /* best effort */ }
+                try {
+                    session.lspPool.notifyFileChanged(absRoot, f.rel, f.beforeText, { save: true });
+                } catch {
+                    /* best effort */
+                }
             }
         }
         const rolledBack = restoreErrors.length === 0;
-        const warn = restoreErrors.length ? ` Restore errors: ${restoreErrors.join('; ')}` : '';
+        const warn = restoreErrors.length ? ` Restore errors: ${restoreErrors.join("; ")}` : "";
         return {
             ok: false,
             lspUnavailable: true,
             lspDiagnostics,
             rolledBack,
             ...(restoreErrors.length ? { rollbackErrors: restoreErrors } : {}),
-            error: `${lspUnavailableError}; ${rolledBack ? 'rolled back.' : 'rollback had errors.'}${warn}`,
+            error: `${lspUnavailableError}; ${rolledBack ? "rolled back." : "rollback had errors."}${warn}`,
         };
     }
-    const errors = lspDiagnostics.filter((d) => d.severity === 'error');
+    const errors = lspDiagnostics.filter((d) => d.severity === "error");
     if (errors.length === 0) return null;
     const restored = new Set();
     const restoreErrors = restoreStagedFiles(files, restored);
-    if (session && typeof session.lspPool.notifyFileChanged === 'function') {
+    if (session && typeof session.lspPool.notifyFileChanged === "function") {
         for (const f of files) {
             if (!restored.has(f)) continue;
-            try { session.lspPool.notifyFileChanged(absRoot, f.rel, f.beforeText, { save: true }); }
-            catch { /* best effort */ }
+            try {
+                session.lspPool.notifyFileChanged(absRoot, f.rel, f.beforeText, { save: true });
+            } catch {
+                /* best effort */
+            }
         }
     }
     const rolledBack = restoreErrors.length === 0;
     const first = errors[0];
-    const loc = first ? `${first.file || 'file'}:L${first.line || 1}` : '';
-    const msg = first ? String(first.message || '').replace(/\s+/g, ' ').trim() : '';
-    const warn = restoreErrors.length ? ` Restore errors: ${restoreErrors.join('; ')}` : '';
+    const loc = first ? `${first.file || "file"}:L${first.line || 1}` : "";
+    const msg = first
+        ? String(first.message || "")
+              .replace(/\s+/g, " ")
+              .trim()
+        : "";
+    const warn = restoreErrors.length ? ` Restore errors: ${restoreErrors.join("; ")}` : "";
     return {
         ok: false,
-        error: `LSP guard rejected edit (${errors.length} new error(s)${loc ? `: ${loc} ${msg}` : ''}); rolled back ${Math.max(0, restored.size)}/${files.length} file(s).${warn}`,
+        error: `LSP guard rejected edit (${errors.length} new error(s)${loc ? `: ${loc} ${msg}` : ""}); rolled back ${Math.max(0, restored.size)}/${files.length} file(s).${warn}`,
         lspDiagnostics,
         rolledBack,
         ...(restoreErrors.length ? { rollbackErrors: restoreErrors } : {}),
@@ -265,28 +326,42 @@ function parseTargetSuffix(filePart, targetPart, rawSpec) {
         const endHash = rangeM[4]?.toLowerCase() ?? null;
         return start < 1 || end < start
             ? { error: `Invalid line range in "${rawSpec}".` }
-            : { filePart, mode: 'range', start, end, ...(startHash ? { startHash } : {}), ...(endHash ? { endHash } : {}) };
+            : {
+                  filePart,
+                  mode: "range",
+                  start,
+                  end,
+                  ...(startHash ? { startHash } : {}),
+                  ...(endHash ? { endHash } : {}),
+              };
     }
     // Reject malformed line hash anchors like `file.js:L1#zz` instead of treating as a symbol name (RA-067).
     if (/^L?\d+#/i.test(targetPart) || /^L?\d+-L?\d+#/i.test(targetPart)) {
-        return { error: `Invalid line hash anchor "${targetPart}" in "${rawSpec}". Expected 2 hex digits (e.g. L1#ab).` };
+        return {
+            error: `Invalid line hash anchor "${targetPart}" in "${rawSpec}". Expected 2 hex digits (e.g. L1#ab).`,
+        };
     }
-    return targetPart ? { filePart, mode: 'symbol', symbol: targetPart } : { error: `Missing symbol or range in "${rawSpec}".` };
+    return targetPart
+        ? { filePart, mode: "symbol", symbol: targetPart }
+        : { error: `Missing symbol or range in "${rawSpec}".` };
 }
 
 function parsePatchSpec(spec, absRoot = null, graph = null) {
-    const raw = String(spec || '').trim();
-    const firstColon = raw.indexOf(':');
-    const lastColon = raw.lastIndexOf(':');
+    const raw = String(spec || "").trim();
+    const firstColon = raw.indexOf(":");
+    const lastColon = raw.lastIndexOf(":");
     if (lastColon <= 0) return { error: `Invalid patch target "${spec}". Expected <file:symbol> or <file:Lx-Ly>.` };
 
     // Handle multi-colon targets like `a.luau:Module:method` by checking earlier colons that match a real file/graph node.
     if (firstColon > 0 && firstColon !== lastColon && (absRoot || graph?.nodes?.length)) {
-        let idx = raw.indexOf(':');
+        let idx = raw.indexOf(":");
         while (idx > 0 && idx < lastColon) {
             const candidateFile = raw.slice(0, idx).trim();
             const normCand = normalizeRel(candidateFile);
-            const onDisk = absRoot && !isOutsideRelativePath(relative(absRoot, resolve(absRoot, candidateFile))) && Boolean(tryLstatSync(resolve(absRoot, candidateFile)));
+            const onDisk =
+                absRoot &&
+                !isOutsideRelativePath(relative(absRoot, resolve(absRoot, candidateFile))) &&
+                Boolean(tryLstatSync(resolve(absRoot, candidateFile)));
             const inGraph = graph?.nodes?.some((n) => {
                 const p = normalizeRel(n.path || n.file);
                 return p && (p === normCand || p.endsWith(`/${normCand}`));
@@ -294,7 +369,7 @@ function parsePatchSpec(spec, absRoot = null, graph = null) {
             if (onDisk || inGraph) {
                 return parseTargetSuffix(candidateFile, raw.slice(idx + 1).trim(), raw);
             }
-            idx = raw.indexOf(':', idx + 1);
+            idx = raw.indexOf(":", idx + 1);
         }
     }
     return parseTargetSuffix(raw.slice(0, lastColon).trim(), raw.slice(lastColon + 1).trim(), raw);
@@ -304,33 +379,51 @@ export function resolvePatchTargetFile(absRoot, realRoot, graph, filePart) {
     const relCandidate = isAbsolute(filePart) ? relative(absRoot, filePart) : filePart;
     const direct = resolve(absRoot, relCandidate);
     const directRel = relative(absRoot, direct);
-    if (isOutsideRelativePath(directRel)) return { error: `Refusing to edit file outside repository root: ${filePart}` };
-    if (isSensitivePath(directRel) || isHiddenDotPath(directRel)) return { error: `Refusing to edit sensitive or hidden path: ${filePart}` };
+    if (isOutsideRelativePath(directRel))
+        return { error: `Refusing to edit file outside repository root: ${filePart}` };
+    if (isSensitivePath(directRel) || isHiddenDotPath(directRel))
+        return { error: `Refusing to edit sensitive or hidden path: ${filePart}` };
     const lst = tryLstatSync(direct);
     if (lst) {
         if (lst.isSymbolicLink()) return { error: `Refusing to edit symlink path: ${filePart}` };
         const safe = resolveSafeRepoFile(absRoot, realRoot, relCandidate, { noSymlinks: true });
-        if (!safe) return { error: lst.isDirectory() ? `Refusing to edit directory: ${filePart}` : `Refusing to edit unsafe or sensitive path: ${filePart}` };
+        if (!safe)
+            return {
+                error: lst.isDirectory()
+                    ? `Refusing to edit directory: ${filePart}`
+                    : `Refusing to edit unsafe or sensitive path: ${filePart}`,
+            };
         return { rel: normalizeRel(safe.rel), abs: safe.realFile };
     }
     if (!graph?.nodes?.length) return { error: `File not found: ${filePart}` };
     const norm = normalizeRel(directRel);
-    const matches = [...new Set(graph.nodes.map((n) => normalizeRel(n.path || n.file)).filter(Boolean))].filter((f) => f === norm || f.endsWith(`/${norm}`));
+    const matches = [...new Set(graph.nodes.map((n) => normalizeRel(n.path || n.file)).filter(Boolean))].filter(
+        (f) => f === norm || f.endsWith(`/${norm}`),
+    );
     if (matches.length === 1) {
         const safe = resolveSafeRepoFile(absRoot, realRoot, matches[0], { noSymlinks: true });
-        return safe ? { rel: normalizeRel(safe.rel), abs: safe.realFile } : { error: `Refusing to edit unsafe or non-regular file: ${matches[0]}` };
+        return safe
+            ? { rel: normalizeRel(safe.rel), abs: safe.realFile }
+            : { error: `Refusing to edit unsafe or non-regular file: ${matches[0]}` };
     }
-    return { error: matches.length > 1 ? `Ambiguous file "${filePart}" matches: ${matches.slice(0, 5).join(', ')}` : `File not found: ${filePart}` };
+    return {
+        error:
+            matches.length > 1
+                ? `Ambiguous file "${filePart}" matches: ${matches.slice(0, 5).join(", ")}`
+                : `File not found: ${filePart}`,
+    };
 }
 
 async function extractLiveFileNodes(rel, source) {
-    if (!rel || typeof source !== 'string') return null;
+    if (!rel || typeof source !== "string") return null;
     try {
         await warmGrammars([rel]);
         return extractAnyFile(rel, source)?.nodes ?? null;
     } catch (err) {
         if (process.env.PLEXER_DEBUG) {
-            process.emitWarning(`extractLiveFileNodes failed on ${rel}: ${err instanceof Error ? err.message : String(err)}`);
+            process.emitWarning(
+                `extractLiveFileNodes failed on ${rel}: ${err instanceof Error ? err.message : String(err)}`,
+            );
         }
     }
     return null;
@@ -340,24 +433,28 @@ function resolveTargetLineRange(parsed, graph, rel, lineCount, liveNodes = null)
     let start = parsed.start;
     let end = parsed.end;
     let symbolName = null;
-    if (parsed.mode === 'symbol') {
+    if (parsed.mode === "symbol") {
         const q = parsed.symbol.toLowerCase();
         const pool = Array.isArray(liveNodes) && liveNodes.length > 0 ? liveNodes : (graph?.nodes ?? []);
         const exact = pool.filter((n) => {
             if (normalizeRel(n.path || n.file) !== rel || isFileLikeNode(n)) return false;
-            const name = String(n.name || '').toLowerCase();
-            const qual = String(qualifiedName(n) || n.name || '').toLowerCase();
+            const name = String(n.name || "").toLowerCase();
+            const qual = String(qualifiedName(n) || n.name || "").toLowerCase();
             return name === q || qual === q || qual.endsWith(`.${q}`) || qual.endsWith(`:${q}`);
         });
         if (exact.length === 0) return { error: `Symbol "${parsed.symbol}" not found in ${rel}.` };
-        if (exact.length > 1) return { error: `Symbol "${parsed.symbol}" is ambiguous in ${rel}: ${exact.map((n) => `${n.name} (${n.span})`).join(', ')}. Specify <file:Lx-Ly>.` };
+        if (exact.length > 1)
+            return {
+                error: `Symbol "${parsed.symbol}" is ambiguous in ${rel}: ${exact.map((n) => `${n.name} (${n.span})`).join(", ")}. Specify <file:Lx-Ly>.`,
+            };
         const sp = parseNodeSpan(exact[0]);
         if (!sp?.start) return { error: `Symbol "${parsed.symbol}" has no line span.` };
         start = sp.start;
         end = Math.max(sp.start, sp.end ?? sp.start);
         symbolName = exact[0].name;
     }
-    if (start < 1 || end > lineCount) return { error: `Range L${start}-L${end} out of bounds for ${rel} (${lineCount} lines).` };
+    if (start < 1 || end > lineCount)
+        return { error: `Range L${start}-L${end} out of bounds for ${rel} (${lineCount} lines).` };
     return { start, end, symbolName };
 }
 
@@ -368,27 +465,27 @@ function formatCompactPatchDiff(rel, start, end, oldLines, newLines) {
         ...(oldLines.length > 12 ? [`- … (+${oldLines.length - 12} removed lines)`] : []),
         ...newLines.slice(0, 16).map((l) => `+ ${l}`),
         ...(newLines.length > 16 ? [`+ … (+${newLines.length - 16} added lines)`] : []),
-    ].join('\n');
+    ].join("\n");
 }
 
 function splicePatchLinesAndEols(lines, eols, range, mode, replacementLines, defaultEol, hadTrailingNewline) {
     const nextLines = [...lines];
     const nextEols = [...eols];
     const mkReplEols = (count, tailEol) => replacementLines.map((_, idx) => (idx < count - 1 ? defaultEol : tailEol));
-    if (mode === 'replace') {
-        const tailEol = eols[range.end - 1] ?? (hadTrailingNewline ? defaultEol : '');
+    if (mode === "replace") {
+        const tailEol = eols[range.end - 1] ?? (hadTrailingNewline ? defaultEol : "");
         nextLines.splice(range.start - 1, range.end - range.start + 1, ...replacementLines);
         nextEols.splice(range.start - 1, range.end - range.start + 1, ...mkReplEols(replacementLines.length, tailEol));
-    } else if (mode === 'delete') {
+    } else if (mode === "delete") {
         nextLines.splice(range.start - 1, range.end - range.start + 1);
         nextEols.splice(range.start - 1, range.end - range.start + 1);
-    } else if (mode === 'insertBefore') {
+    } else if (mode === "insertBefore") {
         nextLines.splice(range.start - 1, 0, ...replacementLines);
         nextEols.splice(range.start - 1, 0, ...replacementLines.map(() => defaultEol));
     } else {
         const prevEol = nextEols[range.end - 1];
         if (!prevEol && replacementLines.length > 0) nextEols[range.end - 1] = defaultEol;
-        const tailEol = prevEol ? defaultEol : '';
+        const tailEol = prevEol ? defaultEol : "";
         nextLines.splice(range.end, 0, ...replacementLines);
         nextEols.splice(range.end, 0, ...mkReplEols(replacementLines.length, tailEol));
     }
@@ -410,11 +507,11 @@ export async function applyPlexerPatch(rootDir, targetSpec, opts = {}) {
     if (decoded.error) return { ok: false, error: decoded.error };
     const beforeText = decoded.text;
     const origStat = tryLstatSync(fileRes.abs);
-    const originalMode = origStat?.isFile() ? (origStat.mode & 0o777) : undefined;
-    const defaultEol = beforeText.includes('\r\n') ? '\r\n' : '\n';
+    const originalMode = origStat?.isFile() ? origStat.mode & 0o777 : undefined;
+    const defaultEol = beforeText.includes("\r\n") ? "\r\n" : "\n";
     const { lines, eols, hadTrailingNewline } = splitLinesPreservingEols(beforeText, { dropEmpty: true });
 
-    const liveNodes = parsed.mode === 'symbol' ? await extractLiveFileNodes(fileRes.rel, beforeText) : null;
+    const liveNodes = parsed.mode === "symbol" ? await extractLiveFileNodes(fileRes.rel, beforeText) : null;
     const range = resolveTargetLineRange(parsed, graph, fileRes.rel, lines.length, liveNodes);
     if (range.error) return { ok: false, error: range.error };
     const hashErr = verifyLineHashAnchors(fileRes.rel, lines, range, parsed, opts.expectedHash);
@@ -423,9 +520,18 @@ export async function applyPlexerPatch(rootDir, targetSpec, opts = {}) {
     const modeRes = resolvePatchMode(opts);
     if (modeRes.error) return { ok: false, error: modeRes.error };
     const { mode } = modeRes;
-    const replacementLines = mode === 'delete' ? [] : String(opts.body).replace(/\r\n/g, '\n').replace(/\n$/, '').split('\n');
+    const replacementLines =
+        mode === "delete" ? [] : String(opts.body).replace(/\r\n/g, "\n").replace(/\n$/, "").split("\n");
     const oldSlice = lines.slice(range.start - 1, range.end);
-    const { nextLines, nextEols } = splicePatchLinesAndEols(lines, eols, range, mode, replacementLines, defaultEol, hadTrailingNewline);
+    const { nextLines, nextEols } = splicePatchLinesAndEols(
+        lines,
+        eols,
+        range,
+        mode,
+        replacementLines,
+        defaultEol,
+        hadTrailingNewline,
+    );
     const afterText = joinLinesWithEols(nextLines, nextEols, defaultEol, hadTrailingNewline && nextLines.length > 0);
 
     if (!opts.skipSyntaxGuard) {
@@ -433,33 +539,49 @@ export async function applyPlexerPatch(rootDir, targetSpec, opts = {}) {
         if (!guard.ok) {
             return {
                 ok: false,
-                error: `AST syntax guard rejected patch on ${fileRes.rel}: introduced ${guard.delta} syntax error(s) near L${guard.firstErrorLine ?? range.start}${guard.firstErrorSnippet ? ` ("${guard.firstErrorSnippet}")` : ''}.`,
+                error: `AST syntax guard rejected patch on ${fileRes.rel}: introduced ${guard.delta} syntax error(s) near L${guard.firstErrorLine ?? range.start}${guard.firstErrorSnippet ? ` ("${guard.firstErrorSnippet}")` : ""}.`,
                 syntaxGuard: guard,
             };
         }
     }
 
-    const removedLines = mode === 'insertBefore' || mode === 'insertAfter' ? [] : oldSlice;
+    const removedLines = mode === "insertBefore" || mode === "insertAfter" ? [] : oldSlice;
     let refreshWarning = null;
     let lspDiagnostics = [];
     let testResult = null;
     if (!opts.dryRun) {
-        const postStart = mode === 'insertAfter' ? range.end + 1 : range.start;
+        const postStart = mode === "insertAfter" ? range.end + 1 : range.start;
         const postEnd = replacementLines.length > 0 ? postStart + replacementLines.length - 1 : Math.max(1, postStart);
-        const lspTarget = [{
-            rel: fileRes.rel, abs: fileRes.abs, originalBytes, originalMode, beforeText, afterText, touchedLines: [[postStart, postEnd]],
-        }];
+        const lspTarget = [
+            {
+                rel: fileRes.rel,
+                abs: fileRes.abs,
+                originalBytes,
+                originalMode,
+                beforeText,
+                afterText,
+                touchedLines: [[postStart, postEnd]],
+            },
+        ];
         let lspSession = null;
         try {
             const sessionRes = await openPatchLspSession(absRoot, lspTarget, opts);
-            if (sessionRes.error) return { ok: false, lspUnavailable: true, rolledBack: false, error: sessionRes.error };
+            if (sessionRes.error)
+                return { ok: false, lspUnavailable: true, rolledBack: false, error: sessionRes.error };
             lspSession = sessionRes.session;
             const casErr = checkCasUnchanged(fileRes.abs, originalBytes, fileRes.rel);
             if (casErr) return { ok: false, conflict: true, error: casErr };
             writeFileAtomic(fileRes.abs, afterText, originalMode !== undefined ? { mode: originalMode } : undefined);
             const lspRes = await collectPostEditLspDelta(lspSession, absRoot, lspTarget, Boolean(opts.strictLsp));
             lspDiagnostics = lspRes.lspDiagnostics;
-            const lspRejection = maybeRollbackForLspGuard(lspDiagnostics, lspRes.lspUnavailableError, opts, lspTarget, lspSession, absRoot);
+            const lspRejection = maybeRollbackForLspGuard(
+                lspDiagnostics,
+                lspRes.lspUnavailableError,
+                opts,
+                lspTarget,
+                lspSession,
+                absRoot,
+            );
             if (lspRejection) return lspRejection;
         } finally {
             await closePatchLspSession(lspSession);
@@ -472,13 +594,20 @@ export async function applyPlexerPatch(rootDir, targetSpec, opts = {}) {
             ctxDir,
             targets: [fileRes.rel],
             opts,
-            label: 'patch',
+            label: "patch",
             rollbackFn: () => {
                 const restored = new Set();
                 const restoreErrors = restoreStagedFiles(lspTarget, restored);
-                if (opts.lspPool && typeof opts.lspPool.notifyFileChanged === 'function' && restored.has(lspTarget[0])) {
-                    try { opts.lspPool.notifyFileChanged(absRoot, fileRes.rel, beforeText, { save: true }); }
-                    catch { /* best effort */ }
+                if (
+                    opts.lspPool &&
+                    typeof opts.lspPool.notifyFileChanged === "function" &&
+                    restored.has(lspTarget[0])
+                ) {
+                    try {
+                        opts.lspPool.notifyFileChanged(absRoot, fileRes.rel, beforeText, { save: true });
+                    } catch {
+                        /* best effort */
+                    }
                 }
                 return restoreErrors;
             },
@@ -499,8 +628,14 @@ export async function applyPlexerPatch(rootDir, targetSpec, opts = {}) {
         testResult = testOutcome.testResult;
     }
     return {
-        ok: true, dryRun: Boolean(opts.dryRun), file: fileRes.rel, symbol: range.symbolName, mode,
-        oldSpan: `L${range.start}-L${range.end}`, linesRemoved: removedLines.length, linesAdded: replacementLines.length,
+        ok: true,
+        dryRun: Boolean(opts.dryRun),
+        file: fileRes.rel,
+        symbol: range.symbolName,
+        mode,
+        oldSpan: `L${range.start}-L${range.end}`,
+        linesRemoved: removedLines.length,
+        linesAdded: replacementLines.length,
         diff: formatCompactPatchDiff(fileRes.rel, range.start, range.end, removedLines, replacementLines),
         ...(lspDiagnostics.length > 0 ? { lspDiagnostics } : {}),
         ...(testResult ? { testResult } : {}),
@@ -512,20 +647,30 @@ function planSingleOpSplice(op, opIndex, range) {
     const modeRes = resolvePatchMode(op);
     if (modeRes.error) return { error: modeRes.error };
     const { mode } = modeRes;
-    const replacementLines = mode === 'delete' ? [] : String(op.body).replace(/\r\n/g, '\n').replace(/\n$/, '').split('\n');
+    const replacementLines =
+        mode === "delete" ? [] : String(op.body).replace(/\r\n/g, "\n").replace(/\n$/, "").split("\n");
     let pos;
     let deleteCount;
-    if (mode === 'replace' || mode === 'delete') {
+    if (mode === "replace" || mode === "delete") {
         pos = range.start - 1;
         deleteCount = range.end - range.start + 1;
-    } else if (mode === 'insertBefore') {
+    } else if (mode === "insertBefore") {
         pos = range.start - 1;
         deleteCount = 0;
     } else {
         pos = range.end;
         deleteCount = 0;
     }
-    return { opIndex, mode, start: range.start, end: range.end, symbolName: range.symbolName, pos, deleteCount, replacementLines };
+    return {
+        opIndex,
+        mode,
+        start: range.start,
+        end: range.end,
+        symbolName: range.symbolName,
+        pos,
+        deleteCount,
+        replacementLines,
+    };
 }
 
 function detectOverlappingPlans(rel, plans) {
@@ -555,12 +700,18 @@ function restoreStagedFiles(files, restoredOut = null) {
         const f = files[i];
         try {
             const curBytes = readFileSync(f.abs);
-            const expectedAfter = Buffer.from(f.afterText, 'utf8');
+            const expectedAfter = Buffer.from(f.afterText, "utf8");
             if (!curBytes.equals(expectedAfter)) {
-                errors.push(`${f.rel}: modified concurrently after write; skipped rollback to avoid clobbering newer changes`);
+                errors.push(
+                    `${f.rel}: modified concurrently after write; skipped rollback to avoid clobbering newer changes`,
+                );
                 continue;
             }
-            writeFileAtomic(f.abs, f.originalBytes, f.originalMode !== undefined ? { mode: f.originalMode } : undefined);
+            writeFileAtomic(
+                f.abs,
+                f.originalBytes,
+                f.originalMode !== undefined ? { mode: f.originalMode } : undefined,
+            );
             if (restoredOut) restoredOut.add(f);
         } catch (err) {
             errors.push(`${f.rel}: ${err instanceof Error ? err.message : String(err)}`);
@@ -570,15 +721,15 @@ function restoreStagedFiles(files, restoredOut = null) {
 }
 
 function buildFindReplacePlans(staged, op, opIndex) {
-    const needle = String(op.find).replace(/\r\n/g, '\n');
+    const needle = String(op.find).replace(/\r\n/g, "\n");
     if (!needle) return { error: `Empty find string in patch op ${opIndex} on ${staged.rel}.` };
     const rawRepl = op.replace !== undefined ? op.replace : op.new;
-    if (typeof rawRepl !== 'string') {
+    if (typeof rawRepl !== "string") {
         return { error: `Missing replace string in patch op ${opIndex} on ${staged.rel}.` };
     }
-    const replStr = rawRepl.replace(/\r\n/g, '\n');
+    const replStr = rawRepl.replace(/\r\n/g, "\n");
     // Match against full LF text including trailing newline so `find: "b\n"` matches the final line (RA-069).
-    const hayNoNl = staged.origLines.join('\n');
+    const hayNoNl = staged.origLines.join("\n");
     const hay = staged.hadTrailingNewline ? `${hayNoNl}\n` : hayNoNl;
     const matches = [];
     let searchFrom = 0;
@@ -587,7 +738,9 @@ function buildFindReplacePlans(staged, op, opIndex) {
         if (idx < 0) break;
         matches.push(idx);
         if (!op.replaceAll && matches.length > 1) {
-            return { error: `Find target matched multiple times in ${staged.rel} (op ${opIndex}); include more context or set replaceAll: true.` };
+            return {
+                error: `Find target matched multiple times in ${staged.rel} (op ${opIndex}); include more context or set replaceAll: true.`,
+            };
         }
         searchFrom = idx + needle.length;
     }
@@ -596,10 +749,10 @@ function buildFindReplacePlans(staged, op, opIndex) {
     }
 
     const lineStarts = computeLineStarts(hayNoNl);
-    const trimSharedNl = needle.endsWith('\n') && replStr.endsWith('\n') && needle.length > 1;
+    const trimSharedNl = needle.endsWith("\n") && replStr.endsWith("\n") && needle.length > 1;
     const effNeedle = trimSharedNl ? needle.slice(0, -1) : needle;
     const effRepl = trimSharedNl ? replStr.slice(0, -1) : replStr;
-    const deleteWholeWithNl = effRepl === '' && effNeedle.endsWith('\n');
+    const deleteWholeWithNl = effRepl === "" && effNeedle.endsWith("\n");
 
     const clusters = [];
     for (const idx of matches) {
@@ -618,9 +771,9 @@ function buildFindReplacePlans(staged, op, opIndex) {
     const plans = [];
     for (const cl of clusters) {
         const sliceBase = lineStarts[cl.startLine - 1];
-        const rawSlice = staged.origLines.slice(cl.startLine - 1, cl.endLine).join('\n');
+        const rawSlice = staged.origLines.slice(cl.startLine - 1, cl.endLine).join("\n");
         const origSliceText = deleteWholeWithNl ? `${rawSlice}\n` : rawSlice;
-        let out = '';
+        let out = "";
         let cursor = 0;
         for (const hitIdx of cl.hits) {
             const relIdx = hitIdx - sliceBase;
@@ -629,12 +782,16 @@ function buildFindReplacePlans(staged, op, opIndex) {
         }
         out += origSliceText.slice(cursor);
         // Q9 / RA-069: `replace: ""` targeting a full line deletes the line cleanly without leaving a blank line.
-        const matchedEntireSlice = effRepl === '' && out === '' && rawSlice !== '';
-        const deleteWholeLine = matchedEntireSlice || (deleteWholeWithNl && out === '');
-        const cleanLines = deleteWholeLine ? [] : (out.endsWith('\n') && deleteWholeWithNl ? out.slice(0, -1).split('\n') : out.split('\n'));
+        const matchedEntireSlice = effRepl === "" && out === "" && rawSlice !== "";
+        const deleteWholeLine = matchedEntireSlice || (deleteWholeWithNl && out === "");
+        const cleanLines = deleteWholeLine
+            ? []
+            : out.endsWith("\n") && deleteWholeWithNl
+              ? out.slice(0, -1).split("\n")
+              : out.split("\n");
         plans.push({
             opIndex,
-            mode: deleteWholeLine ? 'delete' : 'replace',
+            mode: deleteWholeLine ? "delete" : "replace",
             symbolName: null,
             start: cl.startLine,
             end: cl.endLine,
@@ -655,22 +812,28 @@ async function stagePatchOperations(absRoot, realRoot, graph, ops) {
         const out = [];
         for (let idx = 0; idx < rawOps.length; idx++) {
             const op = rawOps[idx];
-            if (op && typeof op === 'object' && typeof op.file === 'string' && Array.isArray(op.edits)) {
+            if (op && typeof op === "object" && typeof op.file === "string" && Array.isArray(op.edits)) {
                 if (op.edits.length === 0) {
                     return { error: `Patch operation at index ${idx} for ${op.file} has an empty edits array.` };
                 }
                 for (const sub of op.edits) {
-                    if (!sub || typeof sub !== 'object') {
+                    if (!sub || typeof sub !== "object") {
                         return { error: `Invalid nested edit entry in patch operation ${idx} for ${op.file}.` };
                     }
                     const findVal = sub.find !== undefined ? sub.find : sub.old;
-                    if (typeof findVal !== 'string') {
-                        return { error: `Missing string find target in nested edit entry of patch operation ${idx} for ${op.file}.` };
+                    if (typeof findVal !== "string") {
+                        return {
+                            error: `Missing string find target in nested edit entry of patch operation ${idx} for ${op.file}.`,
+                        };
                     }
                     const expanded = {
                         file: op.file,
                         find: findVal,
-                        ...(sub.replace !== undefined ? { replace: sub.replace } : (sub.new !== undefined ? { replace: sub.new } : {})),
+                        ...(sub.replace !== undefined
+                            ? { replace: sub.replace }
+                            : sub.new !== undefined
+                              ? { replace: sub.new }
+                              : {}),
                         ...(sub.replaceAll !== undefined || sub.replace_all !== undefined
                             ? { replaceAll: Boolean(sub.replaceAll ?? sub.replace_all) }
                             : {}),
@@ -687,14 +850,16 @@ async function stagePatchOperations(absRoot, realRoot, graph, ops) {
     const expandedRes = expandFindReplaceOps(ops);
     if (expandedRes.error) return { error: expandedRes.error };
     const normOps = expandedRes.ops;
-    if (normOps.length === 0) return { error: 'applyMultiFilePatch requires at least one patch operation.' };
+    if (normOps.length === 0) return { error: "applyMultiFilePatch requires at least one patch operation." };
     for (let i = 0; i < normOps.length; i++) {
         const op = normOps[i];
-        if (!op || typeof op !== 'object') {
+        if (!op || typeof op !== "object") {
             return { error: `Invalid patch operation at index ${i}.` };
         }
-        const isFindReplace = typeof op.file === 'string' && typeof op.find === 'string';
-        const parsed = isFindReplace ? { mode: 'find', filePart: op.file.trim() } : parsePatchSpec(op.target, absRoot, graph);
+        const isFindReplace = typeof op.file === "string" && typeof op.find === "string";
+        const parsed = isFindReplace
+            ? { mode: "find", filePart: op.file.trim() }
+            : parsePatchSpec(op.target, absRoot, graph);
         if (parsed.error) return { error: parsed.error };
         const fileRes = resolvePatchTargetFile(absRoot, realRoot, graph, parsed.filePart);
         if (fileRes.error) return { error: fileRes.error };
@@ -706,9 +871,13 @@ async function stagePatchOperations(absRoot, realRoot, graph, ops) {
             if (decoded.error) return { error: decoded.error };
             const beforeText = decoded.text;
             const origStat = tryLstatSync(fileRes.abs);
-            const originalMode = origStat?.isFile() ? (origStat.mode & 0o777) : undefined;
-            const eol = beforeText.includes('\r\n') ? '\r\n' : '\n';
-            const { lines: origLines, eols: origEols, hadTrailingNewline } = splitLinesPreservingEols(beforeText, { dropEmpty: true });
+            const originalMode = origStat?.isFile() ? origStat.mode & 0o777 : undefined;
+            const eol = beforeText.includes("\r\n") ? "\r\n" : "\n";
+            const {
+                lines: origLines,
+                eols: origEols,
+                hadTrailingNewline,
+            } = splitLinesPreservingEols(beforeText, { dropEmpty: true });
             staged = {
                 rel: fileRes.rel,
                 abs: fileRes.abs,
@@ -734,7 +903,7 @@ async function stagePatchOperations(absRoot, realRoot, graph, ops) {
         }
 
         let liveNodes = null;
-        if (parsed.mode === 'symbol') {
+        if (parsed.mode === "symbol") {
             if (!liveNodesByAbs.has(fileRes.abs)) {
                 liveNodesByAbs.set(fileRes.abs, await extractLiveFileNodes(staged.rel, staged.beforeText));
             }
@@ -760,10 +929,9 @@ function buildStagedPatchDiffs(stagedFiles) {
         const overlapErr = detectOverlappingPlans(f.rel, f.plans);
         if (overlapErr) return { error: overlapErr };
 
-        const sortedPlans = [...f.plans].sort((a, b) =>
-            b.pos - a.pos
-            || (b.deleteCount > 0 ? 1 : 0) - (a.deleteCount > 0 ? 1 : 0)
-            || b.opIndex - a.opIndex,
+        const sortedPlans = [...f.plans].sort(
+            (a, b) =>
+                b.pos - a.pos || (b.deleteCount > 0 ? 1 : 0) - (a.deleteCount > 0 ? 1 : 0) || b.opIndex - a.opIndex,
         );
 
         let nextLines = [...f.origLines];
@@ -773,7 +941,7 @@ function buildStagedPatchDiffs(stagedFiles) {
                 nextLines,
                 nextEols,
                 { start: p.pos + 1, end: p.pos + Math.max(1, p.deleteCount) },
-                p.mode === 'replace' && p.deleteCount === 0 ? 'insertBefore' : p.mode,
+                p.mode === "replace" && p.deleteCount === 0 ? "insertBefore" : p.mode,
                 p.replacementLines,
                 f.eol,
                 f.hadTrailingNewline,
@@ -811,7 +979,7 @@ function buildStagedPatchDiffs(stagedFiles) {
             symbols,
             linesRemoved,
             linesAdded,
-            diff: diffs.join('\n'),
+            diff: diffs.join("\n"),
         });
     }
     opSummaries.sort((a, b) => a.index - b.index);
@@ -828,9 +996,9 @@ async function verifyPatchSyntaxGuards(stagedFiles) {
                 file: f.rel,
                 delta: guard.delta,
                 firstErrorLine: guard.firstErrorLine,
-                firstErrorSnippet: guard.firstErrorSnippet ?? '',
+                firstErrorSnippet: guard.firstErrorSnippet ?? "",
                 syntaxGuard: guard,
-                error: `AST syntax guard rejected patch on ${f.rel}: introduced ${guard.delta} syntax error(s) near L${guard.firstErrorLine ?? 1}${guard.firstErrorSnippet ? ` ("${guard.firstErrorSnippet}")` : ''}.`,
+                error: `AST syntax guard rejected patch on ${f.rel}: introduced ${guard.delta} syntax error(s) near L${guard.firstErrorLine ?? 1}${guard.firstErrorSnippet ? ` ("${guard.firstErrorSnippet}")` : ""}.`,
             });
         }
     }
@@ -839,7 +1007,7 @@ async function verifyPatchSyntaxGuards(stagedFiles) {
         ok: false,
         rolledBack: false,
         syntaxFailures,
-        error: `AST syntax guard rejected multi-file patch (${syntaxFailures.length} file(s)): ${syntaxFailures.map((s) => `${s.file}:L${s.firstErrorLine ?? 1}`).join(', ')}.`,
+        error: `AST syntax guard rejected multi-file patch (${syntaxFailures.length} file(s)): ${syntaxFailures.map((s) => `${s.file}:L${s.firstErrorLine ?? 1}`).join(", ")}.`,
     };
 }
 
@@ -860,7 +1028,7 @@ function commitStagedFiles(stagedFiles, writeFn) {
                 rolledBack,
                 ...(restoreErrors.length ? { rollbackErrors: restoreErrors } : {}),
                 failedFile: f.rel,
-                error: `${casErr}${written.length ? `; rolled back ${Math.max(0, written.length - restoreErrors.length)}/${written.length} file(s).` : ''}${restoreErrors.length ? ` Restore errors: ${restoreErrors.join('; ')}` : ''}`,
+                error: `${casErr}${written.length ? `; rolled back ${Math.max(0, written.length - restoreErrors.length)}/${written.length} file(s).` : ""}${restoreErrors.length ? ` Restore errors: ${restoreErrors.join("; ")}` : ""}`,
             };
         }
         try {
@@ -875,7 +1043,7 @@ function commitStagedFiles(stagedFiles, writeFn) {
                 rolledBack,
                 ...(restoreErrors.length ? { rollbackErrors: restoreErrors } : {}),
                 failedFile: f.rel,
-                error: `Write failed on ${f.rel} (${msg}); rolled back ${Math.max(0, written.length - restoreErrors.length)}/${written.length} file(s).${restoreErrors.length ? ` Restore errors: ${restoreErrors.join('; ')}` : ''}`,
+                error: `Write failed on ${f.rel} (${msg}); rolled back ${Math.max(0, written.length - restoreErrors.length)}/${written.length} file(s).${restoreErrors.length ? ` Restore errors: ${restoreErrors.join("; ")}` : ""}`,
             };
         }
     }
@@ -893,18 +1061,16 @@ async function refreshGraphBestEffort(absRoot, ctxDir, opts) {
 }
 
 function computePostEditIntervals(plans) {
-    const asc = [...plans].sort((a, b) =>
-        a.pos - b.pos
-        || (a.deleteCount === 0 ? 0 : 1) - (b.deleteCount === 0 ? 0 : 1)
-        || a.opIndex - b.opIndex,
+    const asc = [...plans].sort(
+        (a, b) =>
+            a.pos - b.pos || (a.deleteCount === 0 ? 0 : 1) - (b.deleteCount === 0 ? 0 : 1) || a.opIndex - b.opIndex,
     );
     let delta = 0;
     const intervals = [];
     for (const p of asc) {
         const postStart = p.pos + 1 + delta;
-        const postEnd = p.replacementLines.length > 0
-            ? postStart + p.replacementLines.length - 1
-            : Math.max(1, postStart);
+        const postEnd =
+            p.replacementLines.length > 0 ? postStart + p.replacementLines.length - 1 : Math.max(1, postStart);
         intervals.push([postStart, postEnd]);
         delta += p.replacementLines.length - p.deleteCount;
     }
@@ -917,7 +1083,7 @@ function computePostEditIntervals(plans) {
  */
 export async function applyMultiFilePatch(rootDir, ops, opts = {}) {
     if (!Array.isArray(ops) || ops.length === 0) {
-        return { ok: false, rolledBack: false, error: 'applyMultiFilePatch requires a non-empty ops array.' };
+        return { ok: false, rolledBack: false, error: "applyMultiFilePatch requires a non-empty ops array." };
     }
 
     const absRoot = resolve(rootDir);
@@ -926,7 +1092,13 @@ export async function applyMultiFilePatch(rootDir, ops, opts = {}) {
     const graph = opts.graph ?? loadGraphCached(ctxDir);
 
     const stagedRes = await stagePatchOperations(absRoot, realRoot, graph, ops);
-    if (stagedRes.error) return { ok: false, rolledBack: false, ...(stagedRes.hashMismatch ? { hashMismatch: true } : {}), error: stagedRes.error };
+    if (stagedRes.error)
+        return {
+            ok: false,
+            rolledBack: false,
+            ...(stagedRes.hashMismatch ? { hashMismatch: true } : {}),
+            error: stagedRes.error,
+        };
     const { stagedFiles } = stagedRes;
 
     const diffRes = buildStagedPatchDiffs(stagedFiles);
@@ -949,9 +1121,14 @@ export async function applyMultiFilePatch(rootDir, ops, opts = {}) {
         };
     }
 
-    const writeFn = typeof opts._writeFile === 'function' ? opts._writeFile : writeFileAtomic;
+    const writeFn = typeof opts._writeFile === "function" ? opts._writeFile : writeFileAtomic;
     const lspTargets = stagedFiles.map((f) => ({
-        rel: f.rel, abs: f.abs, originalBytes: f.originalBytes, originalMode: f.originalMode, beforeText: f.beforeText, afterText: f.afterText,
+        rel: f.rel,
+        abs: f.abs,
+        originalBytes: f.originalBytes,
+        originalMode: f.originalMode,
+        beforeText: f.beforeText,
+        afterText: f.afterText,
         touchedLines: computePostEditIntervals(f.plans),
     }));
     let lspDiagnostics = [];
@@ -959,14 +1136,27 @@ export async function applyMultiFilePatch(rootDir, ops, opts = {}) {
     try {
         const sessionRes = await openPatchLspSession(absRoot, lspTargets, opts);
         if (sessionRes.error) {
-            return { ok: false, lspUnavailable: true, rolledBack: false, files: fileSummaries, error: sessionRes.error };
+            return {
+                ok: false,
+                lspUnavailable: true,
+                rolledBack: false,
+                files: fileSummaries,
+                error: sessionRes.error,
+            };
         }
         lspSession = sessionRes.session;
         const writeFailure = commitStagedFiles(stagedFiles, writeFn);
         if (writeFailure) return writeFailure;
         const lspRes = await collectPostEditLspDelta(lspSession, absRoot, lspTargets, Boolean(opts.strictLsp));
         lspDiagnostics = lspRes.lspDiagnostics;
-        const lspRejection = maybeRollbackForLspGuard(lspDiagnostics, lspRes.lspUnavailableError, opts, stagedFiles, lspSession, absRoot);
+        const lspRejection = maybeRollbackForLspGuard(
+            lspDiagnostics,
+            lspRes.lspUnavailableError,
+            opts,
+            stagedFiles,
+            lspSession,
+            absRoot,
+        );
         if (lspRejection) return { ...lspRejection, files: fileSummaries };
     } finally {
         await closePatchLspSession(lspSession);
@@ -979,15 +1169,18 @@ export async function applyMultiFilePatch(rootDir, ops, opts = {}) {
         ctxDir,
         targets: stagedFiles.map((f) => f.rel),
         opts,
-        label: 'patch',
+        label: "patch",
         rollbackFn: () => {
             const restored = new Set();
             const restoreErrors = restoreStagedFiles(stagedFiles, restored);
-            if (opts.lspPool && typeof opts.lspPool.notifyFileChanged === 'function') {
+            if (opts.lspPool && typeof opts.lspPool.notifyFileChanged === "function") {
                 for (const f of stagedFiles) {
                     if (!restored.has(f)) continue;
-                    try { opts.lspPool.notifyFileChanged(absRoot, f.rel, f.beforeText, { save: true }); }
-                    catch { /* best effort */ }
+                    try {
+                        opts.lspPool.notifyFileChanged(absRoot, f.rel, f.beforeText, { save: true });
+                    } catch {
+                        /* best effort */
+                    }
                 }
             }
             return restoreErrors;

@@ -3,8 +3,12 @@ import { resolve } from "node:path";
 import { contextDirFor, wiringPath } from "../context/node-file.js";
 import { isArtifactNode } from "../context/symbol-query.js";
 import {
-    getSqliteMeta, NON_CODE_FILE_NODE_KINDS, openSqliteStore,
-    prepareArrayStmt, prepareStmt, readGraphMetaFromSqlite,
+    getSqliteMeta,
+    NON_CODE_FILE_NODE_KINDS,
+    openSqliteStore,
+    prepareArrayStmt,
+    prepareStmt,
+    readGraphMetaFromSqlite,
 } from "../storage/sqlite-store.js";
 import { walkDir } from "../util/fs.js";
 import { invalidateRepoFileCache } from "../util/read-cache.js";
@@ -26,7 +30,10 @@ function tryFastFingerprintCleanCheck(root, outDir, roStore, fp, opts) {
     if (sqlMeta.config_hash && fp.configHash !== sqlMeta.config_hash) return null;
     const drift = typeof opts.probeDrift === "function" ? opts.probeDrift(root, outDir) : probeDrift(root, outDir);
     if (!drift || !isClean(drift) || drift._configsUnchanged === false) return null;
-    const row = prepareStmt(roStore, `SELECT COUNT(*) AS cnt FROM graph_nodes WHERE kind NOT IN (${NON_CODE_KINDS_SQL})`).get();
+    const row = prepareStmt(
+        roStore,
+        `SELECT COUNT(*) AS cnt FROM graph_nodes WHERE kind NOT IN (${NON_CODE_KINDS_SQL})`,
+    ).get();
     return { ok: true, nodes: Number(row?.cnt ?? 0) };
 }
 
@@ -39,16 +46,25 @@ function loadCommittedGraphForCheck(outDir, roStore) {
                 const arrStmt = prepareArrayStmt(roStore, sql);
                 const rows = arrStmt
                     ? arrStmt.all().map((r) => ({ id: r[0], path: r[1], kind: r[2], body_hash: r[3] }))
-                    : prepareStmt(roStore, sql).all().map((r) => ({ id: r.id, path: r.path, kind: r.kind, body_hash: r.body_hash }));
-                return { committed: { meta: sqlMeta, nodes: rows.filter((n) => !isArtifactNode(n)) }, fromSqlite: true };
+                    : prepareStmt(roStore, sql)
+                          .all()
+                          .map((r) => ({ id: r.id, path: r.path, kind: r.kind, body_hash: r.body_hash }));
+                return {
+                    committed: { meta: sqlMeta, nodes: rows.filter((n) => !isArtifactNode(n)) },
+                    fromSqlite: true,
+                };
             }
-        } catch { /* fall through to wiring.json */ }
+        } catch {
+            /* fall through to wiring.json */
+        }
     }
     try {
         const parsed = JSON.parse(readFileSync(wiringPath(outDir), "utf8"));
         if (Array.isArray(parsed?.nodes)) parsed.nodes = parsed.nodes.filter((n) => !isArtifactNode(n));
         return { committed: parsed, fromSqlite: false };
-    } catch { return { committed: null, fromSqlite: false }; }
+    } catch {
+        return { committed: null, fromSqlite: false };
+    }
 }
 
 function checkConfigStale(result, committed, root, nodes, opts, onlyDirs, walked) {
@@ -62,7 +78,16 @@ function checkConfigStale(result, committed, root, nodes, opts, onlyDirs, walked
 export async function checkGraph(dir, opts = {}) {
     const root = resolve(dir);
     const outDir = contextDirFor(root, opts.contextDir);
-    const result = { ok: false, missing: false, configStale: false, added: [], removed: [], changed: [], stale: [], nodes: 0 };
+    const result = {
+        ok: false,
+        missing: false,
+        configStale: false,
+        added: [],
+        removed: [],
+        changed: [],
+        stale: [],
+        nodes: 0,
+    };
     const roStore = openSqliteStore(outDir, { create: false, readOnly: true });
     const strict = Boolean(opts.strict) || process.env.PLEXER_REFRESH === "hash";
     if (strict) invalidateRepoFileCache(root);
@@ -72,14 +97,25 @@ export async function checkGraph(dir, opts = {}) {
         if (fastFp) return Object.assign(result, fastFp);
     }
     const { committed, fromSqlite } = loadCommittedGraphForCheck(outDir, roStore);
-    if (!Array.isArray(committed?.nodes)) { result.missing = true; return result; }
+    if (!Array.isArray(committed?.nodes)) {
+        result.missing = true;
+        return result;
+    }
     const onlyDirs = fp?.onlyDirs?.length > 0 ? new Set(fp.onlyDirs) : undefined;
     const extensions = opts.extensions ?? (fp?.extensions?.length > 0 ? fp.extensions : undefined);
     const walkCfg = readWalkConfig(root, opts.contextDir);
-    const walked = walkDir(root, walkCfg.includeDirs, { followSubmodules: walkCfg.followSubmodules, followNestedRepos: walkCfg.followNestedRepos });
+    const walked = walkDir(root, walkCfg.includeDirs, {
+        followSubmodules: walkCfg.followSubmodules,
+        followNestedRepos: walkCfg.followNestedRepos,
+    });
     const sourceStats = listSourceStats(root, outDir, walked, onlyDirs, extensions);
-    const { isLuau, key } = luauMode(walkCfg.manifestMounts), known = fromSqlite ? readKnownFiles(roStore) : null;
-    const extraction = await extractSourceFiles(sourceStats, known, { trustStat: !strict, isLuau, luauChanged: known && getSqliteMeta(roStore, "luau_key") !== key });
+    const { isLuau, key } = luauMode(walkCfg.manifestMounts),
+        known = fromSqlite ? readKnownFiles(roStore) : null;
+    const extraction = await extractSourceFiles(sourceStats, known, {
+        trustStat: !strict,
+        isLuau,
+        luauChanged: known && getSqliteMeta(roStore, "luau_key") !== key,
+    });
     const extractedNodes = [...committed.nodes.filter((n) => extraction.clean.has(n.path)), ...extraction.nodes];
     const current = new Map(extractedNodes.map((n) => [n.id, n.body_hash]));
     const committedById = new Map(committed.nodes.map((n) => [n.id, n]));
@@ -97,11 +133,16 @@ export async function checkGraph(dir, opts = {}) {
 }
 
 export function formatGraphCheckReport(r) {
-    if (r.missing) return "graph check: NO GRAPH\n\nNo plexer/.cache/index.sqlite or plexer/.graph/wiring.json found. Run `plexer build` first.";
+    if (r.missing)
+        return "graph check: NO GRAPH\n\nNo plexer/.cache/index.sqlite or plexer/.graph/wiring.json found. Run `plexer build` first.";
     if (r.ok) return `graph check: OK — the wiring graph is in sync with the code (${r.nodes} nodes).`;
     const lines = ["graph check: STALE", ""];
     if (r.configStale) lines.push("config (1):", "  ~ resolver config / scopes changed (config_hash mismatch)");
-    for (const [label, sym, list] of [["changed", "~", r.changed], ["added", "+", r.added], ["removed", "-", r.removed]]) {
+    for (const [label, sym, list] of [
+        ["changed", "~", r.changed],
+        ["added", "+", r.added],
+        ["removed", "-", r.removed],
+    ]) {
         if (!list.length) continue;
         lines.push(`${label} (${list.length}):`, ...list.map((id) => `  ${sym} ${id}`));
     }

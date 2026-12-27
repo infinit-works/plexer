@@ -21,7 +21,12 @@ function tsExported(node) {
     let child = node;
     for (const parent of parentsOf(node)) {
         if (parent.type === "export_statement") return true;
-        if (parent.type === "assignment_expression" && field(parent, "right") === child && /^exports\.[^.]+$|^module\.exports(?:\.|$)/.test(field(parent, "left").text)) return true;
+        if (
+            parent.type === "assignment_expression" &&
+            field(parent, "right") === child &&
+            /^exports\.[^.]+$|^module\.exports(?:\.|$)/.test(field(parent, "left").text)
+        )
+            return true;
         if (isBlock(parent)) return false;
         child = parent;
     }
@@ -42,8 +47,10 @@ export function tsDefaultExported(node) {
 /** Java: `protected` counts, because a subclass in another package can use it. */
 function javaExported(node) {
     if (node.type === "enum_constant") return true;
-    const declared = /^(?:field|constant)_declaration$/.test(node.parent.type) ? node.parent : node, modifiers = findChild(declared, "modifiers")?.children ?? [];
-    if (/^(?:interface|annotation_type)_body$/.test(declared.parent.type)) return !modifiers.some(({ type }) => type === "private");
+    const declared = /^(?:field|constant)_declaration$/.test(node.parent.type) ? node.parent : node,
+        modifiers = findChild(declared, "modifiers")?.children ?? [];
+    if (/^(?:interface|annotation_type)_body$/.test(declared.parent.type))
+        return !modifiers.some(({ type }) => type === "private");
     return modifiers.some(({ type }) => type === "public" || type === "protected");
 }
 
@@ -66,7 +73,8 @@ function rustExported(node) {
     return false;
 }
 
-const isStatic = (node) => named(node).some(({ type, text }) => type === "storage_class_specifier" && text.trim() === "static");
+const isStatic = (node) =>
+    named(node).some(({ type, text }) => type === "storage_class_specifier" && text.trim() === "static");
 
 /** C and C++: what is neither `static`, nor private in a class, nor in a function or an unnamed namespace. */
 function cExported(node) {
@@ -76,10 +84,15 @@ function cExported(node) {
         if (parent.type === "compound_statement") return false;
         if (parent.type === "namespace_definition" && !field(parent, "name")) return false;
         if (parent.type !== "field_declaration_list") continue;
-        const access = namedBefore(declared).find(({ type }) => type === "access_specifier")?.text ?? (parent.parent.type === "class_specifier" ? "private" : "public");
+        const access =
+            namedBefore(declared).find(({ type }) => type === "access_specifier")?.text ??
+            (parent.parent.type === "class_specifier" ? "private" : "public");
         return !access.startsWith("private") && cExported(parent.parent);
     }
-    const inner = declared.type === "template_declaration" ? named(declared).find(({ type }) => type !== "template_parameter_list") : declared;
+    const inner =
+        declared.type === "template_declaration"
+            ? named(declared).find(({ type }) => type !== "template_parameter_list")
+            : declared;
     return !isStatic(inner);
 }
 
@@ -87,18 +100,28 @@ function cExported(node) {
 function cSharpExported(node) {
     const modifiers = node.children.filter(({ type }) => type === "modifier").map(({ text }) => text.trim());
     if (modifiers.includes("private")) return false;
-    return modifiers.some((one) => /^(?:public|protected|internal)$/.test(one)) || !/^(?:class|struct|record)_declaration$/.test(node.parent?.parent?.type);
+    return (
+        modifiers.some((one) => /^(?:public|protected|internal)$/.test(one)) ||
+        !/^(?:class|struct|record)_declaration$/.test(node.parent?.parent?.type)
+    );
 }
 
 /** Ruby: `private` hides the methods after it, and `private :save` or `private def save` the one it names. */
 function rubyExported(node) {
     if (node.type !== "method") return true;
-    const body = parentsOf(node).find(({ type }) => type === "body_statement"), name = field(node, "name").text;
+    const body = parentsOf(node).find(({ type }) => type === "body_statement"),
+        name = field(node, "name").text;
     let isPrivate = false;
     for (const one of named(body)) {
-        if (one.type === "identifier" && one.startIndex < node.startIndex && /^(?:private|protected|public)$/.test(one.text)) isPrivate = one.text !== "public";
+        if (
+            one.type === "identifier" &&
+            one.startIndex < node.startIndex &&
+            /^(?:private|protected|public)$/.test(one.text)
+        )
+            isPrivate = one.text !== "public";
         if (one.type !== "call" || !/^(?:private|protected)$/.test(field(one, "method")?.text)) continue;
-        if (named(field(one, "arguments")).some((argument) => argument.text === `:${name}` || argument === node)) return false;
+        if (named(field(one, "arguments")).some((argument) => argument.text === `:${name}` || argument === node))
+            return false;
     }
     return !isPrivate;
 }
@@ -118,11 +141,17 @@ function zigExported(node) {
 function rExported(node, name, { rR6Access }) {
     if (rR6Access) return rR6Access !== "private";
     const comment = [];
-    for (let one = node.previousSibling; one?.type === "comment" && one.text.startsWith("#'"); one = one.previousSibling) comment.push(one.text);
+    for (
+        let one = node.previousSibling;
+        one?.type === "comment" && one.text.startsWith("#'");
+        one = one.previousSibling
+    )
+        comment.push(one.text);
     return comment.length ? comment.some((line) => /^#'\s*@export\b/.test(line)) : !name.startsWith(".");
 }
 
-const OBJC_PUBLIC = /^(?:class_interface|protocol_declaration|method_declaration|method_definition|class_implementation)$/;
+const OBJC_PUBLIC =
+    /^(?:class_interface|protocol_declaration|method_declaration|method_definition|class_implementation)$/;
 
 const RULES = {
     typescript: tsExported,

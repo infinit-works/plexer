@@ -1,12 +1,20 @@
-import { extractAccessChain, extractLuauAssignmentVars, extractRequireSpec, findFnReturnTypeNode, unwrapExpr } from "./ast-utils.js";
+import {
+    extractAccessChain,
+    extractLuauAssignmentVars,
+    extractRequireSpec,
+    findFnReturnTypeNode,
+    unwrapExpr,
+} from "./ast-utils.js";
 import { LUAU_CONSTRUCTOR_NAMES, LUAU_PRIMITIVE_TYPES } from "./normalize.js";
 
 const LUAU_UNWRAPPED_TYPE_KINDS = new Set(["parenthesized_type", "optional_type", "generic_type"]);
 
 function resolveLuauTypeNode(node, luauCtx, seen = new Set()) {
     if (!node) return null;
-    if (LUAU_UNWRAPPED_TYPE_KINDS.has(node.type)) return node.namedChild(0) ? resolveLuauTypeNode(node.namedChild(0), luauCtx, seen) : null;
-    if (node.type === "builtin_type") return LUAU_PRIMITIVE_TYPES.has(node.text) ? { isUntypedOrPrimitive: true } : null;
+    if (LUAU_UNWRAPPED_TYPE_KINDS.has(node.type))
+        return node.namedChild(0) ? resolveLuauTypeNode(node.namedChild(0), luauCtx, seen) : null;
+    if (node.type === "builtin_type")
+        return LUAU_PRIMITIVE_TYPES.has(node.text) ? { isUntypedOrPrimitive: true } : null;
     if (node.type === "object_type" || node.type === "function_type") return { isUntypedOrPrimitive: true };
     if (node.type === "union_type" || node.type === "intersection_type") {
         let found = null;
@@ -21,7 +29,8 @@ function resolveLuauTypeNode(node, luauCtx, seen = new Set()) {
         return found;
     }
     if (node.type === "field_type") {
-        const mod = node.namedChild(0), tname = node.namedChild(1);
+        const mod = node.namedChild(0),
+            tname = node.namedChild(1);
         if (mod?.type !== "identifier" || tname?.type !== "identifier") return null;
         const b = luauCtx.reqBindings.get(mod.text);
         if (b) return { spec: b.spec, barrel: b.barrel, chain: [...(b.chain ?? []), tname.text], typeName: tname.text };
@@ -66,7 +75,8 @@ export function collectTypeAliasesAndFnReturns(rootNode, luauCtx) {
             const chain = resolved ? extractAccessChain(n.childForFieldName("name")) : null;
             if (resolved && chain?.length) {
                 luauCtx.fnReturnInfo.set(chain.join("."), resolved);
-                if (chain.length >= 2 && luauCtx.isPrimaryTable(chain[0])) luauCtx.fnReturnInfo.set(chain.slice(1).join("."), resolved);
+                if (chain.length >= 2 && luauCtx.isPrimaryTable(chain[0]))
+                    luauCtx.fnReturnInfo.set(chain.slice(1).join("."), resolved);
                 if (!resolved.isUntypedOrPrimitive) {
                     const id = bySpanStart.get(n.startIndex) ?? bySpanStart.get(n.parent?.startIndex);
                     const nodeObj = id ? nodeById.get(id) : null;
@@ -95,7 +105,8 @@ export function pushFunctionScopeTypes(fnNode, luauCtx, parentScope) {
         const nm = p.childForFieldName("name") ?? p.namedChildren?.find((c) => c.type === "identifier");
         if (!nm?.text) continue;
         const resolved = p.namedChildCount >= 2 ? resolveLuauTypeNode(p.namedChild(1), luauCtx) : null;
-        if (resolved) scope.set(nm.text, resolved); else scope.delete(nm.text);
+        if (resolved) scope.set(nm.text, resolved);
+        else scope.delete(nm.text);
     }
     return scope;
 }
@@ -103,12 +114,16 @@ export function pushFunctionScopeTypes(fnNode, luauCtx, parentScope) {
 function inferCallModuleTarget(callNode, luauCtx, scopeTypes) {
     const reqSpec = extractRequireSpec(callNode, luauCtx.instancePaths, luauCtx.isBarrelTarget);
     if (reqSpec) return { spec: reqSpec, chain: [] };
-    const callee = callNode.childForFieldName("name"), unw = unwrapExpr(callee);
+    const callee = callNode.childForFieldName("name"),
+        unw = unwrapExpr(callee);
     if (!unw) return null;
     if (unw.type === "identifier") {
         if (unw.text === "setmetatable") {
             const mt = unwrapExpr(callNode.childForFieldName("arguments")?.namedChild(1));
-            return mt ? (inferExprModuleTarget(mt, luauCtx, scopeTypes) ?? (luauCtx.isPrimaryTable(mt.text) ? { sameFileClass: mt.text } : null)) : null;
+            return mt
+                ? (inferExprModuleTarget(mt, luauCtx, scopeTypes) ??
+                      (luauCtx.isPrimaryTable(mt.text) ? { sameFileClass: mt.text } : null))
+                : null;
         }
         return luauCtx.fnReturnInfo.get(unw.text) ?? null;
     }
@@ -118,18 +133,35 @@ function inferCallModuleTarget(callNode, luauCtx, scopeTypes) {
     if (!recvNode || !methodName) return null;
     const recvTarget = inferExprModuleTarget(recvNode, luauCtx, scopeTypes);
     const chain = extractAccessChain(callee);
-    if (!recvTarget || recvTarget.isUntypedOrPrimitive) return chain ? (luauCtx.fnReturnInfo.get(chain.join(".")) ?? null) : null;
-    if (LUAU_CONSTRUCTOR_NAMES.has(methodName)) return { ...recvTarget, chainedVia: recvTarget.chainedVia ? [...recvTarget.chainedVia] : undefined };
-    if (callee.type === "method_index_expression") return { ...recvTarget, chainedVia: [...(recvTarget.chainedVia ?? []), methodName] };
+    if (!recvTarget || recvTarget.isUntypedOrPrimitive)
+        return chain ? (luauCtx.fnReturnInfo.get(chain.join(".")) ?? null) : null;
+    if (LUAU_CONSTRUCTOR_NAMES.has(methodName))
+        return { ...recvTarget, chainedVia: recvTarget.chainedVia ? [...recvTarget.chainedVia] : undefined };
+    if (callee.type === "method_index_expression")
+        return { ...recvTarget, chainedVia: [...(recvTarget.chainedVia ?? []), methodName] };
     if (chain && luauCtx.fnReturnInfo.has(chain.join("."))) return luauCtx.fnReturnInfo.get(chain.join("."));
-    return recvTarget.spec || recvTarget.barrel ? { callReturnOf: { spec: recvTarget.spec, barrel: recvTarget.barrel, chain: [...(recvTarget.chain ?? []), methodName] } } : null;
+    return recvTarget.spec || recvTarget.barrel
+        ? {
+              callReturnOf: {
+                  spec: recvTarget.spec,
+                  barrel: recvTarget.barrel,
+                  chain: [...(recvTarget.chain ?? []), methodName],
+              },
+          }
+        : null;
 }
 
 export function inferExprModuleTarget(rawExpr, luauCtx, scopeTypes) {
     if (!rawExpr) return null;
-    if (rawExpr.type === "parenthesized_expression") return inferExprModuleTarget(rawExpr.namedChild(0), luauCtx, scopeTypes);
-    if (rawExpr.type === "cast_expression") return resolveLuauTypeNode(rawExpr.namedChild(1), luauCtx) ?? inferExprModuleTarget(rawExpr.namedChild(0), luauCtx, scopeTypes);
-    if (rawExpr.type === "identifier") return scopeTypes?.get(rawExpr.text) ?? luauCtx.reqBindings.get(rawExpr.text) ?? null;
+    if (rawExpr.type === "parenthesized_expression")
+        return inferExprModuleTarget(rawExpr.namedChild(0), luauCtx, scopeTypes);
+    if (rawExpr.type === "cast_expression")
+        return (
+            resolveLuauTypeNode(rawExpr.namedChild(1), luauCtx) ??
+            inferExprModuleTarget(rawExpr.namedChild(0), luauCtx, scopeTypes)
+        );
+    if (rawExpr.type === "identifier")
+        return scopeTypes?.get(rawExpr.text) ?? luauCtx.reqBindings.get(rawExpr.text) ?? null;
     if (rawExpr.type === "dot_index_expression") {
         const chain = extractAccessChain(rawExpr);
         if (!chain || chain.length < 2) return null;
@@ -141,7 +173,8 @@ export function inferExprModuleTarget(rawExpr, luauCtx, scopeTypes) {
 }
 
 export function recordAssignmentScopeTypes(stmtNode, luauCtx, scopeTypes) {
-    const vars = stmtNode.namedChild(0), exprs = stmtNode.namedChild(1);
+    const vars = stmtNode.namedChild(0),
+        exprs = stmtNode.namedChild(1);
     if (vars?.type !== "variable_list") return;
     const entries = extractLuauAssignmentVars(vars);
     for (let i = 0; i < entries.length; i++) {
@@ -152,6 +185,7 @@ export function recordAssignmentScopeTypes(stmtNode, luauCtx, scopeTypes) {
         const rhsT = rhs ? inferExprModuleTarget(rhs, luauCtx, scopeTypes) : null;
         if (expT && !expT.isUntypedOrPrimitive) scopeTypes.set(lhs.text, expT);
         else if (rhsT && !rhsT.isUntypedOrPrimitive) scopeTypes.set(lhs.text, rhsT);
-        else if (expT?.isUntypedOrPrimitive || rhsT?.isUntypedOrPrimitive) scopeTypes.set(lhs.text, { isUntypedOrPrimitive: true });
+        else if (expT?.isUntypedOrPrimitive || rhsT?.isUntypedOrPrimitive)
+            scopeTypes.set(lhs.text, { isUntypedOrPrimitive: true });
     }
 }

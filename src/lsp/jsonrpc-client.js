@@ -3,32 +3,32 @@
  * Handles partial/multi-message Buffer chunks (UTF-8 byte length), per-request timeouts,
  * LSP lifecycle, publishDiagnostics capture, references, implementation, and clean shutdown.
  */
-import { spawn } from 'node:child_process';
-import { readFileSync } from 'node:fs';
-import { basename, dirname, resolve } from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
-import { killChildProcessTree } from '../util/process.js';
-import { fileUriToPath } from '../util/paths.js';
+import { spawn } from "node:child_process";
+import { readFileSync } from "node:fs";
+import { basename, dirname, resolve } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import { killChildProcessTree } from "../util/process.js";
+import { fileUriToPath } from "../util/paths.js";
 
 export { killChildProcessTree };
 
-const HEADER_SEP = Buffer.from('\r\n\r\n', 'ascii');
+const HEADER_SEP = Buffer.from("\r\n\r\n", "ascii");
 const MAX_FRAME_BYTES = 32 * 1024 * 1024;
 const MAX_STDERR_BYTES = 4096;
 let cachedClientVersion = null;
 function getClientVersion() {
     if (cachedClientVersion !== null) return cachedClientVersion;
     try {
-        const pkg = JSON.parse(readFileSync(new URL('../../package.json', import.meta.url), 'utf8'));
-        cachedClientVersion = typeof pkg?.version === 'string' && pkg.version ? pkg.version : '4.0.0';
+        const pkg = JSON.parse(readFileSync(new URL("../../package.json", import.meta.url), "utf8"));
+        cachedClientVersion = typeof pkg?.version === "string" && pkg.version ? pkg.version : "4.0.0";
     } catch {
-        cachedClientVersion = '4.0.0';
+        cachedClientVersion = "4.0.0";
     }
     return cachedClientVersion;
 }
 
 const unrefTimer = (t) => {
-    if (typeof t?.unref === 'function') t.unref();
+    if (typeof t?.unref === "function") t.unref();
     return t;
 };
 
@@ -42,29 +42,29 @@ export function buildLspChildEnv(bin, baseEnv = process.env) {
     if (!bin || baseEnv?.ROKIT_ROOT) return baseEnv;
     const binDir = dirname(String(bin));
     const parentDir = dirname(binDir);
-    if (basename(binDir) === 'bin' && basename(parentDir) === '.rokit') {
+    if (basename(binDir) === "bin" && basename(parentDir) === ".rokit") {
         return { ...baseEnv, ROKIT_ROOT: parentDir };
     }
     return baseEnv;
 }
 
 export function filePathToUri(absFile) {
-    if (!absFile) return '';
+    if (!absFile) return "";
     const str = String(absFile);
-    if (str.startsWith('file://')) return str;
+    if (str.startsWith("file://")) return str;
     return pathToFileURL(resolve(str)).href;
 }
 
 function uriToFilePath(uri) {
-    return fileUriToPath(uri) || '';
+    return fileUriToPath(uri) || "";
 }
 
 export function canonicalUriKey(uri) {
-    if (!uri) return '';
-    if (uri.startsWith('file://')) {
+    if (!uri) return "";
+    if (uri.startsWith("file://")) {
         try {
             const p = resolve(fileURLToPath(uri));
-            return process.platform === 'win32' ? p.toLowerCase() : p;
+            return process.platform === "win32" ? p.toLowerCase() : p;
         } catch {
             return uri;
         }
@@ -76,8 +76,8 @@ export function canonicalUriKey(uri) {
  * Encode a JSON-RPC message with exact UTF-8 byte Content-Length framing.
  */
 export function encodeJsonRpcMessage(payload) {
-    const body = Buffer.from(JSON.stringify(payload), 'utf8');
-    const header = Buffer.from(`Content-Length: ${body.length}\r\n\r\n`, 'ascii');
+    const body = Buffer.from(JSON.stringify(payload), "utf8");
+    const header = Buffer.from(`Content-Length: ${body.length}\r\n\r\n`, "ascii");
     return Buffer.concat([header, body]);
 }
 
@@ -100,12 +100,21 @@ export function createJsonRpcParser(onMessage, onError = null) {
 
     const consume = (n) => {
         if (n <= 0) return;
-        if (n >= totalLen) { chunks = []; totalLen = 0; return; }
+        if (n >= totalLen) {
+            chunks = [];
+            totalLen = 0;
+            return;
+        }
         let rem = n;
         while (rem > 0 && chunks.length > 0) {
             const head = chunks[0];
-            if (head.length <= rem) { rem -= head.length; chunks.shift(); }
-            else { chunks[0] = head.subarray(rem); rem = 0; }
+            if (head.length <= rem) {
+                rem -= head.length;
+                chunks.shift();
+            } else {
+                chunks[0] = head.subarray(rem);
+                rem = 0;
+            }
         }
         totalLen -= n;
     };
@@ -124,12 +133,12 @@ export function createJsonRpcParser(onMessage, onError = null) {
                     if (totalLen > 64 * 1024) {
                         chunks = [];
                         totalLen = 0;
-                        onError?.(new Error('LSP header exceeded 64KB without terminator'));
+                        onError?.(new Error("LSP header exceeded 64KB without terminator"));
                     }
                     return;
                 }
 
-                const headerText = buf.subarray(0, headerEnd).toString('ascii');
+                const headerText = buf.subarray(0, headerEnd).toString("ascii");
                 const match = /^content-length:\s*(\d+)\s*$/im.exec(headerText);
                 const bodyStart = headerEnd + HEADER_SEP.length;
 
@@ -153,7 +162,7 @@ export function createJsonRpcParser(onMessage, onError = null) {
 
                 let msg;
                 try {
-                    msg = JSON.parse(bodyBuf.toString('utf8'));
+                    msg = JSON.parse(bodyBuf.toString("utf8"));
                 } catch (err) {
                     onError?.(err);
                     continue;
@@ -169,12 +178,12 @@ export function createJsonRpcParser(onMessage, onError = null) {
 }
 
 function mapLspSeverity(num) {
-    if (num === 1) return 'error';
-    if (num === 2) return 'warning';
-    return 'info';
+    if (num === 1) return "error";
+    if (num === 2) return "warning";
+    return "info";
 }
 
-function normalizeLspDiagnostic(diag, uri, fallbackSource = 'lsp') {
+function normalizeLspDiagnostic(diag, uri, fallbackSource = "lsp") {
     const start = diag?.range?.start || {};
     const end = diag?.range?.end || start;
     const line = Math.max(1, (Number.isInteger(start.line) ? start.line : 0) + 1);
@@ -189,7 +198,9 @@ function normalizeLspDiagnostic(diag, uri, fallbackSource = 'lsp') {
         endLine,
         severity: mapLspSeverity(diag?.severity),
         code,
-        message: String(diag?.message || '').replace(/\s+/g, ' ').trim(),
+        message: String(diag?.message || "")
+            .replace(/\s+/g, " ")
+            .trim(),
         source: diag?.source ? String(diag.source) : fallbackSource,
     };
 }
@@ -199,7 +210,7 @@ function normalizeLocations(result) {
     const items = Array.isArray(result) ? result : [result];
     const out = [];
     for (const item of items) {
-        if (!item || typeof item !== 'object') continue;
+        if (!item || typeof item !== "object") continue;
         // Support both Location ({ uri, range }) and LocationLink ({ targetUri, targetSelectionRange, targetRange })
         const uri = item.uri || item.targetUri;
         const range = item.range || item.targetSelectionRange || item.targetRange;
@@ -230,26 +241,26 @@ export function createJsonRpcLspClient({
     args = [],
     cwd = process.cwd(),
     env = process.env,
-    langId = 'lsp',
+    langId = "lsp",
     onExit = null,
     onDiagnostics = null,
 } = {}) {
-    if (!bin) throw new Error('createJsonRpcLspClient requires a `bin` executable');
+    if (!bin) throw new Error("createJsonRpcLspClient requires a `bin` executable");
 
-    const useDetachedGroup = process.platform !== 'win32';
+    const useDetachedGroup = process.platform !== "win32";
     const childEnv = buildLspChildEnv(bin, env);
     const child = spawn(bin, args, {
         cwd,
         env: childEnv,
-        stdio: ['pipe', 'pipe', 'pipe'],
+        stdio: ["pipe", "pipe", "pipe"],
         windowsHide: true,
         detached: useDetachedGroup,
     });
 
     const onParentExit = () => {
-        killChildProcessTree(child, 'SIGKILL', { detached: useDetachedGroup });
+        killChildProcessTree(child, "SIGKILL", { detached: useDetachedGroup });
     };
-    process.once('exit', onParentExit);
+    process.once("exit", onParentExit);
 
     let nextId = 1;
     let diagSeq = 0;
@@ -259,7 +270,7 @@ export function createJsonRpcLspClient({
     let exitInfo = null;
     let shutdownPromise = null;
     let serverCapabilities = null;
-    let stderrTail = '';
+    let stderrTail = "";
 
     const pending = new Map(); // id -> { resolve, reject, timer, method }
     const docVersions = new Map(); // canonicalKey -> version
@@ -268,7 +279,9 @@ export function createJsonRpcLspClient({
     const diagWaiters = new Map(); // canonicalKey -> Set<{ minVersion, sinceSeq, resolve, timer }>
 
     let resolveExitWait;
-    const exitPromise = new Promise((res) => { resolveExitWait = res; });
+    const exitPromise = new Promise((res) => {
+        resolveExitWait = res;
+    });
 
     function sendRaw(payload, { allowClosing = false } = {}) {
         if (exited || (closing && !allowClosing) || !child.stdin || child.stdin.destroyed || !child.stdin.writable) {
@@ -278,7 +291,7 @@ export function createJsonRpcLspClient({
             child.stdin.write(encodeJsonRpcMessage(payload));
             return true;
         } catch (err) {
-            if (err instanceof Error || typeof err?.code === 'string') {
+            if (err instanceof Error || typeof err?.code === "string") {
                 return false;
             }
             throw err;
@@ -308,16 +321,16 @@ export function createJsonRpcLspClient({
 
     function handleServerRequest(msg) {
         const { id, method, params } = msg;
-        if (method === 'workspace/configuration') {
+        if (method === "workspace/configuration") {
             const items = Array.isArray(params?.items) ? params.items : [];
-            sendRaw({ jsonrpc: '2.0', id, result: items.map(() => ({})) });
+            sendRaw({ jsonrpc: "2.0", id, result: items.map(() => ({})) });
             return;
         }
-        sendRaw({ jsonrpc: '2.0', id, result: null });
+        sendRaw({ jsonrpc: "2.0", id, result: null });
     }
 
     function handleNotification(msg) {
-        if (msg.method !== 'textDocument/publishDiagnostics') return;
+        if (msg.method !== "textDocument/publishDiagnostics") return;
         const params = msg.params;
         if (!params || !params.uri) return;
 
@@ -339,8 +352,8 @@ export function createJsonRpcLspClient({
         const waiters = diagWaiters.get(key);
         if (waiters && waiters.size > 0) {
             for (const waiter of [...waiters]) {
-                const versionOk = waiter.minVersion <= 0
-                    || (version != null ? version >= waiter.minVersion : seq > waiter.sinceSeq);
+                const versionOk =
+                    waiter.minVersion <= 0 || (version != null ? version >= waiter.minVersion : seq > waiter.sinceSeq);
                 const seqOk = seq > waiter.sinceSeq;
                 if (versionOk && seqOk) {
                     clearTimeout(waiter.timer);
@@ -357,15 +370,19 @@ export function createJsonRpcLspClient({
             if (waiters.size === 0) diagWaiters.delete(key);
         }
 
-        if (typeof onDiagnostics === 'function') {
-            try { onDiagnostics(record); } catch { /* ignore listener errors */ }
+        if (typeof onDiagnostics === "function") {
+            try {
+                onDiagnostics(record);
+            } catch {
+                /* ignore listener errors */
+            }
         }
     }
 
     function handleMessage(msg) {
-        if (!msg || typeof msg !== 'object') return;
-        const hasId = Object.prototype.hasOwnProperty.call(msg, 'id') && msg.id !== undefined && msg.id !== null;
-        const hasMethod = typeof msg.method === 'string';
+        if (!msg || typeof msg !== "object") return;
+        const hasId = Object.prototype.hasOwnProperty.call(msg, "id") && msg.id !== undefined && msg.id !== null;
+        const hasMethod = typeof msg.method === "string";
 
         if (hasId && !hasMethod) {
             const entry = pending.get(msg.id);
@@ -401,16 +418,16 @@ export function createJsonRpcLspClient({
         appendStderr(`\n[jsonrpc parse error] ${err?.message || err}`);
     });
 
-    child.stdout?.on('data', (chunk) => {
+    child.stdout?.on("data", (chunk) => {
         parser.push(chunk);
     });
 
-    child.stderr?.on('data', (chunk) => {
-        appendStderr(chunk.toString('utf8'));
+    child.stderr?.on("data", (chunk) => {
+        appendStderr(chunk.toString("utf8"));
     });
 
     // Swallow EPIPE on stdin if child exits mid-write
-    child.stdin?.on('error', () => {});
+    child.stdin?.on("error", () => {});
 
     let closed = false;
     let closeGraceTimer = null;
@@ -419,41 +436,63 @@ export function createJsonRpcLspClient({
         closed = true;
         exited = true;
         exitInfo = info;
-        if (closeGraceTimer) { clearTimeout(closeGraceTimer); closeGraceTimer = null; }
-        process.off('exit', onParentExit);
-        if (killGroup && useDetachedGroup) {
-            killChildProcessTree(child, 'SIGKILL', { detached: true, groupOnly: true });
+        if (closeGraceTimer) {
+            clearTimeout(closeGraceTimer);
+            closeGraceTimer = null;
         }
-        const err = info.error instanceof Error
-            ? info.error
-            : new Error(`LSP server (${langId}) exited (code=${info.code}, signal=${info.signal})`);
+        process.off("exit", onParentExit);
+        if (killGroup && useDetachedGroup) {
+            killChildProcessTree(child, "SIGKILL", { detached: true, groupOnly: true });
+        }
+        const err =
+            info.error instanceof Error
+                ? info.error
+                : new Error(`LSP server (${langId}) exited (code=${info.code}, signal=${info.signal})`);
         rejectAllPending(err);
-        try { child.stdin?.destroy(); } catch { /* ignore */ }
-        try { child.stdout?.destroy(); } catch { /* ignore */ }
-        try { child.stderr?.destroy(); } catch { /* ignore */ }
+        try {
+            child.stdin?.destroy();
+        } catch {
+            /* ignore */
+        }
+        try {
+            child.stdout?.destroy();
+        } catch {
+            /* ignore */
+        }
+        try {
+            child.stderr?.destroy();
+        } catch {
+            /* ignore */
+        }
         resolveExitWait(info);
-        if (typeof onExit === 'function') {
-            try { onExit(info); } catch { /* ignore */ }
+        if (typeof onExit === "function") {
+            try {
+                onExit(info);
+            } catch {
+                /* ignore */
+            }
         }
     }
 
-    child.once('error', (error) => {
+    child.once("error", (error) => {
         finalizeExited({ code: null, signal: null, error }, false);
     });
 
-    child.once('exit', (code, signal) => {
+    child.once("exit", (code, signal) => {
         exited = true;
         exitInfo = { code, signal, error: null };
-        process.off('exit', onParentExit);
+        process.off("exit", onParentExit);
         // Wait briefly for 'close' so buffered stdout diagnostics flush cleanly before teardown.
         if (!closed && !closeGraceTimer) {
-            closeGraceTimer = unrefTimer(setTimeout(() => {
-                finalizeExited(exitInfo, true);
-            }, 150));
+            closeGraceTimer = unrefTimer(
+                setTimeout(() => {
+                    finalizeExited(exitInfo, true);
+                }, 150),
+            );
         }
     });
 
-    child.once('close', (code, signal) => {
+    child.once("close", (code, signal) => {
         finalizeExited(exitInfo ?? { code, signal, error: null }, false);
     });
 
@@ -463,14 +502,16 @@ export function createJsonRpcLspClient({
         }
         const id = nextId++;
         return new Promise((res, rej) => {
-            const timer = unrefTimer(setTimeout(() => {
-                if (!pending.has(id)) return;
-                pending.delete(id);
-                rej(new Error(`LSP request ${method} timed out after ${timeoutMs}ms`));
-            }, timeoutMs));
+            const timer = unrefTimer(
+                setTimeout(() => {
+                    if (!pending.has(id)) return;
+                    pending.delete(id);
+                    rej(new Error(`LSP request ${method} timed out after ${timeoutMs}ms`));
+                }, timeoutMs),
+            );
 
             pending.set(id, { resolve: res, reject: rej, timer, method });
-            const ok = sendRaw({ jsonrpc: '2.0', id, method, params }, { allowClosing });
+            const ok = sendRaw({ jsonrpc: "2.0", id, method, params }, { allowClosing });
             if (!ok) {
                 clearTimeout(timer);
                 pending.delete(id);
@@ -480,58 +521,62 @@ export function createJsonRpcLspClient({
     }
 
     function notify(method, params, { allowClosing = false } = {}) {
-        return sendRaw({ jsonrpc: '2.0', method, params }, { allowClosing });
+        return sendRaw({ jsonrpc: "2.0", method, params }, { allowClosing });
     }
 
     async function initialize(rootUriOrPath, { timeoutMs = 15_000, initializationOptions = undefined } = {}) {
         const rootUri = filePathToUri(rootUriOrPath);
         const rootPath = uriToFilePath(rootUri);
-        const result = await request('initialize', {
-            processId: process.pid,
-            clientInfo: { name: 'plexer', version: getClientVersion() },
-            rootUri,
-            rootPath,
-            workspaceFolders: [{ uri: rootUri, name: basename(rootPath) || 'workspace' }],
-            capabilities: {
-                textDocument: {
-                    synchronization: {
-                        dynamicRegistration: false,
-                        willSave: false,
-                        willSaveWaitUntil: false,
-                        didSave: true,
+        const result = await request(
+            "initialize",
+            {
+                processId: process.pid,
+                clientInfo: { name: "plexer", version: getClientVersion() },
+                rootUri,
+                rootPath,
+                workspaceFolders: [{ uri: rootUri, name: basename(rootPath) || "workspace" }],
+                capabilities: {
+                    textDocument: {
+                        synchronization: {
+                            dynamicRegistration: false,
+                            willSave: false,
+                            willSaveWaitUntil: false,
+                            didSave: true,
+                        },
+                        publishDiagnostics: {
+                            relatedInformation: true,
+                            versionSupport: true,
+                        },
+                        references: { dynamicRegistration: false },
+                        implementation: { dynamicRegistration: false },
                     },
-                    publishDiagnostics: {
-                        relatedInformation: true,
-                        versionSupport: true,
+                    workspace: {
+                        workspaceFolders: true,
+                        configuration: true,
                     },
-                    references: { dynamicRegistration: false },
-                    implementation: { dynamicRegistration: false },
                 },
-                workspace: {
-                    workspaceFolders: true,
-                    configuration: true,
-                },
+                ...(initializationOptions !== undefined ? { initializationOptions } : {}),
             },
-            ...(initializationOptions !== undefined ? { initializationOptions } : {}),
-        }, { timeoutMs });
+            { timeoutMs },
+        );
 
         serverCapabilities = result?.capabilities || {};
         initialized = true;
-        notify('initialized', {});
+        notify("initialized", {});
         return result;
     }
 
     function openOrUpdateDocument(absFile, text, languageId = langId) {
         const uri = filePathToUri(absFile);
         const key = canonicalUriKey(uri);
-        const content = String(text ?? '');
+        const content = String(text ?? "");
         const prev = docVersions.get(key) || 0;
 
         if (prev === 0) {
             const version = 1;
             docVersions.set(key, version);
             docTexts.set(key, content);
-            notify('textDocument/didOpen', {
+            notify("textDocument/didOpen", {
                 textDocument: { uri, languageId, version, text: content },
             });
             return { uri, version, opened: true, unchanged: false };
@@ -544,7 +589,7 @@ export function createJsonRpcLspClient({
         const version = prev + 1;
         docVersions.set(key, version);
         docTexts.set(key, content);
-        notify('textDocument/didChange', {
+        notify("textDocument/didChange", {
             textDocument: { uri, version },
             contentChanges: [{ text: content }],
         });
@@ -554,8 +599,8 @@ export function createJsonRpcLspClient({
     function saveDocument(absFile, text) {
         const uri = filePathToUri(absFile);
         const params = { textDocument: { uri } };
-        if (typeof text === 'string') params.text = text;
-        notify('textDocument/didSave', params);
+        if (typeof text === "string") params.text = text;
+        notify("textDocument/didSave", params);
         return { uri };
     }
 
@@ -587,8 +632,9 @@ export function createJsonRpcLspClient({
         const existing = diagnosticsByKey.get(key);
 
         if (existing) {
-            const versionOk = minVersion <= 0
-                || (existing.version != null ? existing.version >= minVersion : existing.seq > sinceSeq);
+            const versionOk =
+                minVersion <= 0 ||
+                (existing.version != null ? existing.version >= minVersion : existing.seq > sinceSeq);
             const seqOk = sinceSeq <= 0 || existing.seq > sinceSeq;
             if (versionOk && seqOk) {
                 return Promise.resolve({
@@ -623,38 +669,48 @@ export function createJsonRpcLspClient({
                 resolve: res,
                 timer: null,
             };
-            waiter.timer = unrefTimer(setTimeout(() => {
-                set.delete(waiter);
-                if (set.size === 0) diagWaiters.delete(key);
-                const latest = diagnosticsByKey.get(key);
-                res({
-                    diagnostics: latest ? latest.diagnostics : [],
-                    updatedAt: latest ? latest.updatedAt : 0,
-                    version: latest ? latest.version : null,
-                    seq: latest ? latest.seq : 0,
-                    timedOut: true,
-                });
-            }, timeoutMs));
+            waiter.timer = unrefTimer(
+                setTimeout(() => {
+                    set.delete(waiter);
+                    if (set.size === 0) diagWaiters.delete(key);
+                    const latest = diagnosticsByKey.get(key);
+                    res({
+                        diagnostics: latest ? latest.diagnostics : [],
+                        updatedAt: latest ? latest.updatedAt : 0,
+                        version: latest ? latest.version : null,
+                        seq: latest ? latest.seq : 0,
+                        timedOut: true,
+                    });
+                }, timeoutMs),
+            );
             set.add(waiter);
         });
     }
 
     async function references(absFile, line0, col0, { timeoutMs = 600, includeDeclaration = false } = {}) {
         const uri = filePathToUri(absFile);
-        const result = await request('textDocument/references', {
-            textDocument: { uri },
-            position: { line: Math.max(0, line0 | 0), character: Math.max(0, col0 | 0) },
-            context: { includeDeclaration: Boolean(includeDeclaration) },
-        }, { timeoutMs });
+        const result = await request(
+            "textDocument/references",
+            {
+                textDocument: { uri },
+                position: { line: Math.max(0, line0 | 0), character: Math.max(0, col0 | 0) },
+                context: { includeDeclaration: Boolean(includeDeclaration) },
+            },
+            { timeoutMs },
+        );
         return normalizeLocations(result);
     }
 
     async function implementation(absFile, line0, col0, { timeoutMs = 600 } = {}) {
         const uri = filePathToUri(absFile);
-        const result = await request('textDocument/implementation', {
-            textDocument: { uri },
-            position: { line: Math.max(0, line0 | 0), character: Math.max(0, col0 | 0) },
-        }, { timeoutMs });
+        const result = await request(
+            "textDocument/implementation",
+            {
+                textDocument: { uri },
+                position: { line: Math.max(0, line0 | 0), character: Math.max(0, col0 | 0) },
+            },
+            { timeoutMs },
+        );
         return normalizeLocations(result);
     }
 
@@ -667,11 +723,13 @@ export function createJsonRpcLspClient({
 
             if (initialized) {
                 try {
-                    await request('shutdown', null, { timeoutMs: Math.min(timeoutMs, 700), allowClosing: true });
-                } catch { /* proceed to exit/kill */ }
-                notify('exit', null, { allowClosing: true });
+                    await request("shutdown", null, { timeoutMs: Math.min(timeoutMs, 700), allowClosing: true });
+                } catch {
+                    /* proceed to exit/kill */
+                }
+                notify("exit", null, { allowClosing: true });
             } else {
-                killChildProcessTree(child, 'SIGTERM', { detached: useDetachedGroup });
+                killChildProcessTree(child, "SIGTERM", { detached: useDetachedGroup });
             }
 
             if (exited) return exitInfo;
@@ -683,17 +741,21 @@ export function createJsonRpcLspClient({
             await Promise.race([
                 exitPromise,
                 new Promise((res) => {
-                    termTimer = unrefTimer(setTimeout(() => {
-                        if (!exited) {
-                            killChildProcessTree(child, 'SIGTERM', { detached: useDetachedGroup });
-                        }
-                        killTimer = unrefTimer(setTimeout(() => {
+                    termTimer = unrefTimer(
+                        setTimeout(() => {
                             if (!exited) {
-                                killChildProcessTree(child, 'SIGKILL', { detached: useDetachedGroup });
+                                killChildProcessTree(child, "SIGTERM", { detached: useDetachedGroup });
                             }
-                            res();
-                        }, 300));
-                    }, graceMs));
+                            killTimer = unrefTimer(
+                                setTimeout(() => {
+                                    if (!exited) {
+                                        killChildProcessTree(child, "SIGKILL", { detached: useDetachedGroup });
+                                    }
+                                    res();
+                                }, 300),
+                            );
+                        }, graceMs),
+                    );
                 }),
             ]);
 
@@ -701,14 +763,16 @@ export function createJsonRpcLspClient({
             if (killTimer) clearTimeout(killTimer);
 
             if (!exited) {
-                killChildProcessTree(child, 'SIGKILL', { detached: useDetachedGroup });
+                killChildProcessTree(child, "SIGKILL", { detached: useDetachedGroup });
                 await Promise.race([
                     exitPromise,
-                    new Promise((res) => { unrefTimer(setTimeout(res, 200)); }),
+                    new Promise((res) => {
+                        unrefTimer(setTimeout(res, 200));
+                    }),
                 ]);
             }
             if (useDetachedGroup) {
-                killChildProcessTree(child, 'SIGKILL', { detached: true, groupOnly: true });
+                killChildProcessTree(child, "SIGKILL", { detached: true, groupOnly: true });
             }
             return exitInfo;
         })();
@@ -717,12 +781,24 @@ export function createJsonRpcLspClient({
     }
 
     return {
-        get pid() { return child.pid ?? null; },
-        get initialized() { return initialized; },
-        get exited() { return exited; },
-        get capabilities() { return serverCapabilities; },
-        get stderr() { return stderrTail; },
-        get cachedFileCount() { return diagnosticsByKey.size; },
+        get pid() {
+            return child.pid ?? null;
+        },
+        get initialized() {
+            return initialized;
+        },
+        get exited() {
+            return exited;
+        },
+        get capabilities() {
+            return serverCapabilities;
+        },
+        get stderr() {
+            return stderrTail;
+        },
+        get cachedFileCount() {
+            return diagnosticsByKey.size;
+        },
         request,
         notify,
         initialize,

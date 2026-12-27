@@ -2,25 +2,20 @@
  * Lazy Auto-Detect Warm LSP Pool with LRU Eviction, Idle Reap & CLI Fallback (`src/lsp/pool.js`).
  * Zero external dependencies. Designed for <50ms warm diagnostics and zero-blocking PostToolUse.
  */
-import { spawn } from 'node:child_process';
-import { createHash } from 'node:crypto';
-import { existsSync, readFileSync, realpathSync } from 'node:fs';
-import { extname, isAbsolute, relative, resolve } from 'node:path';
-import { lruMapSet, tryRealpath } from '../util/fs.js';
-import { MAX_SOURCE_READ_BYTES, isOutsideRelativePath, isSensitivePath, resolveSafeRepoFile } from '../util/spans.js';
+import { spawn } from "node:child_process";
+import { createHash } from "node:crypto";
+import { existsSync, readFileSync, realpathSync } from "node:fs";
+import { extname, isAbsolute, relative, resolve } from "node:path";
+import { lruMapSet, tryRealpath } from "../util/fs.js";
+import { MAX_SOURCE_READ_BYTES, isOutsideRelativePath, isSensitivePath, resolveSafeRepoFile } from "../util/spans.js";
 import {
     buildLspChildEnv,
     canonicalUriKey,
     createJsonRpcLspClient,
     filePathToUri,
     killChildProcessTree,
-} from './jsonrpc-client.js';
-import {
-    detectRepoLspTargets,
-    languageIdForFile,
-    normalizeDiagnosticFile,
-    parseCliDiagnostics,
-} from './registry.js';
+} from "./jsonrpc-client.js";
+import { detectRepoLspTargets, languageIdForFile, normalizeDiagnosticFile, parseCliDiagnostics } from "./registry.js";
 
 const DEFAULT_MAX_SERVERS = 2;
 const DEFAULT_IDLE_MS = 5 * 60_000;
@@ -28,15 +23,15 @@ const MAX_CLI_OUTPUT_BYTES = 16 * 1024 * 1024;
 const BOOT_FAIL_BACKOFF_MS = 30_000;
 const MAX_DOC_STATE_ENTRIES = 256;
 
-const hashDocText = (text) => createHash('sha256').update(text).digest('hex');
+const hashDocText = (text) => createHash("sha256").update(text).digest("hex");
 
 const unrefTimer = (t) => {
-    if (typeof t?.unref === 'function') t.unref();
+    if (typeof t?.unref === "function") t.unref();
     return t;
 };
 
 function canonicalizeRoot(absRoot) {
-    if (!absRoot) return '';
+    if (!absRoot) return "";
     const resolved = resolve(String(absRoot));
     try {
         return realpathSync(resolved);
@@ -46,24 +41,23 @@ function canonicalizeRoot(absRoot) {
 }
 
 function normalizeRelPath(canonicalRoot, filePath) {
-    if (!filePath || typeof filePath !== 'string' || !canonicalRoot) return null;
+    if (!filePath || typeof filePath !== "string" || !canonicalRoot) return null;
     const abs = isAbsolute(filePath) ? resolve(filePath) : resolve(canonicalRoot, filePath);
-    const lexRel = relative(canonicalRoot, abs).replace(/\\/g, '/');
+    const lexRel = relative(canonicalRoot, abs).replace(/\\/g, "/");
     if (isOutsideRelativePath(lexRel) || isSensitivePath(lexRel)) return null;
     const realAbs = tryRealpath(abs) ?? abs;
-    const realRel = relative(canonicalRoot, realAbs).replace(/\\/g, '/');
+    const realRel = relative(canonicalRoot, realAbs).replace(/\\/g, "/");
     if (isOutsideRelativePath(realRel) || isSensitivePath(realRel)) return null;
-    return { absFile: realAbs, relFile: realRel.replace(/^\.\//, '') };
+    return { absFile: realAbs, relFile: realRel.replace(/^\.\//, "") };
 }
 
-const sameRelPath = (a, b) => (process.platform === 'win32'
-    ? String(a || '').toLowerCase() === String(b || '').toLowerCase()
-    : a === b);
+const sameRelPath = (a, b) =>
+    process.platform === "win32" ? String(a || "").toLowerCase() === String(b || "").toLowerCase() : a === b;
 
 function relativizeDiagnostics(diagnostics, canonicalRoot) {
     if (!Array.isArray(diagnostics) || diagnostics.length === 0) return [];
     return diagnostics.map((d) => ({
-        file: normalizeDiagnosticFile(d.file || d.uri || '', canonicalRoot),
+        file: normalizeDiagnosticFile(d.file || d.uri || "", canonicalRoot),
         line: d.line,
         col: d.col,
         endLine: d.endLine ?? d.line,
@@ -79,7 +73,7 @@ function relativizeLocations(locations, canonicalRoot) {
     const seen = new Set();
     const out = [];
     for (const loc of locations) {
-        const file = normalizeDiagnosticFile(loc.file || loc.uri || '', canonicalRoot);
+        const file = normalizeDiagnosticFile(loc.file || loc.uri || "", canonicalRoot);
         const key = `${file}:${loc.line}:${loc.col}`;
         if (seen.has(key)) continue;
         seen.add(key);
@@ -105,68 +99,89 @@ function runCliProcess(bin, args, { cwd, env = process.env, timeoutMs = 15_000 }
         let settled = false;
         let timedOut = false;
 
-        const useDetachedGroup = process.platform !== 'win32';
+        const useDetachedGroup = process.platform !== "win32";
         const childEnv = buildLspChildEnv(bin, env);
         let child;
         try {
             child = spawn(bin, args, {
                 cwd,
                 env: childEnv,
-                stdio: ['ignore', 'pipe', 'pipe'],
+                stdio: ["ignore", "pipe", "pipe"],
                 windowsHide: true,
                 detached: useDetachedGroup,
             });
         } catch (err) {
-            res({ exitCode: -1, stdout: '', stderr: String(err?.message || err), timedOut: false, error: err });
+            res({ exitCode: -1, stdout: "", stderr: String(err?.message || err), timedOut: false, error: err });
             return;
         }
 
         const onParentExit = () => {
-            killChildProcessTree(child, 'SIGKILL', { detached: useDetachedGroup });
+            killChildProcessTree(child, "SIGKILL", { detached: useDetachedGroup });
         };
-        process.once('exit', onParentExit);
+        process.once("exit", onParentExit);
 
         let killTimer = null;
-        const timer = unrefTimer(setTimeout(() => {
-            timedOut = true;
-            killChildProcessTree(child, 'SIGTERM', { detached: useDetachedGroup });
-            killTimer = unrefTimer(setTimeout(() => {
-                killChildProcessTree(child, 'SIGKILL', { detached: useDetachedGroup });
-            }, 300));
-        }, Math.max(100, timeoutMs)));
+        const timer = unrefTimer(
+            setTimeout(
+                () => {
+                    timedOut = true;
+                    killChildProcessTree(child, "SIGTERM", { detached: useDetachedGroup });
+                    killTimer = unrefTimer(
+                        setTimeout(() => {
+                            killChildProcessTree(child, "SIGKILL", { detached: useDetachedGroup });
+                        }, 300),
+                    );
+                },
+                Math.max(100, timeoutMs),
+            ),
+        );
 
         const finish = (exitCode, error = null) => {
             if (settled) return;
             settled = true;
             clearTimeout(timer);
             if (killTimer) clearTimeout(killTimer);
-            process.off('exit', onParentExit);
+            process.off("exit", onParentExit);
             if (useDetachedGroup) {
-                killChildProcessTree(child, 'SIGKILL', { detached: true, groupOnly: true });
+                killChildProcessTree(child, "SIGKILL", { detached: true, groupOnly: true });
             }
-            try { child.stdout?.destroy(); } catch { /* ignore */ }
-            try { child.stderr?.destroy(); } catch { /* ignore */ }
-            const stdout = stdoutChunks.length > 0 ? Buffer.concat(stdoutChunks).toString('utf8') : '';
-            const stderr = stderrChunks.length > 0 ? Buffer.concat(stderrChunks).toString('utf8') : '';
+            try {
+                child.stdout?.destroy();
+            } catch {
+                /* ignore */
+            }
+            try {
+                child.stderr?.destroy();
+            } catch {
+                /* ignore */
+            }
+            const stdout = stdoutChunks.length > 0 ? Buffer.concat(stdoutChunks).toString("utf8") : "";
+            const stderr = stderrChunks.length > 0 ? Buffer.concat(stderrChunks).toString("utf8") : "";
             res({ exitCode, stdout, stderr, timedOut, truncated: stdoutTruncated || stderrTruncated, error });
         };
 
-        child.stdout?.on('data', (chunk) => {
+        child.stdout?.on("data", (chunk) => {
             const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
-            if (stdoutBytes + buf.length > MAX_CLI_OUTPUT_BYTES) { stdoutTruncated = true; return; }
+            if (stdoutBytes + buf.length > MAX_CLI_OUTPUT_BYTES) {
+                stdoutTruncated = true;
+                return;
+            }
             stdoutBytes += buf.length;
             stdoutChunks.push(buf);
         });
 
-        child.stderr?.on('data', (chunk) => {
+        child.stderr?.on("data", (chunk) => {
             const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
-            if (stderrBytes + buf.length > MAX_CLI_OUTPUT_BYTES) { stderrTruncated = true; return; }
+            if (stderrBytes + buf.length > MAX_CLI_OUTPUT_BYTES) {
+                stderrTruncated = true;
+                return;
+            }
             stderrBytes += buf.length;
             stderrChunks.push(buf);
         });
 
-        child.once('error', (err) => finish(-1, err));
-        child.once('close', (code) => finish(code ?? 0, null));
+        child.once("error", (err) => finish(-1, err));
+        child.once("close", (code) => finish(code ?? 0, null));
     });
 }
 
@@ -174,7 +189,9 @@ function raceWithTimeout(promise, timeoutMs) {
     if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) return promise;
     let timer = null;
     return Promise.race([
-        promise.finally(() => { if (timer) clearTimeout(timer); }),
+        promise.finally(() => {
+            if (timer) clearTimeout(timer);
+        }),
         new Promise((res) => {
             timer = setTimeout(() => res(null), timeoutMs);
         }),
@@ -211,9 +228,11 @@ export function createLspPool({
 
     function trackShutdown(promise) {
         if (!promise) return;
-        const wrapped = Promise.resolve(promise).catch(() => null).finally(() => {
-            pendingShutdowns.delete(wrapped);
-        });
+        const wrapped = Promise.resolve(promise)
+            .catch(() => null)
+            .finally(() => {
+                pendingShutdowns.delete(wrapped);
+            });
         pendingShutdowns.add(wrapped);
     }
 
@@ -230,7 +249,7 @@ export function createLspPool({
         if (expectedEntry && entry !== expectedEntry) return null;
         entries.delete(key);
         clearIdleTimer(entry);
-        entry.status = 'closed';
+        entry.status = "closed";
         const p = entry.client.shutdown();
         trackShutdown(p);
         return p;
@@ -239,9 +258,11 @@ export function createLspPool({
     function scheduleIdleReap(entry) {
         clearIdleTimer(entry);
         if (idleTimeoutMs <= 0 || !Number.isFinite(idleTimeoutMs)) return;
-        entry.idleTimer = unrefTimer(setTimeout(() => {
-            removeAndShutdownEntry(entry.key, entry);
-        }, idleTimeoutMs));
+        entry.idleTimer = unrefTimer(
+            setTimeout(() => {
+                removeAndShutdownEntry(entry.key, entry);
+            }, idleTimeoutMs),
+        );
     }
 
     function touchEntry(entry) {
@@ -250,7 +271,7 @@ export function createLspPool({
         // Move to end of Map (MRU)
         entries.delete(entry.key);
         entries.set(entry.key, entry);
-        if (entry.status === 'ready') scheduleIdleReap(entry);
+        if (entry.status === "ready") scheduleIdleReap(entry);
     }
 
     function evictLruIfNeeded(reserveSlots = 1) {
@@ -266,7 +287,7 @@ export function createLspPool({
         const ext = relFile ? extname(String(relFile)).toLowerCase() : null;
         let matched = null;
         for (const entry of entries.values()) {
-            if (entry.root !== canonicalRoot || entry.status !== 'ready' || entry.client.exited) continue;
+            if (entry.root !== canonicalRoot || entry.status !== "ready" || entry.client.exited) continue;
             if (langId && entry.langId !== langId) continue;
             if (!ext) {
                 matched = entry;
@@ -300,7 +321,7 @@ export function createLspPool({
     }
 
     function syncEntryDocument(entry, absFile, text, languageId) {
-        const content = String(text ?? '');
+        const content = String(text ?? "");
         const hash = hashDocText(content);
         const docKey = canonicalUriKey(filePathToUri(absFile));
         if (entry?.docState) {
@@ -310,7 +331,8 @@ export function createLspPool({
             }
         }
         const res = entry.client.openOrUpdateDocument(absFile, content, languageId);
-        if (entry?.docState) lruMapSet(entry.docState, docKey, { hash, version: res.version, uri: res.uri }, MAX_DOC_STATE_ENTRIES);
+        if (entry?.docState)
+            lruMapSet(entry.docState, docKey, { hash, version: res.version, uri: res.uri }, MAX_DOC_STATE_ENTRIES);
         return { ...res, unchanged: Boolean(res.unchanged) };
     }
 
@@ -328,7 +350,7 @@ export function createLspPool({
                 if (entry && entries.get(key) === entry) {
                     entries.delete(key);
                     clearIdleTimer(entry);
-                    entry.status = 'closed';
+                    entry.status = "closed";
                 }
             },
         });
@@ -341,7 +363,7 @@ export function createLspPool({
             configFile: target.configFile,
             extensions: target.extensions || [],
             client,
-            status: 'starting',
+            status: "starting",
             startedAt: now,
             lastUsedAt: now,
             idleTimer: null,
@@ -361,7 +383,7 @@ export function createLspPool({
                     trackShutdown(p);
                     return null;
                 }
-                entry.status = 'ready';
+                entry.status = "ready";
                 touchEntry(entry);
 
                 // Flush any edits queued during cold boot
@@ -400,7 +422,7 @@ export function createLspPool({
         const existingByExt = findEntryForRootAndFile(canonicalRoot, relFile);
         if (existingByExt) {
             touchEntry(existingByExt);
-            if (existingByExt.status === 'ready') return existingByExt.client;
+            if (existingByExt.status === "ready") return existingByExt.client;
             if (!waitReady) return null;
             return await existingByExt.bootPromise;
         }
@@ -415,7 +437,7 @@ export function createLspPool({
         const existing = entries.get(key);
         if (existing) {
             touchEntry(existing);
-            if (existing.status === 'ready') return existing.client;
+            if (existing.status === "ready") return existing.client;
             if (!waitReady) return null;
             return await existing.bootPromise;
         }
@@ -439,10 +461,13 @@ export function createLspPool({
 
         let content = text;
         if (content == null) {
-            const safe = resolveSafeRepoFile(canonicalRoot, canonicalRoot, norm.relFile, { allowDot: true, maxBytes: MAX_SOURCE_READ_BYTES });
+            const safe = resolveSafeRepoFile(canonicalRoot, canonicalRoot, norm.relFile, {
+                allowDot: true,
+                maxBytes: MAX_SOURCE_READ_BYTES,
+            });
             if (!safe) return { warm: false, langId: null, queued: false };
             try {
-                content = readFileSync(safe.realFile, 'utf8');
+                content = readFileSync(safe.realFile, "utf8");
             } catch {
                 return { warm: false, langId: null, queued: false };
             }
@@ -467,7 +492,7 @@ export function createLspPool({
         touchEntry(entry);
         const langId = languageIdForFile(norm.absFile, entry.langId);
 
-        if (entry.status === 'ready') {
+        if (entry.status === "ready") {
             const res = syncEntryDocument(entry, norm.absFile, content, langId);
             if (save) entry.client.saveDocument(norm.absFile, content);
             return {
@@ -522,7 +547,7 @@ export function createLspPool({
 
         const matchedEntries = [];
         for (const entry of entries.values()) {
-            if (entry.root === canonicalRoot && entry.status === 'ready') {
+            if (entry.root === canonicalRoot && entry.status === "ready") {
                 matchedEntries.push(entry);
             }
         }
@@ -538,9 +563,8 @@ export function createLspPool({
         }
         return {
             warm: true,
-            langId: matchedEntries.length === 1
-                ? matchedEntries[0].langId
-                : matchedEntries.map((e) => e.langId).join(','),
+            langId:
+                matchedEntries.length === 1 ? matchedEntries[0].langId : matchedEntries.map((e) => e.langId).join(","),
             diagnostics: all,
         };
     }
@@ -564,17 +588,17 @@ export function createLspPool({
 
         // Ensure the document is known to the LSP server if it exists on disk
         if (!entry.client.hasDocument(norm.absFile)) {
-            const safe = resolveSafeRepoFile(canonicalRoot, canonicalRoot, norm.relFile, { allowDot: true, maxBytes: MAX_SOURCE_READ_BYTES });
+            const safe = resolveSafeRepoFile(canonicalRoot, canonicalRoot, norm.relFile, {
+                allowDot: true,
+                maxBytes: MAX_SOURCE_READ_BYTES,
+            });
             if (safe) {
                 try {
-                    const text = readFileSync(safe.realFile, 'utf8');
-                    syncEntryDocument(
-                        entry,
-                        norm.absFile,
-                        text,
-                        languageIdForFile(norm.absFile, entry.langId),
-                    );
-                } catch { /* proceed with query */ }
+                    const text = readFileSync(safe.realFile, "utf8");
+                    syncEntryDocument(entry, norm.absFile, text, languageIdForFile(norm.absFile, entry.langId));
+                } catch {
+                    /* proceed with query */
+                }
             }
         }
 
@@ -585,16 +609,13 @@ export function createLspPool({
             canRefs ? entry.client.references(norm.absFile, line0, char0, { timeoutMs }) : Promise.resolve([]),
             canImpls ? entry.client.implementation(norm.absFile, line0, char0, { timeoutMs }) : Promise.resolve([]),
         ]);
-        if ((canRefs && refsRes.status === 'rejected') && (canImpls && implsRes.status === 'rejected')) {
+        if (canRefs && refsRes.status === "rejected" && canImpls && implsRes.status === "rejected") {
             return null;
         }
 
-        const references = refsRes.status === 'fulfilled'
-            ? relativizeLocations(refsRes.value, canonicalRoot)
-            : [];
-        const implementations = implsRes.status === 'fulfilled'
-            ? relativizeLocations(implsRes.value, canonicalRoot)
-            : [];
+        const references = refsRes.status === "fulfilled" ? relativizeLocations(refsRes.value, canonicalRoot) : [];
+        const implementations =
+            implsRes.status === "fulfilled" ? relativizeLocations(implsRes.value, canonicalRoot) : [];
 
         return {
             langId: entry.langId,
@@ -611,18 +632,18 @@ export function createLspPool({
     async function runDiagnostics(absRoot, { file = null, preferLsp = true, timeoutMs = 15_000 } = {}) {
         const startedAt = Date.now();
         if (!absRoot) {
-            return { ok: true, source: 'none', langId: null, diagnostics: [], warm: false, elapsedMs: 0 };
+            return { ok: true, source: "none", langId: null, diagnostics: [], warm: false, elapsedMs: 0 };
         }
         const canonicalRoot = canonicalizeRoot(absRoot);
         const normFile = file ? normalizeRelPath(canonicalRoot, file) : null;
         if (file && !normFile) {
             return {
                 ok: false,
-                source: 'none',
+                source: "none",
                 langId: null,
                 diagnostics: [],
                 warm: false,
-                error: 'Path is outside repository root or sensitive',
+                error: "Path is outside repository root or sensitive",
                 elapsedMs: Date.now() - startedAt,
             };
         }
@@ -630,7 +651,7 @@ export function createLspPool({
         if (targets.length === 0) {
             return {
                 ok: true,
-                source: 'none',
+                source: "none",
                 langId: null,
                 diagnostics: [],
                 warm: false,
@@ -655,9 +676,16 @@ export function createLspPool({
                 if (client && !client.exited && client.initialized) {
                     if (normFile) {
                         let text = null;
-                        const safeDoc = resolveSafeRepoFile(canonicalRoot, canonicalRoot, normFile.relFile, { allowDot: true, maxBytes: MAX_SOURCE_READ_BYTES });
+                        const safeDoc = resolveSafeRepoFile(canonicalRoot, canonicalRoot, normFile.relFile, {
+                            allowDot: true,
+                            maxBytes: MAX_SOURCE_READ_BYTES,
+                        });
                         if (safeDoc) {
-                            try { text = readFileSync(safeDoc.realFile, 'utf8'); } catch { /* ignore */ }
+                            try {
+                                text = readFileSync(safeDoc.realFile, "utf8");
+                            } catch {
+                                /* ignore */
+                            }
                         }
 
                         const prevSeq = client.getDiagSeq(normFile.absFile);
@@ -690,7 +718,7 @@ export function createLspPool({
                         if (!res.timedOut) {
                             return {
                                 ok: true,
-                                source: 'lsp',
+                                source: "lsp",
                                 langId: lspTarget.id,
                                 diagnostics: relativizeDiagnostics(res.diagnostics, canonicalRoot),
                                 warm: true,
@@ -701,7 +729,7 @@ export function createLspPool({
                         if (!isStaleTimeout && res.updatedAt > 0) {
                             return {
                                 ok: true,
-                                source: 'lsp',
+                                source: "lsp",
                                 langId: lspTarget.id,
                                 diagnostics: relativizeDiagnostics(res.diagnostics, canonicalRoot),
                                 warm: true,
@@ -712,9 +740,11 @@ export function createLspPool({
                         if (!lspTarget.cliCmd) {
                             return {
                                 ok: false,
-                                source: 'lsp',
+                                source: "lsp",
                                 langId: lspTarget.id,
-                                diagnostics: isStaleTimeout ? [] : relativizeDiagnostics(res.diagnostics, canonicalRoot),
+                                diagnostics: isStaleTimeout
+                                    ? []
+                                    : relativizeDiagnostics(res.diagnostics, canonicalRoot),
                                 warm: true,
                                 timedOut: true,
                                 ...(isStaleTimeout ? { stale: true } : {}),
@@ -725,12 +755,12 @@ export function createLspPool({
                         const cached = client.getDiagnostics(null);
                         return {
                             ok: true,
-                            source: 'lsp',
+                            source: "lsp",
                             langId: lspTarget.id,
                             diagnostics: relativizeDiagnostics(cached, canonicalRoot),
                             warm: true,
                             partial: true,
-                            scope: 'open_files',
+                            scope: "open_files",
                             elapsedMs: Date.now() - startedAt,
                         };
                     }
@@ -743,7 +773,7 @@ export function createLspPool({
         if (!cliTarget) {
             return {
                 ok: false,
-                source: 'none',
+                source: "none",
                 langId: targets[0]?.id ?? null,
                 diagnostics: [],
                 warm: false,
@@ -752,9 +782,13 @@ export function createLspPool({
         }
 
         const cliArgs = [...cliTarget.cliCmd.args];
-        if (cliTarget.id === 'luau' && cliTarget.cliCmd.command === 'luau-lsp'
-            && cliArgs[0] === 'analyze' && !cliArgs.slice(1).some((a) => !a.startsWith('-'))) {
-            cliArgs.push(normFile ? normFile.relFile : '.');
+        if (
+            cliTarget.id === "luau" &&
+            cliTarget.cliCmd.command === "luau-lsp" &&
+            cliArgs[0] === "analyze" &&
+            !cliArgs.slice(1).some((a) => !a.startsWith("-"))
+        ) {
+            cliArgs.push(normFile ? normFile.relFile : ".");
         }
 
         const remainingMs = Math.max(250, timeoutMs - (Date.now() - startedAt));
@@ -771,7 +805,7 @@ export function createLspPool({
 
         return {
             ok: !proc.error && !proc.timedOut && !proc.truncated,
-            source: 'cli',
+            source: "cli",
             langId: cliTarget.id,
             diagnostics,
             warm: false,
@@ -786,7 +820,7 @@ export function createLspPool({
         const now = Date.now();
         const servers = [];
         for (const entry of entries.values()) {
-            const allDiags = entry.status === 'ready' ? entry.client.getDiagnostics(null) : [];
+            const allDiags = entry.status === "ready" ? entry.client.getDiagnostics(null) : [];
             servers.push({
                 key: entry.key,
                 root: entry.root,
@@ -796,9 +830,7 @@ export function createLspPool({
                 pid: entry.client.pid,
                 startedAt: entry.startedAt,
                 lastUsedAt: entry.lastUsedAt,
-                idleRemainingMs: entry.idleTimer
-                    ? Math.max(0, idleTimeoutMs - (now - entry.lastUsedAt))
-                    : null,
+                idleRemainingMs: entry.idleTimer ? Math.max(0, idleTimeoutMs - (now - entry.lastUsedAt)) : null,
                 cachedFiles: entry.client.cachedFileCount,
                 diagnosticCount: allDiags.length,
             });
@@ -819,7 +851,7 @@ export function createLspPool({
         const tasks = [];
         for (const entry of active) {
             clearIdleTimer(entry);
-            entry.status = 'closed';
+            entry.status = "closed";
             tasks.push(entry.client.shutdown().catch(() => null));
         }
         for (const p of pendingShutdowns) {

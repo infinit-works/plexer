@@ -11,7 +11,8 @@ export function resolveParseTimeoutMs(env = process.env) {
     return Math.max(1, Math.ceil(parsed));
 }
 
-export const formatParseTimeoutWarning = (rel, timeoutMs) => `${rel}: parse timed out after ${timeoutMs}ms (degraded to file node)`;
+export const formatParseTimeoutWarning = (rel, timeoutMs) =>
+    `${rel}: parse timed out after ${timeoutMs}ms (degraded to file node)`;
 
 const CHUNK = 16384;
 
@@ -21,7 +22,13 @@ export function parseTreeWithTimeout(parser, source, old = null, timeoutMs = res
     if (!(timeoutMs > 0)) return { tree: parser.parse(readChunk, old) ?? null, timedOut: false, timeoutMs: 0 };
     let timedOut = false;
     const deadline = Date.now() + timeoutMs;
-    const tree = parser.parse(readChunk, old, { progressCallback: () => (Date.now() > deadline ? (timedOut = true) : false) });
-    if (timedOut) { tree?.delete?.(); parser.reset?.(); return { tree: null, timedOut: true, timeoutMs }; }
+    const tree = parser.parse(readChunk, old, {
+        progressCallback: () => (Date.now() > deadline ? (timedOut = true) : false),
+    });
+    if (timedOut) {
+        tree?.delete?.();
+        parser.reset?.();
+        return { tree: null, timedOut: true, timeoutMs };
+    }
     return { tree: tree ?? null, timedOut: false, timeoutMs };
 }

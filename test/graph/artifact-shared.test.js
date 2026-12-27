@@ -44,7 +44,15 @@ function makeTempRepo(t, files = {}) {
 }
 
 /** Minimal in-memory stand-in for the artifact-link builder state. */
-function makeState({ files = [], dirs = [], code = [], artifacts = [], lineCounts = {}, absRoot = null, ignored = [] } = {}) {
+function makeState({
+    files = [],
+    dirs = [],
+    code = [],
+    artifacts = [],
+    lineCounts = {},
+    absRoot = null,
+    ignored = [],
+} = {}) {
     const edges = [];
     const assets = [];
     return {
@@ -61,7 +69,8 @@ function makeState({ files = [], dirs = [], code = [], artifacts = [], lineCount
         diskStatKind: () => null,
         ensureAssetNode: (rel) => assets.push(rel),
         fileLineCount: (rel) => lineCounts[rel] ?? null,
-        recordEdge: (source, target, relation, confidence, line, extra) => edges.push({ source, target, relation, confidence, line, ...extra }),
+        recordEdge: (source, target, relation, confidence, line, extra) =>
+            edges.push({ source, target, relation, confidence, line, ...extra }),
         edges,
         assets,
     };
@@ -82,7 +91,11 @@ describe("artifact-shared: string and path helpers", () => {
     it("normalizeRepoRelPath joins, normalizes, and rejects escapes or control characters", () => {
         assert.equal(normalizeRepoRelPath("docs", "./img/a.png"), "docs/img/a.png");
         assert.equal(normalizeRepoRelPath("docs/guide", "../img/a.png"), "docs/img/a.png");
-        assert.equal(normalizeRepoRelPath("docs", "/assets/logo.svg"), "assets/logo.svg", "leading slash is repo-rooted");
+        assert.equal(
+            normalizeRepoRelPath("docs", "/assets/logo.svg"),
+            "assets/logo.svg",
+            "leading slash is repo-rooted",
+        );
         assert.equal(normalizeRepoRelPath("docs", "src/a.js", true), "src/a.js", "repoRelative ignores baseDir");
         assert.equal(normalizeRepoRelPath("", "dir\\sub\\file.txt"), "dir/sub/file.txt");
         assert.equal(normalizeRepoRelPath("docs", "../../etc/passwd"), null);
@@ -93,10 +106,24 @@ describe("artifact-shared: string and path helpers", () => {
     });
 
     it("hasExternalSchemeOrPlaceholder flags URLs, anchors, templates, globs, and home paths", () => {
-        for (const raw of ["https://x.dev/a", "mailto:me@x.dev", "#anchor", "//cdn/x.js", "~/x", "${ROOT}/a", "src/*.js", "<path>", "a...b", "", null, "a\nb"]) {
+        for (const raw of [
+            "https://x.dev/a",
+            "mailto:me@x.dev",
+            "#anchor",
+            "//cdn/x.js",
+            "~/x",
+            "${ROOT}/a",
+            "src/*.js",
+            "<path>",
+            "a...b",
+            "",
+            null,
+            "a\nb",
+        ]) {
             assert.equal(hasExternalSchemeOrPlaceholder(raw), true, `${JSON.stringify(raw)} is not a local path`);
         }
-        for (const raw of ["src/a.js", "./docs/intro.md", "../x/y.txt"]) assert.equal(hasExternalSchemeOrPlaceholder(raw), false, raw);
+        for (const raw of ["src/a.js", "./docs/intro.md", "../x/y.txt"])
+            assert.equal(hasExternalSchemeOrPlaceholder(raw), false, raw);
         assert.equal(hasExternalSchemeOrPlaceholder("pages/[slug].tsx"), true);
         assert.equal(hasExternalSchemeOrPlaceholder("pages/[slug].tsx", { allowBrackets: true }), false);
     });
@@ -120,13 +147,14 @@ describe("artifact-shared: string and path helpers", () => {
 });
 
 describe("artifact-shared: target resolution", () => {
-    const state = () => makeState({
-        files: ["src/app.js", "docs/intro.md", "assets/logo.svg", "lib/util/index.ts"],
-        dirs: ["src", "docs", "assets", "lib", "lib/util"],
-        code: ["src/app.js"],
-        artifacts: ["docs/intro.md"],
-        lineCounts: { "assets/logo.svg": 10 },
-    });
+    const state = () =>
+        makeState({
+            files: ["src/app.js", "docs/intro.md", "assets/logo.svg", "lib/util/index.ts"],
+            dirs: ["src", "docs", "assets", "lib", "lib/util"],
+            code: ["src/app.js"],
+            artifacts: ["docs/intro.md"],
+            lineCounts: { "assets/logo.svg": 10 },
+        });
 
     it("resolveDiskOrCodeTarget classifies code, artifact, asset, and dir targets", () => {
         const s = state();
@@ -143,8 +171,16 @@ describe("artifact-shared: target resolution", () => {
         const s = state();
         assert.equal(tryResolveWithSuffixes(s, "src/app", [".ts", ".js"])?.target, "src/app.js");
         assert.equal(tryResolveWithSuffixes(s, "lib/util", ["/index.ts"])?.kind, "dir", "directory wins when allowDir");
-        assert.equal(tryResolveWithSuffixes(s, "lib/util", ["/index.ts"], false)?.target, "lib/util/index.ts", "file preferred when dirs disallowed");
-        assert.equal(tryResolveWithSuffixes(s, "src/app.mjs", [".js"]), null, "names with an extension are not re-suffixed");
+        assert.equal(
+            tryResolveWithSuffixes(s, "lib/util", ["/index.ts"], false)?.target,
+            "lib/util/index.ts",
+            "file preferred when dirs disallowed",
+        );
+        assert.equal(
+            tryResolveWithSuffixes(s, "src/app.mjs", [".js"]),
+            null,
+            "names with an extension are not re-suffixed",
+        );
         assert.equal(resolveFileOrDirWithCommonExts(s, "src/app"), null, "no extension probing unless requested");
         assert.equal(resolveFileOrDirWithCommonExts(s, "src/app", true)?.target, "src/app.js");
     });
@@ -152,9 +188,19 @@ describe("artifact-shared: target resolution", () => {
     it("validateLineRangeOnFile rejects line anchors beyond the file length", () => {
         const s = state();
         assert.deepEqual(validateLineRangeOnFile(s, "assets/logo.svg", 3, 8), { valid: true });
-        assert.deepEqual(validateLineRangeOnFile(s, "assets/logo.svg", 11), { valid: false, reason: "line_out_of_range" });
-        assert.deepEqual(validateLineRangeOnFile(s, "assets/logo.svg", 2, 99), { valid: false, reason: "line_out_of_range" });
-        assert.deepEqual(validateLineRangeOnFile(s, "unknown.txt", 500), { valid: true }, "unknown length cannot be judged");
+        assert.deepEqual(validateLineRangeOnFile(s, "assets/logo.svg", 11), {
+            valid: false,
+            reason: "line_out_of_range",
+        });
+        assert.deepEqual(validateLineRangeOnFile(s, "assets/logo.svg", 2, 99), {
+            valid: false,
+            reason: "line_out_of_range",
+        });
+        assert.deepEqual(
+            validateLineRangeOnFile(s, "unknown.txt", 500),
+            { valid: true },
+            "unknown length cannot be judged",
+        );
         assert.deepEqual(validateLineRangeOnFile(s, "assets/logo.svg", 0), { valid: true });
     });
 
@@ -184,34 +230,84 @@ describe("artifact-shared: edge emission", () => {
         recordLink(s, "a.md", "b.md", "doc_link", "extracted", 3, "./b.md", "markdown_link");
         recordLink(s, "a.md", "c.md", "doc_link", "extracted", 4, "./c.md", "markdown_link", "missing_target");
         assert.deepEqual(s.edges, [
-            { source: "a.md", target: "b.md", relation: "doc_link", confidence: "extracted", line: 3, rawRef: "./b.md", refKind: "markdown_link", broken: false },
-            { source: "a.md", target: "c.md", relation: "doc_link", confidence: "extracted", line: 4, rawRef: "./c.md", refKind: "markdown_link", broken: true, reason: "missing_target" },
+            {
+                source: "a.md",
+                target: "b.md",
+                relation: "doc_link",
+                confidence: "extracted",
+                line: 3,
+                rawRef: "./b.md",
+                refKind: "markdown_link",
+                broken: false,
+            },
+            {
+                source: "a.md",
+                target: "c.md",
+                relation: "doc_link",
+                confidence: "extracted",
+                line: 4,
+                rawRef: "./c.md",
+                refKind: "markdown_link",
+                broken: true,
+                reason: "missing_target",
+            },
         ]);
     });
 
     it("emitResolvedManifestPath links resolved targets, flags missing ones, and skips external/self refs", () => {
-        const s = makeState({ files: ["scripts/build.sh", "assets/icon.png", "src/main.js"], dirs: ["scripts", "assets", "src"], code: ["src/main.js"] });
-        assert.equal(emitResolvedManifestPath(s, "package.json", "", "./scripts/build.sh", "manifest_path", 4)?.target, "scripts/build.sh");
-        assert.equal(emitResolvedManifestPath(s, "package.json", "", "src/main", "manifest_path", 5, { tryExts: true })?.target, "src/main.js");
-        assert.equal(emitResolvedManifestPath(s, "manifest.json", "", "assets/icon.png", "icon", 6, { assetIfStatic: true })?.target, "assets/icon.png");
+        const s = makeState({
+            files: ["scripts/build.sh", "assets/icon.png", "src/main.js"],
+            dirs: ["scripts", "assets", "src"],
+            code: ["src/main.js"],
+        });
+        assert.equal(
+            emitResolvedManifestPath(s, "package.json", "", "./scripts/build.sh", "manifest_path", 4)?.target,
+            "scripts/build.sh",
+        );
+        assert.equal(
+            emitResolvedManifestPath(s, "package.json", "", "src/main", "manifest_path", 5, { tryExts: true })?.target,
+            "src/main.js",
+        );
+        assert.equal(
+            emitResolvedManifestPath(s, "manifest.json", "", "assets/icon.png", "icon", 6, { assetIfStatic: true })
+                ?.target,
+            "assets/icon.png",
+        );
         assert.equal(emitResolvedManifestPath(s, "package.json", "", "scripts/missing.sh", "manifest_path", 7), null);
-        assert.equal(emitResolvedManifestPath(s, "package.json", "", "scripts/optional.sh", "manifest_path", 8, { optional: true }), null);
+        assert.equal(
+            emitResolvedManifestPath(s, "package.json", "", "scripts/optional.sh", "manifest_path", 8, {
+                optional: true,
+            }),
+            null,
+        );
         assert.equal(emitResolvedManifestPath(s, "package.json", "", "https://x.dev/a.js", "manifest_path", 9), null);
         assert.equal(emitResolvedManifestPath(s, "package.json", "", "/abs/elsewhere.js", "manifest_path", 9), null);
-        assert.equal(emitResolvedManifestPath(s, "package.json", "", "package.json", "manifest_path", 9), null, "self reference");
+        assert.equal(
+            emitResolvedManifestPath(s, "package.json", "", "package.json", "manifest_path", 9),
+            null,
+            "self reference",
+        );
         assert.equal(emitResolvedManifestPath(s, "package.json", "", "debug.log", "manifest_path", 10), null);
-        assert.deepEqual(s.edges.map((e) => [e.target, e.relation, e.broken, e.line]), [
-            ["scripts/build.sh", "manifest_link", false, 4],
-            ["src/main.js", "manifest_link", false, 5],
-            ["assets/icon.png", "asset_link", false, 6],
-            ["scripts/missing.sh", "manifest_link", true, 7],
-        ], "optional, external, absolute, self, and ephemeral refs emit nothing");
+        assert.deepEqual(
+            s.edges.map((e) => [e.target, e.relation, e.broken, e.line]),
+            [
+                ["scripts/build.sh", "manifest_link", false, 4],
+                ["src/main.js", "manifest_link", false, 5],
+                ["assets/icon.png", "asset_link", false, 6],
+                ["scripts/missing.sh", "manifest_link", true, 7],
+            ],
+            "optional, external, absolute, self, and ephemeral refs emit nothing",
+        );
         assert.equal(s.edges[3].reason, "missing_target");
     });
 
     it("emitResolvedManifestPath falls back from a nested baseDir to repo-relative paths", () => {
         const s = makeState({ files: ["tools/gen.js"], dirs: ["tools"] });
-        assert.equal(emitResolvedManifestPath(s, "packages/web/package.json", "packages/web", "tools/gen.js", "manifest_path", 1)?.target, "tools/gen.js");
+        assert.equal(
+            emitResolvedManifestPath(s, "packages/web/package.json", "packages/web", "tools/gen.js", "manifest_path", 1)
+                ?.target,
+            "tools/gen.js",
+        );
     });
 
     it("makeArtifactNode builds text and binary nodes with spans and stable hashes", () => {
@@ -233,19 +329,31 @@ describe("artifact-shared: edge emission", () => {
 });
 
 describe("artifact-shared: shell command path extraction", () => {
-    const shellState = () => makeState({
-        files: ["scripts/build.sh", "scripts/release.mjs", "src/index.js", "config/app.json", "tools/gen.py"],
-        dirs: ["scripts", "src", "config", "tools"],
-        code: ["src/index.js"],
-    });
+    const shellState = () =>
+        makeState({
+            files: ["scripts/build.sh", "scripts/release.mjs", "src/index.js", "config/app.json", "tools/gen.py"],
+            dirs: ["scripts", "src", "config", "tools"],
+            code: ["src/index.js"],
+        });
     const raws = (cmd, s = shellState(), baseDir = "", opts = {}) =>
         extractLocalPathsFromShellLine(cmd, s, baseDir, opts).map((r) => r.raw ?? `pkg:${r.pkgScript}`);
 
     it("extracts runner scripts, explicit commands, and redirect targets", () => {
         assert.deepEqual(raws("node scripts/release.mjs --tag v1"), ["scripts/release.mjs"]);
-        assert.deepEqual(raws("./scripts/build.sh && python3 tools/gen.py > config/app.json"), ["./scripts/build.sh", "config/app.json", "tools/gen.py"]);
-        assert.deepEqual(raws("node --import ./scripts/release.mjs src/index.js"), ["./scripts/release.mjs", "src/index.js"]);
-        assert.deepEqual(raws("node --import tsx src/index.js"), ["src/index.js"], "bare preload specifiers resolve through node, not the repo");
+        assert.deepEqual(raws("./scripts/build.sh && python3 tools/gen.py > config/app.json"), [
+            "./scripts/build.sh",
+            "config/app.json",
+            "tools/gen.py",
+        ]);
+        assert.deepEqual(raws("node --import ./scripts/release.mjs src/index.js"), [
+            "./scripts/release.mjs",
+            "src/index.js",
+        ]);
+        assert.deepEqual(
+            raws("node --import tsx src/index.js"),
+            ["src/index.js"],
+            "bare preload specifiers resolve through node, not the repo",
+        );
         assert.deepEqual(raws("node -e 'require(\"./x.js\")'"), [], "inline eval has no script argument");
     });
 
@@ -259,7 +367,13 @@ describe("artifact-shared: shell command path extraction", () => {
     it("classifies writes, skips URLs/absolute paths, and records ephemeral outputs", () => {
         const s = shellState();
         const items = extractLocalPathsFromShellLine("cp config/app.json dist/ ; git add src/index.js", s, "");
-        assert.deepEqual(items.map((i) => [i.raw, i.refKind]), [["config/app.json", "write"], ["src/index.js", "write"]]);
+        assert.deepEqual(
+            items.map((i) => [i.raw, i.refKind]),
+            [
+                ["config/app.json", "write"],
+                ["src/index.js", "write"],
+            ],
+        );
         assert.deepEqual(raws("curl -o out.bin https://x.dev/file && node /usr/lib/tool.js"), []);
         const ephemeral = new Set();
         extractLocalPathsFromShellLine("curl -o build/out.json https://x.dev", s, "", { ephemeralPaths: ephemeral });
@@ -282,21 +396,35 @@ describe("artifact-shared: shell command path extraction", () => {
     });
 
     it("emitShellCommandPaths links scripts and follows package scripts transitively", (t) => {
-        const root = makeTempRepo(t, { "package.json": JSON.stringify({ scripts: { build: "node scripts/release.mjs" } }) });
+        const root = makeTempRepo(t, {
+            "package.json": JSON.stringify({ scripts: { build: "node scripts/release.mjs" } }),
+        });
         const s = makeState({
             absRoot: root,
             files: ["package.json", "scripts/release.mjs", "scripts/build.sh"],
             dirs: ["scripts"],
         });
-        emitShellCommandPaths(s, ".github/workflows/ci.yml", "", "npm run build && ./scripts/build.sh && ./scripts/gone.sh", 12, {
-            relation: "workflow_link", refKind: "workflow_run", transitivePkgScripts: true,
-        });
-        assert.deepEqual(s.edges.map((e) => [e.target, e.relation, e.refKind, e.broken]), [
-            ["package.json", "workflow_link", "workflow_run", false],
-            ["scripts/release.mjs", "workflow_link", "workflow_run", false],
-            ["scripts/build.sh", "workflow_link", "workflow_run", false],
-            ["scripts/gone.sh", "workflow_link", "workflow_run", true],
-        ]);
+        emitShellCommandPaths(
+            s,
+            ".github/workflows/ci.yml",
+            "",
+            "npm run build && ./scripts/build.sh && ./scripts/gone.sh",
+            12,
+            {
+                relation: "workflow_link",
+                refKind: "workflow_run",
+                transitivePkgScripts: true,
+            },
+        );
+        assert.deepEqual(
+            s.edges.map((e) => [e.target, e.relation, e.refKind, e.broken]),
+            [
+                ["package.json", "workflow_link", "workflow_run", false],
+                ["scripts/release.mjs", "workflow_link", "workflow_run", false],
+                ["scripts/build.sh", "workflow_link", "workflow_run", false],
+                ["scripts/gone.sh", "workflow_link", "workflow_run", true],
+            ],
+        );
         assert.ok(s.edges.every((e) => e.source === ".github/workflows/ci.yml" && e.line === 12));
     });
 });
@@ -316,12 +444,15 @@ describe("artifact-shared: repo metadata detection", () => {
         const root = makeTempRepo(t, {
             "mkdocs.yml": "site_name: Demo\ndocs_dir: handbook\nsite_url: https://demo.dev/\n",
             "handbook/index.md": "# Handbook\n",
-            "book.toml": "[book]\nsrc = \"guide/src\"\n",
+            "book.toml": '[book]\nsrc = "guide/src"\n',
             "guide/src/SUMMARY.md": "# Summary\n",
             "docs/.vitepress/config.mts": "export default {}\n",
         });
         const sites = detectDocsSites(root, {});
-        assert.deepEqual(sites.map((s) => s.rootDir), ["guide/src", "handbook", "docs"]);
+        assert.deepEqual(
+            sites.map((s) => s.rootDir),
+            ["guide/src", "handbook", "docs"],
+        );
         const handbook = sites.find((s) => s.rootDir === "handbook");
         assert.deepEqual(handbook.siteUrls, ["https://demo.dev"]);
         assert.deepEqual(handbook.configRels, ["mkdocs.yml"]);
@@ -336,7 +467,10 @@ describe("artifact-shared: repo metadata detection", () => {
 
     it("detectDocsSites rejects docs dirs that escape the repo root", (t) => {
         const root = makeTempRepo(t, { "mkdocs.yml": "docs_dir: ../outside\n" });
-        assert.deepEqual(detectDocsSites(root, {}).map((s) => s.rootDir), []);
+        assert.deepEqual(
+            detectDocsSites(root, {}).map((s) => s.rootDir),
+            [],
+        );
     });
 
     it("detectSelfRepoSlugs reads package.json, git config, and Cargo.toml; unwrapSelfRepoRawOrBlobUrl maps self URLs to files", (t) => {
@@ -349,13 +483,37 @@ describe("artifact-shared: repo metadata detection", () => {
         const slugs = detectSelfRepoSlugs(root, {});
         assert.deepEqual([...slugs].sort(), ["acme/crate", "acme/mirror", "acme/widget"]);
 
-        assert.equal(unwrapSelfRepoRawOrBlobUrl("https://github.com/acme/widget/blob/main/docs/intro.md", slugs), "docs/intro.md");
-        assert.equal(unwrapSelfRepoRawOrBlobUrl("https://raw.githubusercontent.com/acme/widget/main/src/a.js", slugs), "src/a.js");
-        assert.equal(unwrapSelfRepoRawOrBlobUrl("https://gitlab.com/acme/mirror/-/raw/main/README.md", slugs), "README.md");
+        assert.equal(
+            unwrapSelfRepoRawOrBlobUrl("https://github.com/acme/widget/blob/main/docs/intro.md", slugs),
+            "docs/intro.md",
+        );
+        assert.equal(
+            unwrapSelfRepoRawOrBlobUrl("https://raw.githubusercontent.com/acme/widget/main/src/a.js", slugs),
+            "src/a.js",
+        );
+        assert.equal(
+            unwrapSelfRepoRawOrBlobUrl("https://gitlab.com/acme/mirror/-/raw/main/README.md", slugs),
+            "README.md",
+        );
         // Branch names containing slashes resolve against the known file set
-        assert.equal(unwrapSelfRepoRawOrBlobUrl("https://github.com/acme/widget/blob/feature/x/docs/intro.md", slugs, new Set(["docs/intro.md"])), "docs/intro.md");
-        assert.equal(unwrapSelfRepoRawOrBlobUrl("https://github.com/other/repo/blob/main/a.md", slugs), null, "foreign repo");
-        assert.equal(unwrapSelfRepoRawOrBlobUrl("https://github.com/acme/widget/blob/main", slugs), null, "no path after branch");
+        assert.equal(
+            unwrapSelfRepoRawOrBlobUrl(
+                "https://github.com/acme/widget/blob/feature/x/docs/intro.md",
+                slugs,
+                new Set(["docs/intro.md"]),
+            ),
+            "docs/intro.md",
+        );
+        assert.equal(
+            unwrapSelfRepoRawOrBlobUrl("https://github.com/other/repo/blob/main/a.md", slugs),
+            null,
+            "foreign repo",
+        );
+        assert.equal(
+            unwrapSelfRepoRawOrBlobUrl("https://github.com/acme/widget/blob/main", slugs),
+            null,
+            "no path after branch",
+        );
         assert.equal(unwrapSelfRepoRawOrBlobUrl("https://github.com/acme/widget/blob/main/a.md", new Set()), null);
     });
 

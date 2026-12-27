@@ -16,9 +16,15 @@ export const CACHE_DIR = ".cache";
 export const toPosixPath = (p) => (sep === "/" ? p : p.split(sep).join("/"));
 export function relPosix(from, to) {
     // Walkers usually supply normalized absolute paths with a common root.
-    if (sep === "/" && typeof from === "string" && typeof to === "string" &&
-        from.startsWith("/") && to.startsWith(from) && to[from.length] === "/" &&
-        !/\/\.{0,2}(?:\/|$)/.test(to)) {
+    if (
+        sep === "/" &&
+        typeof from === "string" &&
+        typeof to === "string" &&
+        from.startsWith("/") &&
+        to.startsWith(from) &&
+        to[from.length] === "/" &&
+        !/\/\.{0,2}(?:\/|$)/.test(to)
+    ) {
         return to.slice(from.length + 1);
     }
     return toPosixPath(relative(from, to));
@@ -43,21 +49,26 @@ export function normalizePathPrefix(p) {
 
 export function pathUnderPrefix(path, prefix) {
     const matchOne = (p) => p === "" || path === p || path.startsWith(`${p}/`);
-    return Array.isArray(prefix) ? (prefix.length === 0 || prefix.some(matchOne)) : matchOne(prefix);
+    return Array.isArray(prefix) ? prefix.length === 0 || prefix.some(matchOne) : matchOne(prefix);
 }
 
 export const ENV_TEMPLATE_BASENAME_RE = /^\.env\.(?:example|sample|template|defaults|dist|schema)$/i;
-const SENSITIVE_BASENAME_RE = /^(?:\.env(?:$|[._-]|rc$)|\.npmrc$|\.pypirc$|\.netrc$|\.htpasswd$|\.pgpass$|\.my\.cnf$|\.git-credentials$|id_(?:rsa|ed25519|ecdsa|dsa))/i;
+const SENSITIVE_BASENAME_RE =
+    /^(?:\.env(?:$|[._-]|rc$)|\.npmrc$|\.pypirc$|\.netrc$|\.htpasswd$|\.pgpass$|\.my\.cnf$|\.git-credentials$|id_(?:rsa|ed25519|ecdsa|dsa))/i;
 const SENSITIVE_EXT_RE = /\.(?:pem|key|p12|pfx|jks|keystore|kdbx|ppk|ovpn|gpg|age)$/i;
 export const SENSITIVE_DIR_SEGMENTS = new Set([".ssh", ".aws", ".gnupg", ".kube", ".docker", ".azure", ".gcloud"]);
 
 export function isSensitivePath(relOrAbs) {
-    const parts = String(relOrAbs ?? "").replace(/^\.\//, "").split(/[\\/]+/).filter(Boolean);
+    const parts = String(relOrAbs ?? "")
+        .replace(/^\.\//, "")
+        .split(/[\\/]+/)
+        .filter(Boolean);
     if (parts.length === 0) return false;
     for (let i = 0; i < parts.length; i++) {
         const lower = parts[i].toLowerCase();
         if (SENSITIVE_DIR_SEGMENTS.has(lower)) return true;
-        if (lower === ".git" && (parts[i + 1]?.toLowerCase() === "config" || parts[i + 1]?.toLowerCase() === "hooks")) return true;
+        if (lower === ".git" && (parts[i + 1]?.toLowerCase() === "config" || parts[i + 1]?.toLowerCase() === "hooks"))
+            return true;
     }
     const base = parts[parts.length - 1];
     return !ENV_TEMPLATE_BASENAME_RE.test(base) && (SENSITIVE_BASENAME_RE.test(base) || SENSITIVE_EXT_RE.test(base));
@@ -75,7 +86,10 @@ export function pushMap(map, key, value) {
 }
 
 function collapseGlobStars(pat) {
-    let out = String(pat || "").trim().replace(/\\/g, "/").replace(/^\.\//, "");
+    let out = String(pat || "")
+        .trim()
+        .replace(/\\/g, "/")
+        .replace(/^\.\//, "");
     out = out.replace(/\*{3,}/g, "**");
     while (out.includes("/**/**/")) out = out.replaceAll("/**/**/", "/**/");
     while (out.startsWith("**/**/")) out = out.slice(3);
@@ -87,13 +101,27 @@ function globToRegexBody(pattern) {
     const pat = collapseGlobStars(pattern);
     let rx = "";
     for (let i = 0; i < pat.length; ) {
-        if (pat.slice(i, i + 4) === "/**/") { rx += "(?:/.+/|/)"; i += 4; }
-        else if (i === 0 && pat.slice(0, 3) === "**/") { rx += "(?:.+/)?"; i += 3; }
-        else if (i + 3 === pat.length && pat.slice(i) === "/**") { rx += "(?:/.*)?"; i += 3; }
-        else if (pat.slice(i, i + 2) === "**") { rx += ".*"; i += 2; }
-        else if (pat[i] === "*") { rx += "[^/]*"; i++; }
-        else if (pat[i] === "?") { rx += "[^/]"; i++; }
-        else { rx += pat[i++].replace(/[.+^${}()|[\]\\]/g, "\\$&"); }
+        if (pat.slice(i, i + 4) === "/**/") {
+            rx += "(?:/.+/|/)";
+            i += 4;
+        } else if (i === 0 && pat.slice(0, 3) === "**/") {
+            rx += "(?:.+/)?";
+            i += 3;
+        } else if (i + 3 === pat.length && pat.slice(i) === "/**") {
+            rx += "(?:/.*)?";
+            i += 3;
+        } else if (pat.slice(i, i + 2) === "**") {
+            rx += ".*";
+            i += 2;
+        } else if (pat[i] === "*") {
+            rx += "[^/]*";
+            i++;
+        } else if (pat[i] === "?") {
+            rx += "[^/]";
+            i++;
+        } else {
+            rx += pat[i++].replace(/[.+^${}()|[\]\\]/g, "\\$&");
+        }
     }
     return rx;
 }
@@ -115,7 +143,10 @@ export function matchGlob(pattern, text) {
                 if (match(pi + 4, si + 1)) ok = true;
                 else {
                     for (let j = si + 1; j < sLen; j++) {
-                        if (str[j] === "/" && match(pi + 4, j + 1)) { ok = true; break; }
+                        if (str[j] === "/" && match(pi + 4, j + 1)) {
+                            ok = true;
+                            break;
+                        }
                     }
                 }
             }
@@ -123,7 +154,10 @@ export function matchGlob(pattern, text) {
             if (match(3, si)) ok = true;
             else {
                 for (let j = si; j < sLen; j++) {
-                    if (str[j] === "/" && match(3, j + 1)) { ok = true; break; }
+                    if (str[j] === "/" && match(3, j + 1)) {
+                        ok = true;
+                        break;
+                    }
                 }
             }
         } else if (pi + 3 === pLen && pat.startsWith("/**", pi)) {
@@ -154,9 +188,11 @@ export function globToRegExp(globPat) {
     return new RegExp(`^${globToRegexBody(pat)}$`);
 }
 
-const GENERIC_VENDOR_PATH_RE = /(?:^|\/)(?:vendor|third_party|third-party|external|submodules|_Index|roblox_packages|luau_packages)\//i;
+const GENERIC_VENDOR_PATH_RE =
+    /(?:^|\/)(?:vendor|third_party|third-party|external|submodules|_Index|roblox_packages|luau_packages)\//i;
 const LUAU_VENDOR_PATH_RE = /(?:^|\/)(?:Packages|ServerPackages|DevPackages|RobloxPackages)\//;
-const NESTED_FIXTURE_SUBPROJECT_RE = /(?:^|\/)(?:(?:bench|benchmarks|test|tests|__tests__|spec|specs)\/(?:fixtures|__fixtures__|testdata|__testdata__)|(?:__fixtures__|fixtures)\/[^/]+)\//i;
+const NESTED_FIXTURE_SUBPROJECT_RE =
+    /(?:^|\/)(?:(?:bench|benchmarks|test|tests|__tests__|spec|specs)\/(?:fixtures|__fixtures__|testdata|__testdata__)|(?:__fixtures__|fixtures)\/[^/]+)\//i;
 const FIXTURE_MARKER_FILES = [".git", ".plexer-fixture", ".fixture-root"];
 
 export const isDependencyPath = (path) => {
@@ -167,9 +203,14 @@ export const isDependencyPath = (path) => {
 export const isTestPath = (path) => {
     const p = String(path || "");
     if (/(?:^|\/)specs?\/[^/]*(?:openapi|asyncapi|swagger)[^/]*\.(?:ya?ml|json)$/i.test(p)) return false;
-    return /(?:^|\/)(?:__tests__|tests?|testdata|specs?|bench|benchmarks?|fixtures?|__mocks__|mocks?)\/|\.(?:test|spec|bench|mock)\.[a-z0-9]+$|_(?:test|spec|bench|mock)\.(?:go|py|rb|rs|luau|lua|ts|js|tsx|jsx|mjs|cjs)$|(?:^|\/)(?:test_[^/]+|mock_[^/]+|conftest)\.(?:py|go|rb|rs|luau|lua|ts|js)$/i.test(p);
+    return /(?:^|\/)(?:__tests__|tests?|testdata|specs?|bench|benchmarks?|fixtures?|__mocks__|mocks?)\/|\.(?:test|spec|bench|mock)\.[a-z0-9]+$|_(?:test|spec|bench|mock)\.(?:go|py|rb|rs|luau|lua|ts|js|tsx|jsx|mjs|cjs)$|(?:^|\/)(?:test_[^/]+|mock_[^/]+|conftest)\.(?:py|go|rb|rs|luau|lua|ts|js)$/i.test(
+        p,
+    );
 };
-export const isGeneratedPath = (path) => /\.pb\.(?:go|ts|js|cc|h)$|_pb2(?:_grpc)?\.py$|\.(?:min|bundle)\.(?:js|mjs|cjs|css)$|(?:^|\/|\.)(?:generated|__generated__|gen)\.[a-z0-9]+$|(?:\b|^)(?:generated|__generated__)\//i.test(path || "");
+export const isGeneratedPath = (path) =>
+    /\.pb\.(?:go|ts|js|cc|h)$|_pb2(?:_grpc)?\.py$|\.(?:min|bundle)\.(?:js|mjs|cjs|css)$|(?:^|\/|\.)(?:generated|__generated__|gen)\.[a-z0-9]+$|(?:\b|^)(?:generated|__generated__)\//i.test(
+        path || "",
+    );
 
 export function isNestedFixtureSubprojectPath(relPosixPath, absRoot = null, opts = {}) {
     if (!relPosixPath || opts.includeFixtures === true) return false;
@@ -183,7 +224,9 @@ export function isNestedFixtureSubprojectPath(relPosixPath, absRoot = null, opts
         cur = cur ? `${cur}/${parts[i]}` : parts[i];
         let marked = cache.get(cur);
         if (marked === undefined) {
-            marked = FIXTURE_MARKER_FILES.some((mf) => !(opts.followNestedRepos && mf === ".git") && existsSync(join(absRoot, cur, mf)));
+            marked = FIXTURE_MARKER_FILES.some(
+                (mf) => !(opts.followNestedRepos && mf === ".git") && existsSync(join(absRoot, cur, mf)),
+            );
             cache.set(cur, marked);
         }
         if (marked) return true;
@@ -194,13 +237,19 @@ export function isNestedFixtureSubprojectPath(relPosixPath, absRoot = null, opts
 export function fileUriToPath(uri) {
     if (!uri || typeof uri !== "string") return null;
     if (!uri.startsWith("file://")) return uri;
-    try { return fileURLToPath(uri); } catch {
+    try {
+        return fileURLToPath(uri);
+    } catch {
         try {
             const decoded = decodeURIComponent(new URL(uri).pathname);
             return /^\/[A-Za-z]:\//.test(decoded) ? decoded.slice(1) : decoded;
         } catch {
             const raw = uri.slice(7);
-            try { return decodeURIComponent(raw); } catch { return raw; }
+            try {
+                return decodeURIComponent(raw);
+            } catch {
+                return raw;
+            }
         }
     }
 }
@@ -208,7 +257,9 @@ export function fileUriToPath(uri) {
 export function isLexicallyWithin(rootAbs, candidateAbs, { allowEqual = true } = {}) {
     if (!rootAbs || !candidateAbs) return false;
     const rel = relative(resolve(rootAbs), resolve(candidateAbs));
-    return rel === "" ? allowEqual : rel !== ".." && !rel.startsWith("../") && !rel.startsWith("..\\") && !isAbsolute(rel);
+    return rel === ""
+        ? allowEqual
+        : rel !== ".." && !rel.startsWith("../") && !rel.startsWith("..\\") && !isAbsolute(rel);
 }
 
 const MODULE_INDEX_SUFFIXES = {

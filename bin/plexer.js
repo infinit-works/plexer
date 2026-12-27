@@ -11,15 +11,46 @@ process.emitWarning = function (warning, ...args) {
 };
 
 const sub = process.argv[2];
-const hookFallbackOutput = (e) => (e === "agy-pre-tool" || e === "agy-stop" || e === "agy-post-cascade-response" ? '{"decision":"allow"}\n' : "{}\n");
-const resolveEnvSessionId = (env = process.env) => env.PLEXER_SESSION_ID || env.ANTIGRAVITY_CONVERSATION_ID || env.CLAUDE_CODE_SESSION_ID || env.CLAUDE_SESSION_ID || env.CODEX_THREAD_ID || env.CODEX_SESSION_ID || env.CURSOR_TRACE_ID || null;
+const hookFallbackOutput = (e) =>
+    e === "agy-pre-tool" || e === "agy-stop" || e === "agy-post-cascade-response" ? '{"decision":"allow"}\n' : "{}\n";
+const resolveEnvSessionId = (env = process.env) =>
+    env.PLEXER_SESSION_ID ||
+    env.ANTIGRAVITY_CONVERSATION_ID ||
+    env.CLAUDE_CODE_SESSION_ID ||
+    env.CLAUDE_SESSION_ID ||
+    env.CODEX_THREAD_ID ||
+    env.CODEX_SESSION_ID ||
+    env.CURSOR_TRACE_ID ||
+    null;
 for (const s of [process.stdout, process.stderr]) {
-    s?.on?.("error", (err) => { if (err?.code === "EPIPE") process.exit(0); });
+    s?.on?.("error", (err) => {
+        if (err?.code === "EPIPE") process.exit(0);
+    });
 }
-const writeStreamAndFlush = (stream, text) => (!text ? Promise.resolve() : new Promise((r) => { try { stream.write(text, () => r()); } catch { r(); } }));
+const writeStreamAndFlush = (stream, text) =>
+    !text
+        ? Promise.resolve()
+        : new Promise((r) => {
+              try {
+                  stream.write(text, () => r());
+              } catch {
+                  r();
+              }
+          });
 
 const BATCH_DAEMON_BYPASS_SUBS = new Set(["patch", "edit", "rename", "move", "refactor", "test", "health"]);
-const BATCH_VALUE_FLAGS = new Set(["--max-bytes", "--max-lines", "--session", "--dir", "--read", "--view", "--grep", "--callers", "--blast", "--files"]);
+const BATCH_VALUE_FLAGS = new Set([
+    "--max-bytes",
+    "--max-lines",
+    "--session",
+    "--dir",
+    "--read",
+    "--view",
+    "--grep",
+    "--callers",
+    "--blast",
+    "--files",
+]);
 const BATCH_FLAG_OP_FLAGS = new Set(["--read", "--view", "--grep", "--callers", "--blast", "--files"]);
 
 function isBatchFlagEquals(tok, set) {
@@ -28,7 +59,8 @@ function isBatchFlagEquals(tok, set) {
 }
 
 function isMutatingHealthArgs(argv) {
-    let verb = null, stateless = false;
+    let verb = null,
+        stateless = false;
     for (let i = 3; i < argv.length; i++) {
         const tok = argv[i];
         if (tok === "--") break;
@@ -57,16 +89,28 @@ function batchCommandLineBypassesDaemon(raw) {
     let segStart = 0;
     let segBlank = true;
     let quote = null;
-    for (let i = 0; i < raw.length;) {
+    for (let i = 0; i < raw.length; ) {
         const ch = raw[i];
         if (quote) {
-            if (quote === '"' && ch === "\\" && i + 1 < raw.length) { i += 2; continue; }
+            if (quote === '"' && ch === "\\" && i + 1 < raw.length) {
+                i += 2;
+                continue;
+            }
             if (ch === quote) quote = null;
             i++;
             continue;
         }
-        if (ch === "'" || ch === '"') { quote = ch; segBlank = false; i++; continue; }
-        if (ch === "\\" && i + 1 < raw.length) { segBlank = false; i += 2; continue; }
+        if (ch === "'" || ch === '"') {
+            quote = ch;
+            segBlank = false;
+            i++;
+            continue;
+        }
+        if (ch === "\\" && i + 1 < raw.length) {
+            segBlank = false;
+            i += 2;
+            continue;
+        }
         if (ch === "#" && segBlank) {
             while (i < raw.length && raw[i] !== "\n") i++;
             if (i < raw.length) i++;
@@ -99,7 +143,8 @@ function batchJsonValueBypassesDaemon(val, expectCmd = false) {
     if (Array.isArray(val)) return val.some((el) => batchJsonValueBypassesDaemon(el, true));
     if (val && typeof val === "object") {
         for (const [k, v] of Object.entries(val)) {
-            if (batchJsonValueBypassesDaemon(v, k === "cmd" || k === "op" || k === "command" || k === "tool")) return true;
+            if (batchJsonValueBypassesDaemon(v, k === "cmd" || k === "op" || k === "command" || k === "tool"))
+                return true;
         }
     }
     return false;
@@ -109,21 +154,34 @@ function batchTextPayloadBypassesDaemon(raw) {
     if (typeof raw !== "string") return false;
     const trimmed = raw.trim();
     if (!trimmed) return false;
-    if (!trimmed.includes(" ") && !trimmed.includes("\n") && !trimmed.startsWith("{") && !trimmed.startsWith("[") && /^[A-Za-z0-9_-]+=*$/.test(trimmed)) {
+    if (
+        !trimmed.includes(" ") &&
+        !trimmed.includes("\n") &&
+        !trimmed.startsWith("{") &&
+        !trimmed.startsWith("[") &&
+        /^[A-Za-z0-9_-]+=*$/.test(trimmed)
+    ) {
         try {
             const decoded = Buffer.from(trimmed, "base64url").toString("utf8").trim();
             if (decoded.startsWith("{") || decoded.startsWith("[")) {
                 const parsed = JSON.parse(decoded);
                 if (parsed && typeof parsed === "object" && batchJsonValueBypassesDaemon(parsed)) return true;
             }
-        } catch { /* not a base64url JSON payload */ }
+        } catch {
+            /* not a base64url JSON payload */
+        }
     }
     if (trimmed.startsWith("{") || trimmed.startsWith("[")) {
         try {
             if (batchJsonValueBypassesDaemon(JSON.parse(trimmed))) return true;
             return false;
         } catch {
-            if (/"(?:cmd|op|command|tool)"\s*:\s*"(?:[^"]*;;)?\s*(?:plexer\s+)?(?:patch|edit|rename|move|refactor|test|health)(?:[^A-Za-z0-9_]|$)/.test(trimmed)) return true;
+            if (
+                /"(?:cmd|op|command|tool)"\s*:\s*"(?:[^"]*;;)?\s*(?:plexer\s+)?(?:patch|edit|rename|move|refactor|test|health)(?:[^A-Za-z0-9_]|$)/.test(
+                    trimmed,
+                )
+            )
+                return true;
             return batchCommandLineBypassesDaemon(trimmed);
         }
     }
@@ -136,8 +194,14 @@ function batchPayloadBypassesDaemon(argv, stdinText) {
     for (let i = 0; i < rest.length; i++) {
         const tok = rest[i];
         if (!afterDd) {
-            if (tok === "--") { afterDd = true; continue; }
-            if (BATCH_VALUE_FLAGS.has(tok)) { i++; continue; }
+            if (tok === "--") {
+                afterDd = true;
+                continue;
+            }
+            if (BATCH_VALUE_FLAGS.has(tok)) {
+                i++;
+                continue;
+            }
             if (isBatchFlagEquals(tok, BATCH_VALUE_FLAGS)) continue;
             if (tok.startsWith("-")) continue;
         }
@@ -151,19 +215,36 @@ function resolveCliRpcTimeoutMs(sub) {
     const custom = Number(process.env.PLEXER_CLI_RPC_TIMEOUT_MS);
     if (Number.isFinite(custom) && custom >= 50 && custom <= 120000) return Math.floor(custom);
     if (sub === "batch" || sub === "_batch") return 60000;
-    return (sub === "health" || sub === "diag") ? 30000 : 15000;
+    return sub === "health" || sub === "diag" ? 30000 : 15000;
 }
 
 function batchNeedsStdin(argv) {
     const rest = argv.slice(3);
-    let hasPositional = false, explicitStdin = false;
+    let hasPositional = false,
+        explicitStdin = false;
     for (let i = 0; i < rest.length; i++) {
         const tok = rest[i];
-        if (tok === "--") { if (i + 1 < rest.length) hasPositional = true; break; }
-        if (tok === "--stdin") { explicitStdin = true; continue; }
-        if (BATCH_FLAG_OP_FLAGS.has(tok)) { hasPositional = true; i++; continue; }
-        if (isBatchFlagEquals(tok, BATCH_FLAG_OP_FLAGS)) { hasPositional = true; continue; }
-        if (BATCH_VALUE_FLAGS.has(tok)) { i++; continue; }
+        if (tok === "--") {
+            if (i + 1 < rest.length) hasPositional = true;
+            break;
+        }
+        if (tok === "--stdin") {
+            explicitStdin = true;
+            continue;
+        }
+        if (BATCH_FLAG_OP_FLAGS.has(tok)) {
+            hasPositional = true;
+            i++;
+            continue;
+        }
+        if (isBatchFlagEquals(tok, BATCH_FLAG_OP_FLAGS)) {
+            hasPositional = true;
+            continue;
+        }
+        if (BATCH_VALUE_FLAGS.has(tok)) {
+            i++;
+            continue;
+        }
         if (isBatchFlagEquals(tok, BATCH_VALUE_FLAGS)) continue;
         if (tok.startsWith("-")) continue;
         hasPositional = true;
@@ -173,8 +254,16 @@ function batchNeedsStdin(argv) {
 
 // Cache compiled modules only. Each command still evaluates them against the current workspace.
 function enableCliCompileCache() {
-    if (!process.env.NODE_COMPILE_CACHE && !process.env.NODE_DISABLE_COMPILE_CACHE && process.env.PLEXER_NO_CACHE !== "1") {
-        try { process.getBuiltinModule?.("node:module")?.enableCompileCache?.(); } catch { /* optional runtime feature */ }
+    if (
+        !process.env.NODE_COMPILE_CACHE &&
+        !process.env.NODE_DISABLE_COMPILE_CACHE &&
+        process.env.PLEXER_NO_CACHE !== "1"
+    ) {
+        try {
+            process.getBuiltinModule?.("node:module")?.enableCompileCache?.();
+        } catch {
+            /* optional runtime feature */
+        }
     }
 }
 
@@ -184,8 +273,11 @@ if (sub === "_hook") {
         process.stdout.write(hookFallbackOutput(event));
     } else {
         enableCliCompileCache();
-        try { await (await import("../src/hooks/dispatch.js")).dispatchHostEvent(event); }
-        catch { process.stdout.write(hookFallbackOutput(event)); }
+        try {
+            await (await import("../src/hooks/dispatch.js")).dispatchHostEvent(event);
+        } catch {
+            process.stdout.write(hookFallbackOutput(event));
+        }
     }
     process.exit(0);
 }
@@ -214,7 +306,28 @@ if (sub === "_daemon") {
         process.exit((await runExecCommand(process.argv.slice(3), io)).exitCode);
     }
 
-    const READ_FAST_SUBCOMMANDS = new Set(["read", "view", "explore", "callers", "callees", "impact", "grep", "map", "tree", "ls", "files", "overview", "blast", "diff", "batch", "_batch", "status", "check", "health", "diag"]);
+    const READ_FAST_SUBCOMMANDS = new Set([
+        "read",
+        "view",
+        "explore",
+        "callers",
+        "callees",
+        "impact",
+        "grep",
+        "map",
+        "tree",
+        "ls",
+        "files",
+        "overview",
+        "blast",
+        "diff",
+        "batch",
+        "_batch",
+        "status",
+        "check",
+        "health",
+        "diag",
+    ]);
     const isMutatingHealth = sub === "health" && isMutatingHealthArgs(process.argv);
     const hasDirArg = (() => {
         for (let i = 2; i < process.argv.length; i++) {
@@ -224,31 +337,57 @@ if (sub === "_daemon") {
         }
         return false;
     })();
-    const canTryDaemon = READ_FAST_SUBCOMMANDS.has(sub) && !isMutatingHealth && process.env.PLEXER_NO_DAEMON !== "1"
-        && !process.env.PLEXER_DIR && !hasDirArg && !process.argv.includes("--no-daemon")
-        && !process.argv.includes("--help") && !process.argv.includes("-h");
+    const canTryDaemon =
+        READ_FAST_SUBCOMMANDS.has(sub) &&
+        !isMutatingHealth &&
+        process.env.PLEXER_NO_DAEMON !== "1" &&
+        !process.env.PLEXER_DIR &&
+        !hasDirArg &&
+        !process.argv.includes("--no-daemon") &&
+        !process.argv.includes("--help") &&
+        !process.argv.includes("-h");
 
-    let handledByDaemon = false, preReadStdinText;
+    let handledByDaemon = false,
+        preReadStdinText;
     const isBatchSub = sub === "batch" || sub === "_batch";
     if (canTryDaemon && isBatchSub && batchNeedsStdin(process.argv)) {
-        try { preReadStdinText = (await import("node:fs")).readFileSync(0, "utf8"); } catch { preReadStdinText = ""; }
+        try {
+            preReadStdinText = (await import("node:fs")).readFileSync(0, "utf8");
+        } catch {
+            preReadStdinText = "";
+        }
     }
     const bypassDaemonForBatch = isBatchSub && batchPayloadBypassesDaemon(process.argv, preReadStdinText);
     if (canTryDaemon && !bypassDaemonForBatch) {
         try {
             const [
-                { existsSync, lstatSync, readFileSync, unlinkSync }, { spawn }, { fileURLToPath },
-                { buildCleanDaemonEnv, computeCodeStamp, resolveDaemonSocketPath, sendDaemonRpc, waitForSocketTeardown },
+                { existsSync, lstatSync, readFileSync, unlinkSync },
+                { spawn },
+                { fileURLToPath },
+                {
+                    buildCleanDaemonEnv,
+                    computeCodeStamp,
+                    resolveDaemonSocketPath,
+                    sendDaemonRpc,
+                    waitForSocketTeardown,
+                },
                 { readCurrentVersion },
             ] = await Promise.all([
-                import("node:fs"), import("node:child_process"), import("node:url"),
-                import("../src/util/socket-path.js"), import("../src/util/cli-meta.js"),
+                import("node:fs"),
+                import("node:child_process"),
+                import("node:url"),
+                import("../src/util/socket-path.js"),
+                import("../src/util/cli-meta.js"),
             ]);
             const sockPath = resolveDaemonSocketPath();
             const isPipe = process.platform === "win32" || sockPath.startsWith("\\\\.\\pipe\\");
             const SANDBOX_SOCKET_ERRS = new Set(["EPERM", "EACCES", "EROFS", "ENOTSUP"]);
             const spawnDaemon = () => {
-                const c = spawn(process.execPath, [fileURLToPath(import.meta.url), "_daemon"], { detached: true, stdio: "ignore", env: buildCleanDaemonEnv(sockPath) });
+                const c = spawn(process.execPath, [fileURLToPath(import.meta.url), "_daemon"], {
+                    detached: true,
+                    stdio: "ignore",
+                    env: buildCleanDaemonEnv(sockPath),
+                });
                 c.unref();
                 return c;
             };
@@ -256,27 +395,61 @@ if (sub === "_daemon") {
                 const lockPath = `${sockPath}.lock`;
                 if (!existsSync(lockPath)) return false;
                 let raw;
-                try { raw = readFileSync(lockPath, "utf8"); }
-                catch (err) { if (err?.code === "ENOENT" || err?.code === "EACCES") return false; throw err; }
+                try {
+                    raw = readFileSync(lockPath, "utf8");
+                } catch (err) {
+                    if (err?.code === "ENOENT" || err?.code === "EACCES") return false;
+                    throw err;
+                }
                 const pid = Number.parseInt(raw.trim(), 10);
                 if (!Number.isInteger(pid) || pid <= 0) return false;
-                try { process.kill(pid, 0); return true; }
-                catch (err) { if (err?.code === "ESRCH") return false; if (err?.code === "EPERM") return true; throw err; }
+                try {
+                    process.kill(pid, 0);
+                    return true;
+                } catch (err) {
+                    if (err?.code === "ESRCH") return false;
+                    if (err?.code === "EPERM") return true;
+                    throw err;
+                }
             };
-            if (!isPipe && !existsSync(sockPath)) { try { spawnDaemon(); } catch { /* fallback */ } }
+            if (!isPipe && !existsSync(sockPath)) {
+                try {
+                    spawnDaemon();
+                } catch {
+                    /* fallback */
+                }
+            }
             if (isPipe || existsSync(sockPath)) {
                 const version = readCurrentVersion(import.meta.url);
                 const codeStamp = computeCodeStamp(fileURLToPath(new URL("..", import.meta.url)));
                 const req = {
-                    id: 1, type: "cli", version, codeStamp, argv: process.argv.slice(2), cwd: process.cwd(),
-                    sessionId: resolveEnvSessionId(), ...(preReadStdinText !== undefined ? { stdinText: preReadStdinText } : {}),
+                    id: 1,
+                    type: "cli",
+                    version,
+                    codeStamp,
+                    argv: process.argv.slice(2),
+                    cwd: process.cwd(),
+                    sessionId: resolveEnvSessionId(),
+                    ...(preReadStdinText !== undefined ? { stdinText: preReadStdinText } : {}),
                 };
                 const rpcTimeoutMs = resolveCliRpcTimeoutMs(sub);
-                const isStale = (r) => Boolean(r && !r.unauthorized && (r.restartRequired || (version && r.version && r.version !== version) || (codeStamp && r.codeStamp && r.codeStamp !== codeStamp)));
+                const isStale = (r) =>
+                    Boolean(
+                        r &&
+                            !r.unauthorized &&
+                            (r.restartRequired ||
+                                (version && r.version && r.version !== version) ||
+                                (codeStamp && r.codeStamp && r.codeStamp !== codeStamp)),
+                    );
                 let rpcErr = null;
                 const request = async () => {
                     rpcErr = null;
-                    const reply = await sendDaemonRpc(sockPath, req, { connectTimeoutMs: 120, rpcTimeoutMs }).catch((err) => { rpcErr = err; return null; });
+                    const reply = await sendDaemonRpc(sockPath, req, { connectTimeoutMs: 120, rpcTimeoutMs }).catch(
+                        (err) => {
+                            rpcErr = err;
+                            return null;
+                        },
+                    );
                     if (!rpcErr && !reply?.unauthorized && !isStale(reply) && !Number.isInteger(reply?.exitCode)) {
                         rpcErr = { phase: "rpc" };
                         return null;
@@ -287,9 +460,16 @@ if (sub === "_daemon") {
                     let childExited = false;
                     try {
                         const child = spawnDaemon();
-                        child.once("exit", () => { childExited = true; });
-                        child.once("error", () => { childExited = true; });
-                    } catch (err) { if (err?.code) return null; throw err; }
+                        child.once("exit", () => {
+                            childExited = true;
+                        });
+                        child.once("error", () => {
+                            childExited = true;
+                        });
+                    } catch (err) {
+                        if (err?.code) return null;
+                        throw err;
+                    }
                     const deadline = Date.now() + 450;
                     while (!childExited && Date.now() < deadline) {
                         await new Promise((r) => setTimeout(r, 25));
@@ -301,11 +481,17 @@ if (sub === "_daemon") {
                     return null;
                 };
                 let res = await request();
-                if (rpcErr?.phase === "connect" && !SANDBOX_SOCKET_ERRS.has(rpcErr.code) && (isPipe
-                    ? rpcErr.code === "ENOENT" || rpcErr.code === "ECONNREFUSED"
-                    : existsSync(sockPath))) {
+                if (
+                    rpcErr?.phase === "connect" &&
+                    !SANDBOX_SOCKET_ERRS.has(rpcErr.code) &&
+                    (isPipe ? rpcErr.code === "ENOENT" || rpcErr.code === "ECONNREFUSED" : existsSync(sockPath))
+                ) {
                     if (!isPipe && !isLockPidAlive()) {
-                        try { if (lstatSync(sockPath).isSocket()) unlinkSync(sockPath); } catch { /* raced or removed */ }
+                        try {
+                            if (lstatSync(sockPath).isSocket()) unlinkSync(sockPath);
+                        } catch {
+                            /* raced or removed */
+                        }
                     }
                     res = await spawnAndRetry();
                 } else if (isStale(res)) {
@@ -329,12 +515,17 @@ if (sub === "_daemon") {
                 } else if (rpcErr?.phase === "rpc") {
                     const timedOut = rpcErr.code === "RPC_TIMEOUT";
                     const reason = timedOut ? "timed out" : "failed";
-                    await writeStreamAndFlush(process.stderr, `plexer: daemon RPC ${reason} while request was in flight; not re-executing locally to prevent duplicate side effects (re-run with --no-daemon or PLEXER_NO_DAEMON=1)\n`);
+                    await writeStreamAndFlush(
+                        process.stderr,
+                        `plexer: daemon RPC ${reason} while request was in flight; not re-executing locally to prevent duplicate side effects (re-run with --no-daemon or PLEXER_NO_DAEMON=1)\n`,
+                    );
                     handledByDaemon = true;
                     process.exitCode = timedOut ? 124 : 1;
                 }
             }
-        } catch { /* fall back to local CLI */ }
+        } catch {
+            /* fall back to local CLI */
+        }
     }
     if (!handledByDaemon) {
         enableCliCompileCache();

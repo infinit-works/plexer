@@ -11,7 +11,8 @@ const FENCE_OPEN_RE = /^(`{3,}|~{3,})/;
 function stepMarkdownFence(trimmed, fence) {
     const m = FENCE_OPEN_RE.exec(trimmed);
     if (!m) return { fence, isFenceLine: false };
-    const ch = m[1][0], len = m[1].length;
+    const ch = m[1][0],
+        len = m[1].length;
     if (!fence) return { fence: { char: ch, len }, isFenceLine: true };
     if (ch === fence.char && len >= fence.len && !trimmed.slice(len).trim()) {
         return { fence: null, isFenceLine: true };
@@ -40,7 +41,15 @@ export function collectMarkdownDocFiles(repoRoot, opts = {}) {
 }
 
 /** The word index stores only ids, so the id of a section holds everything an answer shows of it. */
-const section = (path, span, name) => ({ id: `doc:${path}#${span}:${name}`, path, span, name, kind: "doc", signature: null, summary: null });
+const section = (path, span, name) => ({
+    id: `doc:${path}#${span}:${name}`,
+    path,
+    span,
+    name,
+    kind: "doc",
+    signature: null,
+    summary: null,
+});
 
 export function sectionFromId(id) {
     const [, path, span, name] = /^doc:(.+?)#(L\d+-L\d+):(.*)$/s.exec(id) ?? [];
@@ -49,8 +58,11 @@ export function sectionFromId(id) {
 
 /** One node per heading of the first three levels, or one for a file without headings. */
 export function markdownSections(path, content) {
-    const lines = content.split(/\r?\n/), sections = [];
-    let fence = null, start = 0, name = "";
+    const lines = content.split(/\r?\n/),
+        sections = [];
+    let fence = null,
+        start = 0,
+        name = "";
     for (const [i, line] of lines.entries()) {
         const next = stepMarkdownFence(line.trim(), fence);
         fence = next.fence;
@@ -61,6 +73,7 @@ export function markdownSections(path, content) {
         name = heading[1].trim();
     }
     if (start) sections.push(section(path, `L${start}-L${lines.length}`, name));
-    else if (content.trim()) sections.push(section(path, `L1-L${lines.length}`, basename(path).replace(MARKDOWN_EXT_RE, "")));
+    else if (content.trim())
+        sections.push(section(path, `L1-L${lines.length}`, basename(path).replace(MARKDOWN_EXT_RE, "")));
     return sections;
 }

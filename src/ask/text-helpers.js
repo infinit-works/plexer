@@ -4,10 +4,14 @@ import { isFileLikeNode } from "../util/fs.js";
 import { pathUnderPrefix } from "../util/paths.js";
 import { stemToken, tokenize } from "../util/tokenize.js";
 
-const flatAlnum = (s) => String(s ?? "").toLowerCase().replace(/[^a-z0-9]/g, "");
+const flatAlnum = (s) =>
+    String(s ?? "")
+        .toLowerCase()
+        .replace(/[^a-z0-9]/g, "");
 const tokStemSet = (text) => new Set(tokenize(text).flatMap((t) => [t, stemToken(t)]));
 function boundedEditDistance(a, b, maxDist) {
-    const la = a.length, lb = b.length;
+    const la = a.length,
+        lb = b.length;
     if (Math.abs(la - lb) > maxDist) return maxDist + 1;
     let prevPrev = null;
     let prev = Array.from({ length: lb + 1 }, (_, j) => j);
@@ -17,7 +21,13 @@ function boundedEditDistance(a, b, maxDist) {
         const ca = a.charCodeAt(i - 1);
         for (let j = 1; j <= lb; j++) {
             let val = Math.min(prev[j] + 1, curr[j - 1] + 1, prev[j - 1] + (ca === b.charCodeAt(j - 1) ? 0 : 1));
-            if (prevPrev && i > 1 && j > 1 && ca === b.charCodeAt(j - 2) && a.charCodeAt(i - 2) === b.charCodeAt(j - 1)) {
+            if (
+                prevPrev &&
+                i > 1 &&
+                j > 1 &&
+                ca === b.charCodeAt(j - 2) &&
+                a.charCodeAt(i - 2) === b.charCodeAt(j - 1)
+            ) {
                 val = Math.min(val, prevPrev[j - 2] + 1);
             }
             curr.push(val);
@@ -47,7 +57,10 @@ function scoreNearCandidate(qFlat, qToks, candRaw, allowEditDist = true) {
         if (shared > 0) best = (2 * shared) / (qToks.size + cToks.size);
     }
     if (minLen >= 3 && (cFlat.includes(qFlat) || qFlat.includes(cFlat))) {
-        best = Math.max(best, (cFlat.startsWith(qFlat) || cFlat.endsWith(qFlat) ? 0.66 : 0.56) + 0.3 * (minLen / maxLen));
+        best = Math.max(
+            best,
+            (cFlat.startsWith(qFlat) || cFlat.endsWith(qFlat) ? 0.66 : 0.56) + 0.3 * (minLen / maxLen),
+        );
     }
     if (!allowEditDist || qFlat.length > MAX_EDIT_DIST_LEN || cFlat.length > MAX_EDIT_DIST_LEN) return best;
     const maxDist = Math.max(2, Math.floor(maxLen * 0.45));
@@ -57,7 +70,10 @@ function scoreNearCandidate(qFlat, qToks, candRaw, allowEditDist = true) {
 }
 
 export function suggestClosestFiles(query, paths, max = 3) {
-    const qNorm = String(query ?? "").replace(/\\/g, "/").replace(/^\.?\/+/, "").trim();
+    const qNorm = String(query ?? "")
+        .replace(/\\/g, "/")
+        .replace(/^\.?\/+/, "")
+        .trim();
     const qBase = basename(qNorm);
     const qFlatBase = flatAlnum(qBase);
     if (!qFlatBase) return [];
@@ -69,7 +85,11 @@ export function suggestClosestFiles(query, paths, max = 3) {
     return paths
         .map((p) => {
             const pBase = basename(p);
-            const sBase = scoreNearCandidate(hasExt ? qFlatBase : qFlatStem, qToks, hasExt ? pBase : pBase.replace(/\.[a-z0-9]+$/i, ""));
+            const sBase = scoreNearCandidate(
+                hasExt ? qFlatBase : qFlatStem,
+                qToks,
+                hasExt ? pBase : pBase.replace(/\.[a-z0-9]+$/i, ""),
+            );
             return { p, s: hasSlash ? Math.max(scoreNearCandidate(qFlatFull, qToks, p), sBase * 0.9) : sBase };
         })
         .filter((x) => x.s >= 0.44)
@@ -94,13 +114,25 @@ export function suggestClosestSymbols(query, nodes, opts = {}) {
         const bare = n.name.split(/[.:#]/).pop() ?? n.name;
         const qual = n.owner && !/[.:#]/.test(n.name) ? `${n.owner}.${bare}` : n.name;
         const useEd = allowEditDist || i < MAX_FUZZY_SCAN_NODES;
-        const s = Math.max(scoreNearCandidate(qFlatBare, qToks, bare, useEd), hasQual ? scoreNearCandidate(qFlatFull, qToks, qual, useEd) : 0) + (n.exported ? 0.02 : 0);
+        const s =
+            Math.max(
+                scoreNearCandidate(qFlatBare, qToks, bare, useEd),
+                hasQual ? scoreNearCandidate(qFlatFull, qToks, qual, useEd) : 0,
+            ) + (n.exported ? 0.02 : 0);
         if (s < 0.45) continue;
-        const suffix = opts.withSpan && n.span ? ` (${n.span})` : opts.withPath && n.path ? ` (${n.path}${n.span ? `:${n.span}` : ""})` : "";
+        const suffix =
+            opts.withSpan && n.span
+                ? ` (${n.span})`
+                : opts.withPath && n.path
+                  ? ` (${n.path}${n.span ? `:${n.span}` : ""})`
+                  : "";
         const label = `${qual}${suffix}`;
         if (s > (bestByLabel.get(label) ?? 0)) bestByLabel.set(label, s);
     }
-    return [...bestByLabel.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])).slice(0, max).map(([label]) => label);
+    return [...bestByLabel.entries()]
+        .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+        .slice(0, max)
+        .map(([label]) => label);
 }
 
 export function suggestNearTargets(graph, query, inPrefix, max = 3) {
@@ -109,12 +141,22 @@ export function suggestNearTargets(graph, query, inPrefix, max = 3) {
     const q = String(query ?? "").trim();
     const sepPos = /^[A-Za-z]:[\\/]/.test(q) ? q.indexOf(":", 2) : q.indexOf(":");
     const getPaths = () => [...new Set(scoped.map((n) => n.path).filter(Boolean))];
-    if (sepPos > 0 && !q.includes("::") && (q.slice(0, sepPos).includes("/") || /\.[a-z0-9]{1,5}$/i.test(q.slice(0, sepPos)))) {
+    if (
+        sepPos > 0 &&
+        !q.includes("::") &&
+        (q.slice(0, sepPos).includes("/") || /\.[a-z0-9]{1,5}$/i.test(q.slice(0, sepPos)))
+    ) {
         const filePart = q.slice(0, sepPos);
         const allPaths = getPaths();
-        const targetFile = allPaths.find((p) => p === filePart || p.endsWith(`/${filePart}`)) ?? suggestClosestFiles(filePart, allPaths, 2)[0];
+        const targetFile =
+            allPaths.find((p) => p === filePart || p.endsWith(`/${filePart}`)) ??
+            suggestClosestFiles(filePart, allPaths, 2)[0];
         if (targetFile) {
-            const syms = suggestClosestSymbols(q.slice(sepPos + 1), scoped.filter((n) => n.path === targetFile && !isFileLikeNode(n)), { max });
+            const syms = suggestClosestSymbols(
+                q.slice(sepPos + 1),
+                scoped.filter((n) => n.path === targetFile && !isFileLikeNode(n)),
+                { max },
+            );
             if (syms.length) return syms.map((s) => `${targetFile}:${s}`);
         }
     }
@@ -126,4 +168,5 @@ export function suggestNearTargets(graph, query, inPrefix, max = 3) {
 }
 
 /** A fence longer than any run of backticks in the code. */
-export const markdownFence = (code) => "`".repeat(Math.max(2, ...(String(code ?? "").match(/`{3,}/g) ?? []).map((run) => run.length)) + 1);
+export const markdownFence = (code) =>
+    "`".repeat(Math.max(2, ...(String(code ?? "").match(/`{3,}/g) ?? []).map((run) => run.length)) + 1);

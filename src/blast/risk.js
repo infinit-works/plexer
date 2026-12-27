@@ -70,7 +70,11 @@ function classifyRiskLevel(score) {
 }
 
 function summarizeProdImpactedSites(impacted, changedSet) {
-    let directDependents = 0, transitiveDependents = 0, prodImpactedCount = 0, rawSiteCount = 0, weightedSites = 0;
+    let directDependents = 0,
+        transitiveDependents = 0,
+        prodImpactedCount = 0,
+        rawSiteCount = 0,
+        weightedSites = 0;
     const impactedProdFiles = new Set();
     for (let i = 0; i < impacted.length; i++) {
         const hit = impacted[i];
@@ -82,20 +86,43 @@ function summarizeProdImpactedSites(impacted, changedSet) {
         const sites = typeof hit.siteCount === "number" && hit.siteCount > 0 ? hit.siteCount : 1;
         rawSiteCount += sites;
         const depthDecay = hit.depth <= 1 ? 1.0 : Math.pow(0.6, hit.depth - 1);
-        weightedSites += Math.min(sites, 6) * depthDecay * (hit.typeOnly ? 0.35 : 1.0) * confidenceWeight(hit.confidence);
+        weightedSites +=
+            Math.min(sites, 6) * depthDecay * (hit.typeOnly ? 0.35 : 1.0) * confidenceWeight(hit.confidence);
     }
-    return { directDependents, transitiveDependents, prodImpactedCount, rawSiteCount, weightedSites, impactedProdFiles };
+    return {
+        directDependents,
+        transitiveDependents,
+        prodImpactedCount,
+        rawSiteCount,
+        weightedSites,
+        impactedProdFiles,
+    };
 }
 
 /**
  * Compute v4 change risk score (`0..100`) and breakdown from AST site counts, confidence weights,
  * impacted depth distribution, area test coverage, layer violations, co-change warnings, and artifact links.
  */
-export function scoreBlastRisk({ changed = [], impacted = [], areas = [], layerViolations = [], coChanges = [], artifactLinks = [] } = {}) {
+export function scoreBlastRisk({
+    changed = [],
+    impacted = [],
+    areas = [],
+    layerViolations = [],
+    coChanges = [],
+    artifactLinks = [],
+} = {}) {
     const changedSet = new Set(changed.map((c) => c.path));
-    const { directDependents, transitiveDependents, prodImpactedCount, rawSiteCount, weightedSites, impactedProdFiles } =
-        summarizeProdImpactedSites(impacted, changedSet);
-    let untestedAreas = 0, staleAreas = 0, testedAreas = 0;
+    const {
+        directDependents,
+        transitiveDependents,
+        prodImpactedCount,
+        rawSiteCount,
+        weightedSites,
+        impactedProdFiles,
+    } = summarizeProdImpactedSites(impacted, changedSet);
+    let untestedAreas = 0,
+        staleAreas = 0,
+        testedAreas = 0;
     for (const a of areas) {
         if (a.tests === "none") untestedAreas += 1;
         else if (a.tests === "stale") staleAreas += 1;
@@ -112,10 +139,17 @@ export function scoreBlastRisk({ changed = [], impacted = [], areas = [], layerV
     const archPts = Math.min(10, violationCount * 5 + coChangeCount * 2.5 + artifactLinkCount * 2);
     const score = Math.min(100, Math.round(impactPts + breadthPts + testGapPts + archPts));
     return {
-        score, level: classifyRiskLevel(score), siteCount: rawSiteCount,
+        score,
+        level: classifyRiskLevel(score),
+        siteCount: rawSiteCount,
         confidenceWeightedSites: Math.round(weightedSites * 100) / 100,
-        directDependents, transitiveDependents, impactedFiles: impactedProdFiles.size,
-        untestedAreas, staleAreas, layerViolations: violationCount, coChanges: coChangeCount,
+        directDependents,
+        transitiveDependents,
+        impactedFiles: impactedProdFiles.size,
+        untestedAreas,
+        staleAreas,
+        layerViolations: violationCount,
+        coChanges: coChangeCount,
         ...(artifactLinkCount > 0 ? { artifactLinks: artifactLinkCount } : {}),
     };
 }

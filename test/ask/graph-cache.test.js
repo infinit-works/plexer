@@ -14,10 +14,15 @@ describe("graph-cache: graph stamps and helpers", () => {
     });
 
     it("a stamp no longer matches once nodes or edges change", () => {
-        const graph = { nodes: [{ id: "a" }, { id: "b" }], edges: [{ source: "a", target: "b" }] }, stamp = graphCacheStamp(graph);
+        const graph = { nodes: [{ id: "a" }, { id: "b" }], edges: [{ source: "a", target: "b" }] },
+            stamp = graphCacheStamp(graph);
         assert.equal(graphCacheMatches(stamp, graph), true);
         assert.equal(graphCacheMatches(stamp, { ...graph, edges: [...graph.edges] }), false, "edges array replaced");
-        assert.equal(graphCacheMatches(stamp, { ...graph, nodes: [{ id: "z" }, { id: "b" }] }), false, "first id changed");
+        assert.equal(
+            graphCacheMatches(stamp, { ...graph, nodes: [{ id: "z" }, { id: "b" }] }),
+            false,
+            "first id changed",
+        );
         assert.equal(graphCacheMatches(stamp, { ...graph, nodes: [{ id: "a" }] }), false, "node count changed");
         assert.equal(graphCacheMatches(null, graph), false);
         graph.edges.push({ source: "b", target: "a" });

@@ -6,17 +6,31 @@ import { extname, join, posix } from "node:path";
 import { ensureMapSet } from "../util/id.js";
 import { compareUtf16, globToRegExp, isTestPath } from "../util/paths.js";
 import {
-    dirnameRel, MAX_ARTIFACT_BYTES, normalizeRepoRelPath, readSmallText, recordLink, resolveDiskOrCodeTarget, resolveUniqueSymbol, tryResolveWithSuffixes,
+    dirnameRel,
+    MAX_ARTIFACT_BYTES,
+    normalizeRepoRelPath,
+    readSmallText,
+    recordLink,
+    resolveDiskOrCodeTarget,
+    resolveUniqueSymbol,
+    tryResolveWithSuffixes,
 } from "./artifact-shared.js";
 import { canBePath, isEventName, isQueuedName, isTextKey, pathsIn, tablesIn } from "./code-mentions.js";
 import {
-    buildConstantIndex, collectMountedRouterPrefixes, extractArtifactEnvKeys, extractArtifactTopicRefs, extractGatewayRoutes, normalizeRoutePath, resolveExprValue,
+    buildConstantIndex,
+    collectMountedRouterPrefixes,
+    extractArtifactEnvKeys,
+    extractArtifactTopicRefs,
+    extractGatewayRoutes,
+    normalizeRoutePath,
+    resolveExprValue,
     routeMethodKey,
 } from "./contract-facts.js";
 
 const MAX_GLOB_EXPAND_TARGETS = 48;
 
-const ENV_CONTRACT_ARTIFACT_RE = /(?:^|\/)(?:\.env(?:\.[^/]+)?|docker-compose[^/]*\.ya?ml|compose[^/]*\.ya?ml|\.github\/workflows\/[^/]+\.ya?ml)$/i;
+const ENV_CONTRACT_ARTIFACT_RE =
+    /(?:^|\/)(?:\.env(?:\.[^/]+)?|docker-compose[^/]*\.ya?ml|compose[^/]*\.ya?ml|\.github\/workflows\/[^/]+\.ya?ml)$/i;
 const DOCKERFILE_BASENAME_RE = /(?:^|\/)dockerfile(?:\.[^/]+)?$/i;
 /** Schemas with a grammar of their own. `artifact-schemas.js` links them. */
 const API_SCHEMA_RE = /\.(?:graphql|gql|proto)$/i;
@@ -29,17 +43,23 @@ function resolveVerifiedRepoTarget(state, sourceRel, sourceDir, rawPath, opts = 
     if (!clean || !canBePath(clean, opts.allowDir)) return null;
     const localNorm = sourceDir ? normalizeRepoRelPath(sourceDir, clean, false) : null;
     const repoNorm = normalizeRepoRelPath("", clean, true);
-    const hit = (localNorm && localNorm !== sourceRel ? resolveDiskOrCodeTarget(state, localNorm) : null)
-        ?? (repoNorm && repoNorm !== sourceRel ? resolveDiskOrCodeTarget(state, repoNorm) : null);
+    const hit =
+        (localNorm && localNorm !== sourceRel ? resolveDiskOrCodeTarget(state, localNorm) : null) ??
+        (repoNorm && repoNorm !== sourceRel ? resolveDiskOrCodeTarget(state, repoNorm) : null);
     return hit && (opts.allowDir || hit.kind !== "dir") ? hit : null;
 }
 
 function resolveGlobRepoTargets(state, sourceRel, sourceDir, rawGlob) {
-    const clean = String(rawGlob || "").trim().replace(/\\/g, "/");
+    const clean = String(rawGlob || "")
+        .trim()
+        .replace(/\\/g, "/");
     if (!clean || clean.startsWith("http://") || clean.startsWith("https://") || clean.includes("${"))
         return { dirTarget: null, fileTargets: [] };
     const prefixRaw = clean.split(/[*?[\]{}]/)[0].replace(/\/+$/, "");
-    const dirHit = prefixRaw && prefixRaw !== "." ? resolveVerifiedRepoTarget(state, sourceRel, sourceDir, prefixRaw, { allowDir: true }) : null;
+    const dirHit =
+        prefixRaw && prefixRaw !== "."
+            ? resolveVerifiedRepoTarget(state, sourceRel, sourceDir, prefixRaw, { allowDir: true })
+            : null;
     const joined = clean.startsWith("/")
         ? clean.replace(/^\/+/, "")
         : (sourceDir ? posix.normalize(posix.join(sourceDir, clean)) : posix.normalize(clean)).replace(/^\.\//, "");
@@ -73,24 +93,48 @@ function resolveDocUrlAgainstSites(state, url) {
 /** The definition that a comment names, when only one has that name. */
 function findNamedDefinition(state, raw) {
     const name = raw.trim().replace(/[.,;:)>`]+$/, "");
-    return (/[.#]/.test(name) && state.uniqueOwnerMember.get(name.replace("#", "."))) || resolveUniqueSymbol(state, name);
+    return (
+        (/[.#]/.test(name) && state.uniqueOwnerMember.get(name.replace("#", "."))) || resolveUniqueSymbol(state, name)
+    );
 }
 
 /** Links a file to those that its code reads and to what its comments point to. */
 function linkPaths(state, source, paths, isWorkflowScript = false) {
-    const dir = dirnameRel(source), fileAt = (raw, allowDir) => resolveVerifiedRepoTarget(state, source, dir, raw, { allowDir })?.target;
+    const dir = dirnameRel(source),
+        fileAt = (raw, allowDir) => resolveVerifiedRepoTarget(state, source, dir, raw, { allowDir })?.target;
     for (const { line, raw, refKind, isSymbol, isGlob, allowDir, nonCodeOnly } of paths) {
         if (refKind.startsWith("doc_comment")) {
-            const symbol = isSymbol && findNamedDefinition(state, raw), isOther = symbol && symbol.path !== source;
-            const target = isSymbol ? isOther && symbol.id : refKind === "doc_comment_url" ? resolveDocUrlAgainstSites(state, raw) : fileAt(raw.split("#")[0]);
-            if (target && target !== source) recordLink(state, source, target, "doc_link", "inferred", line, raw, refKind);
+            const symbol = isSymbol && findNamedDefinition(state, raw),
+                isOther = symbol && symbol.path !== source;
+            const target = isSymbol
+                ? isOther && symbol.id
+                : refKind === "doc_comment_url"
+                  ? resolveDocUrlAgainstSites(state, raw)
+                  : fileAt(raw.split("#")[0]);
+            if (target && target !== source)
+                recordLink(state, source, target, "doc_link", "inferred", line, raw, refKind);
             continue;
         }
-        const { dirTarget, fileTargets } = isGlob ? resolveGlobRepoTargets(state, source, dir, raw) : { dirTarget: fileAt(raw, allowDir), fileTargets: [] };
+        const { dirTarget, fileTargets } = isGlob
+            ? resolveGlobRepoTargets(state, source, dir, raw)
+            : { dirTarget: fileAt(raw, allowDir), fileTargets: [] };
         for (const target of [dirTarget, ...fileTargets]) {
             if (!target || target === source || (nonCodeOnly && state.codeFilePaths.has(target))) continue;
-            const relation = isWorkflowScript ? "workflow_link" : DOC_EXTS.has(extname(target).toLowerCase()) ? "doc_link" : "asset_link";
-            recordLink(state, source, target, relation, "extracted", line, raw, isWorkflowScript ? "script_io" : refKind);
+            const relation = isWorkflowScript
+                ? "workflow_link"
+                : DOC_EXTS.has(extname(target).toLowerCase())
+                  ? "doc_link"
+                  : "asset_link";
+            recordLink(
+                state,
+                source,
+                target,
+                relation,
+                "extracted",
+                line,
+                raw,
+                isWorkflowScript ? "script_io" : refKind,
+            );
         }
     }
 }
@@ -98,8 +142,11 @@ function linkPaths(state, source, paths, isWorkflowScript = false) {
 /** Links the pages that have an attribute or id to the code that looks for it. */
 function linkAnchors(state, path, anchors = []) {
     for (const [, name, kind] of anchors) {
-        const isId = kind === "html_id_mount", pages = (isId ? state.htmlIdMounts : state.htmlDataMounts)?.get(name) ?? [];
-        for (const { file, line } of pages) if (file !== path) recordLink(state, file, path, "mount_link", "extracted", line, isId ? `#${name}` : name, kind);
+        const isId = kind === "html_id_mount",
+            pages = (isId ? state.htmlIdMounts : state.htmlDataMounts)?.get(name) ?? [];
+        for (const { file, line } of pages)
+            if (file !== path)
+                recordLink(state, file, path, "mount_link", "extracted", line, isId ? `#${name}` : name, kind);
     }
 }
 
@@ -108,7 +155,10 @@ const segmentCount = (route) => route.split("/").filter(Boolean).length;
 /** The calls of HTTP routes, as `{ route, line, raw, origin, method }`. `consts` are the constants of the file. */
 export function calledRoutes(path, calls = [], consts) {
     return calls.flatMap(([line, address, method]) => {
-        const text = valueOf(address, consts, path), origin = /^https?:\/\/[^/]+/.exec(text)?.[0] ?? "", raw = text?.slice(origin.length), route = normalizeRoutePath(raw);
+        const text = valueOf(address, consts, path),
+            origin = /^https?:\/\/[^/]+/.exec(text)?.[0] ?? "",
+            raw = text?.slice(origin.length),
+            route = normalizeRoutePath(raw);
         return text?.includes("/") && segmentCount(route) >= 2 ? [{ route, line, raw, origin, method }] : [];
     });
 }
@@ -166,22 +216,33 @@ class Contracts {
                 for (const method of methods) addOwner(this.routeDefsByMethod, routeMethodKey(method, key), path, 3);
             }
         }
-        for (const { route, ...call } of calledRoutes(path, calls, consts)) addUse(this.routeCalls, route, { relPath: path, ...call }, 24);
+        for (const { route, ...call } of calledRoutes(path, calls, consts))
+            addUse(this.routeCalls, route, { relPath: path, ...call }, 24);
     }
 
     add(path, mentions, consts, prefixes) {
-        const { variables = [], sent = [], awaited = [], flags = [], texts = [], schemas = [] } = mentions, value = (one) => valueOf(one, consts, path);
-        for (const one of variables) if (!one.of || COMPOSED_ENV_KEY_RE.test(value(one))) addOwner(this.envOwners, value(one), path, 8);
+        const { variables = [], sent = [], awaited = [], flags = [], texts = [], schemas = [] } = mentions,
+            value = (one) => valueOf(one, consts, path);
+        for (const one of variables)
+            if (!one.of || COMPOSED_ENV_KEY_RE.test(value(one))) addOwner(this.envOwners, value(one), path, 8);
         this.addRoutes(path, mentions, consts, prefixes);
         for (const [line, name, isAdded] of sent) {
             const raw = value(name);
-            if (isEventName(raw) && (!isAdded || isQueuedName(raw))) addUse(this.sent, raw, { relPath: path, line, raw }, 24);
+            if (isEventName(raw) && (!isAdded || isQueuedName(raw)))
+                addUse(this.sent, raw, { relPath: path, line, raw }, 24);
         }
         for (const name of awaited) if (isEventName(value(name))) addOwner(this.awaited, value(name), path, 8);
         this.addTables(path, mentions.tables);
         for (const flag of flags) addOwner(this.cliFlags, flag, path, 8);
-        for (const [line, key] of texts) if (isTextKey(value(key) ?? "")) addUse(this.i18nCalls, value(key), { relPath: path, line }, 24);
-        for (const [line, raw] of schemas) addUse(this.jsonSchemaRefs, posix.basename(raw.replace(/\\/g, "/")).toLowerCase(), { relPath: path, line, raw }, 24);
+        for (const [line, key] of texts)
+            if (isTextKey(value(key) ?? "")) addUse(this.i18nCalls, value(key), { relPath: path, line }, 24);
+        for (const [line, raw] of schemas)
+            addUse(
+                this.jsonSchemaRefs,
+                posix.basename(raw.replace(/\\/g, "/")).toLowerCase(),
+                { relPath: path, line, raw },
+                24,
+            );
     }
 }
 
@@ -210,9 +271,15 @@ function emitEnvContractLinksForArtifacts(state, artifactFiles, envOwners) {
     for (const af of artifactFiles) {
         if (typeof af.content !== "string" || !af.content || DOCKERFILE_BASENAME_RE.test(af.relPath)) continue;
         const isEnvArtifact = ENV_CONTRACT_ARTIFACT_RE.test(af.relPath);
-        const isEligibleKind = isEnvArtifact || af.kind === "workflow" || af.kind === "config" || af.kind === "manifest" || af.kind === "doc";
+        const isEligibleKind =
+            isEnvArtifact ||
+            af.kind === "workflow" ||
+            af.kind === "config" ||
+            af.kind === "manifest" ||
+            af.kind === "doc";
         if (!isEligibleKind) continue;
-        const rel = af.kind === "workflow" ? "workflow_link" : (af.kind === "doc" && !isEnvArtifact ? "doc_link" : "schema_link");
+        const rel =
+            af.kind === "workflow" ? "workflow_link" : af.kind === "doc" && !isEnvArtifact ? "doc_link" : "schema_link";
         const emittedKeys = new Set();
         const parsedEnvKeys = af.kind !== "doc" ? extractArtifactEnvKeys(af.content) : null;
         if (parsedEnvKeys && parsedEnvKeys.size > 0) {
@@ -280,7 +347,8 @@ function emitHttpRouteLinks(state, routeDefs, routeCalls, routeDefsByMethod = nu
 function emitGatewayRouteLinksForArtifacts(state, artifactFiles, routeDefs) {
     if (!routeDefs || routeDefs.size === 0) return;
     for (const af of artifactFiles) {
-        if (typeof af.content !== "string" || !/\.conf$/i.test(af.relPath) || !af.content.includes("location")) continue;
+        if (typeof af.content !== "string" || !/\.conf$/i.test(af.relPath) || !af.content.includes("location"))
+            continue;
         for (const { norm, raw, line } of extractGatewayRoutes(af.content)) {
             const handlers = routeDefs.get(norm);
             if (!handlers || handlers.size === 0 || handlers.size > 3) continue;
@@ -293,12 +361,18 @@ function emitGatewayRouteLinksForArtifacts(state, artifactFiles, routeDefs) {
 
 function emitEventArtifactLinks(state, artifactFiles, emitters, listeners) {
     const ownersByTopic = new Map();
-    const add = (topic, path) => { if (/[.:]/.test(topic)) addOwner(ownersByTopic, topic, path, 6); };
+    const add = (topic, path) => {
+        if (/[.:]/.test(topic)) addOwner(ownersByTopic, topic, path, 6);
+    };
     for (const [topic, sources] of emitters) for (const { relPath } of sources) add(topic, relPath);
     for (const [topic, paths] of listeners) for (const path of paths) add(topic, path);
     if (ownersByTopic.size === 0) return;
     for (const af of artifactFiles) {
-        if (typeof af.content !== "string" || (af.kind !== "config" && af.kind !== "manifest" && af.kind !== "workflow")) continue;
+        if (
+            typeof af.content !== "string" ||
+            (af.kind !== "config" && af.kind !== "manifest" && af.kind !== "workflow")
+        )
+            continue;
         const refs = extractArtifactTopicRefs(af.content);
         for (const [topic, line] of refs) {
             const owners = ownersByTopic.get(topic);
@@ -326,7 +400,11 @@ function emitMappedTargetLinks(state, sourceMap, targetMap, { relation, refKind,
 }
 
 function emitEventChannelLinks(state, emitters, listeners) {
-    emitMappedTargetLinks(state, emitters, listeners, { relation: "mount_link", refKind: "event_channel", maxTargets: 8 });
+    emitMappedTargetLinks(state, emitters, listeners, {
+        relation: "mount_link",
+        refKind: "event_channel",
+        maxTargets: 8,
+    });
 }
 
 const isSqlOrPrismaFile = (p) => /\.(?:sql|prisma)$/i.test(p);
@@ -352,10 +430,10 @@ function emitSqlSchemaLinks(state, tableDefs, tableRefs, tableDefLines = null) {
     }
 }
 
-
 /** Links what code says to files, definitions, and other code. `mentions` has what `mentionsIn` gives for each code file that says something, by path. */
 export function linkMentions(state, artifactFiles, mentions) {
-    const contracts = state.codeContracts = new Contracts(), scripts = new Set();
+    const contracts = (state.codeContracts = new Contracts()),
+        scripts = new Set();
     for (const { relPath, kind, content } of artifactFiles) {
         if (typeof content !== "string") continue;
         if (isSqlOrPrismaFile(relPath)) contracts.addTables(relPath, tablesIn(relPath, content));
@@ -368,14 +446,28 @@ export function linkMentions(state, artifactFiles, mentions) {
         const content = readSmallText(join(state.absRoot, relPath), MAX_ARTIFACT_BYTES);
         if (content !== null) contracts.schemaSourceTexts.push({ relPath, content });
     }
-    const files = paths.filter((path) => !API_SCHEMA_RE.test(path)).map((relPath) => ({ relPath, ...mentions.get(relPath) }));
-    const constants = buildConstantIndex(files), prefixes = collectMountedRouterPrefixes(files, constants);
+    const files = paths
+        .filter((path) => !API_SCHEMA_RE.test(path))
+        .map((relPath) => ({ relPath, ...mentions.get(relPath) }));
+    const constants = buildConstantIndex(files),
+        prefixes = collectMountedRouterPrefixes(files, constants);
     for (const { relPath, ...said } of files) {
         linkPaths(state, relPath, said.paths ?? []);
         linkAnchors(state, relPath, said.anchors);
         contracts.add(relPath, said, constants.constsByFile.get(relPath), prefixes.get(relPath));
     }
-    const { envOwners, routeDefs, routeDefsByMethod, routeDefsAny, routeCalls, sent, awaited, sqlDefs, sqlRefs, sqlDefLines } = contracts;
+    const {
+        envOwners,
+        routeDefs,
+        routeDefsByMethod,
+        routeDefsAny,
+        routeCalls,
+        sent,
+        awaited,
+        sqlDefs,
+        sqlRefs,
+        sqlDefLines,
+    } = contracts;
     emitEnvContractLinksForArtifacts(state, artifactFiles, envOwners);
     emitHttpRouteLinks(state, routeDefs, routeCalls, routeDefsByMethod, routeDefsAny);
     emitGatewayRouteLinksForArtifacts(state, artifactFiles, routeDefs);

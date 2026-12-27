@@ -2,9 +2,16 @@ import { grammarNameOf, grammarOf, parseWasm, warmGrammars } from "./grammars.js
 import { normalizeLuauForParse } from "./luau/normalize.js";
 
 const IDENT_TYPES = new Set([
-    "identifier", "property_identifier", "shorthand_property_identifier",
-    "shorthand_property_identifier_pattern", "type_identifier", "field_identifier",
-    "name", "constant", "simple_identifier", "package_identifier",
+    "identifier",
+    "property_identifier",
+    "shorthand_property_identifier",
+    "shorthand_property_identifier_pattern",
+    "type_identifier",
+    "field_identifier",
+    "name",
+    "constant",
+    "simple_identifier",
+    "package_identifier",
 ]);
 
 const PROPERTY_IDENT_TYPES = new Set(["property_identifier", "field_identifier"]);
@@ -30,34 +37,87 @@ const PROPERTY_FIELD_PARENT_TYPES = new Map([
     ["field_declaration", "name"],
 ]);
 const FN_SCOPE_TYPES = new Set([
-    "program", "source_file", "module", "chunk", "compilation_unit",
-    "function_declaration", "generator_function_declaration", "function_expression",
-    "generator_function", "arrow_function", "function_definition", "function",
-    "local_function", "method_definition", "method_declaration", "constructor_declaration",
-    "func_literal", "function_item", "closure_expression", "lambda", "lambda_expression",
-    "method", "singleton_method",
+    "program",
+    "source_file",
+    "module",
+    "chunk",
+    "compilation_unit",
+    "function_declaration",
+    "generator_function_declaration",
+    "function_expression",
+    "generator_function",
+    "arrow_function",
+    "function_definition",
+    "function",
+    "local_function",
+    "method_definition",
+    "method_declaration",
+    "constructor_declaration",
+    "func_literal",
+    "function_item",
+    "closure_expression",
+    "lambda",
+    "lambda_expression",
+    "method",
+    "singleton_method",
 ]);
 const SCOPE_TYPES = new Set([
     ...FN_SCOPE_TYPES,
-    "statement_block", "compound_statement", "block",
-    "class_declaration", "class_definition", "class",
-    "catch_clause", "except_clause", "with_statement",
-    "for_statement", "for_in_statement", "for_of_statement", "enhanced_for_statement",
-    "foreach_statement", "for_expression", "for_generic_clause", "for_numeric_clause",
-    "range_clause", "if_let_expression", "while_let_expression", "match_arm",
-    "list_comprehension", "dictionary_comprehension", "set_comprehension", "generator_expression",
-    "do_statement", "repeat_statement", "if_statement", "while_statement", "type_switch_statement",
+    "statement_block",
+    "compound_statement",
+    "block",
+    "class_declaration",
+    "class_definition",
+    "class",
+    "catch_clause",
+    "except_clause",
+    "with_statement",
+    "for_statement",
+    "for_in_statement",
+    "for_of_statement",
+    "enhanced_for_statement",
+    "foreach_statement",
+    "for_expression",
+    "for_generic_clause",
+    "for_numeric_clause",
+    "range_clause",
+    "if_let_expression",
+    "while_let_expression",
+    "match_arm",
+    "list_comprehension",
+    "dictionary_comprehension",
+    "set_comprehension",
+    "generator_expression",
+    "do_statement",
+    "repeat_statement",
+    "if_statement",
+    "while_statement",
+    "type_switch_statement",
 ]);
-const JS_PATTERN_CONTAINERS = new Set(["object_pattern", "array_pattern", "rest_pattern", "tuple_pattern", "list_pattern", "pattern_list"]);
+const JS_PATTERN_CONTAINERS = new Set([
+    "object_pattern",
+    "array_pattern",
+    "rest_pattern",
+    "tuple_pattern",
+    "list_pattern",
+    "pattern_list",
+]);
 const PARAM_CONTAINER_TYPES = new Set(["parameters", "formal_parameters", "parameter_list", "lambda_parameters"]);
-const SIMPLE_IDENT_BIND_TYPES = new Set(["identifier", "shorthand_property_identifier_pattern", "name", "simple_identifier"]);
+const SIMPLE_IDENT_BIND_TYPES = new Set([
+    "identifier",
+    "shorthand_property_identifier_pattern",
+    "name",
+    "simple_identifier",
+]);
 const LUA_LOCAL_DECL_RE = /^local\b/;
 
 function inspectTreeErrors(root) {
     if (!root || (typeof root.hasError === "boolean" && !root.hasError)) {
         return { errorCount: 0, firstErrorLine: null, firstErrorSnippet: "", errors: [] };
     }
-    let errorCount = 0, firstErrorLine = null, firstErrorSnippet = "";
+    let errorCount = 0,
+        firstErrorLine = null,
+        firstErrorSnippet = "";
     const errors = [];
     const stack = [root];
     while (stack.length) {
@@ -66,7 +126,10 @@ function inspectTreeErrors(root) {
         if (node.type === "ERROR" || node.isError || node.isMissing) {
             errorCount++;
             const ln = (node.startPosition?.row ?? 0) + 1;
-            const snippet = String(node.text || "").replace(/\s+/g, " ").trim().slice(0, 60);
+            const snippet = String(node.text || "")
+                .replace(/\s+/g, " ")
+                .trim()
+                .slice(0, 60);
             const fp = `${node.isMissing ? "MISSING" : node.type}:${snippet}`;
             errors.push({ line: ln, snippet, fp });
             if (firstErrorLine === null || ln < firstErrorLine) {
@@ -78,32 +141,62 @@ function inspectTreeErrors(root) {
         if (typeof node.hasError === "boolean" && !node.hasError) continue;
         for (let c = (node.childCount || 0) - 1; c >= 0; c--) {
             const ch = node.child(c);
-            if (ch && (typeof ch.hasError !== "boolean" || ch.hasError || ch.isMissing || ch.isError || ch.type === "ERROR")) stack.push(ch);
+            if (
+                ch &&
+                (typeof ch.hasError !== "boolean" || ch.hasError || ch.isMissing || ch.isError || ch.type === "ERROR")
+            )
+                stack.push(ch);
         }
     }
     return { errorCount, firstErrorLine, firstErrorSnippet, errors };
 }
 
 export function inspectSyntaxErrorsSync(filePath, sourceText) {
-    const wasm = grammarNameOf(filePath), lang = grammarOf(wasm);
+    const wasm = grammarNameOf(filePath),
+        lang = grammarOf(wasm);
     if (!lang) return null;
     const root = parseWasm(lang, wasm === "luau" ? normalizeLuauForParse(sourceText) : sourceText, wasm);
     if (!root) return null;
-    try { return inspectTreeErrors(root); } finally { root._tree?.delete?.(); }
+    try {
+        return inspectTreeErrors(root);
+    } finally {
+        root._tree?.delete?.();
+    }
 }
 
 export function checkSyntaxDeltaSync(filePath, beforeText, afterText) {
     const after = inspectSyntaxErrorsSync(filePath, afterText);
     if (!after) return null;
-    if (after.errorCount === 0) return { ok: true, checked: true, beforeErrors: 0, afterErrors: 0, delta: 0, newErrors: 0, firstErrorLine: null, firstErrorSnippet: "" };
+    if (after.errorCount === 0)
+        return {
+            ok: true,
+            checked: true,
+            beforeErrors: 0,
+            afterErrors: 0,
+            delta: 0,
+            newErrors: 0,
+            firstErrorLine: null,
+            firstErrorSnippet: "",
+        };
     const before = beforeText != null ? inspectSyntaxErrorsSync(filePath, beforeText) : null;
-    const beforeErrors = before?.errorCount ?? 0, delta = after.errorCount - beforeErrors;
+    const beforeErrors = before?.errorCount ?? 0,
+        delta = after.errorCount - beforeErrors;
     if (before === null) {
-        return { ok: false, checked: true, beforeErrors: 0, afterErrors: after.errorCount, delta: after.errorCount, newErrors: after.errorCount, firstErrorLine: after.firstErrorLine, firstErrorSnippet: after.firstErrorSnippet };
+        return {
+            ok: false,
+            checked: true,
+            beforeErrors: 0,
+            afterErrors: after.errorCount,
+            delta: after.errorCount,
+            newErrors: after.errorCount,
+            firstErrorLine: after.firstErrorLine,
+            firstErrorSnippet: after.firstErrorSnippet,
+        };
     }
     const beforeCounts = new Map();
     for (const e of before.errors ?? []) beforeCounts.set(e.fp, (beforeCounts.get(e.fp) ?? 0) + 1);
-    let newErrors = 0, firstNew = null;
+    let newErrors = 0,
+        firstNew = null;
     for (const e of after.errors ?? []) {
         const rem = beforeCounts.get(e.fp) ?? 0;
         if (rem > 0) beforeCounts.set(e.fp, rem - 1);
@@ -114,7 +207,12 @@ export function checkSyntaxDeltaSync(filePath, beforeText, afterText) {
     }
     const ok = delta <= 0 && newErrors === 0;
     return {
-        ok, checked: true, beforeErrors, afterErrors: after.errorCount, delta, newErrors,
+        ok,
+        checked: true,
+        beforeErrors,
+        afterErrors: after.errorCount,
+        delta,
+        newErrors,
         firstErrorLine: firstNew?.line ?? after.firstErrorLine,
         firstErrorSnippet: firstNew?.snippet ?? after.firstErrorSnippet,
     };
@@ -122,8 +220,16 @@ export function checkSyntaxDeltaSync(filePath, beforeText, afterText) {
 
 export async function checkSyntaxDelta(filePath, beforeText, afterText) {
     await warmGrammars([filePath]);
-    return checkSyntaxDeltaSync(filePath, beforeText, afterText)
-        ?? { ok: true, checked: false, beforeErrors: 0, afterErrors: 0, delta: 0, firstErrorLine: null };
+    return (
+        checkSyntaxDeltaSync(filePath, beforeText, afterText) ?? {
+            ok: true,
+            checked: false,
+            beforeErrors: 0,
+            afterErrors: 0,
+            delta: 0,
+            firstErrorLine: null,
+        }
+    );
 }
 
 function isPropertyOrMemberNode(node) {
@@ -147,19 +253,35 @@ function patternBindsName(pat, targetName) {
             if (cur.text === targetName) return true;
             continue;
         }
-        if (t === "assignment_pattern" || t === "object_assignment_pattern" || t === "default_parameter" || t === "typed_default_parameter") {
+        if (
+            t === "assignment_pattern" ||
+            t === "object_assignment_pattern" ||
+            t === "default_parameter" ||
+            t === "typed_default_parameter"
+        ) {
             stack.push(cur.childForFieldName?.("left") ?? cur.childForFieldName?.("name") ?? cur.namedChild?.(0));
             continue;
         }
-        if (t === "pair_pattern") { stack.push(cur.childForFieldName?.("value")); continue; }
-        if (t === "required_parameter" || t === "optional_parameter" || t === "rest_parameter" || t === "parameter" || t === "parameter_declaration" || t === "typed_parameter") {
+        if (t === "pair_pattern") {
+            stack.push(cur.childForFieldName?.("value"));
+            continue;
+        }
+        if (
+            t === "required_parameter" ||
+            t === "optional_parameter" ||
+            t === "rest_parameter" ||
+            t === "parameter" ||
+            t === "parameter_declaration" ||
+            t === "typed_parameter"
+        ) {
             const p = cur.childForFieldName?.("pattern") ?? cur.childForFieldName?.("name");
             if (p) stack.push(p);
             else {
                 const typeNode = cur.childForFieldName?.("type");
                 for (let i = 0; i < (cur.namedChildCount || 0); i++) {
                     const ch = cur.namedChild(i);
-                    if (ch && ch.type !== "type" && (!typeNode || ch.startIndex !== typeNode.startIndex)) stack.push(ch);
+                    if (ch && ch.type !== "type" && (!typeNode || ch.startIndex !== typeNode.startIndex))
+                        stack.push(ch);
                 }
             }
             continue;
@@ -175,8 +297,16 @@ function patternBindsName(pat, targetName) {
             }
             continue;
         }
-        if (t === "shorthand_field_identifier") { if (cur.text === targetName) return true; continue; }
-        if (JS_PATTERN_CONTAINERS.has(t) || t === "parenthesized_expression" || t === "list_splat_pattern" || t === "dictionary_splat_pattern") {
+        if (t === "shorthand_field_identifier") {
+            if (cur.text === targetName) return true;
+            continue;
+        }
+        if (
+            JS_PATTERN_CONTAINERS.has(t) ||
+            t === "parenthesized_expression" ||
+            t === "list_splat_pattern" ||
+            t === "dictionary_splat_pattern"
+        ) {
             for (let i = 0; i < (cur.namedChildCount || 0); i++) stack.push(cur.namedChild(i));
         }
     }
@@ -203,7 +333,8 @@ function declNodeBindsName(node, targetName, isRoot) {
         const lhs = node.childForFieldName?.("left");
         if (!lhs) return false;
         if (lhs.type === "expression_list") {
-            for (let i = 0; i < (lhs.namedChildCount || 0); i++) if (patternBindsName(lhs.namedChild(i), targetName)) return true;
+            for (let i = 0; i < (lhs.namedChildCount || 0); i++)
+                if (patternBindsName(lhs.namedChild(i), targetName)) return true;
             return false;
         }
         return patternBindsName(lhs, targetName);
@@ -213,7 +344,15 @@ function declNodeBindsName(node, targetName, isRoot) {
         for (const n of node.childrenForFieldName?.("name") ?? []) if (n?.text === targetName) return true;
         return false;
     }
-    if (t === "function_declaration" || t === "generator_function_declaration" || t === "function_definition" || t === "function_item" || t === "class_declaration" || t === "class_definition" || t === "local_function") {
+    if (
+        t === "function_declaration" ||
+        t === "generator_function_declaration" ||
+        t === "function_definition" ||
+        t === "function_item" ||
+        t === "class_declaration" ||
+        t === "class_definition" ||
+        t === "local_function"
+    ) {
         const nm = node.childForFieldName?.("name");
         return nm?.type === "identifier" && nm.text === targetName;
     }
@@ -244,11 +383,26 @@ function scopeHeaderBindsName(scopeNode, targetName, rootId) {
         if (p && patternBindsName(p, targetName)) return true;
     }
     if (t === "except_clause") {
-        const alias = scopeNode.childForFieldName?.("alias") ?? scopeNode.namedChildren?.find((c) => c.type === "as_pattern")?.childForFieldName?.("alias");
+        const alias =
+            scopeNode.childForFieldName?.("alias") ??
+            scopeNode.namedChildren?.find((c) => c.type === "as_pattern")?.childForFieldName?.("alias");
         if (alias && patternBindsName(alias, targetName)) return true;
     }
-    if (t === "for_in_statement" || t === "for_of_statement" || t === "for_statement" || t === "enhanced_for_statement" || t === "foreach_statement" || t === "for_expression" || t === "range_clause" || t === "for_generic_clause" || t === "for_numeric_clause") {
-        const lhs = scopeNode.childForFieldName?.("left") ?? scopeNode.childForFieldName?.("pattern") ?? scopeNode.childForFieldName?.("name");
+    if (
+        t === "for_in_statement" ||
+        t === "for_of_statement" ||
+        t === "for_statement" ||
+        t === "enhanced_for_statement" ||
+        t === "foreach_statement" ||
+        t === "for_expression" ||
+        t === "range_clause" ||
+        t === "for_generic_clause" ||
+        t === "for_numeric_clause"
+    ) {
+        const lhs =
+            scopeNode.childForFieldName?.("left") ??
+            scopeNode.childForFieldName?.("pattern") ??
+            scopeNode.childForFieldName?.("name");
         if (lhs && patternBindsName(lhs, targetName)) return true;
     }
     if (t === "with_statement") {
@@ -264,23 +418,61 @@ function scopeHeaderBindsName(scopeNode, targetName, rootId) {
             }
         }
     }
-    if (t === "list_comprehension" || t === "dictionary_comprehension" || t === "set_comprehension" || t === "generator_expression") {
+    if (
+        t === "list_comprehension" ||
+        t === "dictionary_comprehension" ||
+        t === "set_comprehension" ||
+        t === "generator_expression"
+    ) {
         for (let i = 0; i < (scopeNode.namedChildCount || 0); i++) {
             const ch = scopeNode.namedChild(i);
-            if (ch?.type === "for_in_clause" && patternBindsName(ch.childForFieldName?.("left"), targetName)) return true;
+            if (ch?.type === "for_in_clause" && patternBindsName(ch.childForFieldName?.("left"), targetName))
+                return true;
         }
     }
-    if (t === "function_declaration" || t === "generator_function_declaration" || t === "function_expression" || t === "generator_function" || t === "function_definition" || t === "function" || t === "local_function" || t === "method_definition" || t === "method_declaration" || t === "constructor_declaration" || t === "func_literal" || t === "function_item" || t === "closure_expression" || t === "lambda" || t === "lambda_expression" || t === "method" || t === "singleton_method") {
+    if (
+        t === "function_declaration" ||
+        t === "generator_function_declaration" ||
+        t === "function_expression" ||
+        t === "generator_function" ||
+        t === "function_definition" ||
+        t === "function" ||
+        t === "local_function" ||
+        t === "method_definition" ||
+        t === "method_declaration" ||
+        t === "constructor_declaration" ||
+        t === "func_literal" ||
+        t === "function_item" ||
+        t === "closure_expression" ||
+        t === "lambda" ||
+        t === "lambda_expression" ||
+        t === "method" ||
+        t === "singleton_method"
+    ) {
         const nm = scopeNode.childForFieldName?.("name");
-        const isTopLevelNamedDecl = (
-            t === "function_declaration" || t === "generator_function_declaration"
-            || t === "function_definition" || t === "function_item" || t === "local_function"
-        ) && scopeNode.parent && (scopeNode.parent.id === rootId || scopeNode.parent.type === "export_statement");
-        if (!isTopLevelNamedDecl && t !== "method_definition" && t !== "method_declaration" && t !== "method" && t !== "singleton_method" && nm?.type === "identifier" && nm.text === targetName) return true;
+        const isTopLevelNamedDecl =
+            (t === "function_declaration" ||
+                t === "generator_function_declaration" ||
+                t === "function_definition" ||
+                t === "function_item" ||
+                t === "local_function") &&
+            scopeNode.parent &&
+            (scopeNode.parent.id === rootId || scopeNode.parent.type === "export_statement");
+        if (
+            !isTopLevelNamedDecl &&
+            t !== "method_definition" &&
+            t !== "method_declaration" &&
+            t !== "method" &&
+            t !== "singleton_method" &&
+            nm?.type === "identifier" &&
+            nm.text === targetName
+        )
+            return true;
         const params = scopeNode.childForFieldName?.("parameters");
         if (params) {
             if (PARAM_CONTAINER_TYPES.has(params.type)) {
-                for (let i = 0; i < (params.namedChildCount || 0); i++) if (patternBindsName(params.namedChild(i), targetName)) return true;
+                for (let i = 0; i < (params.namedChildCount || 0); i++)
+                    if (patternBindsName(params.namedChild(i), targetName)) return true;
             } else if (patternBindsName(params, targetName)) return true;
         }
     }
@@ -297,7 +489,15 @@ function collectScopeDirectBindings(scopeNode, targetName, isRoot, rootId) {
         if (!cur) continue;
         const t = cur.type;
         if (cur.id !== scopeNode.id && SCOPE_TYPES.has(t)) {
-            if (t === "function_declaration" || t === "generator_function_declaration" || t === "function_definition" || t === "function_item" || t === "class_declaration" || t === "class_definition" || t === "local_function") {
+            if (
+                t === "function_declaration" ||
+                t === "generator_function_declaration" ||
+                t === "function_definition" ||
+                t === "function_item" ||
+                t === "class_declaration" ||
+                t === "class_definition" ||
+                t === "local_function"
+            ) {
                 if (!isRoot && isFnScope && declNodeBindsName(cur, targetName, false)) return true;
                 if (isRoot && declNodeBindsName(cur, targetName, true)) return true;
             }
@@ -317,7 +517,16 @@ function collectScopeDirectBindings(scopeNode, targetName, isRoot, rootId) {
             continue;
         }
         if (declNodeBindsName(cur, targetName, isRoot)) return true;
-        if (t === "lexical_declaration" || t === "variable_declaration" || t === "export_statement" || t === "import_statement" || t === "import_declaration" || t === "expression_statement" || t === "named_imports" || t === "import_clause") {
+        if (
+            t === "lexical_declaration" ||
+            t === "variable_declaration" ||
+            t === "export_statement" ||
+            t === "import_statement" ||
+            t === "import_declaration" ||
+            t === "expression_statement" ||
+            t === "named_imports" ||
+            t === "import_clause"
+        ) {
             for (let i = (cur.childCount || 0) - 1; i >= 0; i--) stack.push(cur.child(i));
         }
     }
@@ -326,7 +535,8 @@ function collectScopeDirectBindings(scopeNode, targetName, isRoot, rootId) {
 
 export async function findAstIdentifierRanges(filePath, sourceText, targetName) {
     await warmGrammars([filePath]);
-    const wasm = grammarNameOf(filePath), lang = grammarOf(wasm);
+    const wasm = grammarNameOf(filePath),
+        lang = grammarOf(wasm);
     if (!lang || !targetName) return null;
     const parseInput = wasm === "luau" ? normalizeLuauForParse(sourceText) : sourceText;
     if (parseInput.length !== sourceText.length) return null;
@@ -347,26 +557,38 @@ export async function findAstIdentifierRanges(filePath, sourceText, targetName) 
             }
             if (IDENT_TYPES.has(node.type) && node.text === targetName) {
                 const isProp = isPropertyOrMemberNode(node);
-                const ownDeclShadow = !isProp && node.parent && (
-                    node.parent.type === "function_declaration"
-                    || node.parent.type === "generator_function_declaration"
-                    || node.parent.type === "function_definition"
-                    || node.parent.type === "function_item"
-                    || node.parent.type === "class_declaration"
-                    || node.parent.type === "class_definition"
-                    || node.parent.type === "local_function"
-                ) && node.parent.childForFieldName?.("name")?.startIndex === node.startIndex
-                    && node.parent.parent && node.parent.parent.id !== root.id && node.parent.parent.type !== "export_statement";
+                const ownDeclShadow =
+                    !isProp &&
+                    node.parent &&
+                    (node.parent.type === "function_declaration" ||
+                        node.parent.type === "generator_function_declaration" ||
+                        node.parent.type === "function_definition" ||
+                        node.parent.type === "function_item" ||
+                        node.parent.type === "class_declaration" ||
+                        node.parent.type === "class_definition" ||
+                        node.parent.type === "local_function") &&
+                    node.parent.childForFieldName?.("name")?.startIndex === node.startIndex &&
+                    node.parent.parent &&
+                    node.parent.parent.id !== root.id &&
+                    node.parent.parent.type !== "export_statement";
                 const isShadowed = !isProp && (shadowed || nextShadowed || !!ownDeclShadow);
                 if (!isProp && !isShadowed) hasOuterFreeRef = true;
-                matches.push({ startIndex: node.startIndex, endIndex: node.endIndex, line: (node.startPosition?.row ?? 0) + 1, isProp, isShadowed });
+                matches.push({
+                    startIndex: node.startIndex,
+                    endIndex: node.endIndex,
+                    line: (node.startPosition?.row ?? 0) + 1,
+                    isProp,
+                    isShadowed,
+                });
                 continue;
             }
             for (let c = (node.childCount || 0) - 1; c >= 0; c--) {
                 stack.push({ node: node.child(c), shadowed: nextShadowed });
             }
         }
-    } finally { root._tree?.delete?.(); }
+    } finally {
+        root._tree?.delete?.();
+    }
     const filterShadowed = hasOuterBinding || hasOuterFreeRef;
     const ranges = [];
     for (const m of matches) {

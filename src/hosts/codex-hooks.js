@@ -12,4 +12,4 @@ export {
     installGeminiHooks,
     cursorHookTargets,
     installCursorHooks,
-} from './hooks.js';
+} from "./hooks.js";

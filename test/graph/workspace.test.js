@@ -11,9 +11,27 @@ import { join, resolve } from "node:path";
 import { afterEach, describe, it } from "node:test";
 import { invalidateGraphCaches } from "../../src/context/graph-store.js";
 import { startDaemon } from "../../src/daemon/plexerd.js";
-import { collectWatchedDirsFromGraph, createWorkspaceWatcher, DEBOUNCE_MS, MAX_WATCHED_DIRS, MAX_WATCHED_REPOS } from "../../src/daemon/workspace-cache.js";
+import {
+    collectWatchedDirsFromGraph,
+    createWorkspaceWatcher,
+    DEBOUNCE_MS,
+    MAX_WATCHED_DIRS,
+    MAX_WATCHED_REPOS,
+} from "../../src/daemon/workspace-cache.js";
 import { buildGraph } from "../../src/graph/build.js";
-import { clearReadCache, configureReadCacheLimits, getReadCacheStats, invalidateFileCache, invalidateRepoFileCache, MAX_CACHE_BYTES, MAX_SINGLE_FILE_BYTES, readSourceFileCached, readUtf8Cached, registerCleanRepoChecker, resetReadCacheStats } from "../../src/util/read-cache.js";
+import {
+    clearReadCache,
+    configureReadCacheLimits,
+    getReadCacheStats,
+    invalidateFileCache,
+    invalidateRepoFileCache,
+    MAX_CACHE_BYTES,
+    MAX_SINGLE_FILE_BYTES,
+    readSourceFileCached,
+    readUtf8Cached,
+    registerCleanRepoChecker,
+    resetReadCacheStats,
+} from "../../src/util/read-cache.js";
 import { sendDaemonRpc } from "../../src/util/socket-path.js";
 import { makeShortSocketDir } from "../helpers/git-fixture.js";
 import { readSourceFile } from "../../src/util/source.js";
@@ -51,8 +69,13 @@ function makeFakeWatcherFactory({ failAfter = Infinity, errorCode = "ENOSPC" } =
         ee.closed = false;
         ee.unreffed = false;
         ee.listener = listener;
-        ee.unref = () => { ee.unreffed = true; return ee; };
-        ee.close = () => { ee.closed = true; };
+        ee.unref = () => {
+            ee.unreffed = true;
+            return ee;
+        };
+        ee.close = () => {
+            ee.closed = true;
+        };
         ee.emitFs = (eventType, filename) => {
             if (!ee.closed && typeof listener === "function") listener(eventType, filename);
         };
@@ -146,8 +169,14 @@ describe("read-cache: bounded 64 MB RAM LRU cache & encoding parity", () => {
             const plain = join(dir, "plain.js");
             const missing = join(dir, "does-not-exist.js");
 
-            writeFileSync(utf8Bom, Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), Buffer.from("export const bom = 1;\n", "utf8")]));
-            writeFileSync(utf16Le, Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from("export const le = 2;\n", "utf16le")]));
+            writeFileSync(
+                utf8Bom,
+                Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), Buffer.from("export const bom = 1;\n", "utf8")]),
+            );
+            writeFileSync(
+                utf16Le,
+                Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from("export const le = 2;\n", "utf16le")]),
+            );
             writeFileSync(utf16Be, Buffer.from([0xfe, 0xff, 0x00, 0x61]));
             writeFileSync(plain, "export const plain = 3;\n");
 
@@ -163,8 +192,14 @@ describe("read-cache: bounded 64 MB RAM LRU cache & encoding parity", () => {
             // readUtf8Cached preserves BOM on UTF-8 BOM file just like readFileSync(..., "utf8")
             assert.equal(readUtf8Cached(utf8Bom).charCodeAt(0), 0xfeff);
 
-            assert.throws(() => readSourceFile(missing), (err) => err?.code === "ENOENT");
-            assert.throws(() => readUtf8Cached(missing), (err) => err?.code === "ENOENT");
+            assert.throws(
+                () => readSourceFile(missing),
+                (err) => err?.code === "ENOENT",
+            );
+            assert.throws(
+                () => readUtf8Cached(missing),
+                (err) => err?.code === "ENOENT",
+            );
         });
     });
 
@@ -238,8 +273,18 @@ describe("workspace-cache: dir filtering, caps, LRU eviction, fallback, and watc
     it("filters excluded directories and skips .plexer, node_modules, and .git/objects", () => {
         withTempDir("plexer-watch-filter-", (root) => {
             for (const rel of [
-                "src", "src/sub", "plexer", ".plexer", "node_modules/pkg",
-                ".git/objects/aa", "dist", "build", "target", "__pycache__", ".venv", "vendor",
+                "src",
+                "src/sub",
+                "plexer",
+                ".plexer",
+                "node_modules/pkg",
+                ".git/objects/aa",
+                "dist",
+                "build",
+                "target",
+                "__pycache__",
+                ".venv",
+                "vendor",
             ]) {
                 mkdirSync(join(root, rel), { recursive: true });
             }
@@ -319,7 +364,10 @@ describe("workspace-cache: dir filtering, caps, LRU eviction, fallback, and watc
             const fake = makeFakeWatcherFactory();
             const watcher = createWorkspaceWatcher({ watchFn: fake.watchFn });
             assert.equal(watcher.syncRepoWatch(root, { nodes: [{ kind: "file", path: "src/a.js" }] }), null);
-            assert.equal(watcher.markRepoVerifiedClean(root, 0, { nodes: [{ kind: "file", path: "src/a.js" }] }), false);
+            assert.equal(
+                watcher.markRepoVerifiedClean(root, 0, { nodes: [{ kind: "file", path: "src/a.js" }] }),
+                false,
+            );
             assert.equal(watcher.isRepoWatcherClean(root), false);
             assert.equal(watcher.isFileInCleanWatchedRepo(join(root, "src", "a.js")), false);
             assert.equal(fake.getCalls(), 0);
@@ -331,7 +379,12 @@ describe("workspace-cache: dir filtering, caps, LRU eviction, fallback, and watc
         withTempDir("plexer-watch-enospc-", (root) => {
             mkdirSync(join(root, "src"), { recursive: true });
             mkdirSync(join(root, "lib"), { recursive: true });
-            const graph = { nodes: [{ kind: "file", path: "src/a.js" }, { kind: "file", path: "lib/b.js" }] };
+            const graph = {
+                nodes: [
+                    { kind: "file", path: "src/a.js" },
+                    { kind: "file", path: "lib/b.js" },
+                ],
+            };
 
             // 1. Synchronous ENOSPC throw on 2nd dir watcher closes 1st watcher and degrades to fallback
             const fakeThrow = makeFakeWatcherFactory({ failAfter: 1, errorCode: "ENOSPC" });
@@ -463,13 +516,23 @@ describe("plexerd live end-to-end watcher + RAM cache integration", () => {
             const file = join(repo, "calc.js");
             writeFileSync(file, "export function addNumbers(a, b) { return a + b; }\n");
             await buildGraph(repo, { force: true });
-            const socketPath = process.platform === "win32"
-                ? `\\\\.\\pipe\\plexer-unwatched-${process.pid}-${Date.now()}`
-                : makeShortSocketDir(t, { prefix: "pxuw-", sockName: "d.sock" }).sockPath;
+            const socketPath =
+                process.platform === "win32"
+                    ? `\\\\.\\pipe\\plexer-unwatched-${process.pid}-${Date.now()}`
+                    : makeShortSocketDir(t, { prefix: "pxuw-", sockName: "d.sock" }).sockPath;
             const daemon = await startDaemon({ socketPath, idleTimeoutMs: 60_000, codeStamp: "unwatched" });
-            const query = () => sendDaemonRpc(socketPath, {
-                type: "cli", argv: ["read", "--skeleton", "calc.js"], cwd: repo, codeStamp: "unwatched", close: true,
-            }, { timeoutMs: 8000 });
+            const query = () =>
+                sendDaemonRpc(
+                    socketPath,
+                    {
+                        type: "cli",
+                        argv: ["read", "--skeleton", "calc.js"],
+                        cwd: repo,
+                        codeStamp: "unwatched",
+                        close: true,
+                    },
+                    { timeoutMs: 8000 },
+                );
             try {
                 assert.match((await query()).stdout, /addNumbers/);
                 writeFileSync(file, "export function calculateNewTotal(a, b) { return a + b; }\n");
@@ -487,20 +550,37 @@ describe("plexerd live end-to-end watcher + RAM cache integration", () => {
             const aFile = join(repo, "src", "math.js");
             const bFile = join(repo, "src", "main.js");
             writeFileSync(aFile, "export function addNumbers(a, b) {\n    return a + b;\n}\n");
-            writeFileSync(bFile, "import { addNumbers } from './math.js';\nexport function runCalc() {\n    return addNumbers(2, 3);\n}\n");
+            writeFileSync(
+                bFile,
+                "import { addNumbers } from './math.js';\nexport function runCalc() {\n    return addNumbers(2, 3);\n}\n",
+            );
             await buildGraph(repo, { force: true });
 
-            const sockPath = process.platform === "win32"
-                ? `\\\\.\\pipe\\plexer-watch-e2e-${process.pid}-${Date.now()}`
-                : makeShortSocketDir(t, { prefix: "pxwe-", sockName: "p.sock" }).sockPath;
+            const sockPath =
+                process.platform === "win32"
+                    ? `\\\\.\\pipe\\plexer-watch-e2e-${process.pid}-${Date.now()}`
+                    : makeShortSocketDir(t, { prefix: "pxwe-", sockName: "p.sock" }).sockPath;
 
             clearReadCache();
             resetReadCacheStats();
 
-            const daemon = await startDaemon({ socketPath: sockPath, idleTimeoutMs: 60_000, codeStamp: "watch-e2e-v1" });
-            const rpc = (argv) => sendDaemonRpc(sockPath, {
-                type: "cli", argv, cwd: repo, codeStamp: "watch-e2e-v1", close: true,
-            }, { timeoutMs: 8000 });
+            const daemon = await startDaemon({
+                socketPath: sockPath,
+                idleTimeoutMs: 60_000,
+                codeStamp: "watch-e2e-v1",
+            });
+            const rpc = (argv) =>
+                sendDaemonRpc(
+                    sockPath,
+                    {
+                        type: "cli",
+                        argv,
+                        cwd: repo,
+                        codeStamp: "watch-e2e-v1",
+                        close: true,
+                    },
+                    { timeoutMs: 8000 },
+                );
 
             try {
                 const cacheRequest = { repoRoot: repo, cmd: "npm test" };
@@ -519,7 +599,10 @@ describe("plexerd live end-to-end watcher + RAM cache integration", () => {
                 const check2 = await rpc(["check"]);
                 assert.equal(check2.ok, true);
                 assert.match(check2.stdout, /graph check: OK/);
-                assert.ok(daemon.getWatcherStats().cleanHits > hitsBefore, "expected warm check to hit O(1) watcher-clean path");
+                assert.ok(
+                    daemon.getWatcherStats().cleanHits > hitsBefore,
+                    "expected warm check to hit O(1) watcher-clean path",
+                );
 
                 // 3. Cold read populates RAM cache; warm read hits zero-stat cache
                 const read1 = await rpc(["read", "src/math.js:L1-L3", "--full"]);
@@ -530,10 +613,19 @@ describe("plexerd live end-to-end watcher + RAM cache integration", () => {
                 const read2 = await rpc(["read", "src/math.js:L1-L3", "--full"]);
                 assert.equal(read2.ok, true);
                 assert.match(read2.stdout, /addNumbers/);
-                assert.ok(getReadCacheStats().zeroStatHits > zeroHitsBefore, "expected warm read to hit zero-stat RAM cache");
+                assert.ok(
+                    getReadCacheStats().zeroStatHits > zeroHitsBefore,
+                    "expected warm read to hit zero-stat RAM cache",
+                );
 
                 const { stamp } = await cachedTest();
-                const storeResult = () => sendDaemonRpc(sockPath, { ...cacheRequest, type: "exec_cache_set", expectedStamp: stamp, value: { text: "pass" } });
+                const storeResult = () =>
+                    sendDaemonRpc(sockPath, {
+                        ...cacheRequest,
+                        type: "exec_cache_set",
+                        expectedStamp: stamp,
+                        value: { text: "pass" },
+                    });
                 await storeResult();
                 assert.equal((await cachedTest()).hit?.text, "pass");
 
@@ -545,7 +637,11 @@ describe("plexerd live end-to-end watcher + RAM cache integration", () => {
 
                 // Brief yield for OS fs.watch event delivery (typically <20ms)
                 await new Promise((r) => setTimeout(r, 60));
-                assert.equal((await cachedTest()).hit, null, "an external edit must evict cached test output before rebuild");
+                assert.equal(
+                    (await cachedTest()).hit,
+                    null,
+                    "an external edit must evict cached test output before rebuild",
+                );
                 await storeResult();
                 assert.equal((await cachedTest()).hit, null, "a result started before the edit must stay uncached");
 
@@ -570,7 +666,11 @@ describe("plexerd live end-to-end watcher + RAM cache integration", () => {
 
                 // Post-rebuild check MUST be OK again
                 const checkAfter = await rpc(["check"]);
-                assert.equal(checkAfter.ok, true, `post-rebuild check failed: ${checkAfter.stdout} ${checkAfter.stderr}`);
+                assert.equal(
+                    checkAfter.ok,
+                    true,
+                    `post-rebuild check failed: ${checkAfter.stdout} ${checkAfter.stderr}`,
+                );
                 assert.match(checkAfter.stdout, /graph check: OK/);
             } finally {
                 await daemon.close();

@@ -2,7 +2,14 @@ import { basename, dirname, join, resolve } from "node:path";
 import { isFileLikeNode, registerGraphCacheClearer, runGraphCacheClearers, statOf } from "../util/fs.js";
 import { stripNodeOrdinals } from "../util/id.js";
 import { contextDirFor } from "../util/paths.js";
-import { openSqliteStore, queryNodesByPathFromSqlite, readGraphFromSqlite, sameWalRevision, sqliteHasGraph, sqliteWalRevision } from "../storage/sqlite-store.js";
+import {
+    openSqliteStore,
+    queryNodesByPathFromSqlite,
+    readGraphFromSqlite,
+    sameWalRevision,
+    sqliteHasGraph,
+    sqliteWalRevision,
+} from "../storage/sqlite-store.js";
 import { LARGE_REPO_HYDRATION_THRESHOLD, shouldUseZeroHydration } from "../storage/sqlite-query.js";
 import { readGraph, wiringPath } from "./node-file.js";
 
@@ -11,7 +18,9 @@ const graphCache = new Map();
 let graphLoadListeners = null;
 let externalNodesLookup = null;
 
-export const registerExternalNodesLookup = (fn) => { externalNodesLookup = typeof fn === "function" ? fn : null; };
+export const registerExternalNodesLookup = (fn) => {
+    externalNodesLookup = typeof fn === "function" ? fn : null;
+};
 export function registerGraphLoadedHook(fn) {
     if (typeof fn !== "function") return;
     if (!graphLoadListeners) graphLoadListeners = new Set();
@@ -38,7 +47,9 @@ export function peekGraphCache(outDir) {
     const rev = sqliteWalRevision(absDir);
     if (!rev || !rev.graphVersion) return null;
     const cached = graphCache.get(sqliteCacheKey(absDir));
-    return cached && sameWalRevision(cached.rev, rev) && Number(rev.graphVersion) === cached.graphVersion ? cached : null;
+    return cached && sameWalRevision(cached.rev, rev) && Number(rev.graphVersion) === cached.graphVersion
+        ? cached
+        : null;
 }
 
 export function getWarmGraphIfCached(outDir) {
@@ -50,9 +61,12 @@ export function getWarmGraphIfCached(outDir) {
         const cached = graphCache.get(sKey);
         if (!cached) return null;
         const sameVer = Number(rev.graphVersion) === cached.graphVersion;
-        const sameData = cached.rev && cached.rev.dev === rev.dev && cached.rev.ino === rev.ino
-            && (cached.rev.dataVersion ?? 0) === (rev.dataVersion ?? 0)
-            && sameVer;
+        const sameData =
+            cached.rev &&
+            cached.rev.dev === rev.dev &&
+            cached.rev.ino === rev.ino &&
+            (cached.rev.dataVersion ?? 0) === (rev.dataVersion ?? 0) &&
+            sameVer;
         if ((sameWalRevision(cached.rev, rev) && sameVer) || sameData) {
             cached.rev = rev;
             lruSet(graphCache, sKey, cached, 0);
@@ -64,7 +78,13 @@ export function getWarmGraphIfCached(outDir) {
     const st = statOf(wPath);
     if (!st) return null;
     const cached = graphCache.get(wPath);
-    if (cached && cached.mtimeMs === st.mtimeMs && cached.size === st.size && cached.dev === st.dev && cached.ino === st.ino) {
+    if (
+        cached &&
+        cached.mtimeMs === st.mtimeMs &&
+        cached.size === st.size &&
+        cached.dev === st.dev &&
+        cached.ino === st.ino
+    ) {
         lruSet(graphCache, wPath, cached, 0);
         return cached.value;
     }
@@ -84,9 +104,18 @@ export function resolveFastQueryMode(outDir, opts = {}) {
 
 function loadFileCached(cache, path, parse, maxEntries = 0) {
     const st = statOf(path);
-    if (!st) { cache.delete(path); return null; }
+    if (!st) {
+        cache.delete(path);
+        return null;
+    }
     const cached = cache.get(path);
-    if (cached && cached.mtimeMs === st.mtimeMs && cached.size === st.size && cached.dev === st.dev && cached.ino === st.ino) {
+    if (
+        cached &&
+        cached.mtimeMs === st.mtimeMs &&
+        cached.size === st.size &&
+        cached.dev === st.dev &&
+        cached.ino === st.ino
+    ) {
         lruSet(cache, path, cached, 0);
         return cached.value;
     }
@@ -98,7 +127,10 @@ function loadFileCached(cache, path, parse, maxEntries = 0) {
 function pushBucket(map, key, item) {
     if (!key) return;
     let list = map.get(key);
-    if (!list) { list = []; map.set(key, list); }
+    if (!list) {
+        list = [];
+        map.set(key, list);
+    }
     list.push(item);
 }
 
@@ -141,7 +173,12 @@ function buildIndexMap(g, kind) {
 function attachGraphIndices(g, repoRoot = null) {
     if (!g || !Array.isArray(g.nodes)) return g;
     if (repoRoot && !g.repoRoot) {
-        Object.defineProperty(g, "repoRoot", { value: resolve(repoRoot), enumerable: false, configurable: true, writable: true });
+        Object.defineProperty(g, "repoRoot", {
+            value: resolve(repoRoot),
+            enumerable: false,
+            configurable: true,
+            writable: true,
+        });
     }
     if (Object.prototype.hasOwnProperty.call(g, "_byId")) return g;
     Object.defineProperties(g, {
@@ -197,8 +234,11 @@ export function loadGraphCached(outDir, opts = {}) {
             lruSet(graphCache, sKey, { rev, graphVersion: loaded.version, value: g }, MAX_GRAPH_CACHE);
             if (graphLoadListeners) {
                 for (const onLoaded of graphLoadListeners) {
-                    try { onLoaded(absDir, loaded.version, g); } catch (err) {
-                        if (process.env.PLEXER_DEBUG) console.warn(`[plexer] graphLoadListener error: ${err?.message ?? err}`);
+                    try {
+                        onLoaded(absDir, loaded.version, g);
+                    } catch (err) {
+                        if (process.env.PLEXER_DEBUG)
+                            console.warn(`[plexer] graphLoadListener error: ${err?.message ?? err}`);
                     }
                 }
             }

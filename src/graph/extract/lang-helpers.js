@@ -3,7 +3,14 @@ import { mintId } from "../../util/id.js";
 
 export const MAX_AST_DEPTH = 256;
 const HEADER_STOP_TYPES = new Set([
-    "=", "{", "type_initializer", "computed_getter", "willset_didset_block", "property_delegate", "getter", "setter",
+    "=",
+    "{",
+    "type_initializer",
+    "computed_getter",
+    "willset_didset_block",
+    "property_delegate",
+    "getter",
+    "setter",
 ]);
 
 export const astLine = (node) => (node?.startPosition ? node.startPosition.row + 1 : undefined);
@@ -60,7 +67,9 @@ export function findDescendant(node, ...types) {
 
 export function descendants(node, type) {
     const found = [];
-    walkAst(node, (one) => { if (one.type === type) found.push(one); });
+    walkAst(node, (one) => {
+        if (one.type === type) found.push(one);
+    });
     return found;
 }
 
@@ -83,19 +92,29 @@ export function describeProp(name, node, ctx, typeKinds, requireClass = false) {
 export function pushSyntheticNode(out, edges, minted, ctx, opts) {
     const id = mintId(`${ctx.rel}#${[...ctx.scope, opts.name].join(".")}`, minted);
     out.push({
-        id, name: opts.name, kind: opts.kind, path: ctx.rel,
+        id,
+        name: opts.name,
+        kind: opts.kind,
+        path: ctx.rel,
         span: `L${opts.node.startPosition.row + 1}-L${(opts.endRow ?? opts.node.endPosition.row) + 1}`,
-        signature: opts.signature, exported: opts.exported,
+        signature: opts.signature,
+        exported: opts.exported,
         body_hash: opts.bodyHash,
-        summary: opts.summary ?? null, ...(opts.owner ? { owner: opts.owner } : {}),
+        summary: opts.summary ?? null,
+        ...(opts.owner ? { owner: opts.owner } : {}),
     });
     ctx.definitions.add(id, opts.node, opts.nameNode);
-    pushEdge(edges, { source: opts.parentId ?? ctx.parentId, relation: "contains", targetId: id, file: ctx.rel }, opts.node);
+    pushEdge(
+        edges,
+        { source: opts.parentId ?? ctx.parentId, relation: "contains", targetId: id, file: ctx.rel },
+        opts.node,
+    );
     return id;
 }
 
 export function buildSpec({ typeKinds, importTypes, importSpec, ...rest }) {
-    const types = new Set(typeKinds), imports = new Set([importTypes ?? []].flat());
+    const types = new Set(typeKinds),
+        imports = new Set([importTypes ?? []].flat());
     return {
         isTypeDecl: (kind) => types.has(kind),
         collectImportedSymbols: () => new Map(),

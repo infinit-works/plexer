@@ -1,4 +1,14 @@
-import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync } from "node:fs";
+import {
+    copyFileSync,
+    existsSync,
+    mkdirSync,
+    readFileSync,
+    readdirSync,
+    realpathSync,
+    renameSync,
+    rmSync,
+    statSync,
+} from "node:fs";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { CACHE_DIR, GRAPH_DIR, contextDirFor, envTruthy, wiringPath } from "../context/node-file.js";
@@ -20,7 +30,8 @@ function mainWorktreeRoot(root) {
         const dirs = resolveGitDirs(root);
         if (!dirs?.isFile || basename(dirname(dirs.gitdir)) !== "worktrees") return null;
         if (basename(dirs.commonDir) !== ".git" || !statSync(dirs.commonDir).isDirectory()) return null;
-        if (realpathSync(join(dirs.commonDir, "worktrees", basename(dirs.gitdir))) !== realpathSync(dirs.gitdir)) return null;
+        if (realpathSync(join(dirs.commonDir, "worktrees", basename(dirs.gitdir))) !== realpathSync(dirs.gitdir))
+            return null;
         const main = dirname(dirs.commonDir);
         return resolve(main) === resolve(root) ? null : main;
     } catch (err) {
@@ -45,22 +56,35 @@ function resolveCandidateCheckout(rawPath, baseDir, cloneRoot) {
     if (!trimmed || /^(?:https?|ssh|git):\/\//i.test(trimmed) || /^[^/\\]+@[^:]+:/i.test(trimmed)) return null;
     let candidate = trimmed;
     if (/^file:\/\//i.test(candidate)) {
-        try { candidate = fileURLToPath(candidate); } catch (err) { if (err instanceof TypeError || err?.code) return null; throw err; }
+        try {
+            candidate = fileURLToPath(candidate);
+        } catch (err) {
+            if (err instanceof TypeError || err?.code) return null;
+            throw err;
+        }
     }
     const resolved = isAbsolute(candidate) ? resolve(candidate) : resolve(baseDir, candidate);
     if (!existsSync(resolved)) return null;
     const absCheckout = resolve(basename(resolved) === ".git" ? dirname(resolved) : resolved);
     if (absCheckout === resolve(cloneRoot)) return null;
-    try { if (realpathSync(absCheckout) === realpathSync(cloneRoot)) return null; } catch { return null; }
+    try {
+        if (realpathSync(absCheckout) === realpathSync(cloneRoot)) return null;
+    } catch {
+        return null;
+    }
     if (!resolveGitDirs(absCheckout) || !hasGraph(contextDirFor(absCheckout))) return null;
     return hasSharedGitAncestry(cloneRoot, absCheckout) ? absCheckout : null;
 }
 
 function stripGitConfigComment(rawLine) {
-    let inQuotes = false, out = "";
+    let inQuotes = false,
+        out = "";
     for (let i = 0; i < rawLine.length; i++) {
         const ch = rawLine[i];
-        if (ch === "\\" && inQuotes && i + 1 < rawLine.length) { out += ch + rawLine[++i]; continue; }
+        if (ch === "\\" && inQuotes && i + 1 < rawLine.length) {
+            out += ch + rawLine[++i];
+            continue;
+        }
         if (ch === '"') inQuotes = !inQuotes;
         else if (!inQuotes && (ch === "#" || ch === ";")) break;
         out += ch;
@@ -73,7 +97,10 @@ function parseOriginUrlFromGitConfig(configText) {
     for (const rawLine of configText.split(/\r?\n/)) {
         const line = stripGitConfigComment(rawLine);
         if (!line) continue;
-        if (line.startsWith("[")) { inOrigin = /^\[remote\s+"origin"\]$/i.test(line); continue; }
+        if (line.startsWith("[")) {
+            inOrigin = /^\[remote\s+"origin"\]$/i.test(line);
+            continue;
+        }
         if (!inOrigin) continue;
         const eq = line.indexOf("=");
         if (eq !== -1 && line.slice(0, eq).trim().toLowerCase() === "url") {
@@ -102,14 +129,22 @@ export function localCloneOriginRoot(root) {
         const absRoot = resolve(root);
         const dirs = resolveGitDirs(absRoot);
         if (!dirs) return null;
-        const altPaths = [...new Set([join(dirs.gitdir, "objects", "info", "alternates"), join(dirs.commonDir, "objects", "info", "alternates")])];
+        const altPaths = [
+            ...new Set([
+                join(dirs.gitdir, "objects", "info", "alternates"),
+                join(dirs.commonDir, "objects", "info", "alternates"),
+            ]),
+        ];
         for (const altPath of altPaths) {
             if (!existsSync(altPath)) continue;
             const objectsBase = dirname(dirname(altPath));
             for (const raw of readFileSync(altPath, "utf8").split(/\r?\n/)) {
                 const line = raw.trim();
                 if (!line || line.startsWith("#")) continue;
-                const hit = checkoutFromObjectsDir(isAbsolute(line) ? resolve(line) : resolve(objectsBase, line), absRoot);
+                const hit = checkoutFromObjectsDir(
+                    isAbsolute(line) ? resolve(line) : resolve(objectsBase, line),
+                    absRoot,
+                );
                 if (hit) return hit;
             }
         }
@@ -132,13 +167,22 @@ function seedable(rel) {
     if (rel === "" || rel === GRAPH_DIR || rel === CACHE_DIR) return true;
     if (!rel.startsWith(`${CACHE_DIR}/`)) return false;
     const name = rel.slice(CACHE_DIR.length + 1);
-    return name === "config.json" || name === "git-history.json" || name === SQLITE_FILE ||
-        name === `${FINGERPRINT_PREFIX}.json` || name.startsWith(`${FINGERPRINT_PREFIX}.`);
+    return (
+        name === "config.json" ||
+        name === "git-history.json" ||
+        name === SQLITE_FILE ||
+        name === `${FINGERPRINT_PREFIX}.json` ||
+        name.startsWith(`${FINGERPRINT_PREFIX}.`)
+    );
 }
 
 function tryCloseDb(db) {
     if (!db) return;
-    try { db.close(); } catch (err) { if (!(err && typeof err === "object" && "code" in err)) throw err; }
+    try {
+        db.close();
+    } catch (err) {
+        if (!(err && typeof err === "object" && "code" in err)) throw err;
+    }
 }
 
 const rmSqliteTmp = (tmp) => {
@@ -151,7 +195,8 @@ function verifySeededSqlite(dbPath) {
         checkDb = new DatabaseSync(dbPath, { readOnly: true });
         const qc = checkDb.prepare("PRAGMA quick_check(1)").get();
         const status = qc ? Object.values(qc)[0] : null;
-        if (String(status ?? "").toLowerCase() !== "ok") throw new Error(`sqlite quick_check failed: ${String(status)}`);
+        if (String(status ?? "").toLowerCase() !== "ok")
+            throw new Error(`sqlite quick_check failed: ${String(status)}`);
         if (!checkDb.prepare("SELECT value FROM meta WHERE key = 'graph_version'").get()) {
             throw new Error("seeded sqlite missing meta.graph_version");
         }
@@ -209,7 +254,8 @@ function copyTree(srcDir, outDir) {
             if (!seedable(childRel)) continue;
             if (e.isDirectory()) walk(childRel);
             else if (e.isFile()) {
-                const srcFile = join(from, e.name), destFile = join(outDir, childRel);
+                const srcFile = join(from, e.name),
+                    destFile = join(outDir, childRel);
                 if (childRel === `${CACHE_DIR}/${SQLITE_FILE}`) copySqliteFileSafe(srcFile, destFile);
                 else copyFileSync(srcFile, destFile);
             }
@@ -241,14 +287,21 @@ export function seedGraph(root, opts = {}) {
     try {
         const { dir, main } = target;
         const outDir = contextDirFor(dir);
-        const srcDir = contextDirFor(main), srcGraph = wiringPath(srcDir);
+        const srcDir = contextDirFor(main),
+            srcGraph = wiringPath(srcDir);
         copyTree(srcDir, outDir);
         const srcGraphSt = tryLstatSync(srcGraph);
         if (srcGraphSt && !srcGraphSt.isSymbolicLink() && srcGraphSt.isFile()) {
-            const destGraph = wiringPath(outDir), tmp = `${destGraph}.seed.${process.pid}.${++seedTmpSeq}.tmp`;
+            const destGraph = wiringPath(outDir),
+                tmp = `${destGraph}.seed.${process.pid}.${++seedTmpSeq}.tmp`;
             mkdirSync(dirname(destGraph), { recursive: true });
-            try { copyFileSync(srcGraph, tmp); renameSync(tmp, destGraph); }
-            catch (err) { tryRmSync(tmp, { force: true }); throw err; }
+            try {
+                copyFileSync(srcGraph, tmp);
+                renameSync(tmp, destGraph);
+            } catch (err) {
+                tryRmSync(tmp, { force: true });
+                throw err;
+            }
         }
         return { seeded: true, from: main };
     } catch (err) {

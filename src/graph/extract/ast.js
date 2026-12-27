@@ -4,8 +4,16 @@
 import { contentHash } from "../../util/id.js";
 
 export const fileNode = (path, source, hash = contentHash(source)) => ({
-    id: path, name: path.split("/").pop(), kind: "file", path, span: `L1-L${source.split("\n").length}`,
-    signature: null, exported: true, body_hash: hash, chars: source.length, summary: null,
+    id: path,
+    name: path.split("/").pop(),
+    kind: "file",
+    path,
+    span: `L1-L${source.split("\n").length}`,
+    signature: null,
+    exported: true,
+    body_hash: hash,
+    chars: source.length,
+    summary: null,
 });
 
 export const KIND = {
@@ -24,24 +32,38 @@ export const KIND = {
     property: "variable",
 };
 
-const PREPROC_DIRECTIVE_RE = /^#\s*(?:include|define|ifdef|ifndef|if|elif|else|endif|undef|pragma|region|endregion|line|error|warning)\b/;
+const PREPROC_DIRECTIVE_RE =
+    /^#\s*(?:include|define|ifdef|ifndef|if|elif|else|endif|undef|pragma|region|endregion|line|error|warning)\b/;
 const C_PREPROC_LANGS = new Set(["c", "cpp", "c_sharp", "objc"]);
-const IGNORE_COMMENT_RE = /^(@\w+|eslint-|prettier-|ts-|nolint|noinspection|luacheck:|selene:|!strict|!nocheck|!native|!optimize|TODO\b|FIXME\b)/i;
+const IGNORE_COMMENT_RE =
+    /^(@\w+|eslint-|prettier-|ts-|nolint|noinspection|luacheck:|selene:|!strict|!nocheck|!native|!optimize|TODO\b|FIXME\b)/i;
 const PY_DOCSTRING_RE = /^[ \t]*(?:async\s+)?(?:def|class)\s+[^\n]+:\s*\n[ \t]*r?(?:"""([\s\S]*?)"""|'''([\s\S]*?)''')/;
 const DEF_CONTAINER = /(definition|declaration|specifier|declarator|_item)$/;
 const TYPE_CONTAINER = /^(struct|enum|union|opaque|class|interface|trait|module)_(declaration|definition)$/;
 
-const OCAML_BINDING_NODES = new Set(["let_binding", "module_binding", "class_binding", "class_type_binding", "type_binding"]);
+const OCAML_BINDING_NODES = new Set([
+    "let_binding",
+    "module_binding",
+    "class_binding",
+    "class_type_binding",
+    "type_binding",
+]);
 
 function skipPrecedingDecorators(lines, startRow) {
     let r = startRow - 1;
     let skipped = 0;
     while (r >= 0 && skipped < 16) {
         const trimmed = lines[r].trim();
-        if (/^(@[A-Za-z_]|#\[)/.test(trimmed)) { r--; skipped++; continue; }
+        if (/^(@[A-Za-z_]|#\[)/.test(trimmed)) {
+            r--;
+            skipped++;
+            continue;
+        }
         // Handle closing lines of multiline decorators like `@route(\n  "/x",\n)` or `#[cfg(\n  test\n)]`.
         if ((trimmed.endsWith(")") || trimmed.endsWith(")]")) && skipped < 16) {
-            let depth = 0, found = false, j = r;
+            let depth = 0,
+                found = false,
+                j = r;
             for (; j >= 0 && r - j < 12; j--) {
                 const s = lines[j];
                 for (let k = s.length - 1; k >= 0; k--) {
@@ -49,9 +71,16 @@ function skipPrecedingDecorators(lines, startRow) {
                     else if (s[k] === "(") depth--;
                 }
                 const jt = s.trim();
-                if (depth <= 0 && /^(@[A-Za-z_]|#\[)/.test(jt)) { found = true; break; }
+                if (depth <= 0 && /^(@[A-Za-z_]|#\[)/.test(jt)) {
+                    found = true;
+                    break;
+                }
             }
-            if (found) { skipped += r - j + 1; r = j - 1; continue; }
+            if (found) {
+                skipped += r - j + 1;
+                r = j - 1;
+                continue;
+            }
         }
         break;
     }
@@ -64,14 +93,19 @@ function collectPrecedingCommentLines(lines, startRow, lang = "") {
     const last = lines[r].trim();
     const isOpen = last.endsWith("*/")
         ? (l) => l.includes("/*")
-        : (last.endsWith("]]") || last.endsWith("]=]")) ? (l) => /^--\[=*\[/.test(l) : null;
+        : last.endsWith("]]") || last.endsWith("]=]")
+          ? (l) => /^--\[=*\[/.test(l)
+          : null;
     const out = [];
     if (isOpen) {
         let sawStart = false;
         while (r >= 0) {
             const line = lines[r--].trim();
             out.unshift(line);
-            if (isOpen(line)) { sawStart = true; break; }
+            if (isOpen(line)) {
+                sawStart = true;
+                break;
+            }
             if (out.length > 30) break;
         }
         // Only treat as a block doc comment if the opening line starts with the comment delimiter
@@ -127,7 +161,13 @@ export function extractLeadingSummary(lines, startRow, bodyText = "", lang = "")
 /** The smallest definition around a position. */
 export function enclosingDef(defs, at) {
     let best;
-    for (const def of defs) if (def.startIndex <= at && at < def.endIndex && !(best?.endIndex - best?.startIndex <= def.endIndex - def.startIndex)) best = def;
+    for (const def of defs)
+        if (
+            def.startIndex <= at &&
+            at < def.endIndex &&
+            !(best?.endIndex - best?.startIndex <= def.endIndex - def.startIndex)
+        )
+            best = def;
     return best;
 }
 
@@ -140,5 +180,11 @@ export function defScope(node, langName) {
     }
     const body = langName === "dart" ? n.nextNamedSibling : null;
     if (body?.type !== "function_body") return n;
-    return { startIndex: n.startIndex, endIndex: body.endIndex, startPosition: n.startPosition, endPosition: body.endPosition, parent: n.parent };
+    return {
+        startIndex: n.startIndex,
+        endIndex: body.endIndex,
+        startPosition: n.startPosition,
+        endPosition: body.endPosition,
+        parent: n.parent,
+    };
 }

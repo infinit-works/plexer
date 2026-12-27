@@ -69,8 +69,14 @@ function putEntry(key, entry) {
 }
 
 function matchesEntry(st, entry) {
-    return st.dev === entry.dev && st.ino === entry.ino && st.mtimeMs === entry.mtimeMs &&
-        st.ctimeMs === entry.ctimeMs && st.size === entry.size && st.mode === entry.mode;
+    return (
+        st.dev === entry.dev &&
+        st.ino === entry.ino &&
+        st.mtimeMs === entry.mtimeMs &&
+        st.ctimeMs === entry.ctimeMs &&
+        st.size === entry.size &&
+        st.mode === entry.mode
+    );
 }
 
 function lookupFreshEntry(key, verifiedStat) {
@@ -119,7 +125,11 @@ export function readSourceFileCached(absPath, verifiedStat = null) {
     }
     const bytes = readFileSync(key);
     const decoded = decodeSourceBuffer(bytes);
-    if (bytes.byteLength === st.size && bytes.byteLength <= maxSingleFileBytes && decoded.byteLength <= maxSingleFileBytes) {
+    if (
+        bytes.byteLength === st.size &&
+        bytes.byteLength <= maxSingleFileBytes &&
+        decoded.byteLength <= maxSingleFileBytes
+    ) {
         putEntry(key, {
             text: decoded.text,
             byteLength: decoded.byteLength,
@@ -230,7 +240,10 @@ export function getReadCacheStats() {
 
 export function configureReadCacheLimits(opts = {}) {
     maxCacheBytes = Number.isFinite(opts.maxBytes) && opts.maxBytes > 0 ? opts.maxBytes : MAX_CACHE_BYTES;
-    maxSingleFileBytes = Number.isFinite(opts.maxSingleFileBytes) && opts.maxSingleFileBytes > 0 ? opts.maxSingleFileBytes : MAX_SINGLE_FILE_BYTES;
+    maxSingleFileBytes =
+        Number.isFinite(opts.maxSingleFileBytes) && opts.maxSingleFileBytes > 0
+            ? opts.maxSingleFileBytes
+            : MAX_SINGLE_FILE_BYTES;
     while (totalBytes > maxCacheBytes && cache.size > 0) {
         const oldestKey = cache.keys().next().value;
         if (oldestKey === undefined) break;

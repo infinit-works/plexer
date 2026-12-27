@@ -20,7 +20,8 @@ after(() => {
 
 /** The files after `-- path --` lines, and the edits after `== path: title` lines. */
 function readCases(text) {
-    const [project, ...edits] = text.split(/^== /m), files = new Map();
+    const [project, ...edits] = text.split(/^== /m),
+        files = new Map();
     for (const part of project.split(/^-- (?=\S+ --$)/m).slice(1)) {
         const end = part.indexOf("\n");
         files.set(part.slice(0, end - " --".length), part.slice(end + 1));
@@ -28,9 +29,21 @@ function readCases(text) {
     return {
         files,
         edits: edits.map((part) => {
-            const [head, ...lines] = part.trimEnd().split("\n"), [path, title] = head.split(/: (.*)/), expected = lines.pop().replace(/^breaks /, "");
-            const taken = (sign) => lines.filter((line) => line.startsWith(sign)).map((line) => `${line.slice(2)}\n`).join("");
-            return { path, title, old: taken("-"), text: taken("+"), expected: expected === "nothing" ? [] : expected.split(/, (?=\S+:\d+ )/) };
+            const [head, ...lines] = part.trimEnd().split("\n"),
+                [path, title] = head.split(/: (.*)/),
+                expected = lines.pop().replace(/^breaks /, "");
+            const taken = (sign) =>
+                lines
+                    .filter((line) => line.startsWith(sign))
+                    .map((line) => `${line.slice(2)}\n`)
+                    .join("");
+            return {
+                path,
+                title,
+                old: taken("-"),
+                text: taken("+"),
+                expected: expected === "nothing" ? [] : expected.split(/, (?=\S+:\d+ )/),
+            };
         }),
     };
 }
@@ -41,7 +54,7 @@ for (const file of readdirSync(FIXTURES).filter((name) => name.endsWith(".txt"))
     for (const { path, title, old, text, expected } of edits) {
         test(`${basename(file, ".txt")}: ${title}`, async () => {
             if (!root) {
-                roots.push(root = mkdtempSync(join(tmpdir(), "plexer-breaks-")));
+                roots.push((root = mkdtempSync(join(tmpdir(), "plexer-breaks-"))));
                 for (const [name, content] of files) {
                     mkdirSync(dirname(join(root, name)), { recursive: true });
                     writeFileSync(join(root, name), content);
@@ -51,7 +64,16 @@ for (const file of readdirSync(FIXTURES).filter((name) => name.endsWith(".txt"))
             }
             const before = files.get(path);
             assert.equal(before.split(old).length, 2, "the edit fits one place");
-            const found = findBrokenUses(readEdit(root, path, before, before.replace(old, () => text))).filter(({ file: user }) => user !== path).map(({ file: user, line, symbol, reason }) => `${user}:${line} ${symbol} ${reason}`);
+            const found = findBrokenUses(
+                readEdit(
+                    root,
+                    path,
+                    before,
+                    before.replace(old, () => text),
+                ),
+            )
+                .filter(({ file: user }) => user !== path)
+                .map(({ file: user, line, symbol, reason }) => `${user}:${line} ${symbol} ${reason}`);
             assert.deepEqual([...new Set(found)].sort(), expected.sort());
         });
     }

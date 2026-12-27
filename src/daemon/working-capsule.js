@@ -28,7 +28,14 @@ const MAX_CONFLICT_WARNING_BYTES = 280;
 
 const SCRATCH_PATH_RE = /(?:^|\/)(?:testdata|fixtures?|__fixtures__|__mocks__|tmp|temp|scratch)\/|\.(?:tmp|bak|swp)$/i;
 const CONE_RELATIONS = new Set([
-    "calls", "imports", "reexports", "references", "instantiates", "extends", "implements", "overrides",
+    "calls",
+    "imports",
+    "reexports",
+    "references",
+    "instantiates",
+    "extends",
+    "implements",
+    "overrides",
 ]);
 
 const cmpStr = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
@@ -38,7 +45,8 @@ function compareSpanLabels(a, b) {
         const m = /^L?(\d+)(?:-L?(\d+))?/.exec(String(s ?? ""));
         return m ? [Number(m[1]), m[2] ? Number(m[2]) : Number(m[1])] : null;
     };
-    const pa = parse(a), pb = parse(b);
+    const pa = parse(a),
+        pb = parse(b);
     if (pa && pb) return pa[0] - pb[0] || pa[1] - pb[1] || cmpStr(a, b);
     if (pa) return -1;
     if (pb) return 1;
@@ -134,9 +142,12 @@ export function formatConflictWarning(conflicts) {
     const sections = [];
     if (direct.length > 0) {
         const shown = direct.slice(0, 3).map((d) => {
-            const syms = Array.isArray(d.overlapSymbols) && d.overlapSymbols.length > 0
-                ? d.overlapSymbols
-                : (Array.isArray(d.symbols) ? d.symbols : []);
+            const syms =
+                Array.isArray(d.overlapSymbols) && d.overlapSymbols.length > 0
+                    ? d.overlapSymbols
+                    : Array.isArray(d.symbols)
+                      ? d.symbols
+                      : [];
             const symPart = syms.length > 0 ? ` (${syms.slice(0, 2).join(",")})` : "";
             return `${d.sessionId} on ${d.relFile}${symPart}`;
         });
@@ -155,7 +166,9 @@ export function formatConflictWarning(conflicts) {
 }
 
 const cleanInline = (s, maxLen = 160) => {
-    const norm = String(s ?? "").replace(/\s+/g, " ").trim();
+    const norm = String(s ?? "")
+        .replace(/\s+/g, " ")
+        .trim();
     return norm.length > maxLen ? `${norm.slice(0, maxLen - 1)}…` : norm;
 };
 
@@ -246,7 +259,10 @@ export function createWorkingCapsuleStore({
         if (entry.failure && now - entry.failure.ts > ttl) {
             entry.failure = null;
         }
-        if ((entry.edits.size === 0 && entry.reads.size === 0 && entry.touches.size === 0 && !entry.failure) || now - entry.updatedAt > ttl) {
+        if (
+            (entry.edits.size === 0 && entry.reads.size === 0 && entry.touches.size === 0 && !entry.failure) ||
+            now - entry.updatedAt > ttl
+        ) {
             repos.delete(key);
             return false;
         }
@@ -280,14 +296,10 @@ export function createWorkingCapsuleStore({
         return removed;
     }
 
-    function recordEdit(absRoot, {
-        sessionId = null,
-        relFile = "",
-        symbols = [],
-        contractBreaks = [],
-        driftLinks = [],
-        now = undefined,
-    } = {}) {
+    function recordEdit(
+        absRoot,
+        { sessionId = null, relFile = "", symbols = [], contractBreaks = [], driftLinks = [], now = undefined } = {},
+    ) {
         const key = canonicalRepoKey(absRoot);
         const file = normalizeRelFile(relFile);
         if (!key || !file) return false;
@@ -301,14 +313,16 @@ export function createWorkingCapsuleStore({
             if (c) symSet.add(c);
             if (symSet.size >= MAX_SYMBOLS_PER_FILE) break;
         }
-        const breaks = [...new Set((Array.isArray(contractBreaks) ? contractBreaks : [])
-            .map((x) => cleanInline(x, 120))
-            .filter(Boolean))]
+        const breaks = [
+            ...new Set(
+                (Array.isArray(contractBreaks) ? contractBreaks : []).map((x) => cleanInline(x, 120)).filter(Boolean),
+            ),
+        ]
             .sort(cmpStr)
             .slice(0, MAX_ALERTS_PER_FILE);
-        const drifts = [...new Set((Array.isArray(driftLinks) ? driftLinks : [])
-            .map((x) => cleanInline(x, 120))
-            .filter(Boolean))]
+        const drifts = [
+            ...new Set((Array.isArray(driftLinks) ? driftLinks : []).map((x) => cleanInline(x, 120)).filter(Boolean)),
+        ]
             .sort(cmpStr)
             .slice(0, MAX_ALERTS_PER_FILE);
         const sortedSyms = [...symSet].sort(cmpStr).slice(0, MAX_SYMBOLS_PER_FILE);
@@ -326,12 +340,7 @@ export function createWorkingCapsuleStore({
         return true;
     }
 
-    function recordSessionTouch(absRoot, {
-        sessionId = null,
-        relFile = "",
-        symbols = [],
-        now = undefined,
-    } = {}) {
+    function recordSessionTouch(absRoot, { sessionId = null, relFile = "", symbols = [], now = undefined } = {}) {
         const key = canonicalRepoKey(absRoot);
         const sid = normSessionId(sessionId);
         const file = normalizeRelFile(relFile);
@@ -342,14 +351,17 @@ export function createWorkingCapsuleStore({
         return true;
     }
 
-    function detectSessionConflicts(absRoot, {
-        sessionId = null,
-        relFile = "",
-        symbols = [],
-        graph = null,
-        windowMs = DEFAULT_CONFLICT_WINDOW_MS,
-        now = undefined,
-    } = {}) {
+    function detectSessionConflicts(
+        absRoot,
+        {
+            sessionId = null,
+            relFile = "",
+            symbols = [],
+            graph = null,
+            windowMs = DEFAULT_CONFLICT_WINDOW_MS,
+            now = undefined,
+        } = {},
+    ) {
         const empty = { direct: [], cone: [] };
         const key = canonicalRepoKey(absRoot);
         const file = normalizeRelFile(relFile);
@@ -408,7 +420,7 @@ export function createWorkingCapsuleStore({
                         symbols: [...t.symbols],
                         neighborSymbols: neighborSyms,
                         matchedSymbols,
-                        direction: directions.length > 1 ? "both" : (directions[0] || "neighbor"),
+                        direction: directions.length > 1 ? "both" : directions[0] || "neighbor",
                         directions,
                         relations,
                         lastTouchMs: t.ts,
@@ -420,13 +432,7 @@ export function createWorkingCapsuleStore({
         return { direct, cone };
     }
 
-    function recordFailure(absRoot, {
-        sessionId = null,
-        cmd = "",
-        summary = "",
-        frames = [],
-        now = undefined,
-    } = {}) {
+    function recordFailure(absRoot, { sessionId = null, cmd = "", summary = "", frames = [], now = undefined } = {}) {
         const key = canonicalRepoKey(absRoot);
         const cleanCmd = cleanInline(cmd, 120);
         const cleanSummary = cleanInline(summary, 200);
@@ -446,12 +452,7 @@ export function createWorkingCapsuleStore({
         return true;
     }
 
-    function recordRead(absRoot, {
-        sessionId = null,
-        relFile = "",
-        span = "",
-        now = undefined,
-    } = {}) {
+    function recordRead(absRoot, { sessionId = null, relFile = "", span = "", now = undefined } = {}) {
         const key = canonicalRepoKey(absRoot);
         const file = normalizeRelFile(relFile);
         if (!key || !file) return false;
@@ -487,13 +488,16 @@ export function createWorkingCapsuleStore({
         return true;
     }
 
-    function formatCapsule(absRoot, {
-        forSessionId = null,
-        postCompact = false,
-        includeTests = false,
-        maxBytes = DEFAULT_CAPSULE_MAX_BYTES,
-        now = undefined,
-    } = {}) {
+    function formatCapsule(
+        absRoot,
+        {
+            forSessionId = null,
+            postCompact = false,
+            includeTests = false,
+            maxBytes = DEFAULT_CAPSULE_MAX_BYTES,
+            now = undefined,
+        } = {},
+    ) {
         const key = canonicalRepoKey(absRoot);
         if (!key) return null;
         const ts = Number.isFinite(now) ? now : getNow();
@@ -521,9 +525,8 @@ export function createWorkingCapsuleStore({
         let used = Buffer.byteLength(header, "utf8");
 
         if (failure) {
-            const head = failure.cmd && failure.summary
-                ? `${failure.cmd} — ${failure.summary}`
-                : (failure.summary || failure.cmd);
+            const head =
+                failure.cmd && failure.summary ? `${failure.cmd} — ${failure.summary}` : failure.summary || failure.cmd;
             const frameTail = failure.frames.length ? ` [${failure.frames.slice(0, 3).join(" | ")}]` : "";
             used = appendBoundedLine(lines, used, `fail: ${head}${frameTail}`, capBytes);
         }
@@ -551,7 +554,7 @@ export function createWorkingCapsuleStore({
         const hotByFile = new Map();
         for (const e of displayEdits) hotByFile.set(e.relFile, { file: e.relFile, span: "" });
         const prodReads = includeTests ? reads : reads.filter((r) => !isTestOrScratchPath(r.relFile));
-        const displayReads = (prodReads.length > 0 || prodEdits.length > 0) ? prodReads : reads;
+        const displayReads = prodReads.length > 0 || prodEdits.length > 0 ? prodReads : reads;
         for (const r of displayReads) {
             const canonicalSpan = r.spans.length ? [...r.spans].sort(compareSpanLabels)[0] : "";
             const cur = hotByFile.get(r.relFile);
@@ -561,9 +564,7 @@ export function createWorkingCapsuleStore({
                 hotByFile.set(r.relFile, { file: r.relFile, span: canonicalSpan });
             }
         }
-        const hotList = [...hotByFile.values()]
-            .sort((a, b) => cmpStr(a.file, b.file))
-            .slice(0, 6);
+        const hotList = [...hotByFile.values()].sort((a, b) => cmpStr(a.file, b.file)).slice(0, 6);
         if (hotList.length > 0) {
             const hotParts = hotList.map((h) => (h.span ? `${h.file}:${h.span}` : h.file));
             used = appendBoundedLine(lines, used, `hot: ${hotParts.join(", ")}`, capBytes);

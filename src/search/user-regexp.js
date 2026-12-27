@@ -6,14 +6,31 @@ import { isHiddenDotPath, isSensitivePath, resolveSafeRepoFile } from "../util/s
 const MAX_REGEX_PATTERN_LENGTH = 512;
 const MAX_CODE_POINT = 0x10ffff;
 const DIGIT_RANGES = [[48, 57]];
-const WORD_RANGES = [[48, 57], [65, 90], [95, 95], [97, 122]];
-const SPACE_RANGES = [[9, 13], [32, 32], [160, 160], [5760, 5760], [8192, 8202], [8232, 8233], [8239, 8239], [8287, 8287], [12288, 12288], [65279, 65279]];
+const WORD_RANGES = [
+    [48, 57],
+    [65, 90],
+    [95, 95],
+    [97, 122],
+];
+const SPACE_RANGES = [
+    [9, 13],
+    [32, 32],
+    [160, 160],
+    [5760, 5760],
+    [8192, 8202],
+    [8232, 8233],
+    [8239, 8239],
+    [8287, 8287],
+    [12288, 12288],
+    [65279, 65279],
+];
 const ALL_RANGES = [[0, MAX_CODE_POINT]];
 const SIMPLE_ESCAPES = { n: 10, r: 13, t: 9, f: 12, v: 11 };
 const HEX2_RE = /^[0-9a-fA-F]{2}/;
 const HEX4_RE = /^[0-9a-fA-F]{4}/;
 const BRE_ERE_META_FLIP = new Set(["|", "(", ")", "{", "}", "+", "?"]);
-const IGNORED_TEXT_EXT = /\.(?:[cm]?[jt]sx?|pyi?|luau?|go|rs|java|kt|swift|c|cc|cpp|h|hpp|rb|php|cs|dart|gd|ex|exs|erl|gleam|sql|sh|md|json|ya?ml|toml)$/i;
+const IGNORED_TEXT_EXT =
+    /\.(?:[cm]?[jt]sx?|pyi?|luau?|go|rs|java|kt|swift|c|cc|cpp|h|hpp|rb|php|cs|dart|gd|ex|exs|erl|gleam|sql|sh|md|json|ya?ml|toml)$/i;
 
 function readQuantifierAt(pattern, idx) {
     const ch = pattern[idx];
@@ -29,7 +46,14 @@ function readQuantifierAt(pattern, idx) {
             const min = Number(m[1]);
             const max = m[2] === undefined ? min : m[2] === "" ? Infinity : Number(m[2]);
             const mod = pattern[idx + m[0].length] === "?" || pattern[idx + m[0].length] === "+";
-            return { min, max, repeated: max > 1, variable: min < max, unbounded: max === Infinity || max >= 10, nextIdx: idx + m[0].length + (mod ? 1 : 0) };
+            return {
+                min,
+                max,
+                repeated: max > 1,
+                variable: min < max,
+                unbounded: max === Infinity || max >= 10,
+                nextIdx: idx + m[0].length + (mod ? 1 : 0),
+            };
         }
     }
     return null;
@@ -41,8 +65,9 @@ function mergeRanges(ranges) {
     const out = [sorted[0].slice()];
     for (let i = 1; i < sorted.length; i++) {
         const prev = out[out.length - 1];
-        if (sorted[i][0] <= prev[1] + 1) { if (sorted[i][1] > prev[1]) prev[1] = sorted[i][1]; }
-        else out.push([sorted[i][0], sorted[i][1]]);
+        if (sorted[i][0] <= prev[1] + 1) {
+            if (sorted[i][1] > prev[1]) prev[1] = sorted[i][1];
+        } else out.push([sorted[i][0], sorted[i][1]]);
     }
     return out;
 }
@@ -70,12 +95,20 @@ function rangesIntersect(a, b) {
 function decodeEscapeRanges(pattern, slashIdx) {
     const esc = pattern[slashIdx + 1];
     if (esc === undefined) return { ranges: null, single: null, nextIdx: slashIdx + 1 };
-    if (esc in SIMPLE_ESCAPES) { const cp = SIMPLE_ESCAPES[esc]; return { ranges: [[cp, cp]], single: cp, nextIdx: slashIdx + 2 }; }
-    if (esc === "0" && !/[0-7]/.test(pattern[slashIdx + 2] ?? "")) return { ranges: [[0, 0]], single: 0, nextIdx: slashIdx + 2 };
+    if (esc in SIMPLE_ESCAPES) {
+        const cp = SIMPLE_ESCAPES[esc];
+        return { ranges: [[cp, cp]], single: cp, nextIdx: slashIdx + 2 };
+    }
+    if (esc === "0" && !/[0-7]/.test(pattern[slashIdx + 2] ?? ""))
+        return { ranges: [[0, 0]], single: 0, nextIdx: slashIdx + 2 };
     const classMap = { d: DIGIT_RANGES, w: WORD_RANGES, s: SPACE_RANGES };
     if (esc.toLowerCase() in classMap) {
         const base = classMap[esc.toLowerCase()];
-        return { ranges: esc === esc.toUpperCase() ? complementRanges(base) : base, single: null, nextIdx: slashIdx + 2 };
+        return {
+            ranges: esc === esc.toUpperCase() ? complementRanges(base) : base,
+            single: null,
+            nextIdx: slashIdx + 2,
+        };
     }
     if (esc === "x" || esc === "u") {
         const len = esc === "x" ? 2 : 4;
@@ -97,7 +130,11 @@ function parseCharClassRanges(pattern, openIdx) {
     const ranges = [];
     const readAtom = () => {
         if (i >= pattern.length) return null;
-        if (pattern[i] === "\\") { const dec = decodeEscapeRanges(pattern, i); i = dec.nextIdx; return dec; }
+        if (pattern[i] === "\\") {
+            const dec = decodeEscapeRanges(pattern, i);
+            i = dec.nextIdx;
+            return dec;
+        }
         const ch = String.fromCodePoint(pattern.codePointAt(i));
         const cp = ch.codePointAt(0);
         i += ch.length;
@@ -113,7 +150,8 @@ function parseCharClassRanges(pattern, openIdx) {
         if (first.single !== null && pattern[i] === "-" && i + 1 < pattern.length && pattern[i + 1] !== "]") {
             i++;
             const second = readAtom();
-            if (!second || second.single === null || second.single < first.single) return { ranges: null, nextIdx: pattern.length };
+            if (!second || second.single === null || second.single < first.single)
+                return { ranges: null, nextIdx: pattern.length };
             ranges.push([first.single, second.single]);
         } else {
             ranges.push(...first.ranges);
@@ -127,12 +165,15 @@ function leadingFirstSet(raw, ignoreCase = false) {
     while (b.startsWith("(")) {
         const stripped = b.replace(/^(?:\(\?:|\()/, "");
         if (stripped === b || /^[?!<=]/.test(stripped)) return ALL_RANGES;
-        let depth = 1, inClass = false, hasTopPipe = false;
+        let depth = 1,
+            inClass = false,
+            hasTopPipe = false;
         for (let i = 0; i < stripped.length && depth > 0; i++) {
             const c = stripped[i];
             if (c === "\\") i++;
-            else if (inClass) { if (c === "]") inClass = false; }
-            else if (c === "[") inClass = true;
+            else if (inClass) {
+                if (c === "]") inClass = false;
+            } else if (c === "[") inClass = true;
             else if (c === "(") depth++;
             else if (c === ")") depth--;
             else if (c === "|" && depth === 1) hasTopPipe = true;
@@ -206,7 +247,13 @@ function hasAmbiguousRepeatedBranch(atoms) {
 
 function hasCatastrophicBacktrackingRisk(pattern, flags = "") {
     const ignoreCase = typeof flags === "string" && flags.includes("i");
-    const makeFrame = (start) => ({ hasInnerRepeat: false, hasInnerVariable: false, branches: [""], branchAtoms: [[]], start });
+    const makeFrame = (start) => ({
+        hasInnerRepeat: false,
+        hasInnerVariable: false,
+        branches: [""],
+        branchAtoms: [[]],
+        start,
+    });
     const stack = [makeFrame(0)];
     for (let i = 0; i < pattern.length; ) {
         const ch = pattern[i];
@@ -235,7 +282,10 @@ function hasCatastrophicBacktrackingRisk(pattern, flags = "") {
                 const nonEmpty = popped.branches.filter(Boolean);
                 if (popped.hasInnerRepeat || hasOverlappingBranches(nonEmpty, ignoreCase)) return true;
                 if (popped.branchAtoms.some(hasAmbiguousRepeatedBranch)) return true;
-                if (stack.length > 1) { top.hasInnerRepeat = true; top.hasInnerVariable = true; }
+                if (stack.length > 1) {
+                    top.hasInnerRepeat = true;
+                    top.hasInnerVariable = true;
+                }
             } else if (q?.repeated && popped.hasInnerVariable && stack.length > 1) {
                 if (popped.hasInnerRepeat) return true;
                 top.hasInnerRepeat = true;
@@ -247,7 +297,8 @@ function hasCatastrophicBacktrackingRisk(pattern, flags = "") {
             const groupRanges = popped.branchAtoms.every((ba) => ba.length > 0 && ba[0].ranges)
                 ? mergeRanges(popped.branchAtoms.flatMap((ba) => ba[0].ranges))
                 : ALL_RANGES;
-            const groupNullable = popped.branchAtoms.some((ba) => ba.every((a) => a.nullable)) || Boolean(q && q.min === 0);
+            const groupNullable =
+                popped.branchAtoms.some((ba) => ba.every((a) => a.nullable)) || Boolean(q && q.min === 0);
             top.branchAtoms[top.branchAtoms.length - 1].push({
                 ranges: groupRanges,
                 repeated: Boolean(q?.repeated || popped.hasInnerRepeat),
@@ -297,47 +348,83 @@ function hasCatastrophicBacktrackingRisk(pattern, flags = "") {
 export function compileSafeUserRegex(pattern, flags = "") {
     if (typeof pattern !== "string") throw new SyntaxError("regular expression pattern must be a string");
     if (pattern.length > MAX_REGEX_PATTERN_LENGTH) {
-        throw new SyntaxError(`regular expression pattern exceeds maximum length (${pattern.length} > ${MAX_REGEX_PATTERN_LENGTH} chars)`);
+        throw new SyntaxError(
+            `regular expression pattern exceeds maximum length (${pattern.length} > ${MAX_REGEX_PATTERN_LENGTH} chars)`,
+        );
     }
     if (hasCatastrophicBacktrackingRisk(pattern, flags)) {
-        throw new SyntaxError(`unsafe regular expression "${pattern}" (nested repeating quantifier risks catastrophic backtracking) — simplify the pattern or use --fixed`);
+        throw new SyntaxError(
+            `unsafe regular expression "${pattern}" (nested repeating quantifier risks catastrophic backtracking) — simplify the pattern or use --fixed`,
+        );
     }
     return new RegExp(pattern, flags);
 }
 
 export function translatePosixBreToEre(pattern) {
     if (typeof pattern !== "string" || pattern.length === 0) return null;
-    let out = "", inClass = false, atStart = true;
+    let out = "",
+        inClass = false,
+        atStart = true;
     for (let i = 0; i < pattern.length; i++) {
         const ch = pattern[i];
         if (inClass) {
             if (ch === "[" && (pattern[i + 1] === ":" || pattern[i + 1] === "." || pattern[i + 1] === "=")) return null;
-            if (ch === "\\") { out += "\\\\"; continue; }
-            if (ch === "]") { inClass = false; atStart = false; }
+            if (ch === "\\") {
+                out += "\\\\";
+                continue;
+            }
+            if (ch === "]") {
+                inClass = false;
+                atStart = false;
+            }
             out += ch;
             continue;
         }
         if (ch === "[") {
             inClass = true;
             out += "[";
-            if (pattern[i + 1] === "^") { out += "^"; i++; }
-            if (pattern[i + 1] === "]") { out += "\\]"; i++; }
+            if (pattern[i + 1] === "^") {
+                out += "^";
+                i++;
+            }
+            if (pattern[i + 1] === "]") {
+                out += "\\]";
+                i++;
+            }
             continue;
         }
         if (ch === "\\") {
             if (i + 1 >= pattern.length) return null;
             const next = pattern[++i];
             if (next >= "1" && next <= "9") return null;
-            if (BRE_ERE_META_FLIP.has(next)) { out += next; atStart = next === "(" || next === "|"; }
-            else if (next === "<") { out += "(?<![A-Za-z0-9_])(?=[A-Za-z0-9_])"; atStart = false; }
-            else if (next === ">") { out += "(?<=[A-Za-z0-9_])(?![A-Za-z0-9_])"; atStart = false; }
-            else { out += `\\${next}`; atStart = false; }
+            if (BRE_ERE_META_FLIP.has(next)) {
+                out += next;
+                atStart = next === "(" || next === "|";
+            } else if (next === "<") {
+                out += "(?<![A-Za-z0-9_])(?=[A-Za-z0-9_])";
+                atStart = false;
+            } else if (next === ">") {
+                out += "(?<=[A-Za-z0-9_])(?![A-Za-z0-9_])";
+                atStart = false;
+            } else {
+                out += `\\${next}`;
+                atStart = false;
+            }
             continue;
         }
-        if (ch === "^") { out += atStart ? "^" : "\\^"; continue; }
-        if (ch === "*") { out += atStart ? "\\*" : "*"; atStart = false; continue; }
+        if (ch === "^") {
+            out += atStart ? "^" : "\\^";
+            continue;
+        }
+        if (ch === "*") {
+            out += atStart ? "\\*" : "*";
+            atStart = false;
+            continue;
+        }
         if (ch === "$") {
-            const atEnd = i === pattern.length - 1 || (pattern[i + 1] === "\\" && (pattern[i + 2] === ")" || pattern[i + 2] === "|"));
+            const atEnd =
+                i === pattern.length - 1 ||
+                (pattern[i + 1] === "\\" && (pattern[i + 2] === ")" || pattern[i + 2] === "|"));
             out += atEnd ? "$" : "\\$";
             atStart = false;
             continue;
@@ -353,13 +440,35 @@ export function findIgnoredMatchDirs(root, matcher, maxFiles = 60) {
     const absRoot = resolve(root);
     const realRoot = tryRealpath(absRoot);
     if (!realRoot) return [];
-    const out = git(root, ["ls-files", "-o", "-i", "--exclude-standard", "--", ".", ":(exclude)node_modules", ":(exclude)plexer", ":(exclude).git"], 2000);
+    const out = git(
+        root,
+        [
+            "ls-files",
+            "-o",
+            "-i",
+            "--exclude-standard",
+            "--",
+            ".",
+            ":(exclude)node_modules",
+            ":(exclude)plexer",
+            ":(exclude).git",
+        ],
+        2000,
+    );
     if (!out) return [];
-    const hitDirs = new Set(), checkedPerDir = new Map();
+    const hitDirs = new Set(),
+        checkedPerDir = new Map();
     let totalChecked = 0;
     for (const raw of out.split("\n")) {
         const rel = raw.trim();
-        if (!rel || rel.startsWith("plexer/") || rel.startsWith(".git/") || rel.startsWith("node_modules/") || !IGNORED_TEXT_EXT.test(rel)) continue;
+        if (
+            !rel ||
+            rel.startsWith("plexer/") ||
+            rel.startsWith(".git/") ||
+            rel.startsWith("node_modules/") ||
+            !IGNORED_TEXT_EXT.test(rel)
+        )
+            continue;
         if (isSensitivePath(rel) || isHiddenDotPath(rel)) continue;
         if (totalChecked >= maxFiles || hitDirs.size >= 5) break;
         const slash = rel.indexOf("/");

@@ -26,14 +26,17 @@ const CONSTRUCTOR = /`<constructor>`\(\+?\d*\)\.$/;
 async function readIndex(file, toolsDir) {
     const from = (path) => import(pathToFileURL(join(toolsDir, "node_modules", path)));
     const { IndexSchema } = await from("@scip-code/scip/dist/scip_pb.js");
-    const { fromBinary } = await import(pathToFileURL(createRequire(join(toolsDir, "package.json")).resolve("@bufbuild/protobuf")));
+    const { fromBinary } = await import(
+        pathToFileURL(createRequire(join(toolsDir, "package.json")).resolve("@bufbuild/protobuf"))
+    );
     return fromBinary(IndexSchema, readFileSync(file));
 }
 
 /** [line, startCharacter, endCharacter], zero-based. A name never spans lines. */
 function nameRange(occurrence) {
     const typed = occurrence.typedRange;
-    if (typed?.case === "singleLineRange") return [typed.value.line, typed.value.startCharacter, typed.value.endCharacter];
+    if (typed?.case === "singleLineRange")
+        return [typed.value.line, typed.value.startCharacter, typed.value.endCharacter];
     if (typed?.case === "multiLineRange") return null;
     return occurrence.range.length === 3 ? occurrence.range : null;
 }
@@ -49,8 +52,16 @@ function enclosingLines(occurrence) {
 
 /** Text of a line between two columns, and what follows it, in the document's own column unit. */
 function slicer(encoding) {
-    if (encoding === 1) return (line, a, b) => { const bytes = Buffer.from(line); return [bytes.subarray(a, b).toString(), bytes.subarray(b).toString()]; };
-    if (encoding === 3) return (line, a, b) => { const chars = [...line]; return [chars.slice(a, b).join(""), chars.slice(b).join("")]; };
+    if (encoding === 1)
+        return (line, a, b) => {
+            const bytes = Buffer.from(line);
+            return [bytes.subarray(a, b).toString(), bytes.subarray(b).toString()];
+        };
+    if (encoding === 3)
+        return (line, a, b) => {
+            const chars = [...line];
+            return [chars.slice(a, b).join(""), chars.slice(b).join("")];
+        };
     return (line, a, b) => [line.slice(a, b), line.slice(b)];
 }
 
@@ -67,14 +78,23 @@ const CALL = /^\s*(?:<[^()]*>|::<[^()]*>)?\s*!?\s*\(/;
 
 export async function answersFromScip({ index, toolsDir, root, scopes }) {
     const { documents } = await readIndex(index, toolsDir);
-    const documentsInRoot = documents.filter((d) => scopes[d.relativePath]).sort((a, b) => (a.relativePath < b.relativePath ? -1 : 1));
+    const documentsInRoot = documents
+        .filter((d) => scopes[d.relativePath])
+        .sort((a, b) => (a.relativePath < b.relativePath ? -1 : 1));
     const files = documentsInRoot.map((d) => d.relativePath);
-    const definitions = new Map(), uses = [], bases = new Map(), held = [];
+    const definitions = new Map(),
+        uses = [],
+        bases = new Map(),
+        held = [];
     documentsInRoot.forEach((document, file) => {
         const lines = readFileSync(join(root, document.relativePath), "utf8").split(/\r?\n/);
         const slice = slicer(document.positionEncoding);
         const { functions, imports, members = [] } = scopes[document.relativePath];
-        const localDefinitions = new Set(document.occurrences.filter((o) => o.symbolRoles & DEFINITION && o.symbol.startsWith("local ")).map((o) => o.symbol));
+        const localDefinitions = new Set(
+            document.occurrences
+                .filter((o) => o.symbolRoles & DEFINITION && o.symbol.startsWith("local "))
+                .map((o) => o.symbol),
+        );
         const symbolsAt = new Map();
         const functionNames = new Set(functions.map((f) => f[2]));
         const inImport = (line) => imports.some(([a, b]) => line >= a && line <= b);
@@ -95,7 +115,8 @@ export async function answersFromScip({ index, toolsDir, root, scopes }) {
             const position = `${range[0]}:${range[1]}`;
             if (symbol) symbolsAt.set(position, [...(symbolsAt.get(position) ?? []), symbol]);
             if (occurrence.symbolRoles & DEFINITION) {
-                const kind = !local && !CONSTRUCTOR.test(occurrence.symbol) && definitionKind(symbol, functionNames.has(line));
+                const kind =
+                    !local && !CONSTRUCTOR.test(occurrence.symbol) && definitionKind(symbol, functionNames.has(line));
                 if (!kind) continue;
                 const known = definitions.get(symbol);
                 if (!known) definitions.set(symbol, { file, name, kind, lines: [line] });
@@ -104,17 +125,30 @@ export async function answersFromScip({ index, toolsDir, root, scopes }) {
             }
             // scip-python marks only the first `def` of an overload or property as its definition.
             const redefined = functionNames.has(line) && definitions.get(symbol);
-            if (redefined && redefined.file === file && new RegExp(`^\\s*(?:async\\s+)?def\\s+${redefined.name}\\b`).test(lines[range[0]])) {
+            if (
+                redefined &&
+                redefined.file === file &&
+                new RegExp(`^\\s*(?:async\\s+)?def\\s+${redefined.name}\\b`).test(lines[range[0]])
+            ) {
                 if (!redefined.lines.includes(line)) redefined.lines.push(line);
                 continue;
             }
-            uses.push({ symbol, name, file, line, use: inImport(line) ? USE.import : CALL.test(after) ? USE.call : USE.other });
+            uses.push({
+                symbol,
+                name,
+                file,
+                line,
+                use: inImport(line) ? USE.import : CALL.test(after) ? USE.call : USE.other,
+            });
         }
         for (const [key, value] of members) {
-            for (const symbol of symbolsAt.get(value) ?? []) for (const holder of symbolsAt.get(key) ?? []) held.push([symbol, holder]);
+            for (const symbol of symbolsAt.get(value) ?? [])
+                for (const holder of symbolsAt.get(key) ?? []) held.push([symbol, holder]);
         }
     });
-    for (const [symbol, holder] of held) if (definitions.has(symbol) && !definitions.has(holder)) bases.set(symbol, [...(bases.get(symbol) ?? []), holder]);
+    for (const [symbol, holder] of held)
+        if (definitions.has(symbol) && !definitions.has(holder))
+            bases.set(symbol, [...(bases.get(symbol) ?? []), holder]);
     matchTypeLiterals(definitions, uses);
     rustTraitMethods(definitions, uses, bases);
     return freeze({ files, definitions, uses, bases, scopes });
@@ -122,8 +156,10 @@ export async function answersFromScip({ index, toolsDir, root, scopes }) {
 
 /** scip-typescript numbers the type literals of a file anew in every file that uses them. */
 function matchTypeLiterals(definitions, uses) {
-    const plain = (symbol) => symbol.replace(/typeLiteral\d+/g, "typeLiteral"), byPlain = new Map();
-    for (const symbol of definitions.keys()) if (symbol.includes("typeLiteral")) byPlain.set(plain(symbol), [...(byPlain.get(plain(symbol)) ?? []), symbol]);
+    const plain = (symbol) => symbol.replace(/typeLiteral\d+/g, "typeLiteral"),
+        byPlain = new Map();
+    for (const symbol of definitions.keys())
+        if (symbol.includes("typeLiteral")) byPlain.set(plain(symbol), [...(byPlain.get(plain(symbol)) ?? []), symbol]);
     for (const use of uses) {
         if (!use.symbol?.includes("typeLiteral") || definitions.has(use.symbol)) continue;
         const matches = byPlain.get(plain(use.symbol));
@@ -147,7 +183,8 @@ function rustTraitMethods(definitions, uses, bases) {
 
 /** Every base symbol of a symbol, following overrides of overrides. */
 function ancestors(symbol, bases) {
-    const seen = new Set(), queue = [...(bases.get(symbol) ?? [])];
+    const seen = new Set(),
+        queue = [...(bases.get(symbol) ?? [])];
     while (queue.length) {
         const next = queue.pop();
         if (seen.has(next)) continue;
@@ -158,17 +195,25 @@ function ancestors(symbol, bases) {
 }
 
 export function freeze({ files, definitions, uses, bases, scopes }) {
-    const ordered = [...definitions].sort(([, a], [, b]) => a.file - b.file || a.lines[0] - b.lines[0] || (a.name < b.name ? -1 : 1));
+    const ordered = [...definitions].sort(
+        ([, a], [, b]) => a.file - b.file || a.lines[0] - b.lines[0] || (a.name < b.name ? -1 : 1),
+    );
     const position = new Map(ordered.map(([symbol], i) => [symbol, i]));
     const names = [...new Set(ordered.map(([, d]) => d.name))].sort();
     const nameIndex = new Map(names.map((name, i) => [name, i]));
     const implementations = new Map();
-    for (const [symbol, i] of position) for (const base of ancestors(symbol, bases)) implementations.set(base, [...(implementations.get(base) ?? []), i]);
-    const refs = [], via = [], elsewhere = [];
+    for (const [symbol, i] of position)
+        for (const base of ancestors(symbol, bases))
+            implementations.set(base, [...(implementations.get(base) ?? []), i]);
+    const refs = [],
+        via = [],
+        elsewhere = [];
     for (const [base, targets] of implementations) {
         const { file, lines } = definitions.get(base) ?? { lines: [] };
         for (const line of lines) for (const i of targets) via.push([i, file, line]);
-        if (position.has(base)) for (const i of targets) for (const line of ordered[i][1].lines) via.push([position.get(base), ordered[i][1].file, line]);
+        if (position.has(base))
+            for (const i of targets)
+                for (const line of ordered[i][1].lines) via.push([position.get(base), ordered[i][1].file, line]);
     }
     for (const { symbol, name, file, line, use } of uses) {
         if (position.has(symbol)) refs.push([position.get(symbol), file, line, use]);
@@ -201,7 +246,8 @@ export function pack(rows) {
 
 export function unpack(flat, width) {
     const rows = [];
-    for (let i = 0; i < flat.length; i += width) rows.push(flat.slice(i, i + width).map((delta, column) => delta + (rows.at(-1)?.[column] ?? 0)));
+    for (let i = 0; i < flat.length; i += width)
+        rows.push(flat.slice(i, i + width).map((delta, column) => delta + (rows.at(-1)?.[column] ?? 0)));
     return rows;
 }
 
@@ -216,7 +262,10 @@ export async function rustScopes({ index, toolsDir, root }) {
             functions: document.occurrences
                 .filter((o) => o.symbolRoles & DEFINITION && /\)\.$/.test(o.symbol) && enclosingLines(o))
                 .map((o) => [...enclosingLines(o).map((line) => line + 1), nameRange(o)[0] + 1]),
-            imports: [...text.matchAll(/^[ \t]*(?:pub(?:\([^)]*\))?\s+)?use\s[^;]*;/gm)].map((m) => [lineAt(m.index), lineAt(m.index + m[0].length)]),
+            imports: [...text.matchAll(/^[ \t]*(?:pub(?:\([^)]*\))?\s+)?use\s[^;]*;/gm)].map((m) => [
+                lineAt(m.index),
+                lineAt(m.index + m[0].length),
+            ]),
         };
     }
     return out;

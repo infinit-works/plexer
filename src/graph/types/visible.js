@@ -9,7 +9,9 @@ const NOT_SEEN = new Set(["span", "body_hash", "chars", "summary", "dependency"]
 
 /** Numbers for terms that are the same for equal terms in two versions of a file, wherever these have them. */
 class Shapes {
-    constructor() { this.numbers = new Map(); }
+    constructor() {
+        this.numbers = new Map();
+    }
 
     number(value) {
         const key = JSON.stringify(value);
@@ -35,19 +37,44 @@ class Shapes {
 
 /** How the lines of the definitions follow each other, which says what is inside of what. */
 function orderOf(nodes) {
-    const spans = nodes.map(({ span }) => (span?.match(/\d+/g) ?? []).map(Number)), lines = [...new Set(spans.flat())].sort((a, b) => a - b);
+    const spans = nodes.map(({ span }) => (span?.match(/\d+/g) ?? []).map(Number)),
+        lines = [...new Set(spans.flat())].sort((a, b) => a - b);
     return spans.map((span) => span.map((line) => lines.indexOf(line)));
 }
 
 function visible({ nodes, rawEdges }, shapes) {
     // The index has them in the order of their ids. That of the file is the first.
-    const [file, ...definitions] = nodes.toSorted((a, b) => compareUtf16(a.id, b.id)), seenOf = (node) => Object.entries(node).filter(([key, value]) => value != null && !NOT_SEEN.has(key)).sort(([a], [b]) => compareUtf16(a, b));
-    const { terms = [], defs = {}, uses, parents = [], stars, globalStars, shared, methods, ...others } = rawEdges.find(({ types }) => types)?.types ?? {}, read = shapes.reader(terms);
+    const [file, ...definitions] = nodes.toSorted((a, b) => compareUtf16(a.id, b.id)),
+        seenOf = (node) =>
+            Object.entries(node)
+                .filter(([key, value]) => value != null && !NOT_SEEN.has(key))
+                .sort(([a], [b]) => compareUtf16(a, b));
+    const {
+            terms = [],
+            defs = {},
+            uses,
+            parents = [],
+            stars,
+            globalStars,
+            shared,
+            methods,
+            ...others
+        } = rawEdges.find(({ types }) => types)?.types ?? {},
+        read = shapes.reader(terms);
     return JSON.stringify([
-        seenOf(file), definitions.map(seenOf), orderOf(definitions),
+        seenOf(file),
+        definitions.map(seenOf),
+        orderOf(definitions),
         // The numbers of these facts are not those of terms.
-        Object.entries(defs).map(([suffix, { arity, isStatic, isInner, ...facts }]) => [suffix, arity, isStatic, isInner, read(facts)]),
-        read([parents.map(([type, parent]) => [type, parent]), stars, globalStars, shared, methods]), others,
+        Object.entries(defs).map(([suffix, { arity, isStatic, isInner, ...facts }]) => [
+            suffix,
+            arity,
+            isStatic,
+            isInner,
+            read(facts),
+        ]),
+        read([parents.map(([type, parent]) => [type, parent]), stars, globalStars, shared, methods]),
+        others,
         rawEdges.filter(({ relation }) => BETWEEN_FILES.has(relation)),
     ]);
 }

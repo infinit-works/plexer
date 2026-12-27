@@ -29,9 +29,16 @@ function applyLspHitsToBlastReport(report, lspHits, changedSet) {
             continue;
         }
         const added = {
-            id: node.id, name: node.name, kind: node.kind, path: node.path, span: node.span,
-            relation: lh.via || "lsp_reference", via: lh.via || "lsp_reference", depth: 1,
-            confidence: "exact", lspVerified: true,
+            id: node.id,
+            name: node.name,
+            kind: node.kind,
+            path: node.path,
+            span: node.span,
+            relation: lh.via || "lsp_reference",
+            via: lh.via || "lsp_reference",
+            depth: 1,
+            confidence: "exact",
+            lspVerified: true,
             ...(Array.isArray(lh.sites) && lh.sites.length ? { sites: lh.sites, siteCount: lh.sites.length } : {}),
         };
         byId.set(added.id, added);
@@ -44,7 +51,10 @@ function applyLspHitsToBlastReport(report, lspHits, changedSet) {
 async function fuseLspIntoBlastReport(report, graph, root, opts) {
     if (opts?.lsp === false || (!opts?.lspPool && opts?.lsp !== true) || !report?.seeds?.length) return;
     const nonWhole = report.seeds.filter((s) => s?.path && !s.wholeFile);
-    const candidateSeeds = (nonWhole.length ? nonWhole : report.seeds.filter((s) => s?.path)).slice(0, MAX_BLAST_LSP_SEEDS);
+    const candidateSeeds = (nonWhole.length ? nonWhole : report.seeds.filter((s) => s?.path)).slice(
+        0,
+        MAX_BLAST_LSP_SEEDS,
+    );
     if (!candidateSeeds.length) return;
 
     const sharedPool = opts.lspPool ?? null;
@@ -62,8 +72,12 @@ async function fuseLspIntoBlastReport(report, graph, root, opts) {
             const remaining = deadline - Date.now();
             if (remaining <= 20) break;
             const fused = await fuseLspReferencesForSymbol({
-                lspPool: pool, repoRoot: root, graph, symbol: seed,
-                forceWarm: Boolean(opts.lsp), timeoutMs: remaining,
+                lspPool: pool,
+                repoRoot: root,
+                graph,
+                symbol: seed,
+                forceWarm: Boolean(opts.lsp),
+                timeoutMs: remaining,
             });
             if (fused?.used && fused.hits?.length) collectedHits.push(...fused.hits);
         }
@@ -93,21 +107,34 @@ async function runWorkspaceBlastCommand(root, format, depth, opts) {
         const graph = loadGraphCached(childCtxDir);
         if (!graph) continue;
         await warmBlastGrammars(diff.files, graph);
-        const report = blastRadiusIn(graph, childCtxDir, diff.files, diff.basis, depth, { rootDir: childDir, baseRef: diff.baseRef });
+        const report = blastRadiusIn(graph, childCtxDir, diff.files, diff.basis, depth, {
+            rootDir: childDir,
+            baseRef: diff.baseRef,
+        });
         await fuseLspIntoBlastReport(report, graph, childDir, opts);
         if (opts.owners !== false) {
             const { attachOwners, diffAuthors, localIdentity } = await import("./owners.js");
             const authors = opts.base === undefined ? localIdentity(childDir) : diffAuthors(childDir, opts.base);
-            attachOwners(childDir, report, { contextDir: childCtxDir, headSha: report._headSha ?? null, exclude: [...authors, ...(opts.prAuthor ?? [])] });
+            attachOwners(childDir, report, {
+                contextDir: childCtxDir,
+                headSha: report._headSha ?? null,
+                exclude: [...authors, ...(opts.prAuthor ?? [])],
+            });
         }
         results.push({ repo: label, dir: childDir, report });
     }
     if (format === "json") {
-        console.log(JSON.stringify({
-            workspace: true,
-            repos: results.map(({ repo, report }) => ({ repo, ...report })),
-            ...(missing.length ? { missing } : {}),
-        }, null, 2));
+        console.log(
+            JSON.stringify(
+                {
+                    workspace: true,
+                    repos: results.map(({ repo, report }) => ({ repo, ...report })),
+                    ...(missing.length ? { missing } : {}),
+                },
+                null,
+                2,
+            ),
+        );
         return;
     }
     if (results.length === 0) {
@@ -116,47 +143,76 @@ async function runWorkspaceBlastCommand(root, format, depth, opts) {
         return;
     }
     if (format === "mermaid") {
-        console.log(results.map(({ repo, report }) => `%% ${repo}/\n${mermaidDiagram(report) ?? "%% no dependents to draw"}`).join("\n\n"));
+        console.log(
+            results
+                .map(({ repo, report }) => `%% ${repo}/\n${mermaidDiagram(report) ?? "%% no dependents to draw"}`)
+                .join("\n\n"),
+        );
         return;
     }
-    const sections = results.map(({ repo, dir: childDir, report }) =>
-        `## ${repo}/\n${(format === "markdown" ? markdownReport(report, { root: childDir }) : textReport(report)).trimEnd()}`,
+    const sections = results.map(
+        ({ repo, dir: childDir, report }) =>
+            `## ${repo}/\n${(format === "markdown" ? markdownReport(report, { root: childDir }) : textReport(report)).trimEnd()}`,
     );
     process.stdout.write(`${sections.join("\n\n")}\n`);
 }
 
 export async function runBlastCommand(dir, opts) {
     const root = resolve(dir);
-    const contextDir = contextDirFor(root, opts.globalDir), { format, depth } = opts;
+    const contextDir = contextDirFor(root, opts.globalDir),
+        { format, depth } = opts;
     if (readWorkspaceMeta(root, opts.globalDir)) {
         return runWorkspaceBlastCommand(root, format, depth, opts);
     }
     const graph = loadGraphCached(contextDir);
-    if (!graph) { console.error(`✗ no graph found at ${contextDir} — run \`plexer build\` first`); process.exit(1); }
+    if (!graph) {
+        console.error(`✗ no graph found at ${contextDir} — run \`plexer build\` first`);
+        process.exit(1);
+    }
     if (opts.base !== undefined && !refExists(root, opts.base)) {
-        console.error(`✗ "${opts.base}" is neither a file nor a base ref in this checkout.\n  In CI, fetch enough history for the merge base: actions/checkout with \`fetch-depth: 0\`.`);
+        console.error(
+            `✗ "${opts.base}" is neither a file nor a base ref in this checkout.\n  In CI, fetch enough history for the merge base: actions/checkout with \`fetch-depth: 0\`.`,
+        );
         process.exit(1);
     }
     const diff = changedFiles(root, opts.base);
-    if (!diff) { console.error(`✗ could not read a diff in ${root} — is this a git repository?`); process.exit(1); }
+    if (!diff) {
+        console.error(`✗ could not read a diff in ${root} — is this a git repository?`);
+        process.exit(1);
+    }
     await warmBlastGrammars(diff.files, graph);
-    const report = blastRadiusIn(graph, contextDir, diff.files, diff.basis, depth, { rootDir: root, baseRef: diff.baseRef });
+    const report = blastRadiusIn(graph, contextDir, diff.files, diff.basis, depth, {
+        rootDir: root,
+        baseRef: diff.baseRef,
+    });
     await fuseLspIntoBlastReport(report, graph, root, opts);
     if (opts.owners !== false) {
         const { attachOwners, diffAuthors, localIdentity } = await import("./owners.js");
         const authors = opts.base === undefined ? localIdentity(root) : diffAuthors(root, opts.base);
-        attachOwners(root, report, { contextDir, headSha: report._headSha ?? null, exclude: [...authors, ...(opts.prAuthor ?? [])] });
+        attachOwners(root, report, {
+            contextDir,
+            headSha: report._headSha ?? null,
+            exclude: [...authors, ...(opts.prAuthor ?? [])],
+        });
     }
     if (opts.exportViz) {
-        if (typeof opts.exportVizFn !== "function") throw new Error("blast --export-viz requires exportVizFn callback from CLI host");
+        if (typeof opts.exportVizFn !== "function")
+            throw new Error("blast --export-viz requires exportVizFn callback from CLI host");
         const { fileURLToPath } = await import("node:url");
         const { blastVizGraph } = await import("./viz.js");
         const out = opts.exportVizFn({
-            rootDir: root, contextDir, viewerDir: fileURLToPath(new URL("../viewer/", import.meta.url)),
-            outDir: resolve(opts.exportViz), repoName: repoLabel(root), subtitle: opts.title,
-            contextGraph: blastVizGraph(report, { root }), tabs: ["context"],
+            rootDir: root,
+            contextDir,
+            viewerDir: fileURLToPath(new URL("../viewer/", import.meta.url)),
+            outDir: resolve(opts.exportViz),
+            repoName: repoLabel(root),
+            subtitle: opts.title,
+            contextGraph: blastVizGraph(report, { root }),
+            tabs: ["context"],
         });
-        console.error(`• --export-viz: ${out.file} (${Math.round(out.bytes / 1024)} kB, ${out.contextNodes} areas, ${out.codeNodes} code nodes)`);
+        console.error(
+            `• --export-viz: ${out.file} (${Math.round(out.bytes / 1024)} kB, ${out.contextNodes} areas, ${out.codeNodes} code nodes)`,
+        );
     }
     if (format === "json") console.log(JSON.stringify(report, null, 2));
     else if (format === "mermaid") console.log(mermaidDiagram(report) ?? "%% no dependents to draw");
@@ -165,6 +221,11 @@ export async function runBlastCommand(dir, opts) {
 
 function repoLabel(root) {
     const url = git(root, ["remote", "get-url", "origin"])?.trim();
-    const name = url ? url.replace(/\.git$/, "").split(/[/:]/).pop() : "";
+    const name = url
+        ? url
+              .replace(/\.git$/, "")
+              .split(/[/:]/)
+              .pop()
+        : "";
     return name || basename(root);
 }

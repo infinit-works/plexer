@@ -9,18 +9,32 @@ export function skillTemplate() {
 }
 
 const DEDUP_TARGETS = [
-    ['.claude/helpers', 'CLAUDE_PROJECT_DIR', "path.join('.claude', 'settings.json')", ", path.join('.claude', 'helpers', 'plexer-hooks.cjs')"],
-    ['.gemini/hooks/plexer', 'GEMINI_PROJECT_DIR', "path.join('.gemini', 'settings.json')", ", path.join('.gemini', 'helpers', 'plexer-hooks.cjs')"],
-    ['.codex/hooks/plexer', 'CODEX_PROJECT_DIR', "path.join('.codex', 'hooks.json')", ''],
+    [
+        ".claude/helpers",
+        "CLAUDE_PROJECT_DIR",
+        "path.join('.claude', 'settings.json')",
+        ", path.join('.claude', 'helpers', 'plexer-hooks.cjs')",
+    ],
+    [
+        ".gemini/hooks/plexer",
+        "GEMINI_PROJECT_DIR",
+        "path.join('.gemini', 'settings.json')",
+        ", path.join('.gemini', 'helpers', 'plexer-hooks.cjs')",
+    ],
+    [".codex/hooks/plexer", "CODEX_PROJECT_DIR", "path.join('.codex', 'hooks.json')", ""],
 ];
 
 function buildShimDedupBlock() {
     const checks = DEDUP_TARGETS.map(([dir, env, cfg, chk], idx) => {
-        const prefixExpr = env === 'CODEX_PROJECT_DIR'
-            ? "path.resolve(process.env.CODEX_HOME || path.join(homeResolved, '.codex'), 'hooks', 'plexer') + path.sep"
-            : `path.join(homeResolved, ${dir.split('/').map((s) => `'${s}'`).join(', ')}) + path.sep`;
-        return `${idx === 0 ? 'if' : '} else if'} (__filename.startsWith(${prefixExpr})) {\n  if (hasLocalPlexerHook(process.env.${env} || process.cwd(), ${cfg}${chk})) { process.stdout.write(dedupOut); process.exit(0); }`;
-    }).join('\n');
+        const prefixExpr =
+            env === "CODEX_PROJECT_DIR"
+                ? "path.resolve(process.env.CODEX_HOME || path.join(homeResolved, '.codex'), 'hooks', 'plexer') + path.sep"
+                : `path.join(homeResolved, ${dir
+                      .split("/")
+                      .map((s) => `'${s}'`)
+                      .join(", ")}) + path.sep`;
+        return `${idx === 0 ? "if" : "} else if"} (__filename.startsWith(${prefixExpr})) {\n  if (hasLocalPlexerHook(process.env.${env} || process.cwd(), ${cfg}${chk})) { process.stdout.write(dedupOut); process.exit(0); }`;
+    }).join("\n");
     return `const homeResolved = path.resolve(os.homedir());
 function hasLocalPlexerHook(startDir, relConfigPath, checkFile) {
   let cur = path.resolve(startDir);
@@ -62,7 +76,8 @@ if (!runClient(BAKED_CLIENT)) {
 }
 
 function shim(entryFile, call, bakedDir, dedupGlobalHooks = false, preferHookClient = false) {
-    const bakedClient = preferHookClient && bakedDir ? resolve(bakedDir, '..', '..', 'bin', 'plexer-hook-client.cjs') : '';
+    const bakedClient =
+        preferHookClient && bakedDir ? resolve(bakedDir, "..", "..", "bin", "plexer-hook-client.cjs") : "";
     return `#!/usr/bin/env node
 const path = require('path');
 const fs = require('fs');
@@ -70,7 +85,7 @@ const os = require('os');
 const { pathToFileURL } = require('url');
 const BAKED = ${JSON.stringify(bakedDir)};
 const BAKED_CLIENT = ${JSON.stringify(bakedClient)};
-${dedupGlobalHooks ? buildShimDedupBlock() : ''}function entry(name) {
+${dedupGlobalHooks ? buildShimDedupBlock() : ""}function entry(name) {
   if (BAKED && fs.existsSync(path.join(BAKED, name))) return path.join(BAKED, name);
   const home = os.homedir();
   const tryReal = (p) => { try { return fs.existsSync(p) ? fs.realpathSync(p) : null; } catch (e) { if (e && e.code !== 'ENOENT' && e.code !== 'ENOTDIR') throw e; return null; } };
@@ -89,5 +104,5 @@ ${buildShimInvokeBlock(entryFile, call, preferHookClient)}
 `;
 }
 
-export const statuslineShim = (bakedDir) => shim('statusline.js', 'm.main()', bakedDir);
-export const hooksShim = (bakedDir) => shim('hooks.js', 'm.main(process.argv[2])', bakedDir, true, true);
+export const statuslineShim = (bakedDir) => shim("statusline.js", "m.main()", bakedDir);
+export const hooksShim = (bakedDir) => shim("hooks.js", "m.main(process.argv[2])", bakedDir, true, true);

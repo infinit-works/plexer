@@ -6,10 +6,13 @@ import { escapeRegExp } from "../util/spans.js";
 export const nameAlone = (name) => `(?<![\\w$.])${escapeRegExp(name)}(?![\\w$])`;
 
 /** `!options`, `not options.get("rate")` or `options?.rate === undefined`: the parts of a condition that hold for something missing. */
-const MISSING = /^(?:(?:!|not\s)\s*)?([\w$]+)(?:\??\.(?!get\()([\w$]+)|(?:\?\.)?\[["']([\w$]+)["']\]|\.get\(["']([\w$]+)["']\))?(\s*(?:===?\s*(?:undefined|null)|is\s+None))?$/;
+const MISSING =
+    /^(?:(?:!|not\s)\s*)?([\w$]+)(?:\??\.(?!get\()([\w$]+)|(?:\?\.)?\[["']([\w$]+)["']\]|\.get\(["']([\w$]+)["']\))?(\s*(?:===?\s*(?:undefined|null)|is\s+None))?$/;
 
 function missingOf(part) {
-    const text = part.trim().replace(/^\(+(.*?)\)+$/s, "$1"), [, name, ...rest] = MISSING.exec(text) ?? [], isNothing = rest.pop();
+    const text = part.trim().replace(/^\(+(.*?)\)+$/s, "$1"),
+        [, name, ...rest] = MISSING.exec(text) ?? [],
+        isNothing = rest.pop();
     return name && Boolean(isNothing) !== /^(?:!|not\s)/.test(text) ? [{ name, key: rest.find(Boolean) }] : [];
 }
 
@@ -23,12 +26,23 @@ export const checksIn = (text) => (text.match(/\bif\b[^\n]*?(?:\{\s*|:\s*|\)\s*)
 
 /** What a JavaScript or Python function throws without, as `{ name, key }`, from the checks before its first `return`. */
 export function demandsOf(code) {
-    const found = [], passed = [];
+    const found = [],
+        passed = [];
     const isGiven = ({ name }) => passed.some((text) => new RegExp(`${nameAlone(name)}[^\\n=]*=(?!=)`).test(text)); // `options = { ...options }`
     for (const one of code ? named(code) : []) {
-        if (one.type === "if_statement" && /^(?:throw|raise)_statement$/.test(firstIn(field(one, "consequence"))?.type)) {
+        if (
+            one.type === "if_statement" &&
+            /^(?:throw|raise)_statement$/.test(firstIn(field(one, "consequence"))?.type)
+        ) {
             const condition = field(one, "condition").text;
-            if (!/&&|\band\b/.test(condition)) found.push(...condition.replace(/^\((.*)\)$/s, "$1").split(/\|\||\bor\b/).flatMap(missingOf).filter((one) => !isGiven(one)));
+            if (!/&&|\band\b/.test(condition))
+                found.push(
+                    ...condition
+                        .replace(/^\((.*)\)$/s, "$1")
+                        .split(/\|\||\bor\b/)
+                        .flatMap(missingOf)
+                        .filter((one) => !isGiven(one)),
+                );
         } else if (/\breturn\b/.test(one.text)) break;
         else passed.push(one.text);
     }
@@ -37,9 +51,14 @@ export function demandsOf(code) {
 
 /** Whether a name stands for Node's own assertions, as after `import check from "node:assert/strict"`. */
 function isNodeAssert(name, root) {
-    const isIt = new RegExp(`${nameAlone(name)}.*?(?:from|require\\s*\\()\\s*["'](?:node:)?assert(?:/strict)?["']`, "s");
+    const isIt = new RegExp(
+        `${nameAlone(name)}.*?(?:from|require\\s*\\()\\s*["'](?:node:)?assert(?:/strict)?["']`,
+        "s",
+    );
     const isReplaced = new RegExp(`${nameAlone(name)}\\.\\w+\\s*=(?!=)`);
-    const statements = root.namedChildren.filter(({ type }) => /^(?:import_statement|lexical_declaration|variable_declaration)$/.test(type));
+    const statements = root.namedChildren.filter(({ type }) =>
+        /^(?:import_statement|lexical_declaration|variable_declaration)$/.test(type),
+    );
     return statements.some(({ text }) => isIt.test(text)) && !isReplaced.test(root.text);
 }
 
@@ -59,8 +78,10 @@ export function isExpectedToFail(node) {
         at = at.parent;
     }
     if (at.type === "with_statement") return /^with\s+(?:pytest\.raises|self\.assertRaises\w*)\s*\(/.test(at.text);
-    if (at.type !== "arrow_function" || at.parent.type !== "arguments" || at.parent.namedChildren[0] !== at) return false;
-    const outer = at.parent.parent, called = field(outer, "function")?.text;
+    if (at.type !== "arrow_function" || at.parent.type !== "arguments" || at.parent.namedChildren[0] !== at)
+        return false;
+    const outer = at.parent.parent,
+        called = field(outer, "function")?.text;
     if (called === "expect") return /^(?:rejects|toThrow\w*)$/.test(field(outer.parent, "property")?.text);
     const [, name] = /^([\w$]+)\.(?:throws|rejects)$/.exec(called) ?? [];
     let root = outer;
@@ -70,7 +91,8 @@ export function isExpectedToFail(node) {
 
 /** The names that Python code imports in a `try`. It is ready for them to be missing. */
 function triedNames(source) {
-    const lines = source.split("\n"), names = new Set();
+    const lines = source.split("\n"),
+        names = new Set();
     for (const [i, line] of lines.entries()) {
         const [, indent, imported] = /^(\s+)from\s.*\simport\s+(.*)/.exec(line) ?? [];
         if (!indent) continue;
@@ -83,20 +105,24 @@ function triedNames(source) {
 /** Whether code without types first checks that something has a name. An assertion of it is no such check. */
 function isAskedFirst(name, source) {
     if (!source.includes(name)) return false;
-    const use = `[\\w$)\\]]\\s*(?:\\?\\.|\\.)\\s*${escapeRegExp(name)}(?![\\w$])`, key = `["'\`]${escapeRegExp(name)}["'\`]`;
+    const use = `[\\w$)\\]]\\s*(?:\\?\\.|\\.)\\s*${escapeRegExp(name)}(?![\\w$])`,
+        key = `["'\`]${escapeRegExp(name)}["'\`]`;
     const asserted = "(?<!\\b(?:assert[\\w$.]*|expect)\\s*\\(?\\s*)";
-    return new RegExp([
-        `${asserted}\\btypeof\\s+[\\w$.]*${use}`,
-        `${use}\\s*(?:\\?\\.|\\?(?![.?])|\\?\\?|&&|\\|\\|)`,
-        `(?:\\b(?:if|elif|while)\\b|&&|\\|\\||!|\\bnot\\b)\\s*\\(?\\s*!*[\\w$.]*${use}\\s*(?:\\)|&&|\\|\\||:)`,
-        `${asserted}${key}\\s+in\\s`,
-        `${asserted}\\bhasattr\\([^()]*,\\s*${key}`,
-        `\\bgetattr\\([^()]*,\\s*${key}\\s*,`,
-    ].join("|")).test(source);
+    return new RegExp(
+        [
+            `${asserted}\\btypeof\\s+[\\w$.]*${use}`,
+            `${use}\\s*(?:\\?\\.|\\?(?![.?])|\\?\\?|&&|\\|\\|)`,
+            `(?:\\b(?:if|elif|while)\\b|&&|\\|\\||!|\\bnot\\b)\\s*\\(?\\s*!*[\\w$.]*${use}\\s*(?:\\)|&&|\\|\\||:)`,
+            `${asserted}${key}\\s+in\\s`,
+            `${asserted}\\bhasattr\\([^()]*,\\s*${key}`,
+            `\\bgetattr\\([^()]*,\\s*${key}\\s*,`,
+        ].join("|"),
+    ).test(source);
 }
 
 /** Says for a name whether a file is ready for it to be missing. */
 export function readyFor(path, source) {
-    const tried = /\.pyi?$/.test(path) ? triedNames(source) : new Set(), isUntyped = /\.pyi?$/.test(path) || /\.[cm]?jsx?$/.test(path);
+    const tried = /\.pyi?$/.test(path) ? triedNames(source) : new Set(),
+        isUntyped = /\.pyi?$/.test(path) || /\.[cm]?jsx?$/.test(path);
     return (name) => tried.has(name) || (isUntyped && isAskedFirst(name, source));
 }

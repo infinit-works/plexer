@@ -1,4 +1,4 @@
-import '../helpers/surface-helpers.js';
+import "../helpers/surface-helpers.js";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -27,33 +27,37 @@ describe("Pillar 1 — Turn-Count Assassins", () => {
         it("parses JS/TS/Node, Python, Go, Rust, Luau frames and ignores node_modules/internal/external paths", async () => {
             await withTempRepo("plexer-p1-loc-", async (repo) => {
                 writeFilesAndCommit(repo, {
-                    "src/calc.js": [
-                        "export function computeTotal(price, qty) {",
-                        "    if (qty < 0) {",
-                        "        throw new Error('negative qty');",
-                        "    }",
-                        "    return price * qty;",
-                        "}",
-                    ].join("\n") + "\n",
-                    "src/billing.js": [
-                        "import { computeTotal } from './calc.js';",
-                        "export function buildInvoice(order) {",
-                        "    return computeTotal(order.price, order.qty);",
-                        "}",
-                    ].join("\n") + "\n",
-                    "src/checkout.js": [
-                        "import { computeTotal } from './calc.js';",
-                        "export function runCheckout(cart) {",
-                        "    return computeTotal(cart.unitPrice, cart.count);",
-                        "}",
-                    ].join("\n") + "\n",
-                    "src/py_calc.py": [
-                        "def compute_ratio(a, b):",
-                        "    return a / b",
-                        "",
-                        "def run_report(x):",
-                        "    return compute_ratio(x, 0)",
-                    ].join("\n") + "\n",
+                    "src/calc.js":
+                        [
+                            "export function computeTotal(price, qty) {",
+                            "    if (qty < 0) {",
+                            "        throw new Error('negative qty');",
+                            "    }",
+                            "    return price * qty;",
+                            "}",
+                        ].join("\n") + "\n",
+                    "src/billing.js":
+                        [
+                            "import { computeTotal } from './calc.js';",
+                            "export function buildInvoice(order) {",
+                            "    return computeTotal(order.price, order.qty);",
+                            "}",
+                        ].join("\n") + "\n",
+                    "src/checkout.js":
+                        [
+                            "import { computeTotal } from './calc.js';",
+                            "export function runCheckout(cart) {",
+                            "    return computeTotal(cart.unitPrice, cart.count);",
+                            "}",
+                        ].join("\n") + "\n",
+                    "src/py_calc.py":
+                        [
+                            "def compute_ratio(a, b):",
+                            "    return a / b",
+                            "",
+                            "def run_report(x):",
+                            "    return compute_ratio(x, 0)",
+                        ].join("\n") + "\n",
                 });
 
                 await buildGraph(repo, { force: true });
@@ -77,17 +81,18 @@ describe("Pillar 1 — Turn-Count Assassins", () => {
                 assert.equal(frames[1].file, "src/billing.js");
                 assert.equal(frames[1].line, 3);
 
-                const loc = localizeFailureToSymbols(repo, graph, jsStack, { maxFrames: 3, maxBytes: 1400, contextLines: 2 });
+                const loc = localizeFailureToSymbols(repo, graph, jsStack, {
+                    maxFrames: 3,
+                    maxBytes: 1400,
+                    contextLines: 2,
+                });
                 assert.equal(loc.ok, true);
                 assert.equal(loc.frames.length, 2);
                 assert.equal(loc.frames[0].symbol?.name, "computeTotal");
                 assert.equal(loc.frames[0].symbol?.kind, "function");
                 assert.match(loc.frames[0].symbol?.span || "", /^L1-L6$/);
                 assert.ok(loc.frames[0].callers.length >= 2, "must attach top 2 direct callers from graph");
-                assert.deepEqual(
-                    loc.frames[0].callers.map((c) => c.name).sort(),
-                    ["buildInvoice", "runCheckout"],
-                );
+                assert.deepEqual(loc.frames[0].callers.map((c) => c.name).sort(), ["buildInvoice", "runCheckout"]);
                 assert.match(loc.frames[0].snippet, />\s*3\s*\|\s*throw new Error\('negative qty'\);/);
 
                 const formatted = formatLocalizedFailure(loc);
@@ -99,7 +104,10 @@ describe("Pillar 1 — Turn-Count Assassins", () => {
                 // Tight maxBytes budget must never be exceeded
                 const tight = formatLocalizedFailure(loc, { maxBytes: 220 });
                 assert.match(tight, /^\[plexer root-cause\]/);
-                assert.ok(Buffer.byteLength(tight, "utf8") <= 220, `expected <= 220B, got ${Buffer.byteLength(tight, "utf8")}B`);
+                assert.ok(
+                    Buffer.byteLength(tight, "utf8") <= 220,
+                    `expected <= 220B, got ${Buffer.byteLength(tight, "utf8")}B`,
+                );
 
                 // Python traceback: innermost frame (bottom of traceback) becomes #1
                 const pyTrace = [
@@ -112,7 +120,11 @@ describe("Pillar 1 — Turn-Count Assassins", () => {
                     "    return a / b",
                     "ZeroDivisionError: division by zero",
                 ].join("\n");
-                const pyLoc = localizeFailureToSymbols(repo, graph, pyTrace, { maxFrames: 3, maxBytes: 1200, contextLines: 1 });
+                const pyLoc = localizeFailureToSymbols(repo, graph, pyTrace, {
+                    maxFrames: 3,
+                    maxBytes: 1200,
+                    contextLines: 1,
+                });
                 assert.equal(pyLoc.frames.length, 2);
                 assert.equal(pyLoc.frames[0].file, "src/py_calc.py");
                 assert.equal(pyLoc.frames[0].line, 2);
@@ -139,46 +151,53 @@ describe("Pillar 1 — Turn-Count Assassins", () => {
             await withTempRepo("plexer-p1-diff-", async (repo) => {
                 const padLines = Array.from({ length: 30 }, (_, i) => `    const step${i} = amount + ${i};`).join("\n");
                 writeFilesAndCommit(repo, {
-                    "package.json": JSON.stringify({ name: "diff-demo", type: "module", scripts: { test: "node --test" } }, null, 2) + "\n",
+                    "package.json":
+                        JSON.stringify(
+                            { name: "diff-demo", type: "module", scripts: { test: "node --test" } },
+                            null,
+                            2,
+                        ) + "\n",
                     "README.md": "# Demo\n\nTax logic lives in `src/tax.js`.\n",
-                    "src/tax.js": [
-                        "export function calcTax(amount) {",
-                        padLines,
-                        "    return amount * 0.1 + step0;",
-                        "}",
-                        "",
-                        "export function deprecatedTax(x) {",
-                        "    return x * 0.05;",
-                        "}",
-                        "",
-                        "function internalHelper(v) {",
-                        "    return v + 1;",
-                        "}",
-                    ].join("\n") + "\n",
-                    "src/orphan.js": [
-                        "export function lonelyFn(v) {",
-                        "    return v * 2;",
-                        "}",
-                    ].join("\n") + "\n",
-                    "src/checkout.js": [
-                        "import { calcTax } from './tax.js';",
-                        "export function checkout(total) {",
-                        "    return total + calcTax(total);",
-                        "}",
-                    ].join("\n") + "\n",
-                    "test/tax.test.js": [
-                        "import test from 'node:test';",
-                        "import assert from 'node:assert/strict';",
-                        "import { calcTax } from '../src/tax.js';",
-                        "test('calcTax', () => { assert.equal(calcTax(100), 110); });",
-                    ].join("\n") + "\n",
+                    "src/tax.js":
+                        [
+                            "export function calcTax(amount) {",
+                            padLines,
+                            "    return amount * 0.1 + step0;",
+                            "}",
+                            "",
+                            "export function deprecatedTax(x) {",
+                            "    return x * 0.05;",
+                            "}",
+                            "",
+                            "function internalHelper(v) {",
+                            "    return v + 1;",
+                            "}",
+                        ].join("\n") + "\n",
+                    "src/orphan.js": ["export function lonelyFn(v) {", "    return v * 2;", "}"].join("\n") + "\n",
+                    "src/checkout.js":
+                        [
+                            "import { calcTax } from './tax.js';",
+                            "export function checkout(total) {",
+                            "    return total + calcTax(total);",
+                            "}",
+                        ].join("\n") + "\n",
+                    "test/tax.test.js":
+                        [
+                            "import test from 'node:test';",
+                            "import assert from 'node:assert/strict';",
+                            "import { calcTax } from '../src/tax.js';",
+                            "test('calcTax', () => { assert.equal(calcTax(100), 110); });",
+                        ].join("\n") + "\n",
                 });
 
                 await buildGraph(repo, { force: true });
 
                 // Edit src/tax.js (sig delta on calcTax, remove deprecatedTax, export internalHelper, add calcDiscount)
                 // and edit src/orphan.js (0 coupled tests)
-                const padAfter = Array.from({ length: 30 }, (_, i) => `    const step${i} = amount * rate + ${i};`).join("\n");
+                const padAfter = Array.from(
+                    { length: 30 },
+                    (_, i) => `    const step${i} = amount * rate + ${i};`,
+                ).join("\n");
                 writeFileSync(
                     join(repo, "src/tax.js"),
                     [
@@ -199,11 +218,7 @@ describe("Pillar 1 — Turn-Count Assassins", () => {
                 );
                 writeFileSync(
                     join(repo, "src/orphan.js"),
-                    [
-                        "export function lonelyFn(v) {",
-                        "    return v * 3;",
-                        "}",
-                    ].join("\n") + "\n",
+                    ["export function lonelyFn(v) {", "    return v * 3;", "}"].join("\n") + "\n",
                     "utf8",
                 );
 
@@ -213,8 +228,14 @@ describe("Pillar 1 — Turn-Count Assassins", () => {
 
                 const taxFile = res.files.find((f) => f.path === "src/tax.js");
                 assert.ok(taxFile, "src/tax.js must be in semantic diff");
-                assert.deepEqual(taxFile.added.map((s) => s.name), ["calcDiscount"]);
-                assert.deepEqual(taxFile.removed.map((s) => s.name), ["deprecatedTax"]);
+                assert.deepEqual(
+                    taxFile.added.map((s) => s.name),
+                    ["calcDiscount"],
+                );
+                assert.deepEqual(
+                    taxFile.removed.map((s) => s.name),
+                    ["deprecatedTax"],
+                );
 
                 const modCalcTax = taxFile.modified.find((s) => s.name === "calcTax");
                 assert.ok(modCalcTax, "calcTax must be marked modified");
@@ -227,10 +248,16 @@ describe("Pillar 1 — Turn-Count Assassins", () => {
                 assert.equal(modHelper.exportDelta, "private -> exported");
 
                 assert.ok(taxFile.directCallerCount >= 1, "calcTax must have direct caller blast");
-                assert.ok(taxFile.callers.some((c) => c.name === "checkout"), "checkout caller must be attached");
+                assert.ok(
+                    taxFile.callers.some((c) => c.name === "checkout"),
+                    "checkout caller must be attached",
+                );
                 assert.deepEqual(taxFile.coupledTests, ["test/tax.test.js"]);
                 assert.equal(taxFile.uncovered, false);
-                assert.ok(res.driftLinks.some((l) => l.source === "README.md" && l.target === "src/tax.js"), "README doc_link drift must attach");
+                assert.ok(
+                    res.driftLinks.some((l) => l.source === "README.md" && l.target === "src/tax.js"),
+                    "README doc_link drift must attach",
+                );
 
                 const orphanFile = res.files.find((f) => f.path === "src/orphan.js");
                 assert.ok(orphanFile);
@@ -268,12 +295,15 @@ describe("Pillar 1 — Turn-Count Assassins", () => {
                 { files: { "package.json": JSON.stringify({ scripts: { test: "jest" } }) }, kind: "jest" },
                 { files: { "package.json": JSON.stringify({ scripts: { test: "bun test" } }) }, kind: "bun" },
                 { files: { "package.json": JSON.stringify({ scripts: { test: "node --test" } }) }, kind: "node-test" },
-                { files: { "package.json": JSON.stringify({ scripts: { test: "PLEXER_NO_DAEMON=1 node --test" } }) }, kind: "npm-test" },
+                {
+                    files: { "package.json": JSON.stringify({ scripts: { test: "PLEXER_NO_DAEMON=1 node --test" } }) },
+                    kind: "npm-test",
+                },
                 { files: { "package.json": JSON.stringify({ scripts: { test: "mocha" } }) }, kind: "npm-test" },
                 { files: { "pyproject.toml": "[tool.pytest.ini_options]\n" }, kind: "pytest" },
                 { files: { "pytest.ini": "[pytest]\n" }, kind: "pytest" },
                 { files: { "go.mod": "module example.com/demo\n" }, kind: "go-test" },
-                { files: { "Cargo.toml": "[package]\nname = \"demo\"\n" }, kind: "cargo-test" },
+                { files: { "Cargo.toml": '[package]\nname = "demo"\n' }, kind: "cargo-test" },
                 { files: { "src/main.luau": "return 1\n" }, kind: "lune" },
             ];
             for (const c of cases) {
@@ -284,7 +314,11 @@ describe("Pillar 1 — Turn-Count Assassins", () => {
                         writeFileSync(full, content, "utf8");
                     }
                     const det = detectTestRunner(dir);
-                    assert.equal(det.kind, c.kind, `expected ${c.kind} for ${Object.keys(c.files).join(",")}, got ${det.kind}`);
+                    assert.equal(
+                        det.kind,
+                        c.kind,
+                        `expected ${c.kind} for ${Object.keys(c.files).join(",")}, got ${det.kind}`,
+                    );
                 });
             }
         });
@@ -292,36 +326,39 @@ describe("Pillar 1 — Turn-Count Assassins", () => {
         it("runs graph-coupled node --test directly, localizes failures inline, and fails loud when 0 coupled tests match", async () => {
             await withTempRepo("plexer-p1-test-", async (repo) => {
                 writeFilesAndCommit(repo, {
-                    "package.json": JSON.stringify({ name: "runner-demo", type: "module", scripts: { test: "node --test" } }, null, 2) + "\n",
-                    "src/math.js": [
-                        "export function add(a, b) {",
-                        "    return a + b;",
-                        "}",
-                    ].join("\n") + "\n",
-                    "src/untested.js": [
-                        "export function tag(s) {",
-                        "    return `[${s}]`;",
-                        "}",
-                    ].join("\n") + "\n",
-                    "test/math.test.js": [
-                        "import test from 'node:test';",
-                        "import assert from 'node:assert/strict';",
-                        "import { add } from '../src/math.js';",
-                        "test('adds numbers', () => {",
-                        "    assert.equal(add(2, 3), 5);",
-                        "});",
-                    ].join("\n") + "\n",
-                    "test/other.test.js": [
-                        "import test from 'node:test';",
-                        "import assert from 'node:assert/strict';",
-                        "test('unrelated passes', () => { assert.equal(1, 1); });",
-                    ].join("\n") + "\n",
+                    "package.json":
+                        JSON.stringify(
+                            { name: "runner-demo", type: "module", scripts: { test: "node --test" } },
+                            null,
+                            2,
+                        ) + "\n",
+                    "src/math.js": ["export function add(a, b) {", "    return a + b;", "}"].join("\n") + "\n",
+                    "src/untested.js": ["export function tag(s) {", "    return `[${s}]`;", "}"].join("\n") + "\n",
+                    "test/math.test.js":
+                        [
+                            "import test from 'node:test';",
+                            "import assert from 'node:assert/strict';",
+                            "import { add } from '../src/math.js';",
+                            "test('adds numbers', () => {",
+                            "    assert.equal(add(2, 3), 5);",
+                            "});",
+                        ].join("\n") + "\n",
+                    "test/other.test.js":
+                        [
+                            "import test from 'node:test';",
+                            "import assert from 'node:assert/strict';",
+                            "test('unrelated passes', () => { assert.equal(1, 1); });",
+                        ].join("\n") + "\n",
                 });
 
                 await buildGraph(repo, { force: true });
 
                 // 1) Modify src/math.js validly -> only coupled test/math.test.js runs and passes
-                writeFileSync(join(repo, "src/math.js"), "export function add(a, b) {\n    return Number(a) + Number(b);\n}\n", "utf8");
+                writeFileSync(
+                    join(repo, "src/math.js"),
+                    "export function add(a, b) {\n    return Number(a) + Number(b);\n}\n",
+                    "utf8",
+                );
                 const passRes = await runImpactTests(repo);
                 assert.equal(passRes.ok, true);
                 assert.equal(passRes.skipped, false);
@@ -351,7 +388,11 @@ describe("Pillar 1 — Turn-Count Assassins", () => {
 
                 // 3) Revert src/math.js, modify src/untested.js -> FAIL-LOUD (0 coupled tests)
                 writeFileSync(join(repo, "src/math.js"), "export function add(a, b) {\n    return a + b;\n}\n", "utf8");
-                writeFileSync(join(repo, "src/untested.js"), "export function tag(s) {\n    return `<${s}>`;\n}\n", "utf8");
+                writeFileSync(
+                    join(repo, "src/untested.js"),
+                    "export function tag(s) {\n    return `<${s}>`;\n}\n",
+                    "utf8",
+                );
 
                 const skippedDefault = await runImpactTests(repo);
                 assert.equal(skippedDefault.ok, true);
@@ -380,13 +421,19 @@ describe("Pillar 1 — Turn-Count Assassins", () => {
         it("enforces timeout kill and orphan-pipe safety so hanging tests or detached grandchildren never hang", async () => {
             await withTempRepo("plexer-p1-timeout-", async (repo) => {
                 writeFilesAndCommit(repo, {
-                    "package.json": JSON.stringify({ name: "timeout-demo", type: "module", scripts: { test: "node --test" } }, null, 2) + "\n",
-                    "test/hang.test.js": [
-                        "import test from 'node:test';",
-                        "test('hangs until timeout', async () => {",
-                        "    await new Promise((r) => setTimeout(r, 15000));",
-                        "});",
-                    ].join("\n") + "\n",
+                    "package.json":
+                        JSON.stringify(
+                            { name: "timeout-demo", type: "module", scripts: { test: "node --test" } },
+                            null,
+                            2,
+                        ) + "\n",
+                    "test/hang.test.js":
+                        [
+                            "import test from 'node:test';",
+                            "test('hangs until timeout', async () => {",
+                            "    await new Promise((r) => setTimeout(r, 15000));",
+                            "});",
+                        ].join("\n") + "\n",
                 });
 
                 const t0 = Date.now();
@@ -401,13 +448,18 @@ describe("Pillar 1 — Turn-Count Assassins", () => {
             await withTempRepo("plexer-p1-orphan-", async (repo) => {
                 // Runner whose direct child exits immediately while leaving a detached grandchild holding stdout/stderr open
                 writeFilesAndCommit(repo, {
-                    "package.json": JSON.stringify({
-                        name: "orphan-demo",
-                        type: "module",
-                        scripts: {
-                            test: "node -e \"import('node:child_process').then(({spawn})=>{const c=spawn(process.execPath,['-e','setTimeout(()=>{},3000)'],{detached:true,stdio:['ignore',1,2]});c.unref();})\"",
-                        },
-                    }, null, 2) + "\n",
+                    "package.json":
+                        JSON.stringify(
+                            {
+                                name: "orphan-demo",
+                                type: "module",
+                                scripts: {
+                                    test: "node -e \"import('node:child_process').then(({spawn})=>{const c=spawn(process.execPath,['-e','setTimeout(()=>{},3000)'],{detached:true,stdio:['ignore',1,2]});c.unref();})\"",
+                                },
+                            },
+                            null,
+                            2,
+                        ) + "\n",
                 });
 
                 const t0 = Date.now();
@@ -415,7 +467,10 @@ describe("Pillar 1 — Turn-Count Assassins", () => {
                 const elapsed = Date.now() - t0;
                 assert.equal(res.ok, true);
                 assert.equal(res.timedOut, false);
-                assert.ok(elapsed < 1500, `orphan-pipe exit+150ms safety should resolve well before 3s sleeper, took ${elapsed}ms`);
+                assert.ok(
+                    elapsed < 1500,
+                    `orphan-pipe exit+150ms safety should resolve well before 3s sleeper, took ${elapsed}ms`,
+                );
             });
         });
     });
@@ -424,28 +479,36 @@ describe("Pillar 1 — Turn-Count Assassins", () => {
         it("applies multi-file & same-file multi-op patches atomically and preserves applyPlexerPatch compatibility", async () => {
             await withTempRepo("plexer-p1-patch-ok-", async (repo) => {
                 writeFilesAndCommit(repo, {
-                    "package.json": JSON.stringify({ name: "patch-demo", type: "module", scripts: { test: "node --test" } }, null, 2) + "\n",
-                    "src/a.js": [
-                        "export function first(x) {",
-                        "    return x + 1;",
-                        "}",
-                        "",
-                        "export function second(y) {",
-                        "    return y * 2;",
-                        "}",
-                    ].join("\n") + "\n",
-                    "src/b.js": [
-                        "import { first, second } from './a.js';",
-                        "export function combined(n) {",
-                        "    return first(n) + second(n);",
-                        "}",
-                    ].join("\n") + "\n",
-                    "test/b.test.js": [
-                        "import test from 'node:test';",
-                        "import assert from 'node:assert/strict';",
-                        "import { combined } from '../src/b.js';",
-                        "test('combined', () => { assert.equal(combined(5), 35); });",
-                    ].join("\n") + "\n",
+                    "package.json":
+                        JSON.stringify(
+                            { name: "patch-demo", type: "module", scripts: { test: "node --test" } },
+                            null,
+                            2,
+                        ) + "\n",
+                    "src/a.js":
+                        [
+                            "export function first(x) {",
+                            "    return x + 1;",
+                            "}",
+                            "",
+                            "export function second(y) {",
+                            "    return y * 2;",
+                            "}",
+                        ].join("\n") + "\n",
+                    "src/b.js":
+                        [
+                            "import { first, second } from './a.js';",
+                            "export function combined(n) {",
+                            "    return first(n) + second(n);",
+                            "}",
+                        ].join("\n") + "\n",
+                    "test/b.test.js":
+                        [
+                            "import test from 'node:test';",
+                            "import assert from 'node:assert/strict';",
+                            "import { combined } from '../src/b.js';",
+                            "test('combined', () => { assert.equal(combined(5), 35); });",
+                        ].join("\n") + "\n",
                 });
 
                 await buildGraph(repo, { force: true });
@@ -454,9 +517,15 @@ describe("Pillar 1 — Turn-Count Assassins", () => {
                 const res = await applyMultiFilePatch(
                     repo,
                     [
-                        { target: "src/a.js:first", body: "export function first(x) {\n    const base = x + 5;\n    return base;\n}" },
+                        {
+                            target: "src/a.js:first",
+                            body: "export function first(x) {\n    const base = x + 5;\n    return base;\n}",
+                        },
                         { target: "src/a.js:second", body: "export function second(y) {\n    return y * 5;\n}" },
-                        { target: "src/b.js:combined", body: "export function combined(n) {\n    return first(n) + second(n);\n}" },
+                        {
+                            target: "src/b.js:combined",
+                            body: "export function combined(n) {\n    return first(n) + second(n);\n}",
+                        },
                     ],
                     { test: true },
                 );
@@ -495,8 +564,16 @@ describe("Pillar 1 — Turn-Count Assassins", () => {
                 assert.equal(bad.rolledBack, false);
                 assert.equal(bad.syntaxFailures?.length, 1);
                 assert.equal(bad.syntaxFailures[0].file, "src/b.js");
-                assert.equal(readFileSync(join(repo, "src/a.js"), "utf8"), origA, "file 1 must remain completely untouched");
-                assert.equal(readFileSync(join(repo, "src/b.js"), "utf8"), origB, "file 2 must remain completely untouched");
+                assert.equal(
+                    readFileSync(join(repo, "src/a.js"), "utf8"),
+                    origA,
+                    "file 1 must remain completely untouched",
+                );
+                assert.equal(
+                    readFileSync(join(repo, "src/b.js"), "utf8"),
+                    origB,
+                    "file 2 must remain completely untouched",
+                );
 
                 // Midway write failure after writing file 1 must roll back file 1 to exact pre-image bytes
                 let writeCount = 0;
@@ -517,7 +594,11 @@ describe("Pillar 1 — Turn-Count Assassins", () => {
                 assert.equal(midwayFail.ok, false);
                 assert.equal(midwayFail.rolledBack, true);
                 assert.equal(midwayFail.failedFile, "src/b.js");
-                assert.equal(readFileSync(join(repo, "src/a.js"), "utf8"), origA, "file 1 must be rolled back to exact original bytes");
+                assert.equal(
+                    readFileSync(join(repo, "src/a.js"), "utf8"),
+                    origA,
+                    "file 1 must be rolled back to exact original bytes",
+                );
                 assert.equal(readFileSync(join(repo, "src/b.js"), "utf8"), origB);
             });
         });
@@ -525,17 +606,21 @@ describe("Pillar 1 — Turn-Count Assassins", () => {
         it("preserves WIP edits on --test failure by default, and restores exact original bytes only when rollbackOnFail is true", async () => {
             await withTempRepo("plexer-p1-patch-test-", async (repo) => {
                 const origCalc = "export function doubleVal(x) {\n    return x * 2;\n}\n";
-                const origFmt = "import { doubleVal } from './calc.js';\nexport function labelDouble(x) {\n    return `val=${doubleVal(x)}`;\n}\n";
+                const origFmt =
+                    "import { doubleVal } from './calc.js';\nexport function labelDouble(x) {\n    return `val=${doubleVal(x)}`;\n}\n";
                 writeFilesAndCommit(repo, {
-                    "package.json": JSON.stringify({ name: "rb-demo", type: "module", scripts: { test: "node --test" } }, null, 2) + "\n",
+                    "package.json":
+                        JSON.stringify({ name: "rb-demo", type: "module", scripts: { test: "node --test" } }, null, 2) +
+                        "\n",
                     "src/calc.js": origCalc,
                     "src/fmt.js": origFmt,
-                    "test/fmt.test.js": [
-                        "import test from 'node:test';",
-                        "import assert from 'node:assert/strict';",
-                        "import { labelDouble } from '../src/fmt.js';",
-                        "test('labelDouble', () => { assert.equal(labelDouble(4), 'val=8'); });",
-                    ].join("\n") + "\n",
+                    "test/fmt.test.js":
+                        [
+                            "import test from 'node:test';",
+                            "import assert from 'node:assert/strict';",
+                            "import { labelDouble } from '../src/fmt.js';",
+                            "test('labelDouble', () => { assert.equal(labelDouble(4), 'val=8'); });",
+                        ].join("\n") + "\n",
                 });
                 await buildGraph(repo, { force: true });
 
@@ -546,8 +631,14 @@ describe("Pillar 1 — Turn-Count Assassins", () => {
                 const wip = await applyMultiFilePatch(
                     repo,
                     [
-                        { target: "src/calc.js:doubleVal", body: "export function doubleVal(x) {\n    return x * 3;\n}" },
-                        { target: "src/fmt.js:labelDouble", body: "export function labelDouble(x) {\n    return `val=${doubleVal(x)}`;\n}" },
+                        {
+                            target: "src/calc.js:doubleVal",
+                            body: "export function doubleVal(x) {\n    return x * 3;\n}",
+                        },
+                        {
+                            target: "src/fmt.js:labelDouble",
+                            body: "export function labelDouble(x) {\n    return `val=${doubleVal(x)}`;\n}",
+                        },
                     ],
                     { test: true },
                 );
@@ -556,7 +647,11 @@ describe("Pillar 1 — Turn-Count Assassins", () => {
                 assert.equal(wip.rolledBack, false);
                 assert.equal(wip.testResult?.ok, false);
                 assert.match(wip.testResult?.rootCause || "", /\[plexer root-cause\]/);
-                assert.match(readFileSync(join(repo, "src/calc.js"), "utf8"), /return x \* 3;/, "WIP edit must be preserved on disk");
+                assert.match(
+                    readFileSync(join(repo, "src/calc.js"), "utf8"),
+                    /return x \* 3;/,
+                    "WIP edit must be preserved on disk",
+                );
 
                 // Restore clean baseline for rollbackOnFail test
                 writeFileSync(join(repo, "src/calc.js"), origCalcBytes);
@@ -567,8 +662,14 @@ describe("Pillar 1 — Turn-Count Assassins", () => {
                 const rb = await applyMultiFilePatch(
                     repo,
                     [
-                        { target: "src/calc.js:doubleVal", body: "export function doubleVal(x) {\n    return x * 9;\n}" },
-                        { target: "src/fmt.js:labelDouble", body: "export function labelDouble(x) {\n    return `broken=${doubleVal(x)}`;\n}" },
+                        {
+                            target: "src/calc.js:doubleVal",
+                            body: "export function doubleVal(x) {\n    return x * 9;\n}",
+                        },
+                        {
+                            target: "src/fmt.js:labelDouble",
+                            body: "export function labelDouble(x) {\n    return `broken=${doubleVal(x)}`;\n}",
+                        },
                     ],
                     { test: true, rollbackOnFail: true },
                 );
@@ -576,10 +677,21 @@ describe("Pillar 1 — Turn-Count Assassins", () => {
                 assert.equal(rb.testsFailed, true);
                 assert.equal(rb.rolledBack, true);
                 assert.equal(rb.testResult?.ok, false);
-                assert.equal(Buffer.compare(readFileSync(join(repo, "src/calc.js")), origCalcBytes), 0, "calc.js must match exact original bytes");
-                assert.equal(Buffer.compare(readFileSync(join(repo, "src/fmt.js")), origFmtBytes), 0, "fmt.js must match exact original bytes");
+                assert.equal(
+                    Buffer.compare(readFileSync(join(repo, "src/calc.js")), origCalcBytes),
+                    0,
+                    "calc.js must match exact original bytes",
+                );
+                assert.equal(
+                    Buffer.compare(readFileSync(join(repo, "src/fmt.js")), origFmtBytes),
+                    0,
+                    "fmt.js must match exact original bytes",
+                );
                 const refreshedGraph = loadGraphCached(contextDirFor(repo));
-                assert.ok(refreshedGraph?.nodes?.some((n) => n.name === "doubleVal"), "graph must remain valid after rollback refresh");
+                assert.ok(
+                    refreshedGraph?.nodes?.some((n) => n.name === "doubleVal"),
+                    "graph must remain valid after rollback refresh",
+                );
             });
         });
     });

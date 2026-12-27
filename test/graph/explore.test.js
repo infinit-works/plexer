@@ -1,30 +1,30 @@
-import '../helpers/surface-helpers.js';
-import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
-import { after, before, describe, it } from 'node:test';
-import { explore } from '../../src/graph/explore.js';
-import { buildGraph } from '../../src/graph/build.js';
-import { closeSqliteStores } from '../../src/storage/sqlite-store.js';
+import "../helpers/surface-helpers.js";
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { after, before, describe, it } from "node:test";
+import { explore } from "../../src/graph/explore.js";
+import { buildGraph } from "../../src/graph/build.js";
+import { closeSqliteStores } from "../../src/storage/sqlite-store.js";
 
-const CLI = resolve(import.meta.dirname, '..', '..', 'bin', 'plexer.js');
+const CLI = resolve(import.meta.dirname, "..", "..", "bin", "plexer.js");
 
 const FILES = {
-    'src/upload/controller.js': `import { validateUpload } from './validate.js';
+    "src/upload/controller.js": `import { validateUpload } from './validate.js';
 import { storeWithRetry } from './store.js';
 export function handleUpload(request) {
     const file = validateUpload(request.file);
     return storeWithRetry(file, 3);
 }
 `,
-    'src/upload/validate.js': `export function validateUpload(file) {
+    "src/upload/validate.js": `export function validateUpload(file) {
     if (!file) throw new Error('missing file');
     return file;
 }
 `,
-    'src/upload/store.js': `import { writeBlob } from '../storage/blob.js';
+    "src/upload/store.js": `import { writeBlob } from '../storage/blob.js';
 import { backoffDelay } from '../util/backoff.js';
 export function storeWithRetry(file, attempts) {
     for (let i = 0; i < attempts; i++) {
@@ -33,16 +33,18 @@ export function storeWithRetry(file, attempts) {
     return null;
 }
 `,
-    'src/storage/blob.js': 'export function writeBlob(file) {\n    return file.id;\n}\n',
-    'src/util/backoff.js': 'export function backoffDelay(attempt) {\n    return 100 * 2 ** attempt;\n}\n',
-    'src/banner.js': `export function drawBanner() {\n    return "${'#'.repeat(60_000)}";\n}\n`,
-    'src/routes.js': "const unrelatedLine = 1;\n\n\n\n\n// list the warehouse pallets\napp.get('/warehouse/pallets', (req, res) => res.send([]));\n",
-    'docs/operations.md': '# Operations\n\n## Quarantine\nOperators follow the quarantine policy for broken shipments.\n',
-    'src/turbine.js': "import { drawBanner } from './banner.js';\ndrawBanner();\n",
-    'src/settings.js': `export default { ${Array.from({ length: 60 }, (_, i) => `setting${i}: ${i}`).join(', ')}, harbourCranes: 4 };\n`,
-    'src/billing/tax.js': 'export function computeTax(amount) {\n    return amount * 0.2;\n}\n',
-    'src/shapes.js': `${['Circle', 'Square', 'Oval', 'Line', 'Star'].map((name) => `export class ${name}Upload {\n    render(ctx) {\n        return ctx.upload('${name}');\n    }\n}`).join('\n')}\n`,
-    'src/signal.js': `export function createCounter() {
+    "src/storage/blob.js": "export function writeBlob(file) {\n    return file.id;\n}\n",
+    "src/util/backoff.js": "export function backoffDelay(attempt) {\n    return 100 * 2 ** attempt;\n}\n",
+    "src/banner.js": `export function drawBanner() {\n    return "${"#".repeat(60_000)}";\n}\n`,
+    "src/routes.js":
+        "const unrelatedLine = 1;\n\n\n\n\n// list the warehouse pallets\napp.get('/warehouse/pallets', (req, res) => res.send([]));\n",
+    "docs/operations.md":
+        "# Operations\n\n## Quarantine\nOperators follow the quarantine policy for broken shipments.\n",
+    "src/turbine.js": "import { drawBanner } from './banner.js';\ndrawBanner();\n",
+    "src/settings.js": `export default { ${Array.from({ length: 60 }, (_, i) => `setting${i}: ${i}`).join(", ")}, harbourCranes: 4 };\n`,
+    "src/billing/tax.js": "export function computeTax(amount) {\n    return amount * 0.2;\n}\n",
+    "src/shapes.js": `${["Circle", "Square", "Oval", "Line", "Star"].map((name) => `export class ${name}Upload {\n    render(ctx) {\n        return ctx.upload('${name}');\n    }\n}`).join("\n")}\n`,
+    "src/signal.js": `export function createCounter() {
     let count = 0;
     function bumpCounter() {
         count += 1;
@@ -51,16 +53,17 @@ export function storeWithRetry(file, attempts) {
     return { bumpCounter };
 }
 `,
-    'test/upload.test.js': "import { handleUpload } from '../src/upload/controller.js';\ntest('handleUpload stores', () => handleUpload({ file: { id: 1 } }));\n",
-    'package.json': '{ "name": "fixture", "main": "src/upload/controller.js" }\n',
+    "test/upload.test.js":
+        "import { handleUpload } from '../src/upload/controller.js';\ntest('handleUpload stores', () => handleUpload({ file: { id: 1 } }));\n",
+    "package.json": '{ "name": "fixture", "main": "src/upload/controller.js" }\n',
 };
 
-describe('plexer explore', () => {
+describe("plexer explore", () => {
     let repo;
     before(async () => {
-        repo = mkdtempSync(join(tmpdir(), 'plexer-explore-'));
+        repo = mkdtempSync(join(tmpdir(), "plexer-explore-"));
         for (const [path, text] of Object.entries(FILES)) {
-            mkdirSync(join(repo, path, '..'), { recursive: true });
+            mkdirSync(join(repo, path, ".."), { recursive: true });
             writeFileSync(join(repo, path), text);
         }
         await buildGraph(repo, { graphOnly: true });
@@ -71,177 +74,223 @@ describe('plexer explore', () => {
     });
     const namesIn = (result) => result.symbols.map((s) => s.name);
 
-    it('answers a question with the connected flow, callers first, and its source', () => {
-        const result = explore(repo, 'how does an upload get stored and retried when it fails');
-        assert.equal(result.mode, 'flow');
+    it("answers a question with the connected flow, callers first, and its source", () => {
+        const result = explore(repo, "how does an upload get stored and retried when it fails");
+        assert.equal(result.mode, "flow");
         assert.equal(result.confident, true);
         const names = namesIn(result);
-        for (const name of ['handleUpload', 'storeWithRetry', 'writeBlob']) assert.ok(names.includes(name), `${name} missing from ${names}`);
-        assert.ok(names.indexOf('handleUpload') < names.indexOf('storeWithRetry'));
+        for (const name of ["handleUpload", "storeWithRetry", "writeBlob"])
+            assert.ok(names.includes(name), `${name} missing from ${names}`);
+        assert.ok(names.indexOf("handleUpload") < names.indexOf("storeWithRetry"));
         assert.match(result.text, /src\/upload\/store\.js:L3-L8 {2}storeWithRetry {2}← handleUpload, line 5/);
         assert.match(result.text, /5: {5}return storeWithRetry\(file, 3\);/);
     });
 
-    it('finds a function by a word that only its body has', () => {
-        assert.ok(namesIn(explore(repo, 'where is the missing file error thrown')).includes('validateUpload'));
+    it("finds a function by a word that only its body has", () => {
+        assert.ok(namesIn(explore(repo, "where is the missing file error thrown")).includes("validateUpload"));
     });
 
-    it('answers an unrelated question in a few lines', () => {
-        const result = explore(repo, 'how does photosynthesis work in plants');
-        assert.ok(Buffer.byteLength(result.text) < 1000 && !result.text.includes('```'), result.text);
+    it("answers an unrelated question in a few lines", () => {
+        const result = explore(repo, "how does photosynthesis work in plants");
+        assert.ok(Buffer.byteLength(result.text) < 1000 && !result.text.includes("```"), result.text);
     });
 
     for (const question of [
-        'how does photosynthesis work in plants',
-        'how does kubernetes schedule pods onto nodes',
-        'what happens when a pull request targets a protected branch',
-        'how is the weather in Paris changing this week',
-        'how does a mortgage work? Explain what happens when interest rates go up, and trace the effect on monthly payments.',
-        'how do airplanes stay in the air? Follow the flow of air from the front of the wing to the back, and explain what happens when the angle is too steep.',
-        'how does the immune system respond to a virus? Trace it from first contact to recovery, including how memory cells are made.',
+        "how does photosynthesis work in plants",
+        "how does kubernetes schedule pods onto nodes",
+        "what happens when a pull request targets a protected branch",
+        "how is the weather in Paris changing this week",
+        "how does a mortgage work? Explain what happens when interest rates go up, and trace the effect on monthly payments.",
+        "how do airplanes stay in the air? Follow the flow of air from the front of the wing to the back, and explain what happens when the angle is too steep.",
+        "how does the immune system respond to a virus? Trace it from first contact to recovery, including how memory cells are made.",
     ]) {
         it(`is not confident about another subject: ${question}`, () => assert.ok(!explore(repo, question).confident));
     }
 
-    it('does not let look-alike methods crowd out the flow', () => {
-        const names = namesIn(explore(repo, 'how does an upload render'));
-        assert.ok(names.filter((name) => name.endsWith('.render')).length <= 2, String(names));
+    it("does not let look-alike methods crowd out the flow", () => {
+        const names = namesIn(explore(repo, "how does an upload render"));
+        assert.ok(names.filter((name) => name.endsWith(".render")).length <= 2, String(names));
     });
 
-    it('prints a closure once, inside the function that creates it', () => {
-        const { text } = explore(repo, 'how does the counter get created and bumped');
+    it("prints a closure once, inside the function that creates it", () => {
+        const { text } = explore(repo, "how does the counter get created and bumped");
         assert.match(text, /3: {5}function bumpCounter/);
-        assert.equal(text.split('function bumpCounter').length, 2, 'printed once');
+        assert.equal(text.split("function bumpCounter").length, 2, "printed once");
     });
 
-    it('connects two named symbols through every hop, in either order', () => {
-        const forward = explore(repo, 'handleUpload writeBlob');
-        assert.equal(forward.mode, 'path');
-        assert.deepEqual(namesIn(forward), ['handleUpload', 'storeWithRetry', 'writeBlob']);
-        const backward = explore(repo, 'how does writeBlob reach handleUpload');
-        assert.deepEqual(namesIn(backward), ['handleUpload', 'storeWithRetry', 'writeBlob']);
+    it("connects two named symbols through every hop, in either order", () => {
+        const forward = explore(repo, "handleUpload writeBlob");
+        assert.equal(forward.mode, "path");
+        assert.deepEqual(namesIn(forward), ["handleUpload", "storeWithRetry", "writeBlob"]);
+        const backward = explore(repo, "how does writeBlob reach handleUpload");
+        assert.deepEqual(namesIn(backward), ["handleUpload", "storeWithRetry", "writeBlob"]);
         assert.match(backward.text, /opposite to the order asked/);
     });
 
-    it('names the shared caller when two symbols never call each other, and says so when nothing joins them', () => {
-        const shared = explore(repo, 'writeBlob backoffDelay');
+    it("names the shared caller when two symbols never call each other, and says so when nothing joins them", () => {
+        const shared = explore(repo, "writeBlob backoffDelay");
         assert.match(shared.text, /do not call each other\. Both run under storeWithRetry/);
-        const apart = explore(repo, 'writeBlob computeTax');
+        const apart = explore(repo, "writeBlob computeTax");
         assert.match(apart.text, /No static call path joins writeBlob and computeTax/);
-        assert.deepEqual(namesIn(apart), ['writeBlob', 'computeTax']);
+        assert.deepEqual(namesIn(apart), ["writeBlob", "computeTax"]);
     });
 
-    it('shows one symbol with the text of each call', () => {
-        const result = explore(repo, 'who calls storeWithRetry');
-        assert.equal(result.mode, 'symbol');
-        assert.match(result.text, /← src\/upload\/controller\.js:5 · handleUpload \(calls\): return storeWithRetry\(file, 3\);/);
-        assert.match(explore(repo, 'src/upload/store.js:storeWithRetry').text, /## Target\nstoreWithRetry/);
-        assert.match(explore(repo, 'src/upload/store.js').text, /storeWithRetry[\s\S]*handleUpload/);
+    it("shows one symbol with the text of each call", () => {
+        const result = explore(repo, "who calls storeWithRetry");
+        assert.equal(result.mode, "symbol");
+        assert.match(
+            result.text,
+            /← src\/upload\/controller\.js:5 · handleUpload \(calls\): return storeWithRetry\(file, 3\);/,
+        );
+        assert.match(explore(repo, "src/upload/store.js:storeWithRetry").text, /## Target\nstoreWithRetry/);
+        assert.match(explore(repo, "src/upload/store.js").text, /storeWithRetry[\s\S]*handleUpload/);
     });
 
-    it('keeps the byte budget and lists what it did not print', () => {
-        const small = explore(repo, 'how does an upload get stored and retried', { budgetBytes: 1400 });
+    it("keeps the byte budget and lists what it did not print", () => {
+        const small = explore(repo, "how does an upload get stored and retried", { budgetBytes: 1400 });
         assert.ok(Buffer.byteLength(small.text) <= 1400);
         assert.match(small.text, /Further places, best first:\nsrc\//);
     });
 
-    it('keeps the budget when a line or the question is very long', () => {
-        const long = explore(repo, 'how is the banner drawn', { budgetBytes: 2000 });
+    it("keeps the budget when a line or the question is very long", () => {
+        const long = explore(repo, "how is the banner drawn", { budgetBytes: 2000 });
         assert.match(long.text, /drawBanner/);
         assert.ok(Buffer.byteLength(long.text) <= 2000, `${Buffer.byteLength(long.text)} bytes`);
-        const log = `computeTax fails with this log: ${'worker 17 finished step 4 at 12:01 '.repeat(500)}`;
+        const log = `computeTax fails with this log: ${"worker 17 finished step 4 at 12:01 ".repeat(500)}`;
         assert.ok(explore(repo, log).text.length < 8000);
-        assert.ok(explore(repo, 'zzqx '.repeat(4000)).text.length < 400);
+        assert.ok(explore(repo, "zzqx ".repeat(4000)).text.length < 400);
     });
 
-    it('shows code outside functions', () => {
-        const { ok, text } = explore(repo, 'where are the warehouse pallets listed');
+    it("shows code outside functions", () => {
+        const { ok, text } = explore(repo, "where are the warehouse pallets listed");
         assert.ok(ok, text);
         assert.match(text, /src\/routes\.js[\s\S]*app\.get\('\/warehouse\/pallets'/);
         assert.doesNotMatch(text, /unrelatedLine/);
     });
 
-    it('lists a file that only its path or a long line describes', () => {
-        for (const [question, file] of [['how does the turbine work', 'src/turbine.js'], ['where are the harbour cranes configured', 'src/settings.js']]) {
+    it("lists a file that only its path or a long line describes", () => {
+        for (const [question, file] of [
+            ["how does the turbine work", "src/turbine.js"],
+            ["where are the harbour cranes configured", "src/settings.js"],
+        ]) {
             const { text } = explore(repo, question);
             assert.ok(text.includes(file), text);
         }
     });
 
-    it('finds a symbol named twice without a path to itself', () => {
-        assert.doesNotMatch(explore(repo, 'who calls computeTax and what does computeTax return').text, /do not call each other/);
+    it("finds a symbol named twice without a path to itself", () => {
+        assert.doesNotMatch(
+            explore(repo, "who calls computeTax and what does computeTax return").text,
+            /do not call each other/,
+        );
     });
 
-    it('prints the next match when the best one is gone, shorter than indexed or too long', async () => {
-        const root = mkdtempSync(join(tmpdir(), 'plexer-explore-stale-')), file = (name) => join(root, name);
-        writeFileSync(file('best.js'), `${'\n'.repeat(30)}export function palletWarehouse(pallet) {\n    return pallet.warehouse;\n}\n`);
-        writeFileSync(file('next.js'), 'export function palletSmall(pallet) {\n    return pallet;\n}\n');
-        writeFileSync(file('other.js'), 'export function invoiceTotal(invoice) {\n    return invoice;\n}\n');
+    it("prints the next match when the best one is gone, shorter than indexed or too long", async () => {
+        const root = mkdtempSync(join(tmpdir(), "plexer-explore-stale-")),
+            file = (name) => join(root, name);
+        writeFileSync(
+            file("best.js"),
+            `${"\n".repeat(30)}export function palletWarehouse(pallet) {\n    return pallet.warehouse;\n}\n`,
+        );
+        writeFileSync(file("next.js"), "export function palletSmall(pallet) {\n    return pallet;\n}\n");
+        writeFileSync(file("other.js"), "export function invoiceTotal(invoice) {\n    return invoice;\n}\n");
         await buildGraph(root, { graphOnly: true });
-        writeFileSync(file('best.js'), '\n');
-        const shorter = explore(root, 'where is the pallet warehouse');
+        writeFileSync(file("best.js"), "\n");
+        const shorter = explore(root, "where is the pallet warehouse");
         assert.doesNotMatch(shorter.text, /```\w*\n\s*```/);
         assert.match(shorter.text, /1: export function palletSmall/);
-        rmSync(file('best.js'));
-        assert.match(explore(root, 'where is the pallet warehouse').text, /1: export function palletSmall/);
-        writeFileSync(file('best.js'), `export function palletWarehouse(pallet) {\n${`    pallet.warehouse("${'x'.repeat(230)}");\n`.repeat(60)}}\n`);
+        rmSync(file("best.js"));
+        assert.match(explore(root, "where is the pallet warehouse").text, /1: export function palletSmall/);
+        writeFileSync(
+            file("best.js"),
+            `export function palletWarehouse(pallet) {\n${`    pallet.warehouse("${"x".repeat(230)}");\n`.repeat(60)}}\n`,
+        );
         await buildGraph(root, { graphOnly: true });
-        assert.match(explore(root, 'where is the pallet warehouse', { budgetBytes: 1500 }).text, /1: export function palletSmall/);
+        assert.match(
+            explore(root, "where is the pallet warehouse", { budgetBytes: 1500 }).text,
+            /1: export function palletSmall/,
+        );
         rmSync(root, { recursive: true, force: true });
     });
 
-    it('is not confident about a long request on another subject', () => {
-        assert.ok(!explore(repo, 'Our nightly job that sends the monthly invoices to customers crashed again. It wrote half of the letters, then the mail server refused the connection and nobody noticed. Please add an alert and send a file with the missing letters to accounting.').confident);
+    it("is not confident about a long request on another subject", () => {
+        assert.ok(
+            !explore(
+                repo,
+                "Our nightly job that sends the monthly invoices to customers crashed again. It wrote half of the letters, then the mail server refused the connection and nobody noticed. Please add an alert and send a file with the missing letters to accounting.",
+            ).confident,
+        );
     });
 
-    it('finds the function a request names among words that no code has', () => {
-        const request = 'Give `backoffDelay` a mandatory seventh parameter for telemetry consumers and migrate everybody accordingly, please.';
+    it("finds the function a request names among words that no code has", () => {
+        const request =
+            "Give `backoffDelay` a mandatory seventh parameter for telemetry consumers and migrate everybody accordingly, please.";
         assert.match(explore(repo, request).text, /src\/util\/backoff\.js:L\d+-L\d+ {2}backoffDelay/);
         assert.ok(explore(repo, request, { isHint: true }).ok);
     });
 
-    it('fails plainly instead of guessing', () => {
-        assert.equal(explore(repo, 'zzqx wvvk').ok, false);
-        assert.equal(explore(repo, '').mode, 'empty');
-        assert.match(explore(mkdtempSync(join(tmpdir(), 'plexer-explore-empty-')), 'anything').text, /plexer build/);
+    it("fails plainly instead of guessing", () => {
+        assert.equal(explore(repo, "zzqx wvvk").ok, false);
+        assert.equal(explore(repo, "").mode, "empty");
+        assert.match(explore(mkdtempSync(join(tmpdir(), "plexer-explore-empty-")), "anything").text, /plexer build/);
     });
 
-    it('does not claim that editing a function body breaks files that only mention its path', () => {
-        assert.doesNotMatch(explore(repo, 'src/upload/controller.js:handleUpload').text, /WILL BREAK/);
+    it("does not claim that editing a function body breaks files that only mention its path", () => {
+        assert.doesNotMatch(explore(repo, "src/upload/controller.js:handleUpload").text, /WILL BREAK/);
     });
 
-    it('shows a whole file without calling it cut off, and finds it by the end of its path', () => {
-        const { text } = explore(repo, 'storage/blob.js');
+    it("shows a whole file without calling it cut off, and finds it by the end of its path", () => {
+        const { text } = explore(repo, "storage/blob.js");
         assert.match(text, /^src\/storage\/blob\.js:L1-L3 \(of 3 lines\)$/m);
         assert.doesNotMatch(text, /truncated/);
     });
 
-    it('shows only the requested lines, with the callers of the file', () => {
-        const { text } = explore(repo, 'src/billing/tax.js:L2-L2');
+    it("shows only the requested lines, with the callers of the file", () => {
+        const { text } = explore(repo, "src/billing/tax.js:L2-L2");
         assert.match(text, /L2-L2 \(of 3 lines\)\n```js\n2:     return amount \* 0\.2;\n```/);
     });
 
-    it('shows every symbol with exactly the given name', () => {
-        const { text } = explore(repo, 'src/shapes.js:render');
+    it("shows every symbol with exactly the given name", () => {
+        const { text } = explore(repo, "src/shapes.js:render");
         for (const line of [2, 7, 12]) assert.match(text, new RegExp(`src/shapes\\.js:L${line}-L${line + 2} `));
     });
 
-    it('points to the documentation when it matches better than any code', () => {
-        assert.match(explore(repo, 'which quarantine policy do the operators follow').text, /^In the documentation: docs\/operations\.md:L3-L5 "Quarantine"/m);
-        assert.doesNotMatch(explore(repo, 'how is an upload stored and retried').text, /In the documentation/);
-        assert.doesNotMatch(explore(repo, 'which quarantine policy do the operators follow', { isHint: true }).text, /In the documentation/);
+    it("points to the documentation when it matches better than any code", () => {
+        assert.match(
+            explore(repo, "which quarantine policy do the operators follow").text,
+            /^In the documentation: docs\/operations\.md:L3-L5 "Quarantine"/m,
+        );
+        assert.doesNotMatch(explore(repo, "how is an upload stored and retried").text, /In the documentation/);
+        assert.doesNotMatch(
+            explore(repo, "which quarantine policy do the operators follow", { isHint: true }).text,
+            /In the documentation/,
+        );
     });
 
-    it('keeps to the given paths, for names and for questions', () => {
-        assert.match(explore(repo, 'handleUpload', { in: 'test' }).text, /Nothing in the index matches|upload\.test\.js/);
-        const { symbols } = explore(repo, 'how is an upload stored and retried', { in: 'src/upload/' });
-        assert.ok(symbols.length > 0 && symbols.every(({ file }) => file.startsWith('src/upload/')), JSON.stringify(symbols));
-        assert.throws(() => explore(repo, 'handleUpload', { in: 'src/nothing' }), /nothing indexed under/);
+    it("keeps to the given paths, for names and for questions", () => {
+        assert.match(
+            explore(repo, "handleUpload", { in: "test" }).text,
+            /Nothing in the index matches|upload\.test\.js/,
+        );
+        const { symbols } = explore(repo, "how is an upload stored and retried", { in: "src/upload/" });
+        assert.ok(
+            symbols.length > 0 && symbols.every(({ file }) => file.startsWith("src/upload/")),
+            JSON.stringify(symbols),
+        );
+        assert.throws(() => explore(repo, "handleUpload", { in: "src/nothing" }), /nothing indexed under/);
     });
 
-    it('runs from the CLI and inside a batch', () => {
-        const run = (...args) => execFileSync(process.execPath, [CLI, ...args], { cwd: repo, encoding: 'utf8', env: { ...process.env, PLEXER_NO_DAEMON: '1' } });
-        assert.equal(JSON.parse(run('explore', 'handleUpload', 'writeBlob', '--json')).mode, 'path');
-        assert.match(run('batch', 'explore writeBlob', 'read src/billing/tax.js:L1-L2'), /# explore: writeBlob[\s\S]*computeTax/);
+    it("runs from the CLI and inside a batch", () => {
+        const run = (...args) =>
+            execFileSync(process.execPath, [CLI, ...args], {
+                cwd: repo,
+                encoding: "utf8",
+                env: { ...process.env, PLEXER_NO_DAEMON: "1" },
+            });
+        assert.equal(JSON.parse(run("explore", "handleUpload", "writeBlob", "--json")).mode, "path");
+        assert.match(
+            run("batch", "explore writeBlob", "read src/billing/tax.js:L1-L2"),
+            /# explore: writeBlob[\s\S]*computeTax/,
+        );
     });
 });

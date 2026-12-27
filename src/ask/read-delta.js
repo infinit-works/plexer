@@ -74,11 +74,18 @@ export function recordReadSnapshot(readSnapshots, relFile, { hash, lines, turn, 
     const effHash = typeof hash === "string" && hash ? hash : contentHash(lines.join("\n"));
     const effTurn = Number.isFinite(Number(turn)) ? Number(turn) : 0;
     const effStart = Math.max(1, Number.isFinite(Number(start)) ? Math.floor(Number(start)) : 1);
-    const effEnd = Math.max(effStart, Number.isFinite(Number(end)) ? Math.floor(Number(end)) : Math.max(1, lines.length));
+    const effEnd = Math.max(
+        effStart,
+        Number.isFinite(Number(end)) ? Math.floor(Number(end)) : Math.max(1, lines.length),
+    );
     const prev = getReadSnapshot(readSnapshots, key);
     let ranges;
     if (prev && prev.hash === effHash) {
-        ranges = mergeRanges(prev.ranges ?? (prev.start != null && prev.end != null ? [[prev.start, prev.end]] : []), effStart, effEnd);
+        ranges = mergeRanges(
+            prev.ranges ?? (prev.start != null && prev.end != null ? [[prev.start, prev.end]] : []),
+            effStart,
+            effEnd,
+        );
     } else if (Array.isArray(projectedRanges) && projectedRanges.length > 0) {
         ranges = mergeRanges(projectedRanges, effStart, effEnd);
     } else {
@@ -98,7 +105,10 @@ export function recordReadSnapshot(readSnapshots, relFile, { hash, lines, turn, 
         readSnapshots.set(key, entry);
         let totalBytes = 0;
         for (const v of readSnapshots.values()) totalBytes += estimateSnapshotBytes(v);
-        while (readSnapshots.size > MAX_SNAPSHOT_FILES || (readSnapshots.size > 1 && totalBytes > MAX_SNAPSHOT_TOTAL_BYTES)) {
+        while (
+            readSnapshots.size > MAX_SNAPSHOT_FILES ||
+            (readSnapshots.size > 1 && totalBytes > MAX_SNAPSHOT_TOTAL_BYTES)
+        ) {
             const oldest = readSnapshots.keys().next().value;
             if (oldest === undefined) break;
             totalBytes -= estimateSnapshotBytes(readSnapshots.get(oldest));
@@ -107,12 +117,20 @@ export function recordReadSnapshot(readSnapshots, relFile, { hash, lines, turn, 
     } else {
         if (key === "__proto__" || key === "constructor" || key === "prototype") return false;
         delete readSnapshots[key];
-        Object.defineProperty(readSnapshots, key, { value: entry, enumerable: true, writable: true, configurable: true });
+        Object.defineProperty(readSnapshots, key, {
+            value: entry,
+            enumerable: true,
+            writable: true,
+            configurable: true,
+        });
         const keys = Object.keys(readSnapshots);
         let totalBytes = 0;
         for (const k of keys) totalBytes += estimateSnapshotBytes(readSnapshots[k]);
         let idx = 0;
-        while ((keys.length - idx) > MAX_SNAPSHOT_FILES || ((keys.length - idx) > 1 && totalBytes > MAX_SNAPSHOT_TOTAL_BYTES)) {
+        while (
+            keys.length - idx > MAX_SNAPSHOT_FILES ||
+            (keys.length - idx > 1 && totalBytes > MAX_SNAPSHOT_TOTAL_BYTES)
+        ) {
             const k = keys[idx++];
             totalBytes -= estimateSnapshotBytes(readSnapshots[k]);
             delete readSnapshots[k];
@@ -123,11 +141,12 @@ export function recordReadSnapshot(readSnapshots, relFile, { hash, lines, turn, 
 
 function getSnapshotRanges(prevSnapshot) {
     const prevLen = prevSnapshot.lines.length;
-    const raw = Array.isArray(prevSnapshot.ranges) && prevSnapshot.ranges.length > 0
-        ? prevSnapshot.ranges
-        : (prevSnapshot.start != null && prevSnapshot.end != null
-            ? [[prevSnapshot.start, prevSnapshot.end]]
-            : [[1, Math.max(1, prevLen)]]);
+    const raw =
+        Array.isArray(prevSnapshot.ranges) && prevSnapshot.ranges.length > 0
+            ? prevSnapshot.ranges
+            : prevSnapshot.start != null && prevSnapshot.end != null
+              ? [[prevSnapshot.start, prevSnapshot.end]]
+              : [[1, Math.max(1, prevLen)]];
     return mergeRangeLists(raw, []);
 }
 
@@ -236,19 +255,21 @@ export function computeGuardedReadDelta(
     } = {},
 ) {
     if (full) return null;
-    if (!prevSnapshot || !Array.isArray(prevSnapshot.lines) || !Array.isArray(curLines) || curLines.length === 0) return null;
+    if (!prevSnapshot || !Array.isArray(prevSnapshot.lines) || !Array.isArray(curLines) || curLines.length === 0)
+        return null;
     const prevTurn = Number(prevSnapshot.turn);
     const turn = Number(curTurn);
     if (!Number.isFinite(prevTurn) || !Number.isFinite(turn)) return null;
-    if (turn < prevTurn || (turn - prevTurn) > maxTurnGap) return null;
+    if (turn < prevTurn || turn - prevTurn > maxTurnGap) return null;
 
     const effStart = Math.max(1, Math.min(Math.floor(Number(startLine) || 1), curLines.length));
     const effEnd = Math.max(effStart, Math.min(Math.floor(Number(endLine) || curLines.length), curLines.length));
 
     const effCurHash = typeof curHash === "string" && curHash ? curHash : contentHash(curLines.join("\n"));
-    const effPrevHash = typeof prevSnapshot.hash === "string" && prevSnapshot.hash
-        ? prevSnapshot.hash
-        : contentHash(prevSnapshot.lines.join("\n"));
+    const effPrevHash =
+        typeof prevSnapshot.hash === "string" && prevSnapshot.hash
+            ? prevSnapshot.hash
+            : contentHash(prevSnapshot.lines.join("\n"));
     if (effPrevHash === effCurHash) return null;
 
     let fullSpanBytes = 0;
@@ -276,7 +297,9 @@ export function computeGuardedReadDelta(
     const includeTrailingDel = effEnd === curLines.length;
     const windowOps = allOps.filter((op) => {
         if (op.type === "delete") {
-            return op.newLine >= effStart && (op.newLine <= effEnd || (includeTrailingDel && op.newLine === effEnd + 1));
+            return (
+                op.newLine >= effStart && (op.newLine <= effEnd || (includeTrailingDel && op.newLine === effEnd + 1))
+            );
         }
         return op.newLine >= effStart && op.newLine <= effEnd;
     });
@@ -305,8 +328,13 @@ export function computeGuardedReadDelta(
             }
             for (const op of hunkOps) {
                 if (op.type === "equal") outLines.push(` L${op.newLine}: ${op.text}`);
-                else if (op.type === "delete") { outLines.push(`-L${op.oldLine}: ${op.text}`); changedLines++; }
-                else { outLines.push(`+L${op.newLine}: ${op.text}`); changedLines++; }
+                else if (op.type === "delete") {
+                    outLines.push(`-L${op.oldLine}: ${op.text}`);
+                    changedLines++;
+                } else {
+                    outLines.push(`+L${op.newLine}: ${op.text}`);
+                    changedLines++;
+                }
             }
         }
         outLines.push(footer);

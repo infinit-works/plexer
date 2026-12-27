@@ -11,7 +11,13 @@ import { stripAnsi } from "../util/ansi.js";
 import { isFileLikeNode, tryRealpath, tryStatSync } from "../util/fs.js";
 import { NON_SCHEMA_ARTIFACT_LINK_RELATIONS, isInterfaceDispatchEdge } from "../util/graph-types.js";
 import { fileUriToPath, toPosixPath } from "../util/paths.js";
-import { MAX_SOURCE_READ_BYTES, isOutsideRelativePath, parseNodeSpan, resolveSafeRepoFile, spanRange } from "../util/spans.js";
+import {
+    MAX_SOURCE_READ_BYTES,
+    isOutsideRelativePath,
+    parseNodeSpan,
+    resolveSafeRepoFile,
+    spanRange,
+} from "../util/spans.js";
 import { truncateUtf8Bytes } from "../util/truncate.js";
 
 const IGNORED_PATH_PREFIX_RE = /^(?:node:|internal\/|<|webpack:|https?:\/\/|data:|eval\b|anonymous\b)/i;
@@ -21,7 +27,8 @@ const MAX_REASONABLE_LINE = 1_000_000;
 
 const JS_PAREN_FRAME_RE = /^\s*at\s+(?:async\s+)?(.+?)\s+\((.+?):(\d+)(?::(\d+))?\)\s*$/;
 const JS_BARE_FRAME_RE = /^\s*at\s+(?:async\s+)?([^\s()]+?):(\d+)(?::(\d+))?\s*$/;
-const YAML_PAREN_FRAME_RE = /^\s{2,}(?:async\s+)?([A-Za-z_$][\w$.<>]*)\s+\(([^()]+?\.[A-Za-z0-9]{1,8}):(\d+)(?::(\d+))?\)\s*$/;
+const YAML_PAREN_FRAME_RE =
+    /^\s{2,}(?:async\s+)?([A-Za-z_$][\w$.<>]*)\s+\(([^()]+?\.[A-Za-z0-9]{1,8}):(\d+)(?::(\d+))?\)\s*$/;
 const NODE_TEST_LOC_RE = /^\s*location:\s*['"]?(.+?):(\d+)(?::(\d+))?['"]?\s*$/;
 const NODE_TEST_HEADER_RE = /^\s*test\s+at\s+(.+?):(\d+)(?::(\d+))?\s*$/;
 const PY_TRACEBACK_HDR_RE = /^\s*Traceback\s+\(most recent call last\):/i;
@@ -29,7 +36,8 @@ const PY_FRAME_RE = /^\s*File\s+"([^"]+)",\s+line\s+(\d+)(?:,\s+in\s+(.+?))?\s*$
 const RUST_ARROW_RE = /^\s*-->\s+(.+?):(\d+)(?::(\d+))?\s*$/;
 const TS_COMPILER_RE = /^\s*((?:[A-Za-z]:[\\/])?[^\s()]+?\.[A-Za-z0-9]{1,8})\((\d+),(\d+)\):\s*(?:error|warning)\b/;
 const LUAU_SCRIPT_RE = /\bScript\s+['"]([^'"]+)['"],\s+Line\s+(\d+)/i;
-const GENERIC_LOC_RE = /(?:^|[\s(['"])((?:file:\/\/)?(?:[A-Za-z]:[\\/])?[^\s:'"()[\]]+?\.[A-Za-z0-9]{1,8}):(\d+)(?::(\d+))?(?=$|[:\s,)\]'"])/g;
+const GENERIC_LOC_RE =
+    /(?:^|[\s(['"])((?:file:\/\/)?(?:[A-Za-z]:[\\/])?[^\s:'"()[\]]+?\.[A-Za-z0-9]{1,8}):(\d+)(?::(\d+))?(?=$|[:\s,)\]'"])/g;
 
 const ERROR_LINE_RES = [
     /^\s*(?:AssertionError|TypeError|ReferenceError|RangeError|SyntaxError|URIError|EvalError|Error)\b[^\n]*/,
@@ -73,7 +81,8 @@ function normalizeFramePath(rawPath, absRoot, realRoot) {
         if (!rel) return null;
     } else {
         const cleaned = posixCand.replace(/^\.\//, "");
-        if (!cleaned || cleaned === "." || cleaned === ".." || cleaned.startsWith("../") || cleaned.startsWith("..\\")) return null;
+        if (!cleaned || cleaned === "." || cleaned === ".." || cleaned.startsWith("../") || cleaned.startsWith("..\\"))
+            return null;
         const resolved = resolve(absRoot, cleaned);
         const checkedRel = relative(absRoot, resolved);
         if (isOutsideRelativePath(checkedRel)) return null;
@@ -199,8 +208,9 @@ function extractErrorSummary(rawOutput, { alreadyStripped = false } = {}) {
 
 function findEnclosingSymbol(graph, relPath, line) {
     if (!graph?.nodes?.length) return null;
-    const candidates = graph._nodesByPath?.get(relPath)
-        ?? graph.nodes.filter((n) => toPosixPath(String(n.path || "")).replace(/^\.\//, "") === relPath);
+    const candidates =
+        graph._nodesByPath?.get(relPath) ??
+        graph.nodes.filter((n) => toPosixPath(String(n.path || "")).replace(/^\.\//, "") === relPath);
     let best = null;
     let bestSpanSize = Infinity;
     for (const node of candidates) {
@@ -208,9 +218,11 @@ function findEnclosingSymbol(graph, relPath, line) {
         const sp = parseNodeSpan(node);
         if (!sp || line < sp.start || line > sp.end) continue;
         const size = sp.end - sp.start;
-        const preferNonContainer = best && size === bestSpanSize
-            && /^(?:class|interface|module|struct)$/.test(best.node.kind)
-            && !/^(?:class|interface|module|struct)$/.test(node.kind);
+        const preferNonContainer =
+            best &&
+            size === bestSpanSize &&
+            /^(?:class|interface|module|struct)$/.test(best.node.kind) &&
+            !/^(?:class|interface|module|struct)$/.test(node.kind);
         if (!best || size < bestSpanSize || preferNonContainer) {
             best = { node, sp };
             bestSpanSize = size;
@@ -242,7 +254,13 @@ function collectTopCallers(graph, targetIds, selfId, limit = 2) {
     const callers = [];
     const seen = new Set();
     for (const e of edges) {
-        if (!e || e.relation === "contains" || NON_SCHEMA_ARTIFACT_LINK_RELATIONS.has(e.relation) || isInterfaceDispatchEdge(e)) continue;
+        if (
+            !e ||
+            e.relation === "contains" ||
+            NON_SCHEMA_ARTIFACT_LINK_RELATIONS.has(e.relation) ||
+            isInterfaceDispatchEdge(e)
+        )
+            continue;
         if (!e.source || e.source === selfId || targetSet.has(e.source)) continue;
         const src = byId.get(e.source);
         if (!src || isArtifactNode(src) || !src.path) continue;
@@ -261,7 +279,9 @@ function collectTopCallers(graph, targetIds, selfId, limit = 2) {
             _deg: inDegree.get(src.id) ?? 0,
         });
     }
-    callers.sort((a, b) => a._rank - b._rank || b._deg - a._deg || a.path.localeCompare(b.path) || a.name.localeCompare(b.name));
+    callers.sort(
+        (a, b) => a._rank - b._rank || b._deg - a._deg || a.path.localeCompare(b.path) || a.name.localeCompare(b.name),
+    );
     return callers.slice(0, limit).map(({ _rank, _deg, ...rest }) => rest);
 }
 
@@ -298,7 +318,12 @@ function readContextSnippet(absRoot, realRoot, relPath, line, contextLines, file
     return { snippet, snippetLines };
 }
 
-export function localizeFailureToSymbols(rootDir, graph, rawOutput, { maxFrames = 3, maxBytes = 1400, contextLines = 3 } = {}) {
+export function localizeFailureToSymbols(
+    rootDir,
+    graph,
+    rawOutput,
+    { maxFrames = 3, maxBytes = 1400, contextLines = 3 } = {},
+) {
     const absRoot = rootDir ? resolve(rootDir) : process.cwd();
     const realRoot = tryRealpath(absRoot) ?? absRoot;
     const cleanOutput = stripAnsi(rawOutput);
@@ -314,7 +339,14 @@ export function localizeFailureToSymbols(rootDir, graph, rawOutput, { maxFrames 
         const callers = symbol
             ? collectTopCallers(graph, [symbol.id], symbol.id, 2)
             : collectTopCallers(graph, [f.file], f.file, 2);
-        const { snippet, snippetLines } = readContextSnippet(absRoot, realRoot, f.file, f.line, contextLines, fileCache);
+        const { snippet, snippetLines } = readContextSnippet(
+            absRoot,
+            realRoot,
+            f.file,
+            f.line,
+            contextLines,
+            fileCache,
+        );
         localizedFrames.push({
             file: f.file,
             line: f.line,
@@ -340,7 +372,9 @@ function renderFrameBlock(frame, index, snippetMode = "full") {
     const loc = `${frame.file}:${frame.line}`;
     const symPart = frame.symbol
         ? ` in ${frame.symbol.name} (${frame.symbol.kind} ${frame.symbol.span})`
-        : (frame.fn ? ` in ${frame.fn}` : "");
+        : frame.fn
+          ? ` in ${frame.fn}`
+          : "";
     const lines = [`#${index + 1} ${loc}${symPart}`];
     if (Array.isArray(frame.callers) && frame.callers.length > 0) {
         const callerText = frame.callers
@@ -367,9 +401,7 @@ function renderFrameBlock(frame, index, snippetMode = "full") {
 export function formatLocalizedFailure(localized, opts = {}) {
     if (!localized || !Array.isArray(localized.frames) || localized.frames.length === 0) return "";
     const maxBytes = Math.max(80, Number(opts.maxBytes ?? localized.maxBytes ?? 1400) || 1400);
-    const header = localized.errorSummary
-        ? `[plexer root-cause] ${localized.errorSummary}`
-        : "[plexer root-cause]";
+    const header = localized.errorSummary ? `[plexer root-cause] ${localized.errorSummary}` : "[plexer root-cause]";
 
     const parts = [header];
     let used = Buffer.byteLength(header, "utf8");
@@ -399,7 +431,5 @@ export function formatLocalizedFailure(localized, opts = {}) {
     }
 
     const rendered = parts.join("\n");
-    return Buffer.byteLength(rendered, "utf8") <= maxBytes
-        ? rendered
-        : truncateUtf8Bytes(rendered, maxBytes, "...");
+    return Buffer.byteLength(rendered, "utf8") <= maxBytes ? rendered : truncateUtf8Bytes(rendered, maxBytes, "...");
 }

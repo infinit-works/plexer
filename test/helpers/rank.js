@@ -1,10 +1,11 @@
 /** The places that `explore` chooses from, best first, without its source and lists. */
-import { rank } from '../../src/ask/rank.js';
-import { loadGraphCached } from '../../src/context/graph-store.js';
-import { contextDirFor } from '../../src/util/paths.js';
+import { rank } from "../../src/ask/rank.js";
+import { loadGraphCached } from "../../src/context/graph-store.js";
+import { contextDirFor } from "../../src/util/paths.js";
 
 export function rankPlaces(root, question, within) {
-    const outDir = contextDirFor(root), graph = loadGraphCached(outDir);
+    const outDir = contextDirFor(root),
+        graph = loadGraphCached(outDir);
     const idx = { nodeById: graph._byId, inEdges: graph._inEdges, outEdges: graph._outEdges };
     return rank(outDir, question, { idx, within, nodeOf: (id) => idx.nodeById.get(id) });
 }

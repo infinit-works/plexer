@@ -54,8 +54,12 @@ function isPureInitializer(node) {
     if (!node) return true;
     if (!PURE_INIT_NODE_TYPES.has(node.type)) return false;
     // Function expressions/arrows do not execute at declaration time.
-    if (node.type === "arrow_function" || node.type === "function_expression"
-        || node.type === "function" || node.type === "generator_function") {
+    if (
+        node.type === "arrow_function" ||
+        node.type === "function_expression" ||
+        node.type === "function" ||
+        node.type === "generator_function"
+    ) {
         return true;
     }
     const stack = [node];
@@ -68,8 +72,13 @@ function isPureInitializer(node) {
             if (op === "delete" || /^\s*delete\b/.test(cur.text || "")) return false;
         }
         // Do not descend into nested function bodies inside arrays/objects.
-        if (cur.id !== node.id && (cur.type === "arrow_function" || cur.type === "function_expression"
-            || cur.type === "function" || cur.type === "generator_function")) {
+        if (
+            cur.id !== node.id &&
+            (cur.type === "arrow_function" ||
+                cur.type === "function_expression" ||
+                cur.type === "function" ||
+                cur.type === "generator_function")
+        ) {
             continue;
         }
         for (let i = (cur.namedChildCount || 0) - 1; i >= 0; i--) {
@@ -108,15 +117,30 @@ function collectTopLevelPrivateDeclsForPrune(root, lang) {
             if (node.type === "function_declaration" || node.type === "generator_function_declaration") {
                 const nameNode = node.childForFieldName?.("name");
                 if (nameNode?.type === "identifier" && nameNode.text) {
-                    decls.push({ id: node.id, name: nameNode.text, kind: "function", startIndex: node.startIndex, endIndex: node.endIndex });
+                    decls.push({
+                        id: node.id,
+                        name: nameNode.text,
+                        kind: "function",
+                        startIndex: node.startIndex,
+                        endIndex: node.endIndex,
+                    });
                 }
-            } else if ((node.type === "lexical_declaration" || node.type === "variable_declaration")
-                && node.namedChildCount === 1 && node.namedChild(0)?.type === "variable_declarator") {
+            } else if (
+                (node.type === "lexical_declaration" || node.type === "variable_declaration") &&
+                node.namedChildCount === 1 &&
+                node.namedChild(0)?.type === "variable_declarator"
+            ) {
                 const declarator = node.namedChild(0);
                 const nameNode = declarator.childForFieldName?.("name");
                 const valueNode = declarator.childForFieldName?.("value");
                 if (nameNode?.type === "identifier" && nameNode.text && isPureInitializer(valueNode)) {
-                    decls.push({ id: node.id, name: nameNode.text, kind: "variable", startIndex: node.startIndex, endIndex: node.endIndex });
+                    decls.push({
+                        id: node.id,
+                        name: nameNode.text,
+                        kind: "variable",
+                        startIndex: node.startIndex,
+                        endIndex: node.endIndex,
+                    });
                 }
             }
         }
@@ -126,7 +150,13 @@ function collectTopLevelPrivateDeclsForPrune(root, lang) {
             if (node?.type === "function_definition") {
                 const nameNode = node.childForFieldName?.("name");
                 if (nameNode?.text && nameNode.text.startsWith("_") && !nameNode.text.startsWith("__")) {
-                    decls.push({ id: node.id, name: nameNode.text, kind: "function", startIndex: node.startIndex, endIndex: node.endIndex });
+                    decls.push({
+                        id: node.id,
+                        name: nameNode.text,
+                        kind: "function",
+                        startIndex: node.startIndex,
+                        endIndex: node.endIndex,
+                    });
                 }
             }
         }
@@ -152,13 +182,21 @@ function collectAstIdentifierCounts(root, skipNodeIds = null, skipImportStatemen
         if (cur.type === "string" || cur.type === "string_fragment" || cur.type === "template_chars") {
             const txt = String(cur.text || "");
             if (cur.type === "string") {
-                const stripped = txt.replace(/^(?:[rRuUbBfF]{1,2})?(?:"""|'''|"|')/, "").replace(/(?:"""|'''|"|')$/, "");
+                const stripped = txt
+                    .replace(/^(?:[rRuUbBfF]{1,2})?(?:"""|'''|"|')/, "")
+                    .replace(/(?:"""|'''|"|')$/, "");
                 if (/^[A-Za-z_$][\w$]*$/.test(stripped)) stringLiterals.add(stripped);
             }
             // Still descend into Python f-string `interpolation` children inside `string` nodes!
             for (let i = (cur.namedChildCount || 0) - 1; i >= 0; i--) {
                 const ch = cur.namedChild(i);
-                if (ch && ch.type !== "string_content" && ch.type !== "string_start" && ch.type !== "string_end" && ch.type !== "escape_sequence") {
+                if (
+                    ch &&
+                    ch.type !== "string_content" &&
+                    ch.type !== "string_start" &&
+                    ch.type !== "string_end" &&
+                    ch.type !== "escape_sequence"
+                ) {
                     stack.push(ch);
                 }
             }
@@ -228,7 +266,10 @@ function collectUnusedImportEditsForPrune(root, content, rel) {
     for (const node of importNodes) {
         let clause = null;
         for (let j = 0, m = node.namedChildCount || 0; j < m; j++) {
-            if (node.namedChild(j)?.type === "import_clause") { clause = node.namedChild(j); break; }
+            if (node.namedChild(j)?.type === "import_clause") {
+                clause = node.namedChild(j);
+                break;
+            }
         }
         if (!clause) continue; // side-effect import `import "./setup.js"`
 
@@ -241,7 +282,8 @@ function collectUnusedImportEditsForPrune(root, content, rel) {
             if (x.type === "identifier" && x.parent?.id === clause.id) defaultId = x;
             else if (x.type === "namespace_import") namespaceNode = x;
             else if (x.type === "import_specifier") {
-                const local = (x.childForFieldName?.("alias") ?? x.childForFieldName?.("name") ?? x.namedChild(0))?.text ?? "";
+                const local =
+                    (x.childForFieldName?.("alias") ?? x.childForFieldName?.("name") ?? x.namedChild(0))?.text ?? "";
                 namedSpecs.push({ node: x, local });
             } else {
                 for (let k = 0, c = x.namedChildCount || 0; k < c; k++) walk(x.namedChild(k));
@@ -275,7 +317,11 @@ function collectUnusedImportEditsForPrune(root, content, rel) {
         const prefix = /^import\s+type\b/.test(node.text || "") ? "import type " : "import ";
         const attrs = collectImportAttributesClause(node, content);
         const semi = (node.text || "").trimEnd().endsWith(";") ? ";" : "";
-        edits.push({ start: node.startIndex, end: node.endIndex, replacement: `${prefix}${parts.join(", ")} from ${srcNode.text}${attrs}${semi}` });
+        edits.push({
+            start: node.startIndex,
+            end: node.endIndex,
+            replacement: `${prefix}${parts.join(", ")} from ${srcNode.text}${attrs}${semi}`,
+        });
     }
     return { edits, removedNames };
 }
@@ -349,10 +395,15 @@ function pruneDeadInSingleFile({ rel, current, iter, graphIndex, prunedSymbols, 
                     if (ENTRYPOINT_NAMES.has(d.name) && (d.name === "main" || ENTRYPOINT_PATH_RE.test(rel))) continue;
 
                     const graphNodes = graphIndex.symbolNodesByFileAndName.get(`${rel}::${d.name}`) ?? [];
-                    if (graphNodes.some((gn) => gn.exported || (graphIndex.externalIncomingByNodeId.get(gn.id)?.size ?? 0) > 0)) {
+                    if (
+                        graphNodes.some(
+                            (gn) => gn.exported || (graphIndex.externalIncomingByNodeId.get(gn.id)?.size ?? 0) > 0,
+                        )
+                    ) {
                         continue;
                     }
-                    if (stringLiterals.has(d.name) || new RegExp(`["'\`]${escapeRegExp(d.name)}["'\`]`).test(next)) continue;
+                    if (stringLiterals.has(d.name) || new RegExp(`["'\`]${escapeRegExp(d.name)}["'\`]`).test(next))
+                        continue;
 
                     // Count identifier occurrences outside the declaration node itself using AST counts.
                     const declIdSet = new Set([d.id]);
@@ -403,10 +454,9 @@ export async function runPruneDead(absRoot, realRoot, ctxDir, opts) {
     }
 
     const rawMax = opts.maxIterations;
-    const maxIterations = rawMax != null && Number.isFinite(Number(rawMax))
-        ? Math.max(0, Math.min(20, Math.floor(Number(rawMax))))
-        : 5;
-    const prefixes = (Array.isArray(opts.in) ? opts.in : (opts.in ? [opts.in] : []))
+    const maxIterations =
+        rawMax != null && Number.isFinite(Number(rawMax)) ? Math.max(0, Math.min(20, Math.floor(Number(rawMax)))) : 5;
+    const prefixes = (Array.isArray(opts.in) ? opts.in : opts.in ? [opts.in] : [])
         .map((p) => normalizeRel(p).replace(/\/+$/, ""))
         .filter(Boolean);
 
@@ -478,9 +528,16 @@ export async function runPruneDead(absRoot, realRoot, ctxDir, opts) {
     }
 
     const totalImpRemoved = prunedImports.reduce((acc, x) => acc + x.symbols.length, 0);
-    const summary = !plannedRaw.length ? 'nothing to remove' : `prune-dead removed ${plural(prunedSymbols.length, 'unused symbol')} and ${plural(totalImpRemoved, 'unused import')} from ${plural(plannedRaw.length, 'file')}`;
+    const summary = !plannedRaw.length
+        ? "nothing to remove"
+        : `prune-dead removed ${plural(prunedSymbols.length, "unused symbol")} and ${plural(totalImpRemoved, "unused import")} from ${plural(plannedRaw.length, "file")}`;
     return finalizeRefactorPlan(
-        absRoot, ctxDir, "prune-dead", plannedRaw, warnings, summary,
+        absRoot,
+        ctxDir,
+        "prune-dead",
+        plannedRaw,
+        warnings,
+        summary,
         { iterations: productiveIterations, prunedSymbols, prunedImports },
         opts,
     );
