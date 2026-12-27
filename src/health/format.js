@@ -494,7 +494,7 @@ export function buildTreemapData(
     const dirs = new Map();
     const dirOf = (filePath) => {
         const dirPath = posix.dirname(filePath);
-        if (dirPath === "." || dirPath === scopeDir) return rootDir;
+        if (dirPath === "." || dirPath === scopeDir || filePath === scopeDir) return rootDir;
         const rel = scopeDir && dirPath.startsWith(`${scopeDir}/`) ? dirPath.slice(scopeDir.length + 1) : dirPath;
         let cur = rootDir;
         for (const seg of rel.split("/").filter(Boolean)) {

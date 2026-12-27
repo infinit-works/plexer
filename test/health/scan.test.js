@@ -352,6 +352,12 @@ describe("scan: CLI", () => {
             const treeRes = runCli(["health", "tree", "--depth", "3"], repo);
             assert.equal(treeRes.status, 0, treeRes.stderr);
             assert.match(treeRes.stdout, /src/);
+            const oneFile = runCli(["health", "tree", "src/app/main.js", "--detail", "--json"], repo);
+            const { tree } = JSON.parse(oneFile.stdout);
+            assert.deepEqual(
+                tree.children.map((child) => [child.kind, child.path]),
+                [["file", "src/app/main.js"]],
+            );
 
             // 4. `plexer health check --fail-on high` exits 1 when diff introduces empty catch
             writeFileSync(
