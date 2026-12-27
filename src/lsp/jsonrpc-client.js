@@ -261,7 +261,10 @@ class DiagnosticStore {
         }
     }
 
-    /** Resolves with the first diagnostics that are fresh enough, or with the latest known ones after `timeoutMs`. 0 means do not wait. */
+    /**
+     * Resolves with the first diagnostics that are fresh enough, or with the latest known ones after `timeoutMs`.
+     * A timeout of 0 means do not wait.
+     */
     wait(key, { timeoutMs, minVersion, sinceSeq }) {
         if (this.#isFresh(key, { minVersion, sinceSeq })) return Promise.resolve(this.#result(key, false));
         if (timeoutMs === 0) return Promise.resolve(this.#result(key, true));
