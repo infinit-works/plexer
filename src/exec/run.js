@@ -109,65 +109,46 @@ function spillFilePath(cmd, rawOutput) {
     return { dir, file: join(dir, `exec-${h}.log`) };
 }
 
+const EXEC_USAGE = "Usage: plexer exec [--raw] [--no-cache] [--max-bytes N] [--b64 <b64> | --sh <cmd> | -- <cmd...>]";
+const BASE64_RE = /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/;
+const VALUE_FLAGS = new Map([
+    ["--max-bytes", "maxBytes"],
+    ["--cwd", "cwd"],
+    ["--sh", "shString"],
+    ["--b64", "b64"],
+]);
+
 function parseExecCliArgs(argv) {
-    const opts = {
-        raw: false,
-        noCache: false,
-        maxBytes: null,
-        shCmd: null,
-        b64Cmd: null,
-        cmdArgv: [],
-        cwd: process.cwd(),
-        error: null,
-    };
+    const opts = { raw: false, noCache: false, maxBytes: null, shString: null, cmdArgv: [], cwd: process.cwd() };
     for (let i = 0; i < argv.length; i++) {
         const a = argv[i];
-        if (a === "--") {
-            opts.cmdArgv = argv.slice(i + 1);
-            break;
-        }
         if (a === "--raw") opts.raw = true;
         else if (a === "--no-cache") opts.noCache = true;
-        else if (a.startsWith("--max-bytes=")) opts.maxBytes = Number(a.slice(12));
-        else if (a === "--max-bytes") {
-            if (i + 1 >= argv.length) {
-                opts.error = "Missing value for --max-bytes";
-                break;
-            }
-            opts.maxBytes = Number(argv[++i]);
-        } else if (a === "--cwd") {
-            if (i + 1 >= argv.length) {
-                opts.error = "Missing value for --cwd";
-                break;
-            }
-            opts.cwd = argv[++i];
-        } else if (a === "--sh") {
-            if (i + 1 >= argv.length) {
-                opts.error = "Missing value for --sh";
-                break;
-            }
-            opts.shCmd = argv[++i];
-        } else if (a === "--b64") {
-            if (i + 1 >= argv.length) {
-                opts.error = "Missing value for --b64";
-                break;
-            }
-            opts.b64Cmd = argv[++i];
+        else if (a.startsWith("--max-bytes=")) opts.maxBytes = a.slice(12);
+        else if (VALUE_FLAGS.has(a)) {
+            if (i + 1 >= argv.length) return { error: `✗ Missing value for ${a}` };
+            opts[VALUE_FLAGS.get(a)] = argv[++i];
         } else {
-            opts.cmdArgv = argv.slice(i);
+            opts.cmdArgv = argv.slice(a === "--" ? i + 1 : i);
             break;
         }
     }
+    opts.maxBytes = Number(opts.maxBytes);
+    if (opts.b64 !== undefined) {
+        const compact = opts.b64.replace(/\s+/g, "");
+        if (!compact || !BASE64_RE.test(compact)) return { error: "✗ Invalid base64 payload for --b64" };
+        opts.shString = Buffer.from(compact, "base64").toString("utf8");
+    }
+    if (opts.shString === null && opts.cmdArgv.length === 0) return { error: EXEC_USAGE };
     return opts;
 }
-
-const BASE64_RE = /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/;
 
 const writeOutLine = (outWrite, text) => {
     if (text) outWrite(text.endsWith("\n") ? text : `${text}\n`);
 };
 
-function writeExecSpillAndHint(displayCmd, combined, probe, maxBytes, exitCode = 0, captureTruncated = false) {
+/** Saves the full output to a log and names it at the end of the text, when that still pays off. */
+function spillAndHint(displayCmd, combined, probe, maxBytes, captureTruncated) {
     const spill = ignoreFsErr(() => {
         const target = spillFilePath(displayCmd, combined);
         const flags = fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_TRUNC | (fsConstants.O_NOFOLLOW || 0);
@@ -181,57 +162,89 @@ function writeExecSpillAndHint(displayCmd, combined, probe, maxBytes, exitCode =
         pruneExecSpillLogs(target.dir);
         return target.file;
     });
-    if (!spill) return { text: probe.text, compressedBytes: probe.compressedBytes };
-    const effectiveMax = exitCode !== 0 ? Math.max(maxBytes, FAILURE_BUDGET_FLOOR_BYTES) : maxBytes;
-    const withHint = appendSpillHint(
-        probe.text,
-        formatSpillHint(probe.rawBytes, spill, { partial: captureTruncated }),
-        effectiveMax,
-    );
-    const withHintBytes = Buffer.byteLength(withHint, "utf8");
-    return withHintBytes < probe.rawBytes
-        ? { text: withHint, compressedBytes: withHintBytes }
-        : { text: probe.text, compressedBytes: probe.compressedBytes };
+    if (!spill) return probe.text;
+    const hint = formatSpillHint(probe.rawBytes, spill, { partial: captureTruncated });
+    const withHint = appendSpillHint(probe.text, hint, maxBytes);
+    return Buffer.byteLength(withHint, "utf8") < probe.rawBytes ? withHint : probe.text;
+}
+
+/** The symbols a failure points at, as text of at most the room left in the budget. */
+async function localizeFailure(cwd, output, room) {
+    const [
+        { nearestPlexerRoot },
+        { contextDirFor },
+        { loadGraphCached },
+        { localizeFailureToSymbols, formatLocalizedFailure },
+    ] = await Promise.all([
+        import("../graph/root.js"),
+        import("../context/node-file.js"),
+        import("../context/graph-store.js"),
+        import("../blast/localize.js"),
+    ]);
+    const { root } = nearestPlexerRoot(cwd);
+    const graph = loadGraphCached(contextDirFor(root));
+    if (!graph) return "";
+    const maxBytes = Math.max(200, Math.min(1100, room));
+    const found = localizeFailureToSymbols(root, graph, output, { maxFrames: 2, maxBytes, contextLines: 2 });
+    return formatLocalizedFailure(found, { maxBytes });
+}
+
+/** The compressed output with a hint to the full log and, after a failure, where in the code it comes from. */
+async function digestOutput(displayCmd, combined, { cwd, exitCode, maxBytes, captureTruncated }) {
+    const failed = exitCode !== 0;
+    const effectiveMax = failed ? Math.max(maxBytes, FAILURE_BUDGET_FLOOR_BYTES) : maxBytes;
+    const probe = compressCommandOutput(displayCmd, combined, {
+        exitCode,
+        maxBytes,
+        reserveSpillHint: failed,
+        repoRoot: cwd,
+    });
+    const cut = (probe.truncated || captureTruncated) && probe.compressedBytes < probe.rawBytes;
+    let text = cut ? spillAndHint(displayCmd, combined, probe, effectiveMax, captureTruncated) : probe.text;
+    if (failed && !text.includes("[plexer root-cause]")) {
+        try {
+            const cause = await localizeFailure(cwd, combined, effectiveMax - Buffer.byteLength(text, "utf8") - 2);
+            if (cause) text = `${text.trimEnd()}\n${cause}`;
+        } catch {
+            /* failure localization is best-effort */
+        }
+    }
+    return { text, rawBytes: probe.rawBytes, kind: probe.kind };
 }
 
 export async function runExecCommand(argv, io = {}) {
-    const parsed = parseExecCliArgs(argv);
+    const { error, raw, noCache, maxBytes: maxBytesArg, shString, cmdArgv, cwd } = parseExecCliArgs(argv);
     const outWrite = io.out ?? ((s) => process.stdout.write(s));
     const errWrite = io.err ?? ((s) => process.stderr.write(s));
-    if (parsed.error) {
-        errWrite(`✗ ${parsed.error}\n`);
+    if (error) {
+        errWrite(`${error}\n`);
         return { exitCode: 2, rawBytes: 0, compressedBytes: 0, cached: false };
     }
-    let shString = parsed.shCmd;
-    if (parsed.b64Cmd !== null) {
-        const compact = parsed.b64Cmd.replace(/\s+/g, "");
-        if (!compact || !BASE64_RE.test(compact)) {
-            errWrite("✗ Invalid base64 payload for --b64\n");
-            return { exitCode: 2, rawBytes: 0, compressedBytes: 0, cached: false };
-        }
-        shString = Buffer.from(compact, "base64").toString("utf8");
-    }
-    if (shString === null && parsed.cmdArgv.length === 0) {
-        errWrite("Usage: plexer exec [--raw] [--no-cache] [--max-bytes N] [--b64 <b64> | --sh <cmd> | -- <cmd...>]\n");
-        return { exitCode: 2, rawBytes: 0, compressedBytes: 0, cached: false };
-    }
-    const displayCmd = shString !== null ? shString : parsed.cmdArgv.join(" ");
-    const cfg = loadMiddlewareConfig(parsed.cwd);
-    const maxBytes = Number.isFinite(parsed.maxBytes) && parsed.maxBytes > 0 ? parsed.maxBytes : cfg.execMaxBytes;
-    const rawMode = parsed.raw || !cfg.execCompress || isExplicitJsonCommand(displayCmd);
-    const cacheAllowed =
-        !parsed.noCache &&
-        !rawMode &&
-        cfg.execCache &&
-        isCacheableReadOnlyCommand(displayCmd) &&
-        typeof io.cacheGet === "function";
-    // A shell string and an argv array can print identically but run differently.
-    const cacheKey = cacheAllowed ? JSON.stringify([resolve(parsed.cwd), shString ?? parsed.cmdArgv, maxBytes]) : null;
+    const displayCmd = shString ?? cmdArgv.join(" ");
+    const cfg = loadMiddlewareConfig(cwd);
+    const maxBytes = Number.isFinite(maxBytesArg) && maxBytesArg > 0 ? maxBytesArg : cfg.execMaxBytes;
+    const spawnArgs = { shString, cmdArgv, cwd };
 
+    if (raw || !cfg.execCompress || isExplicitJsonCommand(displayCmd)) {
+        const res = await spawnCaptured({ ...spawnArgs, onStdout: outWrite, onStderr: errWrite });
+        const bytes = res.stdoutBytes + res.stderrBytes;
+        return {
+            exitCode: res.exitCode,
+            rawBytes: bytes,
+            compressedBytes: bytes,
+            cached: false,
+            orphanPipesClosed: res.orphanPipesClosed,
+        };
+    }
+
+    const useCache =
+        !noCache && cfg.execCache && isCacheableReadOnlyCommand(displayCmd) && typeof io.cacheGet === "function";
+    // A shell string and an argv array can print identically but run differently.
+    const cacheKey = useCache ? JSON.stringify([resolve(cwd), shString ?? cmdArgv, maxBytes]) : null;
     let expectedStamp;
-    if (cacheAllowed) {
+    if (useCache) {
         try {
-            const hit = await io.cacheGet(parsed.cwd, cacheKey, cfg.execCacheTtlMs);
+            const hit = await io.cacheGet(cwd, cacheKey, cfg.execCacheTtlMs);
             expectedStamp = hit?.stamp;
             if (hit && typeof hit.text === "string" && typeof hit.exitCode === "number") {
                 writeOutLine(outWrite, hit.text);
@@ -247,116 +260,36 @@ export async function runExecCommand(argv, io = {}) {
         }
     }
 
-    if (rawMode) {
-        const res = await spawnCaptured({
-            shString,
-            cmdArgv: parsed.cmdArgv,
-            cwd: parsed.cwd,
-            env: process.env,
-            onStdout: (chunk) => outWrite(chunk),
-            onStderr: (chunk) => errWrite(chunk),
-        });
-        const bytes = res.stdoutBytes + res.stderrBytes;
-        return {
-            exitCode: res.exitCode,
-            rawBytes: bytes,
-            compressedBytes: bytes,
-            cached: false,
-            orphanPipesClosed: res.orphanPipesClosed,
-        };
-    }
-
-    const {
-        exitCode,
-        stdout,
-        stderr,
-        orphanPipesClosed,
-        truncated: captureTruncated,
-    } = await spawnCaptured({
-        shString,
-        cmdArgv: parsed.cmdArgv,
-        cwd: parsed.cwd,
-        env: process.env,
-    });
+    const { exitCode, stdout, stderr, orphanPipesClosed, truncated } = await spawnCaptured(spawnArgs);
     const combined = !stderr ? stdout : !stdout ? stderr : `${stdout}${stdout.endsWith("\n") ? "" : "\n"}${stderr}`;
     if (!combined) return { exitCode, rawBytes: 0, compressedBytes: 0, cached: false, orphanPipesClosed };
 
-    const rawBytes = Buffer.byteLength(combined, "utf8");
-    const rawLines = combined.split("\n").length - (combined.endsWith("\n") ? 1 : 0);
-    const bypassBytes = Math.min(SMALL_RAW_BYPASS_BYTES, maxBytes);
-    const saveCache = async (payload) => {
-        if (!cacheAllowed || exitCode !== 0 || typeof io.cacheSet !== "function") return;
+    const printAndCache = async (text, rawBytes) => {
+        writeOutLine(outWrite, text);
+        if (!useCache || exitCode !== 0 || typeof io.cacheSet !== "function") return;
         try {
-            await io.cacheSet(parsed.cwd, cacheKey, payload, cfg.execCacheTtlMs, expectedStamp);
+            await io.cacheSet(cwd, cacheKey, { exitCode, text, rawBytes }, cfg.execCacheTtlMs, expectedStamp);
         } catch {
             /* non-fatal */
         }
     };
 
-    if (!captureTruncated && rawBytes <= bypassBytes && rawLines <= SMALL_RAW_BYPASS_LINES) {
-        writeOutLine(outWrite, combined);
-        await saveCache({ exitCode, text: combined, rawBytes });
+    const rawBytes = Buffer.byteLength(combined, "utf8");
+    const rawLines = combined.split("\n").length - (combined.endsWith("\n") ? 1 : 0);
+    if (!truncated && rawBytes <= Math.min(SMALL_RAW_BYPASS_BYTES, maxBytes) && rawLines <= SMALL_RAW_BYPASS_LINES) {
+        await printAndCache(combined, rawBytes);
         return { exitCode, rawBytes, compressedBytes: rawBytes, cached: false, bypassed: true, orphanPipesClosed };
     }
 
-    const effectiveMax = exitCode !== 0 ? Math.max(maxBytes, FAILURE_BUDGET_FLOOR_BYTES) : maxBytes;
-    const probe = compressCommandOutput(displayCmd, combined, {
-        exitCode,
-        maxBytes,
-        reserveSpillHint: exitCode !== 0,
-        repoRoot: parsed.cwd,
-    });
-    const finalized =
-        (probe.truncated || captureTruncated) && probe.compressedBytes < probe.rawBytes
-            ? writeExecSpillAndHint(displayCmd, combined, probe, maxBytes, exitCode, captureTruncated)
-            : { text: probe.text, compressedBytes: probe.compressedBytes };
-    let finalText = finalized.text;
-    if (exitCode !== 0 && !finalText.includes("[plexer root-cause]")) {
-        try {
-            const [
-                { nearestPlexerRoot },
-                { contextDirFor },
-                { loadGraphCached },
-                { localizeFailureToSymbols, formatLocalizedFailure },
-            ] = await Promise.all([
-                import("../graph/root.js"),
-                import("../context/node-file.js"),
-                import("../context/graph-store.js"),
-                import("../blast/localize.js"),
-            ]);
-            const found = nearestPlexerRoot(parsed.cwd);
-            if (found?.root) {
-                const ctxDir = contextDirFor(found.root);
-                const graph = loadGraphCached(ctxDir);
-                if (graph) {
-                    const rcMax = Math.max(
-                        200,
-                        Math.min(1100, effectiveMax - Buffer.byteLength(finalText, "utf8") - 2),
-                    );
-                    if (rcMax >= 200) {
-                        const loc = localizeFailureToSymbols(found.root, graph, combined, {
-                            maxFrames: 2,
-                            maxBytes: rcMax,
-                            contextLines: 2,
-                        });
-                        const formattedLoc = formatLocalizedFailure(loc, { maxBytes: rcMax });
-                        if (formattedLoc) finalText = `${finalText.trimEnd()}\n${formattedLoc}`;
-                    }
-                }
-            }
-        } catch {
-            /* failure localization is best-effort */
-        }
-    }
-    const finalBytes = Buffer.byteLength(finalText, "utf8");
-    writeOutLine(outWrite, finalText);
-    await saveCache({ exitCode, text: finalText, rawBytes: probe.rawBytes });
+    const digest = await digestOutput(displayCmd, combined, { cwd, exitCode, maxBytes, captureTruncated: truncated });
+    const compressedBytes = Buffer.byteLength(digest.text, "utf8");
+    await printAndCache(digest.text, digest.rawBytes);
     return {
         exitCode,
-        rawBytes: probe.rawBytes,
-        compressedBytes: finalBytes,
+        rawBytes: digest.rawBytes,
+        compressedBytes,
         cached: false,
-        kind: probe.kind,
+        kind: digest.kind,
         orphanPipesClosed,
     };
 }

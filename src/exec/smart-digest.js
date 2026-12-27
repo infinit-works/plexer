@@ -558,7 +558,32 @@ function formatNumberedSlice(lines, startIdx, endIdx, maxBytes) {
     return { text, truncated, endLine: Math.max(startIdx + 1, startIdx + Math.max(1, fit.shown)) };
 }
 
-function queryByPattern(lines, expr, maxBytes, totalLines, fileBytes) {
+const isBlank = (value) => value === null || value === undefined || !String(value).trim();
+
+/** The value at a dotted path, when the file is JSON and has that path. */
+function queryJsonPath({ content, readTruncated, size }, expr, maxBytes) {
+    const trimmed = content.trim();
+    if (!/^(?:\{[^]*\}|\[[^]*\])$/.test(trimmed)) return null;
+    let hit;
+    try {
+        hit = resolveJsonDottedPath(JSON.parse(trimmed), expr);
+    } catch {
+        return null;
+    }
+    if (!hit.found) return null;
+    const body = typeof hit.value === "string" ? hit.value : JSON.stringify(hit.value, null, 2);
+    const capped = capTextBytes(`[json path: ${expr}]\n${body}`, maxBytes, `\n… [truncated to ${maxBytes}B]`);
+    return {
+        ok: true,
+        mode: "json-path",
+        text: capped.text,
+        truncated: capped.truncated || readTruncated,
+        ...size,
+        matchCount: 1,
+    };
+}
+
+function queryByPattern({ lines, size }, expr, maxBytes) {
     let re = null,
         needle = "";
     try {
@@ -577,8 +602,7 @@ function queryByPattern(lines, expr, maxBytes, totalLines, fileBytes) {
             mode: "query",
             text: capTextBytes(`[no matches for query: ${expr}]`, maxBytes).text,
             truncated: false,
-            totalLines,
-            fileBytes,
+            ...size,
             matchCount: 0,
         };
     }
@@ -609,9 +633,65 @@ function queryByPattern(lines, expr, maxBytes, totalLines, fileBytes) {
         mode: "query",
         text: capped.text,
         truncated: fit.truncated || capped.truncated,
-        totalLines,
-        fileBytes,
+        ...size,
         matchCount: hits.length,
+    };
+}
+
+function readSection({ lines, readTruncated, size }, section, maxBytes) {
+    const needle = String(section).trim().toLowerCase();
+    const headings = parseMarkdownHeadings(lines, MD_SECTION_HEADING_RE);
+    const target =
+        headings.find((h) => h.title.toLowerCase() === needle) ??
+        headings.find((h) => h.title.toLowerCase().includes(needle));
+    if (!target) {
+        const error = `Section not found: ${section}`;
+        const available = headings.slice(0, 20).map((h) => `  L${h.lineIdx + 1}: ${h.hashes} ${h.title}`);
+        const msg = available.length ? [error, "Available headings:", ...available].join("\n") : error;
+        return {
+            ok: false,
+            mode: "section",
+            error,
+            text: capTextBytes(msg, maxBytes).text,
+            truncated: false,
+            ...size,
+            matchedHeading: null,
+        };
+    }
+    const next = headings.slice(headings.indexOf(target) + 1).find((h) => h.level <= target.level);
+    let endIdx = (next ? next.lineIdx : lines.length) - 1;
+    while (endIdx > target.lineIdx && !lines[endIdx].trim()) endIdx--;
+    const sliced = formatNumberedSlice(lines, target.lineIdx, endIdx, maxBytes);
+    return {
+        ok: true,
+        mode: "section",
+        text: sliced.text,
+        truncated: sliced.truncated || readTruncated,
+        ...size,
+        matchedHeading: target.title,
+        startLine: target.lineIdx + 1,
+        endLine: sliced.endLine,
+    };
+}
+
+function readLineRange({ lines, readTruncated, size }, startLine, endLine, maxBytes) {
+    const lineNumber = (value, fallback) => {
+        const n = Number(value);
+        return Number.isFinite(n) && n > 0 ? Math.floor(n) : fallback;
+    };
+    const start = Math.max(1, lineNumber(startLine, 1));
+    const end = Math.min(lines.length, lineNumber(endLine, lines.length));
+    if (end < start)
+        return { ok: true, mode: "lines", text: "", truncated: false, ...size, startLine: start, endLine: end };
+    const sliced = formatNumberedSlice(lines, start - 1, end - 1, maxBytes);
+    return {
+        ok: true,
+        mode: "lines",
+        text: sliced.text,
+        truncated: sliced.truncated || readTruncated,
+        ...size,
+        startLine: start,
+        endLine: sliced.endLine,
     };
 }
 
@@ -625,126 +705,17 @@ export function querySpillFile(
 
     const { content, fileBytes, readTruncated } = read;
     const lines = content.split("\n");
-    const totalLines = lines.length;
+    const file = { content, lines, readTruncated, size: { totalLines: lines.length, fileBytes } };
 
-    if (query !== null && query !== undefined && String(query).trim()) {
+    if (!isBlank(query)) {
         const expr = String(query).trim();
-        const trimmed = content.trim();
-        if ((trimmed.startsWith("{") && trimmed.endsWith("}")) || (trimmed.startsWith("[") && trimmed.endsWith("]"))) {
-            try {
-                const hit = resolveJsonDottedPath(JSON.parse(trimmed), expr);
-                if (hit.found) {
-                    const body = typeof hit.value === "string" ? hit.value : JSON.stringify(hit.value, null, 2);
-                    const capped = capTextBytes(`[json path: ${expr}]\n${body}`, cap, `\n… [truncated to ${cap}B]`);
-                    return {
-                        ok: true,
-                        mode: "json-path",
-                        text: capped.text,
-                        truncated: capped.truncated || readTruncated,
-                        totalLines,
-                        fileBytes,
-                        matchCount: 1,
-                    };
-                }
-            } catch {
-                /* fall through to line regex/substring search */
-            }
-        }
-        return queryByPattern(lines, expr, cap, totalLines, fileBytes);
+        return queryJsonPath(file, expr, cap) ?? queryByPattern(file, expr, cap);
     }
-
-    if (section !== null && section !== undefined && String(section).trim()) {
-        const needle = String(section).trim().toLowerCase();
-        const headings = parseMarkdownHeadings(lines, MD_SECTION_HEADING_RE);
-        let idx = headings.findIndex((h) => h.title.toLowerCase() === needle);
-        if (idx < 0) idx = headings.findIndex((h) => h.title.toLowerCase().includes(needle));
-        if (idx < 0) {
-            const avail = headings
-                .slice(0, 20)
-                .map((h) => `  L${h.lineIdx + 1}: ${h.hashes} ${h.title}`)
-                .join("\n");
-            const msg = avail
-                ? `Section not found: ${section}\nAvailable headings:\n${avail}`
-                : `Section not found: ${section}`;
-            return {
-                ok: false,
-                mode: "section",
-                error: `Section not found: ${section}`,
-                text: capTextBytes(msg, cap).text,
-                truncated: false,
-                totalLines,
-                fileBytes,
-                matchedHeading: null,
-            };
-        }
-        const target = headings[idx];
-        let endIdx = lines.length - 1;
-        for (let j = idx + 1; j < headings.length; j++) {
-            if (headings[j].level <= target.level) {
-                endIdx = headings[j].lineIdx - 1;
-                break;
-            }
-        }
-        while (endIdx > target.lineIdx && !lines[endIdx].trim()) endIdx--;
-        const sliced = formatNumberedSlice(lines, target.lineIdx, endIdx, cap);
-        return {
-            ok: true,
-            mode: "section",
-            text: sliced.text,
-            truncated: sliced.truncated || readTruncated,
-            totalLines,
-            fileBytes,
-            matchedHeading: target.title,
-            startLine: target.lineIdx + 1,
-            endLine: sliced.endLine,
-        };
+    if (!isBlank(section)) return readSection(file, section, cap);
+    if (startLine === null && endLine === null) {
+        const digest = smartDigest(content, { maxBytes: cap, spillPath });
+        if (digest.kind && digest.text)
+            return { ok: true, mode: "digest", text: digest.text, truncated: true, ...file.size };
     }
-
-    if (startLine !== null || endLine !== null) {
-        const s = Math.max(
-            1,
-            Number.isFinite(Number(startLine)) && Number(startLine) > 0 ? Math.floor(Number(startLine)) : 1,
-        );
-        const e = Math.min(
-            totalLines,
-            Number.isFinite(Number(endLine)) && Number(endLine) > 0 ? Math.floor(Number(endLine)) : totalLines,
-        );
-        if (s > totalLines || e < s)
-            return {
-                ok: true,
-                mode: "lines",
-                text: "",
-                truncated: false,
-                totalLines,
-                fileBytes,
-                startLine: s,
-                endLine: e,
-            };
-        const sliced = formatNumberedSlice(lines, s - 1, e - 1, cap);
-        return {
-            ok: true,
-            mode: "lines",
-            text: sliced.text,
-            truncated: sliced.truncated || readTruncated,
-            totalLines,
-            fileBytes,
-            startLine: s,
-            endLine: sliced.endLine,
-        };
-    }
-
-    const digest = smartDigest(content, { maxBytes: cap, spillPath });
-    if (digest.kind && digest.text)
-        return { ok: true, mode: "digest", text: digest.text, truncated: true, totalLines, fileBytes };
-    const sliced = formatNumberedSlice(lines, 0, totalLines - 1, cap);
-    return {
-        ok: true,
-        mode: "lines",
-        text: sliced.text,
-        truncated: sliced.truncated || readTruncated,
-        totalLines,
-        fileBytes,
-        startLine: 1,
-        endLine: sliced.endLine,
-    };
+    return readLineRange(file, startLine, endLine, cap);
 }
