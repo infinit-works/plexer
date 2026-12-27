@@ -45,6 +45,7 @@ function isRunnableTestFile(absRoot, relPath) {
     if (!isTestPath(norm) || NON_CODE_TEST_EXT_RE.test(norm)) return false;
     const base = posix.basename(norm);
     if (NON_RUNNABLE_TEST_DIR_RE.test(norm) || NON_RUNNABLE_TEST_FILE_RE.test(base)) return false;
+    if (/\.(?:py|go)$/.test(base) && !/^tests?[_.]|_test\.\w+$/.test(base)) return false; // pytest and go go by the name
     return Boolean(tryStatSync(join(absRoot, norm))?.isFile());
 }
 
@@ -436,6 +437,19 @@ function collectCoupledTestsFromBlast(absRoot, graph, blast, seedFiles) {
         .map(([p]) => p);
 }
 
+/** Runnable tests that also reach the changed code, but over more steps than the ones chosen. */
+function findDistantTests(absRoot, graph, files, chosen) {
+    const seeds = files.flatMap((f) => {
+        const symbols = (graph?._nodesByPath?.get(f.path) ?? graph?.nodes?.filter((n) => n.path === f.path) ?? []).filter((n) => n.kind !== "file");
+        const touched = (n) => { const span = spanRange(n.span); return span && f.ranges.some((r) => r.start <= span.end && r.end >= span.start); };
+        return f.ranges?.length ? symbols.filter(touched) : symbols;
+    });
+    if (seeds.length === 0) return [];
+    const known = new Set(chosen);
+    const paths = impactOfMany(graph, seeds, Number.MAX_SAFE_INTEGER, "in").map((hit) => hit.node?.path);
+    return [...new Set(paths)].filter((path) => path && !known.has(path) && isRunnableTestFile(absRoot, path)).sort();
+}
+
 function resolveExplicitTargets(absRoot, ctxDir, graph, targets) {
     const directTests = new Set();
     const syntheticByPath = new Map();
@@ -520,6 +534,7 @@ function resolveExplicitTargets(absRoot, ctxDir, graph, targets) {
     return {
         changedPaths: resolvedInputLabels,
         coupledTests: [...merged].sort(),
+        distantTests: findDistantTests(absRoot, graph, seedFiles, merged),
     };
 }
 
@@ -563,12 +578,14 @@ export async function runImpactTests(
 
     let changedPaths = [];
     let coupledTests = [];
+    let distantTests = [];
 
     if (!all) {
         if (Array.isArray(targets) && targets.length > 0) {
             const resolved = resolveExplicitTargets(absRoot, ctxDir, activeGraph, targets);
             changedPaths = resolved.changedPaths;
             coupledTests = resolved.coupledTests;
+            distantTests = resolved.distantTests;
         } else {
             if (base !== undefined && !refExists(absRoot, base)) {
                 return {
@@ -594,6 +611,7 @@ export async function runImpactTests(
                 })
                 : null;
             coupledTests = collectCoupledTestsFromBlast(absRoot, activeGraph, blast, diffFiles);
+            distantTests = findDistantTests(absRoot, activeGraph, diffFiles, coupledTests);
         }
 
         if (coupledTests.length === 0) {
@@ -607,10 +625,14 @@ export async function runImpactTests(
                 runner,
                 changedFiles: changedPaths,
                 coupledTests: [],
-                hint: `No graph-coupled tests matched (${scopeDesc}). Run \`plexer test --all\`${fullCmdHint} to execute the full test suite.`,
+                distantTests,
+                hint: `No tests near the change (${scopeDesc}). Run \`plexer test --all\`${fullCmdHint} to execute the full test suite.`,
             };
         }
     }
+
+    // A runner that takes no files runs every test anyway.
+    if (!runner.supportsFileArgs) distantTests = [];
 
     if (runner.kind === "unknown") {
         return {
@@ -640,6 +662,7 @@ export async function runImpactTests(
             command: displayCommand,
             changedFiles: changedPaths,
             coupledTests,
+            distantTests,
             maxBytes: budget,
         };
     }
@@ -695,12 +718,19 @@ export async function runImpactTests(
         command: displayCommand,
         changedFiles: changedPaths,
         coupledTests,
+        distantTests,
         output: filtered.text,
         rawOutput,
         maxBytes: budget,
         ...(localized ? { localized } : {}),
         ...(rootCause ? { rootCause } : {}),
     };
+}
+
+function distantTestsLine(tests) {
+    if (!tests?.length) return [];
+    const shown = tests.slice(0, 3).join(", ") + (tests.length > 3 ? ", …" : "");
+    return [`not run: ${tests.length} test file${tests.length === 1 ? "" : "s"} further away (${shown}). \`plexer test --all\` runs everything.`];
 }
 
 export function formatImpactTestResult(res) {
@@ -712,15 +742,18 @@ export function formatImpactTestResult(res) {
             `[plexer test] SKIPPED (${res.reason || "skipped"} · exit ${res.exitCode ?? 0})`,
             ...(res.changedFiles?.length ? [`changed: ${res.changedFiles.join(", ")}`] : []),
             ...(res.hint ? [res.hint] : []),
+            ...distantTestsLine(res.distantTests),
         ];
         return truncateUtf8Bytes(lines.join("\n"), budget, "...");
     }
 
     if (res.dryRun) {
+        const tests = res.coupledTests ?? [], unlisted = tests.filter((file) => !res.command.includes(file));
         const lines = [
-            `[plexer test] DRY RUN · ${res.runner?.name || "runner"}`,
+            `[plexer test] DRY RUN · ${res.runner?.name || "runner"} · ${res.all ? "all tests" : `${tests.length} test file${tests.length === 1 ? "" : "s"}`}`,
             `cmd: ${res.command}`,
-            ...(res.coupledTests?.length ? [`tests (${res.coupledTests.length}): ${res.coupledTests.join(", ")}`] : []),
+            ...(unlisted.length ? [`tests: ${tests.join(", ")}`] : []),
+            ...distantTestsLine(res.distantTests),
         ];
         return truncateUtf8Bytes(lines.join("\n"), budget, "...");
     }
@@ -734,6 +767,7 @@ export function formatImpactTestResult(res) {
     const parts = [
         `[plexer test] ${status} (${res.durationMs ?? 0}ms) · ${res.runner?.name || "runner"} · ${scope}`,
         `cmd: ${res.command}`,
+        ...distantTestsLine(res.distantTests),
     ];
     if (!res.ok && res.rootCause) {
         parts.push("", res.rootCause);

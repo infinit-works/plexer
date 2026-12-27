@@ -197,7 +197,7 @@ export async function ensureFreshChildren(root, children, opts = {}) {
     if (!refreshedIn.length) return warnings.length ? { refreshed: false, note: warnings.join("; ") } : CLEAN;
     return {
         refreshed: true, children: refreshedChildren,
-        note: `refreshed ${refreshedIn.join(", ")} (${files ? plural(files, "file") : "? files"} changed) before answering` + (warnings.length ? `; ${warnings.join("; ")}` : ""),
+        note: `refreshed ${refreshedIn.join(", ")} ${files ? `(${plural(files, "file")} changed) ` : ""}before answering` + (warnings.length ? `; ${warnings.join("; ")}` : ""),
     };
 }
 
@@ -205,6 +205,6 @@ export function refreshNote(r) {
     if (!r.refreshed) return r.note ? `[plexer] ${r.note}` : null;
     if (!r.drift && r.note && (Array.isArray(r.children) || /^(?:refreshed |indexed )/.test(r.note))) return `[plexer] ${r.note}`;
     const n = r.drift ? driftCount(r.drift) : 0;
-    const built = `refreshed the graph (${n ? plural(n, "file") : "? files"} changed) before answering`;
+    const built = `refreshed the graph ${n ? `(${plural(n, "file")} changed) ` : ""}before answering`;
     return r.note ? `[plexer] ${built} — ${r.note}` : `[plexer] ${built}`;
 }

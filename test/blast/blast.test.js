@@ -19,10 +19,12 @@ import { applyMultiFilePatch } from "../../src/edit/patch.js";
 import { runStructuralRefactor } from "../../src/edit/refactor.js";
 import { isExecSpillPath, querySpillFile } from "../../src/exec/smart-digest.js";
 import { closeSqliteStores } from "../../src/storage/sqlite-store.js";
-import { runImpactTests } from "../../src/test-runner/impact-test.js";
+import { formatImpactTestResult, runImpactTests } from "../../src/test-runner/impact-test.js";
 import { loadGraphCached } from "../../src/context/graph-store.js";
 import { buildPostEditGuardAdvisory } from "../../src/hooks/engine/post-tool.js";
 import { emptyAgySession } from "../../src/hooks/session.js";
+import { writeFiles } from "../helpers/fixture.js";
+import { initGitCommit, makeTrackedTempDir } from "../helpers/git-fixture.js";
 import { isPidAlive } from "../helpers/process.js";
 
 // Node 22 only knows the experimental spelling.
@@ -527,7 +529,7 @@ describe("Worker 2 Review Fixes — Blast, Edit, Exec, LSP & Test-Runner", () =>
         await buildGraph(repo, { quiet: true });
 
         const driver = [
-            `import { runImpactTests } from ${JSON.stringify(join(REPO_ROOT, "src/test-runner/impact-test.js"))};`,
+            `import { formatImpactTestResult, runImpactTests } from ${JSON.stringify(join(REPO_ROOT, "src/test-runner/impact-test.js"))};`,
             `await runImpactTests(${JSON.stringify(repo)}, { targets: ["src/slow.js"], timeoutMs: 30000 });`,
         ].join("\n");
 
@@ -980,4 +982,25 @@ describe('Pillar 2: PostToolUse buildPostEditGuardAdvisory integration', () => {
         }
     });
 });
+});
+
+it("plexer test names the tests it leaves out because they are further away", async (t) => {
+    const root = makeTrackedTempDir(t);
+    const step = (n) => [`src/s${n}.js`, `import { s${n - 1} } from "./s${n - 1}.js";\nexport function s${n}() { return s${n - 1}(); }\n`];
+    const testOf = (n) => [`test/s${n}.test.js`, `import test from "node:test";\nimport { s${n} } from "../src/s${n}.js";\ntest("s${n}", () => { s${n}(); });\n`];
+    writeFiles(root, Object.fromEntries([
+        ["package.json", '{ "type": "module", "scripts": { "test": "node --test" } }\n'], ["src/s0.js", "export function s0() { return 1; }\n"],
+        ...[1, 2, 3, 4, 5, 6].map(step), testOf(1), testOf(6),
+    ]));
+    initGitCommit(root);
+    await buildGraph(root, { graphOnly: true });
+    writeFiles(root, { "src/s0.js": "export function s0() { return 2; }\n" });
+    const left = "not run: 1 test file further away (test/s6.test.js). `plexer test --all` runs everything.";
+    for (const targets of [[], ["s0"]]) {
+        const result = await runImpactTests(root, { targets, dryRun: true });
+        assert.deepEqual(result.coupledTests, ["test/s1.test.js"]);
+        assert.ok(formatImpactTestResult(result).endsWith(left), formatImpactTestResult(result));
+    }
+    const ran = formatImpactTestResult(await runImpactTests(root, { targets: ["src/s1.js"] }));
+    assert.match(ran, /PASS[\s\S]*not run: 1 test file further away/);
 });
