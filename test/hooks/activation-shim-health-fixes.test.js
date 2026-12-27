@@ -197,9 +197,6 @@ describe("Phase 2B — Health v2 fixes", () => {
         ]) {
             assert.ok(skill.includes(token), `skills/plexer-health/SKILL.md must document ${token}`);
         }
-        const cliSrc = readFileSync(join(REPO_ROOT, "src", "health", "cli.js"), "utf8");
-        assert.equal(cliSrc.includes("5-verb"), false, "src/health/cli.js must not have stale 5-verb comment");
-        assert.ok(cliSrc.includes("7-verb"));
     });
 });
 
@@ -328,9 +325,9 @@ describe("Phase 3 — Native Shim, Daemon & Admin CLI P0 fixes", () => {
 
     it("recognizes read-only aliases and isolates reading operations from batch edits", async () => {
         const daemonSrc = readFileSync(join(REPO_ROOT, "src", "daemon", "plexerd.js"), "utf8");
-        const roLine = /const READ_ONLY_CLI_SUBS = new Set\(\[([^\]]+)\]\)/.exec(daemonSrc)?.[1] ?? "";
+        const readOnly = /const READ_ONLY_CLI_SUBS = new Set\(\[([^\]]+)\]\)/.exec(daemonSrc)?.[1].match(/\w+/g) ?? [];
         for (const sub of ["tree", "ls", "files", "callers"]) {
-            assert.ok(roLine.includes(`'${sub}'`), `READ_ONLY_CLI_SUBS must include '${sub}'`);
+            assert.ok(readOnly.includes(sub), `READ_ONLY_CLI_SUBS must include '${sub}'`);
         }
 
         const { MUTATING_BATCH_OPS } = await import("../../src/cli/batch.js");

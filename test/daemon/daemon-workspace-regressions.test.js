@@ -454,7 +454,7 @@ test("daemon RPC timeout hardening: adaptive refresh backoff, non-blocking lockW
     const jsSrc = readFileSync(BIN_NODE_CLI, "utf8");
     const cSrc = readFileSync(join(REPO_ROOT, "src", "native", "plexer-shim.c"), "utf8");
     assert.match(jsSrc, /if \(sub === "batch" \|\| sub === "_batch"\) return 60000;/);
-    assert.match(jsSrc, /return \(sub === "health" \|\| sub === "diag"\) \? 30000 : 15000;/);
+    assert.match(jsSrc, /return \(?sub === "health" \|\| sub === "diag"\)? \? 30000 : 15000;/);
     assert.match(cSrc, /#define CLI_RPC_TIMEOUT_MS\s+15000/);
     assert.match(cSrc, /#define CLI_HEALTH_TIMEOUT_MS\s+30000/);
     assert.match(cSrc, /#define CLI_BATCH_TIMEOUT_MS\s+60000/);

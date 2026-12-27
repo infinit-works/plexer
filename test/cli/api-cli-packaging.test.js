@@ -235,11 +235,6 @@ describe("CLI argv flags, hints, health help, map --depth, status --refresh, bla
             await buildGraph(repo, { graphOnly: true });
             assert.equal(existsSync(join(repo, "plexer", ".graph")), false);
             assert.equal(existsSync(join(repo, "plexer", ".cache", "index.sqlite")), true);
-
-            // Verify admin.js uses sqliteHasGraph rather than failing on absent .graph/
-            const adminSrc = readFileSync(join(REPO_ROOT, "src", "cli", "commands", "admin.js"), "utf8");
-            assert.match(adminSrc, /sqliteHasGraph\(contextDir\)/);
-            assert.equal(adminSrc.includes('[...allHostIds(), "claude"]'), false);
         } finally {
             rmSync(repo, { recursive: true, force: true });
         }

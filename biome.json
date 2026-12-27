@@ -1,15 +1,28 @@
 {
     "$schema": "https://biomejs.dev/schemas/2.6.12/schema.json",
     "files": {
-        "includes": ["bin/**", "bench/**", "scripts/**", "sidecars/**", "src/**", "test/**", "!**/*.json", "!src/viewer/vendor"]
+        "includes": [
+            "bin/**",
+            "bench/**",
+            "scripts/**",
+            "sidecars/**",
+            "src/**",
+            "test/**",
+            "!**/*.json",
+            "!src/viewer/vendor"
+        ]
     },
     "formatter": { "indentStyle": "space", "indentWidth": 4, "lineWidth": 120, "lineEnding": "auto" },
     "javascript": { "globals": ["Bun"] },
     "assist": { "enabled": false },
     "linter": {
         "rules": {
-            "recommended": false,
-            "correctness": { "noUndeclaredVariables": "error", "noUnusedImports": "error", "noUnusedVariables": "error" }
+            "preset": "none",
+            "correctness": {
+                "noUndeclaredVariables": "error",
+                "noUnusedImports": "error",
+                "noUnusedVariables": "error"
+            }
         }
     }
 }

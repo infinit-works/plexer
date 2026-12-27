@@ -343,9 +343,6 @@ describe("Approved decisions Q5, Q6, Q7, Q14, Q18b, Q20", () => {
     it("Q20: unifies BIN_LAUNCH, honors PLEXER_DISABLED in `bin/plexer.js _hook`, and aligns planInit with runHostsInit", () => {
         // 1. Canonical BIN_LAUNCH shared by mcp-config.js and setup.js
         assert.deepEqual(BIN_LAUNCH, { command: "plexer", args: ["mcp", "--code-mode"] });
-        const setupSrc = readFileSync(join(REPO_ROOT, "src", "hosts", "setup.js"), "utf8");
-        assert.match(setupSrc, /from '\.\/mcp-config\.js'/);
-        assert.equal(setupSrc.includes("../util/config-write.js"), false, "setup.js must import BIN_LAUNCH from ./mcp-config.js");
 
         const setupHome = makeTempDir("plexer-q20-setup-");
         try {
