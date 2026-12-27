@@ -57,20 +57,30 @@ function formatTestEntries(map, prodPath = null) {
         );
 }
 
+function keepBestTier(tiers, testPath, kind) {
+    const prev = tiers.get(testPath);
+    if (!prev || TIER_RANK[kind] > TIER_RANK[prev]) tiers.set(testPath, kind);
+}
+
 function upsertTestTier(outerMap, key, testPath, kind) {
-    let m = outerMap.get(key);
-    if (!m) {
-        m = new Map();
-        outerMap.set(key, m);
-    }
-    const prev = m.get(testPath);
-    if (!prev || TIER_RANK[kind] > TIER_RANK[prev]) m.set(testPath, kind);
+    if (!outerMap.has(key)) outerMap.set(key, new Map());
+    keepBestTier(outerMap.get(key), testPath, kind);
 }
 
 function graphTestLinksStamp(graph) {
     const nodes = graph.nodes ?? [];
     const edges = graph.edges ?? [];
     return `${nodes.length}\0${edges.length}\0${nodes[0]?.id ?? ""}\0${nodes[nodes.length - 1]?.id ?? ""}\0${edges[0]?.source ?? ""}\0${edges[edges.length - 1]?.target ?? ""}`;
+}
+
+/** The file a test is named after. Of several, those in the most similar folder, unless no folder is similar at all. */
+function stemCompanions(testPath, prodFilesByStem) {
+    const candidates = prodFilesByStem.get(canonicalFileStem(testPath)) ?? [];
+    if (candidates.length < 2) return candidates;
+    const similarities = candidates.map((c) => directorySimilarity(c, testPath));
+    const highest = Math.max(...similarities);
+    const best = candidates.filter((_, i) => similarities[i] === highest);
+    return best.length === 1 || highest >= 1 ? best : [];
 }
 
 export function linkTestsForGraph(graph) {
@@ -102,7 +112,7 @@ export function linkTestsForGraph(graph) {
     const symbolTests = new Map(),
         fileTests = new Map();
     const recordFile = (prod, test, kind) => {
-        if (prod && test && !isTestPath(prod)) upsertTestTier(fileTests, prod, test, kind);
+        if (prod) upsertTestTier(fileTests, prod, test, kind);
     };
 
     for (const e of graph.edges) {
@@ -137,24 +147,8 @@ export function linkTestsForGraph(graph) {
         }
     }
 
-    for (const tPath of testFiles) {
-        const candidates = prodFilesByStem.get(canonicalFileStem(tPath));
-        if (!candidates?.length) continue;
-        let picked = candidates;
-        if (candidates.length > 1) {
-            let bestSim = -1,
-                best = [];
-            for (const c of candidates) {
-                const sim = directorySimilarity(c, tPath);
-                if (sim > bestSim) {
-                    bestSim = sim;
-                    best = [c];
-                } else if (sim === bestSim) best.push(c);
-            }
-            picked = best.length === 1 || bestSim >= 1 ? best : [];
-        }
-        for (const c of picked) recordFile(c, tPath, "stem_companion");
-    }
+    for (const testPath of testFiles)
+        for (const prod of stemCompanions(testPath, prodFilesByStem)) recordFile(prod, testPath, "stem_companion");
 
     const result = {
         symbolTests,
@@ -163,10 +157,7 @@ export function linkTestsForGraph(graph) {
             const merged = new Map(symbolTests.get(symbolId) ?? []);
             const resolvedPath = filePath ?? byId.get(symbolId)?.path ?? null;
             if (includeFileLevel && resolvedPath) {
-                for (const [tf, kind] of fileTests.get(resolvedPath) ?? []) {
-                    const prev = merged.get(tf);
-                    if (!prev || TIER_RANK[kind] > TIER_RANK[prev]) merged.set(tf, kind);
-                }
+                for (const [tf, kind] of fileTests.get(resolvedPath) ?? []) keepBestTier(merged, tf, kind);
             }
             return formatTestEntries(merged, resolvedPath);
         },

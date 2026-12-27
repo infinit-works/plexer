@@ -36,30 +36,52 @@ const PROPERTY_FIELD_PARENT_TYPES = new Map([
     ["method_signature", "name"],
     ["field_declaration", "name"],
 ]);
+const NAMED_FN_TYPES = new Set([
+    "function_declaration",
+    "generator_function_declaration",
+    "function_definition",
+    "function_item",
+    "local_function",
+]);
+const NAMED_DECL_TYPES = new Set([...NAMED_FN_TYPES, "class_declaration", "class_definition"]);
+const METHOD_TYPES = new Set(["method_definition", "method_declaration", "method", "singleton_method"]);
+const PARAMETRIC_TYPES = new Set([
+    ...NAMED_FN_TYPES,
+    ...METHOD_TYPES,
+    "function_expression",
+    "generator_function",
+    "function",
+    "constructor_declaration",
+    "func_literal",
+    "closure_expression",
+    "lambda",
+    "lambda_expression",
+]);
 const FN_SCOPE_TYPES = new Set([
+    ...PARAMETRIC_TYPES,
     "program",
     "source_file",
     "module",
     "chunk",
     "compilation_unit",
-    "function_declaration",
-    "generator_function_declaration",
-    "function_expression",
-    "generator_function",
     "arrow_function",
-    "function_definition",
-    "function",
-    "local_function",
-    "method_definition",
-    "method_declaration",
-    "constructor_declaration",
-    "func_literal",
-    "function_item",
-    "closure_expression",
-    "lambda",
-    "lambda_expression",
-    "method",
-    "singleton_method",
+]);
+const LOOP_TYPES = new Set([
+    "for_in_statement",
+    "for_of_statement",
+    "for_statement",
+    "enhanced_for_statement",
+    "foreach_statement",
+    "for_expression",
+    "range_clause",
+    "for_generic_clause",
+    "for_numeric_clause",
+]);
+const COMPREHENSION_TYPES = new Set([
+    "list_comprehension",
+    "dictionary_comprehension",
+    "set_comprehension",
+    "generator_expression",
 ]);
 const SCOPE_TYPES = new Set([
     ...FN_SCOPE_TYPES,
@@ -72,22 +94,11 @@ const SCOPE_TYPES = new Set([
     "catch_clause",
     "except_clause",
     "with_statement",
-    "for_statement",
-    "for_in_statement",
-    "for_of_statement",
-    "enhanced_for_statement",
-    "foreach_statement",
-    "for_expression",
-    "for_generic_clause",
-    "for_numeric_clause",
-    "range_clause",
+    ...LOOP_TYPES,
+    ...COMPREHENSION_TYPES,
     "if_let_expression",
     "while_let_expression",
     "match_arm",
-    "list_comprehension",
-    "dictionary_comprehension",
-    "set_comprehension",
-    "generator_expression",
     "do_statement",
     "repeat_statement",
     "if_statement",
@@ -344,15 +355,7 @@ function declNodeBindsName(node, targetName, isRoot) {
         for (const n of node.childrenForFieldName?.("name") ?? []) if (n?.text === targetName) return true;
         return false;
     }
-    if (
-        t === "function_declaration" ||
-        t === "generator_function_declaration" ||
-        t === "function_definition" ||
-        t === "function_item" ||
-        t === "class_declaration" ||
-        t === "class_definition" ||
-        t === "local_function"
-    ) {
+    if (NAMED_DECL_TYPES.has(t)) {
         const nm = node.childForFieldName?.("name");
         return nm?.type === "identifier" && nm.text === targetName;
     }
@@ -372,110 +375,39 @@ function declNodeBindsName(node, targetName, isRoot) {
     return false;
 }
 
+/** Whether a function has the name for itself inside, by its own name or by a parameter. */
+function functionHeaderBindsName(fn, targetName, rootId) {
+    const parent = fn.parent;
+    const isTopLevelDecl =
+        NAMED_FN_TYPES.has(fn.type) && parent && (parent.id === rootId || parent.type === "export_statement");
+    const name = fn.childForFieldName("name");
+    if (!isTopLevelDecl && !METHOD_TYPES.has(fn.type) && name?.type === "identifier" && name.text === targetName)
+        return true;
+    const params = fn.childForFieldName("parameters");
+    return params && PARAM_CONTAINER_TYPES.has(params.type)
+        ? params.namedChildren.some((p) => patternBindsName(p, targetName))
+        : patternBindsName(params, targetName);
+}
+
 function scopeHeaderBindsName(scopeNode, targetName, rootId) {
     const t = scopeNode.type;
-    if (t === "arrow_function") {
-        const single = scopeNode.childForFieldName?.("parameter");
-        if (single && patternBindsName(single, targetName)) return true;
-    }
-    if (t === "catch_clause") {
-        const p = scopeNode.childForFieldName?.("parameter") ?? scopeNode.namedChild?.(0);
-        if (p && patternBindsName(p, targetName)) return true;
-    }
+    const field = (name) => scopeNode.childForFieldName(name);
+    const binds = (pattern) => patternBindsName(pattern, targetName);
+    if (PARAMETRIC_TYPES.has(t)) return functionHeaderBindsName(scopeNode, targetName, rootId);
+    if (LOOP_TYPES.has(t)) return binds(field("left") ?? field("pattern") ?? field("name"));
+    if (COMPREHENSION_TYPES.has(t))
+        return scopeNode.namedChildren.some((c) => c.type === "for_in_clause" && binds(c.childForFieldName("left")));
+    if (t === "arrow_function") return binds(field("parameter"));
+    if (t === "catch_clause") return binds(field("parameter") ?? scopeNode.namedChild(0));
     if (t === "except_clause") {
-        const alias =
-            scopeNode.childForFieldName?.("alias") ??
-            scopeNode.namedChildren?.find((c) => c.type === "as_pattern")?.childForFieldName?.("alias");
-        if (alias && patternBindsName(alias, targetName)) return true;
+        const pattern = scopeNode.namedChildren.find((c) => c.type === "as_pattern");
+        return binds(field("alias") ?? pattern?.childForFieldName("alias"));
     }
-    if (
-        t === "for_in_statement" ||
-        t === "for_of_statement" ||
-        t === "for_statement" ||
-        t === "enhanced_for_statement" ||
-        t === "foreach_statement" ||
-        t === "for_expression" ||
-        t === "range_clause" ||
-        t === "for_generic_clause" ||
-        t === "for_numeric_clause"
-    ) {
-        const lhs =
-            scopeNode.childForFieldName?.("left") ??
-            scopeNode.childForFieldName?.("pattern") ??
-            scopeNode.childForFieldName?.("name");
-        if (lhs && patternBindsName(lhs, targetName)) return true;
-    }
-    if (t === "with_statement") {
-        for (let i = 0; i < (scopeNode.namedChildCount || 0); i++) {
-            const wc = scopeNode.namedChild(i);
-            if (wc?.type === "with_clause") {
-                for (let j = 0; j < (wc.namedChildCount || 0); j++) {
-                    const item = wc.namedChild(j);
-                    const val = item?.childForFieldName?.("value");
-                    const alias = val?.childForFieldName?.("alias");
-                    if (alias && patternBindsName(alias, targetName)) return true;
-                }
-            }
-        }
-    }
-    if (
-        t === "list_comprehension" ||
-        t === "dictionary_comprehension" ||
-        t === "set_comprehension" ||
-        t === "generator_expression"
-    ) {
-        for (let i = 0; i < (scopeNode.namedChildCount || 0); i++) {
-            const ch = scopeNode.namedChild(i);
-            if (ch?.type === "for_in_clause" && patternBindsName(ch.childForFieldName?.("left"), targetName))
-                return true;
-        }
-    }
-    if (
-        t === "function_declaration" ||
-        t === "generator_function_declaration" ||
-        t === "function_expression" ||
-        t === "generator_function" ||
-        t === "function_definition" ||
-        t === "function" ||
-        t === "local_function" ||
-        t === "method_definition" ||
-        t === "method_declaration" ||
-        t === "constructor_declaration" ||
-        t === "func_literal" ||
-        t === "function_item" ||
-        t === "closure_expression" ||
-        t === "lambda" ||
-        t === "lambda_expression" ||
-        t === "method" ||
-        t === "singleton_method"
-    ) {
-        const nm = scopeNode.childForFieldName?.("name");
-        const isTopLevelNamedDecl =
-            (t === "function_declaration" ||
-                t === "generator_function_declaration" ||
-                t === "function_definition" ||
-                t === "function_item" ||
-                t === "local_function") &&
-            scopeNode.parent &&
-            (scopeNode.parent.id === rootId || scopeNode.parent.type === "export_statement");
-        if (
-            !isTopLevelNamedDecl &&
-            t !== "method_definition" &&
-            t !== "method_declaration" &&
-            t !== "method" &&
-            t !== "singleton_method" &&
-            nm?.type === "identifier" &&
-            nm.text === targetName
-        )
-            return true;
-        const params = scopeNode.childForFieldName?.("parameters");
-        if (params) {
-            if (PARAM_CONTAINER_TYPES.has(params.type)) {
-                for (let i = 0; i < (params.namedChildCount || 0); i++)
-                    if (patternBindsName(params.namedChild(i), targetName)) return true;
-            } else if (patternBindsName(params, targetName)) return true;
-        }
-    }
+    if (t === "with_statement")
+        return scopeNode.namedChildren
+            .filter((c) => c.type === "with_clause")
+            .flatMap((c) => c.namedChildren)
+            .some((item) => binds(item.childForFieldName("value")?.childForFieldName("alias")));
     return false;
 }
 
@@ -489,18 +421,8 @@ function collectScopeDirectBindings(scopeNode, targetName, isRoot, rootId) {
         if (!cur) continue;
         const t = cur.type;
         if (cur.id !== scopeNode.id && SCOPE_TYPES.has(t)) {
-            if (
-                t === "function_declaration" ||
-                t === "generator_function_declaration" ||
-                t === "function_definition" ||
-                t === "function_item" ||
-                t === "class_declaration" ||
-                t === "class_definition" ||
-                t === "local_function"
-            ) {
-                if (!isRoot && isFnScope && declNodeBindsName(cur, targetName, false)) return true;
-                if (isRoot && declNodeBindsName(cur, targetName, true)) return true;
-            }
+            if (NAMED_DECL_TYPES.has(t) && (isRoot || isFnScope) && declNodeBindsName(cur, targetName, isRoot))
+                return true;
             if (!isFnScope || FN_SCOPE_TYPES.has(t)) continue;
             // Inside a non-function block within a function scope, still look for hoisted `var` declarations.
             const blockStack = [cur];
@@ -560,13 +482,7 @@ export async function findAstIdentifierRanges(filePath, sourceText, targetName) 
                 const ownDeclShadow =
                     !isProp &&
                     node.parent &&
-                    (node.parent.type === "function_declaration" ||
-                        node.parent.type === "generator_function_declaration" ||
-                        node.parent.type === "function_definition" ||
-                        node.parent.type === "function_item" ||
-                        node.parent.type === "class_declaration" ||
-                        node.parent.type === "class_definition" ||
-                        node.parent.type === "local_function") &&
+                    NAMED_DECL_TYPES.has(node.parent.type) &&
                     node.parent.childForFieldName?.("name")?.startIndex === node.startIndex &&
                     node.parent.parent &&
                     node.parent.parent.id !== root.id &&
