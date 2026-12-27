@@ -75,7 +75,7 @@ export async function fetchProject(name) {
 export function checkout(name, tool, commit = pinnedCommit(name)) {
     const source = repository(name);
     const dir = join(CACHE, "checkouts", tool, name);
-    rmSync(dir, { recursive: true, force: true });
+    rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }); // A service of the last run may still write here.
     mkdirSync(dir, { recursive: true });
     git(dir, "init", "-q");
     git(dir, "fetch", "-q", "--no-tags", "--update-shallow", source, git(source, "rev-parse", commit).trim());
