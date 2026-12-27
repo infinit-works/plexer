@@ -863,6 +863,8 @@ const NESTED_FN_TYPES = new Set([
 ]);
 
 function isPropertyName(node) {
+    // The key of a Python dictionary is an expression.
+    if (node.parent.parent?.type === "dictionary") return false;
     const field = PROPERTY_NAME_FIELDS[node.parent.type];
     return field !== undefined && node.parent.childForFieldName(field)?.id === node.id;
 }

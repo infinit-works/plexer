@@ -1365,16 +1365,18 @@ export function splitLinesPreservingEols(text, { dropEmpty = false } = {}) {
     return { lines, eols, hadTrailingNewline };
 }
 
+/** The folders above `targetAbs` that do not exist yet, outermost first. */
 export function collectMissingParentDirs(targetAbs) {
     const missing = [];
     let cur = dirname(targetAbs);
     while (!existsSync(cur) && dirname(cur) !== cur) {
-        missing.push(cur);
+        missing.unshift(cur);
         cur = dirname(cur);
     }
     return missing;
 }
 
+/** Removes the folders that are empty, given outermost first. */
 export function pruneEmptyDirs(dirs) {
     for (let i = dirs.length - 1; i >= 0; i--) {
         try {

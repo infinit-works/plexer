@@ -70,7 +70,8 @@ function resolvePatchMode(spec) {
     }
     let mode;
     if (spec?.mode !== undefined && spec?.mode !== null && spec?.mode !== "") {
-        const parsedMode = PATCH_MODE_ALIASES[String(spec.mode).trim().toLowerCase()];
+        const alias = String(spec.mode).trim().toLowerCase();
+        const parsedMode = Object.hasOwn(PATCH_MODE_ALIASES, alias) && PATCH_MODE_ALIASES[alias];
         if (!parsedMode) {
             return {
                 error: `Invalid patch mode "${spec.mode}". Expected replace, insert-before, insert-after, or delete.`,
@@ -840,7 +841,7 @@ function buildStagedPatchDiffs(stagedFiles) {
             const res = splicePatchLinesAndEols(
                 nextLines,
                 nextEols,
-                { start: p.pos + 1, end: p.pos + Math.max(1, p.deleteCount) },
+                { start: p.pos + 1, end: p.pos + p.deleteCount },
                 p.mode === "replace" && p.deleteCount === 0 ? "insertBefore" : p.mode,
                 p.replacementLines,
                 f.eol,

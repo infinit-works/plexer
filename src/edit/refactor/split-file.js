@@ -407,7 +407,9 @@ function buildSplitStatementEdit(stmt, callerRel, move, eol) {
     const movedTypeMod = typeMod || (becomesTypeOnly ? " type" : "");
     const clause = formatTypedSpecList(moved, move.typeNames, isTsFile(callerRel), Boolean(movedTypeMod));
     const dstSpec = computeSplitDstSpecifier(callerRel, move.dstRel, stmt.spec);
-    lines.push(`${stmt.indent}${keyword}${movedTypeMod} ${clause} from ${quote}${dstSpec}${quote}${attrs}${semi}`);
+    // The first line keeps the indentation that stands before the statement.
+    const indent = lines.length > 0 ? stmt.indent : stmt.lead;
+    lines.push(`${indent}${keyword}${movedTypeMod} ${clause} from ${quote}${dstSpec}${quote}${attrs}${semi}`);
     return { start: stmt.startIndex, end: stmt.endIndex, replacement: lines.join(eol) };
 }
 
@@ -445,7 +447,7 @@ function rewriteImporterForSplit(content, callerRel, move, warnings) {
     );
     const statements = parsed ?? findSplitStatementsInText(content, callerRel, matchSpecs, warnings);
     const edits = statements.map((stmt) => buildSplitStatementEdit(stmt, callerRel, move, eol)).filter(Boolean);
-    if (parsed) edits.push(...buildSplitRequireEdits(content, callerRel, move, matchSpecs, eol));
+    edits.push(...buildSplitRequireEdits(content, callerRel, move, matchSpecs, eol));
     return applyByteEdits(content, edits);
 }
 
@@ -652,7 +654,7 @@ function buildSplitFileOutputs(
     };
 }
 
-function rewriteSplitCallers(graph, absRoot, realRoot, move, warnings) {
+async function rewriteSplitCallers(graph, absRoot, realRoot, move, warnings) {
     const callerPlans = [];
     if (move.exportedNames.size === 0 || !graph?.nodes?.length) return callerPlans;
 
@@ -665,6 +667,7 @@ function rewriteSplitCallers(graph, absRoot, realRoot, move, warnings) {
         if (rel !== move.srcRel && rel !== move.dstRel && JS_TS_EXT_RE.test(rel)) callers.add(rel);
     }
 
+    await warmGrammars([...callers]);
     for (const callerRel of [...callers].sort()) {
         const safe = resolveSafeRepoFile(absRoot, realRoot, callerRel, { noSymlinks: true });
         if (!safe) continue;
@@ -1053,7 +1056,7 @@ export async function runSplitFile(absRoot, realRoot, ctxDir, posArgs, opts) {
     const { exportedNames, typeNames } = built;
     const callerPlans = isPy
         ? []
-        : rewriteSplitCallers(graph, absRoot, realRoot, { srcRel, dstRel, exportedNames, typeNames }, warnings);
+        : await rewriteSplitCallers(graph, absRoot, realRoot, { srcRel, dstRel, exportedNames, typeNames }, warnings);
     const plannedRaw = [
         { file: srcRel, abs: src.abs, originalBytes, before: srcBefore, after: built.srcAfter },
         { ...dst, file: dstRel, after: built.dstContent },
