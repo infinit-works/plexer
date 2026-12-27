@@ -32,7 +32,7 @@ import { closeSqliteStores } from "../../src/storage/sqlite-store.js";
 import { formatImpactTestResult, runImpactTests } from "../../src/test-runner/impact-test.js";
 import { loadGraphCached } from "../../src/context/graph-store.js";
 import { buildPostEditGuardAdvisory } from "../../src/hooks/engine/post-tool.js";
-import { emptyAgySession } from "../../src/hooks/session.js";
+import { emptyAgySession } from "../../src/util/session.js";
 import { writeFiles } from "../helpers/fixture.js";
 import { initGitCommit, makeTrackedTempDir } from "../helpers/git-fixture.js";
 import { isPidAlive } from "../helpers/process.js";

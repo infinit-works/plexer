@@ -1,6 +1,4 @@
-/**
- * Zoom-adaptive LOD, inter-cluster edge bundling, zero-alloc SoA visual transitions, and focus resolution.
- */
+/** What is drawn at which zoom, links bundled between folders, and moves between two states. */
 import {
     state,
     VIEWER_TABS,

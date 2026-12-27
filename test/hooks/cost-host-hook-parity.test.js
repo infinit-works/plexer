@@ -5,7 +5,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { buildGraph } from "../../src/index.js";
-import { agySessionPath, emptyAgySession, readAgySession, writeAgySession } from "../../src/hooks/session.js";
+import { agySessionPath, emptyAgySession, readAgySession, writeAgySession } from "../../src/util/session.js";
 import { fmtLine, stampSeenMtime } from "../../src/util/spans.js";
 import { checkSwarmEditCollision } from "../../src/hooks/agy/swarm-sync.js";
 import { readSpans, formatReadSpans } from "../../src/ask/read-spans.js";

@@ -1,6 +1,3 @@
-/**
- * AST-guarded `extract` function structural refactor (`src/edit/refactor/extract.js`).
- */
 import { readFileSync } from "node:fs";
 import { warmGrammars } from "../../graph/grammars.js";
 import { resolvePatchTargetFile } from "../patch.js";

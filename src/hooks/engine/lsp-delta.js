@@ -1,7 +1,4 @@
-/**
- * Post-edit LSP diagnostics delta tracking & deferred pending-file draining
- * (`src/hooks/engine/lsp-delta.js`).
- */
+/** New diagnostics of a running language server after an edit. */
 import { resolve } from "node:path";
 import {
     diagnosticFingerprint,

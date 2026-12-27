@@ -28,7 +28,7 @@ import { closeSqliteStores, openSqliteStore } from "../../src/storage/sqlite-sto
 import { readGitFilePointer } from "../../src/util/git.js";
 import { contextDirFor, isLexicallyWithin } from "../../src/util/paths.js";
 import { buildNativeShim, detectCompiler } from "../../src/util/shim.js";
-import { writeAgySession } from "../../src/hooks/session.js";
+import { writeAgySession } from "../../src/util/session.js";
 import { resolveSidecarRepo } from "../../sidecars/viz/main.mjs";
 
 const REPO_ROOT = resolve(import.meta.dirname, "..", "..");

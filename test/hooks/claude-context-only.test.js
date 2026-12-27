@@ -9,7 +9,7 @@ import { buildGraph } from "../../src/graph/build.js";
 import { rewriteChainedExplorationToBatch } from "../../src/hooks/agy/shell-rewrite.js";
 import { dispatchHostEvent, handleHostPreTool } from "../../src/hooks/dispatch.js";
 import { handleHostPostTool } from "../../src/hooks/engine/post-tool.js";
-import { emptyAgySession } from "../../src/hooks/session.js";
+import { emptyAgySession } from "../../src/util/session.js";
 import { closeSqliteStores } from "../../src/storage/sqlite-store.js";
 
 const HOOK_CLIENT = resolve(import.meta.dirname, "..", "..", "bin", "plexer-hook-client.cjs");

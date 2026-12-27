@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { buildGraph, explore, grepGraph } from "../../src/index.js";
 import { loadGraphCached } from "../../src/context/graph-store.js";
 import { contextDirFor, normalizePathPrefix } from "../../src/util/paths.js";
-import { emptyAgySession, readAgySession, writeAgySession } from "../../src/hooks/session.js";
+import { emptyAgySession, readAgySession, writeAgySession } from "../../src/util/session.js";
 import { buildPlanExecutionHandoff } from "../../src/hooks/agy/plan-handoff.js";
 import { evaluateAgyPreTool } from "../../src/hooks/engine/pre-tool.js";
 import { rewriteShellExplorationCommand } from "../../src/hooks/agy/shell-rewrite.js";

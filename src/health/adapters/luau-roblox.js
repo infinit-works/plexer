@@ -1,6 +1,4 @@
-/**
- * Pluggable Roblox / Luau health traps and autofixers (`src/health/adapters/luau-roblox.js`).
- */
+/** Health rules and fixes for Luau and Roblox. */
 import { detectActiveAdapters } from "../../graph/adapters.js";
 import { buildLuauCodeMask } from "../detectors.js";
 import { classifyZone } from "../store.js";

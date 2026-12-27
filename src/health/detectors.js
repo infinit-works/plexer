@@ -1,6 +1,4 @@
-/**
- * High-precision, zero-false-positive graph-powered health detectors (`src/health/detectors.js`).
- */
+/** Finds likely bugs and unsafe code with a look at the rest of the repository, and runs the rules of `graph-metrics.js`. */
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { join, posix, resolve } from "node:path";

@@ -1,6 +1,6 @@
 /** What the installed Claude Code hook script runs. */
 import { pathToFileURL } from "node:url";
-import { dispatchHostEvent } from "../hooks/index.js";
+import { dispatchHostEvent } from "../hooks/dispatch.js";
 
 export const main = (event) => dispatchHostEvent(event);
 

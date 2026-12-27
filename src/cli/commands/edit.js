@@ -1,6 +1,3 @@
-/**
- * `patch`, `rename`, and `move` CLI command handlers (`src/cli/commands/edit.js`).
- */
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { contextDirFor } from "../../context/node-file.js";

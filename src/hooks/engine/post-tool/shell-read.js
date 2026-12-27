@@ -1,6 +1,4 @@
-/**
- * Post-read span tracking, plan handoff staging, and shell effect tracking (`src/hooks/engine/post-tool/shell-read.js`).
- */
+/** After a read or shell command: the lines that the agent has seen, and the files that changed. */
 import { createHash } from "node:crypto";
 import { existsSync, openSync, readFileSync, readSync, statSync } from "node:fs";
 import { basename, join, relative, resolve } from "node:path";

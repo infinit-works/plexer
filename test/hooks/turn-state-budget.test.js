@@ -22,7 +22,7 @@ import {
 import { appendPendingAdvisory, editedFilePaths, handleAgyPostTool } from "../../src/hooks/engine/post-tool.js";
 import { handleAgyPreInvocation } from "../../src/hooks/engine/agy-prompt.js";
 import { refreshWorkspaceDirs } from "../../src/hooks/prompt/refresh.js";
-import { agySessionPath, emptyAgySession, readAgySession, resetSessionForCompaction } from "../../src/hooks/session.js";
+import { agySessionPath, emptyAgySession, readAgySession, resetSessionForCompaction } from "../../src/util/session.js";
 import { closeSqliteStores, getSqliteMeta, openSqliteStore, setSqliteMeta } from "../../src/storage/sqlite-store.js";
 import { registerCleanRepoChecker } from "../../src/util/read-cache.js";
 import { stampSeenMtime } from "../../src/util/spans.js";

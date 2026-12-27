@@ -1,6 +1,4 @@
-/**
- * Consolidated hook output formatters (`src/hooks/format.js`).
- */
+/** The text of the notes that hooks give. */
 import { basename, relative, resolve } from "node:path";
 import { isOutsideRelativePath } from "../util/spans.js";
 import { COUPLED_RELATION_META } from "./engine/drift-links.js";

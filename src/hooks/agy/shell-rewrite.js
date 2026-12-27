@@ -12,7 +12,7 @@ import { compileSafeUserRegex, translatePosixBreToEre } from "../../search/user-
 import { isFileLikeNode, tryRealpath, tryStatSync } from "../../util/fs.js";
 import { contextDirFor, isLexicallyWithin } from "../../util/paths.js";
 import { BATCH_MAX_BYTES } from "../../util/truncate.js";
-import { promptDigest } from "../session.js";
+import { promptDigest } from "../../util/session.js";
 import {
     escapeRegExp,
     isOutsideRelativePath,

@@ -1,6 +1,4 @@
-/**
- * Tree-sitter WASM AST correctness, complexity, and Anti-AI-Slop detectors (`src/health/ast-slop.js`).
- */
+/** Finds likely bugs and needless complexity in one file, from its syntax tree. */
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { builtinModules } from "node:module";
 import { dirname, join, resolve } from "node:path";

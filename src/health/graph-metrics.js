@@ -1,6 +1,4 @@
-/**
- * Strict `extracted`-edge graph health detectors (`src/health/graph-metrics.js`).
- */
+/** Finds dead code, import circles and tangled folders. Uses only proven links. */
 import { existsSync, readFileSync } from "node:fs";
 import { join, posix, resolve } from "node:path";
 import { parseLayerRuleEntry } from "../blast/layer-rules.js";

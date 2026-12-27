@@ -1,6 +1,4 @@
-/**
- * Normalized AST-shingle clone & sub-block duplicate detector (`src/health/clones.js`).
- */
+/** Finds functions and blocks that are copies of each other. */
 import { computeNormalizedShingles, queryAstShingles } from "../storage/sqlite-store.js";
 import { COMMENT_TYPES, FN_TYPES, getFnName, nodeSlice, spanTouchesLines, walkTreeCursor } from "./ast-cursor.js";
 import { classifyZone } from "./store.js";

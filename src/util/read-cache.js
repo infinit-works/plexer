@@ -1,10 +1,6 @@
 /**
- * Bounded process-global RAM file-content LRU cache (`src/util/read-cache.js`).
- *
- * Keeps recently read UTF-8 / UTF-16LE decoded source files in memory up to
- * 64 MB. When `plexerd`'s live workspace watcher confirms a repo is active and
- * clean, hits skip `statSync` completely (zero syscalls). Otherwise hits
- * validate file identity, timestamps, size and mode against disk.
+ * File contents in memory, up to 64 MB. While the daemon watches a repository and saw no change, a hit doesn't touch
+ * the disk. Otherwise the file's times, size and mode must still match.
  */
 import { readFileSync, statSync } from "node:fs";
 import { basename, dirname, isAbsolute, relative, resolve, sep } from "node:path";

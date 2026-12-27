@@ -1,5 +1,6 @@
 /**
- * Shared language masking, balanced scanning, diffing, and atomic commit helpers (`src/edit/refactor/shared.js`).
+ * What the refactorings share: reading code as text without strings and comments, diffs, and writing all files or
+ * none.
  */
 import { existsSync, mkdirSync, readFileSync, rmdirSync } from "node:fs";
 import { dirname, isAbsolute, posix, relative, resolve } from "node:path";

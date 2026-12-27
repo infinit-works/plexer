@@ -19,14 +19,8 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { buildGraph } from "../../src/index.js";
 import { startDaemon } from "../../src/daemon/plexerd.js";
-import {
-    agyLastRepoPath,
-    agySessionPath,
-    detectCompactionReset,
-    emptyAgySession,
-    readAgySession,
-    writeAgyLastRepo,
-} from "../../src/hooks/session.js";
+import { agyLastRepoPath, writeAgyLastRepo } from "../../src/util/state.js";
+import { agySessionPath, detectCompactionReset, emptyAgySession, readAgySession } from "../../src/util/session.js";
 import { resolveAgyRepoDir } from "../../src/hooks/agy-context.js";
 import { handleAgyPreInvocation } from "../../src/hooks/engine/agy-prompt.js";
 import { handleAgyPreTool } from "../../src/hooks/dispatch.js";

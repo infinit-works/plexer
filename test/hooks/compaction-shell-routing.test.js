@@ -6,7 +6,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { buildGraph } from "../../src/index.js";
-import { agySessionPath, emptyAgySession, readAgySession, writeAgySession } from "../../src/hooks/session.js";
+import { agySessionPath, emptyAgySession, readAgySession, writeAgySession } from "../../src/util/session.js";
 import {
     computeReadPreToolWidening,
     evaluateAgyPreTool,

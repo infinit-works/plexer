@@ -1,6 +1,4 @@
-/**
- * Honest, non-gameable deterministic codebase health scoring (`src/health/scoring.js`).
- */
+/** The score: findings weighed by severity, relative to the size of the code. Waived findings still count. */
 import { classifyZone, RULE_CATEGORY_MAP, SEVERITY_ORDER } from "./store.js";
 
 export const HEALTH_DIMENSIONS = Object.freeze([

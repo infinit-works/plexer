@@ -1,6 +1,3 @@
-/**
- * `read` and `view` CLI command handlers (`src/cli/commands/read.js`).
- */
 import { readFileSync, statSync } from "node:fs";
 import { isAbsolute, relative, resolve } from "node:path";
 import { loadSessionStoreHelpers, parseNonNegIntOption } from "./context.js";

@@ -1,7 +1,4 @@
-/**
- * Deterministic dependency-flow nested compound architecture packing,
- * folder container tree construction, and LRU layout cache.
- */
+/** Places files in their folders, in the order of their dependencies. */
 import {
     state,
     VIEWER_TABS,

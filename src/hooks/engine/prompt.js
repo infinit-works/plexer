@@ -20,7 +20,7 @@ import { MAX_CONTEXT, contextForPrompt, setIndexedWorkspaces, startPrompt } from
 import { forbidsRepoReads } from "../prompt/limits.js";
 import { hasIndex, refreshWorkspaceDirs } from "../prompt/refresh.js";
 import { workspaceDirsOf } from "../prompt/workspaces.js";
-import { resetSessionForCompaction } from "../session.js";
+import { resetSessionForCompaction } from "../../util/session.js";
 
 function formatHostTurn0Output(hostKind, additionalContext) {
     if (hostKind === "cursor")

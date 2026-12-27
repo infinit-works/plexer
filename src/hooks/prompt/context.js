@@ -2,7 +2,7 @@
 import { resolve } from "node:path";
 import { filterDirsForExternalSubagentPrompt } from "../agy/subagent.js";
 import { drainPendingLspDiagnostics } from "../engine/lsp-delta.js";
-import { resetSessionForCompaction } from "../session.js";
+import { resetSessionForCompaction } from "../../util/session.js";
 import { takeCompactionAnchor } from "./anchor.js";
 import { promptHint } from "./hint.js";
 import { isAppMessage } from "./limits.js";

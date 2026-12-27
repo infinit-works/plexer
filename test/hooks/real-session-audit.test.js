@@ -11,7 +11,7 @@ import { parseAgyTranscript } from "../../src/hooks/agy-transcript.js";
 import { handleAgyPreInvocation } from "../../src/hooks/engine/agy-prompt.js";
 import { buildPostEditGuardAdvisory } from "../../src/hooks/engine/post-tool.js";
 import { evaluateAgyPreTool } from "../../src/hooks/engine/pre-tool.js";
-import { emptyAgySession } from "../../src/hooks/session.js";
+import { emptyAgySession } from "../../src/util/session.js";
 
 function makeTempDir(prefix) {
     return mkdtempSync(join(tmpdir(), prefix));

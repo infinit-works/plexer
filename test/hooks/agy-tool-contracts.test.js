@@ -14,7 +14,7 @@ import { readDaemonToken } from "../../src/util/socket-path.js";
 import { locateSwarmRoster } from "../../src/hooks/agy/context-graph.js";
 import { linkTestsForGraph } from "../../src/context/test-links.js";
 import { fitAgyEphemeral } from "../../src/hooks/agy-context.js";
-import { agySessionPath, emptyAgySession, readAgySession, writeAgySession } from "../../src/hooks/session.js";
+import { agySessionPath, emptyAgySession, readAgySession, writeAgySession } from "../../src/util/session.js";
 import { invalidateEditedSpans } from "../../src/util/spans.js";
 import { checkSwarmEditCollision, seedForkedSwarmSession } from "../../src/hooks/agy/swarm-sync.js";
 import { parseAgyTranscript } from "../../src/hooks/agy-transcript.js";

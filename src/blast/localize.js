@@ -1,9 +1,4 @@
-/**
- * Failure / stack-trace-to-symbol auto-localizer (`src/blast/localize.js`).
- * Extracts repo-local frames across JS/TS/Node, Python, Go, Rust, and Luau,
- * resolves enclosing graph symbols + top direct callers, and formats a compact
- * `[plexer root-cause]` block strictly within a UTF-8 byte budget.
- */
+/** Finds the symbols of this repository that a failure or stack trace points to, and who calls them. */
 import { readFileSync } from "node:fs";
 import { basename, isAbsolute, relative, resolve } from "node:path";
 import { computeInDegree, isArtifactNode } from "../context/symbol-query.js";

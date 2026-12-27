@@ -21,7 +21,7 @@ import { classifyExecFilterKind, shouldAutoCompressCommand } from "../../src/exe
 import { filterTestOutput } from "../../src/exec/filters/tests.js";
 import { startDaemon } from "../../src/daemon/plexerd.js";
 import { sendDaemonRpc } from "../../src/util/socket-path.js";
-import { agySessionPath, emptyAgySession } from "../../src/hooks/session.js";
+import { agySessionPath, emptyAgySession } from "../../src/util/session.js";
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
 const BIN_PLEXER = join(REPO_ROOT, "bin", "plexer.js");

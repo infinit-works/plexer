@@ -1,6 +1,4 @@
-/**
- * Repo integrity, dependency, test coverage, hollow-test, and monolith-accretion detectors (`src/health/integrity.js`).
- */
+/** Finds broken links, unused or missing dependencies, untested code, empty tests, and files that grow too large. */
 import { existsSync, readFileSync } from "node:fs";
 import { join, posix, resolve } from "node:path";
 import { inspectArtifactLinks, inspectManifestDependencies, inspectRepoScripts } from "../graph/artifact-links.js";

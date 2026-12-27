@@ -124,7 +124,7 @@ function syncGlobalCleanRepoChecker() {
 function loadRuntimeMods() {
     if (runtimeMods) return Promise.resolve(runtimeMods);
     return (runtimeModsPromise ??= Promise.all([
-        import("../hooks/session.js"),
+        import("../util/session.js"),
         import("../util/spans.js"),
         import("../cli/batch.js"),
         import("../context/graph-store.js"),

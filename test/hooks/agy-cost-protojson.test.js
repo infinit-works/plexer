@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
 import { buildGraph } from "../../src/graph/build.js";
-import { agySessionPath, readAgySession, writeAgySession } from "../../src/hooks/session.js";
+import { agySessionPath, readAgySession, writeAgySession } from "../../src/util/session.js";
 import { handleAgyPreTool } from "../../src/hooks/dispatch.js";
 import { handleAgyPostTool } from "../../src/hooks/engine/post-tool.js";
 import { handleAgyPreInvocation, handleAgySessionStart } from "../../src/hooks/engine/agy-prompt.js";

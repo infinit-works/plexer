@@ -1,6 +1,4 @@
-/**
- * SQLite health snapshot persistence, zone classification, and git-tracked waiver engine (`src/health/store.js`).
- */
+/** Saved runs, waivers, and which files are production code, tests or generated. */
 import { existsSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import {

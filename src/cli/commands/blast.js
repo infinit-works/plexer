@@ -1,6 +1,3 @@
-/**
- * `blast` CLI command handler (`src/cli/commands/blast.js`).
- */
 import { existsSync, statSync } from "node:fs";
 import { isAbsolute, join, relative, resolve } from "node:path";
 import { describeBreak } from "../../blast/breaks.js";

@@ -1,9 +1,7 @@
-/**
- * Swarm coordination helpers for Antigravity hooks (`src/hooks/agy/swarm-sync.js`).
- */
+/** Antigravity agents that work on one task: what they share, and a warning when two edit the same file. */
 import { statSync } from "node:fs";
 import { relative, resolve } from "node:path";
-import { readAgySession } from "../session.js";
+import { readAgySession } from "../../util/session.js";
 import { isOutsideRelativePath, mergeSpan, normalizeRelFile } from "../../util/spans.js";
 import { discoverConversationSwarm, findAppDataDirs, locateSwarmRoster } from "./context-graph.js";
 

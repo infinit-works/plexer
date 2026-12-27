@@ -1,9 +1,4 @@
-/**
- * Adaptive zero-hydration `node:sqlite` query layer (`src/storage/sqlite-query.js`).
- *
- * Executes point, prefix, edge-walk, and file-blast queries directly against indexed
- * SQLite tables without hydrating all graph nodes/edges into V8 heap RAM.
- */
+/** Answers from the index without loading the whole graph. */
 import { resolve } from "node:path";
 import { lruMapSet, registerGraphCacheClearer } from "../util/fs.js";
 import { compareUtf16, normalizePathPrefix, pathUnderPrefix } from "../util/paths.js";

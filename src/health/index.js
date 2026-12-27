@@ -1,6 +1,3 @@
-/**
- * Unified `plexer health` orchestrator (`src/health/index.js`).
- */
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { availableParallelism } from "node:os";

@@ -1,6 +1,4 @@
-/**
- * Dual-model `plan_execute_protocol` handoff (`src/hooks/agy/plan-handoff.js`).
- */
+/** Hands a plan from the model that wrote it to the one that carries it out. */
 import { existsSync } from "node:fs";
 import { basename, relative, resolve } from "node:path";
 import { loadGraphCached } from "../../context/graph-store.js";

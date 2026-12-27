@@ -1,6 +1,4 @@
-/**
- * Workspace-federated MCP tool handlers (`src/mcp/workspace-tools.js`).
- */
+/** The MCP tools for a workspace of several repositories. */
 import { isAbsolute, join, posix } from "node:path";
 import { readWorkspaceMeta } from "../context/workspace-path.js";
 import { invalidateEditedSpans } from "../util/spans.js";

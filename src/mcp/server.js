@@ -1,6 +1,4 @@
-/**
- * Minimal MCP stdio server: newline-delimited JSON-RPC 2.0 (`src/mcp/server.js`).
- */
+/** The MCP server: one JSON-RPC message per line over stdin and stdout. */
 import { StringDecoder } from "node:string_decoder";
 import { readCurrentVersion } from "../util/cli-meta.js";
 import { fileUriToPath } from "../util/paths.js";

@@ -1,7 +1,4 @@
-/**
- * Lazy Auto-Detect LSP Registry & CLI Type-Checker Fallback Parsers (`src/lsp/registry.js`).
- * Zero external dependencies. 100% portable across POSIX and Windows.
- */
+/** Which language server or type checker a repository has. */
 import { existsSync, readdirSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, delimiter, dirname, extname, isAbsolute, join, relative, resolve } from "node:path";

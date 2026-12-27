@@ -1,6 +1,3 @@
-/**
- * `explore`, `grep`, `map` and `status` CLI command handlers (`src/cli/commands/search.js`).
- */
 import { existsSync, statSync } from "node:fs";
 import { isAbsolute, join, relative, resolve } from "node:path";
 import { contextDirFor } from "../../context/node-file.js";

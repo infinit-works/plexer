@@ -1,8 +1,4 @@
-/**
- * The plexer MCP tool names, kept in a zero-import module so both the MCP server
- * (which also pulls in the whole engine) and the hooks (which must stay cheap
- * and engine-free) can share one list.
- */
+/** In a file of its own, so that the hooks can use it without loading the server. */
 /** The tools plexer advertises, as their canonical names. */
 export const PLEXER_MCP_TOOL_CANONICAL = [
     "plexer_explore",

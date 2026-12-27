@@ -1,7 +1,4 @@
-/**
- * Zero-dependency ESM entrypoint for `plexer viz`.
- * Coordinates view builders, camera & input controls, theme & HUD wiring, and live reload.
- */
+/** Starts `plexer viz`: views, camera, theme and live reload. */
 import {
     el,
     state,

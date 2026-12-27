@@ -17,7 +17,7 @@ import {
     unwrapHarmlessShellTail,
 } from "../../src/hooks/agy/shell-rewrite.js";
 import { evaluateAgyPreTool } from "../../src/hooks/engine/pre-tool.js";
-import { agySessionPath, emptyAgySession, readAgySession } from "../../src/hooks/session.js";
+import { agySessionPath, emptyAgySession, readAgySession } from "../../src/util/session.js";
 import { handleAgyPreInvocation } from "../../src/hooks/engine/agy-prompt.js";
 import { handleAgyPostTool } from "../../src/hooks/engine/post-tool.js";
 import { decodeBatchPayload } from "../../src/cli/batch.js";

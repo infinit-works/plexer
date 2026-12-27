@@ -1,10 +1,6 @@
 /**
- * Graph-tracked live `fs.watch` workspace watcher for `plexerd` (`src/daemon/workspace-cache.js`).
- *
- * Watches only graph-tracked source directories (capped at `MAX_WATCHED_DIRS`)
- * plus `.git` metadata refs (worktree-aware), keeping an O(1) clean/dirty signal
- * backed by a strictly monotonic `watchEpoch` so concurrent edits during a
- * probe or rebuild can never mark a dirty repo clean.
+ * Watches the source folders of a repository and `.git`, so that the daemon knows without a look at the disk whether
+ * the index is still right. `watchEpoch` only grows: an edit during a rebuild can't be taken for part of it.
  */
 import { readdirSync, watch as fsWatch } from "node:fs";
 import { dirname, join, relative, resolve, sep } from "node:path";

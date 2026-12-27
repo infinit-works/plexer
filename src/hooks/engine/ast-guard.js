@@ -1,6 +1,4 @@
-/**
- * Fast `<30ms` post-edit AST syntax + anti-slop guard (`src/hooks/engine/ast-guard.js`).
- */
+/** Checks a file right after an edit: does it still parse, and did the edit add a likely bug? */
 import { extname, isAbsolute, relative, resolve } from "node:path";
 import { checkSyntaxDeltaSync } from "../../graph/ast-guard.js";
 import { grammarNameOf, grammarOf, warmGrammars } from "../../graph/grammars.js";

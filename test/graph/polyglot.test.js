@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { buildGraph } from "../../src/index.js";
-import { agySessionPath } from "../../src/hooks/session.js";
+import { agySessionPath } from "../../src/util/session.js";
 import { computeCodeStamp, sendDaemonRpc } from "../../src/util/socket-path.js";
 import { closeSqliteStores, readGraphFromSqlite } from "../../src/storage/sqlite-store.js";
 import { createSidecarHandlers } from "../../sidecars/viz/main.mjs";

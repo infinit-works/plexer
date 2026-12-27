@@ -1,6 +1,4 @@
-/**
- * Shared hook tool-name matchers, validation helpers, and fallback emitters (`src/hooks/tool-names.js`).
- */
+/** What each host calls its tools. */
 export const READ_TOOL_RE = /^(?:read_file|view_file|Read|read)$/i;
 export const EDIT_TOOL_RE =
     /^(?:edit_file|write_file|replace_file_content|multi_replace_file_content|write_to_file|sed_file|delete_file|Edit|Write|MultiEdit|NotebookEdit|apply_patch|replace|str_replace_editor|plexer_edit)$/i;

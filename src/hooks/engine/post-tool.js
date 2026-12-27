@@ -1,6 +1,4 @@
-/**
- * Consolidated PostToolUse & Post-Edit Guard Engine (`src/hooks/engine/post-tool.js`).
- */
+/** After a tool ran: what an edit broke, what was read, and what a shell command changed. */
 import { existsSync } from "node:fs";
 import { isAbsolute, join, resolve } from "node:path";
 import { whenReady } from "../../blast/breaks.js";

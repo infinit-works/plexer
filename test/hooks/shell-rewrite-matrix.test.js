@@ -6,7 +6,7 @@ import { decodeBatchPayload } from "../../src/cli/batch.js";
 import { rewriteChainedExplorationToBatch, rewriteShellExplorationCommand } from "../../src/hooks/agy/shell-rewrite.js";
 import { evaluateAgyPreTool } from "../../src/hooks/engine/pre-tool.js";
 import { handleAgyPreInvocation } from "../../src/hooks/engine/agy-prompt.js";
-import { emptyAgySession } from "../../src/hooks/session.js";
+import { emptyAgySession } from "../../src/util/session.js";
 import { makeRepo } from "../helpers/hook-repo.js";
 
 const { root } = await makeRepo(

@@ -1,7 +1,4 @@
-/**
- * Shared private sharded Content-Addressed Store (CAS) primitives (`src/util/cas.js`).
- * Used by both AST extraction CAS (`src/graph/ast-cas.js`) and Health AST CAS (`src/health/health-cas.js`).
- */
+/** Cached results under the hash of what they were made from, shared by the index and `plexer health`. */
 import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { extname, join, resolve } from "node:path";

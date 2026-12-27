@@ -10,7 +10,7 @@ import { EventEmitter } from "node:events";
 import { request as httpRequest } from "node:http";
 import { buildGraph, exportViz } from "../../src/index.js";
 import { contextDirFor } from "../../src/util/paths.js";
-import { agySessionPath, emptyAgySession, writeAgySession } from "../../src/hooks/session.js";
+import { agySessionPath, emptyAgySession, writeAgySession } from "../../src/util/session.js";
 import {
     buildAgyContextGraph,
     findLatestAgySessionForRepo,

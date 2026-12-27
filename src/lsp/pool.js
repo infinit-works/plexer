@@ -1,7 +1,4 @@
-/**
- * Lazy Auto-Detect Warm LSP Pool with LRU Eviction, Idle Reap & CLI Fallback (`src/lsp/pool.js`).
- * Zero external dependencies. Designed for <50ms warm diagnostics and zero-blocking PostToolUse.
- */
+/** Running language servers. Starts one when it is first needed and stops those that are idle. */
 import { spawn } from "node:child_process";
 import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { extname, isAbsolute, relative, resolve } from "node:path";

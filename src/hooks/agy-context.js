@@ -2,13 +2,13 @@ import { existsSync, readdirSync, readFileSync, statSync, unlinkSync, writeSync 
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { isBoundaryDir } from "../graph/root.js";
-import { agyTempDir, emptyAgySession, readAgyLastRepo, readAgySession, writeAgySession } from "./session.js";
+import { agyTempDir, readAgyLastRepo, projectDir } from "../util/state.js";
+import { emptyAgySession, readAgySession, writeAgySession } from "../util/session.js";
 import { buildUniqueRepoLabels, findNearestRepoAncestor, resolveAgyWorkspaceDirs } from "./agy/workspace-paths.js";
 import { loadMiddlewareConfig } from "../config/middleware.js";
 import { tryRealpath } from "../util/fs.js";
 import { unquoteArg } from "../util/spans.js";
 import { closeUnclosedFence } from "../util/truncate.js";
-import { projectDir } from "../util/state.js";
 import { isIgnoredTouchedPath, normalizePromptKey, parseAgyTranscript } from "./agy-transcript.js";
 import { isValidConversationId } from "./tool-names.js";
 

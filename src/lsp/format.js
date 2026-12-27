@@ -1,8 +1,4 @@
-/**
- * Compact Diagnostics Formatters for `plexer diag` and `PostToolUse` (`src/lsp/format.js`).
- * Zero external dependencies. Strict UTF-8 byte budgets and zero-noise when clean.
- */
-
+/** Diagnostics as text, for `plexer diag` and the note after an edit. */
 import { createHash } from "node:crypto";
 
 const SEVERITY_RANK = Object.freeze({

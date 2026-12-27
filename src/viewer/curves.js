@@ -1,8 +1,4 @@
-/**
- * Zero-dependency port-anchored cubic S-curve math and De Casteljau splitting.
- * Shared across macro folder highways, WebGL2 resting edges, and Canvas2D active/hover curves.
- */
-
+/** The curves between boxes, and how to cut one in two. */
 export function evalCubic(t, p0, c1, c2, p3) {
     const inv = 1 - t;
     return inv * inv * inv * p0 + 3 * inv * inv * t * c1 + 3 * inv * t * t * c2 + t * t * t * p3;

@@ -1,7 +1,4 @@
-/**
- * Single-pass `web-tree-sitter` TreeCursor utilities for `plexer health` (`src/health/ast-cursor.js`).
- */
-
+/** Walks a syntax tree with one cursor. */
 export const COMMENT_TYPES = new Set(["comment", "line_comment", "block_comment"]);
 export const FN_TYPES = new Set([
     "function_declaration",

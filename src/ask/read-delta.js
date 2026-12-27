@@ -1,11 +1,6 @@
 /**
- * Guarded delta-only re-reads for `plexer read` (`src/ask/read-delta.js`).
- *
- * When an agent re-reads a file it already read within the last `maxTurnGap`
- * turns and the file has changed, computes a compact unified-style line delta
- * with `±contextLines` anchor lines over the requested `[startLine..endLine]`
- * window. Automatically falls back (`null`) on large rewrites, small spans
- * (`> maxDeltaRatio`), stale turns, unchanged files, unread regions, or `--full`.
+ * When a file is read again after a change, `plexer read` prints only the changed lines and a few around them.
+ * Null means: print the lines in full, because the change is large, the span small, or the first read long ago.
  */
 import { contentHash } from "../util/id.js";
 import { fmtLine, normalizeRelFile } from "../util/spans.js";

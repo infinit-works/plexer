@@ -14,7 +14,7 @@ import {
     computeSidecarRev,
     discoverConversationSwarm,
 } from "../../src/hooks/agy/context-graph.js";
-import { agySessionPath, emptyAgySession, readAgySession, writeAgySession } from "../../src/hooks/session.js";
+import { agySessionPath, emptyAgySession, readAgySession, writeAgySession } from "../../src/util/session.js";
 import { resolveAgyRepoDir, resolveHostProjectDir, resolveHostSessionId } from "../../src/hooks/agy-context.js";
 import { handleAgyPreInvocation } from "../../src/hooks/engine/agy-prompt.js";
 import { handleAgyPreTool } from "../../src/hooks/dispatch.js";

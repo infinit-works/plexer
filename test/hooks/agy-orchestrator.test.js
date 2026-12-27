@@ -11,7 +11,7 @@ import {
     emptyAgySession,
     readAgySession,
     writeAgySession,
-} from "../../src/hooks/session.js";
+} from "../../src/util/session.js";
 import { buildPlanExecutionHandoff } from "../../src/hooks/agy/plan-handoff.js";
 import { mergeSpan } from "../../src/util/spans.js";
 import { handleAgyPreInvocation } from "../../src/hooks/engine/agy-prompt.js";

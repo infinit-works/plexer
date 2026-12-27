@@ -12,7 +12,7 @@ import { mergePlexerHooks } from "../../src/claude/settings-merge.js";
 import { runRetract } from "../../src/hosts/retract.js";
 import { runGlobalSetup } from "../../src/hosts/setup.js";
 import { buildGraph } from "../../src/index.js";
-import { agySessionPath } from "../../src/hooks/session.js";
+import { agySessionPath } from "../../src/util/session.js";
 import { readStats } from "../../src/util/state.js";
 import { startDaemon } from "../../src/daemon/plexerd.js";
 
@@ -304,7 +304,7 @@ describe("Antigravity Hooks, Retraction & Global Setup", () => {
 
     it("scopes runGlobalSetup to opts.agents, retracts global symlinks, and preserves unclosed fenced sections", async () => {
         const { parseAgyTranscript } = await import("../../src/hooks/agy-transcript.js");
-        const { emptyAgySession } = await import("../../src/hooks/session.js");
+        const { emptyAgySession } = await import("../../src/util/session.js");
         const home = mkdtempSync(join(tmpdir(), "plexer-scoped-home-"));
         const repo = mkdtempSync(join(tmpdir(), "plexer-scoped-repo-"));
         try {

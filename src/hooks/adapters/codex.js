@@ -1,6 +1,4 @@
-/**
- * Codex CLI host hook adapter (`src/hooks/adapters/codex.js`).
- */
+/** Hooks of Codex. */
 import { handleHostPostTool } from "../engine/post-tool.js";
 import { handleHostPreTool, handleTurn0Hook } from "./claude.js";
 

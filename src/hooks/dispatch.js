@@ -1,6 +1,4 @@
-/**
- * Hot-path hook event dispatcher (`src/hooks/dispatch.js`).
- */
+/** Runs the handler of a hook event. Loads only what that event needs, because every event starts a new process. */
 import { readStdin } from "../util/state.js";
 import { emitHookPayload } from "./agy-context.js";
 import { fallbackPayloadForEvent } from "./tool-names.js";

@@ -16,7 +16,7 @@ import {
 import { contextDirFor } from "../../src/util/paths.js";
 import { patchStats } from "../../src/util/state.js";
 import { contractTask } from "../../src/hooks/engine/contract-checks.js";
-import { promptDigest } from "../../src/hooks/session.js";
+import { promptDigest } from "../../src/util/session.js";
 import { buildGraph } from "../../src/graph/build.js";
 import { warmGrammars } from "../../src/graph/grammars.js";
 import {

@@ -1,6 +1,3 @@
-/**
- * Graph-aware `split-file` structural refactor (`src/edit/refactor/split-file.js`).
- */
 import { readFileSync } from "node:fs";
 import { basename, extname, posix } from "node:path";
 import { parseAstSync } from "../../health/ast-slop.js";

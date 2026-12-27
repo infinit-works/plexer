@@ -1,7 +1,7 @@
 import { closeSync, existsSync, openSync, readdirSync, readSync, realpathSync, statSync } from "node:fs";
 import { basename, dirname, isAbsolute, join } from "node:path";
 import { homedir } from "node:os";
-import { resetSessionForCompaction } from "./session.js";
+import { resetSessionForCompaction } from "../util/session.js";
 import { tryCloseSync } from "../util/fs.js";
 import { unquoteArg } from "../util/spans.js";
 import { EDIT_TOOL_RE } from "./tool-names.js";

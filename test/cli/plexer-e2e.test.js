@@ -1395,7 +1395,7 @@ describe("Regressions: Cards, Build Config, Diff Parsing, Extensions, Programmat
                 "",
                 "second edit to same file in same session should suppress duplicate blast-radius dump",
             );
-            const { readAgySession: readAgySess } = await import("../../src/hooks/session.js");
+            const { readAgySession: readAgySess } = await import("../../src/util/session.js");
             const sessState = readAgySess("dedup-test-session");
             assert.ok(
                 (sessState.emittedImpactKeys ?? []).some((k) => k.includes("src/scheduler.ts")),
@@ -2034,7 +2034,7 @@ describe("Regressions: Cards, Build Config, Diff Parsing, Extensions, Programmat
                 "CLI callers miss should suggest computeAlpha",
             );
 
-            const { agySessionPath, readAgySession } = await import("../../src/hooks/session.js");
+            const { agySessionPath, readAgySession } = await import("../../src/util/session.js");
             const metaSid = `meta-s1-${Date.now()}`;
             const agySid = `agy-rel-dedup-${Date.now()}`;
             try {

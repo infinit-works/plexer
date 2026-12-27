@@ -1,11 +1,9 @@
 /**
- * Deterministic Zero-Token AST Structural Refactoring Engine (`src/edit/refactor.js`).
- *
- * Operations:
- *   - `change-signature <file:sym>`: add/remove/reorder/rename parameters & rewrite repo-wide call sites
- *   - `extract <file:Lx-Ly> <newName>`: extract lines into a helper function with dataflow params & return
- *   - `prune-dead`: iterative fixed-point removal of unreferenced private symbols & orphaned imports
- *   - `split-file <file>`: move selected/clustered symbols to a new module & rewrite repo-wide imports
+ * `plexer refactor`:
+ *   - `change-signature <file:symbol>` adds, removes, reorders or renames parameters, and rewrites every call
+ *   - `extract <file:Lx-Ly> <name>` moves lines into a new function
+ *   - `prune-dead` removes private symbols and imports that nothing uses
+ *   - `split-file <file>` moves symbols to a new file, and rewrites every import
  */
 import { resolve } from "node:path";
 import { tryRealpath } from "../util/fs.js";

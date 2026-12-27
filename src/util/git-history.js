@@ -1,6 +1,4 @@
-/**
- * Pure zero-SQLite git commit scanning, churn decay, and temporal co-change helpers (`src/util/git-history.js`).
- */
+/** Reads the git log: how often files change, and which change together. */
 import { dirname, resolve } from "node:path";
 import { git, readCheckoutHeadSha, resolveGitDirs } from "./git.js";
 

@@ -26,7 +26,7 @@ import {
     detectCompactionReset,
     readAgySession,
     writeAgySession,
-} from "../../src/hooks/session.js";
+} from "../../src/util/session.js";
 import { mergeSpan } from "../../src/util/spans.js";
 import { rewriteChainedPlexerCommand, rewriteSingleNpxPlexerCommand } from "../../src/hooks/engine/pre-tool.js";
 import { rewriteShellExplorationCommand } from "../../src/hooks/agy/shell-rewrite.js";

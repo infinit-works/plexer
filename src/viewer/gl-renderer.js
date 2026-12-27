@@ -1,7 +1,4 @@
-/**
- * Zero-dependency WebGL2 instanced SDF renderer for `#graph-gl-canvas`.
- * Renders M3E rounded-rect compound containers, curved edges, and 3-tier semantic-zoom cards in ~3 GPU draw calls.
- */
+/** Draws boxes and curves with WebGL2. */
 import {
     el,
     state,

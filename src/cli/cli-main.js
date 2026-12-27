@@ -1,6 +1,3 @@
-/**
- * Unified zero-dependency CLI entrypoint (`src/cli/cli-main.js`).
- */
 import { homedir } from "node:os";
 import { parseCliArgv } from "./argv.js";
 import { createCliContext, getCliVersion } from "./commands/context.js";

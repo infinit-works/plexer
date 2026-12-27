@@ -1,8 +1,5 @@
 /**
- * Graph-selected impact test runner (`src/test-runner/impact-test.js`).
- * Detects repo test runner, selects graph-coupled tests from diff or explicit
- * targets, enforces fail-loud policy when 0 coupled tests match, executes with
- * bounded timeout + orphan-pipe safety, and auto-localizes failures inline.
+ * `plexer test`: finds the test runner, runs the tests that reach a change, and names the symbols a failure points to.
  */
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, posix, relative, resolve } from "node:path";

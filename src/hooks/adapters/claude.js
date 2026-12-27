@@ -1,6 +1,4 @@
-/**
- * Claude Code & Gemini CLI host hook adapter (`src/hooks/adapters/claude.js`).
- */
+/** Hooks of Claude Code and Gemini CLI. */
 import { existsSync } from "node:fs";
 import { resolve } from "node:path";
 import { nearestPlexerRoot } from "../../graph/root.js";

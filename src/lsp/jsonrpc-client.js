@@ -1,8 +1,4 @@
-/**
- * Zero-Dependency Content-Length Framed JSON-RPC 2.0 LSP Client (`src/lsp/jsonrpc-client.js`).
- * Handles partial/multi-message Buffer chunks (UTF-8 byte length), per-request timeouts,
- * LSP lifecycle, publishDiagnostics capture, references, implementation, and clean shutdown.
- */
+/** Talks to a language server. */
 import { spawn } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { basename, dirname, resolve } from "node:path";

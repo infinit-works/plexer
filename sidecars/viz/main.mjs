@@ -11,7 +11,8 @@ import {
     readJailedSourceExcerpt,
 } from "../../src/viz/serve.js";
 import { VIEWER_ESM_ORDER } from "../../src/viz/viewer-assets.js";
-import { readAgySession, readAgyLastRepo } from "../../src/hooks/session.js";
+import { readAgySession } from "../../src/util/session.js";
+import { readAgyLastRepo } from "../../src/util/state.js";
 import { resolveAgyWorkspaceDirs } from "../../src/hooks/agy/workspace-paths.js";
 import { buildAgyContextGraph, computeSidecarRev } from "../../src/hooks/agy/context-graph.js";
 

@@ -1,6 +1,3 @@
-/**
- * AST-guarded `change-signature` structural refactor (`src/edit/refactor/change-signature.js`).
- */
 import { readFileSync } from "node:fs";
 import { parseAstSync } from "../../health/ast-slop.js";
 import { warmGrammars } from "../../graph/grammars.js";

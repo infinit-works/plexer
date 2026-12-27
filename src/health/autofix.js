@@ -1,6 +1,4 @@
-/**
- * Safe Tree-sitter AST autofixers (`src/health/autofix.js`).
- */
+/** Fixes for findings that can be repaired without changing what the code does. */
 import { accessSync, constants as fsConstants, existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { checkSyntaxDeltaSync } from "../graph/ast-guard.js";

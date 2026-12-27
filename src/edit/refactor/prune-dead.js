@@ -1,6 +1,4 @@
-/**
- * Fixed-point `prune-dead` structural refactor (`src/edit/refactor/prune-dead.js`).
- */
+/** Removes what nothing uses, again and again until nothing new becomes unused. */
 import { readFileSync } from "node:fs";
 import { parseAstSync } from "../../health/ast-slop.js";
 import { warmGrammars } from "../../graph/grammars.js";

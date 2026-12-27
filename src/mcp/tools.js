@@ -1,6 +1,4 @@
-/**
- * MCP tools as pure functions over the Plexer engine (`src/mcp/tools.js`).
- */
+/** The MCP tools and what each one does. */
 import { existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, isAbsolute, parse, resolve } from "node:path";
@@ -25,7 +23,7 @@ import { CALLERS_BUDGET_BYTES, CALLERS_FULL_BUDGET_BYTES, findCallers, formatCal
 import { parseWalkDepth } from "../graph/traverse.js";
 import { hasPlexerIndex, isAutoBuildableRepo, nearestPlexerRoot } from "../graph/root.js";
 import { readWorkspaceMeta } from "../context/workspace-path.js";
-import { readAgyLastRepo } from "../hooks/session.js";
+import { readAgyLastRepo } from "../util/state.js";
 import { isPlexerMcpTool } from "./tool-names.js";
 import {
     capMcpBytes,

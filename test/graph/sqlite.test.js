@@ -72,7 +72,7 @@ import {
 } from "../../src/storage/worktree.js";
 import { graphRevStamp } from "../../src/viz/serve.js";
 import * as canonicalSpans from "../../src/util/spans.js";
-import { detectCompactionReset } from "../../src/hooks/session.js";
+import { detectCompactionReset } from "../../src/util/session.js";
 import { CAS_PATH_SENTINEL, normalizeCasPayload, rebaseCasPayload } from "../../src/graph/ast-cas.js";
 import { createWorkingCapsuleStore } from "../../src/daemon/working-capsule.js";
 import { computeGuardedReadDelta, recordReadSnapshot } from "../../src/ask/read-delta.js";

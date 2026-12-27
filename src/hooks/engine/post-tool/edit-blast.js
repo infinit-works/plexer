@@ -1,6 +1,4 @@
-/**
- * Finds what an edit broke, with the files linked to it, the AST guard, and span invalidation (`src/hooks/engine/post-tool/edit-blast.js`).
- */
+/** After an edit: what it broke, the files linked to it, and the lines that the agent has to read again. */
 import { randomUUID } from "node:crypto";
 import { spawn } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";

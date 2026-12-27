@@ -1,6 +1,3 @@
-/**
- * MCP `plexer_health` dispatch and formatting (`src/mcp/health-tool.js`).
- */
 import { loadGraphCached } from "../context/graph-store.js";
 import { contextDirFor } from "../context/node-file.js";
 import { truncateFenceSafeBytes } from "../util/truncate.js";

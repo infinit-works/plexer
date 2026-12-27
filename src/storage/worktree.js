@@ -1,6 +1,4 @@
-/**
- * Git worktree detection & delta overlay indexing (`src/storage/worktree.js`).
- */
+/** Starts the index of a git worktree from that of the main checkout. */
 import { execFileSync } from "node:child_process";
 import {
     copyFileSync,

@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, mkdtempSync, rmSync, statSync, writeFileSync } f
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
-import { emptyAgySession, resetSessionForCompaction } from "../../src/hooks/session.js";
+import { emptyAgySession, resetSessionForCompaction } from "../../src/util/session.js";
 import { decodeBatchPayload } from "../../src/cli/batch.js";
 import { runCli } from "../../src/cli/cli-main.js";
 import { startDaemon } from "../../src/daemon/plexerd.js";

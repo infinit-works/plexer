@@ -9,22 +9,22 @@ import { buildGraph } from "../../src/graph/build.js";
 import { loadGraphCached } from "../../src/context/graph-store.js";
 import { contextDirFor } from "../../src/util/paths.js";
 import { warmGrammars } from "../../src/graph/grammars.js";
-import { warmAstSlopModule } from "../../src/hooks/engine/ast-guard.js";
+import { warmAstSlopModule, runPostEditAstGuard } from "../../src/hooks/engine/ast-guard.js";
 import { closeSqliteStores, openSqliteStore } from "../../src/storage/sqlite-store.js";
+import { COUPLED_RELATION_META, collectCoupledArtifacts } from "../../src/hooks/engine/drift-links.js";
+import { compressExecOutput } from "../../src/exec/compress.js";
+import { dispatchHostEvent } from "../../src/hooks/dispatch.js";
+import { emptyAgySession } from "../../src/util/session.js";
 import {
-    COUPLED_RELATION_META,
-    collectCoupledArtifacts,
-    compressExecOutput,
-    dispatchHostEvent,
-    emptyAgySession,
     evaluateAgyPreTool,
+    rewriteChainedPlexerCommand,
+    rewriteSingleNpxPlexerCommand,
+} from "../../src/hooks/engine/pre-tool.js";
+import {
     handleAgyPostTool,
     handleHostPostTool,
     isPureCommentOrWhitespaceEdit,
-    rewriteChainedPlexerCommand,
-    rewriteSingleNpxPlexerCommand,
-    runPostEditAstGuard,
-} from "../../src/hooks/index.js";
+} from "../../src/hooks/engine/post-tool.js";
 
 const REPO_ROOT = resolve(import.meta.dirname, "..", "..");
 const HOOK_RUNNER = join(REPO_ROOT, "bin", "plexer-hook-run.sh");
@@ -59,7 +59,7 @@ describe("Wave 3: Consolidated Hooks, Lean Turn-0, Zero-Friction PreToolUse, Fai
         const [dispMod, preMod, sesMod, editMod] = await Promise.all([
             import("../../src/hooks/dispatch.js"),
             import("../../src/hooks/engine/pre-tool.js"),
-            import("../../src/hooks/session.js"),
+            import("../../src/util/session.js"),
             import("../../src/hooks/engine/post-tool.js"),
         ]);
         assert.equal(dispMod.dispatchHostEvent, dispatchHostEvent);

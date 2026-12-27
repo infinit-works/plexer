@@ -1,6 +1,4 @@
-/**
- * Cursor host hook adapter (`src/hooks/adapters/cursor.js`).
- */
+/** Hooks of Cursor. */
 import { handleHostPostTool } from "../engine/post-tool.js";
 import { handleTurn0Hook } from "./claude.js";
 

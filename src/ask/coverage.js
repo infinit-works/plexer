@@ -1,7 +1,4 @@
-/**
- * Revision-aware, canonical span coverage helpers shared by Turn-0,
- * PreTool/PostTool hooks, shell reads, and `plexer read` (`src/ask/coverage.js`).
- */
+/** Which lines of a file the agent has already seen, for the prompt hook, the tool hooks and `plexer read`. */
 import { resolve } from "node:path";
 import { tryStatSync } from "../util/fs.js";
 import { fileVersion, mergeSpan, normalizeRelFile, stampSeenMtime } from "../util/spans.js";

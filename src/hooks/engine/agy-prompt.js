@@ -26,7 +26,8 @@ import { MAX_CONTEXT, contextForPrompt, setIndexedWorkspaces, startPrompt, takeN
 import { forbidsRepoReads } from "../prompt/limits.js";
 import { hasPlanToHandOver, syncAgyOrchestratorInvocationState, takePlan } from "../prompt/plan.js";
 import { hasIndex, isIndexable, refreshWorkspaceDirs } from "../prompt/refresh.js";
-import { detectCompactionReset, writeAgyLastRepo } from "../session.js";
+import { detectCompactionReset } from "../../util/session.js";
+import { writeAgyLastRepo } from "../../util/state.js";
 import { triggerBackgroundSync } from "./post-tool.js";
 
 const NOTHING = "{}\n";

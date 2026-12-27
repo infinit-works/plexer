@@ -1,6 +1,3 @@
-/**
- * 7-verb `plexer health` CLI parser and dispatcher (`src/health/cli.js`).
- */
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { resolve } from "node:path";
 import { refExists } from "../blast/diff.js";

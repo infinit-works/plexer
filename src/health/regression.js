@@ -1,6 +1,4 @@
-/**
- * Pre-image diff regression classifier and ratchet gate (`src/health/regression.js`).
- */
+/** Tells new findings of a change from older ones. */
 import { evaluateFailThreshold } from "./scoring.js";
 import { normPath } from "./store.js";
 import { plural } from "../util/spans.js";

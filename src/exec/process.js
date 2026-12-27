@@ -1,7 +1,4 @@
-/**
- * Shared child-process spawning, process-group termination, and UTF-8-safe
- * head/tail capture helpers (`src/exec/process.js`).
- */
+/** Starts programs, keeps the start and end of what they print, and stops them with everything they started. */
 import { spawn } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { StringDecoder } from "node:string_decoder";

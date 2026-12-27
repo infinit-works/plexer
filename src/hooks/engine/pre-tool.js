@@ -1,6 +1,4 @@
-/**
- * Zero-friction `PreToolUse` engine (`src/hooks/engine/pre-tool.js`).
- */
+/** Before a tool runs: answers searches and reads from the index, and stops a repeated one. */
 import { existsSync } from "node:fs";
 import { extname, relative, resolve } from "node:path";
 import { loadGraphFileNodes } from "../../context/graph-store.js";
@@ -43,7 +41,7 @@ import {
     unquoteCommandLine,
 } from "../agy/shell-rewrite.js";
 import { NON_CODE_DOC_CONFIG_EXTS, READ_TOOL_RE, SEARCH_TOOL_RE, SHELL_TOOL_RE } from "../tool-names.js";
-import { shouldAutoCompressCommand } from "./exec-compress.js";
+import { shouldAutoCompressCommand } from "../../exec/compress.js";
 import { drainPendingLspDiagnostics } from "./lsp-delta.js";
 
 export { evaluateSearchAndGatePreTool, rewriteShellExplorationCommand };

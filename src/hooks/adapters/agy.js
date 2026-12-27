@@ -1,6 +1,4 @@
-/**
- * Antigravity host hook adapter (`src/hooks/adapters/agy.js`).
- */
+/** Hooks of Google Antigravity. */
 import { existsSync } from "node:fs";
 import { resolve } from "node:path";
 import { contextDirFor } from "../../util/paths.js";

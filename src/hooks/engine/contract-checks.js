@@ -9,7 +9,7 @@ import { contentHash } from "../../util/id.js";
 import { readSourceFileUncached } from "../../util/read-cache.js";
 import { cacheDir } from "../../util/state.js";
 import { truncateUtf8Bytes } from "../../util/truncate.js";
-import { promptDigest } from "../session.js";
+import { promptDigest } from "../../util/session.js";
 
 const KEEP_TEXT_MS = 24 * 60 * 60 * 1000,
     MAX_CHECKS = 8;

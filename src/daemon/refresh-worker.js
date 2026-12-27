@@ -1,9 +1,4 @@
-/**
- * Out-of-process background graph refresh worker for `plexerd` (`src/daemon/refresh-worker.js`).
- *
- * Runs `ensureFreshGraph` in a separate Node process so synchronous AST extraction,
- * SQLite writes, and git probes never block the daemon's single-threaded IPC event loop.
- */
+/** Refreshes an index in its own process, so that the daemon keeps answering meanwhile. */
 import { ensureFreshGraph } from "../graph/refresh.js";
 
 let queue = Promise.resolve();

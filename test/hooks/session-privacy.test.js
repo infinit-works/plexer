@@ -8,7 +8,7 @@ import { buildGraph } from "../../src/graph/build.js";
 import { runCli } from "../../src/cli/cli-main.js";
 import { warmGrammars } from "../../src/graph/grammars.js";
 import { handleAgyPostTool, recordEditBlastForAgy } from "../../src/hooks/engine/post-tool.js";
-import { agySessionPath, readAgySession, writeAgySession } from "../../src/hooks/session.js";
+import { agySessionPath, readAgySession, writeAgySession } from "../../src/util/session.js";
 import { readSessionState } from "../../src/util/spans.js";
 import { evaluateSearchAndGatePreTool } from "../../src/hooks/agy/shell-rewrite.js";
 

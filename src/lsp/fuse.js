@@ -1,7 +1,4 @@
-/**
- * Live LSP-to-graph reference fusion (`src/lsp/fuse.js`).
- * Opportunistically upgrades static callers/blast/rename with exact LSP references & implementations.
- */
+/** Adds the references of a running language server to those of the index. */
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { isFileLikeNode, tryRealpath } from "../util/fs.js";

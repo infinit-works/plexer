@@ -1,7 +1,3 @@
-/**
- * `build`, `check`, `batch`, `health`, `viz`, `mcp`, `init`, `setup`,
- * `uninstall`, `exec`, and `config` CLI command handlers (`src/cli/commands/admin.js`).
- */
 import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { isAbsolute, join, relative, resolve } from "node:path";

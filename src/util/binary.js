@@ -1,6 +1,4 @@
-/**
- * Shared executable discovery and root-containment helpers (`src/util/binary.js`).
- */
+/** Finds programs, but never takes one from inside the repository by accident. */
 import { accessSync, constants as fsConstants } from "node:fs";
 import { delimiter, extname, isAbsolute, join, resolve } from "node:path";
 import { isWithinRoot, lruMapSet, tryStatSync } from "./fs.js";

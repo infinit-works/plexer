@@ -1,7 +1,4 @@
-/**
- * Pretext-powered fast text measurement, code-aware multiline wrapping, and exact pixel-clamped
- * ellipsis engine for Canvas2D, layout sizing, and Treemap DOM tiles (zero hot-path reflow/measureText).
- */
+/** Measures, wraps and shortens text without asking the browser for a layout. */
 import {
     pretextPrepareWithSegments,
     pretextMeasureNaturalWidth,

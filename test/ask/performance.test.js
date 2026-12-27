@@ -8,7 +8,7 @@ import { rankPlaces } from "../helpers/rank.js";
 import { contextDirFor } from "../../src/context/node-file.js";
 import { probeDrift, readFingerprint } from "../../src/graph/fingerprint.js";
 import { TOOLS } from "../../src/mcp/tools.js";
-import { agySessionPath, emptyAgySession, readAgySession, writeAgySession } from "../../src/hooks/session.js";
+import { agySessionPath, emptyAgySession, readAgySession, writeAgySession } from "../../src/util/session.js";
 import { mergeSpan, spanStart } from "../../src/util/spans.js";
 import { dispatchHostEvent } from "../../src/hooks/dispatch.js";
 import { rewriteShellExplorationCommand } from "../../src/hooks/agy/shell-rewrite.js";

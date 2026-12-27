@@ -1,6 +1,4 @@
-/**
- * Shared CLI execution context, captured I/O bridge, root resolution, and refresh helpers (`src/cli/commands/context.js`).
- */
+/** What every command needs: output, the repository it is about, and a fresh index. */
 import { AsyncLocalStorage } from "node:async_hooks";
 import { existsSync, statSync } from "node:fs";
 import { join, resolve } from "node:path";
