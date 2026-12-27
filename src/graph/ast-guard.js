@@ -375,13 +375,23 @@ function declNodeBindsName(node, targetName, isRoot) {
     return false;
 }
 
+/** Whether the names declared directly in here are members, which code inside only reaches through the type. */
+const isTypeBody = (node) =>
+    (node.type === "block" && node.parent?.type === "class_definition") ||
+    (node.type === "declaration_list" && /^(?:impl|trait)_item$/.test(node.parent?.type));
+
+function isMethodDeclaration(fn) {
+    const parent = fn.parent?.type === "decorated_definition" ? fn.parent.parent : fn.parent;
+    return METHOD_TYPES.has(fn.type) || Boolean(parent && isTypeBody(parent));
+}
+
 /** Whether a function has the name for itself inside, by its own name or by a parameter. */
 function functionHeaderBindsName(fn, targetName, rootId) {
     const parent = fn.parent;
     const isTopLevelDecl =
         NAMED_FN_TYPES.has(fn.type) && parent && (parent.id === rootId || parent.type === "export_statement");
     const name = fn.childForFieldName("name");
-    if (!isTopLevelDecl && !METHOD_TYPES.has(fn.type) && name?.type === "identifier" && name.text === targetName)
+    if (!isTopLevelDecl && !isMethodDeclaration(fn) && name?.type === "identifier" && name.text === targetName)
         return true;
     const params = fn.childForFieldName("parameters");
     return params && PARAM_CONTAINER_TYPES.has(params.type)
@@ -422,7 +432,7 @@ function collectScopeDirectBindings(scopeNode, targetName, isRoot, rootId) {
         if (!cur) continue;
         const t = cur.type;
         if (cur.id !== scopeNode.id && SCOPE_TYPES.has(t)) {
-            if (NAMED_DECL_TYPES.has(t) && (isRoot || isFnScope) && declNodeBindsName(cur, targetName, isRoot))
+            if (NAMED_DECL_TYPES.has(t) && !isTypeBody(scopeNode) && declNodeBindsName(cur, targetName, isRoot))
                 return true;
             if (!isFnScope || FN_SCOPE_TYPES.has(t)) continue;
             // Inside a non-function block within a function scope, still look for hoisted `var` declarations.
@@ -510,7 +520,7 @@ export async function findAstIdentifierRanges(filePath, sourceText, targetName) 
     const ranges = [];
     for (const m of matches) {
         if (filterShadowed && m.isShadowed && !m.isProp) continue;
-        ranges.push({ startIndex: m.startIndex, endIndex: m.endIndex, line: m.line });
+        ranges.push({ startIndex: m.startIndex, endIndex: m.endIndex, line: m.line, isProp: m.isProp });
     }
     return ranges.sort((a, b) => a.startIndex - b.startIndex);
 }

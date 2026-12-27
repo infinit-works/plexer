@@ -12,8 +12,9 @@ import { parseAstSync } from "../../health/ast-slop.js";
 import { formatImpactTestResult, runImpactTests } from "../../test-runner/impact-test.js";
 import { tryLstatSync, tryRealpath, tryUnlinkSync, writeFileAtomic } from "../../util/fs.js";
 import { lineDiff } from "../../util/line-diff.js";
+import { qualifiedName } from "../../util/graph-types.js";
 import { toPosixPath, isSensitivePath } from "../../util/paths.js";
-import { isHiddenDotPath, isOutsideRelativePath, plural } from "../../util/spans.js";
+import { isHiddenDotPath, isOutsideRelativePath, plural, spanRange } from "../../util/spans.js";
 
 export const VALID_IDENT_RE = /^[A-Za-z_$][A-Za-z0-9_$]*$/;
 export const CODE_EXT_RE = /\.(?:[cm]?[jt]sx?|pyi?|luau?)$/i;
@@ -1678,4 +1679,16 @@ export async function finalizeRefactorPlan(absRoot, ctxDir, op, rawEdits, warnin
         ...(refreshWarning ? { refreshWarning } : {}),
         ...extra,
     };
+}
+
+/** Names the interfaces that ask for a method with this name, as they may have to change with it. */
+export function interfaceWarnings(graph, method) {
+    if (method.kind !== "method") return [];
+    const interfaces = new Set(
+        graph.nodes.filter((n) => /^(?:interface|trait|protocol)$/.test(n.kind)).map((n) => `${n.path} ${n.name}`),
+    );
+    const asking = graph.nodes
+        .filter((n) => n.name === method.name && n.id !== method.id && interfaces.has(`${n.path} ${n.owner}`))
+        .map((n) => `${n.path}:L${spanRange(n.span)?.start} ${qualifiedName(n)}`);
+    return asking.length ? [`If one of these has to stay satisfied, change it as well: ${asking.join(", ")}.`] : [];
 }

@@ -23,6 +23,7 @@ import {
     collectBarrelReexportChain,
     decodeStrictUtf8,
     fileMode,
+    interfaceWarnings,
     maskCodePreservingLayout,
     normalizeRel,
     notifyLsp,
@@ -45,6 +46,8 @@ const RENAME_CODE_RELATIONS = new Set([
     "decorates",
     "schema_link",
 ]);
+/** Here the index knows the types, so a use it has no link for belongs to something else. */
+const TYPED_LANGUAGE_RE = /\.(?:go|rs|java|kt|cs|swift|dart|scala)$/;
 const MEMBER_NODE_KINDS = new Set(["method", "property", "field", "member", "getter", "setter"]);
 
 const isCodeRenamePath = (rel) => typeof rel === "string" && CODE_RENAME_EXT_RE.test(rel);
@@ -178,8 +181,11 @@ function filterMemberRanges(sourceText, ranges, rel, renameCtx) {
         ...(renameCtx.memberEdgeLinesByFile?.get(rel) ?? []),
         ...(lspLines ?? []),
     ]);
+    const uses = renameCtx.memberEdgeLinesByFile?.get(rel) ?? new Set();
+    const usesOfOthers = renameCtx.otherEdgeLinesByFile?.get(rel) ?? new Set();
     const isDefFile = renameCtx.defFiles?.has(rel);
     const hasLspGroundTruth = Boolean(renameCtx.lspUsed && renameCtx.lspVerifiedLines?.size > 0);
+    const declarations = declarationsIn(sourceText, ranges, rel, renameCtx.defNodes);
     const out = [];
     for (const r of ranges) {
         const line = offsetToLine(lineStarts, r.startIndex);
@@ -188,8 +194,22 @@ function filterMemberRanges(sourceText, ranges, rel, renameCtx) {
         const isMemberAccess = memberPrefixRe.test(before);
         const isDeclLine = isDefFile && isMethodDeclLineAt(sourceText, r.startIndex);
 
+        if (declarations.has(r)) {
+            out.push(r);
+            continue;
+        }
         if (lspLines?.has(line)) {
             if (isMemberAccess || isDeclLine || !isChainedSubprop) out.push(r);
+            continue;
+        }
+        if (TYPED_LANGUAGE_RE.test(rel)) {
+            const after = sourceText.slice(r.endIndex, r.endIndex + 3);
+            // In Rust, `x.len` is a field, and `len::` a module.
+            const isOtherKind =
+                rel.endsWith(".rs") && !/^(?:\(|::<)/.test(after) && (/\.\s*$/.test(before) || after.startsWith("::"));
+            if (isOtherKind && renameCtx.defNodes[0].kind === "method") continue;
+            if (uses.has(line) && (isMemberAccess || r.isProp)) out.push(r);
+            else if (isMemberAccess && !usesOfOthers.has(line)) renameCtx.leftAlone.push(`${rel}:L${line}`);
             continue;
         }
         if (verifiedLines.has(line)) {
@@ -205,23 +225,49 @@ function filterMemberRanges(sourceText, ranges, rel, renameCtx) {
     return out;
 }
 
-/** Where the methods and fields of this file with the same name are declared. */
-function sameNamedMemberDeclarations(sourceText, ranges, rel, members = []) {
-    const lineStarts = computeLineOffsets(sourceText),
-        found = new Set();
-    for (const member of members) {
-        const span = normalizeRel(member.path || member.file) === rel ? spanRange(member.span) : null;
-        const isDeclaration = (r) => {
-            const line = offsetToLine(lineStarts, r.startIndex);
-            return (
-                line === span.start ||
-                (line > span.start && line <= span.end && isMethodDeclLineAt(sourceText, r.startIndex))
-            );
-        };
-        const declaration = span && ranges.find(isDeclaration);
-        if (declaration) found.add(declaration);
+/** The range where the definition is declared. Its span can begin with decorators. */
+function declarationRange(sourceText, lineStarts, ranges, node) {
+    const span = spanRange(node.span);
+    if (!span) return undefined;
+    return ranges.find((r) => {
+        const line = offsetToLine(lineStarts, r.startIndex);
+        if (line === span.start) return true;
+        if (line < span.start || line > span.end || !isMethodDeclLineAt(sourceText, r.startIndex)) return false;
+        // A line of the body can look like a declaration: `run(x)`.
+        const above = sourceText.slice(lineStarts[span.start - 1], lineStarts[line - 1]);
+        return /^\s*(?:@|#\[)/.test(above) && !/^\s*(?:async\s+)?(?:def|fn|pub)\b|\{\s*$/m.test(above);
+    });
+}
+
+const nodesIn = (nodes = [], rel) => nodes.filter((n) => normalizeRel(n.path || n.file) === rel);
+
+/** Where those of the definitions that are in this file are declared. */
+function declarationsIn(sourceText, ranges, rel, definitions) {
+    const lineStarts = computeLineOffsets(sourceText);
+    return new Set(nodesIn(definitions, rel).map((node) => declarationRange(sourceText, lineStarts, ranges, node)));
+}
+
+/**
+ * The first line where `ranges` contradicts the index: the declaration or a use that would keep its name, or a use of
+ * another definition with the name that would change.
+ */
+function lineAgainstIndex(sourceText, ranges, rel, oldSym, renameCtx) {
+    const lineStarts = computeLineOffsets(sourceText);
+    const lineOf = (r) => offsetToLine(lineStarts, r.startIndex);
+    const changed = new Set(ranges.map(lineOf));
+    const words = findWordBoundaryRanges(sourceText, oldSym, rel);
+    for (const node of nodesIn(renameCtx.defNodes, rel)) {
+        const declaration = declarationRange(sourceText, lineStarts, words, node);
+        if (declaration && !changed.has(lineOf(declaration))) return lineOf(declaration);
     }
-    return found;
+    if (renameCtx.isMemberRename && !TYPED_LANGUAGE_RE.test(rel)) return undefined;
+    const uses = renameCtx.memberEdgeLinesByFile.get(rel) ?? new Set();
+    const usesOfOthers = renameCtx.otherEdgeLinesByFile.get(rel) ?? new Set();
+    const wordLines = new Set(words.map(lineOf));
+    return (
+        [...uses].find((line) => wordLines.has(line) && !changed.has(line)) ??
+        [...usesOfOthers].find((line) => changed.has(line) && !uses.has(line))
+    );
 }
 
 function filterPropertyRanges(
@@ -233,10 +279,32 @@ function filterPropertyRanges(
     if (isMemberRename) return renameCtx ? filterMemberRanges(sourceText, ranges, rel, renameCtx) : ranges;
     const masked = maskCodePreservingLayout(sourceText, rel);
     const aliases = collectNamespaceAliases(sourceText, rel);
-    const members = sameNamedMemberDeclarations(sourceText, ranges, rel, renameCtx?.sameNamedMembers);
+    const members = declarationsIn(sourceText, ranges, rel, renameCtx?.sameNamedMembers);
+    const declarations = declarationsIn(sourceText, ranges, rel, renameCtx?.defNodes);
+    for (const { startIndex } of declarations.values().filter(Boolean)) {
+        const owner = /([A-Za-z_]\w*)[.:]$/.exec(masked.slice(Math.max(0, startIndex - 80), startIndex));
+        if (owner) aliases.add(owner[1]); // `function M.run()` in Luau
+    }
+    // `Self::run` and `A::run` are methods, when `A` has one with the name.
+    const owners = new Set(["Self", ...(renameCtx?.sameNamedMembers ?? []).map((n) => n.owner)]);
     const out = [];
     for (const r of ranges) {
         if (members.has(r)) continue;
+        if (declarations.has(r)) {
+            out.push(r);
+            continue;
+        }
+        const type = /([A-Za-z_]\w*)(?:::<[^;{}]*>)?::$/.exec(
+            masked.slice(Math.max(0, r.startIndex - 96), r.startIndex),
+        );
+        if (type && owners.has(type[1])) continue;
+        // The name of a field, as in `Options { run: 1 }`
+        if (
+            r.isProp &&
+            /\.(?:rs|go)$/.test(rel) &&
+            !/[.:]\s*$/.test(masked.slice(Math.max(0, r.startIndex - 8), r.startIndex))
+        )
+            continue;
         const action = classifyPropertyOccurrence(masked, r.startIndex, r.endIndex, isDefFile, aliases);
         if (action === "skip") continue;
         out.push(action === "shorthand" && oldSym && newSym ? { ...r, replacement: `${oldSym}: ${newSym}` } : r);
@@ -350,8 +418,11 @@ function parseRenameTargetSpec(rawOldName, absRoot = null, graph = null) {
     return { raw, fileSpec, symSpec, oldSym: symSpec.split(/[.#]/).pop() || symSpec };
 }
 
+/** `Purse.total`, and for a function inside another one `outer.inner`. */
+const pathInFile = (n) => /#([^~@]+)/.exec(n.id)?.[1] ?? (qualifiedName(n) || n.name);
+
 function nodeMatchesRenameSpec(n, symSpec, oldSym) {
-    if (n.name === symSpec) return true;
+    if (n.name === symSpec || pathInFile(n) === symSpec) return true;
     const qual = qualifiedName(n);
     if (
         qual &&
@@ -379,7 +450,7 @@ function collectRenameCandidates(graph, targetSpec, inScope) {
           })
         : allCodeDefs;
     // In `mux.go:handler`, a function of the file comes before a method or field with that name.
-    const exact = fileSpec ? named.filter((n) => (qualifiedName(n) || n.name) === symSpec) : [];
+    const exact = fileSpec ? named.filter((n) => pathInFile(n) === symSpec) : [];
     const defNodes = exact.length ? exact : named;
     if (defNodes.length === 0) {
         return {
@@ -390,13 +461,11 @@ function collectRenameCandidates(graph, targetSpec, inScope) {
         };
     }
     if (defNodes.length > 1) {
-        const distinct = new Set(
-            defNodes.map((n) => `${normalizeRel(n.path || n.file)}::${qualifiedName(n) || n.name}`),
-        );
+        const distinct = new Set(defNodes.map((n) => `${normalizeRel(n.path || n.file)}::${pathInFile(n)}`));
         if (!fileSpec || distinct.size > 1) {
             const candidates = defNodes.map((n) => ({
                 file: normalizeRel(n.path || n.file),
-                name: qualifiedName(n) || n.name,
+                name: pathInFile(n),
                 kind: n.kind,
                 span: n.span || null,
             }));
@@ -433,6 +502,8 @@ function collectRenameCandidates(graph, targetSpec, inScope) {
         (n) => n.name === oldSym && !defIds.has(n.id) && isMemberDefinitionNode(n),
     );
     const memberEdgeLinesByFile = new Map();
+    const otherEdgeLinesByFile = new Map();
+    const otherIds = new Set(graph.nodes.filter((n) => n.name === oldSym && !defIds.has(n.id)).map((n) => n.id));
     const nodeById = new Map(graph.nodes.map((n) => [n.id, n]));
     for (const e of graph.edges ?? []) {
         if (
@@ -441,14 +512,16 @@ function collectRenameCandidates(graph, targetSpec, inScope) {
             e.relation === "interface_dispatch"
         )
             continue;
-        if (!defIds.has(e.target ?? e.to)) continue;
+        const isOurs = defIds.has(e.target ?? e.to);
+        if (!isOurs && !otherIds.has(e.target ?? e.to)) continue;
+        const linesByFile = isOurs ? memberEdgeLinesByFile : otherEdgeLinesByFile;
         const fromNode = nodeById.get(e.source ?? e.from);
         const fromRel = normalizeRel(fromNode?.path || fromNode?.file);
         if (!fromRel || !Array.isArray(e.sites) || !e.sites.length) continue;
-        if (!memberEdgeLinesByFile.has(fromRel)) memberEdgeLinesByFile.set(fromRel, new Set());
+        if (!linesByFile.has(fromRel)) linesByFile.set(fromRel, new Set());
         for (const s of e.sites) {
             const ln = Number(s);
-            if (Number.isInteger(ln) && ln > 0) memberEdgeLinesByFile.get(fromRel).add(ln);
+            if (Number.isInteger(ln) && ln > 0) linesByFile.get(fromRel).add(ln);
         }
     }
     addGraphEdgeCandidates(graph, defIds, defFiles, inScope, candidateFiles, directSymbolFiles, outOfScopeCallers);
@@ -460,7 +533,9 @@ function collectRenameCandidates(graph, targetSpec, inScope) {
         outOfScopeCallers,
         defHeaderLinesByFile,
         memberEdgeLinesByFile,
+        otherEdgeLinesByFile,
         sameNamedMembers,
+        leftAlone: [],
         isMemberRename: defNodes.some(isMemberDefinitionNode),
         lspUsed: false,
     };
@@ -677,6 +752,13 @@ async function planSingleFileRename(absRoot, realRoot, rel, oldSym, newSym, rena
         renameCtx,
     });
     ranges = keepLspVerifiedRanges(beforeText, rawRanges, ranges, renameCtx.lspVerifiedLines?.get(rel));
+    const unclear = lineAgainstIndex(beforeText, ranges, rel, oldSym, renameCtx);
+    if (unclear !== undefined) {
+        const error =
+            `Nothing was changed: ${rel}:L${unclear} says "${oldSym}", which is the name of several things, ` +
+            "and it is not certain that this one is meant there.";
+        return { aborted: { ok: false, file: rel, error } };
+    }
     if (ranges.length === 0) return { skipped: true };
     const afterText = applyRanges(beforeText, ranges, newSym);
     if (afterText === beforeText) return { skipped: true };
@@ -858,6 +940,11 @@ export async function applyPlexerRename(rootDir, oldName, newName, opts = {}) {
         const res = await planSingleFileRename(absRoot, realRoot, rel, oldSym, newSym, renameCtx, opts);
         if (res.aborted) return res.aborted;
         if (res.plan) planned.push(res.plan);
+    }
+    if (renameCtx.isMemberRename) warnings.push(...interfaceWarnings(graph, renameCtx.defNodes[0]));
+    if (renameCtx.leftAlone.length) {
+        const places = renameCtx.leftAlone.slice(0, 8).join(", ") + (renameCtx.leftAlone.length > 8 ? ", …" : "");
+        warnings.push(`Left as they are, because the index does not link them to this definition: ${places}.`);
     }
     if (planned.length === 0)
         return { ok: false, error: `Found definition for "${oldSym}" but 0 replaceable AST identifier occurrences.` };

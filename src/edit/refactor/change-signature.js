@@ -24,6 +24,7 @@ import {
     extractParamMeta,
     finalizeRefactorPlan,
     findBalancedClose,
+    interfaceWarnings,
     langOfFile,
     loadOrBuildGraph,
     maskCodePreservingLayout,
@@ -1069,16 +1070,6 @@ function linesOfLinks(graph, ids, relation) {
     return byFile;
 }
 
-/** The methods with the same name that an interface asks for, as `path:line name`. */
-function interfacesWith(graph, method) {
-    const interfaces = new Set(
-        graph.nodes.filter((n) => /^(?:interface|trait|protocol)$/.test(n.kind)).map((n) => `${n.path} ${n.name}`),
-    );
-    return graph.nodes
-        .filter((n) => n.name === method.name && n.id !== method.id && interfaces.has(`${n.path} ${n.owner}`))
-        .map((n) => `${n.path}:L${parseNodeSpan(n)?.start} ${qualifiedName(n)}`);
-}
-
 /** Finds the one node that `<file:symbol>` or `<symbol>` means, and its file. */
 function resolveSignatureTarget(absRoot, realRoot, graph, spec) {
     const nodes = (graph?.nodes ?? []).filter((n) => !isFileLikeNode(n));
@@ -1229,8 +1220,7 @@ export async function runChangeSignature(absRoot, realRoot, ctxDir, posArgs, opt
         warnings.push(`Used without a call, so check who calls it there: ${places.join(", ")}.`);
     }
 
-    const asking = defNode.kind === "method" ? interfacesWith(graph, defNode) : [];
-    if (asking.length) warnings.push(`If one of these has to stay satisfied, change it as well: ${asking.join(", ")}.`);
+    warnings.push(...interfaceWarnings(graph, defNode));
 
     const plannedRaw = [];
     let callSitesUpdated = 0;

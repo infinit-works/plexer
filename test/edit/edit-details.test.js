@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { describe, it } from "node:test";
 import { applyMultiFilePatch } from "../../src/edit/patch.js";
 import { runStructuralRefactor } from "../../src/edit/refactor.js";
+import { applyPlexerRename } from "../../src/edit/rename.js";
 import { findAstIdentifierRanges } from "../../src/graph/ast-guard.js";
 import { buildGraph } from "../../src/graph/build.js";
 import { writeFiles } from "../helpers/fixture.js";
@@ -214,5 +215,80 @@ describe("change-signature changes every call that the index knows, or nothing",
         assert.equal(result.ok, false);
         assert.match(result.error, /by hand: a\.go:L11/);
         assert.equal(result.read("a.go"), go);
+    });
+});
+
+describe("rename follows one definition, also when others have its name", () => {
+    async function renamed(t, files, target) {
+        const root = makeTrackedTempDir(t);
+        writeFiles(root, files);
+        await buildGraph(root);
+        const result = await applyPlexerRename(root, target, "start", { dryRun: false });
+        return { ...result, text: (path) => readFileSync(join(root, path), "utf8") };
+    }
+
+    it("in Rust, where a type has a method with the name", async (t) => {
+        const code =
+            "fn run(x: u8) -> u8 {\n    x\n}\nstruct A;\nimpl A {\n    fn run(x: u8) -> u8 {\n        run(x)\n    }\n" +
+            "    fn go(&self) -> u8 {\n        Self::run(1) + A::run(2)\n    }\n}\n";
+        const result = await renamed(t, { "Cargo.toml": '[package]\nname = "d"\n', "src/d.rs": code }, "src/d.rs:run");
+        assert.equal(result.ok, true, result.error);
+        const expected = code.replace("fn run(x: u8) -> u8 {\n    x", "fn start(x: u8) -> u8 {\n    x");
+        assert.equal(result.text("src/d.rs"), expected.replace("        run(x)", "        start(x)"));
+    });
+
+    it("in Python, where a method and a nested function have the name", async (t) => {
+        const code =
+            "def run(x):\n    return x\n\n\nclass A:\n    def run(self, x):\n        return run(x)\n\n\n" +
+            "def mk():\n    def run():\n        return 2\n\n    return run()\n";
+        const result = await renamed(t, { "b.py": code }, "b.py:run");
+        assert.equal(result.ok, true, result.error);
+        const expected = code
+            .replace("def run(x)", "def start(x)")
+            .replace("        return run(x)", "        return start(x)");
+        assert.equal(result.text("b.py"), expected);
+    });
+
+    it("in JavaScript, where a nested function has the name", async (t) => {
+        const code =
+            "export function run(x) {\n    return x;\n}\nexport function mk() {\n    function run() {\n        return 2;\n    }\n" +
+            "    return run();\n}\nrun(1);\n";
+        const result = await renamed(t, { "b.js": code }, "b.js:run");
+        assert.equal(result.ok, true, result.error);
+        const expected = code.replace("export function run", "export function start").replace("\nrun(1)", "\nstart(1)");
+        assert.equal(result.text("b.js"), expected);
+    });
+
+    it("of a Go method: the declaration, the calls that the index knows, and nothing of other types", async (t) => {
+        const code = [
+            "package m",
+            'import "strings"',
+            "type A struct{ n int }",
+            "",
+            "func (a *A) Len(x int) int { return x }",
+            "",
+            "func two(a *A, r *strings.Reader) int {",
+            "\treturn a.Len(1) +",
+            "\t\tr.Len()",
+            "}",
+            "",
+        ].join("\n");
+        const result = await renamed(t, { "go.mod": "module m\n", "a.go": code }, "a.go:A.Len");
+        assert.equal(result.ok, true, result.error);
+        assert.equal(result.text("a.go"), code.replace(") Len(x", ") start(x").replace("a.Len(1)", "a.start(1)"));
+        assert.match(result.warnings.join(), /a\.go:L9/);
+    });
+
+    it("of a Rust method, without the field of the same name", async (t) => {
+        const code =
+            "struct A {\n    run: u8,\n}\nimpl A {\n    fn run(&self) -> u8 {\n        self.run\n    }\n}\n" +
+            "fn two(a: &A) -> u8 {\n    a.run() + a.run\n}\n";
+        const result = await renamed(
+            t,
+            { "Cargo.toml": '[package]\nname = "d"\n', "src/d.rs": code },
+            "src/d.rs:A.run",
+        );
+        assert.equal(result.ok, true, result.error);
+        assert.equal(result.text("src/d.rs"), code.replace("fn run", "fn start").replace("a.run()", "a.start()"));
     });
 });
