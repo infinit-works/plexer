@@ -802,6 +802,14 @@ async function augmentRenameCandidatesWithLsp(absRoot, graph, renameCtx, inScope
     return { lspUsed, lspAddedFiles: [...added].sort() };
 }
 
+const countSites = (planned) => planned.reduce((sum, p) => sum + p.count, 0);
+
+function formatRenameSummary(oldSym, newSym, planned) {
+    const listed = planned.slice(0, 12).map((p) => `  ${p.rel} (${p.count})`);
+    if (planned.length > 12) listed.push(`  … (+${planned.length - 12} more file(s); pass --json for full list)`);
+    return `renamed ${oldSym} -> ${newSym} across ${planned.length} file(s) (${countSites(planned)} site(s)):\n${listed.join("\n")}`;
+}
+
 export async function applyPlexerRename(rootDir, oldName, newName, opts = {}) {
     const absRoot = resolve(rootDir);
     const realRoot = tryRealpath(absRoot) ?? absRoot;
@@ -816,11 +824,8 @@ export async function applyPlexerRename(rootDir, oldName, newName, opts = {}) {
     if (oldSym === newSym) return { ok: false, error: `Old and new symbol names are identical ("${oldSym}").` };
     if (!graph?.nodes?.length) return { ok: false, error: "No plexer graph found. Run `plexer build` first." };
 
-    const prefixes = []
-        .concat(opts.in || [])
-
-        .map((p) => normalizeRel(p).replace(/\/$/, ""))
-        .filter(Boolean);
+    const scopes = opts.in ? [].concat(opts.in) : [];
+    const prefixes = scopes.map((p) => normalizeRel(p).replace(/\/$/, "")).filter(Boolean);
     const inScope = (rel) => !prefixes.length || prefixes.some((p) => rel === p || rel.startsWith(`${p}/`));
     const renameCtx = collectRenameCandidates(graph, targetSpec, inScope);
     if (renameCtx.errorRes) return renameCtx.errorRes;
@@ -896,18 +901,15 @@ export async function applyPlexerRename(rootDir, oldName, newName, opts = {}) {
             };
         }
     }
-    const totalSites = planned.reduce((a, p) => a + p.count, 0);
-    const listed = planned.slice(0, 12).map((p) => `  ${p.rel} (${p.count})`);
-    if (planned.length > 12) listed.push(`  … (+${planned.length - 12} more file(s); pass --json for full list)`);
     return {
         ok: true,
         dryRun: Boolean(opts.dryRun),
         oldName: oldSym,
         newName: newSym,
         filesChanged: planned.length,
-        totalSites,
+        totalSites: countSites(planned),
         files,
-        summary: `${opts.dryRun ? "[dry-run] " : ""}renamed ${oldSym} -> ${newSym} across ${planned.length} file(s) (${totalSites} site(s)):\n${listed.join("\n")}`,
+        summary: `${opts.dryRun ? "[dry-run] " : ""}${formatRenameSummary(oldSym, newSym, planned)}`,
         ...(warnings.length ? { warnings } : {}),
         ...(lspUsed ? { lspUsed: true } : {}),
         ...(lspAddedFiles.length > 0 ? { lspAddedFiles } : {}),

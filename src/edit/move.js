@@ -36,6 +36,7 @@ import {
     collectMissingParentDirs,
     computeRelSpecifier,
     decodeStrictUtf8,
+    fileMode,
     maskCodePreservingLayout,
     pruneEmptyDirs,
     runTestsAndMaybeRollback,
@@ -1191,7 +1192,8 @@ function collectCandidateFilesForMoveRewrite(graph, absRoot, realRoot, allFiles,
     return { candidates: [...candidates], edgeLinkedCallers };
 }
 
-function rollbackMovedUpdates(absSrc, absDst, relSrc, relDst, absRoot, moveMethod, writtenBackups, createdDirs) {
+function rollbackMovedUpdates(paths, { moveMethod, writtenBackups, createdDirs }) {
+    const { absSrc, absDst, relSrc, relDst, absRoot } = paths;
     const rollbackErrors = [];
     for (let k = writtenBackups.length - 1; k >= 0; k--) {
         const b = writtenBackups[k];
@@ -1201,7 +1203,7 @@ function rollbackMovedUpdates(absSrc, absDst, relSrc, relDst, absRoot, moveMetho
                 rollbackErrors.push(`${b.rel}: modified concurrently; skipped rollback`);
                 continue;
             }
-            writeFileAtomic(b.targetAbs, b.origBytes, b.origMode !== undefined ? { mode: b.origMode } : undefined);
+            writeFileAtomic(b.targetAbs, b.origBytes, { mode: b.origMode });
         } catch (rbErr) {
             rollbackErrors.push(rbErr instanceof Error ? rbErr.message : String(rbErr));
         }
@@ -1213,42 +1215,30 @@ function rollbackMovedUpdates(absSrc, absDst, relSrc, relDst, absRoot, moveMetho
             rollbackErrors.push(rbErr instanceof Error ? rbErr.message : String(rbErr));
         }
     }
-    if (createdDirs.length > 0) pruneEmptyDirs(createdDirs);
+    pruneEmptyDirs(createdDirs);
     return rollbackErrors;
 }
 
-function writeMovedUpdatesTransactionally(absSrc, absDst, relSrc, relDst, absRoot, inGit, importerUpdates) {
+/** Moves the path and writes the importers. Returns what `rollbackMovedUpdates` needs to undo it. */
+function writeMovedUpdatesTransactionally(paths, importerUpdates) {
+    const { absSrc, absDst, relSrc, relDst, absRoot } = paths;
     const createdDirs = [];
+    const inGit = isInsideGitWorktree(absRoot);
     const moveMethod = moveFilesystemPath(absSrc, absDst, relSrc, relDst, absRoot, inGit, createdDirs);
-    const writtenBackups = [];
+    const tx = { moveMethod, writtenBackups: [], createdDirs };
     try {
-        for (const u of importerUpdates) {
-            const targetAbs = join(absRoot, u.effective_file);
+        for (const { effective_file: rel, origBytes, origMode, content } of importerUpdates) {
+            const targetAbs = join(absRoot, rel);
             // CAS check before writing each importer update (RA-015).
-            const casErr = checkCasUnchanged(targetAbs, u.origBytes, u.effective_file);
+            const casErr = checkCasUnchanged(targetAbs, origBytes, rel);
             if (casErr) throw new Error(casErr);
-            const afterBytes = Buffer.from(u.content, "utf8");
-            writeFileAtomic(targetAbs, afterBytes, u.origMode !== undefined ? { mode: u.origMode } : undefined);
-            writtenBackups.push({
-                rel: u.effective_file,
-                targetAbs,
-                origBytes: u.origBytes,
-                origMode: u.origMode,
-                afterBytes,
-            });
+            const afterBytes = Buffer.from(content, "utf8");
+            writeFileAtomic(targetAbs, afterBytes, { mode: origMode });
+            tx.writtenBackups.push({ rel, targetAbs, origBytes, origMode, afterBytes });
         }
-        return { moveMethod, writtenBackups, createdDirs };
+        return tx;
     } catch (err) {
-        const rollbackErrors = rollbackMovedUpdates(
-            absSrc,
-            absDst,
-            relSrc,
-            relDst,
-            absRoot,
-            moveMethod,
-            writtenBackups,
-            createdDirs,
-        );
+        const rollbackErrors = rollbackMovedUpdates(paths, tx);
         if (err && typeof err === "object") {
             err.rolledBack = rollbackErrors.length === 0;
             if (rollbackErrors.length > 0) {
@@ -1296,7 +1286,7 @@ function preflightMoveFileOrDir(absRoot, movePairs, importerUpdates) {
             throw new Error(`Move preflight failed: unresolved merge conflict markers in ${u.file}`);
         }
         if (u.is_artifact) {
-            if (extname(u.effective_file || u.file).toLowerCase() === ".json" && isStrictValidJson(u.orig_content)) {
+            if (extname(u.effective_file).toLowerCase() === ".json" && isStrictValidJson(u.orig_content)) {
                 try {
                     JSON.parse(u.content);
                 } catch {
@@ -1305,7 +1295,7 @@ function preflightMoveFileOrDir(absRoot, movePairs, importerUpdates) {
             }
             continue;
         }
-        const target = u.effective_file || u.file;
+        const target = u.effective_file;
         if (
             hasEmptyImportSpecifierInCode(u.content, target) &&
             !hasEmptyImportSpecifierInCode(u.orig_content, u.file)
@@ -1339,58 +1329,29 @@ function collectFilesUnderDir(absRoot, absDir) {
     return out;
 }
 
-/**
- * Synchronously move a file or directory and rewrite repo-wide imports/artifact links.
- * When `opts.rebuildGraph !== false`, exposes a non-enumerable `_rebuildPromise` for callers
- * to await background graph rebuild. For explicit `test` / `rollbackOnFail` parity across
- * `src/edit/**`, prefer `moveFileOrDirAsync`.
- */
-export function moveFileOrDir(rootDir, graph, srcArg, dstArg, opts = {}) {
-    const dryRun = Boolean(opts.dryRun);
-    const { absSrc, absDst, srcStat, relSrc, relDst, isCaseOnlyRename } = validateAndResolveMovePaths(
-        rootDir,
-        srcArg,
-        dstArg,
-    );
-    const absRoot = resolve(rootDir);
-    let movePairs;
-    if (srcStat.isDirectory()) {
-        const seenOld = new Set();
-        movePairs = [];
-        const addPair = (oldPath) => {
-            if (!oldPath || seenOld.has(oldPath)) return;
-            seenOld.add(oldPath);
-            movePairs.push({ oldPath, newPath: `${relDst}${oldPath.slice(relSrc.length)}`, isCaseOnlyRename });
-        };
-        for (const n of graph.nodes || []) {
-            if (
-                (n.kind === "file" || isArtifactNode(n)) &&
-                n.path &&
-                (n.path === relSrc || n.path.startsWith(`${relSrc}/`))
-            ) {
-                addPair(n.path);
-            }
-        }
-        for (const diskRel of collectFilesUnderDir(absRoot, absSrc)) {
-            if (diskRel === relSrc || diskRel.startsWith(`${relSrc}/`)) addPair(diskRel);
-        }
-    } else {
-        movePairs = [{ oldPath: relSrc, newPath: relDst, isCaseOnlyRename }];
-    }
-    const moveMap = new Map(movePairs.map((p) => [p.oldPath, p.newPath])),
-        movedOldSet = new Set(moveMap.keys());
-    const allFiles = [],
-        artifactPaths = new Set();
-    for (const n of graph.nodes || []) {
-        if (!n?.path) continue;
-        if (n.kind === "file") allFiles.push(n.path);
-        else if (isArtifactNode(n)) {
-            allFiles.push(n.path);
-            artifactPaths.add(n.path);
-        }
-    }
+/** One pair per file that moves: files on disk, and files and artifacts that only the graph knows. */
+function collectMovePairs(graph, { absRoot, absSrc, srcStat, relSrc, relDst, isCaseOnlyRename }) {
+    if (!srcStat.isDirectory()) return [{ oldPath: relSrc, newPath: relDst, isCaseOnlyRename }];
+    const oldPaths = [
+        ...(graph.nodes || []).filter((n) => n.kind === "file" || isArtifactNode(n)).map((n) => n.path),
+        ...collectFilesUnderDir(absRoot, absSrc),
+    ].filter((p) => p && (p === relSrc || p.startsWith(`${relSrc}/`)));
+    return [...new Set(oldPaths)].map((oldPath) => ({
+        oldPath,
+        newPath: `${relDst}${oldPath.slice(relSrc.length)}`,
+        isCaseOnlyRename,
+    }));
+}
+
+/** Works out the new text of every file whose imports or links the move breaks. */
+function planImporterUpdates(graph, absRoot, movePairs) {
+    const moveMap = new Map(movePairs.map((p) => [p.oldPath, p.newPath]));
+    const movedOldSet = new Set(moveMap.keys());
+    const fileNodes = (graph.nodes || []).filter((n) => n?.path && (n.kind === "file" || isArtifactNode(n)));
+    const allFiles = fileNodes.map((n) => n.path);
+    const artifactPaths = new Set(fileNodes.filter((n) => n.kind !== "file").map((n) => n.path));
     const realRoot = tryRealpath(absRoot) || absRoot;
-    const { candidates: candidateFiles, edgeLinkedCallers } = collectCandidateFilesForMoveRewrite(
+    const { candidates, edgeLinkedCallers } = collectCandidateFilesForMoveRewrite(
         graph,
         absRoot,
         realRoot,
@@ -1398,24 +1359,21 @@ export function moveFileOrDir(rootDir, graph, srcArg, dstArg, opts = {}) {
         movedOldSet,
         artifactPaths,
     );
-    const importerUpdates = [];
     const rojoMounts = readRojoServiceMounts(absRoot);
+    const importerUpdates = [];
     const skippedBinary = [];
-    for (const fileRel of candidateFiles) {
+    for (const fileRel of candidates) {
         const safeFile = resolveSafeRepoFile(absRoot, realRoot, fileRel, { noSymlinks: true, allowDot: true });
         if (!safeFile) continue;
         const origBytes = readFileSync(safeFile.realFile);
-        const decoded = decodeStrictUtf8(origBytes, fileRel);
-        if (decoded.error) {
+        const { text: raw, error } = decodeStrictUtf8(origBytes, fileRel);
+        if (error) {
             skippedBinary.push(fileRel);
             continue;
         }
-        const raw = decoded.text;
-        const origLst = tryLstatSync(safeFile.realFile);
-        const origMode = origLst?.isFile() ? origLst.mode & 0o777 : undefined;
-        const effective = moveMap.get(fileRel) || fileRel,
-            isArtifact = artifactPaths.has(fileRel);
-        const updated = rewriteMovedFileImports(raw, {
+        const effective = moveMap.get(fileRel) || fileRel;
+        const isArtifact = artifactPaths.has(fileRel);
+        const content = rewriteMovedFileImports(raw, {
             fileRel,
             effectiveFileRel: effective,
             ext: extname(fileRel).toLowerCase(),
@@ -1426,43 +1384,42 @@ export function moveFileOrDir(rootDir, graph, srcArg, dstArg, opts = {}) {
             rojoMounts,
             hasResolvedEdge: edgeLinkedCallers.has(fileRel),
         });
-        if (updated !== raw) {
-            importerUpdates.push({
-                file: fileRel,
-                effective_file: effective,
-                origBytes,
-                origMode,
-                orig_content: raw,
-                content: updated,
-                is_artifact: isArtifact,
-            });
-        }
+        if (content === raw) continue;
+        importerUpdates.push({
+            file: fileRel,
+            effective_file: effective,
+            origBytes,
+            origMode: fileMode(safeFile.realFile),
+            orig_content: raw,
+            content,
+            is_artifact: isArtifact,
+        });
     }
+    return { candidateCount: candidates.length, importerUpdates, skippedBinary };
+}
+
+/**
+ * Synchronously move a file or directory and rewrite repo-wide imports/artifact links.
+ * When `opts.rebuildGraph !== false`, exposes a non-enumerable `_rebuildPromise` for callers
+ * to await background graph rebuild. For explicit `test` / `rollbackOnFail` parity across
+ * `src/edit/**`, prefer `moveFileOrDirAsync`.
+ */
+export function moveFileOrDir(rootDir, graph, srcArg, dstArg, opts = {}) {
+    const dryRun = Boolean(opts.dryRun);
+    const absRoot = resolve(rootDir);
+    const paths = { ...validateAndResolveMovePaths(rootDir, srcArg, dstArg), absRoot };
+    const movePairs = collectMovePairs(graph, paths);
+    const { candidateCount, importerUpdates, skippedBinary } = planImporterUpdates(graph, absRoot, movePairs);
     const { syntaxUncheckedFiles } = preflightMoveFileOrDir(absRoot, movePairs, importerUpdates);
-    let rebuildPromise = null,
-        moveMethod = dryRun ? "dry_run" : null,
-        refreshWarning = null;
-    let txMeta = null;
-    if (!dryRun) {
-        const inGit = isInsideGitWorktree(absRoot);
-        txMeta = writeMovedUpdatesTransactionally(absSrc, absDst, relSrc, relDst, absRoot, inGit, importerUpdates);
-        moveMethod = txMeta.moveMethod;
-        const ctxDir = contextDirFor(absRoot, opts.contextDir);
-        invalidateGraphCaches(ctxDir);
-        if (opts.rebuildGraph !== false) {
-            rebuildPromise = buildGraph(absRoot, { contextDir: ctxDir }).catch((err) => {
-                refreshWarning = err instanceof Error ? err.message : String(err);
-                return null;
-            });
-        }
-    }
+    const tx = dryRun ? null : writeMovedUpdatesTransactionally(paths, importerUpdates);
+
     const result = {
         dry_run: dryRun,
-        from: relSrc,
-        to: relDst,
-        move_method: moveMethod,
+        from: paths.relSrc,
+        to: paths.relDst,
+        move_method: tx ? tx.moveMethod : "dry_run",
         preflight: {
-            candidates_checked: candidateFiles.length,
+            candidates_checked: candidateCount,
             verified_rewrites: importerUpdates.length,
             syntaxChecked: syntaxUncheckedFiles.length === 0,
             ...(syntaxUncheckedFiles.length > 0 ? { syntaxUncheckedFiles } : {}),
@@ -1470,23 +1427,22 @@ export function moveFileOrDir(rootDir, graph, srcArg, dstArg, opts = {}) {
         },
         files_moved: movePairs.length,
         moved_files: movePairs.map((p) => p.newPath),
-        updated_importers: importerUpdates.map((u) => u.effective_file || u.file),
-        updated_artifacts: importerUpdates.filter((u) => u.is_artifact).map((u) => u.effective_file || u.file),
+        updated_importers: importerUpdates.map((u) => u.effective_file),
+        updated_artifacts: importerUpdates.filter((u) => u.is_artifact).map((u) => u.effective_file),
     };
-    if (txMeta && opts._returnTxMeta) {
-        Object.defineProperty(result, "_txMeta", {
-            value: { absSrc, absDst, relSrc, relDst, absRoot, ...txMeta },
-            enumerable: false,
+    if (dryRun) return result;
+
+    const addHidden = (key, value) => Object.defineProperty(result, key, { value, enumerable: false });
+    if (opts._returnTxMeta) addHidden("_txMeta", { paths, tx });
+    const ctxDir = contextDirFor(absRoot, opts.contextDir);
+    invalidateGraphCaches(ctxDir);
+    if (opts.rebuildGraph !== false) {
+        const rebuild = buildGraph(absRoot, { contextDir: ctxDir }).catch((err) => {
+            const refreshWarning = err instanceof Error ? err.message : String(err);
+            if (refreshWarning) result.refreshWarning = refreshWarning;
+            return null;
         });
-    }
-    if (rebuildPromise) {
-        Object.defineProperty(result, "_rebuildPromise", {
-            value: rebuildPromise.then((built) => {
-                if (refreshWarning) result.refreshWarning = refreshWarning;
-                return built;
-            }),
-            enumerable: false,
-        });
+        addHidden("_rebuildPromise", rebuild);
     }
     return result;
 }
@@ -1509,26 +1465,13 @@ export async function moveFileOrDirAsync(rootDir, graph, srcArg, dstArg, opts = 
     if (res.dry_run || opts.test !== true) return { ok: true, ...res };
 
     const targets = [...new Set([...(res.moved_files ?? [res.to]), ...(res.updated_importers ?? [])])];
-    const tx = res._txMeta;
     const testOutcome = await runTestsAndMaybeRollback({
         absRoot,
         ctxDir,
         targets,
         opts,
         label: "move",
-        rollbackFn: () => {
-            if (!tx) return ["missing transaction metadata for rollback"];
-            return rollbackMovedUpdates(
-                tx.absSrc,
-                tx.absDst,
-                tx.relSrc,
-                tx.relDst,
-                tx.absRoot,
-                tx.moveMethod,
-                tx.writtenBackups,
-                tx.createdDirs,
-            );
-        },
+        rollbackFn: () => rollbackMovedUpdates(res._txMeta.paths, res._txMeta.tx),
     });
     if (testOutcome.testsFailed) {
         return {
