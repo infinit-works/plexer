@@ -26,7 +26,8 @@ import { isOutsideRelativePath, spanRange } from "../util/spans.js";
 import { truncateUtf8Bytes } from "../util/truncate.js";
 
 const NON_CODE_TEST_EXT_RE = /\.(?:json|jsonc|json5|ya?ml|toml|md|mdx|rst|txt|csv|tsv|xml|html?|css|scss|sass|less|svg|png|jpe?g|gif|webp|wasm|pdf|lock|log|snap|golden)$/i;
-const NON_RUNNABLE_TEST_DIR_RE = /(?:^|\/)(?:archive|archives|fixtures?|testdata|__snapshots__|snapshots?|helpers?|__mocks__|mocks?)\//i;
+const NON_RUNNABLE_TEST_DIR_RE = /(?:^|\/)(?:archive|archives|fixtures?|testdata|__snapshots__|snapshots?|__mocks__|mocks?)\//i;
+const HELPER_DIR_RE = /(?:^|\/)helpers?\//i, NAMED_AS_TEST_RE = /(?:^test_|_test\.|[.-](?:test|spec)\.|Tests?\.)/;
 const NON_RUNNABLE_TEST_FILE_RE = /^(?:conftest\.py|__init__\.py|setup(?:[-_.]?tests?)?\.[cm]?[jt]sx?|(?:jest|vitest)\.setup\.[cm]?[jt]sx?|test[-_]?helpers?\.[a-z0-9]+|helpers?\.[cm]?[jt]sx?|fixtures?\.[a-z0-9]+)$/i;
 const LUAU_MARKER_FILES = ["default.project.json", "rokit.toml", "aftman.toml", "pesde.toml", "wally.toml", ".luaurc"];
 const NODE_VALUE_FLAGS = new Set([
@@ -45,6 +46,7 @@ function isRunnableTestFile(absRoot, relPath) {
     if (!isTestPath(norm) || NON_CODE_TEST_EXT_RE.test(norm)) return false;
     const base = posix.basename(norm);
     if (NON_RUNNABLE_TEST_DIR_RE.test(norm) || NON_RUNNABLE_TEST_FILE_RE.test(base)) return false;
+    if (HELPER_DIR_RE.test(norm) && !NAMED_AS_TEST_RE.test(base)) return false;
     if (/\.(?:py|go)$/.test(base) && !/^tests?[_.]|_test\.\w+$/.test(base)) return false; // pytest and go go by the name
     return Boolean(tryStatSync(join(absRoot, norm))?.isFile());
 }

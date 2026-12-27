@@ -26,6 +26,9 @@ import { runPruneDead } from "../../src/edit/refactor/prune-dead.js";
 import { runSplitFile } from "../../src/edit/refactor/split-file.js";
 import { moveFileOrDirAsync } from "../../src/edit/move.js";
 import { symlinkSync } from "node:fs";
+import { runImpactTests } from "../../src/test-runner/impact-test.js";
+import { writeFiles } from "../helpers/fixture.js";
+import { initGitCommit, makeTrackedTempDir } from "../helpers/git-fixture.js";
 
 describe("refactor: AST fold edits", () => {
 describe('AST-Folded View, AST-Guarded Patch/Rename, and PostToolUse Syntax Guard', () => {
@@ -1425,4 +1428,53 @@ describe("Wave 2: Zero-dep CLI, read-spans, symbol-query, rename/move, and symbo
         }
     });
 });
+});
+
+describe("what an edit command says and does", () => {
+    const files = {
+        "package.json": '{ "type": "module", "scripts": { "test": "node --test" } }\n',
+        "src/math.js": "export const add = (a) => a + 1;\n\nexport function other() {\n    return 1;\n}\n",
+        "src/use.js": `import { add } from "./math.js";\nexport const first = add(1);\n${"// far apart\n".repeat(40)}export const last = add(2);\n`,
+        "src/money.js": "export class Purse {\n    total() {\n        return 1;\n    }\n}\n\nexport function total() {\n    return 2;\n}\n",
+        "src/helper/tax.js": "export function tax() {\n    return 3;\n}\n",
+        "src/helper/tax.test.js": 'import test from "node:test";\nimport { tax } from "./tax.js";\ntest("tax", () => { tax(); });\n',
+        "src/helper/make.js": "export function make() {\n    return 4;\n}\n",
+    };
+    const project = async (t) => {
+        const root = makeTrackedTempDir(t);
+        writeFiles(root, files);
+        initGitCommit(root);
+        await buildGraph(root, { graphOnly: true });
+        return root;
+    };
+
+    it("patch without new source changes nothing", async (t) => {
+        const root = await project(t), errors = [];
+        let code = 0;
+        await runCli(["node", "plexer", "patch", "src/math.js:other"], { cwd: root, stdinText: "", writeOut() {}, writeErr: (text) => errors.push(text), exit: (c) => { code = c; } });
+        assert.equal(code, 1);
+        assert.match(errors.join(""), /new source.*--body.*--delete/);
+        assert.equal(readFileSync(join(root, "src/math.js"), "utf8"), files["src/math.js"]);
+    });
+
+    it("counts only the lines that change, also when they are far apart", async (t) => {
+        const root = await project(t);
+        const result = await runStructuralRefactor(root, "change-signature", ["src/math.js:add"], { addParam: "b = 1", passArg: "1", dryRun: true });
+        assert.match(formatRefactorResult(result), /src\/use\.js \(\+2L \/ -2L/);
+    });
+
+    it("rename file:name takes the function of the file, not a method with that name", async (t) => {
+        const root = await project(t);
+        const result = await applyPlexerRename(root, "src/money.js:total", "sum", { dryRun: false });
+        assert.equal(result.ok, true, result.error);
+        const text = readFileSync(join(root, "src/money.js"), "utf8");
+        assert.match(text, /export function sum\(/);
+        assert.match(text, /    total\(\) \{/);
+    });
+
+    it("plexer test runs a test file that lies in a folder called helper", async (t) => {
+        const root = await project(t);
+        const result = await runImpactTests(root, { targets: ["src/helper/tax.js"], dryRun: true });
+        assert.deepEqual(result.coupledTests, ["src/helper/tax.test.js"]);
+    });
 });

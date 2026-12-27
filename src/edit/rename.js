@@ -9,7 +9,7 @@ import { fuseLspReferencesForSymbol } from '../lsp/fuse.js';
 import { isFileLikeNode, NON_CODE_FILE_NODE_KINDS, tryLstatSync, tryRealpath, writeFileAtomic } from '../util/fs.js';
 import { qualifiedName } from '../util/graph-types.js';
 import { contextDirFor } from '../util/paths.js';
-import { escapeRegExp, isOutsideRelativePath, resolveSafeRepoFile } from '../util/spans.js';
+import { escapeRegExp, isOutsideRelativePath, resolveSafeRepoFile, spanRange } from '../util/spans.js';
 import {
     checkCasUnchanged,
     collectBarrelReexportChain,
@@ -173,13 +173,30 @@ function filterMemberRanges(sourceText, ranges, rel, renameCtx) {
     return out;
 }
 
+/** Where the methods and fields of this file with the same name are declared. */
+function sameNamedMemberDeclarations(sourceText, ranges, rel, members = []) {
+    const lineStarts = computeLineOffsets(sourceText), found = new Set();
+    for (const member of members) {
+        const span = normalizeRel(member.path || member.file) === rel ? spanRange(member.span) : null;
+        const isDeclaration = (r) => {
+            const line = offsetToLine(lineStarts, r.startIndex);
+            return line === span.start || (line > span.start && line <= span.end && isMethodDeclLineAt(sourceText, r.startIndex));
+        };
+        const declaration = span && ranges.find(isDeclaration);
+        if (declaration) found.add(declaration);
+    }
+    return found;
+}
+
 function filterPropertyRanges(sourceText, ranges, { isMemberRename, isDefFile, oldSym = '', newSym = '', rel = '', renameCtx = null }) {
     if (ranges.length === 0) return ranges;
     if (isMemberRename) return renameCtx ? filterMemberRanges(sourceText, ranges, rel, renameCtx) : ranges;
     const masked = maskCodePreservingLayout(sourceText, rel);
     const aliases = collectNamespaceAliases(sourceText, rel);
+    const members = sameNamedMemberDeclarations(sourceText, ranges, rel, renameCtx?.sameNamedMembers);
     const out = [];
     for (const r of ranges) {
+        if (members.has(r)) continue;
         const action = classifyPropertyOccurrence(masked, r.startIndex, r.endIndex, isDefFile, aliases);
         if (action === 'skip') continue;
         out.push(action === 'shorthand' && oldSym && newSym ? { ...r, replacement: `${oldSym}: ${newSym}` } : r);
@@ -322,6 +339,7 @@ function collectRenameCandidates(graph, targetSpec, inScope) {
             defHeaderLinesByFile.get(rel).add(Number(m[1]));
         }
     }
+    const sameNamedMembers = graph.nodes.filter((n) => n.name === oldSym && !defIds.has(n.id) && isMemberDefinitionNode(n));
     const memberEdgeLinesByFile = new Map();
     const nodeById = new Map(graph.nodes.map((n) => [n.id, n]));
     for (const e of graph.edges ?? []) {
@@ -339,7 +357,7 @@ function collectRenameCandidates(graph, targetSpec, inScope) {
     addGraphEdgeCandidates(graph, defIds, defFiles, inScope, candidateFiles, directSymbolFiles, outOfScopeCallers);
     return {
         defNodes, candidateFiles, defFiles, directSymbolFiles, outOfScopeCallers,
-        defHeaderLinesByFile, memberEdgeLinesByFile,
+        defHeaderLinesByFile, memberEdgeLinesByFile, sameNamedMembers,
         isMemberRename: defNodes.some(isMemberDefinitionNode),
         lspUsed: false,
     };

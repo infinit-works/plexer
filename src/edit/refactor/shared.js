@@ -9,6 +9,7 @@ import { warmGrammars } from "../../graph/grammars.js";
 import { ensureFreshGraph } from "../../graph/refresh.js";
 import { formatImpactTestResult, runImpactTests } from "../../test-runner/impact-test.js";
 import { tryLstatSync, tryRealpath, tryUnlinkSync, writeFileAtomic } from "../../util/fs.js";
+import { lineDiff } from "../../util/line-diff.js";
 import { toPosixPath } from "../../util/paths.js";
 import { computeLineStarts, isHiddenDotPath, isOutsideRelativePath, isSensitivePath, offsetToLine } from "../../util/spans.js";
 
@@ -922,17 +923,11 @@ export function computeDiffSummary(rel, before, after, isNewFile = false) {
     const oldLines = before ? before.split(/\r?\n/) : [];
     const newLines = after ? after.split(/\r?\n/) : [];
     if (isNewFile) return `new file (${newLines.length} lines)`;
-    let prefix = 0;
-    while (prefix < oldLines.length && prefix < newLines.length && oldLines[prefix] === newLines[prefix]) prefix++;
-    let suffix = 0;
-    while (
-        suffix < oldLines.length - prefix
-        && suffix < newLines.length - prefix
-        && oldLines[oldLines.length - 1 - suffix] === newLines[newLines.length - 1 - suffix]
-    ) suffix++;
-    const removed = oldLines.length - prefix - suffix;
-    const added = newLines.length - prefix - suffix;
-    return `+${added}L / -${removed}L (near L${prefix + 1})`;
+    const ops = lineDiff(oldLines, newLines, 1000);
+    if (!ops) return "over 1000 lines";
+    const count = (type) => ops.filter((op) => op.type === type).length;
+    const first = ops.find((op) => op.type !== "equal")?.newLine ?? 1;
+    return `+${count("insert")}L / -${count("delete")}L (${count("equal") ? `from L${first}` : "whole file"})`;
 }
 
 export function resolveNewRepoFile(absRoot, realRoot, relOrAbs) {

@@ -135,6 +135,10 @@ export async function executePatchAction(ctx, target, opts) {
     else if (body === undefined && !isDelete) {
         if (ctx.io.stdinText !== null) body = ctx.io.stdinText;
         else if (!ctx.io.inBatch && !process.stdin.isTTY) body = readFileSync(0, "utf8");
+        if (!body) {
+            emitEditResult(ctx, opts, { ok: false, error: "patch needs the new source: --body, --body-file or stdin. --delete removes the code." }, "");
+            return;
+        }
     }
     const opFlags = {
         mode: opts.mode,
