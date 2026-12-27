@@ -5,6 +5,7 @@
  * node bench/main.js --sealed   The full run on the sealed projects. Appends the look to bench/sealed-looks.md.
  *
  * Options: --suite graph,drift   --project hono,chi   --tool plexer,codegraph   --json FILE
+ *          --search "prompt hook" asks every question of the retrieval suite, but with this search only.
  *          The tool "baseline" is an older commit of Plexer (bench/tools/plexer.js).
  *          PLEXER_BENCH_ROOT=<checkout> scores another version of Plexer.
  */
@@ -26,7 +27,7 @@ const LIMIT = 150;
 /** Everyday sample per project. The full run uses everything. */
 const SAMPLE = { questions: 20, edits: 40 };
 
-const { values: options } = parseArgs({ options: { full: { type: "boolean" }, sealed: { type: "boolean" }, suite: { type: "string" }, project: { type: "string" }, tool: { type: "string" }, json: { type: "string" }, job: { type: "string" } } });
+const { values: options } = parseArgs({ options: { full: { type: "boolean" }, sealed: { type: "boolean" }, suite: { type: "string" }, project: { type: "string" }, tool: { type: "string" }, search: { type: "string" }, json: { type: "string" }, job: { type: "string" } } });
 
 const JOBS = {
     async graph({ project, tool }) {
@@ -39,13 +40,13 @@ const JOBS = {
         const { rows, ...score } = graph.score(answers, graph.claimsOf(answers, links), adapter.defaultTiers ? (tier) => adapter.defaultTiers.includes(tier) : undefined);
         return { ...score, located: graph.located(answers, nodes), spread: graph.spread(rows) };
     },
-    async retrieval({ project, tool, part, parts, limit, shippedOnly }) {
+    async retrieval({ project, tool, part, parts, limit, search }) {
         const { answerQuestions } = await import("./retrieval.js");
-        return answerQuestions(project, tool, { part, parts, limit, shippedOnly });
+        return answerQuestions(project, tool, { part, parts, limit, search });
     },
-    async plain({ project, tool, shippedOnly }) {
+    async plain({ project, tool, search }) {
         const { answerPlain } = await import("./retrieval.js");
-        return answerPlain(project, tool, { shippedOnly });
+        return answerPlain(project, tool, { search });
     },
     async drift({ project, tool, part, parts, limit }) {
         const { runDrift } = await import("./drift.js");
@@ -98,14 +99,14 @@ async function main() {
     if (tools.includes("baseline")) prepareBaseline();
     const has = (project, suite) => CORPUS[project].suites.includes(suite);
     const today = new Date().toISOString().slice(0, 10), jobs = [], began = Date.now(), width = Math.min(4, availableParallelism());
-    const parts = everyday ? 2 : 4, limit = everyday ? SAMPLE : {};
+    const parts = everyday ? 2 : 4, limit = everyday && !options.search ? SAMPLE : {}, search = options.search ?? (everyday ? "default" : undefined);
     if (suites.includes("drift")) for (const project of chosen.filter((p) => has(p, "drift"))) for (const tool of tools.filter((t) => ["plexer", "baseline"].includes(t))) {
         for (let part = 0; part < parts; part++) jobs.push({ suite: "drift", project, tool, part, parts, limit: limit.edits });
     }
     if (suites.includes("retrieval")) for (const project of chosen.filter((p) => has(p, "retrieval"))) for (const tool of tools) {
-        for (let part = 0; part < parts; part++) jobs.push({ suite: "retrieval", project, tool, part, parts, limit: limit.questions, shippedOnly: everyday });
+        for (let part = 0; part < parts; part++) jobs.push({ suite: "retrieval", project, tool, part, parts, limit: limit.questions, search });
     }
-    if (suites.includes("retrieval")) for (const project of chosen.filter((p) => existsSync(plainFile(p)))) for (const tool of tools) jobs.push({ suite: "plain", project, tool, shippedOnly: everyday });
+    if (suites.includes("retrieval")) for (const project of chosen.filter((p) => existsSync(plainFile(p)))) for (const tool of tools) jobs.push({ suite: "plain", project, tool, search });
     if (suites.includes("graph")) for (const project of chosen) for (const tool of tools) jobs.push({ suite: "graph", project, tool });
 
     const results = await pool(jobs, width);

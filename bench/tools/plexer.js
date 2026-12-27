@@ -32,10 +32,22 @@ export async function graph(root) {
     return { nodes: nodes.map(place), links };
 }
 
+const hook = (event) => ["sh", join(source, "bin", "plexer-hook-run.sh"), join(source, "bin", "plexer-hook-client.cjs"), event];
+let prompts = 0;
+
+/** What Claude Code gets to read before it sees the prompt. Every prompt is the first of its session. */
+function promptHook(root, prompt) {
+    const [command, ...args] = hook("user-prompt-submit"), session = `bench-${process.pid}-${prompts++}`;
+    const input = JSON.stringify({ session_id: session, prompt_id: "p1", cwd: root, hook_event_name: "UserPromptSubmit", prompt });
+    const output = runTool(command, args, { cwd: root, env: { ...env, PLEXER_NO_DAEMON: "1" }, input });
+    return output.trim() ? JSON.parse(output).hookSpecificOutput?.additionalContext ?? "" : "";
+}
+
 /** SKILL.md tells agents to start with `explore`. */
 export const searches = {
     "explore": (root, question) => search(run, root, ["explore", question]),
     "ask": (root, question) => search(run, root, ["ask", question]),
+    "prompt hook": promptHook,
 };
 export const defaultSearch = "explore";
 
@@ -47,6 +59,6 @@ export const speed = {
     callers: (root, name) => ["callers", name],
     server: () => ["mcp"], serverEnv: { PLEXER_DAEMON_IDLE_MS: "20000" },
     call: (root, question) => ({ name: "plexer_batch", arguments: { ops: [{ op: isBaseline ? "ask" : "explore", query: question }] } }), // the older server has no `explore`
-    hook: ["sh", join(source, "bin", "plexer-hook-run.sh"), join(source, "bin", "plexer-hook-client.cjs"), "post-tool-use"],
+    hook: hook("post-tool-use"),
     remove: ["plexer", join(env.HOME, ".cache", "plexer")], // the second holds parsed files of earlier builds
 };

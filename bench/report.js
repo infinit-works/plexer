@@ -78,7 +78,7 @@ function retrievalTable(jobs) {
                 rows.push([`${label(tool)} \`${search}\`${mine[0].shipped ? "" : " (alternative)"}`, ...SIZES.map((_, i) => `${percent(mean(mine.map((r) => r.shown[i])))} (${range(mine.map((r) => r.shown[i]))})`), ...projects.map((p) => percent(mean(mine.filter((r) => r.project === p).map((r) => r.shown[2])))), percent(mean(mine.map((r) => r.printed))), percent(mean(mine.map((r) => r.whole))), `${(mean(mine.map((r) => r.bytes)) / 1024).toFixed(1)} KB`]);
             }
         }
-        const count = jobs.filter((j) => j.tool === tools[0]).flatMap((j) => j.result).filter((r) => r.shipped && r.named === named).length;
+        const asked = jobs.filter((j) => j.tool === tools[0]).flatMap((j) => j.result), count = asked.filter((r) => r.search === asked[0].search && r.named === named).length;
         out.push(`### Retrieval: ${count} requests that ${named ? "name the code (easy)" : "do not name the code (main score)"}\n\n${table(["tool", ...SIZES.map((s) => `in ${s / 1024} KB`), ...projects.map((p) => `${p}, 8 KB`), "source printed, 8 KB", "whole answer", "answer size"], rows)}`);
     }
     return out.join("\n\n");

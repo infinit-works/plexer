@@ -84,6 +84,9 @@ export function scoreAnswer(output, targets, files) {
     return { bytes: Buffer.byteLength(output), shown: SIZES.map((size) => at.filter((offset) => offset <= size).length / targets.length), whole: at.filter((offset) => offset < Infinity).length / targets.length };
 }
 
+/** `only` is the name of one search, "default" for the one a tool recommends, or empty for all. */
+const isAsked = (tool, search, only) => !only || search === (only === "default" ? tool.defaultSearch : only);
+
 /**
  * Everyday questions: how people type them, about functions, types, constants and top-level code. A model that
  * read the code and saw no tool's answer wrote them, with every place that answers each. One such place is enough, so a question scores 0 or 1.
@@ -91,13 +94,13 @@ export function scoreAnswer(output, targets, files) {
  *
  * Unrelated requests: software work that has nothing to do with the project. The right answer is nothing, or close to it.
  */
-export function answerPlain(project, toolName, { shippedOnly = false } = {}) {
+export function answerPlain(project, toolName, { search: only } = {}) {
     const { lang } = CORPUS[project], tool = TOOLS[toolName], root = checkout(project, `${toolName}-plain`);
     const { questions, unrelated } = JSON.parse(readFileSync(plainFile(project), "utf8"));
     tool.index(root);
     const tracked = execFileSync("git", ["ls-files"], { cwd: root, encoding: "utf8" }).split("\n"), files = tracked.filter((file) => SOURCE[lang].test(file)), paths = new Set(tracked), code = new Set(files);
     const lineOf = (file, line) => readFileSync(join(root, file), "utf8").split("\n")[line - 1];
-    return Object.entries(tool.searches).filter(([search]) => !shippedOnly || search === tool.defaultSearch).flatMap(([search, ask]) => [
+    return Object.entries(tool.searches).filter(([search]) => isAsked(tool, search, only)).flatMap(([search, ask]) => [
         ...questions.map(({ question, kind, accept }, i) => {
             const output = ask(root, question, { lang, files }), places = accept.map(({ file, name, line }) => ({ file, name, start: line, end: line, source: [lineOf(file, line)] }));
             const first = Math.min(...shownAt(output, places, paths));
@@ -111,7 +114,7 @@ export function answerPlain(project, toolName, { shippedOnly = false } = {}) {
 }
 
 /** Asks one tool a share of a project's questions. Every question gets a fresh index of its own commit. */
-export async function answerQuestions(project, toolName, { part = 0, parts = 1, limit = Infinity, shippedOnly = false } = {}) {
+export async function answerQuestions(project, toolName, { part = 0, parts = 1, limit = Infinity, search: only } = {}) {
     const { lang } = CORPUS[project], tool = TOOLS[toolName], rows = [];
     for (const [i, { commit, question, named, targets }] of loadQuestions(project).slice(0, limit ?? Infinity).entries()) {
         if (i % parts !== part) continue;
@@ -120,7 +123,7 @@ export async function answerQuestions(project, toolName, { part = 0, parts = 1, 
         const tracked = execFileSync("git", ["ls-files"], { cwd: root, encoding: "utf8" }).split("\n"), files = tracked.filter((file) => SOURCE[lang].test(file)), paths = new Set(tracked);
         const wanted = targets.map((target) => ({ ...target, source: readFileSync(join(root, target.file), "utf8").split("\n").slice(target.start - 1, target.end) }));
         for (const [search, ask] of Object.entries(tool.searches)) {
-            if (shippedOnly && search !== tool.defaultSearch) continue;
+            if (!isAsked(tool, search, only)) continue;
             const output = ask(root, question, { lang, files });
             rows.push({ question: i, named, search, shipped: search === tool.defaultSearch, ...scoreAnswer(output, wanted, paths), printed: sourcePrinted(output, wanted, paths) });
         }
