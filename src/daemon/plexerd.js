@@ -80,6 +80,7 @@ const READ_ONLY_CLI_SUBS = new Set([
     "health",
 ]);
 const SPAN_WRITING_CLI_SUBS = new Set(["read", "view", "callers", "callees", "impact", "grep", "_batch", "batch"]);
+const FILE_CHANGING_CLI_SUBS = new Set(["patch", "rename", "move", "refactor", "build"]);
 const BATCH_VALUE_FLAGS = new Set([
     "--session",
     "--dir",
@@ -236,31 +237,18 @@ function isSocketAlive(sockPath, timeoutMs = 150) {
     });
 }
 
-async function runCliInProcess(
-    argv,
-    cwd,
-    runCliFn,
-    sessionId = null,
-    sessionCache = null,
-    probeDriftFn = null,
-    stdinText = undefined,
-    daemonExtras = null,
-) {
+async function runCliInProcess(runCli, argv, cwd, io) {
     let stdout = "",
         stderr = "",
         exitCode = 0;
     const dec = (chunk, enc) =>
         Buffer.isBuffer(chunk) ? chunk.toString(typeof enc === "string" ? enc : "utf8") : String(chunk ?? "");
     try {
-        await runCliFn(["node", "plexer", ...argv], {
+        await runCli(["node", "plexer", ...argv], {
             isCaptured: true,
             inDaemon: true,
             cwd: cwd && existsSync(cwd) ? cwd : process.cwd(),
-            sessionId: sessionId ? String(sessionId) : null,
-            sessionCache,
-            probeDrift: probeDriftFn,
-            ...(daemonExtras && typeof daemonExtras === "object" ? daemonExtras : {}),
-            ...(typeof stdinText === "string" ? { stdinText } : {}),
+            ...io,
             writeOut: (c, e) => {
                 stdout += dec(c, e);
             },
@@ -498,179 +486,153 @@ function recordRepoRefreshFinish(state, absRoot, now = Date.now()) {
     state.repoRefreshStats.set(absRoot, { lastFinishMs: now, burstCount });
 }
 
-/** Runs graph refreshes one at a time in a child process. `limits` overrides the worker script and its timeouts in tests. */
-export function createBackgroundRefreshRunner(state, limits = {}) {
-    const {
-        workerPath = REFRESH_WORKER_PATH,
-        jobTimeoutMs = REFRESH_WORKER_JOB_TIMEOUT_MS,
-        coldBuildTimeoutMs = REFRESH_WORKER_COLD_BUILD_TIMEOUT_MS,
-    } = limits;
-    let child = null;
-    let idleTimer = null;
-    let nextId = 1;
-    let forkUnavailable = false;
-    const pending = new Map();
+/** Runs graph refreshes one at a time in a child process. It starts on demand and ends when idle. */
+class BackgroundRefreshRunner {
+    #state;
+    #workerPath;
+    #jobTimeoutMs;
+    #coldBuildTimeoutMs;
+    #child = null;
+    #idleTimer = null;
+    #nextId = 1;
+    #forkUnavailable = false;
+    #jobs = new Map(); // id -> { resolve, timer, timeoutMs }, oldest first
 
-    const clearIdle = () => {
-        if (idleTimer) {
-            clearTimeout(idleTimer);
-            idleTimer = null;
-        }
-    };
+    constructor(state, limits) {
+        this.#state = state;
+        this.#workerPath = limits.workerPath ?? REFRESH_WORKER_PATH;
+        this.#jobTimeoutMs = limits.jobTimeoutMs ?? REFRESH_WORKER_JOB_TIMEOUT_MS;
+        this.#coldBuildTimeoutMs = limits.coldBuildTimeoutMs ?? REFRESH_WORKER_COLD_BUILD_TIMEOUT_MS;
+    }
 
-    const failAllPending = (reason) => {
-        for (const entry of pending.values()) {
-            clearTimeout(entry.timer);
-            entry.resolve({ refreshed: false, note: reason });
+    async run(absRoot, rt) {
+        if (this.#state.inProcessRefresh || this.#forkUnavailable || process.env.PLEXER_NO_WORKERS === "1") {
+            return rt.ensureFreshGraph(absRoot);
         }
-        pending.clear();
-    };
+        try {
+            this.#ensureChild();
+        } catch (err) {
+            this.#forkUnavailable = true;
+            debugDaemonError("refresh worker fork fallback", err);
+            return rt.ensureFreshGraph(absRoot);
+        }
+        const id = this.#nextId++;
+        const timeoutMs = this.#timeoutFor(absRoot, rt);
+        return new Promise((resolveJob) => {
+            const job = { resolve: resolveJob, timer: null, timeoutMs };
+            this.#jobs.set(id, job);
+            this.#armOldestJob();
+            try {
+                this.#child.send({ id, repoRoot: absRoot });
+            } catch (err) {
+                // Without free file handles, fork returns a child that has no IPC channel.
+                debugDaemonError("refresh worker send", err);
+                this.#jobs.delete(id);
+                clearTimeout(job.timer);
+                resolveJob({ refreshed: false, note: "graph refresh skipped: worker IPC send failed" });
+                this.#stopChild("background worker stopped");
+            }
+        });
+    }
+
+    close() {
+        this.#stopChild("daemon closing");
+    }
+
+    #timeoutFor(absRoot, rt) {
+        const outDir = contextDirFor(absRoot);
+        try {
+            const isCold = !rt.sqliteHasGraph(outDir) || rt.hasIncompatibleExtractor(outDir);
+            return isCold ? this.#coldBuildTimeoutMs : this.#jobTimeoutMs;
+        } catch (err) {
+            // A locked database must not cancel the refresh.
+            debugDaemonError("index version check", err);
+            return this.#jobTimeoutMs;
+        }
+    }
+
+    #ensureChild() {
+        if (this.#child?.connected) {
+            clearTimeout(this.#idleTimer);
+            return;
+        }
+        this.#stopChild("background worker stopped");
+        const env = { ...process.env, PLEXER_NO_DAEMON: "1" };
+        delete env.NODE_TEST_CONTEXT;
+        const child = fork(this.#workerPath, [], {
+            execArgv: ["--v8-pool-size=2"],
+            stdio: ["ignore", "ignore", "ignore", "ipc"],
+            env,
+        });
+        child.unref();
+        child.on("message", (msg) => this.#finishJob(msg));
+        const onDrop = () => {
+            // A replaced worker already failed its own jobs. Its late exit must not fail the new worker's.
+            if (this.#child !== child) return;
+            this.#child = null;
+            clearTimeout(this.#idleTimer);
+            this.#failAllJobs("worker exited");
+        };
+        child.once("exit", onDrop);
+        child.once("error", onDrop);
+        this.#child = child;
+    }
 
     // The worker runs one job at a time, so only the oldest job's clock may run.
     // Otherwise a small refresh queued behind a long build would time out and kill it.
-    const armOldestJob = () => {
-        const [id, entry] = pending.entries().next().value ?? [];
-        if (!entry || entry.timer) return;
-        entry.timer = unrefTimer(
+    #armOldestJob() {
+        const [id, job] = this.#jobs.entries().next().value ?? [];
+        if (!job || job.timer) return;
+        job.timer = unrefTimer(
             setTimeout(() => {
-                if (!pending.delete(id)) return;
-                entry.resolve({ refreshed: false, note: "graph refresh skipped: background worker timed out" });
-                disposeChild(false);
-            }, entry.timeoutMs),
+                this.#jobs.delete(id);
+                job.resolve({ refreshed: false, note: "graph refresh skipped: background worker timed out" });
+                this.#stopChild("background worker stopped");
+            }, job.timeoutMs),
         );
-    };
+    }
 
-    const disposeChild = (graceful = false) => {
-        clearIdle();
-        const cur = child;
-        child = null;
-        if (!graceful) failAllPending("graph refresh skipped: background worker stopped");
-        if (!cur) return;
-        if (graceful && cur.connected && cur.exitCode === null && !cur.killed) {
-            try {
-                cur.send({ type: "shutdown" });
-                const killTimer = unrefTimer(
-                    setTimeout(() => {
-                        if (cur.exitCode === null && !cur.killed)
-                            try {
-                                cur.kill();
-                            } catch {
-                                /* ignore */
-                            }
-                    }, 200),
-                );
-                cur.once("exit", () => clearTimeout(killTimer));
-                return;
-            } catch {
-                /* fall through to hard terminate */
-            }
+    #finishJob({ id, ok, refreshed, error }) {
+        const job = this.#jobs.get(id);
+        if (!job) return;
+        this.#jobs.delete(id);
+        clearTimeout(job.timer);
+        job.resolve(ok ? refreshed : { refreshed: false, note: `graph refresh skipped: ${error || "worker error"}` });
+        this.#armOldestJob();
+        if (this.#jobs.size > 0) return;
+        clearTimeout(this.#idleTimer);
+        this.#idleTimer = unrefTimer(setTimeout(() => this.#retireChild(), REFRESH_WORKER_IDLE_MS));
+    }
+
+    #failAllJobs(reason) {
+        for (const job of this.#jobs.values()) {
+            clearTimeout(job.timer);
+            job.resolve({ refreshed: false, note: `graph refresh skipped: ${reason}` });
         }
-        if (cur.connected)
-            try {
-                cur.disconnect();
-            } catch {
-                /* ignore */
-            }
-        if (cur.exitCode === null && !cur.killed)
-            try {
-                cur.kill();
-            } catch {
-                /* ignore */
-            }
-    };
+        this.#jobs.clear();
+    }
 
-    const scheduleIdleEvict = () => {
-        clearIdle();
-        if (!child || pending.size > 0) return;
-        idleTimer = unrefTimer(
-            setTimeout(() => {
-                if (pending.size === 0) disposeChild(true);
-            }, REFRESH_WORKER_IDLE_MS),
-        );
-    };
+    #stopChild(reason) {
+        clearTimeout(this.#idleTimer);
+        const child = this.#child;
+        this.#child = null;
+        this.#failAllJobs(reason);
+        if (child?.connected) child.disconnect();
+        child?.kill();
+    }
 
-    const ensureChild = () => {
-        if (child && child.connected && child.exitCode === null && !child.killed) {
-            clearIdle();
-            return child;
-        }
-        disposeChild(false);
-        const workerEnv = { ...process.env, PLEXER_NO_DAEMON: "1" };
-        delete workerEnv.NODE_TEST_CONTEXT;
-        const spawned = fork(workerPath, [], {
-            execArgv: ["--v8-pool-size=2"],
-            stdio: ["ignore", "ignore", "ignore", "ipc"],
-            env: workerEnv,
-        });
-        spawned.unref();
-        spawned.on("message", (msg) => {
-            if (!msg || typeof msg !== "object") return;
-            const entry = pending.get(msg.id);
-            if (!entry) return;
-            pending.delete(msg.id);
-            clearTimeout(entry.timer);
-            if (msg.ok) entry.resolve(msg.refreshed ?? { refreshed: false });
-            else entry.resolve({ refreshed: false, note: `graph refresh skipped: ${msg.error || "worker error"}` });
-            armOldestJob();
-            scheduleIdleEvict();
-        });
-        const onDrop = () => {
-            // A replaced worker already failed its own jobs. Its late exit must not fail the new worker's.
-            if (child !== spawned) return;
-            child = null;
-            clearIdle();
-            failAllPending("graph refresh skipped: worker exited");
-        };
-        spawned.once("exit", onDrop);
-        spawned.once("error", onDrop);
-        child = spawned;
-        return spawned;
-    };
-
-    return {
-        async run(absRoot, rt) {
-            if (state.inProcessRefresh || forkUnavailable || process.env.PLEXER_NO_WORKERS === "1") {
-                return rt.ensureFreshGraph(absRoot);
-            }
-            let proc;
-            try {
-                proc = ensureChild();
-            } catch (err) {
-                forkUnavailable = true;
-                debugDaemonError("refresh worker fork fallback", err);
-                return rt.ensureFreshGraph(absRoot);
-            }
-            const id = nextId++;
-            // This only picks the timeout, so a locked database must not cancel the refresh.
-            let cold = false;
-            try {
-                const outDir = contextDirFor(absRoot);
-                cold = !rt.sqliteHasGraph(outDir) || rt.hasIncompatibleExtractor(outDir);
-            } catch (err) {
-                debugDaemonError("index version check", err);
-            }
-            return new Promise((resolveJob) => {
-                const entry = { resolve: resolveJob, timer: null, timeoutMs: cold ? coldBuildTimeoutMs : jobTimeoutMs };
-                pending.set(id, entry);
-                armOldestJob();
-                try {
-                    proc.send({ id, repoRoot: absRoot });
-                } catch (err) {
-                    if (pending.delete(id)) {
-                        clearTimeout(entry.timer);
-                        disposeChild(false);
-                        debugDaemonError("refresh worker send", err);
-                        resolveJob({ refreshed: false, note: "graph refresh skipped: worker IPC send failed" });
-                    }
-                }
-            });
-        },
-        close() {
-            failAllPending("graph refresh skipped: daemon closing");
-            disposeChild(false);
-        },
-    };
+    /** Lets the idle worker end on its own and kills it if it does not. */
+    #retireChild() {
+        const child = this.#child;
+        this.#child = null;
+        const killTimer = unrefTimer(setTimeout(() => child.kill(), 200));
+        child.once("exit", () => clearTimeout(killTimer));
+        child.send({ type: "shutdown" });
+    }
 }
+
+/** `limits` overrides the worker script and its timeouts in tests. */
+export const createBackgroundRefreshRunner = (state, limits = {}) => new BackgroundRefreshRunner(state, limits);
 
 function launchRepoRefreshJob(state, absRoot) {
     if (state.closing || state.draining || !absRoot) return null;
@@ -853,26 +815,26 @@ async function handleHookMessage(state, msg) {
     };
 }
 
-function extractCliSessionId(argv, msgSessionId) {
+/** Undefined if the flag is not there. */
+function globalFlagValue(argv, flag) {
     for (let i = 0; i < argv.length; i++) {
         const tok = argv[i];
-        if (tok === "--") break;
-        if (tok === "--session" && argv[i + 1]) return String(argv[i + 1]);
-        if (tok.startsWith("--session=")) return tok.slice("--session=".length) || null;
+        if (tok === "--") return undefined;
+        if (tok === flag && argv[i + 1]) return argv[i + 1];
+        if (tok.startsWith(`${flag}=`)) return tok.slice(flag.length + 1);
         if (GLOBAL_VALUE_FLAGS.has(tok)) i++;
     }
-    return msgSessionId ? String(msgSessionId) : null;
+    return undefined;
 }
 
-function extractCliDirOverride(argv) {
+function findCliSubcommand(argv) {
     for (let i = 0; i < argv.length; i++) {
         const tok = argv[i];
-        if (tok === "--") break;
-        if (tok === "--dir" && argv[i + 1]) return String(argv[i + 1]);
-        if (tok.startsWith("--dir=")) return tok.slice("--dir=".length) || null;
+        if (tok === "--") return argv[i + 1] ?? argv[0];
         if (GLOBAL_VALUE_FLAGS.has(tok)) i++;
+        else if (!tok.startsWith("-")) return tok;
     }
-    return null;
+    return argv[0];
 }
 
 function isMutatingHealthCli(sub, argv) {
@@ -1128,6 +1090,27 @@ export function maybeRecordDaemonCliFriction(rt, targetRoot, argv, res, duration
     return true;
 }
 
+/** Read-only commands run side by side, so each gets a copy of the session. What it saw is merged back. */
+async function runReadOnlyCli(state, rt, sid, sub, run) {
+    if (!sid) return run(null);
+    const snap = snapshotSessionForCli(state.sessionCache.get(sid));
+    const baseVersions = { ...snap?.seenVersions };
+    const sessionCache = new Map(snap ? [[sid, snap]] : []);
+    sessionCache._deferDiskWrite = true;
+    const res = await run(sessionCache);
+    if (SPAN_WRITING_CLI_SUBS.has(sub)) {
+        await runSerializedForSession(state, sid, () => {
+            try {
+                const after = sessionCache.get(sid) ?? rt.readAgySession(sid);
+                mergeSeenSpansFromSnapshot(rt, state, sid, after, baseVersions);
+            } catch (err) {
+                debugDaemonError("session span merge", err);
+            }
+        });
+    }
+    return res;
+}
+
 async function handleCliMessage(state, msg) {
     const startedAt = performance.now();
     const [rt] = await Promise.all([
@@ -1136,94 +1119,33 @@ async function handleCliMessage(state, msg) {
     ]);
     const argv = Array.isArray(msg.argv) ? msg.argv.map(String) : [];
     const baseCwd = msg.cwd && existsSync(msg.cwd) ? resolve(msg.cwd) : null;
-    const cliDir = extractCliDirOverride(argv);
-    const resolvedDirBase = cliDir ? resolve(baseCwd || process.cwd(), cliDir) : baseCwd;
-    const targetRoot = resolveCachedRepoRoot(state, rt, resolvedDirBase);
-    const sid = extractCliSessionId(argv, msg.sessionId);
-    let sub = null;
-    for (let i = 0; i < argv.length; i++) {
-        const tok = argv[i];
-        if (tok === "--") {
-            sub = argv[i + 1] ?? null;
-            break;
-        }
-        if (GLOBAL_VALUE_FLAGS.has(tok)) {
-            i++;
-            continue;
-        }
-        if (tok.startsWith("-")) continue;
-        sub = tok;
-        break;
-    }
-    sub ??= argv[0];
-    const isMutatingBatch = isMutatingBatchCli(rt, sub, argv, msg.stdinText);
-    const isMutatingHealth = isMutatingHealthCli(sub, argv);
-    const isReadOnlyCli = READ_ONLY_CLI_SUBS.has(sub) && !isMutatingBatch && !isMutatingHealth;
+    const cliDir = globalFlagValue(argv, "--dir");
+    const targetRoot = resolveCachedRepoRoot(state, rt, cliDir ? resolve(baseCwd || process.cwd(), cliDir) : baseCwd);
+    const sid = (globalFlagValue(argv, "--session") ?? String(msg.sessionId || "")) || null;
+    const sub = findCliSubcommand(argv);
+    const isMutating = isMutatingBatchCli(rt, sub, argv, msg.stdinText) || isMutatingHealthCli(sub, argv);
+    const isReadOnlyCli = READ_ONLY_CLI_SUBS.has(sub) && !isMutating;
     const refreshWait = await awaitPendingRepoBuildForCli(state, rt, targetRoot, isReadOnlyCli);
     if (targetRoot && !state.warmedRepos.has(resolve(targetRoot))) getHotGraphForState(state, targetRoot);
-    const probe = (r, o) => probeDriftCached(state, r, o);
-    const daemonExtras = {
-        lspPool: state.lspPool,
-        workingCapsule: state.workingCapsule,
-        coldBuild: (r) => runColdBuildInWorker(state, rt, r),
-        ...(isReadOnlyCli && refreshWait.timedOut ? { refreshLockWaitMs: 0 } : {}),
-    };
+
+    const run = (sessionCache) =>
+        runCliInProcess(state.runCliCached, argv, msg.cwd, {
+            sessionId: msg.sessionId ? String(msg.sessionId) : null,
+            sessionCache,
+            probeDrift: (r, o) => probeDriftCached(state, r, o),
+            lspPool: state.lspPool,
+            workingCapsule: state.workingCapsule,
+            coldBuild: (r) => runColdBuildInWorker(state, rt, r),
+            ...(isReadOnlyCli && refreshWait.timedOut ? { refreshLockWaitMs: 0 } : {}),
+            ...(typeof msg.stdinText === "string" ? { stdinText: msg.stdinText } : {}),
+        });
     let res;
     if (isReadOnlyCli) {
-        const snap = sid ? snapshotSessionForCli(state.sessionCache.get(sid)) : null;
-        const baseVersions = snap?.seenVersions ? { ...snap.seenVersions } : {};
-        const reqSessionCache = sid ? new Map(snap ? [[sid, snap]] : []) : null;
-        if (reqSessionCache) reqSessionCache._deferDiskWrite = true;
-        res = await runCliInProcess(
-            argv,
-            msg.cwd,
-            state.runCliCached,
-            msg.sessionId || null,
-            reqSessionCache,
-            probe,
-            msg.stdinText,
-            daemonExtras,
-        );
-        if (sid && SPAN_WRITING_CLI_SUBS.has(sub)) {
-            await runSerializedForSession(state, sid, () => {
-                try {
-                    mergeSeenSpansFromSnapshot(
-                        rt,
-                        state,
-                        sid,
-                        reqSessionCache?.get(sid) ?? rt.readAgySession(sid),
-                        baseVersions,
-                    );
-                } catch (err) {
-                    debugDaemonError("session span merge", err);
-                }
-            });
-        }
+        res = await runReadOnlyCli(state, rt, sid, sub, run);
     } else {
-        const execMut = () =>
-            runSerializedForSession(state, sid, () =>
-                runCliInProcess(
-                    argv,
-                    msg.cwd,
-                    state.runCliCached,
-                    msg.sessionId || null,
-                    state.sessionCache,
-                    probe,
-                    msg.stdinText,
-                    daemonExtras,
-                ),
-            );
-        res = targetRoot ? await runSerializedForRepo(state, targetRoot, execMut) : await execMut();
-        if (
-            targetRoot &&
-            (isMutatingBatch ||
-                isMutatingHealth ||
-                sub === "patch" ||
-                sub === "rename" ||
-                sub === "move" ||
-                sub === "refactor" ||
-                sub === "build")
-        ) {
+        const runInSession = () => runSerializedForSession(state, sid, () => run(state.sessionCache));
+        res = await (targetRoot ? runSerializedForRepo(state, targetRoot, runInSession) : runInSession());
+        if (targetRoot && (isMutating || FILE_CHANGING_CLI_SUBS.has(sub))) {
             bumpRepoEditGen(state, targetRoot);
             invalidateDriftCache(state, targetRoot);
         }
@@ -1269,7 +1191,14 @@ function computeRepoExecStamp(state, absRepo, rt = runtimeMods) {
     const sumDrift = (d) => (d.changed?.length ?? 0) + (d.added?.length ?? 0) + (d.removed?.length ?? 0);
     const isDirty = drift ? (rt?.isClean ? !rt.isClean(drift) : sumDrift(drift) > 0) : false;
     const dCount = drift ? (rt?.driftCount ? rt.driftCount(drift) : sumDrift(drift)) : 0;
-    return `${watch.execId}|${readGitHeadSig(absRepo)}|${stSig(dbPath)}|${stSig(`${dbPath}-wal`)}|${isDirty ? "1" : "0"}:${dCount}|g${getRepoEditGen(state, absRepo)}`;
+    return [
+        watch.execId,
+        readGitHeadSig(absRepo),
+        stSig(dbPath),
+        stSig(`${dbPath}-wal`),
+        `${isDirty ? "1" : "0"}:${dCount}`,
+        `g${getRepoEditGen(state, absRepo)}`,
+    ].join("|");
 }
 
 const DAEMON_MSG_HANDLERS = {
@@ -1632,79 +1561,76 @@ async function acquireDaemonBindLock(socketPath, timeoutMs = 2000) {
     return { acquired: false, alreadyRunning: await isSocketAlive(socketPath, 40), release: () => {} };
 }
 
+function createDaemonState(socketPath, opts) {
+    const pkgRoot = opts.pkgRoot || PKG_ROOT;
+    const persistent =
+        opts.persistent || process.argv.includes("--persistent") || process.env.ANTIGRAVITY_SIDECAR_WEB_PORT;
+    const state = {
+        socketPath,
+        tokenPath: daemonTokenPath(socketPath),
+        authToken: opts.authToken || randomBytes(32).toString("hex"),
+        tokenIdentity: null,
+        pkgRoot,
+        version: opts.version || readCurrentVersion(import.meta.url),
+        idleTimeoutMs: persistent
+            ? 0
+            : Number(opts.idleTimeoutMs ?? process.env.PLEXER_DAEMON_IDLE_MS) || DEFAULT_IDLE_TIMEOUT_MS,
+        isDevInstall: existsSync(join(pkgRoot, ".git")),
+        codeStamp: opts.codeStamp || "",
+        rootFastStamp: "",
+        fixedCodeStamp: Boolean(opts.codeStamp),
+        lastCodeStampCheckMs: 0,
+        sessionCache: createSessionLru(),
+        sessionChains: new Map(),
+        driftCache: new Map(),
+        repoEditGen: new Map(),
+        execCache: new Map(),
+        repoRootCache: new Map(),
+        warmedRepos: new Set(),
+        pendingRefreshTimers: new Map(),
+        repoRefreshChains: new Map(),
+        repoRefreshStats: new Map(),
+        activeConns: new Set(),
+        inProcessRefresh: Boolean(opts.inProcessRefresh),
+        runCliCached: null,
+        hookDispatchCached: null,
+        idleTimer: null,
+        workingCapsule: createWorkingCapsuleStore(),
+        lspPool: createLspPool(),
+        closing: false,
+        draining: false,
+        closePromise: null,
+        inFlight: 0,
+        server: null,
+        socketIdentity: null,
+    };
+    state.refreshWorker = createBackgroundRefreshRunner(state);
+    state.workspaceWatcher = createWorkspaceWatcher({
+        onInvalidate: (absRoot) => {
+            invalidateExecResults(state, absRoot);
+            invalidateDriftCache(state, absRoot);
+        },
+        onDebouncedDirty: (absRoot) => scheduleRefreshForState(state, absRoot),
+    });
+    return state;
+}
+
 export async function startDaemon(opts = {}) {
     keepLastTrees();
     const socketPath = opts.socketPath || resolveDaemonSocketPath();
-    const pkgRoot = opts.pkgRoot || PKG_ROOT;
-    const version = opts.version || readCurrentVersion(import.meta.url);
-    const persistent = Boolean(
-        opts.persistent || process.argv.includes("--persistent") || process.env.ANTIGRAVITY_SIDECAR_WEB_PORT,
-    );
-    const idleTimeoutMs = persistent
-        ? 0
-        : Number(opts.idleTimeoutMs ?? process.env.PLEXER_DAEMON_IDLE_MS) || DEFAULT_IDLE_TIMEOUT_MS;
+    const alreadyRunning = { socketPath, alreadyRunning: true, close: async () => {} };
 
     ensureSocketParentDir(socketPath);
-    if (await isSocketAlive(socketPath)) return { socketPath, alreadyRunning: true, close: async () => {} };
+    if (await isSocketAlive(socketPath)) return alreadyRunning;
     const bindLock = await acquireDaemonBindLock(socketPath);
     if (!bindLock.acquired) {
-        if (bindLock.alreadyRunning || (await isSocketAlive(socketPath)))
-            return { socketPath, alreadyRunning: true, close: async () => {} };
+        if (bindLock.alreadyRunning || (await isSocketAlive(socketPath))) return alreadyRunning;
         throw new Error(`timed out waiting for daemon lock: ${socketPath}.lock`);
     }
     try {
-        if (await cleanStaleSocketOrDetectLive(socketPath))
-            return { socketPath, alreadyRunning: true, close: async () => {} };
-        const authToken = opts.authToken || randomBytes(32).toString("hex");
-        const tokenPath = daemonTokenPath(socketPath);
-        const state = {
-            socketPath,
-            tokenPath,
-            authToken,
-            tokenIdentity: null,
-            pkgRoot,
-            version,
-            idleTimeoutMs,
-            isDevInstall: existsSync(join(pkgRoot, ".git")),
-            codeStamp: opts.codeStamp || "",
-            rootFastStamp: "",
-            fixedCodeStamp: Boolean(opts.codeStamp),
-            lastCodeStampCheckMs: opts.codeStamp ? Date.now() : 0,
-            sessionCache: createSessionLru(),
-            sessionChains: new Map(),
-            driftCache: new Map(),
-            repoEditGen: new Map(),
-            execCache: new Map(),
-            repoRootCache: new Map(),
-            warmedRepos: new Set(),
-            pendingRefreshTimers: new Map(),
-            repoRefreshChains: new Map(),
-            repoRefreshStats: new Map(),
-            activeConns: new Set(),
-            inProcessRefresh: Boolean(opts.inProcessRefresh),
-            refreshWorker: null,
-            runCliCached: null,
-            hookDispatchCached: null,
-            idleTimer: null,
-            workspaceWatcher: null,
-            workingCapsule: createWorkingCapsuleStore(),
-            lspPool: createLspPool({ maxServers: 2, idleMs: 5 * 60_000 }),
-            closing: false,
-            draining: false,
-            closePromise: null,
-            inFlight: 0,
-            server: null,
-            socketIdentity: null,
-        };
-        state.refreshWorker = createBackgroundRefreshRunner(state);
-        state.workspaceWatcher = createWorkspaceWatcher({
-            onInvalidate: (absRoot) => {
-                invalidateExecResults(state, absRoot);
-                invalidateDriftCache(state, absRoot);
-            },
-            onDebouncedDirty: (absRoot) => scheduleRefreshForState(state, absRoot),
-        });
-        state.tokenIdentity = writeDaemonTokenAtomic(tokenPath, authToken);
+        if (await cleanStaleSocketOrDetectLive(socketPath)) return alreadyRunning;
+        const state = createDaemonState(socketPath, opts);
+        state.tokenIdentity = writeDaemonTokenAtomic(state.tokenPath, state.authToken);
         state.server = createServer({ allowHalfOpen: true }, (conn) => attachDaemonConnection(state, conn));
         try {
             state.socketIdentity = await listenDaemonSocket(state.server, socketPath, (err) => {
@@ -1718,18 +1644,14 @@ export async function startDaemon(opts = {}) {
         activeWorkspaceWatchers.add(state.workspaceWatcher);
         syncGlobalCleanRepoChecker();
         resetDaemonIdleTimer(state);
-        if (!state.codeStamp) {
-            state.codeStamp = computeCodeStamp(pkgRoot);
-            state.rootFastStamp = readRootFastStamp(pkgRoot);
-            state.lastCodeStampCheckMs = Date.now();
-        }
+        refreshDaemonCodeStampIfDue(state);
         return {
             socketPath,
-            version,
+            version: state.version,
             codeStamp: state.codeStamp,
             alreadyRunning: false,
             close: () => closeDaemonServer(state),
-            getWatcherStats: () => state.workspaceWatcher?.getStats() ?? null,
+            getWatcherStats: () => state.workspaceWatcher.getStats(),
         };
     } finally {
         bindLock.release();
