@@ -188,3 +188,48 @@ Runs per cell: 5 first indexes, 10 questions, 5 edits, 20 hooks of each kind. Th
 - **From the shell**, Plexer and codegraph start without their background service. codebase-memory's is running, and its client takes about half a second per command whatever the project.
 - **After an edit**, Plexer runs `callers`, which refreshes the index. codegraph runs `sync` and `callers`; codebase-memory `index_repository` and `trace_path`. In a session their servers can also watch the files themselves.
 - **\* Running server:** Plexer runs `explore`; its older version has only `ask` there, a shorter answer. codegraph runs `codegraph_explore` and codebase-memory `search_graph`.
+
+## Live: whole tasks with Claude Code
+
+36 tasks from zod, click, cobra and clap, each done once without a tool, with Plexer and with codegraph 1.6.7. 108 sessions on 2026-12-27, one exact Opus version at high effort. The rules were fixed before the first session: [README.md](README.md#the-live-suite). Every session: [live/runs.jsonl](live/runs.jsonl).
+
+- **Plexer is not shown to be cheaper.** Its sessions cost 7% less in total, but the 95% interval goes from 13% less to 1% more.
+- **codegraph costs more**, 10% in total (4% to 17%).
+- **All three solve 26 of 36 tasks.** That does not rule out small differences.
+- **Drift was almost always blind here.** Plexer reads from a shell command which files it changes, and does not see that in a Python script. Claude edited that way in 35 of the 36 tasks. Plexer spoke after an edit in 2 sessions, both times about a linked page of the docs.
+
+| Setup | Solved | Against none | Cost | Against none | Typical task |
+| --: | --: | --: | --: | --: | --: |
+| none | 26/36 | – | $31.79 | – | – |
+| plexer | 26/36 | 0 (-3 to +3) | $29.70 | -7% (-13% to +1%) | -2% (-8% to +4%) |
+| codegraph | 26/36 | 0 (-3 to +3) | $35.01 | +10% (+4% to +17%) | +16% (+10% to +23%) |
+
+| Setup | Turns | Calls | Seconds | From cache | New input | Output | Called the tool | Got its notes | Setup, s |
+| --: | --: | --: | --: | --: | --: | --: | --: | --: | --: |
+| none | 12.3 | 12.5 | 254 | 607.4k | 63.0k | 12.9k | – | – | – |
+| plexer | 11.9 | 10.9 | 242 | 482.0k | 59.4k | 12.7k | 3/36 | 36/36 | 4.5 |
+| codegraph | 11.8 | 12.1 | 264 | 693.9k | 70.9k | 13.3k | 26/36 | 36/36 | 5.0 |
+
+| Project | none | plexer | codegraph |
+| --: | --: | --: | --: |
+| zod | 6/9, $18.55 | 5/9, $16.31 | 5/9, $19.83 |
+| click | 3/9, $5.57 | 3/9, $5.60 | 3/9, $6.32 |
+| cobra | 9/9, $3.41 | 9/9, $3.36 | 9/9, $4.00 |
+| clap | 8/9, $4.26 | 9/9, $4.44 | 9/9, $4.87 |
+
+Incomplete tasks: none. Technical errors: 0. Stopped by the time limit: 2.
+
+Costs are list prices. Brackets are 95% intervals. "Typical task" is the geometric mean of the cost ratios, so expensive tasks count no more than others.
+
+**Limits**
+
+- One session per task and setup. So the result of a single task says little.
+- Two sessions hit the 20 minutes, both on zod 4c2fdb5d: none and codegraph. Their cost is estimated from tokens; on other long sessions this estimate is 0% to 5% too low. Without that task Plexer costs 5% less than no tool and codegraph 10% more.
+- 11 zod sessions ran `npx`, which could download something. Their commands name only tools that zod itself uses, such as vitest and biome. A search for other commands that fetch something found none, but it cannot see every way to do so.
+- "Called the tool" leaves out the notes that both tools add to the prompt by themselves. Every session got one.
+
+**Where Plexer cost more than no tool** (14 of 36 tasks, mostly cheap ones)
+
+- Its skill, settings and note add about 1,600 tokens to the first request, one to two cents per session. On a task of 20 cents that is most of a 10% increase. codegraph adds about 4,400.
+- The rest is extra steps. The largest case, zod 43f0ef43, took 23 calls instead of 15 and failed, while the session without a tool solved it. codegraph failed it too. With one session each, that can be chance.
+- Looking at the results afterwards: on tasks that change one file Plexer cost 6% more, on tasks across files 11% less. This split was not planned, so it is a guess to test, not a result.

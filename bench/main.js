@@ -10,7 +10,7 @@
  *          PLEXER_BENCH_ROOT=<checkout> scores another version of Plexer.
  */
 import { execFileSync, spawn } from "node:child_process";
-import { appendFileSync, existsSync, mkdirSync, symlinkSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, symlinkSync, readFileSync, writeFileSync } from "node:fs";
 import { availableParallelism, cpus } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -222,8 +222,12 @@ async function main() {
               .join(", ")}.`;
     const report = renderReport(results, { seconds, sealed: options.sealed, versions });
     console.log(report);
-    if (options.full && !options.suite && !options.project && !options.tool)
-        writeFileSync(new URL("./RESULTS.md", import.meta.url), report);
+    if (options.full && !options.suite && !options.project && !options.tool) {
+        const path = new URL("./RESULTS.md", import.meta.url),
+            [, live = ""] = readFileSync(path, "utf8").split(/^(?=## Live:)/m);
+        // The live suite costs money, so its results stay until someone runs it again.
+        writeFileSync(path, `${report.trimEnd()}\n${live && `\n${live}`}`);
+    }
     if (options.sealed) appendFileSync(SEALED_LOOKS, `\n## ${today}, ${chosen.join(", ")}\n\n${report}`);
     if (everyday && !options.suite && seconds > LIMIT) {
         console.error(`The everyday run took ${seconds} s; the limit is ${LIMIT} s.`);

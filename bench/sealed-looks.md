@@ -1086,3 +1086,7 @@ Runs per cell: 5 first indexes, 10 questions, 5 edits, 20 hooks of each kind. Th
 - **From the shell**, Plexer and codegraph start without their background service. codebase-memory's is running, and its client takes about half a second per command whatever the project.
 - **After an edit**, Plexer runs `callers`, which refreshes the index. codegraph runs `sync` and `callers`; codebase-memory `index_repository` and `trace_path`. In a session their servers can also watch the files themselves.
 - **\* Running server:** Plexer runs `explore`; its older version has only `ask` there, a shorter answer. codegraph runs `codegraph_explore` and codebase-memory `search_graph`.
+
+## 2026-12-27, live suite: zod, click, cobra, clap
+
+108 Claude Code sessions, 36 of them with Plexer. Results are in [RESULTS.md](RESULTS.md#live-whole-tasks-with-claude-code). We read cost, calls and hook answers of all sessions, the commands that might have looked outside, and all commands of clap 1ca55413 and 3604b131, where Plexer cost more. Plexer did not change. What we learned about edits made by scripts comes from these projects, so a later live run needs other tasks.
