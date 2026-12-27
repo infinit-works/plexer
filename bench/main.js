@@ -175,7 +175,15 @@ async function main() {
         for (const project of chosen.filter((p) => has(p, "drift")))
             for (const tool of tools.filter((t) => ["plexer", "baseline"].includes(t))) {
                 for (let part = 0; part < parts; part++)
-                    jobs.push({ suite: "drift", project, tool, part, parts, limit: limit.edits, ways: limit.ways });
+                    jobs.push({
+                        suite: "drift",
+                        project,
+                        tool,
+                        part,
+                        parts,
+                        limit: limit.edits,
+                        ways: tool === "baseline" ? ["tool"] : limit.ways,
+                    });
             }
     if (suites.includes("retrieval"))
         for (const project of chosen.filter((p) => has(p, "retrieval")))
