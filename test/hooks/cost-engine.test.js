@@ -411,10 +411,9 @@ describe("Cost engine & anti-drift hook fixes", () => {
             canonicalCoreRules({ hooks: false }),
             instructionBody(),
         ]) {
-            assert.match(text, /trivial single-file, doc, or config edits directly/i);
-            assert.match(text, /ONE `plexer batch/i);
-            assert.match(text, /instead of serial/i);
+            assert.match(text, /Skip it for one known file, docs and settings/);
+            assert.match(text, /in one call: `plexer batch/);
         }
-        assert.match(canonicalCoreRules({ hooks: true }), /never reread unchanged spans/i);
+        assert.match(canonicalCoreRules({ hooks: true }), /`\[plexer\]` already showed .* do not read them again/);
     });
 });

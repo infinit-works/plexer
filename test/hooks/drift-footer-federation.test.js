@@ -688,8 +688,8 @@ describe("Phase 4 & H2/H4/H8: Numbered prompt inlining, hook-runner, H2 sync ref
         // Phase 4: rules/AGENTS.md references canonical verbs and stays compact
         const agentsMd = readFileSync(join(REPO_ROOT, "rules", "AGENTS.md"), "utf8");
         assert.ok(
-            agentsMd.includes("plexer grep") &&
-                agentsMd.includes("plexer blast --diff") &&
+            agentsMd.includes("plexer callers") &&
+                agentsMd.includes("plexer test") &&
                 agentsMd.includes("plexer rename"),
         );
         assert.ok(Buffer.byteLength(agentsMd, "utf8") <= 1000);

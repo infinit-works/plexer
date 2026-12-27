@@ -1,6 +1,6 @@
 interface:
   display_name: "Plexer Context Graph"
-  short_description: "Offline code graph, caller tracing, blast radius, and symbol spans"
-  default_prompt: "Use $plexer to answer from current spans. Batch missing reads, trace callers, and check affected tests and docs after edits."
+  short_description: "Find code, see who uses it, and what an edit breaks"
+  default_prompt: "Use $plexer to find the code behind this request, see who uses it, and check what the change breaks."
 policy:
   allow_implicit_invocation: true

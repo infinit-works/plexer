@@ -21,7 +21,6 @@ import { agySessionPath, emptyAgySession, readAgySession } from "../../src/hooks
 import { handleAgyPreInvocation } from "../../src/hooks/engine/agy-prompt.js";
 import { handleAgyPostTool } from "../../src/hooks/engine/post-tool.js";
 import { decodeBatchPayload } from "../../src/cli/batch.js";
-import { antigravityPluginRules } from "../../src/hosts/instructions.js";
 
 function makeTempRepo() {
     const repo = mkdtempSync(join(tmpdir(), "plexer-act-v35-"));
@@ -552,10 +551,6 @@ describe("Activation, BRE->ERE, Lossless Shell Rewrite & Guardrails", () => {
                     }),
                 /"nonexistent-ref-xyz" is neither a file nor a base ref/,
             );
-
-            // 3. Canonical rules say `context` (not `orient`)
-            assert.match(antigravityPluginRules(), /Turn-0 `\[plexer\]` context first/);
-            assert.doesNotMatch(antigravityPluginRules(), /Turn-0 `\[plexer\]` orient/);
         } finally {
             rmSync(repo, { recursive: true, force: true });
         }

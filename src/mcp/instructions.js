@@ -1,5 +1,5 @@
 /**
- * MCP `initialize` instructions string (kept under 1,000 chars so it survives tool deferral).
+ * MCP What an agent is told when it connects over MCP. At most 1,000 characters, so hosts that load tools later still show it.
  */
 import { PLEXER_CODE_MODE_TOOL_NAMES, PLEXER_MCP_TOOL_CANONICAL } from "./tool-names.js";
 
@@ -13,23 +13,23 @@ export function toolSearchQuery(codeMode = false) {
 export function codeModeMcpInstructions() {
     return [
         'Start with plexer_batch {"ops":[{"op":"explore","query":"how X works"}]}. Group reads: [{"op":"read","spans":["src/a.js:run"]},{"op":"callers","symbol":"run"}].',
-        "Use blast for impact. Reuse [seen:] source or pass full:true to recover it.",
-        "Use plexer_edit (patch | rename | move) for authorized edits.",
+        "After an edit, blast shows what broke. `[seen: …]` stands for lines already sent. full:true sends them again.",
+        "plexer_edit changes files (patch | rename | move).",
     ].join("\n");
 }
 
 export function mcpInstructions(opts = {}) {
     if (opts?.codeMode) return codeModeMcpInstructions();
     return [
-        "Repo indexed by plexer (spans + edges; auto-refreshes). Query first; skip [seen:].",
+        "Plexer is a map of this code. It follows edits by itself. `[seen: …]` stands for lines already sent.",
         `Load all if deferred: ToolSearch "${toolSearchQuery()}"`,
-        "- plexer_explore: how X works or connects (<n>: source). Start here.",
-        "- plexer_read: exact <file:sym|Lx-Ly> (`include_callers`; `skeleton`: signatures only).",
-        "- plexer_trace_calls: callers/callees (direction, depth).",
-        "- plexer_find_all: regex/literal grep (fixed:true).",
-        "- plexer_repo_map: directories, hotspots, test/build commands.",
-        "- plexer_blast: git diff impact (base, depth, format).",
-        "- plexer_health: scan, check, tree, fix, review, trend, next.",
-        "- plexer_check_freshness: graph sync status.",
+        "- plexer_explore: start here. How X works or reaches Y.",
+        "- plexer_read: symbols or lines (`skeleton`: signatures only).",
+        "- plexer_trace_calls: who uses a symbol, or what it uses.",
+        "- plexer_find_all: search text.",
+        "- plexer_repo_map: folders, most used symbols, test and build commands.",
+        "- plexer_blast: what a change broke and who uses it.",
+        "- plexer_health: dead code, copies, likely bugs.",
+        "- plexer_check_freshness: is the index current.",
     ].join("\n");
 }

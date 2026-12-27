@@ -208,7 +208,7 @@ describe("CLI argv flags, hints, health help, map --depth, status --refresh, bla
 
         const rootHelp = parseCliArgv(["node", "plexer", "--help"]);
         assert.equal(rootHelp.type, "help");
-        assert.match(rootHelp.text, /health[\s\S]*trend/);
+        assert.match(rootHelp.text, /^ {2}health +\w/m);
         assert.equal(rootHelp.text.includes("src/health/cli.js"), false);
 
         let helpOut = "";
@@ -351,7 +351,7 @@ describe("Rules, host instructions, setup/retract shim wiring, docs, packaging, 
     it("keeps rules/AGENTS.md synced, and omits hook phrases on hookless hosts", () => {
         const agentsMd = readFileSync(join(REPO_ROOT, "rules", "AGENTS.md"), "utf8").trim();
         assert.equal(agentsMd, antigravityPluginRules().trim());
-        assert.match(agentsMd, /Trace & After Edits/);
+        assert.match(agentsMd, /`\[plexer\]` already showed/);
         assert.match(agentsMd, /plexer explore "<question or symbols>"`/);
 
         for (const [label, text] of [
@@ -360,16 +360,7 @@ describe("Rules, host instructions, setup/retract shim wiring, docs, packaging, 
             ["windsurfRule()", windsurfRule()],
             ["kiroSteering()", kiroSteering()],
         ]) {
-            assert.equal(
-                text.includes("Use Turn-0 `[plexer]` context first"),
-                false,
-                `${label} must omit Turn-0 hook phrase`,
-            );
-            assert.equal(
-                text.includes("Check `[plexer]` impact/drift first"),
-                false,
-                `${label} must omit impact/drift hook phrase`,
-            );
+            assert.doesNotMatch(text, /`\[plexer\]`/, `${label} is for hosts where no hook speaks`);
             assert.match(text, /plexer explore "<question or symbols>"`/);
         }
     });

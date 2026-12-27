@@ -1,7 +1,7 @@
 {
 	"name": "@plexer/cli",
 	"version": "4.0.0",
-	"description": "Offline structural code graph for AI coding agents.",
+	"description": "A map of your code for coding agents: finds the right place, and says when an edit breaks code elsewhere.",
 	"type": "module",
 	"bin": {
 		"plexer": "bin/plexer.js"

@@ -3,7 +3,7 @@
   "name": "plexer",
   "displayName": "Plexer",
   "version": "4.0.0",
-  "description": "Offline code graph, Turn-0 span retrieval, anti-pagination file hooks, and live health treemap visualizer for coding agents.",
+  "description": "A map of your code for coding agents: finds the right place, and says when an edit breaks code elsewhere.",
   "author": "Infinit Works",
   "homepage": "https://github.com/infinit-works/plexer#readme",
   "repository": {
@@ -12,8 +12,8 @@
   },
   "logo": "assets/logo.svg",
   "suggestedPrompts": [
-    "Trace callers and blast radius before editing a shared module",
-    "Scan codebase health and triage the top high-leverage issues",
-    "Map directory hubs, hotspots, and co-edit peers in this repo"
+    "Who uses this function, and what breaks if I change it?",
+    "Find dead code and copies, and fix the worst first",
+    "How is this repository laid out?"
   ]
 }

@@ -1,7 +1,7 @@
 ---
 name: plexer
 description: >-
-  Finds the code behind a request using a local code graph of this repository.
+  Finds the code behind a request with a map of this repository.
   One `plexer explore` call returns the relevant source with its callers, call
   paths, and what a change would break. Load it first, before grepping or
   reading files, when a request to fix, add, change, improve, or remove
@@ -29,13 +29,13 @@ It prints line-numbered source from the current files, so treat those lines as a
 - **Find text:** `plexer grep "<pattern>" --in src` groups hits by the function around them. Plain `rg` is fine for docs, logs, and config.
 - **Read more:** `plexer read a.js:parseRow b.js:L10-L40` takes several symbols or ranges at once.
 - **Before changing shared code:** `plexer callers <symbol>` lists every call site.
-- **Change many files:** `plexer rename <file:symbol> <new>`, `plexer move <src> <dst>`, or `plexer refactor change-signature`. Add `--dry-run` to preview and `--test` to verify.
-- **After editing:** `plexer blast --diff` lists affected callers, tests, docs, and config. `plexer test` runs only the tests your change reaches.
+- **Change many files:** `plexer rename <file:symbol> <new>`, `plexer move <src> <dst>`, or `plexer refactor change-signature`. The first two write at once, and `--dry-run` only shows the change. `refactor` only shows it until you add `--apply`. `--test` runs the tests that the change reaches.
+- **After editing:** `plexer blast --diff` says what broke, who uses what you changed, and which docs and settings name it. `plexer test` runs only the tests your change reaches.
 
 Combine independent lookups in one call: `plexer batch "read a.js:L1-L40" "callers parseRow"`. Run `plexer --help` or `plexer <command> --help` for everything else.
 
 ## Know the limits
 
-The graph is static. Calls made through reflection, macros, or string lookups can be missing, so "no static call path" does not prove two things are unrelated. Before a breaking change, grep for the name as well.
+The map comes from reading the code, not running it. Calls made through reflection, macros, or string lookups can be missing, so "no static call path" does not prove two things are unrelated. Before a breaking change, grep for the name as well.
 
-If a command fails or the repository has no `plexer/` index, use your normal tools and say so once. `plexer build` creates the index, and `plexer setup --check` inspects the wiring.
+If a command fails or the repository has no `plexer/` index, use your normal tools and say so once. `plexer build` creates the index, and `plexer setup --check` says what is wrong with the setup.

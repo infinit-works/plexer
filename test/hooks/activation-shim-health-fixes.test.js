@@ -468,10 +468,10 @@ describe("Phase 3 — Autonomous Activation, Hooks & LSP fixes", () => {
         for (const phrase of [
             "plexer explore",
             "plexer callers <symbol>",
-            "JSON DAG",
+            "plexer batch",
+            "plexer blast --diff",
             "plexer test",
-            "plexer diag [file]",
-            "refactor <change-signature|extract|prune-dead|split-file>",
+            "plexer refactor change-signature",
         ]) {
             assert.ok(core.includes(phrase), `canonicalCoreRules must include ${phrase}`);
         }

@@ -1,6 +1,6 @@
 # Migrating from Plexer v2 to v3 and v4
 
-Plexer v3 moved graph persistence to SQLite v4, dropped eager `.graph/wiring.json` writes on default builds, promoted six more languages to depth-tier call-site extraction, and replaced the `plexer viz` frontend with zero-bundler ESM modules. Plexer v4 builds on the same SQLite store and adds `plexer pack`, `plexer trace`, `plexer test`, `plexer diag`, `plexer refactor`, confidence-tiered `plexer blast`, and the optional native IPC shim.
+Coming from v3, read [Upgrade steps](#upgrade-steps) and [Changes in v4](#changes-in-v4). Coming from v2, read all of it.
 
 ## Upgrade steps
 
@@ -86,7 +86,7 @@ The interactive viewer in `src/viewer/` now runs as zero-bundler native ESM modu
 
 ---
 
-## v4.0.0 API and configuration breaking cleanups
+## Changes in v4
 
 - `CheckGraphResult` drops the permanently empty `pending` and `pendingIds` fields (`src/index.d.ts`).
 - `runGrepCommand` throws a structured error (with `exitCode`) on failure instead of terminating the host process directly.

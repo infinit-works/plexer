@@ -1,5 +1,5 @@
 /**
- * Declarative zero-dependency CLI argument parser (`src/cli/argv.js`).
+ * The commands and options of the CLI, their help, and the parser that reads them.
  */
 import { existsSync, statSync } from "node:fs";
 import { resolve } from "node:path";
@@ -19,34 +19,31 @@ const s = (key, long, desc, extra = {}) => ({ key, long, type: "string", ...extr
 const v = (key, long, desc, extra = {}) => ({ key, long, type: "variadic", ...extra, desc });
 const r = (key, long, desc, extra = {}) => ({ key, long, type: "repeatable", ...extra, desc });
 const pos = (name, extra = {}) => ({ name, ...extra });
-const pair = (key, on, off, onDesc, offDesc, def = true) => [nb(key, off, offDesc, def), b(key, on, onDesc)];
+const pair = (key, on, off, onDesc, offDesc, def = true) => [b(key, on, onDesc), nb(key, off, offDesc, def)];
 
-const OPT_JSON = bf("json", "--json", "output as JSON");
-const OPT_IN = v("in", "--in", "narrow to paths under prefix(es) — variadic/repeatable");
-const OPT_DRY_RUN = bf("dryRun", "--dry-run", "preview changes without writing");
+const OPT_JSON = bf("json", "--json", "print JSON");
+const OPT_IN = v("in", "--in", "only paths under these folders");
+const OPT_DRY_RUN = bf("dryRun", "--dry-run", "show the changes without writing them");
 const OPT_REFRESH = pair(
     "refresh",
     "--refresh",
     "--no-refresh",
-    "force graph freshness check",
-    "skip freshness check — answer from graph as-is",
+    "check for changed files first",
+    "answer from the index as it is",
 );
-const OPT_FULL = [
-    bf("full", "--full", "return full output without truncation"),
-    b("full", "--raw", "alias for --full"),
-];
+const OPT_FULL = [bf("full", "--full", "do not shorten the output"), b("full", "--raw", "same as --full")];
 const OPT_SOURCE = [
-    b("source", "--source", "inline source excerpts (default: true)", { default: true }),
-    nb("source", "--no-source", "omit inlined source excerpts", undefined),
+    b("source", "--source", "show source lines (default)", { default: true }),
+    nb("source", "--no-source", "show places only", undefined),
 ];
-const OPT_EXT = v("extensions", "--extensions", "code extensions to include", { short: "-e" });
+const OPT_EXT = v("extensions", "--extensions", "only files with these extensions", { short: "-e" });
 const OPT_SETUP_COMMON = [
     v("agents", "--agents", "only these agents"),
-    nb("bin", "--no-bin", "skip linking ~/.local/bin/plexer"),
-    nb("skills", "--no-skills", "skip linking skills"),
-    b("mcp", "--mcp", "register plexer MCP server"),
-    nb("mcp", "--no-mcp", "skip MCP server registration", undefined),
-    nb("hooks", "--no-hooks", "skip hook installation"),
+    nb("bin", "--no-bin", "do not link ~/.local/bin/plexer"),
+    nb("skills", "--no-skills", "no skills"),
+    b("mcp", "--mcp", "also connect over MCP"),
+    nb("mcp", "--no-mcp", "do not connect over MCP", undefined),
+    nb("hooks", "--no-hooks", "no hooks"),
     OPT_DRY_RUN,
 ];
 const cmd = (name, description, positionals, options, extra = {}) => ({
@@ -58,10 +55,10 @@ const cmd = (name, description, positionals, options, extra = {}) => ({
 });
 
 const COMMAND_SPECS = [
-    cmd("version", "Print the installed plexer version", [], []),
+    cmd("version", "Print the version", [], []),
     cmd(
         "build",
-        "Build plexer/ from your code — structural wiring graph + SQLite index ($0, offline)",
+        "Index a repository. Other commands update the index themselves",
         [pos("dir", { optional: true, default: "." })],
         [
             OPT_EXT,
@@ -69,29 +66,29 @@ const COMMAND_SPECS = [
                 "reuse",
                 "--reuse",
                 "--no-reuse",
-                "replay unchanged files from cache",
-                "re-parse every file instead of replaying cache",
+                "reuse what is known about unchanged files (default)",
+                "read every file again",
             ),
             ...pair(
                 "followSubmodules",
                 "--follow-submodules",
                 "--no-follow-submodules",
-                "include Git submodules recursively",
-                "exclude Git submodules (default)",
+                "include Git submodules",
+                "exclude them (default)",
                 undefined,
             ),
             ...pair(
                 "followNestedRepos",
                 "--follow-nested-repos",
                 "--no-follow-nested-repos",
-                "include nested Git clones",
-                "exclude untracked nested clones (default)",
+                "include Git clones inside the repository",
+                "exclude them (default)",
                 undefined,
             ),
-            r("includeDir", "--include-dir", "override SKIP_DIRS for this repo", { default: [] }),
-            r("onlyDir", "--only-dir", "only index files under this repo-relative path", { default: [] }),
-            bf("cards", "--cards", "also write passive per-file markdown cards"),
-            bf("exportWiring", "--export-wiring", "emit .graph/wiring.json alongside SQLite"),
+            r("includeDir", "--include-dir", "index a folder that is skipped by default", { default: [] }),
+            r("onlyDir", "--only-dir", "index only this folder", { default: [] }),
+            bf("cards", "--cards", "also write a Markdown file for each source file"),
+            bf("exportWiring", "--export-wiring", "also write the graph as .graph/wiring.json"),
             nb("gitignore", "--no-gitignore", "skip adding plexer/ to .gitignore"),
             nb("ignore", "--no-ignore", "skip writing .ignore"),
         ],
@@ -99,33 +96,29 @@ const COMMAND_SPECS = [
     ),
     cmd(
         "check",
-        "Fail if plexer/ is stale relative to the code (for CI)",
+        "Fail when the index is out of date (for CI)",
         [pos("dir", { optional: true })],
-        [OPT_EXT, bf("strict", "--strict", "fail on missing or stale workspace repositories"), OPT_JSON],
+        [OPT_EXT, bf("strict", "--strict", "also fail when a repository of the workspace has no index"), OPT_JSON],
     ),
     cmd(
         "read",
-        "Read exact file:L1-L2, file:1-2, or file:symbol spans (supports --fold, --skeleton, --full/--raw, --limit, --max-bytes)",
+        "Print symbols or lines: file:symbol, file:L10-L40, or a whole file",
         [pos("spans", { variadic: true, required: true })],
         [
             ...OPT_FULL,
-            bf("fold", "--fold", "AST-fold file keeping focused symbol(s) verbatim"),
-            bf("skeleton", "--skeleton", "show signatures-only skeleton instead of body lines"),
-            bf("callers", "--callers", "append top cross-file callers for symbols in span"),
-            bf(
-                "hashes",
-                "--hashes",
-                "prefix each line with a 2-hex content hash anchor (L#xx:) for hash-anchored patch edits",
-            ),
-            r("focus", "--focus", "comma-separated symbol names to expand in folded view", {
+            bf("fold", "--fold", "fold everything but the symbols in --focus"),
+            bf("skeleton", "--skeleton", "signatures only"),
+            bf("callers", "--callers", "also list callers in other files"),
+            bf("hashes", "--hashes", "start each line with a short hash that `patch` can check"),
+            r("focus", "--focus", "symbols to show in full with --fold", {
                 short: "-f",
                 default: [],
             }),
-            r("lines", "--lines", "comma-separated Lx-Ly line ranges to expand", { short: "-l", default: [] }),
-            s("query", "--query", "extract JSON dotted key or regex matches from a spill log file"),
-            s("section", "--section", "extract a Markdown heading section from a spill log file"),
-            s("limit", "--limit", "max lines per span", { short: "-n" }),
-            s("maxBytes", "--max-bytes", "max output byte budget"),
+            r("lines", "--lines", "line ranges to show in full with --fold", { short: "-l", default: [] }),
+            s("query", "--query", "find a JSON key or pattern in a saved log"),
+            s("section", "--section", "print one Markdown section of a saved log"),
+            s("limit", "--limit", "most lines for each place", { short: "-n" }),
+            s("maxBytes", "--max-bytes", "most bytes to print"),
             OPT_JSON,
             ...OPT_REFRESH,
         ],
@@ -133,17 +126,17 @@ const COMMAND_SPECS = [
     ),
     cmd(
         "batch",
-        "Run multiple plexer commands via ';;'-separated inline args, bare file:span/cmd:arg shorthands, --files, --stdin/heredoc, JSON arrays, or JSON steps with id/after/on that reuse earlier output as $id.top",
+        'Run several commands in one call: batch "read a.js:run" "callers run"',
         [pos("payload", { variadic: true, optional: true })],
         [
-            bf("stdin", "--stdin", "read batch commands or JSON payload from stdin"),
-            s("maxBytes", "--max-bytes", "stdout water-fill cap in bytes (default 8800)"),
-            s("maxLines", "--max-lines", "max lines per read span (forwarded to read ops)"),
-            bf("full", "--full", "forward --full to read/view ops and widen batch cap"),
+            bf("stdin", "--stdin", "read the commands, or JSON, from stdin"),
+            s("maxBytes", "--max-bytes", "most bytes to print, shared fairly (default 8800)"),
+            s("maxLines", "--max-lines", "most lines for each `read`"),
+            bf("full", "--full", "do not shorten `read`"),
             ...["read", "view", "grep", "callers", "blast"].map((k) =>
-                r(k, `--${k}`, `add a ${k} op to the batch`, { default: [], noSplitCommas: true }),
+                r(k, `--${k}`, `add one ${k}`, { default: [], noSplitCommas: true }),
             ),
-            r("files", "--files", "add file or file:span read targets to the batch", {
+            r("files", "--files", "files or places to read", {
                 default: [],
                 noSplitCommas: true,
             }),
@@ -153,22 +146,22 @@ const COMMAND_SPECS = [
     ),
     cmd(
         "patch",
-        "AST-guarded symbol or line-range edit (`<file:symbol>`, `<file:Lx-Ly>`, or `--batch` multi-file JSON)",
+        "Replace a symbol or lines. Refuses code that does not parse",
         [pos("target", { optional: true })],
         [
-            s("body", "--body", "replacement body text", { short: "-b" }),
-            s("bodyFile", "--body-file", "read replacement body text from file"),
-            s("batch", "--batch", "JSON array of multi-file patch ops [{target,body,...}]"),
-            bf("stdin", "--stdin", "read multi-file JSON patch ops from stdin"),
-            s("mode", "--mode", "edit mode: replace | insert-before | insert-after | delete"),
-            bf("insertBefore", "--insert-before", "insert body before target span"),
-            bf("insertAfter", "--insert-after", "insert body after target span"),
-            bf("delete", "--delete", "delete target span"),
-            bf("lsp", "--lsp", "run LSP delta diagnostics after edit (auto-warms if cold)"),
-            bf("strictLsp", "--strict-lsp", "roll back edit if LSP introduces new errors"),
-            bf("test", "--test", "run graph-coupled impact tests after patching"),
-            bf("rollbackOnFail", "--rollback-on-fail", "revert all patched files if --test fails"),
-            bf("apply", "--apply", "apply changes directly (default behavior)"),
+            s("body", "--body", "the new source", { short: "-b" }),
+            s("bodyFile", "--body-file", "read the new source from a file"),
+            s("batch", "--batch", "several edits as JSON: [{target, body}]"),
+            bf("stdin", "--stdin", "read the new source, or JSON edits, from stdin"),
+            s("mode", "--mode", "replace (default), insert-before, insert-after or delete"),
+            bf("insertBefore", "--insert-before", "insert before the target"),
+            bf("insertAfter", "--insert-after", "insert after the target"),
+            bf("delete", "--delete", "delete the target"),
+            bf("lsp", "--lsp", "ask a language server for new errors"),
+            bf("strictLsp", "--strict-lsp", "undo when a language server finds new errors"),
+            bf("test", "--test", "then run the tests that the change reaches"),
+            bf("rollbackOnFail", "--rollback-on-fail", "undo when --test fails"),
+            bf("apply", "--apply", "write the change (default)"),
             OPT_DRY_RUN,
             OPT_JSON,
             ...OPT_REFRESH,
@@ -177,7 +170,7 @@ const COMMAND_SPECS = [
     ),
     cmd(
         "rename",
-        "Graph-guided, scope-bound multi-file symbol rename (`<file:symbol>` or unambiguous `<symbol>`) with AST syntax guard",
+        "Rename a symbol and its uses in every file",
         [pos("oldName", { required: true }), pos("newName", { required: true })],
         [
             OPT_IN,
@@ -185,13 +178,13 @@ const COMMAND_SPECS = [
                 "lsp",
                 "--lsp",
                 "--no-lsp",
-                "fuse live LSP references (auto-warms if cold)",
-                "skip opportunistic warm LSP fusion",
+                "also ask a language server",
+                "do not ask a language server",
                 undefined,
             ),
-            bf("apply", "--apply", "apply rename directly (default behavior)"),
-            bf("test", "--test", "run graph-coupled tests after applying"),
-            bf("rollbackOnFail", "--rollback-on-fail", "revert all files if --test fails"),
+            bf("apply", "--apply", "write the change (default)"),
+            bf("test", "--test", "then run the tests that the change reaches"),
+            bf("rollbackOnFail", "--rollback-on-fail", "undo when --test fails"),
             OPT_DRY_RUN,
             OPT_JSON,
             ...OPT_REFRESH,
@@ -199,11 +192,11 @@ const COMMAND_SPECS = [
     ),
     cmd(
         "move",
-        "Move a file or directory and update AST imports/requires and doc/manifest/workflow/asset links",
+        "Move a file or folder and fix imports and links to it",
         [pos("src", { required: true }), pos("dst", { required: true })],
         [
-            bf("apply", "--apply", "apply move directly (default behavior)"),
-            bf("test", "--test", "run graph-coupled tests after applying"),
+            bf("apply", "--apply", "write the change (default)"),
+            bf("test", "--test", "then run the tests that the change reaches"),
             OPT_DRY_RUN,
             OPT_JSON,
             ...OPT_REFRESH,
@@ -211,28 +204,24 @@ const COMMAND_SPECS = [
     ),
     cmd(
         "callers",
-        "Who calls/references a symbol (callees for --direction out; impact for --depth 2)",
+        "Who uses a symbol, with the lines. callees: what it uses",
         [pos("symbols", { variadic: true, required: true })],
         [
-            s("direction", "--direction", "edge direction: in (callers) or out (callees)"),
-            s("depth", "--depth", "transitive hop depth or 'all'", { short: "-d" }),
-            s("limit", "--limit", "max hits per matched symbol", { short: "-n" }),
+            s("direction", "--direction", "in (who uses it, default) or out (what it uses)"),
+            s("depth", "--depth", "steps to follow, or all (default 1)", { short: "-d" }),
+            s("limit", "--limit", "most results for each symbol", { short: "-n" }),
             ...OPT_SOURCE,
             ...OPT_FULL,
-            bf("links", "--links", "also list doc/manifest/workflow/asset/mount links"),
+            bf("links", "--links", "also list docs, settings and workflows that name it"),
             OPT_IN,
-            s(
-                "confidence",
-                "--confidence",
-                "edge confidence filter: extracted | all (default excludes interface_dispatch)",
-            ),
-            bf("all", "--all", "alias for --confidence all (include interface_dispatch)"),
+            s("confidence", "--confidence", "all: include calls that may go through an interface"),
+            bf("all", "--all", "same as --confidence all"),
             ...pair(
                 "lsp",
                 "--lsp",
                 "--no-lsp",
-                "fuse live LSP references (auto-warms if cold)",
-                "skip opportunistic warm LSP fusion",
+                "also ask a language server",
+                "do not ask a language server",
                 undefined,
             ),
             OPT_JSON,
@@ -242,114 +231,114 @@ const COMMAND_SPECS = [
     ),
     cmd(
         "blast",
-        "Blast radius of file(s) or diff: edited symbols -> direct callers, tests, and drift links ($0, offline)",
+        "What a change broke, who uses what it changed, and the tests that reach it",
         [pos("targets", { variadic: true, optional: true })],
         [
-            s("file", "--file", "symbol-scoped post-edit impact for a single file"),
+            s("file", "--file", "the changes in one file"),
             {
                 key: "diff",
                 long: "--diff",
                 type: "optionalString",
-                desc: "symbol-scoped post-edit impact for git diff (optional base ref)",
+                desc: "the changes in the working tree, or since a ref",
             },
-            s("base", "--base", "diff against this ref's merge base with HEAD"),
-            s("depth", "--depth", "hops to walk or 'all' (default 2)", { short: "-d" }),
-            s("limit", "--limit", "max callers/tests/drift links per file (default 5)", { short: "-n" }),
-            s("format", "--format", "text (default) | markdown | mermaid | json"),
-            bf("markdown", "--markdown", "output as Markdown"),
-            bf("mermaid", "--mermaid", "output as Mermaid diagram"),
+            s("base", "--base", "compare with where this branch left the ref"),
+            s("depth", "--depth", "steps to follow, or all (default 2)", { short: "-d" }),
+            s("limit", "--limit", "most callers, tests and linked files (default 10)", { short: "-n" }),
+            s("format", "--format", "text (default), markdown, mermaid or json"),
+            bf("markdown", "--markdown", "same as --format markdown"),
+            bf("mermaid", "--mermaid", "same as --format mermaid"),
             OPT_JSON,
-            s("exportViz", "--export-viz", "write interactive HTML page"),
-            s("title", "--title", "subtitle on exported page"),
+            s("exportViz", "--export-viz", "also write an interactive page to this folder"),
+            s("title", "--title", "subtitle of the page"),
             ...pair(
                 "lsp",
                 "--lsp",
                 "--no-lsp",
-                "add the references that a language server finds",
-                "skip opportunistic warm LSP fusion",
+                "also ask a language server",
+                "do not ask a language server",
                 undefined,
             ),
-            ...pair("owners", "--owners", "--no-owners", "include git owner suggestions", "skip git owner suggestions"),
-            v("prAuthor", "--pr-author", "PR author(s) to exclude from owner suggestions", { default: [] }),
+            ...pair("owners", "--owners", "--no-owners", "suggest reviewers from the Git history", "no reviewers"),
+            v("prAuthor", "--pr-author", "people to leave out of the reviewers", { default: [] }),
             ...OPT_REFRESH,
         ],
     ),
     cmd(
         "diff",
-        "AST-semantic git diff — changed symbols, signature deltas, caller blast, uncovered tests, and drift",
+        "Changed symbols and signatures instead of changed lines",
         [pos("dir", { optional: true })],
         [
-            s("base", "--base", "diff against this ref's merge base with HEAD"),
-            s("depth", "--depth", "caller blast hop depth (default 1)", { short: "-d" }),
-            s("maxBytes", "--max-bytes", "cap rendered output bytes (default 6000)"),
+            s("base", "--base", "compare with where this branch left the ref"),
+            s("depth", "--depth", "steps to follow to callers (default 1)", { short: "-d" }),
+            s("maxBytes", "--max-bytes", "most bytes to print (default 6000)"),
             OPT_JSON,
             ...OPT_REFRESH,
         ],
     ),
     cmd(
         "test",
-        "Run graph-selected impact tests for changed files with inline failure-to-symbol localization",
+        "Run the tests that a change reaches",
         [pos("targets", { variadic: true, optional: true })],
         [
-            s("base", "--base", "diff against this ref's merge base with HEAD"),
-            bf("all", "--all", "run full repo test command instead of coupled subset"),
-            bf("strict", "--strict", "exit 2 when 0 graph-coupled tests match changed files"),
+            s("base", "--base", "compare with where this branch left the ref"),
+            bf("all", "--all", "run every test"),
+            bf("strict", "--strict", "exit with 2 when no test reaches the change"),
             OPT_DRY_RUN,
-            s("maxBytes", "--max-bytes", "cap rendered output bytes (default 6000)"),
-            s("timeout", "--timeout", "test runner timeout in ms (default 60000)"),
+            s("maxBytes", "--max-bytes", "most bytes to print (default 6000)"),
+            s("timeout", "--timeout", "most milliseconds to wait (default 60000)"),
             OPT_JSON,
             ...OPT_REFRESH,
         ],
     ),
     cmd(
         "explore",
-        "Start here: how X works, how X reaches Y, or everything about one symbol, with source, call paths, and impact",
+        "Start here. How something works, how X reaches Y, or all about one symbol",
         [pos("query", { variadic: true, optional: true })],
         [
             OPT_IN,
-            s("budget", "--budget", "max output bytes (default 8000)"),
-            s("maxBytes", "--max-bytes", "alias for --budget"),
+            s("budget", "--budget", "most bytes to print (default 8000)"),
+            s("maxBytes", "--max-bytes", "same as --budget"),
             OPT_JSON,
             ...OPT_REFRESH,
         ],
     ),
     cmd(
         "diag",
-        "Fast type diagnostics via warm LSP pool (TS/Luau/Python/Rust/Go) with CLI compiler fallback",
+        "Type errors from a language server or compiler",
         [pos("file", { optional: true })],
         [
-            ...pair("lsp", "--lsp", "--no-lsp", "prefer warm LSP server (default)", "force CLI compiler fallback"),
-            s("timeout", "--timeout", "diagnostic timeout in ms (default 15000)"),
-            s("maxItems", "--max-items", "max diagnostic items (default 25)"),
-            s("maxBytes", "--max-bytes", "cap rendered output bytes (default 4000)"),
+            ...pair("lsp", "--lsp", "--no-lsp", "use a language server (default)", "use the compiler"),
+            s("timeout", "--timeout", "most milliseconds to wait (default 15000)"),
+            s("maxItems", "--max-items", "most errors to print (default 25)"),
+            s("maxBytes", "--max-bytes", "most bytes to print (default 4000)"),
             OPT_JSON,
         ],
     ),
     cmd(
         "refactor",
-        "Zero-token deterministic AST structural refactors (change-signature, extract, prune-dead, split-file; dry-run by default)",
+        "change-signature, extract, prune-dead or split-file. Previews unless you add --apply",
         [pos("op", { required: true }), pos("target", { optional: true }), pos("extra", { optional: true })],
         [
-            bf("apply", "--apply", "write validated changes to disk (default is dry-run preview)"),
+            bf("apply", "--apply", "write the change (default: only show it)"),
             OPT_DRY_RUN,
-            bf("test", "--test", "run graph-coupled tests after applying"),
-            bf("rollbackOnFail", "--rollback-on-fail", "revert all files if --test fails"),
-            r("addParam", "--add-param", "parameter to add (e.g. 'opts = {}'; repeatable)", { noSplitCommas: true }),
-            r("passArg", "--pass-arg", "argument expression to insert at call sites for --add-param (repeatable)", {
+            bf("test", "--test", "then run the tests that the change reaches"),
+            bf("rollbackOnFail", "--rollback-on-fail", "undo when --test fails"),
+            r("addParam", "--add-param", "parameter to add, such as 'opts = {}'", { noSplitCommas: true }),
+            r("passArg", "--pass-arg", "what callers pass for the added parameter", {
                 noSplitCommas: true,
             }),
-            r("removeParam", "--remove-param", "parameter name or 0-based index to remove (repeatable)"),
-            s("reorder", "--reorder", "comma-separated target parameter order (e.g. 'b,a')"),
-            r("renameParam", "--rename-param", "rename parameter ('old:new'; repeatable)"),
-            s("symbols", "--symbols", "comma-separated symbol names for split-file"),
-            s("to", "--to", "destination relative file path for split-file"),
-            bf("byCluster", "--by-cluster", "auto-select cohesive symbol cluster for split-file"),
-            bf("strict", "--strict", "fail --test if no coupled tests exist or runner is missing"),
-            bf("testAll", "--test-all", "run full test suite with --test instead of impact-selected tests"),
-            s("timeoutMs", "--timeout-ms", "timeout in ms for --test execution"),
-            s("maxBytes", "--max-bytes", "cap rendered output bytes"),
-            bf("overwrite", "--overwrite", "allow split-file to overwrite an existing destination file"),
-            s("maxIterations", "--max-iterations", "max fixed-point iterations for prune-dead"),
+            r("removeParam", "--remove-param", "parameter to remove, by name or position from 0"),
+            s("reorder", "--reorder", "new order of the parameters, such as 'b,a'"),
+            r("renameParam", "--rename-param", "parameter to rename, as old:new"),
+            s("symbols", "--symbols", "symbols that split-file moves"),
+            s("to", "--to", "file that split-file moves them to"),
+            bf("byCluster", "--by-cluster", "let split-file choose symbols that belong together"),
+            bf("strict", "--strict", "fail when --test finds no test to run"),
+            bf("testAll", "--test-all", "with --test, run every test"),
+            s("timeoutMs", "--timeout-ms", "most milliseconds to wait for --test"),
+            s("maxBytes", "--max-bytes", "most bytes to print"),
+            bf("overwrite", "--overwrite", "let split-file replace an existing file"),
+            s("maxIterations", "--max-iterations", "most rounds of prune-dead"),
             OPT_IN,
             OPT_JSON,
             ...OPT_REFRESH,
@@ -357,32 +346,32 @@ const COMMAND_SPECS = [
     ),
     cmd(
         "grep",
-        "Regex/literal search over indexed files grouped by enclosing symbol ($0, offline)",
+        "Search text, grouped by the function around each match",
         [pos("patterns", { variadic: true, required: true })],
         [
-            bf("ignoreCase", "--ignore-case", "case-insensitive match", { short: "-i" }),
-            bf("fixed", "--fixed", "literal string match", { short: "-F" }),
-            bf("extendedRegexp", "--extended-regexp", "extended regex (default; accepted for rg/grep parity)", {
+            bf("ignoreCase", "--ignore-case", "ignore upper and lower case", { short: "-i" }),
+            bf("fixed", "--fixed", "plain text instead of a pattern", { short: "-F" }),
+            bf("extendedRegexp", "--extended-regexp", "extended pattern (always on)", {
                 short: "-E",
             }),
-            bf("lineNumber", "--line-number", "show line numbers (default; accepted for rg/grep parity)", {
+            bf("lineNumber", "--line-number", "line numbers (always on)", {
                 short: "-n",
             }),
-            r("regexp", "--regexp", "search pattern (repeatable, like rg/grep -e)", {
+            r("regexp", "--regexp", "a pattern. Can be repeated", {
                 short: "-e",
                 noSplitCommas: true,
             }),
-            bf("wordRegexp", "--word-regexp", "whole word/identifier boundaries only", { short: "-w" }),
-            bf("filesWithMatches", "--files-with-matches", "print only matching file paths", { short: "-l" }),
-            bf("count", "--count", "print per-file match counts", { short: "-c" }),
-            s("maxCount", "--max-count", "stop matching a file after N hits", { short: "-m" }),
-            s("afterContext", "--after-context", "trailing context lines", { short: "-A" }),
-            s("beforeContext", "--before-context", "leading context lines", { short: "-B" }),
-            s("context", "--context", "surrounding context lines", { short: "-C" }),
-            r("ext", "--ext", "filter by file extension (e.g. .ts,.luau)"),
-            v("path", "--path", "alias for --in (narrow to paths under prefix)"),
-            s("maxLines", "--max-lines", "cap rendered output lines"),
-            s("maxBytes", "--max-bytes", "cap rendered output bytes"),
+            bf("wordRegexp", "--word-regexp", "whole words only", { short: "-w" }),
+            bf("filesWithMatches", "--files-with-matches", "only the names of files", { short: "-l" }),
+            bf("count", "--count", "only the number of matches in each file", { short: "-c" }),
+            s("maxCount", "--max-count", "most matches in each file", { short: "-m" }),
+            s("afterContext", "--after-context", "lines after each match", { short: "-A" }),
+            s("beforeContext", "--before-context", "lines before each match", { short: "-B" }),
+            s("context", "--context", "lines around each match", { short: "-C" }),
+            r("ext", "--ext", "only these extensions, such as .ts,.luau"),
+            v("path", "--path", "same as --in"),
+            s("maxLines", "--max-lines", "most lines to print"),
+            s("maxBytes", "--max-bytes", "most bytes to print"),
             ...OPT_SOURCE,
             ...OPT_FULL,
             OPT_IN,
@@ -393,17 +382,17 @@ const COMMAND_SPECS = [
     ),
     cmd(
         "map",
-        "Directories, most used symbols, and how to test, build and lint (optionally for one [path])",
+        "Folders, most used symbols, and how to test, build and lint",
         [pos("pathOrDir", { optional: true })],
         [
             OPT_IN,
-            s("maxDirs", "--max-dirs", "max directory entries shown (default 16)"),
-            s("limit", "--limit", "alias for --max-dirs", { short: "-n" }),
-            s("maxLines", "--max-lines", "alias for --max-dirs"),
-            s("depth", "--depth", "directory grouping depth hint"),
-            bf("clusters", "--clusters", "include subsystem community clusters and cross-cluster bridges"),
-            bf("churn", "--churn", "include git commit churn hotspots"),
-            s("since", "--since", "git history window for --churn"),
+            s("maxDirs", "--max-dirs", "most folders to list (default 16)"),
+            s("limit", "--limit", "same as --max-dirs", { short: "-n" }),
+            s("maxLines", "--max-lines", "same as --max-dirs"),
+            s("depth", "--depth", "depth of the folders to list"),
+            bf("clusters", "--clusters", "also group files that use each other"),
+            bf("churn", "--churn", "also list the files that change most often"),
+            s("since", "--since", "start of the history for --churn"),
             OPT_JSON,
             ...OPT_REFRESH,
         ],
@@ -411,115 +400,136 @@ const COMMAND_SPECS = [
     ),
     cmd(
         "status",
-        "Canonical summary of repo root/worktree, daemon, SQLite graph_version, counts, and friction events",
+        "Is the index current, what is in it, and is the background service running",
         [pos("dir", { optional: true })],
         [
-            bf("friction", "--friction", "show recent CLI/hook friction events"),
-            s("limit", "--limit", "max friction events to display (default 20)", { short: "-n" }),
-            s("kind", "--kind", "filter friction events by kind"),
+            bf("friction", "--friction", "show recent failed commands and hooks"),
+            s("limit", "--limit", "most events to list (default 20)", { short: "-n" }),
+            s("kind", "--kind", "only this kind of event"),
             OPT_JSON,
             ...OPT_REFRESH,
         ],
     ),
     cmd(
         "viz",
-        "Serve or export interactive HTML5 canvas visualization of the codebase graph",
+        "Open the interactive map of the code in a browser",
         [pos("dir", { optional: true })],
         [
-            s("port", "--port", "port to serve on", { short: "-p", default: "4400" }),
-            ...pair("open", "--open", "--no-open", "open browser", "don't open browser"),
-            s("export", "--export", "write standalone index.html"),
-            s("title", "--title", "subtitle on exported page"),
-            s("tabs", "--tabs", "comma-separated tabs"),
+            s("port", "--port", "port (default 4400)", { short: "-p", default: "4400" }),
+            ...pair("open", "--open", "--no-open", "open a browser (default)", "do not open a browser"),
+            s("export", "--export", "write a page that works on its own to this folder"),
+            s("title", "--title", "subtitle of the page"),
+            s("tabs", "--tabs", "tabs to show"),
         ],
     ),
     cmd(
         "mcp",
-        "Serve the graph over MCP (stdio)",
+        "Serve these tools over MCP (stdio)",
         [pos("dir", { optional: true })],
         [
-            b("codeMode", "--code-mode", "expose 2 code-mode tools (default)", { default: true }),
-            bf("legacyTools", "--legacy-tools", "expose all 9 individual MCP tools"),
+            b("codeMode", "--code-mode", "two tools that take several requests at once (default)", { default: true }),
+            bf("legacyTools", "--legacy-tools", "one tool for each command"),
         ],
     ),
     cmd(
         "health",
-        "Codebase health scan, check, tree, fix, qualitative review, and trend",
+        "Dead code, copies, tangled folders and likely bugs",
         [pos("args", { variadic: true, optional: true })],
         [],
         { rawPassthrough: true },
     ),
     cmd(
         "init",
-        "Wire Plexer globally and into a target repository",
+        "Index a repository and connect the coding agents found here",
         [pos("dir", { optional: true, default: "." })],
         [
-            b("global", "--global", "global install only", { short: "-g" }),
-            nb("global", "--no-global", "skip global writes"),
-            nb("build", "--no-build", "skip building graph"),
-            bf("allAgents", "--all-agents", "write instruction files for all agents"),
-            bf("listAgents", "--list-agents", "list known agent ids"),
-            nb("statusline", "--no-statusline", "skip Claude statusLine"),
+            b("global", "--global", "only set up this user account", { short: "-g" }),
+            nb("global", "--no-global", "only set up this repository"),
+            nb("build", "--no-build", "do not index"),
+            bf("allAgents", "--all-agents", "set up every agent, installed or not"),
+            bf("listAgents", "--list-agents", "list the agents"),
+            nb("statusline", "--no-statusline", "no status line in Claude Code"),
             ...OPT_SETUP_COMMON,
         ],
     ),
     cmd(
         "setup",
-        "Install or repair global integrations, or check Codex and Antigravity configuration",
+        "Repair the connection to coding agents after an upgrade",
         [],
-        [...OPT_SETUP_COMMON, bf("check", "--check", "inspect Codex and Antigravity without writing files"), OPT_JSON],
+        [...OPT_SETUP_COMMON, bf("check", "--check", "only report problems with Codex and Antigravity"), OPT_JSON],
     ),
     cmd(
         "uninstall",
-        "Remove every file and config entry plexer has written to this repo",
+        "Remove everything that Plexer wrote",
         [pos("dir", { optional: true, default: "." })],
         [
-            bf("yes", "--yes", "actually remove files", { short: "-y" }),
+            bf("yes", "--yes", "remove the files. Without it they are only listed", { short: "-y" }),
             OPT_DRY_RUN,
-            bf("keepCache", "--keep-cache", "keep plexer/ cache"),
-            nb("global", "--no-global", "leave out-of-repo files alone"),
+            bf("keepCache", "--keep-cache", "keep the index"),
+            nb("global", "--no-global", "leave files outside this repository"),
             OPT_JSON,
         ],
         { aliases: ["retract"] },
     ),
     cmd(
         "exec",
-        "Run a shell command with deterministic output compression",
+        "Run a command and shorten what it prints",
         [pos("cmd", { variadic: true, optional: true })],
         [
-            bf("raw", "--raw", "disable output compression"),
-            ...pair("cache", "--cache", "--no-cache", "allow exec cache", "bypass exec cache"),
-            s("maxBytes", "--max-bytes", "max compressed stdout bytes"),
-            s("sh", "--sh", "shell command string via sh/bash -c"),
-            s("b64", "--b64", "base64-encoded shell command string"),
+            bf("raw", "--raw", "do not shorten the output"),
+            ...pair("cache", "--cache", "--no-cache", "reuse a recent result (default)", "run it again"),
+            s("maxBytes", "--max-bytes", "most bytes to print"),
+            s("sh", "--sh", "command for the shell"),
+            s("b64", "--b64", "command for the shell, in base64"),
         ],
         { passThrough: true },
     ),
     cmd(
         "config",
-        "Get, set, or reset middleware token-economy configuration",
+        "Turn single hooks on or off",
         [
             pos("action", { optional: true, default: "get" }),
             pos("key", { optional: true }),
             pos("value", { optional: true }),
         ],
-        [bf("global", "--global", "use global ~/.config/plexer/config.json", { short: "-g" }), OPT_JSON],
+        [bf("global", "--global", "for all repositories (~/.config/plexer/config.json)", { short: "-g" }), OPT_JSON],
     ),
     cmd(
         "learn",
-        "Store, list, or remove graph-anchored local learnings (scoped to file/symbol)",
+        "Keep notes about a file or symbol for later sessions",
         [pos("action", { optional: true, default: "list" }), pos("args", { variadic: true, optional: true })],
         [
-            s("file", "--file", "anchor file or directory path"),
-            s("scope", "--scope", "alias for --file"),
-            s("symbol", "--symbol", "anchor symbol name"),
-            s("kind", "--kind", "learning kind: invariant | pitfall | decision | note", { default: "note" }),
-            s("limit", "--limit", "max learnings to list (default 50)", { short: "-n" }),
+            s("file", "--file", "file or folder that the note is about"),
+            s("scope", "--scope", "same as --file"),
+            s("symbol", "--symbol", "symbol that the note is about"),
+            s("kind", "--kind", "invariant, pitfall, decision or note (default)", { default: "note" }),
+            s("limit", "--limit", "most notes to list (default 50)", { short: "-n" }),
             OPT_JSON,
         ],
     ),
 ];
 
+const COMMAND_GROUPS = [
+    ["Find code", ["explore", "read", "grep", "callers", "map", "batch"]],
+    ["Check a change", ["blast", "diff", "test", "diag", "health"]],
+    ["Change code", ["patch", "rename", "move", "refactor"]],
+    ["Set up", ["init", "setup", "config", "status", "build", "check", "uninstall"]],
+];
+/** What the value of an option is called in its help. */
+const VALUE_NAMES = {
+    ...Object.fromEntries(
+        ["limit", "depth", "maxBytes", "maxLines", "maxDirs", "maxItems", "maxCount", "maxIterations", "budget", "port"]
+            .concat(["timeout", "timeoutMs", "context", "afterContext", "beforeContext"])
+            .map((key) => [key, "n"]),
+    ),
+    ...Object.fromEntries(
+        ["in", "path", "file", "scope", "to", "bodyFile", "includeDir", "onlyDir", "files", "exportViz", "export"].map(
+            (key) => [key, "path"],
+        ),
+    ),
+    ...{ base: "ref", diff: "ref", symbol: "name", symbols: "names", focus: "names", agents: "names", batch: "json" },
+    ...{ body: "source", regexp: "pattern", since: "date", title: "text" },
+};
 const COMMAND_BY_NAME = new Map();
 for (const spec of COMMAND_SPECS) {
     COMMAND_BY_NAME.set(spec.name, spec);
@@ -607,28 +617,28 @@ function parseGlobalOptionAt(args, i, globalOpts) {
 }
 
 function formatRootHelp(version = "") {
+    const grouped = new Set(COMMAND_GROUPS.flatMap(([, names]) => names));
+    const others = COMMAND_SPECS.map((spec) => spec.name).filter((name) => !grouped.has(name));
     return `${[
-        "Usage: plexer [options] [command]",
+        `Plexer ${version}: a map of your code for coding agents. Runs on this computer only.`,
         "",
-        `Structural context graph & offline codebase tools (v${version})`,
+        "Usage: plexer <command> [options]",
+        ...[...COMMAND_GROUPS, ["More", others]].flatMap(([title, names]) => [
+            "",
+            `${title}:`,
+            ...names.map((name) => `  ${name.padEnd(11)}${COMMAND_BY_NAME.get(name).description}`),
+        ]),
         "",
-        "Global Options:",
-        "  --dir <path>      context graph directory (default: <repo>/plexer)",
-        "  --session <id>    optional session id",
-        "  --no-daemon       skip local plexerd socket fast-path",
-        "  -v, --version     output the version number",
-        "  -h, --help        display help for command",
-        "",
-        "Commands:",
-        ...COMMAND_SPECS.filter((sp) => sp.name !== "_batch").map((sp) => {
-            const label = `${sp.name}${sp.aliases?.length ? ` (${sp.aliases.join(", ")})` : ""}`;
-            const gap = label.length >= 22 ? "  " : " ".repeat(24 - label.length);
-            return `  ${label}${gap}${sp.description}`;
-        }),
+        "Options for every command:",
+        "  --dir <path>    folder of the index (default: <repository>/plexer)",
+        "  --session <id>  leave out source that this session has already seen",
+        "  --no-daemon     do not use the background service",
+        "  -h, --help      help for a command, such as plexer read --help",
+        "  -v, --version   print the version",
     ].join("\n")}\n`;
 }
 
-function formatCommandHelp(spec, version = "") {
+function formatCommandHelp(spec) {
     const posStr = (spec.positionals ?? [])
         .map((p) =>
             p.variadic
@@ -640,24 +650,28 @@ function formatCommandHelp(spec, version = "") {
                   : `<${p.name}>`,
         )
         .join(" ");
+    const aliases = (spec.aliases ?? []).filter((name) => !name.startsWith("_"));
     const seen = new Set(),
         optLines = [];
     for (const opt of spec.options) {
-        const label = opt.short ? `${opt.short}, ${opt.long}` : `    ${opt.long}`;
-        if (!seen.has(label)) {
-            seen.add(label);
-            optLines.push(`  ${label.padEnd(24)}${opt.desc || ""}`);
-        }
+        const value = VALUE_NAMES[opt.key] ?? "value";
+        const shown =
+            opt.type === "bool"
+                ? opt.long
+                : `${opt.long} ${opt.type === "optionalString" ? `[${value}]` : `<${value}>`}`;
+        const label = opt.short ? `${opt.short}, ${shown}` : `    ${shown}`;
+        if (seen.has(opt.long)) continue;
+        seen.add(opt.long);
+        optLines.push(`  ${label.padEnd(30)} ${opt.desc}`);
     }
     return `${[
         `Usage: plexer ${spec.name}${posStr ? ` ${posStr}` : ""} [options]`,
+        ...(aliases.length ? [`Also:  ${aliases.join(", ")}`] : []),
         "",
-        spec.description,
+        `${spec.description}.`,
         "",
         "Options:",
         ...optLines,
-        `  ${"-h, --help".padEnd(24)}display help for command`,
-        ...(version ? ["", `plexer v${version}`] : []),
     ].join("\n")}\n`;
 }
 
@@ -856,7 +870,7 @@ export function parseCliArgv(rawArgv = process.argv, { cwd = process.cwd(), vers
             continue;
         }
         if (tok === "-h" || tok === "--help")
-            return { type: "help", command: spec.name, text: formatCommandHelp(spec, version) };
+            return { type: "help", command: spec.name, text: formatCommandHelp(spec) };
         const gNext = parseGlobalOptionAt(restArgs, i, globalOpts);
         if (gNext !== null) {
             if (typeof gNext === "object" && gNext.error)
