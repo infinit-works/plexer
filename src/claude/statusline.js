@@ -3,7 +3,7 @@ import { readWiring } from "../context/graph-store.js";
 import { contextDirFor } from "../util/paths.js";
 import { nearestPlexerRoot } from "../graph/root.js";
 import { openSqliteStore, readGraphCountsFromSqlite, readGraphMetaFromSqlite } from "../storage/sqlite-store.js";
-import { readStats, readSession, emptyStats, computeStats, readStdin, projectDir } from "../util/state.js";
+import { readStats, emptyStats, computeStats, readStdin, projectDir } from "../util/state.js";
 
 function resolveStats(dir) {
     const cached = readStats(dir);
@@ -33,7 +33,7 @@ export function main() {
     const dir = nearestPlexerRoot(rawDir)?.root ?? rawDir;
     const agent = input?.agent?.name;
     if (agent) {
-        process.stdout.write(renderSubagent(agent, readSession(dir, input.session_id || "default")));
+        process.stdout.write(renderSubagent(agent));
         return;
     }
     const raw = input?.context_window?.used_percentage;

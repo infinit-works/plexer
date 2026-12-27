@@ -53,8 +53,6 @@ export function emptyAgySession() {
         lastEditedFile: null,
         pendingBlastRadius: null,
         promptTurnCount: 0,
-        lastQuery: null,
-        perAgentQuery: {},
         swarmForkChecked: false,
         isSwarmMember: null,
         isOrchestratorModel: false,
@@ -134,15 +132,7 @@ const sessionFields = new Set([
     "closedContractTasks",
     "envLinesBefore",
 ]);
-for (const field of [
-    "lastUserPrompt",
-    "lastQuery",
-    "perAgentQuery",
-    "lastPlanText",
-    "pendingPlanHandoff",
-    "pendingPlanSpans",
-    "pendingPlanText",
-])
+for (const field of ["lastUserPrompt", "lastPlanText", "pendingPlanHandoff", "pendingPlanSpans", "pendingPlanText"])
     sessionFields.delete(field);
 
 function advisoryMetadata(text) {

@@ -6,8 +6,8 @@ import { join, delimiter } from "node:path";
 import { tmpdir } from "node:os";
 import { spawnSync } from "node:child_process";
 import { buildGraph } from "../../src/graph/build.js";
+import { handleTurn0Hook } from "../../src/hooks/adapters/claude.js";
 import { evaluateAgyPreTool } from "../../src/hooks/engine/pre-tool.js";
-import { handleCodexTurn0 } from "../../src/hooks/adapters/codex.js";
 
 function fixture(t) {
     const root = mkdtempSync(join(tmpdir(), "plexer-host-dispatch-"));
@@ -115,7 +115,8 @@ test("Codex keeps shared guidance stable across fresh sessions while preserving 
     writeFileSync(file, "export function computeInvoiceAmount(n) { return n + 11; }\n");
     await buildGraph(root);
     const locate = async (prompt) => {
-        const raw = await handleCodexTurn0(
+        const raw = await handleTurn0Hook(
+            "codex",
             { cwd: root, session_id: crypto.randomUUID(), prompt },
             { captureStdout: true, envFlags: { terse: true } },
         );
@@ -124,7 +125,8 @@ test("Codex keeps shared guidance stable across fresh sessions while preserving 
     const location = await locate("Which file defines computeInvoiceAmount()?");
     assert.match(location, /src\/amount\.js:L1/);
     const ask = async (terse = true) => {
-        const raw = await handleCodexTurn0(
+        const raw = await handleTurn0Hook(
+            "codex",
             {
                 cwd: root,
                 session_id: crypto.randomUUID(),

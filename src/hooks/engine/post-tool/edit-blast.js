@@ -17,15 +17,7 @@ import {
     resolveSafeRepoFile,
     spanRange,
 } from "../../../util/spans.js";
-import {
-    acquireLock,
-    patchStats,
-    readSession,
-    readStats,
-    releaseLock,
-    updateLockPid,
-    writeSession,
-} from "../../../util/state.js";
+import { acquireLock, patchStats, readStats, releaseLock, updateLockPid } from "../../../util/state.js";
 import { claudeScriptPath } from "../../../util/claude-paths.js";
 import { truncateUtf8Bytes } from "../../../util/truncate.js";
 import { isIgnoredTouchedPath } from "../../agy-transcript.js";
@@ -148,7 +140,7 @@ export function editedFilePaths(input, dir) {
     return [...editTargetsByPath(input, dir).keys()];
 }
 
-function editedFilePath(input, dir) {
+function _editedFilePath(input, dir) {
     const direct = input?.tool_input?.file_path ?? input?.file_path;
     if (typeof direct === "string" && direct.trim()) return direct;
     const all = editedFilePaths(input, dir);
@@ -202,27 +194,6 @@ export function handleStop(_input, dir) {
             if (process.env.PLEXER_DEBUG) console.warn(`[plexer] wiring flush failed: ${err?.message ?? err}`);
         }
     }
-}
-
-export function handlePostEdit(input, dir, opts = {}) {
-    const editedFile = editedFilePath(input, dir),
-        br = recordFileEdit(dir, editedFile);
-    if (!br) return "";
-    const id = input?.session_id || "default",
-        s = readSession(dir, id);
-    const absEdited = editedFile ? (isAbsolute(editedFile) ? editedFile : join(dir, editedFile)) : "";
-    const relEdited = absEdited
-        ? relative(resolve(dir), resolve(absEdited)).replace(/\\/g, "/") || basename(absEdited)
-        : "";
-    s.emittedBlastFiles = Array.isArray(s.emittedBlastFiles) ? s.emittedBlastFiles : [];
-    if (relEdited && s.emittedBlastFiles.includes(relEdited)) return "";
-    if (relEdited) {
-        s.emittedBlastFiles.push(relEdited);
-        writeSession(dir, id, s);
-    }
-    const payload = JSON.stringify({ hookSpecificOutput: { hookEventName: "PostToolUse", additionalContext: br } });
-    if (!opts.captureStdout) process.stdout.write(payload);
-    return payload;
 }
 
 function findChunkStartLineOnDisk(diskLines, needleLines) {

@@ -12,7 +12,6 @@ import { ensureFreshGraph } from "../../src/graph/refresh.js";
 import { isClean, probeDrift } from "../../src/graph/fingerprint.js";
 import { acquireLockIn, releaseLockIn } from "../../src/util/state.js";
 import { buildPlanExecutionHandoff } from "../../src/hooks/agy/plan-handoff.js";
-import { handleCodexPostTool, handleCodexPreTool, handleCodexTurn0 } from "../../src/hooks/adapters/codex.js";
 import { handleAgyPreTool } from "../../src/hooks/adapters/agy.js";
 import {
     formatWorkingSetAnchor,
@@ -20,7 +19,8 @@ import {
     recordWorkingSetEdit,
 } from "../../src/hooks/agy/working-set.js";
 import { appendPendingAdvisory, editedFilePaths } from "../../src/hooks/engine/post-tool/edit-blast.js";
-import { handleAgyPostTool } from "../../src/hooks/engine/post-tool.js";
+import { handleHostPreTool, handleTurn0Hook } from "../../src/hooks/adapters/claude.js";
+import { handleAgyPostTool, handleHostPostTool } from "../../src/hooks/engine/post-tool.js";
 import { handleAgyPreInvocation } from "../../src/hooks/engine/agy-prompt.js";
 import { refreshWorkspaceDirs } from "../../src/hooks/prompt/refresh.js";
 import { agySessionPath, emptyAgySession, readAgySession, resetSessionForCompaction } from "../../src/util/session.js";
@@ -159,7 +159,8 @@ test("Codex reuses a spaced path until an external edit changes its source", asy
     await buildGraph(repo);
     const opts = { sessionStore: new Map(), captureStdout: true };
     const ask = (verb) =>
-        handleCodexTurn0(
+        handleTurn0Hook(
+            "codex",
             { cwd: repo, session_id: "repeat", prompt: verb + " computeInvoiceTotal in `src/billing page.js`." },
             opts,
         );
@@ -178,14 +179,15 @@ test("Codex emits a hit without saving its body and clears it on the next turn",
     await buildGraph(repo);
     const opts = { sessionStore: new Map(), captureStdout: true };
     const input = { cwd: repo, session_id: "codex-turn" };
-    const out = await handleCodexTurn0(
+    const out = await handleTurn0Hook(
+        "codex",
         { ...input, prompt: "Fix computeInvoiceTotal in src/billing.js to double the subtotal." },
         opts,
     );
     assert.match(out, /computeInvoiceTotal/);
     const state = opts.sessionStore.get(input.session_id);
     assert.equal(state.turn0Matched, true);
-    await handleCodexTurn0({ ...input, prompt: "thanks" }, opts);
+    await handleTurn0Hook("codex", { ...input, prompt: "thanks" }, opts);
     assert.equal(state.turn0Matched, false);
     assert.deepEqual(state.turn0SeenKeys, []);
 });
@@ -196,7 +198,7 @@ test("Codex short follow-ups retain failures and pending checks without replayin
     await buildGraph(repo);
     const opts = { sessionStore: new Map(), captureStdout: true };
     const input = { cwd: repo, session_id: "codex-focus" };
-    const ask = (prompt) => handleCodexTurn0({ ...input, prompt }, opts);
+    const ask = (prompt) => handleTurn0Hook("codex", { ...input, prompt }, opts);
     await ask("Fix computeInvoiceTotal in src/billing.js to double the subtotal.");
     const state = opts.sessionStore.get(input.session_id);
     recordWorkingSetCheck(state, "npm test -- --token private-value", 1);
@@ -218,7 +220,7 @@ test("Codex short follow-ups retain failures and pending checks without replayin
     await buildGraph(other);
     state.pendingContractChecks = [{ root: repo, file: "src/consumer.js" }];
     state.pendingAdvisory = "Check old billing files";
-    const switched = await handleCodexTurn0({ ...input, cwd: other, prompt: "continue" }, opts);
+    const switched = await handleTurn0Hook("codex", { ...input, cwd: other, prompt: "continue" }, opts);
     assert.doesNotMatch(switched, /consumer|computeInvoiceTotal|billing/);
     assert.equal(state.pendingContractChecks.length, 1);
 });
@@ -246,8 +248,8 @@ test("failed reads leave the requested file available to retry without losing ot
     writeFileSync(path, "export function estimateFee() {}\n" + "// a line of code\n".repeat(180));
     await buildGraph(repo);
     for (const agy of [false, true]) {
-        const pre = agy ? handleAgyPreTool : handleCodexPreTool;
-        const post = agy ? handleAgyPostTool : handleCodexPostTool;
+        const pre = agy ? handleAgyPreTool : (...args) => handleHostPreTool("codex", ...args);
+        const post = agy ? handleAgyPostTool : (...args) => handleHostPostTool("codex", ...args);
         const opts = { captureStdout: true, sessionStore: new Map() };
         const input = agy
             ? { workspacePaths: [repo], conversationId: "retry", toolCall: { name: "read_file", args: { Path: path } } }
@@ -282,7 +284,7 @@ test("an index that could not be checked gives no hint, and refreshes in the bac
     const original = "export function prepareLabel(width) { return width + 1; }\n";
     writeFileSync(file, original);
     await buildGraph(repo);
-    for (const run of [handleCodexTurn0, handleAgyPreInvocation]) {
+    for (const run of [(...args) => handleTurn0Hook("codex", ...args), handleAgyPreInvocation]) {
         let scheduled = 0;
         const ask = (prompt = "Explain prepareLabel in src/printer.js.") =>
             run(
@@ -366,7 +368,8 @@ test("one edit shares a graph snapshot between symbol tracking and contract chec
         nodes: [{ id: "subtotal", kind: "function", name: "subtotal", path: rel, span: "L1-L1" }],
         edges: [],
     };
-    await handleCodexPostTool(
+    await handleHostPostTool(
+        "codex",
         {
             cwd: repo,
             session_id: "one-edit",
@@ -405,7 +408,8 @@ test("Codex checks every patched file even after the reply reaches its byte cap"
             };
         },
     };
-    const out = await handleCodexPostTool(
+    const out = await handleHostPostTool(
+        "codex",
         { cwd: repo, session_id: "codex-patch", tool_name: "apply_patch", tool_input: { input: patch } },
         { sessionStore: new Map(), captureStdout: true, lspPool },
     );

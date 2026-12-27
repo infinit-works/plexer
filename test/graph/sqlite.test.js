@@ -1222,7 +1222,6 @@ describe("sqlite: storage speed paths", () => {
             hasExplicitRange: false,
             symbol: "MyClass.run",
         });
-        assert.deepEqual(canonicalSpans.parseSpan("src/a.js:12-30"), { path: "src/a.js", start: 12, end: 30 });
         assert.deepEqual(canonicalSpans.parsePointerSpan("src/a.js:12-30"), { file: "src/a.js", start: 12, end: 30 });
         assert.equal(canonicalSpans.hasFullFlag(["read", "--full", "src/a.js:1-10"]), true);
         assert.equal(canonicalSpans.hasFullFlag(["read", "--raw", "src/a.js:1-10"]), true);

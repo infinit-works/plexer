@@ -20,7 +20,6 @@ import { READ_TOOL_RE, SEARCH_TOOL_RE, SHELL_TOOL_RE } from "../tool-names.js";
 import { checkSwarmEditCollision } from "../agy/swarm-sync.js";
 import { drainPendingLspDiagnostics } from "../engine/lsp-delta.js";
 import { evaluateAgyPreTool } from "../engine/pre-tool.js";
-import { handleHostPostTool } from "../engine/post-tool.js";
 
 const lazyPrompt =
     (fnName) =>
@@ -178,10 +177,3 @@ export function handleHostPreTool(hostKind, input, opts = {}) {
     const hint = result?.additionalContext || null;
     return reply(updatedInput || hint ? fmtAllow(hostKind, updatedInput, hint) : null);
 }
-
-export const handleClaudeTurn0 = (input, opts = {}) => handleTurn0Hook("claude", input, opts);
-export const handleClaudePreTool = (input, opts = {}) => handleHostPreTool("claude", input, opts);
-export const handleClaudePostTool = (input, opts = {}) => handleHostPostTool("claude", input, opts);
-export const handleGeminiTurn0 = (input, opts = {}) => handleTurn0Hook("gemini", input, opts);
-export const handleGeminiPreTool = (input, opts = {}) => handleHostPreTool("gemini", input, opts);
-export const handleGeminiPostTool = (input, opts = {}) => handleHostPostTool("gemini", input, opts);

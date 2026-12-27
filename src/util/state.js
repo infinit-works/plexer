@@ -7,7 +7,6 @@ import {
     lstatSync,
     mkdirSync,
     openSync,
-    readdirSync,
     readFileSync,
     rmSync,
     unlinkSync,
@@ -15,15 +14,11 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, dirname, resolve } from "node:path";
-import { lruMapSet, readJson, tryCloseSync, tryLstatSync, tryRmSync, tryStatSync, writeFileAtomic } from "./fs.js";
+import { readJson, tryCloseSync, tryLstatSync, writeFileAtomic } from "./fs.js";
 import { contextDirFor } from "./paths.js";
 
 const LOCK_STALE_MS = 300000;
-const SESSION_STALE_MS = 7 * 24 * 60 * 60 * 1000;
-const SESSION_PRUNE_INTERVAL_MS = 60_000;
-const MAX_PRUNE_DIRS = 64;
 const LOCK_FILE = ".sync.lock";
-const lastSessionPruneByDir = new Map();
 
 export const emptyStats = () => ({
     nodeCount: 0,
@@ -73,38 +68,6 @@ export function computeStats(w) {
         languages: w.meta?.languages ?? [],
         totalCount: nodes.length,
     };
-}
-
-export function sessionPath(d, id) {
-    return join(
-        cacheDir(d),
-        "session",
-        `${String(id || "default")
-            .replace(/[^a-zA-Z0-9._-]/g, "_")
-            .replace(/\.{2,}/g, "_")}.json`,
-    );
-}
-
-export const readSession = (d, id) =>
-    readJson(sessionPath(d, id)) ?? { lastQuery: null, perAgentQuery: {}, emittedBlastFiles: [] };
-
-export function writeSession(d, id, s) {
-    const dir = join(cacheDir(d), "session");
-    const now = Date.now();
-    if (now - (lastSessionPruneByDir.get(dir) ?? 0) >= SESSION_PRUNE_INTERVAL_MS) {
-        lruMapSet(lastSessionPruneByDir, dir, now, MAX_PRUNE_DIRS);
-        try {
-            for (const name of readdirSync(dir)) {
-                if (!name.endsWith(".json")) continue;
-                const full = join(dir, name);
-                const st = tryStatSync(full);
-                if (st && now - st.mtimeMs > SESSION_STALE_MS) tryRmSync(full, { force: true });
-            }
-        } catch {
-            /* session dir may not exist yet */
-        }
-    }
-    writeJsonAtomic(sessionPath(d, id), s);
 }
 
 /**

@@ -560,20 +560,7 @@ const CANON_NODE_KIND = new Map(
 const CANON_EDGE_REL = new Map(GRAPH_RELATIONS.map((x) => [x, x]));
 const CANON_CONF = new Map(["extracted", "inferred", "ambiguous", "interface_dispatch"].map((x) => [x, x]));
 
-export function decodeNodeRow(
-    id,
-    path,
-    kind,
-    name,
-    span,
-    signature,
-    exported,
-    owner,
-    body_hash,
-    chars,
-    summary,
-    extra_json,
-) {
+function decodeNodeRow(id, path, kind, name, span, signature, exported, owner, body_hash, chars, summary, extra_json) {
     const node = {
         id,
         path,
@@ -670,7 +657,7 @@ function encodeEdgeColumns(edge) {
     return edgeColsScratch;
 }
 
-export function decodeEdgeRow(source, relation, target, confidence, type_only, sites_blob, meta_json) {
+function decodeEdgeRow(source, relation, target, confidence, type_only, sites_blob, meta_json) {
     const edge = {
         source,
         target,
@@ -759,7 +746,7 @@ function iterateDecodedRows(store, sql, decodeArr, decodeObj) {
     return out;
 }
 
-export function queryDecodedRows(store, sql, args, decodeArr, decodeObj) {
+function queryDecodedRows(store, sql, args, decodeArr, decodeObj) {
     const arrStmt = prepareArrayStmt(store, sql);
     if (arrStmt) {
         const rows = arrStmt.all(...args);

@@ -92,17 +92,6 @@ export function unquoteArg(val, emptyFallback = "") {
     return t;
 }
 
-export function parseSpan(pointer) {
-    if (!pointer || typeof pointer !== "string") return null;
-    const m = /^(.+?):L?(\d+)-L?(\d+)$/.exec(pointer);
-    if (!m) return null;
-    const s = Number(m[2]),
-        e = Number(m[3]);
-    return Number.isFinite(s) && Number.isFinite(e) && s >= 1
-        ? { path: m[1], start: Math.min(s, e), end: Math.max(s, e) }
-        : null;
-}
-
 export function parsePointerSpan(ptr) {
     if (!ptr || typeof ptr !== "string") return null;
     const m = /^(.+?):L?(\d+)(?:-L?(\d+))?$/.exec(ptr.split(",")[0].trim());
@@ -153,73 +142,9 @@ export function referenceLine(path, span, needles, read) {
     return null;
 }
 
-const HEADER_CONTEXT_RE =
+const _HEADER_CONTEXT_RE =
     /\.(?:command|on|connect|handle)\s*\(|^\s*(?:export\s+|local\s+|async\s+|pub\s+)*(?:function|fn|def)\b|^\s*[A-Za-z_$][\w$.]*\s*=\s*(?:async\s+)?function\b/;
-const ROBLOX_HEADER_CONTEXT_RE = /:(?:Connect|Once)\s*\(|^\s*name\s*=\s*["'][^"']+["']/;
-
-export function referenceLines(path, span, needles, read, opts = {}) {
-    const range = spanRange(span),
-        lines = read(path);
-    if (!range || !lines || !needles?.length) return [];
-    const maxMatches = opts.maxMatches ?? 6;
-    const excludeRanges = opts.excludeRanges ?? [];
-    const contextRadius = opts.contextLines ?? 0;
-    const isExcluded = (ln) => excludeRanges.some((r) => ln >= r.start && ln <= r.end);
-    const start = Math.max(1, range.start),
-        end = Math.min(lines.length, range.end);
-    const matched = [],
-        imports = [];
-    for (let ln = start; ln <= end; ln++) {
-        if (isExcluded(ln)) continue;
-        const text = lines[ln - 1];
-        if (!needles.some((re) => re.test(text))) continue;
-        if (/^\s*import\b.*\bfrom\b/.test(text)) {
-            imports.push({ n: ln, text });
-            continue;
-        }
-        matched.push({ n: ln, text });
-        if (matched.length >= maxMatches) break;
-    }
-    if (matched.length === 0 && imports.length > 0) matched.push(...imports.slice(0, maxMatches));
-    if ((contextRadius <= 0 && !opts.includeHeaderContext) || matched.length === 0) return matched;
-    const startIndent = (lines[start - 1] ?? "").match(/^\s*/)?.[0]?.length ?? 0;
-    return matched.map((m) => {
-        const winStart = Math.max(start, m.n - Math.max(0, contextRadius));
-        const winEnd = Math.min(end, m.n + Math.max(0, contextRadius));
-        const searchTop = opts.allowAboveSpan ? Math.max(1, m.n - 110) : Math.max(start, m.n - 75);
-        let headerLine = null;
-        const useRoblox = Boolean(opts.adapters?.roblox);
-        for (let k = winStart - 1; k >= searchTop; k--) {
-            if (isExcluded(k)) break;
-            const c = lines[k - 1];
-            const above =
-                useRoblox &&
-                k < start &&
-                (c.match(/^\s*/)?.[0]?.length ?? 0) <= startIndent &&
-                /^\s*name\s*=\s*["'][^"']+["']/.test(c);
-            const inSpan =
-                k >= start &&
-                !(useRoblox && k === start && /^\s*run\s*=\s*function\b/.test(c)) &&
-                (HEADER_CONTEXT_RE.test(c) || (useRoblox && ROBLOX_HEADER_CONTEXT_RE.test(c)));
-            if (above || inSpan) {
-                headerLine = { n: k, text: c };
-                break;
-            }
-        }
-        const windowLines = [];
-        if (headerLine) {
-            windowLines.push(headerLine);
-            if (headerLine.n + 1 < winStart)
-                windowLines.push({ n: 0, text: `… (lines L${headerLine.n + 1}-L${winStart - 1} omitted)` });
-        }
-        if (contextRadius > 0 || windowLines.length > 0) {
-            for (let k = winStart; k <= winEnd; k++)
-                if (k === m.n || !isExcluded(k)) windowLines.push({ n: k, text: lines[k - 1] });
-            return { ...m, ...(headerLine ? { header: headerLine } : {}), window: windowLines };
-        }
-        return headerLine ? { ...m, header: headerLine } : m;
-    });
-}
+const _ROBLOX_HEADER_CONTEXT_RE = /:(?:Connect|Once)\s*\(|^\s*name\s*=\s*["'][^"']+["']/;
 
 const ALLOWED_DOT_DIRS = new Set([".github", ".gitlab", ".circleci", ".husky", ".vscode"]);
 const ALLOWED_DOT_FILES = new Set([

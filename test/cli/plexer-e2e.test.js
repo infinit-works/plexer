@@ -43,7 +43,7 @@ import { hasPlexerIndex, isAutoBuildableRepo, nearestPlexerRoot } from "../../sr
 import { writeSerializedGraph } from "../../src/storage/wiring-io.js";
 import { BIN_LAUNCH, isPlexerEntry, mergeJsonKey, readJsonObject, writeOwned } from "../../src/util/config-write.js";
 import { contentHash } from "../../src/util/id.js";
-import { needlesForName, parseSpan, plural, spanRange, spanStart } from "../../src/util/spans.js";
+import { needlesForName, plural, spanRange, spanStart } from "../../src/util/spans.js";
 
 describe("WASM Tree-Sitter Extraction (Depth + Breadth + Luau)", () => {
     it("extracts TypeScript, Python, Go, Rust, C, and Luau symbols via WASM without native addons", async () => {
@@ -895,8 +895,7 @@ describe("Regressions: Cards, Build Config, Diff Parsing, Extensions, Programmat
         }
     });
 
-    it("handles root-level file cards, path-disambiguated blast radius, and sessionPath sanitization", async () => {
-        const { sessionPath } = await import("../../src/util/state.js");
+    it("handles root-level file cards, and path-disambiguated blast radius", async () => {
         const { formatBlastRadius } = await import("../../src/hooks/format.js");
         const { exportViz } = await import("../../src/viz/export.js");
         const tmp = mkdtempSync(join(tmpdir(), "plexer-rootcard-test-"));
@@ -932,10 +931,6 @@ describe("Regressions: Cards, Build Config, Diff Parsing, Extensions, Programmat
                 false,
                 "stale root-level file card must be pruned",
             );
-
-            // sessionPath sanitization
-            const sp = sessionPath(tmp, "../../etc/passwd");
-            assert.ok(sp.startsWith(join(tmp, "plexer", ".cache")), "sessionPath must stay inside .cache");
 
             // exportViz with tabs: ["code"] omits contextGraph and sets defaultTab: "code"
             const viewerDir = fileURLToPath(new URL("../../src/viewer/", import.meta.url));
@@ -1440,7 +1435,6 @@ describe("Regressions: Cards, Build Config, Diff Parsing, Extensions, Programmat
 
             assert.deepEqual(spanRange("L10-L20"), { start: 10, end: 20 });
             assert.equal(spanStart("L15-L20"), 15);
-            assert.deepEqual(parseSpan("src/a.js:L3-L9"), { path: "src/a.js", start: 3, end: 9 });
             assert.equal(plural(1, "item"), "1 item");
             assert.equal(plural(2, "item"), "2 items");
             assert.equal(needlesForName("Foo.bar").length, 2);

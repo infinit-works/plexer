@@ -43,7 +43,7 @@ import {
     sqliteStorePath,
     writeGraphToSqlite,
 } from "../../src/storage/sqlite-store.js";
-import { acquireLockIn, releaseLockIn, sessionPath, writeSession } from "../../src/util/state.js";
+import { acquireLockIn, releaseLockIn } from "../../src/util/state.js";
 import { analyzeGitHistory, queryCochangePartners, syncGitHistoryIndex } from "../../src/storage/git-history.js";
 import { extractFile } from "../../src/graph/extract.js";
 import { extractGeneric } from "../../src/graph/generic.js";
@@ -291,7 +291,7 @@ describe("graph storage: locks, sessions, git history, schema and lock handoff",
             assert.ok(upgraded.stmts.size <= 64, `expected stmts.size <= 64, got ${upgraded.stmts.size}`);
         });
 
-        it("fixes acquireLockIn stale-lock race, throttles writeSession pruning, and writes git-history atomically", () => {
+        it("fixes acquireLockIn stale-lock race and writes git-history atomically", () => {
             const cache = makeTempDir("lock-state-");
             // Dead PID lock is safely removed only after (dev, ino) check and re-acquired via wx
             const deadLockPath = join(cache, ".sync.lock");
@@ -330,17 +330,6 @@ describe("graph storage: locks, sessions, git history, schema and lock handoff",
             assert.equal(existsSync(deadLockPath), true, "release with a foreign token must keep the lock");
             releaseLockIn(cache, process.pid, token);
             assert.equal(existsSync(deadLockPath), false);
-
-            // writeSession throttles stale-file pruning to once/60s per dir
-            const sessRepo = makeTempDir("sess-throttle-");
-            writeSession(sessRepo, "s1", { ok: 1 });
-            const staleFile = sessionPath(sessRepo, "old-session");
-            writeFileSync(staleFile, JSON.stringify({ ok: 0 }));
-            const oldTime = new Date(Date.now() - 10 * 24 * 60 * 60 * 1000);
-            utimesSync(staleFile, oldTime, oldTime);
-            // Second writeSession within 60s should skip readdir/prune
-            writeSession(sessRepo, "s2", { ok: 2 });
-            assert.equal(existsSync(staleFile), true, "writeSession pruning must be throttled within 60s");
 
             // Git history lives in the unified SQLite index, not a side JSON file
             const gitRepo = makeTempDir("git-hist-");

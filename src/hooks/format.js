@@ -204,7 +204,4 @@ export function formatPostEditImpactAdvisory(relFile, impact = null, astFindings
     return [...kept, ...(astLine ? [astLine] : [])].join("\n") || null;
 }
 
-export function renderSubagent(agentName, session) {
-    const q = session?.perAgentQuery?.[agentName];
-    return C.muted("◤ ") + C.indigo(agentName) + (q ? SEP + C.muted("plexer: ") + C.text(q) : "");
-}
+export const renderSubagent = (name) => C.muted("◤ ") + C.indigo(name);

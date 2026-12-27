@@ -38,10 +38,10 @@ import {
 } from "../../src/storage/sqlite-store.js";
 import { startDaemon } from "../../src/daemon/plexerd.js";
 import { sendDaemonRpc } from "../../src/util/socket-path.js";
-import { handlePostEdit, handleStop, recordFileEdit } from "../../src/hooks/engine/post-tool/edit-blast.js";
+import { handleStop, recordFileEdit } from "../../src/hooks/engine/post-tool/edit-blast.js";
 import { dispatchHostEvent } from "../../src/hooks/dispatch.js";
 import { fallbackPayloadForEvent } from "../../src/hooks/tool-names.js";
-import { acquireLock, readSession, readStats, releaseLock, sessionPath } from "../../src/util/state.js";
+import { acquireLock, readStats, releaseLock } from "../../src/util/state.js";
 import { makeShortSocketDir } from "../helpers/git-fixture.js";
 import { readSourceFileCached as readSourceFile } from "../../src/util/read-cache.js";
 import { createGitignoreMatcher, isWithinRoot, tryRealpath, walkDir } from "../../src/util/fs.js";
@@ -448,9 +448,16 @@ describe("robustness: fuzzing and concurrency", () => {
                 for (let i = 0; i < files.length; i++) {
                     hookCalls.push(
                         Promise.resolve().then(() =>
-                            handlePostEdit({ session_id: sessionId, tool_input: { file_path: files[i] } }, repo, {
-                                captureStdout: true,
-                            }),
+                            dispatchHostEvent(
+                                "PostToolUse",
+                                {
+                                    session_id: sessionId,
+                                    cwd: repo,
+                                    tool_name: "Edit",
+                                    tool_input: { file_path: files[i] },
+                                },
+                                { host: "claude", captureStdout: true },
+                            ),
                         ),
                     );
                     hookCalls.push(
@@ -494,13 +501,7 @@ describe("robustness: fuzzing and concurrency", () => {
                 }
                 assert.equal(lockFree, true, "sync lock must be released once background sync finishes");
 
-                // Verify session & stats JSON files are intact and parseable (atomic rename invariant)
-                const sPath = sessionPath(repo, sessionId);
-                if (existsSync(sPath)) {
-                    const parsedSession = JSON.parse(readFileSync(sPath, "utf8"));
-                    assert.equal(typeof parsedSession, "object");
-                    assert.ok(Array.isArray(readSession(repo, sessionId).emittedBlastFiles));
-                }
+                // Writes at the same time leave a whole file.
                 const stats = readStats(repo);
                 assert.ok(
                     stats && typeof stats === "object",
