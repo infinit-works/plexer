@@ -776,12 +776,6 @@ const GREP_LONG_BOOL = {
     "--count": "countOnly",
     "--recursive": "recursive",
 };
-const GREP_NUM_FLAGS = [
-    ["-C", "--context", "ctxLines"],
-    ["-A", "--after-context", "afterLines"],
-    ["-B", "--before-context", "beforeLines"],
-    ["-m", "--max-count", "maxCount"],
-];
 const IGNORED_GREP_LONG = new Set(
     "--line-number --column --vimgrep --with-filename --no-filename --no-heading --heading --no-messages --line-buffered --color --color=never --color=auto --color=always".split(
         " ",
@@ -814,16 +808,97 @@ function tryConsumeFlagVal(tokens, idx, sf, lf) {
     return null;
 }
 
+/** Adds a file filter that the index can answer. Returns false for any other one. */
+function addGlob(state, raw) {
+    const g = unquoteArg(raw).trim();
+    if (!g || g.startsWith("!")) return false;
+    const dm = /^([A-Za-z0-9_./-]+?)\/\*\*?(?:\/\*)?$/.exec(g);
+    if (dm) {
+        state.globDirs.push(dm[1].replace(/^\.\//, ""));
+        return true;
+    }
+    const em = /^(?:\*\*\/)?\*\.([A-Za-z0-9]+)$/.exec(g);
+    if (!em || UNINDEXED_SEARCH_EXTS.has(`.${em[1].toLowerCase()}`)) return false;
+    state.globExts.push(`.${em[1].toLowerCase()}`);
+    return true;
+}
+
+function addExcludedDir(state, raw) {
+    const dir = unquoteArg(raw).replace(/\/+$/, "");
+    if (!dir || /[*?[\]]|\.\./.test(dir)) return false;
+    state.excludedDirs.push(dir);
+    return true;
+}
+
+function addFileType(state, raw) {
+    const exts = RG_TYPE_EXTS[unquoteArg(raw).trim().toLowerCase()];
+    if (!exts) return false;
+    state.globExts.push(...exts);
+    return true;
+}
+
+const addPattern = (state, raw) => Boolean(raw && state.patterns.push(raw));
+
+const setNumber = (field) => (state, raw) => {
+    if (!/^\d+$/.test(raw) || (field === "maxCount" && Number(raw) <= 0)) return false;
+    state[field] = Number(raw);
+    return true;
+};
+
+/** Flags with a value: the short and long name, and what takes the value. That returns false for one it can't use. */
+const GREP_VALUE_FLAGS = [
+    ["-g", "--glob", addGlob],
+    [null, "--include", addGlob],
+    [null, "--exclude-dir", addExcludedDir],
+    ["-t", "--type", addFileType],
+    ["-e", "--regexp", addPattern],
+    ["-C", "--context", setNumber("ctxLines")],
+    ["-A", "--after-context", setNumber("afterLines")],
+    ["-B", "--before-context", setNumber("beforeLines")],
+    ["-m", "--max-count", setNumber("maxCount")],
+];
+
+/** Reads the flag at `idx` into the state. Returns the index after it, or -1 for a flag that plexer has no answer to. */
+function consumeGrepFlag(state, tokens, idx) {
+    for (const [short, long, take] of GREP_VALUE_FLAGS) {
+        const hit = tryConsumeFlagVal(tokens, idx, short, long);
+        if (hit) return !hit.err && take(state, hit.val) ? hit.next : -1;
+    }
+    const t = tokens[idx];
+    if (GREP_LONG_BOOL[t]) state[GREP_LONG_BOOL[t]] = true;
+    else if (IGNORED_GREP_LONG.has(t)) return idx + 1;
+    else if (t.startsWith("--")) return -1;
+    else if (t.startsWith("-") && t.length > 1) {
+        for (const ch of t.slice(1)) {
+            if (!ALLOWED_SHORT_GREP.has(ch)) return -1;
+            if (GREP_SHORT_FIELDS[ch]) state[GREP_SHORT_FIELDS[ch]] = true;
+        }
+    } else state.positionals.push(t);
+    return idx + 1;
+}
+
+/** The patterns as JavaScript expressions, or null when one of them is empty or can't be used. */
+function toSearchPatterns(raw, { fixed, extended, ignoreCase }) {
+    const patterns = fixed || extended ? raw : raw.map((pattern) => translatePosixBreToEre(pattern));
+    if (!patterns.length || !patterns.every(Boolean)) return null;
+    if (fixed) return patterns;
+    try {
+        for (const pattern of patterns) compileSafeUserRegex(pattern, ignoreCase ? "im" : "m");
+    } catch {
+        return null;
+    }
+    return patterns;
+}
+
 function parseGrepLikeArgs(tokens) {
-    let startIdx =
-        tokens[0] === "git" && tokens[1] === "grep" ? 2 : ["grep", "egrep", "fgrep", "rg"].includes(tokens[0]) ? 1 : -1;
-    if (startIdx < 0) return null;
+    const isGitGrep = tokens[0] === "git" && tokens[1] === "grep";
+    if (!isGitGrep && !["grep", "egrep", "fgrep", "rg"].includes(tokens[0])) return null;
     const state = {
         fixed: tokens[0] === "fgrep",
         ignoreCase: false,
         smartCase: false,
         extended: tokens[0] === "egrep" || tokens[0] === "rg",
-        recursive: tokens[0] === "rg" || startIdx === 2,
+        recursive: tokens[0] === "rg" || isGitGrep,
         wordRegexp: false,
         filesWithMatches: false,
         countOnly: false,
@@ -837,105 +912,19 @@ function parseGrepLikeArgs(tokens) {
         globExts: [],
         excludedDirs: [],
     };
-    const parseGlob = (raw) => {
-        const g = unquoteArg(raw ?? "").trim();
-        if (!g || g.startsWith("!")) return false;
-        const dm = /^([A-Za-z0-9_./-]+?)\/\*\*?(?:\/\*)?$/.exec(g);
-        if (dm && !/[*?[\]]/.test(dm[1])) {
-            state.globDirs.push(dm[1].replace(/^\.\//, ""));
-            return true;
-        }
-        const em = /^(?:\*\*\/)?\*\.([A-Za-z0-9]+)$/.exec(g);
-        if (!em || UNINDEXED_SEARCH_EXTS.has(`.${em[1].toLowerCase()}`)) return false;
-        state.globExts.push(`.${em[1].toLowerCase()}`);
-        return true;
-    };
-    for (let i = startIdx; i < tokens.length; ) {
-        const t = tokens[i];
-        if (t === "--") {
+    for (let i = isGitGrep ? 2 : 1; i < tokens.length; ) {
+        if (tokens[i] === "--") {
             state.positionals.push(...tokens.slice(i + 1));
             break;
         }
-        let hit = tryConsumeFlagVal(tokens, i, "-g", "--glob") ?? tryConsumeFlagVal(tokens, i, null, "--include");
-        if (hit) {
-            if (hit.err || !parseGlob(hit.val)) return null;
-            i = hit.next;
-            continue;
-        }
-        hit = tryConsumeFlagVal(tokens, i, null, "--exclude-dir");
-        if (hit) {
-            const dir = hit.err ? "" : unquoteArg(hit.val).replace(/\/+$/, "");
-            if (!dir || /[*?[\]]|\.\./.test(dir)) return null;
-            state.excludedDirs.push(dir);
-            i = hit.next;
-            continue;
-        }
-        hit = tryConsumeFlagVal(tokens, i, "-t", "--type");
-        if (hit) {
-            const typeKey = hit.err ? "" : unquoteArg(hit.val).trim().toLowerCase();
-            const mappedExts = RG_TYPE_EXTS[typeKey];
-            if (!mappedExts) return null;
-            for (const ex of mappedExts) state.globExts.push(ex);
-            i = hit.next;
-            continue;
-        }
-        hit = tryConsumeFlagVal(tokens, i, "-e", "--regexp");
-        if (hit) {
-            if (hit.err || !hit.val) return null;
-            state.patterns.push(hit.val);
-            i = hit.next;
-            continue;
-        }
-        let matchedNum = false;
-        for (const [sf, lf, fld] of GREP_NUM_FLAGS) {
-            hit = tryConsumeFlagVal(tokens, i, sf, lf);
-            if (!hit) continue;
-            if (hit.err || !/^\d+$/.test(hit.val) || (fld === "maxCount" && Number(hit.val) <= 0)) return null;
-            state[fld] = Number(hit.val);
-            i = hit.next;
-            matchedNum = true;
-            break;
-        }
-        if (matchedNum) continue;
-        if (GREP_LONG_BOOL[t]) {
-            state[GREP_LONG_BOOL[t]] = true;
-            i++;
-        } else if (IGNORED_GREP_LONG.has(t)) i++;
-        else if (t.startsWith("--")) return null;
-        else if (t.startsWith("-") && t.length > 1) {
-            for (const ch of t.slice(1)) {
-                if (!ALLOWED_SHORT_GREP.has(ch)) return null;
-                if (GREP_SHORT_FIELDS[ch]) state[GREP_SHORT_FIELDS[ch]] = true;
-            }
-            i++;
-        } else {
-            state.positionals.push(t);
-            i++;
-        }
+        i = consumeGrepFlag(state, tokens, i);
+        if (i < 0) return null;
     }
     if (state.filesWithMatches && state.countOnly) return null;
-    const rawPats = state.patterns.length
-        ? state.patterns
-        : state.positionals.length
-          ? [state.positionals.shift()]
-          : [];
-    if (!rawPats.length || rawPats.some((p) => !p)) return null;
-    if (state.smartCase && !state.ignoreCase && rawPats.every((p) => !/[A-Z]/.test(p))) state.ignoreCase = true;
-    const finalPats = [];
-    for (const rawPat of rawPats) {
-        const pat = !state.fixed && !state.extended ? translatePosixBreToEre(rawPat) : rawPat;
-        if (!pat) return null;
-        if (!state.fixed) {
-            try {
-                compileSafeUserRegex(pat, state.ignoreCase ? "im" : "m");
-            } catch (err) {
-                if (err instanceof Error) return null;
-                throw err;
-            }
-        }
-        finalPats.push(pat);
-    }
-    return { ...state, patterns: finalPats, paths: state.positionals };
+    const rawPats = state.patterns.length ? state.patterns : state.positionals.splice(0, 1);
+    if (state.smartCase && rawPats.every((p) => !/[A-Z]/.test(p))) state.ignoreCase = true;
+    const patterns = toSearchPatterns(rawPats, state);
+    return patterns && { ...state, patterns, paths: state.positionals };
 }
 
 function collectDirectIndexedFilesForGlob(graph, relDir, dotExt, maxFiles = 96, suffixFilter = null) {

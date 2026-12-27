@@ -2,7 +2,7 @@
  * Zero-friction `PreToolUse` engine (`src/hooks/engine/pre-tool.js`).
  */
 import { existsSync } from "node:fs";
-import { extname, isAbsolute, relative, resolve } from "node:path";
+import { extname, relative, resolve } from "node:path";
 import { loadGraphFileNodes } from "../../context/graph-store.js";
 import { hasPlexerIndex } from "../../graph/root.js";
 import { isFileLikeNode, tryRealpath } from "../../util/fs.js";
@@ -308,7 +308,8 @@ function recordSeenWithMtime(agyState, spanKey, relNorm, start, end, stat, lines
     stampSeenMtime(agyState, spanKey, stat);
 }
 
-function checkDuplicateCoveredRead(agyState, spanKey, relNorm, lines, seenIntervals, effStart, effEnd, keyTag) {
+function checkDuplicateCoveredRead(agyState, read, effStart, effEnd, keyTag) {
+    const { spanKey, relNorm, lines, seenIntervals } = read;
     const covered =
         seenIntervals.some(([s, e]) => s <= effStart && e >= effEnd) ||
         isSpanCovered({ [spanKey]: seenIntervals }, spanKey, effStart, effEnd, 1);
@@ -366,20 +367,9 @@ function checkDuplicateCoveredRead(agyState, spanKey, relNorm, lines, seenInterv
     };
 }
 
-function computeSequentialReadSnapBounds(
-    target,
-    lines,
-    seenIntervals,
-    reqStart,
-    reqEnd,
-    sliceCount,
-    limits,
-    agyState,
-    opts,
-    hasExplicitBounds,
-) {
-    const { absRepo, relNorm, bytes: fileBytes } = target;
-    const totalLines = lines.length;
+function computeSequentialReadSnapBounds(read, request, limits, opts) {
+    const { absRepo, relNorm, lines, totalLines, bytes: fileBytes, seenIntervals } = read;
+    const { reqStart, reqEnd, hasExplicitBounds, sliceCount } = request;
     const allowEdgeTrim = totalLines > limits.fullMaxLines || seenIntervals.some(([s, e]) => e - s + 1 >= 25);
     const { winStart, winEnd, trimmedStart, trimmedEnd } = uncoveredWindowAround(
         totalLines,
@@ -484,35 +474,35 @@ function computeTrimmedUnboundedSpan(seenIntervals, effEnd, totalLines) {
     return { startLine: uStart, endLine: uEnd };
 }
 
-function handleUnboundedReadWidening(ctx) {
-    const { toolArgs, agyState, spanKey, relNorm, lines, seenIntervals, stat, totalLines, absRepo, opts } = ctx;
+const markSeen = (agyState, { spanKey, relNorm, stat, lines }, start, end) =>
+    recordSeenWithMtime(agyState, spanKey, relNorm, start, end, stat, lines);
+
+const readPlan = (relNorm, startLine, endLine) => ({ relNorm, startLine, endLine, limit: endLine - startLine + 1 });
+
+function forgetRepeatWarnings(agyState, key) {
+    consumeKeyInState(agyState, "blockedReadKeys", "lastBlockedReadKey", key);
+    consumeKeyInState(agyState, "warnedReadKeys", "lastWarnedReadKey", key);
+}
+
+function handleUnboundedReadWidening(read, toolArgs, agyState, opts) {
+    const { spanKey, relNorm, lines, seenIntervals, totalLines, absRepo } = read;
     if ((toolArgs?.ByteOffset ?? "") !== "") return null;
     const effEnd = computeBoundedLinesEndLine(lines, 1);
-    const dup = checkDuplicateCoveredRead(agyState, spanKey, relNorm, lines, seenIntervals, 1, effEnd, "unbounded");
+    const dup = checkDuplicateCoveredRead(agyState, read, 1, effEnd, "unbounded");
     if (dup.blocked || dup.softNudge) return dup;
-    if (!dup.retryAllowed && agyState) {
-        consumeKeyInState(agyState, "blockedReadKeys", "lastBlockedReadKey", `${spanKey}:unbounded`);
-        consumeKeyInState(agyState, "warnedReadKeys", "lastWarnedReadKey", `${spanKey}:unbounded`);
-    }
     if (!agyState) return null;
+    if (!dup.retryAllowed) forgetRepeatWarnings(agyState, `${spanKey}:unbounded`);
     const trimmed = dup.retryAllowed ? null : computeTrimmedUnboundedSpan(seenIntervals, effEnd, totalLines);
     if (trimmed) {
-        recordSeenWithMtime(agyState, spanKey, relNorm, 1, effEnd, stat, lines);
+        markSeen(agyState, read, 1, effEnd);
         agyState.lastFileReadEnd[spanKey] = trimmed.endLine;
-        return {
-            relNorm,
-            startLine: trimmed.startLine,
-            endLine: trimmed.endLine,
-            limit: trimmed.endLine - trimmed.startLine + 1,
-        };
+        return readPlan(relNorm, trimmed.startLine, trimmed.endLine);
     }
     if (!dup.retryAllowed && seenIntervals.length === 0 && totalLines > 120) {
         const baseCap = Math.min(totalLines, 120);
-        const ast = absRepo
-            ? computeAstSnapBounds(absRepo, relNorm, lines, 1, baseCap, opts, 160, 6400)
-            : { start: 1, end: baseCap, snappedAst: false };
+        const ast = computeAstSnapBounds(absRepo, relNorm, lines, 1, baseCap, opts, 160, 6400);
         const capEnd = Math.min(totalLines, Math.max(baseCap, ast.end <= 160 ? ast.end : baseCap));
-        recordSeenWithMtime(agyState, spanKey, relNorm, 1, capEnd, stat, lines);
+        markSeen(agyState, read, 1, capEnd);
         agyState.lastFileReadEnd[spanKey] = capEnd;
         const nudged = Array.isArray(agyState.largeReadNudgedFiles) ? agyState.largeReadNudgedFiles : [];
         const hint =
@@ -520,15 +510,9 @@ function handleUnboundedReadWidening(ctx) {
                 ? ((agyState.largeReadNudgedFiles = [...nudged, spanKey].slice(-16)),
                   `[plexer] Capped unbounded read to L1-L${capEnd} of ${totalLines}L; use \`plexer read --skeleton ${quoteShellToken(relNorm)}\` or \`plexer read ${quoteShellToken(relNorm + ":symbol")}\` for targeted spans.`)
                 : undefined;
-        return {
-            relNorm,
-            startLine: 1,
-            endLine: capEnd,
-            limit: capEnd,
-            ...(hint ? { additionalContext: hint } : {}),
-        };
+        return { ...readPlan(relNorm, 1, capEnd), ...(hint ? { additionalContext: hint } : {}) };
     }
-    recordSeenWithMtime(agyState, spanKey, relNorm, 1, effEnd, stat, lines);
+    markSeen(agyState, read, 1, effEnd);
     agyState.lastFileReadEnd[spanKey] = effEnd;
     return null;
 }
@@ -544,8 +528,8 @@ function isSequentialReadRequest(agyState, spanKey, reqStart, seenIntervals) {
     );
 }
 
-function handleTargetedJumpRead(ctx) {
-    const { absRepo, relNorm, lines, totalLines, seenIntervals, reqStart, reqEnd, agyState, spanKey, stat, opts } = ctx;
+function handleTargetedJumpRead(read, reqStart, reqEnd, agyState, opts) {
+    const { absRepo, relNorm, lines, totalLines, seenIntervals } = read;
     const { winStart, winEnd, trimmedStart, trimmedEnd } = uncoveredWindowAround(
         totalLines,
         reqStart,
@@ -572,13 +556,12 @@ function handleTargetedJumpRead(ctx) {
             : { start: baseStart, end: baseEnd, snappedAst: false };
     const effStart = ast.snappedAst ? ast.start : baseStart;
     const effEnd = ast.snappedAst ? ast.end : baseEnd;
-    recordSeenWithMtime(agyState, spanKey, relNorm, effStart, effEnd, stat, lines);
-    return effStart === reqStart && effEnd === reqEnd
-        ? null
-        : { relNorm, startLine: effStart, endLine: effEnd, limit: effEnd - effStart + 1 };
+    markSeen(agyState, read, effStart, effEnd);
+    return effStart === reqStart && effEnd === reqEnd ? null : readPlan(relNorm, effStart, effEnd);
 }
 
-export function computeReadPreToolWidening(toolArgs, repoRoot, agyState, opts = {}) {
+/** The file a read asks for, or null when reads of it are left alone. */
+function loadReadTarget(toolArgs, repoRoot, relPrefix) {
     const rawPathHint = extractReadPathHint(toolArgs);
     if (
         !rawPathHint ||
@@ -587,8 +570,8 @@ export function computeReadPreToolWidening(toolArgs, repoRoot, agyState, opts = 
         NON_CODE_DOC_CONFIG_EXTS.has(extname(rawPathHint).toLowerCase())
     )
         return null;
-    const absTarget = isAbsolute(rawPathHint) ? resolve(rawPathHint) : resolve(repoRoot, rawPathHint);
     const absRepo = resolve(repoRoot);
+    const absTarget = resolve(absRepo, rawPathHint);
     const realRepo = tryRealpath(absRepo);
     const relNorm = normalizeRelFile(relative(absRepo, absTarget).replace(/\\/g, "/"));
     if (
@@ -599,56 +582,32 @@ export function computeReadPreToolWidening(toolArgs, repoRoot, agyState, opts = 
     )
         return null;
     const safe = resolveSafeRepoFile(absRepo, realRepo, relNorm, { maxBytes: 1024 * 1024 });
-    if (!safe) return null;
-    const loaded = readTextLinesSafe(safe.realFile);
+    const loaded = safe && readTextLinesSafe(safe.realFile);
     if (!loaded?.lines.length) return null;
+    const { lines, bytes, stat } = loaded;
+    return { absRepo, relNorm, spanKey: `${relPrefix ?? ""}${relNorm}`, lines, totalLines: lines.length, bytes, stat };
+}
 
-    const target = { absRepo, relNorm, bytes: loaded.bytes, mtimeMs: loaded.mtimeMs, lines: loaded.lines };
-    const budgetTier = opts.budgetTier ?? resolveBudgetTier({}, opts);
-    const limits = READ_WIDEN_PROFILES[budgetTier] ?? READ_WIDEN_PROFILES.default;
-    const { lines, bytes: fileBytes, stat } = loaded;
-    const totalLines = lines.length;
-    const spanKey = opts.relPrefix ? `${opts.relPrefix}${relNorm}` : relNorm;
-
-    invalidateStaleReadState(agyState, spanKey, stat, relNorm);
+export function computeReadPreToolWidening(toolArgs, repoRoot, agyState, opts = {}) {
+    const file = loadReadTarget(toolArgs, repoRoot, opts.relPrefix);
+    if (!file) return null;
+    const { spanKey, relNorm, totalLines } = file;
+    invalidateStaleReadState(agyState, spanKey, file.stat, relNorm);
     const seenIntervals = readNormalizedSeenIntervals(agyState, spanKey, relNorm);
-    const bounds = extractRequestedReadBounds(toolArgs, opts?.hostKind === "gemini");
-    if (!bounds) {
-        return handleUnboundedReadWidening({
-            toolArgs,
-            agyState,
-            spanKey,
-            relNorm,
-            lines,
-            seenIntervals,
-            stat,
-            totalLines,
-            absRepo,
-            opts,
-        });
-    }
+    const read = { ...file, seenIntervals };
+    const bounds = extractRequestedReadBounds(toolArgs, opts.hostKind === "gemini");
+    if (!bounds) return handleUnboundedReadWidening(read, toolArgs, agyState, opts);
 
     const reqStart = parsePositiveInt(bounds.rawStart) ?? 1;
     const reqEnd = Math.min(totalLines, Math.max(reqStart, parsePositiveInt(bounds.rawEnd) ?? totalLines));
-    const dup = checkDuplicateCoveredRead(
-        agyState,
-        spanKey,
-        relNorm,
-        lines,
-        seenIntervals,
-        reqStart,
-        reqEnd,
-        `${reqStart}-${reqEnd}`,
-    );
+    const dup = checkDuplicateCoveredRead(agyState, read, reqStart, reqEnd, `${reqStart}-${reqEnd}`);
     if (dup.blocked || dup.softNudge) return dup;
     if (dup.covered) return null;
-    if (agyState) {
-        consumeKeyInState(agyState, "blockedReadKeys", "lastBlockedReadKey", `${spanKey}:${reqStart}-${reqEnd}`);
-        consumeKeyInState(agyState, "warnedReadKeys", "lastWarnedReadKey", `${spanKey}:${reqStart}-${reqEnd}`);
-    }
+    forgetRepeatWarnings(agyState, `${spanKey}:${reqStart}-${reqEnd}`);
 
+    const limits = READ_WIDEN_PROFILES[opts.budgetTier ?? resolveBudgetTier({}, opts)] ?? READ_WIDEN_PROFILES.default;
     const isSequential = isSequentialReadRequest(agyState, spanKey, reqStart, seenIntervals);
-    const isSmallFile = totalLines <= limits.fullMaxLines && fileBytes <= limits.fullMaxBytes;
+    const isSmallFile = totalLines <= limits.fullMaxLines && file.bytes <= limits.fullMaxBytes;
     const isTopOrMajority = reqStart <= 10 || reqEnd - reqStart + 1 >= Math.ceil(totalLines * 0.6) || totalLines <= 90;
 
     agyState.fileSliceCounts =
@@ -656,43 +615,26 @@ export function computeReadPreToolWidening(toolArgs, repoRoot, agyState, opts = 
     const sliceCount = (agyState.fileSliceCounts[spanKey] ?? 0) + 1;
     agyState.fileSliceCounts[spanKey] = sliceCount;
 
-    if (!isSequential && (!isSmallFile || !isTopOrMajority)) {
-        return handleTargetedJumpRead({
-            absRepo,
-            relNorm,
-            lines,
-            totalLines,
-            seenIntervals,
-            reqStart,
-            reqEnd,
-            agyState,
-            spanKey,
-            stat,
-            opts,
-        });
-    }
+    if (!isSequential && (!isSmallFile || !isTopOrMajority))
+        return handleTargetedJumpRead(read, reqStart, reqEnd, agyState, opts);
 
     const { newStart, newEnd, snappedAst, edgeTrimmed } = computeSequentialReadSnapBounds(
-        target,
-        lines,
-        seenIntervals,
-        reqStart,
-        reqEnd,
-        sliceCount,
+        read,
+        { reqStart, reqEnd, hasExplicitBounds: Boolean(bounds.hasBothExplicit), sliceCount },
         limits,
-        agyState,
         opts,
-        Boolean(bounds.hasBothExplicit),
     );
     const shouldOverwrite =
         !(newStart === reqStart && newEnd === reqEnd) &&
         (newStart > reqStart || newEnd < reqEnd
             ? edgeTrimmed
             : reqStart - newStart + (newEnd - reqEnd) >= 20 || snappedAst);
-    const effStart = shouldOverwrite ? newStart : reqStart;
-    const effEnd = shouldOverwrite ? newEnd : reqEnd;
-    recordSeenWithMtime(agyState, spanKey, relNorm, effStart, effEnd, stat, lines);
-    return shouldOverwrite ? { relNorm, startLine: effStart, endLine: effEnd, limit: effEnd - effStart + 1 } : null;
+    if (!shouldOverwrite) {
+        markSeen(agyState, read, reqStart, reqEnd);
+        return null;
+    }
+    markSeen(agyState, read, newStart, newEnd);
+    return readPlan(relNorm, newStart, newEnd);
 }
 
 const hasExplicitRawOrFullFlag = (argv) => hasFullFlag(argv) || (Array.isArray(argv) && argv.includes("--raw"));

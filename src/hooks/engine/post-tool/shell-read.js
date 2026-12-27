@@ -184,43 +184,44 @@ function readBoundedPlan(p, allowedRoot = null) {
     }
 }
 
+/** The plan that a call hands over when it leaves plan mode. */
+function exitedPlanText(toolInput, input, artDir) {
+    const direct =
+        toolInput?.plan ??
+        toolInput?.Plan ??
+        toolInput?.planContent ??
+        toolInput?.Instructions ??
+        toolInput?.ImplementationPlan ??
+        toolInput?.summary ??
+        toolInput?.Summary ??
+        input?.toolCall?.output ??
+        input?.tool_response;
+    if (typeof direct === "string" && direct.trim()) return direct;
+    return artDir ? readBoundedPlan(join(artDir, "implementation_plan.md"), artDir).trim() : "";
+}
+
+/** The plan that a call wrote to a file. The file can hold more than the call. */
+function writtenPlanText(toolInput, targetPath, artDir) {
+    const inline =
+        toolInput?.CodeContent ??
+        toolInput?.Content ??
+        toolInput?.content ??
+        toolInput?.ReplacementContent ??
+        toolInput?.new_string ??
+        "";
+    const disk = readBoundedPlan(targetPath, artDir);
+    return disk && disk.length >= String(inline).length ? disk : String(inline || disk);
+}
+
+function addPlanTargets(agyState, files) {
+    if (files?.length) agyState.planTargetFiles = [...new Set([...(agyState.planTargetFiles ?? []), ...files])];
+}
+
 export function stagePlanHandoff({ workspaceDirs, toolName, toolInput, input, targetPath, agyState, opts = {} }) {
     if (!isPlanToolCall(toolName, toolInput, input, targetPath)) return null;
     const isExit = PLAN_EXIT_TOOL_RE.test(toolName);
-    let planText;
-    const artDir =
-        typeof input?.artifactDirectoryPath === "string" && input.artifactDirectoryPath.trim()
-            ? input.artifactDirectoryPath.trim()
-            : null;
-    if (isExit) {
-        const direct =
-            toolInput?.plan ??
-            toolInput?.Plan ??
-            toolInput?.planContent ??
-            toolInput?.Instructions ??
-            toolInput?.ImplementationPlan ??
-            toolInput?.summary ??
-            toolInput?.Summary ??
-            input?.toolCall?.output ??
-            input?.tool_response ??
-            "";
-        planText =
-            typeof direct === "string" && direct.trim()
-                ? direct
-                : artDir
-                  ? readBoundedPlan(join(artDir, "implementation_plan.md"), artDir).trim()
-                  : "";
-    } else {
-        const inline =
-            toolInput?.CodeContent ??
-            toolInput?.Content ??
-            toolInput?.content ??
-            toolInput?.ReplacementContent ??
-            toolInput?.new_string ??
-            "";
-        const disk = readBoundedPlan(targetPath, artDir);
-        planText = disk && disk.length >= String(inline).length ? disk : String(inline || disk);
-    }
+    const artDir = (typeof input?.artifactDirectoryPath === "string" && input.artifactDirectoryPath.trim()) || null;
+    const planText = isExit ? exitedPlanText(toolInput, input, artDir) : writtenPlanText(toolInput, targetPath, artDir);
     if (!planText) return null;
     if (isExit) {
         const m = String(input?.modelName ?? input?.model ?? "").trim();
@@ -237,11 +238,10 @@ export function stagePlanHandoff({ workspaceDirs, toolName, toolInput, input, ta
     const planTargetFiles = resolvePlanTargetFiles(workspaceDirs, planText, { ...opts, planRefs });
     const pendingPlanRefs = [...planRefs];
     const planHash = createHash("sha256")
-        .update(`${String(planText).trim()}\n---\n${[...planTargetFiles].sort().join(",")}`)
+        .update(`${planText.trim()}\n---\n${[...planTargetFiles].sort().join(",")}`)
         .digest("hex")
         .slice(0, 16);
     if (agyState.pendingPlanHash === planHash || agyState.lastEmittedPlanHash === planHash) {
-        if (isExit) agyState.pendingPlanAwaitApproval = false;
         return {
             text: agyState.pendingPlanHandoff ?? null,
             spans: agyState.pendingPlanSpans ?? [],
@@ -249,7 +249,7 @@ export function stagePlanHandoff({ workspaceDirs, toolName, toolInput, input, ta
             skippedDuplicate: true,
         };
     }
-    if (isExit && opts?.deferHandoffBuild) {
+    if (isExit && opts.deferHandoffBuild) {
         Object.assign(agyState, {
             pendingPlanHandoff: null,
             pendingPlanSpans: [],
@@ -259,15 +259,14 @@ export function stagePlanHandoff({ workspaceDirs, toolName, toolInput, input, ta
             pendingPlanWorkspaceDirs: [...workspaceDirs],
             pendingPlanAwaitApproval: false,
         });
-        if (planTargetFiles.length)
-            agyState.planTargetFiles = [...new Set([...(agyState.planTargetFiles ?? []), ...planTargetFiles])];
+        addPlanTargets(agyState, planTargetFiles);
         return { text: null, spans: [], targetFiles: planTargetFiles, deferred: true };
     }
     const budgetTier = resolveBudgetTier(input, {
         qualityProfile: resolveHookMiddlewareCfg(workspaceDirs[0] || null, opts).qualityProfile,
     });
     const handoff = buildPlanExecutionHandoff(workspaceDirs, planText, agyState, {
-        getGraph: opts?.getGraph,
+        getGraph: opts.getGraph,
         budgetTier,
         includeExecuteDirective: isExit,
     });
@@ -281,8 +280,7 @@ export function stagePlanHandoff({ workspaceDirs, toolName, toolInput, input, ta
         pendingPlanWorkspaceDirs: [...workspaceDirs],
         pendingPlanAwaitApproval: !isExit,
     });
-    if (handoff.targetFiles?.length)
-        agyState.planTargetFiles = [...new Set([...(agyState.planTargetFiles ?? []), ...handoff.targetFiles])];
+    addPlanTargets(agyState, handoff.targetFiles);
     return handoff;
 }
 

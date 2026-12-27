@@ -629,29 +629,70 @@ function onlyNew(agyState, task, scope, items, keyOf) {
     return keyed.filter(([key]) => !reported.includes(key)).map(([, item]) => item);
 }
 
+const noFindings = () => ({ advisory: null, impact: null, astFindings: [], contractBreaks: [] });
+
+const touchesBlockComment = (chunks) =>
+    chunks.some((c) => {
+        const d = diffChunkLines(c.oldText, c.newText);
+        return [...d.changedOld, ...d.changedNew].some((l) => l.includes("/*") || l.includes("*/"));
+    });
+
+function firstTouchedSymbol({ chunks, diskLines, repoRoot, rel, opts }) {
+    try {
+        const lines = computeTouchedLinesFromChunks(chunks, diskLines);
+        return lines.length
+            ? resolveEditedSymbolsFromGraph(loadGraphForRepo(repoRoot, opts), rel, lines)[0]?.name
+            : null;
+    } catch {
+        return null;
+    }
+}
+
+/** What the edit broke in other files. Remembers it for the check at the end of the turn. */
+function breaksInOtherFiles({ absRoot, rel, beforeText }, change, agyState, task) {
+    if (change && agyState) rememberUnfinished(agyState, absRoot, rel, beforeText, change.isUnfinished);
+    const breaks = findEditBreaks(change, absRoot, agyState);
+    if (breaks.length && agyState && task) rememberBreaks(agyState, absRoot, rel, beforeText, breaks, task);
+    // The next edit often corrects the rest of the file. If it does not, the check at the end of the turn says so.
+    return breaks
+        .map((one) => ({ ...one, callers: one.callers.filter(({ file }) => file !== rel) }))
+        .filter(({ callers }) => callers.length);
+}
+
+/** Places in linked files that still repeat what the edit changed, and whether it changed a contract at all. */
+function findStale({ absRoot, rel, beforeText, afterText }, graph, edit, agyState, task) {
+    const mountPrefixes = mountPrefixesOf(graph, absRoot, rel, beforeText);
+    // Undefined when the text before the edit is unknown.
+    const delta =
+        beforeText && afterText ? contractDelta(absRoot, rel, beforeText, afterText, mountPrefixes) : undefined;
+    if (edit.noOp) return { staleFindings: [], isContract: Boolean(delta) };
+    const fileNodeIds = getFileNodes(graph, rel).map((n) => n.id);
+    const links = collectCoupledArtifacts(graph, [rel], fileNodeIds, {
+        contextText: editContextText(edit.chunks),
+        maxItems: 64,
+        everyLink: true,
+    });
+    const staleFindings = findStaleLinks(agyState, absRoot, {
+        file: rel,
+        beforeText,
+        afterText,
+        links,
+        task,
+        mountPrefixes,
+        delta,
+    });
+    return { staleFindings, isContract: Boolean(delta) };
+}
+
 function analyzeEdit({ repoRoot, editedFile, rel, agyState, edit, opts, diskLines, trackEdit = false }) {
     const { chunks } = edit;
-    if (edit.noOp && edit.sinceCommit) return { advisory: null, impact: null, astFindings: [], contractBreaks: [] };
+    if (edit.noOp && edit.sinceCommit) return noFindings();
     const pureComment = isPureCommentOrWhitespaceEdit(chunks, editedFile);
-    const touchesBlockDelim =
-        pureComment &&
-        chunks.some((c) => {
-            const d = diffChunkLines(c.oldText, c.newText);
-            return [...d.changedOld, ...d.changedNew].some((l) => l.includes("/*") || l.includes("*/"));
-        });
+    const touchesBlockDelim = pureComment && touchesBlockComment(chunks);
     if (pureComment && !touchesBlockDelim) {
-        if (trackEdit) {
-            let symbol = null;
-            try {
-                const lines = computeTouchedLinesFromChunks(chunks, diskLines);
-                if (lines.length)
-                    symbol = resolveEditedSymbolsFromGraph(loadGraphForRepo(repoRoot, opts), rel, lines)[0]?.name;
-            } catch {
-                /* Keep the file in the working set even without symbols. */
-            }
-            recordWorkingSetEdit(agyState, rel, symbol);
-        }
-        return { advisory: null, impact: null, astFindings: [], contractBreaks: [] };
+        if (trackEdit)
+            recordWorkingSetEdit(agyState, rel, firstTouchedSymbol({ chunks, diskLines, repoRoot, rel, opts }));
+        return noFindings();
     }
     if (opts.warmContracts !== false)
         setImmediate(() => {
@@ -659,7 +700,8 @@ function analyzeEdit({ repoRoot, editedFile, rel, agyState, edit, opts, diskLine
         });
 
     const absRoot = resolve(repoRoot),
-        afterText = diskLines ? diskLines.join("\n") : "";
+        afterText = diskLines ? diskLines.join("\n") : "",
+        maxBytes = opts.maxBytes ?? 780;
     const touchedLines = computeTouchedLinesFromChunks(chunks, diskLines);
     const graph = loadGraphForRepo(repoRoot, opts);
     const touched = resolveEditedSymbolsFromGraph(graph, rel, touchedLines),
@@ -677,58 +719,22 @@ function analyzeEdit({ repoRoot, editedFile, rel, agyState, edit, opts, diskLine
     });
     if (touchesBlockDelim) {
         const syntaxOnly = astFindings.filter((f) => f.rule === "syntax_error");
-        return {
-            advisory: formatPostEditImpactAdvisory(rel, null, syntaxOnly, { maxBytes: opts.maxBytes ?? 780 }),
-            impact: null,
-            astFindings: syntaxOnly,
-            contractBreaks: [],
-        };
+        const advisory = formatPostEditImpactAdvisory(rel, null, syntaxOnly, { maxBytes });
+        return { ...noFindings(), advisory, astFindings: syntaxOnly };
     }
 
-    const scope = `${absRoot}::${rel}`;
+    const task = opts.contractTask;
     const beforeText = edit.beforeText && wholeTextBefore(agyState, absRoot, rel, edit.beforeText);
-    const change = pureComment ? null : readChange(absRoot, rel, beforeText, afterText);
-    if (change && agyState) rememberUnfinished(agyState, absRoot, rel, beforeText, change.isUnfinished);
-    let contractBreaks = findEditBreaks(change, absRoot, agyState);
-    if (contractBreaks.length && agyState && opts.contractTask)
-        rememberBreaks(agyState, absRoot, rel, beforeText, contractBreaks, opts.contractTask);
-    // The next edit often corrects the rest of the file. If it does not, the check at the end of the turn says so.
-    contractBreaks = contractBreaks
-        .map((one) => ({ ...one, callers: one.callers.filter(({ file }) => file !== rel) }))
-        .filter(({ callers }) => callers.length);
-    const fileNodeIds = graph
-        ? getFileNodes(graph, rel)
-              .map((n) => n.id)
-              .filter(Boolean)
-        : [];
-    const linkedFiles = graph
-        ? collectCoupledArtifacts(graph, [rel], fileNodeIds, {
-              contextText: editContextText(chunks),
-              maxItems: 64,
-              everyLink: true,
-          })
-        : null;
-    const mountPrefixes = graph ? mountPrefixesOf(graph, repoRoot, rel, beforeText) : [];
-    // Undefined when the text before the edit is unknown.
-    const delta =
-        graph && beforeText && afterText
-            ? contractDelta(absRoot, rel, beforeText, afterText, mountPrefixes)
-            : undefined;
-    let staleFindings =
-        !graph || edit.noOp
-            ? []
-            : findStaleLinks(agyState, absRoot, {
-                  file: rel,
-                  beforeText,
-                  afterText,
-                  links: linkedFiles,
-                  task: opts.contractTask,
-                  mountPrefixes,
-                  delta,
-              });
+    const file = { absRoot, rel, beforeText, afterText };
+    const change = readChange(absRoot, rel, beforeText, afterText);
+    let contractBreaks = breaksInOtherFiles(file, change, agyState, task);
+    let { staleFindings, isContract } = graph
+        ? findStale(file, graph, edit, agyState, task)
+        : { staleFindings: [], isContract: false };
     if (edit.sinceCommit && agyState) {
-        contractBreaks = onlyNew(agyState, opts.contractTask, scope, contractBreaks, (b) => `${b.symbol}:${b.reason}`);
-        staleFindings = onlyNew(agyState, opts.contractTask, scope, staleFindings, (f) => `${f.path}:${f.text}`);
+        const scope = `${absRoot}::${rel}`;
+        contractBreaks = onlyNew(agyState, task, scope, contractBreaks, (b) => `${b.symbol}:${b.reason}`);
+        staleFindings = onlyNew(agyState, task, scope, staleFindings, (f) => `${f.path}:${f.text}`);
     }
     const linked =
         graph &&
@@ -738,7 +744,7 @@ function analyzeEdit({ repoRoot, editedFile, rel, agyState, edit, opts, diskLine
             rel,
             edit: change,
             touched,
-            isContract: Boolean(delta),
+            isContract,
             chunks,
             isEdited: editedInSession(agyState, opts.prefix),
         });
@@ -762,7 +768,7 @@ function analyzeEdit({ repoRoot, editedFile, rel, agyState, edit, opts, diskLine
         staleFindings,
         lspLine,
         radarLine,
-        maxBytes: opts.maxBytes ?? 780,
+        maxBytes,
     });
 }
 
