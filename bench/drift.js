@@ -177,7 +177,52 @@ export function stepsOf(before, after, diff) {
     return texts;
 }
 
-/** Runs a share of one project's edits and returns a row per edit. */
+/**
+ * How an edit reaches the disk: by the edit tool, by a script in the shell, or by a script whose command goes on long
+ * enough, for tests as an example, that Plexer has read the new code before its hook runs.
+ */
+export const WAYS = ["tool", "script", "script and tests"];
+
+/** Sends hook events of one session and returns what each says. */
+function hooksFor(dispatchHostEvent, session) {
+    const options = { sessionStore: new Map(), captureStdout: true, warmContracts: false, envFlags: {} };
+    return async (event, input) => textOf(await dispatchHostEvent(event, { ...session, ...input }, options));
+}
+
+async function editByTool(send, path, texts) {
+    const replies = [];
+    for (let step = 1; step < texts.length; step++) {
+        const originalFile = texts[step - 1],
+            call = asEditCall(originalFile, texts[step]);
+        writeFileSync(path, texts[step]);
+        replies.push(
+            await send("post-edit", {
+                hook_event_name: "PostToolUse",
+                tool_name: "Edit",
+                tool_input: { file_path: path, ...call },
+                tool_response: {
+                    filePath: path,
+                    oldString: call.old_string,
+                    newString: call.new_string,
+                    originalFile,
+                },
+            }),
+        );
+    }
+    return replies;
+}
+
+/** A script makes all changes at once, and its command does not say which file it writes. */
+async function editByScript(send, path, after, meanwhile) {
+    const call = { tool_name: "Bash", tool_use_id: "edit", tool_input: { command: "python3 /tmp/edit.py" } };
+    await send("pre-tool-use", { hook_event_name: "PreToolUse", ...call });
+    writeFileSync(path, after);
+    await meanwhile();
+    const tool_response = { stdout: "", stderr: "", interrupted: false };
+    return [await send("post-tool-use", { hook_event_name: "PostToolUse", ...call, tool_response })];
+}
+
+/** Runs a share of one project's edits and returns a row per edit and way. */
 export async function runDrift(name, { tool = "plexer", part = 0, parts = 1, limit } = {}) {
     const plexer = TOOLS[tool];
     const edits = limit ? sampleOf(loadEdits(name), limit) : loadEdits(name);
@@ -245,8 +290,6 @@ export async function runDrift(name, { tool = "plexer", part = 0, parts = 1, lim
             ? git(root, "show", `${edit.commit}:${edit.file}`)
             : applyLineChange(before, edit.change);
         if (before === after) continue;
-        // Every edit starts from a graph of the unedited code. Plexer rebuilds in the background when a turn ends, so wait for that.
-        await buildGraph(root, { quiet: true, lockTimeoutMs: 120_000 });
         words ??= new Map(
             [...files]
                 .filter((file) => SOURCE[lang].test(file) && existsSync(join(root, file)))
@@ -254,68 +297,59 @@ export async function runDrift(name, { tool = "plexer", part = 0, parts = 1, lim
         );
         const others = new Map([...words].filter(([file]) => file !== edit.file));
 
-        const session = { session_id: `bench-${name}-${i}`, prompt_id: "p1", cwd: root };
-        const options = { sessionStore: new Map(), captureStdout: true, warmContracts: false, envFlags: {} };
-        const steps = edit.commit
+        const texts = edit.commit
             ? stepsOf(before, after, git(root, "diff", "-U0", `${edit.commit}^`, edit.commit, "--", edit.file))
             : [before, after];
-        const replies = [];
-        for (let step = 1; step < steps.length; step++) {
-            const originalFile = steps[step - 1],
-                call = asEditCall(originalFile, steps[step]);
-            writeFileSync(path, steps[step]);
-            replies.push(
-                textOf(
-                    await dispatchHostEvent(
-                        "post-edit",
-                        {
-                            ...session,
-                            hook_event_name: "PostToolUse",
-                            tool_name: "Edit",
-                            tool_input: { file_path: path, ...call },
-                            tool_response: {
-                                filePath: path,
-                                oldString: call.old_string,
-                                newString: call.new_string,
-                                originalFile,
-                            },
-                        },
-                        options,
-                    ),
-                ),
-            );
+        for (const by of WAYS) {
+            // Every edit starts from a graph of the unedited code. Plexer rebuilds in the background when a turn ends, so
+            // wait for that.
+            await buildGraph(root, { quiet: true, lockTimeoutMs: 120_000 });
+            const send = hooksFor(dispatchHostEvent, {
+                session_id: `bench-${name}-${i}-${by}`,
+                prompt_id: "p1",
+                cwd: root,
+            });
+            const replies =
+                by === "tool"
+                    ? await editByTool(send, path, texts)
+                    : await editByScript(send, path, after, async () => {
+                          if (by === "script and tests")
+                              await buildGraph(root, { quiet: true, lockTimeoutMs: 120_000 });
+                      });
+            const stop = await send("stop", { hook_event_name: "Stop", stop_hook_active: false });
+            writeFileSync(path, before);
+            rows.push({ by, ...judge(edit, { replies, stop, files, others, before, after, lang, name }) });
         }
-        const stop = textOf(
-            await dispatchHostEvent("stop", { ...session, hook_event_name: "Stop", stop_hook_active: false }, options),
-        );
-        writeFileSync(path, before);
-
-        // Whatever the end of the turn says costs another answer of the model, so all of it is a claim.
-        const output = [...replies, stop].join("\n"),
-            claims = [...replies.map(claimLines), stop].join("\n");
-        // The same servers produce the correct answers, so their help would be Plexer copying them.
-        if (/\[lsp\]|lspVerified/.test(output)) throw new Error(`a language server answered for ${name} ${edit.file}`);
-        const other = (set) => [...set].filter((file) => file !== edit.file),
-            judged = (set) => other(set).filter((file) => edit.judged || COVERS[lang].test(file));
-        rows[i] = {
-            kind: edit.kind ?? "real",
-            harmless: edit.harmless ?? false,
-            file: edit.file,
-            commit: edit.commit,
-            broken: Object.keys(edit.breaks),
-            unsure: edit.unsure ?? [],
-            judged: edit.judged,
-            ownErrors: edit.ownErrors ?? false,
-            claimed: judged(filesIn(claims, files)),
-            linked: judged(filesIn(output, files)),
-            search: judged(vanishedNames(before, after, others, lang)),
-            touched: judged(touchedNames(before, after, others, lang)),
-            unjudged: other(filesIn(claims, files)).filter((file) => !edit.judged && !COVERS[lang].test(file)).length,
-            bytes: Buffer.byteLength(output.trim()),
-            note: output.trim(),
-        };
     }
-    return rows.filter(Boolean);
+    return rows;
+}
+
+/** What Plexer claimed and listed after an edit, next to what broke and what the searches would name. */
+function judge(edit, { replies, stop, files, others, before, after, lang, name }) {
+    // Whatever the end of the turn says costs another answer of the model, so all of it is a claim.
+    const output = [...replies, stop].join("\n"),
+        claims = [...replies.map(claimLines), stop].join("\n");
+    // The same servers produce the correct answers, so their help would be Plexer copying them.
+    if (/\[lsp\]|lspVerified/.test(output)) throw new Error(`a language server answered for ${name} ${edit.file}`);
+    const other = (set) => [...set].filter((file) => file !== edit.file),
+        judged = (set) => other(set).filter((file) => edit.judged || COVERS[lang].test(file));
+    return {
+        kind: edit.kind ?? "real",
+        harmless: edit.harmless ?? false,
+        file: edit.file,
+        commit: edit.commit,
+        broken: Object.keys(edit.breaks),
+        unsure: edit.unsure ?? [],
+        judged: edit.judged,
+        ownErrors: edit.ownErrors ?? false,
+        claimed: judged(filesIn(claims, files)),
+        linked: judged(filesIn(output, files)),
+        search: judged(vanishedNames(before, after, others, lang)),
+        touched: judged(touchedNames(before, after, others, lang)),
+        unjudged: other(filesIn(claims, files)).filter((file) => !edit.judged && !COVERS[lang].test(file)).length,
+        bytes: Buffer.byteLength(output.trim()),
+        note: output.trim(),
+    };
 }
 
 /** Scores one way of answering (claimed, linked or search) over rows. */

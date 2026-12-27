@@ -1,6 +1,6 @@
 /** Turns job results into the Markdown report that is printed and committed. */
 import { CORPUS } from "./corpus.js";
-import { loadDrift, scoreDrift } from "./drift.js";
+import { loadDrift, scoreDrift, WAYS } from "./drift.js";
 import { SIZES } from "./retrieval.js";
 import { bootstrapRange, mean, quantile } from "./stats.js";
 import { TOOLS } from "./tools/index.js";
@@ -246,8 +246,9 @@ function plainTables(jobs) {
 function driftTables(jobs) {
     const rowsOf = (tool) =>
         jobs.filter((j) => j.tool === tool).flatMap((j) => j.result.map((row) => ({ ...row, project: j.project })));
-    const rows = rowsOf("plexer"),
-        older = rowsOf("baseline"),
+    const byAnyWay = rowsOf("plexer"),
+        rows = byAnyWay.filter((r) => r.by === "tool"),
+        older = rowsOf("baseline").filter((r) => r.by === "tool"),
         projects = unique(jobs.map((j) => j.project));
     const fields = {
         claimed: "Plexer's explicit warnings",
@@ -327,6 +328,21 @@ function driftTables(jobs) {
     return [
         `### Drift: ${real.length} real edits from project history\n\n${notes}\n\n${table(head, score(isReal))}`,
         `### Drift: ${made.length} generated edits\n\n${table(head, score(isMade))}`,
+        `### Drift: the same edits by a script in the shell\n\nPlexer's explicit warnings. "And tests" means that the command ran on until Plexer had read the new code.\n\n${table(
+            head,
+            [
+                ["real", isReal],
+                ["generated", isMade],
+            ].flatMap(([kind, keep]) =>
+                WAYS.map((by) =>
+                    line(
+                        byAnyWay.filter((r) => r.by === by && keep(r)),
+                        "claimed",
+                        `${kind}, by ${by === "tool" ? "the edit tool" : `a ${by}`}`,
+                    ),
+                ),
+            ),
+        )}`,
         ...(text.length
             ? [
                   `### Drift: ${text.length} real edits to settings, flags, routes and names used in text\n\n${table(head, score(isText))}`,
