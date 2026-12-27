@@ -1,6 +1,6 @@
 # Benchmarks
 
-How well does Plexer know a codebase, and does it warn when an edit breaks something? Correct answers come from compilers, type checkers and real commits, never from Plexer or from us. Results, starting with where Plexer loses, are in [RESULTS.md](RESULTS.md).
+How well does Plexer know a codebase, and does it warn when an edit breaks something? Correct answers come from compilers, type checkers and real commits. For everyday questions a model picked them from the code, without seeing any tool's answer. Results, starting with where Plexer loses, are in [RESULTS.md](RESULTS.md).
 
 ```bash
 npm run bench          # Plexer on five projects, two to three minutes, run after every change
