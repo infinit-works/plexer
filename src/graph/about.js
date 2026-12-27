@@ -260,7 +260,6 @@ export function describeSymbol({ root, contextDir, graph, idx, budget, title }, 
             relation,
             hop,
             line: sites?.[0],
-            aroundSymbol: symbols.length === nodes.length,
         }));
     const learnings = queryMatchingLearnings(contextDir, {
         files,

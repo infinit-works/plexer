@@ -19,7 +19,6 @@ import { contextDirFor, toPosixPath as toPosix, isSensitivePath } from "../util/
 import { isArtifactNode, ARTIFACT_LINK_RELATIONS } from "../util/graph-types.js";
 import { buildGraph } from "../graph/build.js";
 import { checkSyntaxDeltaSync } from "../graph/ast-guard.js";
-import { warmGrammars } from "../graph/grammars.js";
 import { readJson, tryLstatSync, tryRealpath, writeFileAtomic } from "../util/fs.js";
 import { escapeRegExp, isHiddenDotPath, isOutsideRelativePath, resolveSafeRepoFile } from "../util/spans.js";
 import {
@@ -31,7 +30,6 @@ import {
     fileMode,
     maskCodePreservingLayout,
     pruneEmptyDirs,
-    runTestsAndMaybeRollback,
 } from "./refactor/shared.js";
 
 // Require ordered Git conflict marker triple (`<<<<<<<` ... `=======` ... `>>>>>>>`) so markdown setext headings never
@@ -918,7 +916,7 @@ function rewriteMovedFileImports(
 function assertRealPathInsideRoot(realRoot, targetReal) {
     const rel = toPosix(relative(realRoot, targetReal));
     if (rel === ".." || rel.startsWith("../") || rel.startsWith("..\\") || isAbsolute(rel)) {
-        throw new Error("moveFileOrDir paths must stay within repository root");
+        throw new Error("Move paths must stay within repository root");
     }
 }
 
@@ -931,7 +929,7 @@ function validateAndResolveMovePaths(rootDir, srcArg, dstArg) {
     // Use lstatSync FIRST so dangling symlink sources report symlink refusal clearly (RA-003).
     const srcLst = tryLstatSync(absSrc);
     if (!srcLst) throw new Error(`source path does not exist: ${srcArg}`);
-    if (srcLst.isSymbolicLink()) throw new Error("moveFileOrDir refuses to move symlinks");
+    if (srcLst.isSymbolicLink()) throw new Error("Move refuses to move symlinks");
     const srcStat = statSync(absSrc);
 
     const existingDstLst = tryLstatSync(absDst);
@@ -939,7 +937,7 @@ function validateAndResolveMovePaths(rootDir, srcArg, dstArg) {
         throw new Error(`Destination path exists and is not a directory: ${dstArg}`);
     }
     if (existingDstLst?.isSymbolicLink()) {
-        throw new Error(`moveFileOrDir refuses symlink destination path: ${dstArg}`);
+        throw new Error(`Move refuses symlink destination path: ${dstArg}`);
     }
     if ((trailingDirSlash || (existingDstLst && existingDstLst.isDirectory())) && absDst !== absSrc) {
         absDst = join(absDst, basename(absSrc));
@@ -948,14 +946,12 @@ function validateAndResolveMovePaths(rootDir, srcArg, dstArg) {
     const relSrc = toPosix(relative(rootDir, absSrc)),
         relDst = toPosix(relative(rootDir, absDst));
     const invalidRel = (r) => !r || r === "." || isOutsideRelativePath(r);
-    if (invalidRel(relSrc) || invalidRel(relDst))
-        throw new Error("moveFileOrDir paths must stay within repository root");
+    if (invalidRel(relSrc) || invalidRel(relDst)) throw new Error("Move paths must stay within repository root");
 
     // Enforce sensitive, hidden dot, and `.git` blocking on BOTH source and destination (RA-003).
-    if (isBlockedMovePath(relSrc))
-        throw new Error(`moveFileOrDir refuses sensitive, hidden, or .git source path: ${relSrc}`);
+    if (isBlockedMovePath(relSrc)) throw new Error(`Move refuses sensitive, hidden, or .git source path: ${relSrc}`);
     if (isBlockedMovePath(relDst))
-        throw new Error(`moveFileOrDir refuses sensitive, hidden, or .git destination path: ${relDst}`);
+        throw new Error(`Move refuses sensitive, hidden, or .git destination path: ${relDst}`);
 
     if (absDst === absSrc) {
         throw new Error(`Source and destination are the same path: ${relSrc}`);
@@ -965,7 +961,7 @@ function validateAndResolveMovePaths(rootDir, srcArg, dstArg) {
     let isCaseOnlyRename = false;
     if (finalDstLst) {
         if (finalDstLst.isSymbolicLink()) {
-            throw new Error(`moveFileOrDir refuses symlink destination path: ${relDst}`);
+            throw new Error(`Move refuses symlink destination path: ${relDst}`);
         }
         const sameInode = finalDstLst.dev === srcStat.dev && finalDstLst.ino === srcStat.ino && finalDstLst.ino !== 0;
         if (sameInode && relSrc.toLowerCase() === relDst.toLowerCase() && relSrc !== relDst) {
@@ -986,15 +982,14 @@ function validateAndResolveMovePaths(rootDir, srcArg, dstArg) {
     let dstAncestor = finalDstLst ? absDst : dirname(absDst);
     while (!existsSync(dstAncestor) && dirname(dstAncestor) !== dstAncestor) {
         const ancLst = tryLstatSync(dstAncestor);
-        if (ancLst?.isSymbolicLink())
-            throw new Error(`moveFileOrDir refuses symlink ancestor in destination: ${relDst}`);
+        if (ancLst?.isSymbolicLink()) throw new Error(`Move refuses symlink ancestor in destination: ${relDst}`);
         dstAncestor = dirname(dstAncestor);
     }
     const realDstAnc = realpathSync(dstAncestor);
     assertRealPathInsideRoot(realRoot, realDstAnc);
     const ancRel = toPosix(relative(realRoot, realDstAnc));
     if (ancRel && ancRel !== "." && isBlockedMovePath(ancRel)) {
-        throw new Error(`moveFileOrDir refuses sensitive, hidden, or .git destination ancestor: ${ancRel}`);
+        throw new Error(`Move refuses sensitive, hidden, or .git destination ancestor: ${ancRel}`);
     }
 
     // Refuse moving a directory containing symlinks outside MOVE_DIR_SKIP (RA-163 / VA-003).
@@ -1008,7 +1003,7 @@ function assertDirHasNoSymlinks(absDir, relDir) {
         const full = join(absDir, ent.name);
         const st = lstatSync(full);
         if (st.isSymbolicLink()) {
-            throw new Error(`moveFileOrDir refuses directory containing symlink: ${relDir}/${ent.name}`);
+            throw new Error(`Move refuses directory containing symlink: ${relDir}/${ent.name}`);
         }
         if (st.isDirectory()) assertDirHasNoSymlinks(full, `${relDir}/${ent.name}`);
     }
@@ -1392,21 +1387,19 @@ function planImporterUpdates(graph, absRoot, movePairs) {
             is_artifact: isArtifact,
         });
     }
-    return { candidateCount: candidates.length, importerUpdates, skippedBinary };
+    return { importerUpdates, skippedBinary };
 }
 
 /**
- * Synchronously move a file or directory and rewrite repo-wide imports/artifact links.
- * When `opts.rebuildGraph !== false`, exposes a non-enumerable `_rebuildPromise` for callers
- * to await background graph rebuild. For explicit `test` / `rollbackOnFail` parity across
- * `src/edit/**`, prefer `moveFileOrDirAsync`.
+ * Moves a file or directory and rewrites all imports of it and links to it. Unless `opts.rebuildGraph` is false,
+ * the hidden `_rebuildPromise` of the result ends when the index is up to date.
  */
 export function moveFileOrDir(rootDir, graph, srcArg, dstArg, opts = {}) {
     const dryRun = Boolean(opts.dryRun);
     const absRoot = resolve(rootDir);
     const paths = { ...validateAndResolveMovePaths(rootDir, srcArg, dstArg), absRoot };
     const movePairs = collectMovePairs(graph, paths);
-    const { candidateCount, importerUpdates, skippedBinary } = planImporterUpdates(graph, absRoot, movePairs);
+    const { importerUpdates, skippedBinary } = planImporterUpdates(graph, absRoot, movePairs);
     const { syntaxUncheckedFiles } = preflightMoveFileOrDir(absRoot, movePairs, importerUpdates);
     const tx = dryRun ? null : writeMovedUpdatesTransactionally(paths, importerUpdates);
 
@@ -1416,8 +1409,6 @@ export function moveFileOrDir(rootDir, graph, srcArg, dstArg, opts = {}) {
         to: paths.relDst,
         move_method: tx ? tx.moveMethod : "dry_run",
         preflight: {
-            candidates_checked: candidateCount,
-            verified_rewrites: importerUpdates.length,
             syntaxChecked: syntaxUncheckedFiles.length === 0,
             ...(syntaxUncheckedFiles.length > 0 ? { syntaxUncheckedFiles } : {}),
             ...(skippedBinary.length > 0 ? { skippedBinary } : {}),
@@ -1430,7 +1421,6 @@ export function moveFileOrDir(rootDir, graph, srcArg, dstArg, opts = {}) {
     if (dryRun) return result;
 
     const addHidden = (key, value) => Object.defineProperty(result, key, { value, enumerable: false });
-    if (opts._returnTxMeta) addHidden("_txMeta", { paths, tx });
     const ctxDir = contextDirFor(absRoot, opts.contextDir);
     invalidateGraphCaches(ctxDir);
     if (opts.rebuildGraph !== false) {
@@ -1442,49 +1432,4 @@ export function moveFileOrDir(rootDir, graph, srcArg, dstArg, opts = {}) {
         addHidden("_rebuildPromise", rebuild);
     }
     return result;
-}
-
-/**
- * Async wrapper around `moveFileOrDir` that warms Tree-sitter grammars, awaits graph rebuild,
- * and supports uniform explicit `test` / `rollbackOnFail` / `testAll` / `strict` / `timeoutMs` / `maxBytes`
- * via the shared `runTestsAndMaybeRollback` helper (RA-070 / RA-162).
- */
-export async function moveFileOrDirAsync(rootDir, graph, srcArg, dstArg, opts = {}) {
-    const absRoot = resolve(rootDir);
-    const ctxDir = contextDirFor(absRoot, opts.contextDir);
-    const warmPaths = (graph?.nodes ?? [])
-        .filter((n) => n.kind === "file" && n.path)
-        .slice(0, 64)
-        .map((n) => n.path);
-    await warmGrammars(warmPaths);
-    const res = moveFileOrDir(rootDir, graph, srcArg, dstArg, { ...opts, _returnTxMeta: true });
-    if (res._rebuildPromise) await res._rebuildPromise;
-    if (res.dry_run || opts.test !== true) return { ok: true, ...res };
-
-    const targets = [...new Set([...(res.moved_files ?? [res.to]), ...(res.updated_importers ?? [])])];
-    const testOutcome = await runTestsAndMaybeRollback({
-        absRoot,
-        ctxDir,
-        targets,
-        opts,
-        label: "move",
-        rollbackFn: () => rollbackMovedUpdates(res._txMeta.paths, res._txMeta.tx),
-    });
-    if (testOutcome.testsFailed) {
-        return {
-            ok: false,
-            testsFailed: true,
-            rolledBack: testOutcome.rolledBack,
-            ...(testOutcome.rollbackErrors.length ? { rollbackErrors: testOutcome.rollbackErrors } : {}),
-            testResult: testOutcome.testResult,
-            ...(testOutcome.refreshWarning ? { refreshWarning: testOutcome.refreshWarning } : {}),
-            error: testOutcome.error,
-            ...res,
-        };
-    }
-    return {
-        ok: true,
-        ...res,
-        ...(testOutcome.testResult ? { testResult: testOutcome.testResult } : {}),
-    };
 }

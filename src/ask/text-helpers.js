@@ -120,12 +120,7 @@ export function suggestClosestSymbols(query, nodes, opts = {}) {
                 hasQual ? scoreNearCandidate(qFlatFull, qToks, qual, useEd) : 0,
             ) + (n.exported ? 0.02 : 0);
         if (s < 0.45) continue;
-        const suffix =
-            opts.withSpan && n.span
-                ? ` (${n.span})`
-                : opts.withPath && n.path
-                  ? ` (${n.path}${n.span ? `:${n.span}` : ""})`
-                  : "";
+        const suffix = opts.withSpan && n.span ? ` (${n.span})` : "";
         const label = `${qual}${suffix}`;
         if (s > (bestByLabel.get(label) ?? 0)) bestByLabel.set(label, s);
     }

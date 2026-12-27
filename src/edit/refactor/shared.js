@@ -1333,7 +1333,6 @@ export async function loadOrBuildGraph(absRoot, ctxDir, opts = {}, warnings = nu
     } catch (err) {
         const msg = `Failed to build/refresh graph: ${err instanceof Error ? err.message : String(err)}`;
         if (Array.isArray(warnings)) warnings.push(msg);
-        else if (typeof opts.onWarning === "function") opts.onWarning(msg);
         else if (process.env.PLEXER_DEBUG) process.emitWarning(msg);
     }
     return graph ?? null;
@@ -1590,27 +1589,23 @@ export async function finalizeRefactorPlan(absRoot, ctxDir, op, rawEdits, warnin
         };
     }
 
-    let syntaxChecked = false;
-    if (!opts.skipSyntaxGuard) {
-        await warmGrammars(edits.map((e) => e.abs));
-        const guard = checkEditSyntax(edits, warnings);
-        syntaxChecked = guard.syntaxChecked;
-        if (guard.syntaxFailures.length > 0) {
-            const detail = guard.syntaxFailures
-                .map(
-                    (s) =>
-                        `${s.file}:L${s.firstErrorLine ?? 1}${s.firstErrorSnippet ? ` ("${s.firstErrorSnippet}")` : ""}`,
-                )
-                .join(", ");
-            return {
-                ok: false,
-                ...state,
-                ...guard,
-                plannedEdits: [],
-                warnings,
-                error: `syntax guard aborted ${op}: the result would not parse in ${detail}. Zero files were written.`,
-            };
-        }
+    await warmGrammars(edits.map((e) => e.abs));
+    const guard = checkEditSyntax(edits, warnings);
+    const syntaxChecked = guard.syntaxChecked;
+    if (guard.syntaxFailures.length > 0) {
+        const detail = guard.syntaxFailures
+            .map(
+                (s) => `${s.file}:L${s.firstErrorLine ?? 1}${s.firstErrorSnippet ? ` ("${s.firstErrorSnippet}")` : ""}`,
+            )
+            .join(", ");
+        return {
+            ok: false,
+            ...state,
+            ...guard,
+            plannedEdits: [],
+            warnings,
+            error: `syntax guard aborted ${op}: the result would not parse in ${detail}. Zero files were written.`,
+        };
     }
 
     const plannedEdits = edits.map((e) => ({

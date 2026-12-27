@@ -89,7 +89,7 @@ async function autoBuildMissingGraph(dir, outDir, opts, seed) {
                 ({ errors } = await buildGraph(dir, {
                     contextDir: opts.contextDir,
                     _lockToken: token,
-                    ...(isWt ? { graphOnly: true, skipAggregateCounts: true } : {}),
+                    ...(isWt ? { graphOnly: true } : {}),
                 }));
             }
             invalidateGraphCaches(outDir);
@@ -138,7 +138,6 @@ async function rebuildExistingGraphUnderLock(dir, outDir, drift, seedNote, opts)
             await buildGraph(dir, {
                 contextDir: opts.contextDir,
                 graphOnly: true,
-                skipAggregateCounts: true,
                 onlyDirs: fp?.onlyDirs,
                 extensions: fp?.extensions,
                 skipWalk: !needWalked,

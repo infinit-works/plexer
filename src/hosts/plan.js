@@ -10,8 +10,6 @@ import { claudeGlobalTargets, claudeTargets } from "../claude/init.js";
 const ANTIGRAVITY_LEGACY_CLEANUP_IDS = new Set(["antigravity-hook-shim", "antigravity-hooks"]);
 
 export function shouldSkipAntigravityAgentsMd(selectedIds, opts = {}) {
-    if (opts.skipAntigravityAgentsMd === true) return true;
-    if (opts.skipAntigravityAgentsMd === false) return false;
     if ((opts.global === false && opts.globalPluginInstalled !== true) || opts.hooks === false) return false;
     const idSet = selectedIds instanceof Set ? selectedIds : new Set(selectedIds);
     if (!idSet.has("antigravity")) return false;

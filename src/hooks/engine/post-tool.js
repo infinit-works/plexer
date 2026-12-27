@@ -136,12 +136,7 @@ function dispatchAgyEditTools({
     const warmTargets = [];
     for (const { ep, epRepo, loc } of resolvedEdits) {
         recordEditBlastForAgy(labelDirsFor(epRepo), epRepo, ep, agyState, callOpts, targets.get(ep) ?? toolArgs);
-        if (
-            loc &&
-            callOpts.lspPool &&
-            callOpts.awaitWarmLsp !== false &&
-            hasWarmPendingLspForFile(agyState, epRepo, loc.rel)
-        ) {
+        if (loc && callOpts.lspPool && hasWarmPendingLspForFile(agyState, epRepo, loc.rel)) {
             warmTargets.push({ repoRoot: epRepo, rel: loc.rel });
         }
     }
@@ -433,7 +428,7 @@ function finishHostEditTools({ hostKind, sid, edits, targets, toolInput, input, 
             clearTrackers: true,
         });
         if (advisory) advisories.push(advisory);
-        if (rel && opts.lspPool && opts.awaitWarmLsp !== false && hasWarmPendingLspForFile(agyState, targetRepo, rel)) {
+        if (rel && opts.lspPool && hasWarmPendingLspForFile(agyState, targetRepo, rel)) {
             warmTargets.push({ repoRoot: targetRepo, rel });
         }
     }

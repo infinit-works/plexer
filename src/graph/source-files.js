@@ -171,7 +171,6 @@ export function unsupportedExtensions(exts) {
 }
 
 function hasExplicitFixtureOptIn(onlyDirs, includeDirs) {
-    if (process.env.PLEXER_INCLUDE_FIXTURES === "1") return true;
     const hasFixture = (items) => {
         if (!items || typeof items === "string" || typeof items[Symbol.iterator] !== "function") return false;
         for (const d of items) {

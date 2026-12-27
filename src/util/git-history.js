@@ -119,7 +119,7 @@ export function buildHistorySummaryFromCommits(commits, head, opts = {}) {
     const minRatio = opts.minRatio ?? 0.5;
     const since = opts.since ?? "365.days";
     const now = opts.now ?? Date.now();
-    const maxFilesCoupling = opts.maxFilesForCoupling ?? DEFAULT_MAX_COMMIT_FILES_COUPLING;
+    const maxFilesCoupling = DEFAULT_MAX_COMMIT_FILES_COUPLING;
 
     const fileStats = new Map();
     const pairCounts = new Map();

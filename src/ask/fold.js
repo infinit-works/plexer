@@ -243,7 +243,7 @@ export function buildFoldedFileView(rootDir, fileArg, opts = {}) {
         };
     };
 
-    if (totalLines <= Number(opts.minFoldLines ?? 65) && !focusList.length && !lineRanges.length) {
+    if (totalLines <= 65 && !focusList.length && !lineRanges.length) {
         const body = renderSlice(lines, 1, totalLines).join("\n");
         return { ...result(`:L1-L${totalLines} (${totalLines}L, verbatim)`, body, [[1, totalLines]]), savingsPct: 0 };
     }

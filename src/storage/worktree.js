@@ -190,11 +190,11 @@ export function collectWorktreeGitDelta(worktreeRoot, parentRoot = null, opts = 
     };
 }
 
-export function resolveWorktreeBase(repoRoot, opts = {}) {
+export function resolveWorktreeBase(repoRoot) {
     const info = detectGitWorktree(repoRoot);
     if (!info.isWorktree || !info.parentRoot)
         return { ...info, parentCtxDir: null, parentDbPath: null, hasParentGraph: false };
-    const parentCtxDir = contextDirFor(info.parentRoot, opts.parentContextDir);
+    const parentCtxDir = contextDirFor(info.parentRoot);
     return {
         ...info,
         parentCtxDir,

@@ -68,8 +68,7 @@ export function seedForkedSwarmSession(conversationId, agyState, opts = {}) {
           ? found.coordinatorId
           : found.roster?.members?.[forkRef]?.conversation_id || (/^[0-9a-f-]{8,}$/i.test(forkRef) ? forkRef : null);
     if (!srcConvId || srcConvId === conversationId) return false;
-    const srcState =
-        typeof opts.readSessionFn === "function" ? opts.readSessionFn(srcConvId) : readAgySession(srcConvId);
+    const srcState = readAgySession(srcConvId);
     if (!srcState || typeof srcState !== "object") return false;
     if (!Object.keys(agyState.seenSpans ?? {}).length && srcState.seenSpans && typeof srcState.seenSpans === "object") {
         agyState.seenSpans = agyState.seenSpans && typeof agyState.seenSpans === "object" ? agyState.seenSpans : {};
@@ -104,10 +103,7 @@ export function checkSwarmEditCollision(conversationId, repoRoot, targetPath, ag
     );
     let hitLabel = peer ? `@${peer.name}` : null;
     if (!hitLabel && found.coordinatorId && found.coordinatorId !== conversationId) {
-        const cs =
-            typeof opts.readSessionFn === "function"
-                ? opts.readSessionFn(found.coordinatorId)
-                : readAgySession(found.coordinatorId);
+        const cs = readAgySession(found.coordinatorId);
         if ([...(cs?.emittedBlastFiles ?? []), ...(cs?.workingSet?.editedFiles ?? [])].some(matchesRel))
             hitLabel = "coordinator";
     }

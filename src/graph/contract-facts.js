@@ -636,7 +636,7 @@ export function diffCodeContractSnapshots(beforeText, afterText, relPath = "", o
     if (!beforeText || !afterText || beforeText === afterText) return null;
     const beforeOpts =
         opts && ("beforeDeps" in opts || opts.skipBeforeDiskDeps)
-            ? { ...opts, rootDir: opts.beforeRootDir ?? null, preloadedConsts: opts.beforeDeps ?? null }
+            ? { ...opts, rootDir: null, preloadedConsts: opts.beforeDeps ?? null }
             : opts;
     const b = extractCodeContractSnapshot(beforeText, relPath, beforeOpts);
     const a = extractCodeContractSnapshot(afterText, relPath, opts);

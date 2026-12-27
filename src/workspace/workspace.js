@@ -369,8 +369,6 @@ export function federateSkeletonRepos(repos, missing, file, opts = {}, contextDi
             for (const f of r.files)
                 matches.push({ label, r: { file: f, entries: r.entries.filter((e) => e.file === f) } });
         else if (r.entries.length > 0) matches.push({ label, r });
-        else if (Array.isArray(r.ambiguousMatches) && r.ambiguousMatches.length > 0)
-            ambig.push(...r.ambiguousMatches.map((s) => `${label}/${s}`));
         else if (r.note?.startsWith("ambiguous — matches:"))
             ambig.push(
                 ...r.note

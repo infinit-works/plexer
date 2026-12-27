@@ -634,8 +634,7 @@ function probeChangedDirFiles(fileItems, changedDirNames, scannedByDir, state) {
 }
 
 function tryFastDeltaProbe(absRoot, outDir, fp, canHeal) {
-    if (alwaysHash() || !fp.dirs || typeof fp.dirs !== "object" || !fp.files || envTruthy("PLEXER_NO_DELTA_PROBE"))
-        return null;
+    if (alwaysHash() || !fp.dirs || typeof fp.dirs !== "object" || !fp.files) return null;
     const onlyDirs = fp.onlyDirs?.length > 0 ? fp.onlyDirs : null;
     const extSet =
         Array.isArray(fp.extensions) && fp.extensions.length > 0

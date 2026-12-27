@@ -14,7 +14,6 @@ import { removeCacheFiles } from "../util/cache-target.js";
 import { dirExists, tryLstatSync, tryRmSync, writeFileAtomic, resolveGitExcludePath } from "../util/fs.js";
 import { contextDirFor } from "../util/paths.js";
 import { resolveShimPath } from "../util/shim.js";
-import { agyTempDir } from "../util/state.js";
 
 const isBlank = (text) => text.trim() === "";
 
@@ -295,12 +294,11 @@ function addGlobalTargets(add, home, opts, exclude, sets) {
         const shimShaPath = `${shimPath}.sha256`;
         add("global", shimPath, "native plexer IPC shim binary", "global", (a) => removeFile(shimPath, a));
         add("global", shimShaPath, "native plexer IPC shim checksum", "global", (a) => removeFile(shimShaPath, a));
-        if (!opts.home || resolve(opts.home) === resolve(homedir()) || opts.cleanRuntime === true) {
+        if (!opts.home || resolve(opts.home) === resolve(homedir())) {
             const xdg = process.env.XDG_RUNTIME_DIR;
             for (const s of [
                 ...new Set(
                     [
-                        opts.daemonSocketPath,
                         process.env.PLEXER_DAEMON_SOCK?.trim(),
                         xdg ? join(xdg, "plexer-daemon.sock") : null,
                         join(home, ".cache", "plexer", "daemon.sock"),
@@ -308,10 +306,6 @@ function addGlobalTargets(add, home, opts, exclude, sets) {
                 ),
             ]) {
                 add("global", s, "plexerd IPC socket", "global", (a) => stopDaemonSocket(s, a));
-            }
-            if (opts.cleanRuntime === true) {
-                const agyTmp = agyTempDir({ create: false });
-                add("global", agyTmp, "plexer temporary session directory", "global", (a) => removeDir(agyTmp, a));
             }
         }
     }

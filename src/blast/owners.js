@@ -1,5 +1,5 @@
 /**
- * Git-history area ownership and PR reviewer ranking (`ownersFor`, `attachOwners`).
+ * Git-history area ownership and PR reviewer ranking (`attachOwners`).
  */
 import { existsSync, mkdirSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
@@ -217,17 +217,6 @@ function rankOwnersFromCommits(commits, excluded) {
         .sort((a, b) => b.score - a.score || b.commits - a.commits || a.name.localeCompare(b.name))
         .slice(0, MAX_PER_AREA)
         .map(({ name, handle, commits: cnt, score, last }) => ({ name, handle, commits: cnt, score, last }));
-}
-
-export function ownersFor(root, files, opts = {}) {
-    const paths = [...files].sort().slice(0, MAX_PATHSPEC);
-    if (paths.length === 0) return [];
-    const now = opts.now ?? Date.now();
-    const maxCommits =
-        Number.isFinite(opts.maxCommits) && opts.maxCommits > 0 ? Math.floor(opts.maxCommits) : MAX_COMMITS;
-    const { fileCommits, multiChunk } = collectCommitsByFile(resolve(root), paths, now, maxCommits);
-    const commits = areaCommitsFromMap(paths, fileCommits, multiChunk);
-    return commits.length === 0 ? [] : rankOwnersFromCommits(commits, buildExcludedSet(opts.exclude));
 }
 
 export function diffAuthors(root, base) {

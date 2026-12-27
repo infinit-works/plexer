@@ -952,7 +952,7 @@ describe("Regressions: Cards, Build Config, Diff Parsing, Extensions, Programmat
         const { federateSkeleton, federateGrep, federateCheck, writeWorkspace } = await import(
             "../../src/workspace/workspace.js"
         );
-        const { ownersFor } = await import("../../src/blast/owners.js");
+        const { ownersOf } = await import("../helpers/owners.js");
         const { blastRadius } = await import("../../src/blast/blast.js");
         const tmp = mkdtempSync(join(tmpdir(), "plexer-ws-blast-test-"));
         try {
@@ -1026,14 +1026,14 @@ describe("Regressions: Cards, Build Config, Diff Parsing, Extensions, Programmat
                 /base ref "nonexistent-ref-xyz" is not in this checkout/,
             );
 
-            // ownersFor excludes by raw email and by noreply GitHub handle
+            // Owners are excluded by raw email and by noreply GitHub handle
             execFileSync("git", ["config", "user.name", "Alice Dev"], { cwd: pkgA });
             execFileSync("git", ["config", "user.email", "12345+alicedev@users.noreply.github.com"], { cwd: pkgA });
             execFileSync("git", ["add", "."], { cwd: pkgA });
             execFileSync("git", ["-c", "commit.gpgsign=false", "commit", "-q", "-m", "alice commit"], { cwd: pkgA });
-            const ownersAll = ownersFor(pkgA, ["src/onlyA/a.ts"]);
+            const ownersAll = ownersOf(pkgA, ["src/onlyA/a.ts"]);
             assert.equal(ownersAll.length, 1);
-            const ownersExcludedByEmail = ownersFor(pkgA, ["src/onlyA/a.ts"], {
+            const ownersExcludedByEmail = ownersOf(pkgA, ["src/onlyA/a.ts"], {
                 exclude: ["12345+alicedev@users.noreply.github.com"],
             });
             assert.equal(

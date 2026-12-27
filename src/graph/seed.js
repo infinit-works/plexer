@@ -11,7 +11,7 @@ import {
 } from "node:fs";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { CACHE_DIR, GRAPH_DIR, envTruthy, wiringPath } from "../context/node-file.js";
+import { CACHE_DIR, GRAPH_DIR, wiringPath } from "../context/node-file.js";
 import { contextDirFor } from "../util/paths.js";
 import { DatabaseSync, SQLITE_FILE, closeSqliteStores, sqliteHasGraph } from "../storage/sqlite-store.js";
 import { copyFileReflinkSafe, tryLstatSync, tryRmSync, tryStatSync } from "../util/fs.js";
@@ -264,7 +264,7 @@ function copyTree(srcDir, outDir) {
 }
 
 function findEligibleSeedSource(root, opts = {}) {
-    if (opts.contextDir || envTruthy("PLEXER_NO_SEED")) return null;
+    if (opts.contextDir) return null;
     try {
         const dir = resolve(root);
         if (hasGraph(contextDirFor(dir))) return null;

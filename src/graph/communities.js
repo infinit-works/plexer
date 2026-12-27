@@ -158,7 +158,6 @@ export function computeSubsystemCommunities(graph, { maxClusters = 12, minFiles 
                 cohesion: cohesionOf(members, neighbors),
                 dirs: [...dirs].sort(compareUtf16).slice(0, 4),
                 hubs: hubsOf(members),
-                sampleFiles: members.slice(0, 4),
             };
         });
     return {

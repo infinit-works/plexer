@@ -52,42 +52,34 @@ export const HOST_KINDS = {
     claude: {
         id: "claude",
         turn0Event: "UserPromptSubmit",
-        preToolEvent: "PreToolUse",
         postToolEvent: "PostToolUse",
         defaultPostToolName: "",
         emptyTurn0: "",
         emptyPostTool: "",
-        emitOrientationOnTurn0: false,
     },
     codex: {
         id: "codex",
         turn0Event: "UserPromptSubmit",
-        preToolEvent: "PreToolUse",
         postToolEvent: "PostToolUse",
         defaultPostToolName: "",
         emptyTurn0: "",
         emptyPostTool: "",
-        emitOrientationOnTurn0: false,
     },
     gemini: {
         id: "gemini",
         turn0Event: "BeforeAgent",
-        preToolEvent: "BeforeTool",
         postToolEvent: "AfterTool",
         defaultPostToolName: "",
         emptyTurn0: "{}\n",
         emptyPostTool: "",
-        emitOrientationOnTurn0: true,
     },
     cursor: {
         id: "cursor",
         turn0Event: null,
-        preToolEvent: null,
         postToolEvent: null,
         defaultPostToolName: "afterFileEdit",
         emptyTurn0: `${JSON.stringify({ continue: true })}\n`,
         emptyPostTool: "{}\n",
-        emitOrientationOnTurn0: true,
     },
 };
 
@@ -274,10 +266,7 @@ export function readEngineSession(sid, opts = {}) {
 export function loadAgyContext(input, opts = {}) {
     const sid = resolveHostSessionId(input, opts.envFlags);
     const agyState = readEngineSession(sid, opts);
-    if (
-        input?.transcriptPath &&
-        !(opts.skipTranscriptParse && (agyState?.transcriptOffset ?? 0) > 0 && !input?.forceTranscriptParse)
-    ) {
+    if (input?.transcriptPath && !(opts.skipTranscriptParse && (agyState?.transcriptOffset ?? 0) > 0)) {
         parseAgyTranscript(input.transcriptPath, agyState);
     }
     return { sid, agyState, dir: resolveAgyRepoDir(input, agyState, opts) };

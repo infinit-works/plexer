@@ -238,7 +238,7 @@ function computeAstSnapBounds(absRepo, relNorm, lines, reqStart, reqEnd, opts, m
     const minClamp = opts?.clampWindow ? Math.max(1, opts.clampWindow.winStart) : 1;
     const maxClamp = opts?.clampWindow ? Math.min(lines.length, opts.clampWindow.winEnd) : lines.length;
     const reqSpan = Math.max(1, reqEnd - reqStart + 1);
-    const maxExtra = opts?.maxSnapExtraLines ?? computeAstSnapMarginCap(reqStart, reqEnd);
+    const maxExtra = computeAstSnapMarginCap(reqStart, reqEnd);
     if (opts?.allowEnclosingSmallSymbol && reqSpan < ENCLOSING_SMALL_SYMBOL_MAX_LINES) {
         const enclosing = overlapping
             .filter(

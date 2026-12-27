@@ -1371,7 +1371,7 @@ export function queryAstShingles(store, file = null, opts = {}) {
 }
 
 export function insertHealthRun(store, run) {
-    const dimJson = typeof run.dimScoresJson === "string" ? run.dimScoresJson : JSON.stringify(run.dimScores ?? {});
+    const dimJson = JSON.stringify(run.dimScores ?? {});
     const info = prepareStmt(
         store,
         "INSERT INTO health_runs(created_at, git_sha, scope, objective_score, dim_scores_json, findings_count, waived_count) VALUES (?, ?, ?, ?, ?, ?, ?)",

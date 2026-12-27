@@ -18,7 +18,6 @@ export function readWalkConfig(d, override) {
         mergedRaw.length > 0 || hasExact ? normalizeWalkIncludes(mergedRaw, manifestMounts.exactFiles) : undefined;
     return {
         includeDirs,
-        manualIncludeDirs: manualIncludes,
         manifestMounts,
         followSubmodules: readFollowSubmodules(absRoot, cfg, manifestMounts),
         followNestedRepos: readFollowNestedRepos(absRoot, cfg),

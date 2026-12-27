@@ -244,7 +244,7 @@ export function fileReader(root, opts = {}) {
         let lines = null;
         try {
             const safe = resolveSafeRepoFile(absRoot, realRoot, path, opts);
-            if (safe) lines = readVerifiedLines(safe, shared, opts.maxCachedFiles);
+            if (safe) lines = readVerifiedLines(safe, shared);
         } catch {
             lines = null;
         }

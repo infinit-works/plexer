@@ -475,7 +475,7 @@ function resolveVerifiedManifestCandidate(state, manifestRel, baseDir, rawValue,
         state.adapters,
     );
     if (!stripped || stripped === "." || stripped === ".." || hasExternalSchemeOrPlaceholder(stripped)) return null;
-    if (isAbsolute(stripped) && !hadPluginVar && !opts.allowSiteRoot) return null;
+    if (isAbsolute(stripped) && !hadPluginVar) return null;
     const clean = stripped.replace(/^\.\//, "").replace(/\/+$/, "");
     if (!clean || clean === ".") return null;
     const slashIdx = clean.indexOf("/");

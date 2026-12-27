@@ -147,7 +147,7 @@ async function openPatchLspSession(absRoot, targets, opts) {
         return { session: null, error: opts.strictLsp ? `strictLsp: failed to start LSP pool (${msg})` : null };
     }
     const forceRun = Boolean(opts.lsp || opts.strictLsp);
-    const timeoutMs = opts.lspTimeoutMs ?? (forceRun ? 5000 : 800);
+    const timeoutMs = forceRun ? 5000 : 800;
     const beforeByRel = new Map();
     const unavailable = [];
     try {
@@ -542,15 +542,13 @@ export async function applyPlexerPatch(rootDir, targetSpec, opts = {}) {
     );
     file.afterText = joinLinesWithEols(nextLines, nextEols, file.eol, file.hadTrailingNewline && nextLines.length > 0);
 
-    if (!opts.skipSyntaxGuard) {
-        const guard = await checkSyntaxDelta(file.abs, file.beforeText, file.afterText);
-        if (!guard.ok) {
-            return {
-                ok: false,
-                error: `AST syntax guard rejected patch on ${file.rel}: introduced ${plural(guard.delta, "syntax error")} near L${guard.firstErrorLine ?? plan.start}${guard.firstErrorSnippet ? ` ("${guard.firstErrorSnippet}")` : ""}.`,
-                syntaxGuard: guard,
-            };
-        }
+    const guard = await checkSyntaxDelta(file.abs, file.beforeText, file.afterText);
+    if (!guard.ok) {
+        return {
+            ok: false,
+            error: `AST syntax guard rejected patch on ${file.rel}: introduced ${plural(guard.delta, "syntax error")} near L${guard.firstErrorLine ?? plan.start}${guard.firstErrorSnippet ? ` ("${guard.firstErrorSnippet}")` : ""}.`,
+            syntaxGuard: guard,
+        };
     }
 
     let lspDiagnostics = [];
@@ -877,7 +875,6 @@ function buildStagedPatchDiffs(stagedFiles) {
         }
         fileSummaries.push({
             file: f.rel,
-            opsCount: f.plans.length,
             symbols,
             linesRemoved,
             linesAdded,
@@ -1001,10 +998,8 @@ export async function applyMultiFilePatch(rootDir, ops, opts = {}) {
     const { fileSummaries, opSummaries, error: diffError } = buildStagedPatchDiffs(stagedFiles);
     if (diffError) return { ok: false, rolledBack: false, error: diffError };
 
-    if (!opts.skipSyntaxGuard) {
-        const syntaxRejection = await verifyPatchSyntaxGuards(stagedFiles);
-        if (syntaxRejection) return syntaxRejection;
-    }
+    const syntaxRejection = await verifyPatchSyntaxGuards(stagedFiles);
+    if (syntaxRejection) return syntaxRejection;
 
     if (opts.dryRun) {
         return {

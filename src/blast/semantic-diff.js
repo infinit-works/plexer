@@ -109,7 +109,7 @@ function describeChange(file, key, before, after) {
         span: after.span,
         oldSpan: before.span,
         signature: after.signature || null,
-        oldSignature: before.signature || null,
+
         signatureChanged,
         sigDelta,
         exported: Boolean(after.exported),
@@ -366,7 +366,7 @@ function summarize(files, callers, coupledTests, driftLinks) {
         signatureChanges: count((f) => f.modified.filter((m) => m.signatureChanged)),
         exportChanges: count((f) => f.modified.filter((m) => m.exportChanged)),
         directCallers: callers.filter((c) => c.depth === 1).length,
-        totalImpacted: callers.length,
+
         coupledTests: coupledTests.length,
         uncoveredProdFiles: files.filter((f) => f.uncovered).length,
         driftLinks: driftLinks.length,
@@ -391,7 +391,6 @@ export async function computeSemanticDiff(rootDir, { base, contextDir, depth = 1
         basis: diff.basis,
         baseRef,
         depth: parsedDepth,
-        graphAvailable: Boolean(activeGraph),
     };
     if (diff.files.length === 0) {
         return {

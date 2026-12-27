@@ -28,7 +28,7 @@ export function renderStatusline(stats, ctx = {}) {
         fresh,
     ];
     const bottom = [];
-    const usedPct = ctx.usedPct ?? ctx.ctxPct;
+    const { usedPct } = ctx;
     const tokLabel =
         typeof ctx.ctxTokens === "number" && ctx.ctxTokens > 0 ? `${Math.round(ctx.ctxTokens / 1000)}K` : "";
     if (typeof usedPct === "number") bottom.push(C.text(`ctx ${usedPct}%${tokLabel ? ` (${tokLabel})` : ""}`));
@@ -104,17 +104,9 @@ function getGraphBasenameCounts(w) {
 }
 
 export function formatBlastRadius(w, filePath, cap = 8, dir, opts = {}) {
-    const rawEdges = incomingEdges(w, filePath, dir);
-    if (!rawEdges.length) return null;
-    const byId = w._byId ?? new Map((w.nodes ?? []).map((n) => [n.id, n]));
-    const edges =
-        typeof opts?.isPathSeen === "function"
-            ? rawEdges.filter((e) => {
-                  const p = byId.get(e.source)?.path;
-                  return !p || !opts.isPathSeen(p);
-              })
-            : rawEdges;
+    const edges = incomingEdges(w, filePath, dir);
     if (!edges.length) return null;
+    const byId = w._byId ?? new Map((w.nodes ?? []).map((n) => [n.id, n]));
     const baseCounts = getGraphBasenameCounts(w);
     const displayFile = (p) => {
         const b = basename(p);
@@ -139,7 +131,7 @@ export function formatBlastRadius(w, filePath, cap = 8, dir, opts = {}) {
             ? relative(resolve(dir), resolve(filePath)).replace(/\\/g, "/") || basename(filePath)
             : basename(filePath);
     const header = `[plexer] blast radius for ${headerTarget}, who depends on it:`;
-    const maxBytes = typeof opts?.maxBytes === "number" && Number.isFinite(opts.maxBytes) ? opts.maxBytes : Infinity;
+    const maxBytes = opts.maxBytes ?? Infinity;
     if (!Number.isFinite(maxBytes))
         return `${header}\n${items.join("\n")}${allItems.length > cap ? `\n • +${allItems.length - cap} more` : ""}`;
     const kept = [];

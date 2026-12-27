@@ -679,11 +679,7 @@ export function poolReadBlocksToBudget(blocks, opts = {}) {
     const entries = blocks.map(blockToBudgetEntry);
     const activeIndices = entries.map((r, i) => (!r.item.error && !r.item.alreadySeen ? i : -1)).filter((i) => i >= 0);
     const defaultBudget = activeIndices.length <= 1 ? 8800 : activeIndices.length === 2 ? 9100 : 9200;
-    const maxBytes = full
-        ? activeIndices.length >= 2 && Number.isFinite(opts.fullMultiMaxBytes)
-            ? opts.fullMultiMaxBytes
-            : (opts.maxBytes ?? Infinity)
-        : (opts.maxBytes ?? defaultBudget);
+    const maxBytes = opts.maxBytes ?? (full ? Infinity : defaultBudget);
     const totalBytes = entries.reduce((acc, r) => acc + r.bytes, 0);
     if (totalBytes <= maxBytes) return blocks;
     const fitted = fitReadBlocksToBudget(entries, activeIndices, maxBytes);
@@ -779,11 +775,7 @@ export function readSpans(dir, spanSpecs, opts = {}) {
         .map((r, i) => (!r.item.error && !r.item.alreadySeen ? i : -1))
         .filter((i) => i >= 0);
     const defaultBudget = activeIndices.length <= 1 ? 8800 : activeIndices.length === 2 ? 9100 : 9200;
-    const maxBytes = full
-        ? activeIndices.length >= 2 && Number.isFinite(opts.fullMultiMaxBytes)
-            ? opts.fullMultiMaxBytes
-            : (opts.maxBytes ?? Infinity)
-        : (opts.maxBytes ?? defaultBudget);
+    const maxBytes = opts.maxBytes ?? (full ? Infinity : defaultBudget);
     const blocks =
         fullResults.reduce((acc, r) => acc + r.bytes, 0) <= maxBytes
             ? fullResults.map((r) => r.block)

@@ -114,7 +114,6 @@ export function blastVizGraph(r, opts = {}) {
             edgeCount: edges.length,
             emptyNote: nodes.length === 0 ? emptyNote(r) : undefined,
             skippedFiles: r.unindexed.length,
-            droppedEdges: 0,
         },
         nodes,
         edges,

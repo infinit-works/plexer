@@ -212,8 +212,7 @@ export function resolveLuauLspExtras(absRoot) {
         lspExtraArgs.push(`--sourcemap=${sourcemapPath}`);
         cliExtraArgs.push(`--sourcemap=${sourcemapPath}`);
     }
-    const missingRobloxDefs =
-        isRobloxProject && defs.length === 0 && process.env.PLEXER_LSP_ALLOW_UNCONFIGURED_LUAU !== "1";
+    const missingRobloxDefs = isRobloxProject && defs.length === 0;
     return { defs, hasSourcemap, hasLuaurc, isRobloxProject, missingRobloxDefs, lspExtraArgs, cliExtraArgs };
 }
 

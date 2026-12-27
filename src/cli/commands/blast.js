@@ -107,7 +107,6 @@ function mergeScopedLspHits(impact, collectedHits, limit) {
             callers: Math.max(impact.totals.callers, orderedCallers.length),
             tests: Math.max(impact.totals.tests, finalTests.length),
         },
-        lspFused: true,
     };
 }
 

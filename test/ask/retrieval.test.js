@@ -35,7 +35,7 @@ import { readSourceFileCached as readSourceFile } from "../../src/util/read-cach
 import { edgeWalk, impactOfMany, MAX_CLOSURE_NODES } from "../../src/graph/traverse.js";
 import { buildRepoMap, formatRepoMap } from "../../src/graph/map.js";
 import { applyHunks, readPreImageFile, readPreImageFilesBatch } from "../../src/blast/diff.js";
-import { ownersFor } from "../../src/blast/owners.js";
+import { ownersOf } from "../helpers/owners.js";
 import { pointersFor } from "../helpers/rank.js";
 import { createTempTracker, runPlexerCli, writeFilesAndCommit } from "../helpers/git-fixture.js";
 
@@ -1351,14 +1351,18 @@ describe("retrieval: tokenize, index, spans, traverse and blast", () => {
             assert.equal(batch.get("pkg/sub"), undefined);
             assert.ok(batch.get("pkg/bin.dat")?.includes("AB"));
 
-            // Owners cache does not cache partial/starved results from a capped -n batch (even when commits.length >= 1)
-            const starved = ownersFor(repo, ["pkg/utf8.txt", "pkg/sub/other.js"], { maxCommits: 1 });
-            assert.equal(starved[0].commits, 1);
-            // Uncapped ownersFor must NOT read the partial 1-commit result cached above; must see all 2 commits
-            const fullOwners = ownersFor(repo, ["pkg/utf8.txt"]);
-            assert.equal(fullOwners.length, 1);
-            assert.equal(fullOwners[0].commits, 2);
-            void commit2Sha;
+            // So many commits of another file that the log is cut off: what it did not reach must not be remembered
+            const commits = Array.from({ length: 420 }, (_, i) => {
+                const parent = i === 0 ? `from ${commit2Sha}\n` : "";
+                const who = `committer Dev <dev@example.com> ${Math.floor(Date.now() / 1000)} +0000`;
+                return `commit refs/heads/busy\n${who}\ndata 1\nx\n${parent}M 644 inline pkg/busy.js\ndata 4\n${1000 + i}\n`;
+            });
+            execFileSync("git", ["fast-import", "--quiet"], { cwd: repo, input: commits.join("") });
+            execFileSync("git", ["checkout", "-q", "-f", "busy"], { cwd: repo });
+            ownersOf(repo, ["pkg/busy.js", "pkg/utf8.txt"]);
+            const owners = ownersOf(repo, ["pkg/utf8.txt"]);
+            assert.equal(owners.length, 1);
+            execFileSync("git", ["checkout", "-q", "-f", "-"], { cwd: repo });
 
             // importSpecMatchesPath strips extensions before replacing dots with slashes
             assert.equal(importSpecMatchesPath("pkg/a.ts", "./sub/widget.ts", "pkg/sub/widget.ts"), true);

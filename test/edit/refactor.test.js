@@ -31,7 +31,7 @@ import { WALK_RELATIONS, NON_SCHEMA_ARTIFACT_LINK_RELATIONS } from "../../src/ut
 import { formatGrepResult } from "../../src/search/grep-cli.js";
 import { runPruneDead } from "../../src/edit/refactor/prune-dead.js";
 import { runSplitFile } from "../../src/edit/refactor/split-file.js";
-import { moveFileOrDirAsync } from "../../src/edit/move.js";
+import { moveFileOrDir } from "../../src/edit/move.js";
 import { symlinkSync } from "node:fs";
 import { runImpactTests } from "../../src/test-runner/impact-test.js";
 import { writeFiles } from "../helpers/fixture.js";
@@ -1625,7 +1625,7 @@ describe("refactor: CLI edit commands", () => {
             }
         });
 
-        it("RA-002/RA-003/RA-070: moveFileOrDirAsync blocks .git, sensitive, and symlink paths and rolls back on test failure", async () => {
+        it("RA-002/RA-003/RA-070: a move refuses .git, sensitive and symlink paths", async () => {
             const outside = mkdtempSync(join(tmpdir(), "plexer-reg-outside-"));
             const repo = mkdtempSync(join(tmpdir(), "plexer-reg-move-"));
             try {
@@ -1650,31 +1650,19 @@ describe("refactor: CLI edit commands", () => {
                 await buildGraph(repo, { noGitignore: true, noIgnore: true, quiet: true });
                 const graph = loadGraphCached(contextDirFor(repo));
 
-                await assert.rejects(
-                    () => moveFileOrDirAsync(repo, graph, "src/evil.sh", ".git/hooks/pre-commit", { dryRun: true }),
+                assert.throws(
+                    () => moveFileOrDir(repo, graph, "src/evil.sh", ".git/hooks/pre-commit", { dryRun: true }),
                     /sensitive, hidden, or \.git/,
                 );
-                await assert.rejects(
-                    () => moveFileOrDirAsync(repo, graph, ".env", "src/public.txt", { dryRun: true }),
+                assert.throws(
+                    () => moveFileOrDir(repo, graph, ".env", "src/public.txt", { dryRun: true }),
                     /sensitive, hidden, or \.git/,
                 );
-                await assert.rejects(
-                    () => moveFileOrDirAsync(repo, graph, "src/a.js", "src/link.js", { dryRun: true }),
+                assert.throws(
+                    () => moveFileOrDir(repo, graph, "src/a.js", "src/link.js", { dryRun: true }),
                     /symlink/i,
                 );
                 assert.equal(readFileSync(join(outside, "secret.txt"), "utf8"), "TOP_SECRET\n");
-
-                const rolled = await moveFileOrDirAsync(repo, graph, "src/a.js", "src/renamed.js", {
-                    test: true,
-                    testAll: true,
-                    rollbackOnFail: true,
-                    noRefresh: true,
-                });
-                assert.equal(rolled.ok, false);
-                assert.equal(rolled.rolledBack, true);
-                assert.equal(existsSync(join(repo, "src/a.js")), true);
-                assert.equal(existsSync(join(repo, "src/renamed.js")), false);
-                assert.match(readFileSync(join(repo, "src/use.js"), "utf8"), /\.\/a\.js/);
             } finally {
                 closeSqliteStores(contextDirFor(repo));
                 rmSync(repo, { recursive: true, force: true });

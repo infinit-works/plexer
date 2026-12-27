@@ -375,7 +375,6 @@ function extractFailureBlocks(lines, { tailLines = FINAL_TAIL_LINES_ON_FAIL } = 
         lines: out,
         collapsedLines: Math.max(droppedPasses, collapsedBetween),
         droppedFrames,
-        hasExplicitFailures: sortedIdx.length > 0,
     };
 }
 

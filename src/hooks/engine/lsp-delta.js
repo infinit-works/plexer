@@ -119,7 +119,7 @@ export async function waitForWarmPendingLspAdvisory(agyState, repoRoot, rel, opt
     const rawWait = Number(opts.warmLspWaitMs ?? DEFAULT_WARM_LSP_WAIT_MS);
     const timeoutMs = Number.isFinite(rawWait) && rawWait > 0 ? Math.min(rawWait, 1000) : 0;
     if (timeoutMs <= 0) return null;
-    const pollMs = Math.max(5, Math.min(Number(opts.warmLspPollMs) || WARM_LSP_POLL_MS, timeoutMs));
+    const pollMs = Math.max(5, Math.min(WARM_LSP_POLL_MS, timeoutMs));
     const deadline = Date.now() + timeoutMs;
     while (true) {
         let cached = null;

@@ -147,11 +147,7 @@ function sendRpc(sockPath, reqObj, opts = {}) {
     const connectTimeoutMs = Math.max(10, Number(opts.connectTimeoutMs) || 120);
     const rpcTimeoutMs = Math.max(50, Number(opts.rpcTimeoutMs) || 7500);
     const payload =
-        reqObj &&
-        typeof reqObj === "object" &&
-        !Array.isArray(reqObj) &&
-        !Object.hasOwn(reqObj, "token") &&
-        !opts.omitToken
+        reqObj && typeof reqObj === "object" && !Array.isArray(reqObj) && !Object.hasOwn(reqObj, "token")
             ? (() => {
                   const token = readDaemonToken(sockPath, opts.env);
                   return token ? { ...reqObj, token } : reqObj;
