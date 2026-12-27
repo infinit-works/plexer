@@ -65,7 +65,7 @@ Measured on projects that were kept aside while Plexer was built: zod, click, ht
 - **Broken edits.** Searching for every changed name catches more of them than Plexer's warnings do. About 19 of 20 files that it names are fine, though, so Plexer only warns when it is sure.
 - **Short answers to requests from commits.** In the first 2 KB the word search has 45% of the code to change and Plexer 22%. In its whole answer, which is more than twice as long, it has 83% and Plexer 72%.
 - **Uses of constants and other values of a module.** codebase-memory finds 88% of the files, Plexer 38%.
-- **First index of a large project, and memory.** codebase-memory takes 3.0 s for clap, Plexer 3.9 s, and it needs less than half the memory.
+- **First index of a large project, and memory.** codebase-memory takes 2.8 s for clap, Plexer 3.4 s, and it needs less than half the memory.
 - **Luau.** Plexer finds and gets right 81%, the others at most 13%. An older version of Plexer was better, at 84%.
 - **Settings, flags and routes.** Of 19 edits that broke only such places, in the projects it is tuned on, Plexer warned about none and a search for the changed names found 4.
 
