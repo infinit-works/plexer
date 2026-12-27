@@ -1,8 +1,8 @@
-Tuning projects. 2032 s (all processes together: drift 2506 s, retrieval 3214 s, plain 493 s, graph 85 s, speed 456 s).
+Tuning projects. 1912 s (all processes together: drift 1966 s, retrieval 3035 s, plain 481 s, graph 85 s, speed 520 s).
 
 How this is measured, and its limits: [README.md](README.md). A graph score combines how many of the listed uses are **right** and how many of the real ones were **found** (F1). Brackets and ± give the range that chance alone explains, 95% of the time. **Shown in 8 KB** is the share of the functions to change that appear in the first 8 KB of the answer, by name or line range, so a line in a list is enough: an answer can name dozens of places. **Source printed** is the share of their lines that can be read there; a list of places scores zero. A dash means there was nothing to score.
 
-Measured on 2026-12-26, Intel(R) Xeon(R) Processor @ 2.10GHz, 4 cores, with plexer 4.0.0, Plexer 0e05d44 (before this benchmark), codegraph 1.6.7, codebase-memory 0.13.0.
+Measured on 2026-12-27, Intel(R) Xeon(R) Processor @ 2.10GHz, 4 cores, with plexer 4.0.0, Plexer 0e05d44 (before this benchmark), codegraph 1.6.7, codebase-memory 0.13.0.
 
 ### Where Plexer loses, and where it wins
 
@@ -164,24 +164,24 @@ Each changed file of a commit is applied alone to the code before it. "Broke" th
 
 ### Speed: typical time (slowest run)
 
-| project | tool | first index | one question, from the shell | answer correct after an edit | question to a running server* | hook after adding a function | hook after renaming one | peak memory while indexing |
-| :-- | --: | --: | --: | --: | --: | --: | --: | --: |
-| hono | Plexer | 3.3 s (3.4 s) | 155 ms (172 ms) | 1.4 s (1.4 s) | 15 ms (19 ms) | 90 ms (151 ms) | 173 ms (228 ms) | 530 MB |
-| hono | Plexer 0e05d44 | 3.6 s (3.8 s) | 246 ms (272 ms) | 1.2 s (1.2 s) | 22 ms (31 ms) | 60 ms (89 ms) | 54 ms (96 ms) | 590 MB |
-| hono | codegraph | 4.8 s (4.9 s) | 391 ms (427 ms) | 1.4 s (1.5 s) | 52 ms (264 ms) | – | – | 676 MB |
-| hono | codebase-memory | 2.8 s (2.8 s) | 539 ms (601 ms) | 3.1 s (3.2 s) | 17 ms (21 ms) | – | – | 195 MB |
-| flask | Plexer | 1.2 s (1.2 s) | 114 ms (126 ms) | 611 ms (618 ms) | 11 ms (15 ms) | 136 ms (189 ms) | 212 ms (244 ms) | 427 MB |
-| flask | Plexer 0e05d44 | 1.3 s (1.3 s) | 188 ms (220 ms) | 654 ms (668 ms) | 19 ms (29 ms) | 100 ms (134 ms) | 129 ms (154 ms) | 526 MB |
-| flask | codegraph | 1.7 s (1.7 s) | 333 ms (374 ms) | 1000 ms (1.0 s) | 51 ms (176 ms) | – | – | 343 MB |
-| flask | codebase-memory | 1.8 s (1.8 s) | 517 ms (526 ms) | 2.1 s (2.1 s) | 21 ms (28 ms) | – | – | 172 MB |
-| chi | Plexer | 857 ms (901 ms) | 104 ms (109 ms) | 391 ms (405 ms) | 7 ms (10 ms) | 49 ms (74 ms) | 46 ms (54 ms) | 498 MB |
-| chi | Plexer 0e05d44 | 924 ms (988 ms) | 152 ms (191 ms) | 409 ms (429 ms) | 19 ms (30 ms) | 42 ms (53 ms) | 36 ms (44 ms) | 633 MB |
-| chi | codegraph | 1.1 s (1.1 s) | 319 ms (334 ms) | 832 ms (852 ms) | 31 ms (160 ms) | – | – | 312 MB |
-| chi | codebase-memory | 1.5 s (1.6 s) | 518 ms (534 ms) | 1.9 s (1.9 s) | 14 ms (24 ms) | – | – | 152 MB |
-| ripgrep | Plexer | 2.4 s (2.5 s) | 140 ms (157 ms) | 984 ms (1.0 s) | 15 ms (26 ms) | 61 ms (78 ms) | 55 ms (79 ms) | 802 MB |
-| ripgrep | Plexer 0e05d44 | 3.1 s (3.2 s) | 254 ms (306 ms) | 506 ms (528 ms) | 23 ms (35 ms) | 48 ms (75 ms) | 41 ms (64 ms) | 755 MB |
-| ripgrep | codegraph | 2.7 s (2.8 s) | 428 ms (458 ms) | 799 ms (854 ms) | 99 ms (332 ms) | – | – | 498 MB |
-| ripgrep | codebase-memory | 2.5 s (2.5 s) | 515 ms (528 ms) | 2.9 s (2.9 s) | 34 ms (60 ms) | – | – | 203 MB |
+| project | tool | first index | one question, from the shell | answer correct after an edit | question to a running server* | hook after adding a function | hook after an edit inside one | hook after renaming one | hook after adding one to the largest file | peak memory while indexing |
+| :-- | --: | --: | --: | --: | --: | --: | --: | --: | --: | --: |
+| hono | Plexer | 3.3 s (3.4 s) | 159 ms (185 ms) | 1.1 s (1.1 s) | 15 ms (20 ms) | 72 ms (119 ms) | 65 ms (94 ms) | 149 ms (204 ms) | 209 ms (239 ms) | 521 MB |
+| hono | Plexer 0e05d44 | 3.8 s (3.9 s) | 246 ms (255 ms) | 1.2 s (1.7 s) | 20 ms (31 ms) | 57 ms (83 ms) | 53 ms (114 ms) | 50 ms (82 ms) | 286 ms (342 ms) | 573 MB |
+| hono | codegraph | 4.9 s (5.0 s) | 408 ms (453 ms) | 1.4 s (1.5 s) | 45 ms (79 ms) | – | – | – | – | 667 MB |
+| hono | codebase-memory | 2.8 s (2.8 s) | 532 ms (559 ms) | 3.1 s (3.2 s) | 16 ms (21 ms) | – | – | – | – | 193 MB |
+| flask | Plexer | 1.2 s (1.3 s) | 126 ms (135 ms) | 632 ms (662 ms) | 12 ms (18 ms) | 87 ms (124 ms) | 66 ms (79 ms) | 161 ms (186 ms) | 111 ms (126 ms) | 318 MB |
+| flask | Plexer 0e05d44 | 1.4 s (1.4 s) | 200 ms (211 ms) | 728 ms (743 ms) | 19 ms (31 ms) | 103 ms (129 ms) | 94 ms (103 ms) | 130 ms (154 ms) | 121 ms (166 ms) | 424 MB |
+| flask | codegraph | 1.8 s (1.9 s) | 389 ms (419 ms) | 1.1 s (1.1 s) | 58 ms (207 ms) | – | – | – | – | 346 MB |
+| flask | codebase-memory | 1.8 s (1.8 s) | 531 ms (536 ms) | 2.1 s (2.2 s) | 20 ms (28 ms) | – | – | – | – | 164 MB |
+| chi | Plexer | 896 ms (924 ms) | 116 ms (140 ms) | 396 ms (415 ms) | 8 ms (12 ms) | 54 ms (85 ms) | 44 ms (50 ms) | 47 ms (71 ms) | 58 ms (73 ms) | 270 MB |
+| chi | Plexer 0e05d44 | 994 ms (1.1 s) | 176 ms (204 ms) | 447 ms (458 ms) | 20 ms (31 ms) | 44 ms (63 ms) | 40 ms (48 ms) | 41 ms (45 ms) | 60 ms (74 ms) | 266 MB |
+| chi | codegraph | 1.2 s (1.2 s) | 385 ms (410 ms) | 908 ms (942 ms) | 34 ms (184 ms) | – | – | – | – | 325 MB |
+| chi | codebase-memory | 1.5 s (1.6 s) | 539 ms (569 ms) | 1.9 s (1.9 s) | 14 ms (25 ms) | – | – | – | – | 147 MB |
+| ripgrep | Plexer | 2.5 s (2.6 s) | 154 ms (175 ms) | 901 ms (934 ms) | 16 ms (29 ms) | 85 ms (124 ms) | 53 ms (92 ms) | 68 ms (92 ms) | 246 ms (331 ms) | 490 MB |
+| ripgrep | Plexer 0e05d44 | 3.4 s (3.4 s) | 279 ms (324 ms) | 552 ms (572 ms) | 24 ms (39 ms) | 48 ms (70 ms) | 45 ms (92 ms) | 45 ms (50 ms) | 205 ms (236 ms) | 472 MB |
+| ripgrep | codegraph | 2.9 s (3.1 s) | 488 ms (539 ms) | 889 ms (945 ms) | 102 ms (360 ms) | – | – | – | – | 500 MB |
+| ripgrep | codebase-memory | 2.5 s (2.8 s) | 531 ms (539 ms) | 3.1 s (3.1 s) | 35 ms (67 ms) | – | – | – | – | 199 MB |
 
 Runs per cell: 5 first indexes, 10 questions, 5 edits, 20 hooks of each kind. The slowest run varies a lot, even between two copies of the same Plexer.
 
