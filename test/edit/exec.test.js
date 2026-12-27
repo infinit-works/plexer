@@ -17,6 +17,7 @@ import {
 } from "../../src/exec/compress.js";
 import { runExecCommand, spawnCaptured } from "../../src/exec/run.js";
 import { filterGenericOutput } from "../../src/exec/filters/generic.js";
+import { makeTrackedTempDir } from "../helpers/git-fixture.js";
 import { isExecSpillPath, querySpillFile, smartDigest } from "../../src/exec/smart-digest.js";
 
 describe("exec: output compression", () => {
@@ -481,6 +482,20 @@ describe("exec: smart digest distiller", () => {
                 rmSync(tmp, { recursive: true, force: true });
                 rmSync(outside, { recursive: true, force: true });
             }
+        });
+
+        it("says that a search did not see all of a very large log", (t) => {
+            const log = join(makeTrackedTempDir(t, "plexer-exec-logs-large-"), "exec-large.log");
+            writeFileSync(
+                log,
+                `found early\n${"x"
+                    .repeat(1023)
+                    .concat("\n")
+                    .repeat(17 * 1024)}found late\n`,
+            );
+            for (const query of ["found late", "found early"])
+                assert.equal(querySpillFile(log, { query }).truncated, true);
+            assert.match(querySpillFile(log, { query: "found late" }).text, /in the first 16 MB/);
         });
 
         it("supports instant spill drill-down via querySpillFile (--query, --section, line range, and maxBytes cap)", () => {

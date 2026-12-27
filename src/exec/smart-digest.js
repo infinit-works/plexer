@@ -584,7 +584,7 @@ function queryJsonPath({ content, readTruncated, size }, expr, maxBytes) {
     };
 }
 
-function queryByPattern({ lines, size }, expr, maxBytes) {
+function queryByPattern({ lines, readTruncated, size }, expr, maxBytes) {
     let re = null,
         needle = "";
     try {
@@ -601,8 +601,11 @@ function queryByPattern({ lines, size }, expr, maxBytes) {
         return {
             ok: true,
             mode: "query",
-            text: capTextBytes(`[no matches for query: ${expr}]`, maxBytes).text,
-            truncated: false,
+            text: capTextBytes(
+                `[no matches for query: ${expr}${readTruncated ? `, in the first ${MAX_SPILL_READ_BYTES / 2 ** 20} MB` : ""}]`,
+                maxBytes,
+            ).text,
+            truncated: readTruncated,
             ...size,
             matchCount: 0,
         };
@@ -633,7 +636,7 @@ function queryByPattern({ lines, size }, expr, maxBytes) {
         ok: true,
         mode: "query",
         text: capped.text,
-        truncated: fit.truncated || capped.truncated,
+        truncated: fit.truncated || capped.truncated || readTruncated,
         ...size,
         matchCount: hits.length,
     };
