@@ -507,7 +507,6 @@ const COMMAND_SPECS = [
                 "  syntaxGuard          say when an edit leaves code that does not parse (true)",
                 "  terse                ask the agent to keep its texts short (false)",
                 "  qualityProfile       how much hooks add: compact, default, high or auto, which follows the model (auto)",
-                "  extraPostShellWatch  more commands to look at, such as scripts that change files, separated by commas",
                 "  extraTestRunners     more commands whose output is that of tests, separated by commas",
             ],
         },

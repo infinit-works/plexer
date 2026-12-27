@@ -116,5 +116,5 @@ The interactive viewer in `src/viewer/` now runs as zero-bundler native ESM modu
 - The note that asks for short answers is off by default. `plexer config set terse true` turns it on.
 - MCP startup from an unusable root with empty `roots` no longer trusts arbitrary indexed repositories on disk; set `PLEXER_MCP_TRUST_INDEXED=1` to opt into the previous fallback.
 - `PLEXER_BENCH_HIDE_CLI` and `PLEXER_ENABLE_BENCH_HOOKS` are removed from production binaries, shims, and hook clients. Use `PLEXER_DISABLED=1` and `PLEXER_DISABLE_HOOKS=1`.
-- Private tool matchers were removed from production hooks and test compression; configure custom tools in `middleware.json` via `extraPostShellWatch` (`PLEXER_EXTRA_POST_SHELL_WATCH`) and `extraTestRunners` (`PLEXER_EXTRA_TEST_RUNNERS`).
+- Private tool matchers were removed from production hooks and test compression; configure custom tools in `middleware.json` via `extraTestRunners` (`PLEXER_EXTRA_TEST_RUNNERS`). Every shell command is looked at, so `extraPostShellWatch` is gone.
 - `plexer setup` automatically invokes `ensureNativeShim()` when configuring hosts, so no separate manual shim install step is required.

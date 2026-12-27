@@ -11,7 +11,6 @@ export const DEFAULT_MIDDLEWARE_CONFIG = Object.freeze({
     syntaxGuard: true,
     terse: false,
     qualityProfile: "auto",
-    extraPostShellWatch: Object.freeze([]),
     extraTestRunners: Object.freeze([]),
 });
 
@@ -27,7 +26,6 @@ const MIDDLEWARE_CONFIG_SCHEMA = Object.freeze({
         values: ["auto", "compact", "default", "high"],
         envValue: "PLEXER_QUALITY_PROFILE",
     },
-    extraPostShellWatch: { type: "stringList", maxItems: 64, maxLen: 160, envValue: "PLEXER_EXTRA_POST_SHELL_WATCH" },
     extraTestRunners: { type: "stringList", maxItems: 64, maxLen: 160, envValue: "PLEXER_EXTRA_TEST_RUNNERS" },
 });
 
@@ -125,7 +123,6 @@ export function loadMiddlewareConfig(repoRoot = null, opts = {}) {
     const debug = Boolean(env.PLEXER_DEBUG);
     const cfg = {
         ...DEFAULT_MIDDLEWARE_CONFIG,
-        extraPostShellWatch: [...DEFAULT_MIDDLEWARE_CONFIG.extraPostShellWatch],
         extraTestRunners: [...DEFAULT_MIDDLEWARE_CONFIG.extraTestRunners],
     };
     const apply = (filePath) => {
