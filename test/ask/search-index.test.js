@@ -155,6 +155,9 @@ describe("word index", () => {
         assert.match(answer.text, /"upload".*"unload"/);
         assert.equal(answer.confident, false);
         assert.ok(explore(repo, "which plugin do we upload").confident);
+        write("src/orbit.js", "export function nbody(planets) {\n    return planets;\n}\n");
+        await buildGraph(repo, { graphOnly: true });
+        assert.doesNotMatch(explore(repo, "why can nobody unload a plugin").text, /typo/);
     });
 
     it("scans every file for a method named like a very common word", async () => {

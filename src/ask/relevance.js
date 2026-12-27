@@ -9,9 +9,9 @@ export const LOOKUP_WORDS = new Set(
 );
 /** Words that shape a sentence and rarely name code. One form of a word is enough. */
 const PROSE =
-    `about after again all along also another any anyone app application around away back because been before being both but came code codebase come could describe during each either
-else end even every exact exactly explain far few fully get gets give given goes going gone happen has here however if include inside instead its itself just keep kind know
-later let like look made make many may might more most much must need never now off often one only other our out over own part people person project put rather repo repository same see several should
+    `about after again all along also another any anybody anyone anything app application around away back because been before being both but came code codebase come could describe during each either
+else end even every everybody everyone everything exact exactly explain far few fully get gets give given goes going gone happen has here however if include inside instead its itself just keep kind know
+later let like look made make many may might more most much must need never nobody none nothing now off often one only other our out over own part people person project put rather repo repository same see several should
 since so some someone something soon still such take tell than their them themselves then there these they thing those though thus together too turn two under until
 up upon us very want was way well went were whatever whenever wherever whether whichever while whole whose will within without would yet you your`.split(
         /\s+/,
