@@ -480,23 +480,7 @@ function applyBatchReadFlags(argv, { maxLines, full }) {
     return extra.length ? [argv[0], ...extra, ...argv.slice(1)] : argv;
 }
 
-async function runBatchDagPayload(
-    ctx,
-    {
-        payloadArgs,
-        stdinText,
-        opts,
-        explicitMaxBytes,
-        capAt8800,
-        maxLines,
-        adaptiveBatchMaxBytes,
-        BATCH_MAX_BYTES,
-        BATCH_READ_MAX_BYTES,
-        setItemMaxBytes,
-        runItem,
-        sessions,
-    },
-) {
+async function runBatchDagPayload(ctx, { payloadArgs, stdinText }, { runner, maxBytesFor, withReadFlags }, json) {
     const { parseDagSteps, executeDagBatch } = await import("../dag-batch.js");
     let steps;
     try {
@@ -506,47 +490,18 @@ async function runBatchDagPayload(
         ctx.exit(1);
         return;
     }
-    const readOpCount = steps.filter((s) => s.argv?.[0] === "read" || s.argv?.[0] === "view").length;
-    const applyPipeCap = capAt8800 && !opts.full && readOpCount < 2;
-    const baseMaxBytes =
-        explicitMaxBytes ??
-        adaptiveBatchMaxBytes(
-            steps.map((s) => s.argv),
-            { antigravityPipeCap: applyPipeCap },
-        );
-    const dagMaxBytes =
-        opts.full && explicitMaxBytes === undefined ? Math.max(baseMaxBytes, BATCH_READ_MAX_BYTES) : baseMaxBytes;
-    setItemMaxBytes(dagMaxBytes > BATCH_MAX_BYTES ? dagMaxBytes : null);
+    const maxBytes = maxBytesFor(steps.map((s) => s.argv));
     const parentSessionId = ctx.getSessionId(),
         parentDir = ctx.getGlobalDir();
     const dagRes = await executeDagBatch(
         steps,
-        (argv) =>
-            runItem(
-                buildSingleBatchQueueItem(
-                    applyBatchReadFlags(argv, { maxLines, full: Boolean(opts.full) }),
-                    parentSessionId,
-                    parentDir,
-                ),
-            ),
-        { maxBytes: dagMaxBytes, onTruncate: sessions.onTruncate },
+        (argv) => runner.run(buildSingleBatchQueueItem(withReadFlags(argv), parentSessionId, parentDir)),
+        { maxBytes, onTruncate: runner.sessions.onTruncate },
     );
-    await sessions.commit();
-    if (opts.json) {
-        ctx.outLine(
-            JSON.stringify(
-                {
-                    ok: dagRes.ok,
-                    summary: dagRes.summary,
-                    ran: dagRes.ran,
-                    skipped: dagRes.skipped,
-                    failed: dagRes.failed,
-                    steps: dagRes.steps,
-                },
-                null,
-                2,
-            ),
-        );
+    await runner.sessions.commit();
+    if (json) {
+        const { ok, summary, ran, skipped, failed, steps: stepResults } = dagRes;
+        ctx.outLine(JSON.stringify({ ok, summary, ran, skipped, failed, steps: stepResults }, null, 2));
     } else {
         if (dagRes.output) ctx.writeOut(dagRes.output);
         if (dagRes.stderr) ctx.errLine(dagRes.stderr);
@@ -582,26 +537,46 @@ async function runPartitionedBatchQueue(queue, runItem, concurrency = 4) {
     return results;
 }
 
+/** Runs the commands of one batch, which share a session and the graphs that were already checked. */
+function createBatchRunner(ctx, json) {
+    const sessions = batchSessions(ctx.io.sessionCache, json);
+    const checkedGraphs = new Set();
+    const runner = {
+        sessions,
+        itemMaxBytes: null,
+        async run(item) {
+            if (item.isMutating) checkedGraphs.clear();
+            const result = await runBatchSubcommandCaptured(ctx, item.subArgv, {
+                sessionCache: sessions.cacheFor(item.isMutating),
+                skipPeelScopes: item.skipPeelScopes,
+                checkedGraphs: item.isMutating ? undefined : checkedGraphs,
+                batchMaxBytes: runner.itemMaxBytes,
+            });
+            if (result.exitCode !== 0) checkedGraphs.clear();
+            return result;
+        },
+    };
+    return runner;
+}
+
 export async function executeBatchAction(ctx, payloadArgs, opts = {}, isInternalBatch = false) {
     const { decodeBatchPayload, poolBatchOutputs, adaptiveBatchMaxBytes, BATCH_MAX_BYTES, BATCH_READ_MAX_BYTES } =
         await import("../batch.js");
-    const sessions = batchSessions(ctx.io.sessionCache, opts.json);
-    const checkedGraphs = new Set();
-    let itemBatchMaxBytes = null;
-    const runItem = async (item) => {
-        if (item.isMutating) checkedGraphs.clear();
-        const result = await runBatchSubcommandCaptured(ctx, item.subArgv, {
-            sessionCache: sessions.cacheFor(item.isMutating),
-            skipPeelScopes: item.skipPeelScopes,
-            checkedGraphs: item.isMutating ? undefined : checkedGraphs,
-            batchMaxBytes: itemBatchMaxBytes,
-        });
-        if (result.exitCode !== 0) checkedGraphs.clear();
-        return result;
-    };
+    const runner = createBatchRunner(ctx, opts.json);
     const explicitMaxBytes = parseNonNegIntOption(opts.maxBytes, "--max-bytes", ctx, 256);
-    const capAt8800 = Boolean(ctx.io.antigravityPipeCap) || Boolean(isInternalBatch);
     const maxLines = parseNonNegIntOption(opts.maxLines, "--max-lines", ctx, 1);
+    const withReadFlags = (argv) => applyBatchReadFlags(argv, { maxLines, full: Boolean(opts.full) });
+    /** The limit for the whole output. A single command may use it too when it is above the default. */
+    const maxBytesFor = (argvs, capAllReads = false) => {
+        const readOpCount = argvs.filter((argv) => argv?.[0] === "read" || argv?.[0] === "view").length;
+        const antigravityPipeCap =
+            Boolean(ctx.io.antigravityPipeCap || isInternalBatch) && !opts.full && (capAllReads || readOpCount < 2);
+        let maxBytes = explicitMaxBytes ?? adaptiveBatchMaxBytes(argvs, { antigravityPipeCap });
+        if (opts.full && explicitMaxBytes === undefined) maxBytes = Math.max(maxBytes, BATCH_READ_MAX_BYTES);
+        runner.itemMaxBytes = maxBytes > BATCH_MAX_BYTES ? maxBytes : null;
+        return maxBytes;
+    };
+
     let stdinText = ctx.io.stdinText ?? "";
     const hasFlagOps = ["read", "view", "grep", "callers", "blast", "files"].some((k) => opts[k]?.length);
     if ((opts.stdin || (!payloadArgs?.length && !hasFlagOps && !process.stdin.isTTY)) && !stdinText) {
@@ -612,24 +587,14 @@ export async function executeBatchAction(ctx, payloadArgs, opts = {}, isInternal
         }
     }
     const { isDagBatchPayload } = await import("../dag-batch.js");
-    if (!hasFlagOps && isDagBatchPayload(payloadArgs, { stdinText })) {
-        return runBatchDagPayload(ctx, {
-            payloadArgs,
-            stdinText,
-            opts,
-            explicitMaxBytes,
-            capAt8800,
-            maxLines,
-            adaptiveBatchMaxBytes,
-            BATCH_MAX_BYTES,
-            BATCH_READ_MAX_BYTES,
-            setItemMaxBytes: (v) => {
-                itemBatchMaxBytes = v;
-            },
-            runItem,
-            sessions,
-        });
-    }
+    if (!hasFlagOps && isDagBatchPayload(payloadArgs, { stdinText }))
+        return runBatchDagPayload(
+            ctx,
+            { payloadArgs, stdinText },
+            { runner, maxBytesFor, withReadFlags },
+            Boolean(opts.json),
+        );
+
     let rawCommands;
     try {
         rawCommands = decodeBatchPayload(payloadArgs, { ...opts, stdinText });
@@ -640,49 +605,34 @@ export async function executeBatchAction(ctx, payloadArgs, opts = {}, isInternal
         ctx.exit(1);
         return;
     }
-    const readOpCount = rawCommands.filter((argv) => argv?.[0] === "read" || argv?.[0] === "view").length;
-    const applyPipeCap = capAt8800 && !opts.full && (Boolean(isInternalBatch) || readOpCount < 2);
-    const baseMaxBytes = explicitMaxBytes ?? adaptiveBatchMaxBytes(rawCommands, { antigravityPipeCap: applyPipeCap });
-    const maxBytes =
-        opts.full && explicitMaxBytes === undefined ? Math.max(baseMaxBytes, BATCH_READ_MAX_BYTES) : baseMaxBytes;
-    itemBatchMaxBytes = maxBytes > BATCH_MAX_BYTES ? maxBytes : null;
-    const commands = rawCommands.map((argv) => applyBatchReadFlags(argv, { maxLines, full: Boolean(opts.full) }));
-    if (commands.length === 0) {
+    if (rawCommands.length === 0) {
         ctx.errLine(
             "✗ batch: no valid commands supplied (pass inline 'cmd1 ;; cmd2', --stdin, newlines, repeated op flags, or JSON array)",
         );
         ctx.exit(1);
         return;
     }
-    const queue = buildCoalescedBatchQueue(commands, ctx.getSessionId(), ctx.getGlobalDir());
-    const results = await runPartitionedBatchQueue(queue, runItem, 4);
-    const blocks = [],
-        errors = [],
-        jsonResults = [];
-    let failed = false;
-    for (let i = 0; i < queue.length; i++) {
-        const item = queue[i],
-            res = results[i];
-        if (opts.json)
-            jsonResults.push({
-                cmd: item.cmd,
-                argv: item.subArgv,
-                exitCode: res.exitCode,
-                stdout: res.stdout,
-                stderr: res.stderr,
-            });
-        if (res.stdout.trim()) blocks.push(res.stdout.trimEnd());
-        if (res.stderr.trim()) errors.push(res.stderr.trimEnd());
-        if (res.exitCode !== 0) failed = true;
-    }
+    const maxBytes = maxBytesFor(rawCommands, Boolean(isInternalBatch));
+    const queue = buildCoalescedBatchQueue(rawCommands.map(withReadFlags), ctx.getSessionId(), ctx.getGlobalDir());
+    const results = await runPartitionedBatchQueue(queue, runner.run, 4);
+    const failed = results.some(({ exitCode }) => exitCode !== 0);
     if (opts.json) {
+        const jsonResults = results.map(({ exitCode, stdout, stderr }, i) => ({
+            cmd: queue[i].cmd,
+            argv: queue[i].subArgv,
+            exitCode,
+            stdout,
+            stderr,
+        }));
         ctx.outLine(JSON.stringify({ results: jsonResults }, null, 2));
         if (failed) ctx.exit(1);
         return;
     }
+    const errors = results.map(({ stderr }) => stderr.trimEnd()).filter(Boolean);
+    const blocks = results.map(({ stdout }) => stdout.trimEnd()).filter(Boolean);
     if (errors.length > 0) ctx.writeErr(`${errors.join("\n")}\n`);
-    const pooled = poolBatchOutputs(blocks, maxBytes, sessions.onTruncate);
-    await sessions.commit();
+    const pooled = poolBatchOutputs(blocks, maxBytes, runner.sessions.onTruncate);
+    await runner.sessions.commit();
     if (pooled) ctx.writeOut(pooled);
     if (failed) ctx.exit(1);
 }

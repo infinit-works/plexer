@@ -193,8 +193,22 @@ function parseSubagentMsg(parsed, sessionState, mutate = true) {
     return cleaned;
 }
 
+const entryKey = (entry) => (entry?.step_index === undefined ? null : `${entry.step_index}:${entry.type ?? ""}`);
+
+/** Up to `length` bytes from `position` on, fewer when the file ends before. */
+function readBytes(fd, position, length) {
+    const buf = Buffer.allocUnsafe(length);
+    let total = 0;
+    while (total < length) {
+        const n = readSync(fd, buf, total, length - total, position + total);
+        if (n <= 0) break;
+        total += n;
+    }
+    return buf.subarray(0, total);
+}
+
 function hydrateFromFullTranscriptTail(transcriptPath, neededKeys) {
-    if (!neededKeys?.size || basename(transcriptPath) !== "transcript.jsonl") return new Map();
+    if (!neededKeys.size || basename(transcriptPath) !== "transcript.jsonl") return new Map();
     const fullPath = join(dirname(transcriptPath), "transcript_full.jsonl");
     if (!existsSync(fullPath)) return new Map();
     let fd = null;
@@ -210,8 +224,8 @@ function hydrateFromFullTranscriptTail(transcriptPath, neededKeys) {
                 if (!raw?.trim() || !raw.includes('"step_index"')) continue;
                 try {
                     const o = JSON.parse(raw);
-                    const key = o?.step_index !== undefined ? `${o.step_index}:${o.type ?? ""}` : "";
-                    if (key && remaining.has(key)) {
+                    const key = entryKey(o);
+                    if (remaining.has(key)) {
                         found.set(key, o);
                         remaining.delete(key);
                     }
@@ -225,16 +239,9 @@ function hydrateFromFullTranscriptTail(transcriptPath, neededKeys) {
             carry = "";
         while (endPos > minPos && remaining.size > 0) {
             const readPos = Math.max(minPos, endPos - FULL_HYDRATE_CHUNK_BYTES);
-            const len = endPos - readPos,
-                buf = Buffer.allocUnsafe(len);
-            let total = 0;
-            while (total < len) {
-                const n = readSync(fd, buf, total, len - total, readPos + total);
-                if (n <= 0) break;
-                total += n;
-            }
-            if (!total) break;
-            const lines = (buf.subarray(0, total).toString("utf8") + carry).split("\n");
+            const bytes = readBytes(fd, readPos, endPos - readPos);
+            if (!bytes.length) break;
+            const lines = (bytes.toString("utf8") + carry).split("\n");
             carry = readPos > 0 ? (lines.shift() ?? "") : "";
             collect(lines);
             endPos = readPos;
@@ -359,52 +366,72 @@ function applyTranscriptEntry(parsed, stepFallback, sessionState) {
     extractPathsFromText(cleaned, sessionState);
 }
 
+/** The complete lines written since `lastOffset`, and the offset to go on from. Null when there are none. */
+function readNewLines(path, lastOffset) {
+    const { size } = statSync(path);
+    if (size === lastOffset) return null;
+    const known = lastOffset >= 0 && lastOffset < size ? lastOffset : 0;
+    const start = Math.max(known, size - MAX_TRANSCRIPT_SCAN_BYTES);
+    if (start === size) return null;
+    const fd = openSync(path, "r");
+    let bytes;
+    try {
+        bytes = readBytes(fd, start, size - start);
+    } finally {
+        closeSync(fd);
+    }
+    // After a jump ahead the first line is cut off.
+    const from = start > known ? bytes.indexOf(0x0a) + 1 : 0;
+    if (!bytes.length || (start > known && from === 0)) return null;
+    const end = bytes.lastIndexOf(0x0a) + 1;
+    if (end > from) return { text: bytes.toString("utf8", from, end), nextOffset: start + end };
+    // The last line can miss its line break. It only counts when it is complete.
+    const text = bytes.toString("utf8", from);
+    JSON.parse(text.trim());
+    return { text, nextOffset: start + bytes.length };
+}
+
+function parseJsonLines(text) {
+    const entries = [];
+    for (const line of text.split("\n")) {
+        try {
+            if (line.trim()) entries.push(JSON.parse(line));
+        } catch {
+            /* skip the broken line */
+        }
+    }
+    return entries;
+}
+
+/** The shortened entries whose full text matters: prompts of the user, or of a parent agent. */
+function shortenedPromptKeys(entries, sessionState) {
+    const keys = new Set();
+    let { hasDirectUserInput } = sessionState;
+    for (const entry of entries) {
+        const type = String(entry?.type ?? "").toUpperCase(),
+            source = String(entry?.source ?? "").toUpperCase();
+        const isUser = isDirectUserRole(entry);
+        if (
+            entry?.step_index !== undefined &&
+            entry.truncated_fields?.includes("content") &&
+            source !== "SYSTEM_SDK" &&
+            type !== "CHECKPOINT" &&
+            (type === "SYSTEM_MESSAGE" || source === "SYSTEM"
+                ? parseSubagentMsg(entry, { ...sessionState, hasDirectUserInput }, false)
+                : isUser)
+        )
+            keys.add(entryKey(entry));
+        if (isUser) hasDirectUserInput = true;
+    }
+    return keys;
+}
+
 export function parseAgyTranscript(transcriptPath, sessionState) {
     if (typeof transcriptPath !== "string" || !transcriptPath || !existsSync(transcriptPath)) return sessionState;
     try {
-        const size = statSync(transcriptPath).size;
-        let offset = sessionState.transcriptOffset ?? 0;
-        if (size < offset || offset < 0) offset = 0;
-        if (size === offset) return sessionState;
-        const skippedHead = size - offset > MAX_TRANSCRIPT_SCAN_BYTES;
-        if (skippedHead) offset = size - MAX_TRANSCRIPT_SCAN_BYTES;
-        const readLen = size - offset;
-        const fd = openSync(transcriptPath, "r");
-        const chunks = [];
-        let bytesRead = 0;
-        try {
-            const chunk = Buffer.alloc(Math.min(FULL_HYDRATE_CHUNK_BYTES, readLen));
-            while (bytesRead < readLen) {
-                const want = Math.min(chunk.length, readLen - bytesRead);
-                const n = readSync(fd, chunk, 0, want, offset + bytesRead);
-                if (n <= 0) break;
-                chunks.push(Buffer.from(chunk.subarray(0, n)));
-                bytesRead += n;
-            }
-        } finally {
-            closeSync(fd);
-        }
-        if (!bytesRead) return sessionState;
-        const rawSlice = chunks.length === 1 ? chunks[0] : Buffer.concat(chunks, bytesRead);
-        let sliceStart = 0;
-        if (skippedHead) {
-            const firstNl = rawSlice.indexOf(0x0a);
-            if (firstNl === -1) return sessionState;
-            sliceStart = firstNl + 1;
-        }
-        const boundedSlice = sliceStart > 0 ? rawSlice.subarray(sliceStart) : rawSlice;
-        const lastNl = boundedSlice.lastIndexOf(0x0a);
-        let processable, consumed;
-        if (lastNl !== -1) {
-            processable = boundedSlice.subarray(0, lastNl + 1).toString("utf8");
-            consumed = sliceStart + lastNl + 1;
-        } else {
-            processable = boundedSlice.toString("utf8");
-            JSON.parse(processable.trim());
-            consumed = bytesRead;
-        }
-        const nextOffset = offset + consumed;
-        if (nextOffset !== sessionState.transcriptOffset) {
+        const added = readNewLines(transcriptPath, sessionState.transcriptOffset ?? 0);
+        if (!added) return sessionState;
+        if (added.nextOffset !== sessionState.transcriptOffset) {
             Object.defineProperty(sessionState, "_dirtyTranscriptOffset", {
                 value: true,
                 configurable: true,
@@ -412,52 +439,15 @@ export function parseAgyTranscript(transcriptPath, sessionState) {
                 writable: true,
             });
         }
-        sessionState.transcriptOffset = nextOffset;
+        sessionState.transcriptOffset = added.nextOffset;
 
-        const parsedEntries = [],
-            neededKeys = new Set();
-        const hydrationState = {
-            hasDirectUserInput: Boolean(sessionState.hasDirectUserInput),
-            lastUserPrompt: sessionState.lastUserPrompt,
-            lastProcessedPrompt: sessionState.lastProcessedPrompt,
-            subagentSenderId: sessionState.subagentSenderId,
-        };
-        for (const line of processable.split("\n")) {
-            if (!line.trim()) continue;
-            let parsed;
-            try {
-                parsed = JSON.parse(line);
-            } catch {
-                continue;
-            }
-            const st = String(parsed?.type ?? "").toUpperCase(),
-                ss = String(parsed?.source ?? "").toUpperCase();
-            if (
-                parsed?.step_index !== undefined &&
-                parsed?.truncated_fields?.includes("content") &&
-                ss !== "SYSTEM_SDK" &&
-                st !== "CHECKPOINT"
-            ) {
-                const need =
-                    st === "SYSTEM_MESSAGE" || ss === "SYSTEM"
-                        ? Boolean(!hydrationState.hasDirectUserInput && parseSubagentMsg(parsed, hydrationState, false))
-                        : isDirectUserRole(parsed);
-                if (need) neededKeys.add(`${parsed.step_index}:${parsed.type ?? ""}`);
-            }
-            if (isDirectUserRole(parsed)) hydrationState.hasDirectUserInput = true;
-            parsedEntries.push(parsed);
-        }
-        const fullMap = neededKeys.size ? hydrateFromFullTranscriptTail(transcriptPath, neededKeys) : null;
+        const entries = parseJsonLines(added.text);
+        const fullEntries = hydrateFromFullTranscriptTail(transcriptPath, shortenedPromptKeys(entries, sessionState));
         const baseStep = typeof sessionState.transcriptStepSeq === "number" ? sessionState.transcriptStepSeq : 0;
-        for (let i = 0; i < parsedEntries.length; i++) {
-            const p = parsedEntries[i];
-            applyTranscriptEntry(
-                (fullMap && p?.step_index !== undefined ? fullMap.get(`${p.step_index}:${p.type ?? ""}`) : null) ?? p,
-                baseStep + i,
-                sessionState,
-            );
-        }
-        sessionState.transcriptStepSeq = baseStep + parsedEntries.length;
+        entries.forEach((entry, i) =>
+            applyTranscriptEntry(fullEntries.get(entryKey(entry)) ?? entry, baseStep + i, sessionState),
+        );
+        sessionState.transcriptStepSeq = baseStep + entries.length;
     } catch {
         /* ignore */
     }

@@ -145,55 +145,38 @@ async function failOnMissingTrailingPathScope(patterns, dir, globalDir, ctx) {
     return true;
 }
 
-export async function executeGrepAction(ctx, patternsArg, opts) {
-    const rawInput = Array.isArray(patternsArg) ? patternsArg : [];
-    const regexpFlags = (Array.isArray(opts.regexp) ? opts.regexp : opts.regexp ? [opts.regexp] : [])
-        .map(String)
-        .filter(Boolean);
-    const { rawList, dirArg } = ctx.io.skipPeelScopes
-        ? { rawList: rawInput, dirArg: undefined }
-        : regexpFlags.length > 0 && rawInput.length === 0
-          ? { rawList: [...regexpFlags], dirArg: undefined }
-          : resolveGrepArgsAndDir(ctx, regexpFlags.length > 0 ? [...regexpFlags, ...rawInput] : rawInput);
-    const patterns = (regexpFlags.length > 0 && ctx.io.skipPeelScopes ? [...regexpFlags, ...rawList] : rawList)
-        .map(String)
-        .filter(Boolean);
-    if (patterns.length === 0) {
-        ctx.errLine("✗ grep: missing search pattern");
-        ctx.exit(1);
-        return;
-    }
-    const dir = ctx.queryRoot(dirArg),
-        globalDir = ctx.getGlobalDir();
-    const parseScopeList = (val) =>
-        (Array.isArray(val) ? val : val ? [String(val)] : []).map((s) => String(s).trim()).filter(Boolean);
-    const optScopes = [...parseScopeList(opts.in), ...parseScopeList(opts.path)];
-    const peeledScopes = peelTrailingGrepScopes(patterns, resolve(dir), ctx.cwd, Boolean(ctx.io.skipPeelScopes));
-    if (await failOnMissingTrailingPathScope(patterns, dir, globalDir, ctx)) return;
-    const combinedScopes = [...new Set([...optScopes, ...peeledScopes])];
-    const inScope =
-        combinedScopes.length === 0 ? undefined : combinedScopes.length === 1 ? combinedScopes[0] : combinedScopes;
-    await ctx.refreshBefore(dir, opts, { bounded: true, targetPaths: combinedScopes });
+const listOf = (value) => (Array.isArray(value) ? value : value ? [value] : []);
 
+/** The patterns to search for, and the repository when one is named after them. */
+function resolveGrepPatterns(ctx, patternsArg, regexp) {
+    const positional = Array.isArray(patternsArg) ? patternsArg : [];
+    const flagged = listOf(regexp).map(String).filter(Boolean);
+    const all = [...flagged, ...positional];
+    const isExact = ctx.io.skipPeelScopes || (flagged.length > 0 && positional.length === 0);
+    const { rawList, dirArg } = isExact ? { rawList: all } : resolveGrepArgsAndDir(ctx, all);
+    return { patterns: rawList.map(String).filter(Boolean), dirArg };
+}
+
+function parseGrepOptions(ctx, opts, scopes) {
     const parsedContext = parseNonNegIntOption(opts.context, "--context", ctx);
     const beforeContext = parseNonNegIntOption(opts.beforeContext, "--before-context", ctx);
     const afterContext = parseNonNegIntOption(opts.afterContext, "--after-context", ctx);
-    const explicitContext =
-        parsedContext !== undefined || beforeContext !== undefined || afterContext !== undefined || Boolean(opts.full);
-    const contextLines =
-        parsedContext !== undefined ? parsedContext : opts.source === false ? 0 : opts.full ? 4 : undefined;
-    const sourceEnabled =
-        !opts.filesWithMatches &&
-        !opts.count &&
-        opts.source !== false &&
-        (contextLines === undefined || contextLines > 0 || (beforeContext ?? 0) > 0 || (afterContext ?? 0) > 0);
-    const commonOpts = {
+    const context = parsedContext ?? (opts.source === false ? 0 : opts.full ? 4 : undefined);
+    return {
         ignoreCase: opts.ignoreCase,
         fixed: opts.fixed,
-        context: contextLines,
-        source: sourceEnabled,
-        explicitContext,
-        in: inScope,
+        context,
+        source:
+            !opts.filesWithMatches &&
+            !opts.count &&
+            opts.source !== false &&
+            (context === undefined || context > 0 || beforeContext > 0 || afterContext > 0),
+        explicitContext:
+            parsedContext !== undefined ||
+            beforeContext !== undefined ||
+            afterContext !== undefined ||
+            Boolean(opts.full),
+        in: scopes.length > 1 ? scopes : scopes[0],
         json: opts.json,
         beforeContext,
         afterContext,
@@ -205,70 +188,69 @@ export async function executeGrepAction(ctx, patternsArg, opts) {
         maxLines: parseNonNegIntOption(opts.maxLines, "--max-lines", ctx, 1),
         maxBytes: parseNonNegIntOption(opts.maxBytes, "--max-bytes", ctx, 128),
     };
-    const sessionId = ctx.getSessionId();
-    const seenSpans =
-        !explicitContext && sessionId && !opts.json
-            ? ((await loadSessionStoreHelpers(dir)).readEngineSession(sessionId, { sessionCache: ctx.io.sessionCache })
-                  ?.seenSpans ?? null)
-            : null;
+}
 
-    if ((await import("../../context/workspace-path.js")).readWorkspaceMeta(dir, globalDir)) {
+async function grepWorkspace(ctx, dir, patterns, grepOpts) {
+    const globalDir = ctx.getGlobalDir();
+    if (!grepOpts.json || patterns.length === 1) {
         const { runWorkspaceGrep } = await import("../../workspace/workspace-cli.js");
-        if (opts.json && patterns.length > 1) {
-            const { federateGrep } = await import("../../workspace/workspace.js");
-            const out = [];
-            try {
-                for (const pat of patterns) {
-                    out.push(
-                        federateGrep(dir, globalDir, pat, {
-                            ignoreCase: commonOpts.ignoreCase,
-                            fixed: commonOpts.fixed,
-                            wordRegexp: commonOpts.wordRegexp,
-                            context: commonOpts.context,
-                            beforeContext: commonOpts.beforeContext,
-                            afterContext: commonOpts.afterContext,
-                            ext: commonOpts.ext,
-                            maxCount: commonOpts.maxCount,
-                            filesWithMatches: commonOpts.filesWithMatches,
-                            countOnly: commonOpts.countOnly,
-                            source: commonOpts.source,
-                            in: commonOpts.in,
-                        }).result,
-                    );
-                }
-            } catch (err) {
-                const msg = err instanceof Error ? err.message : String(err);
-                ctx.outLine(JSON.stringify({ error: msg }, null, 2));
-                ctx.exit(1);
-                return;
-            }
-            ctx.outLine(JSON.stringify(out, null, 2));
-            return;
-        }
         await ctx.runExternal(() => {
-            for (const pat of patterns) runWorkspaceGrep(dir, globalDir, pat, { ...commonOpts, seenSpans });
+            for (const pattern of patterns) runWorkspaceGrep(dir, globalDir, pattern, grepOpts);
         });
         return;
     }
+    const { federateGrep } = await import("../../workspace/workspace.js");
+    let answer,
+        failed = false;
+    try {
+        answer = patterns.map((pattern) => federateGrep(dir, globalDir, pattern, grepOpts).result);
+    } catch (err) {
+        answer = { error: err instanceof Error ? err.message : String(err) };
+        failed = true;
+    }
+    ctx.outLine(JSON.stringify(answer, null, 2));
+    if (failed) ctx.exit(1);
+}
+
+export async function executeGrepAction(ctx, patternsArg, opts) {
+    const { patterns, dirArg } = resolveGrepPatterns(ctx, patternsArg, opts.regexp);
+    if (patterns.length === 0) {
+        ctx.errLine("✗ grep: missing search pattern");
+        ctx.exit(1);
+        return;
+    }
+    const dir = ctx.queryRoot(dirArg),
+        globalDir = ctx.getGlobalDir();
+    const optScopes = [...listOf(opts.in), ...listOf(opts.path)].map((s) => String(s).trim()).filter(Boolean);
+    const peeledScopes = peelTrailingGrepScopes(patterns, resolve(dir), ctx.cwd, Boolean(ctx.io.skipPeelScopes));
+    if (await failOnMissingTrailingPathScope(patterns, dir, globalDir, ctx)) return;
+    const scopes = [...new Set([...optScopes, ...peeledScopes])];
+    await ctx.refreshBefore(dir, opts, { bounded: true, targetPaths: scopes });
+
+    const grepOpts = parseGrepOptions(ctx, opts, scopes);
+    const sessionId = ctx.getSessionId();
+    if (!grepOpts.explicitContext && sessionId && !opts.json) {
+        const { readEngineSession } = await loadSessionStoreHelpers(dir);
+        grepOpts.seenSpans = readEngineSession(sessionId, { sessionCache: ctx.io.sessionCache })?.seenSpans;
+    }
+    if ((await import("../../context/workspace-path.js")).readWorkspaceMeta(dir, globalDir))
+        return grepWorkspace(ctx, dir, patterns, grepOpts);
+
     const { runGrepCommand } = await import("../../search/grep-cli.js");
     try {
         await ctx.runExternal(() =>
             runGrepCommand(patterns.length === 1 ? patterns[0] : patterns, dir, {
-                ...commonOpts,
+                ...grepOpts,
                 globalDir,
                 sessionId,
-                seenSpans,
-                skipIgnoredScan: Boolean(ctx.io?.skipIgnoredScan),
+                skipIgnoredScan: Boolean(ctx.io.skipIgnoredScan),
             }),
         );
     } catch (err) {
-        if (err && typeof err === "object" && Number.isInteger(err.exitCode)) {
-            if (opts.json) ctx.outLine(JSON.stringify(err.cliJson ?? { error: err.message }, null, 2));
-            else if (err.message) ctx.errLine(err.message);
-            ctx.exit(err.exitCode);
-            return;
-        }
-        throw err;
+        if (!Number.isInteger(err?.exitCode)) throw err;
+        if (opts.json) ctx.outLine(JSON.stringify(err.cliJson ?? { error: err.message }, null, 2));
+        else if (err.message) ctx.errLine(err.message);
+        ctx.exit(err.exitCode);
     }
 }
 

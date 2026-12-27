@@ -1,12 +1,22 @@
 /**
  * `read` and `view` CLI command handlers (`src/cli/commands/read.js`).
  */
-import { existsSync, readFileSync, statSync } from "node:fs";
+import { readFileSync, statSync } from "node:fs";
 import { isAbsolute, relative, resolve } from "node:path";
 import { loadSessionStoreHelpers, parseNonNegIntOption } from "./context.js";
 import { resolveModuleIndexPath, toPosixPath } from "../../util/paths.js";
 import { parseSpanSpec } from "../../util/spans.js";
 import { truncateFenceSafeBytes } from "../../util/truncate.js";
+
+const spanTokens = (spansArg) => (Array.isArray(spansArg) ? spansArg : [spansArg]).map(String).filter(Boolean);
+
+function hasFile(base, p) {
+    try {
+        return statSync(resolve(base, p)).isFile();
+    } catch {
+        return false;
+    }
+}
 
 function mapCwdRelativeTarget(ctx, rootDir, rawTarget, isSpan) {
     const absRoot = resolve(rootDir),
@@ -21,13 +31,6 @@ function mapCwdRelativeTarget(ctx, rootDir, rawTarget, isSpan) {
     const normFile = toPosixPath(filePart).replace(/^\.\//, "");
     if (normFile === cwdRel || normFile.startsWith(`${cwdRel}/`)) return rawTarget;
     const suffix = raw.slice(filePart.length);
-    const hasFile = (base, p) => {
-        try {
-            return existsSync(resolve(base, p)) && statSync(resolve(base, p)).isFile();
-        } catch {
-            return false;
-        }
-    };
     const cwdExact = hasFile(absCwd, normFile) ? normFile : resolveModuleIndexPath(normFile, (c) => hasFile(absCwd, c));
     if (!cwdExact) return rawTarget;
     return `${cwdRel}/${cwdExact}${suffix}`;
@@ -37,13 +40,6 @@ async function extractOnDiskSkeleton(ctx, rootDir, rawFile) {
     const absRoot = resolve(rootDir),
         absCwd = resolve(ctx.cwd || absRoot);
     const clean = toPosixPath(String(rawFile ?? "")).replace(/^\.\//, "");
-    const hasFile = (base, p) => {
-        try {
-            return existsSync(resolve(base, p)) && statSync(resolve(base, p)).isFile();
-        } catch {
-            return false;
-        }
-    };
     const absCand = [absCwd, absRoot]
         .map((base) => {
             const hit = hasFile(base, clean) ? clean : resolveModuleIndexPath(clean, (c) => hasFile(base, c));
@@ -160,7 +156,8 @@ async function printSkeletons(ctx, filesArg, opts) {
     if (results.every((r) => !r.entries?.length && (r.note || r.error))) ctx.exit(1);
 }
 
-async function recordReadSeenSpans(sessionId, r, rendered, agyPipeCap, ctx, dir, snapshotState = null) {
+async function recordReadSeenSpans(ctx, dir, r, rendered, history) {
+    const sessionId = ctx.getSessionId();
     if (!sessionId || !Array.isArray(r?.blocks)) return;
     const [{ readEngineSession, saveAgyContext }, { mergeSpan }] = await Promise.all([
         loadSessionStoreHelpers(dir),
@@ -168,11 +165,11 @@ async function recordReadSeenSpans(sessionId, r, rendered, agyPipeCap, ctx, dir,
     ]);
     const st = readEngineSession(sessionId, { sessionCache: ctx.io.sessionCache });
     st.seenSpans = st.seenSpans && typeof st.seenSpans === "object" ? st.seenSpans : {};
-    const overPipe = agyPipeCap && rendered && Buffer.byteLength(rendered, "utf8") > 9500;
+    const overPipe = ctx.io.antigravityPipeCap && rendered && Buffer.byteLength(rendered, "utf8") > 9500;
     let touched = false;
-    if (snapshotState?.readSnapshots) {
-        st.readSnapshots = snapshotState.readSnapshots;
-        if (typeof snapshotState.readTurn === "number") st.readTurn = snapshotState.readTurn;
+    if (history) {
+        st.readSnapshots = history.state.readSnapshots;
+        st.readTurn = history.turn.sessionTurn;
         touched = true;
     }
     if (!overPipe) {
@@ -207,7 +204,7 @@ async function recordReadSeenSpans(sessionId, r, rendered, agyPipeCap, ctx, dir,
 }
 
 function buildFoldArgsFromSpans(spansArg, opts) {
-    const tokens = (Array.isArray(spansArg) ? spansArg : [spansArg]).map(String).filter(Boolean);
+    const tokens = spanTokens(spansArg);
     const parsedFirst = parseSpanSpec(tokens[0] || "");
     const fileArg = parsedFirst?.file || tokens[0] || "";
     const lineRanges = [...(Array.isArray(opts.lines) ? opts.lines : opts.lines ? [opts.lines] : [])];
@@ -265,49 +262,61 @@ async function executeFoldedView(ctx, spansArg, opts, maxBytes) {
 function shouldRouteToFoldedView(spansArg, opts, isViewAlias) {
     if (opts.fold) return true;
     if (!isViewAlias || opts.full) return false;
-    const tokens = (Array.isArray(spansArg) ? spansArg : [spansArg]).map(String).filter(Boolean);
+    const tokens = spanTokens(spansArg);
     if (tokens.length === 0) return true;
     const first = parseSpanSpec(tokens[0]);
     return !(first?.hasExplicitRange || first?.symbol);
 }
 
-export async function executeReadOrViewAction(ctx, spansArg, opts, isViewAlias = false) {
-    const firstRaw = (Array.isArray(spansArg) ? spansArg : [spansArg]).map(String).filter(Boolean)[0] || "";
-    const parsedFirst = parseSpanSpec(firstRaw);
-    const spillCandidate = parsedFirst?.file || firstRaw;
-    if (opts.query || opts.section || spillCandidate.includes("plexer-exec-logs-")) {
-        const { isExecSpillPath, querySpillFile } = await import("../../exec/smart-digest.js");
-        if (isExecSpillPath(spillCandidate)) {
-            const maxBytes = parseNonNegIntOption(opts.maxBytes, "--max-bytes", ctx, 128) ?? 6000;
-            const rangeMatch = parsedFirst?.hasExplicitRange ? String(firstRaw).match(/:L?(\d+)(?:-L?(\d+))?$/) : null;
-            const startLine = rangeMatch ? Number(rangeMatch[1]) : null;
-            const endLine = rangeMatch && rangeMatch[2] ? Number(rangeMatch[2]) : startLine ? startLine + 120 : null;
-            const res = querySpillFile(spillCandidate, {
-                query: opts.query || null,
-                section: opts.section || null,
-                startLine,
-                endLine,
-                maxBytes,
-            });
-            if (opts.json) {
-                ctx.outLine(JSON.stringify(res, null, 2));
-                if (!res.ok) ctx.exit(1);
-                return;
-            }
-            if (!res.ok) {
-                ctx.errLine(`✗ ${res.error || "spill query failed"}`);
-                ctx.exit(1);
-                return;
-            }
-            ctx.outLine(res.text);
-            return;
-        }
-        if (opts.query || opts.section) {
-            ctx.errLine(`✗ --query/--section only applies to plexer exec spill log files (got "${spillCandidate}")`);
-            ctx.exit(1);
-            return;
-        }
+/** Answers from a saved log of `plexer exec`. Returns false when the target is another file. */
+async function printSpill(ctx, firstRaw, opts) {
+    const parsed = parseSpanSpec(firstRaw);
+    const file = parsed?.file || firstRaw;
+    const isSpillQuery = Boolean(opts.query || opts.section);
+    if (!isSpillQuery && !file.includes("plexer-exec-logs-")) return false;
+    const { isExecSpillPath, querySpillFile } = await import("../../exec/smart-digest.js");
+    if (!isExecSpillPath(file)) {
+        if (!isSpillQuery) return false;
+        ctx.errLine(`✗ --query/--section only applies to plexer exec spill log files (got "${file}")`);
+        ctx.exit(1);
+        return true;
     }
+    const maxBytes = parseNonNegIntOption(opts.maxBytes, "--max-bytes", ctx, 128) ?? 6000;
+    const range = parsed?.hasExplicitRange ? firstRaw.match(/:L?(\d+)(?:-L?(\d+))?$/) : null;
+    const startLine = range ? Number(range[1]) : null;
+    const res = querySpillFile(file, {
+        query: opts.query || null,
+        section: opts.section || null,
+        startLine,
+        endLine: range?.[2] ? Number(range[2]) : startLine ? startLine + 120 : null,
+        maxBytes,
+    });
+    if (opts.json) ctx.outLine(JSON.stringify(res, null, 2));
+    else if (res.ok) ctx.outLine(res.text);
+    else ctx.errLine(`✗ ${res.error || "spill query failed"}`);
+    if (!res.ok) ctx.exit(1);
+    return true;
+}
+
+/** What this session has read before, so that reading a file again can show only what changed. */
+async function loadReadHistory(ctx, dir) {
+    const sessionId = ctx.getSessionId();
+    if (!sessionId) return null;
+    try {
+        const { readEngineSession } = await loadSessionStoreHelpers(dir);
+        const state = readEngineSession(sessionId, { sessionCache: ctx.io.sessionCache });
+        if (!state.readSnapshots || typeof state.readSnapshots !== "object") state.readSnapshots = {};
+        const promptTurn = Number(state.promptTurnCount);
+        if (Number.isFinite(promptTurn) && promptTurn > 0) return { state, turn: { sessionTurn: promptTurn } };
+        state.readTurn = (Number(state.readTurn) || 0) + 1;
+        return { state, turn: { sessionTurn: state.readTurn, maxTurnGap: 32 } };
+    } catch {
+        return null;
+    }
+}
+
+export async function executeReadOrViewAction(ctx, spansArg, opts, isViewAlias = false) {
+    if (await printSpill(ctx, spanTokens(spansArg)[0] || "", opts)) return;
     if (opts.skeleton) {
         const files = (Array.isArray(spansArg) ? spansArg : [spansArg])
             .flatMap((s) => String(s).split(","))
@@ -321,7 +330,7 @@ export async function executeReadOrViewAction(ctx, spansArg, opts, isViewAlias =
     if (shouldRouteToFoldedView(spansArg, opts, isViewAlias)) return executeFoldedView(ctx, spansArg, opts, maxBytes);
 
     let { rawList, dirArg } = ctx.splitTrailingDir(spansArg);
-    if (!opts.fold && Array.isArray(opts.lines) && opts.lines.length > 0) {
+    if (Array.isArray(opts.lines) && opts.lines.length > 0) {
         if (rawList.length > 1) {
             ctx.errLine("✗ --lines requires a single file target when not using --fold");
             ctx.exit(1);
@@ -341,70 +350,26 @@ export async function executeReadOrViewAction(ctx, spansArg, opts, isViewAlias =
     const isWs = Boolean(readWorkspaceMeta(dir, globalDir));
     if (isWs || opts.callers || !canFastSliceExplicitSpans(dir, rawList))
         await ctx.refreshBefore(dir, opts, { bounded: true, targetPaths: rawList });
-    const agyPipeCap = Boolean(ctx.io.antigravityPipeCap);
-    const sessionId = ctx.getSessionId();
-    let sessionState = null,
-        readSnapshots = null,
-        sessionTurn = null,
-        maxTurnGap = undefined;
-    if (sessionId) {
-        try {
-            const { readEngineSession } = await loadSessionStoreHelpers(dir);
-            sessionState = readEngineSession(sessionId, { sessionCache: ctx.io.sessionCache });
-            if (sessionState && typeof sessionState === "object") {
-                sessionState.readSnapshots =
-                    sessionState.readSnapshots && typeof sessionState.readSnapshots === "object"
-                        ? sessionState.readSnapshots
-                        : {};
-                readSnapshots = sessionState.readSnapshots;
-                const promptTurn = Number(sessionState.promptTurnCount);
-                if (Number.isFinite(promptTurn) && promptTurn > 0) {
-                    sessionTurn = promptTurn;
-                } else {
-                    sessionTurn = (Number(sessionState.readTurn) || 0) + 1;
-                    sessionState.readTurn = sessionTurn;
-                    maxTurnGap = 32;
-                }
-            }
-        } catch {
-            /* non-fatal */
-        }
-    }
+
+    const history = await loadReadHistory(ctx, dir);
+    const { seenSpans, seenMtimes, seenVersions, readSnapshots } = history?.state ?? {};
     const allowSeenStub =
-        !opts.full &&
-        !opts.json &&
-        Boolean(sessionState?.seenSpans) &&
-        (Boolean(ctx.io.inBatch) || rawList.length >= 2);
+        !opts.full && !opts.json && Boolean(seenSpans) && (Boolean(ctx.io.inBatch) || rawList.length >= 2);
     const readOpts = {
         full: Boolean(opts.full),
         callers: Boolean(opts.callers),
         ...(opts.hashes ? { hashes: true } : {}),
-        ...(allowSeenStub
-            ? {
-                  seenSpans: sessionState.seenSpans,
-                  seenMtimes: sessionState.seenMtimes,
-                  seenVersions: sessionState.seenVersions,
-                  allowSeenStub: true,
-              }
-            : {}),
-        ...(readSnapshots ? { readSnapshots, sessionTurn, ...(maxTurnGap !== undefined ? { maxTurnGap } : {}) } : {}),
+        ...(allowSeenStub ? { seenSpans, seenMtimes, seenVersions, allowSeenStub } : {}),
+        ...(history ? { readSnapshots, ...history.turn } : {}),
         ...(limit !== undefined ? { limit } : {}),
         ...(maxBytes !== undefined ? { maxBytes } : {}),
-        antigravityPipeCap: agyPipeCap,
+        antigravityPipeCap: Boolean(ctx.io.antigravityPipeCap),
     };
     const r = isWs
         ? (await import("../../workspace/workspace.js")).federateRead(dir, globalDir, rawList, readOpts)
         : readSpans(dir, rawList, { contextDir: globalDir, ...readOpts });
     const rendered = opts.json ? "" : formatReadSpans(r);
-    await recordReadSeenSpans(
-        sessionId,
-        r,
-        rendered,
-        agyPipeCap,
-        ctx,
-        dir,
-        readSnapshots ? { readSnapshots, readTurn: sessionTurn } : null,
-    );
+    await recordReadSeenSpans(ctx, dir, r, rendered, history);
     if (opts.json) ctx.outLine(JSON.stringify(r, null, 2));
     else ctx.writeOut(rendered);
     if (r.blocks.every((b) => b.error)) ctx.exit(1);

@@ -28,6 +28,7 @@ const STEP_ID_RE = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/;
 const TEMPLATE_VAR_RE = /\$([A-Za-z0-9][A-Za-z0-9_-]*)\.(top|files|symbols|exitCode|ok|text)(?:\[(\d+)\])?/g;
 const STANDALONE_TEMPLATE_RE = /^\$([A-Za-z0-9][A-Za-z0-9_-]*)\.(top|files|symbols|exitCode|ok|text)(?:\[(\d+)\])?$/;
 
+const DAG_READ_CONCURRENCY = 4;
 const MAX_EXTRACTED_ITEMS = 16;
 const MAX_STEP_TEXT_BYTES = 16384;
 
@@ -738,143 +739,108 @@ function checkStepCondition(step, resultsById) {
     return { shouldRun: true, reason: null };
 }
 
+const skippedResult = (step, reason) => ({
+    id: step.id,
+    subcommand: step.subcommand,
+    argv: [...step.argv],
+    skipped: true,
+    reason,
+    ok: false,
+    exitCode: null,
+    top: null,
+    files: [],
+    symbols: [],
+    text: "",
+    stdout: "",
+    stderr: "",
+});
+
+async function runStep(step, argv, run) {
+    let raw;
+    try {
+        raw = await run();
+    } catch (err) {
+        raw = { stderr: err instanceof Error ? err.message : String(err), exitCode: 1 };
+    }
+    const stdout = String(raw?.stdout ?? "");
+    const stderr = String(raw?.stderr ?? "");
+    const exitCode = Number.isFinite(Number(raw?.exitCode)) ? Number(raw.exitCode) : 0;
+    return {
+        id: step.id,
+        subcommand: step.subcommand,
+        argv,
+        skipped: false,
+        reason: null,
+        stdout,
+        stderr,
+        ...extractStepOutputs(step.subcommand, stdout, exitCode),
+    };
+}
+
+/** The steps that can run together now. Steps that will never run get their result here. */
+function nextWave(steps, resultsById) {
+    const runnable = [];
+    for (const [index, step] of steps.entries()) {
+        if (resultsById.has(step.id) || !step.after.every((dep) => resultsById.has(dep))) continue;
+        const cond = checkStepCondition(step, resultsById);
+        const interp = cond.shouldRun ? interpolateDagArgv(step.argv, resultsById) : null;
+        if (!interp || interp.skipped) {
+            resultsById.set(step.id, skippedResult(step, interp ? interp.reason : cond.reason));
+            continue;
+        }
+        const { argv } = interp;
+        const subcmd = BATCH_SUBCOMMAND_ALIASES[argv[0]] ?? argv[0];
+        if (!DAG_ALLOWED_SUBCOMMANDS.has(subcmd))
+            throw new Error(`DAG step "${step.id}": disallowed subcommand "${argv[0]}"`);
+        runnable.push({ index, step, argv, mutating: isMutatingBatchSub(subcmd) });
+    }
+    // A step that writes runs alone.
+    const firstMut = runnable.findIndex((r) => r.mutating);
+    return firstMut < 0 ? runnable : runnable.slice(0, Math.max(1, firstMut));
+}
+
+async function mapConcurrent(items, limit, fn) {
+    const results = new Array(items.length);
+    let cursor = 0;
+    const worker = async () => {
+        while (cursor < items.length) {
+            const pos = cursor++;
+            results[pos] = await fn(items[pos]);
+        }
+    };
+    await Promise.all(Array.from({ length: Math.min(limit, items.length) }, worker));
+    return results;
+}
+
 export async function executeDagBatch(stepsInput, runStepFn, { maxBytes = BATCH_MAX_BYTES, onTruncate } = {}) {
     if (typeof runStepFn !== "function") {
         throw new Error("executeDagBatch requires a runStepFn callback");
     }
-    const steps =
-        Array.isArray(stepsInput) &&
-        stepsInput.length > 0 &&
-        Array.isArray(stepsInput[0]?.argv) &&
-        Array.isArray(stepsInput[0]?.after)
-            ? stepsInput
-            : parseDagSteps(stepsInput);
+    const isParsed =
+        Array.isArray(stepsInput) && Array.isArray(stepsInput[0]?.argv) && Array.isArray(stepsInput[0]?.after);
+    const steps = isParsed ? stepsInput : parseDagSteps(stepsInput);
+
+    const resultsById = new Map();
+    while (resultsById.size < steps.length) {
+        const results = await mapConcurrent(nextWave(steps, resultsById), DAG_READ_CONCURRENCY, (item) =>
+            runStep(item.step, item.argv, () =>
+                runStepFn(item.argv, { step: item.step, resultsById, index: item.index }),
+            ),
+        );
+        for (const result of results) resultsById.set(result.id, result);
+    }
+
+    const stepResults = steps.map((step) => resultsById.get(step.id));
+    const done = stepResults.filter((r) => !r.skipped);
+    const ran = done.length;
+    const skipped = steps.length - ran;
+    const failed = done.filter((r) => !r.ok).length;
+    const blocks = done
+        .filter((r) => r.stdout.trim())
+        .map((r) => `[${r.id}] ${r.argv.join(" ")}\n${r.stdout.trimEnd()}`);
+    const errors = done.filter((r) => r.stderr.trim()).map((r) => `[${r.id}] ${r.stderr.trimEnd()}`);
 
     const budget = Math.max(0, Math.floor(Number(maxBytes)));
-    const resultsById = new Map();
-    const stepResults = new Array(steps.length);
-    const blocks = [];
-    const errors = [];
-    let ran = 0;
-    let skipped = 0;
-    let failed = 0;
-    const DAG_READ_CONCURRENCY = 4;
-
-    const makeSkippedRec = (step, reason) => ({
-        id: step.id,
-        subcommand: step.subcommand,
-        argv: [...step.argv],
-        skipped: true,
-        reason,
-        ok: false,
-        exitCode: null,
-        top: null,
-        files: [],
-        symbols: [],
-        text: "",
-        stdout: "",
-        stderr: "",
-    });
-    const runPreparedStep = async ({ idx, step, interp }) => {
-        let rawRes;
-        try {
-            rawRes = await runStepFn(interp.argv, { step, resultsById, index: idx });
-        } catch (err) {
-            rawRes = {
-                stdout: "",
-                stderr: err instanceof Error ? err.message : String(err),
-                exitCode: 1,
-            };
-        }
-        const stdout = String(rawRes?.stdout ?? "");
-        const stderr = String(rawRes?.stderr ?? "");
-        const exitCode = Number.isFinite(Number(rawRes?.exitCode)) ? Number(rawRes.exitCode) : 0;
-        const extracted = extractStepOutputs(step.subcommand, stdout, exitCode);
-        return {
-            idx,
-            interp,
-            rec: {
-                id: step.id,
-                subcommand: step.subcommand,
-                argv: interp.argv,
-                skipped: false,
-                reason: null,
-                stdout,
-                stderr,
-                ...extracted,
-            },
-        };
-    };
-
-    const completed = new Set();
-    while (completed.size < steps.length) {
-        const runnable = [];
-        for (let i = 0; i < steps.length; i++) {
-            const step = steps[i];
-            if (completed.has(step.id)) continue;
-            if (!step.after.every((dep) => completed.has(dep))) continue;
-            const cond = checkStepCondition(step, resultsById);
-            if (!cond.shouldRun) {
-                const rec = makeSkippedRec(step, cond.reason);
-                resultsById.set(step.id, rec);
-                stepResults[i] = rec;
-                completed.add(step.id);
-                skipped++;
-                continue;
-            }
-            const interp = interpolateDagArgv(step.argv, resultsById);
-            if (interp.skipped) {
-                const rec = makeSkippedRec(step, interp.reason);
-                resultsById.set(step.id, rec);
-                stepResults[i] = rec;
-                completed.add(step.id);
-                skipped++;
-                continue;
-            }
-            const subcmd = BATCH_SUBCOMMAND_ALIASES[interp.argv[0]] ?? interp.argv[0];
-            if (!DAG_ALLOWED_SUBCOMMANDS.has(subcmd)) {
-                throw new Error(`DAG step "${step.id}": disallowed subcommand "${interp.argv[0]}"`);
-            }
-            runnable.push({ idx: i, step, interp, mutating: isMutatingBatchSub(subcmd) });
-        }
-        if (runnable.length === 0) continue;
-
-        const firstMut = runnable.findIndex((r) => r.mutating);
-        const wave = firstMut === 0 ? [runnable[0]] : firstMut > 0 ? runnable.slice(0, firstMut) : runnable;
-        let waveOut;
-        if (wave.length === 1) {
-            waveOut = [await runPreparedStep(wave[0])];
-        } else {
-            waveOut = new Array(wave.length);
-            let cursor = 0;
-            const workers = Array.from({ length: Math.min(DAG_READ_CONCURRENCY, wave.length) }, async () => {
-                while (cursor < wave.length) {
-                    const pos = cursor++;
-                    waveOut[pos] = await runPreparedStep(wave[pos]);
-                }
-            });
-            await Promise.all(workers);
-        }
-        for (const item of waveOut) {
-            resultsById.set(item.rec.id, item.rec);
-            stepResults[item.idx] = item.rec;
-            completed.add(item.rec.id);
-            ran++;
-            if (!item.rec.ok) failed++;
-        }
-    }
-
-    for (let i = 0; i < stepResults.length; i++) {
-        const rec = stepResults[i];
-        if (!rec || rec.skipped) continue;
-        if (rec.stdout.trim()) {
-            blocks.push(`[${rec.id}] ${rec.argv.join(" ")}\n${rec.stdout.trimEnd()}`);
-        }
-        if (rec.stderr.trim()) {
-            errors.push(`[${rec.id}] ${rec.stderr.trimEnd()}`);
-        }
-    }
-
     const summary = `dag: ${ran} ran, ${skipped} skipped, ${failed} failed`;
     const headerBytes = Buffer.byteLength(`${summary}\n`, "utf8");
     const pooled = poolBatchOutputs(blocks, budget - headerBytes - 1, onTruncate);

@@ -2,7 +2,7 @@
  * Claude Code & Gemini CLI host hook adapter (`src/hooks/adapters/claude.js`).
  */
 import { existsSync } from "node:fs";
-import { isAbsolute, resolve } from "node:path";
+import { resolve } from "node:path";
 import { nearestPlexerRoot } from "../../graph/root.js";
 import { contextDirFor } from "../../util/paths.js";
 import { resolveBudgetTier } from "../prompt/budget.js";
@@ -78,69 +78,76 @@ function claudePreToolContext({ toolName, toolInput, targetRepo, sid, agyState, 
     return notes.join("\n");
 }
 
+/** The indexed repositories that name the target, as earlier calls stored them or as this one finds them. */
+function indexedReposAround(targetRepo, input, agyState, opts) {
+    const isIndexed = (d) => existsSync(contextDirFor(d));
+    const stored = Array.isArray(agyState.workspaceIndexedDirs)
+        ? agyState.workspaceIndexedDirs.filter((d) => d && isIndexed(d))
+        : [];
+    const discovered = activeWorkspaceDirs(input, agyState, targetRepo, opts).filter(isIndexed);
+    const hasTarget = (dirs) => dirs.some((d) => resolve(d) === resolve(targetRepo));
+    return [stored, discovered].find(hasTarget) ?? [targetRepo];
+}
+
+function shellInputWith(toolInput, command, isCodex) {
+    const hasCmd = Object.hasOwn(toolInput, "cmd");
+    // Codex CLI requires string field `command` inside PreToolUse updatedInput;
+    // keep `cmd` synced whenever the incoming tool payload included `cmd`.
+    if (isCodex && typeof command === "string") return { ...toolInput, command, ...(hasCmd ? { cmd: command } : {}) };
+    return { ...toolInput, [hasCmd && !Object.hasOwn(toolInput, "command") ? "cmd" : "command"]: command };
+}
+
+function readInputWith(toolInput, { StartLine: start, EndLine: end }, hostKind) {
+    const limit = Math.max(1, end - start + 1);
+    return hostKind === "gemini"
+        ? { ...toolInput, start_line: start, end_line: end, offset: Math.max(0, start - 1), limit }
+        : { ...toolInput, offset: start, limit };
+}
+
+const fmtDeny = (hostKind, reason) =>
+    hostKind === "gemini"
+        ? { decision: "deny", reason }
+        : {
+              hookSpecificOutput: {
+                  hookEventName: "PreToolUse",
+                  permissionDecision: "deny",
+                  permissionDecisionReason: reason,
+              },
+          };
+
 export function handleHostPreTool(hostKind, input, opts = {}) {
+    const reply = (payload) => emitHookPayload(`${JSON.stringify(payload ?? {})}\n`, opts);
     const rawDir = resolveHostProjectDir(input, opts.envFlags);
-    const root = nearestPlexerRoot(rawDir)?.root ?? rawDir;
+    const { root } = nearestPlexerRoot(rawDir);
     const toolName = String(input?.tool_name ?? input?.toolName ?? input?.toolCall?.name ?? "").trim();
-    if (
-        hooksAreOff(opts.envFlags) ||
-        !(READ_TOOL_RE.test(toolName) || SHELL_TOOL_RE.test(toolName) || SEARCH_TOOL_RE.test(toolName))
-    ) {
-        return emitHookPayload("{}\n", opts);
-    }
+    if (hooksAreOff(opts.envFlags) || ![READ_TOOL_RE, SHELL_TOOL_RE, SEARCH_TOOL_RE].some((re) => re.test(toolName)))
+        return reply();
     const toolInput = input?.tool_input ?? input?.toolCall?.args ?? input?.args ?? {};
-    const shellWorkdir = unquoteArg(toolInput?.workdir ?? toolInput?.cwd ?? toolInput?.Cwd ?? "");
+    const shellWorkdir = unquoteArg(toolInput.workdir ?? toolInput.cwd ?? toolInput.Cwd ?? "");
     const targetPath =
         unquoteArg(
-            toolInput?.file_path ??
-                toolInput?.path ??
-                toolInput?.Path ??
-                toolInput?.SearchDirectory ??
-                toolInput?.SearchPath ??
+            toolInput.file_path ??
+                toolInput.path ??
+                toolInput.Path ??
+                toolInput.SearchDirectory ??
+                toolInput.SearchPath ??
                 "",
         ) || shellWorkdir;
-    const targetRepo = targetPath
-        ? (nearestPlexerRoot(isAbsolute(targetPath) ? targetPath : resolve(root, targetPath))?.root ?? root)
-        : root;
-    if (hooksAreOff(opts.envFlags) || !existsSync(contextDirFor(targetRepo))) return emitHookPayload("{}\n", opts);
-    const resolvedWorkdir = shellWorkdir
-        ? isAbsolute(shellWorkdir)
-            ? resolve(shellWorkdir)
-            : resolve(rawDir, shellWorkdir)
-        : null;
-    const execCwd =
-        resolvedWorkdir && existsSync(resolvedWorkdir)
-            ? resolvedWorkdir
-            : existsSync(rawDir)
-              ? resolve(rawDir)
-              : targetRepo;
+    const targetRepo = targetPath ? nearestPlexerRoot(resolve(root, targetPath)).root : root;
+    if (!existsSync(contextDirFor(targetRepo))) return reply();
+    const execCwd = [resolve(rawDir, shellWorkdir || "."), resolve(rawDir)].find((d) => existsSync(d)) ?? targetRepo;
 
     const sid = resolveHostSessionId(input, opts.envFlags);
     const agyState = readEngineSession(sid, opts);
     const isCodex = isCodexPreToolPayload(hostKind, input, opts);
     if (hostKind === "claude" && !isCodex) {
         const additionalContext = claudePreToolContext({ toolName, toolInput, targetRepo, sid, agyState, opts });
-        if (!additionalContext) return emitHookPayload("{}\n", opts);
+        if (!additionalContext) return reply();
         saveAgyContext(sid, agyState, opts);
-        return emitHookPayload(
-            `${JSON.stringify({ hookSpecificOutput: { hookEventName: "PreToolUse", additionalContext } })}\n`,
-            opts,
-        );
+        return reply({ hookSpecificOutput: { hookEventName: "PreToolUse", additionalContext } });
     }
-    const storedIndexed = Array.isArray(agyState?.workspaceIndexedDirs)
-        ? agyState.workspaceIndexedDirs.filter((d) => d && !hooksAreOff(opts.envFlags) && existsSync(contextDirFor(d)))
-        : [];
-    const discoveredIndexed = activeWorkspaceDirs(input, agyState, targetRepo, opts).filter(
-        (d) => !hooksAreOff(opts.envFlags) && existsSync(contextDirFor(d)),
-    );
-    const labelDirs = storedIndexed.some((d) => resolve(d) === resolve(targetRepo))
-        ? storedIndexed
-        : discoveredIndexed.some((d) => resolve(d) === resolve(targetRepo))
-          ? discoveredIndexed
-          : [targetRepo];
-    const relPrefix = labelPrefixForRepo(labelDirs, targetRepo);
-    const mwCfg = resolveHookMiddlewareCfg(targetRepo, opts);
-    const budgetTier = resolveBudgetTier(input, { qualityProfile: mwCfg.qualityProfile });
+    const relPrefix = labelPrefixForRepo(indexedReposAround(targetRepo, input, agyState, opts), targetRepo);
+    const { qualityProfile } = resolveHookMiddlewareCfg(targetRepo, opts);
     const result = evaluateAgyPreTool(
         {
             tool_name: toolName,
@@ -158,53 +165,21 @@ export function handleHostPreTool(hostKind, input, opts = {}) {
             lspPool: opts.lspPool,
             sessionId: sid,
             hostKind,
-            budgetTier,
+            budgetTier: resolveBudgetTier(input, { qualityProfile }),
             envFlags: opts.envFlags,
         },
     );
     saveAgyContext(sid, agyState, opts);
 
-    if (result?.decision === "deny") {
-        const deny =
-            hostKind === "gemini"
-                ? { decision: "deny", reason: result.reason }
-                : {
-                      hookSpecificOutput: {
-                          hookEventName: "PreToolUse",
-                          permissionDecision: "deny",
-                          permissionDecisionReason: result.reason,
-                      },
-                  };
-        return emitHookPayload(`${JSON.stringify(deny)}\n`, opts);
-    }
-    const softHint = result?.additionalContext || null;
-    if (!result?.overwrite)
-        return emitHookPayload(softHint ? `${JSON.stringify(fmtAllow(hostKind, null, softHint))}\n` : "{}\n", opts);
-    if (SHELL_TOOL_RE.test(toolName)) {
-        const rewrittenCmd = result.overwrite.CommandLine ?? result.overwrite.command;
-        if (!rewrittenCmd || (Array.isArray(rewrittenCmd) && !rewrittenCmd.length)) {
-            return emitHookPayload(softHint ? `${JSON.stringify(fmtAllow(hostKind, null, softHint))}\n` : "{}\n", opts);
-        }
-        const hasCmd = Object.prototype.hasOwnProperty.call(toolInput, "cmd");
-        const hasCommand = Object.prototype.hasOwnProperty.call(toolInput, "command");
-        let updatedShellInput;
-        if (isCodex && typeof rewrittenCmd === "string") {
-            // Codex CLI requires string field `command` inside PreToolUse updatedInput;
-            // keep `cmd` synced whenever the incoming tool payload included `cmd`.
-            updatedShellInput = { ...toolInput, command: rewrittenCmd, ...(hasCmd ? { cmd: rewrittenCmd } : {}) };
-        } else {
-            const cmdKey = hasCmd && !hasCommand ? "cmd" : "command";
-            updatedShellInput = { ...toolInput, [cmdKey]: rewrittenCmd };
-        }
-        return emitHookPayload(`${JSON.stringify(fmtAllow(hostKind, updatedShellInput, softHint))}\n`, opts);
-    }
-    const { StartLine: startLine, EndLine: endLine } = result.overwrite;
-    const limit = Math.max(1, endLine - startLine + 1);
-    const updated =
-        hostKind === "gemini"
-            ? { ...toolInput, start_line: startLine, end_line: endLine, offset: Math.max(0, startLine - 1), limit }
-            : { ...toolInput, offset: startLine, limit };
-    return emitHookPayload(`${JSON.stringify(fmtAllow(hostKind, updated, softHint))}\n`, opts);
+    if (result?.decision === "deny") return reply(fmtDeny(hostKind, result.reason));
+    const overwrite = result?.overwrite;
+    let updatedInput = null;
+    if (overwrite && SHELL_TOOL_RE.test(toolName)) {
+        const command = overwrite.CommandLine ?? overwrite.command;
+        if (command?.length) updatedInput = shellInputWith(toolInput, command, isCodex);
+    } else if (overwrite) updatedInput = readInputWith(toolInput, overwrite, hostKind);
+    const hint = result?.additionalContext || null;
+    return reply(updatedInput || hint ? fmtAllow(hostKind, updatedInput, hint) : null);
 }
 
 export const handleClaudeTurn0 = (input, opts = {}) => handleTurn0Hook("claude", input, opts);
