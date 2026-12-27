@@ -7,7 +7,6 @@ import { join, resolve } from 'node:path';
 import { after, before, describe, it } from 'node:test';
 import { explore } from '../../src/graph/explore.js';
 import { buildGraph } from '../../src/graph/build.js';
-import { compileTaskPack } from '../../src/graph/pack.js';
 import { closeSqliteStores } from '../../src/storage/sqlite-store.js';
 
 const CLI = resolve(import.meta.dirname, '..', '..', 'bin', 'plexer.js');
@@ -207,8 +206,23 @@ describe('plexer explore', () => {
     });
 
     it('does not claim that editing a function body breaks files that only mention its path', () => {
-        const { confidenceTiers } = compileTaskPack(repo, 'src/upload/controller.js:handleUpload');
-        assert.deepEqual(confidenceTiers.willBreak, []);
+        assert.doesNotMatch(explore(repo, 'src/upload/controller.js:handleUpload').text, /WILL BREAK/);
+    });
+
+    it('shows a whole file without calling it cut off, and finds it by the end of its path', () => {
+        const { text } = explore(repo, 'storage/blob.js');
+        assert.match(text, /^src\/storage\/blob\.js:L1-L3 \(of 3 lines\)$/m);
+        assert.doesNotMatch(text, /truncated/);
+    });
+
+    it('shows only the requested lines, with the callers of the file', () => {
+        const { text } = explore(repo, 'src/billing/tax.js:L2-L2');
+        assert.match(text, /L2-L2 \(of 3 lines\)\n```js\n2:     return amount \* 0\.2;\n```/);
+    });
+
+    it('shows every symbol with exactly the given name', () => {
+        const { text } = explore(repo, 'src/shapes.js:render');
+        for (const line of [2, 7, 12]) assert.match(text, new RegExp(`src/shapes\\.js:L${line}-L${line + 2} `));
     });
 
     it('runs from the CLI and inside a batch', () => {

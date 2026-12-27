@@ -7,11 +7,11 @@
 import { resolve } from "node:path";
 import { loadGraphCached } from "../context/graph-store.js";
 import { getGraphIndex } from "./trace.js";
-import { compileTaskPack, formatTaskPack } from "./pack.js";
+import { describeSymbol } from "./about.js";
 import { isFileLikeNode, tryRealpath } from "../util/fs.js";
 import { isArtifactNode, qualifiedName } from "../util/graph-types.js";
 import { contextDirFor, isTestPath } from "../util/paths.js";
-import { fileReader, parseNodeSpan } from "../util/spans.js";
+import { fileReader, normalizeRelFile, parseNodeSpan, parseSpanSpec } from "../util/spans.js";
 import { truncateUtf8Bytes } from "../util/truncate.js";
 import { rank, relationWeight } from "../ask/rank.js";
 import { LOOKUP_WORDS, MAX_QUESTION, NO_GOOD_MATCH, correctionNote, relevance } from "../ask/relevance.js";
@@ -69,6 +69,14 @@ function namedSymbols(graph, query) {
         else leftover.push(word);
     }
     return { found, leftover };
+}
+
+/** The file with this path, or the only one that ends with it. */
+function fileNode(graph, idx, path) {
+    const clean = normalizeRelFile(path), exact = idx.nodeById.get(clean);
+    if (exact) return exact;
+    const [match, ...others] = [...graph._nodesByPath.keys()].filter((known) => known.endsWith(`/${clean}`));
+    return match && !others.length ? idx.nodeById.get(match) : null;
 }
 
 /** Class endpoints stand for their methods too, because calls attach to the method. */
@@ -341,12 +349,8 @@ function furtherPlaces({ read, topLevel }, places, shown, budget) {
 
 const describe = (nodes) => nodes.map((node) => ({ name: labelOf(node), kind: node.kind, file: node.path, span: node.span }));
 
-/** One symbol or file: its definition with callers and callees. Null when it cannot be read. */
-function answerSymbol({ dir, contextDir, budget, title }, nodes, target) {
-    const pack = compileTaskPack(dir, target, { budgetBytes: budget, maxCallers: 16, maxCallees: 10, maxCommits: 0, callText: true, transitiveArtifacts: false, contextDir });
-    if (!pack.targets.length) return null;
-    return { mode: "symbol", symbols: describe(nodes), text: formatTaskPack(pack, { maxBytes: budget }).replace(/^# plexer pack .*\n/, `${title}\n`) };
-}
+/** One symbol, file or line range: its source with callers and callees. */
+const answerSymbol = (context, nodes, range) => ({ mode: "symbol", symbols: describe(nodes), text: describeSymbol(context, nodes, range) });
 
 /** Several symbols: the calls that join them. */
 function answerPath({ root, graph, idx, budget, title }, named) {
@@ -391,18 +395,14 @@ export function explore(dir, query, opts = {}) {
     if (!question) return empty("Pass a question or symbol names, for example: plexer explore \"how does login refresh tokens\".");
 
     const isHint = Boolean(opts.isHint), idx = getGraphIndex(graph), context = {
-        dir: resolve(dir), root: tryRealpath(resolve(dir)) ?? resolve(dir), contextDir: opts.contextDir, graph, idx,
+        root: tryRealpath(resolve(dir)) ?? resolve(dir), contextDir: outDir, graph, idx,
         isHint, budget: opts.budgetBytes ?? (isHint ? HINT_BYTES_WITH_SOURCE : DEFAULT_EXPLORE_BUDGET_BYTES), title: `# explore: ${asked}`,
     };
     const { found, leftover } = namedSymbols(graph, question.slice(0, MAX_QUESTION));
-    const file = !found.length && leftover.length === 1 ? idx.nodeById.get(leftover[0].replace(/^\.\//, "")) : null;
-    let direct = null;
-    if (file) direct = answerSymbol(context, [file], file.path);
-    else if (found.length === 1 && !leftover.length) {
-        const [{ word, nodes }] = found;
-        direct = answerSymbol(context, nodes, nodes.length === 1 ? `${nodes[0].path}:${nodes[0].name}` : word);
-    } else if (found.length > 1 && leftover.length <= 1) direct = answerPath(context, found);
-    if (direct) return answer(direct);
+    const span = !found.length && leftover.length === 1 ? parseSpanSpec(leftover[0]) : null, file = span && fileNode(graph, idx, span.file);
+    if (file) return answer(answerSymbol(context, [file], span.hasExplicitRange ? span : null));
+    if (found.length === 1 && !leftover.length) return answer(answerSymbol(context, found[0].nodes));
+    if (found.length > 1 && leftover.length <= 1) return answer(answerPath(context, found));
 
     const ranking = rank(outDir, question, { nodeOf: (id) => idx.nodeById.get(id), idx });
     if (!ranking) return empty(NO_INDEX);
