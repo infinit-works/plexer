@@ -1,11 +1,7 @@
 /**
- * Declarative safe DAG pipeline runner for `plexer batch` (`src/cli/dag-batch.js`).
- *
- * Allows multi-step read/search/edit/test/localize workflows in a single CLI call
- * with allowlisted subcommands, zero shell execution / zero eval, topological
- * dependency validation, conditional branching (`ok` | `fail` | `always`), safe
- * argv-level template interpolation (`$id.top`, `$id.files`, `$id.symbols`),
- * and bounded water-fill output pooling.
+ * `plexer batch` with steps that depend on each other. A step names the ones it waits for (`after`), when it runs
+ * (`ok`, `fail`, `always`), and can use their results (`$id.top`, `$id.files`, `$id.symbols`) in its arguments.
+ * Only listed commands run, and never through a shell.
  */
 import {
     BATCH_MAX_BYTES,
@@ -187,7 +183,7 @@ function topoSortSteps(steps) {
     for (const s of steps) {
         for (const depId of s.after) {
             if (depId === s.id) {
-                throw new Error(`DAG cycle detected: step "${s.id}" depends on itself`);
+                throw new Error(`Step "${s.id}" waits for itself`);
             }
             if (!byId.has(depId)) {
                 throw new Error(`DAG step "${s.id}": unknown "after" reference "${depId}"`);
