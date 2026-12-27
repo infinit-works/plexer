@@ -35,13 +35,17 @@ const { values: options } = parseArgs({
 const AT_ONCE = 3,
     /** Technical errors that may be repeated. */
     REPEATS = 4,
+    /** Sessions of the comparison that may ever start, also those that a crash cut off: 36 tasks x 3 and the repeats. */
+    MOST_STARTS = 112,
     /** Stop at this share of the plan's usage, so that the rest stays for other work. */
     PLAN_LIMIT = 0.95;
 const file = (name) => new URL(`./live/${name}`, import.meta.url);
 const TASKS = file("tasks.json"),
     CHECK_TASKS = file("check-tasks.json"),
     RUNS = file("runs.jsonl"),
-    CHECK_RUNS = file("check-runs.jsonl");
+    CHECK_RUNS = file("check-runs.jsonl"),
+    /** One line per started session, written before it starts. */
+    STARTS = file("starts.txt");
 const readTasks = (path) => (existsSync(path) ? JSON.parse(readFileSync(path, "utf8")) : []);
 const readRuns = (path) =>
     existsSync(path)
@@ -50,6 +54,8 @@ const readRuns = (path) =>
               .filter(Boolean)
               .map((line) => JSON.parse(line))
         : [];
+
+const countStarts = () => (existsSync(STARTS) ? readFileSync(STARTS, "utf8").split("\n").filter(Boolean).length : 0);
 
 /** Every task with its setups one after another in random order, so that neither time nor load favors one. */
 function planned(tasks) {
@@ -83,6 +89,10 @@ async function runSessions(tasks, path, limit) {
             left -= 1;
             const next = queue.shift();
             await prepareTask(next.task);
+            if (path === RUNS) {
+                if (countStarts() >= MOST_STARTS) throw new Error("all approved sessions are used");
+                appendFileSync(STARTS, `${next.task.project} ${next.task.commit.slice(0, 8)} ${next.setup}\n`);
+            }
             const { row, planUsed } = await solve({ ...next, model: options.model, effort: options.effort });
             appendFileSync(path, `${JSON.stringify(row)}\n`);
             console.log(describe(row), planUsed ? ` (${Math.round(planUsed * 100)}% of the plan used)` : "");

@@ -115,9 +115,10 @@ Sessions cost money or plan usage, so nothing starts them by itself. It needs Li
 - A tool is called cheaper only if that whole interval is below zero and it does not clearly solve fewer tasks, meaning the 95% interval of that difference is not below zero either.
 - A session that hits the time limit counts, as not solved if the tests fail. Only technical errors are repeated, such as a usage limit or a lost connection, and at most four times.
 - 36 tasks show cost differences of roughly 10% or more. They do not show small differences in solved tasks.
+- The run pauses at 95% of the plan's weekly usage and goes on later, so the setups of a few tasks may lie further apart.
 - Plexer does not change until the last session is done.
 
-A pilot of 24 sessions without a tool came first ([live/pilot-runs.jsonl](live/pilot-runs.jsonl)). Claude solved each task either both times or never, so cost says more than solved tasks. Six more sessions checked the three setups and do not count ([live/check-runs.jsonl](live/check-runs.jsonl)).
+A pilot of 24 sessions without a tool came first ([live/pilot-runs.jsonl](live/pilot-runs.jsonl)). Claude solved each task either both times or never, so cost says more than solved tasks. Six more sessions checked the three setups and do not count. Five are in [live/check-runs.jsonl](live/check-runs.jsonl); the sixth, chi with Plexer, was cut off by our own time limit and not repeated.
 
 ## Tools for `bench:truth`
 

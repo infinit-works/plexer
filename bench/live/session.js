@@ -12,7 +12,7 @@ const MINUTES = 20,
     TOOLS = "Bash,Read,Edit,Write,Grep,Glob,Skill";
 /** Commands that may fetch the answer. What they match is read by hand, because it may be harmless. */
 const OUTSIDE =
-    /\b(?:curl|wget|gh)\s|urllib|urlopen|requests\.get|\bfetch\(|git (?:clone|fetch|pull)|(?:npm|pnpm|yarn) (?:pack|view|i|install|add)\b|pip3? (?:download|install)|\buv (?:pip|add|sync)|go (?:get|mod download)|cargo (?:install|add|update)/;
+    /\b(?:curl|wget|gh)\s|\bgit\s+(?:clone|fetch|pull|ls-remote|remote\s+add)\b|\b(?:pip3?|uv|npm|pnpm|yarn|npx|go|cargo)\s+(?:\S+\s+)?(?:install|download|add|get|view|pack|dlx|fetch)\b|urllib|urlopen|http\.client|requests\.get|\bfetch\(|git (?:clone|fetch|pull)|(?:npm|pnpm|yarn) (?:pack|view|i|install|add)\b|pip3? (?:download|install)|\buv (?:pip|add|sync)|go (?:get|mod download)|cargo (?:install|add|update)/;
 /** List prices per million tokens, for sessions that end without a total. */
 const PRICE = { input: 4, output: 20, cacheRead: 0.2, cacheWrite5m: 5, cacheWrite1h: 8 };
 
