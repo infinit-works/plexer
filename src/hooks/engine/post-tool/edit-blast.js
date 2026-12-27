@@ -495,12 +495,7 @@ function recordWorkingCapsuleAndConflicts({ repoRoot, rel, editedSyms, contractB
             contractBreaks: contractBreaks.map((c) => `${c.symbol} ${c.reason}`),
             driftLinks: impact?.driftLinks?.map((d) => d.target).filter(Boolean) ?? [],
         });
-        if (opts.sessionId && typeof opts.workingCapsule.recordSessionTouch === "function") {
-            opts.workingCapsule.recordSessionTouch(repoRoot, {
-                sessionId: opts.sessionId,
-                relFile: rel,
-                symbols: editedSyms,
-            });
+        if (opts.sessionId) {
             const conflicts = opts.workingCapsule.detectSessionConflicts(repoRoot, {
                 sessionId: opts.sessionId,
                 relFile: rel,

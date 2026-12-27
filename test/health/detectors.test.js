@@ -855,25 +855,25 @@ describe("detectors: cached detectors, oracle and radar", () => {
 
                 // Worker A edits src/auth.js (direct), Worker B edits caller src/routes.js,
                 // Worker C edits callee src/crypto.js, Worker D edits unrelated file
-                store.recordSessionTouch(repo, {
+                store.recordEdit(repo, {
                     sessionId: "worker-a",
                     relFile: "src/auth.js",
                     symbols: ["verifyToken"],
                     now: clock,
                 });
-                store.recordSessionTouch(repo, {
+                store.recordEdit(repo, {
                     sessionId: "worker-b",
                     relFile: "src/routes.js",
                     symbols: ["handleLogin"],
                     now: clock,
                 });
-                store.recordSessionTouch(repo, {
+                store.recordEdit(repo, {
                     sessionId: "worker-c",
                     relFile: "src/crypto.js",
                     symbols: ["hmacDigest"],
                     now: clock,
                 });
-                store.recordSessionTouch(repo, {
+                store.recordEdit(repo, {
                     sessionId: "worker-d",
                     relFile: "src/unrelated.js",
                     symbols: ["renderFooter"],
@@ -882,7 +882,7 @@ describe("detectors: cached detectors, oracle and radar", () => {
 
                 // Same sessionId (worker-a) must NEVER self-conflict on direct file
                 const selfOnlyStore = createWorkingCapsuleStore({ ttlMs: 30 * 60_000, nowFn: () => clock });
-                selfOnlyStore.recordSessionTouch(repo, {
+                selfOnlyStore.recordEdit(repo, {
                     sessionId: "worker-a",
                     relFile: "src/auth.js",
                     symbols: ["verifyToken"],
@@ -996,12 +996,8 @@ describe("detectors: cached detectors, oracle and radar", () => {
                     symbols: ["beta", "aardvark"],
                     now: 10_050,
                 });
-                storeA.recordRead(repo, { sessionId: "s1", relFile: "src/m.js", span: "L50-L90", now: 10_010 });
-                storeA.recordRead(repo, { sessionId: "s1", relFile: "src/m.js", span: "L1-L20", now: 10_090 });
 
                 const storeB = createWorkingCapsuleStore({ nowFn: () => 999_000 });
-                storeB.recordRead(repo, { sessionId: "s1", relFile: "src/m.js", span: "L1-L20", now: 999_001 });
-                storeB.recordRead(repo, { sessionId: "s1", relFile: "src/m.js", span: "L50-L90", now: 999_002 });
                 storeB.recordEdit(repo, {
                     sessionId: "s1",
                     relFile: "src/a.js",

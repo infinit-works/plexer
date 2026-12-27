@@ -73,7 +73,7 @@ export function* namesIn(node) {
 }
 
 /** The names that an import adds to the file, each with what it stands for. */
-export function* importsOf(node) {
+function* importsOf(node) {
     for (const { name, alias, local } of namesIn(node)) {
         if (node.type === "import_from_statement") yield [local, { name, specifier: moduleOf(node) }];
         else yield [alias ?? name.split(".")[0], { specifier: alias ? name : name.split(".")[0], isNamespace: true }];

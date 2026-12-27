@@ -7,7 +7,7 @@ import { dirExists, writeFileAtomic } from "./fs.js";
 export const BIN_LAUNCH = { command: "plexer", args: ["mcp"] };
 export const MCP_CODE_MODE_LAUNCH = { command: BIN_LAUNCH.command, args: [...BIN_LAUNCH.args, "--code-mode"] };
 export const MCP_LEGACY_LAUNCH = { command: BIN_LAUNCH.command, args: [...BIN_LAUNCH.args, "--legacy-tools"] };
-export const shellQuote = (v) => `'${String(v).replace(/'/g, "'\\''")}'`;
+const shellQuote = (v) => `'${String(v).replace(/'/g, "'\\''")}'`;
 
 // Native stdio clients cannot directly spawn npm's Windows command scripts.
 export function globalMcpLaunch(opts = {}) {

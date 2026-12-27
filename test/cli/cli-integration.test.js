@@ -115,7 +115,7 @@ test("Wave 6 CLI integration: explore, DAG batch, refactor dry-run, diag, and po
 
         // 5. Post-edit advisory integrates Swarm Conflict Radar + warm LSP diagnostics
         const capsule = createWorkingCapsuleStore();
-        capsule.recordSessionTouch(root, { sessionId: "agent-A", relFile: "src/math.js", symbols: ["computeTotal"] });
+        capsule.recordEdit(root, { sessionId: "agent-A", relFile: "src/math.js", symbols: ["computeTotal"] });
         const fakeLspPool = {
             notifyFileChanged() {},
             getCachedDiagnostics() {

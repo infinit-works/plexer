@@ -1597,13 +1597,6 @@ class Scorer:
                     contractBreaks: ["verifyToken arity 2->3"],
                     driftLinks: ["docs/auth.md -> src/auth.ts"],
                 });
-                store.recordFailure(repoA, {
-                    sessionId: "sess-main",
-                    cmd: "node --test test/auth.test.js",
-                    summary: "AssertionError: expected 200 got 401",
-                    frames: ["src/auth.ts:42", "test/auth.test.js:18"],
-                });
-                store.recordRead(repoA, { sessionId: "sess-main", relFile: "src/auth.ts", span: "L1-L80" });
 
                 // Repo B sees ZERO data from Repo A
                 assert.equal(store.formatCapsule(repoB, { forSessionId: "sess-sub" }), null);
@@ -1616,18 +1609,12 @@ class Scorer:
                 assert.ok(postCompactCap && postCompactCap.startsWith("[plexer capsule]"));
                 assert.match(postCompactCap, /src\/auth\.ts/);
                 assert.match(postCompactCap, /verifyToken/);
-                assert.match(postCompactCap, /AssertionError/);
                 assert.match(postCompactCap, /contract\(src\/auth\.ts\)/);
                 assert.match(postCompactCap, /drift\(src\/auth\.ts\)/);
 
                 // Subagent (different sessionId) gets capsule even without postCompact
                 const subCap = store.formatCapsule(repoA, { forSessionId: "sess-subagent", postCompact: false });
                 assert.ok(subCap && subCap.includes("src/auth.ts"));
-
-                // clearFailures removes failure alert while keeping edits
-                assert.equal(store.clearFailures(repoA), true);
-                const afterPass = store.formatCapsule(repoA, { forSessionId: "sess-subagent" });
-                assert.ok(afterPass && !afterPass.includes("AssertionError") && afterPass.includes("src/auth.ts"));
 
                 // TTL pruning clears stale repo entries
                 clock += 15_000;
@@ -1654,17 +1641,7 @@ class Scorer:
                         contractBreaks: [`signature mismatch on veryLongFunction_${i}(a, b, c, d)`],
                         driftLinks: [`docs/guide_${i}.md -> src/deep/module_${i}/very_long_filename_${i}.ts`],
                     });
-                    store.recordRead(r1, { sessionId: "s1", relFile: `src/hot/file_${i}.ts`, span: `L1-L${100 + i}` });
                 }
-                store.recordFailure(r1, {
-                    sessionId: "s1",
-                    cmd: "npm test -- --grep very-long-test-suite-name-with-many-flags",
-                    summary:
-                        "TypeError: Cannot read properties of undefined (reading 'veryLongNestedPropertyName') ".repeat(
-                            4,
-                        ),
-                    frames: Array.from({ length: 10 }, (_, k) => `src/deep/frame_${k}.ts:${k * 10}`),
-                });
 
                 const cap = store.formatCapsule(r1, { forSessionId: "s2", maxBytes: 1200 });
                 assert.ok(cap && cap.startsWith("[plexer capsule]"));

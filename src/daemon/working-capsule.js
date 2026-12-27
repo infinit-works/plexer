@@ -1,9 +1,6 @@
 /**
- * RAM-only, repo-scoped working-set capsule store for `plexerd`.
- *
- * Tracks live edited files/symbols, unresolved test/build failures, contract
- * breaks, drift links, and hot read files strictly partitioned by canonical
- * repository realpath. Never persists to disk; bounded by LRU repo cap and TTL.
+ * What the sessions of each repository edited lately, and what those edits broke. `plexerd` keeps it in memory only,
+ * to tell a session after a compaction, and to warn when two sessions edit the same code.
  */
 import { resolve } from "node:path";
 import { tryRealpath } from "../util/fs.js";
@@ -18,12 +15,9 @@ const DEFAULT_CONFLICT_WINDOW_MS = 15 * 60 * 1000;
 
 const IS_WIN32 = process.platform === "win32";
 const MAX_EDITS_PER_REPO = 24;
-const MAX_READS_PER_REPO = 32;
 const MAX_TOUCHES_PER_REPO = 128;
 const MAX_SYMBOLS_PER_FILE = 12;
 const MAX_ALERTS_PER_FILE = 8;
-const MAX_FRAMES = 6;
-const MAX_SPANS_PER_READ = 4;
 const MAX_CONFLICT_WARNING_BYTES = 280;
 
 const SCRATCH_PATH_RE = /(?:^|\/)(?:testdata|fixtures?|__fixtures__|__mocks__|tmp|temp|scratch)\/|\.(?:tmp|bak|swp)$/i;
@@ -39,19 +33,6 @@ const CONE_RELATIONS = new Set([
 ]);
 
 const cmpStr = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
-
-function compareSpanLabels(a, b) {
-    const parse = (s) => {
-        const m = /^L?(\d+)(?:-L?(\d+))?/.exec(String(s ?? ""));
-        return m ? [Number(m[1]), m[2] ? Number(m[2]) : Number(m[1])] : null;
-    };
-    const pa = parse(a),
-        pb = parse(b);
-    if (pa && pb) return pa[0] - pb[0] || pa[1] - pb[1] || cmpStr(a, b);
-    if (pa) return -1;
-    if (pb) return 1;
-    return cmpStr(a, b);
-}
 
 export function isTestOrScratchPath(relFile) {
     const norm = normalizeRelFile(relFile);
@@ -156,11 +137,6 @@ function dropOldest(map, maxEntries) {
     map.delete(oldestKey);
 }
 
-function formatFailure({ cmd, summary, frames }) {
-    const where = frames.length ? ` [${frames.slice(0, 3).join(" | ")}]` : "";
-    return `fail: ${[cmd, summary].filter(Boolean).join(" — ")}${where}`;
-}
-
 function formatAlerts(edits) {
     const alerts = edits.flatMap((e) => [
         ...e.contractBreaks.map((text) => `contract(${e.relFile}): ${text}`),
@@ -174,16 +150,6 @@ function formatEdits(edits) {
         .slice(0, 8)
         .map((e) => (e.symbols.length ? `${e.relFile} (${e.symbols.slice(0, 4).join(", ")})` : e.relFile));
     return parts.length > 0 && `edited: ${parts.join("; ")}`;
-}
-
-function formatHotFiles(edits, reads) {
-    const spanByFile = new Map(edits.map((e) => [e.relFile, ""]));
-    for (const r of reads) spanByFile.set(r.relFile, [...r.spans].sort(compareSpanLabels)[0] ?? "");
-    const parts = [...spanByFile]
-        .sort(([a], [b]) => cmpStr(a, b))
-        .slice(0, 6)
-        .map(([file, span]) => (span ? `${file}:${span}` : file));
-    return parts.length > 0 && `hot: ${parts.join(", ")}`;
 }
 
 /** Adds each line that fits. Cuts a longer one short, or leaves it out if there is almost no room. */
@@ -200,7 +166,7 @@ class WorkingCapsuleStore {
     #maxRepos;
     #ttlMs;
     #now;
-    #repos = new Map(); // repo key -> { edits, reads, touches, failure }, least recently used first
+    #repos = new Map(); // repo key -> { edits, touches }, least recently used first
 
     constructor({ maxRepos = DEFAULT_MAX_REPOS, ttlMs = DEFAULT_CAPSULE_TTL_MS, nowFn = Date.now } = {}) {
         this.#maxRepos = maxRepos;
@@ -214,7 +180,7 @@ class WorkingCapsuleStore {
         if (!entry) {
             if (this.#repos.size >= this.#maxRepos) this.prune(now);
             if (this.#repos.size >= this.#maxRepos) this.#repos.delete(this.#repos.keys().next().value);
-            entry = { edits: new Map(), reads: new Map(), touches: new Map(), failure: null };
+            entry = { edits: new Map(), touches: new Map() };
         }
         this.#repos.delete(key);
         this.#repos.set(key, entry);
@@ -230,13 +196,8 @@ class WorkingCapsuleStore {
     /** Forgets what is too old, and the repo itself if nothing is left. */
     #pruneRepo(key, now) {
         const entry = this.#repos.get(key);
-        for (const map of [entry.edits, entry.reads, entry.touches]) this.#dropExpired(map, now);
-        if (entry.failure && now - entry.failure.ts > this.#ttlMs) entry.failure = null;
-        this.#forgetIfEmpty(key, entry);
-    }
-
-    #forgetIfEmpty(key, { edits, reads, touches, failure }) {
-        if (edits.size + reads.size + touches.size === 0 && !failure) this.#repos.delete(key);
+        for (const map of [entry.edits, entry.touches]) this.#dropExpired(map, now);
+        if (entry.edits.size + entry.touches.size === 0) this.#repos.delete(key);
     }
 
     prune(now = this.#now()) {
@@ -269,14 +230,6 @@ class WorkingCapsuleStore {
         });
         dropOldest(edits, MAX_EDITS_PER_REPO);
         if (sid) this.#recordTouch(entry, sid, file, merged, now);
-        return true;
-    }
-
-    recordSessionTouch(absRoot, { sessionId, relFile, symbols, now = this.#now() }) {
-        const sid = normSessionId(sessionId);
-        const file = normalizeRelFile(relFile);
-        if (!sid || !file) return false;
-        this.#recordTouch(this.#touchRepo(absRoot, now), sid, file, symbols, now);
         return true;
     }
 
@@ -319,40 +272,6 @@ class WorkingCapsuleStore {
         return { direct, cone };
     }
 
-    recordFailure(absRoot, { sessionId, cmd, summary, frames, now = this.#now() }) {
-        const failure = {
-            cmd: cleanInline(cmd, 120),
-            summary: cleanInline(summary, 200),
-            frames: cleanList(frames, 120).slice(0, MAX_FRAMES),
-            sessionId: normSessionId(sessionId),
-            ts: now,
-        };
-        if (!failure.cmd && !failure.summary) return false;
-        this.#touchRepo(absRoot, now).failure = failure;
-        return true;
-    }
-
-    recordRead(absRoot, { sessionId, relFile, span, now = this.#now() }) {
-        const file = normalizeRelFile(relFile);
-        if (!file) return false;
-        const { reads } = this.#touchRepo(absRoot, now);
-        const cleanSpan = cleanInline(span, 40);
-        let spans = reads.get(file)?.spans ?? [];
-        if (cleanSpan) spans = [...spans.filter((s) => s !== cleanSpan), cleanSpan].slice(-MAX_SPANS_PER_READ);
-        reads.set(file, { relFile: file, spans, sessionId: normSessionId(sessionId), ts: now });
-        dropOldest(reads, MAX_READS_PER_REPO);
-        return true;
-    }
-
-    clearFailures(absRoot) {
-        const key = canonicalRepoKey(absRoot);
-        const entry = this.#repos.get(key);
-        if (!entry?.failure) return false;
-        entry.failure = null;
-        this.#forgetIfEmpty(key, entry);
-        return true;
-    }
-
     /** Null if there is nothing to tell, or only what `forSessionId` did itself and has not lost to a compaction. */
     formatCapsule(
         absRoot,
@@ -369,24 +288,12 @@ class WorkingCapsuleStore {
         if (!entry) return null;
         this.#pruneRepo(key, now);
 
-        const { failure } = entry;
         const edits = [...entry.edits.values()].sort((a, b) => cmpStr(a.relFile, b.relFile));
-        const reads = [...entry.reads.values()];
-        const known = [...edits, ...reads, ...(failure ? [failure] : [])];
         const sid = normSessionId(forSessionId);
-        if (known.length === 0 || (!postCompact && sid && known.every((item) => item.sessionId === sid))) return null;
+        if (edits.length === 0 || (!postCompact && sid && edits.every((e) => e.sessionId === sid))) return null;
 
-        const isShown = (item) => includeTests || !isTestOrScratchPath(item.relFile);
-        const prodEdits = edits.filter(isShown);
-        const prodReads = reads.filter(isShown);
-        const shownEdits = prodEdits.length > 0 ? prodEdits : edits;
-        const shownReads = prodReads.length > 0 || prodEdits.length > 0 ? prodReads : reads;
-        const lines = [
-            failure && formatFailure(failure),
-            formatAlerts(edits),
-            formatEdits(shownEdits),
-            formatHotFiles(shownEdits, shownReads),
-        ];
+        const shown = edits.filter((e) => includeTests || !isTestOrScratchPath(e.relFile));
+        const lines = [formatAlerts(edits), formatEdits(shown.length > 0 ? shown : edits)];
         const header = "[plexer capsule]";
         const text = joinWithinBytes(header, lines.filter(Boolean), maxBytes);
         return text === header ? null : text;

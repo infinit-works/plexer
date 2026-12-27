@@ -1288,7 +1288,7 @@ export function extractParamMeta(rawParam, origIndex, lang = "js") {
     };
 }
 
-export function computeDiffSummary(rel, before, after, isNewFile = false) {
+function computeDiffSummary(rel, before, after, isNewFile = false) {
     const oldLines = before ? before.split(/\r?\n/) : [];
     const newLines = after ? after.split(/\r?\n/) : [];
     if (isNewFile) return `new file (${newLines.length} lines)`;
