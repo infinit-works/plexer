@@ -1256,131 +1256,140 @@ function runBuildWithSettings(ctx, readEnv) {
         : runDocsBuild(full);
 }
 
+/** Whether only the content of some files changed, so that the settings and the resolved paths of before still count. */
+const isEditOnly = ({ isIncremental, dirtyPaths, deletedPaths }, opts) =>
+    isIncremental &&
+    dirtyPaths.size > 0 &&
+    !deletedPaths.length &&
+    opts.graphOnly &&
+    !opts.exportWiring &&
+    opts.configsUnchanged &&
+    opts.docsUnchanged &&
+    opts.artifactsUnchanged &&
+    opts.noFileAddRemove;
+
+function readSettingsAhead(root, outDir, opts, { walked, repoFiles }) {
+    return {
+        discoveredScopes: discoverScopes(root, repoFiles, opts.contextDir),
+        docsBundle: readMarkdownDocsBundle(root, opts.includeDocs, { outDir, walked }),
+        artifactBundle: readArtifactFilesBundle(root, { outDir, walked }),
+        ...readAllManifestInputs(root, walked),
+    };
+}
+
 export async function buildGraph(dir, opts = {}) {
     const root = resolve(dir);
     const outDir = contextDirFor(root, opts.contextDir);
     assertCacheTarget(root, outDir);
     const lockCache = join(outDir, CACHE_DIR);
-    const delegated = opts._lockToken !== undefined;
-    const token = delegated ? opts._lockToken : crypto.randomUUID();
-    if (delegated) {
+    if (opts._lockToken !== undefined) {
         const holder = readJson(join(lockCache, ".sync.lock"));
-        if (!token || holder?.pid !== process.pid || holder.token !== token)
+        if (!opts._lockToken || holder?.pid !== process.pid || holder.token !== opts._lockToken)
             throw new Error("Invalid graph lock handoff");
-    } else if (!(await waitForBuildLock(lockCache, token, opts.lockTimeoutMs ?? 5000))) {
+        return buildLocked(root, outDir, opts);
+    }
+    const token = crypto.randomUUID();
+    if (!(await waitForBuildLock(lockCache, token, opts.lockTimeoutMs ?? 5000)))
         throw new Error(`timed out waiting for graph build lock: ${lockCache}`);
-    }
     try {
-        const preWalkDirMtimes =
-            opts.dirMtimes && typeof opts.dirMtimes === "object" ? opts.dirMtimes : snapshotDirMtimes(root, outDir);
-        const walkCfg = readWalkConfig(root, opts.contextDir);
-        const onlyDirs = opts.onlyDirs?.length > 0 ? new Set(opts.onlyDirs) : undefined;
-        const canDeferWalk = Boolean(
-            opts.skipWalk && Array.isArray(opts.sourceStats) && opts.artifactsUnchanged !== false,
-        );
-        const walker = createWalkController(root, walkCfg, onlyDirs, opts);
-        if (!canDeferWalk) walker.ensureWalked();
-        const files = Array.isArray(opts.sourceStats)
-            ? opts.sourceStats
-            : listSourceStats(root, outDir, walker.ensureWalked().repoFiles, onlyDirs, opts.extensions, {
-                  includeFixtures: opts.includeFixtures,
-              });
-        const { seed, knownDrift } = resolveSeedAndDrift(root, outDir, opts);
-        if (!opts.graphOnly) ensureGitignored(root, outDir);
-
-        const sqliteStore = openSqliteStore(outDir, { create: true }),
-            dbMeta = readBuildDbMeta(sqliteStore);
-        lap("find files, open index");
-        const known = opts.reuse === false ? null : readKnownFiles(sqliteStore),
-            isIncremental = known !== null;
-        const { isLuau, key: luauKey } = luauMode(walkCfg.manifestMounts),
-            pre = {};
-        const extraction = await extractSourceFiles(files, known, {
-            reuse: opts.reuse,
-            countWords: true,
-            isLuau,
-            luauChanged: dbMeta.luauKey !== luauKey,
-            changed: knownDrift ? new Set([...knownDrift.changed, ...knownDrift.added]) : undefined,
-            meanwhile: () => {
-                if (canDeferWalk) return;
-                const { walked, repoFiles } = walker.ensureWalked();
-                pre.discoveredScopes = discoverScopes(root, repoFiles, opts.contextDir);
-                pre.docsBundle = readMarkdownDocsBundle(root, opts.includeDocs, { outDir, walked });
-                pre.artifactBundle = readArtifactFilesBundle(root, { outDir, walked });
-                Object.assign(pre, readAllManifestInputs(root, walked));
-            },
-        });
-        lap("extract changed files");
-        const { errors, clean, statUpdates } = extraction,
-            paths = new Set(files.map(({ rel }) => rel));
-        errors.push(...walker.leftOut.map(([abs, message]) => `${relPosix(root, abs)}: ${message}`));
-        const dirtyPaths = new Set(Object.keys(extraction.entries)),
-            deletedPaths = [...(known?.keys() ?? [])].filter((path) => !paths.has(path));
-        const sortedLanguages = [...new Set(files.map(({ rel }) => languageLabelOf(rel)).filter(Boolean))].sort(
-            compareUtf16,
-        );
-        const ctx = {
-            root,
-            outDir,
-            gitHead: readGitHeadSha(root),
-            ensureWalked: walker.ensureWalked,
-            files,
-            preWalkDirMtimes,
-            extraction,
-            clean,
-            statUpdates,
-            luauKey,
-            sortedLanguages,
-            sqliteStore,
-            dbMeta,
-            isIncremental,
-            dirtyPaths,
-            deletedPaths,
-            graphOnly: Boolean(opts.graphOnly),
-            exportWiring: Boolean(opts.exportWiring),
-            manifestMounts: walkCfg.manifestMounts,
-            onlyDirs,
-            extensions: opts.extensions,
-            errors,
-        };
-        const isEditOnly =
-            isIncremental &&
-            dirtyPaths.size > 0 &&
-            !deletedPaths.length &&
-            opts.graphOnly &&
-            !opts.exportWiring &&
-            opts.configsUnchanged &&
-            opts.docsUnchanged &&
-            opts.artifactsUnchanged &&
-            opts.noFileAddRemove;
-        const readEnv = (prior) =>
-            resolveBuildEnvInputs(root, outDir, opts, prior, dbMeta, extraction, walker.ensureWalked, pre);
-        const built =
-            (isEditOnly && runEditBuild(ctx)) || runBuildWithSettings({ ...ctx, walked: walker.getWalked() }, readEnv);
-        const { cardsWritten, byKind, byRelation } = await finalizeGraphBuildOutput(
-            root,
-            outDir,
-            opts,
-            built,
-            sortedLanguages,
-        );
-        lap("finish");
-        return {
-            contextDir: outDir,
-            graphPath: built.graphPath,
-            cards: cardsWritten,
-            files: files.length,
-            parsed: dirtyPaths.size - extraction.shared,
-            reused: clean.size + extraction.shared,
-            seededFrom: seed.from,
-            nodes: built.nodeCount ?? built.nodes.length,
-            edges: built.edgeCount ?? built.edges?.length ?? 0,
-            byKind,
-            byRelation,
-            languages: sortedLanguages,
-            errors,
-        };
+        return await buildLocked(root, outDir, opts);
     } finally {
-        if (!delegated) releaseLockIn(lockCache, process.pid, token);
+        releaseLockIn(lockCache, process.pid, token);
     }
+}
+
+async function buildLocked(root, outDir, opts) {
+    const preWalkDirMtimes =
+        opts.dirMtimes && typeof opts.dirMtimes === "object" ? opts.dirMtimes : snapshotDirMtimes(root, outDir);
+    const walkCfg = readWalkConfig(root, opts.contextDir);
+    const onlyDirs = opts.onlyDirs?.length > 0 ? new Set(opts.onlyDirs) : undefined;
+    const canDeferWalk = Boolean(opts.skipWalk && Array.isArray(opts.sourceStats) && opts.artifactsUnchanged !== false);
+    const walker = createWalkController(root, walkCfg, onlyDirs, opts);
+    if (!canDeferWalk) walker.ensureWalked();
+    const files = Array.isArray(opts.sourceStats)
+        ? opts.sourceStats
+        : listSourceStats(root, outDir, walker.ensureWalked().repoFiles, onlyDirs, opts.extensions, {
+              includeFixtures: opts.includeFixtures,
+          });
+    const { seed, knownDrift } = resolveSeedAndDrift(root, outDir, opts);
+    if (!opts.graphOnly) ensureGitignored(root, outDir);
+
+    const sqliteStore = openSqliteStore(outDir, { create: true }),
+        dbMeta = readBuildDbMeta(sqliteStore);
+    lap("find files, open index");
+    const known = opts.reuse === false ? null : readKnownFiles(sqliteStore),
+        isIncremental = known !== null;
+    const { isLuau, key: luauKey } = luauMode(walkCfg.manifestMounts);
+    let pre = {};
+    const extraction = await extractSourceFiles(files, known, {
+        reuse: opts.reuse,
+        countWords: true,
+        isLuau,
+        luauChanged: dbMeta.luauKey !== luauKey,
+        changed: knownDrift ? new Set([...knownDrift.changed, ...knownDrift.added]) : undefined,
+        meanwhile: () => {
+            if (!canDeferWalk) pre = readSettingsAhead(root, outDir, opts, walker.ensureWalked());
+        },
+    });
+    lap("extract changed files");
+    const { errors, clean, statUpdates } = extraction,
+        paths = new Set(files.map(({ rel }) => rel));
+    errors.push(...walker.leftOut.map(([abs, message]) => `${relPosix(root, abs)}: ${message}`));
+    const dirtyPaths = new Set(Object.keys(extraction.entries)),
+        deletedPaths = [...(known?.keys() ?? [])].filter((path) => !paths.has(path));
+    const sortedLanguages = [...new Set(files.map(({ rel }) => languageLabelOf(rel)).filter(Boolean))].sort(
+        compareUtf16,
+    );
+    const ctx = {
+        root,
+        outDir,
+        gitHead: readGitHeadSha(root),
+        ensureWalked: walker.ensureWalked,
+        files,
+        preWalkDirMtimes,
+        extraction,
+        clean,
+        statUpdates,
+        luauKey,
+        sortedLanguages,
+        sqliteStore,
+        dbMeta,
+        isIncremental,
+        dirtyPaths,
+        deletedPaths,
+        graphOnly: Boolean(opts.graphOnly),
+        exportWiring: Boolean(opts.exportWiring),
+        manifestMounts: walkCfg.manifestMounts,
+        onlyDirs,
+        extensions: opts.extensions,
+        errors,
+    };
+    const readEnv = (prior) =>
+        resolveBuildEnvInputs(root, outDir, opts, prior, dbMeta, extraction, walker.ensureWalked, pre);
+    const built =
+        (isEditOnly(ctx, opts) && runEditBuild(ctx)) ||
+        runBuildWithSettings({ ...ctx, walked: walker.getWalked() }, readEnv);
+    const { cardsWritten, byKind, byRelation } = await finalizeGraphBuildOutput(
+        root,
+        outDir,
+        opts,
+        built,
+        sortedLanguages,
+    );
+    lap("finish");
+    return {
+        contextDir: outDir,
+        graphPath: built.graphPath,
+        cards: cardsWritten,
+        files: files.length,
+        parsed: dirtyPaths.size - extraction.shared,
+        reused: clean.size + extraction.shared,
+        seededFrom: seed.from,
+        nodes: built.nodeCount ?? built.nodes.length,
+        edges: built.edgeCount ?? built.edges?.length ?? 0,
+        byKind,
+        byRelation,
+        languages: sortedLanguages,
+        errors,
+    };
 }

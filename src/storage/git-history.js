@@ -182,104 +182,38 @@ function computeCochangeEdges(commits) {
     return edges;
 }
 
-/**
- * Syncs recent git commit subjects and temporal co-change edges into SQLite.
- * Instant (<2ms) no-op when HEAD SHA and DB inode haven't changed; zero-cost
- * `{ available: false }` when `.git` is absent or repository has fewer than 2 commits.
- */
-export function syncGitHistoryIndex(absRoot, ctxDir, { maxCommits = MAX_COMMITS_INDEXED, force = false } = {}) {
-    if (!absRoot || !ctxDir) return { available: false, reason: "missing_args" };
-    const root = resolve(absRoot);
-    const gitInfo = resolveGitRoot(root);
-    if (!gitInfo) {
-        return { available: false, reason: "no_git" };
-    }
+function rememberSynced(key, result) {
+    syncedHeadCache.delete(key);
+    if (syncedHeadCache.size >= MAX_SYNCED_HEAD_CACHE) syncedHeadCache.delete(syncedHeadCache.keys().next().value);
+    syncedHeadCache.set(key, result);
+    return result;
+}
 
-    const headSha = readCheckoutHeadSha(gitInfo.gitRoot);
-    if (!headSha) {
-        return { available: false, reason: "no_head" };
-    }
-
-    const limit = Math.max(2, Math.min(Number(maxCommits) || MAX_COMMITS_INDEXED, 5000));
-    const dbSigBefore = dbFileIdentity(ctxDir);
-    const memKey = `${resolve(ctxDir)}\0${dbSigBefore}\0${headSha}\0${limit}\0${SCHEMA_REV}`;
-    if (!force && dbSigBefore !== "none" && syncedHeadCache.has(memKey)) {
-        return { ...syncedHeadCache.get(memKey), cached: true };
-    }
-
-    const store = openSqliteStore(ctxDir, { create: true, readOnly: false });
-    if (!store || store.readOnly) {
-        return { available: false, reason: "store_unavailable" };
-    }
-    const dbSig = dbFileIdentity(ctxDir);
-    const finalKey = `${resolve(ctxDir)}\0${dbSig}\0${headSha}\0${limit}\0${SCHEMA_REV}`;
-    const cacheSynced = (res) => {
-        if (syncedHeadCache.size >= MAX_SYNCED_HEAD_CACHE && !syncedHeadCache.has(finalKey)) {
-            const oldest = syncedHeadCache.keys().next().value;
-            if (oldest !== undefined) syncedHeadCache.delete(oldest);
-        }
-        syncedHeadCache.delete(finalKey);
-        syncedHeadCache.set(finalKey, res);
-        return res;
+/** What an earlier sync has stored for this commit, or null. */
+function readStoredSync(store, headSha, limit) {
+    const isCurrent =
+        getHistoryMeta(store, "head_sha") === headSha &&
+        Number(getHistoryMeta(store, "max_commits") ?? 0) === limit &&
+        getHistoryMeta(store, "schema_rev") === SCHEMA_REV;
+    const hasDocs = () => {
+        prepareStmt(store, "SELECT 1 FROM git_commit_docs LIMIT 1").get();
+        return true;
     };
+    if (!isCurrent || !withMissingTableFallback(hasDocs, false)) return null;
+    if (getHistoryMeta(store, "available") === "0")
+        return { available: false, cached: true, headSha, reason: "insufficient_commits" };
+    return {
+        available: true,
+        cached: true,
+        headSha,
+        commitsIndexed: Number(getHistoryMeta(store, "commits_indexed") ?? 0),
+        cochangeEdges: Number(getHistoryMeta(store, "cochange_edges") ?? 0),
+    };
+}
 
-    if (!force) {
-        const storedHead = getHistoryMeta(store, "head_sha");
-        const storedLimit = Number(getHistoryMeta(store, "max_commits") ?? 0);
-        const storedRev = getHistoryMeta(store, "schema_rev");
-        if (storedHead === headSha && storedLimit === limit && storedRev === SCHEMA_REV) {
-            const hasTable = withMissingTableFallback(
-                () => Boolean(prepareStmt(store, "SELECT 1 FROM git_commit_docs LIMIT 1").get() || true),
-                false,
-            );
-            if (hasTable) {
-                const avail = getHistoryMeta(store, "available");
-                if (avail === "0") {
-                    return cacheSynced({ available: false, cached: true, headSha, reason: "insufficient_commits" });
-                }
-                return cacheSynced({
-                    available: true,
-                    cached: true,
-                    headSha,
-                    commitsIndexed: Number(getHistoryMeta(store, "commits_indexed") ?? 0),
-                    cochangeEdges: Number(getHistoryMeta(store, "cochange_edges") ?? 0),
-                });
-            }
-        }
-    }
-    ensureGitHistoryTables(store);
-
-    const commits = scanGitHistoryCommits(root, limit, null);
-    if (commits === null) {
-        return { available: false, reason: "git_log_failed" };
-    }
-    if (commits.length < 2) {
-        withSqliteTransaction(store, (s) => {
-            s.db.exec("DELETE FROM git_commit_docs; DELETE FROM git_cochange_edges;");
-            setHistoryMeta(s, {
-                head_sha: headSha,
-                max_commits: limit,
-                schema_rev: SCHEMA_REV,
-                available: "0",
-                commits_indexed: commits.length,
-                cochange_edges: 0,
-            });
-        });
-        return cacheSynced({
-            available: false,
-            cached: false,
-            headSha,
-            commitsIndexed: commits.length,
-            cochangeEdges: 0,
-            reason: "insufficient_commits",
-        });
-    }
-
-    const edges = computeCochangeEdges(commits);
-
+function replaceStoredHistory(store, commits, edges, meta) {
     withSqliteTransaction(store, (s) => {
         s.db.exec("DELETE FROM git_commit_docs; DELETE FROM git_cochange_edges;");
-
         const docInserter = createBatchInserter(
             s,
             "INSERT OR REPLACE INTO git_commit_docs(sha, ts, subject, files_json, is_bulk)",
@@ -291,35 +225,64 @@ export function syncGitHistoryIndex(absRoot, ctxDir, { maxCommits = MAX_COMMITS_
         }
         docInserter.flush();
 
-        if (edges.length > 0) {
-            const edgeInserter = createBatchInserter(
-                s,
-                "INSERT OR REPLACE INTO git_cochange_edges(file_a, file_b, shared_commits, total_a, total_b, score, last_at)",
-                7,
-                Math.min(128, edges.length),
-            );
-            for (const e of edges) {
-                edgeInserter.push(e.fileA, e.fileB, e.shared, e.totalA, e.totalB, e.score, e.lastAt);
-            }
-            edgeInserter.flush();
+        const edgeInserter = createBatchInserter(
+            s,
+            "INSERT OR REPLACE INTO git_cochange_edges(file_a, file_b, shared_commits, total_a, total_b, score, last_at)",
+            7,
+            Math.min(128, Math.max(1, edges.length)),
+        );
+        for (const e of edges) {
+            edgeInserter.push(e.fileA, e.fileB, e.shared, e.totalA, e.totalB, e.score, e.lastAt);
         }
-
-        setHistoryMeta(s, {
-            head_sha: headSha,
-            max_commits: limit,
-            schema_rev: SCHEMA_REV,
-            available: "1",
-            commits_indexed: commits.length,
-            cochange_edges: edges.length,
-        });
+        edgeInserter.flush();
+        setHistoryMeta(s, meta);
     });
+}
 
-    return cacheSynced({
-        available: true,
+/**
+ * Syncs recent git commit subjects and temporal co-change edges into SQLite.
+ * Instant (<2ms) no-op when HEAD SHA and DB inode haven't changed; zero-cost
+ * `{ available: false }` when `.git` is absent or repository has fewer than 2 commits.
+ */
+export function syncGitHistoryIndex(absRoot, ctxDir, { maxCommits = MAX_COMMITS_INDEXED, force = false } = {}) {
+    if (!absRoot || !ctxDir) return { available: false, reason: "missing_args" };
+    const root = resolve(absRoot);
+    const gitInfo = resolveGitRoot(root);
+    if (!gitInfo) return { available: false, reason: "no_git" };
+    const headSha = readCheckoutHeadSha(gitInfo.gitRoot);
+    if (!headSha) return { available: false, reason: "no_head" };
+
+    const limit = Math.max(2, Math.min(Number(maxCommits) || MAX_COMMITS_INDEXED, 5000));
+    const keyFor = (dbSig) => `${resolve(ctxDir)}\0${dbSig}\0${headSha}\0${limit}\0${SCHEMA_REV}`;
+    const remembered = force ? null : syncedHeadCache.get(keyFor(dbFileIdentity(ctxDir)));
+    if (remembered) return { ...remembered, cached: true };
+
+    const store = openSqliteStore(ctxDir, { create: true, readOnly: false });
+    if (!store || store.readOnly) return { available: false, reason: "store_unavailable" };
+    const key = keyFor(dbFileIdentity(ctxDir));
+    const stored = force ? null : readStoredSync(store, headSha, limit);
+    if (stored) return rememberSynced(key, stored);
+
+    ensureGitHistoryTables(store);
+    const commits = scanGitHistoryCommits(root, limit, null);
+    if (commits === null) return { available: false, reason: "git_log_failed" };
+    const available = commits.length >= 2;
+    const edges = available ? computeCochangeEdges(commits) : [];
+    replaceStoredHistory(store, available ? commits : [], edges, {
+        head_sha: headSha,
+        max_commits: limit,
+        schema_rev: SCHEMA_REV,
+        available: available ? "1" : "0",
+        commits_indexed: commits.length,
+        cochange_edges: edges.length,
+    });
+    return rememberSynced(key, {
+        available,
         cached: false,
         headSha,
         commitsIndexed: commits.length,
         cochangeEdges: edges.length,
+        ...(available ? {} : { reason: "insufficient_commits" }),
     });
 }
 

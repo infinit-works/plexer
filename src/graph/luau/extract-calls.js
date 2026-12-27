@@ -425,208 +425,116 @@ function scanLuauReexports(n, luauCtx) {
     for (let i = 0; i < n.namedChildCount; i++) scanLuauReexports(n.namedChild(i), luauCtx);
 }
 
-function recordLuauChainCall(
-    luauCtx,
-    chain,
-    at,
-    line,
-    extra = {},
-    scopeTypes = null,
-    scopeParams = luauCtx.paramNames,
-) {
-    if (!chain?.length) return;
-    if (chain.length === 1) {
-        const name = chain[0];
-        if (luauCtx.defNameAt.has(at)) return;
-        const b = luauCtx.reqBindings.get(name);
-        if (b)
-            luauCtx.rawCalls.push({
-                at,
-                line,
-                name: b.chain?.length ? b.chain[b.chain.length - 1] : name,
-                specifier: b.spec,
-                barrel: b.barrel,
-                chain: b.chain ?? [],
-                directModuleCall: !b.chain?.length,
-                ...extra,
-            });
-        else if (!LUAU_GLOBAL_BUILTINS.has(name)) luauCtx.rawCalls.push({ at, line, name, ...extra });
-        return;
-    }
-    const t0 = chain[0],
-        leaf = chain[chain.length - 1];
-    // Roblox RemoteEvent/RemoteFunction emit or listen (checked before stdlib skip so game/script/workspace work).
-    const enc = enclosingDef(luauCtx.defs, at),
-        src = enc?.id ?? luauCtx.rel;
-    if (REMOTE_EMIT_METHODS.has(leaf)) {
-        const ch = resolveRemoteChannelName(chain.slice(0, -1), luauCtx);
-        if (ch)
-            luauCtx.rawEdges.push({
-                source: src,
-                relation: "roblox_remote_emit",
-                channel: ch,
-                file: luauCtx.rel,
-                ...lineMeta(line),
-            });
-    } else if (
-        (leaf === "Connect" || leaf === "Once") &&
-        chain.length >= 3 &&
-        REMOTE_SIGNAL_PROPS.has(chain[chain.length - 2])
-    ) {
-        const ch = resolveRemoteChannelName(chain.slice(0, -2), luauCtx);
-        if (ch)
-            luauCtx.rawEdges.push({
-                source: src,
-                relation: "roblox_remote_listen",
-                channel: ch,
-                file: luauCtx.rel,
-                ...lineMeta(line),
-            });
-    }
-    if (LUAU_STDLIB_TABLES.has(t0)) return;
-    const scoped = scopeTypes?.get(t0);
-    if (scoped) {
-        if (scoped.isUntypedOrPrimitive) {
-            luauCtx.rawCalls.push({
-                at,
-                line,
-                name: leaf,
-                recvName: t0,
-                chain: chain.slice(1),
-                sameFileOnly: true,
-                noFallback: true,
-                ...extra,
-            });
-            return;
-        }
-        if (scoped.spec || scoped.barrel || scoped.callReturnOf) {
-            luauCtx.rawCalls.push({
-                at,
-                line,
-                name: leaf,
-                specifier: scoped.spec,
-                barrel: scoped.barrel,
-                chain: [...(scoped.chain ?? []), ...chain.slice(1)],
-                ...(scoped.callReturnOf ? { callReturnOf: scoped.callReturnOf } : {}),
-                ...(scoped.chainedVia ? { chainedVia: scoped.chainedVia } : {}),
-                ...extra,
-            });
-            return;
-        }
-        if (scoped.sameFileClass) {
-            luauCtx.rawCalls.push({
-                at,
-                line,
-                name: `${scoped.sameFileClass}.${chain.slice(1).join(".")}`,
-                fallbackName: chain.slice(1).join("."),
-                sameFileOnly: true,
-                noFallback: true,
-                ...extra,
-            });
-            return;
-        }
-    }
-    if (luauCtx.isBarrelTarget(t0))
-        luauCtx.rawCalls.push({ at, line, name: leaf, barrel: true, chain: chain.slice(1), ...extra });
-    else if (luauCtx.reqBindings.has(t0)) {
-        const b = luauCtx.reqBindings.get(t0);
-        luauCtx.rawCalls.push({
-            at,
-            line,
-            name: leaf,
+function pushCall(luauCtx, node, call) {
+    call.at = node.startIndex;
+    call.line = nodeLine(node);
+    luauCtx.rawCalls.push(call);
+}
+
+/** `extra` is what the call site knows besides the name. */
+function recordLuauNameCall(luauCtx, name, node, extra) {
+    if (luauCtx.defNameAt.has(node.startIndex)) return;
+    const b = luauCtx.reqBindings.get(name);
+    if (b)
+        pushCall(luauCtx, node, {
+            name: b.chain?.length ? b.chain[b.chain.length - 1] : name,
             specifier: b.spec,
             barrel: b.barrel,
-            chain: [...(b.chain ?? []), ...chain.slice(1)],
+            chain: b.chain ?? [],
+            directModuleCall: !b.chain?.length,
             ...extra,
         });
-    } else if (luauCtx.isPrimaryTable(t0) && luauCtx.submodules[chain[1]]) {
-        const sm = luauCtx.submodules[chain[1]],
-            fc = [...(sm.chain ?? []), ...chain.slice(2)];
-        luauCtx.rawCalls.push({
-            at,
-            line,
+    else if (!LUAU_GLOBAL_BUILTINS.has(name)) pushCall(luauCtx, node, { name, ...extra });
+}
+
+/** Roblox RemoteEvent/RemoteFunction emit or listen. */
+function recordLuauRemoteEvent(luauCtx, chain, node) {
+    const leaf = chain[chain.length - 1];
+    const isListen =
+        (leaf === "Connect" || leaf === "Once") &&
+        chain.length >= 3 &&
+        REMOTE_SIGNAL_PROPS.has(chain[chain.length - 2]);
+    if (!isListen && !REMOTE_EMIT_METHODS.has(leaf)) return;
+    const channel = resolveRemoteChannelName(chain.slice(0, isListen ? -2 : -1), luauCtx);
+    if (channel)
+        luauCtx.rawEdges.push({
+            source: enclosingDef(luauCtx.defs, node.startIndex)?.id ?? luauCtx.rel,
+            relation: isListen ? "roblox_remote_listen" : "roblox_remote_emit",
+            channel,
+            file: luauCtx.rel,
+            ...lineMeta(nodeLine(node)),
+        });
+}
+
+const moduleMember = (mod, members) => ({
+    name: members[members.length - 1],
+    specifier: mod.spec,
+    barrel: mod.barrel,
+    chain: [...(mod.chain ?? []), ...members],
+});
+
+/** The call of a member on a value of a known type: a class in this file or something of another module. */
+function typedMemberCall(type, members) {
+    if (type.sameFileClass) {
+        const name = members.join(".");
+        return { name: `${type.sameFileClass}.${name}`, fallbackName: name, sameFileOnly: true, noFallback: true };
+    }
+    if (!type.spec && !type.barrel && !type.callReturnOf) return null;
+    const call = moduleMember(type, members);
+    if (type.callReturnOf) call.callReturnOf = type.callReturnOf;
+    if (type.chainedVia) call.chainedVia = type.chainedVia;
+    return call;
+}
+
+/** What `head.members()` calls, by what the head is. */
+function luauMemberCall(luauCtx, chain, scopeTypes, scopeParams) {
+    const head = chain[0],
+        leaf = chain[chain.length - 1],
+        members = chain.slice(1);
+    const type = scopeTypes.get(head);
+    if (type?.isUntypedOrPrimitive)
+        return { name: leaf, recvName: head, chain: members, sameFileOnly: true, noFallback: true };
+    const typed = type && typedMemberCall(type, members);
+    if (typed) return typed;
+    if (luauCtx.isBarrelTarget(head)) return { name: leaf, barrel: true, chain: members };
+    const binding = luauCtx.reqBindings.get(head);
+    if (binding) return moduleMember(binding, members);
+    const isPrimary = luauCtx.isPrimaryTable(head);
+    const sub = isPrimary ? luauCtx.submodules[members[0]] : null;
+    if (sub) {
+        const subChain = [...(sub.chain ?? []), ...chain.slice(2)];
+        return {
             name: leaf,
-            specifier: sm.spec,
-            barrel: sm.barrel,
-            chain: fc,
-            directModuleCall: fc.length === 0,
-            ...extra,
-        });
-    } else if (scopeParams?.has(t0))
-        luauCtx.rawCalls.push({
-            at,
-            line,
-            name: leaf,
-            barrel: true,
-            recvName: t0,
-            chain: chain.slice(1),
-            fallbackSameFile: true,
-            ...extra,
-        });
-    else if (t0 === "self" || luauCtx.isPrimaryTable(t0))
-        luauCtx.rawCalls.push({
-            at,
-            line,
-            name: chain.slice(1).join("."),
-            fallbackName: leaf,
-            sameFileOnly: true,
-            ...extra,
-        });
-    else if (luauCtx.localTables.has(t0))
-        luauCtx.rawCalls.push({
-            at,
-            line,
-            name: chain.join("."),
-            fallbackName: leaf,
-            sameFileOnly: true,
-            noFallback: true,
-            ...extra,
-        });
-    else
-        luauCtx.rawCalls.push({
-            at,
-            line,
-            name: leaf,
-            recvName: t0,
-            chain: chain.slice(1),
-            sameFileOnly: true,
-            ...extra,
-        });
+            specifier: sub.spec,
+            barrel: sub.barrel,
+            chain: subChain,
+            directModuleCall: subChain.length === 0,
+        };
+    }
+    if (scopeParams.has(head))
+        return { name: leaf, barrel: true, recvName: head, chain: members, fallbackSameFile: true };
+    if (head === "self" || isPrimary) return { name: members.join("."), fallbackName: leaf, sameFileOnly: true };
+    if (luauCtx.localTables.has(head))
+        return { name: chain.join("."), fallbackName: leaf, sameFileOnly: true, noFallback: true };
+    return { name: leaf, recvName: head, chain: members, sameFileOnly: true };
+}
+
+function recordLuauChainCall(luauCtx, chain, node, scopeTypes, scopeParams) {
+    if (chain.length === 1) return recordLuauNameCall(luauCtx, chain[0], node);
+    // Before the check for the standard library, so that game, script and workspace work.
+    recordLuauRemoteEvent(luauCtx, chain, node);
+    if (!LUAU_STDLIB_TABLES.has(chain[0]))
+        pushCall(luauCtx, node, luauMemberCall(luauCtx, chain, scopeTypes, scopeParams));
 }
 
 function inspectLuauReceiverExprCall(callee, luauCtx, scopeTypes) {
     if (callee.type !== "dot_index_expression" && callee.type !== "method_index_expression") return false;
     const recvNode = callee.childForFieldName("table"),
         fld = callee.childForFieldName("field") ?? callee.childForFieldName("method");
-    const target = recvNode && fld ? inferExprModuleTarget(recvNode, luauCtx, scopeTypes) : null;
-    if (!target || target.isUntypedOrPrimitive) return false;
-    const at = fld.startIndex,
-        line = nodeLine(fld);
-    if (target.sameFileClass) {
-        luauCtx.rawCalls.push({
-            at,
-            line,
-            name: `${target.sameFileClass}.${fld.text}`,
-            fallbackName: fld.text,
-            sameFileOnly: true,
-            noFallback: true,
-        });
-        return true;
-    }
-    if (target.spec || target.barrel || target.callReturnOf) {
-        luauCtx.rawCalls.push({
-            at,
-            line,
-            name: fld.text,
-            specifier: target.spec,
-            barrel: target.barrel,
-            chain: [...(target.chain ?? []), fld.text],
-            ...(target.callReturnOf ? { callReturnOf: target.callReturnOf } : {}),
-            ...(target.chainedVia ? { chainedVia: target.chainedVia } : {}),
-        });
-        return true;
-    }
-    return false;
+    const type = recvNode && fld ? inferExprModuleTarget(recvNode, luauCtx, scopeTypes) : null;
+    const call = type && !type.isUntypedOrPrimitive ? typedMemberCall(type, [fld.text]) : null;
+    if (call) pushCall(luauCtx, fld, call);
+    return Boolean(call);
 }
 
 function inspectLuauCallArgs(args, chain, luauCtx, scopeTypes, scopeParams) {
@@ -637,19 +545,10 @@ function inspectLuauCallArgs(args, chain, luauCtx, scopeTypes, scopeParams) {
         const arg = unwrapExpr(args.namedChild(i));
         if (!arg) continue;
         if (arg.type === "identifier" && (luauCtx.sameFileFnNames.has(arg.text) || luauCtx.reqBindings.has(arg.text))) {
-            recordLuauChainCall(
-                luauCtx,
-                [arg.text],
-                arg.startIndex,
-                nodeLine(arg),
-                { sameFileOnly: !luauCtx.reqBindings.has(arg.text) },
-                scopeTypes,
-                scopeParams,
-            );
+            recordLuauNameCall(luauCtx, arg.text, arg, { sameFileOnly: !luauCtx.reqBindings.has(arg.text) });
         } else if (isHO && arg.type === "dot_index_expression") {
             const ac = extractAccessChain(arg);
-            if (ac?.length >= 2)
-                recordLuauChainCall(luauCtx, ac, arg.startIndex, nodeLine(arg), {}, scopeTypes, scopeParams);
+            if (ac) recordLuauChainCall(luauCtx, ac, arg, scopeTypes, scopeParams);
         }
     }
 }
@@ -716,16 +615,13 @@ function inspectLuauFunctionCall(n, luauCtx, scopeTypes, scopeParams) {
     const tok = callee.childForFieldName?.("field") ?? callee.childForFieldName?.("method") ?? callee;
     if (!chain || tblType === "parenthesized_expression" || tblType === "cast_expression") {
         if (!inspectLuauReceiverExprCall(callee, luauCtx, scopeTypes) && chain)
-            recordLuauChainCall(luauCtx, chain, tok.startIndex, nodeLine(tok), {}, scopeTypes, scopeParams);
+            recordLuauChainCall(luauCtx, chain, tok, scopeTypes, scopeParams);
     } else {
-        const at = tok.startIndex,
-            line = nodeLine(tok),
-            last = chain[chain.length - 1];
-        recordLuauChainCall(luauCtx, chain, at, line, {}, scopeTypes, scopeParams);
+        const last = chain[chain.length - 1];
+        recordLuauChainCall(luauCtx, chain, tok, scopeTypes, scopeParams);
         if ((last === "new" || last === "create") && chain.length >= 2 && !LUAU_STDLIB_TABLES.has(chain[0]) && args) {
             const cls = extractStringLiteral(args);
-            if (cls && /^[A-Z][A-Za-z0-9_]*$/.test(cls))
-                luauCtx.rawCalls.push({ at, line, name: last, factoryClass: cls });
+            if (cls && /^[A-Z][A-Za-z0-9_]*$/.test(cls)) pushCall(luauCtx, tok, { name: last, factoryClass: cls });
         }
     }
     inspectLuauCallArgs(args, chain, luauCtx, scopeTypes, scopeParams);

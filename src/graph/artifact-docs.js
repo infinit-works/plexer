@@ -229,114 +229,82 @@ function resolveDocTargetWithSite(state, sourceDir, decodedPath, site, isAssetHi
     return (isRootRel && !site ? tryPublic(["public"]) : null) ?? { hit: null, normalized, ignoredRoute: false };
 }
 
-function resolveDocLink(state, sourceRel, sourceDir, rawTarget, lineNum, resolvedOnLine, opts = {}) {
+/** The path and the anchor of a link into the repository, or null for a link to somewhere else. */
+function parseDocTarget(state, rawTarget) {
     let effective = rawTarget;
-    let isSelfRepoUrl = false;
-    if (/^https?:\/\//i.test(String(rawTarget || "").trim())) {
+    const isUrl = /^https?:\/\//i.test(String(rawTarget || "").trim());
+    if (isUrl) {
         const unwrapped = unwrapSelfRepoRawOrBlobUrl(rawTarget, state.selfRepoSlugs, state.repoFileSet);
-        if (!unwrapped) return;
+        if (!unwrapped) return null;
         effective = `/${unwrapped}`;
-        isSelfRepoUrl = true;
     }
-    const hasBrackets = effective.includes("[") || effective.includes("]");
-    if (hasExternalSchemeOrPlaceholder(effective, hasBrackets ? { allowBrackets: true } : null)) return;
+    const hasBrackets = /[[\]]/.test(effective);
+    if (hasExternalSchemeOrPlaceholder(effective, { allowBrackets: hasBrackets })) return null;
     const hashIdx = effective.indexOf("#");
-    const cleanPath = (hashIdx >= 0 ? effective.slice(0, hashIdx) : effective).split("?")[0].trim();
-    const anchor = hashIdx >= 0 ? effective.slice(hashIdx + 1) : "";
-    if (!cleanPath) return;
-    let decodedPath = cleanPath;
+    let path = (hashIdx >= 0 ? effective.slice(0, hashIdx) : effective).split("?")[0].trim();
+    if (!path) return null;
     try {
-        decodedPath = decodeURIComponent(cleanPath);
+        path = decodeURIComponent(path);
     } catch {
-        decodedPath = cleanPath;
+        // A stray % is part of the name.
     }
+    return { path, anchor: hashIdx >= 0 ? effective.slice(hashIdx + 1) : "", hasBrackets, isUrl };
+}
 
-    const isAssetHint = Boolean(opts.isAsset || STATIC_ASSET_EXT_RE.test(decodedPath));
+/** What an anchor points to in a file: some lines or a symbol. With a reason if that is not there. */
+function resolveAnchor(state, file, anchor) {
+    const lines = /^L(\d+)(?:-L?(\d+))?$/i.exec(anchor);
+    if (lines) {
+        const { reason } = validateLineRangeOnFile(state, file, Number(lines[1]), Number(lines[2] ?? lines[1]));
+        return { target: file, reason };
+    }
+    if (!state.codeFilePaths.has(file) || !/^[A-Za-z_$][\w$.]*$/.test(anchor)) return { target: file };
+    const symbols = state.symbolsByFile.get(file);
+    const found = symbols?.get(anchor) ?? symbols?.get(anchor.split(".").pop());
+    if (found) return { target: found[0].id };
+    return symbols ? { target: `${file}#${anchor}`, reason: "missing_symbol" } : { target: file };
+}
+
+function resolveDocLink(state, sourceRel, sourceDir, rawTarget, lineNum, resolvedOnLine, opts = {}) {
+    const parsed = parseDocTarget(state, rawTarget);
+    if (!parsed) return;
+    const { path, anchor, hasBrackets, isUrl } = parsed;
+    const isAssetHint = Boolean(opts.isAsset || STATIC_ASSET_EXT_RE.test(path));
     const { hit, normalized, ignoredRoute, siteSubRoute } = resolveDocTargetWithSite(
         state,
         sourceDir,
-        decodedPath,
-        isSelfRepoUrl ? null : (opts.site ?? null),
+        path,
+        isUrl ? null : (opts.site ?? null),
         isAssetHint,
     );
-    const outDirPrefix = state.outDirBasePrefix ?? "plexer/";
-    if (!normalized || normalized === sourceRel || normalized.startsWith(outDirPrefix)) return;
+    if (!normalized || normalized === sourceRel || normalized.startsWith(state.outDirBasePrefix)) return;
     if (hasBrackets && !hit) return;
 
-    const refKind = opts.refKind ?? "md_link";
-    const relation = isAssetHint && hit && STATIC_ASSET_EXT_RE.test(hit.target) ? "asset_link" : "doc_link";
-    if (hit) {
-        if (hit.kind !== "dir") resolvedOnLine.add(hit.target);
-        const spanM = anchor && hit.kind !== "dir" ? /^L(\d+)(?:-L?(\d+))?$/i.exec(anchor) : null;
-        if (spanM) {
-            const check = validateLineRangeOnFile(
-                state,
-                hit.target,
-                Number(spanM[1]),
-                spanM[2] ? Number(spanM[2]) : Number(spanM[1]),
-            );
-            if (!check.valid) {
-                recordLink(
-                    state,
-                    sourceRel,
-                    hit.target,
-                    "doc_link",
-                    "extracted",
-                    lineNum,
-                    rawTarget,
-                    refKind,
-                    check.reason,
-                );
-                return;
-            }
-        } else if (
-            anchor &&
-            hit.kind !== "dir" &&
-            state.codeFilePaths.has(hit.target) &&
-            /^[A-Za-z_$][\w$.]*$/.test(anchor)
-        ) {
-            const fileSyms = state.symbolsByFile.get(hit.target);
-            const direct =
-                fileSyms?.get(anchor) ?? (anchor.includes(".") ? fileSyms?.get(anchor.split(".").pop()) : null);
-            if (direct?.length) {
-                recordLink(state, sourceRel, direct[0].id, relation, "extracted", lineNum, rawTarget, refKind);
-                return;
-            }
-            if (fileSyms?.size && !opts.softBroken) {
-                recordLink(
-                    state,
-                    sourceRel,
-                    `${hit.target}#${anchor}`,
-                    relation,
-                    "extracted",
-                    lineNum,
-                    rawTarget,
-                    refKind,
-                    "missing_symbol",
-                );
-                return;
-            }
-        }
-        recordLink(state, sourceRel, hit.target, relation, "extracted", lineNum, rawTarget, refKind);
-        return;
-    }
-    if (ignoredRoute) {
-        const apiSymId = siteSubRoute ? tryResolveGeneratedApiSymbol(state, siteSubRoute, anchor) : null;
-        if (apiSymId)
-            recordLink(state, sourceRel, apiSymId, "doc_link", "inferred", lineNum, rawTarget, "doc_api_route");
-    } else if (!opts.softBroken) {
+    const record = (target, relation, reason) =>
         recordLink(
             state,
             sourceRel,
-            normalized,
-            isAssetHint ? "asset_link" : "doc_link",
+            target,
+            relation,
             "extracted",
             lineNum,
             rawTarget,
-            refKind,
-            "missing_target",
+            opts.refKind ?? "md_link",
+            reason,
         );
-    }
+    if (hit) {
+        const relation = isAssetHint && STATIC_ASSET_EXT_RE.test(hit.target) ? "asset_link" : "doc_link";
+        if (hit.kind === "dir") return record(hit.target, relation);
+        resolvedOnLine.add(hit.target);
+        const { target, reason } = resolveAnchor(state, hit.target, anchor);
+        if (reason === "line_out_of_range") record(target, "doc_link", reason);
+        else if (reason && opts.softBroken) record(hit.target, relation);
+        else record(target, relation, reason);
+    } else if (ignoredRoute) {
+        const apiSymId = siteSubRoute ? tryResolveGeneratedApiSymbol(state, siteSubRoute, anchor) : null;
+        if (apiSymId)
+            recordLink(state, sourceRel, apiSymId, "doc_link", "inferred", lineNum, rawTarget, "doc_api_route");
+    } else if (!opts.softBroken) record(normalized, isAssetHint ? "asset_link" : "doc_link", "missing_target");
 }
 
 function resolveBacktickPathCandidate(state, sourceRel, sourceDir, token, lineNum, resolvedOnLine, softBroken) {
@@ -361,14 +329,13 @@ function resolveBacktickPathCandidate(state, sourceRel, sourceDir, token, lineNu
     const slashIdx = filePart.indexOf("/");
     if (slashIdx > 0 && MIME_PREFIXES.has(filePart.slice(0, slashIdx).toLowerCase())) return false;
     const cleanFile = filePart.replace(/^\.\//, "").replace(/\/+$/, "");
-    const outDirPrefix = state.outDirBasePrefix ?? "plexer/";
     if (
         !cleanFile ||
         cleanFile === ".." ||
         cleanFile.startsWith("../") ||
         cleanFile.startsWith("..\\") ||
         cleanFile.startsWith("/") ||
-        cleanFile.startsWith(outDirPrefix)
+        cleanFile.startsWith(state.outDirBasePrefix)
     )
         return false;
     if (!cleanFile.includes("/") && !KNOWN_FILE_EXT_RE.test(cleanFile)) return false;

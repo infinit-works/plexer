@@ -4,7 +4,7 @@
 import { compareUtf16, pushMap } from "../util/paths.js";
 import { closeSync, existsSync, openSync, readdirSync, readFileSync, readSync, statSync } from "node:fs";
 import { basename, extname, isAbsolute, join, resolve } from "node:path";
-import { isWithinRoot, SKIP_DIRS } from "../util/fs.js";
+import { isWithinRoot, SKIP_DIRS, tryFsCall, tryStatSync } from "../util/fs.js";
 import { contentHash } from "../util/id.js";
 import { parseJsonc } from "../util/jsonc.js";
 import { detectActiveAdapters } from "./adapters.js";
@@ -137,7 +137,7 @@ export function readArtifactFilesBundle(repoRoot, opts = {}) {
     };
 }
 
-function buildResolverState(absRoot, codeNodes, artifactFiles, catalogMeta) {
+function indexCodeNodes(codeNodes) {
     const codeNodeById = new Map();
     const codeFilePaths = new Set();
     const symbolsByFile = new Map();
@@ -162,78 +162,51 @@ function buildResolverState(absRoot, codeNodes, artifactFiles, catalogMeta) {
     }
     const uniqueEntries = (m) =>
         new Map([...m].filter(([, list]) => list.length === 1).map(([k, list]) => [k, list[0]]));
-
-    const artifactNodeById = new Map();
-    for (const af of artifactFiles) {
-        if (!codeNodeById.has(af.relPath))
-            artifactNodeById.set(
-                af.relPath,
-                makeArtifactNode(af.relPath, af.kind, af.content, { size: af.size, hash: af.hash }),
-            );
-    }
-
-    const memoize = (fn) => {
-        const cache = new Map();
-        return (k) => {
-            if (cache.has(k)) return cache.get(k);
-            const v = fn(k);
-            cache.set(k, v);
-            return v;
-        };
+    return {
+        codeNodeById,
+        codeFilePaths,
+        symbolsByFile,
+        uniqueExportedSymbolByName: uniqueEntries(exportedByName),
+        uniqueSymbolByName: uniqueEntries(allByName),
+        uniqueOwnerMember: uniqueEntries(ownerMemberByKey),
     };
+}
+
+function memoize(fn) {
+    const cache = new Map();
+    return (k) => {
+        if (cache.has(k)) return cache.get(k);
+        const v = fn(k);
+        cache.set(k, v);
+        return v;
+    };
+}
+
+/** Questions about files on the disk, each asked once. What lies outside of the root does not exist. */
+function diskLookups(absRoot, codeNodeById) {
     const diskStatKind = memoize((relPath) => {
-        if (
-            !relPath ||
-            relPath === ".." ||
-            relPath.startsWith("../") ||
-            relPath.startsWith("..\\") ||
-            isAbsolute(relPath)
-        )
-            return false;
-        try {
-            const absTarget = join(absRoot, relPath);
-            const st = statSync(absTarget);
-            const kind = st.isFile() ? "file" : st.isDirectory() ? "dir" : false;
-            return kind && isWithinRoot(absTarget, absRoot, { allowEqual: false }) ? kind : false;
-        } catch (err) {
-            if (isFsErr(err)) return false;
-            throw err;
-        }
+        if (!relPath || relPath === ".." || /^\.\.[\\/]/.test(relPath) || isAbsolute(relPath)) return false;
+        const absTarget = join(absRoot, relPath);
+        const st = tryStatSync(absTarget);
+        const kind = st?.isFile() ? "file" : st?.isDirectory() ? "dir" : false;
+        return kind && isWithinRoot(absTarget, absRoot, { allowEqual: false }) ? kind : false;
     });
     const fileLineCount = memoize((relPath) => {
         const spanM = /L\d+-L(\d+)/.exec(codeNodeById.get(relPath)?.span ?? "");
         if (spanM) return Number(spanM[1]);
-        try {
-            const absTarget = join(absRoot, relPath);
-            if (!isWithinRoot(absTarget, absRoot, { allowEqual: false })) return null;
+        const absTarget = join(absRoot, relPath);
+        if (!isWithinRoot(absTarget, absRoot, { allowEqual: false })) return null;
+        return tryFsCall(null, () => {
             const st = statSync(absTarget);
-            if (!st.isFile() || st.size > MAX_ARTIFACT_BYTES) return null;
-            const txt = readTextIfNotBinary(absTarget, relPath, st.size, MAX_ARTIFACT_BYTES);
-            return txt !== null ? txt.split(/\r?\n/).length : null;
-        } catch (err) {
-            if (isFsErr(err)) return null;
-            throw err;
-        }
+            if (!st.isFile()) return null;
+            return readTextIfNotBinary(absTarget, relPath, st.size, MAX_ARTIFACT_BYTES)?.split(/\r?\n/).length ?? null;
+        });
     });
+    return { diskStatKind, fileLineCount };
+}
 
-    const ensureAssetNode = (relPath) => {
-        if (!relPath || codeNodeById.has(relPath) || artifactNodeById.has(relPath) || diskStatKind(relPath) !== "file")
-            return;
-        let content = null;
-        let size = 0;
-        try {
-            const absTarget = join(absRoot, relPath);
-            if (!isWithinRoot(absTarget, absRoot, { allowEqual: false })) return;
-            const st = statSync(absTarget);
-            size = st.size;
-            content = readTextIfNotBinary(absTarget, relPath, st.size, 64_000);
-        } catch (err) {
-            if (!isFsErr(err)) throw err;
-            content = null;
-        }
-        artifactNodeById.set(relPath, makeArtifactNode(relPath, "asset", content, { size }));
-    };
-
+/** Collects edges. Of the relations with a rank, only the highest one stays between two files. */
+function edgeRecorder() {
     const edgeMap = new Map();
     const recordEdge = (source, target, relation, confidence, siteLine, meta) => {
         if (!source || !target || source === target) return;
@@ -277,24 +250,33 @@ function buildResolverState(absRoot, codeNodes, artifactFiles, catalogMeta) {
             if (meta.rawRef) existing.rawRef = meta.rawRef;
         }
     };
+    return { edgeMap, recordEdge };
+}
+
+function listTopLevelDirs(absRoot, outDirBase) {
+    const entries = tryFsCall([], () => readdirSync(absRoot, { withFileTypes: true }));
+    const isSource = ({ name }) => name !== outDirBase && name !== "plexer" && !SKIP_DIRS.has(name);
+    return new Set(entries.filter((ent) => ent.isDirectory() && isSource(ent)).map((ent) => ent.name));
+}
+
+function buildResolverState(absRoot, codeNodes, artifactFiles, catalogMeta) {
+    const code = indexCodeNodes(codeNodes);
+    const { codeNodeById } = code;
+    const { diskStatKind, fileLineCount } = diskLookups(absRoot, codeNodeById);
+    const artifactNodeById = new Map();
+    for (const { relPath, kind, content, size, hash } of artifactFiles) {
+        if (!codeNodeById.has(relPath))
+            artifactNodeById.set(relPath, makeArtifactNode(relPath, kind, content, { size, hash }));
+    }
+    const ensureAssetNode = (relPath) => {
+        if (codeNodeById.has(relPath) || artifactNodeById.has(relPath) || diskStatKind(relPath) !== "file") return;
+        const absTarget = join(absRoot, relPath);
+        const size = tryStatSync(absTarget)?.size ?? 0;
+        const content = tryFsCall(null, () => readTextIfNotBinary(absTarget, relPath, size, 64_000));
+        artifactNodeById.set(relPath, makeArtifactNode(relPath, "asset", content, { size }));
+    };
 
     const outDirBase = catalogMeta.outDir ? basename(resolve(catalogMeta.outDir)) : "plexer";
-    const topLevelDirs = new Set();
-    try {
-        for (const ent of readdirSync(absRoot, { withFileTypes: true })) {
-            if (
-                ent.isDirectory() &&
-                !ent.isSymbolicLink() &&
-                ent.name !== outDirBase &&
-                ent.name !== "plexer" &&
-                !SKIP_DIRS.has(ent.name)
-            )
-                topLevelDirs.add(ent.name);
-        }
-    } catch (err) {
-        if (!isFsErr(err)) throw err;
-    }
-
     const adapters = catalogMeta.adapters ?? detectActiveAdapters(absRoot, catalogMeta.repoFileSet);
     return {
         absRoot,
@@ -302,24 +284,18 @@ function buildResolverState(absRoot, codeNodes, artifactFiles, catalogMeta) {
         adapters,
         repoFileSet: catalogMeta.repoFileSet,
         repoDirSet: catalogMeta.repoDirSet,
-        topLevelDirs,
+        topLevelDirs: listTopLevelDirs(absRoot, outDirBase),
         gitignore: createGitignoreMatcher(absRoot),
         docsSites: detectDocsSites(absRoot, adapters),
         selfRepoSlugs: detectSelfRepoSlugs(absRoot, adapters),
-        codeNodeById,
-        codeFilePaths,
-        symbolsByFile,
-        uniqueExportedSymbolByName: uniqueEntries(exportedByName),
-        uniqueSymbolByName: uniqueEntries(allByName),
-        uniqueOwnerMember: uniqueEntries(ownerMemberByKey),
+        ...code,
         artifactNodeById,
         htmlDataMounts: new Map(),
         htmlIdMounts: new Map(),
         diskStatKind,
         fileLineCount,
         ensureAssetNode,
-        edgeMap,
-        recordEdge,
+        ...edgeRecorder(),
     };
 }
 

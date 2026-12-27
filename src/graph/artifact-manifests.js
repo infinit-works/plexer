@@ -498,145 +498,92 @@ function resolveVerifiedManifestCandidate(state, manifestRel, baseDir, rawValue,
     return null;
 }
 
+/** The line of a value, with one read of all quoted text instead of a search per value. */
+function valueLineFinder(lines) {
+    const lineOf = new Map();
+    for (let i = 0; i < lines.length; i++) {
+        for (const m of lines[i].matchAll(/"([^"\n]{1,180})"|'([^'\n]{1,180})'/g)) {
+            const val = m[1] ?? m[2];
+            if (!lineOf.has(val)) lineOf.set(val, i + 1);
+        }
+    }
+    return (value) => {
+        if (!lineOf.has(value)) lineOf.set(value, findValueLine(lines, value));
+        return lineOf.get(value);
+    };
+}
+
+/** The folders that match, or else the files. */
+function expandGlob(state, baseDir, globSpec) {
+    const clean = globSpec.replace(/^\.\//, "").replace(/\/+$/, "");
+    const rx = globToRegExp(baseDir ? `${baseDir}/${clean}` : clean);
+    const matching = (paths, kind) => {
+        const hits = [];
+        for (const target of paths ?? []) {
+            if (hits.length >= 64) break;
+            if (rx.test(target)) hits.push({ target, kind });
+        }
+        return hits;
+    };
+    const dirs = matching(state.repoDirSet, "dir");
+    return dirs.length > 0 ? dirs : matching(state.repoFileSet, "file");
+}
+
 /** Bounded generic repo-path-verified walker over parsed JSON/JSONC, YAML, or TOML objects. */
 function walkManifestPaths(state, relPath, baseDir, lines, rootObj, opts = {}) {
     if (!rootObj || typeof rootObj !== "object") return;
     const manifestDir = dirnameRel(relPath);
-    const lineCache = new Map();
-    const quotedLineMap = new Map();
-    for (let i = 0; i < lines.length; i++) {
-        for (const m of lines[i].matchAll(/"([^"\n]{1,180})"|'([^'\n]{1,180})'/g)) {
-            const val = m[1] ?? m[2];
-            if (val && !quotedLineMap.has(val)) quotedLineMap.set(val, i + 1);
-        }
-    }
-    const getLine = (needle) => {
-        if (!needle) return 1;
-        let hit = lineCache.get(needle);
-        if (hit !== undefined) return hit;
-        hit = quotedLineMap.get(needle) ?? findValueLine(lines, needle);
-        lineCache.set(needle, hit);
-        return hit;
-    };
-    let visited = 0;
+    const getLine = valueLineFinder(lines);
+    const resolvePath = (value, tryExts) =>
+        resolveVerifiedManifestCandidate(state, relPath, baseDir, value, { ...opts, manifestDir, tryExts });
+    const record = (target, value, rawRef = value, refKind = "manifest_walk", relation = "manifest_link") =>
+        recordLink(state, relPath, target, relation, "extracted", getLine(value), rawRef, refKind);
 
-    const expandGlob = (globSpec) => {
-        const clean = globSpec.replace(/^\.\//, "").replace(/\/+$/, "");
-        const rx = globToRegExp(baseDir ? `${baseDir}/${clean}` : clean);
-        const hits = [];
-        for (const [set, kind] of [
-            [state.repoDirSet, "dir"],
-            [state.repoFileSet, "file"],
-        ]) {
-            if (!set || (kind === "file" && hits.length > 0)) continue;
-            for (const item of set) {
-                if (hits.length >= 64) break;
-                if (rx.test(item)) hits.push({ target: item, kind });
+    const linkString = (text, key, inDepMap, inCmdMap) => {
+        const lk = key.toLowerCase();
+        if (!text || (inDepMap && !LOCAL_SPEC_PREFIX_RE.test(text))) return;
+        if ((inCmdMap || GENERIC_CMD_KEYS.has(lk)) && /\s/.test(text)) {
+            for (const { raw } of extractLocalPathsFromShellLine(text, state, baseDir)) {
+                const hit = resolvePath(raw, true);
+                if (hit) record(hit.target, text, raw);
             }
+            return;
         }
-        return hits;
+        if (WALK_GLOB_KEYS.has(lk) && /[*?]/.test(text) && !text.startsWith("!")) {
+            for (const { target, kind } of expandGlob(state, baseDir, text)) {
+                const workspace =
+                    kind === "dir" && lk === "workspaces" && resolveDiskOrCodeTarget(state, `${target}/package.json`);
+                const linked = workspace ? workspace.target : target;
+                if (linked !== relPath) record(linked, text, text, "manifest_glob");
+            }
+            return;
+        }
+        const isPattern = (lk === "paths" || key.includes("*")) && text.includes("*");
+        const path = isPattern ? text.split("*")[0].replace(/\/+$/, "") : text;
+        const hit = resolvePath(path, Boolean(opts.tryExts || WALK_TRY_EXT_KEYS.has(lk)));
+        if (!hit) return;
+        const isAsset = STATIC_ASSET_EXT_RE.test(hit.target) && GENERIC_ASSET_KEYS.has(lk);
+        record(hit.target, text, text, "manifest_walk", isAsset ? "asset_link" : "manifest_link");
     };
 
+    let visited = 0;
     const walk = (node, depth, parentKey, inDepMap, inCmdMap) => {
         if (node === null || node === undefined || depth > 12 || visited >= 4000) return;
         visited++;
-        if (typeof node === "string") {
-            const lk = (parentKey || "").toLowerCase();
-            if (WALK_SKIP_KEYS.has(lk)) return;
-            const trimmed = node.trim();
-            if (!trimmed || (inDepMap && !LOCAL_SPEC_PREFIX_RE.test(trimmed))) return;
-            if ((inCmdMap || GENERIC_CMD_KEYS.has(lk)) && /\s/.test(trimmed)) {
-                const lineNum = getLine(trimmed);
-                for (const item of extractLocalPathsFromShellLine(trimmed, state, baseDir)) {
-                    const hit = item.raw
-                        ? resolveVerifiedManifestCandidate(state, relPath, baseDir, item.raw, {
-                              ...opts,
-                              manifestDir,
-                              tryExts: true,
-                          })
-                        : null;
-                    if (hit)
-                        recordLink(
-                            state,
-                            relPath,
-                            hit.target,
-                            "manifest_link",
-                            "extracted",
-                            lineNum,
-                            item.raw,
-                            "manifest_walk",
-                        );
-                }
-                return;
-            }
-            if (WALK_GLOB_KEYS.has(lk) && /[*?]/.test(trimmed) && !trimmed.startsWith("!")) {
-                const lineNum = getLine(trimmed);
-                for (const h of expandGlob(trimmed)) {
-                    const cand =
-                        h.kind === "dir" && lk === "workspaces"
-                            ? (resolveDiskOrCodeTarget(state, `${h.target}/package.json`) ?? h)
-                            : h;
-                    if (cand.target !== relPath)
-                        recordLink(
-                            state,
-                            relPath,
-                            cand.target,
-                            "manifest_link",
-                            "extracted",
-                            lineNum,
-                            trimmed,
-                            "manifest_glob",
-                        );
-                }
-                return;
-            }
-            const unglob =
-                (lk === "paths" || parentKey?.includes("*")) && trimmed.includes("*")
-                    ? trimmed.split("*")[0].replace(/\/+$/, "")
-                    : trimmed;
-            const hit = resolveVerifiedManifestCandidate(state, relPath, baseDir, unglob, {
-                ...opts,
-                manifestDir,
-                tryExts: Boolean(opts.tryExts || WALK_TRY_EXT_KEYS.has(lk)),
-            });
-            if (hit) {
-                const rel =
-                    STATIC_ASSET_EXT_RE.test(hit.target) && GENERIC_ASSET_KEYS.has(lk) ? "asset_link" : "manifest_link";
-                recordLink(state, relPath, hit.target, rel, "extracted", getLine(trimmed), trimmed, "manifest_walk");
-            }
-            return;
-        }
+        if (typeof node === "string") return linkString(node.trim(), parentKey, inDepMap, inCmdMap);
         if (Array.isArray(node)) {
-            for (let i = 0; i < node.length && visited < 4000; i++)
-                walk(node[i], depth + 1, parentKey, inDepMap, inCmdMap);
+            for (const item of node) walk(item, depth + 1, parentKey, inDepMap, inCmdMap);
             return;
         }
         if (typeof node !== "object") return;
-        const parentLower = parentKey?.toLowerCase();
+        const hasPathKeys = /^(?:browser|exports)$/i.test(parentKey);
         for (const [k, v] of Object.entries(node)) {
             if (visited >= 4000) break;
             const lk = k.toLowerCase();
             if (WALK_SKIP_KEYS.has(lk)) continue;
-            if (
-                (parentLower === "browser" || parentLower === "exports") &&
-                (k.startsWith("./") || k.startsWith("../"))
-            ) {
-                const keyHit = resolveVerifiedManifestCandidate(state, relPath, baseDir, k, {
-                    ...opts,
-                    manifestDir,
-                    tryExts: true,
-                });
-                if (keyHit)
-                    recordLink(
-                        state,
-                        relPath,
-                        keyHit.target,
-                        "manifest_link",
-                        "extracted",
-                        getLine(k),
-                        k,
-                        "manifest_walk",
-                    );
+            if (hasPathKeys && /^\.\.?\//.test(k)) {
+                const hit = resolvePath(k, true);
+                if (hit) record(hit.target, k);
             }
             walk(v, depth + 1, k, inDepMap || WALK_DEP_MAP_KEYS.has(lk), inCmdMap || WALK_COMMAND_MAP_KEYS.has(lk));
         }
