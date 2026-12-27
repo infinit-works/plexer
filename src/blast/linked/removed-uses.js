@@ -223,15 +223,15 @@ function composes(route, paths) {
 }
 
 /**
- * `sources` holds the texts, without comments, of the edited file, its imports, and the other files edited in this
- * turn.
+ * `sources` returns the texts, without comments, of the edited file, its imports, and the other files edited in this
+ * turn, and is only called when the linked file mentions what was removed.
  * What was removed from one place may live on in any of them.
  */
 export function findRemovedUses(check) {
     const { artifactPath, artText, sources, tokens, renamedEnvKeys, removedRoutes, removedMethods, mountPrefixes } =
         check;
     const lines = linesWithoutComments(artifactPath, artText);
-    const written = (re) => sources.some((text) => re.test(text));
+    const written = (re) => sources().some((text) => re.test(text));
     const found = [];
     const add = (ref, line, text) => {
         if (line) found.push({ ref, line, text });
@@ -245,13 +245,13 @@ export function findRemovedUses(check) {
                 add(token, findNameUse(check, lines, token), `still uses ${token}`);
             continue;
         }
-        const isDeclared = (flag) => written(bareFlagRe(flag, /\b(?:parseArgs|yargs)\b/.test(sources[0])));
+        const isDeclared = (flag) => written(bareFlagRe(flag, /\b(?:parseArgs|yargs)\b/.test(sources()[0])));
         // Some parsers take `--no-cache` for a boolean `cache`.
         const positive = token.startsWith("--no-") ? `--${token.slice(5)}` : null;
         if (
             isDeclared(token) ||
             (positive && (written(wordRe(positive)) || isDeclared(positive))) ||
-            forwardsArguments(sources[0])
+            forwardsArguments(sources()[0])
         )
             continue;
         runs ??= programRuns(check, lines);
@@ -262,22 +262,24 @@ export function findRemovedUses(check) {
         const [key, newKey] = rename.split(" ");
         // An image such as postgres reads variables that start with its own name.
         const image = new RegExp(`\\bimage:\\s*["']?(?:\\S*/)?${key.split("_")[0]}`, "i");
-        if (written(wordRe(key)) || wordRe(newKey).test(artText) || image.test(artText)) continue;
+        if (!artText.includes(key) || wordRe(newKey).test(artText) || image.test(artText) || written(wordRe(key)))
+            continue;
         add(key, findEnvSetting(check, lines, key), `sets ${key}, not ${newKey}`);
     }
 
     const serves = (route, method) =>
         composes(segmentsOf(route), [
             ...mountPrefixes.map(segmentsOf).filter((path) => path.length),
-            ...sources.flatMap((text) => writtenPaths(text, method)),
+            ...sources().flatMap((text) => writtenPaths(text, method)),
         ]);
     for (const route of removedRoutes) {
-        if (!serves(route)) add(route, findRouteUse(artifactPath, lines, route), `still uses ${route}`);
+        const line = findRouteUse(artifactPath, lines, route);
+        if (line && !serves(route)) add(route, line, `still uses ${route}`);
     }
     for (const operation of removedMethods) {
         const [method, route] = operation.split(" ");
-        if (serves(route) && !serves(route, method))
-            add(operation, findRouteUse(artifactPath, lines, route, method), `still uses ${operation}`);
+        const line = findRouteUse(artifactPath, lines, route, method);
+        if (line && serves(route) && !serves(route, method)) add(operation, line, `still uses ${operation}`);
     }
     return found;
 }

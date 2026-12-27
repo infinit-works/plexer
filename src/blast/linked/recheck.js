@@ -204,6 +204,13 @@ export function recheckRuntimeArtifactDrift(rootDir, check) {
     if (checksUse) {
         const imported = readImportedFiles(rootDir, file, codeText);
         const edited = editedFiles.filter((f) => f !== file && f !== artifactPath && !isTestPath(f) && isCode(f));
+        const readSources = () =>
+            [
+                codeText,
+                ...imported.texts.map((f) => f.content),
+                ...edited.map((f) => readOracleFile(rootDir, f) ?? ""),
+            ].map((text) => linesWithoutComments(file, text).join("\n"));
+        let sources = null;
         const uses = findRemovedUses({
             rootDir,
             file,
@@ -215,11 +222,7 @@ export function recheckRuntimeArtifactDrift(rootDir, check) {
             removedRoutes,
             removedMethods,
             mountPrefixes,
-            sources: [
-                codeText,
-                ...imported.texts.map((f) => f.content),
-                ...edited.map((f) => readOracleFile(rootDir, f) ?? ""),
-            ].map((text) => linesWithoutComments(file, text).join("\n")),
+            sources: () => (sources ??= readSources()),
         });
         // The file may be mid-split. Wait until everything it imports exists.
         if (uses.length && imported.missing) return null;
