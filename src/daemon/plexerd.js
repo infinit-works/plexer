@@ -405,7 +405,7 @@ function getHotGraphForState(state, repoRoot) {
     if (!existsSync(ctxDir)) return null;
     const graph = runtimeMods.loadGraphCached(ctxDir);
     if (graph) {
-        state.workspaceWatcher?.syncRepoWatch(absRoot, graph, ctxDir);
+        state.workspaceWatcher?.syncRepoWatch(absRoot, graph);
         warmRepoPrimaryGrammarsAsync(state, runtimeMods, absRoot, graph);
     }
     return graph;
@@ -428,7 +428,7 @@ function probeDriftCached(state, repoRoot, outDir) {
     const drift = runtimeMods.probeDrift(absRoot, outDir);
     if (graph && drift && runtimeMods.isClean(drift)) {
         // getHotGraphForState already synchronized watches before the synchronous probe.
-        state.workspaceWatcher.markRepoVerifiedClean(absRoot, epochBefore, null, outDir);
+        state.workspaceWatcher.markRepoVerifiedClean(absRoot, epochBefore);
     }
     if (state.driftCache.size >= 64) state.driftCache.delete(state.driftCache.keys().next().value);
     state.driftCache.set(key, { drift, ts: now });
@@ -691,7 +691,7 @@ function launchRepoRefreshJob(state, absRoot) {
                 refreshed?.note && /skipped|already in flight|still copying/i.test(refreshed.note),
             );
             if (!refreshFailed && graph && state.workspaceWatcher) {
-                state.workspaceWatcher.markRepoVerifiedClean(absRoot, epochBefore, null, outDir);
+                state.workspaceWatcher.markRepoVerifiedClean(absRoot, epochBefore);
             }
         } catch (err) {
             debugDaemonError("background refresh", err);

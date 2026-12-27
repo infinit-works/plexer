@@ -29,534 +29,424 @@ export const DEBOUNCE_MS = 150;
 const IS_WIN32 = process.platform === "win32";
 const GIT_WATCH_FILES = new Set(["HEAD", "index", "packed-refs", "FETCH_HEAD", "MERGE_HEAD"]);
 
-const normCmp = (p) => (IS_WIN32 ? p.toLowerCase() : p);
-const dirPrefix = (absDir) => normCmp(absDir.endsWith(sep) ? absDir : `${absDir}${sep}`);
-const isWatchDisabled = () => process.env.PLEXER_NO_WATCH === "1";
+const caseKey = (p) => (IS_WIN32 ? p.toLowerCase() : p);
+const dirPrefix = (absDir) => caseKey(absDir.endsWith(sep) ? absDir : `${absDir}${sep}`);
 
-function safeCloseWatcher(watcher) {
+/** Returns a test for "is this path `dir` or inside it". */
+function containment(dir) {
+    const key = caseKey(dir);
+    const prefix = dirPrefix(dir);
+    return (absPath) => {
+        const pathKey = caseKey(absPath);
+        return pathKey === key || pathKey.startsWith(prefix);
+    };
+}
+
+function childDirs(dir) {
     try {
-        watcher?.close?.();
+        return readdirSync(dir, { withFileTypes: true })
+            .filter((child) => child.isDirectory())
+            .map((child) => join(dir, child.name));
     } catch {
-        /* ignore already-closed watcher */
+        return [];
     }
 }
 
-function unrefHandle(handle) {
-    if (typeof handle?.unref === "function") handle.unref();
-    return handle;
+function closeWatchers(watchers) {
+    for (const watcher of watchers.values()) watcher.close();
+    watchers.clear();
 }
 
-function readSqliteStamp(outDir) {
+/** Changes whenever somebody writes the index. Null if there is no index. */
+function readIndexStamp(outDir) {
+    const stampOf = (path) => {
+        const st = tryStatSync(path);
+        return st && `${st.mtimeMs}:${st.size}`;
+    };
     const dbPath = join(outDir, ".cache", "index.sqlite");
-    const dbSt = tryStatSync(dbPath);
-    if (dbSt) {
-        const walSt = tryStatSync(`${dbPath}-wal`);
-        const mtimeMs = walSt ? Math.max(dbSt.mtimeMs, walSt.mtimeMs) : dbSt.mtimeMs;
-        const walSig = `${dbSt.mtimeMs}:${dbSt.size}|${walSt ? `${walSt.mtimeMs}:${walSt.size}` : "0"}`;
-        return { mtimeMs, walSig };
-    }
-    const wiringSt = tryStatSync(join(outDir, ".graph", "wiring.json"));
-    if (wiringSt) {
-        return { mtimeMs: wiringSt.mtimeMs, walSig: `json:${wiringSt.mtimeMs}:${wiringSt.size}` };
-    }
-    return null;
+    const db = stampOf(dbPath);
+    if (db) return `${db}|${stampOf(`${dbPath}-wal`) ?? "0"}`;
+    const wiring = stampOf(join(outDir, ".graph", "wiring.json"));
+    return wiring && `json:${wiring}`;
 }
 
-export function collectWatchedDirsFromGraph(absRoot, graph, outDir = null, maxDirs = 0, includeDirs = undefined) {
+/** The folders of all files in the graph with their parents. Stops early once there are more than `maxDirs`. */
+export function collectWatchedDirsFromGraph(
+    absRoot,
+    graph,
+    outDir = null,
+    maxDirs = Infinity,
+    includeDirs = undefined,
+) {
     const root = resolve(absRoot);
-    const defaultOut = resolve(outDir || contextDirFor(root));
-    const defaultOutPrefix = dirPrefix(defaultOut);
-    const rootPrefix = dirPrefix(root);
+    const isInRoot = containment(root);
+    const isInOutDir = containment(resolve(outDir || contextDirFor(root)));
     const dirs = new Set([root]);
 
-    const addDirIfAllowed = (absDir, relPosix) => {
-        const cmpDir = normCmp(absDir);
-        if (cmpDir === normCmp(defaultOut) || cmpDir.startsWith(defaultOutPrefix)) return;
-        if (cmpDir !== normCmp(root) && !cmpDir.startsWith(rootPrefix)) return;
-        if (shouldSkipDir(root, relPosix, includeDirs)) return;
-        if (tryStatSync(absDir)?.isDirectory()) dirs.add(absDir);
-    };
-
-    const nodes = Array.isArray(graph?.nodes) ? graph.nodes : [];
-    for (const node of nodes) {
-        if (maxDirs > 0 && dirs.size > maxDirs) return dirs;
-        if (!node?.path || typeof node.path !== "string") continue;
-        if (!isFileLikeNode(node) && node.kind !== "file") continue;
+    for (const node of graph?.nodes ?? []) {
+        if (typeof node?.path !== "string" || !isFileLikeNode(node)) continue;
         const relPosix = toPosixPath(node.path).replace(/^\.\//, "");
-        if (!relPosix || relPosix === ".." || relPosix.startsWith("../") || relPosix.startsWith("..\\")) continue;
-        let relDir = dirname(relPosix);
-        while (relDir && relDir !== "." && relDir !== "/") {
+        if (relPosix.startsWith("../")) continue;
+        const segments = relPosix.split("/");
+        for (segments.pop(); segments.length > 0; segments.pop()) {
+            const relDir = segments.join("/");
             const absDir = resolve(root, relDir);
             if (dirs.has(absDir)) break;
-            addDirIfAllowed(absDir, relDir);
-            if (maxDirs > 0 && dirs.size > maxDirs) return dirs;
-            const parent = dirname(relDir);
-            if (parent === relDir) break;
-            relDir = parent;
+            if (isInOutDir(absDir) || !isInRoot(absDir) || shouldSkipDir(root, relDir, includeDirs)) continue;
+            if (tryStatSync(absDir)?.isDirectory()) dirs.add(absDir);
+            if (dirs.size > maxDirs) return dirs;
         }
     }
     return dirs;
 }
 
-export function createWorkspaceWatcher(opts = {}) {
-    const watchFn = typeof opts.watchFn === "function" ? opts.watchFn : fsWatch;
-    const debounceMs = Number.isFinite(opts.debounceMs) && opts.debounceMs >= 0 ? opts.debounceMs : DEBOUNCE_MS;
-    const maxWatchedDirs =
-        Number.isInteger(opts.maxWatchedDirs) && opts.maxWatchedDirs > 0 ? opts.maxWatchedDirs : MAX_WATCHED_DIRS;
-    const maxWatchedRepos =
-        Number.isInteger(opts.maxWatchedRepos) && opts.maxWatchedRepos > 0 ? opts.maxWatchedRepos : MAX_WATCHED_REPOS;
-    const onInvalidate = typeof opts.onInvalidate === "function" ? opts.onInvalidate : null;
-    const onDebouncedDirty = typeof opts.onDebouncedDirty === "function" ? opts.onDebouncedDirty : null;
+/**
+ * The watchers of one repo. `state` is "active", or "fallback" once the system or our own limit
+ * refused a watcher: the repo then counts as dirty until it is evicted.
+ */
+class RepoWatch {
+    state = "inactive";
+    clean = false;
+    watchEpoch = 0;
+    sourceWatchers = new Map(); // absDir -> watcher
+    gitWatchers = new Map(); // absDir -> watcher
+    #sourceDirKeys = new Set(); // caseKey of each dir in sourceWatchers
+    #newDirs = new Set(); // watched dirs that the graph may not know yet
+    #indexStamp = null;
+    #includeDirs;
+    #debounceTimer = null;
+    #hooks;
+    #isInOutDir;
+    #gitDirPrefix;
 
-    const repos = new Map();
-    let closed = false;
-    let cleanHits = 0;
+    constructor(root, hooks) {
+        this.root = root;
+        this.rootPrefix = dirPrefix(root);
+        this.outDir = resolve(contextDirFor(root));
+        this.#hooks = hooks;
+        this.#isInOutDir = containment(this.outDir);
+        this.#gitDirPrefix = `${this.rootPrefix}.git${sep}`;
+    }
 
-    function clearEntryTimersAndWatchers(entry) {
-        if (entry.debounceTimer) {
-            clearTimeout(entry.debounceTimer);
-            entry.debounceTimer = null;
+    close() {
+        clearTimeout(this.#debounceTimer);
+        closeWatchers(this.sourceWatchers);
+        closeWatchers(this.gitWatchers);
+        this.#sourceDirKeys.clear();
+        this.#newDirs.clear();
+        this.state = "closed";
+        this.clean = false;
+    }
+
+    #fallBack() {
+        this.close();
+        this.state = "fallback";
+    }
+
+    sync(graph) {
+        if (this.state === "fallback") return;
+        try {
+            this.#includeDirs = readWalkConfig(this.root, this.outDir).includeDirs;
+        } catch {
+            this.#includeDirs = undefined;
         }
-        for (const w of entry.dirWatchers.values()) safeCloseWatcher(w);
-        entry.dirWatchers.clear();
-        entry.watchedDirsCmp.clear();
-        entry.dynamicDirs.clear();
-        for (const w of entry.gitWatchers) safeCloseWatcher(w);
-        entry.gitWatchers.length = 0;
-        entry.gitWatchedDirs?.clear();
-    }
-
-    function degradeToFallback(entry) {
-        clearEntryTimersAndWatchers(entry);
-        entry.state = "fallback";
-        entry.clean = false;
-        entry.sqliteMtimeMs = null;
-        entry.sqliteWalSig = null;
-    }
-
-    function scheduleDebouncedDirty(entry) {
-        if (closed || !onDebouncedDirty) return;
-        if (entry.debounceTimer) clearTimeout(entry.debounceTimer);
-        entry.debounceTimer = unrefHandle(
-            setTimeout(() => {
-                entry.debounceTimer = null;
-                if (!closed) onDebouncedDirty(entry.absRoot);
-            }, debounceMs),
-        );
-    }
-
-    function shouldIgnoreSourceEvent(entry, watchedDir, name) {
-        if (!name) return false;
-        if (name === ".plexer" || name.includes(".plexer-tmp-")) return true;
-        if (VCS_DIRS.has(name)) return true;
-        const absTarget = join(watchedDir, name);
-        const cmpTarget = normCmp(absTarget);
-        if (cmpTarget === entry.defaultOutDirCmp || cmpTarget.startsWith(entry.outDirPrefix)) return true;
-        if (shouldSkipDir(entry.absRoot, toPosixPath(relative(entry.absRoot, absTarget)), entry.includeDirs)) {
-            const st = tryStatSync(absTarget);
-            if (!st || st.isDirectory()) return true;
+        const wanted = collectWatchedDirsFromGraph(this.root, graph, this.outDir, MAX_WATCHED_DIRS, this.#includeDirs);
+        for (const dir of this.#newDirs) {
+            if (this.#mayWatchNewDir(dir)) wanted.add(dir);
+            else this.#newDirs.delete(dir);
         }
-        return false;
-    }
-
-    function isAllowedDynamicSubdir(entry, absDir) {
-        const cmpDir = normCmp(absDir);
-        if (!cmpDir.startsWith(entry.rootPrefix)) return false;
-        if (cmpDir === entry.defaultOutDirCmp || cmpDir.startsWith(entry.outDirPrefix)) return false;
-        if (cmpDir.startsWith(entry.gitDirPrefix)) return false;
-        const relPosix = toPosixPath(relative(entry.absRoot, absDir));
-        if (!relPosix || relPosix === ".." || relPosix.startsWith("../") || relPosix.startsWith("..\\")) return false;
-        return (
-            !shouldSkipDir(entry.absRoot, relPosix, entry.includeDirs) && Boolean(tryLstatSync(absDir)?.isDirectory())
-        );
-    }
-
-    function attachSourceDirWatcher(entry, dir) {
-        if (entry.dirWatchers.has(dir)) return true;
-        if (entry.dirWatchers.size >= maxWatchedDirs) {
-            degradeToFallback(entry);
-            return false;
+        if (wanted.size > MAX_WATCHED_DIRS) {
+            this.#fallBack();
+            return;
+        }
+        for (const dir of this.sourceWatchers.keys()) {
+            if (!wanted.has(dir)) this.#unwatchSourceDir(dir);
         }
         try {
-            const watcher = unrefHandle(
-                watchFn(dir, { persistent: false }, (ev, fn) => handleSourceDirEvent(entry, dir, ev, fn)),
-            );
-            watcher?.on?.("error", () => degradeToFallback(entry));
-            entry.dirWatchers.set(dir, watcher);
-            entry.watchedDirsCmp.add(normCmp(dir));
-            return true;
+            for (const dir of wanted) this.#watchSourceDir(dir);
+            this.#watchGitMetadata();
+            this.state = "active";
         } catch {
-            degradeToFallback(entry);
-            return false;
+            this.#fallBack();
         }
     }
 
-    function attachDynamicSubdirTree(entry, absDir) {
-        const queue = [resolve(absDir)];
-        while (queue.length > 0 && entry.state === "active") {
-            const dir = queue.shift();
-            if (!isAllowedDynamicSubdir(entry, dir)) continue;
-            if (!entry.dirWatchers.has(dir)) {
-                if (!attachSourceDirWatcher(entry, dir)) return;
-                entry.dynamicDirs.add(dir);
+    #watch(watchers, dir, onEvent) {
+        const watcher = this.#hooks.watchFn(dir, { persistent: false }, (eventType, filename) => {
+            if (this.state === "active") onEvent(filename == null ? null : String(filename), eventType);
+        });
+        watcher.unref();
+        watcher.on("error", () => this.#fallBack());
+        watchers.set(dir, watcher);
+    }
+
+    #watchSourceDir(dir) {
+        if (this.sourceWatchers.has(dir)) return;
+        if (this.sourceWatchers.size >= MAX_WATCHED_DIRS) throw new Error("too many watched directories");
+        this.#watch(this.sourceWatchers, dir, (name, eventType) => this.#onSourceEvent(dir, name, eventType));
+        this.#sourceDirKeys.add(caseKey(dir));
+    }
+
+    #unwatchSourceDir(dir) {
+        this.sourceWatchers.get(dir).close();
+        this.sourceWatchers.delete(dir);
+        this.#sourceDirKeys.delete(caseKey(dir));
+    }
+
+    #mayWatchNewDir(dir) {
+        return (
+            caseKey(dir).startsWith(this.rootPrefix) &&
+            !this.#isInOutDir(dir) &&
+            !shouldSkipDir(this.root, toPosixPath(relative(this.root, dir)), this.#includeDirs) &&
+            Boolean(tryLstatSync(dir)?.isDirectory())
+        );
+    }
+
+    #watchNewDirTree(rootDir) {
+        const queue = [rootDir];
+        for (const dir of queue) {
+            if (!this.#mayWatchNewDir(dir)) continue;
+            if (!this.sourceWatchers.has(dir)) {
+                this.#watchSourceDir(dir);
+                this.#newDirs.add(dir);
             }
-            let children;
-            try {
-                children = readdirSync(dir, { withFileTypes: true });
-            } catch {
-                continue;
-            }
-            for (const child of children) {
-                if (child.isDirectory()) queue.push(join(dir, child.name));
-            }
+            queue.push(...childDirs(dir));
         }
     }
 
-    function handleSourceDirEvent(entry, watchedDir, eventType, filename) {
-        if (closed || entry.state !== "active") return;
-        const name = filename == null ? null : String(filename);
-        if (name !== null && shouldIgnoreSourceEvent(entry, watchedDir, name)) return;
+    #isIgnoredSourceEvent(absTarget, name) {
+        if (name === ".plexer" || name.includes(".plexer-tmp-") || VCS_DIRS.has(name)) return true;
+        if (this.#isInOutDir(absTarget)) return true;
+        if (!shouldSkipDir(this.root, toPosixPath(relative(this.root, absTarget)), this.#includeDirs)) return false;
+        return tryStatSync(absTarget)?.isDirectory() ?? true;
+    }
 
-        entry.watchEpoch += 1;
-        entry.clean = false;
-        entry.lastEventAt = Date.now();
+    #onSourceEvent(watchedDir, name, eventType) {
+        const absTarget = name && join(watchedDir, name);
+        if (name && this.#isIgnoredSourceEvent(absTarget, name)) return;
 
+        this.markDirty();
         if (!name) {
-            invalidateRepoFileCache(entry.absRoot);
+            invalidateRepoFileCache(this.root);
         } else {
-            const absTarget = join(watchedDir, name);
             invalidateFileCache(absTarget);
-            const targetLstat = tryLstatSync(absTarget);
-            if (targetLstat?.isDirectory()) {
-                invalidateRepoFileCache(entry.absRoot);
-                if (!entry.dirWatchers.has(absTarget)) {
-                    attachDynamicSubdirTree(entry, absTarget);
+            if (tryLstatSync(absTarget)?.isDirectory()) {
+                invalidateRepoFileCache(this.root);
+                try {
+                    if (!this.sourceWatchers.has(absTarget)) this.#watchNewDirTree(absTarget);
+                } catch {
+                    this.#fallBack();
                 }
-            } else if (eventType === "rename" && entry.dirWatchers.has(absTarget)) {
-                invalidateRepoFileCache(entry.absRoot);
-                safeCloseWatcher(entry.dirWatchers.get(absTarget));
-                entry.dirWatchers.delete(absTarget);
-                entry.watchedDirsCmp.delete(normCmp(absTarget));
-                entry.dynamicDirs.delete(absTarget);
+            } else if (eventType === "rename" && this.sourceWatchers.has(absTarget)) {
+                invalidateRepoFileCache(this.root);
+                this.#unwatchSourceDir(absTarget);
+                this.#newDirs.delete(absTarget);
             }
         }
-
-        onInvalidate?.(entry.absRoot);
-        scheduleDebouncedDirty(entry);
+        this.#announceChange();
     }
 
-    function attachGitRefDirTree(entry, rootRefDir) {
-        const queue = [rootRefDir];
-        while (queue.length > 0 && entry.gitWatchedDirs.size < MAX_GIT_REF_DIRS) {
-            const dir = queue.shift();
-            if (entry.gitWatchedDirs.has(dir)) continue;
-            if (!tryStatSync(dir)?.isDirectory()) continue;
-            try {
-                const watcher = unrefHandle(
-                    watchFn(dir, { persistent: false }, (ev, fn) => handleGitEvent(entry, true, dir, ev, fn)),
-                );
-                watcher?.on?.("error", () => degradeToFallback(entry));
-                entry.gitWatchers.push(watcher);
-                entry.gitWatchedDirs.add(dir);
-            } catch {
-                degradeToFallback(entry);
-                return false;
-            }
-            let children;
-            try {
-                children = readdirSync(dir, { withFileTypes: true });
-            } catch {
-                continue;
-            }
-            for (const child of children) {
-                if (child.isDirectory()) queue.push(join(dir, child.name));
-            }
+    #watchGitMetadata() {
+        const gitDir = this.gitWatchers.size === 0 && resolveGitDirPath(this.root);
+        if (!gitDir) return;
+        this.#watch(this.gitWatchers, gitDir, (name) => {
+            if (name === null || name === "refs" || GIT_WATCH_FILES.has(name)) this.#onGitEvent();
+        });
+        this.#watchGitDirTree(join(gitDir, "refs", "heads"));
+        const exclude = resolveGitExcludePath(this.root);
+        if (exclude) this.#watchGitDirTree(dirname(exclude));
+        const logsDir = join(gitDir, "logs");
+        if (this.gitWatchers.size >= MAX_GIT_REF_DIRS || !tryStatSync(logsDir)?.isDirectory()) return;
+        try {
+            this.#watch(this.gitWatchers, logsDir, (name) => {
+                if (name === null || name === "HEAD") this.#onGitEvent();
+            });
+        } catch {
+            /* optional logs watcher */
         }
-        return true;
     }
 
-    function handleGitEvent(entry, isRefsDir, watchedDir, _eventType, filename) {
-        if (closed || entry.state !== "active") return;
-        const name = filename == null ? null : String(filename);
+    #watchGitDirTree(rootDir) {
+        const queue = [rootDir];
+        for (const dir of queue) {
+            if (this.gitWatchers.size >= MAX_GIT_REF_DIRS) return;
+            if (this.gitWatchers.has(dir) || !tryStatSync(dir)?.isDirectory()) continue;
+            this.#watch(this.gitWatchers, dir, (name) => this.#onGitTreeEvent(dir, name));
+            queue.push(...childDirs(dir));
+        }
+    }
+
+    #onGitTreeEvent(dir, name) {
         if (name !== null) {
             if (name.endsWith(".lock") || name.includes(".plexer-tmp-")) return;
-            if (!isRefsDir && !GIT_WATCH_FILES.has(name) && name !== "refs") return;
-            if (isRefsDir && entry.gitWatchedDirs.size < MAX_GIT_REF_DIRS) {
-                const absSub = join(watchedDir, name);
-                if (tryLstatSync(absSub)?.isDirectory() && !entry.gitWatchedDirs.has(absSub)) {
-                    attachGitRefDirTree(entry, absSub);
-                }
-            }
-        }
-
-        entry.watchEpoch += 1;
-        entry.clean = false;
-        entry.lastEventAt = Date.now();
-        invalidateRepoFileCache(entry.absRoot);
-        onInvalidate?.(entry.absRoot);
-        scheduleDebouncedDirty(entry);
-    }
-
-    function attachGitWatchers(entry) {
-        if (entry.gitWatchers.length > 0) return true;
-        const gitDir = resolveGitDirPath(entry.absRoot);
-        if (!gitDir) return true;
-        try {
-            const watcher = unrefHandle(
-                watchFn(gitDir, { persistent: false }, (ev, fn) => handleGitEvent(entry, false, gitDir, ev, fn)),
-            );
-            watcher?.on?.("error", () => degradeToFallback(entry));
-            entry.gitWatchers.push(watcher);
-            entry.gitWatchedDirs.add(gitDir);
-        } catch {
-            degradeToFallback(entry);
-            return false;
-        }
-        const refsHeads = join(gitDir, "refs", "heads");
-        if (tryStatSync(refsHeads)?.isDirectory() && !attachGitRefDirTree(entry, refsHeads)) return false;
-        const exclude = resolveGitExcludePath(entry.absRoot);
-        if (exclude && !attachGitRefDirTree(entry, dirname(exclude))) return false;
-        const logsDir = join(gitDir, "logs");
-        if (tryStatSync(logsDir)?.isDirectory() && entry.gitWatchedDirs.size < MAX_GIT_REF_DIRS) {
+            const target = join(dir, name);
             try {
-                const lw = unrefHandle(
-                    watchFn(logsDir, { persistent: false }, (ev, fn) => {
-                        if (fn == null || String(fn) === "HEAD") handleGitEvent(entry, true, logsDir, ev, fn);
-                    }),
-                );
-                lw?.on?.("error", () => degradeToFallback(entry));
-                entry.gitWatchers.push(lw);
-                entry.gitWatchedDirs.add(logsDir);
+                if (tryLstatSync(target)?.isDirectory()) this.#watchGitDirTree(target);
             } catch {
-                /* optional logs watcher */
+                this.#fallBack();
             }
         }
-        return true;
+        this.#onGitEvent();
     }
 
-    function touchOrCreateEntry(absRoot) {
-        const root = resolve(absRoot);
-        let entry = repos.get(root);
-        if (entry) {
-            repos.delete(root);
-            repos.set(root, entry);
-            return entry;
-        }
-        while (repos.size >= maxWatchedRepos) {
-            const oldestRoot = repos.keys().next().value;
-            if (oldestRoot === undefined) break;
-            const oldest = repos.get(oldestRoot);
-            if (oldest) clearEntryTimersAndWatchers(oldest);
-            repos.delete(oldestRoot);
-        }
-        const defaultOutDir = resolve(contextDirFor(root));
-        entry = {
-            absRoot: root,
-            rootPrefix: dirPrefix(root),
-            defaultOutDir,
-            defaultOutDirCmp: normCmp(defaultOutDir),
-            outDirPrefix: dirPrefix(defaultOutDir),
-            gitDirPrefix: `${dirPrefix(root)}.git${sep}`,
-            state: "inactive",
-            clean: false,
-            watchEpoch: 0,
-            sqliteMtimeMs: null,
-            sqliteWalSig: null,
-            dirWatchers: new Map(),
-            watchedDirsCmp: new Set(),
-            dynamicDirs: new Set(),
-            gitWatchers: [],
-            gitWatchedDirs: new Set(),
-            includeDirs: undefined,
-            debounceTimer: null,
-            lastEventAt: 0,
-        };
-        repos.set(root, entry);
-        return entry;
+    #onGitEvent() {
+        this.markDirty();
+        invalidateRepoFileCache(this.root);
+        this.#announceChange();
     }
 
-    function syncRepoWatch(absRoot, graph, outDir = null) {
-        if (closed || isWatchDisabled() || !absRoot) return null;
-        const root = resolve(absRoot);
-        const entry = touchOrCreateEntry(root);
-        if (entry.state === "fallback") return entry;
-        try {
-            entry.includeDirs = readWalkConfig(root, outDir || entry.defaultOutDir)?.includeDirs;
-        } catch {
-            entry.includeDirs = undefined;
-        }
+    markDirty() {
+        this.watchEpoch += 1;
+        this.clean = false;
+    }
 
-        const desiredDirs = collectWatchedDirsFromGraph(
-            root,
-            graph,
-            outDir || entry.defaultOutDir,
-            maxWatchedDirs,
-            entry.includeDirs,
+    #announceChange() {
+        this.#hooks.onInvalidate?.(this.root);
+        this.#scheduleDebouncedDirty();
+    }
+
+    #scheduleDebouncedDirty() {
+        const { onDebouncedDirty, debounceMs } = this.#hooks;
+        if (!onDebouncedDirty) return;
+        clearTimeout(this.#debounceTimer);
+        this.#debounceTimer = setTimeout(onDebouncedDirty, debounceMs, this.root).unref();
+    }
+
+    /** Does nothing if the repo changed after `expectedEpoch`. */
+    markVerifiedClean(expectedEpoch) {
+        if (this.state !== "active") return false;
+        if (this.watchEpoch !== expectedEpoch) {
+            this.clean = false;
+            this.#scheduleDebouncedDirty();
+            return false;
+        }
+        this.#indexStamp = readIndexStamp(this.outDir);
+        this.clean = this.#indexStamp !== null;
+        return this.clean;
+    }
+
+    /** Also notices when another process wrote the index since the last check. */
+    isStillClean() {
+        this.clean &&= readIndexStamp(this.outDir) === this.#indexStamp;
+        return this.clean;
+    }
+
+    coversFile(absPath) {
+        return (
+            this.clean &&
+            !this.#isInOutDir(absPath) &&
+            !caseKey(absPath).startsWith(this.#gitDirPrefix) &&
+            this.#sourceDirKeys.has(caseKey(dirname(absPath)))
         );
-        for (const dynDir of [...entry.dynamicDirs]) {
-            if (isAllowedDynamicSubdir(entry, dynDir)) desiredDirs.add(dynDir);
-            else entry.dynamicDirs.delete(dynDir);
-        }
-        if (desiredDirs.size > maxWatchedDirs) {
-            degradeToFallback(entry);
-            return entry;
-        }
+    }
+}
 
-        for (const [watchedDir, watcher] of entry.dirWatchers) {
-            if (!desiredDirs.has(watchedDir)) {
-                safeCloseWatcher(watcher);
-                entry.dirWatchers.delete(watchedDir);
-                entry.watchedDirsCmp.delete(normCmp(watchedDir));
+class WorkspaceWatcher {
+    #repos = new Map(); // root -> RepoWatch, least recently used first
+    #hooks;
+    #closed = false;
+    #cleanHits = 0;
+
+    constructor(hooks) {
+        this.#hooks = hooks;
+    }
+
+    #isOff() {
+        return this.#closed || process.env.PLEXER_NO_WATCH === "1";
+    }
+
+    syncRepoWatch(absRoot, graph) {
+        if (this.#isOff()) return null;
+        const root = resolve(absRoot);
+        let entry = this.#repos.get(root);
+        if (!entry) {
+            entry = new RepoWatch(root, this.#hooks);
+            if (this.#repos.size >= MAX_WATCHED_REPOS) {
+                const [oldestRoot, oldest] = this.#repos.entries().next().value;
+                oldest.close();
+                this.#repos.delete(oldestRoot);
             }
         }
-
-        for (const dir of desiredDirs) {
-            if (!attachSourceDirWatcher(entry, dir)) return entry;
-        }
-
-        if (!attachGitWatchers(entry)) return entry;
-        entry.state = "active";
+        this.#repos.delete(root);
+        this.#repos.set(root, entry);
+        entry.sync(graph);
         return entry;
     }
 
-    function getWatchEpoch(absRoot) {
-        if (!absRoot) return 0;
-        return repos.get(resolve(absRoot))?.watchEpoch ?? 0;
+    getRepoEntry(absRoot) {
+        return this.#repos.get(resolve(absRoot)) ?? null;
     }
 
-    function isRepoWatcherClean(absRoot, outDir = null) {
-        if (closed || isWatchDisabled() || !absRoot) return false;
-        const entry = repos.get(resolve(absRoot));
-        if (!entry || entry.state !== "active" || entry.clean !== true) return false;
-        if (outDir && resolve(outDir) !== entry.defaultOutDir) return false;
-        const sig = readSqliteStamp(entry.defaultOutDir);
-        if (!sig || sig.mtimeMs !== entry.sqliteMtimeMs || sig.walSig !== entry.sqliteWalSig) {
-            entry.clean = false;
-            return false;
-        }
-        cleanHits += 1;
+    getWatchEpoch(absRoot) {
+        return this.getRepoEntry(absRoot)?.watchEpoch ?? 0;
+    }
+
+    isRepoWatcherClean(absRoot, outDir = null) {
+        const entry = this.#isOff() ? null : this.getRepoEntry(absRoot);
+        if (!entry || (outDir && resolve(outDir) !== entry.outDir) || !entry.isStillClean()) return false;
+        this.#cleanHits += 1;
         return true;
     }
 
-    function markRepoVerifiedClean(absRoot, expectedEpoch, graph = null, outDir = null) {
-        if (closed || isWatchDisabled() || !absRoot) return false;
-        const root = resolve(absRoot);
-        const defaultOut = resolve(contextDirFor(root));
-        if (outDir && resolve(outDir) !== defaultOut) return false;
-
-        const entry = graph ? syncRepoWatch(root, graph, outDir) : repos.get(root);
-        if (!entry || entry.state !== "active") return false;
-
-        if (entry.watchEpoch !== expectedEpoch) {
-            entry.clean = false;
-            scheduleDebouncedDirty(entry);
-            return false;
-        }
-
-        const sig = readSqliteStamp(entry.defaultOutDir);
-        if (!sig) {
-            entry.clean = false;
-            return false;
-        }
-        entry.sqliteMtimeMs = sig.mtimeMs;
-        entry.sqliteWalSig = sig.walSig;
-        entry.clean = true;
-        return true;
+    markRepoVerifiedClean(absRoot, expectedEpoch, graph = null) {
+        if (this.#isOff()) return false;
+        const entry = graph ? this.syncRepoWatch(absRoot, graph) : this.getRepoEntry(absRoot);
+        return entry?.markVerifiedClean(expectedEpoch) ?? false;
     }
 
-    function markDirty(absRoot) {
-        if (!absRoot) return;
-        const root = resolve(absRoot);
-        invalidateRepoFileCache(root);
-        const entry = repos.get(root);
-        if (!entry) return;
-        entry.watchEpoch += 1;
-        entry.clean = false;
-        entry.lastEventAt = Date.now();
+    markDirty(absRoot) {
+        invalidateRepoFileCache(resolve(absRoot));
+        this.getRepoEntry(absRoot)?.markDirty();
     }
 
-    function markAllDirty() {
-        for (const entry of repos.values()) {
-            entry.watchEpoch += 1;
-            entry.clean = false;
-            entry.lastEventAt = Date.now();
-            invalidateRepoFileCache(entry.absRoot);
+    markAllDirty() {
+        for (const entry of this.#repos.values()) {
+            entry.markDirty();
+            invalidateRepoFileCache(entry.root);
         }
     }
 
-    function isFileInCleanWatchedRepo(absPath) {
-        if (closed || isWatchDisabled() || !absPath || repos.size === 0) return false;
+    isFileInCleanWatchedRepo(absPath) {
+        if (this.#isOff()) return false;
         const resolved = resolve(absPath);
-        const cmpPath = normCmp(resolved);
-        const parentCmp = normCmp(dirname(resolved));
-        let best = null;
-        for (const entry of repos.values()) {
-            if (!cmpPath.startsWith(entry.rootPrefix)) continue;
-            if (!best || entry.rootPrefix.length > best.rootPrefix.length) best = entry;
+        const pathKey = caseKey(resolved);
+        let innermost = null;
+        for (const entry of this.#repos.values()) {
+            if (!pathKey.startsWith(entry.rootPrefix)) continue;
+            if (!innermost || entry.rootPrefix.length > innermost.rootPrefix.length) innermost = entry;
         }
-        if (!best || best.state !== "active" || best.clean !== true) return false;
-        if (cmpPath === best.defaultOutDirCmp || cmpPath.startsWith(best.outDirPrefix)) return false;
-        if (cmpPath.startsWith(best.gitDirPrefix)) return false;
-        return best.watchedDirsCmp.has(parentCmp);
+        return innermost?.coversFile(resolved) ?? false;
     }
 
-    function closeRepoWatch(absRoot) {
-        if (!absRoot) return false;
-        const root = resolve(absRoot);
-        const entry = repos.get(root);
-        if (!entry) return false;
-        clearEntryTimersAndWatchers(entry);
-        repos.delete(root);
-        return true;
+    closeAllWatchers() {
+        this.#closed = true;
+        for (const entry of this.#repos.values()) entry.close();
+        this.#repos.clear();
     }
 
-    function closeAllWatchers() {
-        closed = true;
-        for (const entry of repos.values()) clearEntryTimersAndWatchers(entry);
-        repos.clear();
-    }
-
-    function getRepoEntry(absRoot) {
-        if (!absRoot) return null;
-        return repos.get(resolve(absRoot)) ?? null;
-    }
-
-    function getStats() {
-        let totalDirWatchers = 0;
-        let totalGitWatchers = 0;
-        let activeRepos = 0;
-        let fallbackRepos = 0;
-        let cleanRepos = 0;
-        for (const e of repos.values()) {
-            totalDirWatchers += e.dirWatchers.size;
-            totalGitWatchers += e.gitWatchers.length;
-            if (e.state === "active") activeRepos += 1;
-            if (e.state === "fallback") fallbackRepos += 1;
-            if (e.state === "active" && e.clean) cleanRepos += 1;
-        }
+    getStats() {
+        const entries = [...this.#repos.values()];
+        const count = (test) => entries.filter(test).length;
+        const sum = (sizeOf) => entries.reduce((total, e) => total + sizeOf(e), 0);
         return {
-            watchedRepos: repos.size,
-            activeRepos,
-            fallbackRepos,
-            cleanRepos,
-            totalDirWatchers,
-            totalGitWatchers,
-            cleanHits,
-            closed,
+            watchedRepos: entries.length,
+            activeRepos: count((e) => e.state === "active"),
+            fallbackRepos: count((e) => e.state === "fallback"),
+            cleanRepos: count((e) => e.clean),
+            totalDirWatchers: sum((e) => e.sourceWatchers.size),
+            totalGitWatchers: sum((e) => e.gitWatchers.size),
+            cleanHits: this.#cleanHits,
+            closed: this.#closed,
         };
     }
+}
 
-    return {
-        syncRepoWatch,
-        getWatchEpoch,
-        isRepoWatcherClean,
-        markRepoVerifiedClean,
-        markDirty,
-        markAllDirty,
-        isFileInCleanWatchedRepo,
-        closeRepoWatch,
-        closeAllWatchers,
-        getRepoEntry,
-        getStats,
-    };
+/** `watchFn` and `debounceMs` are for tests. */
+export function createWorkspaceWatcher({
+    watchFn = fsWatch,
+    debounceMs = DEBOUNCE_MS,
+    onInvalidate,
+    onDebouncedDirty,
+} = {}) {
+    return new WorkspaceWatcher({ watchFn, debounceMs, onInvalidate, onDebouncedDirty });
 }
