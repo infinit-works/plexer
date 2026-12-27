@@ -154,7 +154,7 @@ describe('one batch call', () => {
         ]));
         const [, source, users] = out.split(/^\[(?:find|source|users)\] .*$/m).slice(1);
         assert.match(source, /total \+= computeRate\(item\.subtotal, tier\)/, out);
-        assert.match(users, /calls ← .*test\/rate\.test\.js[^\n]*\n.*sumRates\(/, out);
+        assert.match(users, /← .*test\/rate\.test\.js.*calls[\s\S]*sumRates\(/, out);
     });
 });
 

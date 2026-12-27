@@ -70,8 +70,6 @@ describe("Public API, DTS parity, edgeWalk defaults, and federateCallers depth",
             "followNestedRepos?: boolean",
             "in?: string | string[];",
             "pattern: string | string[]",
-            "query: string | string[]",
-            "shownTargetSpans?: Array<",
         ]) {
             assert.ok(dts.includes(token), `src/index.d.ts must declare: ${token}`);
         }

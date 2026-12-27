@@ -272,83 +272,59 @@ export function parseWalkDepth(raw, defaultDepth = 1) {
     return Number.isFinite(d) && d >= 1 ? Math.floor(d) : Number.NaN;
 }
 
-function walkAdjacency(graph, direction) {
-    const prop = direction === "in" ? "_walkAdjIn" : "_walkAdjOut";
-    const lenProp = direction === "in" ? "_walkAdjInEdgeLen" : "_walkAdjOutEdgeLen";
-    const edgeLen = graph.edges?.length ?? 0;
-    if (graph[prop] && graph[lenProp] === edgeLen) return graph[prop];
-    const adj = new Map();
-    for (const e of graph.edges) {
-        if (!WALK_RELATIONS.has(e.relation)) continue;
-        pushMap(adj, direction === "in" ? e.target : e.source, {
-            other: direction === "in" ? e.source : e.target,
-            relation: e.relation,
-        });
-    }
-    Object.defineProperty(graph, prop, { value: adj, enumerable: false, configurable: true });
-    Object.defineProperty(graph, lenProp, { value: edgeLen, enumerable: false, configurable: true });
-    return adj;
+/** Links by the id of one end, for a graph without its own maps. */
+function edgesByEnd(graph, direction) {
+    const own = direction === "in" ? graph._inEdges : graph._outEdges;
+    if (own) return own;
+    const prop = direction === "in" ? "_walkAdjIn" : "_walkAdjOut", cached = graph[prop], count = graph.edges?.length ?? 0;
+    if (cached?.count === count) return cached.edges;
+    const edges = new Map();
+    for (const edge of graph.edges ?? []) pushMap(edges, direction === "in" ? edge.target : edge.source, edge);
+    Object.defineProperty(graph, prop, { value: { count, edges }, enumerable: false, configurable: true });
+    return edges;
 }
 
-function expandImpactFrontierStep(frontier, depth, ctx) {
-    const { byId, seedById, edgeMap, adj, direction, visited, hits, cap } = ctx;
-    const next = [];
-    const addedAtDepth = new Map();
+/** The symbols one step further. A symbol with several links gets the strongest one, and the lines of all of them. */
+function nextStep(frontier, depth, { nodeOf, edges, end, isAllowed, visited, hits, cap }) {
+    const next = [], added = new Map();
     let truncated = false;
     for (const current of frontier) {
-        const viaNode = byId.get(current) ?? seedById.get(current) ?? null;
-        for (const entry of edgeMap ? (edgeMap.get(current) ?? []) : (adj.get(current) ?? [])) {
-            const relation = entry.relation;
-            if (edgeMap && !WALK_RELATIONS.has(relation)) continue;
-            const other = edgeMap ? (direction === "in" ? entry.source : entry.target) : entry.other;
-            if (visited.has(other)) {
-                const idx = addedAtDepth.get(other);
-                if (idx !== undefined && (RELATION_PRIORITY[relation] ?? 8) < (RELATION_PRIORITY[hits[idx].relation] ?? 8)) {
-                    hits[idx].relation = relation;
-                    if (viaNode) hits[idx].via = viaNode;
-                }
-                continue;
+        const via = nodeOf(current);
+        for (const edge of edges.get(current) ?? []) {
+            const id = edge[end], { relation, confidence, sites } = edge;
+            if (!isAllowed(edge)) continue;
+            const known = added.get(id);
+            if (known) {
+                if (sites?.length) known.sites = [...known.sites ?? [], ...sites];
+                if ((RELATION_PRIORITY[relation] ?? 8) < (RELATION_PRIORITY[known.relation] ?? 8)) Object.assign(known, { relation, confidence, ...(via ? { via } : {}) });
             }
+            if (visited.has(id)) continue;
             if (hits.length >= cap) { truncated = true; continue; }
-            visited.add(other);
-            addedAtDepth.set(other, hits.length);
-            hits.push({ node: byId.get(other) ?? null, id: other, ...(viaNode ? { via: viaNode } : {}), relation, depth });
-            next.push(other);
+            const hit = { node: nodeOf(id), id, ...(via ? { via } : {}), relation, depth, confidence, ...(sites?.length ? { sites } : {}) };
+            visited.add(id);
+            added.set(id, hit);
+            hits.push(hit);
+            next.push(id);
         }
     }
     return { next, truncated };
 }
 
-export function impactOfMany(graph, seeds, maxDepth = 2, direction = "in") {
-    if (!seeds.length)
-        return [];
-    const byId = graph._byId ?? new Map(graph.nodes.map((n) => [n.id, n]));
-    const seedById = new Map(seeds.map((s) => [s.id, s]));
-    const edgeMap = direction === "in" ? graph?._inEdges : graph?._outEdges;
-    const adj = edgeMap ? null : walkAdjacency(graph, direction);
-    const visited = new Set(seeds.map((s) => s.id));
-    const hits = [];
-    const cap = maxDepth === Number.POSITIVE_INFINITY ? MAX_CLOSURE_NODES : Number.POSITIVE_INFINITY;
-    let truncated = false;
-    let frontier = [...visited];
-    for (let depth = 1; depth <= maxDepth && frontier.length > 0 && !truncated; depth++) {
-        const step = expandImpactFrontierStep(frontier, depth, { byId, seedById, edgeMap, adj, direction, visited, hits, cap });
-        frontier = step.next;
-        truncated = step.truncated;
-    }
-    if (truncated)
-        Object.defineProperty(hits, "truncated", { value: true, enumerable: false, configurable: true });
+/** Walks the links from the seeds. `isAllowed` picks the links, by default every link between code. */
+export function impactOfMany(graph, seeds, maxDepth = 2, direction = "in", isAllowed = ({ relation }) => WALK_RELATIONS.has(relation)) {
+    if (!seeds.length) return [];
+    const byId = graph._byId ?? new Map(graph.nodes.map((n) => [n.id, n])), seedById = new Map(seeds.map((s) => [s.id, s]));
+    const visited = new Set(seedById.keys()), hits = [], cap = maxDepth === Number.POSITIVE_INFINITY ? MAX_CLOSURE_NODES : Number.POSITIVE_INFINITY;
+    const walk = { nodeOf: (id) => byId.get(id) ?? seedById.get(id) ?? null, edges: edgesByEnd(graph, direction), end: direction === "in" ? "source" : "target", isAllowed, visited, hits, cap };
+    let frontier = [...visited], truncated = false;
+    for (let depth = 1; depth <= maxDepth && frontier.length && !truncated; depth++) ({ next: frontier, truncated } = nextStep(frontier, depth, walk));
+    if (truncated) Object.defineProperty(hits, "truncated", { value: true, enumerable: false, configurable: true });
     return hits;
 }
 
-export function edgeWalk(graph, node, direction = "in", depth = 1) {
-    const dir = direction === "out" ? "out" : "in";
-    const maxDepth = depth === Number.POSITIVE_INFINITY
-        ? Number.POSITIVE_INFINITY
-        : Math.max(1, Number.isFinite(Number(depth)) && Number(depth) >= 1 ? Math.floor(Number(depth)) : 1);
-    if (node.kind === "file") {
-        const pathNodes = graph._nodesByPath?.get(node.path) ?? graph.nodes.filter((n) => n.path === node.path);
-        return impactOfMany(graph, [node, ...pathNodes.filter((n) => n.kind !== "file")], maxDepth, dir);
-    }
-    return impactOfMany(graph, [node], maxDepth, dir);
+/** `impactOfMany` from one symbol. A file stands for everything in it. */
+export function edgeWalk(graph, node, direction = "in", depth = 1, isAllowed = undefined) {
+    const steps = Number(depth) >= 1 ? Math.floor(Number(depth)) : 1;
+    const seeds = node.kind === "file" ? [node, ...(graph._nodesByPath?.get(node.path) ?? graph.nodes.filter((n) => n.path === node.path)).filter((n) => n.kind !== "file")] : [node];
+    return impactOfMany(graph, seeds, steps, direction === "out" ? "out" : "in", isAllowed);
 }

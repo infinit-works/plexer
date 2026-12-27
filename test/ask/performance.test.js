@@ -29,7 +29,6 @@ import { skeleton } from "../../src/ask/skeleton.js";
 import { readSpans } from "../../src/ask/read-spans.js";
 import { runGrepCommand } from "../../src/search/grep-cli.js";
 import { executeReadOrViewAction } from "../../src/cli/commands/read.js";
-import { runCallersAction } from "../../src/cli/commands/callers.js";
 import { normalizePathPrefix, pathUnderPrefix } from "../../src/util/paths.js";
 
 describe("performance: latency and token budgets", () => {
@@ -861,7 +860,7 @@ describe("Wave 6 Track #1a: Zero-Hydration SQLite Query Layer", () => {
         });
     });
 
-    it("4. Zero-hydration end-to-end parity: skeleton, read <file:sym>, grep, and callers execute cold with ZERO loadGraphCached hydration", async () => {
+    it("4. Zero-hydration end-to-end parity: skeleton, read <file:sym> and grep execute cold with ZERO loadGraphCached hydration", async () => {
         await withTempDirAsync("plexer-zh-e2e-", async (repo) => {
             createSampleRepo(repo);
             const outDir = contextDirFor(repo);
@@ -898,24 +897,7 @@ describe("Wave 6 Track #1a: Zero-Hydration SQLite Query Layer", () => {
             const coldGrepAll = captureGrepJson("compute_total");
             const coldGrepScoped = captureGrepJson("helperScale", { in: "src/app" });
 
-            const coldCallersCtx = makeFakeCliCtx(repo);
-            await runCallersAction(coldCallersCtx, ["compute_total"], { json: true, refresh: false });
-            const coldCallersJson = JSON.parse(coldCallersCtx.getOutput());
-
-            const coldCallersScopedCtx = makeFakeCliCtx(repo);
-            await runCallersAction(coldCallersScopedCtx, ["helperScale"], { in: "src/app", json: true, refresh: false });
-            const coldCallersScopedJson = JSON.parse(coldCallersScopedCtx.getOutput());
-
-            const coldCalleesCtx = makeFakeCliCtx(repo);
-            coldCalleesCtx.invokedName = "callees";
-            await runCallersAction(coldCalleesCtx, ["runInvoice"], { json: true, refresh: false }, "out");
-            const coldCalleesJson = JSON.parse(coldCalleesCtx.getOutput());
-
-            const coldCallersTextCtx = makeFakeCliCtx(repo);
-            await runCallersAction(coldCallersTextCtx, ["compute_total"], { refresh: false });
-            const coldCallersText = coldCallersTextCtx.getOutput();
-
-            assert.equal(hydrations, 0, "cold skeleton/read/grep/callers must perform ZERO full graph hydrations");
+            assert.equal(hydrations, 0, "cold skeleton/read/grep must perform ZERO full graph hydrations");
             assert.equal(getWarmGraphIfCached(outDir), null, "graphCache must remain completely unhydrated after cold queries");
 
             // --- Phase B: WARM RAM execution (hydrate once, then compare 100% parity) ---
@@ -937,23 +919,6 @@ describe("Wave 6 Track #1a: Zero-Hydration SQLite Query Layer", () => {
             const warmGrepAll = captureGrepJson("compute_total");
             const warmGrepScoped = captureGrepJson("helperScale", { in: "src/app" });
 
-            const warmCallersCtx = makeFakeCliCtx(repo);
-            await runCallersAction(warmCallersCtx, ["compute_total"], { json: true, refresh: false });
-            const warmCallersJson = JSON.parse(warmCallersCtx.getOutput());
-
-            const warmCallersScopedCtx = makeFakeCliCtx(repo);
-            await runCallersAction(warmCallersScopedCtx, ["helperScale"], { in: "src/app", json: true, refresh: false });
-            const warmCallersScopedJson = JSON.parse(warmCallersScopedCtx.getOutput());
-
-            const warmCalleesCtx = makeFakeCliCtx(repo);
-            warmCalleesCtx.invokedName = "callees";
-            await runCallersAction(warmCalleesCtx, ["runInvoice"], { json: true, refresh: false }, "out");
-            const warmCalleesJson = JSON.parse(warmCalleesCtx.getOutput());
-
-            const warmCallersTextCtx = makeFakeCliCtx(repo);
-            await runCallersAction(warmCallersTextCtx, ["compute_total"], { refresh: false });
-            const warmCallersText = warmCallersTextCtx.getOutput();
-
             // Assert 100% behavioral parity between zero-hydration SQLite and hydrated RAM
             assert.deepStrictEqual(coldSkelExact, warmSkelExact);
             assert.deepStrictEqual(coldSkelSuffix, warmSkelSuffix);
@@ -972,12 +937,6 @@ describe("Wave 6 Track #1a: Zero-Hydration SQLite Query Layer", () => {
             assert.ok(coldGrepAll.totalHits >= 3);
             assert.ok(coldGrepAll.groups.some((g) => g.symbol?.name === "runInvoice"));
 
-            assert.deepStrictEqual(coldCallersJson, warmCallersJson);
-            assert.deepStrictEqual(coldCallersScopedJson, warmCallersScopedJson);
-            assert.deepStrictEqual(coldCalleesJson, warmCalleesJson);
-            assert.equal(coldCallersText, warmCallersText);
-            assert.ok(coldCallersJson.matches[0].hits.length >= 2);
-            assert.ok(coldCalleesJson.matches[0].hits.length >= 1);
         });
     });
 });

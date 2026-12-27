@@ -113,30 +113,12 @@ async function workspaceSkeleton(root, dirOverride, files, deps) {
 }
 
 async function workspaceTraceCalls(root, dirOverride, args, seenSpans, deps) {
-    const symbols = deps.parseCommaOrArrayList(args.symbol ?? args.file);
-    if (symbols.length === 0) return { text: "plexer_trace_calls requires a symbol", isError: true };
-    const parsedDepth = deps.resolveTraceDepth(args.depth, 1);
-    if (parsedDepth.error) return { text: parsedDepth.error, isError: true };
-    const wsMod = await getWorkspaceMod();
-    const shownTargetSpans = seenSpans ? [] : null, isFull = args.full === true, direction = args.direction === "out" ? "out" : "in";
-    const { text, found } = wsMod.federateCallers(root, dirOverride, symbols.length === 1 ? symbols[0] : symbols, {
-        direction, depth: parsedDepth.depth, links: typeof args.links === "boolean" ? args.links : direction === "in",
-        transitive: true, source: isFull ? true : args.source !== false, full: isFull, in: deps.optIn(args),
-        seenSpans: isFull ? null : seenSpans, shownTargetSpans,
+    const { queries, find, show, error } = deps.callersRequest(args, seenSpans);
+    if (error) return { text: error, isError: true };
+    const { text, found, blocks } = (await getWorkspaceMod()).federateCallers(root, dirOverride, queries, { ...find, ...show });
+    return deps.cappedResult(text, undefined, !found, () => {
+        for (const block of blocks) deps.markShownSource(seenSpans, block.text, root, `${block.repo}/`);
     });
-    if (!found && !text.includes("did you mean:")) {
-        const { suggestNearTargets } = await deps.importMod("textHelpers");
-        const hints = new Set();
-        for (const { graph } of wsMod.loadWorkspaceGraphs(root, dirOverride).loaded) {
-            for (const sym of symbols) for (const cand of suggestNearTargets(graph, sym, undefined, 3)) {
-                hints.add(cand);
-                if (hints.size >= 3) break;
-            }
-            if (hints.size >= 3) break;
-        }
-        if (hints.size) return { text: `${text.trimEnd()} — did you mean: ${[...hints].join(", ")}?\n`, isError: true };
-    }
-    return deps.cappedResult(text, undefined, !found, () => deps.commitShownTargetSpans(seenSpans, shownTargetSpans, root));
 }
 
 function capWorkspaceHealthJson(repos, maxBytes = MCP_HEALTH_MAX_BYTES) {

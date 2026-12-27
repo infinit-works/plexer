@@ -6,10 +6,8 @@ import { loadGraphCached } from "../context/graph-store.js";
 import { explore } from "../graph/explore.js";
 import { buildRepoMap, formatRepoMap } from "../graph/map.js";
 import { discoverWorkspaceChildren } from "../graph/scope-discovery.js";
-import { hitJson, looseNoteFor, renderMatchBlock, symbolJson } from "../graph/traverse-cli.js";
-import { resolveSymbol } from "../context/symbol-query.js";
-import { edgeWalk, parseWalkDepth } from "../graph/traverse.js";
-import { linkTestsForGraph } from "../context/test-links.js";
+import { callersJson, findCallers, formatCallers } from "../graph/callers.js";
+import { parseWalkDepth } from "../graph/traverse.js";
 import { sqliteHasGraph } from "../storage/sqlite-store.js";
 import { getReadSnapshot } from "../ask/read-delta.js";
 import { poolReadBlocksToBudget, readSpans } from "../ask/read-spans.js";
@@ -334,57 +332,22 @@ export function federateRead(root, override, spanSpecs, opts = {}) {
     return federateReadRepos(repos, missing, spanSpecs, opts, opts.childCtxDir);
 }
 
-function childScopedSeenSpans(seenSpans, child) {
-    if (!seenSpans || typeof seenSpans !== "object") return null;
-    const prefix = `${child}/`, scoped = {};
-    let hasAny = false;
-    for (const [k, ivs] of Object.entries(seenSpans)) {
-        if (Array.isArray(ivs) && ivs.length > 0 && k.startsWith(prefix)) { scoped[k.slice(prefix.length)] = ivs; hasAny = true; }
-    }
-    return hasAny ? scoped : null;
-}
-
+/** `findCallers` in every repository. `blocks` has the text of each repository, `matches` the data. */
 export function federateCallers(root, override, symbol, opts = {}) {
     const { repos, missing } = wgToRepos(root, loadWorkspaceGraphs(root, override));
-    const direction = opts.direction ?? "in";
-    const parsedDepth = parseWalkDepth(opts.depth, 1);
-    if (opts.depth !== undefined && Number.isNaN(parsedDepth)) {
-        throw new Error(`Invalid depth "${opts.depth}"`);
-    }
-    const depth = Number.isNaN(parsedDepth) ? 1 : parsedDepth;
-    const queries = (Array.isArray(symbol) ? symbol : [symbol]).flatMap((q) => String(q).split(",").map((s) => s.trim()).filter(Boolean));
-    const blocks = [], jsonMatches = [];
-    forEachScopedRepo(repos, missing, opts.in, ({ label: child, dir: childRoot, graph }, cs) => {
-        const matches = [], seenIds = new Set();
-        for (const q of queries) for (const m of resolveSymbol(graph, q, cs.childIn ? { in: cs.childIn } : {})) { if (!seenIds.has(m.id)) { seenIds.add(m.id); matches.push(m); } }
-        if (matches.length === 0) return;
-        const read = fileReader(childRoot), childContextDir = contextDirFor(childRoot);
-        const childSeen = !opts.full ? childScopedSeenSpans(opts.seenSpans, child) : null;
-        const testLinks = linkTestsForGraph(graph), childSpans = !opts.full && opts.shownTargetSpans ? [] : null;
-        const lines = [`## ${child}/`];
-        for (const sym of matches) {
-            const hits = edgeWalk(graph, sym, direction, depth);
-            lines.push(renderMatchBlock(sym, hits, direction, depth > 1, matches.length, read, {
-                source: Boolean(opts.source), full: Boolean(opts.full), links: Boolean(opts.links),
-                contextDir: childContextDir, seenSpans: childSeen, shownTargetSpans: childSpans, graph, testLinks,
-            }));
-            const entry = {
-                repo: child,
-                symbol: symbolJson({ ...sym, path: `${child}/${sym.path}` }),
-                hits: hits.map((h) => hitJson(h.node ? { ...h, node: { ...h.node, path: `${child}/${h.node.path}` } } : h)),
-            };
-            if (hits.length === 0) entry.note = looseNoteFor(direction, sym.name, matches.length);
-            jsonMatches.push(entry);
-        }
-        if (childSpans && opts.shownTargetSpans) for (const sp of childSpans) opts.shownTargetSpans.push({ ...sp, file: `${child}/${sp.file}` });
-        blocks.push(lines.join("\n"));
+    const depth = parseWalkDepth(opts.depth, 1), direction = opts.direction ?? "in", blocks = [], matches = [], coverage = coverageNote({ loaded: repos, missing });
+    if (Number.isNaN(depth)) throw new Error(`Invalid depth "${opts.depth}"`);
+    const queries = (Array.isArray(symbol) ? symbol : [symbol]).flatMap((query) => String(query).split(",").map((name) => name.trim()).filter(Boolean));
+    forEachScopedRepo(repos, missing, opts.in, ({ label: repo, dir, graph }, { childIn }) => {
+        const read = fileReader(dir), prefix = `${repo}/`;
+        const entries = findCallers(graph, read, queries, { ...opts, direction, depth, in: childIn, contextDir: contextDirFor(dir) }).filter((entry) => entry.symbol);
+        if (!entries.length) return;
+        const seenSpans = Object.fromEntries(Object.entries(opts.seenSpans ?? {}).filter(([file]) => file.startsWith(prefix)).map(([file, spans]) => [file.slice(prefix.length), spans]));
+        blocks.push({ repo, text: formatCallers(entries, read, { ...opts, direction, seenSpans }) });
+        matches.push(...entries.map((entry) => ({ repo, ...callersJson(entry, prefix) })));
     });
-    const cov = coverageNote({ loaded: repos, missing });
-    if (blocks.length === 0) {
-        const base = `no symbol "${Array.isArray(symbol) ? symbol.join(", ") : symbol}" in any of the ${repos.length} workspace repo(s) — check spelling or run plexer build`;
-        return { text: cov ? `${base}\n${cov}` : base, found: false, matches: [], coverage: cov };
-    }
-    return { text: cov ? `${blocks.join("\n\n")}\n\n${cov}` : blocks.join("\n\n"), found: true, matches: jsonMatches, coverage: cov };
+    const text = blocks.length ? blocks.map((block) => `## ${block.repo}/\n${block.text}`).join("\n") : `no symbol "${queries.join(", ")}" in the ${repos.length} repositories of this workspace`;
+    return { text: coverage ? `${text}\n${coverage}${blocks.length ? "\n" : ""}` : text, found: blocks.length > 0, matches, blocks, coverage };
 }
 
 export async function splitWorkspace(root, override, buildChild, onStart) {

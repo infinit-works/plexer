@@ -5,14 +5,10 @@ import { basename, resolve } from "node:path";
 import { loadGraphCached } from "../context/graph-store.js";
 import { contextDirFor } from "../context/node-file.js";
 import { readWorkspaceMeta } from "../context/workspace-path.js";
-import { resolveCliChoice, resolveCliDepth } from "../graph/traverse-cli.js";
 import { fuseLspReferencesForSymbol } from "../lsp/fuse.js";
 import { blastRadiusIn, regroupBlastReport, warmBlastGrammars } from "./blast.js";
 import { changedFiles, git, refExists } from "./diff.js";
 import { markdownReport, mermaidDiagram, textReport } from "./render.js";
-
-const DEFAULT_DEPTH = 2;
-const ALLOWED_FORMATS = ["text", "markdown", "mermaid", "json"];
 
 const MAX_BLAST_LSP_SEEDS = 4;
 
@@ -131,19 +127,7 @@ async function runWorkspaceBlastCommand(root, format, depth, opts) {
 
 export async function runBlastCommand(dir, opts) {
     const root = resolve(dir);
-    const contextDir = contextDirFor(root, opts.globalDir);
-    let format, depth;
-    try {
-        format = resolveCliChoice(opts.format, "--format", ALLOWED_FORMATS, "text");
-        depth = resolveCliDepth(opts.depth, DEFAULT_DEPTH);
-    } catch (err) {
-        if (err && typeof err === "object" && (err.cliJson || Number.isInteger(err.exitCode))) {
-            if (opts.json && err.cliJson) console.log(JSON.stringify(err.cliJson, null, 2));
-            else console.error(err.message);
-            process.exit(err.exitCode ?? 1);
-        }
-        throw err;
-    }
+    const contextDir = contextDirFor(root, opts.globalDir), { format, depth } = opts;
     if (readWorkspaceMeta(root, opts.globalDir)) {
         return runWorkspaceBlastCommand(root, format, depth, opts);
     }

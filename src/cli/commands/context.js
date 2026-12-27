@@ -5,6 +5,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { existsSync, statSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { contextDirFor } from "../../context/node-file.js";
+import { parseWalkDepth } from "../../graph/traverse.js";
 import { hasPlexerIndex, isAutoBuildableRepo, nearestPlexerRoot } from "../../graph/root.js";
 import { readCurrentVersion } from "../../util/cli-meta.js";
 
@@ -195,6 +196,40 @@ async function refreshGraphBeforeCommand(io, getGlobalDir, dir, opts, { bounded 
         return;
     }
     await run;
+}
+
+/** The source that this session has already printed, by file. */
+export async function readSeenSpans(ctx, root) {
+    const sessionId = ctx.getSessionId();
+    if (!sessionId) return null;
+    return (await loadSessionStoreHelpers(root)).readEngineSession(sessionId, { sessionCache: ctx.io.sessionCache }).seenSpans ?? null;
+}
+
+/** A later command in the same session does not repeat source that this one printed. */
+export async function rememberShownSource(ctx, root, text, relPrefix) {
+    const sessionId = ctx.getSessionId();
+    if (!sessionId) return;
+    const [{ readEngineSession, saveAgyContext }, { recordShownSource, stampSeenMtime }] = await Promise.all([loadSessionStoreHelpers(root), import("../../util/spans.js")]);
+    const cache = { sessionCache: ctx.io.sessionCache }, session = readEngineSession(sessionId, cache);
+    const files = recordShownSource(session.seenSpans ??= {}, text, relPrefix);
+    for (const file of files) stampSeenMtime(session, file, [root]);
+    if (files.length) saveAgyContext(sessionId, session, cache);
+}
+
+export function parseChoiceOption(raw, flagName, allowed, ctx) {
+    if (raw === undefined || allowed.includes(raw)) return raw;
+    ctx.errLine(`✗ ${flagName} must be ${allowed.map((choice) => `"${choice}"`).join(" or ")}, got "${raw}"`);
+    ctx.exit(1);
+    return undefined;
+}
+
+export function parseDepthOption(raw, flagName, ctx) {
+    if (raw === undefined) return undefined;
+    const depth = parseWalkDepth(raw);
+    if (!Number.isNaN(depth)) return depth;
+    ctx.errLine(`✗ ${flagName} must be a positive number or "all", got "${raw}"`);
+    ctx.exit(1);
+    return undefined;
 }
 
 export function parseNonNegIntOption(raw, flagName, ctx, min = 0) {

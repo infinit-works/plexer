@@ -350,7 +350,7 @@ describe("Antigravity perf, concurrency, PreTool/PostTool & CLI contracts", () =
                 [CLI_BIN, "callers", "src/bus.ts:AuditBus.emitAuditEvent", "--no-daemon"],
                 { cwd: repo, encoding: "utf8" },
             );
-            assert.match(callersRef, /unlinked \.emitAuditEvent\(\) call sites \(\d+, scanned \d+ reachable files\):/);
+            assert.match(callersRef, /The same name, but not linked:/);
             assert.match(callersRef, /src\/registry\.ts/);
 
             const callersZero = execFileSync(
@@ -358,7 +358,7 @@ describe("Antigravity perf, concurrency, PreTool/PostTool & CLI contracts", () =
                 [CLI_BIN, "callers", "src/standalone.js:isolatedUniqueHelper", "--no-daemon"],
                 { cwd: repo, encoding: "utf8" },
             );
-            assert.match(callersZero, /unlinked scan: 0 unlinked references across \d+ reachable files/);
+            assert.match(callersZero, /No callers in the index\.\n$/);
 
             const skelDirOut = execFileSync(process.execPath, [CLI_BIN, "read", "--skeleton", "src", "--no-daemon"], {
                 cwd: repo,

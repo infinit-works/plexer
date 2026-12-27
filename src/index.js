@@ -251,7 +251,6 @@ export { grepGraph } from "./search/grep.js";
 export { formatGrepResult, runGrepCommand } from "./search/grep-cli.js";
 export { resolveSymbol } from "./context/symbol-query.js";
 export { edgeWalk } from "./graph/traverse.js";
-export { runCallersCommand } from "./graph/traverse-cli.js";
 export { buildRepoMap, formatRepoMap } from "./graph/map.js";
 export { computeSubsystemCommunities } from "./graph/communities.js";
 export { blastRadius, blastRadiusIn } from "./blast/blast.js";

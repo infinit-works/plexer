@@ -6,18 +6,7 @@ import { isAbsolute, join, relative, resolve } from "node:path";
 import { contextDirFor } from "../../context/node-file.js";
 import { hasPlexerIndex } from "../../graph/root.js";
 import { normalizePathPrefix, pathUnderPrefix, toPosixPath } from "../../util/paths.js";
-import { cachedNearestPlexerRoot, loadSessionStoreHelpers, parseNonNegIntOption } from "./context.js";
-
-/** A later `read` in the same session does not repeat source that `explore` printed. */
-async function rememberShownSource(ctx, root, text, relPrefix) {
-    const sessionId = ctx.getSessionId();
-    if (!sessionId) return;
-    const [{ readEngineSession, saveAgyContext }, { recordShownSource, stampSeenMtime }] = await Promise.all([loadSessionStoreHelpers(root), import("../../util/spans.js")]);
-    const cache = { sessionCache: ctx.io.sessionCache }, session = readEngineSession(sessionId, cache);
-    const files = recordShownSource(session.seenSpans ??= {}, text, relPrefix);
-    for (const file of files) stampSeenMtime(session, file, [root]);
-    if (files.size) saveAgyContext(sessionId, session, cache);
-}
+import { cachedNearestPlexerRoot, loadSessionStoreHelpers, parseNonNegIntOption, rememberShownSource } from "./context.js";
 
 export async function executeExploreAction(ctx, queryArgs, opts) {
     const dir = ctx.queryRoot("."), root = resolve(ctx.cwd, dir), contextDir = ctx.getGlobalDir();

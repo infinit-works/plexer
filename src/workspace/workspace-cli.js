@@ -2,11 +2,8 @@ import { relative } from "node:path";
 import { buildGraph } from "../graph/build.js";
 import { contextDirFor, ensureGitignored } from "../context/node-file.js";
 import { patchBuildConfig } from "../util/state.js";
-import { mergeSpan } from "../util/spans.js";
 import { formatGrepResult, runGrepWithRegexFallback, zeroHitNote } from "../search/grep-cli.js";
-import { federateCallers, federateCheck, federateGrep, federateMap, splitWorkspace, workspacePath } from "./workspace.js";
-
-const WORKSPACE_CALLERS_SEEN_CAP_BYTES = 9500;
+import { federateCheck, federateGrep, federateMap, splitWorkspace, workspacePath } from "./workspace.js";
 
 function failCli(err) {
     console.error(`✗ ${err instanceof Error ? err.message : String(err)}`);
@@ -62,16 +59,3 @@ export async function runWorkspaceCheck(root, override, opts = {}) {
     if (!ok) process.exit(1);
 }
 
-export function runWorkspaceCallers(root, override, symbol, opts) {
-    const shownTargetSpans = !opts.full && !opts.json && opts.seenSpans ? [] : null;
-    let res;
-    try { res = federateCallers(root, override, symbol, { ...opts, shownTargetSpans }); }
-    catch (err) { failCli(err); return; }
-    if (!res.found) { console.error(`✗ ${res.text}`); process.exit(1); }
-    if (opts.json) { console.log(JSON.stringify({ query: symbol, matches: res.matches, ...(res.coverage ? { note: res.coverage } : {}) }, null, 2)); return; }
-    const outText = `${res.text}\n`;
-    if (opts.seenSpans && shownTargetSpans && Buffer.byteLength(outText, "utf8") <= WORKSPACE_CALLERS_SEEN_CAP_BYTES) {
-        for (const sp of shownTargetSpans) mergeSpan(opts.seenSpans, sp.file, sp.start, sp.end);
-    }
-    process.stdout.write(outText);
-}

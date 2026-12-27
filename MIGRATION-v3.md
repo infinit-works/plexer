@@ -89,7 +89,9 @@ The interactive viewer in `src/viewer/` now runs as zero-bundler native ESM modu
 ## v4.0.0 API and configuration breaking cleanups
 
 - `CheckGraphResult` drops the permanently empty `pending` and `pendingIds` fields (`src/index.d.ts`).
-- `runCallersCommand` and `runGrepCommand` throw structured errors (with `exitCode`) on failure instead of terminating the host process directly.
+- `runGrepCommand` throws a structured error (with `exitCode`) on failure instead of terminating the host process directly.
+- `runCallersCommand` is gone. `Plexer#callers` returns the same data, now with the call lines (`sites`) and `confidence` of each hit.
+- `plexer callers --json`: hits have `sites` and `confidence`, and the `note` field is gone. An empty `hits` says the same.
 - `addGraphLearning` now defaults `kind` to `"note"` (previously `"invariant"` in `src/storage/learnings.js`, aligning with CLI `argv.js`).
 - Commands that did the same as another one are gone. The old names stop with a line that says what to use:
 

@@ -1668,7 +1668,7 @@ describe("Wave 1 Graph Precision: CHA, Global Fallbacks, Dynamic Loaders, Mount 
         assert.equal(art.nodes.some((n) => n.path?.includes("fixtures/")), false);
     });
 
-    it("GS-026..028 & GS-011: accurate TS/CJS export flags and linear traverse-cli quote stripping", async () => {
+    it("GS-026..028 & GS-011: accurate TS/CJS export flags and linear quote stripping", async () => {
         const repo = mkdtempSync(join(tmpdir(), "plexer-reg-exports-"));
         try {
             mkdirSync(join(repo, "src"), { recursive: true });
@@ -1699,7 +1699,7 @@ describe("Wave 1 Graph Precision: CHA, Global Fallbacks, Dynamic Loaders, Mount 
             rmSync(repo, { recursive: true, force: true });
         }
 
-        // GS-011: quote-stripping regex from traverse-cli must not suffer Fibonacci backtracking
+        // GS-011: quote-stripping regex of `callers` must not suffer Fibonacci backtracking
         const adversarial = `"${"\\".repeat(20)}${"a".repeat(40)}`;
         const t0 = performance.now();
         adversarial.replace(/(["'`])(?:\\.|(?!\1|\\).)*\1/g, "$1$1");

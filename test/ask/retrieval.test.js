@@ -934,7 +934,7 @@ describe("tokenize, index, spans, search, traverse, map and blast", () => {
         assert.ok(!z.includes("\n"));
     });
 
-    it("traverse, traverse-cli, and map deduplicate edges, detect truncation, surface unlinked calls, and respect caps", async () => {
+    it("traverse, callers, and map deduplicate edges, detect truncation, surface unlinked calls, and respect caps", async () => {
         const repo = tracker.makeTempDir("trav-");
         writeFilesAndCommit(repo, {
             "src/target.js": [
@@ -1002,16 +1002,16 @@ describe("tokenize, index, spans, search, traverse, map and blast", () => {
         const imp = impactOfMany({ nodes: bigNodes, edges: bigEdges }, [bigNodes[0]], Number.POSITIVE_INFINITY, "out");
         assert.equal(imp.truncated, true);
 
-        // Callers output strips strings in unlinked scan, omits "unlinked scan: 0" when callers found, keeps on 0-caller symbols
+        // A name inside a string is not a use, and a symbol that nothing uses says so
         const callersHit = runPlexerCli(repo, ["callers", "runTask"]);
         assert.equal(callersHit.status, 0);
         assert.ok(callersHit.stdout.includes("useWorker") || callersHit.stdout.includes("src/caller.js"));
-        assert.ok(!callersHit.stdout.includes("unlinked scan: 0 unlinked references"));
+        assert.ok(!callersHit.stdout.includes("No callers"));
         assert.ok(!callersHit.stdout.includes("justString"));
 
         const zeroHit = runPlexerCli(repo, ["callers", "neverCalled"]);
         assert.equal(zeroHit.status, 0);
-        assert.ok(/unlinked scan: 0 unlinked references across \d+ reachable files/.test(zeroHit.stdout));
+        assert.match(zeroHit.stdout, /No callers in the index\.\n$/);
 
         const outDirRes = runPlexerCli(repo, ["callers", "useWorker", "--direction", "out"]);
         assert.equal(outDirRes.status, 0);

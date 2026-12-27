@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, it } from 'node:test';
 import { explore } from '../../src/graph/explore.js';
-import { filesUsingName } from '../../src/graph/traverse-cli.js';
+import { filesUsingName } from '../../src/graph/callers.js';
 import { rank } from '../../src/ask/rank.js';
 import { updateSearchIndex, writeSearchIndex } from '../../src/ask/search-index.js';
 import { wordsOfFile } from '../../src/ask/words.js';

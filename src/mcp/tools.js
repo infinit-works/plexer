@@ -4,16 +4,16 @@
 import { existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, isAbsolute, parse, resolve } from "node:path";
-import { isFileLikeNode, isWithinRoot, tryRealpath } from "../util/fs.js";
+import { isWithinRoot, tryRealpath } from "../util/fs.js";
 import {
     invalidateEditedSpans, invalidateSpanIfModified,
-    isSpanCovered, mergeSpan, parsePointerSpan, parseSpanSpec, recordShownSource, stampSeenMtime,
+    fileReader, isSpanCovered, mergeSpan, parsePointerSpan, parseSpanSpec, recordShownSource, stampSeenMtime,
 } from "../util/spans.js";
 import { resolveAgyWorkspaceDirs } from "../hooks/agy/workspace-paths.js";
 import { loadGraphCached } from "../context/graph-store.js";
 import { ensureFreshChildren, ensureFreshGraph, refreshNote } from "../graph/refresh.js";
 import { contextDirFor } from "../context/node-file.js";
-import { resolveSymbol } from "../context/symbol-query.js";
+import { CALLERS_BUDGET_BYTES, CALLERS_FULL_BUDGET_BYTES, findCallers, formatCallers } from "../graph/callers.js";
 import { parseWalkDepth } from "../graph/traverse.js";
 import { hasPlexerIndex, isAutoBuildableRepo, nearestPlexerRoot } from "../graph/root.js";
 import { readWorkspaceMeta } from "../context/workspace-path.js";
@@ -30,7 +30,6 @@ const MOD_PATHS = {
     textHelpers: "../ask/text-helpers.js",
     explore: "../graph/explore.js",
     traverse: "../graph/traverse.js",
-    traverseCli: "../graph/traverse-cli.js",
     testLinks: "../context/test-links.js",
     spans: "../util/spans.js",
     check: "../graph/check.js",
@@ -172,11 +171,21 @@ function cappedResult(raw, maxBytes, isError, onDelivered) {
     return { text, isError, onDelivered: text === raw ? onDelivered : undefined };
 }
 
-function commitShownTargetSpans(seenSpans, shownTargetSpans, root) {
-    if (!seenSpans || !shownTargetSpans) return;
-    for (const sp of shownTargetSpans) {
-        recordMergedSpan(seenSpans, sp.file, sp.start, sp.end, root);
-    }
+/** Records printed source, so that a later answer does not repeat it. */
+function markShownSource(seenSpans, text, root, relPrefix) {
+    const state = seenSpans && ensureSeenMtimeState(seenSpans);
+    if (state) for (const file of recordShownSource(seenSpans, text, relPrefix)) stampSeenMtime(state, file, [root]);
+}
+
+/** What `plexer_trace_calls` asks for: `find` for `findCallers`, `show` for `formatCallers`. */
+function callersRequest(args, seenSpans) {
+    const queries = parseCommaOrArrayList(args.symbol ?? args.file), { depth, error } = resolveTraceDepth(args.depth, 1), direction = args.direction === "out" ? "out" : "in";
+    if (!queries.length || error) return { error: error ?? "plexer_trace_calls requires a symbol" };
+    const isFull = args.full === true, links = typeof args.links === "boolean" ? args.links : direction === "in";
+    return {
+        queries, find: { direction, depth, links, in: optIn(args) },
+        show: { direction, source: isFull || args.source !== false, seenSpans: isFull ? null : seenSpans, budgetBytes: isFull ? CALLERS_FULL_BUDGET_BYTES : CALLERS_BUDGET_BYTES },
+    };
 }
 
 function resolveGrepOptions(args, patternCount) {
@@ -189,53 +198,6 @@ function resolveGrepOptions(args, patternCount) {
         ignoreCase: typeof args.ignore_case === "boolean" ? args.ignore_case : undefined,
         fixed: typeof args.fixed === "boolean" ? args.fixed : undefined,
     };
-}
-
-function appendTransitiveArtifactLinksToBlock(block, symbol, direction, graph, collectLinks) {
-    if (direction !== "in" || !graph || !collectLinks || !symbol?.id) return block;
-    const targetIds = new Set([symbol.id]);
-    if (isFileLikeNode(symbol)) {
-        for (const n of (graph._nodesByPath?.get(symbol.path) ?? (graph.nodes ?? []).filter((x) => x.path === symbol.path))) {
-            if (!isFileLikeNode(n)) targetIds.add(n.id);
-        }
-    } else if (symbol.path) targetIds.add(symbol.path);
-    const entries = [], seen = new Set();
-    for (const l of collectLinks(graph, targetIds)) {
-        const isOut = l.direction === "out";
-        const ep = isOut ? (l.targetNode?.path ?? l.target) : (l.sourceNode?.path ?? l.source);
-        if (!ep) continue;
-        const entry = `${ep}${!isOut && Array.isArray(l.sites) && l.sites.length ? `:L${l.sites[0]}` : ""}`;
-        if (seen.has(entry) || block.includes(ep)) continue;
-        seen.add(entry); entries.push(entry);
-        if (entries.length >= 6) break;
-    }
-    if (entries.length === 0) return block;
-    if (block.includes("  referenced by docs/configs: ")) return block.replace(/(\n  referenced by docs\/configs: [^\n]+)/, `$1, ${entries.join(", ")}`);
-    return `${block}\n  referenced by docs/configs: ${entries.join(", ")}`;
-}
-
-async function renderMatches(root, opts) {
-    const { direction, showDepth, matches, hitsFor, graph, withSource = false, full = false, seenSpans = null, includeLinks = false } = opts;
-    const [{ fileReader }, { linkTestsForGraph }, { renderMatchBlock }, { collectTransitiveIncomingArtifactLinks }] = await Promise.all([
-        importMod("spans"), importMod("testLinks"), importMod("traverseCli"), importMod("traverse"),
-    ]);
-    const read = fileReader(root), testLinks = graph ? linkTestsForGraph(graph) : null;
-    const seenSourceIds = new Set(), shownTargetSpans = seenSpans ? [] : null;
-    const maxCap = full ? MCP_HARD_MAX_BYTES : Math.min(MCP_HARD_MAX_BYTES, matches.length > 1 ? 5600 : 3800);
-    const maxBytesPerSymbol = matches.length > 1 ? Math.max(1100, Math.floor(maxCap / matches.length)) : (full ? 8000 : 3800);
-    let totalBytes = 0;
-    const rendered = matches.map((m) => {
-        const remaining = matches.length > 1 ? Math.max(0, maxCap - totalBytes) : maxBytesPerSymbol;
-        const sourceBudget = { bytes: 0, maxBytes: Math.min(maxBytesPerSymbol, remaining) };
-        let block = renderMatchBlock(m, hitsFor(m), direction, showDepth, matches.length, read, {
-            source: withSource && remaining > 0, full, links: includeLinks, transitive: true,
-            seenSourceIds, seenSpans: !full ? seenSpans : null, shownTargetSpans, sourceBudget, graph, testLinks,
-        });
-        if (includeLinks) block = appendTransitiveArtifactLinksToBlock(block, m, direction, graph, collectTransitiveIncomingArtifactLinks);
-        totalBytes += sourceBudget.bytes;
-        return block;
-    }).join("\n\n");
-    return cappedResult(rendered, MCP_HARD_MAX_BYTES, false, () => commitShownTargetSpans(seenSpans, shownTargetSpans, root));
 }
 
 async function runBlastOnRepo(root, dirOverride, args) {
@@ -433,7 +395,7 @@ async function refreshMcpGraphBounded(targetRoot, ws, dirOverride, seenSpans) {
 
 const WORKSPACE_TOOL_DEPS = {
     NO_GRAPH, capMcpText, optIn, parseCommaOrArrayList, parseMaxDirs, resolveTraceDepth,
-    cappedResult, filesOf, singleRead, finishRead, commitShownTargetSpans, runGrepBatch,
+    cappedResult, filesOf, singleRead, finishRead, markShownSource, callersRequest, runGrepBatch,
     runBatchOps, runBlastOnRepo, callSingleTool, invalidateFreshness: invalidateMcpFreshnessCache, importMod,
 };
 
@@ -471,27 +433,12 @@ export async function callTool(root, name, args, dirOverride, sessionState = nul
 }
 
 async function singleTraceCalls(root, args, dirOverride, seenSpans = null) {
-    const queries = parseCommaOrArrayList(args.symbol ?? args.file);
-    if (queries.length === 0) return { text: "plexer_trace_calls requires a symbol", isError: true };
-    const parsedDepth = resolveTraceDepth(args.depth, 1);
-    if (parsedDepth.error) return { text: parsedDepth.error, isError: true };
-    const w = loadGraphCached(contextDirFor(root, dirOverride));
-    if (!w) return { text: NO_GRAPH, isError: true };
-    const inPrefix = optIn(args), matches = [], seenIds = new Set();
-    for (const q of queries) for (const m of resolveSymbol(w, q, inPrefix ? { in: inPrefix } : {})) if (!seenIds.has(m.id)) { seenIds.add(m.id); matches.push(m); }
-    if (matches.length === 0) {
-        const { suggestNearTargets } = await importMod("textHelpers");
-        const sug = [...new Set(queries.flatMap((q) => suggestNearTargets(w, q, inPrefix, 3)))].slice(0, 3);
-        const q = queries.join(", ");
-        return { text: sug.length ? `no symbol "${q}" in the graph — did you mean: ${sug.join(", ")}?` : `no symbol "${q}" in the graph — check spelling or run \`plexer build\``, isError: true };
-    }
-    const { edgeWalk } = await importMod("traverse");
-    const direction = args.direction === "out" ? "out" : "in";
-    const includeLinks = typeof args.links === "boolean" ? args.links : direction === "in";
-    return renderMatches(root, {
-        direction, showDepth: parsedDepth.depth > 1, matches, hitsFor: (m) => edgeWalk(w, m, direction, parsedDepth.depth),
-        graph: w, withSource: args.full === true ? true : args.source !== false, full: args.full === true, seenSpans, includeLinks,
-    });
+    const { queries, find, show, error } = callersRequest(args, seenSpans);
+    if (error) return { text: error, isError: true };
+    const contextDir = contextDirFor(root, dirOverride), graph = loadGraphCached(contextDir), read = fileReader(root);
+    if (!graph) return { text: NO_GRAPH, isError: true };
+    const entries = findCallers(graph, read, queries, { ...find, contextDir }), text = formatCallers(entries, read, show);
+    return cappedResult(text, MCP_HARD_MAX_BYTES, !entries.some(({ symbol, possible }) => symbol || possible.length), () => markShownSource(seenSpans, text, root));
 }
 
 function finishRead(r, formatReadSpans, seenSpans, isFull, root, snapshots) {
@@ -625,10 +572,7 @@ const SINGLE_BATCH_OP_TO_TOOL = {
 const SINGLE_TOOL_HANDLERS = {
     plexer_explore: async (root, args, dirOverride, seenSpans) => {
         const { explore } = await importMod("explore"), { text } = explore(root, args.query, { contextDir: dirOverride, in: optIn(args) });
-        return cappedResult(text, MCP_HARD_MAX_BYTES, false, () => {
-            const st = seenSpans && ensureSeenMtimeState(seenSpans);
-            if (st) for (const file of recordShownSource(seenSpans, text)) stampSeenMtime(st, file, [root]);
-        });
+        return cappedResult(text, MCP_HARD_MAX_BYTES, false, () => markShownSource(seenSpans, text, root));
     },
     plexer_read: singleRead,
     plexer_check_freshness: async (root, _args, dirOverride) => {

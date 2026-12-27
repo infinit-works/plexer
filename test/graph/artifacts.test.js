@@ -9,7 +9,7 @@ import { checkGraph } from "../../src/graph/check.js";
 import { isClean, probeDrift } from "../../src/graph/fingerprint.js";
 import { writeCards } from "../../src/graph/cards.js";
 import { artifactLinksForTarget, edgeWalk } from "../../src/graph/traverse.js";
-import { renderMatchBlock } from "../../src/graph/traverse-cli.js";
+import { findCallers, formatCallers } from "../../src/graph/callers.js";
 import { blastRadius } from "../../src/blast/blast.js";
 import { markdownReport, textReport } from "../../src/blast/render.js";
 import { invalidateGraphCaches, loadGraphCached, readWiring } from "../../src/context/graph-store.js";
@@ -445,13 +445,13 @@ test("Turn-0 segregation, callers --links, blast doc/config footer, cards, check
         assert.equal(defaultHits.some((h) => h.node && isArtifactNode(h.node)), false);
 
         const read = fileReader(root);
-        const defaultText = renderMatchBlock(engineSym, defaultHits, "in", false, 1, read, { graph, source: false });
-        assert.equal(defaultText.includes("referenced by docs/configs:"), false);
+        const defaultText = formatCallers(findCallers(graph, read, ["runEngine"]), read, { source: false });
+        assert.doesNotMatch(defaultText, /Linked from/);
 
-        const withLinksText = renderMatchBlock(engineSym, defaultHits, "in", false, 1, read, { graph, source: false, links: true });
-        assert.ok(withLinksText.includes("referenced by docs/configs:"), `expected links footer in:\n${withLinksText}`);
-        assert.ok(withLinksText.includes("SKILL.md:L3"));
-        assert.ok(withLinksText.includes("hooks.json:L"));
+        const withLinksText = formatCallers(findCallers(graph, read, ["runEngine"], { links: true }), read, { source: false });
+        assert.ok(/^Linked from: /m.test(withLinksText), `expected links in:\n${withLinksText}`);
+        assert.ok(withLinksText.includes("SKILL.md:3"));
+        assert.ok(withLinksText.includes("hooks.json:"));
 
         const directArtLinks = artifactLinksForTarget(graph, [engineSym.id, engineSym.path]);
         assert.ok(directArtLinks.length >= 2);

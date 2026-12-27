@@ -33,7 +33,7 @@ import { grepGraph } from "../../src/search/grep.js";
 import { prepareWorktreeDeltaIndex } from "../../src/storage/worktree.js";
 import * as worktreeMod from "../../src/storage/worktree.js";
 import { analyzeGitHistory, untouchedCoChanges } from "../../src/util/git-history.js";
-import { hasInlinedLine, isSensitivePath as isSensitivePathFromSpans } from "../../src/util/spans.js";
+import { hasInlinedLine, recordShownSource, isSensitivePath as isSensitivePathFromSpans } from "../../src/util/spans.js";
 import { dirLabel, moduleIndex, parentDir, shortLabel } from "../../src/blast/modules.js";
 import { linkTestsForGraph } from "../../src/context/test-links.js";
 import { writeCards, writeIndex } from "../../src/graph/cards.js";
@@ -1051,25 +1051,23 @@ test("workspace multi-prefix opts.in stripping and renderFederatedCallersChild l
         assert.doesNotMatch(explored, /repoC/);
 
         // federateCallers forwards links: true and honors child-prefixed seenSpans
-        const shownTargetSpans = [];
         const callers1 = federateCallers(ws, undefined, "targetFn", {
             in: ["repoA/src", "repoB/lib"],
             links: true,
             source: true,
-            shownTargetSpans,
         });
         assert.ok(callers1.text.includes("docs/guide.md"), "federateCallers forwards links: true and prints artifact links footer");
         assert.equal(callers1.text.includes("repoC/"), false);
-        const targetSpan = shownTargetSpans.find((s) => s.file === "repoA/src/mod.js");
-        assert.ok(targetSpan, "shownTargetSpans records child-prefixed span");
+        const seenSpans = {};
+        recordShownSource(seenSpans, callers1.blocks.find(({ repo }) => repo === "repoA").text, "repoA/");
+        assert.ok(seenSpans["repoA/src/mod.js"], "printed source is remembered with the folder of its repository");
 
-        const seenSpans = { [targetSpan.file]: [[targetSpan.start, targetSpan.end]] };
         const callers2 = federateCallers(ws, undefined, "targetFn", {
             in: ["repoA/src"],
             source: true,
             seenSpans,
         });
-        assert.ok(callers2.text.includes("// [seen: src/mod.js:"), "federateCallers deduplicates target source via child-prefixed seenSpans");
+        assert.ok(callers2.text.includes("[seen: src/mod.js:"), "federateCallers deduplicates target source via child-prefixed seenSpans");
     }
     finally {
         closeSqliteStores(contextDirFor(repoA));

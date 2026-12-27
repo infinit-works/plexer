@@ -1141,8 +1141,8 @@ describe("Regressions: Cards, Build Config, Diff Parsing, Extensions, Programmat
                 [cliPath, "callers", "MAX_RERUNS", "scheduler.ts", tmp, "--no-refresh"],
                 { encoding: "utf8" },
             );
-            assert.ok(lexCallersOut.includes("references ← checkGuard"), "lexical caller fallback should attribute MAX_RERUNS reference to enclosing checkGuard");
-            assert.ok(lexCallersOut.includes("scheduler.ts · file · src/scheduler.ts"), "filename scheduler.ts should resolve to file node rather than symbol named ts");
+            assert.ok(/checkGuard.*: if \(count > MAX_RERUNS\)/.test(lexCallersOut), "a use of a constant is listed with the function around it");
+            assert.ok(lexCallersOut.includes("scheduler.ts (file) — src/scheduler.ts"), "filename scheduler.ts should resolve to file node rather than symbol named ts");
 
             // callers --depth 2 --source and multi-symbol callers
             const callersOut = execFileSync(
@@ -1150,10 +1150,10 @@ describe("Regressions: Cards, Build Config, Diff Parsing, Extensions, Programmat
                 [cliPath, "callers", "reportRunaway", "flushQueue", tmp, "--depth", "2", "--source", "--no-refresh"],
                 { encoding: "utf8" },
             );
-            assert.ok(callersOut.includes("via checkGuard"), "depth-2 caller should show via checkGuard provenance");
+            assert.ok(callersOut.includes("(calls checkGuard, step 2)"), "a caller two steps away names the symbol in between");
             assert.ok(callersOut.includes("flushQueue('a', 1)"), "caller with multiple call sites should quote first call");
             assert.ok(callersOut.includes("flushQueue('b', 2)"), "caller with multiple call sites should quote second call");
-            assert.ok(callersOut.includes("```"), "callers --source should inline source code blocks");
+            assert.ok(/^7: function checkGuard/m.test(callersOut), "callers --source shows short callers whole");
 
             // grep -C 1 context blocks
             const grepOut = execFileSync(
@@ -2146,7 +2146,7 @@ describe("Pooled Span Budgets, Untyped Member Resolution, & Turn-0 Hook Gates", 
                 cwd: tmp,
                 encoding: "utf8",
             });
-            assert.ok(callersTxt.includes("unlinked .dispatchAuditPayload() call sites"), "renders unlinked lexical call sites footer");
+            assert.ok(callersTxt.includes("The same name, but not linked:"), "lists calls that it could not link");
             assert.ok(callersTxt.includes("src/untypedDispatcher.ts"), "includes untypedDispatcher.ts site");
             assert.ok(!callersTxt.includes("runTypedBusB"), "excludes caller already linked to BusB.dispatchAuditPayload");
 

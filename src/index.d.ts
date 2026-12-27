@@ -285,7 +285,6 @@ export interface CallersOptions {
     includeTests?: boolean;
     links?: boolean;
     seenSpans?: Record<string, Array<[number, number]>> | null;
-    shownTargetSpans?: Array<{ file: string; start: number; end: number }>;
 }
 
 export interface CallersMatch {
@@ -913,7 +912,7 @@ export class Plexer {
     grep(dir: string, pattern: string, opts?: GrepOptions): GrepResult;
     grep(dir: string, pattern: string[], opts?: GrepOptions): GrepResult[];
     grep(dir: string, pattern: string | string[], opts?: GrepOptions): GrepResult | GrepResult[];
-    callers(dir: string, symbol: string | string[], opts?: Omit<CallersOptions, "links" | "seenSpans" | "shownTargetSpans">): CallersMatch[];
+    callers(dir: string, symbol: string | string[], opts?: Omit<CallersOptions, "links" | "seenSpans">): CallersMatch[];
     map(dir: string, opts: RepoMapOptions & { json: true }): RepoMapResult | FederatedMapJsonResult;
     map(dir: string, opts?: RepoMapOptions & { json?: false }): RepoMapResult | string;
     map(dir: string, opts?: RepoMapOptions & { json?: boolean }): RepoMapResult | FederatedMapJsonResult | string;
@@ -933,7 +932,7 @@ export function loadWorkspaceGraphs(root: string, override?: string): LoadedWork
 export function federateExplore(root: string, override: string | undefined, query: string, opts?: Omit<ExploreOptions, "contextDir">): ExploreResult;
 export function federateSkeleton(root: string, override: string | undefined, file: string, opts?: SkeletonOptions): SkeletonResult;
 export function federateGrep(root: string, override: string | undefined, pattern: string, opts?: GrepOptions): { result: GrepResult; coverage: string };
-export function federateCallers(root: string, override: string | undefined, symbol: string | string[], opts?: CallersOptions & { source?: boolean; full?: boolean }): { text: string; found: boolean; matches: Array<Record<string, unknown>>; coverage: string };
+export function federateCallers(root: string, override: string | undefined, symbol: string | string[], opts?: CallersOptions & { source?: boolean; full?: boolean }): { text: string; found: boolean; matches: Array<Record<string, unknown>>; blocks: Array<{ repo: string; text: string }>; coverage: string };
 export function federateRead(root: string, override: string | undefined, spanSpecs: string | string[], opts?: ReadOptions): ReadSpansResult;
 export function federateMap(root: string, override: string | undefined, opts?: RepoMapOptions & { json?: false; analyzeGitHistory?: (root: string, contextDir?: string, opts?: { since?: string }) => Record<string, unknown> }): string;
 export function federateMap(root: string, override: string | undefined, opts: RepoMapOptions & { json: true; analyzeGitHistory?: (root: string, contextDir?: string, opts?: { since?: string }) => Record<string, unknown> }): FederatedMapJsonResult;
@@ -978,7 +977,6 @@ export function runGrepCommand(pattern: string | string[], dir: string, opts?: G
 export function resolveSymbol(graph: WiringGraph, query: string, opts?: { in?: string }): GraphNode[];
 /** Walks incoming or outgoing graph edges from a node up to `maxDepth` hops (defaults to `"in"`, `1`). */
 export function edgeWalk(graph: WiringGraph, start: GraphNode, direction?: "in" | "out", maxDepth?: number): EdgeWalkHit[];
-export function runCallersCommand(query: string | string[], dir: string, opts?: CallersOptions & { globalDir?: string; json?: boolean; source?: boolean; full?: boolean }): void;
 export function buildRepoMap(graph: WiringGraph, opts?: RepoMapOptions): RepoMapResult;
 export function formatRepoMap(map: RepoMapResult): string;
 /** Computes deterministic weighted label-propagation subsystem communities and cross-cluster bridges. */
