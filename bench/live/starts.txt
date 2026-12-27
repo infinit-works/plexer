@@ -1,3 +1,15 @@
 clap 78d70f3c codegraph
 clap 78d70f3c plexer
 clap 78d70f3c none
+clap 144e5cb4 plexer
+clap 144e5cb4 codegraph
+clap 144e5cb4 none
+click f8c5a8ef plexer
+click f8c5a8ef codegraph
+click f8c5a8ef none
+click c4dd0cd9 plexer
+click c4dd0cd9 codegraph
+click c4dd0cd9 none
+clap 3604b131 none
+clap 3604b131 codegraph
+clap 3604b131 plexer
