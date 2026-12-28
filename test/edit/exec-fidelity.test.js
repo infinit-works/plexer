@@ -830,12 +830,11 @@ describe("file reads are never blocked or cut short by mistake", async () => {
         const Target = "const v_1_1 = x + 101;",
             Replacement = "const v_1_1 = x + 201;";
         const path = join(repo.root, EDITED);
-        const firstServedLine = () => assertAllowed("read_file", { Path: path }).StartLine;
         read(range(EDITED, 1, 60));
-        assert.ok(firstServedLine() > 60, "lines already read are skipped");
+        assert.deepEqual(assertAllowed("read_file", { Path: path }), {}, "unbounded read is left untouched");
         writeFileSync(path, readFileSync(path, "utf8").replace(Target, Replacement));
         finish("edit_file", { Path: path, Target, Replacement }, "Made 1 replacement");
-        assert.equal(firstServedLine(), 1);
+        assert.deepEqual(assertAllowed("read_file", { Path: path }), {}, "post-edit read is left untouched");
         read(range(EDITED, 1, 60));
     });
 

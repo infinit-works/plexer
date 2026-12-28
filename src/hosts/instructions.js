@@ -4,18 +4,18 @@
  */
 export function canonicalCoreRules({ hooks = false } = {}) {
     const start = hooks
-        ? "- **Find code:** Lines that `[plexer]` already showed are current, so do not read them again. For more, run"
-        : "- **Find code:** Run";
+        ? "- **Find:** Lines `[plexer]` already showed are current; do not read them again. For more, run"
+        : "- **Find:** Run";
     const afterEdit = hooks
-        ? "- **After editing:** When `[plexer]` names a broken use, fix it. Then run `plexer test`, or the project's own tests, once."
-        : "- **After editing:** `plexer blast --diff` shows what broke and who uses it. Then run `plexer test`, or the project's own tests, once.";
+        ? "- **Verify:** Fix any broken use `[plexer]` flags, then run `plexer test` or project tests once."
+        : "- **Verify:** Run `plexer blast --diff` for impact, then `plexer test` or project tests once.";
     return [
         `${start} \`plexer explore "<question or symbols>"\`. Skip it for one known file, docs and settings.`,
-        '- **Read:** Put several reads and searches in one call: `plexer batch "read a.js:run" "grep pattern"`.',
-        "- **Before changing shared code:** `plexer callers <symbol>` lists its uses.",
-        "- **Change many files:** `plexer rename`, `plexer move`, or `plexer refactor change-signature … --apply`. Without `--apply`, refactor only shows the change; for the others, `--dry-run` does.",
+        '- **Batch:** Combine reads/searches in one call: `plexer batch "read a.js:run" "grep pat"`.',
+        "- **Shared code:** `plexer callers <symbol>` lists uses.",
+        "- **Multi-file:** `plexer rename`, `plexer move` (`--dry-run` previews), or `plexer refactor change-signature … --apply`.",
         afterEdit,
-        "- If a command fails, use your normal tools and say what is unchecked.",
+        "- On failure, use normal tools and note what is unchecked.",
     ].join("\n");
 }
 

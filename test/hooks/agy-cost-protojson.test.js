@@ -111,7 +111,38 @@ describe("Antigravity first-class cost & protojson contracts", () => {
             assert.equal(grepRes.additionalContext, undefined);
             assert.equal(readAgySession(sid).pendingAdvisory ?? null, null);
 
-            // Duplicate covered read emits additionalContext internally -> stripped from PreToolUse protojson and routed to pendingAdvisory
+            // Duplicate covered read passes through cleanly without clamping, while pending LSP advisories strip additionalContext from PreToolUse protojson and route to pendingAdvisory
+            const stLsp = readAgySession(sid);
+            stLsp.pendingLspFiles = [
+                {
+                    absRoot: repo,
+                    rel: "src/invoice.js",
+                    touchedLines: [1],
+                    afterTs: Date.now() - 10,
+                    prevUpdatedAt: 0,
+                    prevVersion: 1,
+                    targetVersion: 2,
+                    warm: true,
+                },
+            ];
+            writeAgySession(sid, stLsp);
+            const mockLspPool = {
+                getCachedDiagnostics: () => ({
+                    warm: true,
+                    version: 2,
+                    updatedAt: Date.now(),
+                    diagnostics: [
+                        {
+                            file: "src/invoice.js",
+                            line: 1,
+                            col: 1,
+                            severity: "error",
+                            code: "TS2322",
+                            message: "Type mismatch",
+                        },
+                    ],
+                }),
+            };
             const preRes = JSON.parse(
                 handleAgyPreTool(
                     {
@@ -123,7 +154,7 @@ describe("Antigravity first-class cost & protojson contracts", () => {
                             args: { Path: join(repo, "src", "invoice.js"), StartLine: 1, EndLine: 68 },
                         },
                     },
-                    { captureStdout: true },
+                    { captureStdout: true, lspPool: mockLspPool },
                 ),
             );
 
@@ -131,8 +162,9 @@ describe("Antigravity first-class cost & protojson contracts", () => {
                 assert.ok(AGY_PRETOOL_ALLOWED_KEYS.has(k), `Illegal PreToolUse protojson key emitted: ${k}`);
             }
             assert.equal(preRes.additionalContext, undefined);
+            assert.equal(preRes.overwrite, undefined);
             assert.equal(preRes.decision, "allow");
-            assert.match(readAgySession(sid).pendingAdvisory || "", /already in context/);
+            assert.match(readAgySession(sid).pendingAdvisory || "", /\[plexer lsp\] src\/invoice\.js:1/);
         } finally {
             rmSync(agySessionPath(sid), { force: true });
             rmSync(repo, { recursive: true, force: true });

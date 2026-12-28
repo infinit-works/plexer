@@ -1,7 +1,8 @@
 /** Tells the agent where to look for what the user asks, when the index clearly has it. */
 import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
-import { codeNames } from "../../ask/words.js";
+import { wordsOfQuestion } from "../../ask/relevance.js";
+import { codeNames, searchWords } from "../../ask/words.js";
 import { loadGraphCached } from "../../context/graph-store.js";
 import { formatLearningHints, queryMatchingLearnings } from "../../storage/learnings.js";
 import { contextDirFor } from "../../util/paths.js";
@@ -15,21 +16,120 @@ const HEADER = "[plexer] `plexer explore` ran on this request.",
     AS_READ = " The source below is current, so treat it as read.";
 const MAX_LEARNINGS = 2,
     MAX_LINKED = 6;
+const SINGLE_FILE_BUDGET_BYTES = 2200;
+const UNGROUNDED_SCORE_FLOOR = 15;
+const CODE_FILE_PATH_RE =
+    /(?:^|[\s`'"(\[])((?:[\w@.+-]+\/)+[\w@.+-]+\.(?:tsx?|jsx?|mjs|cjs|py|go|rs|luau|lua|java|rb|cs|cpp|c|h|hpp|swift|kt|php)|[\w@+-]+\.(?:tsx?|jsx?|mjs|cjs|py|go|rs|luau|lua|java|rb|cs|cpp|hpp|swift|kt|php))(?!\s*\()(?=$|[\s`'")\].,:;?!])/gi;
+const MULTI_SCOPE_RE =
+    /\b(?:callers?|all\s+uses|across|everywhere|migrate|refactor|rename|move|propagate|throughout|both|multiple|several)\b/i;
+const PLACE_LIST_HEADING_RE = /^(Further places, best first:|Places, best first:)$/m;
+const SYMBOL_LINE_RE =
+    /^(\s+\d+-\d+\s+)([A-Za-z_$][\w$]*(?:(?:\.#?|\.|::|#)[A-Za-z_$][\w$]*)*)(?=$|[\s(<:=,\[]|…)(.*)$/;
+const RETURN_TYPE_RE = /\s*->\s*([A-Za-z_$][\w$:<>[\]?&|]{1,28})$/;
+const TRIVIAL_RETURN_RE =
+    /^(?:void|none|bool|boolean|int|uint|usize|isize|float|str|string|number|any|unknown|never|error|err)$/i;
+const BARE_COMMENT_LINE_RE = /^\s*\d+\s+(?:\/\/|#|\/\*|--|\*)/;
+const TYPO_NOTE_RE = /^Not in this code as written, so read as typos:/m;
+
+/** Focused single-file prompts already name their target and need only a compact snippet, not a 4 KB repo dump. */
+function classifyPromptScope(question) {
+    const files = new Set();
+    const withoutFiles = question.replace(CODE_FILE_PATH_RE, (_full, filePath) => {
+        files.add(filePath.replace(/^\.\//, ""));
+        return " ";
+    });
+    const names = [...codeNames(withoutFiles)].filter((n) => n.length > 1);
+    if (!MULTI_SCOPE_RE.test(question) && files.size === 1 && names.length <= 2) return "single-file";
+    return "broad";
+}
+
+function parsePlaceGroups(places) {
+    const match = PLACE_LIST_HEADING_RE.exec(places);
+    if (!match) return null;
+    const heading = match[1];
+    const before = places.slice(0, match.index).trimEnd();
+    const rest = places.slice(match.index + match[0].length).replace(/^\n/, "");
+    const splitAt = rest.search(/\n\n(?=Also matches in:)/);
+    const listText = splitAt >= 0 ? rest.slice(0, splitAt) : rest;
+    const after = splitAt >= 0 ? rest.slice(splitAt + 2).trim() : "";
+    const groups = [];
+    let cur = null;
+    for (const line of listText.split("\n")) {
+        if (!line.trim()) continue;
+        if (/^\S/.test(line)) {
+            cur = { path: line.trim(), lines: [] };
+            groups.push(cur);
+        } else if (cur) {
+            cur.lines.push(line);
+        }
+    }
+    return { heading, before, after, groups };
+}
+
+const sharesStem = (a, b) => a === b || (a.length >= 5 && b.length >= 5 && (a.startsWith(b) || b.startsWith(a)));
+
+/** Reject unsolicited prose-only hints whose matches are typo-guessed comments or ungrounded low-score hits. */
+function isWeakUnsolicitedHint(question, places, score) {
+    if (places.includes("```")) return false;
+    const parsed = parsePlaceGroups(places);
+    const top = parsed?.groups[0];
+    if (!top) return false;
+    if (TYPO_NOTE_RE.test(places) && top.lines[0] && BARE_COMMENT_LINE_RE.test(top.lines[0])) return true;
+    const { telling } = wordsOfQuestion(question);
+    if (telling.size >= 4 && score < UNGROUNDED_SCORE_FLOOR) {
+        const hitsIn = (group) => {
+            const words = [...new Set(searchWords(`${group.path} ${group.lines.slice(0, 4).join(" ")}`))];
+            return [...telling].filter((word) => words.some((candidate) => sharesStem(word, candidate))).length;
+        };
+        const firstHits = hitsIn(top);
+        const maxTop5 = Math.max(...parsed.groups.slice(0, 5).map(hitsIn));
+        if (firstHits === 0 && maxTop5 <= 1) return true;
+    }
+    return false;
+}
+
+function compactSymbolLine(line) {
+    const sm = SYMBOL_LINE_RE.exec(line);
+    if (!sm) return line;
+    const [, prefix, symbol, tail] = sm;
+    const ret = tail ? RETURN_TYPE_RE.exec(tail.trimEnd()) : null;
+    if (ret && !TRIVIAL_RETURN_RE.test(ret[1])) return `${prefix}${symbol} -> ${ret[1]}`;
+    return `${prefix}${symbol}`;
+}
+
+/** Compact place-list lines to `span  SymbolName` (plus non-trivial return type), keeping navigation spans intact. */
+function compactPlaceList(places, { maxFiles = Infinity, maxSymsPerFile = Infinity, maxBytes = Infinity } = {}) {
+    const parsed = parsePlaceGroups(places);
+    if (!parsed?.groups.length) return places;
+    const kept = [];
+    let used = 0;
+    for (const group of parsed.groups) {
+        if (kept.length >= maxFiles) break;
+        const compactLines = group.lines.slice(0, maxSymsPerFile).map(compactSymbolLine);
+        const chunk = [group.path, ...compactLines].join("\n");
+        const bytes = Buffer.byteLength(chunk, "utf8") + 1;
+        if (kept.length > 0 && used + bytes > maxBytes) break;
+        kept.push(chunk);
+        used += bytes;
+    }
+    const body = kept.length ? `${parsed.heading}\n${kept.join("\n")}` : "";
+    return [parsed.before, body, parsed.after].filter(Boolean).join("\n\n");
+}
 
 /** Notes that people saved about these symbols. */
-function learningsAbout(outDir, symbols) {
+function learningsAbout(outDir, symbols, limit = MAX_LEARNINGS) {
     if (!symbols.length) return "";
     return formatLearningHints(
         queryMatchingLearnings(outDir, {
             files: symbols.map(({ file }) => file),
             symbols: symbols.map(({ name }) => name),
-            limit: MAX_LEARNINGS,
+            limit,
         }),
     );
 }
 
 /** Workflows, specs, settings and docs that depend on these symbols. An edit can break them. */
-function linkedFiles(outDir, symbols, prompt) {
+function linkedFiles(outDir, symbols, prompt, maxItems = MAX_LINKED) {
     if (!symbols.length) return "";
     const graph = loadGraphCached(outDir),
         ids = graph.nodes
@@ -40,7 +140,7 @@ function linkedFiles(outDir, symbols, prompt) {
             graph,
             symbols.map(({ file }) => file),
             ids,
-            { contextText: prompt, maxItems: MAX_LINKED },
+            { contextText: prompt, maxItems },
         ),
     );
 }
@@ -54,19 +154,28 @@ function linkedFiles(outDir, symbols, prompt) {
 export function promptHint(state, dirs, prompt) {
     if (!dirs.length || isAppMessage(prompt) || forbidsRepoReads(prompt)) return null;
     const labels = dirs.length > 1 ? buildUniqueRepoLabels(dirs) : [""];
+    const question = questionOf(prompt);
+    const scope = classifyPromptScope(question);
     const {
         ok,
         repo,
         text: answer,
         symbols,
+        score,
     } = exploreRepos(
         dirs.map((dir, index) => ({ dir, label: labels[index] })),
-        questionOf(prompt),
-        { isHint: true },
+        question,
+        { isHint: true, ...(scope === "single-file" ? { budgetBytes: SINGLE_FILE_BUDGET_BYTES } : {}) },
     );
     if (!ok) return null;
-    const dir = dirs[labels.indexOf(repo)],
-        places = answer.replace(/^# explore: .*\n+/m, "").trim();
+    const dir = dirs[labels.indexOf(repo)];
+    const rawPlaces = answer.replace(/^# explore: .*\n+/m, "").trim();
+    if (isWeakUnsolicitedHint(question, rawPlaces, score)) return null;
+    const hasFence = rawPlaces.includes("```");
+    const places = compactPlaceList(
+        rawPlaces,
+        hasFence && scope === "single-file" ? { maxFiles: 3, maxSymsPerFile: 3, maxBytes: 400 } : {},
+    );
     const record = (seenSpans) => recordShownSource(seenSpans, places, repo ? `${repo}/` : ""),
         sourceFiles = record({});
     for (const file of sourceFiles) invalidateSpanIfModified(state, file, dirs);
@@ -82,8 +191,8 @@ export function promptHint(state, dirs, prompt) {
     return [
         `${HEADER}${sourceFiles.length ? AS_READ : ""}`,
         places,
-        linkedFiles(outDir, named, prompt),
-        learningsAbout(outDir, named.length ? named : symbols),
+        linkedFiles(outDir, named, prompt, scope === "single-file" ? 3 : MAX_LINKED),
+        learningsAbout(outDir, named.length ? named : symbols, scope === "single-file" ? 1 : MAX_LEARNINGS),
     ]
         .filter(Boolean)
         .join("\n");

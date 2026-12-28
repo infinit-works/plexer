@@ -1,72 +1,88 @@
 /** Hooks of Google Antigravity. */
-import { existsSync } from "node:fs";
-import { resolve } from "node:path";
-import { contextDirFor } from "../../util/paths.js";
 import { pickRepoForTargetPath } from "../agy/workspace-paths.js";
 import {
     activeWorkspaceDirs,
     emitHookPayload,
     hooksAreOff,
-    labelPrefixForRepo,
     loadAgyContext,
     resolveToolTargetPath,
     saveAgyContext,
 } from "../agy-context.js";
 import { parseAgyTranscript } from "../agy-transcript.js";
-import { evaluateAgyPreTool } from "../engine/pre-tool.js";
-import { SHELL_TOOL_RE } from "../tool-names.js";
+import { unquoteCommandLine } from "../agy/shell-rewrite.js";
+import { checkSwarmEditCollision } from "../agy/swarm-sync.js";
+import { drainPendingLspDiagnostics } from "../engine/lsp-delta.js";
 import { noteCommand } from "../engine/post-tool/changed-files.js";
 import { appendPendingAdvisory } from "../engine/post-tool/edit-blast.js";
+import { guardExistingPlexerCommands } from "../engine/pre-tool.js";
+import { READ_TOOL_RE, SHELL_TOOL_RE } from "../tool-names.js";
+
+const ALLOW = '{"decision":"allow"}\n';
 
 export const handleAgyPreInvocation = async (...args) =>
     (await import("../engine/agy-prompt.js")).handleAgyPreInvocation(...args);
 export const handleAgySessionStart = async (...args) =>
     (await import("../engine/agy-prompt.js")).handleAgySessionStart(...args);
 
+/**
+ * Antigravity PreToolUse leaves explicit reads, searches, and shell commands intact so hooks never clamp ranges,
+ * hide test diagnostics behind wrappers, or trigger re-read loops. Only collect advisory context (LSP diagnostics
+ * and swarm edit collisions), record shell commands for post-tool drift detection, and guard explicit `plexer` CLI
+ * invocations when `plexer` is absent from PATH.
+ */
 export function handleAgyPreTool(input, opts = {}) {
-    if (hooksAreOff(opts.envFlags)) return emitHookPayload('{"decision":"allow"}\n', opts);
+    if (hooksAreOff(opts.envFlags)) return emitHookPayload(ALLOW, opts);
     const { sid, agyState, dir } = loadAgyContext(input, { ...opts, skipTranscriptParse: true });
-    if (agyState?.turn0Delivered === "pending" && input?.transcriptPath)
+    let dirty = Boolean(agyState?._dirtyTranscriptOffset);
+    if (agyState?.turn0Delivered === "pending" && input?.transcriptPath) {
         parseAgyTranscript(input.transcriptPath, agyState);
-    const workspaceDirs = activeWorkspaceDirs(input, agyState, dir, opts);
-    const targetRepo = pickRepoForTargetPath(resolveToolTargetPath(input), workspaceDirs, dir);
-    if (hooksAreOff(opts.envFlags)) return emitHookPayload('{"decision":"allow"}\n', opts);
-
-    const indexedDirs = workspaceDirs.filter((d) => !hooksAreOff(opts.envFlags) && existsSync(contextDirFor(d)));
-    const storedIndexed = Array.isArray(agyState?.workspaceIndexedDirs)
-        ? agyState.workspaceIndexedDirs.filter((d) => d && !hooksAreOff(opts.envFlags) && existsSync(contextDirFor(d)))
-        : [];
-    const labelDirs = indexedDirs.some((d) => resolve(d) === resolve(targetRepo))
-        ? indexedDirs
-        : storedIndexed.some((d) => resolve(d) === resolve(targetRepo))
-          ? storedIndexed
-          : [targetRepo];
-
-    const raw = evaluateAgyPreTool(input, {
-        repoRoot: targetRepo,
-        agyState,
-        getGraph: opts.getGraph,
-        lspPool: opts.lspPool,
-        relPrefix: labelPrefixForRepo(labelDirs, targetRepo),
-        sessionId: sid,
-        hostKind: "agy",
-        envFlags: opts.envFlags,
-    });
-    if (typeof raw?.additionalContext === "string" && (agyState.pendingAdvisory?.length ?? 0) < 1000) {
-        appendPendingAdvisory(agyState, raw.additionalContext.trim());
+        dirty = true;
     }
-    const clean = {
-        decision: raw?.decision || "allow",
-        ...(typeof raw?.reason === "string" && raw.reason ? { reason: raw.reason } : {}),
-        ...(Array.isArray(raw?.permissionOverrides) && raw.permissionOverrides.length
-            ? { permissionOverrides: raw.permissionOverrides }
-            : {}),
-        ...(raw?.overwrite && typeof raw.overwrite === "object" && Object.keys(raw.overwrite).length
-            ? { overwrite: raw.overwrite }
-            : {}),
-    };
-    if (SHELL_TOOL_RE.test(String(input?.toolCall?.name ?? input?.tool_name ?? "")))
-        noteCommand(targetRepo, sid, input);
-    saveAgyContext(sid, agyState, opts);
-    return emitHookPayload(`${JSON.stringify(clean)}\n`, opts);
+    const workspaceDirs = activeWorkspaceDirs(input, agyState, dir, opts);
+    const targetPath = resolveToolTargetPath(input);
+    const targetRepo = pickRepoForTargetPath(targetPath, workspaceDirs, dir);
+
+    const toolName = String(input?.toolCall?.name ?? input?.tool_name ?? "").trim();
+    const toolArgs = input?.toolCall?.args ?? input?.tool_input ?? {};
+
+    let overwrite;
+    try {
+        const hadPendingLsp = Boolean(agyState?.pendingLspFiles?.length && opts.lspPool);
+        const notes = hadPendingLsp ? drainPendingLspDiagnostics(agyState, { lspPool: opts.lspPool }) : [];
+        if (hadPendingLsp) dirty = true;
+
+        if (READ_TOOL_RE.test(toolName) && sid && targetRepo && agyState && agyState.isSwarmMember !== false) {
+            const collision = targetPath
+                ? checkSwarmEditCollision(sid, targetRepo, targetPath, agyState, { preTool: true })
+                : null;
+            if (collision) {
+                notes.push(collision);
+                dirty = true;
+            }
+        }
+        if (notes.length && agyState && (agyState.pendingAdvisory?.length ?? 0) < 1000) {
+            appendPendingAdvisory(agyState, notes.join("\n").trim());
+            dirty = true;
+        }
+
+        if (SHELL_TOOL_RE.test(toolName)) {
+            noteCommand(targetRepo, sid, input);
+            if (process.platform !== "win32") {
+                const cmd = unquoteCommandLine(toolArgs?.CommandLine ?? toolArgs?.command ?? toolArgs?.cmd);
+                const guarded = cmd ? guardExistingPlexerCommands(cmd) : null;
+                if (guarded) {
+                    const field =
+                        toolArgs?.CommandLine !== undefined || toolArgs?.command === undefined
+                            ? "CommandLine"
+                            : "command";
+                    overwrite = { [field]: guarded };
+                }
+            }
+        }
+    } catch {
+        return emitHookPayload(ALLOW, opts);
+    }
+
+    if (dirty || opts.sessionStore) saveAgyContext(sid, agyState, opts);
+    return emitHookPayload(overwrite ? `${JSON.stringify({ decision: "allow", overwrite })}\n` : ALLOW, opts);
 }

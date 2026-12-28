@@ -114,80 +114,41 @@ async function createFixtureRepo() {
 }
 
 describe("Antigravity-First Plugin, PreToolUse Overwrite, Session State & Daemon", () => {
-    it("PreToolUse widens small files, AST-snaps 1st large slice, widens 2nd large slice, and skips non-repo/binary/spill/byteOffset reads", async () => {
+    it("PreToolUse leaves explicit, unbounded, non-repo, binary, spill, and byteOffset reads untouched", async () => {
         const repo = await createFixtureRepo();
         const outsideFile = join(tmpdir(), `plexer-outside-${process.pid}.js`);
         writeFileSync(outsideFile, "export const outside = true;\n");
         const sid = `pretool-${process.pid}`;
         try {
             const smallPath = join(repo, "src", "small.js");
-            const outSmall = JSON.parse(
-                handleAgyPreTool(
-                    {
-                        conversationId: sid,
-                        workspacePaths: [repo],
-                        toolCall: { name: "read_file", args: { Path: smallPath, StartLine: 10, EndLine: 30 } },
-                    },
-                    { captureStdout: true },
-                ),
-            );
-            assert.equal(outSmall.decision, "allow");
-            assert.deepEqual(outSmall.overwrite, { StartLine: 1, EndLine: 80 });
-            assert.equal(typeof outSmall.overwrite.StartLine, "number");
-            assert.equal(typeof outSmall.overwrite.EndLine, "number");
-
             const ledgerPath = join(repo, "src", "ledger.js");
-            const ledgerTotalLines = readFileSync(ledgerPath, "utf8").replace(/\n$/, "").split("\n").length;
-            const outSlice1 = JSON.parse(
-                handleAgyPreTool(
-                    {
-                        conversationId: sid,
-                        workspacePaths: [repo],
-                        toolCall: { name: "view_file", args: { AbsolutePath: ledgerPath, StartLine: 55, EndLine: 75 } },
+            const cases = [
+                { name: "read_file", args: { Path: smallPath, StartLine: 10, EndLine: 30 } },
+                { name: "view_file", args: { AbsolutePath: ledgerPath, StartLine: 55, EndLine: 75 } },
+                { name: "read_file", args: { Path: ledgerPath, StartLine: 120, EndLine: 150 } },
+                { name: "read_file", args: { Path: ledgerPath } },
+                {
+                    name: "read_file",
+                    args: {
+                        Path: join(repo, ".system_generated", "steps", "5", "output.txt"),
+                        StartLine: 1,
+                        EndLine: 10,
                     },
-                    { captureStdout: true },
-                ),
-            );
-            assert.equal(outSlice1.decision, "allow");
-            assert.ok(outSlice1.overwrite, "1st slice inside multi-line symbol must snap to AST bounds");
-            assert.equal(outSlice1.overwrite.StartLine, 44);
-            assert.equal(outSlice1.overwrite.EndLine, 101);
-            assert.ok(outSlice1.overwrite.EndLine < ledgerTotalLines);
-
-            const outSlice2 = JSON.parse(
-                handleAgyPreTool(
-                    {
-                        conversationId: sid,
-                        workspacePaths: [repo],
-                        toolCall: { name: "read_file", args: { Path: ledgerPath, StartLine: 120, EndLine: 150 } },
-                    },
-                    { captureStdout: true },
-                ),
-            );
-            assert.equal(outSlice2.decision, "allow");
-            // Default tier widens the 2nd large slice to a 220-line window (high tier: 260).
-            assert.deepEqual(outSlice2.overwrite, { StartLine: 80, EndLine: 299 });
-
-            const noOps = [
-                { Path: join(repo, ".system_generated", "steps", "5", "output.txt"), StartLine: 1, EndLine: 10 },
-                { Path: join(repo, "src", "icon.png"), StartLine: 1, EndLine: 5 },
-                { Path: smallPath, StartLine: 1, EndLine: 20, ByteOffset: 100 },
-                { Path: smallPath },
-                { Path: outsideFile, StartLine: 1, EndLine: 1 },
+                },
+                { name: "read_file", args: { Path: join(repo, "src", "icon.png"), StartLine: 1, EndLine: 5 } },
+                { name: "read_file", args: { Path: smallPath, StartLine: 1, EndLine: 20, ByteOffset: 100 } },
+                { name: "read_file", args: { Path: smallPath } },
+                { name: "read_file", args: { Path: outsideFile, StartLine: 1, EndLine: 1 } },
             ];
-            for (const args of noOps) {
+            for (const toolCall of cases) {
                 const res = JSON.parse(
                     handleAgyPreTool(
-                        {
-                            conversationId: sid,
-                            workspacePaths: [repo],
-                            toolCall: { name: "read_file", args },
-                        },
+                        { conversationId: sid, workspacePaths: [repo], toolCall },
                         { captureStdout: true },
                     ),
                 );
                 assert.equal(res.decision, "allow");
-                assert.equal(res.overwrite, undefined, `expected no overwrite for ${JSON.stringify(args)}`);
+                assert.equal(res.overwrite, undefined, `expected no overwrite for ${JSON.stringify(toolCall)}`);
             }
         } finally {
             rmSync(repo, { recursive: true, force: true });
@@ -196,35 +157,19 @@ describe("Antigravity-First Plugin, PreToolUse Overwrite, Session State & Daemon
         }
     });
 
-    it("PreToolUse coalesces &&-chained plexer reads into _batch under 9000 bytes and leaves arbitrary commands untouched", async () => {
+    it("PreToolUse leaves shell commands untouched while rewriteChainedPlexerCommand still batches under 9000 bytes", async () => {
         const repo = await createFixtureRepo();
         const sid = `batch-${process.pid}`;
         try {
-            const cmdRes = JSON.parse(
-                handleAgyPreTool(
-                    {
-                        conversationId: sid,
-                        workspacePaths: [repo],
-                        toolCall: {
-                            name: "run_command",
-                            args: {
-                                CommandLine: "plexer read src/small.js:1-20 && plexer callers settleCustomerBilling",
-                            },
-                        },
-                    },
-                    { captureStdout: true },
-                ),
-            );
             const BATCH_CMD_RE = /(?:^plexer|^"\$@"|plexer\.js['"]?) _batch ([A-Za-z0-9_-]+)$/m;
-            assert.equal(cmdRes.decision, "allow");
-            const smallMatch = String(cmdRes.overwrite?.CommandLine || "").match(BATCH_CMD_RE);
-            assert.ok(smallMatch, `expected _batch rewrite, got: ${cmdRes.overwrite?.CommandLine}`);
-            const branches = [...cmdRes.overwrite.CommandLine.matchAll(/ _batch ([A-Za-z0-9_-]+)$/gm)];
-            assert.equal(branches.length, 1, "dispatch must carry the batch payload exactly once");
-
-            const b64Token = smallMatch[1];
             const noDaemonEnv = { ...process.env, PLEXER_NO_DAEMON: "1" };
-            const outSmallBatch = execFileSync(process.execPath, [CLI_BIN, "_batch", b64Token], {
+
+            const smallBatchCmd = rewriteChainedPlexerCommand(
+                "plexer read src/small.js:1-20 && plexer callers settleCustomerBilling",
+            );
+            const smallMatch = String(smallBatchCmd || "").match(BATCH_CMD_RE);
+            assert.ok(smallMatch, `expected _batch rewrite, got: ${smallBatchCmd}`);
+            const outSmallBatch = execFileSync(process.execPath, [CLI_BIN, "_batch", smallMatch[1]], {
                 cwd: repo,
                 encoding: "utf8",
                 env: noDaemonEnv,
@@ -238,16 +183,23 @@ describe("Antigravity-First Plugin, PreToolUse Overwrite, Session State & Daemon
             );
             const bigMatch = String(bigBatchCmd || "").match(BATCH_CMD_RE);
             assert.ok(bigMatch, `expected _batch rewrite, got: ${bigBatchCmd}`);
-            const bigToken = bigMatch[1];
-            const outBigBatch = execFileSync(process.execPath, [CLI_BIN, "_batch", bigToken], {
+            const outBigBatch = execFileSync(process.execPath, [CLI_BIN, "_batch", bigMatch[1]], {
                 cwd: repo,
                 encoding: "utf8",
                 env: noDaemonEnv,
             });
             assert.ok(Buffer.byteLength(outBigBatch, "utf8") <= 9000, "pooled _batch output must stay <= 9000 bytes");
 
-            const ignoredCmds = ['"echo a" && "echo b"', "plexer read src/small.js:1-20 | head -n 5"];
-            for (const CommandLine of ignoredCmds) {
+            const untouchedCmds = [
+                '"echo a" && "echo b"',
+                "plexer read src/small.js:1-20 | head -n 5",
+                "git status && npm test",
+                "rg settleCustomerBilling src/",
+                "cargo test",
+                "pytest -v tests/",
+                "vitest run",
+            ];
+            for (const CommandLine of untouchedCmds) {
                 const res = JSON.parse(
                     handleAgyPreTool(
                         {
@@ -261,31 +213,6 @@ describe("Antigravity-First Plugin, PreToolUse Overwrite, Session State & Daemon
                 assert.equal(res.decision, "allow");
                 assert.equal(res.overwrite, undefined, `must not rewrite: ${CommandLine}`);
             }
-            // Safe test/git command wraps cleanly via `plexer exec --b64` unless disabled by PLEXER_NO_EXEC_COMPRESS=1
-            const wrappedTestRes = JSON.parse(
-                handleAgyPreTool(
-                    {
-                        conversationId: sid,
-                        workspacePaths: [repo],
-                        toolCall: { name: "run_command", args: { CommandLine: "git status && npm test" } },
-                    },
-                    { captureStdout: true },
-                ),
-            );
-            assert.equal(wrappedTestRes.decision, "allow");
-            assert.match(String(wrappedTestRes.overwrite?.CommandLine || ""), /exec --b64 /);
-            const disabledWrapRes = JSON.parse(
-                handleAgyPreTool(
-                    {
-                        conversationId: sid,
-                        workspacePaths: [repo],
-                        toolCall: { name: "run_command", args: { CommandLine: "git status && npm test" } },
-                    },
-                    { captureStdout: true, envFlags: { middlewareEnv: { PLEXER_NO_EXEC_COMPRESS: "1" } } },
-                ),
-            );
-            assert.equal(disabledWrapRes.decision, "allow");
-            assert.equal(disabledWrapRes.overwrite, undefined);
         } finally {
             rmSync(repo, { recursive: true, force: true });
             rmSync(agySessionPath(sid), { force: true });
@@ -509,10 +436,7 @@ describe("Antigravity-First Plugin, PreToolUse Overwrite, Session State & Daemon
                 }),
             ]);
             const warmMs = performance.now() - t0;
-            assert.deepEqual(JSON.parse(preToolRes.stdout), {
-                decision: "allow",
-                overwrite: { StartLine: 1, EndLine: 80 },
-            });
+            assert.deepEqual(JSON.parse(preToolRes.stdout), { decision: "allow" });
             assert.deepEqual(JSON.parse(stopRes.stdout), { decision: "allow" });
             assert.ok(
                 warmMs < 2500,
@@ -536,17 +460,14 @@ describe("Antigravity-First Plugin, PreToolUse Overwrite, Session State & Daemon
                         toolCall: {
                             name: "run_command",
                             args: {
-                                CommandLine: "plexer read src/small.js:1-10 && plexer callers settleCustomerBilling",
+                                CommandLine: "git status && npm test",
                             },
                         },
                     }),
                 },
             });
             const noDaemonFallback = JSON.parse(noDaemonRes.stdout);
-            assert.match(
-                noDaemonFallback.overwrite?.CommandLine || "",
-                /(?:^plexer|^"\$@"|plexer\.js['"]?) _batch [A-Za-z0-9_-]+$/m,
-            );
+            assert.deepEqual(noDaemonFallback, { decision: "allow" });
         } finally {
             await daemon.close();
             rmSync(sockDir, { recursive: true, force: true });

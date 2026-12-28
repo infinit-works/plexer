@@ -487,7 +487,7 @@ describe("Antigravity perf, concurrency, PreTool/PostTool & CLI contracts", () =
             assert.ok(innerSnap.startLine >= 120 && innerSnap.startLine <= 122);
             assert.ok(innerSnap.endLine >= 147 && innerSnap.endLine <= 149);
 
-            // Unbounded read_file on large unseen code file caps to AST-snapped top window and records seenSpans
+            // Unbounded read_file on large unseen code file passes through untouched; PostToolUse records seenSpans
             const unboundedOut = JSON.parse(
                 handleAgyPreTool(
                     {
@@ -499,9 +499,16 @@ describe("Antigravity perf, concurrency, PreTool/PostTool & CLI contracts", () =
                 ),
             );
             assert.equal(unboundedOut.decision, "allow");
-            assert.equal(unboundedOut.overwrite?.StartLine, 1);
-            assert.ok(unboundedOut.overwrite?.EndLine >= 80 && unboundedOut.overwrite?.EndLine <= 120);
-            const capEnd = unboundedOut.overwrite.EndLine;
+            assert.equal(unboundedOut.overwrite, undefined);
+            handleAgyPostTool(
+                {
+                    conversationId: sid,
+                    workspacePaths: [repo],
+                    toolCall: { name: "read_file", args: { Path: bigPath, StartLine: 1, EndLine: 120 } },
+                },
+                { captureStdout: true },
+            );
+            const capEnd = 120;
             assert.deepEqual(readAgySession(sid).seenSpans?.["src/big680.js"], [[1, capEnd]]);
 
             // PostToolUse same-line-count edit invalidates edited line 50 while preserving unedited lines above and below
@@ -622,7 +629,8 @@ describe("Antigravity perf, concurrency, PreTool/PostTool & CLI contracts", () =
             );
             const execMsg = execTurn.injectSteps?.[0]?.systemMessage?.systemMessage || "";
             assert.match(execMsg, /\[plexer\] execution handoff/);
-            assert.match(execMsg, /src\/formatter\.js\) are already in context/);
+            assert.match(execMsg, /formatMoney \(src\/formatter\.js:L1-L3\)/);
+            assert.match(execMsg, /already-read files are in context/);
             assert.ok(Buffer.byteLength(execMsg, "utf8") <= 2800);
 
             // 2b. Signature edit in Execute phase -> [plan review due] flushes pendingBlastRadius & switches to plan phase
@@ -754,76 +762,30 @@ describe("Antigravity perf, concurrency, PreTool/PostTool & CLI contracts", () =
             );
             await buildGraph(repo, { force: true });
 
-            // 1. Mark 1..120 seen; duplicate bounded read >=90L soft-clamps first, escalates to deny on 2nd repeat, unlocks on 3rd retry
+            // 1. Mark 1..120 seen; Antigravity PreToolUse leaves bounded and unbounded read_file untouched (no clamping or denying)
             const st = readAgySession(sid);
             st.seenSpans = { "src/big300.js": [[1, 120]], "src/tiny60.js": [[1, 60]] };
             writeAgySession(sid, st);
 
-            const softOut = JSON.parse(
-                handleAgyPreTool(
-                    {
-                        conversationId: sid,
-                        workspacePaths: [repo],
-                        toolCall: { name: "read_file", args: { Path: bigFile, StartLine: 1, EndLine: 100 } },
-                    },
-                    { captureStdout: true },
-                ),
-            );
-            assert.equal(softOut.decision, "allow");
-            assert.deepEqual(softOut.overwrite, { StartLine: 1, EndLine: 20 });
-
-            const denyOut = JSON.parse(
-                handleAgyPreTool(
-                    {
-                        conversationId: sid,
-                        workspacePaths: [repo],
-                        toolCall: { name: "read_file", args: { Path: bigFile, StartLine: 1, EndLine: 100 } },
-                    },
-                    { captureStdout: true },
-                ),
-            );
-            assert.equal(denyOut.decision, "deny");
-            assert.match(String(denyOut.reason || ""), /already in your context window/);
-
-            const retryOut = JSON.parse(
-                handleAgyPreTool(
-                    {
-                        conversationId: sid,
-                        workspacePaths: [repo],
-                        toolCall: { name: "read_file", args: { Path: bigFile, StartLine: 1, EndLine: 100 } },
-                    },
-                    { captureStdout: true },
-                ),
-            );
-            assert.equal(retryOut.decision, "allow");
-            assert.equal(retryOut.overwrite, undefined, "immediate exact retry must pass through");
-
-            // 2. Tiny <=80L files still pass through without blocking
-            const tinyAllow = JSON.parse(
-                handleAgyPreTool(
-                    {
-                        conversationId: sid,
-                        workspacePaths: [repo],
-                        toolCall: { name: "read_file", args: { Path: smallFile, StartLine: 1, EndLine: 60 } },
-                    },
-                    { captureStdout: true },
-                ),
-            );
-            assert.equal(tinyAllow.decision, "allow");
-
-            // 3. Unbounded read on partially-seen >90L file trims to uncovered gap
-            const trimOut = JSON.parse(
-                handleAgyPreTool(
-                    {
-                        conversationId: sid,
-                        workspacePaths: [repo],
-                        toolCall: { name: "read_file", args: { Path: bigFile } },
-                    },
-                    { captureStdout: true },
-                ),
-            );
-            assert.equal(trimOut.decision, "allow");
-            assert.deepEqual(trimOut.overwrite, { StartLine: 121, EndLine: 300 });
+            for (const args of [
+                { Path: bigFile, StartLine: 1, EndLine: 100 },
+                { Path: bigFile, StartLine: 1, EndLine: 100 },
+                { Path: smallFile, StartLine: 1, EndLine: 60 },
+                { Path: bigFile },
+            ]) {
+                const out = JSON.parse(
+                    handleAgyPreTool(
+                        {
+                            conversationId: sid,
+                            workspacePaths: [repo],
+                            toolCall: { name: "read_file", args },
+                        },
+                        { captureStdout: true },
+                    ),
+                );
+                assert.equal(out.decision, "allow");
+                assert.equal(out.overwrite, undefined, `must not overwrite read_file for ${JSON.stringify(args)}`);
+            }
 
             // 4. CHECKPOINT resets seenSpans and SYSTEM [Message] hydrates full subagent prompt while skipping SYSTEM_SDK
             const logsDir = join(appData, "brain", subSid, ".system_generated", "logs");
@@ -1332,7 +1294,7 @@ describe("Antigravity perf, concurrency, PreTool/PostTool & CLI contracts", () =
                 String(rewriteSingleNpxPlexerCommand('npx plexer grep "hubRouter" src') || ""),
                 /(?:^plexer|plexer\.js)\b.*grep.*hubRouter/,
             );
-            const bumped = JSON.parse(
+            const nonRewritten = JSON.parse(
                 handleAgyPreTool(
                     {
                         conversationId: lifeSid,
@@ -1345,9 +1307,8 @@ describe("Antigravity perf, concurrency, PreTool/PostTool & CLI contracts", () =
                     { captureStdout: true },
                 ),
             );
-            assert.equal(bumped.decision, "allow");
-            assert.equal(bumped.overwrite?.WaitMsBeforeAsync, 10000);
-            assert.match(String(bumped.overwrite?.CommandLine || ""), /read src\/hub\.js:L1-L6/);
+            assert.equal(nonRewritten.decision, "allow");
+            assert.equal(nonRewritten.overwrite, undefined);
 
             const bypassOut = execFileSync(
                 process.execPath,

@@ -83,7 +83,7 @@ const ENCLOSING_SMALL_SYMBOL_MAX_LINES = 60;
 const BRAIN_ARTIFACT_PATH_RE = /(?:^|[\\/])(?:\.gemini[\\/]antigravity[\\/])?brain[\\/][^\\/]+[\\/].+\.md$/i;
 const SESSION_ELIGIBLE_SUBCOMMANDS = new Set(["view", "batch", "callers", "callees", "impact", "grep"]);
 
-function guardExistingPlexerCommands(cmd) {
+export function guardExistingPlexerCommands(cmd) {
     if (hasPlexerOnPath() || !cmd?.includes("plexer ") || cmd.endsWith("\\")) return null;
     const segments = splitSafeChainedCommands(cmd);
     if (!segments?.length) {

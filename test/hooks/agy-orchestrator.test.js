@@ -208,8 +208,8 @@ describe("Antigravity orchestrator support", () => {
             assert.match(execMsg, /\[plexer\] execution handoff: planned targets .* already in context/);
             assert.equal(readAgySession(editSid).executorModel, "frontier-b-xhigh");
 
-            // Post-handoff duplicate read >=35L (normally allowed under 90L) soft-clamps first, denies on 2nd repeat, unlocks on 3rd retry
-            const dupSoft = JSON.parse(
+            // Post-handoff explicit read_file stays untouched (never clamped or denied)
+            const dupRead = JSON.parse(
                 handleAgyPreTool(
                     {
                         conversationId: editSid,
@@ -220,34 +220,8 @@ describe("Antigravity orchestrator support", () => {
                     { captureStdout: true },
                 ),
             );
-            assert.equal(dupSoft.decision, "allow");
-            assert.deepEqual(dupSoft.overwrite, { StartLine: 1, EndLine: 20 });
-            const dupDeny = JSON.parse(
-                handleAgyPreTool(
-                    {
-                        conversationId: editSid,
-                        workspacePaths: [repo],
-                        modelName: "frontier-b-xhigh",
-                        toolCall: { name: "read_file", args: { Path: targetFile, StartLine: 1, EndLine: 40 } },
-                    },
-                    { captureStdout: true },
-                ),
-            );
-            assert.equal(dupDeny.decision, "deny");
-            assert.match(String(dupDeny.reason || ""), /already in your context window/);
-            const dupRetry = JSON.parse(
-                handleAgyPreTool(
-                    {
-                        conversationId: editSid,
-                        workspacePaths: [repo],
-                        modelName: "frontier-b-xhigh",
-                        toolCall: { name: "read_file", args: { Path: targetFile, StartLine: 1, EndLine: 40 } },
-                    },
-                    { captureStdout: true },
-                ),
-            );
-            assert.equal(dupRetry.decision, "allow");
-            assert.equal(dupRetry.overwrite, undefined);
+            assert.equal(dupRead.decision, "allow");
+            assert.equal(dupRead.overwrite, undefined);
 
             // enter_plan_mode flips phase back to 'plan' while preserving pendingBlastRadius
             const stWithBlast = readAgySession(editSid);
@@ -432,7 +406,7 @@ describe("Antigravity orchestrator support", () => {
             const afterOff = readAgySession(annSid);
             assert.equal(afterOff.isOrchestratorModel, false);
 
-            // 2. Parallel duplicate reads on a.js + b.js succeed on first retry without ping-pong,
+            // 2. Parallel reads on a.js + b.js pass through untouched without clamping/denying,
             //    and failed edit_file invalidates seenSpans without setting editedInPrompt
             const dupInit = emptyAgySession();
             dupInit.isOrchestratorModel = true;
@@ -441,76 +415,20 @@ describe("Antigravity orchestrator support", () => {
             mergeSpan(dupInit.seenSpans, "src/b.js", 1, 120);
             writeAgySession(dupSid, dupInit);
 
-            const softA = JSON.parse(
-                handleAgyPreTool(
-                    {
-                        conversationId: dupSid,
-                        workspacePaths: [repo],
-                        toolCall: { name: "read_file", args: { Path: fileA, StartLine: 1, EndLine: 95 } },
-                    },
-                    { captureStdout: true },
-                ),
-            );
-            const softB = JSON.parse(
-                handleAgyPreTool(
-                    {
-                        conversationId: dupSid,
-                        workspacePaths: [repo],
-                        toolCall: { name: "read_file", args: { Path: fileB, StartLine: 1, EndLine: 95 } },
-                    },
-                    { captureStdout: true },
-                ),
-            );
-            assert.equal(softA.decision, "allow");
-            assert.equal(softB.decision, "allow");
-            assert.deepEqual(softA.overwrite, { StartLine: 1, EndLine: 20 });
-            assert.deepEqual(softB.overwrite, { StartLine: 1, EndLine: 20 });
-
-            const denyA = JSON.parse(
-                handleAgyPreTool(
-                    {
-                        conversationId: dupSid,
-                        workspacePaths: [repo],
-                        toolCall: { name: "read_file", args: { Path: fileA, StartLine: 1, EndLine: 95 } },
-                    },
-                    { captureStdout: true },
-                ),
-            );
-            const denyB = JSON.parse(
-                handleAgyPreTool(
-                    {
-                        conversationId: dupSid,
-                        workspacePaths: [repo],
-                        toolCall: { name: "read_file", args: { Path: fileB, StartLine: 1, EndLine: 95 } },
-                    },
-                    { captureStdout: true },
-                ),
-            );
-            assert.equal(denyA.decision, "deny");
-            assert.equal(denyB.decision, "deny");
-
-            const retryA = JSON.parse(
-                handleAgyPreTool(
-                    {
-                        conversationId: dupSid,
-                        workspacePaths: [repo],
-                        toolCall: { name: "read_file", args: { Path: fileA, StartLine: 1, EndLine: 95 } },
-                    },
-                    { captureStdout: true },
-                ),
-            );
-            const retryB = JSON.parse(
-                handleAgyPreTool(
-                    {
-                        conversationId: dupSid,
-                        workspacePaths: [repo],
-                        toolCall: { name: "read_file", args: { Path: fileB, StartLine: 1, EndLine: 95 } },
-                    },
-                    { captureStdout: true },
-                ),
-            );
-            assert.equal(retryA.decision, "allow");
-            assert.equal(retryB.decision, "allow");
+            for (const filePath of [fileA, fileB]) {
+                const res = JSON.parse(
+                    handleAgyPreTool(
+                        {
+                            conversationId: dupSid,
+                            workspacePaths: [repo],
+                            toolCall: { name: "read_file", args: { Path: filePath, StartLine: 1, EndLine: 95 } },
+                        },
+                        { captureStdout: true },
+                    ),
+                );
+                assert.equal(res.decision, "allow");
+                assert.equal(res.overwrite, undefined);
+            }
 
             handleAgyPostTool(
                 {
