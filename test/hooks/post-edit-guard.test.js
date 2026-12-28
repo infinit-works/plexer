@@ -20,7 +20,12 @@ import {
     rewriteSingleNpxPlexerCommand,
 } from "../../src/hooks/engine/pre-tool.js";
 import { handleAgyPostTool, handleHostPostTool } from "../../src/hooks/engine/post-tool.js";
-import { isPureCommentOrWhitespaceEdit } from "../../src/hooks/engine/post-tool/edit-blast.js";
+import {
+    appendPendingAdvisory,
+    buildPostEditGuardAdvisory,
+    fitAdvisories,
+    isPureCommentOrWhitespaceEdit,
+} from "../../src/hooks/engine/post-tool/edit-blast.js";
 
 const REPO_ROOT = resolve(import.meta.dirname, "..", "..");
 const HOOK_RUNNER = join(REPO_ROOT, "bin", "plexer-hook-run.sh");
@@ -415,7 +420,7 @@ describe("Wave 3: Consolidated Hooks, Lean Turn-0, Zero-Friction PreToolUse, Fai
                 );
             }
 
-            // 5h. AGY PostToolUse stages unified advisory into pendingAdvisory
+            // 5h. AGY PostToolUse stays quiet on verified harmless edits (0 B) while immediately staging hard breaks & syntax errors
             writeFileSync(
                 billingFile,
                 [
@@ -446,9 +451,139 @@ describe("Wave 3: Consolidated Hooks, Lean Turn-0, Zero-Friction PreToolUse, Fai
                 { captureStdout: true, sessionStore: agyStore, getGraph: () => graph },
             );
             assert.equal(agyRes.trim(), "{}");
-            assert.match(
-                agyStore.get("w3-agy-1")?.pendingAdvisory ?? "",
-                /post-edit impact for src\/billing\.js:computeTotal/,
+            assert.equal(
+                agyStore.get("w3-agy-1")?.pendingAdvisory ?? null,
+                null,
+                "AGY PostToolUse must suppress non-fatal caller dumps on verified harmless edits",
+            );
+
+            // Hard contract break in AGY PostToolUse must still stage immediately in pendingAdvisory
+            writeFileSync(
+                billingFile,
+                [
+                    "export function computeTotal(price, qty, tax, discount) {",
+                    "  return price * qty * tax - discount;",
+                    "}",
+                    "export function formatCurrency(val) {",
+                    "  return `USD ${val.toFixed(2)}`;",
+                    "}",
+                    "",
+                ].join("\n"),
+            );
+            const agyBreakRes = handleAgyPostTool(
+                {
+                    conversationId: "w3-agy-1",
+                    cwd: tmp,
+                    workspacePaths: [tmp],
+                    toolCall: {
+                        name: "edit_file",
+                        args: {
+                            Path: billingFile,
+                            Target: "computeTotal(price, qty, tax = 3) {\n  return price * qty * tax;",
+                            Replacement:
+                                "computeTotal(price, qty, tax, discount) {\n  return price * qty * tax - discount;",
+                        },
+                    },
+                },
+                { captureStdout: true, sessionStore: agyStore, getGraph: () => graph },
+            );
+            assert.equal(agyBreakRes.trim(), "{}");
+            const agyBreakAdv = agyStore.get("w3-agy-1")?.pendingAdvisory ?? "";
+            assert.match(agyBreakAdv, /⚠ contract break: computeTotal needs `tax`/);
+            assert.match(agyBreakAdv, /src\/checkout\.js:L3/);
+            assert.doesNotMatch(agyBreakAdv, /• calls ←/, "must drop redundant non-broken caller list under AGY");
+
+            // Syntax error in AGY PostToolUse must still stage immediately in pendingAdvisory
+            agyStore.get("w3-agy-1").pendingAdvisory = null;
+            writeFileSync(
+                billingFile,
+                ["export function computeTotal(price, qty, tax, discount) {", "  return (price * ;", "}", ""].join(
+                    "\n",
+                ),
+            );
+            handleAgyPostTool(
+                {
+                    conversationId: "w3-agy-1",
+                    cwd: tmp,
+                    workspacePaths: [tmp],
+                    toolCall: {
+                        name: "edit_file",
+                        args: {
+                            Path: billingFile,
+                            Target: "  return price * qty * tax - discount;",
+                            Replacement: "  return (price * ;",
+                        },
+                    },
+                },
+                { captureStdout: true, sessionStore: agyStore, getGraph: () => graph },
+            );
+            assert.match(agyStore.get("w3-agy-1")?.pendingAdvisory ?? "", /syntax guard: src\/billing\.js:L2/);
+
+            // 5i. fitAdvisories caps pendingAdvisory <= 1400 B and prioritizes hard alerts ahead of informational impact
+            const capState = emptyAgySession();
+            for (let i = 0; i < 30; i++) {
+                appendPendingAdvisory(
+                    capState,
+                    `[plexer] post-edit impact for file${i}.js:\n • calls ← fn${i} (src/c${i}.js:L${i}) — ${"x".repeat(80)}`,
+                );
+            }
+            appendPendingAdvisory(capState, "[plexer] syntax guard: src/broken.js:L4 1 parse error");
+            appendPendingAdvisory(capState, "⚠ contract break: computeTotal is gone -> src/checkout.js:L3");
+            appendPendingAdvisory(capState, "⚠ stale: package.json:L4 still uses --old-flag");
+            assert.ok(
+                Buffer.byteLength(capState.pendingAdvisory, "utf8") <= 1400,
+                `pendingAdvisory must stay <= 1400 B, got ${Buffer.byteLength(capState.pendingAdvisory, "utf8")}`,
+            );
+            assert.match(capState.pendingAdvisory, /syntax guard: src\/broken\.js:L4/);
+            assert.match(capState.pendingAdvisory, /⚠ contract break: computeTotal is gone/);
+            assert.match(capState.pendingAdvisory, /⚠ stale: package\.json:L4/);
+            assert.equal(fitAdvisories("⚠ contract break: a -> b:L1"), "⚠ contract break: a -> b:L1");
+
+            // 5j. Single-parse edit-blast catches both syntax errors and newly introduced AST slop cleanly
+            await warmAstSlopModule();
+            const spFile = join(tmp, "src", "single-parse.js");
+            const spBefore = "export function safeWork(x) {\n  return x + 1;\n}\n";
+            const spSlop = "export function safeWork(x) {\n  try { return x + 1; } catch (e) {}\n}\n";
+            writeFileSync(spFile, spBefore);
+            await buildGraph(tmp, { force: true });
+            const spGraph = loadGraphCached(contextDirFor(tmp));
+            writeFileSync(spFile, spSlop);
+            // First warm edit-blast's internal cachedAstSlopFn via setImmediate, then verify single-parse path
+            buildPostEditGuardAdvisory(
+                tmp,
+                spFile,
+                "src/single-parse.js",
+                emptyAgySession(),
+                { old_string: "  return x + 1;", new_string: "  try { return x + 1; } catch (e) {}" },
+                { getGraph: () => spGraph },
+            );
+            await new Promise((r) => setImmediate(r));
+            await warmAstSlopModule();
+            const spRes = buildPostEditGuardAdvisory(
+                tmp,
+                spFile,
+                "src/single-parse.js",
+                emptyAgySession(),
+                { old_string: "  return x + 1;", new_string: "  try { return x + 1; } catch (e) {}" },
+                { getGraph: () => spGraph },
+            );
+            assert.ok(
+                spRes.astFindings.some((f) => f.rule === "empty_catch"),
+                `single-parse path must detect empty_catch: ${JSON.stringify(spRes.astFindings)}`,
+            );
+            const spBroken = "export function safeWork(x) {\n  return (x + ;\n}\n";
+            writeFileSync(spFile, spBroken);
+            const spSynRes = buildPostEditGuardAdvisory(
+                tmp,
+                spFile,
+                "src/single-parse.js",
+                emptyAgySession(),
+                { old_string: "  try { return x + 1; } catch (e) {}", new_string: "  return (x + ;" },
+                { getGraph: () => spGraph },
+            );
+            assert.ok(
+                spSynRes.astFindings.some((f) => f.rule === "syntax_error"),
+                `single-parse path must detect syntax_error: ${JSON.stringify(spSynRes.astFindings)}`,
             );
         } finally {
             rmSync(tmp, { recursive: true, force: true });

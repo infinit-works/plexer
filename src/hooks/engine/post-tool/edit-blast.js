@@ -15,9 +15,14 @@ import {
     invalidateEditedSpans,
     isOutsideRelativePath,
     normalizeRelFile,
+    plural,
     resolveSafeRepoFile,
     spanRange,
 } from "../../../util/spans.js";
+import { checkSyntaxDeltaSync } from "../../../graph/ast-guard.js";
+import { grammarNameOf, grammarOf, parseWasm } from "../../../graph/grammars.js";
+import { keepLastTrees } from "../../../graph/last-trees.js";
+import { normalizeLuauForParse } from "../../../graph/luau/normalize.js";
 import { acquireLock, patchStats, readStats, releaseLock, updateLockPid } from "../../../util/state.js";
 import { claudeScriptPath } from "../../../util/claude-paths.js";
 import { truncateUtf8Bytes } from "../../../util/truncate.js";
@@ -364,7 +369,7 @@ export const notifyFileEditedAsync = (fn, repoRoot, editedFile) => {
         });
 };
 
-const MAX_ADVISORY_BYTES = 3200;
+const MAX_ADVISORY_BYTES = 1400;
 const OMITTED_ADVISORIES = "[plexer] More notices omitted. Run plexer diag and plexer blast --diff for details.";
 
 export function fitAdvisories(text) {
@@ -400,6 +405,173 @@ export function appendPendingAdvisory(agyState, msg) {
 
 const editContextText = (chunks) => chunks.map((c) => `${c.oldText}\n${c.newText}`).join("\n");
 
+const MAX_GUARD_FILE_BYTES = 2 * 1024 * 1024;
+const MAX_ADVISORY_FINDINGS = 4;
+const SEV_RANK = { critical: 0, high: 1, medium: 2, low: 3 };
+const EXT_TO_GUARD_LANG = Object.freeze({
+    ".js": "javascript",
+    ".mjs": "javascript",
+    ".cjs": "javascript",
+    ".jsx": "jsx",
+    ".ts": "typescript",
+    ".mts": "typescript",
+    ".cts": "typescript",
+    ".tsx": "tsx",
+    ".py": "python",
+    ".go": "go",
+    ".rs": "rust",
+    ".java": "java",
+    ".kt": "kotlin",
+    ".rb": "ruby",
+    ".php": "php",
+    ".cs": "c_sharp",
+    ".swift": "swift",
+    ".luau": "luau",
+    ".lua": "lua",
+    ".c": "c",
+    ".cc": "cpp",
+    ".cpp": "cpp",
+    ".h": "c",
+    ".hpp": "cpp",
+});
+let cachedAstSlopFn = null;
+
+function inspectRootSyntaxErrors(root) {
+    if (!root || root.hasError === false) return { errorCount: 0, firstErrorLine: null, firstErrorSnippet: "" };
+    let errorCount = 0,
+        firstErrorLine = null,
+        firstErrorSnippet = "";
+    const stack = [root];
+    while (stack.length) {
+        const node = stack.pop();
+        if (!node) continue;
+        if (node.type === "ERROR" || node.isError || node.isMissing) {
+            errorCount++;
+            const ln = (node.startPosition?.row ?? 0) + 1;
+            if (firstErrorLine === null || ln < firstErrorLine) {
+                firstErrorLine = ln;
+                firstErrorSnippet = String(node.text || "")
+                    .replace(/\s+/g, " ")
+                    .trim()
+                    .slice(0, 60);
+            }
+            continue;
+        }
+        if (node.hasError === false) continue;
+        for (let c = (node.childCount || 0) - 1; c >= 0; c--) {
+            const ch = node.child(c);
+            if (ch && ch.hasError !== false) stack.push(ch);
+        }
+    }
+    return { errorCount, firstErrorLine, firstErrorSnippet };
+}
+
+function collectSyntaxErrorFinding(filePath, root, beforeText, text) {
+    if (beforeText === text) return null;
+    const afterCheck = inspectRootSyntaxErrors(root);
+    if (afterCheck.errorCount <= 0) return null;
+    const beforeErrors = beforeText !== null ? (checkSyntaxDeltaSync(filePath, null, beforeText)?.afterErrors ?? 0) : 0;
+    if (afterCheck.errorCount <= beforeErrors) return null;
+    const ln = afterCheck.firstErrorLine ?? 1;
+    const snip = afterCheck.firstErrorSnippet ? ` ("${afterCheck.firstErrorSnippet}")` : "";
+    return {
+        rule: "syntax_error",
+        severity: "critical",
+        line: ln,
+        endLine: ln,
+        message: `${plural(afterCheck.errorCount, "parse error")}${snip} — fix syntax before running tests`,
+    };
+}
+
+function normalizeTouchedSet(touchedLines) {
+    if (!touchedLines) return null;
+    if (touchedLines instanceof Set) return touchedLines.size > 0 ? touchedLines : null;
+    if (!Array.isArray(touchedLines)) return null;
+    const s = new Set();
+    for (const item of touchedLines) {
+        if (typeof item === "number" && Number.isFinite(item) && item >= 1) s.add(Math.floor(item));
+    }
+    return s.size > 0 ? s : null;
+}
+
+function filterTouchedNewSlop(findings, touchedSet, beforeFindings = null) {
+    const preKeys = new Set((beforeFindings ?? []).filter(Boolean).map((bf) => `${bf.rule}::${bf.message}`));
+    const out = [];
+    const seen = new Set();
+    for (const raw of findings ?? []) {
+        if (!raw || typeof raw !== "object") continue;
+        const line = Number.isFinite(Number(raw.line)) ? Math.max(1, Math.floor(Number(raw.line))) : 1;
+        const endLine = Number.isFinite(Number(raw.endLine)) ? Math.max(line, Math.floor(Number(raw.endLine))) : line;
+        const f = {
+            rule: String(raw.rule || "ast_guard"),
+            severity: String(raw.severity || "medium"),
+            line,
+            endLine,
+            message: String(raw.message || raw.rule || "AST guard finding"),
+        };
+        if (f.rule !== "syntax_error" && touchedSet?.size) {
+            let overlaps = false;
+            for (let ln = f.line; ln <= f.endLine; ln++) {
+                if (touchedSet.has(ln)) {
+                    overlaps = true;
+                    break;
+                }
+            }
+            if (!overlaps) continue;
+        }
+        const dedupeKey = `${f.rule}:${f.line}`;
+        if (preKeys.has(`${f.rule}::${f.message}`) || seen.has(dedupeKey)) continue;
+        seen.add(dedupeKey);
+        out.push(f);
+    }
+    return out;
+}
+
+/** Parses `text` once into a tree-sitter tree shared across syntax checking and AST slop detection. */
+function runSingleParseAstGuard(filePath, text, { beforeText, touchedLines, db, graph, repoRoot, checker }) {
+    if (!filePath || !text || Buffer.byteLength(text, "utf8") > MAX_GUARD_FILE_BYTES) return [];
+    const wasm = grammarNameOf(filePath);
+    const grammar = grammarOf(wasm);
+    if (!grammar) return null;
+    const root = parseWasm(grammar, wasm === "luau" ? normalizeLuauForParse(text) : text, wasm);
+    if (!root) return null;
+    try {
+        const syntaxFinding = collectSyntaxErrorFinding(filePath, root, beforeText, text);
+        const findings = syntaxFinding ? [syntaxFinding] : [];
+        const touchedSet = normalizeTouchedSet(touchedLines);
+        let slopRaw = [];
+        let beforeSlop = null;
+        if (!syntaxFinding) {
+            const touchedArr = touchedSet ? [...touchedSet].sort((a, b) => a - b) : undefined;
+            const checkerPath =
+                repoRoot && isAbsolute(filePath)
+                    ? relative(resolve(repoRoot), resolve(filePath)).replace(/\\/g, "/")
+                    : filePath;
+            const cOpts = {
+                lang: EXT_TO_GUARD_LANG[extname(String(filePath)).toLowerCase()] ?? null,
+                touchedLines: touchedArr,
+                db: db ?? null,
+                graph: graph ?? null,
+                repoRoot: repoRoot ?? null,
+                fastGuard: true,
+            };
+            slopRaw = checker(checkerPath, text, { ...cOpts, root }) ?? [];
+            if (beforeText && slopRaw.length > 0) beforeSlop = checker(checkerPath, beforeText, cOpts) ?? [];
+        }
+        for (const f of filterTouchedNewSlop(slopRaw, touchedSet, beforeSlop)) {
+            if (f.rule === "syntax_error" && syntaxFinding) continue;
+            findings.push(f);
+        }
+        findings.sort((a, b) => (SEV_RANK[a.severity] ?? 9) - (SEV_RANK[b.severity] ?? 9) || a.line - b.line);
+        return findings.slice(0, MAX_ADVISORY_FINDINGS);
+    } catch (err) {
+        if (process.env.PLEXER_DEBUG) console.warn(`[plexer] single-parse ast guard failed: ${err?.message ?? err}`);
+        return null;
+    } finally {
+        root._tree?.delete?.();
+    }
+}
+
 function runPostEditSyntaxAndSlopGuard({ repoRoot, editedFile, afterText, edit, touchedLines, graph, opts }) {
     const disabled = resolveHookMiddlewareCfg(repoRoot, opts).syntaxGuard === false;
     if (disabled || !afterText || edit.noOp) return [];
@@ -411,8 +583,20 @@ function runPostEditSyntaxAndSlopGuard({ repoRoot, editedFile, afterText, edit, 
             roDb = null;
         }
     }
+    const beforeText = edit.exact ? edit.beforeText : null;
+    if (typeof opts.checkFileAstSlop !== "function" && cachedAstSlopFn) {
+        const single = runSingleParseAstGuard(editedFile, afterText, {
+            beforeText,
+            touchedLines,
+            db: roDb,
+            graph,
+            repoRoot,
+            checker: cachedAstSlopFn,
+        });
+        if (single !== null) return single;
+    }
     return runPostEditAstGuard(editedFile, afterText, {
-        beforeText: edit.exact ? edit.beforeText : null,
+        beforeText,
         touchedLines,
         db: roDb,
         graph,
@@ -481,6 +665,52 @@ function recordWorkingCapsuleAndConflicts({ repoRoot, rel, editedSyms, contractB
     return null;
 }
 
+function joinPrefixAndImpact(rel, impact, astFindings, prefixLines, maxBytes, baseCap = maxBytes) {
+    if (!prefixLines.length) return formatPostEditImpactAdvisory(rel, impact, astFindings, { maxBytes });
+    const prefixBlock = prefixLines.join("\n"),
+        remBytes = maxBytes - Buffer.byteLength(prefixBlock, "utf8") - 1;
+    const budget = astFindings.length ? remBytes : Math.min(baseCap, remBytes);
+    const rawBase = budget >= 80 ? formatPostEditImpactAdvisory(rel, impact, astFindings, { maxBytes: budget }) : null;
+    // Below a proven line, a bare list of links needs no heading.
+    const onlyLinks = rawBase && !astFindings.length && !impact?.callers?.length && !impact?.tests?.length;
+    const baseAdvisory = onlyLinks ? rawBase.slice(rawBase.indexOf("\n") + 1) : rawBase;
+    return baseAdvisory ? `${prefixBlock}\n${baseAdvisory}` : prefixBlock;
+}
+
+function assembleQuietAdvisory(rel, restImpact, astFindings, prefixLines, maxBytes, verifiedEdit) {
+    const runtimeDriftLinks = (restImpact?.driftLinks ?? []).filter((d) => d.relation !== "doc_link");
+    if (!prefixLines.length && !astFindings.length) {
+        if (runtimeDriftLinks.length > 0) {
+            return formatPostEditImpactAdvisory(
+                rel,
+                { ...restImpact, callers: [], tests: [], driftLinks: runtimeDriftLinks },
+                [],
+                { maxBytes: Math.min(260, maxBytes) },
+            );
+        }
+        if (verifiedEdit) return null;
+        const compactTests = (restImpact?.tests ?? []).slice(0, 2);
+        return compactTests.length
+            ? formatPostEditImpactAdvisory(
+                  rel,
+                  { ...restImpact, callers: [], driftLinks: [], tests: compactTests },
+                  [],
+                  { maxBytes: Math.min(160, maxBytes) },
+              )
+            : null;
+    }
+    const hardImpact =
+        runtimeDriftLinks.length || restImpact?.tests?.length
+            ? {
+                  ...restImpact,
+                  callers: [],
+                  driftLinks: runtimeDriftLinks,
+                  tests: (restImpact?.tests ?? []).slice(0, 2),
+              }
+            : null;
+    return joinPrefixAndImpact(rel, hardImpact, astFindings, prefixLines, maxBytes, 200);
+}
+
 function assemblePostEditAdvisory({
     rel,
     impact,
@@ -490,6 +720,8 @@ function assemblePostEditAdvisory({
     lspLine,
     radarLine,
     maxBytes,
+    quietImpact = false,
+    verifiedEdit = false,
 }) {
     const contractLine = contractBreaks.length
         ? formatBreaks(contractBreaks, { maxBytes: Math.min(420, maxBytes) })
@@ -511,27 +743,10 @@ function assemblePostEditAdvisory({
         tests: unshown(impact.tests),
     };
     const prefixLines = [contractLine, staleLines, lspLine, radarLine].filter(Boolean);
-    if (!prefixLines.length) {
-        return {
-            advisory: formatPostEditImpactAdvisory(rel, restImpact, astFindings, { maxBytes }),
-            impact: restImpact,
-            astFindings,
-            contractBreaks,
-        };
-    }
-    const prefixBlock = prefixLines.join("\n"),
-        remBytes = maxBytes - Buffer.byteLength(prefixBlock, "utf8") - 1;
-    const rawBase =
-        remBytes >= 80 ? formatPostEditImpactAdvisory(rel, restImpact, astFindings, { maxBytes: remBytes }) : null;
-    // Below a proven line, a bare list of links needs no heading.
-    const onlyLinks = rawBase && !astFindings.length && !restImpact?.callers?.length && !restImpact?.tests?.length;
-    const baseAdvisory = onlyLinks ? rawBase.slice(rawBase.indexOf("\n") + 1) : rawBase;
-    return {
-        advisory: baseAdvisory ? `${prefixBlock}\n${baseAdvisory}` : prefixBlock,
-        impact: restImpact,
-        astFindings,
-        contractBreaks,
-    };
+    const advisory = quietImpact
+        ? assembleQuietAdvisory(rel, restImpact, astFindings, prefixLines, maxBytes, verifiedEdit)
+        : joinPrefixAndImpact(rel, restImpact, astFindings, prefixLines, maxBytes);
+    return { advisory, impact: restImpact, astFindings, contractBreaks };
 }
 
 export function buildPostEditGuardAdvisory(repoRoot, editedFile, rel, agyState, toolArgs = null, opts = {}) {
@@ -703,7 +918,8 @@ function findStale({ absRoot, rel, beforeText, afterText }, graph, edit, agyStat
 
 function analyzeEdit({ repoRoot, editedFile, rel, agyState, edit, opts, diskLines, trackEdit = false }) {
     const { chunks } = edit;
-    if (agyState) isNewText(agyState, opts.contractTask, resolve(repoRoot, rel), diskLines?.join("\n") ?? "");
+    const afterText = diskLines ? diskLines.join("\n") : "";
+    if (agyState) isNewText(agyState, opts.contractTask, resolve(repoRoot, rel), afterText);
     if (edit.noOp && edit.sinceCommit) return noFindings();
     const pureComment = isPureCommentOrWhitespaceEdit(chunks, editedFile);
     const touchesBlockDelim = pureComment && touchesBlockComment(chunks);
@@ -714,11 +930,14 @@ function analyzeEdit({ repoRoot, editedFile, rel, agyState, edit, opts, diskLine
     }
     if (opts.warmContracts !== false)
         setImmediate(() => {
-            void warmAstSlopModule();
+            void warmAstSlopModule().then((fn) => {
+                if (typeof fn === "function") cachedAstSlopFn = fn;
+            });
         });
 
+    // Enable the bounded last-trees cache so syntax guard, AST slop, and readEdit share one parse.
+    keepLastTrees();
     const absRoot = resolve(repoRoot),
-        afterText = diskLines ? diskLines.join("\n") : "",
         maxBytes = opts.maxBytes ?? 780;
     const touchedLines = computeTouchedLinesFromChunks(chunks, diskLines);
     const graph = loadGraphForRepo(repoRoot, opts);
@@ -787,6 +1006,8 @@ function analyzeEdit({ repoRoot, editedFile, rel, agyState, edit, opts, diskLine
         lspLine,
         radarLine,
         maxBytes,
+        quietImpact: Boolean(opts.quietPostEditImpact),
+        verifiedEdit: Boolean(change),
     });
 }
 

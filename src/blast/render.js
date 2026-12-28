@@ -1,7 +1,7 @@
 import { formatBreaks, uncheckedNote } from "./breaks.js";
 import { fileReader, plural } from "../util/spans.js";
 import { impactedEvidence, reachTerms } from "./evidence.js";
-import { MAX_REVIEWERS, mention, sinceLabel } from "./owners.js";
+import { isoDay, MAX_REVIEWERS, mention, sinceLabel } from "./owners.js";
 
 const MAX_MODULE_BOXES = 5;
 const MAX_TABLE_ROWS = 6;
@@ -229,7 +229,12 @@ function tagLine(r) {
     return `Tag: ${bits.join(" · ")}`;
 }
 
-function ownerSection(r) {
+const formatLastDate = (last, now) => {
+    if (!Number.isFinite(last)) return null;
+    return Number.isFinite(now) ? sinceLabel(last, now) : isoDay(last);
+};
+
+function ownerSection(r, now = null) {
     if (r.reviewers === undefined) return [];
     const rows = [
         ...r.areas.map((a) => ({ label: a.label, side: "changed", owners: a.owners })),
@@ -237,17 +242,16 @@ function ownerSection(r) {
     ];
     const named = rows.filter((row) => (row.owners?.length ?? 0) > 0);
     if (named.length === 0) return [];
-    const now = Date.now();
     const people = new Set(rows.flatMap((row) => (row.owners ?? []).map((o) => o.handle ?? o.name)));
     const ordered = [...named, ...rows.filter((row) => (row.owners?.length ?? 0) === 0)];
     const fmtCell = (owners) =>
         !owners?.length
             ? "_only you — nobody else has touched these files_"
             : owners
-                  .map(
-                      (o) =>
-                          `${escapeMdCell(mention(o))} — ${plural(o.commits, "commit")}, last ${sinceLabel(o.last, now)}`,
-                  )
+                  .map((o) => {
+                      const last = formatLastDate(o.last, now);
+                      return `${escapeMdCell(mention(o))} — ${plural(o.commits, "commit")}${last ? `, last ${last}` : ""}`;
+                  })
                   .join(" · ");
     const out = [
         "<details>",
@@ -381,7 +385,7 @@ export function markdownReport(r, opts = {}) {
         if (diagram) out.push("", "```mermaid", diagram, "```");
         out.push("", ...impactTable(r));
     }
-    const owners = ownerSection(r);
+    const owners = ownerSection(r, opts.now ?? null);
     if (owners.length > 0) out.push("", ...owners);
     const reach = reachTerms(r.seeds, r.changed);
     const read = fileReader(opts.root);
@@ -439,12 +443,12 @@ function impactedLines({ modules }, symbols) {
     return lines;
 }
 
-function reviewerLines(reviewers) {
+function reviewerLines(reviewers, now = null) {
     if (!reviewers?.length) return [];
-    const now = Date.now();
     const rows = reviewers.slice(0, MAX_REVIEWERS).map((p) => {
         const why = p.areas.length >= 3 ? `${p.areas.length} areas` : p.areas.join(", ");
-        return `  ${mention(p)} — ${why} · ${plural(p.commits, "commit")}, last ${sinceLabel(p.last, now)}`;
+        const last = formatLastDate(p.last, now);
+        return `  ${mention(p)} — ${why} · ${plural(p.commits, "commit")}${last ? `, last ${last}` : ""}`;
     });
     return ["who to tag", ...rows, ""];
 }
@@ -484,7 +488,7 @@ function cutTextReport(text) {
     return `${kept.join("\n")}\n${footer}\n`;
 }
 
-export function textReport(r) {
+export function textReport(r, opts = {}) {
     const symbols = totalSymbols(r.modules);
     const caveats = caveatLines(r);
     const tests = testLines(r);
@@ -520,6 +524,6 @@ export function textReport(r) {
     if (linked.length > 0) lines.push(...linked, "");
     lines.push(...impactedLines(r, symbols));
     if (tests.length) lines.push(...tests, "");
-    lines.push(...reviewerLines(r.reviewers), ...warningLines(r));
+    lines.push(...reviewerLines(r.reviewers, opts.now ?? null), ...warningLines(r));
     return cutTextReport(lines.join("\n").replace(/\n+$/, "\n"));
 }

@@ -176,7 +176,12 @@ export function handleAgyPostTool(input, opts = {}) {
         workspaceDirs,
         (fallbackEdit && targetPath ? findNearestRepoAncestor(targetPath) : null) ?? dir,
     );
-    const callOpts = { ...opts, sessionId: opts.sessionId || sid, contractTask: contractTask(agyState, input, "agy") };
+    const callOpts = {
+        ...opts,
+        sessionId: opts.sessionId || sid,
+        contractTask: contractTask(agyState, input, "agy"),
+        quietPostEditImpact: opts.quietPostEditImpact ?? (!fallbackEdit && !agyState.isOrchestratorModel),
+    };
 
     const finish = (lines = []) => {
         for (const line of lines) if (line) appendPendingAdvisory(agyState, line);

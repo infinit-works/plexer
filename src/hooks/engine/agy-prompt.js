@@ -1,6 +1,7 @@
 /** Prompt and session start for Antigravity. It calls the hook before every model call, not only once per prompt. */
 import { contentHash } from "../../util/id.js";
 import { existsSync } from "node:fs";
+import { resolve } from "node:path";
 import { contextDirFor } from "../../util/paths.js";
 import {
     activeWorkspaceDirs,
@@ -121,8 +122,19 @@ export async function handleAgyPreInvocation(input, opts = {}) {
     syncAgyOrchestratorInvocationState(agyState, input, rawPrompt, isNewPrompt, curModel);
 
     const wantsAnchor = agyState.postCompactWorkingSetReady || agyState.postCompactAnchorFiles?.length > 0;
+    const knownIndexed =
+        !isNewPrompt && Array.isArray(agyState.workspaceIndexedDirs) && agyState.workspaceIndexedDirs.length > 0
+            ? new Set(agyState.workspaceIndexedDirs.filter(Boolean).map((root) => resolve(root)))
+            : null;
     const needsBuild =
-        !isNewPrompt && workspaceDirs.some((root) => !hasIndex(contextDirFor(root)) && isIndexable(root));
+        !isNewPrompt &&
+        workspaceDirs.some(
+            (root) =>
+                Boolean(root) &&
+                !knownIndexed?.has(resolve(root)) &&
+                !hasIndex(contextDirFor(root)) &&
+                isIndexable(root),
+        );
     const hasNotice =
         agyState.pendingAdvisory ||
         agyState.pendingBlastRadius ||
