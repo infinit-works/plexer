@@ -218,11 +218,11 @@ export function pruneStaleAgySessions() {
 
 const serializeForDirty = (st) => JSON.stringify(st);
 
-function recordSessionCacheJson(cache, sid, state) {
+function recordSessionCacheJson(cache, sid, state, serialized = null) {
     if (!cache) return;
     const bySid = sessionJsonByCache.get(cache) ?? sessionJsonByCache.set(cache, new Map()).get(cache);
     if (bySid.size >= 256 && !bySid.has(sid)) bySid.clear();
-    bySid.set(sid, serializeForDirty(state));
+    bySid.set(sid, serialized ?? serializeForDirty(state));
 }
 
 export function readEngineSession(sid, opts = {}) {
@@ -239,7 +239,11 @@ export function readEngineSession(sid, opts = {}) {
 export function loadAgyContext(input, opts = {}) {
     const sid = resolveHostSessionId(input, opts.envFlags);
     const agyState = readEngineSession(sid, opts);
-    if (input?.transcriptPath && !(opts.skipTranscriptParse && (agyState?.transcriptOffset ?? 0) > 0)) {
+    const canSkipTranscript =
+        opts.skipTranscriptParse &&
+        ((agyState?.transcriptOffset ?? 0) > 0 ||
+            Boolean(input?.workspacePaths?.length || input?.cwd || resolveToolTargetPath(input)));
+    if (input?.transcriptPath && !canSkipTranscript) {
         parseAgyTranscript(input.transcriptPath, agyState);
     }
     return { sid, agyState, dir: resolveAgyRepoDir(input, agyState, opts) };
@@ -259,7 +263,7 @@ export function saveAgyContext(sid, agyState, opts = {}) {
         const nextJson = serializeForDirty(agyState);
         if (bySid?.get(sid) === nextJson) return;
         writeAgySession(sid, agyState);
-        recordSessionCacheJson(opts.sessionCache, sid, agyState);
+        recordSessionCacheJson(opts.sessionCache, sid, agyState, nextJson);
         return;
     }
     writeAgySession(sid, agyState);

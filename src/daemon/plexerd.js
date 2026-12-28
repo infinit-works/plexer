@@ -23,6 +23,7 @@ import {
 } from "../util/fs.js";
 import { contextDirFor } from "../util/paths.js";
 import { clearReadCache, invalidateRepoFileCache, registerCleanRepoChecker } from "../util/read-cache.js";
+import { isProvablyReadOnlyCommand, registerWatchEpochProvider } from "../hooks/engine/post-tool/changed-files.js";
 import {
     computeCodeStamp,
     daemonTokenPath,
@@ -45,7 +46,7 @@ const ROOT_CACHE_MAX_ENTRIES = 64;
 const ROOT_CACHE_TTL_MS = 5000;
 const DEV_CODE_STAMP_THROTTLE_MS = 15_000;
 const DRIFT_STAMP_TTL_MS = 3000;
-const MAX_LINE_BYTES = 2 * 1024 * 1024;
+const MAX_LINE_BYTES = 16 * 1024 * 1024;
 const MAX_CONN_PENDING = 16;
 const PKG_ROOT = resolve(fileURLToPath(new URL("../../", import.meta.url)));
 const REFRESH_WORKER_PATH = fileURLToPath(new URL("./refresh-worker.js", import.meta.url));
@@ -111,6 +112,7 @@ const activeWorkspaceWatchers = new Set();
 function syncGlobalCleanRepoChecker() {
     if (activeWorkspaceWatchers.size === 0) {
         registerCleanRepoChecker(null);
+        registerWatchEpochProvider(null);
         return;
     }
     registerCleanRepoChecker((absPath) => {
@@ -119,6 +121,20 @@ function syncGlobalCleanRepoChecker() {
         }
         return false;
     });
+    registerWatchEpochProvider(
+        process.platform === "linux"
+            ? (absRoot) => {
+                  if (process.env.PLEXER_NO_WATCH === "1") return null;
+                  for (const watcher of activeWorkspaceWatchers) {
+                      const entry = watcher.getRepoEntry(absRoot);
+                      if (entry?.state === "active") {
+                          return { epoch: entry.watchEpoch, clean: entry.isStillClean() };
+                      }
+                  }
+                  return null;
+              }
+            : null,
+    );
 }
 
 function loadRuntimeMods() {
@@ -770,12 +786,23 @@ async function handleHookMessage(state, msg) {
     const hookCwd = msg.input?.cwd || msg.input?.workspacePaths?.[0] || msg.envFlags?.callerCwd || null;
     const toolName = msg.input?.toolCall?.name ?? msg.input?.tool_name ?? msg.input?.toolName;
     const fileRead = /^(?:read|read_file|view_file)$/i.test(toolName ?? "");
+    const shellPostTool =
+        process.platform === "linux" &&
+        /^(?:agy-post-tool|post-tool-use|post-tool|codex-post-tool|gemini-after-tool)$/.test(msg.event) &&
+        /^(?:run_command|Bash|run_shell_command|shell|exec_command|shell_command|execute_command|local_shell)$/i.test(
+            toolName ?? "",
+        ) &&
+        !isProvablyReadOnlyCommand(msg.input);
     // Let prompt handlers decide whether the task needs a graph or a drift probe.
     const promptEvent =
         /^(?:prompt|user-prompt-submit|agy-pre-invocation|gemini-before-agent|cursor-before-submit)$/.test(msg.event);
     if (!fileRead && !promptEvent && hookCwd && existsSync(hookCwd)) {
         const hookRoot = resolveCachedRepoRoot(state, rt, resolve(hookCwd));
         if (hookRoot && !state.warmedRepos.has(resolve(hookRoot))) getHotGraphForState(state, hookRoot);
+    }
+    // Drain libuv's poll phase before checking watchEpoch so pending kernel inotify events land first.
+    if (shellPostTool && activeWorkspaceWatchers.size > 0) {
+        await new Promise((r) => setImmediate(r));
     }
     const stdout = await runSerializedForSession(state, sid, () =>
         state.hookDispatchCached(msg.event, msg.input ?? {}, {
@@ -1405,7 +1432,7 @@ function attachDaemonConnection(state, conn) {
         tooBig = true;
         buf = "";
         bufBytes = 0;
-        sendConnLine(conn, { id: null, ok: false, stderr: "request exceeds 2MB line limit" }, true);
+        sendConnLine(conn, { id: null, ok: false, stderr: "request exceeds 16MB line limit" }, true);
     };
     conn.on("end", () => {
         if (connPending === 0 && !conn.destroyed) conn.end();

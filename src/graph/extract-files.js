@@ -14,38 +14,73 @@ import { languageLabelOf } from "../util/languages.js";
 const WORKER = fileURLToPath(new URL("./extract-worker.js", import.meta.url));
 const MIN_FILES_FOR_WORKERS = 64;
 const MIN_FILES_PER_WORKER = 32;
+const MIN_BYTES_FOR_WORKERS = 512 * 1024;
+const MIN_BYTES_PER_WORKER = 256 * 1024;
+const MIN_OTHER_BYTES_FOR_BYTE_SPLIT = 128 * 1024;
 const MAX_WORKERS = 4;
 /** A worker with less source than this is done before the machine code that V8 optimizes for the parsers pays. */
 const MIN_BYTES_TO_OPTIMIZE = 1024 * 1024;
 const MAX_STDERR = 16 * 1024;
 
-function workerCount(files) {
-    if (files < MIN_FILES_FOR_WORKERS || process.env.PLEXER_NO_WORKERS === "1") return 0;
+export function workerCount(items) {
+    const files = Array.isArray(items) ? items.length : Number(items) || 0;
+    if (files < 2 || process.env.PLEXER_NO_WORKERS === "1") return 0;
+    let totalBytes = 0;
+    let maxSize = 0;
+    if (Array.isArray(items)) {
+        for (const item of items) {
+            const sz = Number(item?.size) || 0;
+            totalBytes += sz;
+            if (sz > maxSize) maxSize = sz;
+        }
+    }
+    const byFiles = files >= MIN_FILES_FOR_WORKERS;
+    const byBytes = totalBytes >= MIN_BYTES_FOR_WORKERS && totalBytes - maxSize >= MIN_OTHER_BYTES_FOR_BYTE_SPLIT;
+    if (!byFiles && !byBytes) return 0;
     const wanted = Number.parseInt(process.env.PLEXER_WORKERS ?? "", 10);
+    const workLimit = Math.min(
+        files,
+        Math.max(
+            byFiles ? Math.floor(files / MIN_FILES_PER_WORKER) : 0,
+            byBytes ? Math.floor(totalBytes / MIN_BYTES_PER_WORKER) : 0,
+        ),
+    );
     return Math.min(
         wanted >= 1 ? wanted : MAX_WORKERS,
         wanted >= 1 ? Infinity : Math.max(1, availableParallelism() - 1),
-        Math.floor(files / MIN_FILES_PER_WORKER),
+        workLimit,
     );
 }
 
 /**
- * Parts with about as many bytes each. Files of one language stay together, so that few processes have to load its
- * grammar.
+ * Byte-weighted LPT (largest-first greedy bin packing) across workers to prevent giant-file straggler tails.
+ * Ties in bin byte load prefer a bin that already holds the item's language to minimize duplicate grammar loads.
  */
-function split(items, count) {
+export function splitExtractionItems(items, count) {
     const sorted = items.toSorted(
         (a, b) =>
-            compareUtf16(languageLabelOf(a.rel) ?? "", languageLabelOf(b.rel) ?? "") || compareUtf16(a.rel, b.rel),
+            (Number(b.size) || 0) - (Number(a.size) || 0) ||
+            compareUtf16(languageLabelOf(a.rel) ?? "", languageLabelOf(b.rel) ?? "") ||
+            compareUtf16(a.rel, b.rel),
     );
-    const total = items.reduce((sum, { size }) => sum + size, 0) || 1,
-        parts = Array.from({ length: count }, () => []);
-    let before = 0;
+    const bins = Array.from({ length: count }, () => ({ items: [], bytes: 0, langs: new Set() }));
     for (const item of sorted) {
-        parts[Math.min(count - 1, Math.floor((before / total) * count))].push(item);
-        before += item.size;
+        const lang = languageLabelOf(item.rel) ?? "";
+        let best = bins[0];
+        for (let i = 1; i < bins.length; i++) {
+            const cand = bins[i];
+            if (
+                cand.bytes < best.bytes ||
+                (cand.bytes === best.bytes && lang && cand.langs.has(lang) && !best.langs.has(lang))
+            ) {
+                best = cand;
+            }
+        }
+        best.items.push(item);
+        best.bytes += Number(item.size) || 0;
+        if (lang) best.langs.add(lang);
     }
-    return parts.filter((part) => part.length);
+    return bins.map((bin) => bin.items).filter((part) => part.length > 0);
 }
 
 function startWorker(items, options, children) {
@@ -90,12 +125,12 @@ async function extractHere(items, options) {
 
 /** The results in the order of the files. `meanwhile` runs while other processes work. */
 async function extractAll(items, options, meanwhile) {
-    const count = workerCount(items.length);
+    const count = workerCount(items);
     if (count < 2) return extractHere(items, options);
     const children = [];
     try {
         const running = Promise.all(
-            split(items, count).map((part) =>
+            splitExtractionItems(items, count).map((part) =>
                 startWorker(part, options, children).catch(() => extractHere(part, options)),
             ),
         );

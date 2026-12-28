@@ -463,7 +463,17 @@ async function scanTarget(target, fileContents, astCache) {
     }
     const store = openSqliteStore(contextDir, { create: false, readOnly: true });
     rawFindings.push(
-        ...detectAstClones({ store, read: fileReader(absRoot), precomputedSubblocks, fileFilter }),
+        ...detectAstClones({
+            store,
+            read: fileReader(absRoot),
+            contextDir,
+            repoRoot: absRoot,
+            graph,
+            fileContents,
+            persistShingles: !target.stateless,
+            precomputedSubblocks,
+            fileFilter,
+        }),
         ...runIntegrityChecks(absRoot, graph, {
             fileContents,
             precomputedImports,
@@ -502,6 +512,7 @@ export async function runHealthScan(repoRoot, opts = {}) {
         fileFilter: buildPathFilter(inScope),
         robloxActive: isRobloxAdapterActive(absRoot),
         noGit: Boolean(opts.noGit),
+        stateless: Boolean(opts.stateless),
     };
     const savedRunKey = (contentFp) => `${contextDir}\0${scopeLabel}\0${contentFp}`;
     const toResult = ({ allFindings, score }, runId) => {
@@ -795,6 +806,9 @@ async function runCheckReinventionPass(absRoot, contextDir, reinventionItems, ra
                     ...findFastHelperReinvention(item.relPath, root, {
                         store,
                         read,
+                        repoRoot: absRoot,
+                        contextDir,
+                        allowFullHydrate: true,
                         touchedLines: item.lineScope,
                         threshold: 0.85,
                     }),

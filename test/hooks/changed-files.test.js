@@ -6,6 +6,12 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { buildGraph } from "../../src/graph/build.js";
 import { dispatchHostEvent } from "../../src/hooks/dispatch.js";
+import {
+    changesOfCommand,
+    isProvablyReadOnlyCommand,
+    noteCommand,
+    registerWatchEpochProvider,
+} from "../../src/hooks/engine/post-tool/changed-files.js";
 import { makeRepo } from "../helpers/hook-repo.js";
 
 const PRICE = "export function cost(base) {\n    return base * 2;\n}\n";
@@ -257,4 +263,88 @@ test("a generated file with thousands of functions is answered in time", async (
         },
     });
     assert.ok(took < 2000, `${took} ms`);
+});
+
+describe("read-only fast path and watchEpoch optimization", () => {
+    test("isProvablyReadOnlyCommand allows safe read-only commands and rejects all mutating/risky forms", () => {
+        for (const cmd of [
+            "git status",
+            "git diff --stat",
+            "git -C sub log -n 5",
+            "git show HEAD:src/price.js",
+            "git branch -a",
+            "git branch --show-current",
+            "git rev-parse HEAD",
+            'rg "a->b" src/ | head -n 20',
+            "grep -rn cost src/ 2>/dev/null | wc -l",
+            "ls -la src",
+            "cat src/price.js | tail -n 10",
+            "cd src && ls && pwd",
+            "plexer explore cost",
+            "plexer read src/price.js:L1-L5",
+            'plexer batch "read src/price.js ;; callers cost"',
+            "plexer health --json",
+            "plexer status",
+            "which node",
+            "sort src/price.js | uniq",
+        ]) {
+            assert.equal(isProvablyReadOnlyCommand(cmd), true, `expected read-only: ${cmd}`);
+        }
+        for (const cmd of [
+            "echo hi > src/price.js",
+            "rg cost src/ >> out.txt",
+            "cat src/price.js | tee src/copy.js",
+            "sed -i 's/a/b/' src/price.js",
+            "python3 edit.py",
+            'node -e \'require("fs").writeFileSync("x","y")\'',
+            "sh -c 'rm src/price.js'",
+            "bash script.sh",
+            "rm src/price.js",
+            "mv a b",
+            "cp a b",
+            "touch src/price.js",
+            "git checkout main",
+            "git reset --hard",
+            "git apply patch.diff",
+            "git stash pop",
+            "git branch -D old",
+            "git branch new-branch",
+            "git diff --output=diff.txt",
+            "git -c core.pager=sh log",
+            "sort -o src/price.js src/price.js",
+            "plexer patch src/price.js",
+            "plexer health --fix",
+            'plexer batch "patch src/price.js"',
+            "plexer batch --stdin",
+            "ls $(rm src/price.js)",
+            "ls `rm src/price.js`",
+            "ls src &",
+            "true",
+            "./custom-script",
+        ]) {
+            assert.equal(isProvablyReadOnlyCommand(cmd), false, `expected non-read-only: ${cmd}`);
+        }
+    });
+
+    test("watchEpoch skips unchanged scans and detects edits immediately when epoch advances", async (t) => {
+        const repo = await shop(t);
+        let epoch = 10;
+        registerWatchEpochProvider((absRoot) => (absRoot === repo.root ? { epoch, clean: true } : null));
+        t.after(() => registerWatchEpochProvider(null));
+
+        const sid = `watch-epoch-${Date.now()}`;
+        const input = { tool_use_id: "u1", tool_input: { command: "npm test" } };
+        noteCommand(repo.root, sid, input);
+        // Epoch unchanged -> O(1) null without statting files.
+        assert.equal(changesOfCommand(sid, input, repo.root), null);
+
+        // Epoch advances after real edit -> detects changed file cleanly even with cleanAtStart.
+        const input2 = { tool_use_id: "u2", tool_input: { command: "python3 edit.py" } };
+        noteCommand(repo.root, sid, input2);
+        writeFileSync(join(repo.root, "src/price.js"), PRICE.replace("function cost", "function total"));
+        epoch += 1;
+        const changes = changesOfCommand(sid, input2, repo.root);
+        assert.ok(changes, "advanced watchEpoch must fall back to scan and report edit");
+        assert.deepEqual(changes.changed, ["src/price.js"]);
+    });
 });

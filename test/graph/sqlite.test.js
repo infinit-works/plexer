@@ -797,7 +797,7 @@ describe("sqlite: storage speed paths", () => {
                 ].join("\n"),
             });
 
-            await buildGraph(root, { graphOnly: true });
+            await buildGraph(root, { graphOnly: true, computeShingles: true });
             const outDir = contextDirFor(root);
             // Default build does NOT emit .graph/wiring.json
             assert.equal(existsSync(join(outDir, ".graph", "wiring.json")), false, "wiring.json must be opt-in");
@@ -931,7 +931,7 @@ describe("sqlite: storage speed paths", () => {
                 ].join("\n"),
             });
 
-            await buildGraph(root, { graphOnly: true });
+            await buildGraph(root, { graphOnly: true, computeShingles: true });
             const outDir = contextDirFor(root);
             assert.equal(existsSync(join(outDir, ".graph", "wiring.json")), false);
 

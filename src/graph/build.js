@@ -619,6 +619,7 @@ function readBuildDbMeta(sqliteStore) {
         graphVersion: 0,
         wiringDirty: false,
         luauKey: null,
+        shinglesGraphVersion: null,
     };
     try {
         return {
@@ -629,6 +630,7 @@ function readBuildDbMeta(sqliteStore) {
             graphVersion: Number(getSqliteMeta(sqliteStore, "graph_version") ?? 0),
             wiringDirty: getSqliteMeta(sqliteStore, "wiring_dirty") === "1",
             luauKey: getSqliteMeta(sqliteStore, "luau_key"),
+            shinglesGraphVersion: getSqliteMeta(sqliteStore, "shingles_graph_version"),
         };
     } catch {
         return empty;
@@ -693,6 +695,12 @@ function runUnchangedSqliteBuild(ctx) {
     const { prior, sqliteStore, dbMeta, exportWiring, outDir, docsDirty, statUpdates, configHash, extensions } = ctx;
     if ((exportWiring || !ctx.graphOnly) && prior.edges === null)
         prior.edges = readGraphEdgesFromSqlite(sqliteStore) ?? [];
+    if (ctx.wantShingles && !ctx.shinglesWereFresh) {
+        withSqliteTransaction(sqliteStore, () => {
+            replaceShingles(ctx, prior.nodes, null);
+            setSqliteMetaMany(sqliteStore, { shingles_graph_version: String(dbMeta.graphVersion) });
+        });
+    }
     if (docsDirty) {
         if (prior.edges === null) prior.edges = [];
         tryWriteSearchIndex(ctx, prior, { dirtyPaths: [], deletedPaths: [] });
@@ -808,7 +816,19 @@ function persistToSqlite(ctx, graph, { codeNodes, entries, configHash, resolveOp
             ? writeGraphDiffToSqlite(sqliteStore, graph)
             : writeGraphToSqlite(sqliteStore, graph);
         if (ctx.graphOnly && !ctx.exportWiring) edges.length = 0;
-        replaceShingles(ctx, codeNodes, isIncremental ? [...dirtyPaths, ...deletedPaths] : null);
+        let nextShinglesVersion = "";
+        if (ctx.wantShingles) {
+            replaceShingles(
+                ctx,
+                codeNodes,
+                isIncremental && ctx.shinglesWereFresh ? [...dirtyPaths, ...deletedPaths] : null,
+            );
+            nextShinglesVersion = String(nextGraphVersion);
+        } else if (!isIncremental) {
+            sqliteStore.db.exec("DELETE FROM ast_shingles;");
+        } else if (dbMeta.shinglesGraphVersion !== "" && (dirtyPaths.size || deletedPaths.length)) {
+            deleteAstShinglesOfFiles(sqliteStore, [...dirtyPaths, ...deletedPaths]);
+        }
         tryExecSqlitePragma(sqliteStore.db, "PRAGMA cache_size = -2000; PRAGMA shrink_memory;");
         const canUpdateWords = isIncremental && dbMeta.searchReady;
         tryWriteSearchIndex(ctx, graph, {
@@ -825,6 +845,7 @@ function persistToSqlite(ctx, graph, { codeNodes, entries, configHash, resolveOp
             luau_key: ctx.luauKey,
             outside_names: JSON.stringify(outsideNames),
             git_head: ctx.gitHead ?? "",
+            shingles_graph_version: nextShinglesVersion,
         });
         writeResolveOptions(sqliteStore, resolveOptions);
     });
@@ -842,13 +863,23 @@ function commitPartOfGraph(ctx, write, { dirtyPaths, markdownDocs, docsDigest, a
     return withSqliteTransaction(sqliteStore, () => {
         writeExtraction(sqliteStore, { entries, statUpdates });
         const built = write(sqliteStore);
-        replaceShingles(ctx, nodes, dirtyPaths);
+        const hasDirty = Array.isArray(dirtyPaths) ? dirtyPaths.length > 0 : dirtyPaths.size > 0;
+        let nextShinglesVersion = "";
+        if (ctx.wantShingles) {
+            if (hasDirty) replaceShingles(ctx, nodes, dirtyPaths);
+            nextShinglesVersion = String(built.version);
+        } else if (!hasDirty && ctx.shinglesWereFresh) {
+            nextShinglesVersion = String(built.version);
+        } else if (hasDirty && ctx.dbMeta.shinglesGraphVersion !== "") {
+            deleteAstShinglesOfFiles(sqliteStore, dirtyPaths);
+        }
         tryWriteSearchIndex(ctx, null, { words, dirtyPaths, dirtyNodes: nodes, markdownDocs, docsDigest });
         setSqliteMetaMany(sqliteStore, {
             artifacts_hash: artifactsDigest,
             wiring_dirty: "1",
             graph_hash: "",
             git_head: ctx.gitHead ?? "",
+            shingles_graph_version: nextShinglesVersion,
         });
         return built;
     });
@@ -1374,12 +1405,15 @@ async function buildLocked(root, outDir, opts) {
     lap("find files, open index");
     const known = opts.reuse === false ? null : readKnownFiles(sqliteStore),
         isIncremental = known !== null;
+    const shinglesWereFresh =
+        isIncremental && dbMeta.graphVersion > 0 && dbMeta.shinglesGraphVersion === String(dbMeta.graphVersion);
+    const wantShingles = Boolean(opts.computeShingles === true || shinglesWereFresh);
     const { isLuau, key: luauKey } = luauMode(walkCfg.manifestMounts);
     let pre = {};
     const extraction = await extractSourceFiles(files, known, {
         reuse: opts.reuse,
         countWords: true,
-        computeShingles: true,
+        computeShingles: wantShingles,
         preEncodeRawEdges: true,
         isLuau,
         luauChanged: dbMeta.luauKey !== luauKey,
@@ -1412,6 +1446,8 @@ async function buildLocked(root, outDir, opts) {
         sqliteStore,
         dbMeta,
         isIncremental,
+        wantShingles,
+        shinglesWereFresh,
         dirtyPaths,
         deletedPaths,
         graphOnly: Boolean(opts.graphOnly),

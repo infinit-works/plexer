@@ -74,7 +74,7 @@ export function checkHooks(ctx) {
     hookFor(codex, "PostToolUse", "shell", "codex-post-tool");
     hookFor(codex, "PreCompact", "", "pre-compact");
     hookFor(agy, "SessionStart", "", "agy-session-start");
-    hookFor(agy, "PreToolUse", "read_file", "agy-pre-tool");
+    hookFor(agy, "PreToolUse", "run_command", "agy-pre-tool");
     for (const google of [false, true]) {
         const base = google
             ? { conversationId: "agy-check", workspacePaths: [repo], cwd: repo }

@@ -1,11 +1,12 @@
 import "../helpers/surface-helpers.js";
 import { after, describe, it } from "node:test";
 import assert from "node:assert/strict";
+import { spawn, spawnSync } from "node:child_process";
 import net from "node:net";
 import { createRequire } from "node:module";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 
 import { loadGraphCached } from "../../src/context/graph-store.js";
 import { hooksShim } from "../../src/claude/shim-template.js";
@@ -1085,5 +1086,144 @@ describe("Retract, MCP Config, CLI & MCP Tools", () => {
         const g2 = grepGraph(g, repo, "bNeedle");
         assert.equal(g2.totalHits, 0);
         assert.equal(g._grepSafePathCache?.has("src/b.js"), false);
+    });
+
+    it("handles >350KB Bun socket drain partial writes and >2.5MB plexerd JSON-line payloads cleanly", async () => {
+        const tmp = makeTmpDir("plexer-w4-drain-");
+        const sockPath = join(tmp, "large.sock");
+        const received = [];
+        const server = net.createServer((conn) => {
+            let buf = "";
+            conn.on("data", (chunk) => {
+                buf += chunk.toString("utf8");
+                const nl = buf.indexOf("\n");
+                if (nl === -1) return;
+                const req = JSON.parse(buf.slice(0, nl));
+                received.push(req);
+                conn.end(
+                    `${JSON.stringify({ ok: true, stdout: JSON.stringify({ bytes: req.input?.blob?.length ?? 0 }) + "\n" })}\n`,
+                );
+            });
+        });
+        await new Promise((r) => server.listen(sockPath, r));
+        try {
+            const clientPath = resolve(import.meta.dirname, "..", "..", "bin", "plexer-hook-client.cjs");
+            const bigPayload = JSON.stringify({
+                toolCall: { name: "edit_file", args: { Path: "/tmp/big.rs" } },
+                blob: "x".repeat(360_000),
+            });
+            const bunProbe = spawnSync("bun", ["--version"], { encoding: "utf8" });
+            const runtimes = [process.execPath, ...(bunProbe.status === 0 ? ["bun"] : [])];
+            const runClientAsync = (runtime) =>
+                new Promise((resolveRun, rejectRun) => {
+                    const child = spawn(runtime, [clientPath, "agy-post-tool"], {
+                        env: { ...process.env, PLEXER_DAEMON_SOCK: sockPath, PLEXER_NO_DAEMON: "0" },
+                        stdio: ["pipe", "pipe", "pipe"],
+                    });
+                    let stdout = "";
+                    let stderr = "";
+                    child.stdout.on("data", (d) => {
+                        stdout += d.toString("utf8");
+                    });
+                    child.stderr.on("data", (d) => {
+                        stderr += d.toString("utf8");
+                    });
+                    child.on("error", rejectRun);
+                    child.on("close", (status) => resolveRun({ status, stdout, stderr }));
+                    child.stdin.end(bigPayload);
+                });
+            for (const runtime of runtimes) {
+                const t0 = performance.now();
+                const res = await runClientAsync(runtime);
+                const elapsedMs = performance.now() - t0;
+                assert.equal(res.status, 0, `${runtime} failed: ${res.stderr}`);
+                assert.deepEqual(JSON.parse(res.stdout), { bytes: 360_000 });
+                assert.ok(
+                    elapsedMs < 2000,
+                    `${runtime} >350KB hook RPC must not stall, took ${elapsedMs.toFixed(1)}ms`,
+                );
+            }
+        } finally {
+            await new Promise((r) => server.close(r));
+        }
+
+        // Verify live plexerd accepts >2.5MB JSON-line RPC payloads (MAX_LINE_BYTES = 16MB).
+        const dSock = join(tmp, "daemon-big.sock");
+        const daemon = await startDaemon({ socketPath: dSock, idleTimeoutMs: 5000, codeStamp: "big-stamp" });
+        try {
+            const res = await ipc.sendRpc(
+                dSock,
+                {
+                    id: 1,
+                    type: "hook",
+                    event: "agy-post-tool",
+                    input: {
+                        conversationId: "big-line-sid",
+                        toolCall: { name: "edit_file", args: { Path: "/tmp/none.js", Content: "a".repeat(2_600_000) } },
+                    },
+                },
+                { rpcTimeoutMs: 5000 },
+            );
+            assert.equal(res.ok, true, `expected >2.5MB JSON-line RPC to succeed, got ${JSON.stringify(res)}`);
+        } finally {
+            await daemon.close();
+        }
+    });
+
+    it("parseAgyTranscript tail-scans multi-MB transcripts quickly and skips giant TOOL_RESPONSE lines", () => {
+        const tmp = makeTmpDir("plexer-tx-fast-");
+        const full = join(tmp, "transcript_full.jsonl");
+        const compact = join(tmp, "transcript.jsonl");
+        const hugeToolBlob = "z".repeat(120_000);
+        const filler = Array.from({ length: 28 }, (_, i) =>
+            JSON.stringify({ step_index: i, type: "TOOL_RESPONSE", content: hugeToolBlob }),
+        );
+        const promptRow = JSON.stringify({
+            step_index: 28,
+            type: "USER_INPUT",
+            content: "Fix computeInvoiceTotal in src/billing.js",
+        });
+        writeFileSync(full, `${[...filler, promptRow].join("\n")}\n`);
+
+        // Cold read of ~3.4MB transcript_full.jsonl stays fast via tail-first chunk scan + tool-output skip.
+        const st = {};
+        const t0 = performance.now();
+        parseAgyTranscript(full, st);
+        const coldMs = performance.now() - t0;
+        assert.match(st.lastUserPrompt ?? "", /computeInvoiceTotal/);
+        assert.ok(st.transcriptOffset > 3_000_000);
+        assert.ok(coldMs < 250, `cold multi-MB tail parse must be fast, took ${coldMs.toFixed(1)}ms`);
+
+        // Re-reading with no new bytes is an instant O(1) stat no-op.
+        const prevOff = st.transcriptOffset;
+        parseAgyTranscript(full, st);
+        assert.equal(st.transcriptOffset, prevOff);
+
+        // Incremental read after appending one new prompt reads only the new bytes.
+        writeFileSync(
+            full,
+            `${JSON.stringify({ step_index: 29, type: "USER_INPUT", content: "Now update src/tax.js" })}\n`,
+            { flag: "a" },
+        );
+        parseAgyTranscript(full, st);
+        assert.match(st.lastUserPrompt ?? "", /src\/tax\.js/);
+        assert.ok(st.transcriptOffset > prevOff);
+
+        // Compact transcript referencing truncated step 28 hydrates fast via step_index pre-filter.
+        writeFileSync(
+            compact,
+            `${JSON.stringify({
+                step_index: 28,
+                type: "USER_INPUT",
+                content: "Fix...",
+                truncated_fields: ["content"],
+            })}\n`,
+        );
+        const st2 = {};
+        const t1 = performance.now();
+        parseAgyTranscript(compact, st2);
+        const hydrateMs = performance.now() - t1;
+        assert.match(st2.lastUserPrompt ?? "", /computeInvoiceTotal/);
+        assert.ok(hydrateMs < 100, `step_index tail hydration must be fast, took ${hydrateMs.toFixed(1)}ms`);
     });
 });

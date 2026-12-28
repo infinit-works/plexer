@@ -1249,6 +1249,7 @@ export function checkFileAstSlop(filePath, content, opts = {}) {
                 ...findFastHelperReinvention(normFile, root, {
                     store: opts.db,
                     read: opts.repoRoot ? fileReader(opts.repoRoot) : null,
+                    repoRoot: opts.repoRoot ?? null,
                     touchedLines: touchedSet,
                     threshold: 0.9,
                 }),

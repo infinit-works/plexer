@@ -32,10 +32,11 @@ function sendRpcFastBun(sockPath, reqObj, opts = {}) {
     }
     const connectTimeoutMs = Math.max(10, Number(opts.connectTimeoutMs) || 120);
     const rpcTimeoutMs = Math.max(50, Number(opts.rpcTimeoutMs) || 7500);
-    const payload = `${JSON.stringify(reqObj)}\n`;
+    const payload = Buffer.from(`${JSON.stringify(reqObj)}\n`, "utf8");
     return new Promise((resolve, reject) => {
         let settled = false,
             connected = false,
+            writeOffset = 0,
             buf = "",
             sockRef = null,
             rpcTimer = null;
@@ -52,6 +53,19 @@ function sendRpcFastBun(sockPath, reqObj, opts = {}) {
             if (err && typeof err === "object" && !err.phase) err.phase = phase;
             reject(err);
         };
+        const flushPayload = (socket) => {
+            while (!settled && writeOffset < payload.length) {
+                let written;
+                try {
+                    written = socket.write(writeOffset === 0 ? payload : payload.subarray(writeOffset));
+                } catch (err) {
+                    finishErr(err, "rpc");
+                    return;
+                }
+                if (typeof written !== "number" || written <= 0) break;
+                writeOffset += written;
+            }
+        };
         const connectTimer = setTimeout(() => {
             if (!settled && !connected)
                 finishErr(Object.assign(new Error("connect timeout"), { code: "CONNECT_TIMEOUT" }), "connect");
@@ -67,7 +81,10 @@ function sendRpcFastBun(sockPath, reqObj, opts = {}) {
                         if (!settled)
                             finishErr(Object.assign(new Error("rpc timeout"), { code: "RPC_TIMEOUT" }), "rpc");
                     }, rpcTimeoutMs);
-                    socket.write(payload);
+                    flushPayload(socket);
+                },
+                drain(socket) {
+                    flushPayload(socket);
                 },
                 data(socket, chunk) {
                     if (settled) return;
@@ -359,5 +376,6 @@ module.exports = {
     readDaemonTokenFast,
     resolveSocketPath: (...a) => getIpc().resolveSocketPath(...a),
     sendRpc: (...a) => getIpc().sendRpc(...a),
+    sendRpcFastBun,
     waitForSocketTeardown: (...a) => getIpc().waitForSocketTeardown(...a),
 };

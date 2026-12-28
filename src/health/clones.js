@@ -1,5 +1,17 @@
 /** Finds functions and blocks that are copies of each other. */
-import { computeNormalizedShingles, queryAstShingles } from "../storage/sqlite-store.js";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import {
+    computeFileShingles,
+    computeNormalizedShingles,
+    createAstShinglesBatchWriter,
+    decodeShingleHashes,
+    getSqliteMeta,
+    openSqliteStore,
+    queryAstShingles,
+    setSqliteMetaMany,
+    withSqliteTransaction,
+} from "../storage/sqlite-store.js";
 import { COMMENT_TYPES, FN_TYPES, getFnName, nodeSlice, spanTouchesLines, walkTreeCursor } from "./ast-cursor.js";
 import { classifyZone } from "./store.js";
 
@@ -177,22 +189,171 @@ export function queryPrefixIndex(index, queryHashes, threshold, isAccepted = () 
 }
 
 const shingleIndexCache = new Map();
+const SHINGLE_HYDRATE_KINDS_SQL = "'function','method','class','struct','interface','trait','impl','module'";
+const DEFAULT_FAST_GUARD_HYDRATE_MAX_FILES = 256;
 
-function getCachedRepoShingleIndex(store, threshold = DEFAULT_REINVENTION_THRESHOLD, minTokens = 28) {
-    if (!store) return null;
-    let revKey = "0";
+function readShingleMetaState(store) {
+    if (!store?.db) return { graphVersion: "0", shinglesVersion: null, count: 0, dataVersion: 0 };
     try {
-        const v = store.db?.prepare?.("SELECT value FROM meta WHERE key = 'graph_version'").get()?.value ?? "0";
-        const row = store.db?.prepare?.("SELECT COUNT(*) AS c, COALESCE(MAX(rowid), 0) AS m FROM ast_shingles").get();
-        const dv = store.db?.prepare?.("PRAGMA data_version").get()?.data_version ?? 0;
-        revKey = `${v}:${row?.c ?? 0}:${row?.m ?? 0}:${dv}`;
+        const graphVersion = getSqliteMeta(store, "graph_version") ?? "0";
+        const shinglesVersion = getSqliteMeta(store, "shingles_graph_version");
+        const count = Number(store.db.prepare("SELECT COUNT(*) AS c FROM ast_shingles").get()?.c ?? 0);
+        const dataVersion = Number(store.db.prepare("PRAGMA data_version").get()?.data_version ?? 0);
+        return { graphVersion, shinglesVersion, count, dataVersion };
     } catch {
-        /* ignore */
+        return { graphVersion: "0", shinglesVersion: null, count: 0, dataVersion: 0 };
     }
+}
+
+function shinglesNeedHydration({ graphVersion, shinglesVersion, count }) {
+    if (shinglesVersion && shinglesVersion === graphVersion) return false;
+    // Legacy DBs or tests that populated ast_shingles without setting shingles_graph_version.
+    if (shinglesVersion === null && count > 0) return false;
+    return true;
+}
+
+function loadEligibleNodesByFile(store, graph = null, onlyProduction = false) {
+    const byFile = new Map();
+    const addNode = (node) => {
+        if (!node?.path || node.artifact === true) return;
+        if (onlyProduction && classifyZone(node.path) !== "production") return;
+        let list = byFile.get(node.path);
+        if (!list) {
+            list = [];
+            byFile.set(node.path, list);
+        }
+        list.push(node);
+    };
+    if (Array.isArray(graph?.nodes) && graph.nodes.length > 0) {
+        for (let i = 0; i < graph.nodes.length; i++) addNode(graph.nodes[i]);
+        return byFile;
+    }
+    if (!store?.db) return byFile;
+    try {
+        const rows = store.db
+            .prepare(
+                `SELECT id, path, kind, span FROM graph_nodes WHERE kind IN (${SHINGLE_HYDRATE_KINDS_SQL}) AND (extra_json IS NULL OR extra_json NOT LIKE '%"artifact":true%')`,
+            )
+            .all();
+        for (let i = 0; i < rows.length; i++) addNode(rows[i]);
+    } catch {
+        /* missing table or schema */
+    }
+    return byFile;
+}
+
+function readFileSourceForShingles(rel, { fileContents = null, read = null, repoRoot = null }) {
+    if (fileContents?.has(rel)) return fileContents.get(rel);
+    if (typeof read === "function") {
+        const lines = read(rel);
+        if (Array.isArray(lines) && lines.length > 0) return lines.join("\n");
+    }
+    if (repoRoot) {
+        try {
+            return readFileSync(join(repoRoot, rel), "utf8");
+        } catch {
+            /* unreadable */
+        }
+    }
+    return null;
+}
+
+function resolveWritableShingleStore(store, contextDir) {
+    if (!store.readOnly) return store;
+    const targetDir = contextDir || store.outDir || null;
+    if (!targetDir) return null;
+    try {
+        const upgraded = openSqliteStore(targetDir, { create: false, readOnly: false });
+        return upgraded && !upgraded.readOnly ? upgraded : null;
+    } catch {
+        return null;
+    }
+}
+
+function persistHydratedShingles(store, contextDir, rawRows, graphVersion) {
+    const rwStore = resolveWritableShingleStore(store, contextDir);
+    if (!rwStore) return;
+    try {
+        withSqliteTransaction(rwStore, () => {
+            const writer = createAstShinglesBatchWriter(rwStore, { clearAll: true });
+            for (let i = 0; i < rawRows.length; i++) {
+                const r = rawRows[i];
+                writer.push(r.file, r.id, r.kind, r.startLine, r.endLine, r.tokenCount, r.blob);
+            }
+            writer.flush();
+            setSqliteMetaMany(rwStore, { shingles_graph_version: graphVersion });
+        });
+    } catch {
+        /* read-only filesystem or locked DB: fall back to in-memory rows */
+    }
+}
+
+/**
+ * Lazily computes and (when writable) persists `ast_shingles` for a store whose cold build skipped shingles.
+ * Returns hydrated rows in `queryAstShingles` shape, or `null` when already hydrated in SQLite.
+ */
+export function ensureAstShinglesHydrated(
+    store,
+    {
+        contextDir = null,
+        repoRoot = null,
+        graph = null,
+        fileContents = null,
+        read = null,
+        persist = true,
+        onlyProduction = false,
+        maxFiles = Infinity,
+    } = {},
+) {
+    if (!store?.db) return null;
+    const meta = readShingleMetaState(store);
+    if (!shinglesNeedHydration(meta)) return null;
+    const byFile = loadEligibleNodesByFile(store, graph, onlyProduction);
+    if (byFile.size === 0 || byFile.size > maxFiles) return null;
+
+    const rawRows = [];
+    for (const [rel, fileNodes] of byFile) {
+        const source = readFileSourceForShingles(rel, { fileContents, read, repoRoot });
+        if (!source) continue;
+        const computed = computeFileShingles(source, fileNodes);
+        for (let i = 0; i < computed.length; i++) rawRows.push({ file: rel, ...computed[i] });
+    }
+
+    if (persist && !onlyProduction) persistHydratedShingles(store, contextDir, rawRows, meta.graphVersion);
+
+    return rawRows.map((r) => ({
+        file: r.file,
+        symbolId: r.id,
+        kind: r.kind,
+        startLine: r.startLine,
+        endLine: r.endLine,
+        tokenCount: r.tokenCount,
+        hashes: decodeShingleHashes(r.blob),
+    }));
+}
+
+function getCachedRepoShingleIndex(store, threshold = DEFAULT_REINVENTION_THRESHOLD, minTokens = 28, hydrateOpts = {}) {
+    if (!store) return null;
+    const meta = readShingleMetaState(store);
+    const revKey = `${meta.graphVersion}:${meta.shinglesVersion ?? ""}:${meta.count}:${meta.dataVersion}`;
     const cacheKey = `${store.dbPath ?? store.outDir ?? store.path ?? "mem"}|${revKey}|${threshold}|${minTokens}`;
     const hit = shingleIndexCache.get(cacheKey);
     if (hit) return hit;
-    const prodRows = queryAstShingles(store, null, { minTokens }).filter((r) => classifyZone(r.file) === "production");
+
+    const hydrated = shinglesNeedHydration(meta)
+        ? ensureAstShinglesHydrated(store, {
+              contextDir: hydrateOpts.contextDir ?? null,
+              repoRoot: hydrateOpts.repoRoot ?? null,
+              read: hydrateOpts.read ?? null,
+              persist: Boolean(hydrateOpts.allowFullHydrate || !store.readOnly),
+              onlyProduction: !hydrateOpts.allowFullHydrate,
+              maxFiles: hydrateOpts.allowFullHydrate ? Infinity : DEFAULT_FAST_GUARD_HYDRATE_MAX_FILES,
+          })
+        : null;
+    const rows = hydrated
+        ? hydrated.filter((r) => r.tokenCount >= minTokens)
+        : queryAstShingles(store, null, { minTokens });
+    const prodRows = rows.filter((r) => classifyZone(r.file) === "production");
     const index = buildShinglePrefixIndex(prodRows, threshold);
     if (shingleIndexCache.size >= 4) shingleIndexCache.delete(shingleIndexCache.keys().next().value);
     shingleIndexCache.set(cacheKey, index);
@@ -267,7 +428,16 @@ const symLabel = (id) => (id.includes("#") ? id.split("#")[1] : id);
 export function findFastHelperReinvention(
     filePath,
     root,
-    { store = null, read = null, touchedLines = null, threshold = DEFAULT_REINVENTION_THRESHOLD, minTokens = 28 } = {},
+    {
+        store = null,
+        read = null,
+        repoRoot = null,
+        contextDir = null,
+        allowFullHydrate = false,
+        touchedLines = null,
+        threshold = DEFAULT_REINVENTION_THRESHOLD,
+        minTokens = 28,
+    } = {},
 ) {
     if (!store || !root || !read) return [];
     const normFile = String(filePath ?? "")
@@ -281,7 +451,12 @@ export function findFastHelperReinvention(
         if (tokenCount >= minTokens && hashes.length >= 6) queries.push({ sl, hashes });
     }
     if (queries.length === 0) return [];
-    const index = getCachedRepoShingleIndex(store, threshold, minTokens);
+    const index = getCachedRepoShingleIndex(store, threshold, minTokens, {
+        read,
+        repoRoot,
+        contextDir,
+        allowFullHydrate,
+    });
     if (!index || index.items.length === 0) return [];
 
     const findings = [];
@@ -379,6 +554,11 @@ const isInlineRustTest = (item, read) =>
 export function detectAstClones({
     store,
     read = null,
+    contextDir = null,
+    repoRoot = null,
+    graph = null,
+    fileContents = null,
+    persistShingles = true,
     precomputedSubblocks = [],
     fileFilter = null,
     fnThreshold = DEFAULT_FN_THRESHOLD,
@@ -387,7 +567,22 @@ export function detectAstClones({
     const fnItems = [];
     const keepFile = (f) =>
         !TYPE_DECL_CLONE_RE.test(f || "") && classifyZone(f) === "production" && (!fileFilter || fileFilter(f));
-    for (const r of store ? queryAstShingles(store, null, { minTokens: MIN_FN_TOKENS }) : []) {
+    const hydrated = store
+        ? ensureAstShinglesHydrated(store, {
+              contextDir,
+              repoRoot,
+              graph,
+              fileContents,
+              read,
+              persist: persistShingles,
+          })
+        : null;
+    const rows = hydrated
+        ? hydrated.filter((r) => r.tokenCount >= MIN_FN_TOKENS)
+        : store
+          ? queryAstShingles(store, null, { minTokens: MIN_FN_TOKENS })
+          : [];
+    for (const r of rows) {
         if (
             COPYABLE_KINDS.has(r.kind) &&
             keepFile(r.file) &&

@@ -11,6 +11,12 @@ let cachedSkillRootsHome = null;
 const FULL_HYDRATE_CHUNK_BYTES = 65536;
 const FULL_HYDRATE_MAX_SCAN_BYTES = 4 * 1024 * 1024;
 const MAX_TRANSCRIPT_SCAN_BYTES = 4 * 1024 * 1024;
+const COLD_TAIL_THRESHOLD_BYTES = 256 * 1024;
+const COLD_TAIL_MIN_SCAN_BYTES = 128 * 1024;
+const STEP_INDEX_RE = /"step_index"\s*:\s*(\d+)/;
+const SKIPPABLE_HEADER_RE =
+    /"(?:type|role)"\s*:\s*"(?:TOOL_RESPONSE|TOOL_RESULT|tool|function|COMMAND_STATUS|VIEW_FILE|FIND_BY_NAME|GREP_SEARCH|RUN_COMMAND|CODE_ACTION)"/i;
+const RELEVANT_TOOL_OR_PROMPT_RE = /"(?:tool_calls|toolCalls|toolCall|tool_use|user_input|userPrompt)"/;
 
 function skillTargetRoots() {
     const home = homedir();
@@ -217,11 +223,34 @@ function hydrateFromFullTranscriptTail(transcriptPath, neededKeys) {
         if (size <= 0) return new Map();
         const found = new Map(),
             remaining = new Set(neededKeys),
+            neededSteps = new Set(),
             minPos = Math.max(0, size - FULL_HYDRATE_MAX_SCAN_BYTES);
+        let minNeededStep = Infinity;
+        for (const key of remaining) {
+            const colon = key.indexOf(":");
+            const stepNum = Number(colon >= 0 ? key.slice(0, colon) : key);
+            if (Number.isFinite(stepNum)) {
+                neededSteps.add(stepNum);
+                if (stepNum < minNeededStep) minNeededStep = stepNum;
+            }
+        }
+        let orderedBelow = 0;
+        let stopEarly = false;
         const collect = (lines) => {
             for (let i = lines.length - 1; i >= 0 && remaining.size > 0; i--) {
                 const raw = lines[i];
-                if (!raw?.trim() || !raw.includes('"step_index"')) continue;
+                if (!raw?.trim()) continue;
+                const sm = STEP_INDEX_RE.exec(raw);
+                if (!sm) continue;
+                const stepNum = Number(sm[1]);
+                if (!neededSteps.has(stepNum)) {
+                    if (stepNum < minNeededStep && ++orderedBelow >= 8) {
+                        stopEarly = true;
+                        break;
+                    }
+                    continue;
+                }
+                orderedBelow = 0;
                 try {
                     const o = JSON.parse(raw);
                     const key = entryKey(o);
@@ -237,7 +266,7 @@ function hydrateFromFullTranscriptTail(transcriptPath, neededKeys) {
         fd = openSync(fullPath, "r");
         let endPos = size,
             carry = "";
-        while (endPos > minPos && remaining.size > 0) {
+        while (endPos > minPos && remaining.size > 0 && !stopEarly) {
             const readPos = Math.max(minPos, endPos - FULL_HYDRATE_CHUNK_BYTES);
             const bytes = readBytes(fd, readPos, endPos - readPos);
             if (!bytes.length) break;
@@ -246,7 +275,7 @@ function hydrateFromFullTranscriptTail(transcriptPath, neededKeys) {
             collect(lines);
             endPos = readPos;
         }
-        if (remaining.size > 0 && endPos === 0 && carry.trim()) collect([carry]);
+        if (remaining.size > 0 && !stopEarly && endPos === 0 && carry.trim()) collect([carry]);
         return found;
     } catch {
         return new Map();
@@ -366,11 +395,93 @@ function applyTranscriptEntry(parsed, stepFallback, sessionState) {
     extractPathsFromText(cleaned, sessionState);
 }
 
+/** Skips large tool-output lines that `applyTranscriptEntry` ignores, avoiding JSON.parse on big blobs. */
+function isSkippableTranscriptLine(line) {
+    if (line.length <= 512) return false;
+    return SKIPPABLE_HEADER_RE.test(line.slice(0, 320)) && !RELEVANT_TOOL_OR_PROMPT_RE.test(line);
+}
+
+function trimPartialTailChunk(bytes, readPos, defaultOffset) {
+    const lastNl = bytes.lastIndexOf(0x0a);
+    if (lastNl < 0 || lastNl + 1 >= bytes.length) return { chunkBytes: bytes, nextOffset: defaultOffset };
+    const tailStr = bytes.toString("utf8", lastNl + 1).trim();
+    if (tailStr) {
+        try {
+            JSON.parse(tailStr);
+            return { chunkBytes: bytes, nextOffset: defaultOffset };
+        } catch {
+            /* partial trailing line */
+        }
+    }
+    return { chunkBytes: bytes.subarray(0, lastNl + 1), nextOffset: readPos + lastNl + 1 };
+}
+
+function collectTailLines(lines, state) {
+    for (let i = lines.length - 1; i >= 0; i--) {
+        const trimmed = lines[i]?.trim();
+        if (!trimmed) continue;
+        if (isSkippableTranscriptLine(trimmed)) {
+            state.lineCount += 1;
+            continue;
+        }
+        try {
+            const entry = JSON.parse(trimmed);
+            state.lineCount += 1;
+            state.revEntries.push(entry);
+            const type = String(entry?.type ?? "").toUpperCase();
+            if (type === "CHECKPOINT") state.foundCheckpoint = true;
+            if (isDirectUserRole(entry) || (type === "SYSTEM_MESSAGE" && parseSubagentMsg(entry, {}, false))) {
+                state.foundPrompt = true;
+            }
+        } catch {
+            /* skip broken line */
+        }
+    }
+}
+
+/** Tail-first chunked scan for cold reads of large transcripts (>256 KB), stopping once recent prompt context is found. */
+function readColdTranscriptTail(path, size) {
+    let fd = null;
+    try {
+        fd = openSync(path, "r");
+        const minPos = Math.max(0, size - MAX_TRANSCRIPT_SCAN_BYTES);
+        const state = { revEntries: [], lineCount: 0, foundPrompt: false, foundCheckpoint: false };
+        let endPos = size;
+        let nextOffset = size;
+        let carry = "";
+        let isTailChunk = true;
+        let scannedBytes = 0;
+
+        while (endPos > minPos) {
+            const readPos = Math.max(minPos, endPos - FULL_HYDRATE_CHUNK_BYTES);
+            const bytes = readBytes(fd, readPos, endPos - readPos);
+            if (!bytes.length) break;
+            let chunkBytes = bytes;
+            if (isTailChunk) {
+                isTailChunk = false;
+                ({ chunkBytes, nextOffset } = trimPartialTailChunk(bytes, readPos, nextOffset));
+            }
+            scannedBytes += chunkBytes.length;
+            const lines = (chunkBytes.toString("utf8") + carry).split("\n");
+            carry = readPos > 0 ? (lines.shift() ?? "") : "";
+            collectTailLines(lines, state);
+            endPos = readPos;
+            if (state.foundPrompt && (state.foundCheckpoint || scannedBytes >= COLD_TAIL_MIN_SCAN_BYTES)) break;
+        }
+        if (endPos === 0 && carry.trim()) collectTailLines([carry], state);
+        state.revEntries.reverse();
+        return { entries: state.revEntries, lineCount: state.lineCount, nextOffset };
+    } finally {
+        if (fd !== null) tryCloseSync(fd);
+    }
+}
+
 /** The complete lines written since `lastOffset`, and the offset to go on from. Null when there are none. */
 function readNewLines(path, lastOffset) {
     const { size } = statSync(path);
     if (size === lastOffset) return null;
     const known = lastOffset >= 0 && lastOffset < size ? lastOffset : 0;
+    if (known === 0 && size > COLD_TAIL_THRESHOLD_BYTES) return readColdTranscriptTail(path, size);
     const start = Math.max(known, size - MAX_TRANSCRIPT_SCAN_BYTES);
     if (start === size) return null;
     const fd = openSync(path, "r");
@@ -393,14 +504,22 @@ function readNewLines(path, lastOffset) {
 
 function parseJsonLines(text) {
     const entries = [];
+    let lineCount = 0;
     for (const line of text.split("\n")) {
+        const trimmed = line.trim();
+        if (!trimmed) continue;
+        if (isSkippableTranscriptLine(trimmed)) {
+            lineCount += 1;
+            continue;
+        }
         try {
-            if (line.trim()) entries.push(JSON.parse(line));
+            entries.push(JSON.parse(trimmed));
+            lineCount += 1;
         } catch {
             /* skip the broken line */
         }
     }
-    return entries;
+    return { entries, lineCount };
 }
 
 /** The shortened entries whose full text matters: prompts of the user, or of a parent agent. */
@@ -441,13 +560,14 @@ export function parseAgyTranscript(transcriptPath, sessionState) {
         }
         sessionState.transcriptOffset = added.nextOffset;
 
-        const entries = parseJsonLines(added.text);
+        const parsedChunk = added.entries ? added : parseJsonLines(added.text);
+        const { entries, lineCount } = parsedChunk;
         const fullEntries = hydrateFromFullTranscriptTail(transcriptPath, shortenedPromptKeys(entries, sessionState));
         const baseStep = typeof sessionState.transcriptStepSeq === "number" ? sessionState.transcriptStepSeq : 0;
         entries.forEach((entry, i) =>
             applyTranscriptEntry(fullEntries.get(entryKey(entry)) ?? entry, baseStep + i, sessionState),
         );
-        sessionState.transcriptStepSeq = baseStep + entries.length;
+        sessionState.transcriptStepSeq = baseStep + lineCount;
     } catch {
         /* ignore */
     }
