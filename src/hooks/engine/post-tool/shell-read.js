@@ -320,22 +320,27 @@ export function recordReadPostTool({
         parsedStart =
             (hostKind === "gemini" || off === 0) && Number.isFinite(off) && off >= 0 ? Math.floor(off) + 1 : off;
     }
+    const st = tryStatSync(loc.absPath);
+    if (!st?.isFile()) return null;
     const startLine = outputRange ? outputRange.start : Math.max(1, Number(parsedStart) || 1);
     const limit = Number(toolArgs?.limit ?? 0);
     const explicitEnd = Number(toolArgs?.EndLine ?? toolArgs?.end_line ?? (limit > 0 ? startLine + limit - 1 : 0));
-    let endLine = computeEffectiveReadEndLine(
-        loc.absPath,
-        startLine,
-        Number.isFinite(explicitEnd) && explicitEnd >= startLine ? explicitEnd : Infinity,
-        repoRoot,
-    );
-    if (outputRange) endLine = Math.min(endLine, outputRange.end);
+    let endLine;
+    if (outputRange && st.size <= AGY_READ_MAX_BYTES) {
+        endLine = Math.min(outputRange.end, startLine + AGY_READ_MAX_LINES - 1);
+    } else {
+        endLine = computeEffectiveReadEndLine(
+            loc.absPath,
+            startLine,
+            Number.isFinite(explicitEnd) && explicitEnd >= startLine ? explicitEnd : Infinity,
+            repoRoot,
+        );
+        if (outputRange) endLine = Math.min(endLine, outputRange.end);
+    }
     if (endLine < startLine) return null;
 
     agyState.seenSpans = agyState.seenSpans && typeof agyState.seenSpans === "object" ? agyState.seenSpans : {};
-    const st = tryStatSync(loc.absPath);
     invalidateSpanIfModified(agyState, key, st);
-    if (!st?.isFile()) return null;
     mergeSpan(agyState.seenSpans, key, startLine, endLine);
     stampSeenMtime(agyState, key, st);
     agyState.lastTouchedPath = loc.absPath;

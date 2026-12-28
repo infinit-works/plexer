@@ -61,11 +61,11 @@ function linkedByText(graph, rel, { symbols, chunks, isEdited }) {
  * - `isContract`: the edit changed a route, a setting or the like.
  * - `isEdited`: tells the files that this session already changed.
  */
-export function findLinkedFiles({ graph, root, rel, edit, touched, isContract, chunks, isEdited }) {
+export function findLinkedFiles({ graph, root, rel, edit, touched, isContract, chunks, isEdited, skipImpact = false }) {
     if (DOCUMENT.test(rel)) return null;
     const symbols = edit ? changedSymbols(graph, rel, edit) : touched;
     const { callers, tests } =
-        symbols.length || !edit
+        !skipImpact && (symbols.length || !edit)
             ? computeSymbolPostEditImpact(graph, root, {
                   file: rel,
                   symbols: symbols.map(({ id }) => id),

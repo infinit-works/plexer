@@ -17,7 +17,11 @@ else
   case "$1" in
     *plexer-hook-client.cjs|*plexer-hooks.cjs)
       if [ "${PLEXER_HOOK_NO_SHIM:-}" != "1" ] && [ "${PLEXER_NO_DAEMON:-}" != "1" ]; then
-        shim_bin="${PLEXER_SHIM_BIN:-${XDG_CACHE_HOME:-${HOME:+$HOME/.cache}}/plexer/bin/plexer-shim}"
+        shim_bin="${PLEXER_SHIM_BIN:-}"
+        if [ -z "$shim_bin" ]; then
+          case "${PLEXER_DAEMON_SOCK:-}" in */*) [ -x "${PLEXER_DAEMON_SOCK%/*}/plexer-shim" ] && shim_bin="${PLEXER_DAEMON_SOCK%/*}/plexer-shim" ;; esac
+          [ -z "$shim_bin" ] && shim_bin="${XDG_CACHE_HOME:-${HOME:+$HOME/.cache}}/plexer/bin/plexer-shim"
+        fi
         _fast_root="${PLEXER_PKG_ROOT:-}"
         if [ -n "$shim_bin" ] && [ -x "$shim_bin" ]; then
           [ -z "$_fast_root" ] && case "$0" in /*/bin/*) _fast_root="${0%/bin/*}" ;; esac

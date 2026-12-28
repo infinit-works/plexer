@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, rmSync, writeFileSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { basename, join, resolve } from "node:path";
 import { findBreaks, findBreaksOfGone } from "../../blast/breaks.js";
 import { extractRemovedCliFlags, recheckRuntimeArtifactDrift } from "../../blast/linked/recheck.js";
 import { findTextContractDrift } from "../../blast/linked/text-drift.js";
@@ -13,7 +13,10 @@ import { truncateUtf8Bytes } from "../../util/truncate.js";
 import { promptDigest } from "../../util/session.js";
 
 const KEEP_TEXT_MS = 24 * 60 * 60 * 1000,
+    PRUNE_BEFORE_INTERVAL_MS = 60_000,
     MAX_CHECKS = 8;
+const TEXT_DRIFT_CANDIDATE_RE = /[A-Z][A-Z0-9_]*_[A-Z0-9_]*|--[a-z][a-z0-9-]{2,}|\/\*|\*\/|"""|'''/;
+const lastPruneByDir = new Map();
 const VERIFIED_RELATIONS = new Set([
     "workflow_link",
     "manifest_link",
@@ -38,13 +41,22 @@ const textFile = (root, hash) => join(cacheDir(root), "before", hash);
 
 function keepText(root, text) {
     const hash = contentHash(text),
-        dir = join(cacheDir(root), "before");
-    mkdirSync(dir, { recursive: true });
-    for (const name of readdirSync(dir)) {
-        if (Date.now() - (tryStatSync(join(dir, name))?.mtimeMs ?? 0) > KEEP_TEXT_MS)
-            rmSync(join(dir, name), { force: true });
+        dir = join(cacheDir(root), "before"),
+        dest = textFile(root, hash);
+    if (!existsSync(dest)) {
+        mkdirSync(dir, { recursive: true });
+        writeFileSync(dest, text);
     }
-    writeFileSync(textFile(root, hash), text);
+    const now = Date.now();
+    if (now - (lastPruneByDir.get(dir) ?? 0) >= PRUNE_BEFORE_INTERVAL_MS) {
+        lastPruneByDir.set(dir, now);
+        tryFsCall(null, () => {
+            for (const name of readdirSync(dir)) {
+                if (now - (tryStatSync(join(dir, name))?.mtimeMs ?? 0) > KEEP_TEXT_MS)
+                    rmSync(join(dir, name), { force: true });
+            }
+        });
+    }
     return hash;
 }
 
@@ -278,8 +290,12 @@ function firstFileText(state, task, root, file, beforeText) {
     if (!state || !task) return beforeText;
     const id = `${root}::${file}`;
     if (state.textBeforeByFile?.task !== task) state.textBeforeByFile = { task, files: {} };
-    const hash = (state.textBeforeByFile.files[id] ??= keepText(root, beforeText));
-    return tryFsCall(null, () => readSourceFileUncached(textFile(root, hash))) ?? beforeText;
+    const existing = state.textBeforeByFile.files[id];
+    if (!existing) {
+        state.textBeforeByFile.files[id] = keepText(root, beforeText);
+        return beforeText;
+    }
+    return tryFsCall(null, () => readSourceFileUncached(textFile(root, existing))) ?? beforeText;
 }
 
 /**
@@ -320,8 +336,10 @@ export function findStaleLinks(
         }
     }
     const baseBefore = firstFileText(state, task, root, file, beforeText);
-    const textDrift = findTextContractDrift(root, { file, beforeText: baseBefore, afterText, links, editedFiles });
-    for (const ref of textDrift) findings.push({ file, ...ref });
+    if (basename(file) === "package.json" || TEXT_DRIFT_CANDIDATE_RE.test(changedLines(baseBefore, afterText))) {
+        const textDrift = findTextContractDrift(root, { file, beforeText: baseBefore, afterText, links, editedFiles });
+        for (const ref of textDrift) findings.push({ file, ...ref });
+    }
     return findings;
 }
 

@@ -270,7 +270,7 @@ async function spawnAndRetryDaemon(ctx) {
             childExited = true;
         });
     }
-    const deadline = Date.now() + 450;
+    const deadline = Date.now() + 900;
     while (!childExited && Date.now() < deadline) {
         await new Promise((r) => setTimeout(r, 25));
         if (childExited) return false;

@@ -32,11 +32,15 @@ import {
 import { drainPendingLspDiagnostics, hasWarmPendingLspForFile, waitForWarmPendingLspAdvisory } from "./lsp-delta.js";
 import {
     appendPendingAdvisory,
+    applyAgyEditWorkerResults,
     applyEditedFileGuard,
     clearFailedEditSpans,
+    completeAgyEditSnapshot,
     editTargetsByPath,
+    extractWorkerStateSlice,
     fitAdvisories,
     handleStop,
+    prepareAgyEditSnapshot,
     recordEditBlastForAgy,
     recordSessionEditedFiles,
     resolveRepoRel,
@@ -137,14 +141,82 @@ function dispatchAgyEditTools({
             recordSessionEditedFiles(agyState, [loc.rel], prefix, epRepo);
         }
     }
-    const warmTargets = [];
-    for (const { ep, epRepo, loc } of resolvedEdits) {
+    for (const { ep, epRepo } of resolvedEdits) {
         recordEditBlastForAgy(labelDirsFor(epRepo), epRepo, ep, agyState, callOpts, targets.get(ep) ?? toolArgs);
-        if (loc && callOpts.lspPool && hasWarmPendingLspForFile(agyState, epRepo, loc.rel)) {
-            warmTargets.push({ repoRoot: epRepo, rel: loc.rel });
+    }
+    return [];
+}
+
+function scheduleDeferredAgyEditTools({
+    agyState,
+    sid,
+    input,
+    toolArgs,
+    targetPath,
+    workspaceDirs,
+    repoRoot,
+    dir,
+    labelDirsFor,
+    callOpts,
+    opts,
+}) {
+    const { targets, editTargets } = agyTargets({ input, targetPath, repoRoot, dir });
+    if (hasToolErrorPayload(input)) {
+        for (const ep of editTargets) {
+            const epRepo = pickRepoForTargetPath(ep, workspaceDirs, repoRoot);
+            clearFailedEditSpans(agyState, epRepo, ep, labelPrefixForRepo(labelDirsFor(epRepo), epRepo), true);
+        }
+        return false;
+    }
+    agyState.editedInPrompt = true;
+    const snapshots = [];
+    for (const ep of editTargets) {
+        const epRepo = pickRepoForTargetPath(ep, workspaceDirs, repoRoot);
+        const snap = prepareAgyEditSnapshot(
+            labelDirsFor(epRepo),
+            epRepo,
+            ep,
+            agyState,
+            callOpts,
+            targets.get(ep) ?? toolArgs,
+        );
+        if (snap) snapshots.push(snap);
+        else {
+            const loc = resolveRepoRel(epRepo, ep);
+            if (loc?.rel)
+                recordSessionEditedFiles(agyState, [loc.rel], labelPrefixForRepo(labelDirsFor(epRepo), epRepo), epRepo);
         }
     }
-    return warmTargets;
+    if (!snapshots.length) return false;
+    const readyTargets = snapshots.map(({ repoRoot: root, rel: file }) => ({ root, file }));
+    opts.deferSessionTask(async () => {
+        if (typeof opts.runEditInWorker === "function") {
+            const workerOpts = {
+                sessionId: callOpts.sessionId,
+                contractTask: callOpts.contractTask,
+                quietPostEditImpact: callOpts.quietPostEditImpact,
+                maxBytes: callOpts.maxBytes,
+                envFlags: callOpts.envFlags,
+                globalConfigPath: callOpts.globalConfigPath,
+                warmContracts: callOpts.warmContracts,
+            };
+            const out = await opts.runEditInWorker({
+                snapshots,
+                stateSlice: extractWorkerStateSlice(agyState),
+                callOpts: workerOpts,
+            });
+            if (out?.ok) {
+                applyAgyEditWorkerResults(snapshots, out.results, out.stateDelta, agyState, callOpts);
+                saveAgyContext(sid, agyState, opts);
+                return;
+            }
+        }
+        await whenReady(readyTargets, () => {
+            for (const snap of snapshots) completeAgyEditSnapshot(snap, agyState, callOpts);
+            saveAgyContext(sid, agyState, opts);
+        });
+    });
+    return true;
 }
 
 export function handleAgyPostTool(input, opts = {}) {
@@ -232,8 +304,24 @@ export function handleAgyPostTool(input, opts = {}) {
             return finish();
         });
     } else if (EDIT_TOOL_RE.test(toolName)) {
+        if (!fallbackEdit && typeof opts.deferSessionTask === "function") {
+            const deferred = scheduleDeferredAgyEditTools({
+                agyState,
+                sid,
+                input,
+                toolArgs,
+                targetPath,
+                workspaceDirs,
+                repoRoot,
+                dir,
+                labelDirsFor,
+                callOpts,
+                opts,
+            });
+            return deferred ? emitHookPayload("{}\n", opts) : finish();
+        }
         return whenReady(agyEdits({ input, targetPath, workspaceDirs, repoRoot, dir }), () => {
-            const warmTargets = dispatchAgyEditTools({
+            dispatchAgyEditTools({
                 agyState,
                 input,
                 toolArgs,
@@ -244,10 +332,7 @@ export function handleAgyPostTool(input, opts = {}) {
                 labelDirsFor,
                 callOpts,
             });
-            if (!warmTargets.length) return finish();
-            return Promise.all(
-                warmTargets.map((wt) => waitForWarmPendingLspAdvisory(agyState, wt.repoRoot, wt.rel, callOpts)),
-            ).then(finish);
+            return finish();
         });
     }
     return finish();

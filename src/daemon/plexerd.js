@@ -2,13 +2,15 @@
  * Hot-RAM local daemon (`plexerd`) keeping repo graphs and session state cached
  * across multi-host hook steps and CLI queries over a user-scoped Unix socket.
  */
-import { fork } from "node:child_process";
+import { fork, spawn } from "node:child_process";
 import { randomBytes, timingSafeEqual } from "node:crypto";
 import { chmodSync, constants, existsSync, openSync, renameSync, writeSync } from "node:fs";
 import { createConnection, createServer } from "node:net";
+import { tmpdir } from "node:os";
 import { dirname, extname, join, resolve } from "node:path";
 import { StringDecoder } from "node:string_decoder";
 import { fileURLToPath } from "node:url";
+import { Worker } from "node:worker_threads";
 import { MUTATING_BATCH_OPS } from "../cli/batch.js";
 import { isMutatingHealth } from "../cli/daemon-rules.js";
 import { keepLastTrees } from "../graph/last-trees.js";
@@ -50,10 +52,15 @@ const MAX_LINE_BYTES = 16 * 1024 * 1024;
 const MAX_CONN_PENDING = 16;
 const PKG_ROOT = resolve(fileURLToPath(new URL("../../", import.meta.url)));
 const REFRESH_WORKER_PATH = fileURLToPath(new URL("./refresh-worker.js", import.meta.url));
+const EDIT_WORKER_PATH = fileURLToPath(new URL("./edit-worker.js", import.meta.url));
 const REFRESH_WORKER_IDLE_MS = 30_000;
+const EDIT_WORKER_IDLE_MS = 30_000;
+const EDIT_WORKER_JOB_TIMEOUT_MS = 15_000;
 const REFRESH_WORKER_JOB_TIMEOUT_MS = 60_000;
 const REFRESH_WORKER_COLD_BUILD_TIMEOUT_MS = 600_000;
 const REFRESH_DEBOUNCE_BASE_MS = 40;
+const AGY_EDIT_TOOL_RE = /^(?:edit_file|write_file|replace_file_content|multi_replace_file_content|write_to_file)$/i;
+const VALID_SHIM_HASH_RE = /^[0-9a-f]{64}$/i;
 const REFRESH_COOLDOWN_WINDOW_MS = 3000;
 const REFRESH_COOLDOWN_RESET_MS = 5000;
 const REFRESH_DEBOUNCE_MAX_MS = 4000;
@@ -159,6 +166,7 @@ function loadRuntimeMods() {
                 mergeSpan: agySpans.mergeSpan,
                 decodeBatchPayload: cliBatch.decodeBatchPayload,
                 loadGraphCached: graphStore.loadGraphCached,
+                getWarmGraphIfCached: graphStore.getWarmGraphIfCached,
                 invalidateGraphCaches: graphStore.invalidateGraphCaches,
                 wiringPath: nodeFile.wiringPath,
                 probeDrift: fp.probeDrift,
@@ -370,6 +378,206 @@ export function runSerializedForRepo(state, repoRoot, fn) {
 export function runSerializedForSession(state, sid, fn) {
     const key = sid ? String(sid) : null;
     return !key || key === "default" ? Promise.resolve().then(fn) : runSerialized(state.sessionChains, key, fn);
+}
+
+function enqueueDeferredSessionTask(state, sid, taskFn) {
+    if (state.closing) return null;
+    const key = sid ? String(sid) : "__default__";
+    const prev = state.deferredSessionTasks.get(key) || Promise.resolve();
+    resetDaemonIdleTimer(state);
+    state.inFlight += 1;
+    const next = prev.then(
+        () =>
+            new Promise((done) => {
+                setImmediate(async () => {
+                    try {
+                        if (!state.closing) await taskFn();
+                    } catch (err) {
+                        debugDaemonError("deferred session task", err);
+                    } finally {
+                        state.inFlight -= 1;
+                        closeIfDrained(state);
+                        resetDaemonIdleTimer(state);
+                        done();
+                    }
+                });
+            }),
+    );
+    const tracked = next.finally(() => {
+        if (state.deferredSessionTasks.get(key) === tracked) state.deferredSessionTasks.delete(key);
+    });
+    state.deferredSessionTasks.set(key, tracked);
+    return tracked;
+}
+
+async function drainDeferredSessionTasks(state, sid) {
+    if (!state.deferredSessionTasks?.size) return;
+    const key = sid ? String(sid) : "__default__";
+    while (state.deferredSessionTasks.has(key)) {
+        await state.deferredSessionTasks.get(key);
+    }
+}
+
+/** Runs post-edit analysis off the daemon event loop in a warm worker thread. */
+class BackgroundEditRunner {
+    #state;
+    #worker = null;
+    #idleTimer = null;
+    #nextId = 1;
+    #workerUnavailable = false;
+    #jobs = new Map();
+
+    constructor(state) {
+        this.#state = state;
+    }
+
+    async run(payload) {
+        if (this.#state.inProcessRefresh || this.#workerUnavailable || process.env.PLEXER_NO_WORKERS === "1") {
+            return null;
+        }
+        try {
+            this.#ensureWorker();
+        } catch (err) {
+            this.#workerUnavailable = true;
+            debugDaemonError("edit worker fallback", err);
+            return null;
+        }
+        const id = this.#nextId++;
+        return new Promise((resolveJob) => {
+            const job = { resolve: resolveJob, timer: null };
+            this.#jobs.set(id, job);
+            this.#armOldestJob();
+            try {
+                this.#worker.postMessage({ id, ...payload });
+            } catch (err) {
+                debugDaemonError("edit worker postMessage", err);
+                this.#jobs.delete(id);
+                clearTimeout(job.timer);
+                resolveJob(null);
+                this.#stopWorker();
+            }
+        });
+    }
+
+    close() {
+        this.#stopWorker();
+    }
+
+    #ensureWorker() {
+        if (this.#worker) {
+            clearTimeout(this.#idleTimer);
+            return;
+        }
+        const worker = new Worker(EDIT_WORKER_PATH);
+        worker.unref();
+        worker.on("message", (msg) => this.#finishJob(msg));
+        const onDrop = (err) => {
+            if (err) debugDaemonError("edit worker error", err);
+            if (this.#worker !== worker) return;
+            this.#worker = null;
+            clearTimeout(this.#idleTimer);
+            this.#failAllJobs();
+        };
+        worker.once("exit", () => onDrop(null));
+        worker.once("error", onDrop);
+        this.#worker = worker;
+    }
+
+    #armOldestJob() {
+        const [id, job] = this.#jobs.entries().next().value ?? [];
+        if (!job || job.timer) return;
+        job.timer = unrefTimer(
+            setTimeout(() => {
+                this.#jobs.delete(id);
+                job.resolve(null);
+                this.#stopWorker();
+            }, EDIT_WORKER_JOB_TIMEOUT_MS),
+        );
+    }
+
+    #finishJob({ id, ok, results, stateDelta }) {
+        const job = this.#jobs.get(id);
+        if (!job) return;
+        this.#jobs.delete(id);
+        clearTimeout(job.timer);
+        job.resolve(ok ? { ok: true, results, stateDelta } : null);
+        this.#armOldestJob();
+        if (this.#jobs.size > 0) return;
+        clearTimeout(this.#idleTimer);
+        this.#idleTimer = unrefTimer(setTimeout(() => this.#retireWorker(), EDIT_WORKER_IDLE_MS));
+    }
+
+    #failAllJobs() {
+        for (const job of this.#jobs.values()) {
+            clearTimeout(job.timer);
+            job.resolve(null);
+        }
+        this.#jobs.clear();
+    }
+
+    #stopWorker() {
+        clearTimeout(this.#idleTimer);
+        const worker = this.#worker;
+        this.#worker = null;
+        this.#failAllJobs();
+        if (worker) void worker.terminate().catch(() => {});
+    }
+
+    #retireWorker() {
+        const worker = this.#worker;
+        this.#worker = null;
+        if (!worker) return;
+        const killTimer = unrefTimer(setTimeout(() => void worker.terminate().catch(() => {}), 200));
+        worker.once("exit", () => clearTimeout(killTimer));
+        try {
+            worker.postMessage({ type: "shutdown" });
+        } catch {
+            clearTimeout(killTimer);
+            void worker.terminate().catch(() => {});
+        }
+    }
+}
+
+function maybeBuildPrivateSocketShim(state) {
+    if (
+        state.privateShimAttempted ||
+        state.closing ||
+        state.draining ||
+        process.platform === "win32" ||
+        process.env.PLEXER_NO_AUTO_SHIM === "1" ||
+        !isUnixSocketPath(state.socketPath)
+    )
+        return;
+    state.privateShimAttempted = true;
+    const sockDir = resolve(dirname(state.socketPath));
+    if (
+        sockDir === "/tmp" ||
+        sockDir === "/var/tmp" ||
+        sockDir === "/private/tmp" ||
+        sockDir === resolve(tmpdir()) ||
+        (process.env.XDG_RUNTIME_DIR && sockDir === resolve(process.env.XDG_RUNTIME_DIR))
+    )
+        return;
+    const st = tryLstatSync(sockDir);
+    if (!st || st.isSymbolicLink() || !st.isDirectory()) return;
+    if (typeof process.getuid === "function" && st.uid !== process.getuid()) return;
+    const outPath = join(sockDir, "plexer-shim");
+    if (existsSync(outPath)) return;
+    const buildScript = join(state.pkgRoot, "scripts", "build-shim.js");
+    if (!existsSync(buildScript)) return;
+    try {
+        const child = spawn(process.execPath, [buildScript, "--quiet", "--out", outPath], {
+            stdio: "ignore",
+            env: { ...process.env, PLEXER_NO_DAEMON: "1" },
+        });
+        state.privateShimChild = child;
+        child.once("exit", () => {
+            if (state.privateShimChild === child) state.privateShimChild = null;
+        });
+        child.unref();
+    } catch (err) {
+        debugDaemonError("private shim build", err);
+    }
 }
 
 function warmRepoPrimaryGrammarsAsync(state, rt, repoRoot, graph) {
@@ -663,7 +871,7 @@ function launchRepoRefreshJob(state, absRoot) {
                 : await rt.ensureFreshGraph(absRoot);
             if (state.closing || state.draining) return;
             invalidateDriftCache(state, absRoot);
-            rt.invalidateGraphCaches(outDir);
+            if (refreshed?.refreshed) rt.invalidateGraphCaches(outDir);
             const graph = getHotGraphForState(state, absRoot);
             const refreshFailed = Boolean(
                 refreshed?.note && /skipped|already in flight|still copying/i.test(refreshed.note),
@@ -714,6 +922,15 @@ async function closeDaemonServer(state) {
         }
         for (const t of state.pendingRefreshTimers.values()) clearTimeout(t);
         state.pendingRefreshTimers.clear();
+        state.editWorker?.close();
+        if (state.privateShimChild) {
+            try {
+                state.privateShimChild.kill();
+            } catch {
+                /* ignore */
+            }
+            state.privateShimChild = null;
+        }
         if (state.workspaceWatcher) {
             state.workspaceWatcher.closeAllWatchers();
             activeWorkspaceWatchers.delete(state.workspaceWatcher);
@@ -786,6 +1003,14 @@ async function handleHookMessage(state, msg) {
     const hookCwd = msg.input?.cwd || msg.input?.workspacePaths?.[0] || msg.envFlags?.callerCwd || null;
     const toolName = msg.input?.toolCall?.name ?? msg.input?.tool_name ?? msg.input?.toolName;
     const fileRead = /^(?:read|read_file|view_file)$/i.test(toolName ?? "");
+    const agyDeferredEdit = msg.event === "agy-post-tool" && AGY_EDIT_TOOL_RE.test(toolName ?? "");
+    const shouldDrainDeferred =
+        msg.event === "agy-pre-invocation" ||
+        msg.event === "agy-stop" ||
+        msg.event === "agy-post-cascade-response" ||
+        msg.event === "agy-pre-compress" ||
+        msg.event === "agy-post-edit" ||
+        (msg.event === "agy-post-tool" && !agyDeferredEdit && !fileRead);
     const shellPostTool =
         process.platform === "linux" &&
         /^(?:agy-post-tool|post-tool-use|post-tool|codex-post-tool|gemini-after-tool)$/.test(msg.event) &&
@@ -796,7 +1021,8 @@ async function handleHookMessage(state, msg) {
     // Let prompt handlers decide whether the task needs a graph or a drift probe.
     const promptEvent =
         /^(?:prompt|user-prompt-submit|agy-pre-invocation|gemini-before-agent|cursor-before-submit)$/.test(msg.event);
-    if (!fileRead && !promptEvent && hookCwd && existsSync(hookCwd)) {
+    const skipEagerGraph = fileRead || promptEvent || msg.event === "agy-pre-tool" || agyDeferredEdit;
+    if (!skipEagerGraph && hookCwd && existsSync(hookCwd)) {
         const hookRoot = resolveCachedRepoRoot(state, rt, resolve(hookCwd));
         if (hookRoot && !state.warmedRepos.has(resolve(hookRoot))) getHotGraphForState(state, hookRoot);
     }
@@ -804,8 +1030,9 @@ async function handleHookMessage(state, msg) {
     if (shellPostTool && activeWorkspaceWatchers.size > 0) {
         await new Promise((r) => setImmediate(r));
     }
-    const stdout = await runSerializedForSession(state, sid, () =>
-        state.hookDispatchCached(msg.event, msg.input ?? {}, {
+    const stdout = await runSerializedForSession(state, sid, async () => {
+        if (shouldDrainDeferred) await drainDeferredSessionTasks(state, sid);
+        return state.hookDispatchCached(msg.event, msg.input ?? {}, {
             captureStdout: true,
             pluginRoot: msg.envFlags?.pluginRoot,
             callerCwd: msg.envFlags?.callerCwd,
@@ -815,11 +1042,19 @@ async function handleHookMessage(state, msg) {
             workingCapsule: state.workingCapsule,
             lspPool: state.lspPool,
             getGraph: fileRead ? undefined : (r) => getHotGraphForState(state, r),
+            getWarmGraph: (r) => (r ? rt.getWarmGraphIfCached(contextDirFor(resolve(r))) : null),
             probeDrift: (r, o) => probeDriftCached(state, r, o),
             withRepoLock: (r, fn) => runSerializedForRepo(state, r, fn),
             coldBuild: (r) => runColdBuildInWorker(state, rt, r),
             scheduleRefresh: (r) => scheduleRefreshForState(state, r),
             hasInFlightRefresh: (r) => Boolean(r && state.repoRefreshChains.has(resolve(r))),
+            deferSessionTask: agyDeferredEdit ? (taskFn) => enqueueDeferredSessionTask(state, sid, taskFn) : undefined,
+            runEditInWorker:
+                agyDeferredEdit && state.editWorker ? (payload) => state.editWorker.run(payload) : undefined,
+            onFileMutated: (r) => {
+                bumpRepoEditGen(state, r);
+                invalidateDriftCache(state, r);
+            },
             onFileEdited: (r) => {
                 bumpRepoEditGen(state, r);
                 invalidateDriftCache(state, r);
@@ -829,8 +1064,8 @@ async function handleHookMessage(state, msg) {
                 invalidateDriftCache(state, r);
                 rt.invalidateGraphCaches(contextDirFor(resolve(r)));
             },
-        }),
-    );
+        });
+    });
     return {
         id: msg.id,
         ok: true,
@@ -1370,8 +1605,13 @@ function enqueueDaemonRequest(state, conn, msg, onDone = null) {
 function answerNativeClient(state, conn, chunk) {
     void serveNativeClient(conn, chunk, {
         version: state.version,
-        accepts: ({ token, root, hash }) =>
-            root === state.pkgRoot && hash === (state.shimHash ??= computeShimHash(root)) && !refusal(state, { token }),
+        accepts: ({ token, root, hash }) => {
+            if (root !== state.pkgRoot || refusal(state, { token })) return false;
+            const expected = (state.shimHash ??= computeShimHash(root));
+            if (hash === expected) return true;
+            if (typeof hash === "string" && VALID_SHIM_HASH_RE.test(hash)) maybeBuildPrivateSocketShim(state);
+            return false;
+        },
         answer: (msg) => whileBusy(state, () => DAEMON_MSG_HANDLERS[msg.type](state, msg)),
     })
         .catch((err) => {
@@ -1600,6 +1840,9 @@ function createDaemonState(socketPath, opts) {
         lastCodeStampCheckMs: 0,
         sessionCache: createSessionLru(),
         sessionChains: new Map(),
+        deferredSessionTasks: new Map(),
+        privateShimAttempted: false,
+        privateShimChild: null,
         driftCache: new Map(),
         repoEditGen: new Map(),
         execCache: new Map(),
@@ -1623,6 +1866,7 @@ function createDaemonState(socketPath, opts) {
         socketIdentity: null,
     };
     state.refreshWorker = createBackgroundRefreshRunner(state);
+    state.editWorker = new BackgroundEditRunner(state);
     state.workspaceWatcher = createWorkspaceWatcher({
         onInvalidate: (absRoot) => {
             invalidateExecResults(state, absRoot);
