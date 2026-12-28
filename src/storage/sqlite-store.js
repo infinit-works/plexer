@@ -161,7 +161,7 @@ export function sqliteWalRevision(outDir, existingStore = null) {
     const wal = statOf(`${dbPath}-wal`);
     let dataVersion = 0;
     let graphVersion = "";
-    const store = existingStore ?? openSqliteStore(absDir, { create: false, readOnly: true });
+    const store = existingStore ?? openSqliteStore(absDir, { create: false, readOnly: true, _diskSig: main });
     if (store && !store.closed) {
         try {
             dataVersion = Number(prepareStmt(store, "PRAGMA data_version").get()?.data_version ?? 0);
@@ -315,7 +315,7 @@ export function openSqliteStore(outDir, opts = {}) {
     const key = resolve(outDir);
     const dbPath = sqliteStorePath(key);
     const existing = openStores.get(key);
-    const diskSig = statOf(dbPath);
+    const diskSig = opts._diskSig !== undefined ? opts._diskSig : statOf(dbPath);
     if (existing) {
         const replaced = !diskSig || diskSig.ino !== existing.ino || diskSig.dev !== existing.dev;
         if (!replaced && !(!readOnly && existing.readOnly)) {
@@ -665,12 +665,17 @@ function decodeEdgeRow(source, relation, target, confidence, type_only, sites_bl
         confidence: !confidence ? "extracted" : (CANON_CONF.get(confidence) ?? confidence),
     };
     if (type_only) edge.typeOnly = true;
-    if (sites_blob?.byteLength > 0) {
-        const sites = decodeSitesBlob(sites_blob);
-        if (sites) edge.sites = sites;
+    if (sites_blob && sites_blob.byteLength > 0) {
+        if (sites_blob.byteLength === 1 && sites_blob[0] < 0x80) edge.sites = [sites_blob[0]];
+        else {
+            const sites = decodeSitesBlob(sites_blob);
+            if (sites) edge.sites = sites;
+        }
     }
-    const meta = parseJsonSafe(meta_json, null);
-    if (meta && typeof meta === "object") Object.assign(edge, meta);
+    if (meta_json) {
+        const meta = parseJsonSafe(meta_json, null);
+        if (meta && typeof meta === "object") Object.assign(edge, meta);
+    }
     return edge;
 }
 
@@ -715,7 +720,7 @@ const SELECT_GRAPH_NODES_SQL = `SELECT ${NODE_COLS_SQL} FROM graph_nodes ORDER B
 const SELECT_GRAPH_EDGES_SQL = `SELECT ${EDGE_COLS_SQL} FROM graph_edges ORDER BY source, relation, target`;
 
 const decodeNodeArrayRow = (r) =>
-    decodeNodeRow(r[0], r[1], r[2], r[3], r[4], r[5], r[6], r[7], r[8], r[9], r[10], r[11], r[12]);
+    decodeNodeRow(r[0], r[1], r[2], r[3], r[4], r[5], r[6], r[7], r[8], r[9], r[10], r[11]);
 const decodeNodeObjectRow = (r) =>
     decodeNodeRow(
         r.id,
@@ -737,12 +742,15 @@ const decodeEdgeObjectRow = (r) =>
 
 function iterateDecodedRows(store, sql, decodeArr, decodeObj) {
     const arrStmt = prepareArrayStmt(store, sql);
-    const out = [];
     if (arrStmt) {
-        for (const r of arrStmt.iterate()) out.push(decodeArr(r));
+        const rows = arrStmt.all();
+        const out = new Array(rows.length);
+        for (let i = 0; i < rows.length; i++) out[i] = decodeArr(rows[i]);
         return out;
     }
-    for (const r of prepareStmt(store, sql).iterate()) out.push(decodeObj(r));
+    const rows = prepareStmt(store, sql).all();
+    const out = new Array(rows.length);
+    for (let i = 0; i < rows.length; i++) out[i] = decodeObj(rows[i]);
     return out;
 }
 
@@ -900,6 +908,139 @@ export function writeGraphToSqlite(store, graph) {
     for (const n of graph.nodes) pushNodeCols(nodeBatch.push, n);
     nodeBatch.flush();
     writeGraphEdgesBatch(store, INSERT_EDGES_PREFIX, graph.edges, 900);
+    store.db.exec(`
+        CREATE INDEX IF NOT EXISTS idx_graph_nodes_path ON graph_nodes(path);
+        CREATE INDEX IF NOT EXISTS idx_graph_edges_in_walk ON graph_edges(target, relation, source, confidence, type_only);
+    `);
+    return commitGraphMetaVersion(store, graph.meta);
+}
+
+function sameOptionalBlob(a, b) {
+    const aEmpty = !a || a.byteLength === 0;
+    const bEmpty = !b || b.byteLength === 0;
+    if (aEmpty && bEmpty) return true;
+    if (aEmpty || bEmpty || a.byteLength !== b.byteLength) return false;
+    const ua = toU8(a),
+        ub = toU8(b);
+    for (let i = 0; i < ua.length; i++) if (ua[i] !== ub[i]) return false;
+    return true;
+}
+
+function nodeRowEquals(r, n, extraJson) {
+    return (
+        r[1] === (n.path ?? "") &&
+        r[2] === (n.kind ?? "symbol") &&
+        r[3] === (n.name ?? "") &&
+        r[4] === (n.span ?? "") &&
+        r[5] === (n.signature ?? null) &&
+        Number(r[6]) === (n.exported ? 1 : 0) &&
+        r[7] === (n.owner ?? null) &&
+        r[8] === (n.body_hash ?? null) &&
+        (r[9] === null ? n.chars == null : Number(r[9]) === n.chars) &&
+        r[10] === (n.summary ?? null) &&
+        r[11] === extraJson
+    );
+}
+
+/**
+ * Updates `graph_nodes` and `graph_edges` in place by diffing against the current SQLite rows, keeping B-tree indexes
+ * intact. Falls back to full `writeGraphToSqlite` when tables are empty or >25% of rows changed.
+ */
+export function writeGraphDiffToSqlite(store, graph) {
+    const nodeStmt = prepareArrayStmt(store, `SELECT ${NODE_COLS_SQL} FROM graph_nodes`);
+    const edgeStmt = prepareArrayStmt(store, `SELECT ${EDGE_COLS_SQL} FROM graph_edges`);
+    if (!nodeStmt || !edgeStmt) return writeGraphToSqlite(store, graph);
+
+    const existingNodes = nodeStmt.all();
+    const existingEdges = edgeStmt.all();
+    if (existingNodes.length === 0 && existingEdges.length === 0) return writeGraphToSqlite(store, graph);
+
+    const nodeMap = new Map();
+    for (let i = 0; i < existingNodes.length; i++) nodeMap.set(existingNodes[i][0], existingNodes[i]);
+    const upsertNodes = [];
+    for (let i = 0; i < graph.nodes.length; i++) {
+        const n = graph.nodes[i];
+        const prev = nodeMap.get(n.id);
+        if (!prev) {
+            upsertNodes.push(n);
+            continue;
+        }
+        nodeMap.delete(n.id);
+        if (!nodeRowEquals(prev, n, encodeNodeExtraJson(n))) upsertNodes.push(n);
+    }
+    const removedNodeIds = nodeMap.size > 0 ? [...nodeMap.keys()] : [];
+    const nodeChurn = upsertNodes.length + removedNodeIds.length;
+    if (nodeChurn > Math.max(64, graph.nodes.length * 0.25)) return writeGraphToSqlite(store, graph);
+
+    const edgeMap = new Map();
+    for (let i = 0; i < existingEdges.length; i++) {
+        const r = existingEdges[i];
+        edgeMap.set(`${r[0]}\0${r[1]}\0${r[2]}`, r);
+    }
+    const upsertEdges = [];
+    for (let i = 0; i < graph.edges.length; i++) {
+        const e = graph.edges[i];
+        const key = `${e.source}\0${e.relation}\0${e.target}`;
+        const prev = edgeMap.get(key);
+        const enc = encodeEdgeColumns(e);
+        if (!prev) {
+            upsertEdges.push([
+                e.source,
+                e.relation,
+                e.target,
+                enc.confidence,
+                enc.typeOnly,
+                enc.sitesBlob,
+                enc.metaJson,
+            ]);
+            continue;
+        }
+        edgeMap.delete(key);
+        if (
+            prev[3] !== enc.confidence ||
+            Number(prev[4]) !== enc.typeOnly ||
+            prev[6] !== enc.metaJson ||
+            !sameOptionalBlob(prev[5], enc.sitesBlob)
+        ) {
+            upsertEdges.push([
+                e.source,
+                e.relation,
+                e.target,
+                enc.confidence,
+                enc.typeOnly,
+                enc.sitesBlob,
+                enc.metaJson,
+            ]);
+        }
+    }
+    const removedEdges = edgeMap.size > 0 ? [...edgeMap.values()] : [];
+    const edgeChurn = upsertEdges.length + removedEdges.length;
+    if (edgeChurn > Math.max(128, graph.edges.length * 0.25)) return writeGraphToSqlite(store, graph);
+
+    if (removedNodeIds.length > 0) {
+        const delNode = prepareStmt(store, "DELETE FROM graph_nodes WHERE id = ?");
+        for (let i = 0; i < removedNodeIds.length; i++) delNode.run(removedNodeIds[i]);
+    }
+    if (upsertNodes.length > 0) {
+        const nodeBatch = createBatchInserter(store, REPLACE_NODES_PREFIX, 12, Math.min(256, upsertNodes.length));
+        for (let i = 0; i < upsertNodes.length; i++) pushNodeCols(nodeBatch.push, upsertNodes[i]);
+        nodeBatch.flush();
+    }
+    if (removedEdges.length > 0) {
+        const delEdge = prepareStmt(store, "DELETE FROM graph_edges WHERE source = ? AND relation = ? AND target = ?");
+        for (let i = 0; i < removedEdges.length; i++) {
+            const r = removedEdges[i];
+            delEdge.run(r[0], r[1], r[2]);
+        }
+    }
+    if (upsertEdges.length > 0) {
+        const edgeBatch = createBatchInserter(store, REPLACE_EDGES_PREFIX, 7, Math.min(256, upsertEdges.length));
+        for (let i = 0; i < upsertEdges.length; i++) {
+            const r = upsertEdges[i];
+            edgeBatch.push(r[0], r[1], r[2], r[3], r[4], r[5], r[6]);
+        }
+        edgeBatch.flush();
+    }
     store.db.exec(`
         CREATE INDEX IF NOT EXISTS idx_graph_nodes_path ON graph_nodes(path);
         CREATE INDEX IF NOT EXISTS idx_graph_edges_in_walk ON graph_edges(target, relation, source, confidence, type_only);
@@ -1329,6 +1470,68 @@ export function decodeShingleHashes(blob) {
 }
 
 const SHINGLE_COLS_SQL = "file, symbol_id, kind, start_line, end_line, token_count, shingle_hashes_blob";
+const SHINGLE_SYMBOL_KINDS = new Set(["function", "method", "class", "struct", "interface", "trait", "impl", "module"]);
+const MIN_SHINGLE_TOKENS = 28;
+const MAX_SHINGLE_LINE_STARTS = 16_777_216;
+const SHINGLE_LINE_RESET_THRESHOLD = 65_536;
+let shingleLineStartsBuf = new Int32Array(1024);
+
+function buildShingleLineStarts(raw) {
+    let starts = shingleLineStartsBuf;
+    starts[0] = 0;
+    let count = 1,
+        idx = raw.indexOf("\n");
+    while (idx !== -1) {
+        if (count >= starts.length) {
+            const nextLen = Math.min(MAX_SHINGLE_LINE_STARTS, starts.length * 2);
+            if (nextLen <= starts.length) break;
+            const next = new Int32Array(nextLen);
+            next.set(starts);
+            starts = shingleLineStartsBuf = next;
+        }
+        starts[count++] = idx + 1;
+        idx = raw.indexOf("\n", idx + 1);
+    }
+    return { starts, lineCount: count };
+}
+
+/** Computes normalized AST shingle rows for all eligible symbol nodes in one source file. */
+export function computeFileShingles(raw, nodes) {
+    if (typeof raw !== "string" || !raw || !Array.isArray(nodes) || nodes.length === 0) return [];
+    let targets = null;
+    for (let i = 0; i < nodes.length; i++) {
+        const n = nodes[i];
+        if (
+            !n?.path ||
+            !SHINGLE_SYMBOL_KINDS.has(n.kind) ||
+            n.artifact === true ||
+            NON_CODE_FILE_NODE_KINDS.has(n.kind)
+        )
+            continue;
+        const m = typeof n.span === "string" ? /^L?(\d+)(?:-L?(\d+))?$/.exec(n.span) : null;
+        if (!m) continue;
+        const startLine = Number(m[1]),
+            endLine = m[2] ? Number(m[2]) : startLine;
+        if (startLine < 1 || endLine <= startLine) continue;
+        (targets ??= []).push({ id: n.id, kind: n.kind, startLine, endLine });
+    }
+    if (!targets) return [];
+    const { starts, lineCount } = buildShingleLineStarts(raw);
+    const out = [];
+    for (let i = 0; i < targets.length; i++) {
+        const { id, kind, startLine, endLine } = targets[i];
+        const sIdx = Math.max(0, startLine - 1);
+        if (sIdx >= lineCount) continue;
+        const from = starts[sIdx],
+            to = endLine < lineCount ? starts[endLine] : raw.length;
+        if (to - from < 80) continue;
+        const { tokenCount, hashes } = computeNormalizedShingles(raw, { startOffset: from, endOffset: to });
+        if (tokenCount >= MIN_SHINGLE_TOKENS && hashes.length > 0)
+            out.push({ id, kind, startLine, endLine, tokenCount, blob: encodeShingleHashes(hashes) });
+    }
+    if (shingleLineStartsBuf.length > SHINGLE_LINE_RESET_THRESHOLD) shingleLineStartsBuf = new Int32Array(1024);
+    return out;
+}
 
 export function createAstShinglesBatchWriter(store, { clearAll = false } = {}) {
     if (!store) return null;

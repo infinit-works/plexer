@@ -12,6 +12,7 @@ import {
     dirVisitMode,
     isIndexableFile,
     lruMapSet,
+    normalizeWalkIncludes,
     tryReadFileSync,
     tryStatSync,
     walkDir,
@@ -23,7 +24,7 @@ import { SQLITE_SCHEMA_VERSION, getSqliteMeta, openSqliteStore, prepareStmt } fr
 import { resolveGitDirs } from "../util/git.js";
 import { contentHash } from "../util/id.js";
 import { parseJsonc } from "../util/jsonc.js";
-import { isLexicallyWithin, pathUnderPrefix, relPosix, toPosixPath } from "../util/paths.js";
+import { isLexicallyWithin, pathUnderPrefix, relPosix } from "../util/paths.js";
 import { readSourceFileCached as readSourceFile } from "../util/read-cache.js";
 import { acquireLockIn, buildConfigPath, releaseLockIn, writeJsonAtomic } from "../util/state.js";
 import { collectArtifactFiles } from "./artifact-links.js";
@@ -214,33 +215,116 @@ function createExcludeAwareGitignore(absRoot) {
     return createGitignoreMatcher(absRoot, excludePath ? (tryReadFileSync(excludePath, "utf8") ?? "") : "").isIgnored;
 }
 
+function compileFastGlob(pattern) {
+    let pat = String(pattern || "")
+        .trim()
+        .replace(/\\/g, "/")
+        .replace(/^\.\//, "")
+        .replace(/\*{3,}/g, "**");
+    while (pat.includes("/**/**/")) pat = pat.replaceAll("/**/**/", "/**/");
+    while (pat.startsWith("**/**/")) pat = pat.slice(3);
+    while (pat.endsWith("/**/**")) pat = pat.slice(0, -3);
+    if (!pat.includes("*") && !pat.includes("?")) return (text) => text === pat;
+    let rx = "^";
+    for (let i = 0; i < pat.length; ) {
+        if (pat.slice(i, i + 4) === "/**/") {
+            rx += "(?:/.+/|/)";
+            i += 4;
+        } else if (i === 0 && pat.slice(0, 3) === "**/") {
+            rx += "(?:.+/)?";
+            i += 3;
+        } else if (i + 3 === pat.length && pat.slice(i) === "/**") {
+            rx += "(?:/.*)?";
+            i += 3;
+        } else if (pat.slice(i, i + 2) === "**") {
+            rx += ".*";
+            i += 2;
+        } else if (pat[i] === "*") {
+            rx += "[^/]*";
+            i++;
+        } else if (pat[i] === "?") {
+            rx += "[^/]";
+            i++;
+        } else {
+            rx += pat[i++].replace(/[.+^${}()|[\]\\]/g, "\\$&");
+        }
+    }
+    const re = new RegExp(`${rx}$`);
+    return (text) => re.test(text);
+}
+
+function compileDirIgnoreRules(raw) {
+    const rules = [];
+    for (const rawLine of raw.split(/\r?\n/)) {
+        const line = rawLine.replace(/(?<!\\)[ \t]+$/, "");
+        if (!line || line.startsWith("#")) continue;
+        let body = line,
+            negated = false;
+        if (body.startsWith("!")) {
+            negated = true;
+            body = body.slice(1);
+        } else if (body.startsWith("\\#") || body.startsWith("\\!") || body.startsWith("\\ ")) body = body.slice(1);
+        if (!body) continue;
+        if (body.endsWith("/")) body = body.slice(0, -1);
+        const anchored = body.startsWith("/");
+        if (anchored) body = body.slice(1);
+        if (!body) continue;
+        rules.push({ negated, hasSlash: anchored || body.includes("/"), match: compileFastGlob(body) });
+    }
+    return rules;
+}
+
 function collectWalkedDirs(rootDir, outDir) {
     const absRoot = resolve(rootDir);
     const absOut = outDir ? resolve(outDir) : null;
-    const includeDirs = readWalkConfig(absRoot, outDir).includeDirs;
-    const isGitignored = createExcludeAwareGitignore(absRoot);
+    const includeDirs = normalizeWalkIncludes(readWalkConfig(absRoot, outDir).includeDirs);
+    const excludePath = resolveGitExcludePath(absRoot);
+    const rootIgnoreRaw = `${excludePath ? (tryReadFileSync(excludePath, "utf8") ?? "") : ""}\n${tryReadFileSync(join(absRoot, ".gitignore"), "utf8") ?? ""}`;
+    const rootRules = compileDirIgnoreRules(rootIgnoreRaw);
     const dirSet = new Set(["."]);
-    const walk = (absDir, parentMode = "include") => {
+
+    const isDirIgnoredTopDown = (relPosixStr, baseName, activeScopes) => {
+        let ignored = false;
+        for (let s = 0; s < activeScopes.length; s++) {
+            const { prefixLen, rules } = activeScopes[s];
+            const relFromScope = prefixLen === 0 ? relPosixStr : relPosixStr.slice(prefixLen);
+            for (let i = 0; i < rules.length; i++) {
+                const r = rules[i];
+                if (r.match(r.hasSlash ? relFromScope : baseName)) ignored = !r.negated;
+            }
+        }
+        return ignored;
+    };
+
+    const walk = (absDir, relPrefix, parentMode, activeScopes) => {
         let items;
         try {
             items = readdirSync(absDir, { withFileTypes: true });
         } catch {
             return;
         }
-        for (const item of items) {
+        let scopes = activeScopes;
+        if (relPrefix && items.some((it) => it.name === ".gitignore" && it.isFile())) {
+            const subRaw = tryReadFileSync(join(absDir, ".gitignore"), "utf8");
+            if (subRaw) {
+                const subRules = compileDirIgnoreRules(subRaw);
+                if (subRules.length > 0)
+                    scopes = [...activeScopes, { prefixLen: relPrefix.length + 1, rules: subRules }];
+            }
+        }
+        for (let i = 0; i < items.length; i++) {
+            const item = items[i];
             if (!item.isDirectory()) continue;
             const full = join(absDir, item.name);
             if (absOut && full === absOut) continue;
-            const rel = relPosix(absRoot, full);
-            if (!rel || rel === "." || rel === ".." || rel.startsWith("../") || rel.startsWith("..\\")) continue;
-            const relPosixStr = toPosixPath(rel);
-            const mode = dirVisitMode(absRoot, relPosixStr, item.name, includeDirs, parentMode);
-            if (mode === "skip" || isGitignored(relPosixStr, true)) continue;
+            const rel = relPrefix ? `${relPrefix}/${item.name}` : item.name;
+            const mode = dirVisitMode(absRoot, rel, item.name, includeDirs, parentMode);
+            if (mode === "skip" || isDirIgnoredTopDown(rel, item.name, scopes)) continue;
             dirSet.add(rel);
-            walk(full, mode);
+            walk(full, rel, mode, scopes);
         }
     };
-    walk(absRoot, "include");
+    walk(absRoot, "", "include", rootRules.length > 0 ? [{ prefixLen: 0, rules: rootRules }] : []);
     return dirSet;
 }
 

@@ -8,19 +8,23 @@ import { parseTree } from "./last-trees.js";
 
 const NONE = Object.freeze([]);
 const PARSERS = new WeakMap();
+/** Per-Language table of `(isNamed && !type.endsWith("comment"))` indexed by `nodeTypeId`: 0=unknown, 1=false, 2=true. */
+const LANG_NAMED = new WeakMap();
 
 class SyntaxNode {
-    constructor(tree, parent, cursor) {
+    constructor(tree, parent, type, fieldName, isNamed, startIndex, endIndex) {
         this.tree = tree;
         this.id = tree.size++;
         this.parent = parent;
-        this.type = cursor.nodeType;
-        this.fieldName = cursor.currentFieldName;
-        this.isNamed = cursor.nodeIsNamed && !this.type.endsWith("comment");
-        this.startIndex = cursor.startIndex;
-        this.endIndex = cursor.endIndex;
+        this.type = type;
+        this.fieldName = fieldName;
+        this.isNamed = isNamed;
+        this.startIndex = startIndex;
+        this.endIndex = endIndex;
         this.children = NONE;
         this.named = null;
+        this.hasError = false;
+        this.matches = undefined;
     }
 
     get text() {
@@ -36,7 +40,19 @@ class SyntaxNode {
         return this.children.length;
     }
     get namedChildren() {
-        return (this.named ??= this.children.length ? this.children.filter((c) => c.isNamed) : NONE);
+        if (this.named !== null) return this.named;
+        const children = this.children;
+        const len = children.length;
+        if (len === 0) return (this.named = NONE);
+        let out = null;
+        for (let i = 0; i < len; i++) {
+            const c = children[i];
+            if (c.isNamed) {
+                if (out === null) out = [c];
+                else out.push(c);
+            }
+        }
+        return (this.named = out ?? NONE);
     }
     get namedChildCount() {
         return this.namedChildren.length;
@@ -65,12 +81,22 @@ class SyntaxNode {
     }
 
     childForFieldName(name) {
-        for (const c of this.children) if (c.fieldName === name) return c;
+        const children = this.children;
+        for (let i = 0, len = children.length; i < len; i++) {
+            const c = children[i];
+            if (c.fieldName === name) return c;
+        }
         return null;
     }
 
     childrenForFieldName(name) {
-        return this.children.filter((c) => c.fieldName === name);
+        const children = this.children;
+        const out = [];
+        for (let i = 0, len = children.length; i < len; i++) {
+            const c = children[i];
+            if (c.fieldName === name) out.push(c);
+        }
+        return out;
     }
 
     sibling(list, step) {
@@ -104,13 +130,43 @@ class SyntaxTree {
     }
 }
 
-/** Copies a tree-sitter tree. `byId` collects the copy of each node, to find the nodes a query returns. */
-function copyTree(wasmTree, source, byId) {
+function namedTableFor(language) {
+    let table = LANG_NAMED.get(language);
+    if (!table) {
+        table = new Uint8Array((language.types?.length ?? 0) + 1);
+        LANG_NAMED.set(language, table);
+    }
+    return table;
+}
+
+/** Copies a tree-sitter tree. `byId` collects only nodes whose `startIndex` is in `wantedStarts`, to match query captures. */
+function copyTree(wasmTree, source, language, byId, wantedStarts) {
     const tree = new SyntaxTree(source),
-        cursor = wasmTree.walk();
+        cursor = wasmTree.walk(),
+        types = language.types,
+        fields = language.fields,
+        namedTable = namedTableFor(language),
+        namedLen = namedTable.length;
     const visit = (parent) => {
-        const node = new SyntaxNode(tree, parent, cursor);
-        byId?.set(cursor.nodeId, node);
+        const typeId = cursor.nodeTypeId;
+        const type = types[typeId] || "ERROR";
+        let isNamed;
+        if (typeId < namedLen) {
+            let cached = namedTable[typeId];
+            if (cached === 0) {
+                cached = cursor.nodeIsNamed && !type.endsWith("comment") ? 2 : 1;
+                namedTable[typeId] = cached;
+            }
+            isNamed = cached === 2;
+        } else {
+            isNamed = cursor.nodeIsNamed && !type.endsWith("comment");
+        }
+        const fieldId = cursor.currentFieldId;
+        const fieldName = fieldId ? (fields[fieldId] ?? null) : null;
+        const startIndex = cursor.startIndex;
+        const endIndex = cursor.endIndex;
+        const node = new SyntaxNode(tree, parent, type, fieldName, isNamed, startIndex, endIndex);
+        if (byId && (!wantedStarts || wantedStarts.has(startIndex))) byId.set(cursor.nodeId, node);
         return node;
     };
     const root = visit(null);
@@ -181,12 +237,24 @@ export function parseSyntax(
     if (timedOut) failure.timeoutMs = timeoutMs;
     if (!tree) return null;
     try {
-        const byId = query && new Map(),
-            root = copyTree(tree, source, byId);
-        if (query)
-            root.matches = query
-                .matches(tree.rootNode)
-                .map((m) => m.captures.map((c) => ({ name: c.name, node: byId.get(c.node.id) })));
+        let byId = null,
+            wantedStarts = null,
+            rawMatches = null;
+        if (query) {
+            rawMatches = query.matches(tree.rootNode);
+            if (rawMatches.length > 0) {
+                byId = new Map();
+                wantedStarts = new Set();
+                for (let i = 0; i < rawMatches.length; i++) {
+                    const captures = rawMatches[i].captures;
+                    for (let j = 0; j < captures.length; j++) wantedStarts.add(captures[j].node.startIndex);
+                }
+            }
+        }
+        const root = copyTree(tree, source, language, byId, wantedStarts);
+        if (query) {
+            root.matches = rawMatches.map((m) => m.captures.map((c) => ({ name: c.name, node: byId.get(c.node.id) })));
+        }
         return root;
     } finally {
         tree.delete();

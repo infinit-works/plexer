@@ -3,13 +3,35 @@ import { parseTreeWithTimeout } from "./parse-timeout.js";
 
 /** A shorter text, such as the arguments of a macro, is parsed again in no time. */
 const MIN_TEXT = 2_000,
-    MAX_TREES = 4;
+    MAX_TREES = 4,
+    MAX_EXTRACTIONS = 6;
 /** The last trees as `{ parser, text, tree }`, the newest first. Null in a process that reads each file once. */
 let kept = null;
+/** Cached completed `extractAnyFile` results for large files in a long-lived process (daemon). */
+let extractions = null;
 
 export const keepLastTrees = () => {
     kept ??= [];
+    extractions ??= new Map();
 };
+
+export function getCachedExtraction(key) {
+    if (!extractions) return null;
+    const hit = extractions.get(key);
+    if (!hit) return null;
+    extractions.delete(key);
+    extractions.set(key, hit);
+    return hit;
+}
+
+export function putCachedExtraction(key, value) {
+    if (!extractions) return;
+    extractions.delete(key);
+    if (extractions.size >= MAX_EXTRACTIONS) extractions.delete(extractions.keys().next().value);
+    extractions.set(key, value);
+}
+
+export const isKeepingLastTrees = () => kept !== null;
 
 /** What differs between two texts, as `Tree.edit` takes it. */
 function editBetween(old, text) {

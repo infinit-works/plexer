@@ -92,7 +92,7 @@ function getValidStoreAndCache(outDir) {
         store = openSqliteStore(absDir, { create: false, readOnly: true });
         if (!store || store.closed) return null;
         if (getSqliteMeta(store, "schema_version") !== String(SQLITE_SCHEMA_VERSION)) return null;
-        if (!getSqliteMeta(store, "graph_meta_json")) return null;
+        if (!prepareStmt(store, "SELECT 1 FROM meta WHERE key = 'graph_meta_json'").get()) return null;
     } catch (err) {
         if (err && typeof err === "object" && ("code" in err || "errcode" in err)) return null;
         throw err;

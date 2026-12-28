@@ -106,6 +106,16 @@ test("workspace-cache.js: newly created subdir gets dynamically watched and dete
             assert.equal(watcher.isRepoWatcherClean(root), true);
             assert.equal(listeners.has(resolve(newSub)), true, "dynamic subdir watcher must survive syncRepoWatch");
 
+            // Repeated sync with the identical graph object keeps existing watchers active without churn
+            const countBefore = listeners.size;
+            watcher.syncRepoWatch(root, graph);
+            assert.equal(
+                listeners.size,
+                countBefore,
+                "redundant syncRepoWatch with identical graph must preserve watchers",
+            );
+            assert.equal(watcher.isRepoWatcherClean(root), true);
+
             // Creating a file inside nested/ now invalidates clean state
             writeFileSync(join(newSub, "b.js"), "export const b = 2;\n", "utf8");
             listeners.get(resolve(newSub))("rename", "b.js");

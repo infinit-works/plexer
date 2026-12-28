@@ -110,6 +110,8 @@ class RepoWatch {
     #newDirs = new Set(); // watched dirs that the graph may not know yet
     #indexStamp = null;
     #includeDirs;
+    #lastSyncedGraph = null;
+    #lastSyncedNodeCount = 0;
     #debounceTimer = null;
     #hooks;
     #isInOutDir;
@@ -130,6 +132,8 @@ class RepoWatch {
         closeWatchers(this.gitWatchers);
         this.#sourceDirKeys.clear();
         this.#newDirs.clear();
+        this.#lastSyncedGraph = null;
+        this.#lastSyncedNodeCount = 0;
         this.state = "closed";
         this.clean = false;
     }
@@ -141,6 +145,14 @@ class RepoWatch {
 
     sync(graph) {
         if (this.state === "fallback") return;
+        const nodeCount = graph?.nodes?.length ?? 0;
+        if (
+            this.state === "active" &&
+            this.#lastSyncedGraph === graph &&
+            this.#lastSyncedNodeCount === nodeCount &&
+            this.#newDirs.size === 0
+        )
+            return;
         try {
             this.#includeDirs = readWalkConfig(this.root, this.outDir).includeDirs;
         } catch {
@@ -162,6 +174,8 @@ class RepoWatch {
             for (const dir of wanted) this.#watchSourceDir(dir);
             this.#watchGitMetadata();
             this.state = "active";
+            this.#lastSyncedGraph = graph;
+            this.#lastSyncedNodeCount = nodeCount;
         } catch {
             this.#fallBack();
         }

@@ -43,10 +43,14 @@ import {
     openSqliteStore,
     prepareStmt,
     queryAstShingles,
+    readGraphFromSqlite,
     recordFrictionEvent,
     sqliteHasGraph,
     sqliteStoreExists,
     sqliteStorePath,
+    withSqliteTransaction,
+    writeGraphDiffToSqlite,
+    writeGraphToSqlite,
 } from "../../src/storage/sqlite-store.js";
 import { createTempTracker, initGitCommit, makeShortSocketDir } from "../helpers/git-fixture.js";
 import { ensureFreshGraph } from "../../src/graph/refresh.js";
@@ -62,7 +66,7 @@ import {
 } from "../../src/daemon/plexerd.js";
 import { sendDaemonRpc } from "../../src/util/socket-path.js";
 import { runCli } from "../../src/cli/cli-main.js";
-import { readExtraction } from "../../src/graph/extract-cache.js";
+import { readExtraction, readResolveOptions, writeResolveOptions } from "../../src/graph/extract-cache.js";
 import { extractSourceFiles } from "../../src/graph/extract-files.js";
 import {
     collectWorktreeGitDelta,
@@ -1800,6 +1804,207 @@ class Scorer:
                 assert.equal(plain.blocks.length, 1);
                 assert.ok(!plain.blocks[0].isDelta);
                 assert.ok(plain.blocks[0].code.includes("1: export const rewritten_1"));
+            });
+        });
+
+        describe("Speed Optimizations: Incremental Diff Write & Isolated Function Fast Path", () => {
+            it("writeGraphDiffToSqlite matches full writeGraphToSqlite on small deltas and falls back on large churn", async () => {
+                await withTempDirAsync(async (tmp) => {
+                    const outDiff = join(tmp, "diff-ctx");
+                    const outFull = join(tmp, "full-ctx");
+                    const baseNodes = Array.from({ length: 40 }, (_, i) => ({
+                        id: `src/f${i}.ts#fn${i}`,
+                        path: `src/f${i}.ts`,
+                        kind: "function",
+                        name: `fn${i}`,
+                        span: "L1-L3",
+                        exported: true,
+                        summary: null,
+                        signature: `function fn${i}()`,
+                    }));
+                    const baseEdges = Array.from({ length: 40 }, (_, i) => ({
+                        source: `src/f${i}.ts#fn${i}`,
+                        target: `src/f${(i + 1) % 40}.ts#fn${(i + 1) % 40}`,
+                        relation: "calls",
+                        confidence: "extracted",
+                        sites: [2],
+                    }));
+                    const g1 = {
+                        meta: {
+                            version: 1,
+                            nodeCount: baseNodes.length,
+                            edgeCount: baseEdges.length,
+                            languages: ["typescript"],
+                        },
+                        nodes: baseNodes,
+                        edges: baseEdges,
+                    };
+                    const sDiff = openSqliteStore(outDiff, { create: true });
+                    const sFull = openSqliteStore(outFull, { create: true });
+                    withSqliteTransaction(sDiff, () => writeGraphToSqlite(sDiff, g1));
+
+                    // Small delta: remove 1 node/edge, modify 1 node/edge, add 1 node/edge
+                    const nextNodes = [
+                        ...baseNodes.slice(1, 39),
+                        { ...baseNodes[39], span: "L1-L5", signature: "function fn39(x: number)" },
+                        {
+                            id: "src/f40.ts#fn40",
+                            path: "src/f40.ts",
+                            kind: "function",
+                            name: "fn40",
+                            span: "L1-L2",
+                            exported: true,
+                            summary: null,
+                        },
+                    ];
+                    const nextEdges = [
+                        ...baseEdges.slice(1, 39),
+                        { ...baseEdges[39], sites: [2, 4] },
+                        {
+                            source: "src/f40.ts#fn40",
+                            target: "src/f1.ts#fn1",
+                            relation: "calls",
+                            confidence: "extracted",
+                            sites: [2],
+                        },
+                    ];
+                    const g2 = {
+                        meta: {
+                            version: 1,
+                            nodeCount: nextNodes.length,
+                            edgeCount: nextEdges.length,
+                            languages: ["typescript"],
+                        },
+                        nodes: nextNodes,
+                        edges: nextEdges,
+                    };
+                    const vDiff = withSqliteTransaction(sDiff, () => writeGraphDiffToSqlite(sDiff, g2));
+                    withSqliteTransaction(sFull, () => writeGraphToSqlite(sFull, g2));
+                    assert.equal(vDiff, 2);
+
+                    const rDiff = readGraphFromSqlite(outDiff).graph;
+                    const rFull = readGraphFromSqlite(outFull).graph;
+                    assert.deepEqual(rDiff.nodes, rFull.nodes);
+                    assert.deepEqual(rDiff.edges, rFull.edges);
+
+                    // Large churn (>25%) falls back cleanly to full rewrite and stays identical
+                    const bigNodes = Array.from({ length: 40 }, (_, i) => ({
+                        id: `src/b${i}.ts#g${i}`,
+                        path: `src/b${i}.ts`,
+                        kind: "function",
+                        name: `g${i}`,
+                        span: "L1-L2",
+                        exported: true,
+                        summary: null,
+                    }));
+                    const g3 = {
+                        meta: { version: 1, nodeCount: bigNodes.length, edgeCount: 0, languages: ["typescript"] },
+                        nodes: bigNodes,
+                        edges: [],
+                    };
+                    const vBig = withSqliteTransaction(sDiff, () => writeGraphDiffToSqlite(sDiff, g3));
+                    withSqliteTransaction(sFull, () => writeGraphToSqlite(sFull, g3));
+                    assert.equal(vBig, 3);
+                    assert.deepEqual(
+                        readGraphFromSqlite(outDiff).graph.nodes,
+                        readGraphFromSqlite(outFull).graph.nodes,
+                    );
+                    assert.deepEqual(
+                        readGraphFromSqlite(outDiff).graph.edges,
+                        readGraphFromSqlite(outFull).graph.edges,
+                    );
+                });
+            });
+
+            it("isolated standalone function add/remove takes partial fast path even with unrelated .sql and $schema files, and falls back when referenced", async () => {
+                await withTempDirAsync(async (tmp) => {
+                    const incRoot = join(tmp, "inc");
+                    const freshRoot = join(tmp, "fresh");
+                    const baseFiles = {
+                        "biome.json": JSON.stringify({ $schema: "https://biomejs.dev/schemas/2.0.0/schema.json" }),
+                        "README.md": "# Demo\nSee `coreHelper` for details.\n",
+                        "db/schema.sql": "CREATE TABLE users (id INT);\n",
+                        "src/core.ts": "export function coreHelper(x: number): number {\n    return x + 1;\n}\n",
+                        "src/user.ts":
+                            'import { coreHelper } from "./core";\nexport function runUser(): number {\n    return coreHelper(5);\n}\n',
+                    };
+                    const writeAll = (dir, files) => {
+                        for (const [rel, body] of Object.entries(files)) {
+                            const abs = join(dir, rel);
+                            mkdirSync(join(abs, ".."), { recursive: true });
+                            writeFileSync(abs, body, "utf8");
+                        }
+                    };
+                    writeAll(incRoot, baseFiles);
+                    await buildGraph(incRoot, { graphOnly: true });
+
+                    const markAndRefresh = async (root) => {
+                        const store = openSqliteStore(join(root, "plexer"), { create: false });
+                        writeResolveOptions(store, { ...readResolveOptions(store, root), isMarked: true });
+                        await ensureFreshGraph(root);
+                        const { isMarked, ...cleanOpts } = readResolveOptions(store, root);
+                        if (isMarked) writeResolveOptions(store, cleanOpts);
+                        return Boolean(isMarked);
+                    };
+
+                    // 1. Adding an unreferenced standalone function takes partial fast path and matches fresh build
+                    const addedCore = `${baseFiles["src/core.ts"]}\nexport function brandNewHelper(): number {\n    return coreHelper(10);\n}\n`;
+                    writeFileSync(join(incRoot, "src/core.ts"), addedCore, "utf8");
+                    const usedPartAdd = await markAndRefresh(incRoot);
+                    assert.equal(
+                        usedPartAdd,
+                        true,
+                        "unreferenced standalone function addition should use partial path",
+                    );
+
+                    writeAll(freshRoot, { ...baseFiles, "src/core.ts": addedCore });
+                    await buildGraph(freshRoot, { graphOnly: true });
+                    assert.deepEqual(
+                        readGraphFromSqlite(join(incRoot, "plexer")).graph.nodes,
+                        readGraphFromSqlite(join(freshRoot, "plexer")).graph.nodes,
+                    );
+                    assert.deepEqual(
+                        readGraphFromSqlite(join(incRoot, "plexer")).graph.edges,
+                        readGraphFromSqlite(join(freshRoot, "plexer")).graph.edges,
+                    );
+
+                    // 2. Removing the unreferenced function also uses partial fast path and matches fresh build
+                    writeFileSync(join(incRoot, "src/core.ts"), baseFiles["src/core.ts"], "utf8");
+                    const usedPartRemove = await markAndRefresh(incRoot);
+                    assert.equal(
+                        usedPartRemove,
+                        true,
+                        "unreferenced standalone function removal should use partial path",
+                    );
+                    rmSync(join(freshRoot, "plexer"), { recursive: true, force: true });
+                    writeFileSync(join(freshRoot, "src/core.ts"), baseFiles["src/core.ts"], "utf8");
+                    await buildGraph(freshRoot, { graphOnly: true });
+                    assert.deepEqual(
+                        readGraphFromSqlite(join(incRoot, "plexer")).graph.nodes,
+                        readGraphFromSqlite(join(freshRoot, "plexer")).graph.nodes,
+                    );
+                    assert.deepEqual(
+                        readGraphFromSqlite(join(incRoot, "plexer")).graph.edges,
+                        readGraphFromSqlite(join(freshRoot, "plexer")).graph.edges,
+                    );
+
+                    // 3. Adding a function with a name referenced by README.md must fall back to full resolution
+                    const collidingUser = `${baseFiles["src/user.ts"]}\nexport function coreHelper(): number {\n    return 0;\n}\n`;
+                    writeFileSync(join(incRoot, "src/user.ts"), collidingUser, "utf8");
+                    const usedPartDocHit = await markAndRefresh(incRoot);
+                    assert.equal(usedPartDocHit, false, "doc/cross-file referenced name must trigger full rebuild");
+                    rmSync(join(freshRoot, "plexer"), { recursive: true, force: true });
+                    writeFileSync(join(freshRoot, "src/user.ts"), collidingUser, "utf8");
+                    await buildGraph(freshRoot, { graphOnly: true });
+                    assert.deepEqual(
+                        readGraphFromSqlite(join(incRoot, "plexer")).graph.nodes,
+                        readGraphFromSqlite(join(freshRoot, "plexer")).graph.nodes,
+                    );
+                    assert.deepEqual(
+                        readGraphFromSqlite(join(incRoot, "plexer")).graph.edges,
+                        readGraphFromSqlite(join(freshRoot, "plexer")).graph.edges,
+                    );
+                });
             });
         });
     });

@@ -11,12 +11,13 @@ import {
     getSqliteMeta,
     prepareStmt,
     queryNodesByPathFromSqlite,
+    readGraphNodesFromSqlite,
     setSqliteMeta,
     withSqliteTransaction,
 } from "../storage/sqlite-store.js";
 import { extractorStamp } from "./extractor-stamp.js";
 
-const MAX_PATHS = 250;
+const SMALL_PATH_LOOKUP_LIMIT = 16;
 
 /** `{ size, mtimeMs, hash }` by path, or null when other code built the index. */
 export function readKnownFiles(store) {
@@ -26,26 +27,58 @@ export function readKnownFiles(store) {
     return new Map(rows.map((row) => [row.path, { size: row.size, mtimeMs: row.mtime_ms, hash: row.content_hash }]));
 }
 
-/** The nodes and raw edges of files, by path. */
-export function readExtraction(store, paths) {
-    const list = [...paths],
+/** The nodes and raw edges of files, by path. Pass `nodesByPath` to skip re-reading `graph_nodes`. */
+export function readExtraction(store, paths, opts = {}) {
+    const list = Array.isArray(paths) ? paths : [...paths],
         found = new Map();
-    for (let i = 0; i < list.length; i += MAX_PATHS) {
-        const part = list.slice(i, i + MAX_PATHS);
-        const rows = store.db
-            .prepare(
-                `SELECT path, mtime_ms, size, content_hash, raw_edges FROM files WHERE path IN (${part.map(() => "?").join(",")})`,
-            )
-            .all(...part);
-        for (const { path, size, mtime_ms: mtimeMs, content_hash: hash, raw_edges: rawEdges } of rows) {
-            found.set(path, {
-                size,
-                mtimeMs,
-                hash,
-                nodes: queryNodesByPathFromSqlite(store, path),
-                rawEdges: decodeRawEdges(rawEdges),
+    if (list.length === 0) return found;
+    if (list.length <= SMALL_PATH_LOOKUP_LIMIT) {
+        const stmt = prepareStmt(
+            store,
+            "SELECT path, mtime_ms, size, content_hash, raw_edges FROM files WHERE path = ?",
+        );
+        for (let i = 0; i < list.length; i++) {
+            const row = stmt.get(list[i]);
+            if (!row) continue;
+            found.set(row.path, {
+                size: row.size,
+                mtimeMs: row.mtime_ms,
+                hash: row.content_hash,
+                nodes: opts.nodesByPath
+                    ? (opts.nodesByPath.get(row.path) ?? [])
+                    : queryNodesByPathFromSqlite(store, row.path),
+                rawEdges: decodeRawEdges(row.raw_edges),
             });
         }
+        return found;
+    }
+    const wanted = new Set(list);
+    let nodesByPath = opts.nodesByPath;
+    if (!nodesByPath) {
+        nodesByPath = new Map();
+        const allNodes = readGraphNodesFromSqlite(store);
+        for (let i = 0; i < allNodes.length; i++) {
+            const n = allNodes[i];
+            if (!wanted.has(n.path)) continue;
+            let bucket = nodesByPath.get(n.path);
+            if (!bucket) {
+                bucket = [];
+                nodesByPath.set(n.path, bucket);
+            }
+            bucket.push(n);
+        }
+    }
+    const rows = prepareStmt(store, "SELECT path, mtime_ms, size, content_hash, raw_edges FROM files").all();
+    for (let i = 0; i < rows.length; i++) {
+        const { path, size, mtime_ms: mtimeMs, content_hash: hash, raw_edges: rawEdges } = rows[i];
+        if (!wanted.has(path)) continue;
+        found.set(path, {
+            size,
+            mtimeMs,
+            hash,
+            nodes: nodesByPath.get(path) ?? [],
+            rawEdges: decodeRawEdges(rawEdges),
+        });
     }
     return found;
 }
@@ -81,8 +114,8 @@ export function writeExtraction(store, { entries = {}, statUpdates = [], deleted
             5,
             140,
         );
-        for (const [path, { size, mtimeMs, hash, rawEdges }] of Object.entries(entries))
-            batch.push(path, mtimeMs, size, hash, encodeRawEdges(rawEdges));
+        for (const [path, { size, mtimeMs, hash, rawEdges, encodedRawEdges }] of Object.entries(entries))
+            batch.push(path, mtimeMs, size, hash, encodedRawEdges ?? encodeRawEdges(rawEdges));
         batch.flush();
     });
 }

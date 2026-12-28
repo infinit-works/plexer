@@ -13,7 +13,14 @@ process.once("message", async ({ items, options }) => {
         const results = items.map((item) => extractFromDisk(item, options));
         // The build does not have to wait until other checkouts can use the results.
         process.send({ results }, () => {
-            shareExtraction(items, results, options);
+            if (options.writeStamp) {
+                for (let i = 0; i < results.length; i++) {
+                    results[i].words = undefined;
+                    results[i].shingles = undefined;
+                    results[i].encodedRawEdges = undefined;
+                }
+                shareExtraction(items, results, options);
+            }
             process.exit(0);
         });
     } catch (error) {

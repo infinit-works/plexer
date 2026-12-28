@@ -42,7 +42,7 @@ import { discoverScopes } from "./scope-discovery.js";
 import {
     checkpointSqliteStore,
     cleanupLegacyCacheFiles,
-    computeNormalizedShingles,
+    computeFileShingles,
     createAstShinglesBatchWriter,
     deleteAstShinglesOfFiles,
     getSqliteMeta,
@@ -56,15 +56,13 @@ import {
     setSqliteMetaMany,
     sqliteHasGraph,
     withSqliteTransaction,
+    writeGraphDiffToSqlite,
     writeGraphToSqlite,
 } from "../storage/sqlite-store.js";
 import { prepareWorktreeDeltaIndex } from "../storage/worktree.js";
 
 const RESOLVER_SCHEMA_VERSION = "v2-untyped-member";
 const MIN_SCOPE_NODES = 5;
-
-const SHINGLE_SYMBOL_KINDS = new Set(["function", "method", "class", "struct", "interface", "trait", "impl", "module"]);
-const MIN_SHINGLE_TOKENS = 28;
 
 const CMAKE_INC_KEYWORDS = new Set(["PUBLIC", "PRIVATE", "INTERFACE", "SYSTEM", "BEFORE", "AFTER"]);
 
@@ -87,8 +85,6 @@ const isSameScopes = (one, other) =>
 // ── Manifest / Resolver Config Readers ───────────────────────────────────────
 
 const MAX_MD_DOC_BYTES = 1_000_000;
-const MAX_SHINGLE_SCRATCH_LINES = 16_777_216;
-const SHINGLE_RESET_THRESHOLD = 65_536;
 
 function stripGoComment(rawLine) {
     let quote = null;
@@ -651,76 +647,44 @@ function withStatUpdates(fingerprint, statUpdates) {
 
 // ── AST Shingles ─────────────────────────────────────────────────────────────
 
-let shingleLineStartsScratch = new Int32Array(1024);
-
-function buildLineStartOffsets(raw) {
-    let starts = shingleLineStartsScratch;
-    starts[0] = 0;
-    let count = 1,
-        idx = raw.indexOf("\n");
-    while (idx !== -1) {
-        if (count >= starts.length) {
-            const nextLen = Math.min(MAX_SHINGLE_SCRATCH_LINES, starts.length * 2);
-            if (nextLen <= starts.length) break;
-            const next = new Int32Array(nextLen);
-            next.set(starts);
-            starts = shingleLineStartsScratch = next;
-        }
-        starts[count++] = idx + 1;
-        idx = raw.indexOf("\n", idx + 1);
-    }
-    return { starts, lineCount: count };
-}
-
-function groupShingleTargetsByPath(codeNodes, onlyPaths = null) {
+/** Replaces the shingles of the files `paths`, or of all files. Reuses shingles precomputed in workers when present. */
+function replaceShingles({ root, sqliteStore, extraction }, codeNodes, paths) {
+    if (paths) deleteAstShinglesOfFiles(sqliteStore, paths);
+    const writer = createAstShinglesBatchWriter(sqliteStore, { clearAll: !paths });
+    const precomputed = extraction?.shingles;
+    const onlyPaths = paths ? new Set(paths) : null;
     const byPath = new Map();
     for (let i = 0; i < codeNodes.length; i++) {
         const n = codeNodes[i];
-        if (!n?.path || !SHINGLE_SYMBOL_KINDS.has(n.kind) || isArtifactNode(n) || (onlyPaths && !onlyPaths.has(n.path)))
-            continue;
-        const m = typeof n.span === "string" ? /^L?(\d+)(?:-L?(\d+))?$/.exec(n.span) : null;
-        if (!m) continue;
-        const startLine = Number(m[1]),
-            endLine = m[2] ? Number(m[2]) : startLine;
-        if (startLine < 1 || endLine <= startLine) continue;
+        if (!n?.path || isArtifactNode(n) || (onlyPaths && !onlyPaths.has(n.path))) continue;
         let list = byPath.get(n.path);
         if (!list) {
             list = [];
             byPath.set(n.path, list);
         }
-        list.push({ node: n, startLine, endLine });
+        list.push(n);
     }
-    return byPath;
-}
-
-function writeShingles(writer, rel, raw, items) {
-    const { starts, lineCount } = buildLineStartOffsets(raw);
-    for (let i = 0; i < items.length; i++) {
-        const { node, startLine, endLine } = items[i];
-        const sIdx = Math.max(0, startLine - 1);
-        if (sIdx >= lineCount) continue;
-        const from = starts[sIdx],
-            to = endLine < lineCount ? starts[endLine] : raw.length;
-        if (to - from < 80) continue;
-        const { tokenCount, hashes } = computeNormalizedShingles(raw, { startOffset: from, endOffset: to });
-        if (tokenCount >= MIN_SHINGLE_TOKENS && hashes.length > 0)
-            writer.push(rel, node.id, node.kind, startLine, endLine, tokenCount, hashes);
-    }
-    if (shingleLineStartsScratch.length > SHINGLE_RESET_THRESHOLD) shingleLineStartsScratch = new Int32Array(1024);
-}
-
-/** Replaces the shingles of the files `paths`, or of all files. */
-function replaceShingles({ root, sqliteStore }, codeNodes, paths) {
-    if (paths) deleteAstShinglesOfFiles(sqliteStore, paths);
-    const writer = createAstShinglesBatchWriter(sqliteStore, { clearAll: !paths });
-    for (const [rel, items] of groupShingleTargetsByPath(codeNodes, paths && new Set(paths))) {
+    for (const [rel, fileNodes] of byPath) {
+        const ready = precomputed?.get(rel);
+        if (ready) {
+            for (let i = 0; i < ready.length; i++) {
+                const s = ready[i];
+                writer.push(rel, s.id, s.kind, s.startLine, s.endLine, s.tokenCount, s.blob);
+            }
+            continue;
+        }
         try {
-            writeShingles(writer, rel, readFileSync(join(root, rel), "utf8"), items);
+            const rows = computeFileShingles(readFileSync(join(root, rel), "utf8"), fileNodes);
+            for (let i = 0; i < rows.length; i++) {
+                const s = rows[i];
+                writer.push(rel, s.id, s.kind, s.startLine, s.endLine, s.tokenCount, s.blob);
+            }
         } catch {
             /* skip unreadable */
         }
     }
     writer.flush();
+    precomputed?.clear();
 }
 
 // ── Nothing Changed ──────────────────────────────────────────────────────────
@@ -768,10 +732,18 @@ function runUnchangedSqliteBuild(ctx) {
 
 function stampDependencyNodes(nodes, manifestMounts) {
     const depPrefixes = manifestMounts?.dependencyPrefixes;
-    for (const n of nodes) {
-        if (n.path && (isDependencyPath(n.path) || depPrefixes?.some((p) => pathUnderPrefix(n.path, p))))
-            n.dependency = true;
-        else if (n.dependency !== undefined) delete n.dependency;
+    for (let i = 0; i < nodes.length; i++) {
+        const n = nodes[i];
+        const isDep = Boolean(
+            n.path && (isDependencyPath(n.path) || depPrefixes?.some((p) => pathUnderPrefix(n.path, p))),
+        );
+        if (isDep) {
+            if (n.dependency !== true) nodes[i] = { ...n, dependency: true };
+        } else if (n.dependency !== undefined) {
+            const copy = { ...n };
+            delete copy.dependency;
+            nodes[i] = copy;
+        }
     }
 }
 
@@ -782,14 +754,31 @@ function buildManifestMountsMeta(manifestMounts) {
 
 // ── Build From Changed Sources ───────────────────────────────────────────────
 
+function groupPriorCodeNodes(priorNodes, clean) {
+    if (!Array.isArray(priorNodes) || !clean?.size) return undefined;
+    const byPath = new Map();
+    for (let i = 0; i < priorNodes.length; i++) {
+        const n = priorNodes[i];
+        if (!n?.path || isArtifactNode(n) || !clean.has(n.path)) continue;
+        let list = byPath.get(n.path);
+        if (!list) {
+            list = [];
+            byPath.set(n.path, list);
+        }
+        list.push(n);
+    }
+    return byPath;
+}
+
 /**
  * The definitions and raw edges of all files, extracted now or kept from the last build, and what they mention by path.
  */
-function gatherExtraction({ sqliteStore, extraction, clean }) {
+function gatherExtraction({ sqliteStore, extraction, clean, prior }) {
     const { nodes, rawEdges, entries } = extraction,
         fpEntries = {};
     for (const [rel, entry] of Object.entries(entries)) fpEntries[rel] = fingerprintEntry(entry);
-    for (const [rel, entry] of readExtraction(sqliteStore, clean)) {
+    const nodesByPath = groupPriorCodeNodes(prior?.nodes, clean);
+    for (const [rel, entry] of readExtraction(sqliteStore, clean, { nodesByPath })) {
         for (const node of entry.nodes) nodes.push(node);
         for (const edge of entry.rawEdges) rawEdges.push(edge);
         fpEntries[rel] = fingerprintEntry(entry);
@@ -811,20 +800,23 @@ function persistToSqlite(ctx, graph, { codeNodes, entries, configHash, resolveOp
     const { sqliteStore, isIncremental, statUpdates, dbMeta, dirtyPaths, deletedPaths, artifactBundle } = ctx;
     const { edges } = graph;
     let nextGraphVersion = dbMeta.graphVersion;
-    tryExecSqlitePragma(sqliteStore.db, "PRAGMA cache_size = -2000;");
+    tryExecSqlitePragma(sqliteStore.db, "PRAGMA cache_size = -16000;");
     withSqliteTransaction(sqliteStore, () => {
         writeExtraction(sqliteStore, { entries, statUpdates, deleted: deletedPaths, replaceAll: !isIncremental });
         for (const path of Object.keys(entries)) delete entries[path];
-        nextGraphVersion = writeGraphToSqlite(sqliteStore, graph);
+        nextGraphVersion = isIncremental
+            ? writeGraphDiffToSqlite(sqliteStore, graph)
+            : writeGraphToSqlite(sqliteStore, graph);
         if (ctx.graphOnly && !ctx.exportWiring) edges.length = 0;
         replaceShingles(ctx, codeNodes, isIncremental ? [...dirtyPaths, ...deletedPaths] : null);
-        tryExecSqlitePragma(sqliteStore.db, "PRAGMA shrink_memory;");
+        tryExecSqlitePragma(sqliteStore.db, "PRAGMA cache_size = -2000; PRAGMA shrink_memory;");
         const canUpdateWords = isIncremental && dbMeta.searchReady;
         tryWriteSearchIndex(ctx, graph, {
             dirtyPaths: canUpdateWords ? dirtyPaths : undefined,
             deletedPaths: canUpdateWords ? deletedPaths : undefined,
             words: ctx.extraction.words,
         });
+        ctx.extraction.words?.clear();
         setSqliteMetaMany(sqliteStore, {
             config_hash: configHash,
             artifacts_hash: artifactBundle.artifactsDigest,
@@ -956,12 +948,12 @@ function runResolutionBuild(ctx) {
         artifactBundle,
         manifestMounts,
     } = ctx;
-    const walked = ctx.walked ?? ctx.ensureWalked().walked;
     const { codeNodes, rawEdges, mentions, entries, fpEntries } = gatherExtraction(ctx);
     lap("read facts of unchanged files");
     stampDependencyNodes(codeNodes, manifestMounts);
     const finalScopes = applyMinSubstanceGuard(discoveredScopes, codeNodes);
     const sameScopes = isSameScopes(finalScopes, ctx.scopes);
+    const walked = sameScopes ? ctx.walked : (ctx.walked ?? ctx.ensureWalked().walked);
     const finalBundle = sameScopes
         ? configBundle
         : readResolverConfigBundle(root, walked, finalScopes, outDir, configBundle);
@@ -986,10 +978,12 @@ function runResolutionBuild(ctx) {
         repoFileSet: artifactBundle?.repoFileSet,
         adapters: artifactBundle?.adapters,
     });
+    rawEdges.length = 0;
     codeEdges.sort(edgeOrder);
     lap("link code");
 
     const art = linkArtifacts(ctx, codeNodes, codeEdges, mentions);
+    mentions.clear();
     lap("link docs, settings and routes");
     const nodes =
         art.nodes.length > 0 ? [...codeNodes, ...art.nodes].sort((a, b) => compareUtf16(a.id, b.id)) : codeNodes;
@@ -1100,7 +1094,66 @@ function resolveSeedAndDrift(root, outDir, opts) {
     return { seed, knownDrift };
 }
 
-function resolveBuildEnvInputs(root, outDir, opts, prior, dbMeta, extraction, ensureWalked, pre) {
+function tryReusePersistedEnv(root, outDir, sqliteStore, opts, prior, dbMeta, extraction) {
+    if (
+        !opts.configsUnchanged ||
+        !opts.docsUnchanged ||
+        !opts.artifactsUnchanged ||
+        !opts.noFileAddRemove ||
+        opts.includeDocs === false ||
+        !prior ||
+        !dbMeta.docsHash ||
+        opts.onlyDirs?.length > 0 ||
+        opts.extensions?.length > 0
+    )
+        return null;
+    const fp = readFingerprint(outDir);
+    if (!fp?.configs || !fp?.docs || !fp?.artifacts || fp.configHash !== prior.meta?.config_hash) return null;
+    if (Object.keys(fp.artifacts).length >= 5000) return null;
+    const saved = readResolveOptions(sqliteStore, root);
+    if (!saved?.discoveredScopes || !saved.scopes || !saved.configFiles) return null;
+    const kept =
+        saved.discoveredScopes.length > 1
+            ? (prior.nodes ?? []).filter((n) => !isArtifactNode(n) && extraction.clean.has(n.path))
+            : [];
+    const scopes = applyMinSubstanceGuard(saved.discoveredScopes, [...kept, ...extraction.nodes]);
+    if (!isSameScopes(scopes, saved.scopes)) return null;
+    const walked = opts.knownDrift?._walked;
+    if (!Array.isArray(walked)) return null;
+    const artifactBundle = readArtifactFilesBundle(root, { outDir, walked });
+    if (artifactBundle.leftOut) return null;
+    return {
+        walked: null,
+        discoveredScopes: saved.discoveredScopes,
+        docsBundle: { docsDigest: dbMeta.docsHash, docSnapshots: fp.docs, markdownDocs: [] },
+        artifactBundle,
+        scopes,
+        goModules: saved.goModules ?? [],
+        tsConfigs: saved.tsConfigs ?? [],
+        packageConfigs: saved.packageConfigs ?? [],
+        ecoManifests: {
+            cargoCrates: saved.cargoCrates ?? new Map(),
+            cargoCrateRoots: saved.cargoCrateRoots ?? [],
+            cargoCrateRootFiles: saved.cargoCrateRootFiles ?? new Set(),
+            composerPsr4: saved.composerPsr4 ?? [],
+            pythonRoots: saved.pythonRoots ?? [],
+            swiftTargets: saved.swiftTargets ?? new Map(),
+            dartPackages: saved.dartPackages ?? new Map(),
+            packageDirs: saved.packageDirs ?? new Map(),
+            foundryRemappings: saved.foundryRemappings ?? [],
+            cIncludeDirs: saved.cIncludeDirs ?? [],
+        },
+        configBundle: {
+            configFiles: saved.configFiles,
+            configContents: new Map(),
+            configSnapshots: fp.configs,
+            hashParts: [],
+        },
+        configHash: fp.configHash,
+    };
+}
+
+function resolveBuildEnvInputs(root, outDir, sqliteStore, opts, prior, dbMeta, extraction, ensureWalked, pre) {
     const cachedEnv = resolvedEnvCache.get(resolve(outDir));
     if (
         opts.configsUnchanged &&
@@ -1115,6 +1168,8 @@ function resolveBuildEnvInputs(root, outDir, opts, prior, dbMeta, extraction, en
     ) {
         return { ...cachedEnv, walked: null };
     }
+    const persisted = tryReusePersistedEnv(root, outDir, sqliteStore, opts, prior, dbMeta, extraction);
+    if (persisted) return persisted;
     const w = ensureWalked();
     const discoveredScopes = pre.discoveredScopes ?? discoverScopes(root, w.repoFiles, opts.contextDir);
     const docsBundle = pre.docsBundle ?? readMarkdownDocsBundle(root, opts.includeDocs, { outDir, walked: w.walked });
@@ -1324,6 +1379,8 @@ async function buildLocked(root, outDir, opts) {
     const extraction = await extractSourceFiles(files, known, {
         reuse: opts.reuse,
         countWords: true,
+        computeShingles: true,
+        preEncodeRawEdges: true,
         isLuau,
         luauChanged: dbMeta.luauKey !== luauKey,
         changed: knownDrift ? new Set([...knownDrift.changed, ...knownDrift.added]) : undefined,
@@ -1365,7 +1422,7 @@ async function buildLocked(root, outDir, opts) {
         errors,
     };
     const readEnv = (prior) =>
-        resolveBuildEnvInputs(root, outDir, opts, prior, dbMeta, extraction, walker.ensureWalked, pre);
+        resolveBuildEnvInputs(root, outDir, sqliteStore, opts, prior, dbMeta, extraction, walker.ensureWalked, pre);
     const built =
         (isEditOnly(ctx, opts) && runEditBuild(ctx)) ||
         runBuildWithSettings({ ...ctx, walked: walker.getWalked() }, readEnv);

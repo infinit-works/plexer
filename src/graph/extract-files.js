@@ -14,7 +14,7 @@ import { languageLabelOf } from "../util/languages.js";
 const WORKER = fileURLToPath(new URL("./extract-worker.js", import.meta.url));
 const MIN_FILES_FOR_WORKERS = 64;
 const MIN_FILES_PER_WORKER = 32;
-const MAX_WORKERS = 8;
+const MAX_WORKERS = 4;
 /** A worker with less source than this is done before the machine code that V8 optimizes for the parsers pays. */
 const MIN_BYTES_TO_OPTIMIZE = 1024 * 1024;
 const MAX_STDERR = 16 * 1024;
@@ -53,7 +53,7 @@ function startWorker(items, options, children) {
     const { NODE_TEST_CONTEXT, ...env } = process.env;
     const isShort = items.reduce((sum, { size }) => sum + size, 0) < MIN_BYTES_TO_OPTIMIZE;
     const child = fork(WORKER, [], {
-        execArgv: ["--v8-pool-size=2", ...(isShort ? ["--liftoff-only"] : [])],
+        execArgv: ["--v8-pool-size=2", "--max-semi-space-size=4", ...(isShort ? ["--liftoff-only"] : [])],
         serialization: "advanced",
         stdio: ["ignore", "ignore", "pipe", "ipc"],
         env,
@@ -119,10 +119,25 @@ async function extractAll(items, options, meanwhile) {
  *   isLuau        whether `.lua` files are Luau, as a function of the path, and with `luauChanged` whether that is new
  */
 export async function extractSourceFiles(files, known, opts = {}) {
-    const { reuse = true, changed, countWords, isLuau, luauChanged, meanwhile } = opts,
+    const {
+            reuse = true,
+            changed,
+            countWords,
+            computeShingles,
+            preEncodeRawEdges,
+            isLuau,
+            luauChanged,
+            meanwhile,
+        } = opts,
         trustStat = (opts.trustStat ?? true) && process.env.PLEXER_REFRESH !== "hash";
     const stamp = isAstCasEnabled() ? (opts.casStamp ?? extractorStamp()) : null,
-        options = { readStamp: reuse && hasAstCasDir() ? stamp : null, writeStamp: stamp, countWords };
+        options = {
+            readStamp: reuse && hasAstCasDir() ? stamp : null,
+            writeStamp: stamp,
+            countWords,
+            computeShingles,
+            preEncodeRawEdges,
+        };
     const clean = new Set(),
         statUpdates = [],
         items = [];
@@ -148,13 +163,15 @@ export async function extractSourceFiles(files, known, opts = {}) {
         nodes = [],
         rawEdges = [],
         errors = [],
-        words = countWords ? new Map() : undefined;
-    for (const { rel, error, warning, isShared, words: found, ...entry } of results) {
+        words = countWords ? new Map() : undefined,
+        shingles = computeShingles ? new Map() : undefined;
+    for (const { rel, error, warning, isShared, words: found, shingles: foundShingles, ...entry } of results) {
         entries[rel] = entry;
         for (const node of entry.nodes) nodes.push(node);
         for (const edge of entry.rawEdges) rawEdges.push(edge);
         if (error ?? warning) errors.push(error ?? warning);
         if (found) words.set(rel, found);
+        if (foundShingles) shingles.set(rel, foundShingles);
     }
     return {
         nodes,
@@ -162,6 +179,7 @@ export async function extractSourceFiles(files, known, opts = {}) {
         entries,
         errors,
         words,
+        shingles,
         clean,
         statUpdates,
         shared: results.filter(({ isShared }) => isShared).length,
