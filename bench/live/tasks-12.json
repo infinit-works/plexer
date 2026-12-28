@@ -1,0 +1,174 @@
+[
+ {
+  "project": "zod",
+  "commit": "4c2fdb5d3ece6b22f29054d899fd3386b4d226ef",
+  "time": 1797281481,
+  "request": "perf(v4): collect a failed compiled parse's issues in a second compiled pass",
+  "files": [
+   "packages/zod/src/v4/core/compile.ts",
+   "packages/zod/src/v4/core/schemas.ts"
+  ],
+  "tests": [
+   "packages/zod/src/v4/core/tests/compile-differential.test.ts",
+   "packages/zod/src/v4/core/tests/compile.test.ts"
+  ]
+ },
+ {
+  "project": "zod",
+  "commit": "3202cedf255f9cb1df1b790ae481b8aa04009813",
+  "time": 1797235289,
+  "request": "fix(v4): keep validate's when checks off unfinished values, and order tuple issues by path\n\nA container `z.validate` stops early now marks its value unfinished, so a `.refine(fn, { when })` never runs on its half-built value; validate used to throw there where safeParse returned an issue. The mark carries through unions, intersections and memoized repeat visits. Records keep walking, so their `when` checks still run.\n\nA tuple now reports its fixed items' issues before its rest elements', so the issue order follows the path.\n\nA generative test checks that validate agrees with safeParse across the compile corpus.",
+  "files": [
+   "packages/zod/src/v4/core/memoizer.ts",
+   "packages/zod/src/v4/core/schemas.ts"
+  ],
+  "tests": [
+   "packages/zod/src/v4/classic/tests/tuple.test.ts",
+   "packages/zod/src/v4/classic/tests/validate.test.ts",
+   "packages/zod/src/v4/core/tests/compile-generative.test.ts"
+  ]
+ },
+ {
+  "project": "zod",
+  "commit": "4690a905c2364ec0be6293ff663bc61a903b6184",
+  "time": 1797112838,
+  "request": "perf(v4): close z.compile codegen gaps on defaults, optional keys and unions\n\nOptional keys, union branches, tuple tails and catch no longer run in a closure created per parse: a failure leaves a labelled block instead. A default reads `defaultValue` once, as the runtime does, so a factory's value is no longer copied (the runtime returns it as is), and a primitive constant default is emitted inline. Number and boolean checks drop a redundant `typeof`, a discriminated union checks object-ness once, and the validator no longer builds union outputs. The URL check skips its tab/newline `replace` when there is nothing to strip.\n\nThe differential and generative compile tests now also compare references: a node the runtime hands back unchanged across parses must be the same reference compiled, and one it rebuilds must be rebuilt.",
+  "files": [
+   "packages/zod/src/v4/classic/schemas.ts",
+   "packages/zod/src/v4/core/api.ts",
+   "packages/zod/src/v4/core/compile.ts",
+   "packages/zod/src/v4/core/schemas.ts",
+   "packages/zod/src/v4/core/util.ts",
+   "packages/zod/src/v4/mini/schemas.ts"
+  ],
+  "tests": [
+   "packages/zod/src/v4/core/tests/compile-differential.test.ts",
+   "packages/zod/src/v4/core/tests/compile-generative.test.ts"
+  ]
+ },
+ {
+  "project": "zod",
+  "commit": "6547554142c45b14ced0eb45b2ea1d32a2dec17d",
+  "time": 1797214031,
+  "request": "feat(v4): let the error formatters take a failed safeParse result\n\nflattenError, formatError and treeifyError accept any object carrying issues,\nso z.flattenError(result) works on a failed result as well as on\nresult.error, with the same typed output. They already read only .issues;\nprettifyError already took any { issues }.",
+  "files": [
+   "packages/zod/src/v4/core/errors.ts"
+  ],
+  "tests": [
+   "packages/zod/src/v4/classic/tests/error-utils.test.ts"
+  ]
+ },
+ {
+  "project": "click",
+  "commit": "7a81527cb44fad28614e214b9c1089a6b0757659",
+  "time": 1796841036,
+  "request": "Apply patches, add tests, fix typos to get branch to mergeable state\n\n- Note _base_utils use for unwinding core.py circular imports.\n- Remove empty _parser.py and note better parse error messages.\n- Test negative integers as option values.\n- Note Context.protected_args is removed.\n- Restore invalid start character error for option names.\n- Test suggestions with token_normalize_func.\n- Suggest names using the normalized token, show the typed token.\n- Raise error when option declared more than once.\n- Deprecate Parameter.consume_value.\n- Hide handle_parse_result implementation.\n- Ensure _consume_value only gets list for multiple.\n- Restore shell completion action to pre parser rewrite.\n- Disallow optional arguments before variadatics unless both are optional.\n- Update CHANGES.md\n- Apply patch to use old parser behavior for arguments after variadic.",
+  "files": [
+   "src/click/_base_utils.py",
+   "src/click/_parser.py",
+   "src/click/_utils.py",
+   "src/click/core.py"
+  ],
+  "tests": [
+   "tests/test_arguments.py",
+   "tests/test_custom_classes.py",
+   "tests/test_deprecations.py",
+   "tests/test_normalization.py",
+   "tests/test_options.py",
+   "tests/test_shell_completion.py"
+  ]
+ },
+ {
+  "project": "click",
+  "commit": "9016a2b6766da05538b22f44ca3d82b863024676",
+  "time": 1795075139,
+  "request": "Factor command parser into function. Unwind circular imports a bit.",
+  "files": [
+   "src/click/_base_utils.py",
+   "src/click/_parser.py",
+   "src/click/core.py",
+   "src/click/formatting.py"
+  ],
+  "tests": [
+   "tests/test_options.py"
+  ]
+ },
+ {
+  "project": "click",
+  "commit": "7996a89c5a4ce1c451e2e1c9c5a00eb0c844d4ce",
+  "time": 1794474057,
+  "request": "Help pages no longer break a line within a hyphenated word\n\n reverts part of an earlier change.",
+  "files": [
+   "src/click/_textwrap.py",
+   "src/click/formatting.py"
+  ],
+  "tests": [
+   "tests/test_compat.py",
+   "tests/test_formatting.py"
+  ]
+ },
+ {
+  "project": "click",
+  "commit": "c4dd0cd968f61d0ee7a163af810bd695ed893ec3",
+  "time": 1793450625,
+  "request": "Stop passing a deprecated command's help text through `gettext`",
+  "files": [
+   "src/click/core.py"
+  ],
+  "tests": [
+   "tests/test_commands.py"
+  ]
+ },
+ {
+  "project": "clap",
+  "commit": "78d70f3c68b9f99dcdd1b28b846a8e824ea7d497",
+  "time": 1789260760,
+  "request": "feat(derive): Defer enum subcommand initialization\n\nAdd an explicit boolean defer attribute on Parser and Subcommand enums.\nKeep variant metadata eager while delaying argument augmentation until\nits subcommand is built. Default to eager in v4 and deferred under\nunstable-v5, with an explicit opt-out.\n\nDocument the enum-only scope, including delayed Args metadata and the\nindependent settings of flattened and nested enums. Reject unsupported\nattribute locations and preserve raw defer(callback) syntax.\n\nPart of an earlier change",
+  "files": [
+   "clap_derive/src/attr.rs",
+   "clap_derive/src/derives/subcommand.rs",
+   "clap_derive/src/item.rs",
+   "src/_derive/mod.rs"
+  ],
+  "tests": [
+   "tests/derive/defer.rs"
+  ]
+ },
+ {
+  "project": "clap",
+  "commit": "c2ced1aed1f30d468dfaa6ddbd53403fc667450b",
+  "time": 1763555563,
+  "request": "feat: Add default_values_if and default_values_ifs to match default_values",
+  "files": [
+   "clap_builder/src/builder/arg.rs",
+   "clap_builder/src/parser/parser.rs"
+  ],
+  "tests": [
+   "tests/builder/default_vals.rs"
+  ]
+ },
+ {
+  "project": "clap",
+  "commit": "1ca55413c8e79c3b437054c0d9dc7e4691bd3e71",
+  "time": 1785515033,
+  "request": "fix(help): Bracket values past the minimum\n\nAn option declared with a value-count range, like `num_args(1..=2)` with\ntwo value names, rendered as\n\n    --example <FOO> <BAR>\n\nwhile the parser accepts `--example FOO`, so the help contradicted what\nthe parser would take. Render the value names past the minimum as\noptional instead\n\n    --example <FOO> [BAR]\n\nAn option whose value is optional as a whole is bracketed by\n`stylize_arg_suffix`, so its names stay unbracketed to avoid `[[name]]`.",
+  "files": [
+   "clap_builder/src/builder/arg.rs"
+  ],
+  "tests": [
+   "tests/builder/help.rs"
+  ]
+ },
+ {
+  "project": "clap",
+  "commit": "144e5cb46d946f97e51b7122eadd3134ee127bef",
+  "time": 1771279234,
+  "request": "fix(parser): Allow --help to propagate up through subcommands with ignore_erros",
+  "files": [
+   "clap_builder/src/parser/parser.rs"
+  ],
+  "tests": [
+   "tests/builder/ignore_errors.rs"
+  ]
+ }
+]

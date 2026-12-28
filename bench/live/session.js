@@ -13,12 +13,13 @@ const MINUTES = 20,
 /** Commands that may fetch the answer. What they match is read by hand, because it may be harmless. */
 export const OUTSIDE = new RegExp(
     [
-        String.raw`\b(?:curl|wget|gh)\s`,
-        String.raw`\bgit (?:clone|fetch|pull|ls-remote|remote add)\b`,
-        String.raw`\b(?:npm|pnpm|yarn) (?:pack|view|i|install|add|dlx)\b|\bnpx\s`,
-        String.raw`\bpip3? (?:download|install)\b|\buv (?:pip|add|sync)\b`,
-        String.raw`\bgo (?:get|install|mod download)\b|\bcargo (?:install|add|update|fetch)\b`,
-        String.raw`urllib|urlopen|http\.client|requests\.get|\bfetch\(`,
+        String.raw`\b(?:curl|wget|gh|nc|ncat|netcat|socat)\s`,
+        String.raw`\bgit\s+-C\s`,
+        String.raw`\bgit\s+(?:(?:--git-dir(?:=|\s+)\S+|--work-tree(?:=|\s+)\S+|-c\s+\S+)\s+)*(?:clone|fetch|pull|ls-remote|remote\s+add)\b`,
+        String.raw`\b(?:npm|pnpm|yarn|bun)\s+(?:pack|view|i|install|add|dlx|x)\b|\b(?:npx|bunx|pnpx)\s`,
+        String.raw`\bpip3?\s+(?:download|install)\b|\buv\s+(?:pip|add|sync)\b`,
+        String.raw`\bgo\s+(?:get|install|mod\s+download)\b|\bcargo\s+(?:install|add|update|fetch)\b`,
+        String.raw`\b(?:urllib|urlopen|http\.client|https?\.(?:get|Get|request)|requests\.(?:get|post|request)|httpx|aiohttp|socket\.(?:create_connection|connect|socket)|(?:import|from)\s+socket)\b|require\(\s*["'](?:node:)?https?["']\s*\)|\bfetch\(`,
     ].join("|"),
 );
 /** List prices per million tokens, for sessions that end without a total. */
@@ -45,17 +46,47 @@ export async function setUp(run, task, name) {
     return { seconds, changed: stdout.trim() };
 }
 
+/** Extract only model-generated text from deduplicated assistant message blocks (excluding thinking signatures and JSON wrappers). */
+function estimateAssistantOutputTokens(messages) {
+    const seenBlocks = new Map();
+    for (const message of messages) {
+        const msgId = message?.id ?? `anon-${seenBlocks.size}`;
+        let blockMap = seenBlocks.get(msgId);
+        if (!blockMap) {
+            blockMap = new Map();
+            seenBlocks.set(msgId, blockMap);
+        }
+        const content = Array.isArray(message?.content) ? message.content : [];
+        for (const block of content) {
+            if (!block || typeof block !== "object") continue;
+            if (block.type === "text" && typeof block.text === "string") {
+                blockMap.set(`text:${block.text}`, block.text);
+            } else if (block.type === "thinking" && typeof block.thinking === "string") {
+                blockMap.set(`thinking:${block.thinking}`, block.thinking);
+            } else if (block.type === "tool_use") {
+                const payload = `${block.name ?? ""}${block.input !== undefined ? JSON.stringify(block.input) : ""}`;
+                blockMap.set(`tool_use:${block.id ?? payload}`, payload);
+            }
+        }
+    }
+    let chars = 0;
+    for (const blockMap of seenBlocks.values()) {
+        for (const text of blockMap.values()) chars += text.length;
+    }
+    return Math.round(chars / 4);
+}
+
 /**
  * Tokens by kind. A session that was stopped has no total, so its messages are added up. Several events can repeat one
- * message, and their output is estimated from the text, because they are sent before it is counted.
+ * message, and their output is estimated from deduplicated text, because they are sent before it is counted.
  */
-function tokensOf(events, result) {
+export function tokensOf(events, result) {
     const messages = events.filter((event) => event.type === "assistant").map((event) => event.message);
     const usages = result
         ? [result.usage]
         : [
               ...new Map(messages.map(({ id, usage }) => [id, { ...usage, output_tokens: 0 }])).values(),
-              { input_tokens: 0, output_tokens: Math.round(JSON.stringify(messages.map((m) => m.content)).length / 4) },
+              { input_tokens: 0, output_tokens: estimateAssistantOutputTokens(messages) },
           ];
     const total = { input: 0, output: 0, cacheRead: 0, cacheWrite5m: 0, cacheWrite1h: 0 };
     for (const usage of usages) {

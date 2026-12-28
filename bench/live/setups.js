@@ -1,28 +1,45 @@
 /** What Claude Code works with, installed as each tool's own instructions say. */
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, readdirSync } from "node:fs";
+import { randomBytes } from "node:crypto";
+import { existsSync, mkdirSync, readdirSync, renameSync, rmSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { CACHE } from "../corpus.js";
 
 const ROOT = resolve(import.meta.dirname, "../..");
 const TOOL = "/root/.local/tool";
 
-/** Plexer as npm would publish it from the current commit. */
-function packPlexer() {
+/** Plexer as npm would publish it from the current commit. Safe under concurrent callers. */
+export function packPlexer() {
     const commit = execFileSync("git", ["rev-parse", "--short=12", "HEAD"], { cwd: ROOT, encoding: "utf8" }).trim(),
         prefix = join(CACHE, "live", `plexer-${commit}`);
     if (existsSync(join(prefix, "bin/plexer"))) return prefix;
     if (
-        execFileSync("git", ["status", "--porcelain", "--", "src", "bin", "skills", "package.json"], { cwd: ROOT })
-            .length
+        execFileSync("git", ["status", "--porcelain", "--", "src", "bin", "skills", "rules", "package.json"], {
+            cwd: ROOT,
+        }).length
     )
         throw new Error("commit the changes to Plexer first: the sessions use a released version");
-    mkdirSync(prefix, { recursive: true });
-    const npm = (...args) =>
-        execFileSync("npm", [...args, "--loglevel=error"], { cwd: ROOT, stdio: ["ignore", "ignore", "inherit"] });
-    npm("pack", "--pack-destination", prefix);
-    const [archive] = readdirSync(prefix).filter((name) => name.endsWith(".tgz"));
-    npm("install", "--global", "--prefix", prefix, join(prefix, archive));
+    mkdirSync(join(CACHE, "live"), { recursive: true });
+    const stage = join(CACHE, "live", `.plexer-${commit}-${process.pid}-${randomBytes(4).toString("hex")}`);
+    mkdirSync(stage, { recursive: true });
+    try {
+        const npm = (...args) =>
+            execFileSync("npm", [...args, "--loglevel=error"], { cwd: ROOT, stdio: ["ignore", "ignore", "inherit"] });
+        npm("pack", "--pack-destination", stage);
+        const [archive] = readdirSync(stage).filter((name) => name.endsWith(".tgz"));
+        npm("install", "--global", "--prefix", stage, join(stage, archive));
+        try {
+            renameSync(stage, prefix);
+        } catch {
+            // Another concurrent worker finished installing into prefix first.
+            if (!existsSync(join(prefix, "bin/plexer")))
+                throw new Error(`failed to install packed Plexer at ${prefix}`);
+            rmSync(stage, { recursive: true, force: true });
+        }
+    } catch (err) {
+        rmSync(stage, { recursive: true, force: true });
+        throw err;
+    }
     return prefix;
 }
 
