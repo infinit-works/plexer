@@ -97,6 +97,9 @@ export function checkout(name, tool, commit = pinnedCommit(name)) {
     git(dir, "init", "-q");
     git(dir, "fetch", "-q", "--no-tags", "--update-shallow", source, git(source, "rev-parse", commit).trim());
     git(dir, "checkout", "-q", "-B", "main", "FETCH_HEAD");
+    rmSync(join(dir, ".git", "FETCH_HEAD"), { force: true });
+    rmSync(join(dir, ".git", "logs"), { recursive: true, force: true });
+    for (const remote of git(dir, "remote").split("\n").filter(Boolean)) git(dir, "remote", "remove", remote);
     return dir;
 }
 

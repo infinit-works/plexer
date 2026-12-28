@@ -69,8 +69,8 @@ const LINE_NUMBER = /^\s*\d+(?:\s*[:|│→]\s?|\t|\s+)/;
 /** Lines that say something. A lone bracket is not evidence of anything. */
 const telling = (lines) => lines.map((line) => line.trim()).filter((line) => (line.match(/\w/g)?.length ?? 0) >= 3);
 
-/** Mean share of each wanted function's lines printed within the first `size` bytes. `target.source` holds its lines. */
-export function sourcePrinted(output, targets, files, size = SIZES.at(-1)) {
+/** Per-target share of telling source lines printed within the first `size` bytes. `target.source` holds its lines. */
+function sourceShares(output, targets, files, size = SIZES.at(-1)) {
     const printed = new Map();
     let current = null,
         offset = 0;
@@ -87,22 +87,31 @@ export function sourcePrinted(output, targets, files, size = SIZES.at(-1)) {
         if (path) current = path;
         else if (current) printed.set(current, (printed.get(current) ?? new Set()).add(code));
     }
-    return (
-        targets.reduce((sum, { file, source }) => {
-            const lines = telling(source);
-            return (
-                sum + (lines.length ? lines.filter((line) => printed.get(file)?.has(line)).length / lines.length : 0)
-            );
-        }, 0) / targets.length
-    );
+    return targets.map(({ file, source }) => {
+        const lines = telling(source ?? []);
+        return lines.length ? lines.filter((line) => printed.get(file)?.has(line)).length / lines.length : 0;
+    });
 }
 
-/** Share of wanted functions shown per size, and in the whole answer. */
+/** Mean share of each wanted function's lines printed within the first `size` bytes. `target.source` holds its lines. */
+export function sourcePrinted(output, targets, files, size = SIZES.at(-1)) {
+    if (!targets.length) return 0;
+    return sourceShares(output, targets, files, size).reduce((sum, share) => sum + share, 0) / targets.length;
+}
+
+/** Share of wanted functions with at least `threshold` (default 50%) of telling source lines printed within `size` bytes. */
+export function codeReady(output, targets, files, size = SIZES.at(-1), threshold = 0.5) {
+    if (!targets.length) return 0;
+    return sourceShares(output, targets, files, size).filter((share) => share >= threshold).length / targets.length;
+}
+
+/** Share of wanted functions shown per size, code-ready share per size, and whole-answer recall. */
 export function scoreAnswer(output, targets, files) {
     const at = shownAt(output, targets, files);
     return {
         bytes: Buffer.byteLength(output),
         shown: SIZES.map((size) => at.filter((offset) => offset <= size).length / targets.length),
+        codeReady: SIZES.map((size) => codeReady(output, targets, files, size)),
         whole: at.filter((offset) => offset < Infinity).length / targets.length,
     };
 }
@@ -147,6 +156,9 @@ export function answerPlain(project, toolName, { search: only } = {}) {
                     search,
                     bytes: Buffer.byteLength(output),
                     shown: SIZES.map((size) => Number(first <= size)),
+                    codeReady: SIZES.map((size) =>
+                        Math.max(...places.map((place) => codeReady(output, [place], paths, size))),
+                    ),
                     printed: Math.max(...places.map((place) => sourcePrinted(output, [place], paths))),
                 };
             }),

@@ -38,7 +38,13 @@ export async function graph(root) {
             const target = byId.get(edge.target),
                 user = byId.get(edge.source);
             if (!target || !user) return [];
-            return { ...place(target), by: place(user), sites: edge.sites ?? [], tier: edge.confidence };
+            return {
+                ...place(target),
+                by: place(user),
+                sites: edge.sites ?? [],
+                tier: edge.confidence,
+                isImport: edge.relation === "imports",
+            };
         });
     return { nodes: nodes.map(place), links };
 }
@@ -87,5 +93,13 @@ export const speed = {
         arguments: { ops: [{ op: isBaseline ? "ask" : "explore", query: question }] },
     }), // the older server has no `explore`
     hook: hook("post-tool-use"),
+    hooks: {
+        prompt: hook("user-prompt-submit"),
+        postEdit: hook("post-tool-use"),
+        stop: hook("stop"),
+        agyPreInvocation: hook("agy-pre-invocation"),
+        agyPostTool: hook("agy-post-tool"),
+        agyStop: hook("agy-stop"),
+    },
     remove: ["plexer", join(env.HOME, ".cache", "plexer")], // the second holds parsed files of earlier builds
 };

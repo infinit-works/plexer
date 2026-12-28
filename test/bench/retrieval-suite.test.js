@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { scoreAnswer, shownAt, sourcePrinted } from "../../bench/retrieval.js";
+import { codeReady, scoreAnswer, shownAt, sourcePrinted } from "../../bench/retrieval.js";
 import { asQuestion, namesTheCode } from "../../bench/truth/retrieval.js";
 
 const target = { file: "src/cors.ts", name: "cors", start: 60, end: 90 };
@@ -91,4 +91,37 @@ test("source counts only when its lines are printed below the right file", () =>
     assert.equal(printed("src/cors.ts:10-13 cors export function cors(options) {"), 0);
     assert.equal(printed("src/other.ts\n10: export function cors(options) {"), 0);
     assert.equal(sourcePrinted(`src/cors.ts\n${"x".repeat(9000)}\n12:   return headers;`, wanted), 0);
+});
+
+test("codeReady requires at least 50% of telling source lines within each byte cutoff", () => {
+    const wanted = [
+        {
+            file: "src/cors.ts",
+            name: "cors",
+            start: 10,
+            end: 13,
+            source: ["export function cors(options) {", "  const headers = new Headers();", "  return headers;", "}"],
+        },
+        {
+            file: "src/etag.ts",
+            name: "etag",
+            start: 20,
+            end: 23,
+            source: ["export function etag(body) {", "  const digest = hash(body);", "  return digest;", "}"],
+        },
+    ];
+    // Bare location list has shown=1 but codeReady=0.
+    const bare = "src/cors.ts:10-13 cors\nsrc/etag.ts:20-23 etag\n";
+    assert.deepEqual(scoreAnswer(bare, wanted).shown, [1, 1, 1]);
+    assert.deepEqual(scoreAnswer(bare, wanted).codeReady, [0, 0, 0]);
+
+    // 1 of 3 telling lines (< 50%) is not code-ready; 2 of 3 telling lines (>= 50%) is code-ready.
+    const partial = "src/cors.ts\n10: export function cors(options) {\n";
+    assert.equal(codeReady(partial, [wanted[0]]), 0);
+    const halfPlus = "src/cors.ts\n10: export function cors(options) {\n11:   const headers = new Headers();\n";
+    assert.equal(codeReady(halfPlus, [wanted[0]]), 1);
+
+    // First target printed inside 2 KB, second target printed after 4 KB (inside 8 KB).
+    const staggered = `${halfPlus}${"// pad\n".repeat(600)}src/etag.ts\n20: export function etag(body) {\n21:   const digest = hash(body);\n`;
+    assert.deepEqual(scoreAnswer(staggered, wanted).codeReady, [0.5, 0.5, 1]);
 });

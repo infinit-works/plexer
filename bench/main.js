@@ -26,7 +26,7 @@ const self = fileURLToPath(import.meta.url),
 /** Seconds the everyday run may take before it fails. */
 const LIMIT = 150;
 /** Everyday sample per project. The full run uses everything. */
-const SAMPLE = { questions: 20, edits: 22, ways: ["tool", "script and tests"] };
+const SAMPLE = { questions: 20, edits: 22, ways: ["tool", "script and tests", "agy-tool"] };
 
 const { values: options } = parseArgs({
     options: {
@@ -54,12 +54,27 @@ const JOBS = {
         const answers = graph.prepare(graph.loadAnswers(project), root, CORPUS[project].lang);
         const { nodes, links } = await adapter.graph(root, answers);
         if (!links.length) throw new Error(`${tool} stored no links for ${project}: the setup is broken`);
-        const { rows, ...score } = graph.score(
+        const claims = graph.claimsOf(answers, links);
+        const { rows, fnRows, valueRows, allRows, ...score } = graph.score(
             answers,
-            graph.claimsOf(answers, links),
+            claims,
             adapter.defaultTiers ? (tier) => adapter.defaultTiers.includes(tier) : undefined,
         );
-        return { ...score, located: graph.located(answers, nodes), spread: graph.spread(rows) };
+        const unfiltered = adapter.defaultTiers ? graph.score(answers, claims) : null;
+        return {
+            ...score,
+            allEdges: unfiltered
+                ? {
+                      file: unfiltered.file,
+                      function: unfiltered.function,
+                      values: unfiltered.values,
+                      all: unfiltered.all,
+                  }
+                : { file: score.file, function: score.function, values: score.values, all: score.all },
+            located: graph.located(answers, nodes),
+            spread: graph.spread(rows),
+            defRows: { file: rows, function: fnRows, values: valueRows, all: allRows },
+        };
     },
     async retrieval({ project, tool, part, parts, limit, search }) {
         const { answerQuestions } = await import("./retrieval.js");

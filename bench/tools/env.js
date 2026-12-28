@@ -28,8 +28,10 @@ function cleanPath() {
 
 export function cleanEnv(tool, extra = {}) {
     const home = join(CACHE, "homes", tool);
+    const tmp = join(CACHE, "tmp", tool);
     mkdirSync(home, { recursive: true });
-    return { PATH: cleanPath(), HOME: home, TMPDIR: process.env.TMPDIR ?? "/tmp", LANG: "C.UTF-8", ...extra };
+    mkdirSync(tmp, { recursive: true });
+    return { PATH: cleanPath(), HOME: home, TMPDIR: tmp, LANG: "C.UTF-8", ...extra };
 }
 
 export const lineSpan = (span) =>

@@ -50,9 +50,11 @@ function benchmarkNames() {
 test("no shipped file mentions a benchmark project, commit or answer", () => {
     const names = benchmarkNames();
     const files = SHIPPED.flatMap((path) => [...textFiles(join(root, path))]).filter((file) =>
-        /\.(?:js|cjs|mjs|ts|json|md|sh|html|css)$/.test(file),
+        /\.(?:js|cjs|mjs|ts|json|md|sh|html|css|scm|c|h)$/.test(file),
     );
     assert.ok(names.length > 100 && files.length > 150);
+    assert.ok(files.some((file) => file.endsWith(".scm")));
+    assert.ok(files.some((file) => file.endsWith(".c")));
     const found = files.flatMap((file) => {
         const text = readFileSync(file, "utf8");
         return names.filter((name) => text.includes(name)).map((name) => `${file}: ${name}`);

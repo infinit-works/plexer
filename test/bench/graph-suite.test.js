@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
 import { claimsOf, codeOnly, prepare, score } from "../../bench/graph.js";
+import { confidenceTier } from "../../bench/tools/codebase-memory.js";
 import { freeze, pack, unpack } from "../../bench/truth/scip.js";
 
 const root = mkdtempSync(join(tmpdir(), "plexer-graph-suite-"));
@@ -145,4 +146,105 @@ test("a use by a whole file is not credited to its first function", () => {
     ]);
     assert.equal(file.hit, 1);
     assert.equal(byFunction.hit + byFunction.wrong + byFunction.unchecked, 0);
+});
+
+test("pure imports edges stay neutral and never earn file-level usage hits", () => {
+    const importOnly = [
+        { ...link("used", 1, [1]), isImport: true, tier: "resolved" },
+        { ...link("used", 1, [1]), kind: "imports", tier: "imports" },
+        { ...link("used", 1, [1]), tier: "IMPORTS" },
+    ];
+    const scored = result(importOnly);
+    assert.equal(scored.file.hit, 0);
+    assert.equal(scored.file.wrong, 0);
+    // A real usage edge alongside an import edge still earns the hit.
+    const withRealUse = result([...importOnly, link("used", 1, [3])]);
+    assert.equal(withRealUse.file.hit, 1);
+});
+
+test("module-level values get their own precision, recall, and F1 alongside all-definitions F1", () => {
+    const valRoot = mkdtempSync(join(tmpdir(), "plexer-graph-values-"));
+    try {
+        writeFileSync(join(valRoot, "a.ts"), "export function used() {}\nexport const LIMIT = 10;\n");
+        writeFileSync(join(valRoot, "b.ts"), "used();\nconst x = LIMIT;\n");
+        writeFileSync(join(valRoot, "c.ts"), "export const unrelated = 1;\n");
+        const defs = new Map([
+            ["used", { file: 0, name: "used", kind: "function", lines: [1] }],
+            ["LIMIT", { file: 0, name: "LIMIT", kind: "value", lines: [2] }],
+        ]);
+        const valUses = [
+            { symbol: "used", name: "used", file: 1, line: 1, use: 1 },
+            { symbol: "LIMIT", name: "LIMIT", file: 1, line: 2, use: 0 },
+        ];
+        const valScopes = {
+            "a.ts": { functions: [[1, 1, 1]], imports: [] },
+            "b.ts": { functions: [], imports: [] },
+            "c.ts": { functions: [], imports: [] },
+        };
+        const fz = freeze({
+            files: ["a.ts", "b.ts", "c.ts"],
+            definitions: defs,
+            uses: valUses,
+            bases: new Map(),
+            scopes: valScopes,
+        });
+        const ans = prepare(
+            {
+                ...fz,
+                refs: unpack(fz.refs, 4),
+                via: unpack(fz.via, 3),
+                elsewhere: unpack(fz.elsewhere, 3),
+                functions: [valScopes["a.ts"].functions, valScopes["b.ts"].functions, valScopes["c.ts"].functions],
+            },
+            valRoot,
+            "typescript",
+        );
+        const links = [
+            {
+                name: "used",
+                file: "a.ts",
+                start: 1,
+                end: 1,
+                by: { file: "b.ts", start: 1, end: 1 },
+                sites: [1],
+                tier: "t",
+            },
+            {
+                name: "LIMIT",
+                file: "a.ts",
+                start: 2,
+                end: 2,
+                by: { file: "b.ts", start: 2, end: 2 },
+                sites: [2],
+                tier: "t",
+            },
+            {
+                name: "LIMIT",
+                file: "a.ts",
+                start: 2,
+                end: 2,
+                by: { file: "c.ts", start: 1, end: 1 },
+                sites: [1],
+                tier: "t",
+            },
+        ];
+        const s = score(ans, claimsOf(ans, links));
+        assert.equal(s.file.f1, 1);
+        assert.equal(s.values.recall, 1);
+        assert.equal(s.values.precision, 0.5);
+        assert.ok(Math.abs(s.values.f1 - 2 / 3) < 1e-9);
+        assert.equal(s.all.file.hit, 2);
+        assert.equal(s.all.file.all, 2);
+        assert.equal(s.all.file.wrong, 1);
+        assert.ok(Math.abs(s.all.file.f1 - 0.8) < 1e-9);
+    } finally {
+        rmSync(valRoot, { recursive: true, force: true });
+    }
+});
+
+test("codebase-memory confidence tiers split high vs low confidence when present", () => {
+    assert.equal(confidenceTier("CALLS", 0.95), "CALLS:high");
+    assert.equal(confidenceTier("CALLS", 0.75), "CALLS:low");
+    assert.equal(confidenceTier("DECORATES", null), "DECORATES");
+    assert.equal(confidenceTier("OVERRIDE", undefined), "OVERRIDE");
 });

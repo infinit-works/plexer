@@ -4,11 +4,15 @@ import {
     asEditCall,
     claimLines,
     filesIn,
+    judge,
     sampleOf,
     scoreDrift,
     stepsOf,
+    textClaimLines,
+    textOf,
     touchedNames,
     vanishedNames,
+    WAYS,
 } from "../../bench/drift.js";
 import { applyLineChange, BREAKING, generateEdits, HARMLESS, lineChange } from "../../bench/truth/edits.js";
 
@@ -161,4 +165,106 @@ test("each kind of edit changes what it says", () => {
         "export function price(base: number, rate: number, added?: string): number {",
     );
     assert.ok(Object.keys({ ...BREAKING, ...HARMLESS }).length >= 13);
+});
+
+test("WAYS includes Antigravity tool and script replay, and textOf reads injectSteps", () => {
+    assert.ok(WAYS.includes("agy-tool"));
+    assert.ok(WAYS.includes("agy-script"));
+    assert.equal(
+        textOf(
+            JSON.stringify({
+                injectSteps: [{ systemMessage: { systemMessage: "⚠ contract break: foo is gone -> src/b.ts:L3" } }],
+            }),
+        ),
+        "⚠ contract break: foo is gone -> src/b.ts:L3",
+    );
+    assert.equal(
+        textOf(JSON.stringify({ decision: "continue", reason: "src/b.ts:L3 foo is gone" })),
+        "src/b.ts:L3 foo is gone",
+    );
+    const call = asEditCall("a\nx\nb\nx\nc\n", "a\nx\nb\ny\nc\n");
+    assert.equal(call.start_line, 3);
+    assert.equal(call.end_line, 5);
+});
+
+test("judge separates transient intermediate hunk claims from final-state claims", () => {
+    const edit = { file: "src/a.ts", breaks: {}, unsure: [] };
+    const files = new Set(["src/a.ts", "src/b.ts", "src/c.ts"]);
+    const others = new Map([
+        ["src/b.ts", new Set(["foo"])],
+        ["src/c.ts", new Set(["bar"])],
+    ]);
+    // Hunk 1 temporarily broke src/b.ts, hunk 2 restored it, Stop confirmed nothing is broken.
+    const moved = judge(edit, {
+        replies: ["⚠ contract break: foo is gone -> src/b.ts:L4", ""],
+        stop: "",
+        files,
+        others,
+        before: "export function foo() {}\n",
+        after: "\nexport function foo() {}\n",
+        lang: "typescript",
+        name: "hono",
+    });
+    assert.deepEqual(moved.claimed, []);
+    assert.deepEqual(moved.transient, ["src/b.ts"]);
+
+    // When Stop re-confirms the break on the final state, it counts as a final-state claim.
+    const kept = judge(
+        { ...edit, breaks: { "src/b.ts": true } },
+        {
+            replies: ["⚠ contract break: foo is gone -> src/b.ts:L4", ""],
+            stop: "src/b.ts:L4 foo is gone (changed in src/a.ts)",
+            files,
+            others,
+            before: "export function foo() {}\n",
+            after: "",
+            lang: "typescript",
+            name: "hono",
+        },
+    );
+    assert.deepEqual(kept.claimed, ["src/b.ts"]);
+    assert.deepEqual(kept.transient, []);
+});
+
+test("legitimate code-break warnings are not penalized as false alarms on text-links edits", () => {
+    const edit = {
+        kind: "text",
+        file: "src/app.py",
+        token: "FLASK_DEBUG",
+        breaks: {},
+        unsure: [],
+        judged: ["docs/config.rst", "src/helpers.py"],
+    };
+    const files = new Set(["src/app.py", "docs/config.rst", "src/helpers.py"]);
+    const others = new Map([["src/helpers.py", new Set(["helperFn"])]]);
+    const codeBreakOnly = judge(edit, {
+        replies: ["⚠ contract break: helperFn is gone -> src/helpers.py:L12"],
+        stop: "[plexer] Verify these apparent contract mismatches\nsrc/helpers.py:L12 helperFn is gone (changed in src/app.py)",
+        files,
+        others,
+        before: "def helperFn(): pass\n",
+        after: "",
+        lang: "python",
+        name: "flask",
+    });
+    assert.deepEqual(codeBreakOnly.claimed, []);
+    assert.equal(scoreDrift([codeBreakOnly], "claimed").alarms, 0);
+
+    // Genuine stale/text-drift claims still count on text-links edits.
+    const staleWarn = judge(
+        { ...edit, breaks: { "docs/config.rst": true } },
+        {
+            replies: ["⚠ stale: docs/config.rst:L42 still uses FLASK_DEBUG"],
+            stop: "src/helpers.py:L12 helperFn is gone (changed in src/app.py)",
+            files,
+            others,
+            before: "FLASK_DEBUG = True\n",
+            after: "",
+            lang: "python",
+            name: "flask",
+        },
+    );
+    assert.deepEqual(staleWarn.claimed, ["docs/config.rst"]);
+    assert.match(textClaimLines("docs/config.rst:L10 lacks --strict (changed in src/app.py)"), /docs\/config\.rst/);
+    assert.equal(textClaimLines('src/a.ts:L10 Options lacks "timeout" (changed in src/b.ts)'), "");
 });

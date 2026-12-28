@@ -14,11 +14,11 @@
  * The rival is a search: which other files contain a name that the edited file no longer declares?
  */
 import { execFileSync } from "node:child_process";
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { extname, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { gunzipSync } from "node:zlib";
-import { checkout, CORPUS } from "./corpus.js";
+import { CACHE, checkout, CORPUS, pinnedCommit, repository } from "./corpus.js";
 import { codeOnly } from "./graph.js";
 import { seededRng } from "./stats.js";
 import { TOOLS } from "./tools/index.js";
@@ -35,12 +35,13 @@ export function loadEdits(name) {
     const { edits } = loadDrift(name);
     const labelled = JSON.parse(data("text-links.json"))
         .filter((entry) => entry.project === name)
-        .map(({ commit, file, labels }) => {
+        .map(({ commit, file, token, labels }) => {
             const having = (label) => Object.keys(labels).filter((path) => labels[path] === label);
             return {
                 kind: "text",
                 commit,
                 file,
+                token,
                 breaks: Object.fromEntries(having("stale").map((path) => [path, true])),
                 unsure: having("unsure"),
                 judged: Object.keys(labels),
@@ -63,14 +64,22 @@ export function asEditCall(before, after) {
             return {
                 old_string: old,
                 new_string: [...a.slice(from, head), ...lines, ...a.slice(head + removed, to)].join("\n"),
+                start_line: from + 1,
+                end_line: Math.max(from + 1, to),
             };
         }
     }
 }
 
-const textOf = (payload) => {
+export const textOf = (payload) => {
     if (!payload?.trim()) return "";
     const json = JSON.parse(payload);
+    if (Array.isArray(json.injectSteps)) {
+        return json.injectSteps
+            .map((step) => step?.systemMessage?.systemMessage ?? step?.systemMessage ?? "")
+            .filter((text) => typeof text === "string" && text)
+            .join("\n");
+    }
     return json.hookSpecificOutput?.additionalContext ?? json.reason ?? json.systemMessage ?? "";
 };
 
@@ -87,6 +96,21 @@ export const claimLines = (text) =>
     text
         .split("\n")
         .filter((line) => /⚠|still uses|contract break|\bstale\b|\bbroken\b|with \d+ of \d+ required args/i.test(line))
+        .join("\n");
+
+/**
+ * Lines that claim stale text/artifact/config/flag/route drift, excluding code-level contract-break warnings.
+ * Prevents legitimate code-break warnings from counting as false alarms on "fine" text-links labels.
+ */
+export const textClaimLines = (text) =>
+    text
+        .split("\n")
+        .filter((line) => {
+            if (/contract break|with \d+ of \d+ required args/i.test(line)) return false;
+            if (/⚠\s*stale:|\bstale\b|still uses\b/i.test(line)) return true;
+            if (/(?:^|\s)[\w@$+.-]+(?:\/[\w@$+.-]+)*\.[A-Za-z]+(?::L\d+)?\s+lacks\s+[^"'`\s]/.test(line)) return true;
+            return false;
+        })
         .join("\n");
 
 /** Local variables and nested object keys are not declarations that other files can use. */
@@ -178,10 +202,11 @@ export function stepsOf(before, after, diff) {
 }
 
 /**
- * How an edit reaches the disk: by the edit tool, by a script in the shell, or by a script whose command goes on long
- * enough, for tests as an example, that Plexer has read the new code before its hook runs.
+ * How an edit reaches the disk: by Claude's Edit tool, by a script in the shell, by a script whose command goes on
+ * long enough that Plexer has read the new code before its hook runs, or through Antigravity's hooks
+ * (`replace_file_content` / `run_command`, without `originalFile`).
  */
-export const WAYS = ["tool", "script", "script and tests"];
+export const WAYS = ["tool", "script", "script and tests", "agy-tool", "agy-script"];
 
 /** Sends hook events of one session and returns what each says. */
 function hooksFor(dispatchHostEvent, session) {
@@ -199,7 +224,7 @@ async function editByTool(send, path, texts) {
             await send("post-edit", {
                 hook_event_name: "PostToolUse",
                 tool_name: "Edit",
-                tool_input: { file_path: path, ...call },
+                tool_input: { file_path: path, old_string: call.old_string, new_string: call.new_string },
                 tool_response: {
                     filePath: path,
                     oldString: call.old_string,
@@ -222,17 +247,62 @@ async function editByScript(send, path, after, meanwhile) {
     return [await send("post-tool-use", { hook_event_name: "PostToolUse", ...call, tool_response })];
 }
 
+/** Antigravity edit replay: `replace_file_content` without `originalFile`, draining advisories on `agy-pre-invocation`. */
+async function editByAgyTool(send, path, texts) {
+    await send("agy-pre-invocation", { prompt: "Apply the requested edit." });
+    const replies = [];
+    for (let step = 1; step < texts.length; step++) {
+        const call = asEditCall(texts[step - 1], texts[step]);
+        const payload = {
+            toolCall: {
+                name: "replace_file_content",
+                args: {
+                    TargetFile: path,
+                    StartLine: call.start_line,
+                    EndLine: call.end_line,
+                    TargetContent: call.old_string,
+                    ReplacementContent: call.new_string,
+                    AllowMultiple: false,
+                },
+            },
+        };
+        await send("agy-pre-tool", payload);
+        writeFileSync(path, texts[step]);
+        await send("agy-post-tool", payload);
+        replies.push(await send("agy-pre-invocation", {}));
+    }
+    return replies;
+}
+
+/** Antigravity shell-script replay: `run_command` without `originalFile`, draining advisories on `agy-pre-invocation`. */
+async function editByAgyScript(send, root, path, after) {
+    await send("agy-pre-invocation", { prompt: "Apply the requested edit." });
+    const pre = {
+        tool_use_id: "edit",
+        toolCall: { name: "run_command", args: { CommandLine: "python3 /tmp/edit.py", Cwd: root } },
+    };
+    await send("agy-pre-tool", pre);
+    writeFileSync(path, after);
+    await send("agy-post-tool", {
+        ...pre,
+        toolCall: { ...pre.toolCall, output: { exitCode: 0, text: "" } },
+    });
+    return [await send("agy-pre-invocation", {})];
+}
+
 /** Runs a share of one project's edits and returns a row per edit and way. */
 export async function runDrift(name, { tool = "plexer", part = 0, parts = 1, limit, ways = WAYS } = {}) {
     const plexer = TOOLS[tool];
     const edits = limit ? sampleOf(loadEdits(name), limit) : loadEdits(name);
+    const tmpDir = join(CACHE, "tmp", `${tool}-drift-${part}`);
+    rmSync(tmpDir, { recursive: true, force: true });
+    mkdirSync(tmpDir, { recursive: true });
     // Forget the caller's environment, so no language server or user setting reaches the hooks.
-    for (const key of Object.keys(process.env)) if (!/^(?:PLEXER_BENCH|LANG|TMPDIR)/.test(key)) delete process.env[key];
-    Object.assign(process.env, plexer.env, { PLEXER_NO_DAEMON: "1" });
+    for (const key of Object.keys(process.env)) if (!/^(?:PLEXER_BENCH|LANG)/.test(key)) delete process.env[key];
+    Object.assign(process.env, plexer.env, { TMPDIR: tmpDir, PLEXER_NO_DAEMON: "1" });
     const load = (path) => import(pathToFileURL(join(plexer.source, "src", path)));
     const { dispatchHostEvent } = await load("hooks/dispatch.js");
     const { buildGraph } = await load("graph/build.js");
-    const root = checkout(name, `${tool}-drift-${part}`);
     // Plexer loads its syntax checker in the background after the first edit, so without this the first notes depend on
     // how busy the machine is.
     const { warmAstSlopModule } = await load("hooks/engine/ast-guard.js"),
@@ -252,8 +322,10 @@ export async function runDrift(name, { tool = "plexer", part = 0, parts = 1, lim
         ...(warmGrammars ? [warmGrammars] : [warmAstGuardGrammars, warmHealthGrammars]).map((warm) => warm(samples)),
     ]); // the older one has two functions for it
     const { lang } = CORPUS[name],
+        source = repository(name),
+        pinned = pinnedCommit(name),
         age = new Map(
-            git(root, "rev-list", "HEAD")
+            git(source, "rev-list", "HEAD")
                 .trim()
                 .split("\n")
                 .map((sha, i) => [sha, i]),
@@ -272,14 +344,16 @@ export async function runDrift(name, { tool = "plexer", part = 0, parts = 1, lim
     });
 
     const rows = [];
-    let at = null,
+    let root = null,
+        at = null,
         files,
         words;
     for (const i of share) {
         const edit = edits[i],
-            start = edit.commit ? `${edit.commit}^` : "main";
+            start = edit.commit ? `${edit.commit}^` : pinned;
         if (start !== at) {
-            git(root, "checkout", "-q", "-f", start);
+            // Fresh parent-only checkout: strips future commits, refs, reflogs, and FETCH_HEAD from .git.
+            root = checkout(name, `${tool}-drift-${part}`, start);
             files = new Set(git(root, "ls-files").split("\n").filter(Boolean));
             words = null;
             at = start;
@@ -287,7 +361,7 @@ export async function runDrift(name, { tool = "plexer", part = 0, parts = 1, lim
         const path = join(root, edit.file),
             before = readFileSync(path, "utf8");
         const after = edit.commit
-            ? git(root, "show", `${edit.commit}:${edit.file}`)
+            ? git(source, "show", `${edit.commit}:${edit.file}`)
             : applyLineChange(before, edit.change);
         if (before === after) continue;
         words ??= new Map(
@@ -298,25 +372,38 @@ export async function runDrift(name, { tool = "plexer", part = 0, parts = 1, lim
         const others = new Map([...words].filter(([file]) => file !== edit.file));
 
         const texts = edit.commit
-            ? stepsOf(before, after, git(root, "diff", "-U0", `${edit.commit}^`, edit.commit, "--", edit.file))
+            ? stepsOf(before, after, git(source, "diff", "-U0", `${edit.commit}^`, edit.commit, "--", edit.file))
             : [before, after];
         for (const by of ways) {
             // Every edit starts from a graph of the unedited code. Plexer rebuilds in the background when a turn ends, so
             // wait for that.
             await buildGraph(root, { quiet: true, lockTimeoutMs: 120_000 });
-            const send = hooksFor(dispatchHostEvent, {
-                session_id: `bench-${name}-${i}-${by}`,
-                prompt_id: "p1",
-                cwd: root,
-            });
+            const isAgy = by.startsWith("agy-");
+            const send = hooksFor(
+                dispatchHostEvent,
+                isAgy
+                    ? { conversationId: `bench-${name}-${i}-${by}`, workspacePaths: [root], cwd: root }
+                    : { session_id: `bench-${name}-${i}-${by}`, prompt_id: "p1", cwd: root },
+            );
             const replies =
                 by === "tool"
                     ? await editByTool(send, path, texts)
-                    : await editByScript(send, path, after, async () => {
-                          if (by === "script and tests")
-                              await buildGraph(root, { quiet: true, lockTimeoutMs: 120_000 });
-                      });
-            const stop = await send("stop", { hook_event_name: "Stop", stop_hook_active: false });
+                    : by === "agy-tool"
+                      ? await editByAgyTool(send, path, texts)
+                      : by === "agy-script"
+                        ? await editByAgyScript(send, root, path, after)
+                        : await editByScript(send, path, after, async () => {
+                              if (by === "script and tests")
+                                  await buildGraph(root, { quiet: true, lockTimeoutMs: 120_000 });
+                          });
+            const stop = isAgy
+                ? await send("agy-stop", {
+                      terminationReason: "NO_TOOL_CALL",
+                      fullyIdle: true,
+                      continuationActive: false,
+                      executionNum: 0,
+                  })
+                : await send("stop", { hook_event_name: "Stop", stop_hook_active: false });
             writeFileSync(path, before);
             rows.push({ by, ...judge(edit, { replies, stop, files, others, before, after, lang, name }) });
         }
@@ -324,15 +411,30 @@ export async function runDrift(name, { tool = "plexer", part = 0, parts = 1, lim
     return rows;
 }
 
-/** What Plexer claimed and listed after an edit, next to what broke and what the searches would name. */
-function judge(edit, { replies, stop, files, others, before, after, lang, name }) {
-    // Whatever the end of the turn says costs another answer of the model, so all of it is a claim.
-    const output = [...replies, stop].join("\n"),
-        claims = [...replies.map(claimLines), stop].join("\n");
+/**
+ * What Plexer claimed and listed after an edit, next to what broke and what the searches would name.
+ * Separates final-state claims (last edit step + Stop hook) from transient intermediate hunk claims,
+ * and filters code-break warnings out of text-links claims.
+ */
+export function judge(edit, { replies, stop, files, others, before, after, lang, name }) {
+    const intermediate = replies.slice(0, -1),
+        finalReply = replies.at(-1) ?? "";
+    const output = [...replies, stop].join("\n");
+    const isText = edit.kind === "text";
+    const claims = isText
+        ? [textClaimLines(finalReply), textClaimLines(stop)].filter(Boolean).join("\n")
+        : [claimLines(finalReply), stop].filter(Boolean).join("\n");
+    const transientText = intermediate
+        .map(isText ? textClaimLines : claimLines)
+        .filter(Boolean)
+        .join("\n");
     // The same servers produce the correct answers, so their help would be Plexer copying them.
     if (/\[lsp\]|lspVerified/.test(output)) throw new Error(`a language server answered for ${name} ${edit.file}`);
     const other = (set) => [...set].filter((file) => file !== edit.file),
         judged = (set) => other(set).filter((file) => edit.judged || COVERS[lang].test(file));
+    const claimed = judged(filesIn(claims, files)),
+        claimedSet = new Set(claimed);
+    const transient = judged(filesIn(transientText, files)).filter((file) => !claimedSet.has(file));
     return {
         kind: edit.kind ?? "real",
         harmless: edit.harmless ?? false,
@@ -342,7 +444,8 @@ function judge(edit, { replies, stop, files, others, before, after, lang, name }
         unsure: edit.unsure ?? [],
         judged: edit.judged,
         ownErrors: edit.ownErrors ?? false,
-        claimed: judged(filesIn(claims, files)),
+        claimed,
+        transient,
         linked: judged(filesIn(output, files)),
         search: judged(vanishedNames(before, after, others, lang)),
         touched: judged(touchedNames(before, after, others, lang)),

@@ -42,13 +42,25 @@ function timed(command, { cwd, env, input, mayFindNothing = false }) {
     return result;
 }
 
-const summarize = (runs) => ({
+export const summarize = (runs) => ({
     p50: quantile(
         runs.map((r) => r.ms),
         0.5,
     ),
     slowest: Math.max(...runs.map((r) => r.ms)),
     runs: runs.length,
+    ...(runs.some((r) => typeof r.bytes === "number")
+        ? {
+              kb: Number(
+                  (
+                      quantile(
+                          runs.map((r) => r.bytes),
+                          0.5,
+                      ) / 1024
+                  ).toFixed(1),
+              ),
+          }
+        : {}),
 });
 
 /** The processes whose HOME is the tool's, Linux only. */
@@ -77,9 +89,13 @@ async function peakMemory({ tool, root }) {
     const { HOME } = tool.env,
         earlier = new Map(processesOf(HOME).map((pid) => [pid, residentMemory(pid)]));
     const [command, ...args] = [...tool.speed.command, ...tool.speed.build(root)],
-        child = spawn(command, args, { cwd: root, env: tool.env, stdio: "ignore" });
+        child = spawn(command, args, { cwd: root, env: tool.env, stdio: ["ignore", "pipe", "ignore"] });
     let peak = 0,
-        done = false;
+        done = false,
+        stdout = "";
+    child.stdout.on("data", (chunk) => {
+        stdout += chunk;
+    });
     child.on("exit", () => {
         done = true;
     });
@@ -90,6 +106,7 @@ async function peakMemory({ tool, root }) {
         );
         await setTimeout(10);
     }
+    tool.speed.onBuild?.(root, stdout);
     return Math.round(peak);
 }
 
@@ -133,7 +150,12 @@ async function served(tool, root, questions) {
             const { result } = await request("tools/call", call(root, question));
             if (!result || result.isError)
                 throw new Error(`the server answered with an error: ${JSON.stringify(result).slice(0, 200)}`);
-            if (i) runs.push({ ms: performance.now() - began }); // the first call only warms the server up
+            const bytes = Buffer.byteLength(
+                Array.isArray(result.content)
+                    ? result.content.map((item) => item?.text ?? JSON.stringify(item)).join("\n")
+                    : JSON.stringify(result),
+            );
+            if (i) runs.push({ ms: performance.now() - began, bytes }); // the first call only warms the server up
         }
         return runs;
     } finally {
@@ -175,7 +197,9 @@ export async function measureSpeed(name, { tools = ["plexer"], rounds = 5 } = {}
     for (let round = 0; round < rounds; round++)
         for (const s of state) {
             clear(s);
-            s.build.push(exec(s, s.tool.speed.build(s.root)));
+            const res = exec(s, s.tool.speed.build(s.root));
+            s.tool.speed.onBuild?.(s.root, res.out);
+            s.build.push(res);
         }
     for (const s of state) {
         clear(s);
@@ -207,31 +231,53 @@ export async function measureSpeed(name, { tools = ["plexer"], rounds = 5 } = {}
             ask: summarize(s.ask),
             fresh: summarize(s.fresh),
             served: summarize(await served(s.tool, s.root, questions)),
-            ...(s.tool.speed.hook ? hookTimes(s, file, lang, called, files) : {}),
+            ...(s.tool.speed.hook ? hookTimes(s, file, lang, called, files, questions) : {}),
         };
     }
     return out;
 }
 
-/** A top-level function that is called inside its own file. Every tool resolves those, so this times tools and does not grade them. */
-function localCall({ definitions, refs, files, names, functions }, root) {
+/**
+ * A globally unique top-level function called inside its own file. Uniqueness ensures `codebase-memory trace_path`
+ * resolves it unambiguously without a file filter.
+ */
+export function localCall(answers, root) {
+    const { definitions, refs, files, names, functions } = answers;
     const CALL_USE = 1;
+    let perName = null;
+    const isUnique = (def) => {
+        if (answers.unique) return answers.unique[def];
+        if (!perName) {
+            perName = new Map();
+            for (const [, name] of definitions) perName.set(name, (perName.get(name) ?? 0) + 1);
+        }
+        return perName.get(definitions[def][1]) === 1;
+    };
     const local = new Set(
         refs.filter(([def, file, , use]) => use === CALL_USE && definitions[def][0] === file).map(([def]) => def),
     );
+    const candidates = [];
     for (const def of local) {
         const [file, name, kind, line, ...overloads] = definitions[def];
-        if (kind !== "function" || overloads.length || isTest(files[file]) || ["init", "main"].includes(names[name]))
+        if (
+            kind !== "function" ||
+            overloads.length ||
+            !isUnique(def) ||
+            isTest(files[file]) ||
+            ["init", "main"].includes(names[name])
+        )
             continue;
         if (functions[file].some(([start, end, own]) => own !== line && start < line && end >= line)) continue;
         const text = readFileSync(join(root, files[file]), "utf8").split("\n")[line - 1];
-        if (/^(?:export |pub |async |def |func [A-Za-z]|function |fn |const )/.test(text))
+        if (/^(?:export |pub |async )*(?:def |func [A-Za-z]|function |fn )/.test(text))
             return [files[file], names[name]];
+        if (/^(?:export |pub |async |const )/.test(text)) candidates.push([files[file], names[name]]);
     }
+    if (candidates.length) return candidates[0];
     throw new Error("no function to call");
 }
 
-function hookTimes(state, file, lang, called, files) {
+function hookTimes(state, file, lang, called, files, questions) {
     const added = (text, n) => [text.slice(-60), text.slice(-60) + CALL[lang](called, 100 + n)];
     const renamed = (text, n) => {
         const now = `${called}${n}`,
@@ -250,14 +296,171 @@ function hookTimes(state, file, lang, called, files) {
     const largest = files
         .filter(isSource)
         .sort((a, b) => statSync(join(state.root, b)).size - statSync(join(state.root, a)).size)[0];
-    return Object.fromEntries(
-        Object.entries({
-            hook: [file, added],
-            inside: [file, inside],
-            rename: [file, renamed],
-            large: [largest, added],
-        }).map(([name, [path, edit]]) => [name, summarize(hookRuns(state, path, edit, 20))]),
-    );
+    const hooks = state.tool.speed.hooks ?? {};
+    const origFile = readFileSync(join(state.root, file), "utf8"),
+        origLargest = largest ? readFileSync(join(state.root, largest), "utf8") : null;
+    try {
+        return {
+            hook: summarize(hookRuns(state, file, added, 20)),
+            inside: summarize(hookRuns(state, file, inside, 20)),
+            rename: summarize(hookRuns(state, file, renamed, 20)),
+            large: summarize(hookRuns(state, largest, added, 20)),
+            ...(hooks.prompt
+                ? { promptHook: summarize(promptHookRuns(state, hooks.prompt, questions, "claude")) }
+                : {}),
+            ...(hooks.stop ? { stopHook: summarize(stopHookRuns(state, file, added, hooks, "claude", 10)) } : {}),
+            ...(hooks.agyPreInvocation
+                ? { agyPreInvocation: summarize(promptHookRuns(state, hooks.agyPreInvocation, questions, "agy")) }
+                : {}),
+            ...(hooks.agyPostTool
+                ? { agyPostTool: summarize(agyPostToolRuns(state, file, added, hooks.agyPostTool, 20)) }
+                : {}),
+            ...(hooks.agyStop ? { agyStop: summarize(stopHookRuns(state, file, added, hooks, "agy", 10)) } : {}),
+        };
+    } finally {
+        writeFileSync(join(state.root, file), origFile);
+        if (largest && origLargest !== null) writeFileSync(join(state.root, largest), origLargest);
+    }
+}
+
+/** Times user-prompt-submit (Claude) or agy-pre-invocation (Antigravity) across real questions. */
+function promptHookRuns({ tool, root }, command, questions, host) {
+    const env = { ...tool.env, ...tool.speed.serverEnv },
+        runs = [];
+    for (const [n, prompt] of ["how are errors reported", ...questions].entries()) {
+        const input = JSON.stringify(
+            host === "agy"
+                ? { conversationId: `speed-agy-prompt-${n}`, workspacePaths: [root], cwd: root, prompt }
+                : {
+                      session_id: `speed-prompt-${n}`,
+                      prompt_id: "p1",
+                      cwd: root,
+                      hook_event_name: "UserPromptSubmit",
+                      prompt,
+                  },
+        );
+        const { ms } = timed(command, { cwd: root, env, input });
+        if (n) runs.push({ ms });
+    }
+    return runs;
+}
+
+/** Times Antigravity agy-post-tool with authentic replace_file_content payloads (without originalFile). */
+function agyPostToolRuns({ tool, root }, file, edit, command, count) {
+    const path = join(root, file),
+        env = { ...tool.env, ...tool.speed.serverEnv },
+        runs = [];
+    for (let n = 0; n <= count; n++) {
+        const before = readFileSync(path, "utf8"),
+            [oldString, newString] = edit(before, 200 + n),
+            at = before.indexOf(oldString),
+            startLine = at >= 0 ? before.slice(0, at).split("\n").length : 1,
+            endLine = startLine + oldString.split("\n").length - 1;
+        writeFileSync(
+            path,
+            before.replace(oldString, () => newString),
+        );
+        const input = JSON.stringify({
+            conversationId: `speed-agy-post-${n}`,
+            workspacePaths: [root],
+            cwd: root,
+            toolCall: {
+                name: "replace_file_content",
+                args: {
+                    TargetFile: path,
+                    StartLine: startLine,
+                    EndLine: endLine,
+                    TargetContent: oldString,
+                    ReplacementContent: newString,
+                    AllowMultiple: false,
+                },
+            },
+        });
+        const { ms } = timed(command, { cwd: root, env, input });
+        if (n) runs.push({ ms });
+    }
+    return runs;
+}
+
+/** Times stop (Claude) or agy-stop (Antigravity) after an edit in the same session. */
+function stopHookRuns({ tool, root }, file, edit, hooks, host, count) {
+    const path = join(root, file),
+        env = { ...tool.env, ...tool.speed.serverEnv },
+        runs = [];
+    for (let n = 0; n <= count; n++) {
+        const before = readFileSync(path, "utf8"),
+            [oldString, newString] = edit(before, 300 + n);
+        writeFileSync(
+            path,
+            before.replace(oldString, () => newString),
+        );
+        if (host === "agy") {
+            const conversationId = `speed-agy-stop-${n}`;
+            if (hooks.agyPreInvocation)
+                timed(hooks.agyPreInvocation, {
+                    cwd: root,
+                    env,
+                    input: JSON.stringify({ conversationId, workspacePaths: [root], cwd: root, prompt: "Apply edit." }),
+                });
+            if (hooks.agyPostTool)
+                timed(hooks.agyPostTool, {
+                    cwd: root,
+                    env,
+                    input: JSON.stringify({
+                        conversationId,
+                        workspacePaths: [root],
+                        cwd: root,
+                        toolCall: {
+                            name: "replace_file_content",
+                            args: { TargetFile: path, TargetContent: oldString, ReplacementContent: newString },
+                        },
+                    }),
+                });
+            const { ms } = timed(hooks.agyStop, {
+                cwd: root,
+                env,
+                input: JSON.stringify({
+                    conversationId,
+                    workspacePaths: [root],
+                    cwd: root,
+                    terminationReason: "NO_TOOL_CALL",
+                    fullyIdle: true,
+                    continuationActive: false,
+                    executionNum: 0,
+                }),
+            });
+            if (n) runs.push({ ms });
+        } else {
+            const session_id = `speed-stop-${n}`;
+            if (hooks.postEdit)
+                timed(hooks.postEdit, {
+                    cwd: root,
+                    env,
+                    input: JSON.stringify({
+                        session_id,
+                        prompt_id: "p1",
+                        cwd: root,
+                        hook_event_name: "PostToolUse",
+                        tool_name: "Edit",
+                        tool_input: { file_path: path, old_string: oldString, new_string: newString },
+                        tool_response: { filePath: path, oldString, newString, originalFile: before },
+                    }),
+                });
+            const { ms } = timed(hooks.stop, {
+                cwd: root,
+                env,
+                input: JSON.stringify({
+                    session_id,
+                    prompt_id: "p1",
+                    cwd: root,
+                    hook_event_name: "Stop",
+                    stop_hook_active: false,
+                }),
+            });
+            if (n) runs.push({ ms });
+        }
+    }
+    return runs;
 }
 
 /** Edits a file repeatedly and times the registered hook command, with the background service it starts by itself. */

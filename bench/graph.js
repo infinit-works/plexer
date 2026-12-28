@@ -143,6 +143,10 @@ export function located(answers, nodes) {
     return scored.filter((i) => found.has(i)).length / scored.length;
 }
 
+/** Pure import edges stay neutral and never earn usage hits, so file-level F1 measures actual usage resolution. */
+const isImportLink = (link) =>
+    Boolean(link.isImport) || /^imports$/i.test(link.kind ?? "") || /^imports(?::|$)/i.test(link.tier ?? "");
+
 /** Claimed pairs with the tiers that support them. */
 export function claimsOf(answers, links) {
     const claims = new Map();
@@ -152,6 +156,7 @@ export function claimsOf(answers, links) {
         else claims.set(key, new Set([tier]));
     };
     for (const link of links) {
+        if (isImportLink(link)) continue;
         const def = matchDefinition(answers, link);
         if (def < 0) continue;
         const file = answers.fileIndex.get(link.by.file);
@@ -229,13 +234,23 @@ export function score(answers, claims, accept = () => true) {
         if (right || answers.neutral.has(key) || ![...supported].some(accept)) continue;
         row(scope === undefined ? "file" : "function", Number(def))[unchecked ? "unchecked" : "wrong"]++;
     }
-    const level = (name) => summary([...rows[name]].filter(([def]) => kindOf(def) === "main").map(([, r]) => r));
+    const rowsOf = (name, which = "main") =>
+        [...rows[name]].filter(([def]) => which === "all" || kindOf(def) === which).map(([, r]) => r);
+    const level = (name, which = "main") => summary(rowsOf(name, which));
     return {
-        file: level("file"),
-        function: level("function"),
+        file: level("file", "main"),
+        function: level("function", "main"),
+        values: level("file", "value"),
+        all: {
+            file: level("file", "all"),
+            function: level("function", "all"),
+        },
         strata,
         tiers,
-        rows: [...rows.file].filter(([def]) => kindOf(def) === "main").map(([, r]) => r),
+        rows: rowsOf("file", "main"),
+        fnRows: rowsOf("function", "main"),
+        valueRows: rowsOf("file", "value"),
+        allRows: rowsOf("file", "all"),
     };
 }
 
