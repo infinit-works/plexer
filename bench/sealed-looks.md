@@ -1146,3 +1146,264 @@ Plexer's explicit warnings. "And tests" means that the command ran on until Plex
 | retype the result | 0/4 | 0/1 | 0/5 | 0/5 | broke nothing |
 | make it async | 2/5 | broke nothing | – | 1/6 | – |
 | rename a field | 1/4 | 1/1 | 3/4 | 1/2 | broke nothing |
+
+## 2026-12-28, zod, click, httpx, cobra, gin, clap, flux
+
+Sealed projects. 3514 s (all processes together: drift 5448 s, retrieval 3930 s, plain 586 s, graph 237 s, speed 917 s).
+
+How this is measured, and its limits: [README.md](README.md). A graph score combines how many of the listed uses are **right** and how many of the real ones were **found** (F1). Brackets and ± give the range that chance alone explains, 95% of the time. **Shown in 8 KB** is the share of the functions to change that appear in the first 8 KB of the answer, by name or line range, so a line in a list is enough: an answer can name dozens of places. **Source printed** is the share of their lines that can be read there; a list of places scores zero. A dash means there was nothing to score.
+
+Measured on 2026-12-28, AMD Ryzen 7 5800X 8-Core Processor, 4 cores, with plexer 4.0.0, Plexer 0e05d44 (before this benchmark), codegraph 1.6.7, codebase-memory 0.13.0.
+
+### Where Plexer loses, and where it wins
+
+|  | Plexer | best other |
+| :-- | --: | --: |
+| Real breaking edits that get a warning | 52% | 73%, search for names on changed declarations |
+| Code to change named or printed in 4 KB, request does not name it | 45% | 59%, no graph `word ranking` |
+| Generated breaking edits that get a warning | 74% | 83%, search for names on changed declarations |
+| Module-level values (file-level F1) | 84% | 92%, codebase-memory |
+| Code to change named or printed in 2 KB, request does not name it | 43% | 45%, no graph `word ranking` |
+| Code to change named or printed in 8 KB, request does not name it | 71% | 72%, no graph `word ranking` |
+| Code-ready (>=50% source) in 8 KB, request does not name it | 28% | 27%, no graph `word ranking, with source` |
+| Code-ready (>=50% source) in 2 KB, request does not name it | 13% | 10%, no graph `word ranking, with source` |
+| Source of the code to change printed in 8 KB, request does not name it | 29% | 27%, no graph `word ranking, with source` |
+| Code to change named or printed in 4 KB, request names it | 81% | 76%, codebase-memory `search_graph, more rows` |
+| Everyday questions with a right place named or printed in 4 KB | 49% | 42%, no graph `word ranking` |
+| Code to change named or printed in 2 KB, request names it | 79% | 72%, codebase-memory `search_graph` |
+| Code-ready (>=50% source) in 4 KB, request does not name it | 24% | 17%, no graph `word ranking, with source` |
+| Code to change named or printed in 8 KB, request names it | 92% | 85%, no graph `word ranking` |
+| Files that use a definition | 94% | 83%, codegraph |
+| All definitions including module-level values (file-level F1) | 93% | 78%, codegraph |
+| Everyday questions with a right place named or printed in 2 KB | 49% | 29%, no graph `word ranking` |
+| Everyday questions with a right place named or printed in 8 KB | 71% | 47%, no graph `word ranking` |
+| Everyday questions with a right place printed in 8 KB | 40% | 16%, codegraph `context` |
+| Unrelated requests that named no code | 79% | 42%, codegraph `prompt hook` |
+| Files that use a definition, Luau | 81% | 13%, codebase-memory |
+| Files named for generated edits that really broke | 96% | 8%, search for names on changed declarations |
+| Files named for real edits that really broke | 100% | 5%, search for names on changed declarations |
+
+### Graph: which files use a definition?
+
+| project | Plexer | Plexer 0e05d44 | codegraph | codebase-memory | no graph |
+| :-- | --: | --: | --: | --: | --: |
+| zod (typescript) | 86% (95% right, 79% found) ±3 | 56% (91% right, 40% found) ±5 | 68% (94% right, 53% found) ±5 | 44% (80% right, 30% found) ±6 | 27% (16% right, 100% found) ±3 |
+| click (python) | 97% (100% right, 95% found) ±3 | 86% (99% right, 77% found) ±7 | 85% (99% right, 74% found) ±4 | 74% (80% right, 69% found) ±8 | 11% (6% right, 100% found) ±3 |
+| httpx (python) | 94% (99% right, 90% found) ±3 | 79% (99% right, 66% found) ±5 | 71% (99% right, 55% found) ±7 | 60% (76% right, 49% found) ±6 | 26% (15% right, 92% found) ±4 |
+| cobra (go) | 100% (100% right, 100% found) ±0 | 89% (99% right, 82% found) ±9 | 95% (99% right, 92% found) ±3 | 96% (92% right, 100% found) ±4 | 84% (72% right, 100% found) ±6 |
+| gin (go) | 98% (100% right, 97% found) ±1 | 80% (98% right, 67% found) ±5 | 97% (99% right, 96% found) ±2 | 89% (86% right, 93% found) ±3 | 41% (26% right, 100% found) ±5 |
+| clap (rust) | 89% (100% right, 80% found) ±2 | 68% (95% right, 53% found) ±6 | 83% (96% right, 74% found) ±3 | 65% (73% right, 58% found) ±5 | 20% (11% right, 100% found) ±3 |
+| flux (luau) | 81% (70% right, 98% found) ±6 | 84% (79% right, 90% found) ±5 | 3% (18% right, 2% found) ±2 | 13% (22% right, 10% found) ±4 | 10% (5% right, 100% found) ±1 |
+| **mean without Luau** | **94%** (93–95) | **76%** (74–79) | **83%** (81–85) | **71%** (69–74) | **35%** (33–36) |
+
+### Graph: which functions use it?
+
+| project | Plexer | Plexer 0e05d44 | codegraph | codebase-memory | no graph |
+| :-- | --: | --: | --: | --: | --: |
+| zod (typescript) | 92% (99% right, 87% found) | 58% (96% right, 41% found) | 79% (98% right, 66% found) | 65% (73% right, 58% found) | 29% (17% right, 100% found) |
+| click (python) | 98% (100% right, 97% found) | 75% (100% right, 60% found) | 87% (100% right, 78% found) | 63% (69% right, 58% found) | 4% (2% right, 100% found) |
+| httpx (python) | 89% (100% right, 81% found) | 75% (99% right, 60% found) | 67% (99% right, 51% found) | 53% (64% right, 46% found) | 26% (16% right, 81% found) |
+| cobra (go) | 100% (100% right, 100% found) | 82% (99% right, 70% found) | 92% (100% right, 85% found) | 96% (93% right, 99% found) | 88% (78% right, 100% found) |
+| gin (go) | 99% (100% right, 99% found) | 75% (96% right, 61% found) | 90% (100% right, 81% found) | 89% (85% right, 93% found) | 48% (32% right, 100% found) |
+| clap (rust) | 94% (99% right, 89% found) | 67% (94% right, 52% found) | 82% (93% right, 73% found) | 63% (72% right, 56% found) | 18% (10% right, 100% found) |
+| flux (luau) | 88% (82% right, 95% found) | 89% (88% right, 91% found) | 23% (90% right, 13% found) | 13% (70% right, 7% found) | 37% (22% right, 100% found) |
+| **mean without Luau** | **95%** (94–97) | **72%** (67–76) | **83%** (80–86) | **71%** (68–74) | **36%** (34–38) |
+
+### Graph: module-level values (file-level F1)
+
+| project | Plexer | Plexer 0e05d44 | codegraph | codebase-memory | no graph |
+| :-- | --: | --: | --: | --: | --: |
+| zod (typescript) | 32% (48% right, 24% found) | 29% (99% right, 17% found) | 15% (29% right, 10% found) | 88% (87% right, 88% found) | 18% (10% right, 100% found) |
+| click (python) | 100% (100% right, 100% found) | 77% (100% right, 63% found) | 48% (100% right, 31% found) | 100% (100% right, 100% found) | 41% (25% right, 100% found) |
+| httpx (python) | 98% (100% right, 96% found) | 26% (100% right, 15% found) | 0% (– right, 0% found) | 91% (83% right, 100% found) | 22% (12% right, 100% found) |
+| cobra (go) | 100% (100% right, 100% found) | 0% (– right, 0% found) | 2% (100% right, 1% found) | 100% (100% right, 100% found) | 99% (97% right, 100% found) |
+| gin (go) | 100% (100% right, 99% found) | 0% (– right, 0% found) | 2% (100% right, 1% found) | 84% (99% right, 73% found) | 70% (53% right, 100% found) |
+| clap (rust) | 75% (100% right, 60% found) | 18% (100% right, 10% found) | 0% (– right, 0% found) | 89% (100% right, 80% found) | 31% (18% right, 100% found) |
+| flux (luau) | 43% (29% right, 79% found) | 0% (0% right, 0% found) | 0% (0% right, 0% found) | 0% (– right, 0% found) | 0% (0% right, 98% found) |
+| **mean without Luau** | **84%** (78–89) | **25%** (12–34) | **11%** (4–19) | **92%** (89–96) | **47%** (40–53) |
+
+### Graph: all definitions including module-level values (file-level F1)
+
+| project | Plexer | Plexer 0e05d44 | codegraph | codebase-memory | no graph |
+| :-- | --: | --: | --: | --: | --: |
+| zod (typescript) | 79% (91% right, 70% found) | 52% (91% right, 37% found) | 61% (87% right, 47% found) | 53% (82% right, 39% found) | 25% (14% right, 100% found) |
+| click (python) | 97% (100% right, 95% found) | 86% (99% right, 76% found) | 84% (99% right, 73% found) | 75% (81% right, 70% found) | 11% (6% right, 100% found) |
+| httpx (python) | 95% (99% right, 91% found) | 76% (99% right, 62% found) | 67% (99% right, 51% found) | 63% (77% right, 54% found) | 25% (15% right, 93% found) |
+| cobra (go) | 100% (100% right, 100% found) | 78% (99% right, 65% found) | 84% (99% right, 73% found) | 97% (94% right, 100% found) | 87% (76% right, 100% found) |
+| gin (go) | 99% (100% right, 97% found) | 71% (98% right, 56% found) | 89% (99% right, 80% found) | 89% (88% right, 90% found) | 44% (28% right, 100% found) |
+| clap (rust) | 89% (100% right, 80% found) | 68% (95% right, 53% found) | 83% (96% right, 73% found) | 65% (73% right, 59% found) | 20% (11% right, 100% found) |
+| flux (luau) | 74% (60% right, 95% found) | 78% (79% right, 78% found) | 3% (18% right, 2% found) | 12% (22% right, 8% found) | 1% (1% right, 100% found) |
+| **mean without Luau** | **93%** (92–94) | **72%** (69–74) | **78%** (76–80) | **74%** (71–76) | **35%** (34–37) |
+
+### Graph: share of files found, by kind of use, without Luau
+
+|  | Plexer | Plexer 0e05d44 | codegraph | codebase-memory | no graph |
+| :-- | --: | --: | --: | --: | --: |
+| calls | 81% | 66% | 74% | 45% | 100% |
+| uses of types | 93% | 17% | 54% | 58% | 99% |
+| names defined more than once | 74% | 44% | 56% | 23% | 100% |
+| uses of module-level values | 41% | 14% | 8% | 88% | 100% |
+
+### Retrieval: 138 requests that do not name the code (main score)
+
+| tool | in 2 KB | in 4 KB | in 8 KB | code-ready (2/4/8 KB) | zod, 8 KB | click, 8 KB | cobra, 8 KB | clap, 8 KB | source printed, 8 KB | whole answer | answer size |
+| :-- | --: | --: | --: | --: | --: | --: | --: | --: | --: | --: | --: |
+| Plexer `explore` | 43% (35–51) | 45% (37–54) | 71% (63–78) | 13% / 24% / 28% | 78% | 71% | 78% | 58% | 29% | 71% | 7.1 KB |
+| Plexer `prompt hook` (alternative) | 48% (39–55) | 55% (46–63) | 55% (46–63) | 5% / 6% / 6% | 61% | 52% | 69% | 40% | 7% | 55% | 1.5 KB |
+| Plexer 0e05d44 `explore` | 35% (28–43) | 36% (29–44) | 41% (33–49) | 5% / 10% / 15% | 29% | 54% | 57% | 23% | 19% | 41% | 6.3 KB |
+| Plexer 0e05d44 `prompt hook` (alternative) | 8% (4–13) | 8% (4–13) | 8% (4–13) | 0% / 0% / 0% | 4% | 13% | 11% | 5% | 0% | 8% | 0.5 KB |
+| codegraph `explore` | 14% (9–20) | 17% (11–23) | 21% (15–27) | 1% / 4% / 9% | 5% | 32% | 44% | 3% | 10% | 36% | 16.8 KB |
+| codegraph `prompt hook` (alternative) | 6% (3–10) | 7% (3–11) | 7% (4–11) | 0% / 1% / 2% | 5% | 11% | 13% | 1% | 2% | 7% | 3.5 KB |
+| codegraph `query` (alternative) | 19% (13–25) | 28% (20–35) | 31% (24–38) | 0% / 0% / 0% | 16% | 60% | 36% | 15% | 1% | 31% | 4.5 KB |
+| codegraph `context` (alternative) | 20% (13–26) | 21% (14–27) | 21% (14–27) | 5% / 8% / 9% | 6% | 34% | 29% | 13% | 10% | 21% | 3.5 KB |
+| codebase-memory `search_graph` | 20% (14–26) | 24% (17–31) | 26% (20–33) | 0% / 0% / 0% | 20% | 41% | 37% | 9% | 0% | 26% | 4.8 KB |
+| codebase-memory `search_graph, more rows` (alternative) | 20% (14–26) | 25% (18–32) | 33% (26–41) | 0% / 0% / 0% | 21% | 51% | 51% | 11% | 0% | 44% | 16.5 KB |
+| no graph `word ranking` | 45% (38–52) | 59% (52–67) | 72% (65–78) | 0% / 0% / 0% | 67% | 76% | 86% | 58% | 0% | 83% | 16.1 KB |
+| no graph `word ranking, with source` (alternative) | 14% (9–19) | 19% (14–25) | 29% (22–36) | 10% / 17% / 27% | 34% | 34% | 32% | 17% | 27% | 45% | 42.7 KB |
+
+### Retrieval: 22 requests that name the code (easy)
+
+| tool | in 2 KB | in 4 KB | in 8 KB | code-ready (2/4/8 KB) | zod, 8 KB | click, 8 KB | cobra, 8 KB | clap, 8 KB | source printed, 8 KB | whole answer | answer size |
+| :-- | --: | --: | --: | --: | --: | --: | --: | --: | --: | --: | --: |
+| Plexer `explore` | 79% (66–91) | 81% (68–93) | 92% (86–98) | 43% / 64% / 66% | 90% | 96% | 93% | 75% | 68% | 92% | 7.8 KB |
+| Plexer `prompt hook` (alternative) | 73% (59–87) | 79% (64–91) | 79% (64–91) | 39% / 45% / 45% | 84% | 93% | 51% | 75% | 44% | 79% | 2.9 KB |
+| Plexer 0e05d44 `explore` | 73% (57–87) | 73% (57–87) | 80% (66–93) | 21% / 36% / 43% | 72% | 91% | 89% | 25% | 50% | 80% | 6.2 KB |
+| Plexer 0e05d44 `prompt hook` (alternative) | 48% (30–66) | 48% (30–66) | 48% (30–66) | 13% / 13% / 13% | 47% | 61% | 27% | 75% | 13% | 48% | 1.4 KB |
+| codegraph `explore` | 43% (29–60) | 49% (34–65) | 58% (43–75) | 1% / 6% / 32% | 34% | 91% | 53% | 75% | 31% | 80% | 17.5 KB |
+| codegraph `prompt hook` (alternative) | 35% (20–53) | 42% (27–59) | 48% (33–67) | 1% / 6% / 31% | 34% | 91% | 10% | 75% | 29% | 51% | 7.1 KB |
+| codegraph `query` (alternative) | 44% (28–63) | 58% (38–77) | 61% (43–78) | 0% / 0% / 0% | 27% | 89% | 80% | 75% | 1% | 61% | 4.9 KB |
+| codegraph `context` (alternative) | 43% (26–60) | 43% (26–60) | 44% (27–61) | 22% / 36% / 36% | 23% | 68% | 47% | 50% | 37% | 44% | 3.8 KB |
+| codebase-memory `search_graph` | 72% (58–85) | 76% (61–88) | 76% (63–89) | 0% / 0% / 0% | 78% | 84% | 73% | 25% | 0% | 76% | 5.0 KB |
+| codebase-memory `search_graph, more rows` (alternative) | 72% (58–85) | 76% (62–88) | 83% (73–94) | 0% / 0% / 0% | 78% | 88% | 100% | 25% | 0% | 87% | 19.2 KB |
+| no graph `word ranking` | 56% (39–73) | 74% (59–88) | 85% (72–96) | 0% / 0% / 0% | 98% | 75% | 71% | 100% | 0% | 95% | 19.3 KB |
+| no graph `word ranking, with source` (alternative) | 32% (15–49) | 38% (21–56) | 44% (27–61) | 29% / 42% / 45% | 43% | 63% | 22% | 25% | 45% | 63% | 43.2 KB |
+
+### Retrieval: 45 everyday questions, one right place is enough
+
+| tool | in 2 KB | in 4 KB | in 8 KB | code-ready (2/4/8 KB) | zod, 8 KB | click, 8 KB | cobra, 8 KB | bug, 8 KB | change, 8 KB | how, 8 KB | where, 8 KB | type, 8 KB | top-level, 8 KB | declaration printed, 8 KB | answer size |
+| :-- | --: | --: | --: | --: | --: | --: | --: | --: | --: | --: | --: | --: | --: | --: | --: |
+| Plexer `explore` | 49% (33–62) | 49% (33–62) | 71% (58–84) | 20% / 36% / 40% | 67% | 80% | 67% | 58% | 67% | 100% | 67% | 83% | 33% | 40% | 7.1 KB |
+| Plexer `prompt hook` | 60% (44–76) | 60% (44–76) | 60% (44–76) | 0% / 0% / 0% | 53% | 73% | 53% | 50% | 78% | 78% | 67% | 50% | 0% | 0% | 1.0 KB |
+| Plexer 0e05d44 `explore` | 38% (24–53) | 38% (24–53) | 42% (29–58) | 22% / 27% / 36% | 27% | 53% | 47% | 42% | 33% | 44% | 83% | 33% | 0% | 36% | 6.9 KB |
+| Plexer 0e05d44 `prompt hook` | 11% (2–20) | 11% (2–20) | 11% (2–20) | 0% / 2% / 2% | 0% | 20% | 13% | 8% | 0% | 11% | 33% | 17% | 0% | 2% | 1.2 KB |
+| codegraph `explore` | 9% (2–18) | 11% (2–22) | 20% (9–31) | 0% / 4% / 7% | 0% | 40% | 20% | 25% | 11% | 11% | 50% | 17% | 0% | 7% | 17.1 KB |
+| codegraph `prompt hook` | 9% (2–18) | 11% (2–20) | 13% (4–24) | 0% / 4% / 7% | 0% | 27% | 13% | 8% | 11% | 11% | 50% | 0% | 0% | 7% | 3.6 KB |
+| codegraph `query` | 27% (13–40) | 38% (24–51) | 38% (24–51) | 0% / 0% / 0% | 13% | 47% | 53% | 42% | 0% | 56% | 83% | 17% | 33% | 0% | 5.3 KB |
+| codegraph `context` | 22% (11–36) | 22% (11–36) | 24% (13–38) | 11% / 16% / 16% | 7% | 33% | 33% | 25% | 11% | 11% | 50% | 17% | 67% | 16% | 4.3 KB |
+| codebase-memory `search_graph` | 27% (16–40) | 36% (22–49) | 38% (24–51) | 0% / 0% / 0% | 7% | 67% | 40% | 25% | 22% | 56% | 67% | 50% | 0% | 0% | 5.0 KB |
+| codebase-memory `search_graph, more rows` | 27% (16–40) | 36% (22–49) | 40% (27–53) | 0% / 0% / 0% | 7% | 67% | 47% | 33% | 22% | 56% | 67% | 50% | 0% | 0% | 19.4 KB |
+| no graph `word ranking` | 29% (18–42) | 42% (29–56) | 47% (31–60) | 0% / 0% / 0% | 27% | 53% | 60% | 50% | 44% | 78% | 67% | 0% | 0% | 0% | 20.7 KB |
+| no graph `word ranking, with source` | 7% (0–16) | 9% (2–18) | 9% (2–18) | 7% / 9% / 9% | 0% | 27% | 0% | 8% | 0% | 11% | 33% | 0% | 0% | 9% | 63.2 KB |
+
+### Retrieval: requests that have nothing to do with the project
+
+Primary score: **named no code** (a short answer that still names unrelated code files fails).
+
+| tool | named no code | code files named | answer size | under 1 KB (secondary) |
+| :-- | --: | --: | --: | --: |
+| Plexer `explore` | 19 of 24 | 3.2 | 1.8 KB | 19 of 24 |
+| Plexer `prompt hook` | 19 of 24 | 2.1 | 0.3 KB | 19 of 24 |
+| Plexer 0e05d44 `explore` | 1 of 24 | 5.8 | 5.3 KB | 2 of 24 |
+| Plexer 0e05d44 `prompt hook` | 17 of 24 | 0.9 | 0.2 KB | 22 of 24 |
+| codegraph `explore` | 0 of 24 | 10.8 | 17.8 KB | 0 of 24 |
+| codegraph `prompt hook` | 10 of 24 | 1.6 | 1.1 KB | 22 of 24 |
+| codegraph `query` | 0 of 24 | 15.3 | 5.6 KB | 0 of 24 |
+| codegraph `context` | 0 of 24 | 3.5 | 4.0 KB | 0 of 24 |
+| codebase-memory `search_graph` | 0 of 24 | 16.9 | 4.8 KB | 0 of 24 |
+| codebase-memory `search_graph, more rows` | 0 of 24 | 40.1 | 18.4 KB | 0 of 24 |
+| no graph `word ranking` | 0 of 24 | 39.5 | 19.0 KB | 0 of 24 |
+| no graph `word ranking, with source` | 0 of 24 | 11.3 | 50.0 KB | 0 of 24 |
+
+### Drift: 332 real edits from project history
+
+Each changed file of a commit is applied alone to the code before it. "Broke" therefore means that other files now have to change too, which the author usually did in the same commit. Breaking edits are rare: zod 27 of 502 (170 commits could not be checked), click 36 of 589 (262 commits could not be checked), cobra 13 of 239 (151 commits could not be checked), clap 40 of 442 (93 commits could not be checked), flux 16 of 180 (4 commits could not be checked) edits searched. The search stops at 40 breaking edits per project, and keeps up to 40 others. Plexer wrote something on 481 of all 684 edits below. Half of those notes are under 561 bytes and 95% under 1917. Of the real edits that broke nothing, 49 of 142 got a note. 155 edits count neither as breaking nor as harmless, because the checker could not tell. In 233 edits the edited file has errors of its own, which can keep a checker from reading others. There, 52 files that Plexer named and the checker did not count neither as right nor as wrong. 62 warnings named files that no checker covers.
+
+|  | breaking edits caught | named files that broke | broken files named | alarms on edits that broke nothing | caught, zod | caught, click | caught, cobra | caught, clap | caught, flux |
+| :-- | --: | --: | --: | --: | --: | --: | --: | --: | --: |
+| Plexer's explicit warnings | 68 of 132 (42–60%) | 100% (100–100%) | 38% | 0 of 142 | 7/27 | 23/36 | 13/13 | 18/40 | 7/16 |
+| Plexer, any file it lists | 106 of 132 (74–88%) | 38% (31–45%) | 70% | 32 of 142 | 13/27 | 33/36 | 13/13 | 33/40 | 14/16 |
+| search for names no longer declared | 67 of 132 (42–59%) | 8% (5–15%) | 47% | 13 of 142 | 5/27 | 24/36 | 10/13 | 18/40 | 10/16 |
+| search for names on changed declarations | 97 of 132 (66–81%) | 5% (3–8%) | 67% | 37 of 142 | 12/27 | 31/36 | 12/13 | 28/40 | 14/16 |
+| Plexer 0e05d44, explicit warnings | 18 of 132 (8–19%) | 100% (100–100%) | 10% | 0 of 142 | 4/27 | 7/36 | 0/13 | 6/40 | 1/16 |
+
+### Drift: 352 generated edits
+
+|  | breaking edits caught | named files that broke | broken files named | alarms on edits that broke nothing | caught, zod | caught, click | caught, cobra | caught, clap | caught, flux |
+| :-- | --: | --: | --: | --: | --: | --: | --: | --: | --: |
+| Plexer's explicit warnings | 132 of 179 (67–80%) | 96% (92–100%) | 43% | 0 of 76 | 38/50 | 23/28 | 34/43 | 28/47 | 9/11 |
+| Plexer, any file it lists | 163 of 179 (87–95%) | 51% (44–60%) | 55% | 24 of 76 | 42/50 | 24/28 | 41/43 | 45/47 | 11/11 |
+| search for names no longer declared | 43 of 179 (18–30%) | 13% (7–38%) | 16% | 0 of 76 | 6/50 | 9/28 | 13/43 | 11/47 | 4/11 |
+| search for names on changed declarations | 148 of 179 (77–88%) | 8% (5–14%) | 72% | 41 of 76 | 36/50 | 21/28 | 40/43 | 40/47 | 11/11 |
+| Plexer 0e05d44, explicit warnings | 27 of 179 (10–21%) | 97% (92–100%) | 7% | 0 of 76 | 14/50 | 4/28 | 5/43 | 3/47 | 1/11 |
+
+### Drift: by edit method and host (Claude vs Antigravity)
+
+Plexer's explicit final-state warnings. "And tests" means that the command ran on until Plexer had read the new code. Antigravity replays `agy-pre-invocation` -> `agy-pre-tool` -> `agy-post-tool` -> `agy-pre-invocation` -> `agy-stop` without `originalFile`.
+
+|  | breaking edits caught | named files that broke | broken files named | alarms on edits that broke nothing | caught, zod | caught, click | caught, cobra | caught, clap | caught, flux |
+| :-- | --: | --: | --: | --: | --: | --: | --: | --: | --: |
+| real, by the edit tool (Claude) | 68 of 132 (42–60%) | 100% (100–100%) | 38% | 0 of 142 | 7/27 | 23/36 | 13/13 | 18/40 | 7/16 |
+| real, by a script (Claude) | 68 of 132 (42–60%) | 100% (100–100%) | 38% | 0 of 142 | 7/27 | 23/36 | 13/13 | 18/40 | 7/16 |
+| real, by a script and tests (Claude) | 68 of 132 (42–60%) | 100% (100–100%) | 38% | 0 of 142 | 7/27 | 23/36 | 13/13 | 18/40 | 7/16 |
+| real, by Antigravity edit tool | 68 of 132 (42–60%) | 100% (100–100%) | 38% | 0 of 142 | 7/27 | 23/36 | 13/13 | 18/40 | 7/16 |
+| real, by Antigravity shell script | 68 of 132 (42–60%) | 100% (100–100%) | 38% | 0 of 142 | 7/27 | 23/36 | 13/13 | 18/40 | 7/16 |
+| generated, by the edit tool (Claude) | 132 of 179 (67–80%) | 96% (92–100%) | 43% | 0 of 76 | 38/50 | 23/28 | 34/43 | 28/47 | 9/11 |
+| generated, by a script (Claude) | 132 of 179 (67–80%) | 96% (92–100%) | 43% | 0 of 76 | 38/50 | 23/28 | 34/43 | 28/47 | 9/11 |
+| generated, by a script and tests (Claude) | 132 of 179 (67–80%) | 96% (92–100%) | 43% | 0 of 76 | 38/50 | 23/28 | 34/43 | 28/47 | 9/11 |
+| generated, by Antigravity edit tool | 132 of 179 (67–80%) | 96% (92–100%) | 43% | 0 of 76 | 38/50 | 23/28 | 34/43 | 28/47 | 9/11 |
+| generated, by Antigravity shell script | 132 of 179 (67–80%) | 96% (92–100%) | 43% | 0 of 76 | 38/50 | 23/28 | 34/43 | 28/47 | 9/11 |
+
+### Drift: explicit warnings by kind of edit
+
+| edit | zod | click | cobra | clap | flux |
+| :-- | --: | --: | --: | --: | --: |
+| rename | 6/6 | 5/5 | 6/6 | 4/6 | 3/3 |
+| remove | 6/6 | 2/4 | 6/6 | 1/6 | 1/1 |
+| hide | 5/5 | – | – | 2/6 | 3/3 |
+| add a parameter | 5/6 | 4/4 | 4/5 | 4/4 | 0/1 |
+| drop a parameter | 2/3 | 6/6 | 6/6 | 4/4 | broke nothing |
+| reorder parameters | 4/6 | 4/5 | 3/5 | 6/6 | broke nothing |
+| retype a parameter | 4/5 | 0/2 | 5/6 | 1/2 | 2/3 |
+| retype the result | 2/4 | 1/1 | 1/5 | 0/5 | broke nothing |
+| make it async | 3/5 | broke nothing | – | 5/6 | – |
+| rename a field | 1/4 | 1/1 | 3/4 | 1/2 | broke nothing |
+
+### Speed: typical time (slowest run)
+
+| project | tool | first index | one question, from the shell | answer correct after an edit | question to a running server* | peak memory while indexing |
+| :-- | --: | --: | --: | --: | --: | --: |
+| zod | Plexer | 6.1 s (7.0 s) | 349 ms (1.2 s) | 553 ms (617 ms) | 46 ms (110 ms, 7.8 KB) | 769 MB |
+| zod | Plexer 0e05d44 | 7.2 s (8.7 s) | 593 ms (1.8 s) | 1.5 s (1.8 s) | 39 ms (82 ms, 5.3 KB) | 1257 MB |
+| zod | codegraph | 8.3 s (12.4 s) | 738 ms (2.8 s) | 1.3 s (1.6 s) | 108 ms (156 ms, 24.5 KB) | 911 MB |
+| zod | codebase-memory | 6.5 s (7.4 s) | 522 ms (1.9 s) | never (never) | 35 ms (67 ms, 5.9 KB) | 191 MB |
+| click | Plexer | 1.2 s (1.3 s) | 242 ms (680 ms) | 426 ms (539 ms) | 49 ms (123 ms, 7.8 KB) | 364 MB |
+| click | Plexer 0e05d44 | 1.4 s (1.4 s) | 287 ms (878 ms) | 825 ms (961 ms) | 41 ms (143 ms, 4.8 KB) | 519 MB |
+| click | codegraph | 1.6 s (1.7 s) | 578 ms (2.5 s) | 1.1 s (1.3 s) | 257 ms (915 ms, 14.6 KB) | 356 MB |
+| click | codebase-memory | 1.7 s (3.0 s) | 564 ms (1.8 s) | 2.6 s (3.4 s) | 116 ms (214 ms, 5.6 KB) | 147 MB |
+| cobra | Plexer | 972 ms (4.9 s) | 132 ms (151 ms) | 277 ms (300 ms) | 21 ms (60 ms, 7.8 KB) | 192 MB |
+| cobra | Plexer 0e05d44 | 975 ms (5.5 s) | 171 ms (220 ms) | 434 ms (454 ms) | 20 ms (39 ms, 4.7 KB) | 149 MB |
+| cobra | codegraph | 1.2 s (4.6 s) | 351 ms (413 ms) | 836 ms (944 ms) | 56 ms (89 ms, 14.0 KB) | 345 MB |
+| cobra | codebase-memory | 2.2 s (8.9 s) | 495 ms (570 ms) | 1.8 s (1.8 s) | 14 ms (19 ms, 3.7 KB) | 160 MB |
+| clap | Plexer | 2.5 s (4.1 s) | 176 ms (238 ms) | 794 ms (935 ms) | 30 ms (40 ms, 7.8 KB) | 660 MB |
+| clap | Plexer 0e05d44 | 3.1 s (3.3 s) | 239 ms (328 ms) | 1.2 s (1.6 s) | 93 ms (251 ms, 5.0 KB) | 1072 MB |
+| clap | codegraph | 3.1 s (3.3 s) | 347 ms (473 ms) | 1.5 s (2.0 s) | 77 ms (122 ms, 19.0 KB) | 647 MB |
+| clap | codebase-memory | 2.5 s (2.5 s) | 464 ms (499 ms) | 3.3 s (4.1 s) | 23 ms (49 ms, 6.0 KB) | 190 MB |
+
+### Speed: hook timings, typical time (slowest run)
+
+| project | tool | Claude prompt | Claude edit (add) | Claude edit (inside) | Claude edit (rename) | Claude edit (largest file) | Claude stop | Antigravity pre-invocation | Antigravity post-tool | Antigravity stop |
+| :-- | --: | --: | --: | --: | --: | --: | --: | --: | --: | --: |
+| zod | Plexer | 21 ms (25 ms) | 38 ms (111 ms) | 35 ms (94 ms) | 37 ms (71 ms) | 329 ms (487 ms) | 21 ms (27 ms) | 43 ms (775 ms) | 30 ms (79 ms) | 22 ms (31 ms) |
+| zod | Plexer 0e05d44 | 26 ms (31 ms) | 48 ms (76 ms) | 45 ms (445 ms) | 42 ms (87 ms) | 195 ms (219 ms) | 13 ms (31 ms) | 32 ms (33 ms) | 41 ms (82 ms) | 16 ms (22 ms) |
+| click | Plexer | 71 ms (119 ms) | 84 ms (171 ms) | 60 ms (101 ms) | 89 ms (117 ms) | 223 ms (354 ms) | 58 ms (68 ms) | 61 ms (546 ms) | 114 ms (189 ms) | 77 ms (330 ms) |
+| click | Plexer 0e05d44 | 188 ms (613 ms) | 145 ms (736 ms) | 141 ms (191 ms) | 136 ms (160 ms) | 731 ms (2.0 s) | 106 ms (363 ms) | 182 ms (342 ms) | 354 ms (516 ms) | 141 ms (247 ms) |
+| cobra | Plexer | 19 ms (25 ms) | 29 ms (71 ms) | 23 ms (30 ms) | 26 ms (30 ms) | 61 ms (92 ms) | 17 ms (65 ms) | 22 ms (182 ms) | 25 ms (30 ms) | 18 ms (28 ms) |
+| cobra | Plexer 0e05d44 | 44 ms (98 ms) | 44 ms (63 ms) | 37 ms (46 ms) | 37 ms (43 ms) | 89 ms (122 ms) | 19 ms (43 ms) | 42 ms (63 ms) | 38 ms (44 ms) | 15 ms (20 ms) |
+| clap | Plexer | 77 ms (108 ms) | 377 ms (838 ms) | 274 ms (336 ms) | 394 ms (445 ms) | 517 ms (660 ms) | 45 ms (55 ms) | 75 ms (728 ms) | 597 ms (802 ms) | 58 ms (88 ms) |
+| clap | Plexer 0e05d44 | 32 ms (67 ms) | 409 ms (633 ms) | 334 ms (407 ms) | 419 ms (796 ms) | 465 ms (985 ms) | 18 ms (22 ms) | 38 ms (66 ms) | 133 ms (168 ms) | 16 ms (18 ms) |
+
+Runs per cell: 5 first indexes, 10 questions, 5 edits, 20 post-edit hooks, 10 prompt/stop hooks. The slowest run varies a lot, even between two copies of the same Plexer.
+
+- **From the shell**, Plexer and codegraph start without their background service. codebase-memory's is running, and its client takes about half a second per command whatever the project.
+- **After an edit**, Plexer runs `callers`, which refreshes the index. codegraph runs `sync` and `callers`; codebase-memory `index_repository` and `trace_path`. In a session their servers can also watch the files themselves.
+- **\* Running server:** median output size in KB is shown alongside latency because each server returns a different payload size (Plexer `explore`, codegraph `codegraph_explore`, codebase-memory `search_graph`).
