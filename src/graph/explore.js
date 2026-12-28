@@ -9,7 +9,7 @@ import { buildFoldedFileView } from "../ask/fold.js";
 import { loadGraphCached } from "../context/graph-store.js";
 import { assertPrefixIndexed } from "../context/scopes.js";
 import { canonicalFileStem, linkTestsForGraph } from "../context/test-links.js";
-import { detectTestRunner } from "../test-runner/impact-test.js";
+import { detectTestRunner } from "../config/test-runner.js";
 import { describeSymbol } from "./about.js";
 import { isFileLikeNode, tryRealpath } from "../util/fs.js";
 import { isArtifactNode, qualifiedName } from "../util/graph-types.js";

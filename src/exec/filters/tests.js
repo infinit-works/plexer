@@ -1,9 +1,8 @@
-import { existsSync, readFileSync } from "node:fs";
-import { join } from "node:path";
-import { globalConfigPath } from "../../config/middleware.js";
-import { cacheDir } from "../../util/state.js";
+import { loadConfiguredTestRunners } from "../../config/test-runner.js";
 import { escapeRegExp } from "../../util/spans.js";
 import { capHeadTailBytes, foldRepeatedLines, stripLeadingCmdWrappers } from "./ansi.js";
+
+export { loadConfiguredTestRunners };
 
 const TEST_CMD_RE =
     /^(?:node\s+(?:[^\s;|&]*\s+)?--test\b|npm\s+(?:run\s+)?test\b|pnpm\s+(?:(?:run|exec)\s+)?(?:test|vitest|jest)\b|yarn\s+(?:(?:run|exec)\s+)?(?:test|vitest|jest)\b|(?:bunx|pnpx)\s+(?:vitest|jest)\b|bun\s+test\b|(?:uv|poetry)\s+run\s+(?:pytest|python3?\s+-m\s+(?:pytest|unittest))\b|pytest\b|python3?\s+-m\s+(?:pytest|unittest)\b|vitest\b|jest\b|go\s+test\b|cargo\s+test\b|mocha\b|ava\b|luau\b[^\n;|&]*test|lune\s+run\b[^\n;|&]*test)/i;
@@ -19,34 +18,6 @@ const INCOMPLETE_SUMMARY_RE =
     /(?:\b(?:no tests?|collected 0|0 tests?|[1-9]\d*\s+(?:failed|errors?|skipped|pending|cancelled|todo))\b|^(?:ℹ|#)\s+(?:fail|skipped|cancelled|todo)\s+[1-9]|^\s*(?:---\s+)?(?:SKIP|PENDING)\b|^\s*ok\s+\d+.*#\s*(?:SKIP|TODO)\b)/i;
 const INTERNAL_FRAME_RE =
     /^\s*at\s+(?:Test\.|Suite\.|startSubtestAfterBootstrap\b|node:internal\/|async\s+node:internal\/|process\.)/;
-
-function readExtraTestRunnersFromConfig(filePath) {
-    if (!filePath || !existsSync(filePath)) return [];
-    try {
-        const parsed = JSON.parse(readFileSync(filePath, "utf8"));
-        const list = Array.isArray(parsed?.extraTestRunners)
-            ? parsed.extraTestRunners
-            : Array.isArray(parsed?.testRunners)
-              ? parsed.testRunners
-              : [];
-        return list.filter(
-            (entry) =>
-                entry && (typeof entry === "string" || (typeof entry === "object" && typeof entry.cmd === "string")),
-        );
-    } catch {
-        return [];
-    }
-}
-
-export function loadConfiguredTestRunners(repoRoot = null, opts = {}) {
-    const out = [];
-    if (Array.isArray(opts.extraTestRunners)) out.push(...opts.extraTestRunners);
-    if (Array.isArray(opts.testRunners)) out.push(...opts.testRunners);
-    out.push(...readExtraTestRunnersFromConfig(opts.globalPath ?? globalConfigPath(opts.env ?? process.env)));
-    if (repoRoot)
-        out.push(...readExtraTestRunnersFromConfig(join(cacheDir(repoRoot, opts.overrideDir), "middleware.json")));
-    return out;
-}
 
 export function matchesConfiguredTestRunner(coreCmd, runners) {
     if (!coreCmd || !Array.isArray(runners) || runners.length === 0) return false;
