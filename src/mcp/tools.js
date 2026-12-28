@@ -13,7 +13,6 @@ import {
     parseSpanSpec,
     recordShownSource,
     stampSeenMtime,
-    plural,
 } from "../util/spans.js";
 import { resolveAgyWorkspaceDirs } from "../hooks/agy/workspace-paths.js";
 import { loadGraphCached } from "../context/graph-store.js";
@@ -32,6 +31,7 @@ import {
     runSingleHealthTool,
     validateReadOnlyBatchHealthOp,
 } from "./health-tool.js";
+import { runDiagOnRepo, runDiffOnRepo, runExecOnRepo, runSingleEditTool, runTestOnRepo } from "./edit-handlers.js";
 import { callWorkspaceTool } from "./workspace-tools.js";
 import { replacedMcpName } from "../util/replaced.js";
 import { poolTextBlocks } from "../util/truncate.js";
@@ -46,6 +46,10 @@ const MOD_PATHS = {
     spans: "../util/spans.js",
     check: "../graph/check.js",
     blast: ["../blast/blast.js", "../blast/diff.js", "../blast/render.js"],
+    diff: "../blast/semantic-diff.js",
+    diag: ["../lsp/pool.js", "../lsp/format.js"],
+    testRunner: "../test-runner/impact-test.js",
+    execRun: "../exec/run.js",
     grep: ["../search/grep.js", "../search/grep-cli.js"],
     map: "../graph/map.js",
     history: "../storage/git-history.js",
@@ -206,34 +210,78 @@ export const TOOLS = [
 ];
 
 const MAX_BATCH_OPS = 12;
+export const BATCH_MCP_OPS = [
+    "explore",
+    "read",
+    "view",
+    "callers",
+    "callees",
+    "grep",
+    "map",
+    "blast",
+    "diff",
+    "diag",
+    "test",
+    "exec",
+    "health",
+    "freshness",
+];
+export const EDIT_MCP_ACTIONS = ["patch", "rename", "move", "refactor"];
+const ANY = {};
 export const CODE_MODE_TOOLS = [
     mkTool(
         "plexer_batch",
-        "Up to 14 KB of answers to {op,...args}: explore(query), read(spans: ['file:symbol','file:L1-L9'], skeleton: true for signatures), callers/callees(symbol), grep(pattern), map, blast, health, freshness.",
+        "Batch <=12 ops (read/fold/skeleton, callees, health, freshness, test, exec).",
         {
-            ops: prop("array", null, { minItems: 1, maxItems: MAX_BATCH_OPS, items: { type: "object" } }),
+            ops: {
+                type: "array",
+                minItems: 1,
+                maxItems: MAX_BATCH_OPS,
+                items: {
+                    type: "object",
+                    required: ["op"],
+                    properties: {
+                        op: { type: "string", enum: BATCH_MCP_OPS },
+                        query: STR,
+                        spans: ANY,
+                        fold: BOOL,
+                        skeleton: BOOL,
+                        focus: ANY,
+                        symbol: ANY,
+                        pattern: ANY,
+                        targets: ANY,
+                        cmd: STR,
+                        args: { type: "array" },
+                    },
+                },
+            },
             dir: STR,
         },
         ["ops"],
     ),
     mkTool(
         "plexer_edit",
-        "Patch a symbol or lines, rename a symbol everywhere, or move a file.",
+        "Edit code.",
         {
-            action: prop("string", null, { enum: ["patch", "rename", "move"] }),
-            target: prop("string", "file:symbol or file:L1-L9"),
-            body: prop("string", "new source (patch)"),
-            mode: prop("string", null, { enum: ["replace", "insert_before", "insert_after", "delete"] }),
+            action: { type: "string", enum: EDIT_MCP_ACTIONS },
+            target: STR,
+            body: STR,
+            edits: { type: "array" },
+            mode: STR,
             insert_before: BOOL,
             insert_after: BOOL,
             delete: BOOL,
             lsp: BOOL,
             strict_lsp: BOOL,
-            old_name: prop("string", "file:symbol to rename"),
-            new_name: prop("string", "new name"),
-            from: prop("string", "file to move"),
-            to: prop("string", "where to"),
-            in: prop("string", "only paths under this folder"),
+            test: BOOL,
+            rollback_on_fail: BOOL,
+            old_name: STR,
+            new_name: STR,
+            from: STR,
+            to: STR,
+            op: STR,
+            options: { type: "object" },
+            in: STR,
             dry_run: BOOL,
             dir: STR,
         },
@@ -241,6 +289,29 @@ export const CODE_MODE_TOOLS = [
         EDIT_ANNOTATIONS,
     ),
 ];
+
+/** True when an MCP `tools/call` may mutate files, index state, or run external commands/tests. */
+export function isMutatingMcpToolCall(name, args = {}) {
+    if (name === "plexer_edit") return true;
+    if (name === "plexer_health") {
+        const opts = args?.options && typeof args.options === "object" ? args.options : {};
+        return Boolean(
+            args?.apply === true ||
+                args?.save === true ||
+                args?.importFile ||
+                opts.apply === true ||
+                opts.save === true ||
+                opts.importFile,
+        );
+    }
+    if (name === "plexer_batch" && Array.isArray(args?.ops)) {
+        return args.ops.some((item) => {
+            const op = String(item?.op || "").toLowerCase();
+            return op === "test" || op === "exec";
+        });
+    }
+    return false;
+}
 
 const optIn = (args) => (typeof args.in === "string" && args.in ? args.in : undefined);
 const resolveTraceDepth = (raw, def = 1) => {
@@ -609,36 +680,62 @@ function isTrustedMcpTargetRoot(root, targetRoot, sessionState, getAgyRoots) {
     return hasPlexerIndex(targetRoot) || getAgyRoots().some((d) => isInsideRoot(d, targetRoot));
 }
 
+function invalidateSeenFromRefresh(seenSpans, bounded) {
+    if (!seenSpans || !bounded?.refreshed) return;
+    for (const rel of [...(bounded.drift?.changed ?? []), ...(bounded.drift?.removed ?? [])])
+        invalidateEditedSpans(seenSpans, rel, 1);
+    for (const ch of Array.isArray(bounded.children) ? bounded.children : []) {
+        const pref = ch?.child ? `${ch.child}/` : "";
+        for (const rel of [...(ch?.drift?.changed ?? []), ...(ch?.drift?.removed ?? [])]) {
+            invalidateEditedSpans(seenSpans, `${pref}${rel}`, 1);
+            invalidateEditedSpans(seenSpans, rel, 1);
+        }
+    }
+}
+
+const DEFAULT_MCP_REFRESH_TIMEOUT_MS = 1500;
+
 async function refreshMcpGraphBounded(targetRoot, ws, dirOverride, seenSpans) {
+    const customMs = Number(process.env.PLEXER_MCP_REFRESH_TIMEOUT_MS);
+    const timeoutMs =
+        Number.isFinite(customMs) && customMs > 0 ? Math.min(10000, customMs) : DEFAULT_MCP_REFRESH_TIMEOUT_MS;
     const p = (
         ws
             ? ensureFreshChildren(targetRoot, ws.children, { contextDir: dirOverride, autoBuild: true })
             : ensureFreshGraphCoalesced(targetRoot, { contextDir: dirOverride, autoBuild: true })
-    ).catch((err) => {
-        if (process.env.PLEXER_DEBUG)
-            process.stderr.write(`[plexer mcp] refresh failed: ${err instanceof Error ? err.message : String(err)}\n`);
-        return null;
-    });
+    )
+        .then((res) => {
+            invalidateSeenFromRefresh(seenSpans, res);
+            return res;
+        })
+        .catch((err) => {
+            if (process.env.PLEXER_DEBUG)
+                process.stderr.write(
+                    `[plexer mcp] refresh failed: ${err instanceof Error ? err.message : String(err)}\n`,
+                );
+            return null;
+        });
     let timer = null;
     const bounded = await Promise.race([
         p,
         new Promise((res) => {
-            timer = setTimeout(() => res({ timedOut: true }), 200);
+            timer = setTimeout(() => res({ timedOut: true }), timeoutMs);
+            timer.unref?.();
         }),
     ]);
     if (timer) clearTimeout(timer);
-    if (!bounded || bounded.timedOut)
-        return "[plexer] Graph freshness unverified. Refresh " + (bounded ? "timed out." : "failed.");
-    if (seenSpans && bounded.refreshed) {
-        for (const rel of [...(bounded.drift?.changed ?? []), ...(bounded.drift?.removed ?? [])])
-            invalidateEditedSpans(seenSpans, rel, 1);
-        for (const ch of Array.isArray(bounded.children) ? bounded.children : []) {
-            const pref = ch?.child ? `${ch.child}/` : "";
-            for (const rel of [...(ch?.drift?.changed ?? []), ...(ch?.drift?.removed ?? [])]) {
-                invalidateEditedSpans(seenSpans, `${pref}${rel}`, 1);
-                invalidateEditedSpans(seenSpans, rel, 1);
+    if (!bounded) return "[plexer] Graph freshness unverified. Refresh failed.";
+    if (bounded.timedOut) {
+        // Avoid noisy banners when an index already exists and the background check is still finishing.
+        if (ws || hasPlexerIndex(targetRoot, dirOverride)) {
+            if (process.env.PLEXER_DEBUG) {
+                process.stderr.write(
+                    `[plexer mcp] refresh exceeded ${timeoutMs}ms grace window; continuing in background\n`,
+                );
             }
+            return null;
         }
+        return "[plexer] Graph index build still in progress.";
     }
     return refreshNote(bounded);
 }
@@ -747,10 +844,14 @@ async function singleRead(root, args, dirOverride, seenSpans, child = "") {
             const p = splitTarget(s);
             return p.tgt || s;
         });
+        const explicitFocus = parseCommaOrArrayList(args.focus);
+        const explicitLines = parseCommaOrArrayList(args.lines);
+        const focus = [...(isRange ? [] : [tgt]), ...extraFocus, ...explicitFocus].filter(Boolean);
+        const lines = [...(isRange ? [tgt] : []), ...explicitLines].filter(Boolean);
         const folded = buildFoldedFileView(root, filePart, {
             contextDir: dirOverride,
-            focus: isRange ? extraFocus : [tgt, ...extraFocus].filter(Boolean),
-            lines: isRange ? tgt : undefined,
+            focus,
+            lines: lines.length ? lines : undefined,
         });
         if (folded.error) return { text: folded.error, isError: true };
         return cappedResult(folded.text, args.full === true ? 24000 : 12000, false, () => {
@@ -789,109 +890,8 @@ function invalidateAfterEdit(root, seenSpans, files) {
     if (seenSpans) for (const rel of files) if (rel) invalidateEditedSpans(seenSpans, rel, 1);
 }
 
-async function editPatch(root, args, dirOverride, seenSpans, dryRun) {
-    if (typeof args.target !== "string" || !args.target.trim())
-        return { text: "plexer_edit patch requires string `target` (e.g. file:symbol or file:Lx-Ly)", isError: true };
-    const rawMode = typeof args.mode === "string" ? args.mode.trim().toLowerCase() : "";
-    const isDelete = args.delete === true || rawMode === "delete";
-    const insertBefore =
-        args.insert_before === true ||
-        args.insertBefore === true ||
-        rawMode === "insert_before" ||
-        rawMode === "insertbefore";
-    const insertAfter =
-        args.insert_after === true ||
-        args.insertAfter === true ||
-        rawMode === "insert_after" ||
-        rawMode === "insertafter";
-    if (insertBefore && insertAfter)
-        return { text: "plexer_edit patch cannot combine `insert_before` and `insert_after`", isError: true };
-    if (isDelete && (insertBefore || insertAfter))
-        return {
-            text: "plexer_edit patch cannot combine `delete` with `insert_before` or `insert_after`",
-            isError: true,
-        };
-    if (typeof args.body !== "string" && !isDelete)
-        return {
-            text: "plexer_edit patch requires string `body` (or explicit `delete: true` to delete the target span)",
-            isError: true,
-        };
-    const { applyPlexerPatch } = await import("../edit/patch.js");
-    const r = await applyPlexerPatch(root, args.target, {
-        contextDir: dirOverride,
-        body: typeof args.body === "string" ? args.body : "",
-        mode: rawMode || undefined,
-        insertBefore,
-        insertAfter,
-        delete: isDelete,
-        lsp: args.lsp === true,
-        strictLsp: args.strict_lsp === true || args.strictLsp === true,
-        dryRun,
-    });
-    if (r.ok && !r.dryRun) invalidateAfterEdit(root, seenSpans, [r.file]);
-    const lspSuffix = r.lspDiagnostics?.length
-        ? `\n[plexer lsp] ${plural(r.lspDiagnostics.length, "new diagnostic")}`
-        : "";
-    return {
-        text: r.ok ? `${r.dryRun ? "[dry-run] " : ""}patched ${r.file} (${r.oldSpan})\n${r.diff}${lspSuffix}` : r.error,
-        isError: !r.ok,
-    };
-}
-
-async function editMove(root, args, dirOverride, seenSpans, dryRun) {
-    const fromArg = typeof args.from === "string" ? args.from.trim() : "",
-        toArg = typeof args.to === "string" ? args.to.trim() : "";
-    if (!fromArg || !toArg) return { text: "plexer_edit move requires string `from` and `to` paths", isError: true };
-    const ctxDir = contextDirFor(root, dirOverride),
-        graph = loadGraphCached(ctxDir);
-    if (!graph?.nodes?.length) return { text: NO_GRAPH, isError: true };
-    const [{ moveFileOrDir }, { warmGrammars }] = await Promise.all([
-        import("../edit/move.js"),
-        import("../graph/grammars.js"),
-    ]);
-    await warmGrammars(graph.nodes.filter((n) => n.kind === "file" && n.path).map((n) => n.path));
-    let res;
-    try {
-        res = moveFileOrDir(root, graph, fromArg, toArg, { dryRun, contextDir: ctxDir, rebuildGraph: true });
-    } catch (err) {
-        let msg = err instanceof Error ? err.message : String(err);
-        if (Array.isArray(err?.rollbackErrors) && err.rollbackErrors.length > 0 && !msg.includes("rollback errors:")) {
-            msg = `${msg} (rollback errors: ${err.rollbackErrors.join("; ")})`;
-        }
-        return { text: msg, isError: true };
-    }
-    if (res._rebuildPromise) await res._rebuildPromise;
-    if (!res.dry_run) invalidateAfterEdit(root, seenSpans, [res.from, res.to, ...(res.updated_importers ?? [])]);
-    const artSuffix = res.updated_artifacts?.length ? `, ${plural(res.updated_artifacts.length, "artifact")}` : "";
-    const impList = res.updated_importers?.length ? `\n  updated: ${res.updated_importers.join(", ")}` : "";
-    return {
-        text: `${res.dry_run ? "[dry-run] " : ""}moved ${res.from} -> ${res.to} (${plural(res.files_moved, "file")}, ${plural(res.updated_importers.length, "file")} rewritten${artSuffix})${impList}`,
-        isError: false,
-    };
-}
-
 async function singleEdit(root, args, dirOverride, seenSpans = null) {
-    const action = String(args.action || "").toLowerCase(),
-        dryRun = args.dry_run === true || args.dryRun === true;
-    if (action === "patch" || action === "edit") return editPatch(root, args, dirOverride, seenSpans, dryRun);
-    if (action === "move") return editMove(root, args, dirOverride, seenSpans, dryRun);
-    if (action === "rename") {
-        const { applyPlexerRename } = await import("../edit/rename.js");
-        const r = await applyPlexerRename(root, args.old_name ?? args.oldName, args.new_name ?? args.newName, {
-            contextDir: dirOverride,
-            in: args.in,
-            lsp: args.lsp === true,
-            dryRun,
-        });
-        if (r.ok && !r.dryRun)
-            invalidateAfterEdit(
-                root,
-                seenSpans,
-                (r.files ?? []).map((f) => f?.file),
-            );
-        return { text: r.ok ? r.summary : r.error, isError: !r.ok };
-    }
-    return { text: `unknown plexer_edit action "${action}" (expected edit|patch|rename|move)`, isError: true };
+    return runSingleEditTool(root, args, dirOverride, (files) => invalidateAfterEdit(root, seenSpans, files));
 }
 
 const SINGLE_BATCH_OP_TO_TOOL = {
@@ -903,6 +903,10 @@ const SINGLE_BATCH_OP_TO_TOOL = {
     grep: "plexer_find_all",
     map: "plexer_repo_map",
     blast: "plexer_blast",
+    diff: "plexer_diff",
+    diag: "plexer_diag",
+    test: "plexer_test",
+    exec: "plexer_exec",
     health: "plexer_health",
     freshness: "plexer_check_freshness",
 };
@@ -945,6 +949,10 @@ const SINGLE_TOOL_HANDLERS = {
         };
     },
     plexer_blast: (root, args, dirOverride) => runBlastOnRepo(root, dirOverride, args),
+    plexer_diff: (root, args, dirOverride) => runDiffOnRepo(root, dirOverride, args),
+    plexer_diag: (root, args) => runDiagOnRepo(root, args),
+    plexer_test: (root, args, dirOverride) => runTestOnRepo(root, dirOverride, args),
+    plexer_exec: (root, args) => runExecOnRepo(root, args),
     plexer_health: (root, args, dirOverride) =>
         runSingleHealthTool(root, args, dirOverride, {
             noGraphMessage: NO_GRAPH,

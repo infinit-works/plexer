@@ -31,6 +31,7 @@ const BATCHABLE_SUBCOMMANDS = new Set([
     "rename",
     "move",
     "test",
+    "exec",
     "explore",
     "diag",
     "health",
@@ -39,7 +40,8 @@ const BATCHABLE_SUBCOMMANDS = new Set([
 /** A replaced name runs too: it prints what to use instead, and the other commands still answer. */
 const isBatchable = (name) => BATCHABLE_SUBCOMMANDS.has(name) || replacedCommand(name) !== null;
 export const MUTATING_BATCH_OPS = new Set(["patch", "edit", "rename", "move", "refactor"]);
-export const isMutatingBatchSub = (sub) => MUTATING_BATCH_OPS.has(sub) || sub === "health" || sub === "test";
+export const isMutatingBatchSub = (sub) =>
+    MUTATING_BATCH_OPS.has(sub) || sub === "health" || sub === "test" || sub === "exec";
 const ZERO_ARG_BATCH_SUBCOMMANDS = new Set(["map", "status", "blast", "diff", "test", "diag"]);
 const FLAG_OP_KEYS = ["read", "view", "grep", "callers", "blast"];
 const IMPLICIT_FILE_EXT_RE =
@@ -213,6 +215,8 @@ const OBJ_BOOL_FLAGS = [
     ["count", "--count"],
     ["links", "--links"],
     ["all", "--all"],
+    ["verbose", "--verbose"],
+    ["bail", "--bail"],
     ["dryRun", "--dry-run"],
     ["dry_run", "--dry-run"],
     ["friction", "--friction"],
@@ -233,6 +237,10 @@ const OBJ_VAL_FLAGS = [
     ["focus", "--focus"],
     ["lines", "--lines"],
     ["budget", "--budget"],
+    ["filter", "--filter"],
+    ["grep", "--grep"],
+    ["base", "--base"],
+    ["timeout", "--timeout"],
 ];
 
 function tryParseJsonList(text, extraKeys = []) {
@@ -250,56 +258,91 @@ function tryParseJsonList(text, extraKeys = []) {
     }
 }
 
+function execObjectItemToArgv(item) {
+    const argv = ["exec"];
+    if (item.raw === true) argv.push("--raw");
+    if (item.cache === false || item.noCache === true || item.no_cache === true) argv.push("--no-cache");
+    if (item.maxBytes != null || item.max_bytes != null)
+        argv.push("--max-bytes", String(item.maxBytes ?? item.max_bytes));
+    const sh = item.sh ?? item.cmd ?? item.command;
+    if (typeof sh === "string" && sh.trim()) argv.push("--sh", sh);
+    else if (Array.isArray(item.args) && item.args.length) argv.push("--", ...item.args.map(String));
+    else return null;
+    return argv;
+}
+
+function appendObjectTargets(argv, item) {
+    if (Array.isArray(item.args)) {
+        for (const a of item.args) argv.push(String(a));
+        return;
+    }
+    if (item.oldName && item.newName) {
+        argv.push(String(item.oldName), String(item.newName));
+        return;
+    }
+    if (item.src && item.dst) {
+        argv.push(String(item.src), String(item.dst));
+        return;
+    }
+    let targets =
+        item.targets ??
+        item.target ??
+        item.spans ??
+        item.span ??
+        item.queries ??
+        item.query ??
+        item.patterns ??
+        item.pattern ??
+        item.symbols ??
+        item.symbol ??
+        item.files ??
+        item.file ??
+        item.path;
+    if (typeof targets === "string" && (item.start != null || item.startLine != null)) {
+        const s = Number(item.start ?? item.startLine);
+        const e = Number(item.end ?? item.endLine ?? s);
+        if (Number.isInteger(s) && s >= 1) targets = `${targets}:L${s}-L${Math.max(s, e)}`;
+    }
+    if (Array.isArray(targets)) {
+        for (const t of targets) if (t != null) argv.push(String(t));
+    } else if (targets != null && targets !== "") {
+        argv.push(String(targets));
+    }
+}
+
+function appendObjectFlags(argv, item) {
+    for (const [k, flag] of OBJ_BOOL_FLAGS) if (item[k] === true) argv.push(flag);
+    if (item.source === false) argv.push("--no-source");
+    for (const [k, flag] of OBJ_VAL_FLAGS) {
+        if (item[k] == null) continue;
+        const vals = Array.isArray(item[k]) ? item[k] : [item[k]];
+        for (const val of vals) if (val != null && val !== "") argv.push(flag, String(val));
+    }
+    const scopeIn = item.in ?? (item.pattern && item.path ? item.path : undefined);
+    if (scopeIn != null) {
+        for (const sc of Array.isArray(scopeIn) ? scopeIn : [scopeIn]) if (sc) argv.push("--in", String(sc));
+    }
+    const extraRunnerArgs = item.runnerArgs ?? item.runner_args ?? item.extraArgs;
+    if (Array.isArray(extraRunnerArgs) && extraRunnerArgs.length > 0) {
+        argv.push("--", ...extraRunnerArgs.map(String));
+    }
+}
+
 function objectItemToArgv(item) {
     if (!item || typeof item !== "object" || Array.isArray(item)) return null;
+    if (String(item.op ?? item.tool ?? "").trim() === "exec") return execObjectItemToArgv(item);
     const rawCmd = item.cmd ?? item.command ?? item.op ?? item.tool;
     if (!rawCmd) return null;
     const argv = [String(rawCmd).trim()];
-    if (Array.isArray(item.args)) {
-        for (const a of item.args) argv.push(String(a));
-    } else if (item.oldName && item.newName) {
-        argv.push(String(item.oldName), String(item.newName));
-    } else if (item.src && item.dst) {
-        argv.push(String(item.src), String(item.dst));
-    } else {
-        let targets =
-            item.args ??
-            item.targets ??
-            item.target ??
-            item.spans ??
-            item.span ??
-            item.queries ??
-            item.query ??
-            item.patterns ??
-            item.pattern ??
-            item.symbols ??
-            item.symbol ??
-            item.files ??
-            item.file ??
-            item.path;
-        if (typeof targets === "string" && (item.start != null || item.startLine != null)) {
-            const s = Number(item.start ?? item.startLine),
-                e = Number(item.end ?? item.endLine ?? s);
-            if (Number.isInteger(s) && s >= 1) targets = `${targets}:L${s}-L${Math.max(s, e)}`;
-        }
-        if (Array.isArray(targets)) {
-            for (const t of targets) if (t != null) argv.push(String(t));
-        } else if (targets != null && targets !== "") {
-            argv.push(String(targets));
-        }
-    }
-    for (const [k, flag] of OBJ_BOOL_FLAGS) if (item[k] === true) argv.push(flag);
-    if (item.source === false) argv.push("--no-source");
-    for (const [k, flag] of OBJ_VAL_FLAGS) if (item[k] != null) argv.push(flag, String(item[k]));
-    const scopeIn = item.in ?? (item.pattern && item.path ? item.path : undefined);
-    if (scopeIn != null)
-        for (const sc of Array.isArray(scopeIn) ? scopeIn : [scopeIn]) if (sc) argv.push("--in", String(sc));
+    appendObjectTargets(argv, item);
+    appendObjectFlags(argv, item);
     return argv;
 }
 
 function normalizeDecodedList(parsed) {
     const commands = parsed.map((entry) => {
-        const isWholeCommand = Array.isArray(entry?.cmd) || /\s/.test(entry?.cmd ?? "");
+        const isExecObj = entry && typeof entry === "object" && String(entry.op ?? entry.tool ?? "").trim() === "exec";
+        const isWholeCommand = !isExecObj && (Array.isArray(entry?.cmd) || /\s/.test(entry?.cmd ?? ""));
         const item = isWholeCommand && entry.after === undefined && entry.on === undefined ? entry.cmd : entry;
         if (Array.isArray(item)) return normalizeBatchArgv(item.map(String));
         if (item?.after !== undefined || item?.on !== undefined)

@@ -2,6 +2,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { existsSync, statSync } from "node:fs";
 import { join, resolve } from "node:path";
+import { AUTO_SESSION_PREFIX, sessionIdFrom } from "../daemon-rules.js";
 import { contextDirFor } from "../../util/paths.js";
 import { parseWalkDepth } from "../../graph/traverse.js";
 import { hasPlexerIndex, isAutoBuildableRepo, nearestPlexerRoot } from "../../graph/root.js";
@@ -29,15 +30,7 @@ export function cachedNearestPlexerRoot(dirPath, globalDir) {
     return val;
 }
 
-const resolveSessionIdFromEnv = (env = process.env) =>
-    env.PLEXER_SESSION_ID ||
-    env.ANTIGRAVITY_CONVERSATION_ID ||
-    env.CLAUDE_CODE_SESSION_ID ||
-    env.CLAUDE_SESSION_ID ||
-    env.CODEX_THREAD_ID ||
-    env.CODEX_SESSION_ID ||
-    env.CURSOR_TRACE_ID ||
-    null;
+const AUTO_SESSION_TTL_MS = 15 * 60 * 1000;
 
 export async function loadSessionStoreHelpers(root = null) {
     try {
@@ -48,10 +41,25 @@ export async function loadSessionStoreHelpers(root = null) {
         return {
             readEngineSession(sid, opts) {
                 const state = mod.readEngineSession(sid, opts);
+                if (
+                    typeof sid === "string" &&
+                    sid.startsWith(AUTO_SESSION_PREFIX) &&
+                    typeof state.autoSessionTs === "number" &&
+                    Date.now() - state.autoSessionTs > AUTO_SESSION_TTL_MS
+                ) {
+                    state.seenSpans = {};
+                    state.seenMtimes = {};
+                    state.seenVersions = {};
+                    state.readSnapshots = {};
+                    state.readTurn = 0;
+                    state.autoSessionTs = Date.now();
+                    return state;
+                }
                 for (const file of Object.keys(state.seenSpans ?? {})) invalidateSpanIfModified(state, file, dirs);
                 return state;
             },
             saveAgyContext(sid, state, opts) {
+                if (typeof sid === "string" && sid.startsWith(AUTO_SESSION_PREFIX)) state.autoSessionTs = Date.now();
                 for (const file of Object.keys(state.seenSpans ?? {})) {
                     if (state.seenMtimes?.[file] == null) stampSeenMtime(state, file, dirs);
                 }
@@ -328,7 +336,10 @@ export function createCliContext(globalOpts, currentVersion, ioCtx = null, expli
     if (explicitOpts.has("refresh")) io.checkedGraphs?.clear();
     const getGlobalDir = () => globalOpts?.dir;
     const getSessionId = () =>
-        globalOpts?.session || io.sessionId || (io.inDaemon ? null : resolveSessionIdFromEnv()) || null;
+        globalOpts?.session ||
+        io.sessionId ||
+        (io.inDaemon ? null : sessionIdFrom(process.env, resolve(io.cwd))) ||
+        null;
     const isBlastRepoDir = (candidate) => {
         try {
             const abs = resolve(io.cwd, candidate);

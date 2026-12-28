@@ -861,6 +861,160 @@ function parseToolArgs(rawArgs) {
     return {};
 }
 
+function splitShellSegments(rawCmd) {
+    const src = String(rawCmd ?? "");
+    const segs = [];
+    let cur = "";
+    let quote = null;
+    const flush = () => {
+        const t = cur.trim();
+        if (t) segs.push(t);
+        cur = "";
+    };
+    for (let i = 0; i < src.length; i++) {
+        const ch = src[i];
+        if (quote) {
+            if (quote === '"' && ch === "\\" && i + 1 < src.length) {
+                cur += ch + src[++i];
+                continue;
+            }
+            cur += ch;
+            if (ch === quote) quote = null;
+            continue;
+        }
+        if (ch === "'" || ch === '"') {
+            quote = ch;
+            cur += ch;
+            continue;
+        }
+        if (ch === "\\" && i + 1 < src.length) {
+            cur += ch + src[++i];
+            continue;
+        }
+        if (ch === "\n" || ch === ";" || ch === "|") {
+            flush();
+            if (ch === "|" && src[i + 1] === "|") i++;
+            continue;
+        }
+        if (ch === "&" && src[i + 1] === "&") {
+            flush();
+            i++;
+            continue;
+        }
+        cur += ch;
+    }
+    flush();
+    return segs;
+}
+
+function tokenizeCommandHead(segment) {
+    const tokens = [];
+    let cur = "";
+    let quote = null;
+    let inTok = false;
+    for (let i = 0; i < segment.length; i++) {
+        const ch = segment[i];
+        if (quote) {
+            if (quote === '"' && ch === "\\" && i + 1 < segment.length) {
+                cur += segment[++i];
+                continue;
+            }
+            if (ch === quote) quote = null;
+            else cur += ch;
+            inTok = true;
+            continue;
+        }
+        if (ch === "'" || ch === '"') {
+            quote = ch;
+            inTok = true;
+            continue;
+        }
+        if (ch === "\\" && i + 1 < segment.length) {
+            cur += segment[++i];
+            inTok = true;
+            continue;
+        }
+        if (/\s/.test(ch)) {
+            if (inTok) {
+                tokens.push(cur);
+                cur = "";
+                inTok = false;
+                if (tokens.length >= 16) break;
+            }
+            continue;
+        }
+        cur += ch;
+        inTok = true;
+    }
+    if (inTok) tokens.push(cur);
+    return tokens;
+}
+
+function isCliCommandInvocation(rawCmd, toolName) {
+    const binRe = new RegExp(`^(?:.*[\\\\/])?${toolName}(?:\\.exe)?$`, "i");
+    const jsEntryRe = new RegExp(`(?:^|[\\\\/])${toolName}\\.(?:[cm]?js)$`, "i");
+    for (const seg of splitShellSegments(rawCmd)) {
+        const cleaned = seg.replace(/^[({`]+/, "").trim();
+        const toks = tokenizeCommandHead(cleaned);
+        let idx = 0;
+        while (idx < toks.length) {
+            const t = toks[idx];
+            if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(t)) {
+                idx++;
+                continue;
+            }
+            if (t === "env") {
+                idx++;
+                while (idx < toks.length) {
+                    const a = toks[idx];
+                    if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(a)) {
+                        idx++;
+                    } else if (/^-[CuS]$|^--(?:chdir|unset|split-string)$/.test(a)) {
+                        idx += 2;
+                    } else if (a.startsWith("-")) {
+                        idx++;
+                    } else {
+                        break;
+                    }
+                }
+                continue;
+            }
+            if (t === "time" || t === "command" || t === "exec") {
+                idx++;
+                while (idx < toks.length && toks[idx].startsWith("-")) idx++;
+                continue;
+            }
+            if (t === "timeout") {
+                idx++;
+                while (idx < toks.length && toks[idx].startsWith("-")) {
+                    if (/^-(?:s|k)$|^--(?:signal|kill-after)$/.test(toks[idx])) idx += 2;
+                    else idx++;
+                }
+                if (idx < toks.length) idx++; // duration token
+                continue;
+            }
+            if (t === "npx" || t === "pnpx" || t === "bunx") {
+                idx++;
+                while (idx < toks.length && toks[idx].startsWith("-")) idx++;
+                continue;
+            }
+            break;
+        }
+        const head = toks[idx];
+        if (!head) continue;
+        if (binRe.test(head)) return true;
+        if (/^(?:.*[\\/])?(?:node|bun)(?:\.exe)?$/i.test(head)) {
+            let j = idx + 1;
+            while (j < toks.length && toks[j].startsWith("-")) {
+                if (/^-(?:r|C)$|^--(?:import|loader|require|env-file|conditions)$/.test(toks[j])) j += 2;
+                else j++;
+            }
+            if (j < toks.length && jsEntryRe.test(toks[j])) return true;
+        }
+    }
+    return false;
+}
+
 function isAgyToolUse(setup, call) {
     const name = String(call?.name || "");
     const args = parseToolArgs(call?.args);
@@ -882,7 +1036,7 @@ function isAgyToolUse(setup, call) {
             return mcpServer === "plexer" || /^(?:mcp__)?plexer(?:$|[_-])/i.test(mcpTool);
         }
         if (name === "run_command") {
-            return /\bplexer\b/.test(unquoteShellArg(args.CommandLine ?? args.command));
+            return isCliCommandInvocation(unquoteShellArg(args.CommandLine ?? args.command), "plexer");
         }
         if (name === "read_file" || name === "view_file") {
             const target = String(args.Path ?? args.AbsolutePath ?? args.TargetFile ?? "").replace(/\\/g, "/");
@@ -896,7 +1050,7 @@ function isAgyToolUse(setup, call) {
             return mcpServer === "codegraph" || /^(?:mcp__)?codegraph/i.test(mcpTool);
         }
         if (name === "run_command") {
-            return /\bcodegraph\b/.test(unquoteShellArg(args.CommandLine ?? args.command));
+            return isCliCommandInvocation(unquoteShellArg(args.CommandLine ?? args.command), "codegraph");
         }
         return false;
     }

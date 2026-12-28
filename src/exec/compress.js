@@ -298,7 +298,7 @@ const FINAL_TAIL_LINES_ON_FAIL = 25;
 export const FAILURE_BUDGET_FLOOR_BYTES = 12000;
 
 const PASSING_BOILERPLATE_RE =
-    /^(?:\s*(?:✔|✓|ok\s+\d+|ok\s+\S+\s+\d|PASS\b|---\s+PASS:|=== RUN\s+|test\s+\S+.*\.\.\.\s+ok\s*$|\+\s+PASS\b|\[PASS\]|PASSED\b|▶\s+|npm\s+(?:notice|warn)|>\s+\S+@|\s*Compiling\s+\S+|\s*Downloading\s+\S+|\s*Fetching\s+\S+|\s*Updating\s+crates\.io|\.{3,}\s*$))/;
+    /^(?:\s*(?:✔|✓|ok\s+\d+|ok\s+\S+\s+\d|PASS\b|---\s+PASS:|=== RUN\s+|test\s+\S+.*\.\.\.\s+ok\s*$|\+\s+PASS\b|\[PASS\]|PASSED\b|\S+::\S+\s+PASSED(?:\s+\[\s*\d+%\])?\s*$|▶\s+|npm\s+(?:notice|warn)|>\s+\S+@|\s*Compiling\s+\S+|\s*Downloading\s+\S+|\s*Fetching\s+\S+|\s*Updating\s+crates\.io|\.{3,}\s*$))/;
 const SUMMARY_LINE_RE =
     /(?:^(?:ℹ|#)\s+(?:tests|suites|pass|fail|cancelled|skipped|todo|duration_ms)\b|^\s*(?:Test Files|Tests|Snapshots|Duration\b|Ran \d+ tests?|passed|failed|skipped|errors?|test result:|Executed\s+\d+|Summary:)|\b\d+\s+(?:passed|failed|passing|failing|skipped|tests?|errors?)\b|^OK\s*$|^FAILED\b|^FAILURES\b)/i;
 const FAILURE_START_RE =
@@ -530,13 +530,14 @@ export function compressExecOutput(cmd, rawOutput, opts = {}) {
     if (exitCode !== 0 && kind !== "lint" && kind !== "git") {
         const lines = normalized.split("\n");
         if (rawBytes <= maxBytes && lines.length <= 80) {
+            const normBytes = Buffer.byteLength(normalized, "utf8");
             return {
-                text: normalized,
+                text: normBytes <= rawBytes ? normalized : rawStr,
                 kind,
                 rawBytes,
-                compressedBytes: Buffer.byteLength(normalized, "utf8"),
+                compressedBytes: Math.min(normBytes, rawBytes),
                 truncated: false,
-                filtered: false,
+                filtered: normBytes < rawBytes,
             };
         }
         const extracted = extractFailureBlocks(lines, { tailLines: FINAL_TAIL_LINES_ON_FAIL });

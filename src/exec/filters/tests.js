@@ -6,18 +6,19 @@ import { escapeRegExp } from "../../util/spans.js";
 import { capHeadTailBytes, foldRepeatedLines, stripLeadingCmdWrappers } from "./ansi.js";
 
 const TEST_CMD_RE =
-    /^(?:node\s+(?:[^\s;|&]*\s+)?--test\b|npm\s+(?:run\s+)?test\b|pnpm\s+(?:run\s+)?test\b|yarn\s+(?:run\s+)?test\b|bun\s+test\b|pytest\b|python3?\s+-m\s+(?:pytest|unittest)\b|vitest\b|jest\b|go\s+test\b|cargo\s+test\b|mocha\b|ava\b|luau\b[^\n;|&]*test|lune\s+run\b[^\n;|&]*test)/i;
+    /^(?:node\s+(?:[^\s;|&]*\s+)?--test\b|npm\s+(?:run\s+)?test\b|pnpm\s+(?:(?:run|exec)\s+)?(?:test|vitest|jest)\b|yarn\s+(?:(?:run|exec)\s+)?(?:test|vitest|jest)\b|(?:bunx|pnpx)\s+(?:vitest|jest)\b|bun\s+test\b|(?:uv|poetry)\s+run\s+(?:pytest|python3?\s+-m\s+(?:pytest|unittest))\b|pytest\b|python3?\s+-m\s+(?:pytest|unittest)\b|vitest\b|jest\b|go\s+test\b|cargo\s+test\b|mocha\b|ava\b|luau\b[^\n;|&]*test|lune\s+run\b[^\n;|&]*test)/i;
 const PASSING_CASE_RE =
-    /^(?:\s*(?:✔|✓|ok\s+\d+|PASS\s+\S|---\s+PASS:|test\S*\s+.*\.\.\.\s+ok\s*$|\+\s+PASS\b|\[PASS\]|PASSED\b)|\s*▶\s+)/;
+    /^(?:\s*(?:✔|✓|ok\s+\d+|PASS\s+\S|---\s+PASS:|test\S*\s+.*\.\.\.\s+ok\s*$|\+\s+PASS\b|\[PASS\]|PASSED\b|\S+::\S+\s+PASSED(?:\s+\[\s*\d+%\])?\s*$)|\s*▶\s+)/;
 const PASSING_SUMMARY_KEEP_RE =
-    /(?:^(?:ℹ|#)\s+(?:tests|suites|pass|fail|cancelled|skipped|todo|duration_ms)\b|^\s*(?:Test Files|Tests|Snapshots|Duration\b|Ran \d+ tests?|passed|failed|skipped|errors?|ok\s+(?!\d+\b)\S+\s+\d|FAIL\s+|test result:|Executed\s+\d+|Summary:)|\b\d+\s+(?:passed|failed|passing|failing|skipped|tests?)\b|^OK\b(?!\s+\d+\b)|^FAILED\b)/i;
+    /(?:^(?:ℹ|#)\s+(?:tests|suites|pass|fail|cancelled|skipped|todo|duration_ms)\b|^\s*(?:Test Files(?::|\s)|Tests(?::|\s)|Snapshots(?::|\s)|Duration\b|Ran \d+ tests?|passed\b|failed\b|skipped\b|errors?\b|ok\s+(?!\d+\b)\S+\s+\d|FAIL\s+|test result:|Executed\s+\d+|Summary:)|\b\d+\s+(?:passed|failed|passing|failing|skipped|tests?)\b|^OK\b(?!\s+\d+\b)|^FAILED\b)/i;
 const FAILURE_MARKER_RE =
-    /(?:^\s*(?:✖|✗|×|❌|(?:---\s+)?FAIL(?:ED)?\b|ERROR\b|E\s+|not ok\s+\d+)|AssertionError|Error:|Traceback\b|panic:|Expected|Actual|Received|diff:|failing tests:|short test summary info|\bexpect\s*\(|\bassert\.\w+\()/i;
+    /(?:^\s*(?:✖|✗|×|❌|(?:---\s+)?FAIL(?:ED)?\b|ERROR\b|E\s+|not ok\s+\d+|----\s+\S+\s+stdout\s+----)|AssertionError|Error:|Traceback\b|panic:|panicked at\b|thread\s+'[^']+'\s+panicked|assertion\s+`[^`]+`\s+failed|Expected|Actual|Received|diff:|failing tests:|short test summary info|\bexpect\s*\(|\bassert\.\w+\()/i;
 const TEST_NOTICE_RE =
     /(?:^\s*PASS\s*$|#\s*SKIP\b|^\s*(?:---\s+)?(?:SKIP|PENDING)\b|\b(?:warn|warning|deprecated|skipped|todo|no tests?|collected 0|\d+ pending)\b)/i;
 const INCOMPLETE_SUMMARY_RE =
     /(?:\b(?:no tests?|collected 0|0 tests?|[1-9]\d*\s+(?:failed|errors?|skipped|pending|cancelled|todo))\b|^(?:ℹ|#)\s+(?:fail|skipped|cancelled|todo)\s+[1-9]|^\s*(?:---\s+)?(?:SKIP|PENDING)\b|^\s*ok\s+\d+.*#\s*(?:SKIP|TODO)\b)/i;
-const INTERNAL_FRAME_RE = /^\s*at\s+(?:Test\.|Suite\.|node:internal\/|async\s+node:internal\/|process\.)/;
+const INTERNAL_FRAME_RE =
+    /^\s*at\s+(?:Test\.|Suite\.|startSubtestAfterBootstrap\b|node:internal\/|async\s+node:internal\/|process\.)/;
 
 function readExtraTestRunnersFromConfig(filePath) {
     if (!filePath || !existsSync(filePath)) return [];
@@ -81,9 +82,74 @@ export function hasPassingTestSummary(output) {
         if (INCOMPLETE_SUMMARY_RE.test(line)) return false;
         if (PASSING_CASE_RE.test(line)) continue;
         if (FAILURE_MARKER_RE.test(line)) return false;
-        if (/^(?:ℹ|#)\s+pass\s+[1-9]|^\s*PASS\s*$|\b[1-9]\d*\s+(?:passed|passing)\b/.test(line)) passed = true;
+        if (/^(?:ℹ|#)\s+pass\s+[1-9]|^\s*(?:PASS|OK)\s*$|\b[1-9]\d*\s+(?:passed|passing|pass)\b/.test(line))
+            passed = true;
     }
     return passed;
+}
+
+/** Extracts clean passing test counts from runner summaries (null when indeterminate). */
+export function extractPassingTestCounts(output) {
+    if (!output) return null;
+    const lines = String(output).split("\n");
+    let cargoPassed = 0;
+    let cargoMatches = 0;
+    let nodePass = 0;
+    let nodeTotal = 0;
+    let unittestRan = 0;
+    let unittestOk = false;
+    let goOkPkgs = 0;
+    for (const raw of lines) {
+        const line = raw.trim();
+        if (!line) continue;
+        // node --test TAP/spec
+        const mNodePass = /^(?:ℹ|#)\s+pass\s+(\d+)$/.exec(line);
+        if (mNodePass) {
+            nodePass = Number(mNodePass[1]);
+            continue;
+        }
+        const mNodeTests = /^(?:ℹ|#)\s+tests\s+(\d+)$/.exec(line);
+        if (mNodeTests) {
+            nodeTotal = Number(mNodeTests[1]);
+            continue;
+        }
+        // cargo test (may have multiple test binaries)
+        const mCargo = /^test result:\s+ok\.\s+(\d+)\s+passed;\s+0\s+failed/i.exec(line);
+        if (mCargo) {
+            cargoPassed += Number(mCargo[1]);
+            cargoMatches++;
+            continue;
+        }
+        const mVitest = /^Tests:?\s+(\d+)\s+passed(?:\s*\((\d+)\)|,\s*(\d+)\s+total)/i.exec(line);
+        if (mVitest) {
+            const p = Number(mVitest[1]);
+            const t = Number(mVitest[2] || mVitest[3] || p);
+            if (p > 0) return { passed: p, total: t };
+        }
+        // pytest: "12 passed in 0.42s"
+        const mPytest = /^=*\s*(\d+)\s+passed\b/i.exec(line);
+        if (mPytest) {
+            const p = Number(mPytest[1]);
+            if (p > 0) return { passed: p, total: p };
+        }
+        // bun test: "12 pass"
+        const mBun = /^(\d+)\s+pass$/i.exec(line);
+        if (mBun) {
+            const p = Number(mBun[1]);
+            if (p > 0) return { passed: p, total: p };
+        }
+        // python unittest
+        const mUni = /^Ran\s+(\d+)\s+tests?\s+in\b/i.exec(line);
+        if (mUni) unittestRan = Number(mUni[1]);
+        if (line === "OK") unittestOk = true;
+        // go test package summary
+        if (/^ok\s+\S+\s+[\d.]+s/.test(line)) goOkPkgs++;
+    }
+    if (nodePass > 0) return { passed: nodePass, total: nodeTotal || nodePass };
+    if (cargoMatches > 0 && cargoPassed > 0) return { passed: cargoPassed, total: cargoPassed };
+    if (unittestOk && unittestRan > 0) return { passed: unittestRan, total: unittestRan };
+    if (goOkPkgs > 0) return { passed: goOkPkgs, total: goOkPkgs, unit: "packages" };
+    return null;
 }
 
 function filterPassingTestOutput(lines, maxBytes, spillHint) {
@@ -121,14 +187,14 @@ export function filterFailingTestOutput(lines, exitCode, maxBytes, spillHint) {
         inFailure = false;
     for (let i = 0; i < lines.length; i++) {
         const line = lines[i];
-        if (FAILURE_MARKER_RE.test(line)) {
+        if (PASSING_CASE_RE.test(line)) {
+            inFailure = false;
+            droppedPasses++;
+        } else if (FAILURE_MARKER_RE.test(line)) {
             inFailure = true;
             failureLines.push(line);
         } else if (PASSING_SUMMARY_KEEP_RE.test(line) || TEST_NOTICE_RE.test(line)) failureLines.push(line);
-        else if (PASSING_CASE_RE.test(line)) {
-            inFailure = false;
-            droppedPasses++;
-        } else if (inFailure && INTERNAL_FRAME_RE.test(line)) droppedFrames++;
+        else if (inFailure && INTERNAL_FRAME_RE.test(line)) droppedFrames++;
         else if (inFailure || i >= lines.length - 30) failureLines.push(line);
         else if (/^\s*(?:npm notice|>\s+\S+@|\.+)$/.test(line) || contextLines.length >= 24) droppedPasses++;
         else contextLines.push(line);

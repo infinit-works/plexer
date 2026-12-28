@@ -10,25 +10,25 @@ description: >-
 
 # Plexer (`/plexer`)
 
-Start with one call:
+Start with one call when Turn-0 did not print source:
 
 ```bash
-plexer explore "how does an upload get retried when storage fails"   # flow + source
-plexer explore "handleUpload writeBlob"                              # call path between symbols
-plexer explore "src/upload/store.js:storeWithRetry"                  # symbol body, callers, tests, impact
+plexer explore "how does an upload get retried when storage fails"  # flow + source
+plexer explore "handleUpload writeBlob"                             # call path
+plexer explore "src/upload/store.js:storeWithRetry"                 # symbol + callers + tests
 ```
 
-Printed line-numbered source is current; treat those lines as read and edit from them. Use `plexer read` for listed further places, or refine the query with a shown symbol name.
+Printed lines are current; treat them as read. Repeated session `plexer read` calls emit a 1-line seen stub when unchanged or a delta after edits (`--full` prints verbatim).
 
 ## Commands
 
-- **Search text:** `plexer grep "<pattern>" --in src` groups hits by enclosing symbol (use `rg` for docs/logs/config).
-- **Read spans:** `plexer read a.js:parseRow b.js:L10-L40` reads multiple symbols or ranges at once.
-- **Check callers:** `plexer callers <symbol>` before changing shared code.
-- **Multi-file edits:** `plexer rename <file:symbol> <new>`, `plexer move <src> <dst>` (write immediately; `--dry-run` previews), or `plexer refactor change-signature` (preview only until `--apply`). Add `--test` to run reached tests.
-- **After editing:** `plexer blast --diff` reports breaks, callers, and linked docs/config. `plexer test` runs reached tests.
-- **Combine lookups:** `plexer batch "read a.js:L1-L40" "callers parseRow"`. Run `plexer <cmd> --help` for options.
+- **Batch:** `plexer batch "read a.js --fold --focus sym" "read b.js --skeleton" "grep pat"` combines folded reads, skeletons, searches, and callers in one call.
+- **Read:** `plexer read a.js:run b.js:L10-L40` (`--fold --focus <sym>` folds siblings; `--skeleton <file|dir>` prints signatures).
+- **Search:** `plexer grep "<pattern>" --in src` groups hits by symbol (`rg` for docs/logs/config).
+- **Callers:** `plexer callers <symbol>` before changing shared code.
+- **Edits:** `plexer patch <target> --body ...` (`--batch <json>`), `plexer rename <file:sym> <new>`, `plexer move <src> <dst>` (`--dry-run`), `plexer refactor change-signature` (`--apply`). Add `--test` for coupled tests.
+- **Verify:** `plexer test [files] [-- <flags>]` (coupled tests, 1-line pass), `plexer exec -- <cmd>` (compresses test/git/build output, spills full log on failure), `plexer blast --diff`, `plexer diff`, `plexer diag`.
 
 ## Limits & fallback
 
-Static graph only: reflection, macros, and string lookups may be missing, so grep before breaking changes. If a command fails or `plexer/` is missing, fall back to normal tools and say so once (`plexer build` indexes; `plexer setup --check` diagnoses setup).
+Static graph only: grep before breaking changes. On failure or missing `plexer/`, use normal tools and say so once (`plexer build` indexes; `plexer setup --check` diagnoses setup).

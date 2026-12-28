@@ -11,16 +11,16 @@ import { contextDirFor, isTestPath, toPosixPath } from "../util/paths.js";
 import { resolveSymbol } from "../context/symbol-query.js";
 import { linkTestsForGraph } from "../context/test-links.js";
 import { normalizeTerminalOutput, stripQuoted } from "../exec/filters/ansi.js";
-import { stripAnsi } from "../util/ansi.js";
-import { filterTestOutput, hasPassingTestSummary, loadConfiguredTestRunners } from "../exec/filters/tests.js";
+import { filterTestOutput, loadConfiguredTestRunners } from "../exec/filters/tests.js";
+import { formatImpactTestResult, resolveRunnerExtraArgs } from "./format-result.js";
 import { spawnCaptured } from "../exec/process.js";
+import { writeExecSpillFile } from "../exec/run.js";
 import { impactOfMany } from "../graph/traverse.js";
 import { nodePackageEntry } from "../lsp/registry.js";
 import { isContainedWithinRoot, resolveBinary } from "../util/binary.js";
 import { readJson, tryStatSync } from "../util/fs.js";
 import { NON_SCHEMA_ARTIFACT_LINK_RELATIONS } from "../util/graph-types.js";
 import { isOutsideRelativePath, spanRange } from "../util/spans.js";
-import { truncateUtf8Bytes } from "../util/truncate.js";
 
 const NON_CODE_TEST_EXT_RE =
     /\.(?:json|jsonc|json5|ya?ml|toml|md|mdx|rst|txt|csv|tsv|xml|html?|css|scss|sass|less|svg|png|jpe?g|gif|webp|wasm|pdf|lock|log|snap|golden)$/i;
@@ -62,9 +62,16 @@ const MAX_CAPTURE_BYTES = 2 * 1024 * 1024;
 const ORPHAN_PIPE_GRACE_MS = 150;
 const KILL_ESCALATION_MS = 500;
 
+function stripPytestNodeId(raw) {
+    const s = String(raw || "");
+    const idx = s.indexOf("::");
+    return idx > 0 ? s.slice(0, idx) : s;
+}
+
 function isRunnableTestFile(absRoot, relPath) {
     if (!relPath || typeof relPath !== "string") return false;
-    const norm = toPosixPath(relPath).replace(/^\.\//, "");
+    const baseRel = stripPytestNodeId(relPath);
+    const norm = toPosixPath(baseRel).replace(/^\.\//, "");
     if (!isTestPath(norm) || NON_CODE_TEST_EXT_RE.test(norm)) return false;
     const base = posix.basename(norm);
     if (NON_RUNNABLE_TEST_DIR_RE.test(norm) || NON_RUNNABLE_TEST_FILE_RE.test(base)) return false;
@@ -72,6 +79,36 @@ function isRunnableTestFile(absRoot, relPath) {
     // pytest and go go by the name
     if (/\.(?:py|go)$/.test(base) && !/^tests?[_.]|_test\.\w+$/.test(base)) return false;
     return Boolean(tryStatSync(join(absRoot, norm))?.isFile());
+}
+
+function collectRunnableTestsInDir(absRoot, relDir, limit = 200) {
+    const out = [];
+    const skipDirs = new Set(["node_modules", ".git", "dist", "build", "target", ".venv", "venv", "__pycache__"]);
+    const walk = (absDir, curRel) => {
+        if (out.length >= limit) return;
+        let entries;
+        try {
+            entries = readdirSync(absDir, { withFileTypes: true });
+        } catch {
+            return;
+        }
+        entries.sort((a, b) => a.name.localeCompare(b.name));
+        for (const ent of entries) {
+            if (out.length >= limit) break;
+            if (ent.name.startsWith(".") || skipDirs.has(ent.name)) continue;
+            const nextRel = curRel ? `${curRel}/${ent.name}` : ent.name;
+            const nextAbs = join(absDir, ent.name);
+            if (ent.isDirectory()) {
+                if (NON_RUNNABLE_TEST_DIR_RE.test(`${nextRel}/`)) continue;
+                walk(nextAbs, nextRel);
+            } else if (ent.isFile() && isRunnableTestFile(absRoot, nextRel)) {
+                out.push(nextRel);
+            }
+        }
+    };
+    const norm = toPosixPath(relDir).replace(/^\.\//, "").replace(/\/+$/, "");
+    walk(join(absRoot, norm), norm === "." ? "" : norm);
+    return out;
 }
 
 function unquoteShellToken(tok) {
@@ -205,24 +242,62 @@ function resolveConfiguredCustomRunner(absRoot) {
     return null;
 }
 
-/** The runner that package.json names in its test script or, without a real script, in its dependencies. */
-function packageRunner(absRoot) {
-    const pkgPath = join(absRoot, "package.json");
-    if (!existsSync(pkgPath)) return null;
-    const pkg = readJson(pkgPath) ?? {};
-    const script = String(pkg.scripts?.test || "");
+function resolveLocalVenvPytest(absRoot) {
+    const candidates =
+        process.platform === "win32"
+            ? [
+                  join(absRoot, ".venv", "Scripts", "pytest.exe"),
+                  join(absRoot, "venv", "Scripts", "pytest.exe"),
+                  join(absRoot, ".venv", "Scripts", "pytest"),
+                  join(absRoot, "venv", "Scripts", "pytest"),
+              ]
+            : [join(absRoot, ".venv", "bin", "pytest"), join(absRoot, "venv", "bin", "pytest")];
+    return candidates.find((p) => existsSync(p) && isContainedWithinRoot(p, absRoot)) ?? null;
+}
+
+function detectPackageScriptRunner(absRoot, pkg, rawScript, visited = new Set()) {
+    const script = String(rawScript || "");
     const segments = stripQuoted(script)
         .split(/&&|\|\||;|\n/)
         .map((s) => s.trim())
         .filter((s) => s && !/^(?:echo|printf)\b/i.test(s));
     const runs = (re) => segments.some((s) => re.test(s));
 
-    if (runs(/^(?:\S*\/)?vitest\b|\b(?:npx|pnpm\s+exec|yarn\s+exec)\s+(?:--no-install\s+)?vitest\b/i))
+    if (
+        runs(
+            /^(?:\S*\/)?vitest\b|\b(?:npx|pnpx|bunx|pnpm(?:\s+exec)?|yarn(?:\s+exec)?)\s+(?:--no-install\s+)?vitest\b/i,
+        )
+    )
         return jsTestRunner(absRoot, "vitest");
-    if (runs(/^(?:\S*\/)?jest\b|\b(?:npx|pnpm\s+exec|yarn\s+exec)\s+(?:--no-install\s+)?jest\b/i))
+    if (runs(/^(?:\S*\/)?jest\b|\b(?:npx|pnpx|bunx|pnpm(?:\s+exec)?|yarn(?:\s+exec)?)\s+(?:--no-install\s+)?jest\b/i))
         return jsTestRunner(absRoot, "jest");
     if (runs(/^(?:\S*\/)?bun\s+test\b/i)) return makeRunner("bun", "bun test", "bun", ["test"]);
     if (runs(/^(?:\S*\/)?node(?:\.exe)?\b[^\n]*--test\b/i)) return nodeRunner(extractNodeTestFlags(script));
+
+    // Follow 1-2 hops of npm/pnpm/yarn/bun script delegation when the target script exists in package.json.
+    const scripts = pkg?.scripts && typeof pkg.scripts === "object" ? pkg.scripts : null;
+    if (scripts && visited.size < 4) {
+        for (const seg of segments) {
+            const m = /^(?:npm\s+run|pnpm(?:\s+run)?|yarn(?:\s+run)?|bun\s+run)\s+([A-Za-z0-9:_-]+)(?:\s|$)/i.exec(seg);
+            if (!m) continue;
+            const subName = m[1];
+            if (visited.has(subName) || typeof scripts[subName] !== "string") continue;
+            visited.add(subName);
+            const nested = detectPackageScriptRunner(absRoot, pkg, scripts[subName], visited);
+            if (nested) return nested;
+        }
+    }
+    return null;
+}
+
+/** The runner that package.json names in its test script or, without a real script, in its dependencies. */
+function packageRunner(absRoot) {
+    const pkgPath = join(absRoot, "package.json");
+    if (!existsSync(pkgPath)) return null;
+    const pkg = readJson(pkgPath) ?? {};
+    const script = String(pkg.scripts?.test || "");
+    const direct = detectPackageScriptRunner(absRoot, pkg, script, new Set(["test"]));
+    if (direct) return direct;
     if (script && !/Error:\s*no test specified/i.test(script)) {
         const { cmd, baseArgs } = npmCommand("npm", ["test"]);
         return { ...makeRunner("npm-test", "npm test", cmd, baseArgs), supportsFileArgs: false };
@@ -234,16 +309,28 @@ function packageRunner(absRoot) {
 
 function pythonRunner(absRoot) {
     const has = (name) => existsSync(join(absRoot, name));
+    const pyprojectPath = join(absRoot, "pyproject.toml");
     if (
-        !["pyproject.toml", "pytest.ini", "conftest.py", "setup.cfg"].some(has) &&
+        !["pyproject.toml", "pytest.ini", "conftest.py", "setup.cfg", "uv.lock", "poetry.lock"].some(has) &&
         !hasExtensionShallow(absRoot, /^test_[^/]+\.py$|_test\.py$/i)
     )
         return null;
+    const localVenvPytest = resolveLocalVenvPytest(absRoot);
+    if (localVenvPytest) return makeRunner("pytest", "pytest", localVenvPytest, []);
+    if (has("uv.lock") || fileTextContains(pyprojectPath, /\[tool\.uv\b/i)) {
+        const uvBin = resolveBinary("uv", { absRoot });
+        if (uvBin) return makeRunner("pytest", "uv run pytest", uvBin, ["run", "pytest"], "uv run pytest");
+    }
+    if (has("poetry.lock") || fileTextContains(pyprojectPath, /\[tool\.poetry\b/i)) {
+        const poetryBin = resolveBinary("poetry", { absRoot });
+        if (poetryBin)
+            return makeRunner("pytest", "poetry run pytest", poetryBin, ["run", "pytest"], "poetry run pytest");
+    }
     const pytestBin = resolveBinary("pytest", { absRoot, checkVenvBin: true });
     if (pytestBin) return makeRunner("pytest", "pytest", pytestBin, []);
     const asksForPytest =
         has("pytest.ini") ||
-        fileTextContains(join(absRoot, "pyproject.toml"), /\[tool\.pytest/i) ||
+        fileTextContains(pyprojectPath, /\[tool\.pytest/i) ||
         fileTextContains(join(absRoot, "setup.cfg"), /\[(?:tool:)?pytest\]/i);
     return asksForPytest ? { ...makeRunner("pytest", "pytest", "pytest", []), available: false } : makeUnittestRunner();
 }
@@ -271,34 +358,59 @@ function toUnittestTarget(relPath) {
     return norm;
 }
 
-function buildInvocations(runner, testFiles, all, timeoutMs = 60000) {
+function appendCargoArgs(baseArgs, extraArgs) {
+    if (!extraArgs.length) return baseArgs;
+    if (baseArgs.includes("--") && extraArgs[0] === "--") return [...baseArgs, ...extraArgs.slice(1)];
+    return [...baseArgs, ...extraArgs];
+}
+
+function buildInvocations(runner, testFiles, all, timeoutMs = 60000, extraArgs = []) {
+    const extra = Array.isArray(extraArgs) ? extraArgs.filter((x) => x !== undefined && x !== null && x !== "") : [];
+    const displayCmdFor = () => {
+        if (runner.cmd === process.execPath) return "node";
+        return basename(runner.cmd);
+    };
     if (runner.timeoutFlag) {
         const timeoutSec = String(Math.max(1, Math.ceil((Number(timeoutMs) || 60000) / 1000)));
         const fileArgs = all || testFiles.length === 0 || !runner.supportsFileArgs ? [] : testFiles;
-        const args = [...runner.baseArgs, runner.timeoutFlag, timeoutSec, ...fileArgs];
-        return [{ cmd: runner.cmd, args, display: `${basename(runner.cmd)} ${args.join(" ")}` }];
+        const args = [...runner.baseArgs, runner.timeoutFlag, timeoutSec, ...fileArgs, ...extra];
+        return [{ cmd: runner.cmd, args, display: `${displayCmdFor()} ${args.join(" ")}`.trim() }];
     }
     if (all || testFiles.length === 0) {
         if (runner.kind === "go-test") {
-            return [{ cmd: runner.cmd, args: [...runner.baseArgs, "./..."], display: runner.fullCommand }];
+            const args = [...runner.baseArgs, ...extra, "./..."];
+            return [{ cmd: runner.cmd, args, display: `go ${args.join(" ")}` }];
         }
         if (runner.kind === "lune") {
-            return [{ cmd: runner.cmd, args: [...runner.baseArgs, "tests"], display: runner.fullCommand }];
+            const args = [...runner.baseArgs, "tests", ...extra];
+            return [{ cmd: runner.cmd, args, display: `lune ${args.join(" ")}` }];
         }
         if (runner.kind === "unittest") {
-            return [{ cmd: runner.cmd, args: [...runner.baseArgs, "discover"], display: runner.fullCommand }];
+            const args = [...runner.baseArgs, "discover", ...extra];
+            return [{ cmd: runner.cmd, args, display: `python3 ${args.join(" ")}` }];
         }
-        return [{ cmd: runner.cmd, args: [...runner.baseArgs], display: runner.fullCommand }];
+        if (runner.kind === "npm-test" || !runner.supportsFileArgs) {
+            const args = extra.length ? [...runner.baseArgs, "--", ...extra] : [...runner.baseArgs];
+            const display = extra.length ? `${runner.fullCommand} -- ${extra.join(" ")}` : runner.fullCommand;
+            return [{ cmd: runner.cmd, args, display }];
+        }
+        if (runner.kind === "cargo-test") {
+            const args = appendCargoArgs([...runner.baseArgs], extra);
+            return [{ cmd: runner.cmd, args, display: `cargo ${args.join(" ")}` }];
+        }
+        const args = [...runner.baseArgs, ...extra];
+        const display = extra.length ? `${runner.fullCommand} ${extra.join(" ")}`.trim() : runner.fullCommand;
+        return [{ cmd: runner.cmd, args, display }];
     }
 
     if (runner.kind === "node-test") {
         const base = runner.baseArgs?.length ? runner.baseArgs : ["--test"];
-        const args = [...base, ...testFiles];
+        const args = [...base, ...extra, ...testFiles];
         return [{ cmd: process.execPath, args, display: `node ${args.join(" ")}` }];
     }
     if (runner.kind === "unittest") {
-        const targets = testFiles.map(toUnittestTarget);
-        const args = [...runner.baseArgs, ...targets];
+        const targets = testFiles.map((f) => toUnittestTarget(stripPytestNodeId(f)));
+        const args = [...runner.baseArgs, ...extra, ...targets];
         return [{ cmd: runner.cmd, args, display: `python3 ${args.join(" ")}` }];
     }
     if (runner.kind === "go-test") {
@@ -310,7 +422,7 @@ function buildInvocations(runner, testFiles, all, timeoutMs = 60000) {
                 }),
             ),
         ].sort();
-        const args = ["test", ...pkgs];
+        const args = ["test", ...extra, ...pkgs];
         return [{ cmd: runner.cmd, args, display: `go ${args.join(" ")}` }];
     }
     if (runner.kind === "cargo-test") {
@@ -327,30 +439,36 @@ function buildInvocations(runner, testFiles, all, timeoutMs = 60000) {
         }
         const invocations = [];
         if (integ.length > 0) {
-            const args = ["test", ...[...new Set(integ)].flatMap((t) => ["--test", t])];
+            const args = appendCargoArgs(["test", ...[...new Set(integ)].flatMap((t) => ["--test", t])], extra);
             invocations.push({ cmd: runner.cmd, args, display: `cargo ${args.join(" ")}` });
         }
         if (filters.length > 0) {
             const uniqueFilters = [...new Set(filters)];
-            const args =
+            const base =
                 uniqueFilters.length === 1
                     ? ["test", "--lib", uniqueFilters[0]]
                     : ["test", "--lib", "--", ...uniqueFilters];
+            const args = appendCargoArgs(base, extra);
             invocations.push({ cmd: runner.cmd, args, display: `cargo ${args.join(" ")}` });
         }
-        return invocations.length > 0 ? invocations : [{ cmd: runner.cmd, args: ["test"], display: "cargo test" }];
+        if (invocations.length > 0) return invocations;
+        const args = appendCargoArgs(["test"], extra);
+        return [{ cmd: runner.cmd, args, display: `cargo ${args.join(" ")}` }];
     }
     if (runner.kind === "lune") {
-        return testFiles.map((f) => ({ cmd: runner.cmd, args: ["run", f], display: `lune run ${f}` }));
+        return testFiles.map((f) => {
+            const args = ["run", f, ...extra];
+            return { cmd: runner.cmd, args, display: `lune ${args.join(" ")}` };
+        });
     }
     if (runner.kind === "npm-test" || !runner.supportsFileArgs) {
-        const args = [...runner.baseArgs];
-        const display = runner.fullCommand || `${basename(runner.cmd)} ${args.join(" ")}`.trim();
+        const args = extra.length ? [...runner.baseArgs, "--", ...extra] : [...runner.baseArgs];
+        const baseDisp = runner.fullCommand || `${displayCmdFor()} ${runner.baseArgs.join(" ")}`.trim();
+        const display = extra.length ? `${baseDisp} -- ${extra.join(" ")}` : baseDisp;
         return [{ cmd: runner.cmd, args, display }];
     }
-    const args = [...runner.baseArgs, ...testFiles];
-    const displayCmd = runner.cmd === process.execPath ? "node" : basename(runner.cmd);
-    return [{ cmd: runner.cmd, args, display: `${displayCmd} ${args.join(" ")}`.trim() }];
+    const args = [...runner.baseArgs, ...testFiles, ...extra];
+    return [{ cmd: runner.cmd, args, display: `${displayCmdFor()} ${args.join(" ")}`.trim() }];
 }
 
 function collectCoupledTestsFromBlast(absRoot, graph, blast, seedFiles) {
@@ -410,6 +528,43 @@ function findDistantTests(absRoot, graph, files, chosen) {
     return [...new Set(paths)].filter((path) => path && !known.has(path) && isRunnableTestFile(absRoot, path)).sort();
 }
 
+function resolveExplicitSymbolTarget(absRoot, graph, byId, testLinks, token, relCand, directTests, addSyntheticFile) {
+    if (!graph?.nodes?.length) return;
+    const matched = resolveSymbol(graph, token);
+    for (const node of matched) {
+        if (!node?.path) continue;
+        if (isRunnableTestFile(absRoot, node.path)) {
+            directTests.add(node.path);
+            continue;
+        }
+        addSyntheticFile(node.path, spanRange(node.span));
+        for (const { testFile } of testLinks?.testsForSymbol(node.id, node.path, true) ?? []) {
+            if (isRunnableTestFile(absRoot, testFile)) directTests.add(testFile);
+        }
+        for (const hit of impactOfMany(graph, [node], 3, "in")) {
+            const hitNode = hit.node ?? byId?.get(hit.id);
+            if (hitNode?.path && isRunnableTestFile(absRoot, hitNode.path)) directTests.add(hitNode.path);
+        }
+    }
+    const pathIndexed = graph._nodesByPath
+        ? graph._nodesByPath.has(relCand)
+        : graph.nodes.some((n) => n.path === relCand);
+    if (matched.length === 0 && pathIndexed) addSyntheticFile(relCand);
+}
+
+function collectDirectInEdgeTests(absRoot, graph, byId, seedFiles, merged) {
+    if (!graph?._inEdges || seedFiles.length === 0) return;
+    for (const sf of seedFiles) {
+        for (const n of graph._nodesByPath?.get(sf.path) ?? []) {
+            for (const e of graph._inEdges.get(n.id) ?? []) {
+                if (e.relation === "contains" || NON_SCHEMA_ARTIFACT_LINK_RELATIONS.has(e.relation)) continue;
+                const src = byId?.get(e.source);
+                if (src?.path && isRunnableTestFile(absRoot, src.path)) merged.add(src.path);
+            }
+        }
+    }
+}
+
 function resolveExplicitTargets(absRoot, ctxDir, graph, targets) {
     const directTests = new Set();
     const syntheticByPath = new Map();
@@ -432,44 +587,27 @@ function resolveExplicitTargets(absRoot, ctxDir, graph, targets) {
         if (!t) continue;
         resolvedInputLabels.push(t);
 
-        const relCand = toPosixPath(isAbsolute(t) ? relative(absRoot, t) : t).replace(/^\.\//, "");
+        const nodeIdIdx = t.indexOf("::");
+        const fileToken = nodeIdIdx > 0 ? t.slice(0, nodeIdIdx) : t;
+        const nodeIdSuffix = nodeIdIdx > 0 ? t.slice(nodeIdIdx) : "";
+        const relCand = toPosixPath(isAbsolute(fileToken) ? relative(absRoot, fileToken) : fileToken).replace(
+            /^\.\//,
+            "",
+        );
         const absCand = resolve(absRoot, relCand);
-        const inside = !isOutsideRelativePath(relative(absRoot, absCand));
+        const st = !isOutsideRelativePath(relative(absRoot, absCand)) ? tryStatSync(absCand) : null;
 
-        if (inside && tryStatSync(absCand)?.isFile()) {
-            if (isRunnableTestFile(absRoot, relCand)) {
-                directTests.add(relCand);
-            } else {
-                addSyntheticFile(relCand);
-            }
+        if (st?.isFile()) {
+            if (isRunnableTestFile(absRoot, relCand))
+                directTests.add(nodeIdSuffix ? `${relCand}${nodeIdSuffix}` : relCand);
+            else addSyntheticFile(relCand);
             continue;
         }
-
-        if (graph?.nodes?.length) {
-            const matched = resolveSymbol(graph, t);
-            for (const node of matched) {
-                if (!node?.path) continue;
-                if (isRunnableTestFile(absRoot, node.path)) {
-                    directTests.add(node.path);
-                    continue;
-                }
-                addSyntheticFile(node.path, spanRange(node.span));
-                for (const { testFile } of testLinks?.testsForSymbol(node.id, node.path, true) ?? []) {
-                    if (isRunnableTestFile(absRoot, testFile)) directTests.add(testFile);
-                }
-                for (const hit of impactOfMany(graph, [node], 3, "in")) {
-                    const hitNode = hit.node ?? byId?.get(hit.id);
-                    if (hitNode?.path && isRunnableTestFile(absRoot, hitNode.path)) directTests.add(hitNode.path);
-                }
-            }
-            // Fallback: check direct incoming edges if symbol id matched
-            const pathIndexed = graph._nodesByPath
-                ? graph._nodesByPath.has(relCand)
-                : graph.nodes.some((n) => n.path === relCand);
-            if (matched.length === 0 && pathIndexed) {
-                addSyntheticFile(relCand);
-            }
+        if (st?.isDirectory() && !nodeIdSuffix) {
+            for (const tf of collectRunnableTestsInDir(absRoot, relCand)) directTests.add(tf);
+            continue;
         }
+        resolveExplicitSymbolTarget(absRoot, graph, byId, testLinks, t, relCand, directTests, addSyntheticFile);
     }
 
     const seedFiles = [...syntheticByPath.values()];
@@ -477,20 +615,8 @@ function resolveExplicitTargets(absRoot, ctxDir, graph, targets) {
         graph && seedFiles.length > 0
             ? blastRadiusIn(graph, ctxDir, seedFiles, "targets", 3, { rootDir: absRoot, includeHistory: false })
             : null;
-    const fromBlast = collectCoupledTestsFromBlast(absRoot, graph, blast, seedFiles);
-    const merged = new Set([...directTests, ...fromBlast]);
-
-    if (graph?._inEdges && seedFiles.length > 0) {
-        for (const sf of seedFiles) {
-            for (const n of graph._nodesByPath?.get(sf.path) ?? []) {
-                for (const e of graph._inEdges.get(n.id) ?? []) {
-                    if (e.relation === "contains" || NON_SCHEMA_ARTIFACT_LINK_RELATIONS.has(e.relation)) continue;
-                    const src = byId?.get(e.source);
-                    if (src?.path && isRunnableTestFile(absRoot, src.path)) merged.add(src.path);
-                }
-            }
-        }
-    }
+    const merged = new Set([...directTests, ...collectCoupledTestsFromBlast(absRoot, graph, blast, seedFiles)]);
+    collectDirectInEdgeTests(absRoot, graph, byId, seedFiles, merged);
 
     return {
         changedPaths: resolvedInputLabels,
@@ -558,9 +684,15 @@ async function runInvocations(invocations, cwd, timeoutMs) {
     return { exitCode, timedOut, durationMs, rawOutput };
 }
 
-function localizeTestFailure(absRoot, graph, rawOutput, budget) {
-    const maxBytes = Math.min(1400, Math.max(360, Math.floor(budget * 0.45)));
-    const localized = localizeFailureToSymbols(absRoot, graph, rawOutput, { maxFrames: 3, maxBytes, contextLines: 3 });
+function localizeTestFailure(absRoot, graph, rawOutput, budget, rawBytes = 0) {
+    const baseCap = rawBytes > 0 ? Math.min(budget, Math.max(360, Math.floor(rawBytes * 0.45))) : budget;
+    const maxBytes = Math.min(1400, Math.max(220, Math.floor(baseCap * 0.65)));
+    const compact = rawBytes > 0 && rawBytes < 1400;
+    const localized = localizeFailureToSymbols(absRoot, graph, rawOutput, {
+        maxFrames: compact ? 1 : 3,
+        maxBytes,
+        contextLines: compact ? 1 : 3,
+    });
     return { localized, rootCause: formatLocalizedFailure(localized, { maxBytes }) };
 }
 
@@ -569,6 +701,13 @@ export async function runImpactTests(
     {
         base,
         targets = [],
+        runnerArgs = [],
+        filter,
+        grep,
+        goRun,
+        testNamePattern,
+        verbose = false,
+        bail = false,
         all = false,
         strict = false,
         dryRun = false,
@@ -585,6 +724,15 @@ export async function runImpactTests(
     if (runner.available === false) runner = makeUnittestRunner();
     const budget = Math.max(300, Number(maxBytes) || 6000);
     const hasTargets = Array.isArray(targets) && targets.length > 0;
+    const extraArgs = resolveRunnerExtraArgs(runner, {
+        runnerArgs,
+        filter,
+        grep,
+        goRun,
+        testNamePattern,
+        verbose,
+        bail,
+    });
 
     if (!all && !hasTargets && base !== undefined && !refExists(absRoot, base)) {
         return {
@@ -605,7 +753,7 @@ export async function runImpactTests(
           : await resolveDiffTargets(absRoot, ctxDir, activeGraph, base);
     const { changedPaths, coupledTests } = selection;
 
-    if (!all && coupledTests.length === 0) {
+    if (!all && coupledTests.length === 0 && (hasTargets || extraArgs.length === 0)) {
         const fullCmdHint = runner.fullCommand ? ` or \`${runner.fullCommand}\`` : "";
         const scopeDesc = changedPaths.length > 0 ? changedPaths.join(", ") : "current changes";
         return {
@@ -635,7 +783,7 @@ export async function runImpactTests(
 
     // A runner that takes no files runs every test anyway.
     const distantTests = runner.supportsFileArgs ? selection.distantTests : [];
-    const invocations = buildInvocations(runner, coupledTests, Boolean(all), timeoutMs);
+    const invocations = buildInvocations(runner, coupledTests, Boolean(all), timeoutMs, extraArgs);
     const command = invocations.map((inv) => inv.display).join(" && ");
     if (dryRun) {
         return {
@@ -650,15 +798,48 @@ export async function runImpactTests(
             changedFiles: changedPaths,
             coupledTests,
             distantTests,
+            ...(extraArgs.length ? { runnerArgs: extraArgs } : {}),
             maxBytes: budget,
         };
     }
 
     const { exitCode, timedOut, durationMs, rawOutput } = await runInvocations(invocations, absRoot, timeoutMs);
     const ok = exitCode === 0 && !timedOut;
-    const failure = ok ? {} : localizeTestFailure(absRoot, activeGraph, rawOutput, budget);
-    const outBudget = Math.max(400, budget - Buffer.byteLength(failure.rootCause ?? "", "utf8") - 160);
+    const rawBytes = Buffer.byteLength(rawOutput ?? "", "utf8");
+    const failure = ok ? {} : localizeTestFailure(absRoot, activeGraph, rawOutput, budget, rawBytes);
     const normalized = normalizeTerminalOutput(rawOutput);
+    const outBudget = Math.max(400, budget - Buffer.byteLength(failure.rootCause ?? "", "utf8") - 220);
+    let output = "";
+    let wasFilteredOrTruncated = false;
+    if (normalized) {
+        let filtered;
+        if (!ok) {
+            const strippedInternal = normalized
+                .split("\n")
+                .filter(
+                    (l) =>
+                        !/^\s*at\s+(?:Test\.|Suite\.|startSubtestAfterBootstrap\b|node:internal\/|async\s+node:internal\/|process\.)/.test(
+                            l,
+                        ),
+                )
+                .join("\n");
+            filtered = filterTestOutput(strippedInternal, { exitCode, maxBytes: outBudget });
+            wasFilteredOrTruncated = filtered.truncated || filtered.filtered || strippedInternal !== normalized;
+        } else {
+            filtered = filterTestOutput(normalized, { exitCode, maxBytes: outBudget });
+            wasFilteredOrTruncated = filtered.truncated || filtered.filtered;
+        }
+        output =
+            Buffer.byteLength(filtered.text, "utf8") <= rawBytes
+                ? filtered.text
+                : Buffer.byteLength(normalized, "utf8") <= rawBytes
+                  ? normalized
+                  : rawOutput;
+    }
+    const spillPath =
+        !ok && rawBytes > 0 && (wasFilteredOrTruncated || rawBytes > outBudget)
+            ? writeExecSpillFile(command, rawOutput)
+            : null;
     return {
         ok,
         skipped: false,
@@ -672,69 +853,14 @@ export async function runImpactTests(
         changedFiles: changedPaths,
         coupledTests,
         distantTests,
-        output: normalized ? filterTestOutput(normalized, { exitCode, maxBytes: outBudget }).text : "",
+        ...(extraArgs.length ? { runnerArgs: extraArgs } : {}),
+        output,
         rawOutput,
+        ...(spillPath ? { spillPath } : {}),
         maxBytes: budget,
         ...(failure.localized ? { localized: failure.localized } : {}),
         ...(failure.rootCause ? { rootCause: failure.rootCause } : {}),
     };
 }
 
-function distantTestsLine(tests) {
-    if (!tests?.length) return [];
-    const shown = tests.slice(0, 3).join(", ") + (tests.length > 3 ? ", …" : "");
-    return [
-        `not run: ${tests.length} test file${tests.length === 1 ? "" : "s"} further away (${shown}). \`plexer test --all\` runs everything.`,
-    ];
-}
-
-export function formatImpactTestResult(res) {
-    if (!res) return "[plexer test] no result";
-    const budget = Math.max(300, Number(res.maxBytes) || 6000);
-
-    if (res.skipped) {
-        const lines = [
-            `[plexer test] SKIPPED (${res.reason || "skipped"} · exit ${res.exitCode ?? 0})`,
-            ...(res.changedFiles?.length ? [`changed: ${res.changedFiles.join(", ")}`] : []),
-            ...(res.hint ? [res.hint] : []),
-            ...distantTestsLine(res.distantTests),
-        ];
-        return truncateUtf8Bytes(lines.join("\n"), budget, "...");
-    }
-
-    if (res.dryRun) {
-        const tests = res.coupledTests ?? [],
-            unlisted = tests.filter((file) => !res.command.includes(file));
-        const lines = [
-            `[plexer test] DRY RUN · ${res.runner?.name || "runner"} · ${res.all ? "all tests" : `${tests.length} test file${tests.length === 1 ? "" : "s"}`}`,
-            `cmd: ${res.command}`,
-            ...(unlisted.length ? [`tests: ${tests.join(", ")}`] : []),
-            ...distantTestsLine(res.distantTests),
-        ];
-        return truncateUtf8Bytes(lines.join("\n"), budget, "...");
-    }
-
-    const status = res.ok
-        ? hasPassingTestSummary(stripAnsi(res.rawOutput ?? res.output ?? ""))
-            ? "PASS"
-            : "exit 0"
-        : res.timedOut
-          ? "TIMEOUT"
-          : `FAIL (exit ${res.exitCode})`;
-    const scope = res.all
-        ? "all tests"
-        : `${res.coupledTests?.length ?? 0} coupled test${(res.coupledTests?.length ?? 0) === 1 ? "" : "s"}`;
-    const parts = [
-        `[plexer test] ${status} (${res.durationMs ?? 0}ms) · ${res.runner?.name || "runner"} · ${scope}`,
-        `cmd: ${res.command}`,
-        ...distantTestsLine(res.distantTests),
-    ];
-    if (!res.ok && res.rootCause) {
-        parts.push("", res.rootCause);
-    }
-    if (res.output) {
-        parts.push("", res.output);
-    }
-    const rendered = parts.join("\n");
-    return Buffer.byteLength(rendered, "utf8") <= budget ? rendered : truncateUtf8Bytes(rendered, budget, "...");
-}
+export { formatImpactTestResult };

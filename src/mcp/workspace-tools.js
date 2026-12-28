@@ -18,6 +18,10 @@ export const WORKSPACE_BATCH_OP_TO_TOOL = {
     grep: "plexer_find_all",
     map: "plexer_repo_map",
     blast: "plexer_blast",
+    diff: "plexer_diff",
+    diag: "plexer_diag",
+    test: "plexer_test",
+    exec: "plexer_exec",
     health: "plexer_health",
     freshness: "plexer_check_freshness",
 };
@@ -373,6 +377,43 @@ const WORKSPACE_TOOL_HANDLERS = {
             ? { text: deps.capMcpText(`${chunks.join("\n\n")}\n`), isError: false }
             : { text: "could not read a diff in any workspace repository", isError: true };
     },
+    plexer_diff: async (root, dirOverride, args, _s, deps) => {
+        const wg = (await getWorkspaceMod()).loadWorkspaceGraphs(root, dirOverride);
+        if (wg.loaded.length === 0) return { text: deps.NO_GRAPH, isError: true };
+        const chunks = [];
+        let anyError = false;
+        for (const { child } of wg.loaded) {
+            const res = await deps.callSingleTool(join(root, child), "plexer_diff", args, childCtxDir(dirOverride));
+            if (res.isError) anyError = true;
+            chunks.push(`## ${child}/\n${res.text.trimEnd()}`);
+        }
+        return { text: deps.capMcpText(`${chunks.join("\n\n")}\n`), isError: anyError };
+    },
+    plexer_diag: async (root, dirOverride, args, _s, deps) => {
+        const wg = (await getWorkspaceMod()).loadWorkspaceGraphs(root, dirOverride);
+        if (wg.loaded.length === 0) return { text: deps.NO_GRAPH, isError: true };
+        const chunks = [];
+        let anyError = false;
+        for (const { child } of wg.loaded) {
+            const res = await deps.callSingleTool(join(root, child), "plexer_diag", args, childCtxDir(dirOverride));
+            if (res.isError) anyError = true;
+            chunks.push(`## ${child}/\n${res.text.trimEnd()}`);
+        }
+        return { text: deps.capMcpText(`${chunks.join("\n\n")}\n`), isError: anyError };
+    },
+    plexer_test: async (root, dirOverride, args, _s, deps) => {
+        const wg = (await getWorkspaceMod()).loadWorkspaceGraphs(root, dirOverride);
+        if (wg.loaded.length === 0) return { text: deps.NO_GRAPH, isError: true };
+        const chunks = [];
+        let anyError = false;
+        for (const { child } of wg.loaded) {
+            const res = await deps.callSingleTool(join(root, child), "plexer_test", args, childCtxDir(dirOverride));
+            if (res.isError) anyError = true;
+            chunks.push(`## ${child}/\n${res.text.trimEnd()}`);
+        }
+        return { text: deps.capMcpText(`${chunks.join("\n\n")}\n`), isError: anyError };
+    },
+    plexer_exec: (root, _dirOverride, args, _s, deps) => deps.callSingleTool(root, "plexer_exec", args, undefined),
     plexer_health: workspaceHealth,
     plexer_check_freshness: async (root, dirOverride) => ({
         text: (await (await getWorkspaceMod()).federateCheck(root, dirOverride)).text,

@@ -145,9 +145,9 @@ const writeOutLine = (outWrite, text) => {
     if (text) outWrite(text.endsWith("\n") ? text : `${text}\n`);
 };
 
-/** Saves the full output to a log and names it at the end of the text, when that still pays off. */
-function spillAndHint(displayCmd, combined, probe, maxBytes, captureTruncated) {
-    const spill = ignoreFsErr(() => {
+/** Writes full raw output to a private spill log file and returns its path, or null on failure. */
+export function writeExecSpillFile(displayCmd, combined) {
+    return ignoreFsErr(() => {
         const target = spillFilePath(displayCmd, combined);
         const flags = fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_TRUNC | (fsConstants.O_NOFOLLOW || 0);
         const fd = openSync(target.file, flags, 0o600);
@@ -160,6 +160,11 @@ function spillAndHint(displayCmd, combined, probe, maxBytes, captureTruncated) {
         pruneExecSpillLogs(target.dir);
         return target.file;
     });
+}
+
+/** Saves the full output to a log and names it at the end of the text, when that still pays off. */
+function spillAndHint(displayCmd, combined, probe, maxBytes, captureTruncated) {
+    const spill = writeExecSpillFile(displayCmd, combined);
     if (!spill) return probe.text;
     const hint = formatSpillHint(probe.rawBytes, spill, { partial: captureTruncated });
     const withHint = appendSpillHint(probe.text, hint, maxBytes);
@@ -201,11 +206,23 @@ async function digestOutput(displayCmd, combined, { cwd, exitCode, maxBytes, cap
     let text = cut ? spillAndHint(displayCmd, combined, probe, effectiveMax, captureTruncated) : probe.text;
     if (failed && !text.includes("[plexer root-cause]")) {
         try {
-            const cause = await localizeFailure(cwd, combined, effectiveMax - Buffer.byteLength(text, "utf8") - 2);
-            if (cause) text = `${text.trimEnd()}\n${cause}`;
+            const room = Math.min(effectiveMax, probe.rawBytes) - Buffer.byteLength(text, "utf8") - 2;
+            if (room >= 120) {
+                const cause = await localizeFailure(cwd, combined, room);
+                if (cause) {
+                    const candidate = `${text.trimEnd()}\n${cause}`;
+                    if (Buffer.byteLength(candidate, "utf8") <= Math.min(effectiveMax, probe.rawBytes)) {
+                        text = candidate;
+                    }
+                }
+            }
         } catch {
             /* failure localization is best-effort */
         }
+    }
+    // Enforce never_worse: compressed output must never exceed raw stdout+stderr bytes.
+    if (Buffer.byteLength(text, "utf8") > probe.rawBytes) {
+        text = combined;
     }
     return { text, rawBytes: probe.rawBytes, kind: probe.kind };
 }

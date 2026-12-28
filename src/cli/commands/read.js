@@ -156,7 +156,7 @@ async function printSkeletons(ctx, filesArg, opts) {
 async function recordReadSeenSpans(ctx, dir, r, rendered, history) {
     const sessionId = ctx.getSessionId();
     if (!sessionId || !Array.isArray(r?.blocks)) return;
-    const [{ readEngineSession, saveAgyContext }, { mergeSpan }] = await Promise.all([
+    const [{ readEngineSession, saveAgyContext }, { mergeSpan, stampSeenMtime }] = await Promise.all([
         loadSessionStoreHelpers(dir),
         import("../../util/spans.js"),
     ]);
@@ -173,6 +173,7 @@ async function recordReadSeenSpans(ctx, dir, r, rendered, history) {
         for (const blk of r.blocks) {
             if (!blk?.error && !blk.alreadySeen && blk.file && blk.startLine && blk.endLine) {
                 mergeSpan(st.seenSpans, blk.file, blk.startLine, blk.endLine);
+                stampSeenMtime(st, blk.file, [dir]);
                 touched = true;
             }
         }
@@ -193,6 +194,7 @@ async function recordReadSeenSpans(ctx, dir, r, rendered, history) {
             }
             if (safeEnd >= first.startLine) {
                 mergeSpan(st.seenSpans, first.file, first.startLine, safeEnd);
+                stampSeenMtime(st, first.file, [dir]);
                 touched = true;
             }
         }
@@ -200,54 +202,90 @@ async function recordReadSeenSpans(ctx, dir, r, rendered, history) {
     if (touched) saveAgyContext(sessionId, st, { sessionCache: ctx.io.sessionCache });
 }
 
-function buildFoldArgsFromSpans(spansArg, opts) {
+function buildFoldGroupsFromSpans(ctx, dir, spansArg, opts) {
     const tokens = spanTokens(spansArg);
-    const parsedFirst = parseSpanSpec(tokens[0] || "");
-    const fileArg = parsedFirst?.file || tokens[0] || "";
-    const lineRanges = [...(Array.isArray(opts.lines) ? opts.lines : opts.lines ? [opts.lines] : [])];
-    const focus = [...(Array.isArray(opts.focus) ? opts.focus : opts.focus ? [opts.focus] : [])];
-    if (parsedFirst?.hasExplicitRange) lineRanges.push(`L${parsedFirst.start}-L${parsedFirst.end}`);
-    else if (parsedFirst?.symbol) focus.push(parsedFirst.symbol);
-    for (const tok of tokens.slice(1)) {
+    const sharedLines = [...(Array.isArray(opts.lines) ? opts.lines : opts.lines ? [opts.lines] : [])];
+    const sharedFocus = [...(Array.isArray(opts.focus) ? opts.focus : opts.focus ? [opts.focus] : [])];
+    if (tokens.length === 0) return [{ fileArg: "", focus: sharedFocus, lineRanges: sharedLines }];
+
+    const groups = [];
+    const byFile = new Map();
+    const looksLikeFileToken = (tok, parsed) =>
+        Boolean(parsed?.hasExplicitRange || parsed?.symbol) ||
+        tok.includes("/") ||
+        tok.includes("\\") ||
+        /\.[a-z0-9]{1,8}$/i.test(tok) ||
+        hasFile(dir, tok) ||
+        hasFile(ctx.cwd || dir, tok);
+
+    const addGroup = (rawFile) => {
+        const mapped = mapCwdRelativeTarget(ctx, dir, rawFile, false);
+        let entry = byFile.get(mapped);
+        if (!entry) {
+            entry = { fileArg: mapped, focus: [...sharedFocus], lineRanges: [...sharedLines] };
+            byFile.set(mapped, entry);
+            groups.push(entry);
+        }
+        return entry;
+    };
+
+    for (let i = 0; i < tokens.length; i++) {
+        const tok = tokens[i];
         const p = parseSpanSpec(tok);
-        if (p?.hasExplicitRange && p.file === fileArg) lineRanges.push(`L${p.start}-L${p.end}`);
-        else if (p?.symbol && (p.file === fileArg || !p.file)) focus.push(p.symbol);
-        else if (!tok.includes(":") && !tok.includes("/")) focus.push(tok);
+        if (i === 0 || looksLikeFileToken(tok, p)) {
+            const entry = addGroup(p?.file || tok);
+            if (p?.hasExplicitRange) entry.lineRanges.push(`L${p.start}-L${p.end}`);
+            else if (p?.symbol) entry.focus.push(p.symbol);
+        } else if (groups.length > 0) {
+            groups[0].focus.push(tok);
+        }
     }
-    return { fileArg, focus, lineRanges };
+    return groups;
 }
 
 async function executeFoldedView(ctx, spansArg, opts, maxBytes) {
     const { rawList, dirArg } = ctx.splitTrailingDir(spansArg);
     const dir = ctx.queryRoot(dirArg),
         globalDir = ctx.getGlobalDir();
-    const { fileArg, focus, lineRanges } = buildFoldArgsFromSpans(rawList, opts);
-    await ctx.refreshBefore(dir, opts, { bounded: true, targetPaths: fileArg ? [fileArg] : [] });
-    const r = (await import("../../ask/fold.js")).buildFoldedFileView(dir, fileArg, {
-        contextDir: globalDir,
-        focus,
-        lines: lineRanges.length ? lineRanges : undefined,
-    });
-    if (r.error) {
-        ctx.errLine(r.error);
+    const groups = buildFoldGroupsFromSpans(ctx, dir, rawList, opts);
+    const targetPaths = groups.map((g) => g.fileArg).filter(Boolean);
+    await ctx.refreshBefore(dir, opts, { bounded: true, targetPaths });
+    const { buildFoldedFileView } = await import("../../ask/fold.js");
+    const results = groups.map((g) =>
+        buildFoldedFileView(dir, g.fileArg, {
+            contextDir: globalDir,
+            focus: g.focus,
+            lines: g.lineRanges.length ? g.lineRanges : undefined,
+        }),
+    );
+    if (results.every((r) => r.error)) {
+        ctx.errLine(results[0].error);
         ctx.exit(1);
         return;
     }
-    if (opts.json) return ctx.outLine(JSON.stringify(r, null, 2));
-    const rendered = maxBytes ? truncateFenceSafeBytes(r.text, maxBytes - 1, { footer: "… [truncated]" }) : r.text;
+    if (opts.json) return ctx.outLine(JSON.stringify(results.length === 1 ? results[0] : results, null, 2));
+    const combinedText = results.map((r) => (r.error ? `✗ ${r.error}` : r.text)).join("\n\n");
+    const combinedBytes = Buffer.byteLength(combinedText, "utf8");
+    const rendered = maxBytes
+        ? truncateFenceSafeBytes(combinedText, maxBytes - 1, { footer: "… [truncated]" })
+        : combinedText;
     ctx.outLine(rendered);
-    if (rendered !== r.text || (ctx.io.antigravityPipeCap && r.renderedBytes + 1 > 9500)) return;
+    if (rendered !== combinedText || (ctx.io.antigravityPipeCap && combinedBytes + 1 > 9500)) return;
     const sessionId = ctx.getSessionId();
-    if (sessionId && r.expandedRanges?.length) {
+    const expanded = results.filter((r) => !r.error && r.file && r.expandedRanges?.length);
+    if (sessionId && expanded.length) {
         try {
-            const [{ readEngineSession, saveAgyContext }, { mergeSpan }] = await Promise.all([
+            const [{ readEngineSession, saveAgyContext }, { mergeSpan, stampSeenMtime }] = await Promise.all([
                 loadSessionStoreHelpers(dir),
                 import("../../util/spans.js"),
             ]);
             const st = readEngineSession(sessionId, { sessionCache: ctx.io.sessionCache });
             if (st) {
                 st.seenSpans = st.seenSpans && typeof st.seenSpans === "object" ? st.seenSpans : {};
-                for (const [s, e] of r.expandedRanges) mergeSpan(st.seenSpans, r.file, s, e);
+                for (const r of expanded) {
+                    for (const [s, e] of r.expandedRanges) mergeSpan(st.seenSpans, r.file, s, e);
+                    stampSeenMtime(st, r.file, [dir]);
+                }
                 saveAgyContext(sessionId, st, { sessionCache: ctx.io.sessionCache });
             }
         } catch {
@@ -351,7 +389,10 @@ export async function executeReadOrViewAction(ctx, spansArg, opts, isViewAlias =
     const history = await loadReadHistory(ctx, dir);
     const { seenSpans, seenMtimes, seenVersions, readSnapshots } = history?.state ?? {};
     const allowSeenStub =
-        !opts.full && !opts.json && Boolean(seenSpans) && (Boolean(ctx.io.inBatch) || rawList.length >= 2);
+        !opts.full &&
+        !opts.json &&
+        Boolean(seenSpans) &&
+        (Boolean(ctx.io.inBatch) || rawList.length >= 2 || Boolean(opts.dedup));
     const readOpts = {
         full: Boolean(opts.full),
         callers: Boolean(opts.callers),

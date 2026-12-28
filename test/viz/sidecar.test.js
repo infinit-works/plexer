@@ -1579,7 +1579,7 @@ describe("sidecar: MCP and viz decisions", () => {
         it("Q3: MCP plexer_edit supports action: 'move' (dry-run, apply, root confinement) and patch insert_before / insert_after", async () => {
             const editSchema = CODE_MODE_TOOLS.find((t) => t.name === "plexer_edit");
             assert.ok(editSchema, "CODE_MODE_TOOLS must include plexer_edit");
-            assert.deepEqual(editSchema.inputSchema.properties.action.enum, ["patch", "rename", "move"]);
+            assert.deepEqual(editSchema.inputSchema.properties.action.enum, ["patch", "rename", "move", "refactor"]);
             for (const prop of ["from", "to", "insert_before", "insert_after", "mode"]) {
                 assert.ok(prop in editSchema.inputSchema.properties, `plexer_edit schema must declare "${prop}"`);
             }

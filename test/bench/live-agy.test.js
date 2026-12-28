@@ -744,4 +744,48 @@ describe("live agy harness", () => {
         assert.match(rep, /\| none \| 20\.0 \|/);
         assert.match(rep, /\| plexer \| 12\.0 \|/);
     });
+
+    it("does not false-match sterile HOME path strings (plexer-agy-bench-home-*) as plexer toolUses", () => {
+        withTempDir((dir) => {
+            const transcriptPath = join(dir, "tool-uses-regex.jsonl");
+            writeFileSync(
+                transcriptPath,
+                `${JSON.stringify({
+                    type: "PLANNER_RESPONSE",
+                    model: "gemini-4-neon-high",
+                    input_tokens: 1000,
+                    output_tokens: 200,
+                    tool_calls: [
+                        // False positives that must NOT be counted as plexer toolUses
+                        {
+                            name: "run_command",
+                            args: { CommandLine: "HOME=/tmp/plexer-agy-bench-home-abc123 pytest tests/" },
+                        },
+                        {
+                            name: "run_command",
+                            args: { CommandLine: "pytest /tmp/plexer-agy-bench-home-xyz/work/tests/test_a.py" },
+                        },
+                        {
+                            name: "run_command",
+                            args: { CommandLine: "cat /var/tmp/plexer-agy-bench-home-999/.cache/log" },
+                        },
+                        { name: "run_command", args: { CommandLine: 'rg "plexer" src/' } },
+                        { name: "run_command", args: { CommandLine: 'echo "plexer test"' } },
+                        { name: "run_command", args: { CommandLine: "git log --grep=plexer -n 5" } },
+                        // True positives that MUST be counted as plexer toolUses
+                        { name: "run_command", args: { CommandLine: 'plexer explore "retry"' } },
+                        { name: "run_command", args: { CommandLine: 'cd /repo && plexer batch "read a.js --fold"' } },
+                        { name: "run_command", args: { CommandLine: "PLEXER_NO_DAEMON=1 plexer test -- -k retry" } },
+                        { name: "run_command", args: { CommandLine: "/home/u/.local/bin/plexer callers foo" } },
+                        { name: "run_command", args: { CommandLine: "node bin/plexer.js read a.js:L1-L20" } },
+                        { name: "run_command", args: { CommandLine: "npx --no-install plexer exec -- pytest -q" } },
+                    ],
+                })}\n`,
+                "utf8",
+            );
+            const parsed = parseAgyTranscript(transcriptPath, { setup: "plexer", model: "gemini-4-neon-high" });
+            assert.equal(parsed.calls, 12);
+            assert.equal(parsed.toolUses, 6, "only the 6 actual plexer CLI invocations should count as toolUses");
+        });
+    });
 });

@@ -3,7 +3,7 @@ import { StringDecoder } from "node:string_decoder";
 import { readCurrentVersion } from "../util/cli-meta.js";
 import { fileUriToPath } from "../util/paths.js";
 import { mcpInstructions } from "./instructions.js";
-import { CODE_MODE_TOOLS, TOOLS, callTool } from "./tools.js";
+import { CODE_MODE_TOOLS, TOOLS, callTool, isMutatingMcpToolCall } from "./tools.js";
 
 const MAX_MCP_LINE_BYTES = 8 * 1024 * 1024;
 const advertised = (codeMode = true) => (codeMode ? CODE_MODE_TOOLS : TOOLS);
@@ -129,8 +129,10 @@ const MCP_METHOD_HANDLERS = {
     "tools/call": (id, params, ctx) => {
         if (id === undefined) return;
         ctx.lifecycle.pendingCalls += 1;
+        const name = String(params?.name ?? "");
+        const args = params?.arguments ?? {};
         const run = () =>
-            callTool(ctx.root, String(params?.name ?? ""), params?.arguments ?? {}, ctx.dirOverride, ctx.sessionState)
+            callTool(ctx.root, name, args, ctx.dirOverride, ctx.sessionState)
                 .then(
                     (r) => ctx.writer.reply(id, { content: [{ type: "text", text: r.text }], isError: r.isError }),
                     (err) => ctx.writer.replyError(id, -32603, err instanceof Error ? err.message : String(err)),
@@ -139,8 +141,16 @@ const MCP_METHOD_HANDLERS = {
                     ctx.lifecycle.pendingCalls -= 1;
                     maybeExit(ctx.lifecycle, ctx.writer);
                 });
-        // Serialize tool calls so pipelined edits and reads never race on disk or sessionState.
-        ctx.callChain = ctx.callChain.then(run, run);
+        // Readers-writer barrier: read-only calls run in parallel; mutating calls stay strictly serialized.
+        if (isMutatingMcpToolCall(name, args)) {
+            const prevWrite = ctx.callChain;
+            const prevReads = [...ctx.activeReads];
+            ctx.callChain = prevWrite.then(() => Promise.allSettled(prevReads)).then(run, run);
+        } else {
+            const readPromise = ctx.callChain.then(run, run);
+            ctx.activeReads.add(readPromise);
+            readPromise.finally(() => ctx.activeReads.delete(readPromise));
+        }
     },
 };
 
@@ -234,6 +244,7 @@ export function startMcpServer(
         ...createMcpRootsRequester(sessionState, writer),
         writer,
         callChain: Promise.resolve(),
+        activeReads: new Set(),
     };
 
     const splitter = createLineSplitter(

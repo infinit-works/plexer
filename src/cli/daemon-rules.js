@@ -25,15 +25,59 @@ export const QUICK_COMMANDS = new Set([
 ]);
 const isBatch = (argv) => argv[0] === "batch" || argv[0] === "_batch";
 
-export const sessionIdFrom = (env) =>
-    env.PLEXER_SESSION_ID ||
-    env.ANTIGRAVITY_CONVERSATION_ID ||
-    env.CLAUDE_CODE_SESSION_ID ||
-    env.CLAUDE_SESSION_ID ||
-    env.CODEX_THREAD_ID ||
-    env.CODEX_SESSION_ID ||
-    env.CURSOR_TRACE_ID ||
-    null;
+/** Deterministic zero-dependency 64-bit FNV-1a hex hash for auto-derived CLI session keys. */
+function hashSessionSeed(seed) {
+    let h1 = 0x811c9dc5;
+    let h2 = 0x01000193;
+    const text = String(seed ?? "");
+    for (let i = 0; i < text.length; i++) {
+        const c = text.charCodeAt(i);
+        h1 = Math.imul(h1 ^ c, 0x01000193) >>> 0;
+        h2 = Math.imul(h2 ^ (c + i), 0x85ebca6b) >>> 0;
+    }
+    return `${h1.toString(16).padStart(8, "0")}${h2.toString(16).padStart(8, "0")}`;
+}
+
+export const AUTO_SESSION_PREFIX = "cli-auto-";
+
+export function sessionIdFrom(env = {}, cwd = null) {
+    if (!env || env.PLEXER_NO_SESSION === "1") return null;
+    const explicit =
+        env.PLEXER_SESSION_ID ||
+        env.ANTIGRAVITY_CONVERSATION_ID ||
+        env.ANTIGRAVITY_TRAJECTORY_ID ||
+        env.ANTIGRAVITY_ROOT_CONVERSATION_ID ||
+        env.CLAUDE_CODE_SESSION_ID ||
+        env.CLAUDE_SESSION_ID ||
+        env.CODEX_THREAD_ID ||
+        env.CODEX_SESSION_ID ||
+        env.GEMINI_SESSION_ID ||
+        env.GEMINI_CLI_SESSION_ID ||
+        env.CURSOR_TRACE_ID ||
+        env.CURSOR_SESSION_ID ||
+        null;
+    if (explicit) return explicit;
+    if (env.PLEXER_DAEMON_SOCK) return `${AUTO_SESSION_PREFIX}${hashSessionSeed(`sock:${env.PLEXER_DAEMON_SOCK}`)}`;
+    const termAnchor =
+        env.TERM_SESSION_ID || env.WT_SESSION || env.TMUX_PANE || env.KITTY_WINDOW_ID || env.WEZTERM_PANE || "";
+    const hostAnchor =
+        env.ANTIGRAVITY_PROJECT_DIR ||
+        env.ANTIGRAVITY_WORKSPACE_PATHS ||
+        env.CLAUDE_PROJECT_DIR ||
+        env.CODEX_PROJECT_DIR ||
+        env.GEMINI_PROJECT_DIR ||
+        env.CURSOR_PROJECT_DIR ||
+        (env.ANTIGRAVITY_AGENT === "1" ? "antigravity" : "") ||
+        (env.CLAUDECODE === "1" ? "claude" : "");
+    const scope = cwd || env.PWD || "";
+    if (termAnchor || hostAnchor) {
+        return `${AUTO_SESSION_PREFIX}${hashSessionSeed(`${termAnchor || hostAnchor}\0${scope}`)}`;
+    }
+    if (cwd) {
+        return `${AUTO_SESSION_PREFIX}${hashSessionSeed(`cwd:${env.HOME || ""}\0${cwd}`)}`;
+    }
+    return null;
+}
 
 /** `health` saves what it finds, unless it is told not to. */
 export function isMutatingHealth(argv) {
@@ -53,7 +97,7 @@ export function runsInDaemon(argv, env) {
     return !args.some((arg) => /^(?:--dir(?:=.*)?|--no-daemon|--help|-h)$/s.test(arg));
 }
 
-const BATCH_DAEMON_BYPASS_SUBS = new Set(["patch", "edit", "rename", "move", "refactor", "test", "health"]);
+const BATCH_DAEMON_BYPASS_SUBS = new Set(["patch", "edit", "rename", "move", "refactor", "test", "exec", "health"]);
 const BATCH_VALUE_FLAGS = new Set([
     "--max-bytes",
     "--max-lines",
@@ -178,7 +222,7 @@ function batchTextPayloadBypassesDaemon(raw) {
             return false;
         } catch {
             if (
-                /"(?:cmd|op|command|tool)"\s*:\s*"(?:[^"]*;;)?\s*(?:plexer\s+)?(?:patch|edit|rename|move|refactor|test|health)(?:[^A-Za-z0-9_]|$)/.test(
+                /"(?:cmd|op|command|tool)"\s*:\s*"(?:[^"]*;;)?\s*(?:plexer\s+)?(?:patch|edit|rename|move|refactor|test|exec|health)(?:[^A-Za-z0-9_]|$)/.test(
                     trimmed,
                 )
             )

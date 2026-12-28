@@ -75,14 +75,30 @@ export async function executeDiffAction(ctx, dirArg, opts) {
     ctx.outLine(formatSemanticDiff(res, { maxBytes }));
 }
 
-export async function executeTestAction(ctx, targetsArg, opts) {
+export async function executeTestAction(ctx, targetsArg, opts, extraArgs = []) {
     const targets = Array.isArray(targetsArg) ? targetsArg.filter(Boolean) : [];
+    const runnerArgs = Array.isArray(extraArgs) ? extraArgs.filter(Boolean) : [];
     const dir = ctx.queryRoot("."),
         root = resolve(ctx.cwd, dir),
         globalDir = ctx.getGlobalDir();
     await ctx.refreshBefore(dir, opts, { bounded: true, targetPaths: targets });
     const maxBytes = parseNonNegIntOption(opts.maxBytes, "--max-bytes", ctx, 256) ?? 6000;
     const timeoutMs = parseNonNegIntOption(opts.timeout, "--timeout", ctx, 1000) ?? 60_000;
+    const commonTestOpts = {
+        base: opts.base,
+        runnerArgs,
+        filter: opts.filter,
+        grep: opts.grep,
+        goRun: opts.goRun,
+        testNamePattern: opts.testNamePattern,
+        verbose: Boolean(opts.verbose),
+        bail: Boolean(opts.bail),
+        all: Boolean(opts.all),
+        strict: Boolean(opts.strict),
+        dryRun: Boolean(opts.dryRun),
+        maxBytes,
+        timeoutMs,
+    };
     const { runImpactTests, formatImpactTestResult } = await import("../../test-runner/impact-test.js");
     const wsCtx = await loadWorkspaceTarget(root, globalDir);
     if (wsCtx) {
@@ -118,14 +134,9 @@ export async function executeTestAction(ctx, targetsArg, opts) {
         for (const r of selectedRepos) {
             const repoTargets = [...(byRepo.get(r.label) ?? []), ...unprefixed];
             const res = await runImpactTests(r.dir, {
-                base: opts.base,
+                ...commonTestOpts,
                 targets: repoTargets,
-                all: Boolean(opts.all),
-                strict: Boolean(opts.strict),
-                dryRun: Boolean(opts.dryRun),
                 contextDir: undefined,
-                maxBytes,
-                timeoutMs,
             });
             if (res.exitCode && !exitCode) exitCode = res.exitCode;
             results.push({ repo: r.label, ...res });
@@ -151,14 +162,9 @@ export async function executeTestAction(ctx, targetsArg, opts) {
         return;
     }
     const res = await runImpactTests(root, {
-        base: opts.base,
+        ...commonTestOpts,
         targets,
-        all: Boolean(opts.all),
-        strict: Boolean(opts.strict),
-        dryRun: Boolean(opts.dryRun),
         contextDir: globalDir,
-        maxBytes,
-        timeoutMs,
     });
     if (opts.json) {
         ctx.outLine(JSON.stringify(res, null, 2));

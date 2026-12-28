@@ -4,18 +4,17 @@
  */
 export function canonicalCoreRules({ hooks = false } = {}) {
     const start = hooks
-        ? "- **Find:** Lines `[plexer]` already showed are current; do not read them again. For more, run"
+        ? "- **Find:** Lines `[plexer]` already showed are current; do not read them again. For more/source, run"
         : "- **Find:** Run";
-    const afterEdit = hooks
-        ? "- **Verify:** Fix any broken use `[plexer]` flags, then run `plexer test` or project tests once."
-        : "- **Verify:** Run `plexer blast --diff` for impact, then `plexer test` or project tests once.";
+    const verify = hooks
+        ? "- **Verify:** Fix `[plexer]` breaks; run `plexer test [files] [-- <flags>]` (coupled) or `plexer exec -- <cmd>` (compact output)."
+        : "- **Verify:** Run `plexer blast --diff`, `plexer test [files] [-- <flags>]` (coupled), or `plexer exec -- <cmd>` (compact output).";
     return [
         `${start} \`plexer explore "<question or symbols>"\`. Skip it for one known file, docs and settings.`,
-        '- **Batch:** Combine reads/searches in one call: `plexer batch "read a.js:run" "grep pat"`.',
-        "- **Shared code:** `plexer callers <symbol>` lists uses.",
-        "- **Multi-file:** `plexer rename`, `plexer move` (`--dry-run` previews), or `plexer refactor change-signature … --apply`.",
-        afterEdit,
-        "- On failure, use normal tools and note what is unchecked.",
+        '- **Batch:** Combine in one call: `plexer batch "read a.js --fold --focus sym" "read b.js --skeleton" "grep pat"`.',
+        "- **Edits:** `plexer callers <symbol>`; `plexer rename|move|patch` (`--dry-run`); `plexer refactor change-signature ... --apply`.",
+        verify,
+        "- Skip `SKILL.md` for routine work; on failure use normal tools.",
     ].join("\n");
 }
 
@@ -24,7 +23,7 @@ export const instructionBody = (opts = {}) =>
         "## Plexer",
         "",
         canonicalCoreRules(opts),
-        "- Over MCP, `plexer_batch` reads and `plexer_edit` patches, renames or moves.",
+        "- Over MCP, `plexer_batch` reads/runs and `plexer_edit` patches, renames, moves, or refactors.",
     ].join("\n");
 
 /** What `rules/AGENTS.md` has to say. Tests compare the two. */

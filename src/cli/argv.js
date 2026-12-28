@@ -106,6 +106,7 @@ const COMMAND_SPECS = [
         [pos("spans", { variadic: true, required: true })],
         [
             ...OPT_FULL,
+            bf("dedup", "--dedup", "stub unchanged previously seen spans in this session"),
             bf("fold", "--fold", "fold everything but the symbols in --focus"),
             bf("skeleton", "--skeleton", "signatures only"),
             bf("callers", "--callers", "also list callers in other files"),
@@ -277,18 +278,25 @@ const COMMAND_SPECS = [
     ),
     cmd(
         "test",
-        "Run the tests that a change reaches",
+        "Run coupled or targeted tests with compressed output (pass runner flags after --)",
         [pos("targets", { variadic: true, optional: true })],
         [
             s("base", "--base", "compare with where this branch left the ref"),
             bf("all", "--all", "run every test"),
             bf("strict", "--strict", "exit with 2 when no test reaches the change"),
+            s("filter", "--filter", "filter tests by expression (forwarded to runner)", { short: "-k" }),
+            s("grep", "--grep", "filter tests by name pattern", { short: "-g" }),
+            s("goRun", "-run", "filter Go tests by regex"),
+            s("testNamePattern", "--test-name-pattern", "filter tests by name pattern", { short: "-t" }),
+            bf("verbose", "--verbose", "verbose runner output", { short: "-v" }),
+            bf("bail", "--bail", "stop after first failure", { short: "-x" }),
             OPT_DRY_RUN,
             s("maxBytes", "--max-bytes", "most bytes to print (default 6000)"),
             s("timeout", "--timeout", "most milliseconds to wait (default 60000)"),
             OPT_JSON,
             ...OPT_REFRESH,
         ],
+        { splitAfterDoubleDash: true },
     ),
     cmd(
         "explore",
@@ -528,7 +536,7 @@ const COMMAND_SPECS = [
 
 const COMMAND_GROUPS = [
     ["Find code", ["explore", "read", "grep", "callers", "map", "batch"]],
-    ["Check a change", ["blast", "diff", "test", "diag", "health"]],
+    ["Check a change", ["blast", "diff", "test", "diag", "exec", "health"]],
     ["Change code", ["patch", "rename", "move", "refactor"]],
     ["Set up", ["init", "setup", "config", "status", "build", "check", "uninstall"]],
 ];
@@ -683,7 +691,7 @@ function formatCommandHelp(spec) {
         optLines.push(`  ${label.padEnd(30)} ${opt.desc}`);
     }
     return `${[
-        `Usage: plexer ${spec.name}${posStr ? ` ${posStr}` : ""} [options]`,
+        `Usage: plexer ${spec.name}${posStr ? ` ${posStr}` : ""} [options]${spec.splitAfterDoubleDash ? " [-- <runner-args...>]" : ""}`,
         ...(aliases.length ? [`Also:  ${aliases.join(", ")}`] : []),
         "",
         `${spec.description}.`,
@@ -874,7 +882,7 @@ export function parseCliArgv(rawArgv = process.argv, { cwd = process.cwd(), vers
     if (spec.rawPassthrough) return parseRawPassthrough(spec, invokedName, restArgs, globalOpts);
 
     const lookup = buildOptionLookup(spec);
-    const state = { opts: buildDefaultOpts(spec), explicitOpts: new Set(), positionals: [] };
+    const state = { opts: buildDefaultOpts(spec), explicitOpts: new Set(), positionals: [], extraArgs: [] };
     let afterDD = false;
     for (let i = 0; i < restArgs.length; ) {
         const tok = restArgs[i];
@@ -884,7 +892,8 @@ export function parseCliArgv(rawArgv = process.argv, { cwd = process.cwd(), vers
             continue;
         }
         if (afterDD || (spec.passThrough && state.positionals.length > 0)) {
-            state.positionals.push(tok);
+            if (afterDD && spec.splitAfterDoubleDash) state.extraArgs.push(tok);
+            else state.positionals.push(tok);
             i++;
             continue;
         }
@@ -931,6 +940,7 @@ export function parseCliArgv(rawArgv = process.argv, { cwd = process.cwd(), vers
         globalOpts,
         opts: state.opts,
         positionals: fin.positionals,
+        extraArgs: state.extraArgs,
         restArgs,
         explicitOpts: state.explicitOpts,
     };
