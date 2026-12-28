@@ -59,6 +59,8 @@ const kindsOf = (kind, types) => types.map((type) => [type, kind]);
 const literal = (_node, t) => t.literal();
 const unquoted = (text) => text.replace(/^(['"`])(.*)\1$/s, "$2");
 
+const WRAPPED_EXPR = new Set(["parenthesized_expression", "as_expression", "satisfies_expression", "type_assertion"]);
+
 /**
  * The definition whose value a function or class is: `const run = () => 1`, `run = memo(() => 1)`, `exports.User =
  * class {}`.
@@ -68,8 +70,11 @@ function definitionOf(node) {
         return implementationOf(node);
     if (!VALUES.has(node.type)) return node;
     let value = node;
-    while (value.parent?.type === "arguments" && FUNCTION_WRAPPERS.test(field(value.parent.parent, "function")?.text))
-        value = value.parent.parent;
+    while (
+        (value.parent?.type === "arguments" && FUNCTION_WRAPPERS.test(field(value.parent.parent, "function")?.text)) ||
+        WRAPPED_EXPR.has(value.parent?.type)
+    )
+        value = value.parent?.type === "arguments" ? value.parent.parent : value.parent;
     const { parent } = value,
         isValue = value.fieldName === "value" || value.fieldName === "right";
     return isValue && parent.type !== "pair" ? parent : node;
@@ -238,13 +243,27 @@ function expected(node, t) {
             return t.get(expected(parent.parent, t), unquoted(field(parent, "key").text));
         case "array":
             return t.item(expected(parent, t));
-        case "return_statement":
-            return t.result(node.scope.closest((scope) => scope.kind === "function"));
+        case "return_statement": {
+            const scope = node.scope.closest((s) => s.kind === "function");
+            return scope ? expectedReturn(scope.node, scope, t) : null;
+        }
+        case "satisfies_expression":
+            return parent.namedChildren[0] === node && parent.namedChildren[1] ? t.type(parent.namedChildren[1]) : null;
         case "arrow_function":
-            return t.result(parent.opens);
+            return expectedReturn(parent, parent.opens, t);
         default:
             return null;
     }
+}
+
+/** The expected return type of a function from its own annotation, an outer IIFE context, or a curried outer signature. */
+function expectedReturn(fnNode, scope, t) {
+    if (field(fnNode, "return_type")) return t.result(scope);
+    let fn = fnNode;
+    while (fn.parent?.type === "parenthesized_expression") fn = fn.parent;
+    if (fn.parent?.type === "call_expression" && field(fn.parent, "function") === fn) return expected(fn.parent, t);
+    const outer = expected(fnNode, t);
+    return outer != null ? t.call(outer) : t.result(scope);
 }
 
 function declareParameter(node, declare) {
@@ -610,10 +629,12 @@ export const typescript = {
                 type,
                 (node, t) => t.any(node.namedChildren.map((part) => t.of(part))),
             ]),
-            ...["as_expression", "satisfies_expression"].map((type) => [
-                type,
-                (node, t) => (node.namedChildren[1] ? t.type(node.namedChildren[1]) : inner(node, t)),
-            ]),
+            ["as_expression", (node, t) => (node.namedChildren[1] ? t.type(node.namedChildren[1]) : inner(node, t))],
+            [
+                "satisfies_expression",
+                (node, t) =>
+                    node.namedChildren[1] ? t.otherwise(inner(node, t), t.type(node.namedChildren[1])) : inner(node, t),
+            ],
             ...["array", "array_type"].map((type) => [
                 type,
                 (node, t) => t.with(t.literal(), node.namedChildren[0] ? [inner(node, t)] : []),

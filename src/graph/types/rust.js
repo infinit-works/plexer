@@ -31,18 +31,27 @@ const OUTSIDE_MEMBERS = {
         element,
     ),
     ...each(
-        "find first first_mut get get_mut insert last last_mut lock max max_by max_by_key min min_by min_by_key ok peek peek_mut pop pop_back pop_front read write",
+        "first first_mut get insert last last_mut lock max min ok peek peek_mut pop pop_back pop_front read write",
         opened,
     ),
+    ...each("get_mut", (value) =>
+        /^(?:Cell|Mutex|OnceCell|RefCell|RwLock)$/.test(value.name) ? element(value) : opened(value),
+    ),
+    ...each("find max_by max_by_key min_by min_by_key", (value) => ({ ...opened(value), takes: [element(value)] })),
     ...each("next next_back nth", (value) => ({ ...pairs(value), canBeElement: true })),
     ...each("values_mut", elements),
     ...each("drain into_iter iter iter_mut", pairs),
     ...each(
-        "as_deref as_deref_mut as_mut as_ref by_ref chain cloned collect copied cycle default entry from fuse inspect into_values new or peekable rev skip_while step_by take take_while with_capacity",
+        "as_deref as_deref_mut by_ref chain cloned collect copied cycle default entry from fuse into_values new or peekable rev step_by take with_capacity",
         same,
     ),
-    ...each("and_then filter_map map", (value) => ({ ...others(), takes: [element(value)] })),
-    ...each("and_modify", (value) => ({ ...same(value), takes: [element(value)] })),
+    ...each("as_ref as_mut", (value) => (/^As(?:Ref|Mut)$/.test(value.name) ? element(value) : same(value))),
+    ...each("and_then filter_map flat_map map", (value) => ({ ...others(), takes: [element(value)] })),
+    ...each("and_modify filter inspect retain skip_while take_while", (value) => ({
+        ...same(value),
+        takes: [element(value)],
+    })),
+    ...each("all any for_each position rposition try_for_each", (value) => ({ ...nothing(), takes: [element(value)] })),
     ...each("expect_err unwrap_err", (value) => errorOf(value)[0] ?? null),
     ...each("map_err or_else", (value) => ({ ...same(value), takes: errorOf(value) })),
     ...each("unwrap_or_else", (value) => ({ ...element(value), takes: errorOf(value) })),
@@ -118,8 +127,14 @@ function outerModule(scope, t, steps = 0) {
     return outside ? t.module(Array(outside).fill("super").join("::")) : t.def(scope.suffix);
 }
 
-/** `name` in a path. Without a path, as in `::serde`, it is a crate. */
-const within = (path, name, t) => (path ? t.get(t.of(path), name) : t.module(name));
+/** `name` in a path. Without a path, as in `::serde`, it is a crate. Preserves outside type names like `io::Error`. */
+function within(path, name, t) {
+    const got = path ? t.get(t.of(path), name) : t.module(name);
+    const last = path?.text.split("::").at(-1);
+    return path && isUpper(name) && !isUpper(last) && !/^(?:crate|self|super)\b/.test(path.text)
+        ? t.otherwise(got, t.literal(name))
+        : got;
+}
 
 const stepsOf = (path) =>
     path
@@ -211,20 +226,37 @@ function bind(pattern, value, declare, options) {
             const [type, ...parts] = named(pattern);
             if (/^(?:Err|Ok|Some)$/.test(type.text))
                 each(parts, () => (t) => t.call(t.get(value(t), type.text === "Err" ? "unwrap_err" : "unwrap")));
-            else each(parts, (i) => (t) => t.parameter(t.of(type), i));
+            else {
+                const variant = type.type === "scoped_identifier" ? field(type, "name")?.text : null;
+                each(
+                    parts,
+                    (i) => (t) =>
+                        t.parameter(variant ? t.otherwise(t.get(value(t), variant), t.of(type)) : t.of(type), i),
+                );
+            }
             break;
         }
-        case "struct_pattern":
+        case "struct_pattern": {
+            const type = field(pattern, "type"),
+                variant = /^scoped_(?:type_)?identifier$/.test(type?.type) ? field(type, "name")?.text : null;
             for (const part of named(pattern).slice(1)) {
                 const name = field(part, "name");
                 if (name)
                     bind(
                         field(part, "pattern") ?? name,
-                        (t) => t.get(t.of(field(pattern, "type")), fieldName(name)),
+                        (t) =>
+                            t.get(
+                                variant
+                                    ? t.otherwise(t.get(value(t), variant), t.of(type))
+                                    : t.otherwise(value(t), t.of(type)),
+                                fieldName(name),
+                            ),
                         declare,
                         options,
                     );
             }
+            break;
+        }
     }
 }
 
@@ -542,6 +574,7 @@ export const rust = {
             /^(?:super::)*super$/.test(node.text)
                 ? outerModule(node.scope, t, node.text.split("::").length)
                 : within(field(node, "path"), field(node, "name").text, t),
+        scoped_type_identifier: (node, t) => within(field(node, "path"), field(node, "name").text, t),
         ...always("generic_type generic_type_with_turbofish", (node, t) => {
             const type = field(node, "type");
             const args = typeArguments(node).map((one) =>

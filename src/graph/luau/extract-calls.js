@@ -4,6 +4,7 @@ import { parsePlain } from "../grammars.js";
 import {
     evalInstancePath,
     evalLuauCallPath,
+    exprContainsRequire,
     extractAccessChain,
     extractLuauAssignmentVars,
     extractParamNames,
@@ -15,6 +16,7 @@ import {
     isLuauAstTypeContext,
     nodeLine,
     unwrapExpr,
+    unwrapFunctionDef,
     unwrapTableConstructor,
 } from "./ast-utils.js";
 import {
@@ -217,6 +219,20 @@ function scanLuauIdentAssignment(lhs, rhs, stmtNode, luauCtx) {
             luauCtx,
         );
     }
+    if (
+        lhs.text === luauCtx.returnedTable &&
+        !isInsideNestedFunction(stmtNode) &&
+        !exprContainsRequire(rhs) &&
+        !unwrapFunctionDef(rhs) &&
+        !luauCtx.defs.some((d) => !d.inNestedFn && d.name === lhs.text)
+    ) {
+        const whole = stmtNode.parent?.type === "variable_declaration" ? stmtNode.parent : stmtNode;
+        const kind = /^[A-Z][A-Z0-9_]*$/.test(lhs.text) ? "constant" : "variable";
+        if (appendLuauDef(luauCtx, lhs.text, kind, whole, true)) {
+            luauCtx.defNameAt.add(lhs.startIndex);
+            luauCtx.fileNode.returnedValue = lhs.text;
+        }
+    }
 }
 
 function scanLuauMemberAssignment(lhs, rhs, stmtNode, luauCtx) {
@@ -265,7 +281,21 @@ function scanLuauMemberAssignment(lhs, rhs, stmtNode, luauCtx) {
         return;
     }
     const unwRhs = unwrapExpr(rhs);
-    if (isPrim && unwRhs?.type === "identifier") exportLuauLocalAlias(luauCtx, key, unwRhs.text, stmtNode);
+    if (isPrim && unwRhs?.type === "identifier") {
+        if (!key.startsWith("__")) exportLuauLocalAlias(luauCtx, key, unwRhs.text, stmtNode);
+        return;
+    }
+    if (
+        isPrim &&
+        !isInsideNestedFunction(stmtNode) &&
+        lhsChain.length === 2 &&
+        key !== "__index" &&
+        /^[A-Z][A-Z0-9_]{2,}$/.test(key) &&
+        !unwrapFunctionDef(rhs) &&
+        !luauCtx.defs.some((d) => !d.inNestedFn && d.name === key)
+    ) {
+        if (appendLuauDef(luauCtx, key, "constant", stmtNode, true)) luauCtx.defNameAt.add(lhs.startIndex);
+    }
 }
 
 function extendLuauParamScope(fnNode, parentParams) {
@@ -395,30 +425,47 @@ function scanLuauReexports(n, luauCtx) {
     if (n.type === "field" && !isInsideNestedFunction(n)) {
         const fname = n.childForFieldName("name"),
             fval = unwrapExpr(n.childForFieldName("value"));
-        const chain =
-            fname?.type === "identifier" && fval?.type === "dot_index_expression" ? extractAccessChain(fval) : null;
-        const b = chain?.length === 2 ? luauCtx.reqBindings.get(chain[0]) : null;
-        if (b?.spec && !b.chain?.length) {
-            const tblCtx = enclosingTableContext(n, luauCtx.isPrimaryTable);
-            if (!tblCtx || tblCtx.exported) {
-                luauCtx.defNameAt.add(fname.startIndex);
-                const d = appendLuauDef(
-                    luauCtx,
-                    tblCtx?.prefix ? `${tblCtx.prefix}.${fname.text}` : fname.text,
-                    "function",
-                    n,
-                    true,
-                );
-                if (d)
+        const tblCtx = enclosingTableContext(n, luauCtx.isPrimaryTable);
+        if (!tblCtx || tblCtx.exported) {
+            if (fname?.type === "identifier" && fval?.type === "dot_index_expression") {
+                const chain = extractAccessChain(fval);
+                const b = chain?.length === 2 ? luauCtx.reqBindings.get(chain[0]) : null;
+                if (b?.spec && !b.chain?.length) {
+                    const baseIdent = unwrapExpr(fval.childForFieldName("table"));
+                    if (baseIdent?.type === "identifier") luauCtx.reexportIdentStarts.add(baseIdent.startIndex);
+                    luauCtx.defNameAt.add(fname.startIndex);
+                    const d = appendLuauDef(
+                        luauCtx,
+                        tblCtx?.prefix ? `${tblCtx.prefix}.${fname.text}` : fname.text,
+                        "function",
+                        n,
+                        true,
+                    );
+                    if (d)
+                        luauCtx.rawEdges.push({
+                            source: d.id,
+                            relation: "calls",
+                            file: luauCtx.rel,
+                            specifier: b.spec,
+                            chain: [chain[1]],
+                            name: chain[1],
+                            ...lineMeta(nodeLine(n)),
+                        });
+                }
+            } else if (fname?.type === "identifier" && fval?.type === "identifier") {
+                const b = luauCtx.reqBindings.get(fval.text);
+                if (b?.spec && !b.chain?.length) {
+                    luauCtx.reexportIdentStarts.add(fval.startIndex);
                     luauCtx.rawEdges.push({
-                        source: d.id,
-                        relation: "calls",
-                        file: luauCtx.rel,
+                        source: luauCtx.rel,
+                        relation: "reexports",
                         specifier: b.spec,
-                        chain: [chain[1]],
-                        name: chain[1],
+                        exportedName: tblCtx?.prefix ? `${tblCtx.prefix}.${fname.text}` : fname.text,
+                        star: true,
+                        file: luauCtx.rel,
                         ...lineMeta(nodeLine(n)),
                     });
+                }
             }
         }
     }
@@ -703,10 +750,33 @@ function scanLuauCallsAndTypes(n, luauCtx, scopeTypes, scopeParams = luauCtx.par
             (p?.type === "field" && p.childForFieldName("name")?.id === n.id);
         const reqBound = !isKey ? luauCtx.reqBindings.get(n.text) : undefined;
         if (reqBound && n.startIndex !== reqBound.declStartIndex) {
-            (p?.type === "field_type" || isLuauAstTypeContext(n, luauCtx.lines)
-                ? luauCtx.typeUsedReqVars
-                : luauCtx.runtimeUsedReqVars
-            ).add(n.text);
+            const isTypeUse = p?.type === "field_type" || isLuauAstTypeContext(n, luauCtx.lines);
+            (isTypeUse ? luauCtx.typeUsedReqVars : luauCtx.runtimeUsedReqVars).add(n.text);
+            if (!isTypeUse && !luauCtx.reexportIdentStarts.has(n.startIndex)) {
+                if (!reqBound.chain?.length && (reqBound.spec || reqBound.barrel)) {
+                    luauCtx.rawValueRefs.push({
+                        at: n.startIndex,
+                        line: nodeLine(n),
+                        specifier: reqBound.spec,
+                        barrel: reqBound.barrel,
+                        targetReturnedValue: true,
+                    });
+                }
+                if (p?.type === "dot_index_expression" && p.childForFieldName("table")?.id === n.id) {
+                    const fld = p.childForFieldName("field");
+                    if (fld?.type === "identifier" && (reqBound.spec || reqBound.barrel)) {
+                        luauCtx.rawValueRefs.push({
+                            at: fld.startIndex,
+                            line: nodeLine(fld),
+                            name: fld.text,
+                            specifier: reqBound.spec,
+                            barrel: reqBound.barrel,
+                            chain: [...(reqBound.chain ?? []), fld.text],
+                            valueRef: true,
+                        });
+                    }
+                }
+            }
         }
         if (isBareLuauTypeIdentifier(n, p, activeTypeParams)) {
             const b = luauCtx.reqBindings.get(n.text),
@@ -759,6 +829,17 @@ function finalizeLuauRawEdges(luauCtx) {
             file: rel,
             ...rest,
             typeOnly: true,
+            ...lineMeta(line),
+        });
+    }
+    for (const v of luauCtx.rawValueRefs) {
+        const { at, line, ...rest } = v;
+        rawEdges.push({
+            source: enclosingDef(defs, at)?.id ?? rel,
+            relation: "references",
+            file: rel,
+            ...rest,
+            typeOnly: false,
             ...lineMeta(line),
         });
     }
@@ -815,6 +896,17 @@ export function extractLuau(rel, rawSource, grammar, query, { onTree } = {}) {
         else file.delegateTarget = del;
     }
     scanLuauReexports(root, luauCtx);
+    if (luauCtx.returnedTable) {
+        const retFn = luauCtx.defs.find(
+            (d) => !d.inNestedFn && (d.kind === "function" || d.kind === "method") && d.name === luauCtx.returnedTable,
+        );
+        if (retFn) {
+            retFn.exported = true;
+            const node = nodes.find((n) => n.id === retFn.id);
+            if (node) node.exported = true;
+            file.returnedSymbol = retFn.name;
+        }
+    }
     for (const d of luauCtx.defs) if (d.kind === "function" || d.kind === "method") luauCtx.sameFileFnNames.add(d.name);
     scanLuauCallsAndTypes(root, luauCtx, new Map());
     finalizeLuauRawEdges(luauCtx);

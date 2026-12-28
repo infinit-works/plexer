@@ -304,6 +304,8 @@ class Declare {
         if (!name) return;
         this.collector.declared.add(name);
         const scope = this.scopeOf(name.text);
+        if (suffix === undefined && scope !== this.scope)
+            suffix = scope.names.get(name.text)?.find((b) => b.suffix !== undefined && !b.isDefinition)?.suffix;
         // `T Make<T>()` uses a type parameter before it is declared.
         const start = options.isTypeParameter ? 0 : after ? after.endIndex : name.startIndex;
         scope.bind(name.text, { node: name, start, value, scope, suffix, ...options });

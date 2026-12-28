@@ -292,12 +292,12 @@ def again(all):
 
 Lazy = None
 def load(name):
-    global Lazy
+    global Lazy    # -> Lazy
     if name == "Lazy":
         from pets.zoo import Zoo as found
         Lazy = Dog    # -> Dog
-        return Lazy
-def later(): return Lazy().speak()    # -> Dog, Dog.speak
+        return Lazy    # -> Lazy
+def later(): return Lazy().speak()    # -> Dog.speak, Lazy
 -- pets/kin.py --
 from pets.animals import Cat, Dog
 

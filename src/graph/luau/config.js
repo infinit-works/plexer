@@ -287,7 +287,16 @@ function resolveRojoSubprojectPath(rootDir, projDirRel, targetRel) {
     return resolvedSub;
 }
 
-function walkRojoTreeMounts(obj, parentVirt, rootDir, dirRel, mounts, depth = 0, seen = new WeakSet()) {
+function walkRojoTreeMounts(
+    obj,
+    parentVirt,
+    rootDir,
+    dirRel,
+    mounts,
+    depth = 0,
+    seen = new WeakSet(),
+    isPrimary = true,
+) {
     if (!obj || typeof obj !== "object" || depth > MAX_ROJO_DEPTH || seen.has(obj)) return;
     seen.add(obj);
     const setFirst = (k, v) => {
@@ -308,8 +317,10 @@ function walkRojoTreeMounts(obj, parentVirt, rootDir, dirRel, mounts, depth = 0,
             const phys = resolveRojoSubprojectPath(rootDir, dirRel, v.$path);
             if (phys) {
                 setFirst(childVirt, phys);
-                setFirst(k, phys);
-                setFirst(`src/${k}`, phys);
+                if (isPrimary) {
+                    setFirst(k, phys);
+                    setFirst(`src/${k}`, phys);
+                }
                 if (dirRel) {
                     const localChild = curVirt?.startsWith(`${dirRel}/`)
                         ? `${curVirt.slice(dirRel.length + 1)}/${k}`
@@ -319,7 +330,7 @@ function walkRojoTreeMounts(obj, parentVirt, rootDir, dirRel, mounts, depth = 0,
                 }
             }
         }
-        walkRojoTreeMounts(v, childVirt, rootDir, dirRel, mounts, depth + 1, seen);
+        walkRojoTreeMounts(v, childVirt, rootDir, dirRel, mounts, depth + 1, seen, isPrimary);
     }
 }
 
@@ -337,6 +348,7 @@ function compareRojoProjectRel(a, b) {
 
 export function readRojoMounts(extraRoot, allDirs, configFiles = null) {
     const mounts = new Map(),
+        primaryMounts = new Map(),
         projDirs = configFiles ? null : collectProjectDirs(allDirs);
     for (const r of candidateRoots(extraRoot)) {
         const rootDir = resolve(r);
@@ -365,14 +377,18 @@ export function readRojoMounts(extraRoot, allDirs, configFiles = null) {
             }
         }
         let foundAny = false;
+        const hasDefault = files.some(({ fileRel }) => posix.basename(fileRel) === "default.project.json");
         for (const { dirRel, fileRel } of files) {
             const data = readLuauConfigJson(join(rootDir, fileRel), rootDir);
             if (!data?.tree || typeof data !== "object") continue;
             foundAny = true;
-            walkRojoTreeMounts(data.tree, "", rootDir, dirRel, mounts);
+            const isPrimary = !hasDefault || posix.basename(fileRel) === "default.project.json";
+            walkRojoTreeMounts(data.tree, "", rootDir, dirRel, mounts, 0, new WeakSet(), isPrimary);
+            if (isPrimary) walkRojoTreeMounts(data.tree, "", rootDir, dirRel, primaryMounts, 0, new WeakSet(), true);
         }
         if (foundAny) break;
     }
+    mounts.primary = primaryMounts;
     return mounts;
 }
 
@@ -442,19 +458,22 @@ function lookupLuaurcAlias(file, alias, luaurcByDir, luaurcAliases) {
 }
 
 function resolveSelfOrRelative(spec, file, baseDir, rojoMounts, probeFn) {
+    // `@self/*` and relative paths resolve against the filesystem and primary (`default.project.json`) mounts,
+    // not secondary standalone packaging projects (`*.project.json`) that remap trees for alternate builds.
+    const selfMounts = rojoMounts?.primary ?? rojoMounts;
     if (spec.startsWith("@self/")) {
         const rel = spec.slice(6);
         if (!isInitLuau(file)) {
             const stemDir = posix.join(baseDir, posix.basename(file).replace(/\.(?:luau|lua)$/i, ""));
-            const hit = probeWithRojoMounts(posix.join(stemDir, rel), rojoMounts, probeFn);
+            const hit = probeWithRojoMounts(posix.join(stemDir, rel), selfMounts, probeFn);
             if (hit) return hit;
         }
-        return probeWithRojoMounts(baseDir && baseDir !== "." ? posix.join(baseDir, rel) : rel, rojoMounts, probeFn);
+        return probeWithRojoMounts(baseDir && baseDir !== "." ? posix.join(baseDir, rel) : rel, selfMounts, probeFn);
     }
     const effDir = isInitLuau(file) ? posix.dirname(baseDir) : baseDir;
-    const hit = probeWithRojoMounts(effDir && effDir !== "." ? posix.join(effDir, spec) : spec, rojoMounts, probeFn);
+    const hit = probeWithRojoMounts(effDir && effDir !== "." ? posix.join(effDir, spec) : spec, selfMounts, probeFn);
     if (hit || effDir === baseDir) return hit;
-    return probeWithRojoMounts(baseDir && baseDir !== "." ? posix.join(baseDir, spec) : spec, rojoMounts, probeFn);
+    return probeWithRojoMounts(baseDir && baseDir !== "." ? posix.join(baseDir, spec) : spec, selfMounts, probeFn);
 }
 
 /** `@pkg/rest` is where `.luaurc` says, or else in one of the usual folders. */

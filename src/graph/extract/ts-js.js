@@ -186,13 +186,28 @@ function collectImportedSymbols(root) {
     return out;
 }
 
+function unwrapExpr(node) {
+    let cur = node;
+    while (cur) {
+        if (
+            cur.type === "parenthesized_expression" ||
+            cur.type === "as_expression" ||
+            cur.type === "satisfies_expression"
+        )
+            cur = cur.namedChildren[0];
+        else if (cur.type === "type_assertion") cur = cur.namedChildren[1];
+        else break;
+    }
+    return cur;
+}
+
 /**
  * The names that a statement exports without defining them: `export { a as b }`, `export default a`, `module.exports =
  * { a }`.
  */
 function* exportsOf(node) {
     if (node.type === "export_statement" && !specifierOf(node)) {
-        const value = field(node, "value");
+        const value = unwrapExpr(field(node, "value"));
         for (const one of named(findChild(node, "export_clause"))) {
             const name = field(one, "name")?.text;
             if (name)
@@ -206,9 +221,9 @@ function* exportsOf(node) {
         if (value?.type === "identifier")
             yield { name: value.text, as: "default", site: node, isTypeOnly: isTypeStatement(node) };
     } else if (node.type === "assignment_expression" && field(node, "left").text === WHOLE) {
-        const value = field(node, "right");
-        if (value.type === "identifier") yield { name: value.text, as: "default", site: node };
-        for (const one of value.type === "object" ? value.namedChildren : []) {
+        const value = unwrapExpr(field(node, "right"));
+        if (value?.type === "identifier") yield { name: value.text, as: "default", site: node };
+        for (const one of value?.type === "object" ? value.namedChildren : []) {
             const { type, text } = field(one, "value") ?? one,
                 key = field(one, "key") ?? one;
             if (/^(?:shorthand_property_)?identifier$/.test(type))
@@ -221,12 +236,13 @@ const noteExport = (ctx, { name, as }) => (as === "default" ? ctx.defaultExportN
 
 // ── Definitions ──────────────────────────────────────────────────────────────
 
-/** The function in `() => …`, `memo(() => …)` or `forwardRef(…)`. */
+/** The function in `() => …`, `(() => …) as Fn`, `memo(() => …)` or `forwardRef(…)`. */
 function functionIn(value) {
-    if (!value || FUNCTION_VALUES.has(value.type)) return value;
-    const callee = value.type === "call_expression" ? field(value, "function") : null;
+    const inner = unwrapExpr(value);
+    if (!inner || FUNCTION_VALUES.has(inner.type)) return inner;
+    const callee = inner.type === "call_expression" ? field(inner, "function") : null;
     return /^(?:memo|forwardRef)$/.test((field(callee, "property") ?? callee)?.text)
-        ? functionIn(argumentsOf(value)[0])
+        ? functionIn(argumentsOf(inner)[0])
         : null;
 }
 
@@ -262,7 +278,7 @@ function describeVariable(node, ctx) {
     if (run || value?.type === "class")
         return { name, kind: run ? "function" : "class", headerEnd: headerBefore(run ?? value, node), hashNode: node };
     const isNamed =
-        ctx.enclosingKind === null &&
+        (ctx.enclosingKind === null || ctx.enclosingKind === "module") &&
         !requiredBy(value) &&
         (ctx.exportedNames.has(name) || ctx.defaultExportNames.has(name));
     return isNamed || isExportedVariable(node)
@@ -320,7 +336,7 @@ function describeAssignment(node, ctx) {
         return null;
     if (isExport && right.type === "class") return { name, kind: "class", headerEnd, hashNode: node, exported: true };
     if (!FUNCTION_VALUES.has(right.type)) {
-        return isExport && ctx.enclosingKind === null && right.type !== "call_expression"
+        return isExport && ctx.enclosingKind === null && !requiredBy(right)
             ? { name, kind: kindOfValue(name), headerEnd: right.startIndex, hashNode: node, exported: true }
             : null;
     }
@@ -441,6 +457,7 @@ function emitSpecialStatementEdges(node, ctx, edges) {
                 specifier: imported.specifier,
                 exportedName: one.as,
                 localName,
+                ...(imported.isNamespace ? { star: true } : {}),
                 ...(imported.isDefault ? { isDefault: true } : {}),
                 ...(typeOnly ? { typeOnly: true } : {}),
             },
@@ -571,14 +588,23 @@ export const tsJsSpec = {
                 noteExport(ctx, one);
         emitReferences(root, ctx, edges);
     },
-    /** `export const { a, b } = make()` defines each name. */
+    /** `export const { a, b } = make()` and `const { a, b } = make(); export { a, b }` define each exported name. */
     handleCustomWalk(node, ctx, out, edges, minted) {
         const target = node.type === "variable_declarator" ? field(node, "name") : null,
             value = field(node, "value");
-        if (!/^(?:object|array)_pattern$/.test(target?.type) || !isExportedVariable(node)) return false;
+        if (!/^(?:object|array)_pattern$/.test(target?.type)) return false;
+        const isInlineExport = isExportedVariable(node);
+        const names = identifiersIn(target);
+        const isSeparateExport =
+            !isInlineExport &&
+            (ctx.enclosingKind === null || ctx.enclosingKind === "module") &&
+            !requiredBy(value) &&
+            names.some((id) => ctx.exportedNames.has(id.text) || ctx.defaultExportNames.has(id.text));
+        if (!isInlineExport && !isSeparateExport) return false;
         const bodyHash = contentHash(node.text);
-        for (const nameNode of identifiersIn(target)) {
+        for (const nameNode of names) {
             const name = nameNode.text;
+            if (!isInlineExport && !ctx.exportedNames.has(name) && !ctx.defaultExportNames.has(name)) continue;
             pushSyntheticNode(out, edges, minted, ctx, {
                 name,
                 nameNode,

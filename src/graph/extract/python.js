@@ -23,23 +23,33 @@ function collectImportedSymbols(root) {
     );
 }
 
-/** The names in `__all__ = [...]` and `__all__ += [...]`. */
+/** The names in `__all__ = [...]` and `__all__ += [...]`, plus top-level class/def/type names. */
 function collectFileExtras(root) {
     const lists = root.namedChildren.map((statement) =>
         field(statement.namedChildren[0], "left")?.text === "__all__"
             ? field(statement.namedChildren[0], "right")
             : null,
     );
+    const declaredTopDefs = new Set();
+    for (const stmt of root.namedChildren) {
+        const def = stmt.type === "decorated_definition" ? field(stmt, "definition") : stmt;
+        if (def && KINDS[def.type]) {
+            const nm = nameIn(def)?.text;
+            if (nm) declaredTopDefs.add(nm);
+        }
+    }
     return {
         allNames: new Set(
             lists
                 .filter((list) => /^(?:list|tuple)$/.test(list?.type))
                 .flatMap((list) => list.namedChildren.map(stringIn).filter(Boolean)),
         ),
+        declaredTopDefs,
+        moduleAssigned: new Set(),
     };
 }
 
-/** `LIMIT = 1` and `name: str`; in a class also `name = Column()`. */
+/** Module-level bindings (`LIMIT = 1`, `app = App()`, `Alias = ...`); in a class `name: T`, `LIMIT = 1`, `x = Column()`. */
 function describeAssignment(node, ctx) {
     const isMember = ctx.enclosingKind === "class" && node.parent.parent?.type === "class_definition",
         [expression, ...more] = node.namedChildren;
@@ -51,9 +61,13 @@ function describeAssignment(node, ctx) {
         return null;
     const nameNode = field(expression, "left"),
         name = nameNode.text;
-    if (nameNode.type !== "identifier" || /^__.*__$/.test(name)) return null;
-    if (!field(expression, "type") && !isConstant(name) && !(isMember && field(expression, "right")?.type === "call"))
-        return null;
+    if (nameNode.type !== "identifier" || name === "_" || /^__.*__$/.test(name)) return null;
+    if (isMember) {
+        if (!field(expression, "type") && !isConstant(name) && field(expression, "right")?.type !== "call") return null;
+    } else {
+        if (ctx.declaredTopDefs?.has(name) || ctx.moduleAssigned?.has(name)) return null;
+        ctx.moduleAssigned?.add(name);
+    }
     return {
         name,
         nameNode,

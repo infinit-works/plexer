@@ -15,26 +15,26 @@ Named = t.Optional[t.Union[Red, Blue]]    # -> Blue, Red
 Warm = Red    # -> Red
 maker = Red if t.TYPE_CHECKING else Blue    # -> Blue, Red
 
-def first(one: Colour, other: "Colour", many: list[Named]) -> Colour:
+def first(one: Colour, other: "Colour", many: list[Named]) -> Colour:    # -> Colour, Named
     one.shine()    # -> Blue.shine, Red.shine
     other.shine()    # -> Blue.shine, Red.shine
     many[0].shine()    # -> Blue.shine, Red.shine
-    maker().shine()    # -> Blue, Blue.shine, Red, Red.shine
+    maker().shine()    # -> Blue.shine, Red.shine, maker
     return one
 
-def warm(one: Warm):
+def warm(one: Warm):    # -> Warm
     one.shine()    # -> Red.shine
 -- paint/mix.py --
 from paint import colours
 from paint.colours import Colour, Warm, maker
 
-def mix(one: Colour, other: colours.Colour, third: Warm, make=maker):
+def mix(one: Colour, other: colours.Colour, third: Warm, make=maker):    # -> Colour, Warm, maker
     one.shine()    # -> Blue.shine, Red.shine
     other.shine()    # -> Blue.shine, Red.shine
-    maker()    # -> Blue, Red
+    maker()    # -> maker
 
-now = Colour() or Warm()    # -> Blue, Red
-now.shine()    # -> Blue.shine, Red.shine
+now = Colour() or Warm()    # -> Colour, Warm
+now.shine()    # -> Blue.shine, Red.shine, now
 now = 1
 -- paint/tests.py --
 from paint.colours import Blue, Green, Red
@@ -132,7 +132,7 @@ Mine: TypeAlias = Green    # -> Green
 Pots: TypeAlias = Pot[Red] | Blue    # -> Blue, Pot, Red
 Plain = Union[Green, None]    # -> Green
 
-def named(a: Either, b: Both, c: Mine, d: Pots, e: Plain):    # -> Both, Either, Mine, Pots
+def named(a: Either, b: Both, c: Mine, d: Pots, e: Plain):    # -> Both, Either, Mine, Plain, Pots
     a.warm()    # -> Red.warm
     b.shine()    # -> Red.shine
     b.pour().shine()    # -> Blue.shine, Pot.pour
@@ -142,7 +142,7 @@ def named(a: Either, b: Both, c: Mine, d: Pots, e: Plain):    # -> Both, Either,
     Mine().shine()    # -> Green.shine, Mine
 
 class Deep(Mine): pass    # -> Mine
-class Deeper(Plain): pass    # -> Green
+class Deeper(Plain): pass    # -> Plain
 def deep(one: Deep, other: Deeper):    # -> Deep, Deeper
     one.shine()    # -> Green.shine
     other.shine()    # -> Green.shine
@@ -165,9 +165,9 @@ def inside():
 from paint import named
 from paint.named import Either, Mine, Plain
 
-def go(a: Either, b: Mine, c: Plain, d: named.Plain):    # -> Either, Mine
+def go(a: Either, b: Mine, c: Plain, d: named.Plain):    # -> Either, Mine, Plain
     a.warm()    # -> Red.warm
     b.shine()    # -> Green.shine
     c.shine()    # -> Green.shine
     d.shine()    # -> Green.shine
-    if isinstance(d, Plain): c = Plain()    # -> Green
+    if isinstance(d, Plain): c = Plain()    # -> Plain

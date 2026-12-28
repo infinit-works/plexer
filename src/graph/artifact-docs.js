@@ -4,6 +4,7 @@
  */
 import { extname, posix } from "node:path";
 import { isCompoundIdentifierName } from "../util/id.js";
+import { isTestPath } from "../util/paths.js";
 import { resolvePreferredOwners } from "./artifact-code-links.js";
 import { parseLightweightYaml } from "./artifact-manifests.js";
 import { GENERIC_ENV_VARS, SQL_KEYWORD_SKIP } from "./code-mentions.js";
@@ -167,12 +168,12 @@ function tryResolveGeneratedApiSymbol(state, routePath, anchor) {
         if (qualified) return qualified.id;
     }
     const direct = resolveUniqueSymbol(state, rawSym);
-    if (direct) return direct.id;
+    if (direct && direct.kind !== "variable" && direct.kind !== "constant") return direct.id;
     for (const codePath of state.codeFilePaths) {
         const stem = posix.basename(codePath, posix.extname(codePath));
         if (stem === rawSym || (stem === "init" && posix.basename(posix.dirname(codePath)) === rawSym)) return codePath;
     }
-    return null;
+    return direct ? direct.id : null;
 }
 
 function resolveDocTargetWithSite(state, sourceDir, decodedPath, site, isAssetHint) {
@@ -406,7 +407,16 @@ function resolveBacktickPathCandidate(state, sourceRel, sourceDir, token, lineNu
     return true;
 }
 
-function resolveBacktickSymbolCandidate(state, sourceRel, spanText, lineNum, paragraphFiles, sectionFiles = null) {
+function resolveBacktickSymbolCandidate(
+    state,
+    sourceRel,
+    spanText,
+    lineNum,
+    paragraphFiles,
+    sectionFiles = null,
+    refKind = "md_symbol",
+    allowSimple = false,
+) {
     const trimmed = spanText.trim();
     if (!trimmed || trimmed.includes("/") || trimmed.includes(" ") || trimmed.length > 80) return;
     const hasParens = trimmed.endsWith("()");
@@ -438,9 +448,10 @@ function resolveBacktickSymbolCandidate(state, sourceRel, spanText, lineNum, par
     }
     if (!targetId) {
         if (ident.includes(".")) targetId = state.uniqueOwnerMember.get(ident)?.id ?? null;
-        else if (hasParens || isCompoundIdentifierName(ident)) targetId = resolveUniqueSymbol(state, ident)?.id ?? null;
+        else if (hasParens || allowSimple || isCompoundIdentifierName(ident))
+            targetId = resolveUniqueSymbol(state, ident)?.id ?? null;
     }
-    if (targetId) recordLink(state, sourceRel, targetId, "doc_link", "inferred", lineNum, trimmed, "md_symbol");
+    if (targetId) recordLink(state, sourceRel, targetId, "doc_link", "inferred", lineNum, trimmed, refKind);
 }
 
 function emitDocContractEnv(state, sourceRel, key, lineNum, refKind) {
@@ -482,7 +493,7 @@ function resolveBacktickContractAnchor(state, sourceRel, span, lineNum) {
     if (!state.codeContracts) return false;
     let matched = false;
     const routeM =
-        /^(?:(?:GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\s+)?(\/[a-zA-Z0-9._:{}-]+(?:\/[a-zA-Z0-9._:{}-]+)+)(?:\?.*)?$/i.exec(
+        /^(?:(?:GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\s+)?(\/[a-zA-Z0-9._:{}$<>-]+(?:\/[a-zA-Z0-9._:{}$<>-]+)*)(?:\?.*)?$/i.exec(
             span,
         );
     if (routeM && emitDocContractRoute(state, sourceRel, routeM[1], lineNum, "doc_route")) matched = true;
@@ -576,7 +587,7 @@ function extractFenceCodeLine(mdCtx, rawLine, lineNum, fenceState) {
         if (name.length < 5 || !isCompoundIdentifierName(name) || COMMON_NON_SYMBOL_WORDS.has(name.toLowerCase()))
             return;
         const sym = state.uniqueExportedSymbolByName.get(name);
-        if (sym && sym.path !== sourceRel) {
+        if (sym && sym.path !== sourceRel && (isTestPath(sourceRel) || !isTestPath(sym.path))) {
             fenceState.seenSyms.add(name);
             fenceState.symCount++;
             recordLink(state, sourceRel, sym.id, "doc_link", "inferred", lineNum, name, "md_fence_symbol");
@@ -974,13 +985,13 @@ function resolveSimpleTarget(state, sourceRel, sourceDir, rawRef, lineNum, opts 
                     trimmed,
                     opts.refKind ?? "doc_ref",
                 );
-                return;
+                return hit.target;
             }
         }
     }
     const primary = baseCands[0];
-    if (opts.optional || !primary || primary === sourceRel || state.gitignore?.isIgnored(primary, false)) return;
-    if (opts.brokenGuard && !opts.brokenGuard(trimmed, noHash)) return;
+    if (opts.optional || !primary || primary === sourceRel || state.gitignore?.isIgnored(primary, false)) return null;
+    if (opts.brokenGuard && !opts.brokenGuard(trimmed, noHash)) return null;
     recordLink(
         state,
         sourceRel,
@@ -992,6 +1003,7 @@ function resolveSimpleTarget(state, sourceRel, sourceDir, rawRef, lineNum, opts 
         opts.refKind ?? "doc_ref",
         "missing_target",
     );
+    return null;
 }
 
 function extractRegexDocRules(state, sourceRel, content, lineRule, inlineRules) {
@@ -1075,8 +1087,401 @@ const ADOC_INLINE_RULES = [
     },
 ];
 
-export const extractRstLinks = (state, sourceRel, content) =>
-    extractRegexDocRules(state, sourceRel, content, RST_LINE_RULE, RST_INLINE_RULES);
+const RST_CODE_BLOCK_RE = /^(\s*)\.\.\s+(?:code-block|sourcecode|code|parsed-literal)::\s*([^\s]*)/i;
+const RST_HIGHLIGHT_RE = /^\s*\.\.\s+highlight::\s*([^\s]+)/i;
+const RST_MODULE_DIRECTIVE_RE = /^\s*\.\.\s+(?:[a-z]+:)?(?:currentmodule|module|automodule)::\s+([A-Za-z_][\w.]*)/i;
+const RST_DATA_DIRECTIVE_RE = /^\s*\.\.\s+(?:[a-z]+:)?(?:data|const|envvar)::\s+([^\s(]+)/i;
+const RST_OPTION_DIRECTIVE_RE = /^\s*\.\.\s+(?:[a-z]+:)?option::\s+(.+)/i;
+const RST_SYMBOL_DIRECTIVE_RE =
+    /^(\s*)\.\.\s+(?:[a-z]+:)?(autoclass|autofunction|automethod|autoattribute|autodata|autoexception|class|function|method|attribute|exception)::\s+([A-Za-z_][\w.]*)/i;
+const RST_ROLE_RE =
+    /(?<![A-Za-z0-9_]):(?:[a-z]+:)?(data|const|func|class|attr|meth|exc|obj|mod|envvar|option):`([^`\n]+)`/g;
+const RST_HEADING_UNDERLINE_RE = /^([=\-~^"'+#*`])\1{2,}\s*$/;
+
+function rstFenceKind(rawLang) {
+    const lang = (rawLang || "").toLowerCase().replace(/^language-/, "");
+    if (!lang || lang === "text" || lang === "none" || lang === "default") return { kind: "auto", lang: "" };
+    if (SHELL_FENCE_LANGS.has(lang) || lang === "shell-session") return { kind: "shell", lang };
+    if (CODE_FENCE_LANGS.has(lang) || lang === "python3" || lang === "pycon")
+        return { kind: "code", lang: lang === "python3" || lang === "pycon" ? "python" : lang };
+    if (CONFIG_FENCE_LANGS.has(lang)) return { kind: "config", lang };
+    return null;
+}
+
+function isAllowedRstTarget(sourceRel, targetPath) {
+    if (!targetPath || targetPath === sourceRel) return false;
+    return isTestPath(sourceRel) || !isTestPath(targetPath);
+}
+
+function resolveRstModuleFile(state, modName, currentModPrefix = null) {
+    const clean = String(modName || "")
+        .replace(/^[~.]+/, "")
+        .trim();
+    if (!clean || !/^[A-Za-z_][\w.]*$/.test(clean)) return null;
+    const modNames = [clean];
+    if (currentModPrefix && !clean.includes(".") && clean !== currentModPrefix)
+        modNames.push(`${currentModPrefix}.${clean}`);
+    for (const candidateMod of modNames) {
+        const modPath = candidateMod.replace(/\./g, "/");
+        for (const cand of [
+            `${modPath}.py`,
+            `src/${modPath}.py`,
+            `${modPath}/__init__.py`,
+            `src/${modPath}/__init__.py`,
+        ]) {
+            const hit = resolveDiskOrCodeTarget(state, cand);
+            if (hit && hit.kind !== "dir") return hit.target;
+        }
+    }
+    return null;
+}
+
+function resolveRstLeafSymbol(rstCtx, leaf, lineNum, refKind, rawLabel, allowSimple) {
+    const { state, sourceRel, paragraphFiles, sectionFiles, currentModuleFile } = rstCtx;
+    if (!leaf || leaf.length > 80 || COMMON_NON_SYMBOL_WORDS.has(leaf.toLowerCase())) return false;
+    const searchSets = [];
+    if (currentModuleFile) searchSets.push([currentModuleFile]);
+    if (paragraphFiles.size) searchSets.push(paragraphFiles);
+    if (sectionFiles.size) searchSets.push(sectionFiles);
+    for (const files of searchSets) {
+        const hits = [];
+        for (const filePath of files) {
+            if (!isAllowedRstTarget(sourceRel, filePath)) continue;
+            const found = state.symbolsByFile.get(filePath)?.get(leaf);
+            if (found?.length === 1) hits.push(found[0]);
+        }
+        if (hits.length === 1) {
+            recordLink(state, sourceRel, hits[0].id, "doc_link", "inferred", lineNum, rawLabel, refKind);
+            return true;
+        }
+    }
+    if (allowSimple || isCompoundIdentifierName(leaf)) {
+        const unique = resolveUniqueSymbol(state, leaf);
+        if (unique && isAllowedRstTarget(sourceRel, unique.path)) {
+            paragraphFiles.add(unique.path);
+            sectionFiles.add(unique.path);
+            recordLink(state, sourceRel, unique.id, "doc_link", "inferred", lineNum, rawLabel, refKind);
+            return true;
+        }
+    }
+    return false;
+}
+
+function resolveRstDottedSymbol(rstCtx, rawTarget, lineNum, refKind, rawLabel = rawTarget) {
+    const { state, sourceRel, paragraphFiles, sectionFiles, currentModulePrefix } = rstCtx;
+    const target = String(rawTarget || "")
+        .trim()
+        .replace(/^[~.]+/, "")
+        .replace(/\(\)$/, "");
+    if (!target || target.length > 120) return false;
+    const parts = target.split(".").filter(Boolean);
+    if (!parts.length || parts.some((p) => !/^[A-Za-z_$][A-Za-z0-9_$]*$/.test(p))) return false;
+
+    const rootLocalMod = parts.length >= 2 ? resolveRstModuleFile(state, parts[0], currentModulePrefix) : null;
+    if (parts.length >= 3 && !rootLocalMod) return false;
+
+    // 1. Try longest dotted prefix as a local module file and resolve the remaining symbol inside it.
+    for (let split = parts.length - 1; split >= 1; split--) {
+        const modFile = resolveRstModuleFile(state, parts.slice(0, split).join("."), currentModulePrefix);
+        if (!modFile || !isAllowedRstTarget(sourceRel, modFile)) continue;
+        const symTail = parts.slice(split).join(".");
+        const fileSyms = state.symbolsByFile.get(modFile);
+        const hits = fileSyms?.get(symTail) ?? (symTail.includes(".") ? fileSyms?.get(parts[parts.length - 1]) : null);
+        if (hits?.length === 1) {
+            paragraphFiles.add(modFile);
+            sectionFiles.add(modFile);
+            recordLink(state, sourceRel, hits[0].id, "doc_link", "extracted", lineNum, rawLabel, refKind);
+            return true;
+        }
+    }
+
+    // 2. Try `Owner.member` (last 2 segments) for methods/attributes like `~pkg.Service.handle`.
+    if (parts.length >= 2) {
+        const ownerMember = `${parts[parts.length - 2]}.${parts[parts.length - 1]}`;
+        const qualified = state.uniqueOwnerMember.get(ownerMember);
+        if (qualified && isAllowedRstTarget(sourceRel, qualified.path)) {
+            paragraphFiles.add(qualified.path);
+            sectionFiles.add(qualified.path);
+            recordLink(state, sourceRel, qualified.id, "doc_link", "inferred", lineNum, rawLabel, refKind);
+            return true;
+        }
+    }
+
+    // 3. Fall back to bare leaf lookup only for unqualified names or re-exports from a verified local package.
+    if (parts.length === 1) return resolveRstLeafSymbol(rstCtx, parts[0], lineNum, refKind, rawLabel, true);
+    if (rootLocalMod && !/^[A-Z]/.test(parts[parts.length - 2]))
+        return resolveRstLeafSymbol(rstCtx, parts[parts.length - 1], lineNum, refKind, rawLabel, true);
+    return false;
+}
+
+function parseSphinxRoleTarget(raw) {
+    const trimmed = String(raw || "").trim();
+    const angleM = /<([^<>]+)>\s*$/.exec(trimmed);
+    return (angleM ? angleM[1] : trimmed).trim();
+}
+
+function extractRstInlineRoles(rstCtx, line, lineNum) {
+    const { state, sourceRel, sourceDir, paragraphFiles, sectionFiles } = rstCtx;
+    if (line.includes(":doc:")) {
+        for (const m of line.matchAll(RST_INLINE_RULES[0].re)) {
+            const built = RST_INLINE_RULES[0].build(m);
+            if (built) {
+                const hit = resolveSimpleTarget(state, sourceRel, sourceDir, built.raw, lineNum, {
+                    trySourceDirOnRoot: true,
+                    ...built.opts,
+                });
+                if (hit) paragraphFiles.add(hit);
+            }
+        }
+    }
+    if (!line.includes(":`")) return;
+    for (const m of line.matchAll(RST_ROLE_RE)) {
+        const role = m[1].toLowerCase();
+        const raw = m[2].trim();
+        const target = parseSphinxRoleTarget(raw);
+        if (!target) continue;
+        if (role === "envvar") {
+            if (!emitDocContractEnv(state, sourceRel, target, lineNum, "rst_envvar") && target.includes("_")) {
+                for (const em of target.matchAll(ENV_IDENT_RE))
+                    emitDocContractEnv(state, sourceRel, em[1], lineNum, "rst_envvar");
+            }
+            continue;
+        }
+        if (role === "option") {
+            for (const fm of target.matchAll(CLI_FLAG_TOKEN_RE))
+                emitDocContractCliFlag(state, sourceRel, fm[1], lineNum, "rst_option");
+            continue;
+        }
+        if (role === "mod") {
+            const modFile = resolveRstModuleFile(state, target, rstCtx.currentModulePrefix);
+            if (modFile && isAllowedRstTarget(sourceRel, modFile)) {
+                paragraphFiles.add(modFile);
+                sectionFiles.add(modFile);
+                recordLink(state, sourceRel, modFile, "doc_link", "extracted", lineNum, raw, "rst_mod");
+            }
+            continue;
+        }
+        if (role === "data" || role === "const") {
+            const clean = target.replace(/^[~.]+/, "");
+            emitDocContractEnv(state, sourceRel, clean, lineNum, "rst_data");
+            resolveRstDottedSymbol(rstCtx, target, lineNum, `rst_${role}`, raw);
+            continue;
+        }
+        resolveRstDottedSymbol(rstCtx, target, lineNum, `rst_${role}`, raw);
+    }
+}
+
+function extractRstInlineLiterals(rstCtx, line, lineNum) {
+    if (!line.includes("``")) return;
+    const { state, sourceRel, sourceDir, paragraphFiles, sectionFiles } = rstCtx;
+    const deferredSymbols = [];
+    for (const m of line.matchAll(/``([^`\n]+)``/g)) {
+        const span = m[1].trim();
+        if (!span || span.length > 220) continue;
+        if (/\s/.test(span)) {
+            resolveBacktickContractAnchor(state, sourceRel, span, lineNum);
+            for (const tok of span.split(/\s+/)) {
+                if (tok.includes("/") || KNOWN_FILE_EXT_RE.test(tok.replace(/['",;)]+$/, "")))
+                    resolveBacktickPathCandidate(state, sourceRel, sourceDir, tok, lineNum, paragraphFiles, true);
+            }
+        } else if (!resolveBacktickPathCandidate(state, sourceRel, sourceDir, span, lineNum, paragraphFiles, true)) {
+            if (!resolveBacktickContractAnchor(state, sourceRel, span, lineNum)) deferredSymbols.push(span);
+        }
+    }
+    for (const p of paragraphFiles) sectionFiles.add(p);
+    for (const sym of deferredSymbols) {
+        const hasParens = sym.endsWith("()");
+        const ident = hasParens ? sym.slice(0, -2) : sym;
+        if (!/^[A-Za-z_$][A-Za-z0-9_$]*(?:\.[A-Za-z_$][A-Za-z0-9_$]*)?$/.test(ident)) continue;
+        if (ident.includes(".")) {
+            const qualified = state.uniqueOwnerMember.get(ident);
+            if (qualified && isAllowedRstTarget(sourceRel, qualified.path)) {
+                paragraphFiles.add(qualified.path);
+                sectionFiles.add(qualified.path);
+                recordLink(state, sourceRel, qualified.id, "doc_link", "inferred", lineNum, sym, "rst_symbol");
+            }
+        } else {
+            resolveRstLeafSymbol(rstCtx, ident, lineNum, "rst_symbol", sym, hasParens);
+        }
+    }
+}
+
+function extractRstDirective(rstCtx, line, lineNum) {
+    const { state, sourceRel, sourceDir, paragraphFiles, sectionFiles } = rstCtx;
+    const topM = RST_LINE_RULE.re.exec(line);
+    if (topM) {
+        const { raw, opts } = RST_LINE_RULE.build(topM);
+        const hit = resolveSimpleTarget(state, sourceRel, sourceDir, raw, lineNum, {
+            tryRepoRoot: true,
+            trySourceDirOnRoot: true,
+            ...opts,
+        });
+        if (hit) {
+            paragraphFiles.add(hit);
+            sectionFiles.add(hit);
+        }
+        return true;
+    }
+    const hlM = RST_HIGHLIGHT_RE.exec(line);
+    if (hlM) {
+        rstCtx.defaultHighlight = rstFenceKind(hlM[1]);
+        return true;
+    }
+    const modM = RST_MODULE_DIRECTIVE_RE.exec(line);
+    if (modM) {
+        const modName = modM[1];
+        rstCtx.currentModulePrefix = modName;
+        rstCtx.currentClass = null;
+        const modFile = resolveRstModuleFile(state, modName);
+        if (modFile && isAllowedRstTarget(sourceRel, modFile)) {
+            rstCtx.currentModuleFile = modFile;
+            paragraphFiles.add(modFile);
+            sectionFiles.add(modFile);
+            recordLink(state, sourceRel, modFile, "doc_link", "extracted", lineNum, modName, "rst_module");
+        }
+        return true;
+    }
+    const dataM = RST_DATA_DIRECTIVE_RE.exec(line);
+    if (dataM) {
+        const key = dataM[1].trim();
+        emitDocContractEnv(state, sourceRel, key, lineNum, "rst_data");
+        resolveRstDottedSymbol(rstCtx, key, lineNum, "rst_directive");
+        return true;
+    }
+    const optM = RST_OPTION_DIRECTIVE_RE.exec(line);
+    if (optM) {
+        for (const fm of optM[1].matchAll(CLI_FLAG_TOKEN_RE))
+            emitDocContractCliFlag(state, sourceRel, fm[1], lineNum, "rst_option");
+        return true;
+    }
+    const symM = RST_SYMBOL_DIRECTIVE_RE.exec(line);
+    if (symM) {
+        const indent = symM[1].length;
+        const kind = symM[2].toLowerCase();
+        const name = symM[3];
+        if (kind === "class" || kind === "autoclass") {
+            rstCtx.currentClass = { name: name.split(".").pop(), indent };
+            resolveRstDottedSymbol(rstCtx, name, lineNum, "rst_directive");
+        } else if (
+            (kind === "method" || kind === "automethod" || kind === "attribute" || kind === "autoattribute") &&
+            !name.includes(".") &&
+            rstCtx.currentClass &&
+            indent > rstCtx.currentClass.indent
+        ) {
+            resolveRstDottedSymbol(rstCtx, `${rstCtx.currentClass.name}.${name}`, lineNum, "rst_directive", name);
+        } else {
+            if (rstCtx.currentClass && indent <= rstCtx.currentClass.indent) rstCtx.currentClass = null;
+            resolveRstDottedSymbol(rstCtx, name, lineNum, "rst_directive");
+        }
+        return true;
+    }
+    return false;
+}
+
+function extractRstAutoBlockLine(rstCtx, line, lineNum, codeBlock) {
+    const trimmed = line.trim();
+    if (!trimmed) return;
+    if (/^[$%]\s+/.test(trimmed)) {
+        extractFenceShellLine(rstCtx, trimmed.replace(/^[$%]\s+/, ""), lineNum);
+        return;
+    }
+    if (trimmed.startsWith(">>> ")) {
+        const pyLine = trimmed.slice(4);
+        extractFenceCodeLine(rstCtx, pyLine, lineNum, { ...codeBlock, lang: "python" });
+        return;
+    }
+    const lang = rstCtx.defaultHighlight?.lang || "python";
+    extractFenceCodeLine(rstCtx, line, lineNum, { ...codeBlock, lang });
+    if (trimmed.includes("--")) {
+        for (const m of trimmed.matchAll(CLI_FLAG_TOKEN_RE))
+            emitDocContractCliFlag(rstCtx.state, rstCtx.sourceRel, m[1], lineNum, "rst_code_cli_flag");
+    }
+    if (trimmed.includes("_")) {
+        for (const m of trimmed.matchAll(ENV_IDENT_RE))
+            emitDocContractEnv(rstCtx.state, rstCtx.sourceRel, m[1], lineNum, "rst_code_env");
+    }
+}
+
+/** Extract `doc_link` and `asset_link` edges from reStructuredText / Sphinx documents. */
+export function extractRstLinks(state, sourceRel, content) {
+    const lines = content.split(/\r?\n/);
+    const rstCtx = {
+        state,
+        sourceRel,
+        sourceDir: dirnameRel(sourceRel),
+        paragraphFiles: new Set(),
+        sectionFiles: new Set(),
+        currentModuleFile: null,
+        currentModulePrefix: null,
+        currentClass: null,
+        defaultHighlight: null,
+    };
+    let codeBlock = null;
+    for (let i = 0; i < lines.length; i++) {
+        const line = lines[i];
+        const lineNum = i + 1;
+        if (codeBlock) {
+            if (!line.trim()) {
+                codeBlock.sawBlank = true;
+                continue;
+            }
+            const indent = line.search(/\S/);
+            if (indent > codeBlock.dirIndent) {
+                if (!codeBlock.inBody && !codeBlock.sawBlank && /^\s*:[A-Za-z0-9_-]+:/.test(line)) continue;
+                codeBlock.inBody = true;
+                if (codeBlock.kind === "shell") extractFenceShellLine(rstCtx, line, lineNum);
+                else if (codeBlock.kind === "code") extractFenceCodeLine(rstCtx, line, lineNum, codeBlock);
+                else if (codeBlock.kind === "config") extractFenceConfigLine(rstCtx, line, lineNum);
+                else if (codeBlock.kind === "auto") extractRstAutoBlockLine(rstCtx, line, lineNum, codeBlock);
+                continue;
+            }
+            codeBlock = null;
+        }
+        const cbM = RST_CODE_BLOCK_RE.exec(line);
+        if (cbM) {
+            const info = rstFenceKind(cbM[2]);
+            codeBlock = {
+                dirIndent: cbM[1].length,
+                kind: info?.kind ?? null,
+                lang: info?.lang ?? "",
+                inBody: false,
+                sawBlank: false,
+                symCount: 0,
+                seenSyms: new Set(),
+            };
+            continue;
+        }
+        if (!line.trim()) {
+            rstCtx.paragraphFiles.clear();
+            continue;
+        }
+        if (RST_HEADING_UNDERLINE_RE.test(line)) {
+            rstCtx.sectionFiles.clear();
+            rstCtx.paragraphFiles.clear();
+            rstCtx.currentClass = null;
+            if (rstCtx.currentModuleFile) rstCtx.sectionFiles.add(rstCtx.currentModuleFile);
+            continue;
+        }
+        const trimmed = line.trim();
+        if (extractRstDirective(rstCtx, line, lineNum)) continue;
+        extractRstInlineRoles(rstCtx, line, lineNum);
+        extractRstInlineLiterals(rstCtx, line, lineNum);
+        for (const p of rstCtx.paragraphFiles) rstCtx.sectionFiles.add(p);
+        if (trimmed.endsWith("::") && !trimmed.startsWith(".. ")) {
+            const info = rstCtx.defaultHighlight ?? { kind: "auto", lang: "" };
+            codeBlock = {
+                dirIndent: line.search(/\S/),
+                kind: info.kind,
+                lang: info.lang,
+                inBody: true,
+                sawBlank: false,
+                symCount: 0,
+                seenSyms: new Set(),
+            };
+        }
+    }
+}
+
 export const extractAsciidocLinks = (state, sourceRel, content) =>
     extractRegexDocRules(state, sourceRel, content, ADOC_LINE_RULE, ADOC_INLINE_RULES);
 

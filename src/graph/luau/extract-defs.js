@@ -188,6 +188,8 @@ export function buildLuauExtractContext(rel, lines, fileNode, nodes, rawEdges, r
         delegateTargets: [],
         rawCalls: [],
         rawRefs: [],
+        rawValueRefs: [],
+        reexportIdentStarts: new Set(),
         sameFileFnNames: new Set(),
         typeUsedReqVars: new Set(),
         runtimeUsedReqVars: new Set(),

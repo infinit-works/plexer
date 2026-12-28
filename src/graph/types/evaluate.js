@@ -476,6 +476,16 @@ export class Evaluator {
         return facts;
     }
 
+    paramOf(value) {
+        if (value?.param !== undefined) return value;
+        if (value?.node && !value.isInstance && HOLDER_KINDS.has(value.node.kind)) {
+            const facts = this.facts(value.node);
+            if (facts?.type != null && facts.file?.terms?.[facts.type]?.[0] === "param")
+                return this.evaluate(facts.file, facts.type);
+        }
+        return null;
+    }
+
     hasParameter({ args }, depth = 0) {
         return (
             depth < MAX_NESTING &&
@@ -483,7 +493,10 @@ export class Evaluator {
                 args?.some(
                     (arg) =>
                         arg &&
-                        (arg.param !== undefined || arg.signature || arg.isSelf || this.hasParameter(arg, depth + 1)),
+                        (Boolean(this.paramOf(arg)) ||
+                            arg.signature ||
+                            arg.isSelf ||
+                            this.hasParameter(arg, depth + 1)),
                 ),
             )
         );
@@ -495,15 +508,16 @@ export class Evaluator {
         if (value.anyOf) return this.each(value, (one) => this.substitute(one, { owner, receiver, called }));
         if (value.isSelf && receiver && value.node === owner?.node)
             return { ...receiver, isInstance: value.isInstance, skipsOwn: false, pointers: value.pointers };
-        if (value.param !== undefined) {
+        const paramVal = this.paramOf(value);
+        if (paramVal) {
             const argument = (of) =>
                 of?.args?.[
-                    typeof value.param === "number"
-                        ? value.param
-                        : this.facts(of.node)?.typeParams?.indexOf(value.param)
+                    typeof paramVal.param === "number"
+                        ? paramVal.param
+                        : this.facts(of.node)?.typeParams?.indexOf(paramVal.param)
                 ];
             const found = argument(called) ?? argument(owner) ?? argument(owner?.owner);
-            return found ? reshaped(value.isInstance ? this.instance(found) : found, value) : value;
+            return found ? reshaped(paramVal.isInstance ? this.instance(found) : found, value) : value;
         }
         if (value.signature && (owner || called) && !value.owner && !value.passedTo)
             return { ...value, owner, receiver, passedTo: called };
@@ -685,8 +699,9 @@ export class Evaluator {
     /** What a type parameter stands for when `value` is passed where the type `asked` is asked for. */
     matching(param, asked, value, depth = 0) {
         if (!asked || !value || value.shorthand || depth > MAX_NESTING) return null;
-        if (asked.param !== undefined)
-            return asked.param === param
+        const askedParam = this.paramOf(asked);
+        if (askedParam)
+            return askedParam.param === param
                 ? reshaped(this.instance({ ...value, isItself: false }), { pointers: -asked.pointers })
                 : null;
         if (asked.signature)
