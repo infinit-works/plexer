@@ -237,7 +237,7 @@ function buildFoldGroupsFromSpans(ctx, dir, spansArg, opts) {
             if (p?.hasExplicitRange) entry.lineRanges.push(`L${p.start}-L${p.end}`);
             else if (p?.symbol) entry.focus.push(p.symbol);
         } else if (groups.length > 0) {
-            groups[0].focus.push(tok);
+            groups[groups.length - 1].focus.push(tok);
         }
     }
     return groups;

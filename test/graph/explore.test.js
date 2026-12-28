@@ -192,6 +192,41 @@ describe("plexer explore", () => {
         }
     });
 
+    it("discounts comment-heavy prose so tight excerpts still show executable code and body-referenced types", async () => {
+        const root = mkdtempSync(join(tmpdir(), "plexer-explore-comment-body-"));
+        try {
+            mkdirSync(join(root, "src"), { recursive: true });
+            writeFileSync(join(root, "src/state.ts"), "export enum WalkOutcome { Continue, Skip, Quit }\n");
+            const lines = [
+                'import type { WalkOutcome } from "./state.ts";',
+                "export function evaluateTokenMatch(input: string, pattern: string) {",
+                ...Array.from(
+                    { length: 24 },
+                    (_, i) => `    // Note ${i}: regex token match optimization for empty string pattern`,
+                ),
+                "    let outcome: WalkOutcome | null = null;",
+                "    if (!pattern) return outcome;",
+                "    const trimmed = input.trim();",
+                "    if (trimmed.startsWith(pattern)) return trimmed;",
+                "    return null;",
+                "}",
+            ];
+            writeFileSync(join(root, "src/matcher.ts"), `${lines.join("\n")}\n`);
+            await buildGraph(root, { graphOnly: true });
+            const res = explore(root, "fix regex token match optimization when pattern is empty string", {
+                budgetBytes: 1800,
+            });
+            assert.match(res.text, /if \(!pattern\) return outcome;/);
+            assert.match(res.text, /trimmed\.startsWith\(pattern\)/);
+
+            const full = explore(root, "fix regex token match optimization when pattern is empty string");
+            assert.match(full.text, /Types:\nsrc\/state\.ts\n {2}1: export enum WalkOutcome/);
+        } finally {
+            closeSqliteStores();
+            rmSync(root, { recursive: true, force: true });
+        }
+    });
+
     it("does not let a test caller hoist ahead of the top-ranked production symbol", async () => {
         const root = mkdtempSync(join(tmpdir(), "plexer-explore-test-order-")),
             file = (name) => join(root, name);

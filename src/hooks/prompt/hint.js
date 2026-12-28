@@ -12,8 +12,7 @@ import { buildUniqueRepoLabels } from "../agy/workspace-paths.js";
 import { collectCoupledArtifacts, formatCoupledFooter } from "../engine/drift-links.js";
 import { forbidsRepoReads, isAppMessage, isHostSlashCommand, questionOf } from "./limits.js";
 
-const HEADER_WITH_SOURCE =
-        "[plexer] `plexer explore` ran on this request. The source below is current, so treat it as read.",
+const HEADER_WITH_SOURCE = "[plexer] Current source; treat it as read.",
     HEADER_PLACES_ONLY =
         "[plexer] Candidate places only (no source shown). Run `plexer explore` or `plexer batch` to read source.";
 const MAX_LEARNINGS = 2,
@@ -87,6 +86,10 @@ function isWeakUnsolicitedHint(question, places, score, repoDir = null) {
         const firstHits = hitsIn(top);
         const maxTop5 = Math.max(...parsed.groups.slice(0, 5).map(hitsIn));
         if (firstHits === 0 && maxTop5 <= 1) return true;
+        const symName = (g) => SYMBOL_LINE_RE.exec(g?.lines[0] ?? "")?.[2] ?? "";
+        const s0 = symName(top);
+        const sameNameGroups = s0 ? parsed.groups.slice(0, 6).filter((g) => symName(g) === s0).length : 0;
+        if (telling.size >= 5 && firstHits <= 1 && maxTop5 <= 1 && sameNameGroups >= 2) return true;
     }
     return false;
 }
@@ -98,6 +101,23 @@ function compactSymbolLine(line) {
     const ret = tail ? RETURN_TYPE_RE.exec(tail.trimEnd()) : null;
     if (ret && !TRIVIAL_RETURN_RE.test(ret[1])) return `${prefix}${symbol} -> ${ret[1]}`;
     return `${prefix}${symbol}`;
+}
+
+/** Builds a concrete 1-command next step for places-only Turn-0 hints using top candidate files/symbols. */
+function placesOnlyNextStep(places) {
+    const parsed = parsePlaceGroups(places);
+    const first = parsed?.groups[0];
+    if (!first?.path) return "";
+    const symOf = (group) => {
+        const sm = SYMBOL_LINE_RE.exec(group.lines[0] ?? "");
+        const bare = sm?.[2]?.split(/[.#]|::/).pop() ?? "";
+        return /^[A-Za-z_$][\w$]*$/.test(bare) ? bare : "";
+    };
+    const s0 = symOf(first);
+    const op0 = s0 ? `read ${first.path} --fold --focus ${s0}` : `read ${first.path} --skeleton`;
+    const second = parsed.groups[1];
+    const op1 = second?.path ? ` "read ${second.path} --skeleton"` : "";
+    return `Next: \`plexer batch "${op0}"${op1}\` or \`plexer explore "<question>"\`.`;
 }
 
 /** Compact place-list lines to `span  SymbolName` (plus non-trivial return type), keeping navigation spans intact. */
@@ -194,9 +214,11 @@ export function promptHint(state, dirs, prompt) {
         named = symbols.filter(({ name }) => names.has(name.split(/\W/).pop())),
         activeSymbols = named.length ? named : symbols.slice(0, scope === "single-file" ? 1 : 2);
     const header = sourceFiles.length ? HEADER_WITH_SOURCE : HEADER_PLACES_ONLY;
+    const nextStep = sourceFiles.length ? "" : placesOnlyNextStep(places);
     return [
         header,
         places,
+        nextStep,
         linkedFiles(outDir, activeSymbols, prompt, scope === "single-file" ? 3 : named.length ? MAX_LINKED : 3),
         learningsAbout(outDir, activeSymbols, scope === "single-file" ? 1 : MAX_LEARNINGS),
     ]

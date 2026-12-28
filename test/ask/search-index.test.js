@@ -332,4 +332,37 @@ describe("word index", () => {
         await buildGraph(repo, { graphOnly: true });
         assert.equal(best("how are routes matched"), "src/router.js#matchRoute");
     });
+
+    it("handles prose contractions, unit/example literals, and declaration-intent queries without penalizing targets", async () => {
+        write(
+            "src/latency.js",
+            [
+                "export function formatElapsed(ms) {",
+                "    // round elapsed request log seconds",
+                "    return ms >= 1000 ? `${Math.round(ms / 1000)}s` : `${ms}ms`;",
+                "}",
+            ].join("\n"),
+        );
+        write(
+            "src/modes.ts",
+            [
+                "export enum DispatchMode { Normal, Compact, Json }",
+                "export function runDispatch(mode: DispatchMode) {",
+                "    return mode === DispatchMode.Normal ? 'normal' : 'other';",
+                "}",
+            ].join("\n"),
+        );
+        await buildGraph(repo, { graphOnly: true });
+
+        const elapsed = explore(
+            repo,
+            "The request log rounds everything above a second so 1.1s and 1.4s look identical; dont drop decimals",
+        );
+        assert.equal(elapsed.confident, true);
+        assert.match(elapsed.text, /formatElapsed/);
+
+        const enumRank = rankPlaces(repo, "which enum has an entry for normal compact and json dispatch");
+        const enumIdx = enumRank.ranked.findIndex((r) => r.node.name === "DispatchMode");
+        assert.ok(enumIdx >= 0 && enumIdx <= 1, `expected DispatchMode near top, got rank ${enumIdx}`);
+    });
 });

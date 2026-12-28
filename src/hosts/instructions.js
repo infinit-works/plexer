@@ -4,17 +4,17 @@
  */
 export function canonicalCoreRules({ hooks = false } = {}) {
     const start = hooks
-        ? "- **Find:** Lines `[plexer]` already showed are current; do not read them again. For more/source, run"
+        ? "- **Find:** Lines `[plexer]` already showed are current; do not read them again. For more/flow, run"
         : "- **Find:** Run";
     const verify = hooks
-        ? "- **Verify:** Fix `[plexer]` breaks; run `plexer test [files] [-- <flags>]` (coupled) or `plexer exec -- <cmd>` (compact output)."
-        : "- **Verify:** Run `plexer blast --diff`, `plexer test [files] [-- <flags>]` (coupled), or `plexer exec -- <cmd>` (compact output).";
+        ? "- **Verify:** Fix `[plexer]` breaks; run `plexer test [files] [-- <flags>]` or `plexer exec -- <cmd>` (compact)."
+        : "- **Verify:** Run `plexer blast --diff`, `plexer test [files] [-- <flags>]`, or `plexer exec -- <cmd>` (compact).";
     return [
         `${start} \`plexer explore "<question or symbols>"\`. Skip it for one known file, docs and settings.`,
-        '- **Batch:** Combine in one call: `plexer batch "read a.js --fold --focus sym" "read b.js --skeleton" "grep pat"`.',
-        "- **Edits:** `plexer callers <symbol>`; `plexer rename|move|patch` (`--dry-run`); `plexer refactor change-signature ... --apply`.",
+        '- **Batch:** Replace serial reads in one call: `plexer batch "read a.js --fold --focus sym" "read b.js --skeleton" "callers fn" "grep pat"`.',
+        "- **Edit:** `plexer callers <symbol>`; `plexer rename|move|patch` (`--dry-run`); `plexer refactor change-signature ... --apply`.",
         verify,
-        "- Skip `SKILL.md` for routine work; on failure use normal tools.",
+        "- Skip `SKILL.md` unless refactoring; on failure use normal tools.",
     ].join("\n");
 }
 

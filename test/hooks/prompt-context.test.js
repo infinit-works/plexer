@@ -157,13 +157,14 @@ const PARCELS = {
 const contextOf = (out) => (out.trim() ? JSON.parse(out).hookSpecificOutput.additionalContext : "");
 
 describe("the prompt hook speaks only when the index clearly has the answer", () => {
-    test("a prompt that names no code in a tiny repo gets places-only with a clear header", async (t) => {
+    test("a prompt that names no code in a tiny repo gets places-only with a clear header and actionable next command", async (t) => {
         const context = contextOf(
             await (await makeRepo(t, PARCELS)).prompt("the customs tariff for a country comes out too low"),
         );
         assert.match(context, /Candidate places only \(no source shown\)/);
         assert.match(context, /plexer explore/);
         assert.match(context, /Places, best first:\nsrc\/tariff\.js\n {2}1-3 {2}customsTariff/);
+        assert.match(context, /Next: `plexer batch "read src\/tariff\.js --fold --focus customsTariff"/);
         assert.doesNotMatch(context, /```/);
     });
     test("a high-confidence unnamed prompt in a real-sized repo inlines compact source and triggers learnings", async (t) => {

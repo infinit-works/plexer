@@ -289,6 +289,17 @@ describe("skill, rule, MCP & guardrail parity", () => {
             "skills/plexer/SKILL.md must stay in parity with root SKILL.md (modulo host-neutral setup --check command)",
         );
 
+        // Guard against SKILL.md auto-triggering on routine coding tasks already covered by rules/AGENTS.md.
+        const plexerDesc = parseFrontmatter(pluginSkill).description;
+        assert.doesNotMatch(
+            plexerDesc,
+            /load first|before grepping or reading|does not name the target file/i,
+            "skills/plexer/SKILL.md description must not auto-trigger on routine search/read tasks",
+        );
+        assert.match(plexerDesc, /\/plexer/i);
+        assert.match(plexerDesc, /refactor/i);
+        assert.match(plexerDesc, /skip for routine/i);
+
         const shipped = collectShippedTextFiles(REPO_ROOT, pkg.files ?? []);
         assert.ok(shipped.length > 20);
         const personalPathRe = /(?:\/home\/|\/Users\/|[A-Za-z]:(?:\\{1,2}|\/)Users(?:\\{1,2}|\/))/i;

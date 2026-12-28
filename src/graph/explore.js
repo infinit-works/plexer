@@ -39,21 +39,21 @@ const MAX_PATH_HOPS = 10;
 const MAX_SHARED_CALLER_HOPS = 4;
 const MAX_PATH_VISITS = 20_000;
 /** Lines an excerpt may have, tried from the longest: in an answer to a question, and for a symbol on a call path. */
-const ANSWER_SIZES = [72, 62, 54, 48, 42, 38, 34, 30, 26, 22, 16, 10],
+const ANSWER_SIZES = [140, 120, 104, 92, 82, 72, 64, 58, 52, 46, 42, 38, 34, 30, 26, 22, 18, 14, 10],
     PATH_SIZES = [60, 40, 26, 16, 9];
 /** On a path the calls matter most, so longer bodies are cut to them. */
 const WHOLE_ON_PATH = 26;
 /** So many good places that do not fit end the search for source. */
 const MAX_MISSES = 4;
 /** Share of available budget for the compact top-ranked index and for inline source blocks. */
-const TOP_MAP_SHARE = 0.068,
-    MAX_TOP_MAP_BYTES = 540,
-    SOURCE_SHARE = 0.68;
-/** A hint stays compact: places-only when uncertain, or 1-3 focused source excerpts when high-confidence. */
+const TOP_MAP_SHARE = 0.064,
+    MAX_TOP_MAP_BYTES = 490,
+    SOURCE_SHARE = 0.7;
+/** A hint stays compact: places-only when uncertain, or 1-4 focused source excerpts when high-confidence. */
 const HINT_BYTES = 1650,
     HINT_BYTES_WITH_SOURCE = 3200,
-    HINT_BYTES_UNNAMED_SOURCE = 3100;
-const MAX_TYPES_BYTES = 360,
+    HINT_BYTES_UNNAMED_SOURCE = 3200;
+const MAX_TYPES_BYTES = 380,
     MAX_TYPE_LINE = 115,
     MAX_TESTS_BYTES = 220;
 const TYPE_DEF_KINDS = new Set(["type", "interface", "struct", "enum", "trait"]);
@@ -327,10 +327,14 @@ function excerpt(lines, node, { maxLines, wholeUpTo = maxLines, keyLines = [], r
             if (commentish) isCommentLine.add(l);
             const matched = valueOf(raw, rarity);
             if (matched) {
-                want(l, 15 + matched);
-                want(l - 1, 6 + matched * 0.4);
-                want(l + 1, 6 + matched * 0.4);
-                want(l + 2, 3 + matched * 0.2);
+                if (commentish) {
+                    want(l, 2.5 + matched * 0.35);
+                } else {
+                    want(l, 15 + matched);
+                    want(l - 1, 6 + matched * 0.4);
+                    want(l + 1, 6 + matched * 0.4);
+                    want(l + 2, 3 + matched * 0.2);
+                }
             }
             if (!commentish && BRANCH_LINE.test(raw)) want(l, 4);
         }
@@ -616,7 +620,14 @@ function bestSources(
     { root, graph, idx, read, rarity, topLevel, namedSet, literalNames, isFlowQuery, allowTests, allowExamples },
     places,
     budget,
-    { maxBlocks = Infinity, firstShareCap = null, skipTestBackfill = false } = {},
+    {
+        maxBlocks = Infinity,
+        firstShareCap = null,
+        firstShareRatio = 0.45,
+        secondShareRatio = 0.36,
+        restShareRatio = 0.26,
+        skipTestBackfill = false,
+    } = {},
 ) {
     const scoreOf = new Map(places.map(({ node, score }) => [node.id, score]));
     const isExplicit = (name) => namedSet.has(name) || literalNames.has(name);
@@ -632,10 +643,10 @@ function bestSources(
     const shareFor = (count) => {
         const raw =
             count === 0
-                ? Math.min(left, firstShareCap ?? Math.max(1800, Math.floor(budget * 0.45)))
+                ? Math.min(left, firstShareCap ?? Math.max(2000, Math.floor(budget * firstShareRatio)))
                 : count <= 2
-                  ? Math.min(left, Math.max(1650, Math.floor(budget * 0.38)))
-                  : Math.min(left, Math.max(1200, Math.floor(budget * 0.28)));
+                  ? Math.min(left, Math.max(1600, Math.floor(budget * secondShareRatio)))
+                  : Math.min(left, Math.max(1150, Math.floor(budget * restShareRatio)));
         return Math.min(left, raw);
     };
 
@@ -771,26 +782,30 @@ function listPlaces(
     places,
     skip,
     budget,
-    { maxSig = MAX_SIGNATURE, maxSameName = Infinity, compact = false } = {},
+    { maxSig = MAX_SIGNATURE, maxSameName = Infinity, compact = false, sigIds = null, maxRichSigs = 4 } = {},
 ) {
     const byFile = new Map(),
         listed = new Set(),
         sameName = new Map();
-    let used = 0;
+    let used = 0,
+        richSigs = 0;
     for (const { node } of places) {
         if (skip.some((seen) => seen === node || contains(seen, node))) continue;
         if (!isWholeFile(node) && (sameName.get(node.name) ?? 0) >= maxSameName) continue;
         const [at] = isWholeFile(node) ? best(topLevel(node.path), 1) : [],
             isKnown = byFile.has(node.path);
         if (isWholeFile(node) && !at && (isKnown || skip.some((seen) => seen.path === node.path))) continue;
+        const wantRichSig =
+            !isWholeFile(node) && compact && sigIds?.has(node.id) && richSigs < maxRichSigs && used < budget - 220;
         const line = !isWholeFile(node)
-            ? `  ${node.span.replaceAll("L", "")}  ${oneLine(node, maxSig, compact)}`
+            ? `  ${node.span.replaceAll("L", "")}  ${oneLine(node, wantRichSig ? 48 : maxSig, wantRichSig ? false : compact)}`
             : at
               ? `  ${at}  ${clip(read(node.path)[at - 1].trim(), maxSig)}`
               : "";
         const bytes = (line && Buffer.byteLength(line) + 1) + (isKnown ? 0 : Buffer.byteLength(node.path) + 1);
         if (used + bytes > budget) break;
         used += bytes;
+        if (wantRichSig) richSigs++;
         if (!isKnown) byFile.set(node.path, []);
         if (line) byFile.get(node.path).push(line);
         listed.add(node);
@@ -802,8 +817,8 @@ function listPlaces(
     };
 }
 
-function furtherPlaces(view, places, shown, budget, compact = true) {
-    return listPlaces(view, places, shown, budget, { compact }).text;
+function furtherPlaces(view, places, shown, budget, compact = true, sigIds = null) {
+    return listPlaces(view, places, shown, budget, { compact, sigIds }).text;
 }
 
 const describe = (nodes) =>
@@ -886,12 +901,12 @@ function referencedTypesSection(graph, idx, read, shown, maxBytes = MAX_TYPES_BY
                 record(target, order);
             }
         }
-        // Fallback for local/same-package/imported type names visible in the symbol signature.
+        // Fallback for local/same-package/imported type names visible in the symbol signature or body.
         const lines = read(node.path) ?? [];
         const span = parseNodeSpan(node);
         const headText = [
             node.signature ?? "",
-            ...(span ? lines.slice(span.start - 1, Math.min(span.end, span.start + 3)) : []),
+            ...(span ? lines.slice(span.start - 1, Math.min(span.end, span.start + 59)) : []),
         ].join(" ");
         const tokens = new Set(headText.match(/\b[A-Za-z_][A-Za-z0-9_]{2,}\b/g) ?? []);
         if (!tokens.size) continue;
@@ -925,23 +940,33 @@ function referencedTypesSection(graph, idx, read, shown, maxBytes = MAX_TYPES_BY
             a.order - b.order ||
             (a.node.path < b.node.path ? -1 : a.node.path > b.node.path ? 1 : 0),
     );
-    const out = ["Types:"];
+    const byFile = new Map();
     let used = Buffer.byteLength("Types:");
+    let count = 0;
     for (const { node } of ranked.slice(0, 5)) {
         const start = parseNodeSpan(node)?.start ?? 1;
-        const line = `  ${node.path}:L${start}  ${oneLineTypeDef(node, read)}`;
-        const bytes = Buffer.byteLength(line) + 1;
+        const line = `  ${start}: ${oneLineTypeDef(node, read)}`;
+        const isKnown = byFile.has(node.path);
+        const bytes = Buffer.byteLength(line) + 1 + (isKnown ? 0 : Buffer.byteLength(node.path) + 1);
         if (used + bytes > maxBytes) {
-            if (out.length === 1) {
-                const avail = maxBytes - used - 2;
-                if (avail >= 30) out.push(truncateUtf8Bytes(line, avail, "…"));
+            if (count === 0) {
+                const avail = maxBytes - used - (isKnown ? 2 : Buffer.byteLength(node.path) + 3);
+                if (avail >= 30) {
+                    if (!isKnown) byFile.set(node.path, []);
+                    byFile.get(node.path).push(truncateUtf8Bytes(line, avail, "…"));
+                    count++;
+                }
             }
             break;
         }
-        out.push(line);
+        if (!isKnown) byFile.set(node.path, []);
+        byFile.get(node.path).push(line);
         used += bytes;
+        count++;
     }
-    return out.length > 1 ? out.join("\n") : "";
+    if (!count) return "";
+    const groups = [...byFile].map(([path, defs]) => [path, ...defs].join("\n"));
+    return `Types:\n${groups.join("\n")}`;
 }
 
 function isRunnableCoupledTest(relPath) {
@@ -1069,8 +1094,6 @@ function shouldShowHintSource(ranking, places, view) {
     if (!top1 || (isWholeFile(top1.node) && !view.topLevel(top1.node.path).size)) return false;
     if (places[0] && top1.score < places[0].score * 0.85) return false;
     const logSize = Math.log(Math.max(2, ranking.size));
-    if (top1.score < Math.max(9.5, 1.35 * logSize)) return false;
-
     const words = [...ranking.rarity];
     const totalWeight = words.reduce((sum, [, w]) => sum + w, 0);
     if (!totalWeight) return false;
@@ -1080,6 +1103,13 @@ function shouldShowHintSource(ranking, places, view) {
     const cov1 = exact.reduce((sum, [, w]) => sum + w, 0) / totalWeight;
     const naming = new Set(searchWords(`${top1.node.name} ${top1.node.owner ?? ""} ${top1.node.path}`));
     const strong1 = exact.filter(([word]) => naming.has(word)).reduce((sum, [, w]) => sum + w, 0) / totalWeight;
+    const scoreFloor =
+        exact.length >= 2 && cov1 >= 0.45
+            ? Math.max(7.2, 1.05 * logSize)
+            : exact.length >= 1 && cov1 >= 0.45 && strong1 >= 0.35
+              ? Math.max(8.0, 1.15 * logSize)
+              : Math.max(9.5, 1.35 * logSize);
+    if (top1.score < scoreFloor) return false;
     // Do not inline source on low-score body-only 2-word coincidences (let weak-hint filter inspect places-only).
     if (top1.score < 15 && strong1 === 0 && cov1 < 0.4) return false;
 
@@ -1087,6 +1117,9 @@ function shouldShowHintSource(ranking, places, view) {
     const nextFile = prod.find(({ node }) => node.path !== top1.node.path);
     const ratio12 = top2 ? top1.score / Math.max(1e-9, top2.score) : Infinity;
     const fileRatio = nextFile ? top1.score / Math.max(1e-9, nextFile.score) : Infinity;
+    // Do not inline source on low-score, low-coverage flat ties across repeated identical-named copies.
+    const sameNameTop = prod.slice(0, 8).filter(({ node }) => node.name === top1.node.name).length;
+    if (top1.score < 15 && cov1 < 0.3 && ratio12 < 1.08 && sameNameTop >= 3) return false;
 
     if (exact.length >= 2 && cov1 >= 0.2) return true;
     if (exact.length >= 2 && cov1 >= 0.14 && (ratio12 >= 1.1 || fileRatio >= 1.12 || strong1 >= 0.06)) return true;
@@ -1158,24 +1191,35 @@ function answerQuestion({ root, graph, idx, budget, title, isHint, question }, r
     const effectiveBudget = isHint
         ? Math.min(budget, ranking.named.length ? HINT_BYTES_WITH_SOURCE : HINT_BYTES_UNNAMED_SOURCE)
         : budget;
-    const avail = Math.max(400, effectiveBudget - Buffer.byteLength(head) - 80);
+    const avail = Math.max(400, effectiveBudget - Buffer.byteLength(head) - (isHint ? 28 : 70));
     const topBudgetEstimate =
         places.length > 1 && avail >= 800
             ? isHint
                 ? effectiveBudget >= 2400
-                    ? 420
+                    ? 400
                     : 0
                 : Math.min(Math.floor(avail * TOP_MAP_SHARE), MAX_TOP_MAP_BYTES)
             : 0;
     const sourceBudget = isHint
         ? Math.min(
-              Math.floor(avail * (ranking.named.length ? 0.74 : 0.7)),
-              Math.max(300, avail - topBudgetEstimate - 120),
+              Math.floor(avail * (ranking.named.length ? 0.78 : 0.76)),
+              Math.max(300, avail - topBudgetEstimate - 340),
           )
         : Math.floor(Math.max(300, avail - topBudgetEstimate) * SOURCE_SHARE);
+    const top1Node = prodPlaces[0]?.node ?? places[0].node;
+    const top1Score = prodPlaces[0]?.score ?? places[0].score;
+    const nextFileScore = prodPlaces.find(({ node }) => node.path !== top1Node.path)?.score ?? 0;
+    const dominantFile = nextFileScore <= 0 || top1Score >= 1.2 * nextFileScore;
+    const top1Named = ranking.named.includes(top1Node.name);
+    const hintDominant = dominantFile || top1Named;
     const { shown, blocks, source } = bestSources(view, places, sourceBudget, {
-        maxBlocks: isHint ? (ranking.named.length ? 4 : 3) : Infinity,
-        firstShareCap: isHint ? Math.min(1450, Math.floor(sourceBudget * 0.62)) : null,
+        maxBlocks: isHint ? 4 : Infinity,
+        firstShareCap: isHint
+            ? Math.min(hintDominant ? 2150 : 1580, Math.floor(sourceBudget * (hintDominant ? 0.88 : 0.66)))
+            : null,
+        firstShareRatio: dominantFile || top1Named ? 0.56 : 0.48,
+        secondShareRatio: dominantFile ? 0.42 : 0.37,
+        restShareRatio: 0.27,
         skipTestBackfill: isHint && !view.allowTests,
     });
     const topCandidates =
@@ -1194,7 +1238,7 @@ function answerQuestion({ root, graph, idx, budget, title, isHint, question }, r
     const visibleIn2KB = [];
     let sourceOffset = Buffer.byteLength(head) + 2 + (topBudgetEstimate ? topBudgetEstimate + 16 : 0);
     for (let i = 0; i < shown.length; i++) {
-        if (i === 0 || sourceOffset <= 1850) visibleIn2KB.push(shown[i]);
+        if (i === 0 || sourceOffset <= 1780) visibleIn2KB.push(shown[i]);
         sourceOffset += Buffer.byteLength(blocks[i]) + 2;
     }
     const top = topBudgetEstimate
@@ -1208,6 +1252,18 @@ function answerQuestion({ root, graph, idx, budget, title, isHint, question }, r
     const allowEnrich = !isHint && shown.length > 0 && effectiveBudget >= 2400;
     const typesSection = allowEnrich ? referencedTypesSection(graph, idx, read, shown, MAX_TYPES_BYTES) : "";
     const testsSection = allowEnrich ? coupledTestsFooter(root, graph, shown, MAX_TESTS_BYTES) : "";
+    const relatedSigIds = allowEnrich
+        ? (() => {
+              const ids = new Set();
+              const shownPaths = new Set(shown.map((n) => n.path));
+              for (const node of shown) {
+                  for (const e of idx.outEdges.get(node.id) ?? []) if (relationWeight(e) > 0) ids.add(e.target);
+                  for (const e of idx.inEdges.get(node.id) ?? []) if (relationWeight(e) > 0) ids.add(e.source);
+              }
+              for (const { node } of prodPlaces.slice(0, 12)) if (shownPaths.has(node.path)) ids.add(node.id);
+              return ids;
+          })()
+        : null;
     const usedBytes =
         Buffer.byteLength(head) +
         (topSection ? Buffer.byteLength(topSection) + 2 : 0) +
@@ -1215,7 +1271,14 @@ function answerQuestion({ root, graph, idx, budget, title, isHint, question }, r
         (typesSection ? Buffer.byteLength(typesSection) + 2 : 0) +
         (testsSection ? Buffer.byteLength(testsSection) + 2 : 0);
     const skipFurther = [...shown, ...top.listed];
-    const list = furtherPlaces(view, places, skipFurther, Math.max(0, effectiveBudget - usedBytes - 40));
+    const list = furtherPlaces(
+        view,
+        places,
+        skipFurther,
+        Math.max(0, effectiveBudget - usedBytes - 40),
+        true,
+        relatedSigIds,
+    );
     const text = [
         head,
         topSection,

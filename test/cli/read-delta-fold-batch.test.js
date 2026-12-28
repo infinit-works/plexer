@@ -174,6 +174,15 @@ describe("Session-aware single-span read dedup, auto session IDs, and folded/ske
             assert.match(res.stdout, /# src\/b\.js: 2 signatures/);
             assert.match(res.stdout, /exportOne/);
             assert.match(res.stdout, /exportTwo/);
+
+            // Multi-file `read --fold` binds each bare focus symbol to its preceding file.
+            const multiFold = await runCliCaptured(
+                ["read", "--fold", "src/a.js", "focusTarget", "src/b.js", "exportTwo"],
+                repo,
+            );
+            assert.equal(multiFold.exitCode, 0, multiFold.stderr);
+            assert.match(multiFold.stdout, /src\/a\.js .*focus=\[focusTarget\]/);
+            assert.match(multiFold.stdout, /src\/b\.js .*focus=\[exportTwo\]/);
         } finally {
             rmSync(repo, { recursive: true, force: true });
         }

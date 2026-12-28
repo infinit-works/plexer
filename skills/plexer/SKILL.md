@@ -1,11 +1,11 @@
 ---
 name: plexer
 description: >-
-  Maps this repository with `plexer explore` (source, callers, call paths, and
-  impact in one call). Load first, before grepping or reading files, when a task
-  does not name the target file, for how/where/caller/impact questions, /plexer,
-  or multi-file renames, moves, and signature changes. Skip for one known file,
-  docs, config, git, commands, and health audits (`plexer-health`).
+  Reference for `/plexer` and multi-file structural refactors (`plexer rename`,
+  `move`, `patch --batch`, `refactor change-signature`). Load ONLY for `/plexer`
+  or complex multi-file refactors. Skip for routine search, reading, `explore`,
+  `batch`, `callers`, `test`, or `exec` (covered in `rules/AGENTS.md`), and skip
+  for health audits (`plexer-health`).
 ---
 
 # Plexer (`/plexer`)
