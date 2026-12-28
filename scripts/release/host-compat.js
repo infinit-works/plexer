@@ -94,7 +94,7 @@ export function checkHooks(ctx) {
             ? answer.injectSteps?.[0]?.systemMessage?.systemMessage
             : answer.hookSpecificOutput?.additionalContext;
         assert.match(context ?? "", /computeInvoiceTotal/, (google ? "agy" : "codex") + " ignored the prompt");
-        // Inspect the proposed rewrite only. Never run the simulated tool command.
+        // Inspect the pre-tool decision only. Never run the simulated tool command.
         const pre = google
             ? fire("PreToolUse", "run_command", "agy-pre-tool", {
                   toolCall: { name: "run_command", args: { CommandLine: "node --test" } },
@@ -103,9 +103,14 @@ export function checkHooks(ctx) {
                   tool_name: "Bash",
                   tool_input: { command: "node --test" },
               });
-        const rewrite = google ? pre.overwrite?.CommandLine : pre.hookSpecificOutput?.updatedInput?.command;
-        const encoded = /exec --b64 ([A-Za-z0-9+/=]+)/.exec(rewrite ?? "")?.[1];
-        assert.equal(Buffer.from(encoded ?? "", "base64").toString(), "node --test", "lost pre-tool command");
+        if (google) {
+            assert.equal(pre.decision, "allow", "agy pre-tool must allow shell commands");
+            assert.equal(pre.overwrite, undefined, "agy pre-tool must leave non-plexer shell commands intact");
+        } else {
+            const rewrite = pre.hookSpecificOutput?.updatedInput?.command;
+            const encoded = /exec --b64 ([A-Za-z0-9+/=]+)/.exec(rewrite ?? "")?.[1];
+            assert.equal(Buffer.from(encoded ?? "", "base64").toString(), "node --test", "lost pre-tool command");
+        }
         writeFileSync(path, after + "\n");
         if (google) {
             fire("PostToolUse", "edit_file", "agy-post-tool", {
