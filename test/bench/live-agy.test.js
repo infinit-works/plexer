@@ -124,6 +124,28 @@ describe("live agy harness", () => {
         // Neon: 0.30 + 0.15 = 0.45; Helium: 0.30 + 0.15 = 0.45 => 0.90
         assert.equal(orchCost.usd, 0.9);
         assert.equal(orchCost.pricingRates.modelKey, "orchestrator");
+
+        // Single-model orchestrator run must be priced by the actual executed model in modelBreakdown
+        const singleOrchCost = computeAgyCostUsd({
+            tokens,
+            model: "gemini-pro-orchestrator-neon",
+            modelBreakdown: {
+                "gemini-helium-high": tokens,
+            },
+        });
+        assert.equal(singleOrchCost.usd, 0.9);
+        assert.equal(singleOrchCost.pricingRates.modelKey, "gemini-helium");
+
+        // Single-model orchestrator run with unknown breakdown model still falls back to wrapper pricing
+        const fallbackOrchCost = computeAgyCostUsd({
+            tokens,
+            model: "gemini-pro-orchestrator-neon",
+            modelBreakdown: {
+                "opaque-internal-model": tokens,
+            },
+        });
+        assert.equal(fallbackOrchCost.usd, 1.8);
+        assert.equal(fallbackOrchCost.pricingRates.modelKey, "gemini-4-neon");
     });
 
     it("parses agy stream-json and transcript_full.jsonl including notes, driftWarnings, toolUses, and outside", () => {
@@ -218,7 +240,7 @@ describe("live agy harness", () => {
             // Neon cost: (12k*3 + 40k*3 + 50k*0.15 + 12k*15) / 1e6 = (36k + 120k + 7.5k + 180k) / 1e6 = 0.3435
             assert.equal(parsed.usd, 0.3435);
 
-            // Codegraph MCP tool use counting
+            // Codegraph MCP tool use counting (direct, prefixed, call_mcp_tool object + stringified args, and CLI)
             const cgTranscript = join(dir, "cg.jsonl");
             writeFileSync(
                 cgTranscript,
@@ -230,6 +252,26 @@ describe("live agy harness", () => {
                     tool_calls: [
                         { name: "codegraph_explore", args: { query: "parse" } },
                         { name: "mcp__codegraph__codegraph_explore", args: { query: "schema" } },
+                        {
+                            name: "call_mcp_tool",
+                            args: {
+                                ServerName: "codegraph",
+                                ToolName: "codegraph_explore",
+                                Arguments: { query: "flattenError" },
+                            },
+                        },
+                        {
+                            name: "call_mcp_tool",
+                            args: JSON.stringify({
+                                ServerName: "codegraph",
+                                ToolName: "codegraph_explore",
+                                Arguments: { query: "treeifyError" },
+                            }),
+                        },
+                        {
+                            name: "call_mcp_tool",
+                            args: { ServerName: "plexer", ToolName: "plexer_explore" },
+                        },
                         { name: "run_command", args: { CommandLine: "codegraph explore foo" } },
                     ],
                 })}\n`,
@@ -239,8 +281,69 @@ describe("live agy harness", () => {
                 setup: "codegraph",
                 model: "gemini-helium-high",
             });
-            assert.equal(cgParsed.toolUses, 3);
+            assert.equal(cgParsed.toolUses, 5);
+            assert.equal(cgParsed.preToolRewrites, 0);
             assert.equal(cgParsed.leakDetected, false);
+
+            // Plexer call_mcp_tool (object + JSON-stringified args) and preToolRewrites tracking
+            const plexerMcpTranscript = join(dir, "plexer-mcp.jsonl");
+            writeFileSync(
+                plexerMcpTranscript,
+                `${[
+                    {
+                        type: "PLANNER_RESPONSE",
+                        model: "gemini-helium-high",
+                        input_tokens: 500,
+                        output_tokens: 200,
+                        tool_calls: [
+                            {
+                                name: "call_mcp_tool",
+                                args: { ServerName: "plexer", ToolName: "explore" },
+                            },
+                            {
+                                name: "call_mcp_tool",
+                                args: JSON.stringify({ ServerName: "other", ToolName: "plexer_batch" }),
+                            },
+                            {
+                                name: "call_mcp_tool",
+                                args: { ServerName: "codegraph", ToolName: "codegraph_explore" },
+                            },
+                            { name: "call_mcp_tool", args: "{malformed json" },
+                        ],
+                    },
+                    {
+                        type: "GENERIC",
+                        content:
+                            "Created At: 2026-12-27T18:22:58-06:00\nCompleted At: 2026-12-27T18:22:58-06:00\nA pre-tool hook changed the arguments of this tool call before it ran. Changed: EndLine.\n\nShowing lines 1-110 of 327",
+                    },
+                    {
+                        type: "GENERIC",
+                        content:
+                            "A pre-tool hook changed the arguments of this tool call before it ran. Changed: CommandLine.\n\nCommand exited with code 0",
+                    },
+                    {
+                        type: "GENERIC",
+                        content:
+                            "Created At: 2026-12-27T18:23:00-06:00\nCompleted At: 2026-12-27T18:23:00-06:00\nShowing lines 1-5 of 5\n1: // mentions A pre-tool hook changed the arguments in file text",
+                    },
+                    {
+                        type: "SYSTEM_MESSAGE",
+                        source: "SYSTEM",
+                        content:
+                            '<SYSTEM_MESSAGE>\n[Message] content=Task id "conv/task-48" finished with result:\nA pre-tool hook changed the arguments of this tool call before it ran. Changed: CommandLine.\n\nCommand exited with code 0\n</SYSTEM_MESSAGE>',
+                    },
+                ]
+                    .map((s) => JSON.stringify(s))
+                    .join("\n")}\n`,
+                "utf8",
+            );
+            const plexerMcpParsed = parseAgyTranscript(plexerMcpTranscript, {
+                setup: "plexer",
+                model: "gemini-helium-high",
+            });
+            assert.equal(plexerMcpParsed.toolUses, 2);
+            assert.equal(plexerMcpParsed.preToolRewrites, 3);
+            assert.equal(plexerMcpParsed.leakDetected, false);
 
             // Quota / auth error detection
             const quotaErr = parseAgyStreamJson("", "Error: 429 RESOURCE_EXHAUSTED", 1);

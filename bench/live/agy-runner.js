@@ -69,6 +69,11 @@ const AUTH_OR_QUOTA_ERR_RE =
 const DRIFT_WARNING_RE =
     /(?:⚠\s*(?:contract break|stale):|\[plexer\]\s*(?:post-edit impact for|Verify these apparent contract mismatches|blast radius for|syntax guard:|ast guard\s*\())/i;
 
+const PRE_TOOL_REWRITE_RE = /^A pre-tool hook changed the arguments\b/i;
+
+const BG_TASK_PRE_TOOL_REWRITE_RE =
+    /Task id "[^"]+" finished with result:\r?\nA pre-tool hook changed the arguments\b/i;
+
 const PLEXER_LEAK_RE = /(?:\[plexer\]|plexer\/INDEX\.md|⚠\s*contract break:|⚠\s*stale:)/;
 
 const HOST_TOOLCHAIN_REL_PATHS = [
@@ -188,7 +193,8 @@ function priceTokens(tokens, modelName) {
 
 /**
  * Compute USD API cost for an `agy` run.
- * When `modelBreakdown` contains multiple known models (Orchestrator), sums each model at its own rates.
+ * Sums each model in `modelBreakdown` at its own rates when multiple models executed,
+ * and prefers the executed model from `modelBreakdown` for single-model Orchestrator runs.
  */
 export function computeAgyCostUsd({ tokens, model, modelBreakdown = null }) {
     const entries =
@@ -213,9 +219,14 @@ export function computeAgyCostUsd({ tokens, model, modelBreakdown = null }) {
             },
         };
     }
-    const effectiveModel =
-        entries.length === 1 && !resolveAgyPricing(model).unknownModel ? model : entries[0]?.[0] || model;
-    return priceTokens(tokens, effectiveModel);
+    const modelPricing = resolveAgyPricing(model);
+    const breakdownModel = entries[0]?.[0] || "";
+    const preferBreakdown =
+        entries.length === 1 &&
+        (isOrchestratorModel(model) || modelPricing.unknownModel) &&
+        (!resolveAgyPricing(breakdownModel).unknownModel || modelPricing.unknownModel);
+    const effectiveModel = preferBreakdown ? breakdownModel : model;
+    return priceTokens(tokens ?? entries[0]?.[1], effectiveModel);
 }
 
 /**
@@ -834,10 +845,42 @@ function unquoteShellArg(raw) {
     return cmd;
 }
 
+function parseToolArgs(rawArgs) {
+    if (rawArgs && typeof rawArgs === "object" && !Array.isArray(rawArgs)) return rawArgs;
+    if (typeof rawArgs === "string") {
+        const trimmed = rawArgs.trim();
+        if (trimmed.startsWith("{")) {
+            try {
+                const parsed = JSON.parse(trimmed);
+                if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) return parsed;
+            } catch {
+                // Ignore malformed JSON args
+            }
+        }
+    }
+    return {};
+}
+
 function isAgyToolUse(setup, call) {
     const name = String(call?.name || "");
-    const args = call?.args || {};
+    const args = parseToolArgs(call?.args);
+    const mcpServer =
+        name === "call_mcp_tool"
+            ? unquoteShellArg(args.ServerName ?? args.serverName ?? args.server_name ?? "")
+                  .trim()
+                  .toLowerCase()
+            : "";
+    const mcpTool =
+        name === "call_mcp_tool"
+            ? unquoteShellArg(args.ToolName ?? args.toolName ?? args.tool_name ?? "")
+                  .trim()
+                  .toLowerCase()
+            : "";
     if (setup === "plexer") {
+        if (/^(?:mcp__)?plexer(?:$|[_-])/i.test(name)) return true;
+        if (name === "call_mcp_tool") {
+            return mcpServer === "plexer" || /^(?:mcp__)?plexer(?:$|[_-])/i.test(mcpTool);
+        }
         if (name === "run_command") {
             return /\bplexer\b/.test(unquoteShellArg(args.CommandLine ?? args.command));
         }
@@ -849,6 +892,9 @@ function isAgyToolUse(setup, call) {
     }
     if (setup === "codegraph") {
         if (/^(?:mcp__)?codegraph/i.test(name)) return true;
+        if (name === "call_mcp_tool") {
+            return mcpServer === "codegraph" || /^(?:mcp__)?codegraph/i.test(mcpTool);
+        }
         if (name === "run_command") {
             return /\bcodegraph\b/.test(unquoteShellArg(args.CommandLine ?? args.command));
         }
@@ -908,6 +954,7 @@ export function parseAgyTranscript(transcriptPath, { setup = "none", stream = {}
     let notes = 0;
     let noteBytes = 0;
     let driftWarnings = 0;
+    let preToolRewrites = 0;
     let leakDetected = false;
     let preToolHookErrors = 0;
     let firstTs = null;
@@ -933,6 +980,8 @@ export function parseAgyTranscript(transcriptPath, { setup = "none", stream = {}
                         driftWarnings += 1;
                     }
                 }
+            } else if (step.type === "SYSTEM_MESSAGE" && BG_TASK_PRE_TOOL_REWRITE_RE.test(step.content)) {
+                preToolRewrites += 1;
             }
         } else if (step.type === "PLANNER_RESPONSE") {
             const stepInput = Number(step.input_tokens) || 0;
@@ -978,13 +1027,17 @@ export function parseAgyTranscript(transcriptPath, { setup = "none", stream = {}
                 for (const call of workCalls) {
                     if (isAgyToolUse(setup, call)) toolUses += 1;
                     if (call.name === "run_command") {
-                        const cmd = unquoteShellArg(call.args?.CommandLine ?? call.args?.command);
+                        const cmdArgs = parseToolArgs(call.args);
+                        const cmd = unquoteShellArg(cmdArgs.CommandLine ?? cmdArgs.command);
                         if (OUTSIDE.test(cmd)) outside.push(cmd);
                     }
                 }
             }
         } else if (step.type === "GENERIC" && typeof step.content === "string") {
-            const body = step.content.replace(/^Created At:[^\n]*\n(?:Completed At:[^\n]*\n)?/, "");
+            const body = step.content.replace(/^Created At:[^\r\n]*\r?\n(?:Completed At:[^\r\n]*\r?\n)?/, "");
+            if (PRE_TOOL_REWRITE_RE.test(body.trimStart())) {
+                preToolRewrites += 1;
+            }
             if (/failed to unmarshal result from hook.*plexer/i.test(body)) {
                 preToolHookErrors += 1;
             }
@@ -1026,6 +1079,7 @@ export function parseAgyTranscript(transcriptPath, { setup = "none", stream = {}
         notes,
         noteBytes,
         driftWarnings,
+        preToolRewrites,
         outside,
         leakDetected,
         preToolHookErrors,
@@ -1295,6 +1349,7 @@ export async function solveAgy({
             notes: parsed.notes,
             noteBytes: parsed.noteBytes,
             driftWarnings: parsed.driftWarnings,
+            preToolRewrites: parsed.preToolRewrites,
             setupSeconds: Math.round(configured.setupSeconds * 10) / 10,
             outside: parsed.outside,
             ...(stream.authOrQuotaError ? { errorReason: stream.authOrQuotaError } : {}),
