@@ -290,4 +290,46 @@ describe("word index", () => {
         assert.equal(ranked.length, 300);
         assert.equal(ranked[0].node.id, "a.js#f299");
     });
+
+    it("focuses the named bonus when a question qualifies a shared method name", async () => {
+        write(
+            "src/alpha.js",
+            "export class AlphaCache {\n    empty() {\n        return { kind: 'alpha', items: [] };\n    }\n}\n",
+        );
+        write(
+            "src/beta.js",
+            "export class BetaCache {\n    empty() {\n        return { kind: 'beta', items: [] };\n    }\n}\n",
+        );
+        await buildGraph(repo, { graphOnly: true });
+        assert.equal(best("how does `BetaCache.empty` construct its value"), "src/beta.js#BetaCache.empty");
+        assert.equal(best("why does `AlphaCache::empty` return an empty list"), "src/alpha.js#AlphaCache.empty");
+    });
+
+    it("does not let typo-guessed words push an unrelated query over the relevance threshold", async () => {
+        write("src/invoke.js", "export function invokeList(items) {\n    return items.slice();\n}\n");
+        await buildGraph(repo, { graphOnly: true });
+        const result = explore(repo, "Why do refunds show up twice in the invoice list?");
+        assert.equal(result.confident, false);
+        assert.doesNotMatch(result.text, /src\/invoke\.js/);
+    });
+
+    it("downweights examples, benchmarks, and inline test functions unless asked for", async () => {
+        write(
+            "src/router.js",
+            [
+                "export function matchRoute(path) {",
+                "    return path.split('/');",
+                "}",
+                "export function test_match_route() {",
+                "    return matchRoute('/a/b') && matchRoute('/c/d') && matchRoute('/e/f');",
+                "}",
+            ].join("\n"),
+        );
+        write(
+            "_examples/demo/main.js",
+            "export function matchRouteDemo(path) {\n    return path.split('/') && path.split('/');\n}\n",
+        );
+        await buildGraph(repo, { graphOnly: true });
+        assert.equal(best("how are routes matched"), "src/router.js#matchRoute");
+    });
 });

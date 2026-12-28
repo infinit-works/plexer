@@ -9,11 +9,11 @@ export const LOOKUP_WORDS = new Set(
 );
 /** Words that shape a sentence and rarely name code. One form of a word is enough. */
 const PROSE =
-    `about after again all along also another any anybody anyone anything app application around away back because been before being both but came code codebase come could describe during each either
-else end even every everybody everyone everything exact exactly explain far few fully get gets give given goes going gone happen has here however if include inside instead its itself just keep kind know
-later let like look made make many may might more most much must need never nobody none nothing now off often one only other our out over own part people person project put rather repo repository same see several should
-since so some someone something soon still such take tell than their them themselves then there these they thing those though thus together too turn two under until
-up upon us very want was way well went were whatever whenever wherever whether whichever while whole whose will within without would yet you your`.split(
+    `about actually after again all along already although always am another any anybody anyone anything anyway anywhere app application around away back basically because became become becomes been before being believe both but came cannot certain code codebase come could currently describe did doing done during each either
+else end especially even every everybody everyone everything everywhere exact exactly explain far feel feels few fine folks fully generally get gets give given goes going gone guess had happen happened has hate have having hello her hers here hey his however if include inside instead its itself just keep kept kind know
+later let like look lot lots love made make many may maybe meanwhile might mine more most much must my need needed never nobody none normally nothing now nowhere off often okay one only other otherwise our ours out over own part people perhaps person please prefer probably put quite rather really recently repo repository same see seem seemed seems several should
+simply since so some somebody somehow someone something sometimes somewhere soon sorry specifically still stuff such suppose sure take tell than thank thanks their theirs them themselves then there therefore these they thing those though thought thus together too truly turn two under unless until
+up upon us usually very want wanted was way well went were whatever whenever wherever whether whereas whichever while whole whose will wish within without would yet you your yours`.split(
         /\s+/,
     );
 const NOUNS_IN_CODE = new Set(["users", "flow", "path", "trace"]);
@@ -44,10 +44,14 @@ export function wordsOfQuestion(question) {
 const MUCH_WEIGHT = 0.3,
     SOME_WEIGHT = 0.15,
     SEVERAL_WORDS = 3,
+    STRONG_WORDS = 4,
+    STRONG_LOG_FACTOR = 2.5,
     PLACES_CHECKED = 10;
 
-/** Starts the list of places when none of them is likely to be the answer. */
-export const NO_GOOD_MATCH = "Nothing in this code matches the question well. Closest:";
+const NUMERIC_LITERAL = /^\d+(?:[a-z]{1,2})?$/i;
+
+/** Message returned when nothing in the repository matches the question well. */
+export const NO_GOOD_MATCH = "Nothing in this code matches the question well.";
 
 /** Says which words were taken for typos. Empty when none were. */
 export function correctionNote({ corrected }) {
@@ -68,16 +72,33 @@ export function correctionNote({ corrected }) {
  */
 export function relevance({ ranked, rarity, corrected, isVague, named, size }, places = ranked) {
     const words = [...rarity],
-        total = words.reduce((sum, [, weight]) => sum + weight, 0),
-        guessed = new Set(corrected.values());
-    const shareOf = (some) => some.reduce((sum, [, weight]) => sum + weight, 0) / total;
-    const isEnough = (node, matched, shared) => {
+        maxIdf = Math.log(1 + Math.max(1, size)),
+        nonLiteral = words.filter(([word, weight]) => !(NUMERIC_LITERAL.test(word) && weight >= maxIdf - 1e-9)),
+        denomWords = nonLiteral.length ? nonLiteral : words,
+        total = denomWords.reduce((sum, [, weight]) => sum + weight, 0),
+        guessed = new Set(corrected.values()),
+        logSize = Math.log(Math.max(2, size));
+    const weightOf = (some) => some.reduce((sum, [, weight]) => sum + weight, 0);
+    const shareOf = (some) => (total ? weightOf(some) / total : 0);
+    const isEnough = (node, matched, exact, hasNaming) => {
         if (isCompound(node.name) && named.includes(node.name)) return true;
         // Only everyday words: one of them has to be the name.
         if (isVague) return nameWords(node.name).every((word) => matched.has(word));
+        if (!exact.length) return false;
+        const exactShare = shareOf(exact);
+        const isWholeFile = node.id === node.path;
+        if (isWholeFile) {
+            return (
+                exactShare >= MUCH_WEIGHT || (exact.length >= SEVERAL_WORDS && exactShare >= SOME_WEIGHT && hasNaming)
+            );
+        }
+        if (exactShare >= (exact.length >= SEVERAL_WORDS ? SOME_WEIGHT : MUCH_WEIGHT)) return true;
+        // Long detailed questions can dilute total weight while still strongly matching one domain symbol.
         return (
-            shared.some(([word]) => !guessed.has(word)) &&
-            shareOf(shared) >= (shared.length >= SEVERAL_WORDS ? SOME_WEIGHT : MUCH_WEIGHT)
+            exact.length >= STRONG_WORDS &&
+            hasNaming &&
+            exactShare >= 0.12 &&
+            weightOf(exact) >= STRONG_LOG_FACTOR * Math.max(logSize, 4)
         );
     };
     let coverage = 0,
@@ -86,11 +107,21 @@ export function relevance({ ranked, rarity, corrected, isVague, named, size }, p
         isClear = false;
     for (const { node, matched } of total ? places.slice(0, PLACES_CHECKED) : []) {
         const naming = new Set(searchWords(`${node.name} ${node.owner ?? ""} ${node.path}`)),
-            shared = words.filter(([word]) => matched.has(word));
-        coverage = Math.max(coverage, shareOf(shared));
-        coverageStrong = Math.max(coverageStrong, shareOf(shared.filter(([word]) => naming.has(word))));
-        isRelevant ||= isEnough(node, matched, shared);
-        isClear ||= named.length > 0 || (!isVague && shareOf(shared) * total >= Math.log(size));
+            shared = words.filter(([word]) => matched.has(word)),
+            exact = shared.filter(([word]) => !guessed.has(word)),
+            hasNaming = exact.some(([word]) => naming.has(word)),
+            isWholeFile = node.id === node.path;
+        coverage = Math.max(coverage, shareOf(exact));
+        coverageStrong = Math.max(coverageStrong, shareOf(exact.filter(([word]) => naming.has(word))));
+        const enough = isEnough(node, matched, exact, hasNaming);
+        isRelevant ||= enough;
+        if (enough) {
+            const exactWeight = weightOf(exact);
+            const clearHere =
+                named.length > 0 ||
+                (!isVague && exactWeight >= logSize && (!isWholeFile || shareOf(exact) >= MUCH_WEIGHT || hasNaming));
+            isClear ||= clearHere;
+        }
     }
     return { coverage, coverageStrong, isRelevant, isClear: isRelevant && isClear };
 }

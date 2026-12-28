@@ -90,9 +90,135 @@ describe("plexer explore", () => {
         assert.ok(namesIn(explore(repo, "where is the missing file error thrown")).includes("validateUpload"));
     });
 
-    it("answers an unrelated question in a few lines", () => {
+    it("answers an unrelated question cleanly with no code file paths", () => {
         const result = explore(repo, "how does photosynthesis work in plants");
+        assert.equal(result.confident, false);
         assert.ok(Buffer.byteLength(result.text) < 1000 && !result.text.includes("```"), result.text);
+        assert.doesNotMatch(result.text, /Closest:/);
+        assert.doesNotMatch(result.text, /src\/[\w./-]+\.js/);
+    });
+
+    it("prepends a compact Top places map before source blocks without duplicating entries", () => {
+        const result = explore(repo, "how does an upload get stored and retried when it fails");
+        const topAt = result.text.indexOf("Top places:\n");
+        const fenceAt = result.text.indexOf("```");
+        assert.ok(topAt > 0 && topAt < fenceAt && topAt < 500, result.text);
+        assert.match(result.text.slice(topAt, fenceAt), /storeWithRetry/);
+    });
+
+    it("deprioritizes thin pass-through wrappers in favor of substantive implementations", async () => {
+        const root = mkdtempSync(join(tmpdir(), "plexer-explore-wrapper-")),
+            file = (name) => join(root, name);
+        writeFileSync(
+            file("impl.js"),
+            [
+                "export function reconcileShipment(shipment, rules) {",
+                "    const checked = [];",
+                "    for (const item of shipment.items) {",
+                "        if (!item.sku) continue;",
+                "        const rate = rules[item.zone] ?? 1;",
+                "        checked.push({ sku: item.sku, fee: item.weight * rate });",
+                "    }",
+                "    return { id: shipment.id, total: checked.reduce((a, b) => a + b.fee, 0), checked };",
+                "}",
+            ].join("\n"),
+        );
+        writeFileSync(
+            file("wrap.js"),
+            [
+                'import { reconcileShipment } from "./impl.js";',
+                "export function dispatchShipment(shipment, rules) {",
+                "    return reconcileShipment(shipment, rules);",
+                "}",
+            ].join("\n"),
+        );
+        await buildGraph(root, { graphOnly: true });
+        try {
+            const result = explore(root, "how does dispatchShipment reconcile shipment weight and fee", {
+                budgetBytes: 1200,
+            });
+            const implIdx = result.symbols.findIndex((s) => s.name === "reconcileShipment");
+            assert.ok(implIdx >= 0, `expected reconcileShipment in ${JSON.stringify(result.symbols)}`);
+            // When query does not name the wrapper, substantive implementation prints first.
+            const unnamed = explore(root, "reconcile shipment weight rules fee", { budgetBytes: 950 });
+            assert.equal(unnamed.symbols[0]?.name, "reconcileShipment");
+        } finally {
+            closeSqliteStores();
+            rmSync(root, { recursive: true, force: true });
+        }
+    });
+
+    it("packs contiguous executable lines in excerpts for medium-large functions", async () => {
+        const root = mkdtempSync(join(tmpdir(), "plexer-explore-excerpt-")),
+            file = (name) => join(root, name);
+        const body = [
+            "export function computeSettlement(",
+            "    ledger,",
+            "    currency,",
+            "    roundingMode,",
+            ") {",
+            "    /*",
+            ...Array.from({ length: 24 }, (_, i) => `     * Detailed accounting note paragraph ${i}.`),
+            "     */",
+            "    let subtotal = 0;",
+            "    const adjustments = [];",
+            ...Array.from(
+                { length: 28 },
+                (_, i) => `    const entry${i} = ledger.entries[${i}]?.amount ?? 0; subtotal += entry${i};`,
+            ),
+            "    if (roundingMode === 'floor') subtotal = Math.floor(subtotal);",
+            "    return { currency, subtotal, adjustments };",
+            "}",
+        ].join("\n");
+        writeFileSync(file("settlement.js"), body);
+        await buildGraph(root, { graphOnly: true });
+        try {
+            const result = explore(root, "how does settlement rounding compute subtotal");
+            const printedLines = result.text.split("\n").filter((l) => /^\d+: /.test(l));
+            const execLines = printedLines.filter((l) => /entry\d+/.test(l));
+            assert.ok(printedLines.length >= 28, `expected >= 28 printed lines, got ${printedLines.length}`);
+            assert.ok(execLines.length >= 22, `expected >= 22 executable body lines, got ${execLines.length}`);
+            assert.match(result.text, /roundingMode,/);
+            assert.match(result.text, /Math\.floor\(subtotal\)/);
+        } finally {
+            closeSqliteStores();
+            rmSync(root, { recursive: true, force: true });
+        }
+    });
+
+    it("does not let a test caller hoist ahead of the top-ranked production symbol", async () => {
+        const root = mkdtempSync(join(tmpdir(), "plexer-explore-test-order-")),
+            file = (name) => join(root, name);
+        mkdirSync(join(root, "src"), { recursive: true });
+        mkdirSync(join(root, "test"), { recursive: true });
+        writeFileSync(
+            file("src/sunset.js"),
+            [
+                "export function applySunsetHeader(headers, date) {",
+                "    headers.set('Sunset', date.toUTCString());",
+                "    return headers;",
+                "}",
+            ].join("\n"),
+        );
+        writeFileSync(
+            file("test/sunset.test.js"),
+            [
+                'import { applySunsetHeader } from "../src/sunset.js";',
+                "export function testSunsetHeader() {",
+                "    const headers = new Map();",
+                ...Array.from({ length: 20 }, (_, i) => `    applySunsetHeader(headers, new Date(${i}));`),
+                "    return headers;",
+                "}",
+            ].join("\n"),
+        );
+        await buildGraph(root, { graphOnly: true });
+        try {
+            const result = explore(root, "how does sunset header get applied");
+            assert.equal(result.symbols[0]?.name, "applySunsetHeader");
+        } finally {
+            closeSqliteStores();
+            rmSync(root, { recursive: true, force: true });
+        }
     });
 
     for (const question of [

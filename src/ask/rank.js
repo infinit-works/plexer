@@ -21,6 +21,8 @@ const SCHEMA_FILE = /\.(?:graphql|gql|proto|prisma|sql|thrift)$/i;
 const DECLARATION = 0.8,
     TEST = 0.3,
     TEST_ASKED_FOR = 0.6,
+    EXAMPLE = 0.35,
+    EXAMPLE_ASKED_FOR = 0.75,
     NOT_OURS = 0.5;
 const LINK = 0.3,
     NAMED = 0.5;
@@ -35,17 +37,30 @@ const RELATION_WEIGHT = {
 };
 /** Only the best matches lend their score. */
 const LENDERS = 400;
-const ABOUT_TESTS = /\b(?:tests?|specs?|fixtures?|mocks?|assert\w*)\b/i;
+export const ABOUT_TESTS = /\b(?:tests?|specs?|fixtures?|mocks?|assert\w*)\b/i;
+export const ABOUT_EXAMPLES = /(?:^|[^\w])_?(?:examples?|demos?|samples?|bench(?:mark)?s?|perf)\b/i;
+export const EXAMPLE_OR_BENCH_PATH =
+    /(?:^|\/)_?(?:examples?|benches|benchmarks?|samples?|demos?|perf[-_]?measures?)\//i;
+export const TEST_SYMBOL_NAME = /^(?:test_|Test[A-Z]|bench_|Benchmark[A-Z])/;
 
 export function relationWeight(edge) {
     return edge.typeOnly || edge.broken ? 0 : (RELATION_WEIGHT[edge.relation] ?? 0);
 }
 
-function factorOf(node, aboutTests) {
+function productionFactor(node, aboutTests, aboutExamples) {
+    const isTest = isTestPath(node.path) || TEST_SYMBOL_NAME.test(node.name ?? "");
+    const isExample = EXAMPLE_OR_BENCH_PATH.test(node.path);
+    return (
+        (!isTest ? 1 : aboutTests ? TEST_ASKED_FOR : TEST) *
+        (!isExample ? 1 : aboutExamples ? EXAMPLE_ASKED_FOR : EXAMPLE) *
+        (isGeneratedPath(node.path) || isDependencyPath(node.path) ? NOT_OURS : 1)
+    );
+}
+
+function factorOf(node, aboutTests, aboutExamples) {
     return (
         (CALLABLE_KINDS.has(node.kind) || SCHEMA_FILE.test(node.path) ? 1 : DECLARATION) *
-        (!isTestPath(node.path) ? 1 : aboutTests ? TEST_ASKED_FOR : TEST) *
-        (isGeneratedPath(node.path) || isDependencyPath(node.path) ? NOT_OURS : 1)
+        productionFactor(node, aboutTests, aboutExamples)
     );
 }
 
@@ -62,7 +77,7 @@ const EVERYDAY = 0.2;
  * @returns {{ found: Map<string, { node: object, score: number, matched: Set<string>, factor: number }>, rarity:
  * Map<string, number>, corrected: Map<string, string>, size: number }} `size` counts the symbols searched.
  */
-function scoreWords(store, { telling, everyday, exact }, nodeOf, within, aboutTests) {
+function scoreWords(store, { telling, everyday, exact }, nodeOf, within, aboutTests, aboutExamples) {
     const docs = readSearchDocs(store),
         found = new Map(),
         rarity = new Map(),
@@ -71,7 +86,10 @@ function scoreWords(store, { telling, everyday, exact }, nodeOf, within, aboutTe
         if (found.has(id)) return found.get(id);
         const node = nodeOf(id),
             isAsked = node && (!within || pathUnderPrefix(node.path, within));
-        found.set(id, isAsked ? { node, score: 0, matched: new Set(), factor: factorOf(node, aboutTests) } : null);
+        found.set(
+            id,
+            isAsked ? { node, score: 0, matched: new Set(), factor: factorOf(node, aboutTests, aboutExamples) } : null,
+        );
         return found.get(id);
     };
     const addWord = (word, pairs, share) => {
@@ -115,19 +133,36 @@ function takeSections(found) {
 
 const bestScore = (found) => [...found.values()].reduce((max, { score }) => Math.max(max, score), 0);
 
-/** Symbols that share a name share its bonus. Returns the names in the question that a symbol has. */
-function favorNamed(found, question, aboutTests) {
+/** Symbols that share a name share its bonus. Qualified names (`Owner.method`, `Owner::method`) focus the bonus. */
+function favorNamed(found, question, aboutTests, aboutExamples) {
+    const qualified = new Map();
+    for (const [, owner, member] of question.matchAll(/\b([A-Za-z_$][\w$]*)(?:\.|::|#)([A-Za-z_$][\w$]*)\b/g)) {
+        let owners = qualified.get(member);
+        if (!owners) qualified.set(member, (owners = new Set()));
+        owners.add(owner);
+    }
     const names = new Map([...codeNames(question)].map((name) => [name, []]));
     if (!names.size) return [];
-    for (const entry of found.values())
-        if (aboutTests || !isTestPath(entry.node.path)) names.get(entry.node.name)?.push(entry);
+    for (const entry of found.values()) {
+        const isTest = isTestPath(entry.node.path) || TEST_SYMBOL_NAME.test(entry.node.name ?? "");
+        const isExample = EXAMPLE_OR_BENCH_PATH.test(entry.node.path);
+        if ((aboutTests || !isTest) && (aboutExamples || !isExample)) names.get(entry.node.name)?.push(entry);
+    }
     const bonus = NAMED * bestScore(found);
-    for (const entries of names.values()) for (const entry of entries) entry.score += bonus / entries.length;
+    for (const [name, entries] of names) {
+        if (!entries.length) continue;
+        const owners = qualified.get(name);
+        const scoped = owners
+            ? entries.filter(({ node }) => node.owner && owners.has(node.owner.split(/[.#]|::/).pop()))
+            : [];
+        const targets = scoped.length ? scoped : entries;
+        for (const entry of targets) entry.score += bonus / targets.length;
+    }
     return [...names].filter(([, entries]) => entries.length).map(([name]) => name);
 }
 
 /** Lends each symbol a share of its best caller's and best callee's score. */
-function lendAlongLinks(found, idx, nodeOf, within) {
+function lendAlongLinks(found, idx, nodeOf, within, aboutTests, aboutExamples) {
     const lenders = [...found]
         .map(([id, { score }]) => [id, score])
         .sort((a, b) => b[1] - a[1])
@@ -149,7 +184,7 @@ function lendAlongLinks(found, idx, nodeOf, within) {
             const node = share > 0 ? nodeOf(id) : null;
             if (!node?.path || isFileLikeNode(node) || (within && !pathUnderPrefix(node.path, within))) continue;
             if (!found.has(id)) found.set(id, { node, score: 0, matched: new Set() });
-            found.get(id).score += LINK * share;
+            found.get(id).score += LINK * share * productionFactor(node, aboutTests, aboutExamples);
         }
 }
 
@@ -169,17 +204,19 @@ export function rank(outDir, question, { nodeOf, idx, within }) {
     if (!store) return null;
     const text = question.slice(0, MAX_QUESTION),
         words = wordsOfQuestion(text),
-        aboutTests = ABOUT_TESTS.test(text);
+        aboutTests = ABOUT_TESTS.test(text),
+        aboutExamples = ABOUT_EXAMPLES.test(text);
     const { found, rarity, corrected, size } = scoreWords(
         store,
         words,
         (id) => nodeOf(id) ?? sectionFromId(id),
         within,
         aboutTests,
+        aboutExamples,
     );
     const sections = takeSections(found);
-    const named = favorNamed(found, text, aboutTests);
-    lendAlongLinks(found, idx, nodeOf, within);
+    const named = favorNamed(found, text, aboutTests, aboutExamples);
+    lendAlongLinks(found, idx, nodeOf, within, aboutTests, aboutExamples);
     const asWritten = (word) => text.match(/\w+/g).find((written) => searchWords(written).includes(word)) ?? word;
     const ranked = [...found.values()].sort((a, b) => b.score - a.score || (a.node.id < b.node.id ? -1 : 1));
     return {
