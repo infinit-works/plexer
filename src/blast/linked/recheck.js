@@ -59,7 +59,7 @@ export function extractRemovedCliFlags(beforeText, afterText) {
     return [...before].filter((flag) => !after.has(dashed(flag))).map((flag) => `--${flag}`);
 }
 
-function readOracleFile(rootDir, rel) {
+export function readOracleFile(rootDir, rel) {
     const absRoot = resolve(rootDir);
     const realRoot = tryRealpath(absRoot) ?? absRoot;
     const safe = resolveSafeRepoFile(absRoot, realRoot, rel, { maxBytes: MAX_FILE_BYTES });

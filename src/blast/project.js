@@ -17,7 +17,7 @@ import { escapeRegExp } from "../util/spans.js";
 import { withKnownLoads } from "./written-paths.js";
 
 /** Past this many files, what a user builds on is taken for something from outside. Nothing is certain about that. */
-const MAX_FILES = 250;
+const MAX_FILES = 400;
 const MAX_USERS = 150;
 /**
  * How many characters of source the versions that are kept for the next edit have together. Their trees take up to 100
@@ -154,17 +154,36 @@ export class Project {
         return afterText ? hash === contentHash(afterText) : !hash;
     }
 
-    /** The files that can use another one and have one of these names in their text. */
-    mentioning(path, names) {
-        const isNamed = inText(names);
-        return [...this.known.keys()].filter((one) => one !== path && reachable(one, path) && isNamed(this.text(one)));
+    /**
+     * The files that can use another one and have one of these names in their text.
+     * Ranks files mentioning removed/distinctive names and files near `path` first so large workspaces do not drop
+     * broken callers behind generic name collisions.
+     */
+    mentioning(path, names, removed = new Set()) {
+        const isNamed = inText(names),
+            hasRemoved = removed.size ? inText(removed) : null;
+        const dir = posix.dirname(path),
+            topDir = dir.split("/").slice(0, 2).join("/");
+        const hits = [];
+        for (const one of this.known.keys()) {
+            if (one === path || !reachable(one, path)) continue;
+            const text = this.text(one);
+            if (!isNamed(text)) continue;
+            const rank =
+                (hasRemoved?.(text) ? 0 : 4) +
+                (posix.dirname(one) === dir ? 0 : topDir && one.startsWith(`${topDir}/`) ? 1 : 2);
+            hits.push([rank, one]);
+        }
+        hits.sort((a, b) => a[0] - b[0]);
+        return hits.map(([, one]) => one);
     }
 
     /**
      * Reads the files that can notice a change of these names of a file, and what they build on. `edited` are other
-     * files that can have changed, `others` users that the index may not know.
+     * files that can have changed, `others` users already known before the edit, and `fallback` text-mention candidates
+     * used when the index already reflects the edited file.
      */
-    readUsers(path, names, edited, others) {
+    readUsers(path, names, edited, others, fallback = []) {
         const links = new Map(),
             isNamed = inText(names),
             { store, known } = this;
@@ -180,15 +199,47 @@ export class Project {
         const isUser = (user, suffixes) =>
             user !== path && known.has(user) && (names.has("") || suffixes.some(isNear) || isNamed(this.text(user)));
         const found = [...links].filter(([user, suffixes]) => isUser(user, suffixes)).map(([user]) => user);
-        const all = [...new Set([...others, ...loaders, ...found])].filter((user) => user !== path && known.has(user)),
-            users = all.slice(0, MAX_USERS);
-        const near = new Set(
-            [...users, ...(path.endsWith(".rs") ? this.modulesAround(path) : []), ...edited].filter(
-                (one) => one !== path,
-            ),
+        // Any file that still has a graph edge to `path` (e.g., imports `path`) ranks ahead of raw text mentions,
+        // and files importing a direct importer (1-hop re-export/barrel) rank ahead of distant text matches.
+        const directImporters = [...links.keys()].filter((user) => user !== path && known.has(user));
+        const barrelUsers = new Set();
+        if (fallback.length) {
+            for (const imp of directImporters.slice(0, 40)) {
+                for (const { other } of linksOf(store, imp, "target", "source")) {
+                    const f = fileOf(other);
+                    if (f !== path && known.has(f)) barrelUsers.add(f);
+                }
+            }
+        }
+        const prioritizedFallback = fallback.length
+            ? [
+                  ...fallback.filter((user) => links.has(user)),
+                  ...fallback.filter((user) => !links.has(user) && barrelUsers.has(user)),
+                  ...fallback.filter((user) => !links.has(user) && !barrelUsers.has(user)),
+              ]
+            : [];
+        const primary = [...new Set([...others, ...loaders, ...found])].filter(
+            (user) => user !== path && known.has(user),
         );
-        const wanted = new Set([path, ...near]);
+        const all = [...new Set([...primary, ...prioritizedFallback])].filter(
+            (user) => user !== path && known.has(user),
+        );
+        const users = all.slice(0, MAX_USERS);
+        const primarySet = new Set(primary);
+        const rustMods = path.endsWith(".rs") ? [...this.modulesAround(path)] : [];
+        const primaryNear = [...users.filter((u) => primarySet.has(u)), ...rustMods, ...edited].filter(
+            (one) => one !== path,
+        );
+        const secondaryNear = users.filter((u) => !primarySet.has(u) && u !== path);
+        const near = new Set([...primaryNear, ...secondaryNear]);
+        // Expand dependencies of direct/linked users first so unrelated text-mention files cannot starve `MAX_FILES`.
+        const wanted = new Set([path, ...primaryNear]);
         for (const one of wanted) {
+            for (const file of filesUsedBy(store, one))
+                if (wanted.size < MAX_FILES && known.has(file)) wanted.add(file);
+        }
+        for (const one of secondaryNear) wanted.add(one);
+        for (const one of secondaryNear) {
             for (const file of filesUsedBy(store, one))
                 if (wanted.size < MAX_FILES && known.has(file)) wanted.add(file);
         }

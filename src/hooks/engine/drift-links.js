@@ -33,7 +33,7 @@ const INCIDENT_RUNTIME_RELATIONS = new Set(["schema_link", "dynamic_load", "moun
 const NON_CONTRACT_DATA_PATH_RE =
     /(?:^|\/)(?:archive|archives|fixtures|__fixtures__|testdata|__snapshots__|snapshots|reports|coverage|logs|examples?|samples?|demos?|bench|benchmarks?|tests?|__tests__|spec|docs\/(?:changes|blog|news|changelog|releases?))\//i;
 const NON_CONTRACT_DATA_FILE_RE =
-    /(?:^|\/)(?:results[-_.][^/]*|package-lock|npm-shrinkwrap|pnpm-lock|yarn\.lock|composer\.lock)\.json$|(?:^|\/)(?:CHANGES|CHANGELOG|HISTORY|NEWS|MIGRAT(?:ING|ION)[^/]*|RELEASE[-_]?NOTES|CONTRIBUTING|CODE_OF_CONDUCT|SECURITY|AUTHORS|CONTRIBUTORS|LICENSE)(?:\.[^/]*)?$/i;
+    /(?:^|\/)(?:results[-_.][^/]*|package-lock|npm-shrinkwrap|pnpm-lock|yarn\.lock|composer\.lock)\.json$|(?:^|\/)(?:CHANGES|CHANGELOG|HISTORY|NEWS|MIGRAT(?:ING|ION)[^/]*|UPGRAD(?:ING|E)[^/]*|RELEASE[-_]?NOTES|CONTRIBUTING|CODE_OF_CONDUCT|SECURITY|AUTHORS|CONTRIBUTORS|LICENSE)(?:\.[^/]*)?$/i;
 const GENERIC_ROOT_README_RE = /^readme(?:\.[a-z0-9]+)?$/i;
 
 function peerPathFromEdgeEndpoint(peerId, peerNode) {

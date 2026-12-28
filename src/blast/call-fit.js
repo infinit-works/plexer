@@ -8,6 +8,15 @@ import { pushMap } from "../util/paths.js";
 import { escapeRegExp, plural } from "../util/spans.js";
 import { demandsOf, hasDemands } from "./guards.js";
 import { missingIn, requiredIn, writtenType } from "./shape-fit.js";
+import {
+    classifyType,
+    isArgTypeBroken,
+    isUsedSynchronously,
+    langOfPath,
+    returnTypeOf,
+    typeOfArg,
+    wrongReturnUse,
+} from "./type-fit.js";
 
 const LUAU = /\.luau?$/,
     PYTHON = /\.pyi?$/;
@@ -203,6 +212,8 @@ export function functionsOf(path, root) {
                 name: name.text.split(/[.:]/).at(-1),
                 line: name.startPosition.row + 1,
                 signature,
+                returnType: returnTypeOf(node, path),
+                lang: langOfPath(path),
                 root,
                 all: found,
                 code,
@@ -493,13 +504,15 @@ function isUsedAtOnce({ node }) {
 }
 
 /**
- * What is wrong now with a call that fitted a function before an edit, as its arguments mean something else or have to
- * wait. With `isEdited`, the code of the call can have changed for this edit already. Then its arguments may be what
- * the function takes now.
+ * What is wrong now with a call that fitted a function before an edit, as its arguments mean something else, its
+ * return type no longer fits how the caller uses it, or it has to be awaited. With `isEdited`, the code of the call
+ * can have changed for this edit already. Then its arguments may be what the function takes now.
  */
-export function wrongUse(before, now, call, isEdited) {
+export function wrongUse(before, now, call, isEdited, ctx = null) {
     if (now.isWrapped) return null;
-    if (now.isAsync && !before.isAsync && isUsedAtOnce(call)) return "has to be awaited";
+    const lang = now.lang || before.lang || "";
+    if (now.isAsync && !before.isAsync && (isUsedAtOnce(call) || isUsedSynchronously(call, lang, ctx?.callerPath)))
+        return "has to be awaited";
     if (call.isColon !== now.isColon || before.isColon !== now.isColon) return null;
     const [old, places] = [before, now].map(({ signature }) => signature.places),
         at = (name, list) => list.findIndex((one) => one.name === name);
@@ -511,22 +524,33 @@ export function wrongUse(before, now, call, isEdited) {
             hasMoved = was.name !== is.name && from >= 0 && from < call.args.length && at(was.name, places) >= 0;
         if (!isEdited && hasMoved && /[^\W_]/.test(is.name))
             return `takes \`${is.name}\` where it took \`${was.name}\``;
-        if (arg.type !== "object" && literalKind(arg) === null) continue;
-        const needed = ([parameter, fn]) =>
-            new Set([...requiredIn(parameter.type, fn.root), ...demandedOf(parameter, fn).filter(Boolean)]);
-        const [missing] =
-            arg.type === "object"
-                ? missingIn(
-                      arg,
-                      ...[
-                          [was, before],
-                          [is, now],
-                      ].map(needed),
-                  )
-                : [];
-        if (missing) return `needs \`${missing}\` in its argument`;
-        if (isOfOldType(arg, was, is))
+        if (arg.type === "object") {
+            const needed = ([parameter, fn]) =>
+                new Set([...requiredIn(parameter.type, fn.root), ...demandedOf(parameter, fn).filter(Boolean)]);
+            const [missing] = missingIn(
+                arg,
+                ...[
+                    [was, before],
+                    [is, now],
+                ].map(needed),
+            );
+            if (missing) return `needs \`${missing}\` in its argument`;
+        }
+        if (literalKind(arg) !== null && isOfOldType(arg, was, is))
             return `takes ${nameOfType(is.type)} for \`${is.name}\`, not ${nameOfType(was.type)}`;
+        if (was.type && is.type && lang && ctx?.callerRoot) {
+            const argCls = typeOfArg(arg, call.node, lang, ctx.callerRoot, ctx);
+            if (argCls) {
+                const wasCls = classifyType(was.type, lang, before.root),
+                    isCls = classifyType(is.type, lang, now.root);
+                if (isArgTypeBroken(argCls, wasCls, isCls, lang))
+                    return `takes ${nameOfType(is.type)} for \`${is.name}\`, not ${nameOfType(was.type)}`;
+            }
+        }
+    }
+    if (!isEdited && lang && ctx?.callerRoot && before.returnType && now.returnType) {
+        const retReason = wrongReturnUse(before, now, call, lang, ctx.callerRoot, ctx);
+        if (retReason) return retReason;
     }
     return null;
 }

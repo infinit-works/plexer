@@ -12,9 +12,26 @@ import { isExpectedToFail, nameAlone, readyFor } from "./guards.js";
 import { canInherit, importState, isOpen, nameAt, stateOf } from "./name-states.js";
 import { changedNames, hasErrors, headerAt, rangeOf, typesOf } from "./outline.js";
 import { fileOf, lastName, Project, suffixOf } from "./project.js";
+import {
+    findLuauRemovedFieldUses,
+    isLuauAnyReceiver,
+    isSealedByBarrelCast,
+    isUnmappedRojoServiceCaller,
+    removedLuauTypeFields,
+} from "./luau-guards.js";
 import { findUseInRunText } from "./run-text.js";
+import {
+    findRustCfgTestFieldUses,
+    isInCfgTest,
+    isRustItemOptInFeature,
+    isRustModuleOptInFeature,
+    isRustNewlyCfgTestNode,
+    isRustPubUseNarrowed,
+    rustCfgTestRanges,
+} from "./rust-cfg.js";
 import { changedTypes, GONE, isTypeScript, unfitShapes } from "./shape-fit.js";
-import { pushMap } from "../util/paths.js";
+import { classifyType, langOfPath, wrongCallbackSignature } from "./type-fit.js";
+import { isTestPath, pushMap } from "../util/paths.js";
 import { plural } from "../util/spans.js";
 import { writtenAgain } from "./written-names.js";
 
@@ -113,15 +130,98 @@ function changedFunctions(path, projects, texts, names) {
  * Why a call that fitted a function before the edit does not fit it now, or null. `isCounted` says that links go by the
  * number of arguments, and `isEdited` that the file of the calls changed too.
  */
-function whyUnfit({ old, now }, calls, { isCounted, isEdited }) {
+function whyUnfit(
+    { old, now },
+    calls,
+    { isCounted, isEdited, callerRoot = null, callerPath = "", paramTypeAt = null, returnTypeOfCall = null },
+) {
+    const ctx = callerRoot ? { callerRoot, callerPath, paramTypeAt, returnTypeOfCall } : null;
     for (const call of calls) {
         if (isExpectedToFail(call.node)) continue;
         const fit = (one) => (isCounted ? null : misfit(one, call)),
             fitted = old.filter((one) => !fit(one));
         if (!fitted.length) continue;
         const isSame = (i) => now.length === old.length && fitted.includes(old[i]);
-        const reasons = now.map((one, i) => fit(one) ?? (isSame(i) ? wrongUse(old[i], one, call, isEdited) : null));
+        const reasons = now.map(
+            (one, i) => fit(one) ?? (isSame(i) ? wrongUse(old[i], one, call, isEdited, ctx) : null),
+        );
         if (reasons.every(Boolean)) return reasons[0];
+    }
+    return null;
+}
+
+/** Looks up the declared return type classification of a call expression via the linker. */
+function callExprReturnType(before, file, callExpr) {
+    const line = callExpr.startPosition.row + 1;
+    const calledName = callExpr.childForFieldName("function")?.text?.split(/\.|::/).at(-1);
+    if (!calledName) return null;
+    for (const { line: useLine, isCall, term } of usesIn(file)) {
+        if (!isCall || useLine !== line) continue;
+        const target = calledBy(before.linker, file, term)?.value?.node;
+        if (!target || !FUNCTION.test(target.kind) || !before.files.has(target.path)) continue;
+        const last = target.name.split(".").at(-1);
+        if (last !== calledName) continue;
+        const [start, end] = rangeOf(target.span);
+        const fn = functionsOf(target.path, before.tree(target.path)).find(
+            (one) => one.name === last && one.line >= start && one.line <= end,
+        );
+        if (fn?.returnType) return classifyType(fn.returnType, langOfPath(target.path), fn.root);
+    }
+    return null;
+}
+
+/** Looks up the written parameter AST type node at `argIdx` of an outer call expression via the linker. */
+function outerParamTypeNode(before, user, file, outerCall, argIdx) {
+    const line = outerCall.startPosition.row + 1;
+    for (const { line: useLine, isCall, term } of usesIn(file)) {
+        if (!isCall || useLine !== line) continue;
+        const target = calledBy(before.linker, file, term)?.value?.node;
+        if (!target || !FUNCTION.test(target.kind) || !before.files.has(target.path)) continue;
+        const [start, end] = rangeOf(target.span);
+        const last = target.name.split(".").at(-1);
+        const fn = functionsOf(target.path, before.tree(target.path)).find(
+            (one) => one.name === last && one.line >= start && one.line <= end,
+        );
+        if (!fn) continue;
+        const param = fn.signature.places[argIdx] ?? (fn.signature.isOpen ? fn.signature.places.at(-1) : null);
+        if (param?.type) return { typeNode: param.type, root: fn.root, path: target.path };
+        // Also inspect variadic parameter type (e.g. Go `Use(middlewares ...func(http.Handler) http.Handler)`).
+        if (fn.signature.isOpen) {
+            const targetRoot = before.tree(target.path);
+            let foundType = null;
+            const walk = (n) => {
+                if (foundType) return;
+                if (n.startPosition.row + 1 >= start && n.startPosition.row + 1 <= end) {
+                    if (n.type === "variadic_parameter_declaration") {
+                        foundType = n.childForFieldName("type") ?? n.namedChildren.at(-1);
+                        return;
+                    }
+                }
+                for (const c of n.namedChildren) walk(c);
+            };
+            if (targetRoot) walk(targetRoot);
+            if (foundType) return { typeNode: foundType, root: targetRoot, path: target.path };
+        }
+    }
+    return null;
+}
+
+/** Checks if a changed function passed by value as an argument (`r.Use(CleanPath)`) no longer fits the callback type. */
+function checkCallbackPass(before, user, file, line, name, change, calls, callerRoot) {
+    if (!change || change.old.length !== 1 || change.now.length !== 1) return null;
+    const lang = langOfPath(user);
+    for (const call of calls.get(String(line)) ?? []) {
+        const idx = call.args.findIndex(
+            (arg) =>
+                (arg.type === "identifier" && arg.text === name) ||
+                ((arg.type === "selector_expression" || arg.type === "member_expression") &&
+                    arg.text.split(".").at(-1) === name),
+        );
+        if (idx < 0) continue;
+        const paramInfo = outerParamTypeNode(before, user, file, call.node, idx);
+        if (!paramInfo) continue;
+        const reason = wrongCallbackSignature(change.old[0], change.now[0], paramInfo.typeNode, lang, paramInfo.root);
+        if (reason) return reason;
     }
     return null;
 }
@@ -197,65 +297,82 @@ function losesDefault({ path, before, after }) {
     return was && !now && /^\s*export\b/m.test(text) && !/(?<![\w$.])(?:module\.)?exports\s*[.=[]/.test(text);
 }
 
-/**
- * The uses in one file that the edit broke, as `{ line, name, symbol, reason }`, with the `holder` that had the name.
- */
-function lostUses(edit, user) {
-    const { path, before, after, changed, types } = edit,
-        linkers = [before.linker, after.linker],
-        lost = new Map();
-    const files = linkers.map(({ repository }) => repository.file(user));
-    if (!files[0]) return [];
-    // Without its `mod`, nothing compiles the file.
-    if (linkers[0].repository.isInTree(files[0]) !== linkers[1].repository.isInTree(files[1])) return [];
-    const source = before.text(user),
-        lines = source.split("\n"),
-        isReady = readyFor(user, source),
-        isEdited = edit.edited.includes(user);
-    let known = null;
-    const calls = () => (known ??= callsOf(user, before.tree(user)));
-    const report = (line, name, symbol, reason, more) =>
-        lost.set(`${line} ${name}`, { line, name, symbol, reason, ...more });
-    const compare = (line, stateAt, passedAs) => {
-        const { missing, holder, hidden, isInherited, from } = stateAt(1),
-            name = (missing ?? hidden)?.split(".").at(-1);
-        // What a file did not list before the edit, it still does not have.
-        if (!name || (missing && from && isOpen(linkers[1], from) && !isOpen(linkers[0], from))) return;
-        const { isFound, node, hidden: wasHidden } = stateAt(0);
+/** Checks call-site, callback-pass, and `#[cfg(test)]` breakage for one use entry in `user`. */
+function checkUseSite(ctx, { line, isCall, count, term }) {
+    const {
+        edit,
+        user,
+        linkers,
+        files,
+        lines,
+        isRust,
+        isEdited,
+        rustTestRanges,
+        pathBeforeLines,
+        pathAfterLines,
+        callerRoot,
+        calls,
+        lost,
+        compare,
+        report,
+        paramTypeAt,
+        returnTypeOfCall,
+    } = ctx;
+    const { path, before, changed } = edit;
+    compare(line, (at) => stateOf(linkers[at], files[at], term, isCall));
+    if (isRust && !isTestPath(user) && !isInCfgTest(line, rustTestRanges)) {
+        const st0 = stateOf(linkers[0], files[0], term, isCall);
         if (
-            !isFound ||
-            wasHidden ||
-            isReady(name) ||
-            (isInherited && canInherit(linkers[0], files[0], node, holder)) ||
-            edit.isWritten(name, lastName(holder?.name ?? ""))
-        )
+            st0.isFound &&
+            isRustNewlyCfgTestNode(st0.node, linkers[1].repository, path, pathBeforeLines, pathAfterLines, rangeOf)
+        ) {
+            const suffix = suffixOf(st0.node.id);
+            report(line, lastName(suffix), suffix, HIDDEN);
             return;
-        const suffix = suffixOf(node?.id ?? ""),
-            isCase = node && node.id === holder?.id; // What `Mode::Fast` names is a `Mode`.
-        report(line, name, isCase ? `${suffix}.${name}` : suffix || name, hidden ? HIDDEN : GONE, { holder, passedAs });
-    };
-    for (const { line, isCall, count, term } of usesIn(files[0])) {
-        compare(line, (at) => stateOf(linkers[at], files[at], term, isCall));
-        const node = isCall || KEPT.test(lines[line - 1]) ? calledBy(linkers[0], files[0], term)?.value.node : null;
-        if (node?.path !== path || lost.has(`${line} ${node.name}`)) continue;
-        const suffix = suffixOf(node.id),
-            change = changed.get(suffix),
-            name = nameAt(files[0], term);
-        const refused = isCall && count >= 0 ? whyRefused(linkers, files, term, count) : null;
-        if (refused) {
-            report(line, node.name, suffix, refused);
-            continue;
-        }
-        const own = !change
-            ? []
-            : isCall
-              ? [{ line, all: callsAt(calls(), line, name) ?? [] }]
-              : callsByVariable(calls(), before.tree(user), line, name);
-        for (const { line: at, all } of own) {
-            const reason = whyUnfit(change, all, { isCounted: isCall && count >= 0, isEdited });
-            if (reason) report(at, node.name, suffix, reason);
         }
     }
+    const node =
+        isCall || KEPT.test(lines[line - 1]) || changed.size > 0
+            ? calledBy(linkers[0], files[0], term)?.value.node
+            : null;
+    if (node?.path !== path || lost.has(`${line} ${node.name}`)) return;
+    const suffix = suffixOf(node.id),
+        change = changed.get(suffix),
+        name = nameAt(files[0], term);
+    if (!isCall && !KEPT.test(lines[line - 1])) {
+        if (!isEdited && change) {
+            const cbReason = checkCallbackPass(before, user, files[0], line, name, change, calls(), callerRoot);
+            if (cbReason) report(line, node.name, suffix, cbReason);
+        }
+        return;
+    }
+    const refused = isCall && count >= 0 ? whyRefused(linkers, files, term, count) : null;
+    if (refused) {
+        report(line, node.name, suffix, refused);
+        return;
+    }
+    const own = !change
+        ? []
+        : isCall
+          ? [{ line, all: callsAt(calls(), line, name) ?? [] }]
+          : callsByVariable(calls(), callerRoot, line, name);
+    for (const { line: at, all } of own) {
+        const reason = whyUnfit(change, all, {
+            isCounted: isCall && count >= 0,
+            isEdited,
+            callerRoot,
+            callerPath: user,
+            paramTypeAt,
+            returnTypeOfCall,
+        });
+        if (reason) report(at, node.name, suffix, reason);
+    }
+}
+
+/** Checks import and re-export breakages (missing names, removed default export, narrowed Rust `pub use`). */
+function checkImportUses(ctx) {
+    const { edit, user, source, lines, linkers, files, isRust, compare, report } = ctx;
+    const { path, before } = edit;
     const isWithoutDefault = !isTypeScript(user) && losesDefault(edit);
     const isVariable = (name) => files[0].defs[""]?.fields?.[name] !== undefined,
         targetOf = (specifier) => linkers[0].repository.target(files[0], specifier);
@@ -268,6 +385,98 @@ function lostUses(edit, user) {
             (at) => (entry ? importState(linkers[at], files[at], entry) : stateOf(linkers[at], files[at], term)),
             passedAs,
         );
+        if (!isRust) continue;
+        const st0 = entry ? importState(linkers[0], files[0], entry) : stateOf(linkers[0], files[0], term);
+        if (isRustPubUseNarrowed(lines[line - 1], st0.node, linkers[1].repository, path)) {
+            const suffix = suffixOf(st0.node.id);
+            report(line, lastName(suffix), suffix, HIDDEN);
+        }
+    }
+}
+
+/**
+ * The uses in one file that the edit broke, as `{ line, name, symbol, reason }`, with the `holder` that had the name.
+ */
+function lostUses(edit, user) {
+    const { path, before, after, types } = edit,
+        linkers = [before.linker, after.linker],
+        lost = new Map();
+    const files = linkers.map(({ repository }) => repository.file(user));
+    if (!files[0]) return [];
+    // Without its `mod`, nothing compiles the file.
+    if (linkers[0].repository.isInTree(files[0]) !== linkers[1].repository.isInTree(files[1])) return [];
+    const isRust = path.endsWith(".rs") && user.endsWith(".rs");
+    const root = before.options?.root;
+    // Skip Rust modules only compiled under opt-in non-default Cargo features (`#[cfg(feature = "...")]`).
+    if (isRust && isRustModuleOptInFeature(root, before, user)) return [];
+    const source = before.text(user),
+        lines = source.split("\n"),
+        isReady = readyFor(user, source),
+        isEdited = edit.edited.includes(user);
+    const rustTestRanges = isRust ? rustCfgTestRanges(source) : [];
+    const pathBeforeText = isRust ? before.text(path) : "",
+        pathAfterText = isRust ? after.text(path) : "";
+    let known = null;
+    const calls = () => (known ??= callsOf(user, before.tree(user)));
+    const report = (line, name, symbol, reason, more) =>
+        lost.set(`${line} ${name}`, { line, name, symbol, reason, ...more });
+    const compare = (line, stateAt, passedAs) => {
+        const { missing, holder, hidden, isInherited, from } = stateAt(1),
+            name = (missing ?? hidden)?.split(".").at(-1);
+        // What a file did not list before the edit, it still does not have.
+        if (!name || (missing && from && isOpen(linkers[1], from) && !isOpen(linkers[0], from))) return;
+        const { isFound, node, hidden: wasHidden } = stateAt(0);
+        const holderName = holder?.kind === "file" ? "" : lastName(holder?.name ?? "");
+        if (
+            !isFound ||
+            wasHidden ||
+            isReady(name) ||
+            (isInherited && canInherit(linkers[0], files[0], node, holder)) ||
+            edit.isWritten(name, holderName)
+        )
+            return;
+        if (isRust && node?.path === path && node.span) {
+            const [start] = rangeOf(node.span);
+            if (isRustItemOptInFeature(root, path, pathBeforeText, start)) return;
+        }
+        const suffix = suffixOf(node?.id ?? ""),
+            isCase = node && node.id === holder?.id;
+        report(line, name, isCase ? `${suffix}.${name}` : suffix || name, hidden ? HIDDEN : GONE, { holder, passedAs });
+    };
+    const ctx = {
+        edit,
+        user,
+        source,
+        lines,
+        linkers,
+        files,
+        isRust,
+        isEdited,
+        rustTestRanges,
+        pathBeforeLines: isRust ? pathBeforeText.split("\n") : [],
+        pathAfterLines: isRust ? pathAfterText.split("\n") : [],
+        callerRoot: before.tree(user),
+        calls,
+        lost,
+        compare,
+        report,
+        paramTypeAt: (outerCall, argIdx) => {
+            const info = outerParamTypeNode(before, user, files[0], outerCall, argIdx);
+            return info ? classifyType(info.typeNode, langOfPath(info.path), info.root) : null;
+        },
+        returnTypeOfCall: (callExpr) => callExprReturnType(before, files[0], callExpr),
+    };
+    for (const use of usesIn(files[0])) checkUseSite(ctx, use);
+    checkImportUses(ctx);
+    if (isRust && !isTestPath(user)) {
+        for (const { line, name, symbol } of findRustCfgTestFieldUses(
+            source,
+            rustTestRanges,
+            pathBeforeText,
+            pathAfterText,
+            after.files.get(path).nodes,
+        ))
+            report(line, name, symbol, HIDDEN);
     }
     return [...lost.values(), ...(types.length ? unfitShapes(before, after, user, types) : [])];
 }
@@ -280,23 +489,41 @@ function lostLuauUses({ path, before, after, changed, edited, isWritten }) {
     const hidden = new Set([...now].filter(([id, exported]) => !exported && was.get(id) !== false).map(([id]) => id));
     const place = ({ source, target, line }) => `${source}:${line}:${lastName(target)}`;
     const left = new Set(after.luauLinks.filter(({ target }) => !hidden.has(target)).map(place)),
-        calls = new Map();
+        calls = new Map(),
+        unmappedCache = new Map();
     const callsIn = (file) => {
         if (!calls.has(file)) calls.set(file, callsOf(file, before.tree(file)));
         return calls.get(file);
     };
+    const isUnmapped = (file) => {
+        if (!unmappedCache.has(file))
+            unmappedCache.set(file, isUnmappedRojoServiceCaller(before.options?.root, before, file));
+        return unmappedCache.get(file);
+    };
     const whyLost = ({ source, target, relation, line }) => {
-        if (!left.has(place({ source, target, line })))
-            return isWritten(lastName(target)) ? null : hidden.has(target) ? HIDDEN : GONE;
+        const fnName = lastName(target);
+        if (!left.has(place({ source, target, line }))) {
+            const suffix = suffixOf(target),
+                holder = suffix.includes(".") ? suffix.split(".").slice(0, -1).at(-1) : "";
+            return isWritten(fnName, holder) ? null : hidden.has(target) ? HIDDEN : GONE;
+        }
         const change = relation === "calls" && changed.get(suffixOf(target)),
             file = fileOf(source);
-        return change
-            ? whyUnfit(change, callsIn(file).get(`${line} ${lastName(target)}`) ?? [], {
+        if (!change) return null;
+        // Skip signature warnings when caller reaches `target` only through a type-cast (`::`) barrel re-export
+        // or through an unmapped Roblox DataModel service require under `default.project.json`.
+        if (isSealedByBarrelCast(before, file, path, fnName) || isUnmapped(file)) return null;
+        const fileText = before.text(file);
+        const siteCalls = (callsIn(file).get(`${line} ${fnName}`) ?? []).filter((c) => !isLuauAnyReceiver(fileText, c));
+        return siteCalls.length
+            ? whyUnfit(change, siteCalls, {
                   isEdited: edited.includes(file),
+                  callerRoot: before.tree(file),
+                  callerPath: file,
               })
             : null;
     };
-    return before.luauLinks
+    const linkBreaks = before.luauLinks
         .filter(({ target }) => target.startsWith(`${path}#`))
         .flatMap((link) => {
             const { source, target, line } = link,
@@ -305,6 +532,11 @@ function lostLuauUses({ path, before, after, changed, edited, isWritten }) {
                 ? [{ file: fileOf(source), line, name: lastName(target), symbol: suffixOf(target), reason }]
                 : [];
         });
+    const removedTypes = removedLuauTypeFields(before.text(path), after.text(path));
+    const fieldBreaks = removedTypes.length
+        ? findLuauRemovedFieldUses(before, path, before.text(path), removedTypes)
+        : [];
+    return [...linkBreaks, ...fieldBreaks];
 }
 
 /**
@@ -357,21 +589,50 @@ function lostInOwnFile({ path, before, after, changed, isWritten }) {
 }
 
 /**
- * Leaves out the uses of a name that another file only passes on, as with `export { save } from "./store"`. There, the
- * name is broken in one place. A Luau file goes through each such file that it requires.
+ * Leaves out the uses of a name that another file only passes on, as with `export { save } from "./store"` or a Rust
+ * crate root `pub use`. There, the name is broken in one place. A Luau file goes through each such file that it
+ * requires.
  */
 function withoutPassedOn(found, path, luauLinks) {
     const lost = new Set(found.map(({ file, name, passedAs }) => `${file}#${passedAs ?? name}`)),
         required = new Map();
+    const brokenRustRoots = path.endsWith(".rs")
+        ? new Map(
+              found
+                  .filter(({ file }) => /(?:^|\/)lib\.rs$/.test(file) && file !== path)
+                  .map(({ file, name, symbol }) => [file, new Set([name, symbol.split(".")[0]])]),
+          )
+        : null;
+    if (brokenRustRoots?.size) {
+        for (const { file, name, symbol } of found) {
+            const set = brokenRustRoots.get(file);
+            if (set) {
+                set.add(name);
+                set.add(symbol.split(".")[0]);
+            }
+        }
+    }
     for (const { source, target, relation } of luauLinks)
         if (relation === "imports") pushMap(required, fileOf(source), target);
     const viaOf = ({ file, holder }) => [
         ...(holder?.kind === "file" ? [holder.path] : []),
         ...(required.get(file) ?? []),
     ];
-    return found.filter(
-        (use) => !viaOf(use).some((via) => via !== path && via !== use.file && lost.has(`${via}#${use.name}`)),
-    );
+    return found.filter((use) => {
+        if (viaOf(use).some((via) => via !== path && via !== use.file && lost.has(`${via}#${use.name}`))) return false;
+        if (brokenRustRoots?.size && use.file.endsWith(".rs")) {
+            const rootSym = use.symbol.split(".")[0];
+            for (const [libFile, syms] of brokenRustRoots) {
+                if (
+                    libFile !== use.file &&
+                    !use.file.startsWith(posix.dirname(libFile) + "/") &&
+                    (syms.has(use.name) || syms.has(rootSym))
+                )
+                    return false;
+            }
+        }
+        return true;
+    });
 }
 
 /**
@@ -415,7 +676,13 @@ export function findBrokenUses(
         ...old.nodes.filter(takesChanged(old, texts[0], names)).map(({ id }) => suffixOf(id)),
     ]);
     const isKnown = isIndexed || project.has(path, texts[1]);
-    project.readUsers(path, all, near, isKnown ? [...users, ...project.mentioning(path, all)] : users);
+    const nowSuffixes = new Set(now.nodes.map(({ id }) => suffixOf(id)));
+    const removedNames = new Set(
+        old.nodes
+            .map(({ id }) => suffixOf(id))
+            .filter((suffix) => suffix && all.has(suffix) && !nowSuffixes.has(suffix)),
+    );
+    project.readUsers(path, all, near, users, isKnown ? project.mentioning(path, all, removedNames) : []);
     const [before, after] = texts.map((text) => project.with(path, text)),
         isLuau = LUAU.test(path);
     let isWritten = null;

@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, readdirSync, rmSync, writeFileSync } from "node:
 import { join, resolve } from "node:path";
 import { findBreaks, findBreaksOfGone } from "../../blast/breaks.js";
 import { extractRemovedCliFlags, recheckRuntimeArtifactDrift } from "../../blast/linked/recheck.js";
+import { findTextContractDrift } from "../../blast/linked/text-drift.js";
 import { diffCodeContractSnapshots } from "../../graph/contract-facts.js";
 import { tryFsCall, tryStatSync } from "../../util/fs.js";
 import { contentHash } from "../../util/id.js";
@@ -272,6 +273,15 @@ export const editedInPrompt = (state, root) =>
         .filter((entry) => entry.startsWith(`${root}::`))
         .map((entry) => entry.slice(root.length + 2));
 
+/** Text of a file from before the first edit of this task, so multi-hunk edits see cumulative removals cleanly. */
+function firstFileText(state, task, root, file, beforeText) {
+    if (!state || !task) return beforeText;
+    const id = `${root}::${file}`;
+    if (state.textBeforeByFile?.task !== task) state.textBeforeByFile = { task, files: {} };
+    const hash = (state.textBeforeByFile.files[id] ??= keepText(root, beforeText));
+    return tryFsCall(null, () => readSourceFileUncached(textFile(root, hash))) ?? beforeText;
+}
+
 /**
  * Checks every linked file against the edit and returns the stale references found on disk.
  * Findings other than docs are kept for the end of the turn. A stale doc is not worth another model turn.
@@ -283,27 +293,35 @@ export function findStaleLinks(
 ) {
     if (!root || !file || !beforeText || !afterText) return [];
     const targets = (links ?? []).filter((link) => VERIFIED_RELATIONS.has(link.relation) && link.path);
-    if (!targets.length) return [];
-    if (delta === undefined) delta = contractDelta(root, file, beforeText, afterText, mountPrefixes);
-    const change = contractChange(
-        { beforeText, afterText },
-        delta,
-        firstEnvLines(state, task, `${root}::${file}`, beforeText),
-    );
-    if (!change) return [];
-    let pending = state?.pendingDriftChecks ?? [];
     const findings = [],
         editedFiles = editedInPrompt(state, root);
-    for (const { path: artifactPath, relation, via } of targets) {
-        const check = { root, file, artifactPath, relation, via, mountPrefixes };
-        const refs = recheckRuntimeArtifactDrift(root, { ...check, ...change, editedFiles });
-        for (const ref of refs ?? []) findings.push({ file, relation, ...ref, path: ref.path ?? artifactPath });
-        if (!state || !task || relation === "doc_link" || refs?.length === 0) continue;
-        const same = (c) => c.root === root && c.file === file && c.artifactPath === artifactPath;
-        const earlier = pending.find(same)?.change;
-        pending = [...pending.filter((c) => !same(c)), { ...check, change: mergeChange(earlier, change), task }];
+    if (targets.length) {
+        if (delta === undefined) delta = contractDelta(root, file, beforeText, afterText, mountPrefixes);
+        const change = contractChange(
+            { beforeText, afterText },
+            delta,
+            firstEnvLines(state, task, `${root}::${file}`, beforeText),
+        );
+        if (change) {
+            let pending = state?.pendingDriftChecks ?? [];
+            for (const { path: artifactPath, relation, via } of targets) {
+                const check = { root, file, artifactPath, relation, via, mountPrefixes };
+                const refs = recheckRuntimeArtifactDrift(root, { ...check, ...change, editedFiles });
+                for (const ref of refs ?? []) findings.push({ file, relation, ...ref, path: ref.path ?? artifactPath });
+                if (!state || !task || relation === "doc_link" || refs?.length === 0) continue;
+                const same = (c) => c.root === root && c.file === file && c.artifactPath === artifactPath;
+                const earlier = pending.find(same)?.change;
+                pending = [
+                    ...pending.filter((c) => !same(c)),
+                    { ...check, change: mergeChange(earlier, change), task },
+                ];
+            }
+            if (state && task && pending.length) state.pendingDriftChecks = pending.slice(-16);
+        }
     }
-    if (state && task && pending.length) state.pendingDriftChecks = pending.slice(-16);
+    const baseBefore = firstFileText(state, task, root, file, beforeText);
+    const textDrift = findTextContractDrift(root, { file, beforeText: baseBefore, afterText, links, editedFiles });
+    for (const ref of textDrift) findings.push({ file, ...ref });
     return findings;
 }
 
@@ -373,8 +391,21 @@ export function verifyContractChecks(state, roots, input, host) {
         state.pendingContractChecks = state.pendingContractChecks.filter((check) => {
             if (!active.has(check.root)) return true;
             const breaks = recheckBreaks(check, editedInPrompt(state, check.root));
-            for (const { symbol, reason, callers } of breaks ?? [])
-                for (const { file, line } of callers) report(check, { path: file, line, text: `${symbol} ${reason}` });
+            for (const { symbol, reason, callers } of breaks ?? []) {
+                // Report one line per distinct broken file first so repeated sites in one file cannot crowd out others.
+                const seenFiles = new Set();
+                const first = [],
+                    rest = [];
+                for (const c of callers) {
+                    if (seenFiles.has(c.file)) rest.push(c);
+                    else {
+                        seenFiles.add(c.file);
+                        first.push(c);
+                    }
+                }
+                for (const { file, line } of [...first, ...rest])
+                    report(check, { path: file, line, text: `${symbol} ${reason}` });
+            }
             return breaks?.length !== 0;
         });
     }

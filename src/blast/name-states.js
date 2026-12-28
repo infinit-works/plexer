@@ -2,6 +2,7 @@
 import { WHOLE } from "../graph/types/terms.js";
 import { escapeRegExp } from "../util/spans.js";
 import { lastName, moduleOf } from "./project.js";
+import { isRestrictedRustPub, rustCratePrefix } from "./rust-cfg.js";
 import { isTypeScript } from "./shape-fit.js";
 
 const UNKNOWN = Object.freeze({});
@@ -35,6 +36,12 @@ function isPrivate({ name, signature }) {
 /** `isNamed` says that the file asks another file for the name, as with an import. */
 function isHidden(file, node, isNamed) {
     if (node.path === file.path) return false;
+    if (
+        file.lang === "rust" &&
+        isRestrictedRustPub(node.signature) &&
+        rustCratePrefix(file.path) !== rustCratePrefix(node.path)
+    )
+        return true;
     return isPrivate(node) || (!node.exported && Boolean(HIDES[file.lang]?.(file.path, node, isNamed)));
 }
 

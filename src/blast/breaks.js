@@ -163,19 +163,38 @@ const notChecked = (count) => (count ? ` (${count} more files not checked)` : ""
 export const uncheckedNote = (paths) =>
     `The diff is too large to check all of it for broken callers. Not checked: ${paths.slice(0, 5).join(", ")}${paths.length > 5 ? ` and ${paths.length - 5} more` : ""}`;
 
+/** Orders caller sites so each distinct file appears once before repeating extra lines in the same file. */
+function distinctFilesFirst(callers) {
+    const first = [],
+        rest = [],
+        seen = new Set();
+    for (const caller of callers) {
+        if (seen.has(caller.file)) rest.push(caller);
+        else {
+            seen.add(caller.file);
+            first.push(caller);
+        }
+    }
+    return [...first, ...rest];
+}
+
 /** One line for each cause, with as many places as fit. */
 export function formatBreaks(breaks, { maxBytes = 420 } = {}) {
     const lines = [];
     let left = maxBytes;
     for (const { symbol, reason, callers, unchecked } of breaks) {
-        const places = callers.map(({ file, line }) => `${file}:L${line}`);
-        const moreThan = (count) =>
+        const rawPlaces = callers.map(({ file, line }) => `${file}:L${line}`);
+        const moreThan = (places, count) =>
             (count < places.length ? ` and ${places.length - count} more` : "") + notChecked(unchecked);
-        const withPlaces = (count) =>
-            `⚠ contract break: ${symbol} ${reason} -> ${places.slice(0, count).join(", ")}${moreThan(count)}`;
+        const withPlaces = (places, count) =>
+            `⚠ contract break: ${symbol} ${reason} -> ${places.slice(0, count).join(", ")}${moreThan(places, count)}`;
+        const places =
+            Buffer.byteLength(withPlaces(rawPlaces, rawPlaces.length)) <= left
+                ? rawPlaces
+                : distinctFilesFirst(callers).map(({ file, line }) => `${file}:L${line}`);
         let count = places.length;
-        while (count > 1 && Buffer.byteLength(withPlaces(count)) > left) count--;
-        const line = truncateUtf8Bytes(withPlaces(count), maxBytes);
+        while (count > 1 && Buffer.byteLength(withPlaces(places, count)) > left) count--;
+        const line = truncateUtf8Bytes(withPlaces(places, count), maxBytes);
         if (lines.length && Buffer.byteLength(line) > left) break;
         lines.push(line);
         left -= Buffer.byteLength(line) + 1;
