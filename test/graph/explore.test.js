@@ -98,12 +98,18 @@ describe("plexer explore", () => {
         assert.doesNotMatch(result.text, /src\/[\w./-]+\.js/);
     });
 
-    it("prepends a compact Top places map before source blocks without duplicating entries", () => {
-        const result = explore(repo, "how does an upload get stored and retried when it fails");
+    it("prepends a compact Top places map before source blocks without duplicating immediately visible source", () => {
+        const result = explore(repo, "how does an upload get stored and retried when it fails", { budgetBytes: 1500 });
         const topAt = result.text.indexOf("Top places:\n");
         const fenceAt = result.text.indexOf("```");
         assert.ok(topAt > 0 && topAt < fenceAt && topAt < 500, result.text);
-        assert.match(result.text.slice(topAt, fenceAt), /storeWithRetry/);
+        const topEnd = result.text.indexOf("\n\n", topAt);
+        const topMap = result.text.slice(topAt, topEnd > topAt ? topEnd : fenceAt);
+        assert.doesNotMatch(
+            topMap,
+            new RegExp(`\\b${result.symbols[0].name}\\b`),
+            "first shown block must not repeat in Top places",
+        );
     });
 
     it("deprioritizes thin pass-through wrappers in favor of substantive implementations", async () => {
@@ -404,6 +410,85 @@ describe("plexer explore", () => {
             JSON.stringify(symbols),
         );
         assert.throws(() => explore(repo, "handleUpload", { in: "src/nothing" }), /nothing indexed under/);
+    });
+
+    it("AST-folds large files instead of blunt 80-line truncation", async () => {
+        const root = mkdtempSync(join(tmpdir(), "plexer-explore-fold-file-"));
+        try {
+            mkdirSync(join(root, "src"), { recursive: true });
+            const fns = Array.from({ length: 12 }, (_, i) =>
+                [
+                    `export function stageHandler_${i}(payload) {`,
+                    ...Array.from({ length: 8 }, (__, j) => `    const v${j} = payload.step_${j} ?? ${i + j};`),
+                    `    return v0 + v7;`,
+                    "}",
+                ].join("\n"),
+            );
+            writeFileSync(join(root, "src/pipeline.js"), `${fns.join("\n\n")}\n`);
+            await buildGraph(root, { graphOnly: true });
+            const { text } = explore(root, "src/pipeline.js");
+            assert.match(text, /AST-folded/);
+            assert.match(text, /stageHandler_11/, "late functions past line 80 should remain visible via AST folding");
+            assert.doesNotMatch(text, /\[truncated at L80\]/);
+        } finally {
+            closeSqliteStores();
+            rmSync(root, { recursive: true, force: true });
+        }
+    });
+
+    it("appends compact referenced local types and coupled Tests footer in flow mode", async () => {
+        const root = mkdtempSync(join(tmpdir(), "plexer-explore-pack-"));
+        try {
+            mkdirSync(join(root, "src/billing"), { recursive: true });
+            mkdirSync(join(root, "test"), { recursive: true });
+            writeFileSync(
+                join(root, "package.json"),
+                JSON.stringify({ name: "billing-demo", type: "module", scripts: { test: "node --test" } }),
+            );
+            writeFileSync(
+                join(root, "src/billing/types.ts"),
+                [
+                    "export interface LedgerConfig {",
+                    "    currency: string;",
+                    "    limit: number;",
+                    "}",
+                    "export type PrecisionRule = 'floor' | 'ceil' | 'nearest';",
+                ].join("\n") + "\n",
+            );
+            writeFileSync(
+                join(root, "src/billing/settle.ts"),
+                [
+                    'import type { LedgerConfig, PrecisionRule } from "./types.ts";',
+                    "export function applyRebateSurcharge(amount: number, cfg: LedgerConfig, rule: PrecisionRule): number {",
+                    "    const capped = Math.min(amount, cfg.limit);",
+                    "    const afterRebate = capped - 5;",
+                    "    return rule === 'floor' ? Math.floor(afterRebate) : Math.ceil(afterRebate);",
+                    "}",
+                ].join("\n") + "\n",
+            );
+            writeFileSync(
+                join(root, "test/settle.test.js"),
+                'import { applyRebateSurcharge } from "../src/billing/settle.ts";\ntest("settles", () => applyRebateSurcharge(10, { currency: "USD", limit: 100 }, "floor"));\n',
+            );
+            await buildGraph(root, { graphOnly: true });
+            const res = explore(root, "how does the rebate surcharge apply the cap before rounding");
+            assert.match(res.text, /Types:\n[\s\S]*LedgerConfig/);
+            assert.match(res.text, /PrecisionRule/);
+            assert.match(res.text, /Tests: test\/settle\.test\.js \| Run: node --test test\/settle\.test\.js/);
+            const typesBlock = res.text.slice(
+                res.text.indexOf("Types:\n"),
+                res.text.indexOf("\n\n", res.text.indexOf("Types:\n")),
+            );
+            const testsLine = res.text.slice(res.text.lastIndexOf("Tests:")).trim();
+            assert.ok(Buffer.byteLength(typesBlock) <= 400, `Types block too large: ${Buffer.byteLength(typesBlock)}B`);
+            assert.ok(Buffer.byteLength(testsLine) <= 250, `Tests footer too large: ${Buffer.byteLength(testsLine)}B`);
+            // Unrelated query emits neither Types nor Tests.
+            const unrelated = explore(root, "how does photosynthesis work in rainforest leaves");
+            assert.doesNotMatch(unrelated.text, /\bTypes:\n|\bTests:/);
+        } finally {
+            closeSqliteStores();
+            rmSync(root, { recursive: true, force: true });
+        }
     });
 
     it("runs from the CLI and inside a batch", () => {

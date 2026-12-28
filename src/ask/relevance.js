@@ -1,4 +1,6 @@
 /** Which words of a question say what it is about, and whether the best matches have enough of them. */
+import { tmpdir } from "node:os";
+import { basename, dirname, resolve } from "node:path";
 import { codeNames, isCompound, nameWords, searchWords } from "./words.js";
 
 /** Words of a lookup ("who calls", "how does"). They never name the thing looked for. */
@@ -22,17 +24,85 @@ const EVERYDAY = new Set([...LOOKUP_WORDS, ...PROSE].filter((word) => !NOUNS_IN_
 /** A pasted log can be long, and the request stands before it. */
 export const MAX_QUESTION = 4000;
 
+const GENERIC_REPO_SEGMENTS = new Set([
+    "src",
+    "lib",
+    "cli",
+    "api",
+    "web",
+    "app",
+    "core",
+    "sdk",
+    "ui",
+    "pkg",
+    "js",
+    "ts",
+    "py",
+    "go",
+    "rs",
+    "dev",
+    "test",
+    "tests",
+    "repo",
+    "project",
+    "workspace",
+    "service",
+    "server",
+    "client",
+    "main",
+    "master",
+    "worktree",
+    "branch",
+    "feat",
+    "fix",
+    "wip",
+]);
+const TEMP_DIR_SUFFIX_RE = /-[A-Za-z0-9]{6,}$/;
+
+/**
+ * Stemmed words from a repository directory's basename (e.g. `plexer` inside `/path/to/plexer`) so high-level
+ * discussion mentioning the repo name does not inflate Turn-0 relevance. Skips random `mkdtemp` root directories.
+ * @param {string | null | undefined} dir
+ * @returns {Set<string>}
+ */
+export function repoNameWords(dir) {
+    if (!dir || typeof dir !== "string") return new Set();
+    const abs = resolve(dir);
+    const base = basename(abs);
+    if (!base || base === "." || base === "/" || base.startsWith(".")) return new Set();
+    if (dirname(abs) === resolve(tmpdir()) && TEMP_DIR_SUFFIX_RE.test(base)) return new Set();
+    const segments = base.split(/[-_.\s]+/).filter(Boolean);
+    const words = new Set();
+    for (const seg of segments) {
+        if (segments.length > 1 && GENERIC_REPO_SEGMENTS.has(seg.toLowerCase())) continue;
+        for (const w of searchWords(seg)) if (w.length >= 2) words.add(w);
+    }
+    return words;
+}
+
 /**
  * Splits the words of a question into those that say what it is about and everyday words. An everyday word is telling
- * when the question writes it as code or has no others.
+ * when the question writes it as code or has no others. Repo-basename words are discounted to everyday unless written
+ * as code or they are the only telling words.
+ * @param {string} question
+ * @param {{ repoWords?: Set<string> | Iterable<string> }} [opts]
  * @returns {{ telling: Set<string>, everyday: Set<string>, exact: Set<string>, isVague: boolean }} `exact` has the
  * words written as code.
  */
-export function wordsOfQuestion(question) {
+export function wordsOfQuestion(question, opts = {}) {
     const text = question.replace(/\b\w+n['’]t\b|['’](?:ll|re|ve)\b/g, " ");
     const words = nameWords(text),
         exact = new Set([...codeNames(text)].flatMap(nameWords));
+    const repoWords = opts.repoWords ? new Set(opts.repoWords) : null;
     const telling = new Set(words.filter((word) => exact.has(word) || !EVERYDAY.has(word)));
+    if (repoWords?.size && telling.size > 1) {
+        const nonRepo = [...telling].filter((word) => exact.has(word) || !repoWords.has(word));
+        if (nonRepo.length) {
+            for (const word of [...telling]) {
+                if (!exact.has(word) && repoWords.has(word)) telling.delete(word);
+            }
+        }
+    }
     if (!telling.size) return { telling: new Set(words), everyday: telling, exact, isVague: true };
     return { telling, everyday: new Set(words.filter((word) => !telling.has(word))), exact, isVague: false };
 }

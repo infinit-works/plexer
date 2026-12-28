@@ -1,10 +1,15 @@
 import "../helpers/surface-helpers.js";
 import assert from "node:assert/strict";
+import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, test } from "node:test";
 import { buildGraph } from "../../src/graph/build.js";
 import { handleAgyPreInvocation } from "../../src/hooks/engine/agy-prompt.js";
 import { dispatchHostEvent } from "../../src/hooks/dispatch.js";
+import { addGraphLearning } from "../../src/storage/learnings.js";
+import { closeSqliteStores } from "../../src/storage/sqlite-store.js";
+import { contextDirFor } from "../../src/util/paths.js";
 import { checkoutFixture, writeFiles } from "../helpers/fixture.js";
 import { makeRepo } from "../helpers/hook-repo.js";
 
@@ -152,12 +157,41 @@ const PARCELS = {
 const contextOf = (out) => (out.trim() ? JSON.parse(out).hookSpecificOutput.additionalContext : "");
 
 describe("the prompt hook speaks only when the index clearly has the answer", () => {
-    test("a prompt that names no code gets places without source", async (t) => {
+    test("a prompt that names no code in a tiny repo gets places-only with a clear header", async (t) => {
         const context = contextOf(
             await (await makeRepo(t, PARCELS)).prompt("the customs tariff for a country comes out too low"),
         );
+        assert.match(context, /Candidate places only \(no source shown\)/);
+        assert.match(context, /plexer explore/);
         assert.match(context, /Places, best first:\nsrc\/tariff\.js\n {2}1-3 {2}customsTariff/);
         assert.doesNotMatch(context, /```/);
+    });
+    test("a high-confidence unnamed prompt in a real-sized repo inlines compact source and triggers learnings", async (t) => {
+        const files = {
+            ...unrelatedModules(["ingest", "route", "archive", "audit", "dispatch"]),
+            "src/billing/tariff.js":
+                [
+                    "export function calculateCustomsTariff(shipment, destinationCountry) {",
+                    "    const declaredValue = shipment.subtotalCents + shipment.insuranceCents;",
+                    "    const dutyRate = destinationCountry.customsDutyRate ?? 0.05;",
+                    "    return Math.round(declaredValue * dutyRate);",
+                    "}",
+                ].join("\n") + "\n",
+        };
+        const repo = await makeRepo(t, files);
+        addGraphLearning(contextDirFor(repo.root), {
+            kind: "invariant",
+            scopePath: "src/billing/tariff.js",
+            symbol: "calculateCustomsTariff",
+            note: "Always round customs duty in integer cents.",
+        });
+        const context = contextOf(
+            await repo.prompt("customs duty tariff calculation for destination country shipments returns wrong cents"),
+        );
+        assert.match(context, /treat it as read/);
+        assert.match(context, /src\/billing\/tariff\.js:L1-L5 {2}calculateCustomsTariff/);
+        assert.match(context, /Always round customs duty in integer cents/);
+        assert.ok(Buffer.byteLength(context, "utf8") <= 3276, `Turn-0 exceeded 3.2 KB: ${Buffer.byteLength(context)}B`);
     });
     test("a prompt that names a symbol gets its source, and Plexer remembers it as read", async (t) => {
         const repo = await makeRepo(t, PARCELS),
@@ -205,11 +239,93 @@ describe("the prompt hook speaks only when the index clearly has the answer", ()
     ]) {
         test(`${name} gets nothing`, async (t) => assert.equal(await (await makeRepo(t, PARCELS)).prompt(prompt), ""));
     }
-    test("a command before the request does not hide it", async (t) => {
+    test("host UI/meta slash commands are skipped outright while grounded /compact tasks and custom slash commands search", async (t) => {
+        const repo = await makeRepo(t, PARCELS);
+        for (const cmd of [
+            "/compact",
+            "/compact plexer should save more cost and wall time on this repo",
+            "/clear",
+            "/help weighParcel",
+            "/cost weighParcel",
+            "/model weighParcel",
+            "/status weighParcel",
+            "/resume weighParcel",
+            "/memory weighParcel",
+            "/plan",
+            "/plan discuss overall architecture and cost savings",
+            "/swarm audit weighParcel",
+            "/grill-me",
+            "/grill-me discuss the roadmap for next quarter",
+            "/learn weighParcel",
+            "/boost weighParcel",
+            "/schedule weighParcel",
+            "/browser weighParcel",
+            "/teamwork weighParcel",
+            "/plugin weighParcel",
+            "/theme weighParcel",
+            "/tasks weighParcel",
+            "/commit weighParcel",
+            "/review weighParcel",
+            "/simplify weighParcel",
+        ]) {
+            assert.equal(await repo.prompt(cmd), "", `expected ${cmd} to be skipped`);
+        }
         assert.match(
-            contextOf(await (await makeRepo(t, PARCELS)).prompt("/plan round up in `weighParcel`")),
+            contextOf(await repo.prompt("/compact round up in `weighParcel` in src/parcel.js")),
             /weighParcel/,
         );
+        assert.match(
+            contextOf(await (await makeRepo(t, PARCELS)).prompt("/fix round up in `customsTariff`")),
+            /customsTariff/,
+        );
+    });
+    test("discounts repo-basename words so high-level repo discussion does not misfire Turn-0", async (t) => {
+        const outer = mkdtempSync(join(tmpdir(), "plexer-reponame-"));
+        const repoDir = join(outer, "plexer");
+        mkdirSync(repoDir, { recursive: true });
+        t.after(() => {
+            closeSqliteStores();
+            rmSync(outer, { recursive: true, force: true });
+        });
+        writeFiles(repoDir, {
+            ...unrelatedModules(["ingest", "route", "archive", "audit"]),
+            "src/plexer-client.js":
+                [
+                    "export function resolveSocketPathFast(timeoutMs) {",
+                    "    // minimize startup cost and time",
+                    "    return timeoutMs > 0 ? '/tmp/plexer.sock' : '';",
+                    "}",
+                ].join("\n") + "\n",
+            "test/cost-walltime.test.js":
+                [
+                    "export function testPlexerApiCostWallTime() {",
+                    "    return { apiCost: 1, wallTime: 2, saved: true };",
+                    "}",
+                ].join("\n") + "\n",
+        });
+        await buildGraph(repoDir, { graphOnly: true });
+        const meta = await dispatchHostEvent(
+            "user-prompt-submit",
+            {
+                session_id: "repo-meta-1",
+                cwd: repoDir,
+                prompt: "plexer should be able to save more on API cost and wall time",
+            },
+            { captureStdout: true, sessionStore: new Map(), envFlags: {} },
+        );
+        assert.equal(meta, "", "high-level repo discussion mentioning basename should not misfire");
+        const grounded = contextOf(
+            await dispatchHostEvent(
+                "user-prompt-submit",
+                {
+                    session_id: "repo-meta-2",
+                    cwd: repoDir,
+                    prompt: "Update `resolveSocketPathFast` to handle empty timeoutMs",
+                },
+                { captureStdout: true, sessionStore: new Map(), envFlags: {} },
+            ),
+        );
+        assert.match(grounded, /resolveSocketPathFast/);
     });
     test("the terse note is off until someone turns it on", async (t) => {
         const repo = await makeRepo(t, PARCELS);

@@ -4,13 +4,16 @@
  * A question gets the source of the best matches in call order, then one line for each further place worth a look.
  * Symbol names get their definition with callers and callees, or the call path that joins them.
  */
-import { resolve } from "node:path";
+import { basename, posix, resolve } from "node:path";
+import { buildFoldedFileView } from "../ask/fold.js";
 import { loadGraphCached } from "../context/graph-store.js";
 import { assertPrefixIndexed } from "../context/scopes.js";
+import { canonicalFileStem, linkTestsForGraph } from "../context/test-links.js";
+import { detectTestRunner } from "../test-runner/impact-test.js";
 import { describeSymbol } from "./about.js";
 import { isFileLikeNode, tryRealpath } from "../util/fs.js";
 import { isArtifactNode, qualifiedName } from "../util/graph-types.js";
-import { contextDirFor, isTestPath, normalizePathPrefix, pathUnderPrefix } from "../util/paths.js";
+import { contextDirFor, isTestPath, normalizePathPrefix, pathUnderPrefix, toPosixPath } from "../util/paths.js";
 import { fileReader, normalizeRelFile, parseNodeSpan, parseSpanSpec } from "../util/spans.js";
 import { truncateUtf8Bytes } from "../util/truncate.js";
 import {
@@ -21,7 +24,14 @@ import {
     rank,
     relationWeight,
 } from "../ask/rank.js";
-import { LOOKUP_WORDS, MAX_QUESTION, NO_GOOD_MATCH, correctionNote, relevance } from "../ask/relevance.js";
+import {
+    LOOKUP_WORDS,
+    MAX_QUESTION,
+    NO_GOOD_MATCH,
+    correctionNote,
+    relevance,
+    repoNameWords,
+} from "../ask/relevance.js";
 import { CONTAINER_KINDS, codeNames, searchWords, startWithComment } from "../ask/words.js";
 
 export const DEFAULT_EXPLORE_BUDGET_BYTES = 8000;
@@ -36,12 +46,21 @@ const WHOLE_ON_PATH = 26;
 /** So many good places that do not fit end the search for source. */
 const MAX_MISSES = 4;
 /** Share of available budget for the compact top-ranked index and for inline source blocks. */
-const TOP_MAP_SHARE = 0.064,
-    MAX_TOP_MAP_BYTES = 500,
-    SOURCE_SHARE = 0.66;
-/** A hint is cheap: a list of places, and source only when the question names a symbol. */
-const HINT_BYTES = 2000,
-    HINT_BYTES_WITH_SOURCE = 4000;
+const TOP_MAP_SHARE = 0.068,
+    MAX_TOP_MAP_BYTES = 540,
+    SOURCE_SHARE = 0.68;
+/** A hint stays compact: places-only when uncertain, or 1-3 focused source excerpts when high-confidence. */
+const HINT_BYTES = 1650,
+    HINT_BYTES_WITH_SOURCE = 3200,
+    HINT_BYTES_UNNAMED_SOURCE = 3100;
+const MAX_TYPES_BYTES = 360,
+    MAX_TYPE_LINE = 115,
+    MAX_TESTS_BYTES = 220;
+const TYPE_DEF_KINDS = new Set(["type", "interface", "struct", "enum", "trait"]);
+const NON_RUNNABLE_TEST_BASE_RE =
+    /^(?:conftest\.py|__init__\.py|setup(?:[-_.]?tests?)?\.[cm]?[jt]sx?|(?:jest|vitest)\.setup\.[cm]?[jt]sx?|test[-_]?helpers?\.[a-z0-9]+|helpers?\.[cm]?[jt]sx?|fixtures?\.[a-z0-9]+)$/i;
+const HELPER_DIR_RE = /(?:^|\/)helpers?\//i,
+    NAMED_AS_TEST_RE = /(?:^test_|_test\.|[.-](?:test|spec)\.|Tests?\.)/;
 const MAX_SIGNATURE = 40;
 /** Longer lines are cut: they hold data. */
 const MAX_LINE = 300;
@@ -382,7 +401,7 @@ function topLevelFinder(graph, read, rarity) {
 }
 
 const blockOf = (node, cut, note = "") =>
-    `${pointerOf(node)}  ${labelOf(node)}${note}${cut.complete ? "" : "  (excerpt)"}\n\`\`\`\n${cut.text}\n\`\`\``;
+    `${pointerOf(node)}  ${labelOf(node)}${note}${cut.folded ? "  (AST-folded)" : cut.complete ? "" : "  (excerpt)"}\n\`\`\`\n${cut.text}\n\`\`\``;
 
 /**
  * The longest excerpt of a symbol whose block fits.
@@ -545,11 +564,59 @@ function isLargeContainer(graph, node) {
     );
 }
 
+/**
+ * AST-folded excerpt of a large container (`class`, `struct`, `impl`, ...) focusing on its matched member(s) while
+ * folding untouched sibling methods to 1-line signatures. Returns null if folding does not help or exceeds `maxBytes`.
+ */
+function foldedContainerCut(root, graph, node, focusMembers, maxBytes) {
+    if (!root || !CONTAINER_KINDS.has(node.kind) || !focusMembers.length) return null;
+    const span = parseNodeSpan(node);
+    if (!span || span.end - span.start + 1 <= 45) return null;
+    const focus = focusMembers.map((m) => qualifiedName(m) || m.name).filter(Boolean);
+    if (!focus.length) return null;
+    const view = buildFoldedFileView(root, node.path, { graph, focus });
+    if (view.error || !view.foldedCount) return null;
+    const rawLines = view.text.split("\n");
+    const open = rawLines.findIndex((line) => /^`{3,}/.test(line));
+    if (open < 0) return null;
+    let close = rawLines.length - 1;
+    while (close > open && !/^`{3,}\s*$/.test(rawLines[close])) close--;
+    const bodyLines = rawLines.slice(open + 1, close > open ? close : rawLines.length);
+    const kept = [];
+    const expandedNums = [];
+    let foldedInside = 0;
+    for (const line of bodyLines) {
+        const numbered = /^(\d+): /.exec(line);
+        if (numbered) {
+            const ln = Number(numbered[1]);
+            if (ln >= span.start && ln <= span.end) {
+                kept.push(clip(line, MAX_LINE));
+                expandedNums.push(ln);
+            }
+            continue;
+        }
+        const folded = /^\s*(?:\/\/\s*)?L(\d+)-L(\d+)\b/.exec(line);
+        if (folded) {
+            const s = Number(folded[1]),
+                e = Number(folded[2]);
+            if (s >= span.start && e <= span.end) {
+                kept.push(clip(line, MAX_LINE));
+                foldedInside++;
+            }
+        }
+    }
+    if (!foldedInside || !expandedNums.length) return null;
+    const cut = { text: kept.join("\n"), complete: false, lines: expandedNums, folded: true };
+    const bytes = Buffer.byteLength(blockOf(node, cut)) + 2;
+    return bytes <= maxBytes ? { cut, bytes } : null;
+}
+
 /** Source of the best places that fit, prioritizing substantive implementations over thin wrappers and tests. */
 function bestSources(
-    { graph, idx, read, rarity, topLevel, namedSet, literalNames, isFlowQuery, allowTests, allowExamples },
+    { root, graph, idx, read, rarity, topLevel, namedSet, literalNames, isFlowQuery, allowTests, allowExamples },
     places,
     budget,
+    { maxBlocks = Infinity, firstShareCap = null, skipTestBackfill = false } = {},
 ) {
     const scoreOf = new Map(places.map(({ node, score }) => [node.id, score]));
     const isExplicit = (name) => namedSet.has(name) || literalNames.has(name);
@@ -562,7 +629,18 @@ function bestSources(
     let left = budget,
         misses = 0;
 
+    const shareFor = (count) => {
+        const raw =
+            count === 0
+                ? Math.min(left, firstShareCap ?? Math.max(1800, Math.floor(budget * 0.45)))
+                : count <= 2
+                  ? Math.min(left, Math.max(1650, Math.floor(budget * 0.38)))
+                  : Math.min(left, Math.max(1200, Math.floor(budget * 0.28)));
+        return Math.min(left, raw);
+    };
+
     const tryAdd = (node) => {
+        if (cuts.size >= maxBlocks) return false;
         const lines = read(node.path);
         if (
             !lines ||
@@ -573,13 +651,7 @@ function bestSources(
         )
             return false;
         if (isWholeFile(node) && !topLevel(node.path).size) return false;
-        const count = cuts.size;
-        const share =
-            count === 0
-                ? Math.min(left, Math.max(1800, Math.floor(budget * 0.45)))
-                : count <= 2
-                  ? Math.min(left, Math.max(1650, Math.floor(budget * 0.38)))
-                  : Math.min(left, Math.max(1200, Math.floor(budget * 0.28)));
+        const share = shareFor(cuts.size);
         const cutTo = (maxLines) =>
             isWholeFile(node)
                 ? printLines(lines, best(topLevel(node.path), Math.min(maxLines, MAX_TOP_LEVEL_LINES)), 1, lines.length)
@@ -596,6 +668,7 @@ function bestSources(
 
     const flushWrappersAbove = (floorScore) => {
         while (
+            cuts.size < maxBlocks &&
             deferredWrappers.length &&
             deferredWrappers[0].score * 0.85 > floorScore &&
             misses < MAX_MISSES &&
@@ -607,9 +680,9 @@ function bestSources(
 
     // Pass 1: substantive production implementations (promoting direct callees of skipped wrappers and best methods of huge classes).
     for (const { node, score } of places) {
-        if (misses >= MAX_MISSES || left < 160) break;
+        if (cuts.size >= maxBlocks || misses >= MAX_MISSES || left < 160) break;
         flushWrappersAbove(score);
-        if (misses >= MAX_MISSES || left < 160) break;
+        if (cuts.size >= maxBlocks || misses >= MAX_MISSES || left < 160) break;
         const testish =
             (!allowTests && (isTestPath(node.path) || TEST_SYMBOL_NAME.test(node.name ?? ""))) ||
             (!allowExamples && EXAMPLE_OR_BENCH_PATH.test(node.path));
@@ -618,10 +691,20 @@ function bestSources(
             continue;
         }
         if (isLargeContainer(graph, node)) {
+            const rankedMembers = places
+                .filter(
+                    ({ node: m }) => m !== node && !CONTAINER_KINDS.has(m.kind) && contains(node, m) && !cuts.has(m),
+                )
+                .slice(0, 2)
+                .map(({ node: m }) => m);
+            const folded = foldedContainerCut(root, graph, node, rankedMembers, shareFor(cuts.size));
+            if (folded && !cuts.has(node) && ![...cuts].some(([seen, cut]) => alreadyCovered(seen, cut, node))) {
+                cuts.set(node, folded.cut);
+                left -= folded.bytes;
+                continue;
+            }
             deferredOther.push(node);
-            const bestMember = places.find(
-                ({ node: m }) => m !== node && !CONTAINER_KINDS.has(m.kind) && contains(node, m) && !cuts.has(m),
-            )?.node;
+            const bestMember = rankedMembers[0];
             if (bestMember && !queued.has(bestMember.id)) {
                 queued.add(bestMember.id);
                 tryAdd(bestMember);
@@ -652,7 +735,13 @@ function bestSources(
     // Pass 2: fill remaining budget with deferred wrappers, large containers, and test/example matches when room allows.
     misses = 0;
     for (const node of [...deferredWrappers.map((w) => w.node), ...deferredOther]) {
-        if (misses >= MAX_MISSES || left < 160) break;
+        if (cuts.size >= maxBlocks || misses >= MAX_MISSES || left < 160) break;
+        if (
+            skipTestBackfill &&
+            !isExplicit(node.name) &&
+            (isTestPath(node.path) || TEST_SYMBOL_NAME.test(node.name ?? "") || EXAMPLE_OR_BENCH_PATH.test(node.path))
+        )
+            continue;
         tryAdd(node);
     }
 
@@ -664,7 +753,7 @@ function bestSources(
             siteOf(via) ? `  ← ${labelOf(idx.nodeById.get(via.from))}, line ${siteOf(via)}` : "",
         ),
     );
-    return { shown: rows.map((row) => row.node), source: blocks.join("\n\n") };
+    return { shown: rows.map((row) => row.node), blocks, source: blocks.join("\n\n") };
 }
 
 /** `Owner.name(parameters)` without modifiers, on one line. */
@@ -713,8 +802,8 @@ function listPlaces(
     };
 }
 
-function furtherPlaces(view, places, shown, budget) {
-    return listPlaces(view, places, shown, budget).text;
+function furtherPlaces(view, places, shown, budget, compact = true) {
+    return listPlaces(view, places, shown, budget, { compact }).text;
 }
 
 const describe = (nodes) =>
@@ -745,6 +834,267 @@ function documentLine(ranking) {
     return `In the documentation: ${sections.map(({ node }) => `${pointerOf(node)} "${clip(node.name, MAX_SIGNATURE)}"`).join(", ")}`;
 }
 
+function oneLineTypeDef(node, read) {
+    const lines = read(node.path);
+    const span = parseNodeSpan(node);
+    if (lines && span && span.start <= lines.length) {
+        const end = Math.min(span.end, lines.length, span.start + 5);
+        const raw = [];
+        for (let l = span.start; l <= end; l++) {
+            const trimmed = lines[l - 1].trim();
+            if (!trimmed || COMMENT_OR_BLANK.test(trimmed)) continue;
+            raw.push(trimmed);
+            if (raw.join(" ").length >= MAX_TYPE_LINE) break;
+        }
+        if (raw.length) {
+            let joined = raw.join(" ").replace(/\s+/g, " ");
+            if (end < span.end && joined.length < MAX_TYPE_LINE - 4) {
+                const opens = (joined.match(/\{/g) ?? []).length;
+                const closes = (joined.match(/\}/g) ?? []).length;
+                joined += opens > closes ? " … }" : " …";
+            }
+            return clip(joined, MAX_TYPE_LINE);
+        }
+    }
+    const sig = (node.signature ?? "").replace(/\s+/g, " ").trim();
+    return clip(sig || `${node.kind} ${labelOf(node)}`, MAX_TYPE_LINE);
+}
+
+/** Compact 1-line definitions of local types/structs/interfaces referenced by `shown` symbols. */
+function referencedTypesSection(graph, idx, read, shown, maxBytes = MAX_TYPES_BYTES) {
+    if (!shown.length || maxBytes < 60) return "";
+    const shownIds = new Set(shown.map((n) => n.id));
+    const isCovered = (target) => shownIds.has(target.id) || shown.some((seen) => contains(seen, target));
+    const found = new Map();
+    const record = (target, order) => {
+        if (!isSymbol(target) || isTestish(target) || isCovered(target)) return;
+        const prev = found.get(target.id);
+        if (prev) prev.count++;
+        else found.set(target.id, { node: target, count: 1, order });
+    };
+
+    for (const [order, node] of shown.entries()) {
+        for (const edge of idx.outEdges.get(node.id) ?? []) {
+            if (edge.broken) continue;
+            const target = idx.nodeById.get(edge.target);
+            if (!target) continue;
+            if (
+                TYPE_DEF_KINDS.has(target.kind) ||
+                (target.kind === "class" &&
+                    (edge.typeOnly || edge.relation === "extends" || edge.relation === "implements"))
+            ) {
+                record(target, order);
+            }
+        }
+        // Fallback for local/same-package/imported type names visible in the symbol signature.
+        const lines = read(node.path) ?? [];
+        const span = parseNodeSpan(node);
+        const headText = [
+            node.signature ?? "",
+            ...(span ? lines.slice(span.start - 1, Math.min(span.end, span.start + 3)) : []),
+        ].join(" ");
+        const tokens = new Set(headText.match(/\b[A-Za-z_][A-Za-z0-9_]{2,}\b/g) ?? []);
+        if (!tokens.size) continue;
+        const candFiles = new Set([node.path]);
+        for (const edge of idx.outEdges.get(node.path) ?? []) {
+            if (edge.relation === "imports" && !edge.broken) {
+                const target = idx.nodeById.get(edge.target);
+                if (target?.path) candFiles.add(target.path);
+            }
+        }
+        if (node.path.endsWith(".go")) {
+            const dir = posix.dirname(node.path);
+            for (const path of graph._nodesByPath?.keys() ?? []) {
+                if (candFiles.size >= 14) break;
+                if (path.endsWith(".go") && posix.dirname(path) === dir && !isTestPath(path)) candFiles.add(path);
+            }
+        }
+        let scanned = 0;
+        for (const file of candFiles) {
+            if (++scanned > 14) break;
+            for (const candidate of graph._nodesByPath?.get(file) ?? []) {
+                if (TYPE_DEF_KINDS.has(candidate.kind) && tokens.has(candidate.name)) record(candidate, order);
+            }
+        }
+    }
+
+    if (!found.size) return "";
+    const ranked = [...found.values()].sort(
+        (a, b) =>
+            b.count - a.count ||
+            a.order - b.order ||
+            (a.node.path < b.node.path ? -1 : a.node.path > b.node.path ? 1 : 0),
+    );
+    const out = ["Types:"];
+    let used = Buffer.byteLength("Types:");
+    for (const { node } of ranked.slice(0, 5)) {
+        const start = parseNodeSpan(node)?.start ?? 1;
+        const line = `  ${node.path}:L${start}  ${oneLineTypeDef(node, read)}`;
+        const bytes = Buffer.byteLength(line) + 1;
+        if (used + bytes > maxBytes) {
+            if (out.length === 1) {
+                const avail = maxBytes - used - 2;
+                if (avail >= 30) out.push(truncateUtf8Bytes(line, avail, "…"));
+            }
+            break;
+        }
+        out.push(line);
+        used += bytes;
+    }
+    return out.length > 1 ? out.join("\n") : "";
+}
+
+function isRunnableCoupledTest(relPath) {
+    const norm = toPosixPath(relPath).replace(/^\.\//, "");
+    const base = posix.basename(norm);
+    if (!norm || !isTestPath(norm) || NON_RUNNABLE_TEST_BASE_RE.test(base)) return false;
+    if (HELPER_DIR_RE.test(norm) && !NAMED_AS_TEST_RE.test(base)) return false;
+    if (/\.(?:py|go)$/.test(base) && !/^tests?[_.]|_test\.\w+$/.test(base)) return false;
+    return true;
+}
+
+function targetedTestCommand(runner, files) {
+    if (!runner || runner.kind === "unknown" || !files.length) return "";
+    if (runner.kind === "node-test") {
+        const base = runner.baseArgs?.length ? runner.baseArgs : ["--test"];
+        return `node ${[...base, ...files].join(" ")}`;
+    }
+    if (runner.kind === "vitest") return `npx vitest run ${files.join(" ")}`;
+    if (runner.kind === "jest") return `npx jest ${files.join(" ")}`;
+    if (runner.kind === "bun") return `bun test ${files.join(" ")}`;
+    if (runner.kind === "pytest" && runner.available !== false) return `pytest ${files.join(" ")}`;
+    if (runner.kind === "unittest" || (runner.kind === "pytest" && runner.available === false)) {
+        const targets = files.map((f) => {
+            const norm = toPosixPath(f).replace(/^\.\//, "");
+            if (!norm.endsWith(".py")) return norm;
+            const parts = norm.slice(0, -3).split("/");
+            return parts.every((p) => /^[A-Za-z_][A-Za-z0-9_]*$/.test(p)) ? parts.join(".") : norm;
+        });
+        return `python3 -m unittest ${targets.join(" ")}`;
+    }
+    if (runner.kind === "go-test") {
+        const pkgs = [
+            ...new Set(
+                files.map((f) => {
+                    const d = posix.dirname(toPosixPath(f).replace(/^\.\//, ""));
+                    return !d || d === "." ? "." : d.startsWith("./") ? d : `./${d}`;
+                }),
+            ),
+        ].sort();
+        return `go test ${pkgs.join(" ")}`;
+    }
+    if (runner.kind === "cargo-test") {
+        const norm = toPosixPath(files[0]).replace(/^\.\//, "");
+        const crateInteg = /^crates\/([^/]+)\/tests\/([^/]+)\.rs$/.exec(norm);
+        if (crateInteg) return `cargo test -p ${crateInteg[1]} --test ${crateInteg[2]}`;
+        if (norm.startsWith("tests/") && norm.endsWith(".rs")) return `cargo test --test ${basename(norm, ".rs")}`;
+        const mod = basename(norm, ".rs").replace(/_test$/, "");
+        return mod ? `cargo test --lib ${mod}` : "cargo test";
+    }
+    if (runner.kind === "lune") return `lune run ${files[0]}`;
+    if (runner.kind === "npm-test" || !runner.supportsFileArgs) return runner.fullCommand || "npm test";
+    return `${runner.fullCommand || basename(runner.cmd)} ${files.join(" ")}`.trim();
+}
+
+/** Compact 1-2 line footer naming coupled test files and a targeted runnable test command. */
+function coupledTestsFooter(root, graph, shown, maxBytes = MAX_TESTS_BYTES) {
+    if (!shown.length || maxBytes < 48) return "";
+    const prod = shown.filter((node) => !isTestPath(node.path));
+    if (!prod.length) return "";
+    const links = linkTestsForGraph(graph);
+    const tierRank = { symbol_call: 3, module_import: 2, stem_companion: 1 };
+    const scores = new Map();
+    for (const [rankIdx, node] of prod.entries()) {
+        const entries = isWholeFile(node)
+            ? links.testsForFile(node.path)
+            : links.testsForSymbol(node.id, node.path, true);
+        const prodStem = canonicalFileStem(node.path);
+        const weight = 1 / (rankIdx + 1);
+        for (const { testFile, kind } of entries) {
+            if (!isRunnableCoupledTest(testFile)) continue;
+            const stemBonus = prodStem.length >= 2 && canonicalFileStem(testFile) === prodStem ? 0.5 : 0;
+            const tier = (tierRank[kind] ?? 1) + stemBonus;
+            const rankScore = tier / (1 + rankIdx * 0.35);
+            const isExampleTest = /(?:^|[_.-])example[_.-]?test\./i.test(posix.basename(testFile));
+            const prev = scores.get(testFile);
+            if (!prev) scores.set(testFile, { bestScore: rankScore, weight, isExampleTest });
+            else {
+                prev.bestScore = Math.max(prev.bestScore, rankScore);
+                prev.weight += weight;
+            }
+        }
+    }
+    if (!scores.size) return "";
+    const allTests = [...scores.entries()]
+        .sort(
+            (a, b) =>
+                Number(a[1].isExampleTest) - Number(b[1].isExampleTest) ||
+                b[1].bestScore - a[1].bestScore ||
+                b[1].weight - a[1].weight ||
+                (a[0] < b[0] ? -1 : 1),
+        )
+        .map(([file]) => file);
+    const runner = detectTestRunner(root);
+    for (let k = Math.min(3, allTests.length); k >= 1; k--) {
+        const picked = allTests.slice(0, k);
+        const extra = allTests.length > k ? ` (+${allTests.length - k} more)` : "";
+        const filesText = `${picked.join(", ")}${extra}`;
+        const cmd = targetedTestCommand(runner, picked);
+        const single = cmd ? `Tests: ${filesText} | Run: ${cmd}` : `Tests: ${filesText}`;
+        if (single.length <= 130 && Buffer.byteLength(single) <= maxBytes) return single;
+        const twoLine = cmd ? `Tests: ${filesText}\nRun: ${cmd}` : `Tests: ${filesText}`;
+        if (Buffer.byteLength(twoLine) <= maxBytes) return twoLine;
+    }
+    const fallback = `Tests: ${allTests[0]}`;
+    return Buffer.byteLength(fallback) <= maxBytes ? fallback : truncateUtf8Bytes(fallback, maxBytes, "…");
+}
+
+/**
+ * Decides whether an unnamed Turn-0 hint match is strong enough to inline 1-3 compact source excerpts instead of a
+ * places-only list. Requires a real repository (>= 50 indexed symbols), a production top hit (unless tests were asked
+ * for), size-normalized BM25 evidence, and clear telling-word coverage or dominance over the runner-up.
+ */
+function shouldShowHintSource(ranking, places, view) {
+    if (ranking.named.length > 0) return true;
+    if (ranking.isVague || ranking.size < 50 || (view.graph?._nodesByPath?.size ?? 0) < 10) return false;
+    const prod = view.allowTests
+        ? places
+        : places.filter(
+              ({ node }) =>
+                  !isTestPath(node.path) &&
+                  !TEST_SYMBOL_NAME.test(node.name ?? "") &&
+                  (view.allowExamples || !EXAMPLE_OR_BENCH_PATH.test(node.path)),
+          );
+    const top1 = prod[0];
+    if (!top1 || (isWholeFile(top1.node) && !view.topLevel(top1.node.path).size)) return false;
+    if (places[0] && top1.score < places[0].score * 0.85) return false;
+    const logSize = Math.log(Math.max(2, ranking.size));
+    if (top1.score < Math.max(9.5, 1.35 * logSize)) return false;
+
+    const words = [...ranking.rarity];
+    const totalWeight = words.reduce((sum, [, w]) => sum + w, 0);
+    if (!totalWeight) return false;
+    const guessed = new Set(ranking.corrected.values());
+    const exact = words.filter(([word]) => top1.matched.has(word) && !guessed.has(word));
+    if (!exact.length) return false;
+    const cov1 = exact.reduce((sum, [, w]) => sum + w, 0) / totalWeight;
+    const naming = new Set(searchWords(`${top1.node.name} ${top1.node.owner ?? ""} ${top1.node.path}`));
+    const strong1 = exact.filter(([word]) => naming.has(word)).reduce((sum, [, w]) => sum + w, 0) / totalWeight;
+    // Do not inline source on low-score body-only 2-word coincidences (let weak-hint filter inspect places-only).
+    if (top1.score < 15 && strong1 === 0 && cov1 < 0.4) return false;
+
+    const top2 = prod[1];
+    const nextFile = prod.find(({ node }) => node.path !== top1.node.path);
+    const ratio12 = top2 ? top1.score / Math.max(1e-9, top2.score) : Infinity;
+    const fileRatio = nextFile ? top1.score / Math.max(1e-9, nextFile.score) : Infinity;
+
+    if (exact.length >= 2 && cov1 >= 0.2) return true;
+    if (exact.length >= 2 && cov1 >= 0.14 && (ratio12 >= 1.1 || fileRatio >= 1.12 || strong1 >= 0.06)) return true;
+    if (exact.length >= 3 && top1.score >= 16) return true;
+    if (exact.length >= 1 && cov1 >= 0.45 && strong1 >= 0.25) return true;
+    return false;
+}
+
 /** A question: compact top-ranked map, source of the best implementations, then further places. */
 function answerQuestion({ root, graph, idx, budget, title, isHint, question }, ranking) {
     const places = ranking.ranked.filter(({ node }) => isSymbol(node) || (isWholeFile(node) && !isArtifactNode(node)));
@@ -764,6 +1114,7 @@ function answerQuestion({ root, graph, idx, budget, title, isHint, question }, r
         namedSet = new Set(ranking.named),
         literalNames = new Set(question.match(/\b[A-Z][A-Za-z0-9_]{2,}\b/g) ?? []),
         view = {
+            root,
             graph,
             idx,
             read,
@@ -777,7 +1128,18 @@ function answerQuestion({ root, graph, idx, budget, title, isHint, question }, r
         };
     const head = [title, correctionNote(ranking), documents].filter(Boolean).join("\n"),
         score = places[0].score;
-    const { isRelevant, isClear } = relevance(ranking, places);
+    const prodPlaces =
+        view.allowTests && view.allowExamples
+            ? places
+            : places.filter(
+                  ({ node }) =>
+                      (view.allowTests || !(isTestPath(node.path) || TEST_SYMBOL_NAME.test(node.name ?? ""))) &&
+                      (view.allowExamples || !EXAMPLE_OR_BENCH_PATH.test(node.path)),
+              );
+    const { isRelevant, isClear } =
+        isHint && !view.allowTests && !ranking.named.length
+            ? relevance(ranking, prodPlaces)
+            : relevance(ranking, places);
     if (isHint && !isClear) return null;
     if (!isRelevant) {
         return {
@@ -788,50 +1150,79 @@ function answerQuestion({ root, graph, idx, budget, title, isHint, question }, r
             text: `${head}\n\n${NO_GOOD_MATCH} Try a symbol name, or \`plexer grep\` for literal text.\n`,
         };
     }
-    if (isHint && !ranking.named.length) {
-        const list = furtherPlaces(view, places, [], HINT_BYTES - Buffer.byteLength(head) - 40);
+    if (isHint && !shouldShowHintSource(ranking, places, view)) {
+        const list = furtherPlaces(view, places, [], Math.min(budget, HINT_BYTES) - Buffer.byteLength(head) - 40);
         const text = [head, list && `Places, best first:\n${list}`].filter(Boolean).join("\n\n");
         return { mode: "flow", symbols: [], score, confident: true, text: `${text}\n` };
     }
-    const avail = Math.max(400, budget - Buffer.byteLength(head) - 80);
-    const topBudget =
-        places.length > 1 && avail >= 800 ? Math.min(Math.floor(avail * TOP_MAP_SHARE), MAX_TOP_MAP_BYTES) : 0;
+    const effectiveBudget = isHint
+        ? Math.min(budget, ranking.named.length ? HINT_BYTES_WITH_SOURCE : HINT_BYTES_UNNAMED_SOURCE)
+        : budget;
+    const avail = Math.max(400, effectiveBudget - Buffer.byteLength(head) - 80);
+    const topBudgetEstimate =
+        places.length > 1 && avail >= 800
+            ? isHint
+                ? effectiveBudget >= 2400
+                    ? 420
+                    : 0
+                : Math.min(Math.floor(avail * TOP_MAP_SHARE), MAX_TOP_MAP_BYTES)
+            : 0;
+    const sourceBudget = isHint
+        ? Math.min(
+              Math.floor(avail * (ranking.named.length ? 0.74 : 0.7)),
+              Math.max(300, avail - topBudgetEstimate - 120),
+          )
+        : Math.floor(Math.max(300, avail - topBudgetEstimate) * SOURCE_SHARE);
+    const { shown, blocks, source } = bestSources(view, places, sourceBudget, {
+        maxBlocks: isHint ? (ranking.named.length ? 4 : 3) : Infinity,
+        firstShareCap: isHint ? Math.min(1450, Math.floor(sourceBudget * 0.62)) : null,
+        skipTestBackfill: isHint && !view.allowTests,
+    });
     const topCandidates =
         view.allowTests && view.allowExamples
             ? places
             : [
-                  ...places.filter(
-                      ({ node }) =>
-                          (view.allowTests || !(isTestPath(node.path) || TEST_SYMBOL_NAME.test(node.name ?? ""))) &&
-                          (view.allowExamples || !EXAMPLE_OR_BENCH_PATH.test(node.path)),
-                  ),
+                  ...prodPlaces,
                   ...places.filter(
                       ({ node }) =>
                           (!view.allowTests && (isTestPath(node.path) || TEST_SYMBOL_NAME.test(node.name ?? ""))) ||
                           (!view.allowExamples && EXAMPLE_OR_BENCH_PATH.test(node.path)),
                   ),
               ];
-    const top = topBudget
-        ? listPlaces(view, topCandidates, [], topBudget, {
+    // Skip every shown symbol whose source block already starts inside the first 2 KB so Top places never repeats
+    // source visible right below it, while still indexing deeper blocks (> 2 KB) and unshown top candidates.
+    const visibleIn2KB = [];
+    let sourceOffset = Buffer.byteLength(head) + 2 + (topBudgetEstimate ? topBudgetEstimate + 16 : 0);
+    for (let i = 0; i < shown.length; i++) {
+        if (i === 0 || sourceOffset <= 1850) visibleIn2KB.push(shown[i]);
+        sourceOffset += Buffer.byteLength(blocks[i]) + 2;
+    }
+    const top = topBudgetEstimate
+        ? listPlaces(view, topCandidates, visibleIn2KB, topBudgetEstimate, {
               maxSig: MAX_SIGNATURE,
               maxSameName: MAX_SAME_NAME,
               compact: true,
           })
         : { text: "", listed: new Set() };
     const topSection = top.text ? `Top places:\n${top.text}` : "";
-    const afterTop = Math.max(300, budget - Buffer.byteLength(head) - Buffer.byteLength(topSection) - 60);
-    const { shown, source } = bestSources(view, places, Math.floor(afterTop * SOURCE_SHARE));
+    const allowEnrich = !isHint && shown.length > 0 && effectiveBudget >= 2400;
+    const typesSection = allowEnrich ? referencedTypesSection(graph, idx, read, shown, MAX_TYPES_BYTES) : "";
+    const testsSection = allowEnrich ? coupledTestsFooter(root, graph, shown, MAX_TESTS_BYTES) : "";
     const usedBytes =
         Buffer.byteLength(head) +
         (topSection ? Buffer.byteLength(topSection) + 2 : 0) +
-        (source ? Buffer.byteLength(source) + 2 : 0);
+        (source ? Buffer.byteLength(source) + 2 : 0) +
+        (typesSection ? Buffer.byteLength(typesSection) + 2 : 0) +
+        (testsSection ? Buffer.byteLength(testsSection) + 2 : 0);
     const skipFurther = [...shown, ...top.listed];
-    const list = furtherPlaces(view, places, skipFurther, Math.max(0, budget - usedBytes - 40));
+    const list = furtherPlaces(view, places, skipFurther, Math.max(0, effectiveBudget - usedBytes - 40));
     const text = [
         head,
         topSection,
         source,
+        typesSection,
         list && `${shown.length ? "Further places" : "Places"}, best first:\n${list}`,
+        testsSection,
     ]
         .filter(Boolean)
         .join("\n\n");
@@ -889,7 +1280,12 @@ export function explore(dir, query, opts = {}) {
     if (found.length === 1 && !leftover.length) return answer(answerSymbol(context, found[0].nodes));
     if (found.length > 1 && leftover.length <= 1) return answer(answerPath(context, found));
 
-    const ranking = rank(outDir, question, { nodeOf: (id) => idx.nodeById.get(id), idx, within });
+    const ranking = rank(outDir, question, {
+        nodeOf: (id) => idx.nodeById.get(id),
+        idx,
+        within,
+        repoWords: repoNameWords(context.root),
+    });
     if (!ranking) return empty(NO_INDEX);
     const places = answerQuestion(context, ranking);
     return places

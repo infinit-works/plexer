@@ -199,11 +199,11 @@ function lendAlongLinks(found, idx, nodeOf, within, aboutTests, aboutExamples) {
  *   Best first, with the weight of each word searched for, and the words taken for typos. `sections` are places in
  *   documents that match better than any code. Null when the index has to be built first.
  */
-export function rank(outDir, question, { nodeOf, idx, within }) {
+export function rank(outDir, question, { nodeOf, idx, within, repoWords }) {
     const store = openSearchIndex(outDir);
     if (!store) return null;
     const text = question.slice(0, MAX_QUESTION),
-        words = wordsOfQuestion(text),
+        words = wordsOfQuestion(text, { repoWords }),
         aboutTests = ABOUT_TESTS.test(text),
         aboutExamples = ABOUT_EXAMPLES.test(text);
     const { found, rarity, corrected, size } = scoreWords(

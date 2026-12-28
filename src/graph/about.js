@@ -3,6 +3,8 @@
  * notes.
  */
 import { extname } from "node:path";
+import { buildFoldedFileView } from "../ask/fold.js";
+import { CONTAINER_KINDS } from "../ask/words.js";
 import { computeInDegree, isWalkEdgeAllowed } from "../context/symbol-query.js";
 import { linkTestsForGraph } from "../context/test-links.js";
 import { queryMatchingLearnings } from "../storage/learnings.js";
@@ -68,13 +70,79 @@ function mostUsed(graph, nodes) {
         .slice(0, MAX_TARGETS);
 }
 
-function targetSection(read, nodes, range) {
+/** Extracts the fenced body of a `buildFoldedFileView` result, optionally sliced to `[start, end]`. */
+function extractFoldedBody(foldedText, range = null) {
+    const lines = String(foldedText ?? "").split("\n");
+    const open = lines.findIndex((line) => /^`{3,}/.test(line));
+    if (open < 0) return "";
+    let close = lines.length - 1;
+    while (close > open && !/^`{3,}\s*$/.test(lines[close])) close--;
+    const body = lines.slice(open + 1, close > open ? close : lines.length);
+    if (!range) return body.join("\n");
+    const inRange = [];
+    for (const line of body) {
+        const numbered = /^(\d+): /.exec(line);
+        if (numbered) {
+            const ln = Number(numbered[1]);
+            if (ln >= range.start && ln <= range.end) inRange.push(line);
+            continue;
+        }
+        const folded = /^\s*(?:\/\/\s*)?L(\d+)-L(\d+)\b/.exec(line);
+        if (folded) {
+            const s = Number(folded[1]),
+                e = Number(folded[2]);
+            if (s >= range.start && e <= range.end) inRange.push(line);
+        }
+    }
+    return inRange.join("\n");
+}
+
+function targetSection(root, graph, read, nodes, range) {
     return [
         "## Target",
         ...nodes.flatMap((node) => {
             const lines = read(node.path) ?? [],
                 total = lines.length - (lines.at(-1) === "" ? 1 : 0),
                 span = range ?? parseNodeSpan(node) ?? { start: 1, end: total };
+            const ext = extname(node.path).slice(1).toLowerCase();
+            // Large files and large containers get an AST-folded outline instead of blunt head truncation.
+            if (!range && isFile(node) && total > MAX_FILE_LINES) {
+                const folded = buildFoldedFileView(root, node.path, { graph });
+                const body = !folded.error && folded.foldedCount > 0 ? extractFoldedBody(folded.text) : "";
+                if (body) {
+                    return [
+                        `${node.path}:L1-L${total} (of ${total} lines, AST-folded · ${folded.foldedCount} folded)`,
+                        `\`\`\`${ext}\n${body}\n\`\`\``,
+                    ];
+                }
+            }
+            if (
+                !range &&
+                !isFile(node) &&
+                CONTAINER_KINDS.has(node.kind) &&
+                span.end - span.start + 1 > MAX_SYMBOL_LINES
+            ) {
+                const members = (graph._nodesByPath?.get(node.path) ?? [])
+                    .filter((other) => {
+                        if (other === node || isFile(other) || isArtifactNode(other)) return false;
+                        const sp = parseNodeSpan(other);
+                        return sp && sp.start > span.start && sp.end <= span.end;
+                    })
+                    .sort((a, b) => startOf(a) - startOf(b));
+                const entry =
+                    members.find((m) => /^(?:constructor|__init__|new|init)$/i.test(m.name)) ?? members[0] ?? null;
+                const folded = entry
+                    ? buildFoldedFileView(root, node.path, { graph, focus: [qualifiedName(entry) || entry.name] })
+                    : null;
+                const body =
+                    folded && !folded.error && folded.foldedCount > 0 ? extractFoldedBody(folded.text, span) : "";
+                if (body) {
+                    return [
+                        `${node.name} (${node.kind}) — ${node.path}:L${span.start}-L${span.end} (of ${total} lines, AST-folded)`,
+                        `\`\`\`${ext}\n${body}\n\`\`\``,
+                    ];
+                }
+            }
             const most = range ? MAX_RANGE_LINES : isFile(node) ? MAX_FILE_LINES : MAX_SYMBOL_LINES;
             const start = Math.min(span.start, total),
                 end = Math.min(span.end, total, start + most - 1);
@@ -84,7 +152,7 @@ function targetSection(read, nodes, range) {
                 .join("\n");
             return [
                 `${isFile(node) ? "" : `${node.name} (${node.kind}) — `}${node.path}:L${start}-L${end} (of ${total} lines)`,
-                ...(code ? [`\`\`\`${extname(node.path).slice(1).toLowerCase()}\n${code}\n\`\`\``] : []),
+                ...(code ? [`\`\`\`${ext}\n${code}\n\`\`\``] : []),
                 ...(end < Math.min(span.end, total) ? [`[truncated at L${end}]`] : []),
             ];
         }),
@@ -270,7 +338,7 @@ export function describeSymbol({ root, contextDir, graph, idx, budget, title }, 
         weight: WEIGHTS[key],
         text: lines.length ? [`## ${heading}`, ...lines].join("\n") : "",
     });
-    const code = { weight: WEIGHTS.target, text: targetSection(read, nodes, range) };
+    const code = { weight: WEIGHTS.target, text: targetSection(root, graph, read, nodes, range) };
     const sections = [
         code,
         list("contracts", "Contracts", contractSection(graph, idx, read, nodes)),

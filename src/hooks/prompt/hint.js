@@ -1,7 +1,7 @@
 /** Tells the agent where to look for what the user asks, when the index clearly has it. */
 import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
-import { wordsOfQuestion } from "../../ask/relevance.js";
+import { repoNameWords, wordsOfQuestion } from "../../ask/relevance.js";
 import { codeNames, searchWords } from "../../ask/words.js";
 import { loadGraphCached } from "../../context/graph-store.js";
 import { formatLearningHints, queryMatchingLearnings } from "../../storage/learnings.js";
@@ -10,13 +10,16 @@ import { invalidateSpanIfModified, recordShownSource, stampSeenMtime } from "../
 import { exploreRepos } from "../../workspace/workspace.js";
 import { buildUniqueRepoLabels } from "../agy/workspace-paths.js";
 import { collectCoupledArtifacts, formatCoupledFooter } from "../engine/drift-links.js";
-import { forbidsRepoReads, isAppMessage, questionOf } from "./limits.js";
+import { forbidsRepoReads, isAppMessage, isHostSlashCommand, questionOf } from "./limits.js";
 
-const HEADER = "[plexer] `plexer explore` ran on this request.",
-    AS_READ = " The source below is current, so treat it as read.";
+const HEADER_WITH_SOURCE =
+        "[plexer] `plexer explore` ran on this request. The source below is current, so treat it as read.",
+    HEADER_PLACES_ONLY =
+        "[plexer] Candidate places only (no source shown). Run `plexer explore` or `plexer batch` to read source.";
 const MAX_LEARNINGS = 2,
     MAX_LINKED = 6;
-const SINGLE_FILE_BUDGET_BYTES = 2200;
+const SINGLE_FILE_BUDGET_BYTES = 1650,
+    BROAD_BUDGET_BYTES = 3200;
 const UNGROUNDED_SCORE_FLOOR = 15;
 const CODE_FILE_PATH_RE =
     /(?:^|[\s`'"(\[])((?:[\w@.+-]+\/)+[\w@.+-]+\.(?:tsx?|jsx?|mjs|cjs|py|go|rs|luau|lua|java|rb|cs|cpp|c|h|hpp|swift|kt|php)|[\w@+-]+\.(?:tsx?|jsx?|mjs|cjs|py|go|rs|luau|lua|java|rb|cs|cpp|hpp|swift|kt|php))(?!\s*\()(?=$|[\s`'")\].,:;?!])/gi;
@@ -69,13 +72,13 @@ function parsePlaceGroups(places) {
 const sharesStem = (a, b) => a === b || (a.length >= 5 && b.length >= 5 && (a.startsWith(b) || b.startsWith(a)));
 
 /** Reject unsolicited prose-only hints whose matches are typo-guessed comments or ungrounded low-score hits. */
-function isWeakUnsolicitedHint(question, places, score) {
+function isWeakUnsolicitedHint(question, places, score, repoDir = null) {
     if (places.includes("```")) return false;
     const parsed = parsePlaceGroups(places);
     const top = parsed?.groups[0];
     if (!top) return false;
     if (TYPO_NOTE_RE.test(places) && top.lines[0] && BARE_COMMENT_LINE_RE.test(top.lines[0])) return true;
-    const { telling } = wordsOfQuestion(question);
+    const { telling } = wordsOfQuestion(question, { repoWords: repoNameWords(repoDir) });
     if (telling.size >= 4 && score < UNGROUNDED_SCORE_FLOOR) {
         const hitsIn = (group) => {
             const words = [...new Set(searchWords(`${group.path} ${group.lines.slice(0, 4).join(" ")}`))];
@@ -152,9 +155,10 @@ function linkedFiles(outDir, symbols, prompt, maxItems = MAX_LINKED) {
  * answer.
  */
 export function promptHint(state, dirs, prompt) {
-    if (!dirs.length || isAppMessage(prompt) || forbidsRepoReads(prompt)) return null;
+    if (!dirs.length || isAppMessage(prompt) || isHostSlashCommand(prompt) || forbidsRepoReads(prompt)) return null;
     const labels = dirs.length > 1 ? buildUniqueRepoLabels(dirs) : [""];
     const question = questionOf(prompt);
+    if (!question) return null;
     const scope = classifyPromptScope(question);
     const {
         ok,
@@ -165,16 +169,16 @@ export function promptHint(state, dirs, prompt) {
     } = exploreRepos(
         dirs.map((dir, index) => ({ dir, label: labels[index] })),
         question,
-        { isHint: true, ...(scope === "single-file" ? { budgetBytes: SINGLE_FILE_BUDGET_BYTES } : {}) },
+        { isHint: true, budgetBytes: scope === "single-file" ? SINGLE_FILE_BUDGET_BYTES : BROAD_BUDGET_BYTES },
     );
     if (!ok) return null;
     const dir = dirs[labels.indexOf(repo)];
     const rawPlaces = answer.replace(/^# explore: .*\n+/m, "").trim();
-    if (isWeakUnsolicitedHint(question, rawPlaces, score)) return null;
+    if (isWeakUnsolicitedHint(question, rawPlaces, score, dir)) return null;
     const hasFence = rawPlaces.includes("```");
     const places = compactPlaceList(
         rawPlaces,
-        hasFence && scope === "single-file" ? { maxFiles: 3, maxSymsPerFile: 3, maxBytes: 400 } : {},
+        hasFence && scope === "single-file" ? { maxFiles: 3, maxSymsPerFile: 3, maxBytes: 350 } : {},
     );
     const record = (seenSpans) => recordShownSource(seenSpans, places, repo ? `${repo}/` : ""),
         sourceFiles = record({});
@@ -187,12 +191,14 @@ export function promptHint(state, dirs, prompt) {
     for (const file of sourceFiles) stampSeenMtime(state, file, dirs);
     const outDir = contextDirFor(dir),
         names = codeNames(prompt),
-        named = symbols.filter(({ name }) => names.has(name.split(/\W/).pop()));
+        named = symbols.filter(({ name }) => names.has(name.split(/\W/).pop())),
+        activeSymbols = named.length ? named : symbols.slice(0, scope === "single-file" ? 1 : 2);
+    const header = sourceFiles.length ? HEADER_WITH_SOURCE : HEADER_PLACES_ONLY;
     return [
-        `${HEADER}${sourceFiles.length ? AS_READ : ""}`,
+        header,
         places,
-        linkedFiles(outDir, named, prompt, scope === "single-file" ? 3 : MAX_LINKED),
-        learningsAbout(outDir, named.length ? named : symbols, scope === "single-file" ? 1 : MAX_LEARNINGS),
+        linkedFiles(outDir, activeSymbols, prompt, scope === "single-file" ? 3 : named.length ? MAX_LINKED : 3),
+        learningsAbout(outDir, activeSymbols, scope === "single-file" ? 1 : MAX_LEARNINGS),
     ]
         .filter(Boolean)
         .join("\n");
