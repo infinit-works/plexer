@@ -1,0 +1,173 @@
+[
+ {
+  "project": "zod",
+  "commit": "a68a1aee7b3b4c189bac19680dd6f0a1ac9e9e9f",
+  "time": 1797717563,
+  "request": "fix(v4): reject a backslash in a URL's authority\n\nz.httpUrl() and z.url({ hostname }) validated the host the WHATWG parser sees in an earlier change (example.com) but returned the original string, which curl and Python's urllib send to 127.0.0.1. Refuse a backslash before the path unless normalize is set.",
+  "files": [
+   "packages/zod/src/v4/core/schemas.ts"
+  ],
+  "tests": [
+   "packages/zod/src/v4/classic/tests/string.test.ts"
+  ]
+ },
+ {
+  "project": "zod",
+  "commit": "d0e9ecbeee66b84463228edf1b777dca7a7659d3",
+  "time": 1796181725,
+  "request": "fix(v4): make fromJSONSchema reject a key any allOf member rejects\n\n* fix(v4): make fromJSONSchema reject a key any allOf member rejects\n\n`z.fromJSONSchema` built `allOf` (and `anyOf` or `oneOf` beside a typed schema) from `z.intersection`, which ignores a key only one side rejects. JSON Schema requires every member to accept on its own, so `additionalProperties: false` stopped working next to any open member, even `{}`.\n\nThe importer now builds every conjunction through one helper that marks the intersection `independent`: each side's issues are reported as they are. `toJSONSchema` keeps such an intersection as `allOf` instead of folding its members into one open object. `z.intersection` itself is unchanged.\n\n* perf(v4): look up importer intersections in a WeakSet when exporting",
+  "files": [
+   "packages/zod/src/v4/classic/from-json-schema.ts",
+   "packages/zod/src/v4/core/json-schema-processors.ts",
+   "packages/zod/src/v4/core/schemas.ts",
+   "packages/zod/src/v4/core/to-json-schema.ts"
+  ],
+  "tests": [
+   "packages/zod/src/v4/classic/tests/from-json-schema.test.ts"
+  ]
+ },
+ {
+  "project": "zod",
+  "commit": "90bf57b8e96a3729d766fff3185d39b2ab3ba016",
+  "time": 1794795552,
+  "request": "fix(v4): skip a record key that converts to __proto__ at the write\n\nA key schema can return an object. The record parser compared that object to \"__proto__\" and only then let the assignment convert it to a string, so a key whose toString answered \"__proto__\" replaced the output's prototype. The key is now converted once and the guard reads the converted value, in the runtime parser, the compiled record path (whose exhaustive branch had no check at all) and zod/v3.",
+  "files": [
+   "packages/zod/src/v3/helpers/parseUtil.ts",
+   "packages/zod/src/v4/core/compile.ts",
+   "packages/zod/src/v4/core/schemas.ts",
+   "packages/zod/src/v4/core/util.ts"
+  ],
+  "tests": [
+   "packages/zod/src/v3/tests/record.test.ts",
+   "packages/zod/src/v4/classic/tests/record.test.ts",
+   "packages/zod/src/v4/core/tests/compile-differential.test.ts"
+  ]
+ },
+ {
+  "project": "zod",
+  "commit": "1e099241d9fa2dd2f029dd43a8488ba5ceae1f4e",
+  "time": 1794782375,
+  "request": "fix(v4): list null in nullable enums in openapi-3.0 output\n\n* fix(v4): admit null for nullable refs and enums in openapi-3.0 output\n\nOpenAPI 3.0.3's `nullable` only widens a `type` in the same Schema\nObject, and every other keyword still applies. So `User.nullable()`\nemitted `nullable` beside an `allOf` holding the `$ref`, and\n`z.enum([...]).nullable()` emitted an `enum` without `null`; a\nconformant validator rejected null for both while Zod accepted it.\n\nA nullable now keeps the compact `nullable: true` form only when its\ninner schema has no `$ref` or combinator, appends `null` to an `enum`,\nand otherwise emits `anyOf` with the same null branch `z.null()` uses.\n`z.literal(null)` stops emitting `type: \"null\"`, which 3.0 lacks.\n\n* fix(v4): keep the allOf + nullable shape for nullable refs\n\nClient generators read `{ allOf: [$ref], nullable: true }` as a\nnullable ref, and Zod-to-OpenAPI library users ask for exactly that\nshape. Keep it, and limit the change to appending `null` to a\nnullable `enum` and to `z.literal(null)`.\n\n---------",
+  "files": [
+   "packages/zod/src/v4/core/json-schema-processors.ts",
+   "packages/zod/src/v4/core/to-json-schema.ts"
+  ],
+  "tests": [
+   "packages/zod/src/v4/classic/tests/to-json-schema.test.ts"
+  ]
+ },
+ {
+  "project": "click",
+  "commit": "7e2545f4d99bf0233020e6e1c04d2f4e2f46b259",
+  "time": 1795071582,
+  "request": "Fix name clash after normalization such that name becomes unreachable",
+  "files": [
+   "src/click/core.py"
+  ],
+  "tests": [
+   "tests/test_options.py"
+  ]
+ },
+ {
+  "project": "click",
+  "commit": "831c8f0948af519e45b90801d7430ff25451f972",
+  "time": 1777506794,
+  "request": "Add NoSuchCommand exception with suggestions for misspelled commands",
+  "files": [
+   "src/click/__init__.py",
+   "src/click/core.py",
+   "src/click/exceptions.py",
+   "src/click/parser.py"
+  ],
+  "tests": [
+   "tests/test_commands.py",
+   "tests/test_options.py"
+  ]
+ },
+ {
+  "project": "click",
+  "commit": "607316f9dea85ee81f8a215f5d5ae20f7f4fff71",
+  "time": 1776104919,
+  "request": "Support show_default string in prompts\n\nWhen `show_default` is set to a string on an option with `prompt=True`,\nuse that string in the prompt instead of the actual default value,\nmatching the behavior of the help text.\n\nSquashed from an earlier change by Josh Cannon (@thejcannon).",
+  "files": [
+   "src/click/core.py",
+   "src/click/termui.py"
+  ],
+  "tests": [
+   "tests/test_options.py",
+   "tests/test_termui.py"
+  ]
+ },
+ {
+  "project": "click",
+  "commit": "b64ea07128a6368b5f6f93035c75d5693c7ba572",
+  "time": 1755339471,
+  "request": "Differentiate absence of value and value of absence for `default` and `flag_value`\n\n an earlier change an earlier change an earlier change an earlier change",
+  "files": [
+   "src/click/_utils.py",
+   "src/click/core.py",
+   "src/click/parser.py",
+   "src/click/termui.py"
+  ],
+  "tests": [
+   "tests/test_arguments.py",
+   "tests/test_basic.py",
+   "tests/test_options.py",
+   "tests/test_termui.py",
+   "tests/test_utils.py"
+  ]
+ },
+ {
+  "project": "clap",
+  "commit": "4e4ddc47e87dc52924de5f0dca699b43304627f0",
+  "time": 1785514571,
+  "request": "test(help): Show values past minimum as required\n\nOptions with a value-count range render every value name as required,\neven for the values the parser will happily leave out.",
+  "files": [
+   "clap_builder/src/builder/arg.rs"
+  ],
+  "tests": [
+   "tests/builder/help.rs"
+  ]
+ },
+ {
+  "project": "clap",
+  "commit": "e2d2d25094337ad98c21594f1fcb80109dd1ffc2",
+  "time": 1769188735,
+  "request": "chore(deps): Update Rust Stable to v1.93\n\n* style: Make clippy happy\n\n* chore(deps): Update Rust Stable to v1.93\n\n---------",
+  "files": [
+   "clap_builder/src/builder/command.rs",
+   "clap_complete/src/engine/complete.rs",
+   "clap_complete/src/env/mod.rs",
+   "clap_complete/src/env/shells.rs"
+  ],
+  "tests": [
+   "tests/derive_ui.rs"
+  ]
+ },
+ {
+  "project": "clap",
+  "commit": "09969d3c1af9dd22fb944c09f8b1c27274cad824",
+  "time": 1754578127,
+  "request": "chore(deps): Update Rust Stable to v1.89\n\n* chore(deps): Update Rust Stable to v1.89\n\n* style: Make clippy happy\n\n---------",
+  "files": [
+   "clap_builder/src/parser/matches/arg_matches.rs",
+   "src/_tutorial.rs"
+  ],
+  "tests": [
+   "tests/derive_ui.rs"
+  ]
+ },
+ {
+  "project": "clap",
+  "commit": "183cfe3b011f2f1385a996ee9606289c69189550",
+  "time": 1744233107,
+  "request": "chore(deps): Update Rust Stable to v1.86\n\n* chore(deps): Update Rust Stable to v1.86\n\n* style: Make clippy happy\n\n---------",
+  "files": [
+   "clap_builder/src/builder/command.rs",
+   "clap_builder/src/builder/debug_asserts.rs"
+  ],
+  "tests": [
+   "tests/derive_ui.rs"
+  ]
+ }
+]
