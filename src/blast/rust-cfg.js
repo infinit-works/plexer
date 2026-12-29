@@ -3,7 +3,7 @@
  * Prevents false positives on opt-in non-default Cargo feature modules/items and catches
  * `pub` -> `pub(crate)` re-export narrowing and newly `#[cfg(test)]`-gated symbols/fields.
  */
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, statSync } from "node:fs";
 import { join, posix } from "node:path";
 import { tryFsCall } from "../util/fs.js";
 import { escapeRegExp } from "../util/spans.js";
@@ -49,9 +49,10 @@ export function cargoFeaturesFor(root, relPath) {
     if (!root || !relPath) return null;
     let dir = posix.dirname(relPath);
     while (true) {
-        const key = `${root}::${dir}`;
         const cargoPath = dir === "." ? join(root, "Cargo.toml") : join(root, dir, "Cargo.toml");
         if (existsSync(cargoPath)) {
+            const st = tryFsCall(null, () => statSync(cargoPath));
+            const key = `${root}::${dir}::${st ? `${st.mtimeMs}:${st.size}` : "0"}`;
             if (!CARGO_CACHE.has(key)) {
                 const text = tryFsCall(null, () => readFileSync(cargoPath, "utf8"));
                 CARGO_CACHE.set(key, text ? parseCargoFeatures(text) : null);
@@ -294,4 +295,45 @@ export function rustNewlyCfgTestFields(beforeText, afterText, nodes) {
         }
     }
     return newlyGated;
+}
+
+/**
+ * Finds aliased `extern crate orig as alias;` declarations (`orig !== alias`) removed from a Rust crate root
+ * (`lib.rs` / `main.rs`) and not re-declared in `afterText`. Removing unaliased `extern crate foo;` is skipped
+ * because Rust 2018+ puts Cargo dependencies in the extern prelude automatically.
+ */
+export function removedRustExternCrateAliases(beforeText, afterText, path) {
+    if (!/(?:^|\/)(?:lib|main)\.rs$/.test(path ?? "")) return [];
+    const stripComments = (t) => t.replace(/\/\/[^\n]*/g, "");
+    const before = stripComments(beforeText ?? ""),
+        after = stripComments(afterText ?? "");
+    const aliases = [];
+    for (const m of before.matchAll(
+        /^\s*(?:pub(?:\([^)]*\))?\s+)?extern\s+crate\s+([A-Za-z_]\w*)\s+as\s+([A-Za-z_]\w*)\s*;/gm,
+    )) {
+        const [, orig, alias] = m;
+        if (orig === alias || alias === "_") continue;
+        const esc = escapeRegExp(alias);
+        const stillDeclared = new RegExp(
+            `\\b(?:extern\\s+crate\\s+[A-Za-z_]\\w*\\s+as\\s+${esc}\\b|(?:pub(?:\\([^)]*\\))?\\s+)?(?:mod|use\\s+[^;]*?\\bas)\\s+${esc}\\b)`,
+        ).test(after);
+        if (!stillDeclared) aliases.push(alias);
+    }
+    return aliases;
+}
+
+/** Finds non-comment `use <alias>::` / `use crate::<alias>::` imports in a Rust file for removed extern crate aliases. */
+export function findRustExternCrateAliasUses(source, aliases) {
+    if (!source || !aliases.length) return [];
+    const hits = [];
+    const lines = source.split("\n");
+    const pat = new RegExp(
+        `^\\s*(?:pub(?:\\([^)]*\\))?\\s+)?use\\s+(?:(?:crate|self|super)::)?(${aliases.map(escapeRegExp).join("|")})(?:::|;|\\s+as\\b)`,
+    );
+    for (let i = 0; i < lines.length; i++) {
+        const clean = lines[i].replace(/\/\/.*$/, "");
+        const m = pat.exec(clean);
+        if (m) hits.push({ line: i + 1, name: m[1], symbol: m[1] });
+    }
+    return hits;
 }

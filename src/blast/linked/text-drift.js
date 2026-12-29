@@ -520,7 +520,9 @@ export function findTextContractDrift(rootDir, { file, beforeText, afterText, li
     };
     const skipSoleConsumer =
         (removals.removedConsConfigKeys.length > 0 || removals.removedEnvConsumers.length > 0) &&
-        (isMajorFileSplit(beforeCode, afterCode) || readImportedFiles(rootDir, file, afterText).missing);
+        (isMajorFileSplit(beforeCode, afterCode) ||
+            (!readImportedFiles(rootDir, file, beforeText).missing &&
+                readImportedFiles(rootDir, file, afterText).missing));
     const ctx = {
         docFiles: allFiles.filter((p) => !skipSet.has(p) && isContractDoc(p)),
         sameLangProd: allFiles.filter((p) => !skipSet.has(p) && extname(p) === ext && !isTestLikeFile(p)),

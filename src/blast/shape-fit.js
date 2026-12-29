@@ -3,6 +3,9 @@
  * implements it, or a case in a `match` that names them all.
  */
 import { child, field, named } from "../graph/types/nodes.js";
+import { plural } from "../util/spans.js";
+import { classifyType, fitsCategory } from "./type-fit.js";
+import { findReorderedInterfaceLiteralUses, genericTypeArity, reorderedInterfaceMethods } from "./ts-fit.js";
 
 const nameOf = (node) => node.text.replace(/^["']|["']$/g, "");
 const lineOf = (node) => node.startPosition.row + 1;
@@ -95,31 +98,98 @@ function hasBody({ span }, source) {
     return /[{=]/.test(text.slice(text.lastIndexOf(")") + 1)) || /\)[^)]*\{/.test(text);
 }
 
+/** All property names (required or optional) directly declared on a TS interface/type, plus whether it has an index sig. */
+function tsTypePropSummary(root, typeName) {
+    const decls = typesIn(root).get(typeName) ?? [];
+    if (!decls.length) return null;
+    const props = new Set();
+    let hasIndexSig = false;
+    for (const decl of decls) {
+        if (decl.type === "interface_declaration") {
+            const ext = child(decl, "extends_type_clause");
+            if (ext && /\bRecord\s*</.test(ext.text)) hasIndexSig = true;
+            for (const m of named(field(decl, "body"))) {
+                if (m.type === "index_signature") hasIndexSig = true;
+                else if (/^(?:property|method)_signature$/.test(m.type)) props.add(nameOf(field(m, "name")));
+            }
+        } else if (decl.type === "type_alias_declaration") {
+            const val = field(decl, "value");
+            if (val?.type === "object_type") {
+                for (const m of named(val)) {
+                    if (m.type === "index_signature") hasIndexSig = true;
+                    else if (/^(?:property|method)_signature$/.test(m.type)) props.add(nameOf(field(m, "name")));
+                }
+            }
+        }
+    }
+    return { props, hasIndexSig };
+}
+
 /** The types of a file whose members changed for code elsewhere, as `{ node, added, removed, … }`. */
 export function changedTypes(before, after, path, texts, names) {
     const found = [],
+        isTs = isTypeScript(path),
+        isRust = path.endsWith(".rs"),
         isChanged = (suffix) => [...names].some((name) => name === suffix || name.startsWith(`${suffix}.`));
     for (const node of before.files.get(path).nodes) {
         const now = after.linker.repository.node(node.id);
-        if (
-            !/^(?:interface|struct|enum|type)$/.test(node.kind) ||
-            now?.kind !== node.kind ||
-            !isChanged(node.id.slice(path.length + 1))
-        )
+        const isGenericKind = /^(?:interface|struct|enum|type|class)$/.test(node.kind);
+        if (!isGenericKind || now?.kind !== node.kind || !isChanged(node.id.slice(path.length + 1))) continue;
+        const oldArity = isTs || isRust ? genericTypeArity(before.tree(path), node.name, isRust) : null;
+        const newArity = isTs || isRust ? genericTypeArity(after.tree(path), node.name, isRust) : null;
+        const arityChanged = Boolean(
+            oldArity && newArity && (newArity.min > oldArity.min || newArity.max < oldArity.max),
+        );
+        if (node.kind === "class") {
+            if (arityChanged)
+                found.push({ node, required: null, added: [], removed: [], members: [], count: 0, oldArity, newArity });
             continue;
+        }
         const members = [before, after].map((project) =>
             membersOf(project, path, project.linker.repository.node(node.id)),
         );
         const isNeeded = (name, member) =>
             node.kind === "interface" ? member && !hasBody(member, texts[1]) : node.kind !== "type";
         const requiredBy = (project) => requiredIn({ type: "type_identifier", text: node.name }, project.tree(path));
-        const required = isTypeScript(path) && node.kind !== "enum" ? [before, after].map(requiredBy) : null;
+        const required = isTs && node.kind !== "enum" ? [before, after].map(requiredBy) : null;
         const [had, has] = required ?? members,
             isNew = (name) => !had.has(name) && (required || isNeeded(name, members[1].get(name)));
         const added = [...has.keys()].filter(isNew);
         const removed = [...members[0].keys()].filter((name) => !members[1].has(name));
-        if (added.length || (removed.length && node.kind === "struct"))
-            found.push({ node, required, added, removed, members: [...members[0].keys()], count: members[1].size });
+        const reordered =
+            isTs && node.kind === "interface"
+                ? reorderedInterfaceMethods(before.tree(path), after.tree(path), node.name, classifyType, fitsCategory)
+                : [];
+        let removedLookupProps = [],
+            hasIndexSig = false;
+        if (isTs && (node.kind === "interface" || node.kind === "type")) {
+            const oldSum = tsTypePropSummary(before.tree(path), node.name);
+            const newSum = tsTypePropSummary(after.tree(path), node.name);
+            if (oldSum && newSum) {
+                removedLookupProps = [...oldSum.props].filter((p) => !newSum.props.has(p));
+                hasIndexSig = newSum.hasIndexSig;
+            }
+        }
+        if (
+            added.length ||
+            (removed.length && node.kind === "struct") ||
+            arityChanged ||
+            reordered.length ||
+            removedLookupProps.length
+        )
+            found.push({
+                node,
+                required,
+                added,
+                removed,
+                members: [...members[0].keys()],
+                count: members[1].size,
+                oldArity: arityChanged ? oldArity : null,
+                newArity: arityChanged ? newArity : null,
+                reordered,
+                removedLookupProps,
+                hasIndexSig,
+            });
     }
     return found;
 }
@@ -187,6 +257,54 @@ function extraFields(node, removed) {
     return names.filter((one) => removed.includes(one.text));
 }
 
+/** Checks generic type-argument arity uses (`Client<T>` when `Client<T, Prefix>` now needs 2 type arguments). */
+function checkGenericArityUses(userTree, user, node, { oldArity, newArity }, lines, found) {
+    if (!oldArity || !newArity) return;
+    const isRustUser = user.endsWith(".rs");
+    for (const gen of within(userTree, /^generic_type$/)) {
+        const nameNode = field(gen, "name") ?? field(gen, "type");
+        if (!nameNode || nameNode.text.split(/\.|::/).at(-1) !== node.name || !lines.has(lineOf(nameNode))) continue;
+        const argsNode = field(gen, "type_arguments");
+        if (!argsNode) continue;
+        const count = named(argsNode).filter((a) => !(isRustUser && a.type === "lifetime")).length;
+        if (count < oldArity.min || count > oldArity.max) continue;
+        if (count >= newArity.min && count <= newArity.max) continue;
+        found.push({
+            line: lineOf(gen),
+            name: node.name,
+            symbol: node.name,
+            reason:
+                count < newArity.min
+                    ? `needs ${plural(newArity.min, "type argument")}, not ${count}`
+                    : `takes at most ${plural(newArity.max, "type argument")}`,
+        });
+    }
+}
+
+/** Checks TS indexed-access lookup types (`Foo['email']`) when `email` was removed from `Foo`. */
+function checkTsLookupUses(userTree, node, { removedLookupProps, hasIndexSig }, lines, found) {
+    if (!removedLookupProps?.length) return;
+    for (const lkp of within(userTree, /^lookup_type$/)) {
+        const [base, idx] = lkp.namedChildren;
+        if (!base || !idx) continue;
+        if (base.text.replace(/<.*$/, "").split(".").at(-1) !== node.name || !lines.has(lineOf(base))) continue;
+        const prop = nameOf(idx);
+        if (!removedLookupProps.includes(prop)) continue;
+        if (hasIndexSig) {
+            let at = lkp.parent;
+            while (at && at.type !== "call_expression" && at.type !== "statement_block") at = at.parent;
+            const isExpectType =
+                at?.type === "call_expression" &&
+                field(at, "function")?.text === "expectTypeOf" &&
+                at.parent?.type === "member_expression" &&
+                /^toEqualTypeOf$/.test(field(at.parent, "property")?.text ?? "") &&
+                !/<\s*(?:unknown|any)\s*>/.test(at.parent.parent?.text ?? "");
+            if (!isExpectType) continue;
+        }
+        found.push({ line: lineOf(lkp), name: prop, symbol: `${node.name}.${prop}`, reason: GONE });
+    }
+}
+
 /**
  * The places in a file that lack what an edit added to a type, or have what it removed, as `{ line, name, symbol,
  * reason }`.
@@ -204,7 +322,7 @@ export function unfitShapes(before, after, user, types) {
                 if (evaluator.evaluate(file, uses[i + 2])?.node === before.linker.repository.node(node.id))
                     lines.add(uses[i]);
         }
-        if (node.kind === "interface") {
+        if (node.kind === "interface" && added.length) {
             const implementers = before.files
                 .get(user)
                 .nodes.filter(
@@ -233,7 +351,15 @@ export function unfitShapes(before, after, user, types) {
             }
         }
         if (!lines.size) continue;
-        for (const one of within(before.tree(user), node.kind === "enum" ? /^match_expression$/ : LITERALS)) {
+        const userTree = before.tree(user);
+        checkGenericArityUses(userTree, user, node, type, lines, found);
+        if (isTypeScript(user)) {
+            checkTsLookupUses(userTree, node, type, lines, found);
+            if (type.reordered?.length)
+                found.push(...findReorderedInterfaceLiteralUses(userTree, node.name, lines, type.reordered));
+        }
+        if (!added.length && !(type.removed.length && node.kind === "struct")) continue;
+        for (const one of within(userTree, node.kind === "enum" ? /^match_expression$/ : LITERALS)) {
             const isEnum = node.kind === "enum",
                 written = isEnum ? null : typeIn(one);
             const isIt = isEnum

@@ -3,12 +3,19 @@
  * Designed to stay strictly sound (zero false alarms on harmless edits, widenings, type aliases, or `any`).
  */
 import { field, named } from "../graph/types/nodes.js";
+import {
+    contextualTsVarType,
+    hasUnguardedNullableUse,
+    isRecordValueNullableBroken,
+    tsMemberArgType,
+    wrongUnionWideningReturn,
+} from "./ts-fit.js";
 
 const NUMERIC_RE =
     /^(?:int|float|complex|number|bigint|byte|rune|[iuf](?:8|16|32|64|128)|[iu]size|u?int(?:8|16|32|64)|float(?:32|64))$/;
 const STRING_RE = /^(?:string|str|String|&(?:'\w+\s+)?str)$/;
 const BOOL_RE = /^bool(?:ean)?$/;
-const OPEN_NAME_RE = /^(?:any|unknown|never|object|Any|Self|Object|interface\s*\{\s*\}|[A-Z])$/;
+const OPEN_NAME_RE = /^(?:any|unknown|never|object|Any|Object|interface\s*\{\s*\}|[A-Z])$/;
 const RESULT_RE = /^(?:(?:[A-Za-z_]\w*::)*)?(?:Result|IoResult|ParseResult)\b/;
 const OPTION_RE = /^(?:(?:std::option::)?Option|Optional)\b/;
 const CALLABLE_RE = /^(?:(?:t|typing)\.)?Callable\b|^Function$/;
@@ -102,6 +109,109 @@ function declaredTypeParams(node) {
     return params;
 }
 
+const TS_BYTES_RE =
+    /^(?:ArrayBuffer|SharedArrayBuffer|DataView|Blob|(?:Ui|I)nt(?:8|16|32)Array|Uint8ClampedArray|Float(?:32|64)Array|Big(?:Ui|I)nt64Array)(?:<|$)/;
+
+/** Resolves Rust `Self` to its enclosing concrete `impl`/`struct`/`enum` type (open inside `trait`). */
+function classifyRustSelf(typeNode, lang, root, seen) {
+    if (lang !== "rs") return { kind: "open", raw: "Self" };
+    for (let at = typeNode.parent; at; at = at.parent) {
+        if (at.type === "trait_item") return { kind: "open", raw: "Self" };
+        if (at.type === "impl_item") {
+            const implType = field(at, "type");
+            return implType && implType !== typeNode
+                ? classifyType(implType, lang, root, seen)
+                : { kind: "open", raw: "Self" };
+        }
+        if (at.type === "struct_item" || at.type === "enum_item") {
+            const nm = field(at, "name")?.text;
+            return nm
+                ? { kind: "nominal", name: nm, raw: nm, isPointer: false, isQualified: false }
+                : { kind: "open", raw: "Self" };
+        }
+    }
+    return { kind: "open", raw: "Self" };
+}
+
+/** Classifies built-in primitive type names, or returns null. */
+function classifyPrimitiveType(raw, lang) {
+    if (NUMERIC_RE.test(raw)) return { kind: "number", raw };
+    if (STRING_RE.test(raw)) return { kind: "string", raw };
+    if (BOOL_RE.test(raw)) return { kind: "boolean", raw };
+    if (raw === "symbol" && (lang === "ts" || lang === "js")) return { kind: "symbol", raw };
+    if (raw === "thread" && lang === "luau") return { kind: "thread", raw };
+    if (raw === "buffer" && lang === "luau") return { kind: "buffer", raw };
+    if ((raw === "bytes" || raw === "bytearray") && lang === "py") return { kind: "bytes", raw };
+    if ((lang === "ts" || lang === "js") && TS_BYTES_RE.test(raw)) return { kind: "bytes", raw };
+    if (raw === "char" && lang === "rs") return { kind: "char", raw };
+    if (/^(?:void|undefined|null|nil|None|\(\))$/.test(raw)) return { kind: "void", raw };
+    if (CALLABLE_RE.test(raw)) return { kind: "function", isGenericCallable: raw === "Function", raw };
+    return null;
+}
+
+/** Classifies generic/wrapper types (`Result`, `Option`, `Tuple`, `Vec`, `Record`, `Promise`), or returns null. */
+function classifyWrapperType(node, raw, lang, root, seen) {
+    if (RESULT_RE.test(raw)) return { kind: "result", raw };
+    if (OPTION_RE.test(raw)) {
+        const innerNode =
+            field(node, "type_arguments")?.namedChildren?.[0] ?? node.namedChildren[1]?.namedChildren?.[0];
+        return { kind: "option", inner: classifyType(innerNode, lang, root, seen), nullable: true, raw };
+    }
+    if (lang === "py" && /^(?:(?:t|typing)\.)?[Tt]uple\s*\[/.test(raw) && !raw.includes("...")) {
+        const inner = raw.slice(raw.indexOf("[") + 1, raw.lastIndexOf("]"));
+        let depth = 0,
+            count = inner.trim() ? 1 : 0;
+        for (const ch of inner) {
+            if (ch === "[" || ch === "(") depth++;
+            else if (ch === "]" || ch === ")") depth--;
+            else if (ch === "," && depth === 0) count++;
+        }
+        return { kind: "list", isTuple: true, tupleLen: count, hasRest: false, raw };
+    }
+    if (/^(?:Vec|Array|ReadonlyArray|Set|list|Sequence|Iterable)\s*[<[]/.test(raw)) return { kind: "list", raw };
+    if (/^(?:Record|Map|HashMap|BTreeMap|dict|t\.Dict|typing\.Dict)\s*[<[]/.test(raw)) {
+        const typeArgs = field(node, "type_arguments")?.namedChildren ?? node.namedChildren[1]?.namedChildren;
+        const valueType = typeArgs?.[1] ? classifyType(typeArgs[1], lang, root, seen) : null;
+        return { kind: "map", valueType, raw };
+    }
+    if (/^Promise\s*</.test(raw)) return { kind: "promise", raw };
+    return null;
+}
+
+/** Classifies AST-level type nodes (`channel_type`, `tuple_type`, `function_type`, unions, refs), or null. */
+function classifyStructuralNode(node, raw, lang, root, seen) {
+    if (lang === "rs" && node.type === "reference_type") {
+        if (STRING_RE.test(raw)) return { kind: "string", raw, isRef: true };
+        const inner = field(node, "type") ?? node.namedChildren.at(-1);
+        if (inner?.type === "slice_type") return { kind: "list", raw, isRef: true };
+        const sub = classifyType(inner, lang, root, seen);
+        return sub ? { ...sub, raw, isRef: true } : { kind: "ref", raw, isRef: true };
+    }
+    if (node.type === "optional_type") {
+        return { kind: "option", inner: classifyType(node.namedChildren[0], lang, root, seen), nullable: true, raw };
+    }
+    if (node.type === "union_type" || (node.type === "binary_operator" && raw.includes("|"))) {
+        const parts = node.namedChildren.map((c) => classifyType(c, lang, root, seen)).filter(Boolean);
+        const nonNull = parts.filter((p) => p.kind !== "void" && p.raw !== "nil" && p.raw !== "None");
+        const hasNull = nonNull.length < parts.length;
+        if (hasNull && nonNull.length === 1) return { ...nonNull[0], nullable: true, raw };
+        if (parts.some((p) => p.kind === "open")) return { kind: "open", raw };
+        return { kind: "union", members: parts, nullable: hasNull, raw };
+    }
+    if (node.type === "channel_type") return { kind: "channel", raw };
+    if (node.type === "map_type") return { kind: "map", raw };
+    if (node.type === "function_type") return { kind: "function", hasSignature: true, raw };
+    if (node.type === "tuple_type") {
+        const elems = node.namedChildren;
+        const hasRest = elems.some((c) => /rest|variadic/.test(c.type) || c.text.startsWith("..."));
+        return { kind: "list", isTuple: true, tupleLen: elems.length, hasRest, raw };
+    }
+    if (node.type === "array_type" || node.type === "slice_type") return { kind: "list", raw };
+    if (node.type === "object_type" || node.type === "struct_type") return { kind: "object", raw };
+    if (node.type === "unit_type") return { kind: "void", raw };
+    return null;
+}
+
 /** Classifies a type AST node into a normalized structural/nominal descriptor. */
 export function classifyType(typeNode, lang, root = null, seen = new Set()) {
     if (!typeNode) return null;
@@ -116,74 +226,18 @@ export function classifyType(typeNode, lang, root = null, seen = new Set()) {
     if (!node) return null;
     const raw = node.text.replace(/\s+/g, " ").trim();
     if (!raw || OPEN_NAME_RE.test(raw)) return { kind: "open", raw };
-
-    // Generic type parameter declared on enclosing fn/class/impl (e.g. `Handler`, `Env`, `Key`).
+    if (raw === "Self") return classifyRustSelf(typeNode, lang, root, seen);
     if (/^[A-Z][A-Za-z0-9_]*$/.test(raw) && declaredTypeParams(typeNode).has(raw)) return { kind: "open", raw };
-
-    // Rust `impl Trait` / `dyn Trait` are polymorphic.
     if (lang === "rs" && /^(?:impl|dyn)\s+/.test(raw)) return { kind: "open", raw };
-
-    // Go empty `interface{}` or `any` is open; a non-empty `interface { Method() }` requires methods!
     if (lang === "go" && (raw === "any" || (node.type === "interface_type" && node.namedChildCount === 0)))
         return { kind: "open", raw };
     if (lang === "go" && node.type === "interface_type") return { kind: "nominal", name: raw, raw, isPointer: false };
 
-    // Unwrap Rust references `&T`, `&mut T`, `&'a T` (keeping `&str` and `&[T]`, preserving `isRef: true`).
-    if (lang === "rs" && node.type === "reference_type") {
-        if (STRING_RE.test(raw)) return { kind: "string", raw, isRef: true };
-        const inner = field(node, "type") ?? node.namedChildren.at(-1);
-        if (inner?.type === "slice_type") return { kind: "list", raw, isRef: true };
-        const sub = classifyType(inner, lang, root, seen);
-        return sub ? { ...sub, raw, isRef: true } : { kind: "ref", raw, isRef: true };
-    }
-
-    // Luau optional type `T?`
-    if (node.type === "optional_type") {
-        const inner = classifyType(node.namedChildren[0], lang, root, seen);
-        return { kind: "option", inner, nullable: true, raw };
-    }
-
-    // Union types (`A | B` in TS, Python, Luau)
-    if (node.type === "union_type" || (node.type === "binary_operator" && raw.includes("|"))) {
-        const parts = node.namedChildren.map((c) => classifyType(c, lang, root, seen)).filter(Boolean);
-        const nonNull = parts.filter((p) => p.kind !== "void" && p.raw !== "nil" && p.raw !== "None");
-        const hasNull = nonNull.length < parts.length;
-        if (hasNull && nonNull.length === 1) return { ...nonNull[0], nullable: true, raw };
-        if (parts.some((p) => p.kind === "open")) return { kind: "open", raw };
-        return { kind: "union", members: parts, nullable: hasNull, raw };
-    }
-
-    // Built-in categories by AST node type.
-    if (node.type === "channel_type") return { kind: "channel", raw };
-    if (node.type === "map_type") return { kind: "map", raw };
-    if (node.type === "function_type") return { kind: "function", raw };
-    if (node.type === "array_type" || node.type === "slice_type" || node.type === "tuple_type")
-        return { kind: "list", raw };
-    if (node.type === "object_type" || node.type === "struct_type") return { kind: "object", raw };
-    if (node.type === "unit_type") return { kind: "void", raw };
-
-    // Built-in categories by primitive name.
-    if (NUMERIC_RE.test(raw)) return { kind: "number", raw };
-    if (STRING_RE.test(raw)) return { kind: "string", raw };
-    if (BOOL_RE.test(raw)) return { kind: "boolean", raw };
-    if (raw === "symbol" && (lang === "ts" || lang === "js")) return { kind: "symbol", raw };
-    if (raw === "thread" && lang === "luau") return { kind: "thread", raw };
-    if (raw === "buffer" && lang === "luau") return { kind: "buffer", raw };
-    if ((raw === "bytes" || raw === "bytearray") && lang === "py") return { kind: "bytes", raw };
-    if (raw === "char" && lang === "rs") return { kind: "char", raw };
-    if (/^(?:void|undefined|null|nil|None|\(\))$/.test(raw)) return { kind: "void", raw };
-    if (CALLABLE_RE.test(raw)) return { kind: "function", raw };
-
-    // Generic / wrapper types.
-    if (RESULT_RE.test(raw)) return { kind: "result", raw };
-    if (OPTION_RE.test(raw)) {
-        const innerNode =
-            field(node, "type_arguments")?.namedChildren?.[0] ?? node.namedChildren[1]?.namedChildren?.[0];
-        return { kind: "option", inner: classifyType(innerNode, lang, root, seen), nullable: true, raw };
-    }
-    if (/^(?:Vec|Array|ReadonlyArray|Set|list|Sequence|Iterable)\s*[<[]/.test(raw)) return { kind: "list", raw };
-    if (/^(?:Record|Map|HashMap|BTreeMap|dict|t\.Dict|typing\.Dict)\s*[<[]/.test(raw)) return { kind: "map", raw };
-    if (/^Promise\s*</.test(raw)) return { kind: "promise", raw };
+    const builtIn =
+        classifyStructuralNode(node, raw, lang, root, seen) ??
+        classifyPrimitiveType(raw, lang) ??
+        classifyWrapperType(node, raw, lang, root, seen);
+    if (builtIn) return builtIn;
 
     // Follow same-file type aliases so aliasing `type MyPath = string` resolves to `string`.
     const baseName = raw.replace(/^\*/, "").replace(/<.*$/, "").trim();
@@ -195,15 +249,13 @@ export function classifyType(typeNode, lang, root = null, seen = new Set()) {
             if (resolved) return resolved;
         }
     }
-
-    // Go pointer type `*T` is a concrete pointer (never an interface).
     const isPointer = node.type === "pointer_type" || raw.startsWith("*");
     const isQualified = node.type === "scoped_type_identifier" || node.type === "qualified_type" || raw.includes("::");
     return { kind: "nominal", name: baseName.split(/::|\./).at(-1), raw, isPointer, isQualified };
 }
 
 /** True when `argCls` could satisfy `targetCls` in `lang` (conservative: returns true when uncertain). */
-function fitsCategory(argCls, targetCls, lang) {
+export function fitsCategory(argCls, targetCls, lang) {
     if (!argCls || !targetCls) return true;
     if (argCls.kind === "open" || targetCls.kind === "open") return true;
     if (argCls.raw === targetCls.raw) return true;
@@ -213,6 +265,10 @@ function fitsCategory(argCls, targetCls, lang) {
         return argCls.kind === "void" || argCls.kind === "option" || fitsCategory(argCls, targetCls.inner, lang);
     if (argCls.kind === "boolean" && targetCls.kind === "number" && lang === "py") return true;
     if (argCls.kind === targetCls.kind) {
+        if (argCls.kind === "function") {
+            if (lang === "ts" && argCls.isGenericCallable && targetCls.hasSignature) return false;
+            return true;
+        }
         if (argCls.kind !== "nominal") return true;
         if (argCls.name === targetCls.name) return true;
         // In TS/JS structural typing, two nominal types may overlap; in Go, target might be an interface.
@@ -234,6 +290,18 @@ function fitsCategory(argCls, targetCls, lang) {
         !/^(?:channel|number|string|boolean|void)$/.test(argCls.kind)
     )
         return true;
+    // In Python, a nominal type name (e.g. a TypeVar `T_route` or callable protocol/class with `__call__`)
+    // may be callable; only concrete non-callable built-in primitives are provably non-callable.
+    if (lang === "py" && argCls.kind === "nominal" && targetCls.kind === "function") return true;
+    // In TS, generic `Function` cannot satisfy a specific function type alias or signature.
+    if (
+        lang === "ts" &&
+        argCls.kind === "function" &&
+        argCls.isGenericCallable &&
+        targetCls.kind === "function" &&
+        targetCls.hasSignature
+    )
+        return false;
     // In TS, nominal could be an alias/interface for object/function/list/map (unless we resolved it).
     if (lang === "ts" && targetCls.kind === "nominal" && argCls.kind !== "symbol") return true;
     // In Luau, nominal could alias a table/object or function.
@@ -316,6 +384,10 @@ function lookupLocalType(name, callNode, lang, callerRoot, ctx = null) {
             }
         }
     }
+    if (lang === "ts") {
+        const contextual = contextualTsVarType(name, callNode, callerRoot, classifyType);
+        if (contextual) return contextual;
+    }
     return null;
 }
 
@@ -338,14 +410,26 @@ function declTypeInStatement(stmt, name, lang, root, ctx = null) {
             return v ? exprType(v, lang, root, ctx) : null;
         }
     }
-    // Rust: `let x: T = ...;` or `let x = lit;` or `let x = call();`
+    // Rust: `let x: T = ...;` or `let x = lit;` or `let (mut a, mut b) = (e1, e2);`
     if (stmt.type === "let_declaration") {
-        const pat = field(stmt, "pattern")?.text?.replace(/^mut\s+/, "");
-        if (pat !== name) return null;
-        const t = field(stmt, "type");
-        if (t) return classifyType(t, lang, root);
-        const v = field(stmt, "value");
-        return v ? exprType(v, lang, root, ctx) : null;
+        const patNode = field(stmt, "pattern");
+        const pat = patNode?.text?.replace(/^mut\s+/, "");
+        if (pat === name) {
+            const t = field(stmt, "type");
+            if (t) return classifyType(t, lang, root);
+            const v = field(stmt, "value");
+            return v ? exprType(v, lang, root, ctx) : null;
+        }
+        if (patNode?.type === "tuple_pattern") {
+            const valNode = field(stmt, "value");
+            if (valNode?.type === "tuple_expression") {
+                const idx = patNode.namedChildren.findIndex((p) => p.text.replace(/^mut\s+/, "").trim() === name);
+                if (idx >= 0 && valNode.namedChildren[idx]) {
+                    return exprType(valNode.namedChildren[idx], lang, root, ctx);
+                }
+            }
+        }
+        return null;
     }
     // Go: `var x T = ...` or `x := lit`
     if (stmt.type === "var_declaration") {
@@ -391,6 +475,47 @@ function declTypeInStatement(stmt, name, lang, root, ctx = null) {
     return null;
 }
 
+/** Caches same-file Rust struct field type AST nodes: `Map<structName, Map<fieldName, typeNode>>`. */
+const RUST_STRUCT_FIELDS = new WeakMap();
+function rustStructFieldType(fieldName, node, root) {
+    if (!fieldName || !node || !root) return null;
+    let structName = null;
+    for (let at = node.parent; at; at = at.parent) {
+        if (at.type === "impl_item") {
+            structName = field(at, "type")?.text?.replace(/<.*$/, "").split("::").at(-1) ?? null;
+            break;
+        }
+    }
+    if (!structName) return null;
+    if (!RUST_STRUCT_FIELDS.has(root)) {
+        const structs = new Map();
+        const visit = (n) => {
+            if (n.type === "struct_item") {
+                const name = field(n, "name")?.text;
+                const body = field(n, "body");
+                if (name && body) {
+                    const fields = new Map();
+                    for (const child of body.namedChildren) {
+                        if (child.type !== "field_declaration") continue;
+                        const fn = field(child, "name")?.text;
+                        const ft = field(child, "type");
+                        if (fn && ft) fields.set(fn, ft);
+                    }
+                    structs.set(name, fields);
+                }
+                return;
+            }
+            if (n === root || n.type === "mod_item" || n.type === "declaration_list") {
+                for (const c of n.namedChildren) visit(c);
+            }
+        };
+        visit(root);
+        RUST_STRUCT_FIELDS.set(root, structs);
+    }
+    const ft = RUST_STRUCT_FIELDS.get(root)?.get(structName)?.get(fieldName);
+    return ft ? classifyType(ft, "rs", root) : null;
+}
+
 /** Classifies a simple expression node (literal, constructor, cast, unary ref, call) without scope lookup. */
 function exprType(node, lang, root, ctx = null) {
     if (!node) return null;
@@ -402,6 +527,36 @@ function exprType(node, lang, root, ctx = null) {
     if (node.type === "parenthesized_expression") return exprType(node.namedChildren[0], lang, root, ctx);
     // Rust polymorphic conversions `.into()` / `.parse()`
     if (lang === "rs" && /\.(?:into|parse)\s*\(/.test(node.text)) return { kind: "open", raw: node.text };
+    // Rust `None`, `Some(x)`, `Ok(x)`, `Err(x)`, `TypeName::Variant`, `self.field`, `expr.clone()`
+    if (lang === "rs") {
+        if (node.type === "identifier" && node.text === "None")
+            return { kind: "option", inner: null, nullable: true, raw: "None" };
+        if (node.type === "scoped_identifier") {
+            const path = field(node, "path")?.text ?? "";
+            if (/^[A-Z][A-Za-z0-9_]*$/.test(path) && path !== "Self")
+                return { kind: "nominal", name: path, raw: path, isPointer: false, isQualified: false };
+        }
+        if (node.type === "field_expression" && field(node, "value")?.text === "self") {
+            const ft = rustStructFieldType(field(node, "field")?.text, node, root);
+            if (ft) return ft;
+        }
+        if (node.type === "call_expression") {
+            const fn = field(node, "function");
+            const args = field(node, "arguments")?.namedChildren ?? [];
+            if (fn?.type === "field_expression" && field(fn, "field")?.text === "clone" && args.length === 0) {
+                const recv = field(fn, "value");
+                if (recv) return typeOfArg(recv, node, lang, root, ctx);
+            }
+            if (fn?.text === "Some")
+                return { kind: "option", inner: exprType(args[0], lang, root, ctx), nullable: true, raw: "Option" };
+            if (fn?.text === "Ok" || fn?.text === "Err") return { kind: "result", raw: "Result" };
+            if (fn?.type === "scoped_identifier") {
+                const path = field(fn, "path")?.text ?? "";
+                if (/^[A-Z][A-Za-z0-9_]*$/.test(path) && path !== "Self")
+                    return { kind: "nominal", name: path, raw: path, isPointer: false, isQualified: false };
+            }
+        }
+    }
     // `nil` / `null` / `undefined` / `None`
     if (/^(?:nil|null|undefined|None)$/.test(node.text)) return { kind: "void", raw: node.text };
     const lit = literalKindOf(node);
@@ -446,6 +601,10 @@ export function typeOfArg(arg, callNode, lang, callerRoot, ctx = null) {
     const direct = exprType(arg, lang, callerRoot, ctx);
     if (direct) return direct;
     if (arg?.type === "identifier") return lookupLocalType(arg.text, callNode, lang, callerRoot, ctx);
+    if (lang === "ts" && arg?.type === "member_expression") {
+        const memType = tsMemberArgType(arg, callNode, callerRoot, classifyType);
+        if (memType) return memType;
+    }
     if (arg?.type === "unary_expression" && arg.text.startsWith("&")) {
         const inner = arg.namedChildren.at(-1);
         if (inner?.type === "identifier") return lookupLocalType(inner.text, callNode, lang, callerRoot, ctx);
@@ -463,6 +622,28 @@ function returnTypeBreakInfo(wasNode, isNode, lang, beforeRoot, afterRoot) {
     // Becoming nullable (`string` -> `string | undefined`) breaks unguarded direct `.prop` access.
     const becameNullable = !was.nullable && is.nullable && fitsCategory(was, { ...is, nullable: false }, lang);
     if (becameNullable) return { was, is, becameNullable: true, incompatible: false };
+    // Record/Map value type becoming nullable (`Record<K, V>` -> `Record<K, V | undefined>`).
+    if (
+        lang === "ts" &&
+        was.kind === "map" &&
+        is.kind === "map" &&
+        was.valueType &&
+        is.valueType &&
+        !was.valueType.nullable &&
+        is.valueType.nullable
+    ) {
+        return { was, is, becameNullable: false, valueBecameNullable: true, incompatible: false };
+    }
+    // Shrinking a fixed-arity tuple (TS `[A, B, C]` -> `[A, B]`, Rust `(A, B)` -> `(A,)`) or Luau multi-return
+    // `(string, number, number)` -> single value `thread` breaks callers unpacking more elements than returned.
+    if (was.isTuple && !was.hasRest) {
+        if (is.isTuple && !is.hasRest && is.tupleLen < was.tupleLen) {
+            return { was, is, becameNullable: false, incompatible: false, shrunkTuple: is.tupleLen };
+        }
+        if (!is.isTuple && lang === "luau" && was.tupleLen > 1 && is.kind !== "open") {
+            return { was, is, becameNullable: false, incompatible: !fitsCategory(is, was, lang), shrunkTuple: 1 };
+        }
+    }
     // Check if `is` is strictly incompatible with `was`.
     const incompatible = !fitsCategory(is, was, lang);
     if (!incompatible) return null;
@@ -481,8 +662,13 @@ function localUsedInBlock(varName, declStmt, checkUse) {
         if (node.type === "identifier" && node.text === varName) {
             if (checkUse(node)) return true;
         }
-        // Do not descend into nested functions that might shadow `varName`.
-        if (/^(?:function|method|arrow|closure)_/.test(node.type)) return false;
+        // Do not descend into nested function definitions/expressions that might shadow `varName`.
+        if (
+            /^(?:(?:async_)?(?:function|method|arrow|closure)_(?:declaration|definition|expression|item|literal)|func_literal|lambda)$/.test(
+                node.type,
+            )
+        )
+            return false;
         for (const c of node.namedChildren) if (visit(c)) return true;
         return false;
     };
@@ -601,15 +787,23 @@ function isIncompatibleOpReturnUse(at, parent, { was, is }, lang, callerRoot) {
     );
 }
 
+/** True when a classified type is provably NOT callable in `lang` (concrete primitives / non-callable containers). */
+function isProvablyNonCallable(cls, lang) {
+    if (!cls) return false;
+    if (cls.kind === "union") return cls.members.every((m) => isProvablyNonCallable(m, lang));
+    if (/^(?:number|string|boolean|bytes|char|void|symbol|channel|thread|buffer|list|map)$/.test(cls.kind)) return true;
+    return lang !== "py" && cls.kind !== "function" && cls.kind !== "open" && cls.kind !== "nominal";
+}
+
 /** Checks direct call, Python decorator, iteration, indexing, and destructuring on a changed return value. */
-function isIncompatibleAccessReturnUse(at, parent, { is }) {
+function isIncompatibleAccessReturnUse(at, parent, { is }, lang) {
     if (
         (parent.type === "call" || parent.type === "call_expression" || parent.type === "function_call") &&
         (field(parent, "function")?.id === at.id || field(parent, "name")?.id === at.id)
     ) {
-        if (is.kind !== "function") return true;
+        if (isProvablyNonCallable(is, lang)) return true;
     }
-    if (parent.type === "decorator" && is.kind !== "function") return true;
+    if (parent.type === "decorator" && isProvablyNonCallable(is, lang)) return true;
     if (
         (parent.type === "for_in_statement" || parent.type === "for_of_statement" || parent.type === "for_statement") &&
         field(parent, "right")?.id === at.id &&
@@ -629,6 +823,33 @@ function isIncompatibleAccessReturnUse(at, parent, { is }) {
     );
 }
 
+/** True when `node` is an implicit tail return expression (Rust final block expr without `;`, or TS arrow body). */
+function isImplicitTailReturn(node, lang) {
+    if (!node?.parent) return false;
+    const { parent } = node;
+    if ((lang === "ts" || lang === "js") && parent.type === "arrow_function" && field(parent, "body")?.id === node.id) {
+        return true;
+    }
+    if (lang !== "rs") return false;
+    if (parent.type === "block") {
+        const lastNonComment = parent.namedChildren.findLast((c) => !/comment/.test(c.type));
+        if (lastNonComment?.id !== node.id) return false;
+        const owner = parent.parent;
+        if (!owner) return false;
+        if (owner.type === "function_item" || owner.type === "closure_expression") return true;
+        if (owner.type === "if_expression" || owner.type === "else_clause" || owner.type === "match_arm") {
+            return isImplicitTailReturn(owner, lang);
+        }
+    }
+    if (parent.type === "else_clause" || parent.type === "match_arm") {
+        return isImplicitTailReturn(parent, lang);
+    }
+    if (parent.type === "match_block" && parent.parent?.type === "match_expression") {
+        return isImplicitTailReturn(parent.parent, lang);
+    }
+    return false;
+}
+
 /** Checks typed assignments, typed returns, and outer call argument expectations on a changed return value. */
 function isIncompatibleFlowReturnUse(at, parent, { was, is }, lang, callerRoot, ctx) {
     const mismatches = (targetCls) =>
@@ -643,7 +864,8 @@ function isIncompatibleFlowReturnUse(at, parent, { was, is }, lang, callerRoot, 
     }
     const inReturn =
         parent.type === "return_statement" ||
-        (parent.type === "expression_list" && parent.parent?.type === "return_statement");
+        (parent.type === "expression_list" && parent.parent?.type === "return_statement") ||
+        isImplicitTailReturn(at, lang);
     if (inReturn) {
         const enc = enclosingFunction(at);
         const encRet = enc && returnTypeOf(enc, ctx?.callerPath);
@@ -671,12 +893,45 @@ function isIncompatibleFlowReturnUse(at, parent, { was, is }, lang, callerRoot, 
     return Boolean(ctx?.paramTypeAt && mismatches(ctx.paramTypeAt(outerCall, idx)));
 }
 
+/** Checks destructuring / multi-return unpacking against a shrunk tuple return type. */
+function isShrunkTupleReturnUse(at, parent, info, lang) {
+    if (!info.shrunkTuple) return false;
+    const maxLen = info.shrunkTuple;
+    if (parent.type === "variable_declarator") {
+        const pat = field(parent, "name");
+        if (pat?.type === "array_pattern") {
+            const nonRest = pat.namedChildren.filter((c) => !/rest/.test(c.type)).length;
+            return nonRest > maxLen;
+        }
+    }
+    if (lang === "luau" && parent.type === "expression_list" && parent.parent?.type === "assignment_statement") {
+        const asgn = parent.parent;
+        const vars = asgn.namedChildren[0]?.namedChildren ?? [];
+        const vals = asgn.namedChildren[1]?.namedChildren ?? [];
+        if (vals.at(-1)?.id === at.id) return vars.length - (vals.length - 1) > maxLen;
+    }
+    if (lang === "rs" && parent.type === "let_declaration") {
+        const pat = field(parent, "pattern");
+        if (pat?.type === "tuple_pattern") return pat.namedChildren.length > maxLen;
+    }
+    if (lang === "py" && parent.type === "assignment") {
+        const left = field(parent, "left");
+        if (left?.type === "pattern_list" || left?.type === "tuple_pattern") {
+            const nonStar = left.namedChildren.filter((c) => c.type !== "list_splat_pattern").length;
+            return nonStar > maxLen;
+        }
+    }
+    return false;
+}
+
 /** True when `node` is consumed in a way incompatible with the new return type `info`. */
 function isIncompatibleReturnUse(node, info, lang, callerRoot, ctx) {
     let at = node;
     while (at.parent?.type === "parenthesized_expression") at = at.parent;
     const { parent } = at;
     if (!parent) return false;
+    if (isShrunkTupleReturnUse(at, parent, info, lang)) return true;
+    if (!info.incompatible && !info.becameNullable) return false;
     const { was, is, becameNullable } = info;
 
     if (isMemberReceiver(at, lang)) {
@@ -686,7 +941,7 @@ function isIncompatibleReturnUse(node, info, lang, callerRoot, ctx) {
     if (becameNullable) return false;
     return (
         isIncompatibleOpReturnUse(at, parent, info, lang, callerRoot) ||
-        isIncompatibleAccessReturnUse(at, parent, info) ||
+        isIncompatibleAccessReturnUse(at, parent, info, lang) ||
         isIncompatibleFlowReturnUse(at, parent, info, lang, callerRoot, ctx)
     );
 }
@@ -697,22 +952,30 @@ function isIncompatibleReturnUse(node, info, lang, callerRoot, ctx) {
  */
 export function wrongReturnUse(before, now, call, lang, callerRoot, ctx) {
     const info = returnTypeBreakInfo(before.returnType, now.returnType, lang, before.root, now.root);
-    if (!info) return null;
-    const reason = info.becameNullable
-        ? `may return ${info.is.raw} now`
-        : `returns ${info.is.raw}, not ${info.was.raw}`;
-    if (isIncompatibleReturnUse(call.node, info, lang, callerRoot, ctx)) return reason;
-    // Also check single-hop assigned local: `local planned = plan(schema); planned.items`
-    if (!info.becameNullable) {
+    if (info) {
+        const reason = info.becameNullable
+            ? `may return ${info.is.raw} now`
+            : `returns ${info.is.raw}, not ${info.was.raw}`;
+        if (info.valueBecameNullable) {
+            if (isRecordValueNullableBroken(call.node)) return reason;
+            return null;
+        }
+        if (isIncompatibleReturnUse(call.node, info, lang, callerRoot, ctx)) return reason;
         const local = assignedLocalOf(call.node);
-        if (
-            local &&
-            localUsedInBlock(local.name, local.stmt, (useNode) =>
-                isIncompatibleReturnUse(useNode, info, lang, callerRoot, ctx),
-            )
-        )
-            return reason;
+        if (local) {
+            if (info.becameNullable) {
+                if (lang === "ts" && hasUnguardedNullableUse(local.name, local.stmt)) return reason;
+            } else if (
+                localUsedInBlock(local.name, local.stmt, (useNode) =>
+                    isIncompatibleReturnUse(useNode, info, lang, callerRoot, ctx),
+                )
+            ) {
+                return reason;
+            }
+        }
+        return null;
     }
+    if (lang === "ts") return wrongUnionWideningReturn(before, now, call);
     return null;
 }
 
@@ -826,35 +1089,138 @@ export function isUsedSynchronously(call, lang, callerPath) {
 }
 
 /**
+ * Finds Python class fields whose type annotation newly narrowed to `None` (`field: None = None` where
+ * previously untyped or typed as non-`None` / `Optional[...]`). Returns `Map<"ClassName.field", { cls, field }>`.
+ */
+export function narrowedPythonNoneFields(beforeRoot, afterRoot) {
+    const collect = (root) => {
+        const map = new Map();
+        if (!root) return map;
+        const visit = (node, cls = null) => {
+            if (node.type === "class_definition") {
+                const name = field(node, "name")?.text;
+                const body = field(node, "body");
+                if (name && body) {
+                    for (const stmt of body.namedChildren) {
+                        if (stmt.type !== "expression_statement") continue;
+                        const asgn = stmt.namedChildren[0];
+                        if (asgn?.type !== "assignment") continue;
+                        const lhs = field(asgn, "left");
+                        if (lhs?.type !== "identifier") continue;
+                        const ann = field(asgn, "type")?.text?.trim() ?? null;
+                        map.set(`${name}.${lhs.text}`, { cls: name, field: lhs.text, ann });
+                    }
+                    visit(body, name);
+                }
+                return;
+            }
+            for (const c of node.namedChildren) visit(c, cls);
+        };
+        visit(root);
+        return map;
+    };
+    const oldMap = collect(beforeRoot),
+        newMap = collect(afterRoot),
+        out = new Map();
+    for (const [key, now] of newMap) {
+        if (now.ann !== "None") continue;
+        const prev = oldMap.get(key);
+        if (prev && prev.ann !== "None") out.set(key, { cls: now.cls, field: now.field });
+    }
+    return out;
+}
+
+/** True when Python `callerRoot` has `obj.<field> = <non-None expr>` on `line`. */
+export function isPythonNonNoneFieldAssign(callerRoot, line, fieldName) {
+    if (!callerRoot || !line || !fieldName) return false;
+    let found = false;
+    const visit = (node) => {
+        if (found) return;
+        if (node.startPosition.row + 1 > line || node.endPosition.row + 1 < line) return;
+        if (node.type === "assignment" && node.startPosition.row + 1 === line) {
+            const lhs = field(node, "left");
+            const rhs = field(node, "right");
+            if (
+                lhs?.type === "attribute" &&
+                field(lhs, "attribute")?.text === fieldName &&
+                rhs &&
+                rhs.text.trim() !== "None"
+            ) {
+                found = true;
+                return;
+            }
+        }
+        for (const c of node.namedChildren) visit(c);
+    };
+    visit(callerRoot);
+    return found;
+}
+
+/** True when Python class `clsName` in `root` explicitly annotates `fieldName` with a non-`None` type. */
+export function hasExplicitNonNonePythonField(root, clsName, fieldName) {
+    if (!root || !clsName || !fieldName) return false;
+    let found = false;
+    const visit = (node) => {
+        if (found) return;
+        if (node.type === "class_definition" && field(node, "name")?.text === clsName) {
+            const body = field(node, "body");
+            for (const stmt of body?.namedChildren ?? []) {
+                const asgn = stmt.type === "expression_statement" ? stmt.namedChildren[0] : null;
+                if (asgn?.type === "assignment" && field(asgn, "left")?.text === fieldName) {
+                    const ann = field(asgn, "type")?.text?.trim();
+                    if (ann && ann !== "None") found = true;
+                }
+            }
+            return;
+        }
+        for (const c of node.namedChildren) visit(c);
+    };
+    visit(root);
+    return found;
+}
+/**
  * Checks whether passing `fn` as a callback value to an expected function type `expectedFnType`
- * (e.g. Go `func(http.Handler) http.Handler`) fitted `before` and no longer fits `now`.
+ * (e.g. Go `func(http.Handler) http.Handler`, TS `(strings: TemplateStringsArray, ...values: T[]) => R`)
+ * fitted `before` and no longer fits `now`.
  */
 export function wrongCallbackSignature(before, now, expectedFnTypeNode, lang, callerRoot) {
-    if (!expectedFnTypeNode || expectedFnTypeNode.type !== "function_type") return null;
+    if (
+        !expectedFnTypeNode ||
+        (expectedFnTypeNode.type !== "function_type" && expectedFnTypeNode.type !== "call_signature")
+    )
+        return null;
     const expParamsNode = field(expectedFnTypeNode, "parameters");
     const expRetNode = field(expectedFnTypeNode, "result") ?? field(expectedFnTypeNode, "return_type");
     if (!expParamsNode) return null;
-    // Count expected parameters in the function type.
-    const countParams = (list) => {
-        let count = 0;
-        for (const p of named(list)) {
-            if (p.type === "parameter_declaration") {
-                const names = p.childrenForFieldName("name");
-                count += Math.max(1, names.length);
-            } else if (!/variadic|rest/.test(p.type)) {
-                count++;
-            }
+    // Count expected min/max parameters (accounting for TS rest/optional params).
+    let expMin = 0,
+        expMax = 0,
+        expIsOpen = false;
+    for (const p of named(expParamsNode)) {
+        if (p.type === "parameter_declaration") {
+            const n = Math.max(1, p.childrenForFieldName("name").length);
+            expMin += n;
+            expMax += n;
+        } else if (p.type === "variadic_parameter_declaration" || field(p, "pattern")?.type === "rest_pattern") {
+            expIsOpen = true;
+            expMax = Infinity;
+        } else if (p.type === "optional_parameter") {
+            expMax++;
+        } else {
+            expMin++;
+            expMax++;
         }
-        return count;
-    };
-    const expCount = countParams(expParamsNode);
+    }
     const oldReq = before.signature.places.filter((p) => !p.isOptional).length;
     const newReq = now.signature.places.filter((p) => !p.isOptional).length;
     const oldMax = before.signature.isOpen ? Infinity : before.signature.places.length;
     const newMax = now.signature.isOpen ? Infinity : now.signature.places.length;
-    if (expCount >= oldReq && expCount <= oldMax && (expCount < newReq || expCount > newMax)) {
-        return expCount < newReq
-            ? `needs ${newReq} argument${newReq === 1 ? "" : "s"}, not ${expCount}`
+    const fitsBefore =
+        expMin >= oldReq && (expIsOpen ? before.signature.isOpen || oldMax === Infinity : expMax <= oldMax);
+    const failsNow = expMin < newReq || (expIsOpen ? !now.signature.isOpen && newReq > expMin : expMax > newMax);
+    if (fitsBefore && failsNow) {
+        return expMin < newReq
+            ? `needs ${newReq} argument${newReq === 1 ? "" : "s"}, not ${expMin}`
             : `takes at most ${newMax} argument${newMax === 1 ? "" : "s"}`;
     }
     if (expRetNode && before.returnType && now.returnType) {

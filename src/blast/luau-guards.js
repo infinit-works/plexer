@@ -182,19 +182,29 @@ export function removedLuauTypeFields(beforeText, afterText) {
             if (depth !== 0) continue;
             const body = text.slice(start, i - 1);
             const fields = new Set();
-            // Extract top-level fields inside `{ ... }` (depth 0 inside body).
-            let bd = 0;
-            for (const line of body.split("\n")) {
-                const trimmed = line.replace(/--.*$/, "").trim();
-                if (bd === 0) {
-                    const fm = /^(?:(?:read|write)\s+)?([A-Za-z_]\w*)\s*:/.exec(trimmed);
-                    if (fm) fields.add(fm[1]);
-                }
-                for (const ch of trimmed) {
-                    if (ch === "{" || ch === "(") bd++;
-                    else if (ch === "}" || ch === ")") bd--;
+            // Extract top-level fields inside `{ ... }` (handles both single-line and multi-line table types).
+            let bd = 0,
+                cur = "";
+            const flush = () => {
+                const trimmed = cur.replace(/--[^\n]*/g, "").trim();
+                const fm = /^(?:(?:read|write)\s+)?([A-Za-z_]\w*)\s*:/.exec(trimmed);
+                if (fm) fields.add(fm[1]);
+                cur = "";
+            };
+            for (const ch of body) {
+                if (ch === "{" || ch === "(") {
+                    bd++;
+                    cur += ch;
+                } else if (ch === "}" || ch === ")") {
+                    bd--;
+                    cur += ch;
+                } else if (bd === 0 && (ch === "," || ch === ";" || ch === "\n")) {
+                    flush();
+                } else {
+                    cur += ch;
                 }
             }
+            flush();
             if (fields.size) map.set(name, fields);
         }
         return map;
@@ -233,8 +243,56 @@ function indexLuauTypeFunctions(beforeText, typeNames) {
     return { retFns, paramFns };
 }
 
-/** Collects variables in `source` typed as `typeName` via annotations, return values, or argument positions. */
-function collectTypedLuauVars(source, typeName, retFns, paramFns) {
+/** Indexes exported Luau table types whose fields hold arrays/tables of any `typeNames` (`channels: { PlannedChannel }`). */
+function indexLuauContainerFields(beforeText, typeNames) {
+    const containers = new Map();
+    const re = /^\s*(?:export\s+)?type\s+([A-Za-z_]\w*)(?:<[^>\n]*>)?\s*=\s*\{/gm;
+    for (const m of beforeText.matchAll(re)) {
+        const containerName = m[1];
+        let depth = 1,
+            i = m.index + m[0].length;
+        const start = i;
+        while (i < beforeText.length && depth > 0) {
+            if (beforeText[i] === "{") depth++;
+            else if (beforeText[i] === "}") depth--;
+            i++;
+        }
+        if (depth !== 0) continue;
+        const body = beforeText.slice(start, i - 1);
+        let bd = 0,
+            cur = "";
+        const flush = () => {
+            const trimmed = cur.replace(/--[^\n]*/g, "").trim();
+            const fm =
+                /^(?:(?:read|write)\s+)?([A-Za-z_]\w*)\s*:\s*\{\s*(?:\[[^\]]+\]\s*:\s*)?([A-Za-z_]\w*)\s*\}/.exec(
+                    trimmed,
+                );
+            if (fm && typeNames.has(fm[2])) {
+                if (!containers.has(containerName)) containers.set(containerName, []);
+                containers.get(containerName).push({ field: fm[1], elemType: fm[2] });
+            }
+            cur = "";
+        };
+        for (const ch of body) {
+            if (ch === "{" || ch === "(") {
+                bd++;
+                cur += ch;
+            } else if (ch === "}" || ch === ")") {
+                bd--;
+                cur += ch;
+            } else if (bd === 0 && (ch === "," || ch === ";" || ch === "\n")) {
+                flush();
+            } else {
+                cur += ch;
+            }
+        }
+        flush();
+    }
+    return containers;
+}
+
+/** Collects variables in `source` typed as `typeName` via annotations, return values, argument positions, or container iteration. */
+function collectTypedLuauVars(source, typeName, retFns, paramFns, containerFields = new Map()) {
     const vars = new Set();
     const typePat = `(?:[A-Za-z_]\\w*\\.)?${escapeRegExp(typeName)}`;
     for (const m of source.matchAll(new RegExp(`\\b([A-Za-z_]\\w*)\\s*:\\s*${typePat}(?!\\w)`, "g"))) vars.add(m[1]);
@@ -254,6 +312,28 @@ function collectTypedLuauVars(source, typeName, retFns, paramFns) {
                 const arg = m[1].split(",").map((a) => a.trim())[idx];
                 if (arg && /^[A-Za-z_]\w*$/.test(arg)) vars.add(arg);
             }
+        }
+    }
+    // 1-hop container propagation: `local planned = Network.planSchema(s); for _, ch in planned.channels do`
+    for (const [containerName, fields] of containerFields) {
+        const relevant = fields.filter((f) => f.elemType === typeName);
+        if (!relevant.length) continue;
+        const cVars = collectTypedLuauVars(source, containerName, retFns, paramFns);
+        if (!cVars.size) continue;
+        const cPat = [...cVars].map(escapeRegExp).join("|");
+        for (const { field: fld } of relevant) {
+            const fPat = escapeRegExp(fld);
+            for (const m of source.matchAll(
+                new RegExp(
+                    `\\bfor\\s+[A-Za-z_]\\w*\\s*,\\s*([A-Za-z_]\\w*)\\s+in\\s+(?:ipairs|pairs)?\\(?\\s*(?:${cPat})\\.${fPat}\\b`,
+                    "g",
+                ),
+            ))
+                vars.add(m[1]);
+            for (const m of source.matchAll(
+                new RegExp(`\\blocal\\s+([A-Za-z_]\\w*)\\s*=\\s*(?:${cPat})\\.${fPat}\\s*\\[`, "g"),
+            ))
+                vars.add(m[1]);
         }
     }
     return vars;
@@ -291,7 +371,9 @@ export function findLuauRemovedFieldUses(before, path, beforeText, removedTypes)
     if (!removedTypes.length) return [];
     const results = [];
     const typeNames = new Set(removedTypes.map((t) => t.typeName));
-    const { retFns, paramFns } = indexLuauTypeFunctions(beforeText, typeNames);
+    const containerFields = indexLuauContainerFields(beforeText, typeNames);
+    const allTypeNames = new Set([...typeNames, ...containerFields.keys()]);
+    const { retFns, paramFns } = indexLuauTypeFunctions(beforeText, allTypeNames);
     const candidateFiles = new Set([
         ...before.users,
         ...before.luauLinks
@@ -305,7 +387,7 @@ export function findLuauRemovedFieldUses(before, path, beforeText, removedTypes)
         if (!source) continue;
         const lines = source.split("\n");
         for (const { typeName, removedFields } of removedTypes) {
-            const vars = collectTypedLuauVars(source, typeName, retFns, paramFns);
+            const vars = collectTypedLuauVars(source, typeName, retFns, paramFns, containerFields);
             if (!vars.size) continue;
             const varRe = new RegExp(
                 `\\b(?:${[...vars].map(escapeRegExp).join("|")})\\s*\\.\\s*(${removedFields.map(escapeRegExp).join("|")})(?!\\w)`,
@@ -325,4 +407,17 @@ export function findLuauRemovedFieldUses(before, path, beforeText, removedTypes)
         }
     }
     return results;
+}
+
+/** Returns the function name if a Luau module returns a single local function directly (`return generate`). */
+export function defaultReturnedLuauFunction(text) {
+    if (!text) return null;
+    const lines = text.split("\n");
+    for (let i = lines.length - 1; i >= 0; i--) {
+        const trimmed = lines[i].replace(/--.*$/, "").trim();
+        if (!trimmed) continue;
+        const m = /^return\s+([A-Za-z_]\w*)\s*$/.exec(trimmed);
+        return m ? m[1] : null;
+    }
+    return null;
 }

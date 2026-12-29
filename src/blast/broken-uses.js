@@ -7,12 +7,22 @@
 import { posix } from "node:path";
 import { isCodeSourceFile } from "../graph/source-files.js";
 import { ARGUMENTS_SHIFT, USE } from "../graph/types/collect.js";
-import { callsAt, callsByVariable, callsOf, functionsOf, misfit, wrongUse } from "./call-fit.js";
+import {
+    callsAt,
+    callsByVariable,
+    callsOf,
+    functionsOf,
+    isIdentityPythonDecorator,
+    KEEPS_PARAMETERS,
+    misfit,
+    wrongUse,
+} from "./call-fit.js";
 import { isExpectedToFail, nameAlone, readyFor } from "./guards.js";
-import { canInherit, importState, isOpen, nameAt, stateOf } from "./name-states.js";
+import { answersAll, canInherit, importState, isOpen, nameAt, stateOf } from "./name-states.js";
 import { changedNames, hasErrors, headerAt, rangeOf, typesOf } from "./outline.js";
 import { fileOf, lastName, Project, suffixOf } from "./project.js";
 import {
+    defaultReturnedLuauFunction,
     findLuauRemovedFieldUses,
     isLuauAnyReceiver,
     isSealedByBarrelCast,
@@ -22,15 +32,34 @@ import {
 import { findUseInRunText } from "./run-text.js";
 import {
     findRustCfgTestFieldUses,
+    findRustExternCrateAliasUses,
     isInCfgTest,
     isRustItemOptInFeature,
     isRustModuleOptInFeature,
     isRustNewlyCfgTestNode,
     isRustPubUseNarrowed,
+    removedRustExternCrateAliases,
     rustCfgTestRanges,
+    rustCratePrefix,
 } from "./rust-cfg.js";
 import { changedTypes, GONE, isTypeScript, unfitShapes } from "./shape-fit.js";
-import { classifyType, langOfPath, wrongCallbackSignature } from "./type-fit.js";
+import {
+    classifyType,
+    fitsCategory,
+    hasExplicitNonNonePythonField,
+    isPythonNonNoneFieldAssign,
+    langOfPath,
+    narrowedPythonNoneFields,
+    typeOfArg,
+    wrongCallbackSignature,
+} from "./type-fit.js";
+import {
+    checkClassImplAsyncField,
+    checkTypedVarCallbackAssign,
+    isTsForbiddenNullAssign,
+    narrowedNonNullTsFields,
+    newlyOmittedTypeKeys,
+} from "./ts-fit.js";
 import { isTestPath, pushMap } from "../util/paths.js";
 import { plural } from "../util/spans.js";
 import { writtenAgain } from "./written-names.js";
@@ -86,16 +115,60 @@ function importsOf({ rawEdges }, source) {
     return found.filter(({ line }) => line);
 }
 
-/** Tells for a definition in a text whether it is a function that takes a type which changed. */
+/** Tells for a definition in a text whether it is a function or class that uses a type which changed (1-hop through container types). */
 function takesChanged({ nodes }, text, names) {
-    const types = nodes
+    const typeSet = new Set(
+        nodes
             .filter(({ id, kind }) => /^(?:interface|type)$/.test(kind) && names.has(suffixOf(id)))
             .map(({ name }) => name),
-        lines = text.split("\n");
-    return ({ kind, span }) =>
-        types.length > 0 &&
-        FUNCTION.test(kind) &&
-        types.some((name) => headerAt(lines, rangeOf(span)[0]).includes(name));
+    );
+    const lines = text.split("\n");
+    if (typeSet.size) {
+        // 1-hop: include same-file types/interfaces that wrap a changed type (e.g. `type Plan = { items: { Item } }`).
+        const initial = [...typeSet];
+        for (const { kind, name, span } of nodes) {
+            if (!/^(?:interface|type)$/.test(kind) || typeSet.has(name)) continue;
+            const [start, end] = rangeOf(span);
+            const slice = lines.slice(start - 1, Math.min(end, start + 60)).join("\n");
+            if (initial.some((t) => slice.includes(t))) typeSet.add(name);
+        }
+    }
+    const types = [...typeSet];
+    return ({ kind, span }) => {
+        if (!types.length) return false;
+        if (FUNCTION.test(kind)) return types.some((name) => headerAt(lines, rangeOf(span)[0]).includes(name));
+        if (kind === "class" || kind === "field") {
+            const [start, end] = rangeOf(span);
+            const slice = lines.slice(start - 1, Math.min(end, start + 60)).join("\n");
+            return types.some((name) => slice.includes(name));
+        }
+        return false;
+    };
+}
+
+/** Unwraps `isWrapped` for Python functions whose non-builtin decorators are all identity-typed (`def dec(f: F) -> F`). */
+function unwrapIdentityPythonDecorators(project, path, fn) {
+    if (!fn.isWrapped || fn.lang !== "py" || !fn.decorators?.length) return fn;
+    const sameFileFns = functionsOf(path, project.tree(path));
+    const file = project.linker.repository.file(path);
+    const resolvesIdentity = (decText) => {
+        if (KEEPS_PARAMETERS.test(decText)) return true;
+        // Only bare `@ident` (no call arguments) can be proven an identity decorator.
+        const m = /^@([A-Za-z_]\w*)$/.exec(decText.trim());
+        if (!m) return false;
+        const decName = m[1];
+        const local = sameFileFns.find((one) => one.name === decName);
+        if (local) return isIdentityPythonDecorator(local);
+        const imported = file?.imports.get(decName);
+        if (!imported) return false;
+        const target = project.linker.repository.imported(project.linker.evaluator, file, imported)?.node;
+        if (!target || !project.files.has(target.path)) return false;
+        const targetFn = functionsOf(target.path, project.tree(target.path)).find(
+            (one) => one.name === lastName(target.name),
+        );
+        return isIdentityPythonDecorator(targetFn);
+    };
+    return fn.decorators.every(resolvesIdentity) ? { ...fn, isWrapped: false } : fn;
 }
 
 /**
@@ -103,6 +176,7 @@ function takesChanged({ nodes }, text, names) {
  * overloads of each.
  */
 function changedFunctions(path, projects, texts, names) {
+    const isTs = isTypeScript(path);
     const functions = projects.map((project, i) => {
         const file = project.files.get(path),
             hasChangedType = takesChanged(file, texts[i], names),
@@ -110,20 +184,83 @@ function changedFunctions(path, projects, texts, names) {
         const wanted = file.nodes.filter(
             (node) => FUNCTION.test(node.kind) && (names.has(suffixOf(node.id)) || hasChangedType(node)),
         );
-        const all = wanted.length ? functionsOf(path, project.tree(path)) : [];
+        const all = wanted.length || isTs ? functionsOf(path, project.tree(path)) : [];
         for (const { id, name, span } of wanted) {
             const [start, end] = rangeOf(span),
                 last = name.split(".").at(-1);
-            const it = all.find((one) => one.name === last && one.line >= start && one.line <= end);
-            if (it) pushMap(found, suffixOf(id), it);
+            const matches = all.filter(
+                (one) => !one.isPropFn && one.name === last && one.line >= start && one.line <= end,
+            );
+            for (const it of matches) pushMap(found, suffixOf(id), unwrapIdentityPythonDecorators(project, path, it));
+        }
+        // Include TS callable property signatures (`requestIP?: (req: Request) => ...`) on changed interfaces/types.
+        if (isTs) {
+            for (const it of all) {
+                if (!it.isPropFn || !it.ownerName) continue;
+                const key = `${it.ownerName}.${it.name}`;
+                if (names.has(it.ownerName) || names.has(key)) pushMap(found, key, it);
+            }
+        }
+        // In TypeScript, when overload signatures exist alongside an implementation body, callers only match the overloads.
+        if (isTs) {
+            for (const [suffix, list] of found) {
+                if (
+                    list.length > 1 &&
+                    list.some((one) => one.isOverloadDecl) &&
+                    list.some((one) => !one.isOverloadDecl)
+                ) {
+                    found.set(
+                        suffix,
+                        list.filter((one) => one.isOverloadDecl),
+                    );
+                }
+            }
         }
         return found;
     });
-    return new Map(
+    const out = new Map(
         [...functions[0]]
             .filter(([suffix]) => functions[1].has(suffix))
             .map(([suffix, old]) => [suffix, { old, now: functions[1].get(suffix) }]),
     );
+    // Deleted class constructor on a class with no superclass reverts to an implicit 0-arg constructor.
+    const afterRepo = projects[1].linker.repository,
+        afterEval = projects[1].linker.evaluator;
+    for (const [suffix, old] of functions[0]) {
+        if (functions[1].has(suffix) || !CONSTRUCTORS.includes(lastName(suffix)) || !suffix.includes(".")) continue;
+        const ownerSuffix = suffix.slice(0, suffix.lastIndexOf("."));
+        const clsNode = afterRepo.node(`${path}#${ownerSuffix}`);
+        if (!clsNode || clsNode.kind !== "class" || /\babstract\b/.test(clsNode.signature ?? "")) continue;
+        if (old[0]?.isLoose) continue;
+        const clsVal = { node: clsNode, isInstance: true };
+        if (afterEval.parents(clsNode).length || afterEval.outsideParents(clsVal).length) continue;
+        out.set(suffix, {
+            old,
+            now: [
+                {
+                    ...old[0],
+                    signature: { places: [], onlyByName: [], isOpen: false, takesNames: false },
+                    isWrapped: false,
+                },
+            ],
+        });
+    }
+    return out;
+}
+
+/** True when all positional args of `call` are compatible with `fn`'s parameter types (used to narrow overload sets). */
+function fitsArgTypes(fn, call, ctx) {
+    const lang = fn.lang || "";
+    if (!lang || !ctx?.callerRoot) return true;
+    for (let i = 0; i < call.args.length; i++) {
+        const param = fn.signature.places[i];
+        if (!param?.type) continue;
+        const argCls = typeOfArg(call.args[i], call.node, lang, ctx.callerRoot, ctx);
+        if (!argCls) continue;
+        const paramCls = classifyType(param.type, lang, fn.root);
+        if (paramCls && !fitsCategory(argCls, paramCls, lang)) return false;
+    }
+    return true;
 }
 
 /**
@@ -139,13 +276,25 @@ function whyUnfit(
     for (const call of calls) {
         if (isExpectedToFail(call.node)) continue;
         const fit = (one) => (isCounted ? null : misfit(one, call)),
-            fitted = old.filter((one) => !fit(one));
+            arityFitted = old.filter((one) => !fit(one));
+        if (!arityFitted.length) continue;
+        const fitted =
+            old.length > 1 && now.length !== old.length
+                ? arityFitted.filter((one) => fitsArgTypes(one, call, ctx))
+                : arityFitted;
         if (!fitted.length) continue;
         const isSame = (i) => now.length === old.length && fitted.includes(old[i]);
-        const reasons = now.map(
-            (one, i) => fit(one) ?? (isSame(i) ? wrongUse(old[i], one, call, isEdited, ctx) : null),
-        );
-        if (reasons.every(Boolean)) return reasons[0];
+        const reasons = now.map((one, i) => {
+            const arityErr = fit(one);
+            if (arityErr) return arityErr;
+            if (isSame(i)) return wrongUse(old[i], one, call, isEdited, ctx);
+            if (old.length > now.length && !isEdited) {
+                const errs = fitted.map((prev) => wrongUse(prev, one, call, isEdited, ctx));
+                return errs.every(Boolean) ? errs[0] : null;
+            }
+            return null;
+        });
+        if (reasons.every(Boolean)) return reasons.find((_, i) => isSame(i)) ?? reasons[0];
     }
     return null;
 }
@@ -297,6 +446,75 @@ function losesDefault({ path, before, after }) {
     return was && !now && /^\s*export\b/m.test(text) && !/(?<![\w$.])(?:module\.)?exports\s*[.=[]/.test(text);
 }
 
+/** Checks TS `Omit<T, 'k'>`, non-null narrowed field assignments, and callable interface property calls via `held`. */
+function checkTsHolderUse(ctx, line, isCall, term) {
+    const { edit, user, linkers, files, isEdited, callerRoot, calls, report, paramTypeAt, returnTypeOfCall } = ctx;
+    const { path, changed } = edit;
+    if (!isTypeScript(path) || !isTypeScript(user)) return false;
+    if (!edit.omittedByType?.size && !edit.nonNullTsFields?.size && !(isCall && edit.hasPropFnChanges)) return false;
+    const [op, recv, prop] = files[0].terms[term] ?? [];
+    if (op !== "get" || !prop) return false;
+    const held = linkers[0].evaluator.held(linkers[0].evaluator.evaluate(files[0], recv));
+    for (const h of held ? (held.anyOf ?? [held]) : []) {
+        if (h?.node?.path !== path) continue;
+        const ownerSuffix = suffixOf(h.node.id);
+        if (edit.omittedByType?.get(ownerSuffix)?.has(prop)) {
+            report(line, prop, `${ownerSuffix}.${prop}`, GONE);
+            return true;
+        }
+        const droppedNulls = !isCall && !isEdited && edit.nonNullTsFields?.get(ownerSuffix)?.get(prop);
+        const assignedNull = droppedNulls && isTsForbiddenNullAssign(callerRoot, line, prop, droppedNulls);
+        if (assignedNull) {
+            report(line, prop, `${ownerSuffix}.${prop}`, `no longer accepts ${assignedNull}`);
+            return true;
+        }
+        const propChange = isCall && changed.get(`${ownerSuffix}.${prop}`);
+        if (!propChange) continue;
+        const reason = whyUnfit(propChange, callsAt(calls(), line, prop) ?? [], {
+            isCounted: false,
+            isEdited,
+            callerRoot,
+            callerPath: user,
+            paramTypeAt,
+            returnTypeOfCall,
+        });
+        if (reason) {
+            report(line, prop, `${ownerSuffix}.${prop}`, reason);
+            return true;
+        }
+    }
+    return false;
+}
+
+/** Checks non-call uses of a changed function: Python bare `@decorator`, callback pass, typed var assign, and class async field. */
+function checkNonCallUse(ctx, line, node, suffix, change, name) {
+    const { edit, user, files, isEdited, callerRoot, calls, report, paramTypeAt, returnTypeOfCall } = ctx;
+    if (!change) return;
+    if (user.endsWith(".py")) {
+        const decCalls = (callsAt(calls(), line, name) ?? []).filter((c) => c.isDecoratorApply);
+        if (decCalls.length) {
+            const decReason = whyUnfit(change, decCalls, {
+                isCounted: false,
+                isEdited,
+                callerRoot,
+                callerPath: user,
+                paramTypeAt,
+                returnTypeOfCall,
+            });
+            if (decReason) {
+                report(line, node.name, suffix, decReason);
+                return;
+            }
+        }
+    }
+    if (isEdited) return;
+    const cbReason =
+        checkCallbackPass(edit.before, user, files[0], line, name, change, calls(), callerRoot) ??
+        checkTypedVarCallbackAssign(callerRoot, line, name, change, langOfPath(user), wrongCallbackSignature) ??
+        checkClassImplAsyncField(edit.before, user, callerRoot, line, name, change);
+    if (cbReason) report(line, node.name, suffix, cbReason);
+}
+
 /** Checks call-site, callback-pass, and `#[cfg(test)]` breakage for one use entry in `user`. */
 function checkUseSite(ctx, { line, isCall, count, term }) {
     const {
@@ -318,7 +536,7 @@ function checkUseSite(ctx, { line, isCall, count, term }) {
         paramTypeAt,
         returnTypeOfCall,
     } = ctx;
-    const { path, before, changed } = edit;
+    const { path, changed } = edit;
     compare(line, (at) => stateOf(linkers[at], files[at], term, isCall));
     if (isRust && !isTestPath(user) && !isInCfgTest(line, rustTestRanges)) {
         const st0 = stateOf(linkers[0], files[0], term, isCall);
@@ -331,6 +549,7 @@ function checkUseSite(ctx, { line, isCall, count, term }) {
             return;
         }
     }
+    if (checkTsHolderUse(ctx, line, isCall, term)) return;
     const node =
         isCall || KEPT.test(lines[line - 1]) || changed.size > 0
             ? calledBy(linkers[0], files[0], term)?.value.node
@@ -340,11 +559,22 @@ function checkUseSite(ctx, { line, isCall, count, term }) {
         change = changed.get(suffix),
         name = nameAt(files[0], term);
     if (!isCall && !KEPT.test(lines[line - 1])) {
-        if (!isEdited && change) {
-            const cbReason = checkCallbackPass(before, user, files[0], line, name, change, calls(), callerRoot);
-            if (cbReason) report(line, node.name, suffix, cbReason);
-        }
+        checkNonCallUse(ctx, line, node, suffix, change, name);
         return;
+    }
+    if (!isCall && KEPT.test(lines[line - 1]) && !isEdited && change) {
+        const assignReason = checkTypedVarCallbackAssign(
+            callerRoot,
+            line,
+            name,
+            change,
+            langOfPath(user),
+            wrongCallbackSignature,
+        );
+        if (assignReason) {
+            report(line, node.name, suffix, assignReason);
+            return;
+        }
     }
     const refused = isCall && count >= 0 ? whyRefused(linkers, files, term, count) : null;
     if (refused) {
@@ -427,8 +657,14 @@ function lostUses(edit, user) {
         if (!name || (missing && from && isOpen(linkers[1], from) && !isOpen(linkers[0], from))) return;
         const { isFound, node, hidden: wasHidden } = stateAt(0);
         const holderName = holder?.kind === "file" ? "" : lastName(holder?.name ?? "");
+        const lostCatchAll =
+            !isFound &&
+            !wasHidden &&
+            Boolean(missing && holder && (holder.path === path || holder.id === path)) &&
+            answersAll(linkers[0], { node: holder }) &&
+            !answersAll(linkers[1], { node: holder });
         if (
-            !isFound ||
+            (!isFound && !lostCatchAll) ||
             wasHidden ||
             isReady(name) ||
             (isInherited && canInherit(linkers[0], files[0], node, holder)) ||
@@ -478,6 +714,39 @@ function lostUses(edit, user) {
         ))
             report(line, name, symbol, HIDDEN);
     }
+    if (isRust && edit.removedExternCrates?.length && rustCratePrefix(user) === rustCratePrefix(path)) {
+        for (const { line, name, symbol } of findRustExternCrateAliasUses(source, edit.removedExternCrates)) {
+            report(line, name, symbol, GONE);
+        }
+    }
+    if (path.endsWith(".py") && user.endsWith(".py") && edit.narrowedNoneFields?.size && !isEdited) {
+        for (const { line, isCall, term } of usesIn(files[0])) {
+            if (isCall) continue;
+            const [op, recv, prop] = files[0].terms[term] ?? [];
+            if (op !== "get" || !prop) continue;
+            const ev = linkers[0].evaluator.evaluate(files[0], term);
+            const held = linkers[0].evaluator.held(linkers[0].evaluator.evaluate(files[0], recv));
+            const matchByEv = ev?.node?.path === path && edit.narrowedNoneFields.get(suffixOf(ev.node.id));
+            const matchByHeld =
+                !matchByEv &&
+                held?.node?.path === path &&
+                edit.narrowedNoneFields.get(`${suffixOf(held.node.id)}.${prop}`);
+            const hit = matchByEv || matchByHeld;
+            if (!hit) continue;
+            // If accessed via a subclass outside `path`, skip when that subclass explicitly types the field non-None.
+            if (
+                matchByEv &&
+                held?.node &&
+                held.node.path !== path &&
+                before.files.has(held.node.path) &&
+                hasExplicitNonNonePythonField(before.tree(held.node.path), lastName(held.node.name), prop)
+            )
+                continue;
+            if (isPythonNonNoneFieldAssign(ctx.callerRoot, line, prop)) {
+                report(line, prop, `${hit.cls}.${prop}`, "is None now");
+            }
+        }
+    }
     return [...lost.values(), ...(types.length ? unfitShapes(before, after, user, types) : [])];
 }
 
@@ -514,7 +783,10 @@ function lostLuauUses({ path, before, after, changed, edited, isWritten }) {
         // or through an unmapped Roblox DataModel service require under `default.project.json`.
         if (isSealedByBarrelCast(before, file, path, fnName) || isUnmapped(file)) return null;
         const fileText = before.text(file);
-        const siteCalls = (callsIn(file).get(`${line} ${fnName}`) ?? []).filter((c) => !isLuauAnyReceiver(fileText, c));
+        const rawCalls = callsAt(callsIn(file), line, fnName) ?? [];
+        const calledAlias = rawCalls[0]?.node?.namedChildren?.[0]?.text?.split(/[.:]/).at(-1);
+        if (calledAlias && calledAlias !== fnName && isSealedByBarrelCast(before, file, path, calledAlias)) return null;
+        const siteCalls = rawCalls.filter((c) => !isLuauAnyReceiver(fileText, c));
         return siteCalls.length
             ? whyUnfit(change, siteCalls, {
                   isEdited: edited.includes(file),
@@ -532,11 +804,41 @@ function lostLuauUses({ path, before, after, changed, edited, isWritten }) {
                 ? [{ file: fileOf(source), line, name: lastName(target), symbol: suffixOf(target), reason }]
                 : [];
         });
+    // Default-returned Luau function module (`return generate`): callers do `local gen = require("..."); gen(...)`.
+    const defaultFnName = defaultReturnedLuauFunction(before.text(path));
+    const defaultFnChange = defaultFnName && changed.get(defaultFnName);
+    const defaultFnBreaks = [];
+    if (defaultFnChange) {
+        for (const { source, target, relation, line } of before.luauLinks) {
+            if (relation !== "imports" || target !== path) continue;
+            const file = fileOf(source);
+            if (file === path || isUnmapped(file)) continue;
+            const fileText = before.text(file);
+            const reqLine = fileText.split("\n")[line - 1] ?? "";
+            const aliasM = /^\s*local\s+([A-Za-z_]\w*)\s*=\s*require\b/.exec(reqLine);
+            if (!aliasM) continue;
+            const alias = aliasM[1];
+            for (const [key, list] of callsIn(file)) {
+                if (!key.endsWith(` ${alias}`)) continue;
+                const callLine = parseInt(key, 10);
+                const siteCalls = list.filter((c) => !isLuauAnyReceiver(fileText, c));
+                const reason = siteCalls.length
+                    ? whyUnfit(defaultFnChange, siteCalls, {
+                          isEdited: edited.includes(file),
+                          callerRoot: before.tree(file),
+                          callerPath: file,
+                      })
+                    : null;
+                if (reason)
+                    defaultFnBreaks.push({ file, line: callLine, name: defaultFnName, symbol: defaultFnName, reason });
+            }
+        }
+    }
     const removedTypes = removedLuauTypeFields(before.text(path), after.text(path));
     const fieldBreaks = removedTypes.length
         ? findLuauRemovedFieldUses(before, path, before.text(path), removedTypes)
         : [];
-    return [...linkBreaks, ...fieldBreaks];
+    return [...linkBreaks, ...defaultFnBreaks, ...fieldBreaks];
 }
 
 /**
@@ -675,6 +977,8 @@ export function findBrokenUses(
         ...names,
         ...old.nodes.filter(takesChanged(old, texts[0], names)).map(({ id }) => suffixOf(id)),
     ]);
+    // Removing a module-level catch-all (`__getattr__`) can break any file importing from this module.
+    if (names.has("__getattr__")) all.add("");
     const isKnown = isIndexed || project.has(path, texts[1]);
     const nowSuffixes = new Set(now.nodes.map(({ id }) => suffixOf(id)));
     const removedNames = new Set(
@@ -682,10 +986,19 @@ export function findBrokenUses(
             .map(({ id }) => suffixOf(id))
             .filter((suffix) => suffix && all.has(suffix) && !nowSuffixes.has(suffix)),
     );
-    project.readUsers(path, all, near, users, isKnown ? project.mentioning(path, all, removedNames) : []);
-    const [before, after] = texts.map((text) => project.with(path, text)),
-        isLuau = LUAU.test(path);
+    const isLuau = LUAU.test(path);
+    const removedExternCrates = path.endsWith(".rs") ? removedRustExternCrateAliases(texts[0], texts[1], path) : [];
+    const extraFallback = [
+        ...(isKnown ? project.mentioning(path, all, removedNames) : []),
+        ...(removedExternCrates.length
+            ? project.mentioning(path, new Set(removedExternCrates), new Set(removedExternCrates))
+            : []),
+    ];
+    project.readUsers(path, all, near, users, extraFallback);
+    const [before, after] = texts.map((text) => project.with(path, text));
     let isWritten = null;
+    const changed = changedFunctions(path, [before, after], texts, names);
+    const hasPropFnChanges = [...changed.values()].some(({ old }) => old.some((f) => f.isPropFn));
     const edit = {
         isWritten: (...names) => (isWritten ??= writtenAgain(path, texts, after.tree(path)))(...names),
         path,
@@ -693,8 +1006,13 @@ export function findBrokenUses(
         after,
         names,
         edited,
-        changed: changedFunctions(path, [before, after], texts, names),
+        changed,
+        hasPropFnChanges,
         types: isLuau ? [] : changedTypes(before, after, path, texts, names),
+        removedExternCrates,
+        narrowedNoneFields: path.endsWith(".py") ? narrowedPythonNoneFields(before.tree(path), after.tree(path)) : null,
+        omittedByType: isTypeScript(path) ? newlyOmittedTypeKeys(before.tree(path), after.tree(path)) : null,
+        nonNullTsFields: isTypeScript(path) ? narrowedNonNullTsFields(before.tree(path), after.tree(path)) : null,
     };
     const lostIn = (user) =>
         [...lostUses(edit, user), ...lostInRunText(edit, user)].map((use) => ({ file: user, ...use }));

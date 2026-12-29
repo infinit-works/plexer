@@ -144,14 +144,23 @@ function readParameters(list, isMethod) {
     const places = [],
         onlyByName = [],
         signature = { places, onlyByName, isOpen: false, takesNames: false };
-    let isByName = false;
+    let isByName = false,
+        afterKwargs = false;
     for (const one of (list.type === "identifier" ? [list] : named(list)).flatMap(
         (node) => PARAMETERS[node.type]?.(node) ?? [],
     )) {
-        if (one.isRest) signature.isOpen = true;
-        if (one.takesNames) signature.takesNames = true;
-        else if (one.isRest || one.isMark) isByName = true;
-        else (isByName || one.isByName ? onlyByName : places).push(one);
+        if (one.takesNames) {
+            signature.takesNames = true;
+            isByName = true;
+            afterKwargs = true;
+        } else if (one.isRest) {
+            if (!afterKwargs) signature.isOpen = true;
+            isByName = true;
+        } else if (one.isMark) {
+            isByName = true;
+        } else {
+            (isByName || one.isByName ? onlyByName : places).push(one);
+        }
     }
     if (isMethod) places.shift();
     return signature;
@@ -180,8 +189,24 @@ function hasReceiver(node) {
 }
 
 /** Python decorators that leave the parameters as they are. Any other one can pass something itself. */
-const KEEPS_PARAMETERS =
+export const KEEPS_PARAMETERS =
     /^@(?:staticmethod|classmethod|property|override|overload|final|(?:functools\.)?(?:lru_cache|cache|wraps)|(?:abc\.)?abstractmethod|(?:contextlib\.)?(?:async)?contextmanager|(?:typing\.)?(?:override|overload|final))\b/;
+
+const NON_TYPEVAR_PY_TYPE = /^(?:Any|object|str|int|float|bool|bytes|bytearray|None|list|dict|set|tuple|Callable)$/;
+
+/**
+ * True when a Python function definition is an identity-typed pass-through decorator (`def dec(f: F) -> F:` or
+ * `def dec(f: Callable[P, R]) -> Callable[P, R]:`), which by PEP 484 preserves the decorated function's signature.
+ */
+export function isIdentityPythonDecorator(fn) {
+    if (!fn || fn.lang !== "py" || fn.signature.isOpen || fn.signature.takesNames) return false;
+    if (fn.signature.places.length !== 1 || fn.signature.onlyByName.length > 0) return false;
+    const pType = fn.signature.places[0]?.type?.text?.replace(/\s+/g, " ").trim();
+    const rType = fn.returnType?.text?.replace(/\s+/g, " ").trim();
+    if (!pType || !rType || pType !== rType) return false;
+    if (/^[A-Za-z_]\w*$/.test(pType)) return !NON_TYPEVAR_PY_TYPE.test(pType);
+    return /^(?:(?:t|typing)\.)?Callable\s*\[/.test(pType);
+}
 
 /** Whether a call gives something to wait for. What another decorator makes of a function is not known. */
 function isAsync(node) {
@@ -196,36 +221,110 @@ const isGetter = (node) => node.children.some(({ type }) => type === "get");
 
 const FUNCTIONS = new WeakMap();
 
+/** Resolves a TS type identifier on a `variable_declarator` (`const fn: CallableType = ...`) to its call signatures. */
+function tsCallSignaturesFor(typeNode, root) {
+    let cur = typeNode;
+    while (cur && /^(?:type_annotation|parenthesized_type)$/.test(cur.type)) cur = cur.namedChildren[0];
+    if (!cur) return null;
+    if (cur.type === "type_identifier") {
+        let target = null;
+        const walk = (n) => {
+            if (target) return;
+            if (n.type === "type_alias_declaration" || n.type === "interface_declaration") {
+                if (field(n, "name")?.text === cur.text) {
+                    target = n.type === "interface_declaration" ? field(n, "body") : field(n, "value");
+                    return;
+                }
+            }
+            if (n === root || n.type === "export_statement") for (const c of n.namedChildren) walk(c);
+        };
+        walk(root);
+        cur = target;
+    }
+    if (!cur) return null;
+    if (cur.type === "object_type" || cur.type === "interface_body") {
+        const sigs = named(cur).filter((m) => m.type === "call_signature");
+        return sigs.length ? sigs : null;
+    }
+    return null;
+}
+
 /** The functions of a file, as `{ name, line, signature, … }`. */
 export function functionsOf(path, root) {
     if (!root) return [];
     if (FUNCTIONS.has(root)) return FUNCTIONS.get(root);
     const found = [];
     FUNCTIONS.set(root, found);
+    const isTs = /\.[cm]?tsx?$/.test(path);
+    const makeEntry = (node, nameNode, list, extra = {}) => {
+        const signature = readParameters(list, PYTHON.test(path) && hasReceiver(node));
+        const code = field(node, "body");
+        const decs = decoratorsOf(node);
+        return {
+            name: nameNode.text.split(/[.:]/).at(-1),
+            line: nameNode.startPosition.row + 1,
+            signature,
+            returnType: returnTypeOf(node, path),
+            lang: langOfPath(path),
+            root,
+            all: found,
+            code,
+            body: code?.text ?? "",
+            decorators: decs,
+            isOverloadDecl: /^(?:function_signature|method_signature|call_signature)$/.test(node.type),
+            isColon: nameNode.type === "method_index_expression",
+            isAsync: isAsync(node),
+            isWrapped: !decs.every((text) => KEEPS_PARAMETERS.test(text)),
+            isLoose: LOOSE.test(path),
+            hasTypes: !hasDemands(path),
+            isRuby: path.endsWith(".rb"),
+            isHash: path.endsWith(".rb") && !signature.onlyByName.length && !signature.takesNames,
+            ...extra,
+        };
+    };
     const visit = (node) => {
+        // TS callable property signature on an interface/object type (`requestIP?: (req: Request) => ...`).
+        if (isTs && node.type === "property_signature") {
+            let t = field(node, "type");
+            while (t && /^(?:type_annotation|parenthesized_type)$/.test(t.type)) t = t.namedChildren[0];
+            if (t?.type === "function_type") {
+                const pName = field(node, "name"),
+                    pList = field(t, "parameters");
+                let ownerName = null;
+                for (let at = node.parent; at; at = at.parent) {
+                    if (at.type === "interface_declaration" || at.type === "type_alias_declaration") {
+                        ownerName = field(at, "name")?.text ?? null;
+                        break;
+                    }
+                }
+                if (pName && pList && ownerName) {
+                    found.push(makeEntry(t, pName, pList, { ownerName, isPropFn: true, isOverloadDecl: true }));
+                }
+            }
+        }
         const list = field(node, "parameters") ?? field(node, "parameter"),
             name = list && nameOfFunction(node);
         if (name && !isGetter(node)) {
-            const signature = readParameters(list, PYTHON.test(path) && hasReceiver(node));
-            const code = field(node, "body");
-            found.push({
-                name: name.text.split(/[.:]/).at(-1),
-                line: name.startPosition.row + 1,
-                signature,
-                returnType: returnTypeOf(node, path),
-                lang: langOfPath(path),
-                root,
-                all: found,
-                code,
-                body: code?.text ?? "",
-                isColon: name.type === "method_index_expression",
-                isAsync: isAsync(node),
-                isWrapped: !decoratorsOf(node).every((text) => KEEPS_PARAMETERS.test(text)),
-                isLoose: LOOSE.test(path),
-                hasTypes: !hasDemands(path),
-                isRuby: path.endsWith(".rb"),
-                isHash: path.endsWith(".rb") && !signature.onlyByName.length && !signature.takesNames,
-            });
+            // TS typed callable variable (`export const f: CallableInterface = (a, b) => ...`) inherits overload signatures.
+            const holder = node.parent?.type === "parenthesized_expression" ? node.parent.parent : node.parent;
+            const varType = isTs && holder?.type === "variable_declarator" ? field(holder, "type") : null;
+            const callSigs = varType ? tsCallSignaturesFor(varType, root) : null;
+            if (callSigs) {
+                const asyncFlag = isAsync(node);
+                for (const sig of callSigs) {
+                    const sigList = field(sig, "parameters");
+                    if (sigList) {
+                        found.push(
+                            makeEntry(sig, name, sigList, {
+                                isAsync: asyncFlag || isAsync(sig),
+                                isOverloadDecl: true,
+                            }),
+                        );
+                    }
+                }
+            } else {
+                found.push(makeEntry(node, name, list));
+            }
         }
         node.namedChildren.forEach(visit);
     };
@@ -278,19 +377,22 @@ function readCall(node, called, path) {
 function calledIn(node) {
     const method = field(node, "method"),
         called = method?.text === "new" ? (field(node, "receiver") ?? method) : method;
-    return (
+    let target =
         called ??
         field(node, "function") ??
         field(node, "constructor") ??
         field(node, "name") ??
         field(node, "type") ??
-        node.namedChildren[0]
-    );
+        node.namedChildren[0];
+    while (target?.type === "non_null_expression" || target?.type === "parenthesized_expression")
+        target = target.namedChildren[0];
+    return target;
 }
 
 /** The calls in a file by their line, and by their line and the name of what they call. */
 export function callsOf(path, root) {
     const found = new Map();
+    const isPy = PYTHON.test(path);
     const visit = (node) => {
         if (CALLS.test(node.type) && field(node, "arguments")?.type !== "template_string") {
             const called = calledIn(node),
@@ -300,6 +402,26 @@ export function callsOf(path, root) {
             if (key && !/^(?:import|require)$/.test(name.text))
                 pushMap(found, String(name.startPosition.row + 1), call);
             if (key) pushMap(found, key, call);
+        } else if (isPy && node.type === "decorator") {
+            // Bare Python `@expr` decorator invokes `expr(decorated_fn)` with 1 positional argument.
+            const expr = node.namedChildren[0];
+            if (expr && (expr.type === "identifier" || expr.type === "attribute")) {
+                const name = field(expr, "attribute") ?? expr;
+                const decorated = node.parent && field(node.parent, "definition");
+                if (name && decorated) {
+                    const key = `${name.startPosition.row + 1} ${name.text}`;
+                    const call = {
+                        node,
+                        args: [decorated],
+                        names: [],
+                        isLoose: false,
+                        isColon: false,
+                        isDecoratorApply: true,
+                    };
+                    pushMap(found, String(name.startPosition.row + 1), call);
+                    pushMap(found, key, call);
+                }
+            }
         }
         node.namedChildren.forEach(visit);
     };

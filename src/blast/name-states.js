@@ -45,6 +45,209 @@ function isHidden(file, node, isNamed) {
     return isPrivate(node) || (!node.exported && Boolean(HIDES[file.lang]?.(file.path, node, isNamed)));
 }
 
+const PYTHON_BUILTIN_MEMBERS = {
+    object: new Set([
+        "__init__",
+        "__new__",
+        "__repr__",
+        "__str__",
+        "__eq__",
+        "__ne__",
+        "__hash__",
+        "__bool__",
+        "__getattribute__",
+        "__setattr__",
+        "__delattr__",
+        "__dir__",
+        "__format__",
+        "__reduce__",
+        "__reduce_ex__",
+        "__sizeof__",
+        "__subclasshook__",
+        "__init_subclass__",
+        "__class__",
+    ]),
+    dict: new Set([
+        "clear",
+        "copy",
+        "fromkeys",
+        "get",
+        "items",
+        "keys",
+        "pop",
+        "popitem",
+        "setdefault",
+        "update",
+        "values",
+    ]),
+    list: new Set([
+        "append",
+        "clear",
+        "copy",
+        "count",
+        "extend",
+        "index",
+        "insert",
+        "pop",
+        "remove",
+        "reverse",
+        "sort",
+    ]),
+    set: new Set([
+        "add",
+        "clear",
+        "copy",
+        "difference",
+        "difference_update",
+        "discard",
+        "intersection",
+        "intersection_update",
+        "isdisjoint",
+        "issubset",
+        "issuperset",
+        "pop",
+        "remove",
+        "symmetric_difference",
+        "symmetric_difference_update",
+        "union",
+        "update",
+    ]),
+    frozenset: new Set([
+        "copy",
+        "difference",
+        "intersection",
+        "isdisjoint",
+        "issubset",
+        "issuperset",
+        "symmetric_difference",
+        "union",
+    ]),
+    tuple: new Set(["count", "index"]),
+    str: new Set([
+        "capitalize",
+        "casefold",
+        "center",
+        "count",
+        "encode",
+        "endswith",
+        "expandtabs",
+        "find",
+        "format",
+        "format_map",
+        "index",
+        "isalnum",
+        "isalpha",
+        "isascii",
+        "isdecimal",
+        "isdigit",
+        "isidentifier",
+        "islower",
+        "isnumeric",
+        "isprintable",
+        "isspace",
+        "istitle",
+        "isupper",
+        "join",
+        "ljust",
+        "lower",
+        "lstrip",
+        "maketrans",
+        "partition",
+        "removeprefix",
+        "removesuffix",
+        "replace",
+        "rfind",
+        "rindex",
+        "rjust",
+        "rpartition",
+        "rsplit",
+        "rstrip",
+        "split",
+        "splitlines",
+        "startswith",
+        "strip",
+        "swapcase",
+        "title",
+        "translate",
+        "upper",
+        "zfill",
+    ]),
+    bytes: new Set([
+        "capitalize",
+        "center",
+        "count",
+        "decode",
+        "endswith",
+        "expandtabs",
+        "find",
+        "fromhex",
+        "hex",
+        "index",
+        "isalnum",
+        "isalpha",
+        "isascii",
+        "isdigit",
+        "islower",
+        "isspace",
+        "istitle",
+        "isupper",
+        "join",
+        "ljust",
+        "lower",
+        "lstrip",
+        "maketrans",
+        "partition",
+        "removeprefix",
+        "removesuffix",
+        "replace",
+        "rfind",
+        "rindex",
+        "rjust",
+        "rpartition",
+        "rsplit",
+        "rstrip",
+        "split",
+        "splitlines",
+        "startswith",
+        "strip",
+        "swapcase",
+        "title",
+        "translate",
+        "upper",
+        "zfill",
+    ]),
+    int: new Set(["as_integer_ratio", "bit_count", "bit_length", "conjugate", "from_bytes", "is_integer", "to_bytes"]),
+    float: new Set(["as_integer_ratio", "conjugate", "fromhex", "hex", "is_integer"]),
+};
+
+/** Splits top-level base class names from a Python `class Name(Base1, Base2[T]):` signature. */
+function pythonBaseNames(signature) {
+    const m = /\bclass\s+\w+\s*\(([^)]+)\)/.exec(signature ?? "");
+    if (!m) return null;
+    const bases = [];
+    let depth = 0,
+        cur = "";
+    for (const ch of m[1]) {
+        if (ch === "[" || ch === "(") depth++;
+        else if (ch === "]" || ch === ")") depth--;
+        else if (ch === "," && depth === 0) {
+            bases.push(cur.trim());
+            cur = "";
+            continue;
+        }
+        cur += ch;
+    }
+    if (cur.trim()) bases.push(cur.trim());
+    return bases
+        .filter((b) => !b.includes("="))
+        .map((b) =>
+            b
+                .replace(/\[.*$/, "")
+                .trim()
+                .replace(/^builtins\./, ""),
+        );
+}
+
 /**
  * Whether a parent from outside can have this member as well. In some languages, a method says so, and a field never
  * does in Rust. The case of an enum is its own.
@@ -52,6 +255,13 @@ function isHidden(file, node, isNamed) {
 export function canInherit({ evaluator }, { lang, language }, node, holder) {
     if (lang === "python" && node?.kind === "field" && /\b\w*(?:Enum|Flag)\b[^(]*\)/.test(holder?.signature))
         return false;
+    if (lang === "python" && node && holder?.signature) {
+        const bases = pythonBaseNames(holder.signature);
+        if (bases?.length && bases.every((b) => Object.hasOwn(PYTHON_BUILTIN_MEMBERS, b))) {
+            const member = lastName(node.name);
+            if (!member.startsWith("__") && !bases.some((b) => PYTHON_BUILTIN_MEMBERS[b].has(member))) return false;
+        }
+    }
     if (language.replacesByName) return Boolean(node) && evaluator.facts(node).replaces === "interface";
     return !/^(?:c_sharp|kotlin)$/.test(lang) || !node || /\boverride\b/.test(node.signature);
 }
@@ -193,7 +403,7 @@ export function isOpen(linker, path, seen = new Set()) {
 }
 
 /** Whether a class or module has code that runs for members it does not define, such as `__getattr__`. */
-function answersAll(linker, holder) {
+export function answersAll(linker, holder) {
     const { evaluator, repository } = linker;
     const { catchAll = [] } = repository.file(holder.node.path)?.language ?? {};
     if (holder.node.kind === "file") return catchAll.some((name) => repository.node(`${holder.node.path}#${name}`));
