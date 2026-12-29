@@ -66,7 +66,8 @@ describe("Wave 5: Quiet once-per-prompt verify hint, format.js runnable test lin
                 { captureStdout: true, sessionStore: store, getGraph: () => graph },
             );
             const adv1 = store.get("sid-verify").pendingAdvisory;
-            assert.equal(adv1, "[plexer] verify: plexer test src/calc.js (or: node --test test/calc.test.js)");
+            assert.equal(adv1, "[plexer] verify: plexer test src/calc.js (calc.test.js)");
+            assert.doesNotMatch(adv1, /\(or:/, "verify hint must never suggest a raw test command");
             assert.ok(Buffer.byteLength(adv1, "utf8") <= 115);
 
             // 2. Second edit to src/calc.js in the same prompt -> strictly silent (null)
@@ -234,10 +235,8 @@ describe("Wave 5: Quiet once-per-prompt verify hint, format.js runnable test lin
                 { captureStdout: true, sessionStore: store, getGraph: () => graph },
             );
             const adv = store.get("sid-rs").pendingAdvisory;
-            assert.equal(
-                adv,
-                "[plexer] verify: plexer test crates/engine/src/eval.rs (or: cargo test -p engine-core --test eval)",
-            );
+            assert.equal(adv, "[plexer] verify: plexer test crates/engine/src/eval.rs (eval.rs)");
+            assert.doesNotMatch(adv, /cargo test|\(or:/, "verify hint must route through plexer test, not raw cargo");
             assert.ok(Buffer.byteLength(adv, "utf8") <= 115);
         });
     });

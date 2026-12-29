@@ -69,7 +69,7 @@ function parsePlaceGroups(places, headingRe = PLACE_LIST_HEADING_RE) {
             const inlineMatch = INLINE_GROUP_RE.exec(line);
             if (inlineMatch) {
                 const inlineItems = inlineMatch[2]
-                    .split(/,\s+(?=\d+-\d+\s+)/)
+                    .split(/,\s+(?=(?:\d+-\d+\s+)?[A-Za-z_$#])/)
                     .map((s) => s.trim())
                     .filter(Boolean);
                 cur = { path: inlineMatch[1], inlineItems, lines: [] };

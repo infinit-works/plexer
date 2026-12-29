@@ -367,7 +367,7 @@ function excerpt(lines, node, { maxLines, wholeUpTo = maxLines, keyLines = [], r
             const matched = valueOf(raw, rarity);
             if (matched) {
                 if (commentish) {
-                    want(l, 2.5 + matched * 0.35);
+                    want(l, 1.2 + Math.min(1.0, matched * 0.15));
                 } else {
                     want(l, 15 + matched);
                     want(l - 1, 6 + matched * 0.4);
@@ -790,6 +790,8 @@ function bestSources(
             continue;
         }
         if (isLargeContainer(graph, node)) {
+            const containerSpan = parseNodeSpan(node);
+            const containerLines = containerSpan ? containerSpan.end - containerSpan.start + 1 : 0;
             const rankedMembers = places
                 .filter(
                     ({ node: m }) => m !== node && !CONTAINER_KINDS.has(m.kind) && contains(node, m) && !cuts.has(m),
@@ -835,13 +837,17 @@ function bestSources(
                     folded = tryFold(matchedChildren.slice(0, 2));
                     bestMember = matchedChildren[0];
                 }
-                if (!folded) {
+                if (!folded && containerLines > 100) {
                     folded = foldedContainerCut(root, graph, node, [], share, { outlineOnly: true });
                 }
             }
             if (folded && !cuts.has(node) && ![...cuts].some(([seen, cut]) => alreadyCovered(seen, cut, node))) {
                 cuts.set(node, folded.cut);
                 left -= folded.bytes;
+                continue;
+            }
+            if (containerLines <= 100) {
+                tryAdd(node);
                 continue;
             }
             deferredOther.push(node);
@@ -909,51 +915,113 @@ function oneLine(node, maxSig = MAX_SIGNATURE, compact = false) {
     return clip(text, maxSig);
 }
 
+function inlineSymbolText(node, seenOwners, { wantRichSig, maxSig, compact }) {
+    if (wantRichSig || !compact) return { text: oneLine(node, wantRichSig ? 48 : maxSig, false), addedOwner: "" };
+    const label = labelOf(node);
+    const rawName = node.name ?? "";
+    const owner = node.owner ?? "";
+    if (owner && rawName && label.startsWith(owner) && seenOwners.has(owner)) {
+        return { text: clip(rawName, maxSig), addedOwner: "" };
+    }
+    const addedOwner = owner || (rawName && CONTAINER_KINDS.has(node.kind) ? rawName : "");
+    return { text: clip(label, maxSig), addedOwner };
+}
+
 function listPlacesInline(
     { read, topLevel },
     places,
     skip,
     budget,
-    { maxSig = MAX_SIGNATURE, maxSameName = Infinity, maxPerFile = 4, compact = false, sigIds = null, maxRichSigs = 4 },
+    {
+        maxSig = MAX_SIGNATURE,
+        maxSameName = Infinity,
+        maxPerFile = 4,
+        maxLineBytes = Infinity,
+        fileFirst = false,
+        compact = false,
+        sigIds = null,
+        maxRichSigs = 4,
+    },
 ) {
     const byFile = new Map(),
         listed = new Set(),
         sameName = new Map();
     let used = 0,
         richSigs = 0;
-    for (const { node } of places) {
-        if (skip.some((seen) => seen === node || contains(seen, node))) continue;
-        if (!isWholeFile(node) && (sameName.get(node.name) ?? 0) >= maxSameName) continue;
-        const [at] = isWholeFile(node) ? best(topLevel(node.path), 1) : [],
-            entry = byFile.get(node.path);
-        if (isWholeFile(node) && !at && (entry || skip.some((seen) => seen.path === node.path))) continue;
-        if (entry && entry.inlineItems.length + entry.extraLines.length >= maxPerFile) continue;
-        let bytes = 0;
-        let inlineItem = null;
-        let extraLine = null;
-        if (!isWholeFile(node)) {
-            const wantRichSig = compact && sigIds?.has(node.id) && richSigs < maxRichSigs && used < budget - 320;
-            inlineItem = `${node.span.replaceAll("L", "")} ${oneLine(node, wantRichSig ? 48 : maxSig, wantRichSig ? false : compact)}`;
-            bytes = entry
-                ? 2 + Buffer.byteLength(inlineItem)
-                : Buffer.byteLength(node.path) + 2 + Buffer.byteLength(inlineItem) + 1;
-            if (used + bytes > budget) break;
-            if (wantRichSig) richSigs++;
-        } else {
-            const topRaw = at ? read(node.path)[at - 1] : "";
-            const topWidth = COMMENT_OR_BLANK.test(topRaw) ? maxSig : Math.max(maxSig, 96);
-            extraLine = at ? `  ${at}  ${clip(topRaw.trim(), topWidth)}` : "";
-            bytes = (entry ? 0 : Buffer.byteLength(node.path) + 1) + (extraLine ? Buffer.byteLength(extraLine) + 1 : 0);
-            if (used + bytes > budget) break;
+
+    const runPass = (mode, passBudget, maxFilesInPass, passMaxPerFile = maxPerFile) => {
+        let misses = 0;
+        for (const { node } of places) {
+            if (listed.has(node) || skip.some((seen) => seen === node || contains(seen, node))) continue;
+            if (!isWholeFile(node) && (sameName.get(node.name) ?? 0) >= maxSameName) continue;
+            const entry = byFile.get(node.path);
+            if (mode === "new" && (entry || byFile.size >= maxFilesInPass)) continue;
+            if (mode === "existing" && !entry) continue;
+            const [at] = isWholeFile(node) ? best(topLevel(node.path), 1) : [];
+            if (isWholeFile(node) && !at && (entry || skip.some((seen) => seen.path === node.path))) continue;
+            if (entry && entry.inlineItems.length + entry.extraLines.length >= passMaxPerFile) continue;
+            let bytes = 0;
+            if (!isWholeFile(node)) {
+                const wantRichSig = compact && sigIds?.has(node.id) && richSigs < maxRichSigs && used < budget - 320;
+                const seenOwners = entry ? entry.seenOwners : new Set();
+                const isFirstInline = !entry || entry.inlineItems.length === 0;
+                const { text: symText, addedOwner } = inlineSymbolText(node, seenOwners, {
+                    wantRichSig,
+                    maxSig,
+                    compact,
+                });
+                const inlineItem = isFirstInline ? `${node.span.replaceAll("L", "")} ${symText}` : symText;
+                const itemBytes = Buffer.byteLength(inlineItem);
+                if (!isFirstInline && entry.headBytes + 2 + itemBytes > maxLineBytes) continue;
+                bytes = entry ? 2 + itemBytes : Buffer.byteLength(node.path) + 2 + itemBytes + 1;
+                if (used + bytes > passBudget) {
+                    if (++misses >= 6 || passBudget - used < 12) break;
+                    continue;
+                }
+                if (wantRichSig) richSigs++;
+                if (addedOwner) seenOwners.add(addedOwner);
+                if (!entry) {
+                    byFile.set(node.path, {
+                        inlineItems: [inlineItem],
+                        extraLines: [],
+                        seenOwners,
+                        headBytes: Buffer.byteLength(node.path) + 2 + itemBytes,
+                    });
+                } else {
+                    entry.inlineItems.push(inlineItem);
+                    entry.headBytes += 2 + itemBytes;
+                }
+            } else {
+                const topRaw = at ? read(node.path)[at - 1] : "";
+                const topWidth = COMMENT_OR_BLANK.test(topRaw) ? maxSig : Math.max(maxSig, 96);
+                const extraLine = at ? `  ${at}  ${clip(topRaw.trim(), topWidth)}` : "";
+                bytes =
+                    (entry ? 0 : Buffer.byteLength(node.path) + 1) + (extraLine ? Buffer.byteLength(extraLine) + 1 : 0);
+                if (used + bytes > passBudget) {
+                    if (++misses >= 6 || passBudget - used < 12) break;
+                    continue;
+                }
+                const target = entry ?? {
+                    inlineItems: [],
+                    extraLines: [],
+                    seenOwners: new Set(),
+                    headBytes: Buffer.byteLength(node.path),
+                };
+                if (!entry) byFile.set(node.path, target);
+                if (extraLine) target.extraLines.push(extraLine);
+            }
+            used += bytes;
+            listed.add(node);
+            if (!isWholeFile(node)) sameName.set(node.name, (sameName.get(node.name) ?? 0) + 1);
         }
-        used += bytes;
-        const target = entry ?? { inlineItems: [], extraLines: [] };
-        if (!entry) byFile.set(node.path, target);
-        if (inlineItem) target.inlineItems.push(inlineItem);
-        if (extraLine) target.extraLines.push(extraLine);
-        listed.add(node);
-        if (!isWholeFile(node)) sameName.set(node.name, (sameName.get(node.name) ?? 0) + 1);
+    };
+
+    if (fileFirst) {
+        runPass("new", Math.floor(budget * 0.72), 6, 1);
+        runPass("existing", budget, Infinity, Math.min(2, maxPerFile));
     }
+    runPass("any", budget, Infinity, maxPerFile);
+
     const text = [...byFile]
         .map(([path, entry]) => {
             const headLine = entry.inlineItems.length ? `${path}  ${entry.inlineItems.join(", ")}` : path;
@@ -973,6 +1041,8 @@ function listPlaces(
         maxSig = MAX_SIGNATURE,
         maxSameName = Infinity,
         maxPerFile = Infinity,
+        maxLineBytes = Infinity,
+        fileFirst = false,
         compact = false,
         inline = false,
         sigIds = null,
@@ -984,6 +1054,8 @@ function listPlaces(
             maxSig,
             maxSameName,
             maxPerFile,
+            maxLineBytes,
+            fileFirst,
             compact,
             sigIds,
             maxRichSigs,
@@ -1213,7 +1285,13 @@ function isRunnableCoupledTest(relPath, root = null) {
 }
 
 /** Compact 1-2 line footer naming coupled test files and a targeted runnable test command. */
-function coupledTestsFooter(root, graph, shown, maxBytes = MAX_TESTS_BYTES, { singleLine = false } = {}) {
+function coupledTestsFooter(
+    root,
+    graph,
+    shown,
+    maxBytes = MAX_TESTS_BYTES,
+    { singleLine = false, plexerTest = false } = {},
+) {
     if (!shown.length || maxBytes < 48) return "";
     const prod = shown.filter((node) => !isTestPath(node.path));
     if (!prod.length) return "";
@@ -1233,9 +1311,12 @@ function coupledTestsFooter(root, graph, shown, maxBytes = MAX_TESTS_BYTES, { si
             const rankScore = tier / (1 + rankIdx * 0.35);
             const isExampleTest = /(?:^|[_.-])example[_.-]?test\./i.test(posix.basename(testFile));
             const prev = scores.get(testFile);
-            if (!prev) scores.set(testFile, { bestScore: rankScore, weight, isExampleTest });
+            if (!prev) scores.set(testFile, { bestScore: rankScore, weight, isExampleTest, prodFile: node.path });
             else {
-                prev.bestScore = Math.max(prev.bestScore, rankScore);
+                if (rankScore > prev.bestScore) {
+                    prev.bestScore = rankScore;
+                    prev.prodFile = node.path;
+                }
                 prev.weight += weight;
             }
         }
@@ -1250,6 +1331,16 @@ function coupledTestsFooter(root, graph, shown, maxBytes = MAX_TESTS_BYTES, { si
                 (a[0] < b[0] ? -1 : 1),
         )
         .map(([file]) => file);
+    if (plexerTest) {
+        const topTest = allTests[0];
+        const targetRel = scores.get(topTest)?.prodFile ?? prod[0].path;
+        const line = `Tests: ${topTest} -> plexer test ${targetRel}`;
+        if (Buffer.byteLength(line) <= maxBytes) return line;
+        const shortLine = `Tests: ${posix.basename(topTest)} -> plexer test ${targetRel}`;
+        if (Buffer.byteLength(shortLine) <= maxBytes) return shortLine;
+        const fallback = `Tests: ${topTest}`;
+        return Buffer.byteLength(fallback) <= maxBytes ? fallback : truncateUtf8Bytes(fallback, maxBytes, "…");
+    }
     const runner = detectTestRunner(root);
     for (let k = Math.min(singleLine ? 1 : 3, allTests.length); k >= 1; k--) {
         const picked = allTests.slice(0, k);
@@ -1348,26 +1439,32 @@ function computeQuestionBudgets(isHint, budget, ranking, headBytes, places, prod
     const headerPad = isHint ? 16 : 40;
     const avail = Math.max(400, effectiveBudget - headBytes - (isHint ? 16 : 70));
     const hasNamed = ranking.named.length > 0;
+    const top1Node = prodPlaces[0]?.node ?? places[0].node;
+    const top1Score = prodPlaces[0]?.score ?? places[0].score;
+    const top2Score = prodPlaces[1]?.score ?? places[1]?.score ?? 0;
+    const top5Score = prodPlaces[4]?.score ?? 0;
+    const nextFileScore = prodPlaces.find(({ node }) => node.path !== top1Node.path)?.score ?? 0;
+    const concentrated = top5Score <= 0 || top1Score >= 1.48 * top5Score;
     const topBudgetEstimate =
         places.length > 1 && avail >= 800
             ? isHint
                 ? effectiveBudget >= 2400
                     ? hasNamed
-                        ? 190
-                        : 280
+                        ? concentrated
+                            ? 190
+                            : 215
+                        : concentrated
+                          ? 190
+                          : 340
                     : 0
                 : Math.min(Math.floor(avail * (hasNamed ? 0.058 : TOP_MAP_SHARE)), hasNamed ? 460 : MAX_TOP_MAP_BYTES)
             : 0;
     const sourceBudget = isHint
         ? Math.min(
               Math.floor(avail * (hasNamed ? 0.78 : 0.73)),
-              Math.max(300, avail - topBudgetEstimate - (hasNamed ? 420 : 500)),
+              Math.max(300, avail - topBudgetEstimate - (hasNamed ? 340 : 380)),
           )
         : Math.floor(Math.max(300, avail - topBudgetEstimate) * SOURCE_SHARE);
-    const top1Node = prodPlaces[0]?.node ?? places[0].node;
-    const top1Score = prodPlaces[0]?.score ?? places[0].score;
-    const top2Score = prodPlaces[1]?.score ?? places[1]?.score ?? 0;
-    const nextFileScore = prodPlaces.find(({ node }) => node.path !== top1Node.path)?.score ?? 0;
     const top1Named = ranking.named.includes(top1Node.name);
     const singleNamedTop1 = top1Named && ranking.named.length === 1;
     const dominantSymbol =
@@ -1408,15 +1505,17 @@ function buildEnrichedSections({
     const allowEnrich = shown.length > 0 && effectiveBudget >= 2400;
     const usedCore =
         headBytes + (topSection ? Buffer.byteLength(topSection) + 2 : 0) + (source ? Buffer.byteLength(source) + 2 : 0);
-    const typesCap = Math.min(isHint ? 150 : MAX_TYPES_BYTES, Math.max(0, effectiveBudget - usedCore - headerPad));
+    const typesCap = Math.min(isHint ? 130 : MAX_TYPES_BYTES, Math.max(0, effectiveBudget - usedCore - headerPad));
     const typesSection =
         allowEnrich && typesCap >= 60
             ? referencedTypesSection(graph, idx, read, shown, typesCap, isHint ? 2 : 5, isHint ? 85 : MAX_TYPE_LINE)
             : "";
     const usedWithTypes = usedCore + (typesSection ? Buffer.byteLength(typesSection) + 2 : 0);
-    const testsCap = Math.min(isHint ? 115 : MAX_TESTS_BYTES, Math.max(0, effectiveBudget - usedWithTypes - headerPad));
+    const testsCap = Math.min(isHint ? 95 : MAX_TESTS_BYTES, Math.max(0, effectiveBudget - usedWithTypes - headerPad));
     const testsSection =
-        allowEnrich && testsCap >= 48 ? coupledTestsFooter(root, graph, shown, testsCap, { singleLine: isHint }) : "";
+        allowEnrich && testsCap >= 48
+            ? coupledTestsFooter(root, graph, shown, testsCap, { singleLine: isHint, plexerTest: isHint })
+            : "";
     const usedBytes = usedWithTypes + (testsSection ? Buffer.byteLength(testsSection) + 2 : 0);
     let relatedSigIds = null;
     if (!isHint && allowEnrich) {
@@ -1524,28 +1623,35 @@ function answerQuestion({ root, graph, idx, budget, title, isHint, question }, r
     const topCandidates =
         view.allowTests && view.allowExamples
             ? places
-            : [
-                  ...prodPlaces,
-                  ...places.filter(
-                      ({ node }) =>
-                          (!view.allowTests && (isTestPath(node.path) || TEST_SYMBOL_NAME.test(node.name ?? ""))) ||
-                          (!view.allowExamples && EXAMPLE_OR_BENCH_PATH.test(node.path)),
-                  ),
-              ];
-    // Skip every shown symbol whose source block already starts inside the first 2 KB (or all shown blocks on Turn-0
-    // hints, where every block fits inside 3.2 KB) so Top places never repeats source visible right below it.
+            : isHint && prodPlaces.length > 0
+              ? prodPlaces
+              : [
+                    ...prodPlaces,
+                    ...places.filter(
+                        ({ node }) =>
+                            (!view.allowTests && (isTestPath(node.path) || TEST_SYMBOL_NAME.test(node.name ?? ""))) ||
+                            (!view.allowExamples && EXAMPLE_OR_BENCH_PATH.test(node.path)),
+                    ),
+                ];
+    // Skip every shown symbol whose source block already starts inside the first 2 KB so Top places never repeats
+    // source visible right below it, while still indexing deeper blocks (> 2 KB) and unshown top candidates.
     const visibleIn2KB = [];
+    const visCutoff = isHint ? 1960 : 1780;
     let sourceOffset = headBytes + 2 + (topBudgetEstimate ? topBudgetEstimate + 16 : 0);
     for (let i = 0; i < shown.length; i++) {
-        if (i === 0 || sourceOffset <= 1780) visibleIn2KB.push(shown[i]);
+        if (i === 0 || sourceOffset <= visCutoff) visibleIn2KB.push(shown[i]);
         sourceOffset += Buffer.byteLength(blocks[i]) + 2;
     }
     const inlineHintPlaces = isHint && shown.length > 0;
+    const singleFileFocus =
+        ranking.named.length > 0 || (shown.length >= 2 && shown.every((n) => n.path === shown[0].path));
     const top = topBudgetEstimate
-        ? listPlaces(view, topCandidates, isHint ? shown : visibleIn2KB, topBudgetEstimate, {
+        ? listPlaces(view, topCandidates, visibleIn2KB, topBudgetEstimate, {
               maxSig: MAX_SIGNATURE,
               maxSameName: MAX_SAME_NAME,
-              maxPerFile: inlineHintPlaces ? 3 : Infinity,
+              maxPerFile: inlineHintPlaces ? (singleFileFocus ? 6 : 5) : Infinity,
+              maxLineBytes: inlineHintPlaces && !singleFileFocus ? 98 : Infinity,
+              fileFirst: inlineHintPlaces && !singleFileFocus,
               compact: true,
               inline: inlineHintPlaces,
           })

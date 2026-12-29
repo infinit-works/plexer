@@ -652,7 +652,8 @@ describe("plexer explore", () => {
             assert.ok(res.ok, res.text);
             assert.match(res.text, /\(AST-folded\)/, `expected AST-folded container in:\n${res.text}`);
             assert.match(res.text, /Types:\n[\s\S]*SettlementRule/, `expected compact Types in:\n${res.text}`);
-            assert.match(res.text, /Tests: test\/engine\.test\.js \| Run: node --test test\/engine\.test\.js/);
+            assert.match(res.text, /Tests: test\/engine\.test\.js -> plexer test src\/engine\.ts/);
+            assert.doesNotMatch(res.text, /Run: node --test/, "Turn-0 hint must use plexer test, not raw node --test");
         } finally {
             closeSqliteStores();
             rmSync(root, { recursive: true, force: true });
@@ -686,7 +687,6 @@ describe("plexer explore", () => {
             );
             await buildGraph(root, { graphOnly: true });
             const res = explore(root, "how does compute_ledger_stage multiply an amount", {
-                isHint: true,
                 budgetBytes: 3200,
             });
             assert.ok(res.ok, res.text);
@@ -697,6 +697,16 @@ describe("plexer explore", () => {
                 `expected workspace-aware Cargo test command in:\n${res.text}`,
             );
             assert.doesNotMatch(res.text, /Tests:.*tests\/common\/mod\.rs/, "must skip Rust test helpers in Tests:");
+            const hintRes = explore(root, "how does compute_ledger_stage multiply an amount", {
+                isHint: true,
+                budgetBytes: 3200,
+            });
+            assert.match(
+                hintRes.text,
+                /Tests: pkg-core\/tests\/engine_integration\.rs -> plexer test pkg-core\/src\/engine\.rs/,
+                `expected Turn-0 hint to route through plexer test in:\n${hintRes.text}`,
+            );
+            assert.doesNotMatch(hintRes.text, /cargo test/, "Turn-0 hint must not emit raw cargo test command");
         } finally {
             closeSqliteStores();
             rmSync(root, { recursive: true, force: true });
@@ -724,7 +734,6 @@ describe("plexer explore", () => {
             );
             await buildGraph(root, { graphOnly: true });
             const res = explore(root, "how does schedule_dispatch_slot advance a slot", {
-                isHint: true,
                 budgetBytes: 3200,
             });
             assert.ok(res.ok, res.text);
@@ -737,6 +746,15 @@ describe("plexer explore", () => {
                 res.text,
                 /Tests:.*tests\/helpers\/scheduler_setup\.rs/,
                 "must still skip crate-root tests/helpers/scheduler_setup.rs",
+            );
+            const hintRes = explore(root, "how does schedule_dispatch_slot advance a slot", {
+                isHint: true,
+                budgetBytes: 3200,
+            });
+            assert.match(
+                hintRes.text,
+                /Tests: src\/tests\/sub\/scheduler_test\.rs -> plexer test src\/scheduler\.rs/,
+                `expected Turn-0 hint to route through plexer test in:\n${hintRes.text}`,
             );
         } finally {
             closeSqliteStores();
@@ -768,6 +786,58 @@ describe("plexer explore", () => {
             assert.ok(res.ok, res.text);
             assert.match(res.text, /DEFAULT_WAREHOUSE_DISPATCH_TABLE/);
             assert.match(res.text, /expressPalletChannel/);
+        } finally {
+            closeSqliteStores();
+            rmSync(root, { recursive: true, force: true });
+        }
+    });
+
+    it("keeps 46-100L container bodies intact on Turn-0 and compacts repeated owners in inline Top places", async () => {
+        const root = mkdtempSync(join(tmpdir(), "plexer-explore-w51-compact-"));
+        try {
+            mkdirSync(join(root, "src"), { recursive: true });
+            const padLines = Array.from({ length: 46 }, (_, i) => `        const slot_${i} = seed + ${i};`);
+            writeFileSync(
+                join(root, "src/container.js"),
+                [
+                    "export class LedgerEnvelopeBuilder {",
+                    "    prepare(seed) {",
+                    ...padLines,
+                    "        return slot_0 + slot_45;",
+                    "    }",
+                    "}",
+                    "",
+                ].join("\n"),
+            );
+            writeFileSync(
+                join(root, "src/codec.js"),
+                [
+                    "export class LedgerEnvelopeCodec {",
+                    "    encodeEnvelope(x) { return x + 1; }",
+                    "    decodeEnvelope(x) { return x - 1; }",
+                    "    verifyEnvelope(x) { return x > 0; }",
+                    "    sealEnvelope(x) { return x * 2; }",
+                    "}",
+                    "",
+                ].join("\n"),
+            );
+            await buildGraph(root, { graphOnly: true });
+            const res = explore(root, "how does LedgerEnvelopeBuilder handle envelope codec operations", {
+                isHint: true,
+                budgetBytes: 3200,
+            });
+            assert.ok(res.ok, res.text);
+            assert.doesNotMatch(
+                res.text,
+                /AST-folded outline/,
+                "46-100L container must not be starved into outlineOnly",
+            );
+            assert.match(res.text, /const slot_0 = seed \+ 0;/, "46-100L container body should stay readable");
+            assert.match(
+                res.text,
+                /Top places:[\s\S]*src\/codec\.js\s+\d+-\d+\s+LedgerEnvelopeCodec\.\w+,\s+(?!LedgerEnvelopeCodec\.)\w+/,
+                `expected compact inline owner dedup in:\n${res.text}`,
+            );
         } finally {
             closeSqliteStores();
             rmSync(root, { recursive: true, force: true });

@@ -454,7 +454,7 @@ describe("Wave 3: Consolidated Hooks, Lean Turn-0, Zero-Friction PreToolUse, Fai
             const firstQuietAdv = agyStore.get("w3-agy-1")?.pendingAdvisory ?? "";
             assert.match(
                 firstQuietAdv,
-                /^\[plexer\] verify: plexer test src\/billing\.js \(or: node --test test\/billing\.test\.js\)$/,
+                /^\[plexer\] verify: plexer test src\/billing\.js \(billing\.test\.js\)$/,
                 "first verified production edit with coupled tests emits only the compact 1-line verify hint",
             );
             assert.ok(Buffer.byteLength(firstQuietAdv, "utf8") <= 115);

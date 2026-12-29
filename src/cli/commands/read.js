@@ -376,6 +376,20 @@ async function loadReadHistory(ctx, dir) {
     }
 }
 
+function normalizeLineRangeToken(raw) {
+    const trimmed = String(raw ?? "").trim();
+    const mRange = /^L?(\d+)\s*(?:-|\.\.|:)\s*L?(\d+)$/i.exec(trimmed);
+    if (mRange) return `L${mRange[1]}-L${mRange[2]}`;
+    const mSingle = /^L?(\d+)$/i.exec(trimmed);
+    return mSingle ? `L${mSingle[1]}` : trimmed;
+}
+
+function parseExplicitWideSpan(tok) {
+    const p = parseSpanSpec(tok);
+    if (!p?.hasExplicitRange || p.symbol || !/:L?\d+-L?\d+$/i.test(tok)) return null;
+    return p.end - p.start + 1 >= 220 ? p : null;
+}
+
 async function tryBatchAutoFold(ctx, dir, globalDir, rawList, opts, { effectiveLines, limit, maxBytes }) {
     if (!ctx.io.inBatch || opts.full || opts.hashes || opts.json || opts.callers || limit !== undefined) return false;
     if (!rawList.length) return false;
@@ -412,27 +426,31 @@ async function tryBatchAutoFold(ctx, dir, globalDir, rawList, opts, { effectiveL
         return false;
     }
 
-    // Case 2: Single wide explicit span (>=220L with >=3 intersecting symbols) -> folded range view.
-    if (rawList.length === 1) {
-        const tok = rawList[0];
-        const p = parseSpanSpec(tok);
-        if (p?.hasExplicitRange && !p.symbol && /:L?\d+-L?\d+$/i.test(tok) && p.end - p.start + 1 >= 220) {
-            const mappedFile = mapCwdRelativeTarget(ctx, dir, p.file, false);
-            await ctx.refreshBefore(dir, opts, { bounded: true, targetPaths: [mappedFile] });
-            const { buildFoldedFileView } = await import("../../ask/fold.js");
-            const view = buildFoldedFileView(dir, mappedFile, {
+    // Case 2: Wide explicit spans (>=220L with >=3 intersecting symbols) via :Lx-Ly, --lines, or --start/--end.
+    const parsedWide = rawList.map(parseExplicitWideSpan);
+    if (parsedWide.every(Boolean)) {
+        const targets = parsedWide.map((p) => ({
+            file: mapCwdRelativeTarget(ctx, dir, p.file, false),
+            start: p.start,
+            end: p.end,
+        }));
+        const uniqueFiles = [...new Set(targets.map((t) => t.file))];
+        await ctx.refreshBefore(dir, opts, { bounded: true, targetPaths: uniqueFiles });
+        const { buildFoldedFileView } = await import("../../ask/fold.js");
+        const views = targets.map((t) =>
+            buildFoldedFileView(dir, t.file, {
                 contextDir: globalDir,
-                range: [p.start, p.end],
+                range: [t.start, t.end],
                 minRangeLines: 220,
                 minSymbols: 3,
-                maxBytes: viewMaxBytes,
-            });
-            if (!view.skipped && !view.error && view.foldedCount > 0) {
-                const { rendered, wasTruncated, combinedBytes } = renderAutoFoldedViews([view], maxBytes);
-                ctx.outLine(rendered);
-                await recordFoldedSeenSpans(ctx, dir, [view], wasTruncated, combinedBytes);
-                return true;
-            }
+                maxBytes: targets.length === 1 ? viewMaxBytes : undefined,
+            }),
+        );
+        if (views.every((v) => !v.skipped && !v.error && v.foldedCount > 0)) {
+            const { rendered, wasTruncated, combinedBytes } = renderAutoFoldedViews(views, maxBytes);
+            ctx.outLine(rendered);
+            await recordFoldedSeenSpans(ctx, dir, views, wasTruncated, combinedBytes);
+            return true;
         }
     }
     return false;
@@ -460,7 +478,10 @@ export async function executeReadOrViewAction(ctx, spansArg, opts, isViewAlias =
     )
         return;
 
-    const effectiveLines = [...(Array.isArray(opts.lines) ? opts.lines : opts.lines ? [opts.lines] : [])];
+    const effectiveLines = (Array.isArray(opts.lines) ? opts.lines : opts.lines ? [opts.lines] : [])
+        .flatMap((rng) => String(rng).split(","))
+        .map(normalizeLineRangeToken)
+        .filter(Boolean);
     if (startOpt !== undefined || endOpt !== undefined) {
         const s = startOpt ?? 1;
         const e = endOpt !== undefined ? Math.max(s, endOpt) : s + 119;

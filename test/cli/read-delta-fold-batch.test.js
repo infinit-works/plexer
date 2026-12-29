@@ -258,28 +258,72 @@ describe("Session-aware single-span read dedup, auto session IDs, and folded/ske
             assert.doesNotMatch(narrowAfter.stdout, /\[seen:/);
             assert.match(narrowAfter.stdout, /const step_1_16 = input \+ 116;/);
 
-            // 3. Wide >=220L span inside `plexer batch` auto-folds >12L functions while keeping small glue verbatim.
-            const batchWide = await runCliCaptured(["batch", "read src/big.js:L1-L240"], repo);
-            assert.equal(batchWide.exitCode, 0, batchWide.stderr);
-            assert.match(batchWide.stdout, /AST-folded range=L1-L240/);
-            assert.match(batchWide.stdout, /export const SMALL_CONST = 42;/);
-            assert.match(batchWide.stdout, /export function tinyHelper/);
-            assert.match(batchWide.stdout, /\/\/ \[folded 19L\]/);
-            assert.match(batchWide.stdout, /\(auto-folded in batch; use :Lx-Ly or --full for verbatim\)/);
+            // 3. Wide >=220L span inside `plexer batch` auto-folds >12L functions via :Lx-Ly, --lines, or --start/--end.
+            for (const wideCmd of [
+                "read src/big.js:L1-L240",
+                "read src/big.js --lines 1-240",
+                "read src/big.js --lines l1-l240",
+                "read src/big.js --start 1 --end 240",
+            ]) {
+                const batchWide = await runCliCaptured(["batch", wideCmd], repo);
+                assert.equal(batchWide.exitCode, 0, `${wideCmd}: ${batchWide.stderr}`);
+                assert.match(batchWide.stdout, /AST-folded range=L1-L240/, `${wideCmd} must auto-fold`);
+                assert.match(batchWide.stdout, /export const SMALL_CONST = 42;/);
+                assert.match(batchWide.stdout, /export function tinyHelper/);
+                assert.match(batchWide.stdout, /\/\/ \[folded 19L\]/);
+                assert.match(batchWide.stdout, /\(auto-folded in batch; use :Lx-Ly or --full for verbatim\)/);
+            }
 
-            // 4. In-batch --full, --hashes, :symbol, and standalone reads stay 100% verbatim.
-            const fullSession = new Map();
-            fullSession._deferDiskWrite = true;
-            const batchFull = await runCliCaptured(["batch", "read src/big.js:L1-L240 --full"], repo, {
-                sessionCache: fullSession,
-            });
-            assert.equal(batchFull.exitCode, 0, batchFull.stderr);
-            assert.doesNotMatch(batchFull.stdout, /AST-folded/);
-            assert.match(batchFull.stdout, /const step_1_1 = input \+ 101;/);
+            // 3b. Multi-file wide --lines in batch auto-folds both files; narrow --lines (<220L) and standalone stay verbatim.
+            writeFileSync(join(repo, "src", "big2.js"), `${bigLines.join("\n")}\n`, "utf8");
+            await buildGraph(repo, { force: true });
+            const multiWide = await runCliCaptured(["batch", "read src/big.js src/big2.js --lines 1-240"], repo);
+            assert.equal(multiWide.exitCode, 0, multiWide.stderr);
+            assert.match(multiWide.stdout, /src\/big\.js:L1-L240 .*AST-folded range=L1-L240/);
+            assert.match(multiWide.stdout, /src\/big2\.js:L1-L240 .*AST-folded range=L1-L240/);
+
+            const batchNarrowLines = await runCliCaptured(["batch", "read src/big.js --lines 1-60"], repo);
+            assert.equal(batchNarrowLines.exitCode, 0, batchNarrowLines.stderr);
+            assert.doesNotMatch(batchNarrowLines.stdout, /AST-folded/);
+            assert.match(batchNarrowLines.stdout, /const step_1_16 = input \+ 116;/);
+
+            const standaloneWideLines = await runCliCaptured(["read", "src/big.js", "--lines", "1-240"], repo);
+            assert.equal(standaloneWideLines.exitCode, 0, standaloneWideLines.stderr);
+            assert.doesNotMatch(standaloneWideLines.stdout, /AST-folded/);
+            assert.match(standaloneWideLines.stdout, /const step_1_1 = input \+ 101;/);
+
+            const standaloneStartEnd = await runCliCaptured(
+                ["read", "src/big.js", "--start", "1", "--end", "240"],
+                repo,
+            );
+            assert.equal(standaloneStartEnd.exitCode, 0, standaloneStartEnd.stderr);
+            assert.doesNotMatch(standaloneStartEnd.stdout, /AST-folded/);
+            assert.match(standaloneStartEnd.stdout, /const step_1_1 = input \+ 101;/);
+
+            // 4. In-batch --full, --hashes, --json, :symbol, and standalone reads stay 100% verbatim.
+            for (const [idx, fullCmd] of [
+                "read src/big.js:L1-L240 --full",
+                "read src/big.js --lines 1-240 --full",
+                "read src/big.js --lines 1-240 --hashes",
+            ].entries()) {
+                const freshFullSession = new Map();
+                freshFullSession._deferDiskWrite = true;
+                const batchFull = await runCliCaptured(["batch", fullCmd], repo, {
+                    sessionId: `fresh-full-${idx}-${process.pid}`,
+                    sessionCache: freshFullSession,
+                });
+                assert.equal(batchFull.exitCode, 0, `${fullCmd}: ${batchFull.stderr}`);
+                assert.doesNotMatch(batchFull.stdout, /AST-folded/, `${fullCmd} must stay verbatim`);
+                assert.match(batchFull.stdout, /const step_1_1 = input \+ 101;/);
+            }
+            const batchJsonLines = await runCliCaptured(["batch", "read src/big.js --lines 1-240 --json"], repo);
+            assert.equal(batchJsonLines.exitCode, 0, batchJsonLines.stderr);
+            assert.doesNotMatch(batchJsonLines.stdout, /AST-folded/);
 
             const freshSession = new Map();
             freshSession._deferDiskWrite = true;
             const batchSym = await runCliCaptured(["batch", "read src/big.js:bigWorker_2"], repo, {
+                sessionId: `fresh-sym-${process.pid}`,
                 sessionCache: freshSession,
             });
             assert.equal(batchSym.exitCode, 0, batchSym.stderr);

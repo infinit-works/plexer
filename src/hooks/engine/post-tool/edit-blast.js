@@ -747,13 +747,13 @@ function resolveCompactTestCommand(absRoot, tests) {
     }
 }
 
-function formatQuietVerifyHint(absRoot, rel, runnableTests, maxBytes) {
+function formatQuietVerifyHint(rel, runnableTests, maxBytes) {
     const cap = Math.min(MAX_VERIFY_HINT_BYTES, maxBytes);
     const base = `[plexer] verify: plexer test ${rel}`;
-    const cmd = resolveCompactTestCommand(absRoot, runnableTests);
-    if (cmd) {
-        const withCmd = `${base} (or: ${cmd})`;
-        if (Buffer.byteLength(withCmd, "utf8") <= cap) return withCmd;
+    const topTest = Array.isArray(runnableTests) && runnableTests[0] ? posix.basename(runnableTests[0]) : "";
+    if (topTest) {
+        const withTest = `${base} (${topTest})`;
+        if (Buffer.byteLength(withTest, "utf8") <= cap) return withTest;
     }
     return Buffer.byteLength(base, "utf8") <= cap ? base : truncateUtf8Bytes(base, cap, "...");
 }
@@ -796,7 +796,7 @@ function assembleQuietAdvisory(
                 const runnableTests = resolveCoupledRunnableTests(absRoot, rel, graph, restImpact?.tests);
                 if (runnableTests.length > 0) {
                     markEmittedVerifyHint(agyState, verifyKey);
-                    return formatQuietVerifyHint(absRoot, rel, runnableTests, maxBytes);
+                    return formatQuietVerifyHint(rel, runnableTests, maxBytes);
                 }
             }
             return null;
