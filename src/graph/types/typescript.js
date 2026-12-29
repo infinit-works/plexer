@@ -346,7 +346,8 @@ function members(node, t) {
     for (const part of named(node)) {
         const name =
             field(part, "name") ?? field(part, "key") ?? (part.type === "shorthand_property_identifier" ? part : null);
-        if (part.type === "call_signature") return t.signature(part.opens);
+        if (part.type === "call_signature" || (part.type === "construct_signature" && named(node).length === 1))
+            return t.signature(part.opens);
         if (name && !known.has(unquoted(name.text)))
             known.set(
                 unquoted(name.text),
@@ -405,9 +406,17 @@ const parents = (relation) => (node, declare) => {
 };
 
 function isTypeContext(node) {
+    if (node.parent?.type === "extends_clause" && field(node.parent, "value") === node) return true;
     for (let p = node.parent; p; p = p.parent) {
-        if (p.type === "type_query") return false;
-        if (TYPES.has(p.type)) return true;
+        if (p.type === "type_query" || p.type === "computed_property_name") return false;
+        if (
+            TYPES.has(p.type) ||
+            p.type === "extends_type_clause" ||
+            p.type === "type_predicate" ||
+            p.type === "type_predicate_annotation" ||
+            p.type === "opting_type_annotation"
+        )
+            return true;
         if (
             (p.type === "as_expression" || p.type === "satisfies_expression") &&
             p.namedChildren[1] &&
@@ -482,7 +491,10 @@ export const typescript = {
                 type = field(node, "type"),
                 value = field(node, "value");
             // `const User = exports.User = class {}`
-            const suffix = name.type === "identifier" ? declare.suffixOf(withoutParentheses(value)) : undefined;
+            const suffix =
+                name.type === "identifier"
+                    ? (declare.suffixOf(withoutParentheses(value)) ?? declare.suffixOf(node))
+                    : undefined;
             const isVar = node.parent.type === "variable_declaration",
                 isAlias = loadedModule(value) !== null;
             if (isVar) declare.scope = declare.scope.enclosingFunction;
@@ -536,6 +548,10 @@ export const typescript = {
             node.parent.type === "interface_body" &&
             declare.field(unquoted(field(node, "name").text), (t) => t.type(field(node, "type"))),
         call_signature(node, declare) {
+            if (node.parent.type === "interface_body")
+                declare.signature(node.parent.scope, (t) => t.signature(node.opens));
+        },
+        construct_signature(node, declare) {
             if (node.parent.type === "interface_body")
                 declare.signature(node.parent.scope, (t) => t.signature(node.opens));
         },

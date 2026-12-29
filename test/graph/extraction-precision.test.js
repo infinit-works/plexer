@@ -737,6 +737,7 @@ describe("Wave 4 cross-language graph extraction and module-value resolution", (
 
         assert.ok(hasEdge(graph, "src/consumer.ts", "src/index.ts", "imports"));
         assert.ok(hasEdge(graph, "src/consumer.ts#useAll", "src/defs.ts#Merged", "references"));
+        assert.ok(hasEdge(graph, "src/consumer.ts#useAll", "src/defs.ts#Merged~2", "references"));
         assert.ok(hasEdge(graph, "src/consumer.ts#useAll", "src/defs.ts#Merged.run", "calls"));
         assert.ok(hasEdge(graph, "src/consumer.ts#useAll", "src/defs.ts#ROLES.make", "calls"));
         assert.ok(hasEdge(graph, "src/consumer.ts#useAll", "src/defs.ts#FROZEN.build", "calls"));
@@ -1164,7 +1165,7 @@ describe("Wave 4 cross-language graph extraction and module-value resolution", (
         assert.ok(hasEdge(graph, "src/Consumer.luau#useAll", "src/Consumer.luau#computeHelper", "calls"));
     });
 
-    test("TypeScript preserves merged type references, instance field flow, namespace types, and scoped namespace exports", async () => {
+    test("TypeScript splits merged type vs value references across namespace, direct, and re-exported imports", async () => {
         const graph = await buildAndLoad("ts-w4-regressions", {
             "src/core.ts": [
                 "export interface Ctor<T> {",
@@ -1174,14 +1175,20 @@ describe("Wave 4 cross-language graph extraction and module-value resolution", (
                 "export function Ctor<T>(name: string): Ctor<T> { return null as any; }",
                 "export interface Schema { parse(v: unknown): string; }",
                 "export const Schema: Ctor<Schema> = Ctor<Schema>('Schema');",
+                "export interface GenericBox<T> { item: T; }",
+                "export const GenericBox = { wrap<T>(v: T): GenericBox<T> { return { item: v }; } };",
                 "export const Dual = { run() { return 1; } } as const;",
                 "export type Dual = { kind: string };",
                 "export const FrozenHolder = Object.freeze({ schema: null as unknown as Schema });",
                 "export interface Holder { schema: Schema; }",
-                "export namespace Util { export type Helper<T> = T; }",
+                "export namespace Util {",
+                "    export interface Helper<T> { value: T; }",
+                "    export const Helper = { make<T>(v: T): Helper<T> { return { value: v }; } };",
+                "}",
                 "export const Util = { ping() { return 2; } };",
                 "export interface Tagged { tag: string; }",
                 "export namespace Tagged { export type Meta = { id: number }; }",
+                "export const SYM = Symbol('sym');",
                 "export namespace Scoped {",
                 "    const hiddenTop = 1;",
                 "    export { hiddenTop };",
@@ -1190,10 +1197,13 @@ describe("Wave 4 cross-language graph extraction and module-value resolution", (
                 "export type hiddenTop = { top: true };",
                 "",
             ].join("\n"),
+            "src/reexport-named.ts": ['export { Schema, Dual, Util } from "./core";', ""].join("\n"),
             "src/barrel.ts": ['export * from "./core";', 'export * as core from "./core";', ""].join("\n"),
             "src/consumer.ts": [
                 'import * as coreNs from "./core";',
                 'import type { Holder, Schema as SchemaType } from "./core";',
+                'import { Schema as DirectSchema } from "./core";',
+                'import { Schema as ReSchema } from "./reexport-named";',
                 'import { core, Dual, Util, Tagged, FrozenHolder, type hiddenTop } from "./barrel";',
                 "import UtilAlias = coreNs.Util;",
                 "",
@@ -1207,16 +1217,39 @@ describe("Wave 4 cross-language graph extraction and module-value resolution", (
                 'export type T8 = import("./core").Schema;',
                 "export type T9 = hiddenTop;",
                 "export type T10 = UtilAlias.Helper<boolean>;",
+                "export type T11 = coreNs.GenericBox<coreNs.Schema>;",
+                "export type T12 = DirectSchema;",
+                "export type T13 = ReSchema;",
+                "export type T14 = typeof coreNs.Schema;",
+                "export interface SubIface extends coreNs.Schema {}",
+                "export class SubClass extends coreNs.Schema { parse(v: unknown) { return String(v); } }",
+                "export class ImplClass implements coreNs.Schema { parse(v: unknown) { return String(v); } }",
+                "export interface WithComputed { [coreNs.SYM]: coreNs.Schema; }",
                 "",
-                "export function useRuntime(h: Holder, s: SchemaType) {",
+                "export function useTypeOnly(x: coreNs.Schema): coreNs.Schema {",
+                "    return x as coreNs.Schema;",
+                "}",
+                "",
+                "export function useInstanceField(h: Holder) {",
+                "    return [h.schema.parse('ok'), FrozenHolder.schema.parse('ok')];",
+                "}",
+                "",
+                "export function useQualifiedValues(s: SchemaType) {",
                 "    coreNs.Schema.init(s);",
+                "    const inst = new coreNs.Schema();",
+                "    const parsed = inst.parse('ok');",
                 "    const ctor = coreNs.Ctor<SchemaType>('X');",
-                "    const a = h.schema.parse('ok');",
-                "    const b = FrozenHolder.schema.parse('ok');",
+                "    const a = coreNs.Schema;",
+                "    const b = core.Schema;",
                 "    const c = coreNs.Dual.run();",
                 "    const d = Dual.run();",
                 "    const e = coreNs.Util.ping();",
-                "    return [ctor, a, b, c, d, e];",
+                "    const f = coreNs.Util.Helper.make('v');",
+                "    return [parsed, ctor, a, b, c, d, e, f];",
+                "}",
+                "",
+                "export function useDirectValues() {",
+                "    return [DirectSchema, ReSchema];",
                 "}",
                 "",
             ].join("\n"),
@@ -1224,40 +1257,76 @@ describe("Wave 4 cross-language graph extraction and module-value resolution", (
 
         const nodeById = new Map(graph.nodes.map((n) => [n.id, n]));
 
-        // Instance field accesses (`h.schema`, `FrozenHolder.schema`) must preserve isInstance and resolve `.parse()`.
-        assert.ok(hasEdge(graph, "src/consumer.ts#useRuntime", "src/core.ts#Schema.parse", "calls"));
-        assert.ok(
-            !hasEdge(graph, "src/consumer.ts#useRuntime", "src/core.ts#Schema~2"),
-            "merged interface+const value/field uses must not falsely switch away from Schema interface onto Schema~2",
-        );
-        // Qualified value access to merged interface+const keeps Schema type edge AND resolves `.init()` via variant fallback.
-        assert.ok(hasEdge(graph, "src/consumer.ts#useRuntime", "src/core.ts#Schema", "references"));
-        assert.ok(hasEdge(graph, "src/consumer.ts#useRuntime", "src/core.ts#Ctor.init", "calls"));
+        // Type-position qualified, direct, and re-exported refs hit ONLY the interface/type/module definitions.
+        for (const src of [
+            "src/consumer.ts#T1",
+            "src/consumer.ts#T2",
+            "src/consumer.ts#T8",
+            "src/consumer.ts#T11",
+            "src/consumer.ts#T12",
+            "src/consumer.ts#T13",
+            "src/consumer.ts#useTypeOnly",
+        ]) {
+            assert.ok(hasEdge(graph, src, "src/core.ts#Schema", "references"), `${src} must reference Schema type`);
+            assert.ok(!hasEdge(graph, src, "src/core.ts#Schema~2"), `${src} must not reference Schema~2 value`);
+        }
+        assert.ok(hasEdge(graph, "src/consumer.ts#T11", "src/core.ts#GenericBox", "references"));
+        assert.ok(!hasEdge(graph, "src/consumer.ts#T11", "src/core.ts#GenericBox~2"));
+        assert.ok(hasEdge(graph, "src/consumer.ts#SubIface", "src/core.ts#Schema", "extends"));
+        assert.ok(hasEdge(graph, "src/consumer.ts#SubClass", "src/core.ts#Schema", "extends"));
+        assert.ok(!hasEdge(graph, "src/consumer.ts#SubClass", "src/core.ts#Schema~2"));
+        assert.ok(hasEdge(graph, "src/consumer.ts#ImplClass", "src/core.ts#Schema", "implements"));
+        assert.ok(hasEdge(graph, "src/consumer.ts#WithComputed", "src/core.ts#SYM", "references"));
+        assert.ok(hasEdge(graph, "src/consumer.ts#WithComputed", "src/core.ts#Schema", "references"));
+        assert.ok(!hasEdge(graph, "src/consumer.ts#WithComputed", "src/core.ts#Schema~2"));
 
-        // Interface + function merge switches to callable function on qualified call.
-        assert.ok(hasEdge(graph, "src/consumer.ts#useRuntime", "src/core.ts#Ctor~2", "calls"));
+        // `typeof coreNs.Schema` inspects the value, not the interface.
+        assert.ok(hasEdge(graph, "src/consumer.ts#T14", "src/core.ts#Schema~2", "references"));
+        assert.ok(!hasEdge(graph, "src/consumer.ts#T14", "src/core.ts#Schema"));
+
+        // Instance field accesses (`h.schema`, `FrozenHolder.schema`) preserve isInstance and resolve `.parse()` without touching Schema~2.
+        assert.ok(hasEdge(graph, "src/consumer.ts#useInstanceField", "src/core.ts#Schema.parse", "calls"));
+        assert.ok(
+            !hasEdge(graph, "src/consumer.ts#useInstanceField", "src/core.ts#Schema~2"),
+            "instance field access must not switch onto Schema~2 value",
+        );
+
+        // Qualified value accesses hit Schema~2 (const value), Ctor.init, construct_signature -> inst.parse, and Ctor~2 callable.
+        assert.ok(hasEdge(graph, "src/consumer.ts#useQualifiedValues", "src/core.ts#Schema~2", "references"));
+        assert.ok(hasEdge(graph, "src/consumer.ts#useQualifiedValues", "src/core.ts#Schema~2", "calls"));
+        assert.ok(hasEdge(graph, "src/consumer.ts#useQualifiedValues", "src/core.ts#Ctor.init", "calls"));
+        assert.ok(hasEdge(graph, "src/consumer.ts#useQualifiedValues", "src/core.ts#Schema.parse", "calls"));
+        assert.ok(hasEdge(graph, "src/consumer.ts#useQualifiedValues", "src/core.ts#Ctor~2", "calls"));
+
+        // Direct and re-exported value accesses hit Schema~2 (const value), not Schema (interface).
+        assert.ok(hasEdge(graph, "src/consumer.ts#useDirectValues", "src/core.ts#Schema~2", "references"));
+        assert.ok(!hasEdge(graph, "src/consumer.ts#useDirectValues", "src/core.ts#Schema"));
 
         // Const-first + type-second resolves type position to Dual~2 (type) and value position to Dual (variable).
         assert.ok(hasEdge(graph, "src/consumer.ts#T3", "src/core.ts#Dual~2", "references"));
-        assert.ok(hasEdge(graph, "src/consumer.ts#useRuntime", "src/core.ts#Dual", "references"));
-        assert.ok(hasEdge(graph, "src/consumer.ts#useRuntime", "src/core.ts#Dual.run", "calls"));
+        assert.ok(hasEdge(graph, "src/consumer.ts#useQualifiedValues", "src/core.ts#Dual", "references"));
+        assert.ok(hasEdge(graph, "src/consumer.ts#useQualifiedValues", "src/core.ts#Dual.run", "calls"));
 
-        // Nested namespace type accesses resolve to Util (module), not Util~2 (variable), while runtime ping still works.
+        // Nested namespace type accesses resolve to Util (module) and Util.Helper (interface); runtime uses resolve to values cleanly.
         assert.ok(hasEdge(graph, "src/consumer.ts#T4", "src/core.ts#Util", "references"));
         assert.ok(hasEdge(graph, "src/consumer.ts#T4", "src/core.ts#Util.Helper", "references"));
         assert.ok(!hasEdge(graph, "src/consumer.ts#T4", "src/core.ts#Util~2"));
+        assert.ok(!hasEdge(graph, "src/consumer.ts#T4", "src/core.ts#Util.Helper~2"));
         assert.ok(hasEdge(graph, "src/consumer.ts#T5", "src/core.ts#Util", "references"));
         assert.ok(hasEdge(graph, "src/consumer.ts#T5", "src/core.ts#Util.Helper", "references"));
         assert.ok(!hasEdge(graph, "src/consumer.ts#T5", "src/core.ts#Util~2"));
-        assert.ok(hasEdge(graph, "src/consumer.ts#useRuntime", "src/core.ts#Util.ping", "calls"));
+        assert.ok(hasEdge(graph, "src/consumer.ts#useQualifiedValues", "src/core.ts#Util~2", "references"));
+        assert.ok(hasEdge(graph, "src/consumer.ts#useQualifiedValues", "src/core.ts#Util.ping", "calls"));
+        assert.ok(hasEdge(graph, "src/consumer.ts#useQualifiedValues", "src/core.ts#Util.Helper~2", "references"));
+        assert.ok(
+            !hasEdge(graph, "src/consumer.ts#useQualifiedValues", "src/core.ts#Util.Helper"),
+            "runtime Util.Helper.make() must not leak Util.Helper interface via overloads()",
+        );
+        assert.ok(hasEdge(graph, "src/consumer.ts#useQualifiedValues", "src/core.ts#Util.Helper.make", "calls"));
 
         // Interface + namespace merge resolves namespace member types.
         assert.ok(hasEdge(graph, "src/consumer.ts#T6", "src/core.ts#Tagged.Meta", "references"));
         assert.ok(hasEdge(graph, "src/consumer.ts#T7", "src/core.ts#Tagged.Meta", "references"));
-
-        // Inline import("./core").Schema in type position resolves to Schema (interface), not Schema~2.
-        assert.ok(hasEdge(graph, "src/consumer.ts#T8", "src/core.ts#Schema", "references"));
-        assert.ok(!hasEdge(graph, "src/consumer.ts#T8", "src/core.ts#Schema~2"));
 
         // Namespace export `{ hiddenTop }` must not leak into top-level unexported `const hiddenTop`.
         assert.ok(nodeById.has("src/core.ts#Scoped.hiddenTop"));

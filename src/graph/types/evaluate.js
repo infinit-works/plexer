@@ -235,10 +235,9 @@ export class Evaluator {
             case "shorthand":
                 return { shorthand: a };
             case "get":
-                return each(a, (value) => {
-                    const member = this.memberFor(file, value, b);
-                    return this.sized(file, c ? this.sharing(file, member, true) : this.sharingCallable(file, member));
-                });
+                return each(a, (value) =>
+                    this.sized(file, this.sharing(file, this.memberFor(file, value, b), Boolean(c))),
+                );
             case "key": {
                 const type = this.unaliased(this.held(of(a)));
                 if (type?.isOutside && (type.name === "map" || type.name === "slice")) return of(b);
@@ -370,14 +369,6 @@ export class Evaluator {
         const fits = ({ kind }) => (isType ? CLASS_KINDS.has(kind) : !/^(?:interface|type|module)$/.test(kind));
         if (fits(value.node)) return value;
         const node = this.index.variants(value.node).find(fits);
-        return node ? { ...value, node } : value;
-    }
-
-    /** On a qualified value access (`ns.Foo`), switch a type-only declaration only to a callable sibling. */
-    sharingCallable(file, value) {
-        if (!file.language.typeNames || !value?.node || value.isInstance) return value;
-        if (!/^(?:interface|type|module)$/.test(value.node.kind)) return value;
-        const node = this.index.variants(value.node).find(({ kind }) => FUNCTION_KINDS.has(kind));
         return node ? { ...value, node } : value;
     }
 
@@ -1396,12 +1387,12 @@ export class Evaluator {
             all = this.definitions(value),
             facts = this.facts(node);
         if (facts?.generic) return [node, ...this.reached(this.index.methods(facts.file, facts.generic), value.given)];
-        if (!this.index.file(node.path)?.language.argumentsOf) return receiver ? all : [node];
+        const sameKind = (one) =>
+            FUNCTION_KINDS.has(one.kind) === FUNCTION_KINDS.has(node.kind) &&
+            (!this.index.file(node.path)?.language.typeNames || isClass(one) === isClass(node));
+        if (!this.index.file(node.path)?.language.argumentsOf) return receiver ? all.filter(sameKind) : [node];
         // In Java a field and a method can have the same name.
-        if (count === undefined)
-            return receiver
-                ? all.filter((one) => FUNCTION_KINDS.has(one.kind) === FUNCTION_KINDS.has(node.kind))
-                : (value.overloads ?? [node]);
+        if (count === undefined) return receiver ? all.filter(sameKind) : (value.overloads ?? [node]);
         // `user.save(on: db)` can mean the `save(on:)` of a base class from a library, although `User` has a `save()`.
         const canBeOutside =
             value.given?.labels && receiver && FUNCTION_KINDS.has(node.kind) && this.outsideParents(value.owner).length;
