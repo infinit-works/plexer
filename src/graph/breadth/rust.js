@@ -1,18 +1,9 @@
 /** The files that a Rust file names: `use`, `mod` and `include!`. */
-import { descendants, findDescendant, MAX_AST_DEPTH } from "../extract/lang-helpers.js";
-import { modulePath, pathsIn } from "../types/rust.js";
+import { MAX_AST_DEPTH } from "../extract/lang-helpers.js";
+import { includedPath, modulePath, pathsIn } from "../types/rust.js";
 import { field } from "../types/nodes.js";
 
 const STANDARD_CRATES = new Set(["std", "core", "alloc", "proc_macro", "test"]);
-
-/** The path in `include!("gen.rs")`. */
-function includedPath(node) {
-    if (field(node, "macro").text !== "include" || descendants(node, "identifier").length > 1) return null;
-    const path = (findDescendant(node, "string_literal") ?? findDescendant(node, "raw_string_literal"))?.text
-        .replace(/^r?#*"|"#*$/g, "")
-        .trim();
-    return path && (path.startsWith(".") ? path : `./${path}`);
-}
 
 export function extractRustImports(root, rel, edges) {
     const seen = new Set();

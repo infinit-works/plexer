@@ -229,18 +229,60 @@ const DEFINITIONS = {
 const HCL_KINDS = { module: "module", variable: "variable", output: "constant" };
 
 const MORE_DEFINITIONS = {
-    /** `struct Options: u32 { const TABLES = 1; }` in a macro. */
+    /** `struct Options: crate::Bits { const TABLES = 1; }`, `lazy_static!`, `thread_local!` in macros. */
     rust(node, define) {
         if (node.type !== "macro_invocation") return;
-        node.children.at(-1).children.forEach((start, i, { [i + 1]: name, [i + 2]: colon, [i + 4]: body }) => {
-            if (start.type !== "struct" || colon?.type !== ":" || body?.type !== "token_tree") return;
-            define(name.text, "struct", Object.create(start, { endIndex: { value: body.endIndex } }), null, {
-                nameNode: name,
-            });
-            body.children.forEach((one, at, { [at + 1]: constant }) => {
-                if (one.type === "const") define(constant.text, "constant", one, name.text, { nameNode: constant });
-            });
-        });
+        const body = node.children.at(-1);
+        if (!body || body.type !== "token_tree") return;
+        const toks = body.children;
+        const pubStart = (idx) => {
+            if (toks[idx - 1]?.type === "pub") return toks[idx - 1];
+            if (toks[idx - 1]?.type === "token_tree" && toks[idx - 2]?.type === "pub") return toks[idx - 2];
+            return null;
+        };
+        for (let i = 0; i < toks.length; i++) {
+            const tok = toks[i];
+            if (tok.type === "struct" && toks[i + 1]?.type === "identifier" && toks[i + 2]?.type === ":") {
+                let j = i + 3;
+                while (j < toks.length && toks[j].type !== "token_tree" && toks[j].type !== ";") j++;
+                const structBody = toks[j];
+                if (structBody?.type === "token_tree" && structBody.text.startsWith("{")) {
+                    const name = toks[i + 1],
+                        pub = pubStart(i);
+                    define(
+                        name.text,
+                        "struct",
+                        Object.create(pub ?? tok, { endIndex: { value: structBody.endIndex } }),
+                        null,
+                        { nameNode: name, ...(pub ? { exported: true } : {}) },
+                    );
+                    structBody.children.forEach((one, at, { [at + 1]: constant }) => {
+                        if (one.type === "const" && constant?.type === "identifier")
+                            define(constant.text, "constant", one, name.text, {
+                                nameNode: constant,
+                                ...(pub ? { exported: true } : {}),
+                            });
+                    });
+                }
+            } else if (tok.type === "static") {
+                const isRef = toks[i + 1]?.text === "ref",
+                    name = toks[isRef ? i + 2 : i + 1],
+                    colon = toks[isRef ? i + 3 : i + 2];
+                if (name?.type === "identifier" && colon?.type === ":") {
+                    let end = isRef ? i + 4 : i + 3;
+                    while (end < toks.length && toks[end].type !== ";") end++;
+                    const endTok = toks[Math.min(end, toks.length - 1)],
+                        pub = pubStart(i);
+                    define(
+                        name.text,
+                        "constant",
+                        Object.create(pub ?? tok, { endIndex: { value: endTok.endIndex } }),
+                        null,
+                        { nameNode: name, ...(pub ? { exported: true } : {}) },
+                    );
+                }
+            }
+        }
     },
     /** `resource "aws_s3_bucket" "logs" {}`, `variable "region" {}`, `locals { name = 1 }` */
     hcl(node, define) {
@@ -387,7 +429,7 @@ export function extractGeneric(rel, source, language = genericLangOf(rel)?.name,
         defs = [],
         ids = new Set([rel]),
         starts = new Set();
-    const define = (name, kind, whole, owner, { declaration, nameNode } = {}) => {
+    const define = (name, kind, whole, owner, { declaration, nameNode, exported } = {}) => {
         if (starts.has(whole.startIndex)) return;
         starts.add(whole.startIndex);
         const id = mintId(`${rel}#${owner ? `${owner}.${name}` : name}`, ids),
@@ -400,7 +442,7 @@ export function extractGeneric(rel, source, language = genericLangOf(rel)?.name,
             path: rel,
             span: `L${row + 1}-L${whole.endPosition.row + 1}`,
             signature: lines[row].trim().replace(/\s*\{?\s*$/, "") || null,
-            exported: isExported(language, whole, name),
+            exported: exported ?? isExported(language, whole, name),
             body_hash: contentHash(body),
             summary: extractLeadingSummary(lines, row, body, language),
             ...(owner ? { owner } : {}),

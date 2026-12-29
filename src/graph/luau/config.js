@@ -122,7 +122,17 @@ function findWallyIndexTarget(rootDir, base, pkgFolder, spec, cache) {
     return null;
 }
 
+function recordOwnPackageName(mounts, rawName) {
+    if (!mounts || !rawName) return;
+    const cleaned = String(rawName)
+        .replace(/^["']|["']$/g, "")
+        .trim();
+    const leaf = cleaned.includes("/") ? cleaned.split("/").pop() : cleaned;
+    if (leaf) (mounts.projectNames ??= new Set()).add(leaf.toLowerCase());
+}
+
 function loadWallyManifest(rootDir, base, secs, aliases, mounts, wallyCache) {
+    recordOwnPackageName(mounts, secs.get("package")?.get("name"));
     for (const [secName, pkgFolder] of WALLY_FOLDERS) {
         const entries = secs.get(secName);
         if (!entries) continue;
@@ -151,6 +161,7 @@ function loadWallyManifest(rootDir, base, secs, aliases, mounts, wallyCache) {
 }
 
 function loadPesdeManifest(rootDir, base, secs, aliases, mounts) {
+    recordOwnPackageName(mounts, secs.get("")?.get("name"));
     for (const f of PESDE_ROOTS) {
         const rel = base ? `${base}/${f}` : f;
         if (
@@ -350,8 +361,10 @@ export function readRojoMounts(extraRoot, allDirs, configFiles = null) {
     const mounts = new Map(),
         primaryMounts = new Map(),
         projDirs = configFiles ? null : collectProjectDirs(allDirs);
+    mounts.projectNames = new Set();
     for (const r of candidateRoots(extraRoot)) {
         const rootDir = resolve(r);
+        recordOwnPackageName(mounts, basename(rootDir));
         let files;
         if (configFiles) {
             files = configFiles
@@ -381,6 +394,7 @@ export function readRojoMounts(extraRoot, allDirs, configFiles = null) {
         for (const { dirRel, fileRel } of files) {
             const data = readLuauConfigJson(join(rootDir, fileRel), rootDir);
             if (!data?.tree || typeof data !== "object") continue;
+            if (typeof data.name === "string") recordOwnPackageName(mounts, data.name);
             foundAny = true;
             const isPrimary = !hasDefault || posix.basename(fileRel) === "default.project.json";
             walkRojoTreeMounts(data.tree, "", rootDir, dirRel, mounts, 0, new WeakSet(), isPrimary);
@@ -482,10 +496,11 @@ function probeAlias(spec, file, luaurcAliases, luaurcByDir, rojoMounts, probe) {
         alias = slash >= 0 ? spec.slice(1, slash) : spec.slice(1),
         rest = slash >= 0 ? spec.slice(slash + 1) : "";
     const target = lookupLuaurcAlias(file, alias, luaurcByDir, luaurcAliases);
+    const isOwnAlias = alias.toLowerCase() === "src" || Boolean(rojoMounts?.projectNames?.has(alias.toLowerCase()));
     const cands = [
         ...(target ? [rest ? `${target}/${rest}` : target] : []),
         rest ? `${alias}/src/${rest}` : `${alias}/src`,
-        rest ? `src/${rest}` : "src",
+        ...(isOwnAlias ? [rest ? `src/${rest}` : "src"] : []),
         rest ? `${alias}/${rest}` : alias,
     ];
     for (const c of cands) {

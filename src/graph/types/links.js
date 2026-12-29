@@ -11,6 +11,11 @@ import { resolveImportTargetForFile } from "../resolve/imports.js";
 import { ensureMapSet, isCompoundIdentifierName } from "../../util/id.js";
 import { isTestPath, pushMap } from "../../util/paths.js";
 
+/** Whether a resolved export matches the requested type vs value namespace (for languages with `typeNames`). */
+const matchesSpace = (value, isType) =>
+    Boolean(value?.node && !value.isInstance) &&
+    (isType ? isClass(value.node) : !/^(?:interface|type|module)$/.test(value.node.kind));
+
 /** A Vue, Svelte or Astro file is itself the thing that others use. */
 const isComponent = (path) => Boolean(containerLangOf(path));
 
@@ -750,23 +755,30 @@ class Repository {
         );
     }
 
-    fromStars(evaluator, file, name, seen = new Set(), module = "") {
+    fromStars(evaluator, file, name, seen = new Set(), module = "", isType) {
         const globals = this.globalStarsFor(file).flatMap((from) => from.globalStars.map((star) => [from, star])),
             stars = module ? file.defs[module]?.stars : file.stars;
         for (const [from, star] of [...(stars ?? []).map((star) => [file, star]), ...globals]) {
             const of = evaluator.unaliased(evaluator.evaluate(from, star));
             const value =
                 of?.node && this.isModule(of.node)
-                    ? this.inModule(evaluator, of.node, name, seen)
+                    ? this.inModule(evaluator, of.node, name, seen, isType)
                     : of && !of.isOutside && evaluator.member(of, name);
-            if (value && (!value.isOutside || value.isField)) return value;
+            if (value && (!value.isOutside || value.isField)) {
+                if (of?.node?.kind === "enum" && !of.isInstance) return { ...value, enumNode: of.node };
+                return value;
+            }
         }
         if (stars || module) return null;
+        const filterSpace = isType !== undefined && Boolean(file.language.typeNames);
+        let fallback = null;
         for (const target of this.starred(file)) {
-            const value = this.exported(evaluator, target, name, seen);
-            if (value) return value;
+            const value = this.exported(evaluator, target, name, seen, "", isType);
+            if (!value) continue;
+            if (!filterSpace || matchesSpace(value, Boolean(isType))) return value;
+            fallback ??= value;
         }
-        return null;
+        return fallback;
     }
 
     /** A name of a namespace that is visible in `namespace`, by default that of the file. */
@@ -851,13 +863,14 @@ class Repository {
                 }
             );
         }
+        const wantType = file.language.typeNames ? Boolean(isType) : undefined;
         const imported = file.imports.get(name);
-        if (imported) return this.imported(evaluator, file, imported);
+        if (imported) return this.imported(evaluator, file, imported, undefined, wantType);
         const { rootModule } = file.language,
             root = rootModule?.(name);
         return (
             this.visible(evaluator, file, name, namespace) ??
-            this.fromStars(evaluator, file, name, undefined, namespace) ??
+            this.fromStars(evaluator, file, name, undefined, namespace, wantType) ??
             (root ? this.module(evaluator, file, root) : rootModule ? outside(name) : OUTSIDE)
         );
     }
@@ -893,7 +906,7 @@ class Repository {
     }
 
     /** A file as a value, or what it exports by this name, if anything. */
-    module(evaluator, file, specifier, name, seen) {
+    module(evaluator, file, specifier, name, seen, isType) {
         const around = this.around(file, specifier);
         if (around) return { node: this.node(around.path) };
         const path = resolveImportTargetForFile(specifier, file.path, this.resolution, this.options),
@@ -901,17 +914,20 @@ class Repository {
         if (isComponent(path)) return { node: this.node(path) };
         // In Python, `import app.store` makes `app` a package, also without a file for it.
         if (!target) return file.language.submodule ? { isOutside: true, package: specifier, file } : OUTSIDE;
-        return (name && this.exported(evaluator, target, name, seen)) || { node: this.node(target.path) };
+        return (name && this.exported(evaluator, target, name, seen, "", isType)) || { node: this.node(target.path) };
     }
 
-    imported(evaluator, file, { specifier, name, isNamespace, isDefault, others }, seen) {
+    imported(evaluator, file, { specifier, name, isNamespace, isDefault, others }, seen, isType) {
         if (others)
             return evaluator.anyOf(
-                [...others, { specifier, name, isNamespace }].map((one) => this.imported(evaluator, file, one, seen)),
+                [...others, { specifier, name, isNamespace }].map((one) =>
+                    this.imported(evaluator, file, one, seen, isType),
+                ),
             );
-        if (isNamespace || isDefault) return this.module(evaluator, file, specifier, isDefault && "default", seen);
+        if (isNamespace || isDefault)
+            return this.module(evaluator, file, specifier, isDefault && "default", seen, isType);
         const target = this.target(file, specifier);
-        const value = target && this.exported(evaluator, target, name, seen);
+        const value = target && this.exported(evaluator, target, name, seen, "", isType);
         return value ?? this.submodule(file, specifier, name) ?? (target ? null : OUTSIDE);
     }
 
@@ -932,27 +948,44 @@ class Repository {
         return this.pySubpackageDirs.has(dir) ? { isOutside: true, package: inside, file } : null;
     }
 
-    explicitExport(evaluator, file, name, seen) {
+    explicitExport(evaluator, file, name, seen, isType) {
         const { exports } = file.defs[""] ?? {},
-            term = (name === "default" ? exports?.[WHOLE] : undefined) ?? own(exports, name);
-        if (term !== undefined) return evaluator.evaluate(file, term);
-        for (const { specifier, exportedName, localName, star, isDefault } of this.resolution.reexportsByFile.get(
-            file.path,
-        ) ?? []) {
-            if (exportedName === name)
-                return this.imported(
+            term = (name === "default" ? exports?.[WHOLE] : undefined) ?? own(exports, name),
+            filterSpace = isType !== undefined && Boolean(file.language.typeNames);
+        if (term !== undefined) {
+            const val = evaluator.evaluate(file, term);
+            return filterSpace ? evaluator.sharing(file, val, Boolean(isType)) : val;
+        }
+        const reexports = (this.resolution.reexportsByFile.get(file.path) ?? []).filter((r) => r.exportedName === name);
+        if (reexports.length) {
+            const ordered =
+                reexports.length > 1 && filterSpace
+                    ? [...reexports].sort(
+                          (a, b) =>
+                              Number(Boolean(b.typeOnly) === Boolean(isType)) -
+                              Number(Boolean(a.typeOnly) === Boolean(isType)),
+                      )
+                    : reexports;
+            let fallback = null;
+            for (const { specifier, localName, star, isDefault } of ordered) {
+                const val = this.imported(
                     evaluator,
                     file,
                     { specifier, name: localName, isNamespace: star, isDefault },
                     seen,
+                    isType,
                 );
+                if (!val) continue;
+                if (!filterSpace || ordered.length === 1 || matchesSpace(val, Boolean(isType))) return val;
+                fallback ??= val;
+            }
+            return fallback;
         }
         const node = this.node(`${file.path}#${name}`);
-        return node
-            ? { node }
-            : name === "default"
-              ? null
-              : (evaluator.field(file, "", name) ?? this.fromStars(evaluator, file, name, seen));
+        if (node) return filterSpace ? evaluator.sharing(file, { node }, Boolean(isType)) : { node };
+        return name === "default"
+            ? null
+            : (evaluator.field(file, "", name) ?? this.fromStars(evaluator, file, name, seen, "", isType));
     }
 
     /**
@@ -968,19 +1001,20 @@ class Repository {
         );
     }
 
-    inModule(evaluator, { id, path }, name, seen) {
+    inModule(evaluator, { id, path }, name, seen, isType) {
         const file = this.file(path); // none for a component without a script
-        return file ? this.exported(evaluator, file, name, seen, id.slice(path.length + 1)) : null;
+        return file ? this.exported(evaluator, file, name, seen, id.slice(path.length + 1), isType) : null;
     }
 
     /** What `name` is when another file reads it from `file`, or from a module inside it. */
-    exported(evaluator, file, name, seen = new Set(), module = "") {
+    exported(evaluator, file, name, seen = new Set(), module = "", isType) {
         const key = `${file.path}#${name}`,
             step = `${key} ${module}`;
         if (seen.has(step)) return null;
         seen.add(step);
-        if (module) return evaluator.field(file, module, name) ?? this.fromStars(evaluator, file, name, seen, module);
-        if (file.language.hasExports) return this.explicitExport(evaluator, file, name, seen);
+        if (module)
+            return evaluator.field(file, module, name) ?? this.fromStars(evaluator, file, name, seen, module, isType);
+        if (file.language.hasExports) return this.explicitExport(evaluator, file, name, seen, isType);
         // Ids leave out the modules inside a file.
         const all = this.variants(this.node(key)).filter((one) => !evaluator.facts(one).isInner);
         const [inside, called] = ["module", "function"].map((kind) => all.find((one) => one.kind === kind));
@@ -1111,6 +1145,9 @@ export class Linker {
             if (!node || node.id === source) return;
             parents.add(node.id);
             emit(source, node.id, flags & USE.EXTENDS ? "extends" : "implements", "extracted", false, line);
+        } else if (value?.enumNode && !node) {
+            if (value.enumNode.id !== source && !parents.has(value.enumNode.id))
+                emit(source, value.enumNode.id, "references", "extracted", isType, line);
         } else if (node) {
             if (value.isInferred && node.kind === "function" && !isCall) return;
             // `task.status` is a field, not the constant that it got first, and `Pet = Dog` is no `Dog`.

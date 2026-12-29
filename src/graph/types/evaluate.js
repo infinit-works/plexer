@@ -236,7 +236,7 @@ export class Evaluator {
                 return { shorthand: a };
             case "get":
                 return each(a, (value) =>
-                    this.sized(file, this.sharing(file, this.memberFor(file, value, b), Boolean(c))),
+                    this.sized(file, this.sharing(file, this.memberFor(file, value, b, Boolean(c)), Boolean(c))),
                 );
             case "key": {
                 const type = this.unaliased(this.held(of(a)));
@@ -788,9 +788,9 @@ export class Evaluator {
     }
 
     /** The member as code in `file` sees it, which can know it by another name or import it from elsewhere. */
-    memberFor(file, value, name) {
+    memberFor(file, value, name, isType) {
         const { accessors, hasExtensions } = file.language,
-            found = this.member(value, name, file);
+            found = this.member(value, name, file, isType);
         if (accessors && value && (!found || found.isOutside || this.isForeign(file, found))) {
             for (const other of accessors(name)) {
                 const accessor = this.member(value, other, file);
@@ -859,8 +859,8 @@ export class Evaluator {
         return Boolean(owner) && this.index.file(owner.node.path).language !== file.language;
     }
 
-    member(value, name, file) {
-        const found = this.memberRaw(value, name, file);
+    member(value, name, file, isType) {
+        const found = this.memberRaw(value, name, file, isType);
         if (
             (!found || found.isOutside) &&
             value?.node &&
@@ -874,9 +874,15 @@ export class Evaluator {
                     const hit =
                         variant.kind === "module"
                             ? this.memberOfClass({ node: variant }, name, file)
-                            : HOLDER_KINDS.has(variant.kind) || FUNCTION_KINDS.has(variant.kind)
-                              ? this.memberRaw({ node: variant }, name, file)
-                              : null;
+                            : variant.kind === "interface"
+                              ? this.definitionOf(
+                                    { node: variant },
+                                    name,
+                                    (node) => !(node.declaration && node.kind === "method"),
+                                )
+                              : HOLDER_KINDS.has(variant.kind) || FUNCTION_KINDS.has(variant.kind)
+                                ? this.memberRaw({ node: variant }, name, file, isType)
+                                : null;
                     if (hit && !hit.isOutside) return hit;
                 }
             } finally {
@@ -886,18 +892,18 @@ export class Evaluator {
         return found;
     }
 
-    memberRaw(value, name, file) {
+    memberRaw(value, name, file, isType) {
         if (value?.added)
-            return this.otherwise(this.member({ ...value, added: undefined }, name, file), () =>
-                this.member(value.added, name, file),
+            return this.otherwise(this.member({ ...value, added: undefined }, name, file, isType), () =>
+                this.member(value.added, name, file, isType),
             );
         const assigned = isFunction(value) && !value.receiver && this.memberOfClass(value, name);
         if (assigned) return assigned;
         const held = this.held(value);
         if (!held) return null;
-        if (held.anyOf || held.added) return this.each(held, (one) => this.member(one, name, file));
+        if (held.anyOf || held.added) return this.each(held, (one) => this.member(one, name, file, isType));
         if (held.param !== undefined)
-            return this.member(held.isInstance ? this.instance(held.bound) : held.bound, name, file);
+            return this.member(held.isInstance ? this.instance(held.bound) : held.bound, name, file, isType);
         if (held.members)
             return own(held.members, name) === undefined ? null : this.evaluate(held.file, held.members[name]);
         if (held.space !== undefined) return this.index.fromSpace(this, held, name);
@@ -909,10 +915,10 @@ export class Evaluator {
         // In Java, the component of a record is `user` inside and `user()` outside.
         if (held.signature?.params.length === 0) {
             const result = this.evaluate(held.file, held.signature.result);
-            return result?.signature === held.signature ? null : this.member(result, name, file);
+            return result?.signature === held.signature ? null : this.member(result, name, file, isType);
         }
         if (!held.node) return OUTSIDE;
-        if (this.index.isModule(held.node)) return this.index.inModule(this, held.node, name);
+        if (this.index.isModule(held.node)) return this.index.inModule(this, held.node, name, undefined, isType);
         const found = this.memberOfClass(held, name, file);
         // A call can't mean a property such as `Count`, but the extension `Count()`, or in Java the method `count()`
         // beside the field.
@@ -1302,7 +1308,16 @@ export class Evaluator {
                 : of?.args?.length === actual?.args?.length
                   ? of?.args?.map((arg, i) => find(name, arg, actual.args[i])).find(Boolean)
                   : null;
-        return names?.map((name) => find(name, type, receiver) ?? null);
+        if (names) return names.map((name) => find(name, type, receiver) ?? null);
+        if (!type?.isOutside || !type.args?.length || !receiver?.args?.length) return undefined;
+        const indices = [];
+        const collect = (of) => {
+            if (typeof of?.param === "number") indices.push(of.param);
+            else if (of?.args) for (const arg of of.args) collect(arg);
+        };
+        collect(type);
+        if (!indices.length) return undefined;
+        return Array.from({ length: Math.max(...indices) + 1 }, (_, i) => find(i, type, receiver) ?? null);
     }
 
     /** The definitions and declarations with the name of a function, in the same class or namespace. */
@@ -1474,13 +1489,17 @@ export class Evaluator {
     item(value, file, part) {
         const type = this.unaliased(this.held(value)),
             of = singled(type?.node && !type.args?.length ? (this.outsideParents(type)[0] ?? type) : type);
-        const { indexer, iterators } =
-                (type?.isInstance && type.node && this.index.file(type.node.path)?.language) || {},
+        const typeLang = (type?.isInstance && type.node && this.index.file(type.node.path)?.language) || {};
+        const { indexer, iterators } = typeLang,
             [start, next] = (part && iterators) || [indexer];
         const own = start && this.memberOfClass(type, start),
             given = own && this.result(own),
             step = next && given?.isInstance && given.node && this.memberOfClass(given, next);
         if (own) return step ? this.result(step) : !next ? given : given?.isOutside ? this.item(given) : null;
+        if (part && type?.isInstance && type.node && typeLang.isModuleTree) {
+            const rustItem = this.rustIterItem(type, file);
+            if (rustItem) return rustItem;
+        }
         if (of?.tuple) return this.anyOf(of.tuple.map((one) => this.instance(one)));
         if (part && of?.args?.length > 1)
             return part === "pair" ? { isOutside: true, args: of.args } : this.instance(of.args[0]);
@@ -1492,6 +1511,27 @@ export class Evaluator {
             });
         const { outsideMembers } = (of?.isOutside && file?.language) || {};
         return outsideMembers?.get?.(of) ?? (of?.isOutside || (of && !of.isInstance) ? of : null);
+    }
+
+    /** Element type for Rust `IntoIterator` / `Iterator` types via associated `Item`, `into_iter()`, or `next()`. */
+    rustIterItem(type, file) {
+        const assocItem = this.memberOfClass({ ...type, isInstance: false }, "Item");
+        const resolvedAssoc = assocItem && this.unaliased(assocItem);
+        if (resolvedAssoc && !resolvedAssoc.isOutside) return this.instance(resolvedAssoc);
+        const into = this.memberOfClass(type, "into_iter");
+        const iterVal = into ? this.result(into) : null;
+        if (iterVal?.isOutside) return this.item(iterVal, file);
+        if (iterVal?.isInstance && iterVal.node && iterVal.node !== type.node) {
+            const innerAssoc = this.memberOfClass({ ...iterVal, isInstance: false }, "Item");
+            const innerResolved = innerAssoc && this.unaliased(innerAssoc);
+            if (innerResolved && !innerResolved.isOutside) return this.instance(innerResolved);
+            const nextFn = this.memberOfClass(iterVal, "next");
+            const nextRes = nextFn && this.result(nextFn);
+            if (nextRes) return this.item(nextRes, file);
+        }
+        const ownNext = this.memberOfClass(type, "next");
+        const ownNextRes = ownNext && this.result(ownNext);
+        return ownNextRes ? this.item(ownNextRes, file) : null;
     }
 
     at(value, position) {

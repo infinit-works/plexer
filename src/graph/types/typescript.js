@@ -43,6 +43,11 @@ const TYPES = new Set([
     "interface_declaration",
     "type_alias_declaration",
     "implements_clause",
+    "adding_type_annotation",
+    "omitting_type_annotation",
+    "opting_type_annotation",
+    "asserts_annotation",
+    "type_predicate_annotation",
 ]);
 const VALUES = new Set(["arrow_function", "class", "function_expression", "generator_function"]);
 /** The member of the result of a function with the type `x is User` that holds `User`. */
@@ -325,7 +330,19 @@ function documented(node, tag, t, name) {
     return types ? t.instance(t.any(types.split("|").map(read))) : null;
 }
 
-const given = (node, type, value) => (t) => (type ? t.type(type) : (documented(node, "type", t) ?? t.of(value)));
+const given = (node, type, value) => (t) => {
+    if (type) return t.type(type);
+    const doc = documented(node, "type", t);
+    if (doc) return doc;
+    const unw = withoutParentheses(value);
+    if (isAsTypeMember(unw)) {
+        const obj = field(unw, "object");
+        return obj.type === "satisfies_expression"
+            ? t.otherwise(t.of(obj.namedChildren[0]), t.instance(t.of(unw)))
+            : t.instance(t.of(unw));
+    }
+    return t.of(value);
+};
 
 /** What a function without parameter types gets for one of them, from the place where it is written. */
 function parameterOf(node, at, t) {
@@ -405,24 +422,51 @@ const parents = (relation) => (node, declare) => {
             );
 };
 
+const hasToken = (node, type) => Boolean(node?.children.some((c) => !c.isNamed && c.type === type));
+const isTypeOnlyExport = (specifier) =>
+    specifier?.type === "export_specifier" &&
+    (hasToken(specifier, "type") ||
+        (specifier.parent?.type === "export_clause" &&
+            specifier.parent.parent?.type === "export_statement" &&
+            hasToken(specifier.parent.parent, "type")));
+
+function isAsTypeMember(node) {
+    if (node?.type !== "member_expression") return false;
+    const obj = field(node, "object");
+    return (
+        (obj?.type === "as_expression" || obj?.type === "satisfies_expression") &&
+        obj.namedChildren[1]?.text !== "const"
+    );
+}
+
+function isExtendsMemberChain(node) {
+    let cur = node;
+    while (cur?.parent?.type === "member_expression" && field(cur.parent, "object") === cur) cur = cur.parent;
+    return cur?.parent?.type === "extends_clause" && field(cur.parent, "value") === cur;
+}
+
 function isTypeContext(node) {
-    if (node.parent?.type === "extends_clause" && field(node.parent, "value") === node) return true;
+    if (isAsTypeMember(node) || isExtendsMemberChain(node)) return true;
     for (let p = node.parent; p; p = p.parent) {
         if (p.type === "type_query" || p.type === "computed_property_name") return false;
-        if (
-            TYPES.has(p.type) ||
-            p.type === "extends_type_clause" ||
-            p.type === "type_predicate" ||
-            p.type === "type_predicate_annotation" ||
-            p.type === "opting_type_annotation"
-        )
-            return true;
+        if (p.type === "type_predicate")
+            return Boolean(field(p, "type") && node.startIndex >= field(p, "type").startIndex);
+        if (p.type === "asserts") {
+            const arg = p.namedChildren[0];
+            return Boolean(arg && arg.type !== "identifier" && node.startIndex >= arg.startIndex);
+        }
+        if (p.type === "import_alias")
+            return Boolean(p.namedChildren[1] && node.startIndex >= p.namedChildren[1].startIndex);
+        if (p.type === "type_assertion")
+            return Boolean(p.namedChildren[0] && node.endIndex <= p.namedChildren[0].endIndex);
+        if (TYPES.has(p.type) || p.type === "extends_type_clause") return true;
         if (
             (p.type === "as_expression" || p.type === "satisfies_expression") &&
             p.namedChildren[1] &&
             node.startIndex >= p.namedChildren[1].startIndex
         )
             return true;
+        if (p.type === "export_specifier") return isTypeOnlyExport(p);
     }
     return false;
 }
@@ -441,11 +485,12 @@ export const typescript = {
     typeNames: new Set(["type_identifier"]),
     isTypeName: (node) =>
         node.type === "type_identifier" ||
+        isExtendsMemberChain(node) ||
         (node.parent?.type === "nested_type_identifier" && field(node.parent, "module") === node) ||
-        (node.parent?.type === "nested_identifier" && field(node.parent, "property") === node) ||
-        (node.parent?.type === "member_expression" &&
-            field(node.parent, "property") === node &&
-            isTypeContext(node.parent)),
+        (node.parent?.type === "nested_identifier" &&
+            (field(node.parent, "property") === node || field(node.parent, "object") === node)) ||
+        (isTypeOnlyExport(node.parent) && field(node.parent, "name") === node) ||
+        (node.parent?.type === "member_expression" && isTypeContext(node.parent)),
     access: {
         member_expression: ["object", "property"],
         nested_identifier: ["object", "property"],
@@ -637,6 +682,10 @@ export const typescript = {
             ...[
                 "type_annotation",
                 "opting_type_annotation",
+                "adding_type_annotation",
+                "omitting_type_annotation",
+                "asserts_annotation",
+                "asserts",
                 "parenthesized_type",
                 "parenthesized_expression",
                 "non_null_expression",
@@ -690,27 +739,35 @@ export const typescript = {
                         args = named(field(node, "type_arguments"));
                     return WRAPPERS.test(name.text) ? t.of(args[0]) : typed(name, args, t);
                 },
-                member_expression: (node, t) =>
-                    prototypeOf(node)
-                        ? t.made(t.of(prototypeOf(node)))
-                        : t.get(
-                              t.of(field(node, "object")),
-                              field(node, "property").text,
-                              t.isTypeName(field(node, "property")),
-                          ),
+                instantiation_expression(node, t) {
+                    const expr = node.namedChildren[0],
+                        args = named(field(node, "type_arguments")).map((a) => t.of(a));
+                    return isAsTypeMember(expr) ? t.instance(t.with(t.of(expr), args)) : t.with(t.of(expr), args);
+                },
+                type_assertion: (node, t) => t.type(node.namedChildren[0]?.namedChildren[0]),
+                member_expression(node, t) {
+                    if (prototypeOf(node)) return t.made(t.of(prototypeOf(node)));
+                    if (isAsTypeMember(node))
+                        return t.get(t.of(field(node, "object").namedChildren[1]), field(node, "property").text, true);
+                    const obj = field(node, "object"),
+                        base = isAsTypeMember(withoutParentheses(obj)) ? t.instance(t.of(obj)) : t.of(obj);
+                    return t.get(base, field(node, "property").text, t.isTypeName(field(node, "property")));
+                },
                 await_expression: (node, t) => t.awaited(inner(node, t)),
                 type_predicate_annotation: inner,
                 type_predicate: (node, t) => t.object([[PREDICATE, t.of(field(node, "type"))]]),
                 tuple_type: (node, t) => t.tuple(node.namedChildren.map((part) => t.of(field(part, "type") ?? part))),
                 lookup_type: (node, t) =>
                     node.namedChildren[1]?.type === "literal_type"
-                        ? t.get(inner(node, t), unquoted(node.namedChildren[1].text))
+                        ? t.get(inner(node, t), unquoted(node.namedChildren[1].text), true)
                         : null,
                 assignment_expression: (node, t) => t.of(field(node, "right")),
                 type_query: (node, t) => t.itself(inner(node, t)),
                 new_expression: (node, t) => t.exactly(madeBy(node, t)),
                 binary_expression(node, t) {
                     const operator = field(node, "operator").text;
+                    if (operator === "|" && isAsTypeMember(field(node, "left")))
+                        return t.instance(t.of(field(node, "left")));
                     if (!/^(?:\?\?|\|\||&&)$/.test(operator)) return t.literal();
                     return t.any([operator === "&&" ? null : t.of(field(node, "left")), t.of(field(node, "right"))]);
                 },

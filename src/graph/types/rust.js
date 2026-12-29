@@ -1,5 +1,5 @@
 /** How Rust names, types and calls things. */
-import { descendants } from "../extract/lang-helpers.js";
+import { descendants, findDescendant } from "../extract/lang-helpers.js";
 import { child, field, named, positionOf } from "./nodes.js";
 import { always, COMMON_MEMBERS, each, element, elements, mapped, nothing, others, pairs, same } from "./outside.js";
 
@@ -76,24 +76,185 @@ export function parseMacroCalls(parse, source) {
     return parseMacros(parse, (root?.hasError && parse(source)) || root);
 }
 
+/** The path in `include!("gen.rs")`. */
+export function includedPath(node) {
+    if (field(node, "macro")?.text !== "include" || descendants(node, "identifier").length > 1) return null;
+    const path = (findDescendant(node, "string_literal") ?? findDescendant(node, "raw_string_literal"))?.text
+        .replace(/^r?#*"|"#*$/g, "")
+        .trim();
+    return path && (path.startsWith(".") ? path : `./${path}`);
+}
+
+const FORMAT_MACROS = new Map([
+    ["format", 0],
+    ["format_args", 0],
+    ["print", 0],
+    ["println", 0],
+    ["eprint", 0],
+    ["eprintln", 0],
+    ["panic", 0],
+    ["todo", 0],
+    ["unimplemented", 0],
+    ["unreachable", 0],
+    ["write", 1],
+    ["writeln", 1],
+    ["assert", 1],
+    ["debug_assert", 1],
+    ["assert_eq", 2],
+    ["assert_ne", 2],
+    ["debug_assert_eq", 2],
+    ["debug_assert_ne", 2],
+]);
+
+const STDLIB_DERIVES = new Set(["Debug", "Clone", "Copy", "PartialEq", "Eq", "PartialOrd", "Ord", "Hash", "Default"]);
+
+const BUILTIN_ATTRS = new Set([
+    "cfg",
+    "cfg_attr",
+    "derive",
+    "allow",
+    "warn",
+    "deny",
+    "forbid",
+    "expect",
+    "doc",
+    "inline",
+    "cold",
+    "must_use",
+    "deprecated",
+    "test",
+    "ignore",
+    "should_panic",
+    "repr",
+    "path",
+    "macro_export",
+    "macro_use",
+    "no_mangle",
+    "export_name",
+    "link",
+    "link_name",
+    "link_section",
+    "target_feature",
+    "track_caller",
+    "non_exhaustive",
+    "automatically_derived",
+    "proc_macro",
+    "proc_macro_derive",
+    "proc_macro_attribute",
+    "feature",
+    "recursion_limit",
+    "windows_subsystem",
+    "no_std",
+    "no_main",
+    "global_allocator",
+    "panic_handler",
+    "used",
+    "bench",
+    "diagnostic",
+]);
+
+const BUILTIN_ATTR_PREFIXES = new Set(["std", "core", "alloc", "clippy", "rustfmt", "rustdoc"]);
+
 /**
  * Reads each macro that is left in the tree by itself: those between items or in braces, and all when one was no call.
  */
 function parseMacros(parse, root) {
     for (const node of descendants(root, "macro_invocation")) {
-        const { startIndex, endIndex, parent } = node,
-            text = `${node.text.replace(/^([\w:]*!\s*)\{([^]*)\}$/, "$1($2)")};`;
+        const { startIndex, endIndex, parent } = node;
+        if (!parent || parent.children.indexOf(node) < 0 || includedPath(node)) continue;
+        const text = `${node.text.replace(/^([\w:]*!\s*)\{([^]*)\}$/, "$1($2)")};`;
         let call = parse(text.replace(MACRO_CALL, asCall));
         if (call?.hasError) call = parse(text.replace(FIRST_CALL, asCall));
         const value = call?.hasError ? null : call?.namedChildren[0]?.namedChildren[0];
-        if (!value || value.parent.type !== "expression_statement" || value.type === "macro_invocation") continue;
-        parseMacros(parse, call);
-        root.tree.source =
-            root.tree.source.slice(0, startIndex) + call.tree.source.slice(0, -1) + root.tree.source.slice(endIndex);
-        parent.children[parent.children.indexOf(node)] = move(value, parent, startIndex);
-        parent.named = null;
+        if (value && value.parent.type === "expression_statement" && value.type !== "macro_invocation") {
+            parseMacros(parse, call);
+            root.tree.source =
+                root.tree.source.slice(0, startIndex) +
+                call.tree.source.slice(0, -1) +
+                root.tree.source.slice(endIndex);
+            parent.children[parent.children.indexOf(node)] = move(value, parent, startIndex);
+            parent.named = null;
+            continue;
+        }
+        parseBlockMacro(parse, node, root);
     }
     return root;
+}
+
+function spliceGrafted(node, grafted, root, matches) {
+    const { parent } = node;
+    const targetParent = parent.type === "expression_statement" && grafted.length > 1 ? parent.parent : parent;
+    const replaceTarget = targetParent === parent ? node : parent;
+    const idx = targetParent?.children.indexOf(replaceTarget) ?? -1;
+    if (idx < 0) return;
+    for (const one of grafted) one.parent = targetParent;
+    targetParent.children.splice(idx, 1, ...grafted);
+    targetParent.named = null;
+    if (root.matches && matches?.length) root.matches.push(...matches);
+}
+
+/** Grafts parsed Rust items/blocks inside `cfg_if!`, `lazy_static!`, and `thread_local!` macro invocations. */
+function parseBlockMacro(parse, node, root) {
+    const macroName = field(node, "macro")?.text ?? "";
+    const outerTree = node.children.at(-1);
+    if (!outerTree || outerTree.type !== "token_tree") return;
+    const parseWithMacros = (src) => {
+        const rewritten = src.replace(MACRO_CALL, asCall);
+        const p = parse(rewritten);
+        return p?.hasError ? parse(src) : p;
+    };
+    const applyMacroMarks = (parsedSrc, offset) => {
+        for (let i = 0; i < parsedSrc.length; i++) {
+            if (parsedSrc[i] === MACRO_MARK && root.tree.source[offset + i] === "!") {
+                root.tree.source =
+                    root.tree.source.slice(0, offset + i) + MACRO_MARK + root.tree.source.slice(offset + i + 1);
+            }
+        }
+    };
+    if (/(?:^|::)(?:lazy_static|thread_local)$/.test(macroName)) {
+        const rawInner = outerTree.text.slice(1, -1);
+        const masked = macroName.endsWith("lazy_static")
+            ? rawInner.replace(/\bstatic\s+ref\b/g, (m) => `${m.slice(0, -3)}   `)
+            : rawInner;
+        const parsed = parseWithMacros(masked);
+        if (!parsed || parsed.hasError || !parsed.namedChildren.length) return;
+        parseMacros(parse, parsed);
+        const offset = outerTree.startIndex + 1;
+        if (parsed.tree.source.length === rawInner.length) applyMacroMarks(parsed.tree.source, offset);
+        const grafted = parsed.namedChildren.map((ch) => move(ch, node.parent, offset));
+        spliceGrafted(node, grafted, root, parsed.matches);
+        return;
+    }
+    if (!/(?:^|::)cfg_if$/.test(macroName)) return;
+    const grafted = [],
+        matches = [];
+    for (let i = 0; i < outerTree.children.length; i++) {
+        const ch = outerTree.children[i];
+        if (ch.type !== "token_tree" || !ch.text.startsWith("{") || outerTree.children[i - 1]?.type === "#") continue;
+        const rawInner = ch.text.slice(1, -1);
+        const asItems = parseWithMacros(rawInner);
+        if (asItems && !asItems.hasError && asItems.namedChildren.length) {
+            parseMacros(parse, asItems);
+            const offset = ch.startIndex + 1;
+            if (asItems.tree.source.length === rawInner.length) applyMacroMarks(asItems.tree.source, offset);
+            for (const item of asItems.namedChildren) grafted.push(move(item, node.parent, offset));
+            if (asItems.matches) matches.push(...asItems.matches);
+            continue;
+        }
+        const prefix = "fn _()";
+        const asBlock = parseWithMacros(`${prefix}${ch.text}`);
+        const fnNode = asBlock && !asBlock.hasError ? asBlock.namedChildren[0] : null;
+        const blockNode = fnNode ? field(fnNode, "body") : null;
+        if (!blockNode) continue;
+        parseMacros(parse, asBlock);
+        const offset = ch.startIndex - prefix.length;
+        if (asBlock.tree.source.length === prefix.length + ch.text.length)
+            applyMacroMarks(asBlock.tree.source.slice(prefix.length), ch.startIndex);
+        grafted.push(move(blockNode, node.parent, offset));
+        if (asBlock.matches)
+            matches.push(...asBlock.matches.filter((caps) => !caps.some((cap) => cap.node === fnNode)));
+    }
+    if (grafted.length) spliceGrafted(node, grafted, root, matches);
 }
 
 /** Puts a node into the tree of another one, `by` characters further on. */
@@ -103,16 +264,190 @@ function move(node, parent, by) {
     return node;
 }
 
-/** The types among the arguments of a macro that are no expressions, without those that it defines. */
+const isPathSeg = (tok) =>
+    tok && (tok.type === "identifier" || tok.type === "crate" || tok.type === "self" || tok.type === "super");
+
+/** The types and scoped paths among the arguments of a macro that are no expressions, without those that it defines. */
 function typesIn(tree) {
-    return tree.children.flatMap((one, i, { [i - 1]: before }) => {
-        if (one.type === "token_tree") return before?.type === "#" ? [] : typesIn(one);
-        return one.type === "identifier" &&
-            isUpper(one.text) &&
-            !/^(?:::|\.|const|enum|ref|static|struct|trait|type)$/.test(before?.text)
-            ? [one]
-            : [];
-    });
+    const out = [],
+        kids = tree.children;
+    for (let i = 0; i < kids.length; i++) {
+        const one = kids[i],
+            before = kids[i - 1];
+        if (one.type === "token_tree") {
+            if (before?.type !== "#") out.push(...typesIn(one));
+            continue;
+        }
+        if (
+            !isPathSeg(one) ||
+            before?.type === "::" ||
+            before?.type === "." ||
+            /^(?:const|enum|fn|mod|ref|static|struct|trait|type)$/.test(before?.text)
+        )
+            continue;
+        if (kids[i + 1]?.type === "::") {
+            const toks = [one];
+            let j = i;
+            while (kids[j + 1]?.type === "::" && isPathSeg(kids[j + 2])) {
+                toks.push(kids[j + 2]);
+                j += 2;
+            }
+            if (toks.length > 1) {
+                out.push({ node: toks.at(-1), steps: toks.map((x) => x.text) });
+                i = j;
+                continue;
+            }
+        }
+        if (one.type === "identifier" && isUpper(one.text)) out.push({ node: one, steps: [one.text] });
+    }
+    return out;
+}
+
+/** Resolves a Rust token path (`MyDerive`, `crate::Other`, `pkg::Sub`) strictly through lexical scope. */
+function resolveTokenPath(steps, siteNode, scope, t, isType = false) {
+    if (!steps.length) return null;
+    if (steps.length === 1) {
+        const binding = t.lookup(steps[0], scope, siteNode.startIndex, { isNarrowed: false, isType });
+        if (t.isLocal(binding)) return null;
+        return t.named(steps[0], scope, siteNode.startIndex, isType, false);
+    }
+    let start, rest;
+    if (steps[0] === "crate") {
+        start = t.module("crate");
+        rest = steps.slice(1);
+    } else if (steps[0] === "self") {
+        start = outerModule(scope, t, 0);
+        rest = steps.slice(1);
+    } else if (steps[0] === "super") {
+        let supers = 0;
+        while (steps[supers] === "super") supers++;
+        start = outerModule(scope, t, supers);
+        rest = steps.slice(supers);
+    } else {
+        const binding = t.lookup(steps[0], scope, siteNode.startIndex, { isNarrowed: false, isType: true });
+        if (t.isLocal(binding)) return null;
+        start = t.named(steps[0], scope, siteNode.startIndex, true, false);
+        rest = steps.slice(1);
+    }
+    return rest.reduce((of, seg) => t.get(of, seg), start);
+}
+
+/** Unescaped Rust 2021 `{IDENT}` / `{IDENT:spec}` captures inside a format string literal. */
+function formatCaptures(strNode) {
+    if (!strNode) return [];
+    let content, baseOffset;
+    if (strNode.type === "string_literal") {
+        if (!strNode.text.startsWith('"')) return [];
+        content = strNode.text.slice(1, -1);
+        baseOffset = 1;
+    } else if (strNode.type === "raw_string_literal") {
+        const m = /^r(#*)"([\s\S]*)"\1$/.exec(strNode.text);
+        if (!m) return [];
+        content = m[2];
+        baseOffset = 2 + m[1].length;
+    } else return [];
+    const out = [];
+    for (let i = 0; i < content.length; i++) {
+        if (content[i] === "{") {
+            if (content[i + 1] === "{") {
+                i++;
+                continue;
+            }
+            const close = content.indexOf("}", i + 1);
+            if (close < 0) break;
+            const spec = content.slice(i + 1, close);
+            const colon = spec.indexOf(":");
+            const head = colon >= 0 ? spec.slice(0, colon) : spec;
+            if (/^[A-Za-z_]\w*$/.test(head)) out.push({ name: head, offset: baseOffset + i + 1 });
+            if (colon >= 0) {
+                for (const wm of spec.slice(colon + 1).matchAll(/([A-Za-z_]\w*)\$/g))
+                    out.push({ name: wm[1], offset: baseOffset + i + 1 + colon + 1 + wm.index });
+            }
+            i = close;
+        } else if (content[i] === "}" && content[i + 1] === "}") {
+            i++;
+        }
+    }
+    return out;
+}
+
+function emitFormatCaptures(strNode, namedArgs, declare) {
+    const { scope } = declare;
+    for (const { name, offset } of formatCaptures(strNode)) {
+        if (namedArgs.has(name)) continue;
+        const startIndex = strNode.startIndex + offset;
+        const site = { text: name, startIndex, startPosition: strNode.tree.positionAt(startIndex) };
+        declare.use(
+            site,
+            (t) => {
+                const binding = t.lookup(name, scope, startIndex, { isNarrowed: false });
+                if (t.isLocal(binding)) return null;
+                return t.named(name, scope, startIndex, false, false);
+            },
+            { isType: false },
+        );
+    }
+}
+
+/** Emits strictly lexical uses for each path in a `derive(...)` token tree, skipping stdlib builtins. */
+function emitDeriveUses(tt, declare) {
+    const { scope } = declare;
+    const kids = tt.children;
+    let cur = [];
+    const flush = () => {
+        if (cur.length && !(cur.length === 1 && STDLIB_DERIVES.has(cur[0].text))) {
+            const steps = cur.map((x) => x.text),
+                site = cur.at(-1);
+            declare.use(site, (t) => resolveTokenPath(steps, site, scope, t, false), { isType: false });
+        }
+        cur = [];
+    };
+    for (const ch of kids) {
+        if (ch.type === "," || ch.type === ")") flush();
+        else if (isPathSeg(ch)) cur.push(ch);
+    }
+    flush();
+}
+
+/** Scans a `cfg_attr(...)` token tree for nested `derive(...)` or `cfg_attr(...)` items. */
+function emitCfgAttrUses(tt, declare) {
+    const kids = tt.children;
+    let pastCond = false;
+    for (let i = 0; i < kids.length; i++) {
+        if (!pastCond) {
+            if (kids[i].type === ",") pastCond = true;
+            continue;
+        }
+        if (kids[i].type === "identifier" && kids[i + 1]?.type === "token_tree") {
+            if (kids[i].text === "derive") emitDeriveUses(kids[i + 1], declare);
+            else if (kids[i].text === "cfg_attr") emitCfgAttrUses(kids[i + 1], declare);
+        }
+    }
+}
+
+/** Scans non-builtin attribute token trees for `= <IDENT_OR_PATH>` value expressions. */
+function emitAttrExprUses(tt, declare) {
+    const { scope } = declare,
+        kids = tt.children;
+    for (let i = 0; i < kids.length; i++) {
+        const ch = kids[i];
+        if (ch.type === "token_tree") {
+            emitAttrExprUses(ch, declare);
+            continue;
+        }
+        if (ch.type === "=" && isPathSeg(kids[i + 1])) {
+            const toks = [kids[i + 1]];
+            let j = i + 1;
+            while (kids[j + 1]?.type === "::" && isPathSeg(kids[j + 2])) {
+                toks.push(kids[j + 2]);
+                j += 2;
+            }
+            const steps = toks.map((x) => x.text),
+                site = toks.at(-1);
+            declare.use(site, (t) => resolveTokenPath(steps, site, scope, t, false), { isType: false });
+            i = j;
+        }
+    }
 }
 
 const moduleScope = (scope) => scope.closest((s) => s.kind === "module");
@@ -127,8 +462,16 @@ function outerModule(scope, t, steps = 0) {
     return outside ? t.module(Array(outside).fill("super").join("::")) : t.def(scope.suffix);
 }
 
+/** `<Widget as Runnable>` inside a UFCS scoped path. */
+function qualified(node) {
+    const innerNode = node?.type === "bracketed_type" ? node.namedChildren[0] : node;
+    return innerNode?.type === "qualified_type" ? innerNode : null;
+}
+
 /** `name` in a path. Without a path, as in `::serde`, it is a crate. Preserves outside type names like `io::Error`. */
 function within(path, name, t) {
+    const q = qualified(path);
+    if (q) return t.first([t.get(t.of(field(q, "type")), name), t.get(t.of(field(q, "alias")), name)]);
     const got = path ? t.get(t.of(path), name) : t.module(name);
     const last = path?.text.split("::").at(-1);
     return path && isUpper(name) && !isUpper(last) && !/^(?:crate|self|super)\b/.test(path.text)
@@ -401,6 +744,11 @@ export const rust = {
             if (/#\[\s*macro_export/.test(attributesOf(node))) declare.share((t) => t.def(declare.suffixOf(node)));
         },
         macro_invocation(node, declare) {
+            const inc = includedPath(node);
+            if (inc) {
+                declare.star((t) => t.module(inc));
+                return;
+            }
             const macro = field(node, "macro"),
                 name = field(macro, "name") ?? macro,
                 called = name.text + MACRO_MARK;
@@ -413,13 +761,94 @@ export const rust = {
                         : within(field(macro, "path"), called, t),
                 { count: 0 },
             );
-            for (const one of node.children.at(-1).children) {
+            const tt = node.children.at(-1);
+            for (const one of tt.children) {
                 const suffix = declare.collector.definitions.byName.get(one);
                 if (suffix)
                     declare.scope.bind(one.text, { start: 0, scope: declare.scope, isDefinition: true, suffix });
             }
-            for (const type of typesIn(node))
-                declare.use(type, (t) => t.guess(t.named(type.text, node.scope, type.startIndex)), { count: 0 });
+            const fmtIdx = FORMAT_MACROS.get(name.text);
+            if (fmtIdx !== undefined && tt.type === "token_tree") {
+                const args = [[]];
+                for (const ch of tt.children) {
+                    if (
+                        ch.type === "(" ||
+                        ch.type === ")" ||
+                        ch.type === "[" ||
+                        ch.type === "]" ||
+                        ch.type === "{" ||
+                        ch.type === "}"
+                    )
+                        continue;
+                    if (ch.type === ",") args.push([]);
+                    else args.at(-1).push(ch);
+                }
+                const fmtArg = args[fmtIdx]?.find(
+                    (c) => c.type === "string_literal" || c.type === "raw_string_literal",
+                );
+                if (fmtArg) {
+                    const namedArgs = new Set();
+                    for (const argToks of args.slice(fmtIdx + 1)) {
+                        if (argToks[0]?.type === "identifier" && argToks[1]?.type === "=")
+                            namedArgs.add(argToks[0].text);
+                    }
+                    emitFormatCaptures(fmtArg, namedArgs, declare);
+                }
+            }
+            for (const { node: site, steps } of typesIn(node))
+                declare.use(
+                    site,
+                    (t) =>
+                        steps.length > 1
+                            ? resolveTokenPath(steps, site, node.scope, t, false)
+                            : t.guess(t.named(site.text, node.scope, site.startIndex)),
+                    { isType: false },
+                );
+        },
+        call_expression(node, declare) {
+            const called = field(node, "function"),
+                rawName = (field(called, "name") ?? called)?.text;
+            if (!rawName?.endsWith(MACRO_MARK)) return;
+            const fmtIdx = FORMAT_MACROS.get(rawName.slice(0, -1));
+            if (fmtIdx === undefined) return;
+            const args = named(field(node, "arguments")),
+                fmtArg = args[fmtIdx];
+            if (!fmtArg || (fmtArg.type !== "string_literal" && fmtArg.type !== "raw_string_literal")) return;
+            const namedArgs = new Set();
+            for (const arg of args.slice(fmtIdx + 1)) {
+                if (arg.type === "assignment_expression" && field(arg, "left")?.type === "identifier")
+                    namedArgs.add(field(arg, "left").text);
+            }
+            emitFormatCaptures(fmtArg, namedArgs, declare);
+        },
+        attribute_item(node, declare) {
+            const attr = node.namedChildren[0];
+            if (attr?.type !== "attribute") return;
+            const attrPath = attr.namedChildren[0];
+            if (!attrPath) return;
+            const args = field(attr, "arguments");
+            const steps = stepsOf(attrPath);
+            if (!steps.length) return;
+            const base = steps.at(-1);
+            if (base === "derive" && args?.type === "token_tree") {
+                emitDeriveUses(args, declare);
+                return;
+            }
+            if (steps.length === 1 && base === "cfg_attr" && args?.type === "token_tree") {
+                emitCfgAttrUses(args, declare);
+                return;
+            }
+            if ((steps.length === 1 && BUILTIN_ATTRS.has(base)) || BUILTIN_ATTR_PREFIXES.has(steps[0])) return;
+            const site = field(attrPath, "name") ?? attrPath;
+            const { scope } = declare;
+            declare.use(site, (t) => resolveTokenPath(steps, site, scope, t, false), { isType: false });
+            if (args?.type === "token_tree") emitAttrExprUses(args, declare);
+            const val = field(attr, "value");
+            if (val && (val.type === "identifier" || val.type === "scoped_identifier")) {
+                const vSteps = stepsOf(val),
+                    vSite = field(val, "name") ?? val;
+                declare.use(vSite, (t) => resolveTokenPath(vSteps, vSite, scope, t, false), { isType: false });
+            }
         },
         mod_item(node, declare) {
             if (/#\[\s*macro_use/.test(attributesOf(node))) declare.share((t) => t.def(declare.suffixOf(node)));
@@ -465,6 +894,21 @@ export const rust = {
         function_item(node, declare) {
             const type = node.parent.parent?.type === "impl_item" ? field(node.parent.parent, "type") : null;
             if (type) declare.home((t) => t.of(type));
+            const deriveMatch = /#\[\s*(?:proc_macro::)?proc_macro_derive\s*\(\s*([A-Za-z_]\w*)/.exec(
+                attributesOf(node),
+            );
+            if (deriveMatch) {
+                const suffix = declare.suffixOf(node);
+                if (suffix !== undefined) {
+                    const modScope = moduleScope(declare.scope.parent ?? declare.scope);
+                    modScope.bind(deriveMatch[1], {
+                        start: 0,
+                        scope: modScope,
+                        isAlias: true,
+                        value: (t) => t.def(suffix),
+                    });
+                }
+            }
         },
         type_parameter(node, declare) {
             const isKnown = declare.scope.names.get(field(node, "name").text)?.some((b) => b.isTypeParameter);
@@ -526,7 +970,12 @@ export const rust = {
         associated_type: (node, declare) =>
             declare.field(field(node, "name").text, (t) => t.instance(boundOf(node, t))),
         type_binding: (node, declare) => declare.label(field(node, "name")), // `Item` in `Iterator<Item = User>`.
-        type_item: (node, declare) => declare.alias((t) => t.of(field(node, "type"))),
+        type_item(node, declare) {
+            const implNode = node.parent?.parent?.type === "impl_item" ? node.parent.parent : null;
+            const implType = implNode ? field(implNode, "type") : null;
+            if (implType && !isBlanketImplType(implNode, implType)) declare.home((t) => t.of(implType));
+            declare.alias((t) => t.of(field(node, "type")));
+        },
         ...always("const_item static_item", (node, declare) => {
             const implType = node.parent?.parent?.type === "impl_item" ? field(node.parent.parent, "type") : null;
             if (implType) declare.homeOf(node, (t) => t.of(implType));
@@ -540,9 +989,10 @@ export const rust = {
             (node, t) => t.definition(node),
         ),
         ...always(
-            "reference_type pointer_type dynamic_type abstract_type removed_trait_bound higher_ranked_trait_bound",
+            "reference_type pointer_type dynamic_type abstract_type removed_trait_bound higher_ranked_trait_bound bracketed_type",
             inner,
         ),
+        qualified_type: (node, t) => t.first([t.of(field(node, "type")), t.of(field(node, "alias"))]),
         ...always(
             "parenthesized_expression await_expression reference_expression unary_expression unsafe_block async_block else_clause",
             inner,
@@ -633,6 +1083,28 @@ export const rust = {
         match_expression: (node, t) => t.any(named(field(node, "body")).map((arm) => t.of(field(arm, "value")))),
     },
 };
+
+function isBlanketImplType(implNode, implType) {
+    const params = new Set(
+        named(field(implNode, "type_parameters"))
+            .map((p) => field(p, "name")?.text)
+            .filter(Boolean),
+    );
+    if (!params.size) return false;
+    let cur = implType;
+    while (cur) {
+        if (cur.type === "reference_type" || cur.type === "pointer_type") {
+            cur = field(cur, "type");
+            continue;
+        }
+        if (cur.type === "generic_type" && WRAPPERS.test(field(cur, "type")?.text ?? "")) {
+            cur = typeArguments(cur)[0];
+            continue;
+        }
+        break;
+    }
+    return Boolean(cur && params.has(cur.text));
+}
 
 function declareSelf(scope) {
     scope.bind("Self", { start: 0, scope, isTypeParameter: true, value: (t) => t.self(scope) });

@@ -39,11 +39,17 @@ function pickUniqueLuauCandidate(cands, preferFirstParty = true) {
     return exp.length === 1 ? exp[0] : null;
 }
 
+const barrelRootOf = (filePath) => {
+    const dir = posix.dirname(filePath);
+    return dir === "." ? "" : dir.split("/")[0];
+};
+
 function indexLuauSymbolNodes(nodes, hasProd, barrelFileSet) {
     const perFileName = new Map(),
         globalName = new Map(),
         methodsByLeaf = new Map(),
-        barrelSymbols = new Map();
+        barrelSymbols = new Map(),
+        barrelSymbolsByRoot = new Map();
     for (const n of nodes) {
         if (n.kind === "file") continue;
         if (!hasProd || !isTestLuauPath(n.path)) {
@@ -59,9 +65,18 @@ function indexLuauSymbolNodes(nodes, hasProd, barrelFileSet) {
         if (n.name.includes(".")) pushMap(fm, n.name.slice(n.name.lastIndexOf(".") + 1), n);
     }
     for (const bf of barrelFileSet) {
-        for (const [sym, list] of perFileName.get(bf) ?? []) for (const sn of list) pushMap(barrelSymbols, sym, sn);
+        const rootKey = barrelRootOf(bf);
+        let rootMap = barrelSymbolsByRoot.get(rootKey);
+        if (!rootMap) barrelSymbolsByRoot.set(rootKey, (rootMap = new Map()));
+        for (const [sym, list] of perFileName.get(bf) ?? []) {
+            for (const sn of list) {
+                if (!sn.exported || sn.inNestedFn) continue;
+                pushMap(barrelSymbols, sym, sn);
+                pushMap(rootMap, sym, sn);
+            }
+        }
     }
-    return { perFileName, globalName, methodsByLeaf, barrelSymbols };
+    return { perFileName, globalName, methodsByLeaf, barrelSymbols, barrelSymbolsByRoot };
 }
 
 function buildLuauResolutionIndex(nodes, opts, luauFileSet) {
@@ -122,6 +137,7 @@ function buildLuauResolutionIndex(nodes, opts, luauFileSet) {
         luauFileSet,
         adapters: opts?.adapters ?? null,
         ...symIdx,
+        directImportsByFile: new Map(),
         importedByFile: new Map(),
         specCache: new Map(),
         allDirs,
@@ -262,8 +278,9 @@ function resolveLuauImportsPass(luauRaw, idx, factoryClasses, emit) {
         }
     }
     resolveLuauInstanceRefs(luauRaw, idx, direct, emit);
-    // Intentionally cap import closure at 1 transitive re-export hop (matches resolve/imports.js).
+    // Store both 1-hop direct imports and 1-transitive-hop closure (for colon barrel class fallback).
     for (const [f, set] of direct) {
+        idx.directImportsByFile.set(f, new Set(set));
         const closure = new Set(set);
         for (const imp of set) for (const hop of direct.get(imp) ?? []) closure.add(hop);
         idx.importedByFile.set(f, closure);
@@ -290,42 +307,61 @@ function findLuauSubmoduleTarget(curFile, subKey, idx, preferType = false, hasMo
     return idx.barrelFileSet.has(curFile) ? idx.barrelRoutes.get(subKey) : null;
 }
 
-function lookupLuauSymbolInChainFile(curFile, rem, kinds, isDirect, idx, isValueRef = false) {
+function barrelSymbolsFor(filePath, idx) {
+    if (filePath) {
+        const scoped = idx.barrelSymbolsByRoot.get(barrelRootOf(filePath));
+        if (scoped) return scoped;
+    }
+    return idx.barrelSymbols;
+}
+
+function lookupLuauSymbolInChainFile(
+    curFile,
+    rem,
+    kinds,
+    isDirect,
+    idx,
+    isValueRef = false,
+    callerFile = null,
+    fromCallArg = false,
+) {
     let walkFile = curFile;
     for (let hop = 0; hop < 4; hop++) {
         const fnode = idx.byId.get(walkFile);
         if (!fnode) break;
+        const isCrossFile = Boolean(callerFile && walkFile !== callerFile);
+        const matchKind = (n) => kinds.includes(n.kind) && (!isCrossFile || (n.exported && !n.inNestedFn));
         const fm = idx.perFileName.get(walkFile),
             symFull = rem.join("."),
             symLeaf = rem[rem.length - 1];
-        const fullCands = symFull ? (fm?.get(symFull) ?? []).filter((n) => kinds.includes(n.kind)) : [];
-        let cands = fullCands.length
-            ? fullCands
-            : symLeaf
-              ? (fm?.get(symLeaf) ?? []).filter((n) => kinds.includes(n.kind))
-              : [];
+        const fullCands = symFull ? (fm?.get(symFull) ?? []).filter(matchKind) : [];
+        let cands = fullCands.length ? fullCands : symLeaf ? (fm?.get(symLeaf) ?? []).filter(matchKind) : [];
         if (!cands.length && idx.barrelFileSet.has(walkFile)) {
-            const pb = pickUniqueLuauCandidate(
-                (idx.barrelSymbols.get(symFull) ?? idx.barrelSymbols.get(symLeaf) ?? []).filter((n) =>
-                    kinds.includes(n.kind),
-                ),
-            );
+            const bSyms = barrelSymbolsFor(walkFile, idx);
+            const rawBarrel =
+                rem.length > 1 ? (bSyms.get(symFull) ?? []) : (bSyms.get(symFull) ?? bSyms.get(symLeaf) ?? []);
+            const pb = pickUniqueLuauCandidate(rawBarrel.filter(matchKind));
             if (pb) return { node: pb, moduleFile: pb.path };
         }
         if (!cands.length && (isDirect || !rem.length)) {
-            const hasExportedFn =
-                fnode.returnedValue &&
-                [...(fm?.values() ?? [])].some((list) =>
-                    list.some((n) => n.exported && (n.kind === "function" || n.kind === "method")),
-                );
-            const fallbackKeys = [
-                fnode.returnedSymbol,
-                ...(fnode.returnedValue && !hasExportedFn ? [fnode.returnedValue] : []),
-                moduleStem(walkFile),
-                ...(isValueRef ? [] : ["new"]),
-            ].filter(Boolean);
+            let fallbackKeys;
+            if (fromCallArg && !isValueRef) {
+                fallbackKeys = [fnode.returnedSymbol].filter(Boolean);
+            } else {
+                const hasExportedFn =
+                    fnode.returnedValue &&
+                    [...(fm?.values() ?? [])].some((list) =>
+                        list.some((n) => n.exported && (n.kind === "function" || n.kind === "method")),
+                    );
+                fallbackKeys = [
+                    fnode.returnedSymbol,
+                    ...(fnode.returnedValue && !hasExportedFn ? [fnode.returnedValue] : []),
+                    moduleStem(walkFile),
+                    ...(isValueRef ? [] : ["new"]),
+                ].filter(Boolean);
+            }
             for (const key of fallbackKeys) {
-                const hit = (fm?.get(key) ?? []).filter((n) => kinds.includes(n.kind));
+                const hit = (fm?.get(key) ?? []).filter(matchKind);
                 if (hit.length) {
                     cands = hit;
                     break;
@@ -351,6 +387,7 @@ function resolveLuauChainTarget(
     recvName,
     idx,
     isValueRef = false,
+    fromCallArg = false,
 ) {
     let curFile = null,
         rem = [...(rawChain ?? [])],
@@ -369,10 +406,13 @@ function resolveLuauChainTarget(
             if (!rem.length) isDirect = true;
         } else {
             if (!explicit) return null;
+            const bSyms = barrelSymbolsFor(fromFile, idx);
+            const rawBarrel =
+                rem.length > 1
+                    ? (bSyms.get(rem.join(".")) ?? [])
+                    : (bSyms.get(rem.join(".")) ?? bSyms.get(rem[rem.length - 1]) ?? []);
             const picked = pickUniqueLuauCandidate(
-                (idx.barrelSymbols.get(rem.join(".")) ?? idx.barrelSymbols.get(rem[rem.length - 1]) ?? []).filter((n) =>
-                    kinds.includes(n.kind),
-                ),
+                rawBarrel.filter((n) => kinds.includes(n.kind) && n.exported && !n.inNestedFn),
             );
             return picked ? { node: picked, moduleFile: picked.path } : null;
         }
@@ -399,7 +439,7 @@ function resolveLuauChainTarget(
         }
         if (!advanced) break;
     }
-    return lookupLuauSymbolInChainFile(curFile, rem, kinds, isDirect, idx, isValueRef);
+    return lookupLuauSymbolInChainFile(curFile, rem, kinds, isDirect, idx, isValueRef, fromFile, fromCallArg);
 }
 
 function resolveLuauReturnBase(e, callKinds, idx) {
@@ -446,6 +486,7 @@ function resolveLuauLocalOrFallbackCall(e, callKinds, sites, idx, emit) {
         emit(e.source, local.id, "calls", "extracted", false, sites);
         return;
     }
+    const directImp = idx.directImportsByFile.get(e.file);
     const impSet = idx.importedByFile.get(e.file);
     if (e.sameFileOnly || e.fallbackSameFile) {
         const leaf = e.fallbackName ?? e.name;
@@ -454,35 +495,48 @@ function resolveLuauLocalOrFallbackCall(e, callKinds, sites, idx, emit) {
             (!e.recvName && !e.fallbackName) ||
             !leaf ||
             leaf.length < 4 ||
-            (e.recvName && LUAU_STDLIB_TABLES.has(e.recvName)) ||
+            (e.recvName && (LUAU_STDLIB_TABLES.has(e.recvName) || e.recvName === "vector")) ||
             GENERIC_MEMBER_NAMES.has(leaf.toLowerCase())
         )
             return;
         const cands = (idx.methodsByLeaf.get(leaf) ?? []).filter(
-            (n) => n.exported && n.id !== e.source && n.path !== e.file && isLuauNodePath(n.path, idx.luauFileSet),
+            (n) =>
+                n.exported &&
+                !n.inNestedFn &&
+                n.id !== e.source &&
+                n.path !== e.file &&
+                isLuauNodePath(n.path, idx.luauFileSet),
         );
-        const impCands = impSet ? cands.filter((n) => impSet.has(n.path)) : [];
-        const impPicked = pickUniqueLuauCandidate(impCands);
-        if (impPicked) {
-            emit(e.source, impPicked.id, "calls", "inferred", false, sites);
+        const directCands = directImp ? cands.filter((n) => directImp.has(n.path)) : [];
+        const directPicked = pickUniqueLuauCandidate(directCands);
+        if (directPicked) {
+            emit(e.source, directPicked.id, "calls", "inferred", false, sites);
             return;
         }
-        if (!impCands.length && isCompoundIdentifierName(leaf) && cands.length === 1) {
+        if (!directCands.length && e.isColon && !e.isShadowedLocal && impSet) {
+            const hopCands = cands.filter((n) => impSet.has(n.path) && n.kind === "method");
+            if (hopCands.length === 1) {
+                emit(e.source, hopCands[0].id, "calls", "inferred", false, sites);
+                return;
+            }
+        }
+        if (!directCands.length && e.isColon && isCompoundIdentifierName(leaf) && cands.length === 1) {
             const cand = cands[0];
-            if (cand.exported && (isTestLuauPath(e.file) || !isTestLuauPath(cand.path))) {
+            if (cand.exported && !cand.inNestedFn && (isTestLuauPath(e.file) || !isTestLuauPath(cand.path))) {
                 const conf = cand.kind === "method" ? "inferred" : "interface_dispatch";
                 emit(e.source, cand.id, "calls", conf, false, sites);
             }
         }
         return;
     }
-    if (!impSet?.size) return;
+    if (!directImp?.size) return;
     const pickedGlobal = pickUniqueLuauCandidate(
         (idx.globalName.get(e.name) ?? []).filter(
             (n) =>
                 n.exported &&
+                !n.inNestedFn &&
                 callKinds.includes(n.kind) &&
-                impSet.has(n.path) &&
+                directImp.has(n.path) &&
                 isLuauNodePath(n.path, idx.luauFileSet),
         ),
     );
@@ -577,13 +631,7 @@ function resolveLuauCallOrRefEdge(e, idx, factoryClasses, emit) {
     }
     const base = resolveLuauReturnBase(e, callKinds, idx);
     if (!base) return;
-    const isBarrel = base.isRet
-        ? base.barrel
-        : Boolean(
-              e.barrel ||
-                  (e.recvName && idx.barrelTableNames.has(e.recvName)) ||
-                  (e.chain?.length >= 2 && idx.barrelTableNames.has(e.chain[0])),
-          );
+    const isBarrel = base.isRet ? Boolean(base.barrel) : Boolean(e.barrel);
     if (base.spec || isBarrel) {
         if (e.chainedVia?.length) {
             const pfx = [...base.baseChain, ...(e.chain ?? []).slice(0, -1)];
@@ -615,6 +663,8 @@ function resolveLuauCallOrRefEdge(e, idx, factoryClasses, emit) {
             e.directModuleCall,
             e.recvName,
             idx,
+            false,
+            Boolean(e.fromCallArg),
         );
         if (res?.moduleFile && base.spec && !base.isRet)
             emit(e.file, res.moduleFile, "imports", "extracted", false, sites);

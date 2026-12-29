@@ -187,7 +187,8 @@ const joinRelDir = (dirPrefix, raw) => {
 function parseCargoManifest(raw, dirPrefix, out) {
     const cleanRaw = raw.replace(/#.*$/gm, "");
     const pkgSec = /(?:^|\n)\[package\][ \t]*(?:\r?\n)([\s\S]*?)(?=\n\[|$)/.exec(cleanRaw)?.[1] ?? "";
-    let libName = /^\s*name\s*=\s*["']([^"']+)["']/m.exec(pkgSec)?.[1]?.replace(/-/g, "_") ?? null;
+    const rawPkgName = /^\s*name\s*=\s*["']([^"']+)["']/m.exec(pkgSec)?.[1] ?? null;
+    let libName = rawPkgName?.replace(/-/g, "_") ?? null;
     let libDir = dirPrefix ? `${dirPrefix}/src` : "src";
     let libFile = null;
     const addRoot = (customPath) => {
@@ -210,12 +211,42 @@ function parseCargoManifest(raw, dirPrefix, out) {
             libDir = r.rootDir;
         }
     }
-    if (libName) out.cargoCrates.set(libName, libFile ? { dir: libDir, libFile } : libDir);
+    if (libName) {
+        const entry = libFile ? { dir: libDir, libFile } : libDir;
+        out.cargoCrates.set(libName, entry);
+        out._cargoCratesByDir.set(dirPrefix, entry);
+        if (rawPkgName) {
+            out._cargoPkgToLib.set(rawPkgName, entry);
+            out._cargoPkgToLib.set(rawPkgName.replace(/-/g, "_"), entry);
+        }
+    }
     for (const secM of cleanRaw.matchAll(
         /(?:^|\n)\[\[(?:bin|example|test|bench)\]\][ \t]*(?:\r?\n)([\s\S]*?)(?=\n\[|$)/g,
     )) {
         const cp = /^\s*path\s*=\s*["']([^"']+)["']/m.exec(secM[1])?.[1];
         if (cp) addRoot(cp);
+    }
+    const pushAlias = (rawAlias, pkg, rawPath) => {
+        if (!pkg) return;
+        const alias = rawAlias.replace(/-/g, "_");
+        const depPath = rawPath ? joinRelDir(dirPrefix, rawPath) : null;
+        out._cargoDepAliases.push({ alias, pkg, path: depPath === "." ? "" : depPath });
+    };
+    for (const depSec of cleanRaw.matchAll(
+        /(?:^|\n)\[(?:(?:workspace|target\.[^\]]+)\.)?(?:(?:dev|build)-)?dependencies\][ \t]*(?:\r?\n)([\s\S]*?)(?=\n\[|$)/g,
+    )) {
+        for (const m of depSec[1].matchAll(/^\s*([A-Za-z0-9_-]+)\s*=\s*\{([^}]*)\}/gm)) {
+            const pkg = /\bpackage\s*=\s*["']([^"']+)["']/.exec(m[2])?.[1] ?? null;
+            const depPath = /\bpath\s*=\s*["']([^"']+)["']/.exec(m[2])?.[1] ?? null;
+            pushAlias(m[1], pkg, depPath);
+        }
+    }
+    for (const subSec of cleanRaw.matchAll(
+        /(?:^|\n)\[(?:(?:workspace|target\.[^\]]+)\.)?(?:(?:dev|build)-)?dependencies\.([A-Za-z0-9_-]+)\][ \t]*(?:\r?\n)([\s\S]*?)(?=\n\[|$)/g,
+    )) {
+        const pkg = /^\s*package\s*=\s*["']([^"']+)["']/m.exec(subSec[2])?.[1] ?? null;
+        const depPath = /^\s*path\s*=\s*["']([^"']+)["']/m.exec(subSec[2])?.[1] ?? null;
+        pushAlias(subSec[1], pkg, depPath);
     }
 }
 
@@ -335,6 +366,9 @@ const emptyEcoManifests = () => ({
 
 function readEcosystemManifests(root, repoFiles) {
     const out = emptyEcoManifests();
+    out._cargoDepAliases = [];
+    out._cargoCratesByDir = new Map();
+    out._cargoPkgToLib = new Map();
     for (const f of repoFiles) {
         const parser = ECOSYSTEM_MANIFEST_PARSERS[basename(f)];
         if (!parser) continue;
@@ -345,6 +379,17 @@ function readEcosystemManifests(root, repoFiles) {
             /* skip */
         }
     }
+    for (const { alias, pkg, path } of out._cargoDepAliases) {
+        if (out.cargoCrates.has(alias)) continue;
+        const target =
+            (path !== null ? out._cargoCratesByDir.get(path) : null) ??
+            out._cargoPkgToLib.get(pkg) ??
+            out.cargoCrates.get(pkg.replace(/-/g, "_"));
+        if (target) out.cargoCrates.set(alias, target);
+    }
+    delete out._cargoDepAliases;
+    delete out._cargoCratesByDir;
+    delete out._cargoPkgToLib;
     out.composerPsr4.sort((a, b) => b.prefix.length - a.prefix.length);
     out.pythonRoots = [...new Set(out.pythonRoots)];
     out.cargoCrateRoots = [...new Set(out.cargoCrateRoots)];
