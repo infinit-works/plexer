@@ -22,12 +22,13 @@ function mapCwdRelativeTarget(ctx, rootDir, rawTarget, isSpan) {
     if (!cwdRel || cwdRel === "." || cwdRel === ".." || cwdRel.startsWith("../") || isAbsolute(cwdRel))
         return rawTarget;
     const raw = String(rawTarget ?? "");
+    const rawClean = raw.replace(/^\.\//, "");
     const parsed = isSpan ? parseSpanSpec(raw) : null;
-    const filePart = parsed?.file || raw;
+    const filePart = parsed?.file || rawClean;
     if (!filePart || isAbsolute(filePart)) return rawTarget;
     const normFile = toPosixPath(filePart).replace(/^\.\//, "");
     if (normFile === cwdRel || normFile.startsWith(`${cwdRel}/`)) return rawTarget;
-    const suffix = raw.slice(filePart.length);
+    const suffix = toPosixPath(rawClean).startsWith(normFile) ? rawClean.slice(normFile.length) : "";
     const cwdExact = hasFile(absCwd, normFile) ? normFile : resolveModuleIndexPath(normFile, (c) => hasFile(absCwd, c));
     if (!cwdExact) return rawTarget;
     return `${cwdRel}/${cwdExact}${suffix}`;
@@ -243,6 +244,32 @@ function buildFoldGroupsFromSpans(ctx, dir, spansArg, opts) {
     return groups;
 }
 
+async function recordFoldedSeenSpans(ctx, dir, results, wasTruncated, combinedBytes) {
+    if (wasTruncated || (ctx.io.antigravityPipeCap && combinedBytes + 1 > 9500)) return;
+    const sessionId = ctx.getSessionId();
+    const expanded = results.filter(
+        (r) => !r.error && !r.skipped && !r.truncated && r.file && r.expandedRanges?.length,
+    );
+    if (!sessionId || !expanded.length) return;
+    try {
+        const [{ readEngineSession, saveAgyContext }, { mergeSpan, stampSeenMtime }] = await Promise.all([
+            loadSessionStoreHelpers(dir),
+            import("../../util/spans.js"),
+        ]);
+        const st = readEngineSession(sessionId, { sessionCache: ctx.io.sessionCache });
+        if (st) {
+            st.seenSpans = st.seenSpans && typeof st.seenSpans === "object" ? st.seenSpans : {};
+            for (const r of expanded) {
+                for (const [s, e] of r.expandedRanges) mergeSpan(st.seenSpans, r.file, s, e);
+                stampSeenMtime(st, r.file, [dir]);
+            }
+            saveAgyContext(sessionId, st, { sessionCache: ctx.io.sessionCache });
+        }
+    } catch {
+        /* non-fatal */
+    }
+}
+
 async function executeFoldedView(ctx, spansArg, opts, maxBytes) {
     const { rawList, dirArg } = ctx.splitTrailingDir(spansArg);
     const dir = ctx.queryRoot(dirArg),
@@ -270,32 +297,31 @@ async function executeFoldedView(ctx, spansArg, opts, maxBytes) {
         ? truncateFenceSafeBytes(combinedText, maxBytes - 1, { footer: "… [truncated]" })
         : combinedText;
     ctx.outLine(rendered);
-    if (rendered !== combinedText || (ctx.io.antigravityPipeCap && combinedBytes + 1 > 9500)) return;
-    const sessionId = ctx.getSessionId();
-    const expanded = results.filter((r) => !r.error && r.file && r.expandedRanges?.length);
-    if (sessionId && expanded.length) {
-        try {
-            const [{ readEngineSession, saveAgyContext }, { mergeSpan, stampSeenMtime }] = await Promise.all([
-                loadSessionStoreHelpers(dir),
-                import("../../util/spans.js"),
-            ]);
-            const st = readEngineSession(sessionId, { sessionCache: ctx.io.sessionCache });
-            if (st) {
-                st.seenSpans = st.seenSpans && typeof st.seenSpans === "object" ? st.seenSpans : {};
-                for (const r of expanded) {
-                    for (const [s, e] of r.expandedRanges) mergeSpan(st.seenSpans, r.file, s, e);
-                    stampSeenMtime(st, r.file, [dir]);
-                }
-                saveAgyContext(sessionId, st, { sessionCache: ctx.io.sessionCache });
-            }
-        } catch {
-            /* non-fatal */
-        }
+    await recordFoldedSeenSpans(ctx, dir, results, rendered !== combinedText, combinedBytes);
+}
+
+const BATCH_AUTO_FOLD_FOOTER = "(auto-folded in batch; use :Lx-Ly or --full for verbatim)";
+const BATCH_AUTO_FOLD_FOOTER_BYTES = Buffer.byteLength(`\n${BATCH_AUTO_FOLD_FOOTER}`, "utf8");
+
+function renderAutoFoldedViews(views, maxBytes) {
+    const rawCombined = views.map((v) => `${v.text}\n${BATCH_AUTO_FOLD_FOOTER}`).join("\n\n");
+    const combinedBytes = Buffer.byteLength(rawCombined, "utf8");
+    if (!maxBytes || combinedBytes + 1 <= maxBytes) {
+        return { rendered: rawCombined, wasTruncated: views.some((v) => v.truncated), combinedBytes };
     }
+    const bodyLimit = Math.max(48, maxBytes - 1 - BATCH_AUTO_FOLD_FOOTER_BYTES);
+    const bodyOnly = views.map((v) => v.text).join("\n\n");
+    const clippedBody = truncateFenceSafeBytes(bodyOnly, bodyLimit, { footer: "… [truncated]" });
+    let rendered = `${clippedBody}\n${BATCH_AUTO_FOLD_FOOTER}`;
+    if (Buffer.byteLength(rendered, "utf8") + 1 > maxBytes) {
+        rendered = truncateFenceSafeBytes(rendered, maxBytes - 1, { footer: BATCH_AUTO_FOLD_FOOTER });
+    }
+    return { rendered, wasTruncated: true, combinedBytes };
 }
 
 function shouldRouteToFoldedView(spansArg, opts, isViewAlias) {
     if (opts.fold) return true;
+    if (Array.isArray(opts.focus) && opts.focus.length > 0 && !opts.full && !opts.hashes && !opts.json) return true;
     if (!isViewAlias || opts.full) return false;
     const tokens = spanTokens(spansArg);
     if (tokens.length === 0) return true;
@@ -350,6 +376,68 @@ async function loadReadHistory(ctx, dir) {
     }
 }
 
+async function tryBatchAutoFold(ctx, dir, globalDir, rawList, opts, { effectiveLines, limit, maxBytes }) {
+    if (!ctx.io.inBatch || opts.full || opts.hashes || opts.json || opts.callers || limit !== undefined) return false;
+    if (!rawList.length) return false;
+
+    const isBareToken = (tok) => {
+        const p = parseSpanSpec(tok);
+        return Boolean(p?.file) && !p.hasExplicitRange && !p.symbol;
+    };
+
+    const viewMaxBytes = maxBytes ? Math.max(48, maxBytes - 1 - BATCH_AUTO_FOLD_FOOTER_BYTES) : undefined;
+
+    // Case 1: Bare large files (>160L with >=3 indexed symbols) -> AST-folded outline.
+    if (effectiveLines.length === 0 && rawList.every(isBareToken)) {
+        const mappedFiles = rawList.map((file) => mapCwdRelativeTarget(ctx, dir, file, false));
+        await ctx.refreshBefore(dir, opts, { bounded: true, targetPaths: mappedFiles });
+        const { buildFoldedFileView } = await import("../../ask/fold.js");
+        const views = mappedFiles.map((file) =>
+            buildFoldedFileView(dir, file, {
+                contextDir: globalDir,
+                outlineOnly: true,
+                minTotalLines: 161,
+                minSymbols: 3,
+                maxBytes: mappedFiles.length === 1 ? viewMaxBytes : undefined,
+            }),
+        );
+        const foldedAny = views.some((v) => !v.skipped && !v.error && v.foldedCount > 0);
+        if (!foldedAny) return false;
+        if (views.every((v) => !v.skipped && !v.error && v.foldedCount > 0)) {
+            const { rendered, wasTruncated, combinedBytes } = renderAutoFoldedViews(views, maxBytes);
+            ctx.outLine(rendered);
+            await recordFoldedSeenSpans(ctx, dir, views, wasTruncated, combinedBytes);
+            return true;
+        }
+        return false;
+    }
+
+    // Case 2: Single wide explicit span (>=220L with >=3 intersecting symbols) -> folded range view.
+    if (rawList.length === 1) {
+        const tok = rawList[0];
+        const p = parseSpanSpec(tok);
+        if (p?.hasExplicitRange && !p.symbol && /:L?\d+-L?\d+$/i.test(tok) && p.end - p.start + 1 >= 220) {
+            const mappedFile = mapCwdRelativeTarget(ctx, dir, p.file, false);
+            await ctx.refreshBefore(dir, opts, { bounded: true, targetPaths: [mappedFile] });
+            const { buildFoldedFileView } = await import("../../ask/fold.js");
+            const view = buildFoldedFileView(dir, mappedFile, {
+                contextDir: globalDir,
+                range: [p.start, p.end],
+                minRangeLines: 220,
+                minSymbols: 3,
+                maxBytes: viewMaxBytes,
+            });
+            if (!view.skipped && !view.error && view.foldedCount > 0) {
+                const { rendered, wasTruncated, combinedBytes } = renderAutoFoldedViews([view], maxBytes);
+                ctx.outLine(rendered);
+                await recordFoldedSeenSpans(ctx, dir, [view], wasTruncated, combinedBytes);
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
 export async function executeReadOrViewAction(ctx, spansArg, opts, isViewAlias = false) {
     if (await printSpill(ctx, spanTokens(spansArg)[0] || "", opts)) return;
     if (opts.skeleton) {
@@ -362,17 +450,49 @@ export async function executeReadOrViewAction(ctx, spansArg, opts, isViewAlias =
     const limit = parseNonNegIntOption(opts.limit, "--limit", ctx, 1);
     const maxBytes =
         parseNonNegIntOption(opts.maxBytes, "--max-bytes", ctx, 128) ?? (ctx.io.batchMaxBytes || undefined);
-    if (shouldRouteToFoldedView(spansArg, opts, isViewAlias)) return executeFoldedView(ctx, spansArg, opts, maxBytes);
+    const startOpt = parseNonNegIntOption(opts.start, "--start", ctx, 1);
+    const endOpt = parseNonNegIntOption(opts.end, "--end", ctx, 1);
+    if (
+        (opts.limit !== undefined && limit === undefined) ||
+        (opts.maxBytes !== undefined && maxBytes === undefined) ||
+        (opts.start !== undefined && startOpt === undefined) ||
+        (opts.end !== undefined && endOpt === undefined)
+    )
+        return;
+
+    const effectiveLines = [...(Array.isArray(opts.lines) ? opts.lines : opts.lines ? [opts.lines] : [])];
+    if (startOpt !== undefined || endOpt !== undefined) {
+        const s = startOpt ?? 1;
+        const e = endOpt !== undefined ? Math.max(s, endOpt) : s + 119;
+        effectiveLines.push(`L${s}-L${e}`);
+    }
+    const effectiveOpts =
+        effectiveLines.length !== (Array.isArray(opts.lines) ? opts.lines.length : opts.lines ? 1 : 0)
+            ? { ...opts, lines: effectiveLines }
+            : opts;
+    if (shouldRouteToFoldedView(spansArg, effectiveOpts, isViewAlias))
+        return executeFoldedView(ctx, spansArg, effectiveOpts, maxBytes);
 
     let { rawList, dirArg } = ctx.splitTrailingDir(spansArg);
-    if (Array.isArray(opts.lines) && opts.lines.length > 0) {
-        if (rawList.length > 1) {
-            ctx.errLine("✗ --lines requires a single file target when not using --fold");
-            ctx.exit(1);
-            return;
-        }
-        if (rawList.length === 1 && !parseSpanSpec(rawList[0])?.hasExplicitRange) {
-            rawList = opts.lines.map((rng) => `${rawList[0]}:${String(rng).trim()}`);
+    if (effectiveLines.length > 0) {
+        const isBare = (tok) => {
+            const p = parseSpanSpec(tok);
+            return !p?.hasExplicitRange && !p?.symbol;
+        };
+        if (rawList.length === 1) {
+            if (isBare(rawList[0])) {
+                rawList = effectiveLines.map((rng) => `${rawList[0]}:${String(rng).trim()}`);
+            }
+        } else if (rawList.length > 1) {
+            const bareCount = rawList.filter(isBare).length;
+            let bareIdx = 0;
+            rawList = rawList.flatMap((tok, idx) => {
+                if (!isBare(tok)) return [tok];
+                if (effectiveLines.length === 1) return [`${tok}:${String(effectiveLines[0]).trim()}`];
+                if (effectiveLines.length === rawList.length) return [`${tok}:${String(effectiveLines[idx]).trim()}`];
+                if (effectiveLines.length === bareCount) return [`${tok}:${String(effectiveLines[bareIdx++]).trim()}`];
+                return effectiveLines.map((rng) => `${tok}:${String(rng).trim()}`);
+            });
         }
     }
     const dir = ctx.queryRoot(dirArg),
@@ -383,6 +503,8 @@ export async function executeReadOrViewAction(ctx, spansArg, opts, isViewAlias =
         import("../../context/workspace-path.js"),
     ]);
     const isWs = Boolean(readWorkspaceMeta(dir, globalDir));
+    if (!isWs && (await tryBatchAutoFold(ctx, dir, globalDir, rawList, opts, { effectiveLines, limit, maxBytes })))
+        return;
     if (isWs || opts.callers || !canFastSliceExplicitSpans(dir, rawList))
         await ctx.refreshBefore(dir, opts, { bounded: true, targetPaths: rawList });
 

@@ -154,15 +154,16 @@ export function effectiveRarityWords(rarity, size) {
  *   symbol,
  *   or the words it shares with one place are together so rare that they single it out. "Run the tests" is not clear.
  */
-export function relevance({ ranked, rarity, corrected, isVague, named, size }, places = ranked) {
+export function relevance({ ranked, rarity, corrected, isVague, named, size }, places = ranked, opts = {}) {
     const words = [...rarity],
         denomWords = effectiveRarityWords(rarity, size),
         total = denomWords.reduce((sum, [, weight]) => sum + weight, 0),
         guessed = new Set(corrected.values()),
-        logSize = Math.log(Math.max(2, size));
+        logSize = Math.log(Math.max(2, size)),
+        hasTopLevelMatch = typeof opts?.hasTopLevelMatch === "function" ? opts.hasTopLevelMatch : null;
     const weightOf = (some) => some.reduce((sum, [, weight]) => sum + weight, 0);
     const shareOf = (some) => (total ? weightOf(some) / total : 0);
-    const isEnough = (node, matched, exact, hasNaming, strongShare) => {
+    const isEnough = (node, matched, exact, hasNaming, strongShare, naming) => {
         if (isCompound(node.name) && named.includes(node.name)) return true;
         // Only everyday words: one of them has to be the name.
         if (isVague) return nameWords(node.name).every((word) => matched.has(word));
@@ -170,8 +171,18 @@ export function relevance({ ranked, rarity, corrected, isVague, named, size }, p
         const exactShare = shareOf(exact);
         const isWholeFile = node.id === node.path;
         if (isWholeFile) {
+            if (exactShare >= MUCH_WEIGHT) return true;
+            if (exact.length >= SEVERAL_WORDS && exactShare >= SOME_WEIGHT && hasNaming) return true;
+            const hasTopCode = hasTopLevelMatch
+                ? hasTopLevelMatch(node.path)
+                : exact.some(([word]) => !naming.has(word));
             return (
-                exactShare >= MUCH_WEIGHT || (exact.length >= SEVERAL_WORDS && exactShare >= SOME_WEIGHT && hasNaming)
+                hasTopCode &&
+                exact.length >= 2 &&
+                hasNaming &&
+                exactShare >= 0.22 &&
+                strongShare >= 0.18 &&
+                weightOf(exact) >= Math.max(logSize, 4.2)
             );
         }
         if (exactShare >= (exact.length >= SEVERAL_WORDS ? SOME_WEIGHT : MUCH_WEIGHT)) return true;
@@ -206,7 +217,7 @@ export function relevance({ ranked, rarity, corrected, isVague, named, size }, p
             isWholeFile = node.id === node.path;
         coverage = Math.max(coverage, shareOf(exact));
         coverageStrong = Math.max(coverageStrong, strongShare);
-        const enough = isEnough(node, matched, exact, hasNaming, strongShare);
+        const enough = isEnough(node, matched, exact, hasNaming, strongShare, naming);
         isRelevant ||= enough;
         if (enough) {
             const exactWeight = weightOf(exact);

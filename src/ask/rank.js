@@ -7,17 +7,21 @@
  * good matches rises.
  */
 import { isFileLikeNode } from "../util/fs.js";
+import { isArtifactNode } from "../util/graph-types.js";
 import { isDependencyPath, isGeneratedPath, isTestPath, pathUnderPrefix } from "../util/paths.js";
+import { fileReader, parseNodeSpan } from "../util/spans.js";
 import { sectionFromId } from "./docs-md.js";
 import { MAX_QUESTION, wordsOfQuestion } from "./relevance.js";
 import { closestWord, openSearchIndex, readPairs, readSearchDocs } from "./search-index.js";
-import { codeNames, nameWords, searchWords } from "./words.js";
+import { codeNames, isCompound, nameWords, searchWords, startWithComment } from "./words.js";
 
 const K1 = 1.2,
     B = 0.75;
 const CALLABLE_KINDS = new Set(["function", "method", "constructor", "component", "hook"]);
 const TYPE_KINDS = new Set(["type", "interface", "struct", "enum", "trait"]);
 const CONST_KINDS = new Set(["constant", "variable", "field"]);
+const TOP_LEVEL_DECL_KINDS = new Set(["constant", "variable"]);
+const IMPORT_OR_PKG_LINE = /^\s*(?:package|import|from\s+\S+\s+import|use\s+|extern\s+crate|include\b)/;
 /** In a schema the declarations are the code. */
 const SCHEMA_FILE = /\.(?:graphql|gql|proto|prisma|sql|thrift)$/i;
 const DECLARATION = 0.8,
@@ -50,8 +54,11 @@ const ABOUT_TYPES =
     /\b(?:typedefs?|interfaces?|structs?|enums?|traits?|protocols?)\b|\b(?:which|what(?:'s|\s+is)?|ready-made)\s+(?:[a-z]+\s+)?types?\b/i;
 const ABOUT_CONSTANTS =
     /\b(?:constants?|const|built-?in\s+list|default\s+(?:list|map|set|table|headers?|types?|values?))\b/i;
+const ABOUT_TOP_LEVEL =
+    /\b(?:export\s+default|regist(?:er|ry|ration)|table|mapping|routes?|middleware|config|defaults?|macro|plugin|globals?|schema|init|bootstrap|entrypoint)\b/i;
 const ABOUT_CLASSES =
     /\b(?:class(?:es)?|error\s+class|subclass(?:es)?)\b|\b(?:which|what(?:'s|\s+is)?|name\s+of\s+(?:the\s+)?)\s+(?:[a-z]+\s+){0,2}exceptions?\b/i;
+const COMMENT_OR_BLANK_LINE = /^\s*(?:$|\/\/|\/\*|\*\/|\*|#(?!\[)|--|"""|''')/;
 export const EXAMPLE_OR_BENCH_PATH =
     /(?:^|\/)_?(?:examples?|benches|benchmarks?|samples?|demos?|perf[-_]?measures?)\//i;
 export const TEST_SYMBOL_NAME = /^(?:test_|Test[A-Z]|bench_|Benchmark[A-Z])/;
@@ -75,6 +82,7 @@ function kindFactor(node, intents) {
     if (intents.aboutTypes && TYPE_KINDS.has(node.kind)) return DECL_ASKED_FOR;
     if (intents.aboutConstants && CONST_KINDS.has(node.kind)) return DECL_ASKED_FOR;
     if (intents.aboutClasses && node.kind === "class") return DECL_ASKED_FOR;
+    if (intents.aboutTopLevel && TOP_LEVEL_DECL_KINDS.has(node.kind)) return 1;
     return DECLARATION;
 }
 
@@ -135,12 +143,79 @@ function scoreWords(store, { telling, everyday, exact }, nodeOf, within, intents
     return { found, rarity, corrected, size: docs.nodeIds.size };
 }
 
+function topLevelCodeLines(read, graph, path) {
+    const lines = read?.(path);
+    if (!lines?.length) return [];
+    const inside = new Set();
+    for (const n of graph?._nodesByPath?.get(path) ?? []) {
+        if (!n?.path || !n.span || isFileLikeNode(n) || isArtifactNode(n)) continue;
+        const span = parseNodeSpan(n);
+        if (span) for (let l = startWithComment(span, lines); l <= span.end; l++) inside.add(l);
+    }
+    const out = [];
+    for (let i = 0; i < lines.length; i++) {
+        if (inside.has(i + 1)) continue;
+        const text = lines[i];
+        if (COMMENT_OR_BLANK_LINE.test(text) || IMPORT_OR_PKG_LINE.test(text)) continue;
+        out.push(text);
+    }
+    return out;
+}
+
+function hasTopLevelExactIdentifier(topLines, token) {
+    if (!topLines.length) return false;
+    const esc = token.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const identRe = new RegExp(`(?<![A-Za-z0-9_$])${esc}(?![A-Za-z0-9_$])`);
+    return topLines.some((text) => identRe.test(text));
+}
+
+function hasTopLevelMatchedCodeWord(topLines, matched, guessed) {
+    for (const text of topLines) {
+        for (const w of searchWords(text)) {
+            if (!guessed.has(w) && matched.has(w)) return true;
+        }
+    }
+    return false;
+}
+
 /** Gently boosts symbols whose own name directly matches telling query words (countering BM25 TF saturation). */
-function boostNameMatches(found, rarity, corrected) {
+function boostNameMatches(
+    found,
+    rarity,
+    corrected,
+    { codeTokens = [], read = null, graph = null, aboutTopLevel = false } = {},
+) {
     const guessed = new Set(corrected.values());
+    const tokenWords = codeTokens.map((tok) => ({
+        tok,
+        words: nameWords(tok),
+        flat: isCompound(tok) ? tok.replaceAll("_", "").toLowerCase() : null,
+    }));
     for (const entry of found.values()) {
         const { node, matched, factor } = entry;
-        if (!matched.size || isFileLikeNode(node) || node.kind === "doc") continue;
+        if (!matched.size || node.kind === "doc") continue;
+        if (isFileLikeNode(node)) {
+            const pathWords = new Set(searchWords(node.path));
+            const hasTopLevelWordMatch = [...matched].some((w) => !guessed.has(w) && !pathWords.has(w));
+            if (!hasTopLevelWordMatch) continue;
+            const topLines = read && graph ? topLevelCodeLines(read, graph, node.path) : null;
+            if (aboutTopLevel && (topLines ? hasTopLevelMatchedCodeWord(topLines, matched, guessed) : true)) {
+                entry.score *= 1 / DECLARATION;
+            }
+            if (!tokenWords.length) continue;
+            let nameIdf = 0;
+            for (const { tok, words, flat } of tokenWords) {
+                const candidateWords = words.filter((w) => !guessed.has(w) && matched.has(w));
+                if (!candidateWords.length) continue;
+                const literalHit = topLines
+                    ? hasTopLevelExactIdentifier(topLines, tok)
+                    : Boolean(flat && !guessed.has(flat) && matched.has(flat) && !pathWords.has(flat));
+                if (!literalHit) continue;
+                for (const w of candidateWords) nameIdf += rarity.get(w) ?? 0;
+            }
+            if (nameIdf > 0) entry.score += factor * NAME_MATCH_BONUS * nameIdf;
+            continue;
+        }
         const nWords = new Set(nameWords(node.name));
         let nameIdf = 0;
         for (const word of matched) {
@@ -257,7 +332,7 @@ function lendAlongLinks(found, idx, nodeOf, within, intents) {
  *   Best first, with the weight of each word searched for, and the words taken for typos. `sections` are places in
  *   documents that match better than any code. Null when the index has to be built first.
  */
-export function rank(outDir, question, { nodeOf, idx, within, repoWords }) {
+export function rank(outDir, question, { nodeOf, idx, within, repoWords, root, graph }) {
     const store = openSearchIndex(outDir);
     if (!store) return null;
     const text = question.slice(0, MAX_QUESTION),
@@ -267,6 +342,7 @@ export function rank(outDir, question, { nodeOf, idx, within, repoWords }) {
             aboutExamples: ABOUT_EXAMPLES.test(text),
             aboutTypes: ABOUT_TYPES.test(text),
             aboutConstants: ABOUT_CONSTANTS.test(text),
+            aboutTopLevel: ABOUT_TOP_LEVEL.test(text),
             aboutClasses: ABOUT_CLASSES.test(text),
         };
     const { found, rarity, corrected, size } = scoreWords(
@@ -277,7 +353,9 @@ export function rank(outDir, question, { nodeOf, idx, within, repoWords }) {
         intents,
     );
     const sections = takeSections(found);
-    boostNameMatches(found, rarity, corrected);
+    const codeTokens = [...codeNames(text)].filter((n) => n.length >= 2);
+    const read = root && (codeTokens.length || intents.aboutTopLevel) ? fileReader(root) : null;
+    boostNameMatches(found, rarity, corrected, { codeTokens, read, graph, aboutTopLevel: intents.aboutTopLevel });
     const named = favorNamed(found, text, intents);
     lendAlongLinks(found, idx, nodeOf, within, intents);
     const asWritten = (word) => text.match(/\w+/g).find((written) => searchWords(written).includes(word)) ?? word;

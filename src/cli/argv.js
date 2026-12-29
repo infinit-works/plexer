@@ -116,6 +116,8 @@ const COMMAND_SPECS = [
                 default: [],
             }),
             r("lines", "--lines", "line ranges to show in full with --fold", { short: "-l", default: [] }),
+            s("start", "--start", "first line to print (alias for --lines)"),
+            s("end", "--end", "last line to print (alias for --lines)"),
             s("query", "--query", "find a JSON key or pattern in a saved log"),
             s("section", "--section", "print one Markdown section of a saved log"),
             s("limit", "--limit", "most lines for each place", { short: "-n" }),
@@ -544,7 +546,7 @@ const COMMAND_GROUPS = [
 const VALUE_NAMES = {
     ...Object.fromEntries(
         ["limit", "depth", "maxBytes", "maxLines", "maxDirs", "maxItems", "maxCount", "maxIterations", "budget", "port"]
-            .concat(["timeout", "timeoutMs", "context", "afterContext", "beforeContext"])
+            .concat(["start", "end", "timeout", "timeoutMs", "context", "afterContext", "beforeContext"])
             .map((key) => [key, "n"]),
     ),
     ...Object.fromEntries(

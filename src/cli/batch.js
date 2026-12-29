@@ -298,10 +298,16 @@ function appendObjectTargets(argv, item) {
         item.files ??
         item.file ??
         item.path;
-    if (typeof targets === "string" && (item.start != null || item.startLine != null)) {
-        const s = Number(item.start ?? item.startLine);
-        const e = Number(item.end ?? item.endLine ?? s);
-        if (Number.isInteger(s) && s >= 1) targets = `${targets}:L${s}-L${Math.max(s, e)}`;
+    if (
+        typeof targets === "string" &&
+        (item.start != null || item.startLine != null || item.end != null || item.endLine != null)
+    ) {
+        const hasStart = item.start != null || item.startLine != null;
+        const s = hasStart ? Number(item.start ?? item.startLine) : 1;
+        const e = item.end != null || item.endLine != null ? Number(item.end ?? item.endLine) : s;
+        if (Number.isInteger(s) && s >= 1 && Number.isInteger(e) && e >= 1) {
+            targets = `${targets}:L${s}-L${Math.max(s, e)}`;
+        }
     }
     if (Array.isArray(targets)) {
         for (const t of targets) if (t != null) argv.push(String(t));
@@ -317,6 +323,12 @@ function appendObjectFlags(argv, item) {
         if (item[k] == null) continue;
         const vals = Array.isArray(item[k]) ? item[k] : [item[k]];
         for (const val of vals) if (val != null && val !== "") argv.push(flag, String(val));
+    }
+    if (Array.isArray(item.targets ?? item.files ?? item.spans)) {
+        const startVal = item.start ?? item.startLine;
+        const endVal = item.end ?? item.endLine;
+        if (startVal != null) argv.push("--start", String(startVal));
+        if (endVal != null) argv.push("--end", String(endVal));
     }
     const scopeIn = item.in ?? (item.pattern && item.path ? item.path : undefined);
     if (scopeIn != null) {
@@ -448,7 +460,11 @@ export function adaptiveBatchMaxBytes(commands, { antigravityPipeCap = false } =
                 break;
             }
             if (tok.startsWith("-")) {
-                if (/^(?:--limit|-n|--max-bytes|--focus|-f|--lines|-l|--query|--section|--dir|--session)$/.test(tok))
+                if (
+                    /^(?:--limit|-n|--max-bytes|--focus|-f|--lines|-l|--start|--end|--query|--section|--dir|--session)$/.test(
+                        tok,
+                    )
+                )
                     i++;
                 continue;
             }

@@ -400,3 +400,104 @@ test("with several repositories the best one answers and paths name it", async (
     assert.ok(parcels.root.endsWith(label));
     assert.ok(parcels.opts.sessionStore.get("s").seenSpans[`${label}/src/parcel.js`]);
 });
+
+test("Turn-0 stays strictly <= 3200 UTF-8 bytes with Types:, 1-line Tests:, Next: batch hint, and learnings", async (t) => {
+    const files = {
+        ...unrelatedModules(["ingest", "route", "archive", "audit", "dispatch"]),
+        "package.json": JSON.stringify({ name: "turn0-demo", type: "module", scripts: { test: "node --test" } }),
+        "src/billing/types.ts":
+            ["export interface DutySchedule {", "    isoRegion: string;", "    rateScale: number;", "}"].join("\n") +
+            "\n",
+        "src/billing/tariff.ts":
+            [
+                'import type { DutySchedule } from "./types.ts";',
+                "export function calculateCustomsTariff(shipment: { subtotalCents: number }, schedule: DutySchedule) {",
+                ...Array.from(
+                    { length: 48 },
+                    (_, i) => `    const lineItem_${i} = shipment.subtotalCents + ${i} * schedule.rateScale;`,
+                ),
+                "    return Math.round((shipment.subtotalCents * schedule.rateScale) / 10000);",
+                "}",
+            ].join("\n") + "\n",
+        "src/billing/surcharge.ts":
+            [
+                "export function calculateCustomsSurcharge(shipment: { subtotalCents: number }) {",
+                "    return Math.round(shipment.subtotalCents * 0.02);",
+                "}",
+            ].join("\n") + "\n",
+        "test/tariff.test.js":
+            'import { calculateCustomsTariff } from "../src/billing/tariff.ts";\ntest("duty", () => calculateCustomsTariff({ subtotalCents: 1000 }, { isoRegion: "US", rateScale: 500 }));\n',
+    };
+    const repo = await makeRepo(t, files);
+    addGraphLearning(contextDirFor(repo.root), {
+        kind: "invariant",
+        scopePath: "src/billing/tariff.ts",
+        symbol: "calculateCustomsTariff",
+        note: "Keep tariff rounding strictly deterministic in integer cents.",
+    });
+    const context = contextOf(
+        await repo.prompt("how do `calculateCustomsTariff` and customs surcharge round subtotal cents?"),
+    );
+    const bytes = Buffer.byteLength(context, "utf8");
+    assert.ok(bytes <= 3200, `Turn-0 must stay <= 3200 UTF-8 bytes, got ${bytes}B:\n${context}`);
+    assert.match(context, /treat it as read/);
+    assert.match(context, /Types:\n[\s\S]*DutySchedule/, `expected Types: in Turn-0:\n${context}`);
+    assert.match(context, /Tests: test\/tariff\.test\.js \| Run: node --test test\/tariff\.test\.js/);
+    assert.match(context, /^Next: `plexer batch "read /m, `expected 1-line Next: batch hint in:\n${context}`);
+});
+
+test("Turn-0 drops non-code coupled links before clipping Further places and packs source hints 1-line-per-file", async (t) => {
+    const files = {
+        ...unrelatedModules(["ingest", "route", "archive", "audit", "dispatch"]),
+        "package.json": JSON.stringify({
+            name: "tight-turn0-demo",
+            type: "module",
+            bin: { "tight-cli": "src/customs/primary.js" },
+        }),
+        "README.md":
+            "# Customs\nSee `src/customs/primary.js` (`computePrimaryCustomsDuty`) and `package.json` for CLI config.\n",
+        "src/customs/primary.js":
+            [
+                "export function computePrimaryCustomsDuty(order, schedule) {",
+                ...Array.from(
+                    { length: 42 },
+                    (_, i) => `    const customsStep_${i} = order.subtotal + ${i} * schedule.dutyRate;`,
+                ),
+                "    return customsStep_41;",
+                "}",
+            ].join("\n") + "\n",
+        ...Object.fromEntries(
+            Array.from({ length: 14 }, (_, i) => [
+                `src/customs/handler_${i}.js`,
+                [
+                    `export function computeCustomsHandler_${i}(order, schedule) {`,
+                    `    const dutySubtotal = order.subtotal * schedule.dutyRate + ${i};`,
+                    `    return dutySubtotal;`,
+                    "}",
+                    `export function validateCustomsHandler_${i}(order) {`,
+                    `    return order.subtotal > ${i};`,
+                    "}",
+                ].join("\n") + "\n",
+            ]),
+        ),
+    };
+    const repo = await makeRepo(t, files);
+    const context = contextOf(
+        await repo.prompt(
+            "how does `computePrimaryCustomsDuty` interact with customs duty handlers and dutyRate validation?",
+        ),
+    );
+    const bytes = Buffer.byteLength(context, "utf8");
+    assert.ok(bytes <= 3200, `Turn-0 must stay <= 3200 B, got ${bytes}B:\n${context}`);
+    assert.match(context, /treat it as read/);
+    assert.match(
+        context,
+        /src\/customs\/handler_\d+\.js {2}\d+-\d+ /,
+        `expected compact 1-line-per-file place entries in:\n${context}`,
+    );
+    assert.match(
+        context,
+        /Further places, best first:\nsrc\/customs\/handler_/,
+        `expected Further places preserved instead of nuked by coupled links:\n${context}`,
+    );
+});

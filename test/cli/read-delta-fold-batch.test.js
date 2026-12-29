@@ -183,6 +183,141 @@ describe("Session-aware single-span read dedup, auto session IDs, and folded/ske
             assert.equal(multiFold.exitCode, 0, multiFold.stderr);
             assert.match(multiFold.stdout, /src\/a\.js .*focus=\[focusTarget\]/);
             assert.match(multiFold.stdout, /src\/b\.js .*focus=\[exportTwo\]/);
+
+            // B-1: --focus without --fold auto-routes to folded view (while --full/--hashes/--json stay non-folded).
+            const autoFocus = await runCliCaptured(["read", "src/a.js", "--focus", "focusTarget"], repo);
+            assert.equal(autoFocus.exitCode, 0, autoFocus.stderr);
+            assert.match(autoFocus.stdout, /AST-folded focus=\[focusTarget\]/);
+            assert.match(autoFocus.stdout, /return v \* 42;/);
+
+            const focusFull = await runCliCaptured(["read", "src/a.js", "--focus", "focusTarget", "--full"], repo);
+            assert.equal(focusFull.exitCode, 0, focusFull.stderr);
+            assert.doesNotMatch(focusFull.stdout, /AST-folded/);
+            assert.match(focusFull.stdout, /helper_1/);
+
+            // B-1: --start / --end aliases and multi-file --lines work standalone and inside batch.
+            const startEnd = await runCliCaptured(["read", "src/a.js", "--start", "1", "--end", "7"], repo);
+            assert.equal(startEnd.exitCode, 0, startEnd.stderr);
+            assert.match(startEnd.stdout, /src\/a\.js:L1-L7/);
+            assert.match(startEnd.stdout, /export function helper_1/);
+
+            const endOnly = await runCliCaptured(["read", "src/a.js", "--end", "5"], repo);
+            assert.equal(endOnly.exitCode, 0, endOnly.stderr);
+            assert.match(endOnly.stdout, /src\/a\.js:L1-L5/);
+
+            const multiLines = await runCliCaptured(
+                ["batch", "read src/a.js src/b.js --lines 1-2", "read src/a.js --start 8 --end 14"],
+                repo,
+            );
+            assert.equal(multiLines.exitCode, 0, multiLines.stderr);
+            assert.match(multiLines.stdout, /src\/a\.js:L1-L2/);
+            assert.match(multiLines.stdout, /src\/b\.js:L1-L2/);
+            assert.match(multiLines.stdout, /src\/a\.js:L8-L14/);
+            assert.doesNotMatch(multiLines.stderr, /requires a single file target/);
+        } finally {
+            rmSync(repo, { recursive: true, force: true });
+        }
+    });
+
+    it("auto-folds oversized bare files (>160L) and wide spans (>=220L) in batch while keeping standalone and narrow spans verbatim", async () => {
+        const repo = mkdtempSync(join(tmpdir(), "plexer-batch-autofold-"));
+        try {
+            mkdirSync(join(repo, "src"), { recursive: true });
+            const bigLines = [
+                "// Header comment",
+                "export const SMALL_CONST = 42;",
+                "export function tinyHelper(v) { return v + 1; }",
+                "",
+            ];
+            for (let i = 1; i <= 14; i++) {
+                bigLines.push(`export function bigWorker_${i}(input) {`);
+                for (let j = 1; j <= 16; j++) {
+                    bigLines.push(`    const step_${i}_${j} = input + ${i * 100 + j};`);
+                }
+                bigLines.push(`    return step_${i}_16;`);
+                bigLines.push("}");
+                bigLines.push("");
+            }
+            writeFileSync(join(repo, "src", "big.js"), `${bigLines.join("\n")}\n`, "utf8");
+            await buildGraph(repo, { force: true });
+
+            const sessionCache = new Map();
+            sessionCache._deferDiskWrite = true;
+
+            // 1. Bare >160L file inside `plexer batch` auto-folds into AST outline + footer.
+            const batchBare = await runCliCaptured(["batch", "read src/big.js"], repo, { sessionCache });
+            assert.equal(batchBare.exitCode, 0, batchBare.stderr);
+            assert.match(batchBare.stdout, /AST-folded outline/);
+            assert.match(batchBare.stdout, /bigWorker_14/);
+            assert.match(batchBare.stdout, /\(auto-folded in batch; use :Lx-Ly or --full for verbatim\)/);
+
+            // 2. Subsequent batch narrow span on a folded function returns verbatim lines (NOT seen-stubbed).
+            const narrowAfter = await runCliCaptured(["batch", "read src/big.js:L5-L24"], repo, { sessionCache });
+            assert.equal(narrowAfter.exitCode, 0, narrowAfter.stderr);
+            assert.doesNotMatch(narrowAfter.stdout, /AST-folded/);
+            assert.doesNotMatch(narrowAfter.stdout, /\[seen:/);
+            assert.match(narrowAfter.stdout, /const step_1_16 = input \+ 116;/);
+
+            // 3. Wide >=220L span inside `plexer batch` auto-folds >12L functions while keeping small glue verbatim.
+            const batchWide = await runCliCaptured(["batch", "read src/big.js:L1-L240"], repo);
+            assert.equal(batchWide.exitCode, 0, batchWide.stderr);
+            assert.match(batchWide.stdout, /AST-folded range=L1-L240/);
+            assert.match(batchWide.stdout, /export const SMALL_CONST = 42;/);
+            assert.match(batchWide.stdout, /export function tinyHelper/);
+            assert.match(batchWide.stdout, /\/\/ \[folded 19L\]/);
+            assert.match(batchWide.stdout, /\(auto-folded in batch; use :Lx-Ly or --full for verbatim\)/);
+
+            // 4. In-batch --full, --hashes, :symbol, and standalone reads stay 100% verbatim.
+            const fullSession = new Map();
+            fullSession._deferDiskWrite = true;
+            const batchFull = await runCliCaptured(["batch", "read src/big.js:L1-L240 --full"], repo, {
+                sessionCache: fullSession,
+            });
+            assert.equal(batchFull.exitCode, 0, batchFull.stderr);
+            assert.doesNotMatch(batchFull.stdout, /AST-folded/);
+            assert.match(batchFull.stdout, /const step_1_1 = input \+ 101;/);
+
+            const freshSession = new Map();
+            freshSession._deferDiskWrite = true;
+            const batchSym = await runCliCaptured(["batch", "read src/big.js:bigWorker_2"], repo, {
+                sessionCache: freshSession,
+            });
+            assert.equal(batchSym.exitCode, 0, batchSym.stderr);
+            assert.doesNotMatch(batchSym.stdout, /AST-folded/);
+            assert.match(batchSym.stdout, /const step_2_16 = input \+ 216;/);
+
+            const standaloneBare = await runCliCaptured(["read", "src/big.js"], repo);
+            assert.equal(standaloneBare.exitCode, 0, standaloneBare.stderr);
+            assert.doesNotMatch(standaloneBare.stdout, /AST-folded/);
+            assert.match(standaloneBare.stdout, /const step_1_1 = input \+ 101;/);
+
+            const standaloneWide = await runCliCaptured(["read", "src/big.js:L1-L240"], repo);
+            assert.equal(standaloneWide.exitCode, 0, standaloneWide.stderr);
+            assert.doesNotMatch(standaloneWide.stdout, /AST-folded/);
+            assert.match(standaloneWide.stdout, /const step_1_1 = input \+ 101;/);
+
+            // 5. Tight --max-bytes preserves the auto-fold footer strictly within budget.
+            const tightBare = await runCliCaptured(["batch", "read src/big.js --max-bytes 600"], repo);
+            assert.equal(tightBare.exitCode, 0, tightBare.stderr);
+            assert.ok(
+                Buffer.byteLength(tightBare.stdout, "utf8") <= 600,
+                `expected <= 600B, got ${Buffer.byteLength(tightBare.stdout, "utf8")}B`,
+            );
+            assert.match(tightBare.stdout, /AST-folded outline/);
+            assert.match(tightBare.stdout, /\(auto-folded in batch; use :Lx-Ly or --full for verbatim\)/);
+
+            // 6. Running from a subdirectory CWD (repo/src) auto-folds bare and wide spans (including ./ prefix).
+            const srcCwd = join(repo, "src");
+            for (const cmd of ["read big.js", "read ./big.js", "read big.js:L1-L240", "read ./big.js:L1-L240"]) {
+                const subRes = await runCliCaptured(["batch", cmd], srcCwd);
+                assert.equal(subRes.exitCode, 0, `${cmd}: ${subRes.stderr}`);
+                assert.match(subRes.stdout, /AST-folded/, `${cmd} from src/ cwd must auto-fold:\n${subRes.stdout}`);
+                assert.match(
+                    subRes.stdout,
+                    /\(auto-folded in batch; use :Lx-Ly or --full for verbatim\)/,
+                    `${cmd} from src/ cwd must keep auto-fold footer`,
+                );
+            }
         } finally {
             rmSync(repo, { recursive: true, force: true });
         }

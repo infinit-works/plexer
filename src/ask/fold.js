@@ -7,6 +7,7 @@ import { qualifiedName } from "../util/graph-types.js";
 import { contextDirFor, isSensitivePath } from "../util/paths.js";
 import { readSourceFileCached as readSourceFile } from "../util/read-cache.js";
 import { isHiddenDotPath, isOutsideRelativePath, parseNodeSpan, resolveSafeRepoFile } from "../util/spans.js";
+import { truncateFenceSafeBytes } from "../util/truncate.js";
 import { markdownFence } from "./text-helpers.js";
 
 const normalizeRel = (p) =>
@@ -147,8 +148,8 @@ class FoldedView {
         for (const [rs, re] of this.lineRanges) this.show(Math.max(gapStart, rs), Math.min(gapEnd, re));
     }
 
-    header(end) {
-        const shownEnd = Math.min(end, 40);
+    header(end, maxHeader = 40) {
+        const shownEnd = Math.min(end, maxHeader);
         this.show(1, shownEnd);
         if (end <= shownEnd) return;
         if (overlapsAny(shownEnd + 1, end, this.lineRanges)) this.showRequested(shownEnd + 1, end);
@@ -156,12 +157,23 @@ class FoldedView {
     }
 
     /** Folds a symbol except for its first line, its last line and the wanted children. */
-    symbolAroundChildren(sym, isWanted) {
+    symbolAroundChildren(sym, isWanted, { showFields = false, inlineChildMax = 4 } = {}) {
         this.show(sym.start, sym.start);
         let cursor = sym.start + 1;
+        if (showFields && sym.children.length > 0 && sym.children[0].start > cursor) {
+            const gapEnd = sym.children[0].start - 1;
+            const gapLen = gapEnd - cursor + 1;
+            if (gapLen <= 12) {
+                this.show(cursor, gapEnd);
+            } else {
+                this.show(cursor, cursor + 9);
+                this.fold(`  // L${cursor + 10}-L${gapEnd}  [folded ${gapEnd - (cursor + 9)}L]`);
+            }
+            cursor = sym.children[0].start;
+        }
         for (const ch of sym.children) {
             if (ch.start < cursor) continue;
-            if (isWanted(ch) || ch.end - ch.start + 1 <= 4) this.show(ch.start, ch.end);
+            if (isWanted(ch) || ch.end - ch.start + 1 <= inlineChildMax) this.show(ch.start, ch.end);
             else this.foldSymbol(ch, "  ");
             cursor = ch.end + 1;
         }
@@ -173,14 +185,48 @@ class FoldedView {
     }
 }
 
-function foldSymbols(lines, topLevel, focusList, lineRanges) {
-    const view = new FoldedView(lines, lineRanges);
-    const isWanted = (x) => matchesFocus(x.node, focusList) || overlapsAny(x.start, x.end, lineRanges);
-    let prevSymEnd = topLevel[0].start - 1;
-    view.header(prevSymEnd);
+function countSymbolsInTree(topLevel, range = null) {
+    let count = 0;
+    const inRange = (s, e) => !range || (s <= range[1] && e >= range[0]);
     for (const sym of topLevel) {
-        view.showRequested(prevSymEnd + 1, sym.start - 1);
+        if (inRange(sym.start, sym.end)) count++;
+        for (const ch of sym.children) {
+            if (inRange(ch.start, ch.end)) count++;
+        }
+    }
+    return count;
+}
+
+function normalizeExplicitRange(rawRange, totalLines) {
+    if (!Array.isArray(rawRange) || rawRange.length < 2) return null;
+    const s = Math.floor(Number(rawRange[0]));
+    const e = Math.floor(Number(rawRange[1]));
+    if (!Number.isFinite(s) || !Number.isFinite(e) || s < 1 || e < s) return null;
+    const clampedStart = Math.max(1, Math.min(totalLines, s));
+    const clampedEnd = Math.max(clampedStart, Math.min(totalLines, e));
+    return [clampedStart, clampedEnd];
+}
+
+function foldSymbols(lines, topLevel, focusList, lineRanges, { outlineOnly = false } = {}) {
+    const view = new FoldedView(lines, outlineOnly ? [] : lineRanges);
+    const isWanted = (x) =>
+        !outlineOnly && (matchesFocus(x.node, focusList) || overlapsAny(x.start, x.end, lineRanges));
+    let prevSymEnd = topLevel[0].start - 1;
+    view.header(prevSymEnd, outlineOnly ? 20 : 40);
+    for (const sym of topLevel) {
+        if (!outlineOnly) view.showRequested(prevSymEnd + 1, sym.start - 1);
         const spanLen = sym.end - sym.start + 1;
+        if (outlineOnly) {
+            if (sym.children.length > 0 && spanLen > 12) {
+                view.symbolAroundChildren(sym, isWanted, { showFields: true, inlineChildMax: 4 });
+            } else if (spanLen <= 4 && topLevel.length <= 30) {
+                view.show(sym.start, sym.end);
+            } else {
+                view.foldSymbol(sym);
+            }
+            prevSymEnd = Math.max(prevSymEnd, sym.end);
+            continue;
+        }
         const childWanted = sym.children.some(isWanted);
         const showWhole = childWanted
             ? isWanted(sym) && spanLen <= 120
@@ -190,7 +236,76 @@ function foldSymbols(lines, topLevel, focusList, lineRanges) {
         else view.foldSymbol(sym);
         prevSymEnd = Math.max(prevSymEnd, sym.end);
     }
-    view.showRequested(prevSymEnd + 1, lines.length);
+    if (!outlineOnly) view.showRequested(prevSymEnd + 1, lines.length);
+    return view;
+}
+
+function emitRangeGap(view, from, to, maxVerbatim = 16, headKeep = 8, indent = "") {
+    if (to < from) return;
+    const len = to - from + 1;
+    if (len <= maxVerbatim) {
+        view.show(from, to);
+        return;
+    }
+    view.show(from, from + headKeep - 1);
+    view.fold(`${indent}// L${from + headKeep}-L${to - 2}  [folded ${len - headKeep - 2}L]`);
+    view.show(to - 1, to);
+}
+
+function foldContainerInRange(view, s, e, childrenInRange, isWanted, inlineMax) {
+    const firstChildStart = Math.max(s, childrenInRange[0].start);
+    if (firstChildStart > s) {
+        const fieldEnd = firstChildStart - 1;
+        if (fieldEnd - s + 1 <= 12) view.show(s, fieldEnd);
+        else {
+            view.show(s, s + 9);
+            view.fold(`  // L${s + 10}-L${fieldEnd}  [folded ${fieldEnd - (s + 9)}L]`);
+        }
+    }
+    let innerCursor = Math.max(s, firstChildStart);
+    for (const ch of childrenInRange) {
+        if (ch.end < innerCursor) continue;
+        if (ch.start > innerCursor) emitRangeGap(view, innerCursor, Math.min(e, ch.start - 1), 8, 4, "  ");
+        const cs = Math.max(innerCursor, ch.start);
+        const ce = Math.min(e, ch.end);
+        if (isWanted(ch) || ch.end - ch.start + 1 <= inlineMax) view.show(cs, ce);
+        else view.foldSymbol(ch, "  ");
+        innerCursor = Math.max(innerCursor, ce + 1);
+    }
+    if (innerCursor > e) return;
+    if (e - innerCursor <= 3) view.show(innerCursor, e);
+    else {
+        view.fold(`  // L${innerCursor}-L${e - 1}  [folded ${e - innerCursor}L]`);
+        view.show(e, e);
+    }
+}
+
+function foldRange(lines, topLevel, [rStart, rEnd], focusList, { outlineOnly = false } = {}) {
+    const view = new FoldedView(lines, []);
+    const isWanted = (x) => !outlineOnly && focusList.length > 0 && matchesFocus(x.node, focusList);
+    const inlineMax = outlineOnly || focusList.length > 0 ? 4 : 12;
+
+    let cursor = rStart;
+    for (const sym of topLevel) {
+        if (sym.end < rStart) continue;
+        if (sym.start > rEnd) break;
+        if (sym.start > cursor) emitRangeGap(view, cursor, Math.min(rEnd, sym.start - 1));
+        const s = Math.max(cursor, sym.start);
+        const e = Math.min(rEnd, sym.end);
+        if (e < s) continue;
+        const spanLen = sym.end - sym.start + 1;
+        const childrenInRange = sym.children.filter((ch) => ch.start <= rEnd && ch.end >= rStart);
+        const symWanted = isWanted(sym);
+        const childWanted = childrenInRange.some(isWanted);
+
+        if (symWanted && !childWanted) view.show(s, e);
+        else if (childrenInRange.length > 0 && (childWanted || spanLen > inlineMax))
+            foldContainerInRange(view, s, e, childrenInRange, isWanted, inlineMax);
+        else if (spanLen <= inlineMax) view.show(s, e);
+        else view.foldSymbol(sym);
+        cursor = Math.max(cursor, e + 1);
+    }
+    if (cursor <= rEnd) emitRangeGap(view, cursor, rEnd);
     return view;
 }
 
@@ -219,6 +334,15 @@ export function buildFoldedFileView(rootDir, fileArg, opts = {}) {
     const rawBytes = Buffer.byteLength(rawText, "utf8"),
         lines = rawText.split(/\r?\n/),
         totalLines = lines.length;
+    const outlineOnly = Boolean(opts.outlineOnly);
+    const explicitRange = normalizeExplicitRange(opts.range, totalLines);
+    const maxBytes = Number.isFinite(Number(opts.maxBytes)) && Number(opts.maxBytes) > 0 ? Number(opts.maxBytes) : null;
+    if (opts.minTotalLines && totalLines < opts.minTotalLines) {
+        return { skipped: true, file: target.rel, totalLines, text: "" };
+    }
+    if (opts.minRangeLines && explicitRange && explicitRange[1] - explicitRange[0] + 1 < opts.minRangeLines) {
+        return { skipped: true, file: target.rel, totalLines, text: "" };
+    }
     const focusList = toArray(opts.focus)
         .flatMap((s) => String(s).split(","))
         .map((s) => s.trim())
@@ -228,7 +352,12 @@ export function buildFoldedFileView(rootDir, fileArg, opts = {}) {
     const result = (title, body, expandedRanges, foldedCount = 0) => {
         const fence = markdownFence(body);
         const warnLine = target.warning ? `⚠ ${target.warning}\n` : "";
-        const text = `${warnLine}${target.rel}${title}\n${fence}\n${body}\n${fence}`;
+        let text = `${warnLine}${target.rel}${title}\n${fence}\n${body}\n${fence}`;
+        let truncated = false;
+        if (maxBytes && Buffer.byteLength(text, "utf8") > maxBytes) {
+            text = truncateFenceSafeBytes(text, maxBytes, { footer: "… [truncated]" });
+            truncated = true;
+        }
         const renderedBytes = Buffer.byteLength(text, "utf8");
         return {
             file: target.rel,
@@ -238,27 +367,57 @@ export function buildFoldedFileView(rootDir, fileArg, opts = {}) {
             rawBytes,
             renderedBytes,
             savingsPct: rawBytes <= 0 ? 0 : Number((((rawBytes - renderedBytes) / rawBytes) * 100).toFixed(1)),
+            ...(truncated ? { truncated: true } : {}),
             ...(target.warning ? { warning: target.warning } : {}),
             text,
         };
     };
 
-    if (totalLines <= 65 && !focusList.length && !lineRanges.length) {
+    if (totalLines <= 65 && !focusList.length && !lineRanges.length && !outlineOnly && !explicitRange) {
         const body = renderSlice(lines, 1, totalLines).join("\n");
         return { ...result(`:L1-L${totalLines} (${totalLines}L, verbatim)`, body, [[1, totalLines]]), savingsPct: 0 };
     }
     const topLevel = fileSymbolTree(qctx, target.rel, totalLines);
+    const symbolCount = countSymbolsInTree(topLevel, explicitRange);
+    if (opts.minSymbols && symbolCount < opts.minSymbols) {
+        return { skipped: true, file: target.rel, totalLines, symbolCount, text: "" };
+    }
     if (!topLevel.length) {
-        const ranges = lineRanges.length ? lineRanges : [[1, Math.min(totalLines, 80)]];
+        const ranges = explicitRange
+            ? [explicitRange]
+            : lineRanges.length
+              ? lineRanges
+              : [[1, Math.min(totalLines, 80)]];
         const body = ranges.map(([s, e]) => renderSlice(lines, s, e).join("\n")).join("\n…\n");
         return result(` (${totalLines}L, no indexed symbols)`, body, ranges);
     }
-    const { outLines, expandedRanges, foldedCount } = foldSymbols(lines, topLevel, focusList, lineRanges);
-    const focusDesc = focusList.length
-        ? `focus=[${focusList.join(", ")}]`
-        : lineRanges.length
-          ? `lines=[${lineRanges.map(([s, e]) => `L${s}-L${e}`).join(",")}]`
-          : "outline";
+    if (explicitRange) {
+        const { outLines, expandedRanges, foldedCount } = foldRange(lines, topLevel, explicitRange, focusList, {
+            outlineOnly,
+        });
+        const [rs, re] = explicitRange;
+        const focusDesc = outlineOnly
+            ? `outline L${rs}-L${re}`
+            : focusList.length
+              ? `focus=[${focusList.join(", ")}]`
+              : `range=L${rs}-L${re}`;
+        return result(
+            `:L${rs}-L${re} (${totalLines}L · AST-folded ${focusDesc} · ${foldedCount} folded)`,
+            outLines.join("\n"),
+            expandedRanges,
+            foldedCount,
+        );
+    }
+    const { outLines, expandedRanges, foldedCount } = foldSymbols(lines, topLevel, focusList, lineRanges, {
+        outlineOnly,
+    });
+    const focusDesc = outlineOnly
+        ? "outline"
+        : focusList.length
+          ? `focus=[${focusList.join(", ")}]`
+          : lineRanges.length
+            ? `lines=[${lineRanges.map(([s, e]) => `L${s}-L${e}`).join(",")}]`
+            : "outline";
     return result(
         ` (${totalLines}L · AST-folded ${focusDesc} · ${foldedCount} folded)`,
         outLines.join("\n"),

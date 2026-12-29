@@ -605,4 +605,172 @@ describe("plexer explore", () => {
             /# explore: writeBlob[\s\S]*computeTax/,
         );
     });
+
+    it("AST-folds >45L containers on Turn-0 hints even when querying the container directly and keeps compact Types/Tests", async () => {
+        const root = mkdtempSync(join(tmpdir(), "plexer-explore-w5-container-"));
+        try {
+            mkdirSync(join(root, "src"), { recursive: true });
+            mkdirSync(join(root, "test"), { recursive: true });
+            writeFileSync(
+                join(root, "package.json"),
+                JSON.stringify({ name: "container-demo", type: "module", scripts: { test: "node --test" } }),
+            );
+            writeFileSync(
+                join(root, "src/types.ts"),
+                "export interface SettlementRule {\n    cap: number;\n    precision: number;\n}\n",
+            );
+            const methods = Array.from({ length: 7 }, (_, i) =>
+                [
+                    `    stage_${i}(amount: number, rule: SettlementRule): number {`,
+                    `        const a = amount + ${i};`,
+                    `        const b = Math.min(a, rule.cap);`,
+                    `        const c = b * 2;`,
+                    `        const d = c - 1;`,
+                    `        return d;`,
+                    "    }",
+                ].join("\n"),
+            );
+            writeFileSync(
+                join(root, "src/engine.ts"),
+                [
+                    'import type { SettlementRule } from "./types.ts";',
+                    "export class LedgerEngine {",
+                    "    region: string = 'us';",
+                    ...methods,
+                    "}",
+                ].join("\n") + "\n",
+            );
+            writeFileSync(
+                join(root, "test/engine.test.js"),
+                'import { LedgerEngine } from "../src/engine.ts";\ntest("runs", () => new LedgerEngine().stage_0(10, { cap: 100, precision: 2 }));\n',
+            );
+            await buildGraph(root, { graphOnly: true });
+            const res = explore(root, "how does LedgerEngine apply settlement stages", {
+                isHint: true,
+                budgetBytes: 3200,
+            });
+            assert.ok(res.ok, res.text);
+            assert.match(res.text, /\(AST-folded\)/, `expected AST-folded container in:\n${res.text}`);
+            assert.match(res.text, /Types:\n[\s\S]*SettlementRule/, `expected compact Types in:\n${res.text}`);
+            assert.match(res.text, /Tests: test\/engine\.test\.js \| Run: node --test test\/engine\.test\.js/);
+        } finally {
+            closeSqliteStores();
+            rmSync(root, { recursive: true, force: true });
+        }
+    });
+
+    it("resolves workspace-aware Cargo test commands for non-crates members and skips tests/common helpers", async () => {
+        const root = mkdtempSync(join(tmpdir(), "plexer-explore-w5-cargo-"));
+        try {
+            mkdirSync(join(root, "pkg-core/src"), { recursive: true });
+            mkdirSync(join(root, "pkg-core/tests/common"), { recursive: true });
+            writeFileSync(join(root, "Cargo.toml"), '[workspace]\nmembers = ["pkg-core"]\n');
+            writeFileSync(join(root, "pkg-core/Cargo.toml"), '[package]\nname = "ledger-core"\nversion = "0.1.0"\n');
+            writeFileSync(
+                join(root, "pkg-core/src/types.rs"),
+                "pub struct QuotaLimit {\n    pub ceiling: u64,\n    pub precision: u8,\n}\n",
+            );
+            writeFileSync(
+                join(root, "pkg-core/src/engine.rs"),
+                [
+                    "use crate::types::QuotaLimit;",
+                    "pub fn compute_ledger_stage(amount: u64, rule: &QuotaLimit) -> u64 {",
+                    "    amount.min(rule.ceiling).saturating_mul(2)",
+                    "}",
+                ].join("\n") + "\n",
+            );
+            writeFileSync(join(root, "pkg-core/tests/common/mod.rs"), "pub fn fixture_rule() -> u64 { 100 }\n");
+            writeFileSync(
+                join(root, "pkg-core/tests/engine_integration.rs"),
+                "use ledger_core::engine::compute_ledger_stage;\n#[test]\nfn engine_runs() { let _ = compute_ledger_stage; }\n",
+            );
+            await buildGraph(root, { graphOnly: true });
+            const res = explore(root, "how does compute_ledger_stage multiply an amount", {
+                isHint: true,
+                budgetBytes: 3200,
+            });
+            assert.ok(res.ok, res.text);
+            assert.match(res.text, /Types:\n[\s\S]*QuotaLimit/, `expected compact Types in:\n${res.text}`);
+            assert.match(
+                res.text,
+                /Tests: pkg-core\/tests\/engine_integration\.rs \| Run: cargo test -p ledger-core --test engine_integration/,
+                `expected workspace-aware Cargo test command in:\n${res.text}`,
+            );
+            assert.doesNotMatch(res.text, /Tests:.*tests\/common\/mod\.rs/, "must skip Rust test helpers in Tests:");
+        } finally {
+            closeSqliteStores();
+            rmSync(root, { recursive: true, force: true });
+        }
+    });
+
+    it("keeps Rust unit tests under src/tests/... runnable while skipping crate-root tests/ helpers", async () => {
+        const root = mkdtempSync(join(tmpdir(), "plexer-explore-w5-rust-srctests-"));
+        try {
+            mkdirSync(join(root, "src/tests/sub"), { recursive: true });
+            mkdirSync(join(root, "tests/helpers"), { recursive: true });
+            writeFileSync(join(root, "Cargo.toml"), '[package]\nname = "unit-demo"\nversion = "0.1.0"\n');
+            writeFileSync(join(root, "src/lib.rs"), "pub mod scheduler;\n#[cfg(test)]\nmod tests;\n");
+            writeFileSync(
+                join(root, "src/scheduler.rs"),
+                "pub fn schedule_dispatch_slot(slot: u64) -> u64 {\n    slot.saturating_add(1)\n}\n",
+            );
+            writeFileSync(
+                join(root, "src/tests/sub/scheduler_test.rs"),
+                "use crate::scheduler::schedule_dispatch_slot;\n#[test]\nfn runs_slot() { assert_eq!(schedule_dispatch_slot(1), 2); }\n",
+            );
+            writeFileSync(
+                join(root, "tests/helpers/scheduler_setup.rs"),
+                "use unit_demo::scheduler::schedule_dispatch_slot;\npub fn make_slot() -> u64 { schedule_dispatch_slot(2) }\n",
+            );
+            await buildGraph(root, { graphOnly: true });
+            const res = explore(root, "how does schedule_dispatch_slot advance a slot", {
+                isHint: true,
+                budgetBytes: 3200,
+            });
+            assert.ok(res.ok, res.text);
+            assert.match(
+                res.text,
+                /Tests: src\/tests\/sub\/scheduler_test\.rs \| Run: cargo test --lib scheduler/,
+                `expected src/tests/sub/scheduler_test.rs to stay runnable in:\n${res.text}`,
+            );
+            assert.doesNotMatch(
+                res.text,
+                /Tests:.*tests\/helpers\/scheduler_setup\.rs/,
+                "must still skip crate-root tests/helpers/scheduler_setup.rs",
+            );
+        } finally {
+            closeSqliteStores();
+            rmSync(root, { recursive: true, force: true });
+        }
+    });
+
+    it("expands multi-line top-level tables and preserves up to 96 chars in Further places for top-level lines", async () => {
+        const root = mkdtempSync(join(tmpdir(), "plexer-explore-w5-toplevel-"));
+        try {
+            mkdirSync(join(root, "src"), { recursive: true });
+            writeFileSync(
+                join(root, "src/routes.js"),
+                [
+                    "export const DEFAULT_WAREHOUSE_DISPATCH_TABLE = {",
+                    "    expressPalletChannel: '/api/v2/warehouse/pallets/express-dispatch-queue',",
+                    "    priorityCrateChannel: '/api/v2/warehouse/crates/priority-dispatch-queue',",
+                    "};",
+                ].join("\n") + "\n",
+            );
+            writeFileSync(
+                join(root, "src/secondary.js"),
+                "export const SECONDARY_WAREHOUSE_EXPRESS_DISPATCH_ROUTE_CONFIG_TABLE = '/api/v2/warehouse/pallets/secondary-long-path';\n",
+            );
+            await buildGraph(root, { graphOnly: true });
+            const res = explore(root, "where is the warehouse express pallet dispatch table configured", {
+                budgetBytes: 3200,
+            });
+            assert.ok(res.ok, res.text);
+            assert.match(res.text, /DEFAULT_WAREHOUSE_DISPATCH_TABLE/);
+            assert.match(res.text, /expressPalletChannel/);
+        } finally {
+            closeSqliteStores();
+            rmSync(root, { recursive: true, force: true });
+        }
+    });
 });

@@ -4,7 +4,8 @@
  * A question gets the source of the best matches in call order, then one line for each further place worth a look.
  * Symbol names get their definition with callers and callees, or the call path that joins them.
  */
-import { basename, posix, resolve } from "node:path";
+import { existsSync, readFileSync } from "node:fs";
+import { basename, dirname, join, posix, relative, resolve } from "node:path";
 import { buildFoldedFileView } from "../ask/fold.js";
 import { loadGraphCached } from "../context/graph-store.js";
 import { assertPrefixIndexed } from "../context/scopes.js";
@@ -68,7 +69,7 @@ const MAX_LINE = 300;
 const MAX_TITLE = 120,
     MAX_SECTIONS = 2;
 /** Lines shown of the code that is outside every function and class of a file. */
-const MAX_TOP_LEVEL_LINES = 8;
+const MAX_TOP_LEVEL_LINES = 12;
 /** Overrides of one method look alike, so the list names the others. */
 const MAX_SAME_NAME = 2;
 const NO_INDEX = "No index here. Run `plexer build` first.";
@@ -291,6 +292,43 @@ function signatureEnd(lines, start, end, limit) {
     return start;
 }
 
+/** Boosts the highest-density contiguous body window inside a >50L symbol so excerpts stay readable instead of scattering 1-liners. */
+function boostContiguousBodyWindow(lines, span, sigEnd, end, maxLines, isCommentLine, rarity, want) {
+    const bodyBudget = Math.max(0, maxLines - (sigEnd - span.start + 1));
+    if (bodyBudget <= 0) return;
+    const lineScore = new Float64Array(end - span.start + 1);
+    const execBody = [];
+    for (let l = sigEnd + 1; l <= end; l++) {
+        const raw = lines[l - 1];
+        if (!raw.trim() || TRIVIAL_LINE.test(raw)) continue;
+        execBody.push(l);
+        const commentish = isCommentLine.has(l);
+        const matched = valueOf(raw, rarity);
+        let score = commentish ? 0.15 : 1.0;
+        if (matched) score += commentish ? 0.8 + matched * 0.2 : 12 + matched * 2;
+        if (!commentish && BRANCH_LINE.test(raw)) score += /\breturn\b/.test(raw) ? 3.5 : 2.0;
+        lineScore[l - span.start] = score;
+    }
+    if (!execBody.length) return;
+    const k = Math.min(Math.max(6, Math.floor(bodyBudget * 0.72)), execBody.length);
+    let curSum = 0;
+    for (let i = 0; i < k; i++) curSum += lineScore[execBody[i] - span.start];
+    let bestSum = curSum;
+    let bestStartIdx = 0;
+    for (let i = k; i < execBody.length; i++) {
+        curSum += lineScore[execBody[i] - span.start] - lineScore[execBody[i - k] - span.start];
+        if (curSum > bestSum + 1e-6) {
+            bestSum = curSum;
+            bestStartIdx = i - k + 1;
+        }
+    }
+    for (let i = bestStartIdx; i < bestStartIdx + k; i++) {
+        const l = execBody[i];
+        const own = lineScore[l - span.start];
+        want(l, (isCommentLine.has(l) ? 2.5 : 22) + own * 0.5);
+    }
+}
+
 /**
  * A whole body when it is short. Otherwise the signature, matched regions with neighboring context, branches, and
  * remaining executable code lines up to `maxLines`.
@@ -320,6 +358,7 @@ function excerpt(lines, node, { maxLines, wholeUpTo = maxLines, keyLines = [], r
         }
         let inDocstring = false;
         const isCommentLine = new Set();
+        const branchScore = total > 50 && keyLines.length === 0 ? 3 : 4;
         for (let l = span.start; l <= end; l++) {
             const raw = lines[l - 1];
             const tripleCount = (raw.match(/"""|'''/g) ?? []).length;
@@ -337,7 +376,10 @@ function excerpt(lines, node, { maxLines, wholeUpTo = maxLines, keyLines = [], r
                     want(l + 2, 3 + matched * 0.2);
                 }
             }
-            if (!commentish && BRANCH_LINE.test(raw)) want(l, 4);
+            if (!commentish && BRANCH_LINE.test(raw)) want(l, branchScore);
+        }
+        if (total > 50 && keyLines.length === 0 && !CONTAINER_KINDS.has(node.kind)) {
+            boostContiguousBodyWindow(lines, span, sigEnd, end, maxLines, isCommentLine, rarity, want);
         }
         // Fill remaining line capacity with contiguous executable code before pure doc/comment filler.
         for (let l = span.start; l <= end; l++) {
@@ -391,15 +433,35 @@ function topLevelFinder(graph, read, rarity) {
         if (known.has(path)) return known.get(path);
         const lines = read(path) ?? [],
             inside = new Set(),
-            found = new Map();
+            found = new Map(),
+            directNonComment = [];
         for (const node of graph._nodesByPath.get(path) ?? []) {
             const span = isSymbol(node) ? parseNodeSpan(node) : null;
             if (span) for (let line = startWithComment(span, lines); line <= span.end; line++) inside.add(line);
         }
         lines.forEach((text, i) => {
-            const value = inside.has(i + 1) ? 0 : valueOf(text, rarity);
-            if (value) found.set(i + 1, value);
+            const lineNum = i + 1;
+            const rawVal = inside.has(lineNum) ? 0 : valueOf(text, rarity);
+            if (rawVal) {
+                const isComment = COMMENT_OR_BLANK.test(text);
+                const value = isComment ? rawVal * 0.35 : rawVal;
+                found.set(lineNum, value);
+                if (!isComment) directNonComment.push([lineNum, value]);
+            }
         });
+        const creditNeighbor = (lineNum, val) => {
+            if (lineNum < 1 || lineNum > lines.length || inside.has(lineNum)) return;
+            const text = lines[lineNum - 1];
+            if (!text.trim() || COMMENT_OR_BLANK.test(text)) return;
+            found.set(lineNum, Math.max(found.get(lineNum) ?? 0, val));
+        };
+        for (const [lineNum, value] of directNonComment) {
+            const text = lines[lineNum - 1];
+            if (/^\s+\S/.test(text)) creditNeighbor(lineNum - 1, value * 0.45);
+            const codePart = text.replace(/\s*(?:\/\/|--).*$/, "").trimEnd();
+            if (/[{[(=,:]$/.test(codePart)) creditNeighbor(lineNum + 1, value * 0.45);
+        }
+        found.hasNonComment = directNonComment.length > 0;
         known.set(path, found);
         return found;
     };
@@ -558,28 +620,40 @@ function alreadyCovered(seen, cut, node) {
     return covered / total >= 0.5;
 }
 
-/** True when `node` is a huge container (`class`, `impl`, `module`, ...) that wraps indexed member symbols. */
+const CALLABLE_MEMBER_KINDS = new Set(["function", "method", "constructor", "component", "hook"]);
+
+/** True when `node` is a large container (`class`, `impl`, `struct`, ...) wrapping >=3 callable member symbols. */
 function isLargeContainer(graph, node) {
     if (!CONTAINER_KINDS.has(node.kind)) return false;
     const span = parseNodeSpan(node);
-    if (!span || span.end - span.start + 1 <= 100) return false;
+    if (!span || span.end - span.start + 1 <= 45) return false;
     const siblings = graph._nodesByPath.get(node.path) ?? [];
-    return siblings.some(
-        (other) => other !== node && isSymbol(other) && !CONTAINER_KINDS.has(other.kind) && contains(node, other),
-    );
+    let memberCount = 0;
+    for (const other of siblings) {
+        if (other !== node && isSymbol(other) && CALLABLE_MEMBER_KINDS.has(other.kind) && contains(node, other)) {
+            if (++memberCount >= 3) return true;
+        }
+    }
+    return false;
 }
 
 /**
  * AST-folded excerpt of a large container (`class`, `struct`, `impl`, ...) focusing on its matched member(s) while
- * folding untouched sibling methods to 1-line signatures. Returns null if folding does not help or exceeds `maxBytes`.
+ * folding untouched sibling methods to 1-line signatures, or rendering a folded container outline when `outlineOnly`.
+ * Returns null if folding does not help or exceeds `maxBytes`.
  */
-function foldedContainerCut(root, graph, node, focusMembers, maxBytes) {
-    if (!root || !CONTAINER_KINDS.has(node.kind) || !focusMembers.length) return null;
+function foldedContainerCut(root, graph, node, focusMembers, maxBytes, { outlineOnly = false } = {}) {
+    if (!root || !CONTAINER_KINDS.has(node.kind)) return null;
+    if (!outlineOnly && !focusMembers.length) return null;
     const span = parseNodeSpan(node);
     if (!span || span.end - span.start + 1 <= 45) return null;
-    const focus = focusMembers.map((m) => qualifiedName(m) || m.name).filter(Boolean);
-    if (!focus.length) return null;
-    const view = buildFoldedFileView(root, node.path, { graph, focus });
+    const focus = outlineOnly ? [] : focusMembers.map((m) => qualifiedName(m) || m.name).filter(Boolean);
+    if (!outlineOnly && !focus.length) return null;
+    const view = buildFoldedFileView(root, node.path, {
+        graph,
+        range: [span.start, span.end],
+        ...(outlineOnly ? { outlineOnly: true } : { focus }),
+    });
     if (view.error || !view.foldedCount) return null;
     const rawLines = view.text.split("\n");
     const open = rawLines.findIndex((line) => /^`{3,}/.test(line));
@@ -618,7 +692,20 @@ function foldedContainerCut(root, graph, node, focusMembers, maxBytes) {
 
 /** Source of the best places that fit, prioritizing substantive implementations over thin wrappers and tests. */
 function bestSources(
-    { root, graph, idx, read, rarity, topLevel, namedSet, literalNames, isFlowQuery, allowTests, allowExamples },
+    {
+        root,
+        graph,
+        idx,
+        read,
+        rarity,
+        topLevel,
+        hasNonCommentTopLevel,
+        namedSet,
+        literalNames,
+        isFlowQuery,
+        allowTests,
+        allowExamples,
+    },
     places,
     budget,
     {
@@ -662,7 +749,8 @@ function bestSources(
                 [...cuts.keys()].filter((seen) => seen.name === node.name).length >= MAX_SAME_NAME)
         )
             return false;
-        if (isWholeFile(node) && !topLevel(node.path).size) return false;
+        if (isWholeFile(node) && !(hasNonCommentTopLevel ? hasNonCommentTopLevel(node.path) : topLevel(node.path).size))
+            return false;
         const share = shareFor(cuts.size);
         const cutTo = (maxLines) =>
             isWholeFile(node)
@@ -709,14 +797,55 @@ function bestSources(
                 )
                 .slice(0, 2)
                 .map(({ node: m }) => m);
-            const folded = foldedContainerCut(root, graph, node, rankedMembers, shareFor(cuts.size));
+            const share = shareFor(cuts.size);
+            const tryFold = (members) => {
+                if (!members.length) return null;
+                return (
+                    foldedContainerCut(root, graph, node, members, share) ??
+                    (members.length > 1 ? foldedContainerCut(root, graph, node, members.slice(0, 1), share) : null)
+                );
+            };
+            let folded = null;
+            let bestMember = rankedMembers[0] ?? null;
+            if (rankedMembers.length > 0) {
+                folded = tryFold(rankedMembers);
+            } else {
+                const lines = read(node.path) ?? [];
+                const childNodes = (graph._nodesByPath.get(node.path) ?? []).filter(
+                    (m) =>
+                        m !== node && isSymbol(m) && !CONTAINER_KINDS.has(m.kind) && contains(node, m) && !cuts.has(m),
+                );
+                const scoredChildren = childNodes
+                    .map((m) => {
+                        const sp = parseNodeSpan(m);
+                        if (!sp) return { m, val: 0, len: 0 };
+                        const endLn = Math.min(sp.end, lines.length);
+                        let val = valueOf(`${m.name} ${m.signature ?? ""}`, rarity) * 2;
+                        for (let l = sp.start; l <= endLn; l++) {
+                            const raw = lines[l - 1];
+                            if (!COMMENT_OR_BLANK.test(raw)) val += valueOf(raw, rarity);
+                        }
+                        const isCtor =
+                            m.kind === "constructor" ||
+                            /^(?:constructor|new|__init__|init|default)$/i.test(m.name ?? "");
+                        return { m, val, isCtor, len: endLn - sp.start + 1 };
+                    })
+                    .sort((a, b) => b.val - a.val || Number(b.isCtor) - Number(a.isCtor) || b.len - a.len);
+                const matchedChildren = scoredChildren.filter((c) => c.val > 0).map((c) => c.m);
+                if (matchedChildren.length > 0) {
+                    folded = tryFold(matchedChildren.slice(0, 2));
+                    bestMember = matchedChildren[0];
+                }
+                if (!folded) {
+                    folded = foldedContainerCut(root, graph, node, [], share, { outlineOnly: true });
+                }
+            }
             if (folded && !cuts.has(node) && ![...cuts].some(([seen, cut]) => alreadyCovered(seen, cut, node))) {
                 cuts.set(node, folded.cut);
                 left -= folded.bytes;
                 continue;
             }
             deferredOther.push(node);
-            const bestMember = rankedMembers[0];
             if (bestMember && !queued.has(bestMember.id)) {
                 queued.add(bestMember.id);
                 tryAdd(bestMember);
@@ -781,14 +910,86 @@ function oneLine(node, maxSig = MAX_SIGNATURE, compact = false) {
     return clip(text, maxSig);
 }
 
+function listPlacesInline(
+    { read, topLevel },
+    places,
+    skip,
+    budget,
+    { maxSig = MAX_SIGNATURE, maxSameName = Infinity, maxPerFile = 4, compact = false, sigIds = null, maxRichSigs = 4 },
+) {
+    const byFile = new Map(),
+        listed = new Set(),
+        sameName = new Map();
+    let used = 0,
+        richSigs = 0;
+    for (const { node } of places) {
+        if (skip.some((seen) => seen === node || contains(seen, node))) continue;
+        if (!isWholeFile(node) && (sameName.get(node.name) ?? 0) >= maxSameName) continue;
+        const [at] = isWholeFile(node) ? best(topLevel(node.path), 1) : [],
+            entry = byFile.get(node.path);
+        if (isWholeFile(node) && !at && (entry || skip.some((seen) => seen.path === node.path))) continue;
+        if (entry && entry.inlineItems.length + entry.extraLines.length >= maxPerFile) continue;
+        let bytes = 0;
+        let inlineItem = null;
+        let extraLine = null;
+        if (!isWholeFile(node)) {
+            const wantRichSig = compact && sigIds?.has(node.id) && richSigs < maxRichSigs && used < budget - 320;
+            inlineItem = `${node.span.replaceAll("L", "")} ${oneLine(node, wantRichSig ? 48 : maxSig, wantRichSig ? false : compact)}`;
+            bytes = entry
+                ? 2 + Buffer.byteLength(inlineItem)
+                : Buffer.byteLength(node.path) + 2 + Buffer.byteLength(inlineItem) + 1;
+            if (used + bytes > budget) break;
+            if (wantRichSig) richSigs++;
+        } else {
+            const topRaw = at ? read(node.path)[at - 1] : "";
+            const topWidth = COMMENT_OR_BLANK.test(topRaw) ? maxSig : Math.max(maxSig, 96);
+            extraLine = at ? `  ${at}  ${clip(topRaw.trim(), topWidth)}` : "";
+            bytes = (entry ? 0 : Buffer.byteLength(node.path) + 1) + (extraLine ? Buffer.byteLength(extraLine) + 1 : 0);
+            if (used + bytes > budget) break;
+        }
+        used += bytes;
+        const target = entry ?? { inlineItems: [], extraLines: [] };
+        if (!entry) byFile.set(node.path, target);
+        if (inlineItem) target.inlineItems.push(inlineItem);
+        if (extraLine) target.extraLines.push(extraLine);
+        listed.add(node);
+        if (!isWholeFile(node)) sameName.set(node.name, (sameName.get(node.name) ?? 0) + 1);
+    }
+    const text = [...byFile]
+        .map(([path, entry]) => {
+            const headLine = entry.inlineItems.length ? `${path}  ${entry.inlineItems.join(", ")}` : path;
+            return entry.extraLines.length ? [headLine, ...entry.extraLines].join("\n") : headLine;
+        })
+        .join("\n");
+    return { text, listed };
+}
+
 /** One line per place, grouped by file. A file that only its path describes gets no line. */
 function listPlaces(
     { read, topLevel },
     places,
     skip,
     budget,
-    { maxSig = MAX_SIGNATURE, maxSameName = Infinity, compact = false, sigIds = null, maxRichSigs = 4 } = {},
+    {
+        maxSig = MAX_SIGNATURE,
+        maxSameName = Infinity,
+        maxPerFile = Infinity,
+        compact = false,
+        inline = false,
+        sigIds = null,
+        maxRichSigs = 4,
+    } = {},
 ) {
+    if (inline) {
+        return listPlacesInline({ read, topLevel }, places, skip, budget, {
+            maxSig,
+            maxSameName,
+            maxPerFile,
+            compact,
+            sigIds,
+            maxRichSigs,
+        });
+    }
     const byFile = new Map(),
         listed = new Set(),
         sameName = new Map();
@@ -800,12 +1001,15 @@ function listPlaces(
         const [at] = isWholeFile(node) ? best(topLevel(node.path), 1) : [],
             isKnown = byFile.has(node.path);
         if (isWholeFile(node) && !at && (isKnown || skip.some((seen) => seen.path === node.path))) continue;
+        if (isKnown && byFile.get(node.path).length >= maxPerFile) continue;
         const wantRichSig =
             !isWholeFile(node) && compact && sigIds?.has(node.id) && richSigs < maxRichSigs && used < budget - 320;
+        const topRaw = at ? read(node.path)[at - 1] : "";
+        const topWidth = COMMENT_OR_BLANK.test(topRaw) ? maxSig : Math.max(maxSig, 96);
         const line = !isWholeFile(node)
             ? `  ${node.span.replaceAll("L", "")}  ${oneLine(node, wantRichSig ? 48 : maxSig, wantRichSig ? false : compact)}`
             : at
-              ? `  ${at}  ${clip(read(node.path)[at - 1].trim(), maxSig)}`
+              ? `  ${at}  ${clip(topRaw.trim(), topWidth)}`
               : "";
         const bytes = (line && Buffer.byteLength(line) + 1) + (isKnown ? 0 : Buffer.byteLength(node.path) + 1);
         if (used + bytes > budget) break;
@@ -822,8 +1026,16 @@ function listPlaces(
     };
 }
 
-function furtherPlaces(view, places, shown, budget, compact = true, sigIds = null) {
-    return listPlaces(view, places, shown, budget, { compact, sigIds }).text;
+function furtherPlaces(
+    view,
+    places,
+    shown,
+    budget,
+    compact = true,
+    sigIds = null,
+    { inline = false, maxPerFile = Infinity } = {},
+) {
+    return listPlaces(view, places, shown, budget, { compact, inline, maxPerFile, sigIds }).text;
 }
 
 const describe = (nodes) =>
@@ -854,34 +1066,46 @@ function documentLine(ranking) {
     return `In the documentation: ${sections.map(({ node }) => `${pointerOf(node)} "${clip(node.name, MAX_SIGNATURE)}"`).join(", ")}`;
 }
 
-function oneLineTypeDef(node, read) {
+function oneLineTypeDef(node, read, maxLine = MAX_TYPE_LINE) {
     const lines = read(node.path);
     const span = parseNodeSpan(node);
     if (lines && span && span.start <= lines.length) {
         const end = Math.min(span.end, lines.length, span.start + 5);
         const raw = [];
+        let inDocstring = false;
         for (let l = span.start; l <= end; l++) {
             const trimmed = lines[l - 1].trim();
-            if (!trimmed || COMMENT_OR_BLANK.test(trimmed)) continue;
+            const tripleCount = (trimmed.match(/"""|'''/g) ?? []).length;
+            const isDoc = inDocstring || /^(?:"""|''')/.test(trimmed);
+            if (tripleCount % 2 === 1) inDocstring = !inDocstring;
+            if (!trimmed || isDoc || COMMENT_OR_BLANK.test(trimmed)) continue;
             raw.push(trimmed);
-            if (raw.join(" ").length >= MAX_TYPE_LINE) break;
+            if (raw.join(" ").length >= maxLine) break;
         }
         if (raw.length) {
             let joined = raw.join(" ").replace(/\s+/g, " ");
-            if (end < span.end && joined.length < MAX_TYPE_LINE - 4) {
+            if (end < span.end && joined.length < maxLine - 4) {
                 const opens = (joined.match(/\{/g) ?? []).length;
                 const closes = (joined.match(/\}/g) ?? []).length;
                 joined += opens > closes ? " … }" : " …";
             }
-            return clip(joined, MAX_TYPE_LINE);
+            return clip(joined, maxLine);
         }
     }
     const sig = (node.signature ?? "").replace(/\s+/g, " ").trim();
-    return clip(sig || `${node.kind} ${labelOf(node)}`, MAX_TYPE_LINE);
+    return clip(sig || `${node.kind} ${labelOf(node)}`, maxLine);
 }
 
 /** Compact 1-line definitions of local types/structs/interfaces referenced by `shown` symbols. */
-function referencedTypesSection(graph, idx, read, shown, maxBytes = MAX_TYPES_BYTES) {
+function referencedTypesSection(
+    graph,
+    idx,
+    read,
+    shown,
+    maxBytes = MAX_TYPES_BYTES,
+    maxTypes = 5,
+    maxLine = MAX_TYPE_LINE,
+) {
     if (!shown.length || maxBytes < 60) return "";
     const shownIds = new Set(shown.map((n) => n.id));
     const isCovered = (target) => shownIds.has(target.id) || shown.some((seen) => contains(seen, target));
@@ -922,11 +1146,12 @@ function referencedTypesSection(graph, idx, read, shown, maxBytes = MAX_TYPES_BY
                 if (target?.path) candFiles.add(target.path);
             }
         }
-        if (node.path.endsWith(".go")) {
+        if (node.path.endsWith(".go") || node.path.endsWith(".rs")) {
+            const ext = node.path.endsWith(".rs") ? ".rs" : ".go";
             const dir = posix.dirname(node.path);
             for (const path of graph._nodesByPath?.keys() ?? []) {
                 if (candFiles.size >= 14) break;
-                if (path.endsWith(".go") && posix.dirname(path) === dir && !isTestPath(path)) candFiles.add(path);
+                if (path.endsWith(ext) && posix.dirname(path) === dir && !isTestPath(path)) candFiles.add(path);
             }
         }
         let scanned = 0;
@@ -948,9 +1173,9 @@ function referencedTypesSection(graph, idx, read, shown, maxBytes = MAX_TYPES_BY
     const byFile = new Map();
     let used = Buffer.byteLength("Types:");
     let count = 0;
-    for (const { node } of ranked.slice(0, 5)) {
+    for (const { node } of ranked.slice(0, maxTypes)) {
         const start = parseNodeSpan(node)?.start ?? 1;
-        const line = `  ${start}: ${oneLineTypeDef(node, read)}`;
+        const line = `  ${start}: ${oneLineTypeDef(node, read, maxLine)}`;
         const isKnown = byFile.has(node.path);
         const bytes = Buffer.byteLength(line) + 1 + (isKnown ? 0 : Buffer.byteLength(node.path) + 1);
         if (used + bytes > maxBytes) {
@@ -980,10 +1205,63 @@ function isRunnableCoupledTest(relPath) {
     if (!norm || !isTestPath(norm) || NON_RUNNABLE_TEST_BASE_RE.test(base)) return false;
     if (HELPER_DIR_RE.test(norm) && !NAMED_AS_TEST_RE.test(base)) return false;
     if (/\.(?:py|go)$/.test(base) && !/^tests?[_.]|_test\.\w+$/.test(base)) return false;
+    const rustInteg = !/(?:^|\/)src\//.test(norm) ? /(?:^|\/)tests\/(.+)\.rs$/.exec(norm) : null;
+    if (rustInteg) {
+        const sub = rustInteg[1];
+        if (sub.includes("/") && !/^[^/]+\/main$/.test(sub)) return false;
+    }
     return true;
 }
 
-function targetedTestCommand(runner, files) {
+function parseCargoPackageName(tomlText) {
+    let inPackage = false;
+    for (const rawLine of String(tomlText || "").split(/\r?\n/)) {
+        const line = rawLine.replace(/#.*$/, "").trim();
+        if (!line) continue;
+        if (line.startsWith("[")) {
+            inPackage = line === "[package]";
+            continue;
+        }
+        if (inPackage) {
+            const m = /^name\s*=\s*["']([^"']+)["']/.exec(line);
+            if (m) return m[1];
+        }
+    }
+    return null;
+}
+
+function resolveCargoWorkspacePackage(absRoot, relPath, cache = null) {
+    if (!absRoot || !relPath) return null;
+    const rootAbs = resolve(absRoot);
+    const startDir = dirname(resolve(rootAbs, toPosixPath(relPath).replace(/^\.\//, "")));
+    if (cache?.has(startDir)) return cache.get(startDir);
+    let cur = startDir;
+    let found = null;
+    while (cur === rootAbs || cur.startsWith(`${rootAbs}/`) || cur.startsWith(`${rootAbs}\\`)) {
+        const tomlPath = join(cur, "Cargo.toml");
+        if (existsSync(tomlPath)) {
+            try {
+                const pkg = parseCargoPackageName(readFileSync(tomlPath, "utf8"));
+                if (pkg) {
+                    const crateRel = toPosixPath(relative(rootAbs, cur)).replace(/^\.\//, "");
+                    const isWorkspaceMember = Boolean(crateRel && crateRel !== ".");
+                    found = { pkg, crateRelDir: isWorkspaceMember ? crateRel : "", isWorkspaceMember };
+                    break;
+                }
+            } catch {
+                /* ignore unreadable Cargo.toml */
+            }
+        }
+        if (cur === rootAbs) break;
+        const parent = dirname(cur);
+        if (parent === cur) break;
+        cur = parent;
+    }
+    cache?.set(startDir, found);
+    return found;
+}
+
+function targetedTestCommand(runner, files, root = null, cargoCache = null) {
     if (!runner || runner.kind === "unknown" || !files.length) return "";
     if (runner.kind === "node-test") {
         const base = runner.baseArgs?.length ? runner.baseArgs : ["--test"];
@@ -1015,11 +1293,20 @@ function targetedTestCommand(runner, files) {
     }
     if (runner.kind === "cargo-test") {
         const norm = toPosixPath(files[0]).replace(/^\.\//, "");
-        const crateInteg = /^crates\/([^/]+)\/tests\/([^/]+)\.rs$/.exec(norm);
+        const pkgInfo = root ? resolveCargoWorkspacePackage(root, norm, cargoCache) : null;
+        const pkgFlag = pkgInfo?.isWorkspaceMember && pkgInfo.pkg ? `-p ${pkgInfo.pkg} ` : "";
+        const relToCrate =
+            pkgInfo?.crateRelDir && norm.startsWith(`${pkgInfo.crateRelDir}/`)
+                ? norm.slice(pkgInfo.crateRelDir.length + 1)
+                : norm;
+        const directInteg = /^tests\/([^/]+)\.rs$/.exec(relToCrate);
+        if (directInteg) return `cargo test ${pkgFlag}--test ${directInteg[1]}`;
+        const dirMainInteg = /^tests\/([^/]+)\/main\.rs$/.exec(relToCrate);
+        if (dirMainInteg) return `cargo test ${pkgFlag}--test ${dirMainInteg[1]}`;
+        const crateInteg = /^crates\/([^/]+)\/tests\/([^/]+)(?:\/main)?\.rs$/.exec(norm);
         if (crateInteg) return `cargo test -p ${crateInteg[1]} --test ${crateInteg[2]}`;
-        if (norm.startsWith("tests/") && norm.endsWith(".rs")) return `cargo test --test ${basename(norm, ".rs")}`;
         const mod = basename(norm, ".rs").replace(/_test$/, "");
-        return mod ? `cargo test --lib ${mod}` : "cargo test";
+        return mod ? `cargo test ${pkgFlag}--lib ${mod}` : `cargo test ${pkgFlag}`.trim();
     }
     if (runner.kind === "lune") return `lune run ${files[0]}`;
     if (runner.kind === "npm-test" || !runner.supportsFileArgs) return runner.fullCommand || "npm test";
@@ -1027,7 +1314,7 @@ function targetedTestCommand(runner, files) {
 }
 
 /** Compact 1-2 line footer naming coupled test files and a targeted runnable test command. */
-function coupledTestsFooter(root, graph, shown, maxBytes = MAX_TESTS_BYTES) {
+function coupledTestsFooter(root, graph, shown, maxBytes = MAX_TESTS_BYTES, { singleLine = false } = {}) {
     if (!shown.length || maxBytes < 48) return "";
     const prod = shown.filter((node) => !isTestPath(node.path));
     if (!prod.length) return "";
@@ -1065,15 +1352,22 @@ function coupledTestsFooter(root, graph, shown, maxBytes = MAX_TESTS_BYTES) {
         )
         .map(([file]) => file);
     const runner = detectTestRunner(root);
-    for (let k = Math.min(3, allTests.length); k >= 1; k--) {
+    const cargoCache = new Map();
+    for (let k = Math.min(singleLine ? 1 : 3, allTests.length); k >= 1; k--) {
         const picked = allTests.slice(0, k);
-        const extra = allTests.length > k ? ` (+${allTests.length - k} more)` : "";
+        const extra = !singleLine && allTests.length > k ? ` (+${allTests.length - k} more)` : "";
         const filesText = `${picked.join(", ")}${extra}`;
-        const cmd = targetedTestCommand(runner, picked);
+        const cmd = targetedTestCommand(runner, picked, root, cargoCache);
         const single = cmd ? `Tests: ${filesText} | Run: ${cmd}` : `Tests: ${filesText}`;
-        if (single.length <= 130 && Buffer.byteLength(single) <= maxBytes) return single;
-        const twoLine = cmd ? `Tests: ${filesText}\nRun: ${cmd}` : `Tests: ${filesText}`;
-        if (Buffer.byteLength(twoLine) <= maxBytes) return twoLine;
+        if (single.length <= (singleLine ? 150 : 130) && Buffer.byteLength(single) <= maxBytes) return single;
+        if (singleLine && k === 1 && extra) {
+            const compactSingle = cmd ? `Tests: ${picked[0]} | Run: ${cmd}` : `Tests: ${picked[0]}`;
+            if (Buffer.byteLength(compactSingle) <= maxBytes) return compactSingle;
+        }
+        if (!singleLine) {
+            const twoLine = cmd ? `Tests: ${filesText}\nRun: ${cmd}` : `Tests: ${filesText}`;
+            if (Buffer.byteLength(twoLine) <= maxBytes) return twoLine;
+        }
     }
     const fallback = `Tests: ${allTests[0]}`;
     return Buffer.byteLength(fallback) <= maxBytes ? fallback : truncateUtf8Bytes(fallback, maxBytes, "…");
@@ -1114,7 +1408,7 @@ function shouldShowHintSource(ranking, places, view) {
     const ev = topHintEvidence(ranking, places, view);
     if (!ev) return false;
     const { prod, top1, logSize, exact, exactWeight, cov1, strong1 } = ev;
-    if (isWholeFile(top1.node) && !view.topLevel(top1.node.path).size) return false;
+    if (isWholeFile(top1.node) && !view.hasNonCommentTopLevel(top1.node.path)) return false;
     if (places[0] && top1.score < places[0].score * 0.85) return false;
     if (!exact.length) return false;
     const scoreFloor =
@@ -1141,6 +1435,104 @@ function shouldShowHintSource(ranking, places, view) {
     return false;
 }
 
+const HINT_HEADER_BYTES = 43; // "[plexer] Current source; treat it as read.\n"
+
+function effectiveHeadBytes(isHint, head, ranking) {
+    if (!isHint) return Buffer.byteLength(head);
+    const corr = correctionNote(ranking);
+    return HINT_HEADER_BYTES + (corr ? Buffer.byteLength(corr) + 2 : 0);
+}
+
+function computeQuestionBudgets(isHint, budget, ranking, headBytes, places, prodPlaces) {
+    const effectiveBudget = isHint
+        ? Math.min(budget, ranking.named.length ? HINT_BYTES_WITH_SOURCE : HINT_BYTES_UNNAMED_SOURCE)
+        : budget;
+    const headerPad = isHint ? 16 : 40;
+    const avail = Math.max(400, effectiveBudget - headBytes - (isHint ? 16 : 70));
+    const hasNamed = ranking.named.length > 0;
+    const topBudgetEstimate =
+        places.length > 1 && avail >= 800
+            ? isHint
+                ? effectiveBudget >= 2400
+                    ? hasNamed
+                        ? 190
+                        : 280
+                    : 0
+                : Math.min(Math.floor(avail * (hasNamed ? 0.058 : TOP_MAP_SHARE)), hasNamed ? 460 : MAX_TOP_MAP_BYTES)
+            : 0;
+    const sourceBudget = isHint
+        ? Math.min(
+              Math.floor(avail * (hasNamed ? 0.78 : 0.73)),
+              Math.max(300, avail - topBudgetEstimate - (hasNamed ? 420 : 500)),
+          )
+        : Math.floor(Math.max(300, avail - topBudgetEstimate) * SOURCE_SHARE);
+    const top1Node = prodPlaces[0]?.node ?? places[0].node;
+    const top1Score = prodPlaces[0]?.score ?? places[0].score;
+    const top2Score = prodPlaces[1]?.score ?? places[1]?.score ?? 0;
+    const nextFileScore = prodPlaces.find(({ node }) => node.path !== top1Node.path)?.score ?? 0;
+    const top1Named = ranking.named.includes(top1Node.name);
+    const singleNamedTop1 = top1Named && ranking.named.length === 1;
+    const dominantSymbol =
+        ranking.named.length <= 1 && (top2Score <= 0 || top1Score >= (top1Named ? 1.15 : 1.3) * top2Score);
+    const hintDominant = dominantSymbol || singleNamedTop1;
+    const exploreDominant = hintDominant || nextFileScore <= 0 || top1Score >= 1.25 * nextFileScore;
+    const firstShareCap = isHint
+        ? Math.min(
+              singleNamedTop1 ? 2000 : hintDominant ? 1800 : 1520,
+              Math.floor(sourceBudget * (singleNamedTop1 ? 0.82 : hintDominant ? 0.74 : 0.62)),
+          )
+        : null;
+    return {
+        effectiveBudget,
+        headerPad,
+        topBudgetEstimate,
+        sourceBudget,
+        firstShareCap,
+        singleNamedTop1,
+        exploreDominant,
+    };
+}
+
+function buildEnrichedSections({
+    root,
+    graph,
+    idx,
+    read,
+    isHint,
+    effectiveBudget,
+    headerPad,
+    headBytes,
+    topSection,
+    source,
+    shown,
+    prodPlaces,
+}) {
+    const allowEnrich = shown.length > 0 && effectiveBudget >= 2400;
+    const usedCore =
+        headBytes + (topSection ? Buffer.byteLength(topSection) + 2 : 0) + (source ? Buffer.byteLength(source) + 2 : 0);
+    const typesCap = Math.min(isHint ? 150 : MAX_TYPES_BYTES, Math.max(0, effectiveBudget - usedCore - headerPad));
+    const typesSection =
+        allowEnrich && typesCap >= 60
+            ? referencedTypesSection(graph, idx, read, shown, typesCap, isHint ? 2 : 5, isHint ? 85 : MAX_TYPE_LINE)
+            : "";
+    const usedWithTypes = usedCore + (typesSection ? Buffer.byteLength(typesSection) + 2 : 0);
+    const testsCap = Math.min(isHint ? 115 : MAX_TESTS_BYTES, Math.max(0, effectiveBudget - usedWithTypes - headerPad));
+    const testsSection =
+        allowEnrich && testsCap >= 48 ? coupledTestsFooter(root, graph, shown, testsCap, { singleLine: isHint }) : "";
+    const usedBytes = usedWithTypes + (testsSection ? Buffer.byteLength(testsSection) + 2 : 0);
+    let relatedSigIds = null;
+    if (!isHint && allowEnrich) {
+        relatedSigIds = new Set();
+        const shownPaths = new Set(shown.map((n) => n.path));
+        for (const node of shown) {
+            for (const e of idx.outEdges.get(node.id) ?? []) if (relationWeight(e) > 0) relatedSigIds.add(e.target);
+            for (const e of idx.inEdges.get(node.id) ?? []) if (relationWeight(e) > 0) relatedSigIds.add(e.source);
+        }
+        for (const { node } of prodPlaces.slice(0, 12)) if (shownPaths.has(node.path)) relatedSigIds.add(node.id);
+    }
+    return { typesSection, testsSection, relatedSigIds, usedBytes };
+}
+
 /** A question: compact top-ranked map, source of the best implementations, then further places. */
 function answerQuestion({ root, graph, idx, budget, title, isHint, question }, ranking) {
     const places = ranking.ranked.filter(({ node }) => isSymbol(node) || (isWholeFile(node) && !isArtifactNode(node)));
@@ -1157,6 +1549,7 @@ function answerQuestion({ root, graph, idx, budget, title, isHint, question }, r
             : null;
     const { rarity } = ranking,
         read = fileReader(root),
+        topLevel = topLevelFinder(graph, read, rarity),
         namedSet = new Set(ranking.named),
         literalNames = new Set(question.match(/\b[A-Z][A-Za-z0-9_]{2,}\b/g) ?? []),
         view = {
@@ -1165,7 +1558,8 @@ function answerQuestion({ root, graph, idx, budget, title, isHint, question }, r
             idx,
             read,
             rarity,
-            topLevel: topLevelFinder(graph, read, rarity),
+            topLevel,
+            hasNonCommentTopLevel: (path) => Boolean(topLevel(path).hasNonComment),
             namedSet,
             literalNames,
             isFlowQuery: FLOW_QUERY.test(question),
@@ -1182,10 +1576,11 @@ function answerQuestion({ root, graph, idx, budget, title, isHint, question }, r
                       (view.allowTests || !(isTestPath(node.path) || TEST_SYMBOL_NAME.test(node.name ?? ""))) &&
                       (view.allowExamples || !EXAMPLE_OR_BENCH_PATH.test(node.path)),
               );
+    const relOpts = { hasTopLevelMatch: view.hasNonCommentTopLevel };
     const { isRelevant, isClear } =
         isHint && !view.allowTests && !ranking.named.length
-            ? relevance(ranking, prodPlaces)
-            : relevance(ranking, places);
+            ? relevance(ranking, prodPlaces, relOpts)
+            : relevance(ranking, places, relOpts);
     if (isHint && !isClear) return null;
     if (!isRelevant) {
         return {
@@ -1210,42 +1605,19 @@ function answerQuestion({ root, graph, idx, budget, title, isHint, question }, r
             text: `${text}\n`,
         };
     }
-    const effectiveBudget = isHint
-        ? Math.min(budget, ranking.named.length ? HINT_BYTES_WITH_SOURCE : HINT_BYTES_UNNAMED_SOURCE)
-        : budget;
-    const avail = Math.max(400, effectiveBudget - Buffer.byteLength(head) - (isHint ? 28 : 70));
-    const hasNamed = ranking.named.length > 0;
-    const topBudgetEstimate =
-        places.length > 1 && avail >= 800
-            ? isHint
-                ? effectiveBudget >= 2400
-                    ? hasNamed
-                        ? 340
-                        : 480
-                    : 0
-                : Math.min(Math.floor(avail * (hasNamed ? 0.058 : TOP_MAP_SHARE)), hasNamed ? 460 : MAX_TOP_MAP_BYTES)
-            : 0;
-    const sourceBudget = isHint
-        ? Math.min(Math.floor(avail * (hasNamed ? 0.78 : 0.74)), Math.max(300, avail - topBudgetEstimate - 260))
-        : Math.floor(Math.max(300, avail - topBudgetEstimate) * SOURCE_SHARE);
-    const top1Node = prodPlaces[0]?.node ?? places[0].node;
-    const top1Score = prodPlaces[0]?.score ?? places[0].score;
-    const top2Score = prodPlaces[1]?.score ?? places[1]?.score ?? 0;
-    const nextFileScore = prodPlaces.find(({ node }) => node.path !== top1Node.path)?.score ?? 0;
-    const top1Named = ranking.named.includes(top1Node.name);
-    const singleNamedTop1 = top1Named && ranking.named.length === 1;
-    const dominantSymbol =
-        ranking.named.length <= 1 && (top2Score <= 0 || top1Score >= (top1Named ? 1.15 : 1.3) * top2Score);
-    const hintDominant = dominantSymbol || singleNamedTop1;
-    const exploreDominant = hintDominant || nextFileScore <= 0 || top1Score >= 1.25 * nextFileScore;
+    const headBytes = effectiveHeadBytes(isHint, head, ranking);
+    const {
+        effectiveBudget,
+        headerPad,
+        topBudgetEstimate,
+        sourceBudget,
+        firstShareCap,
+        singleNamedTop1,
+        exploreDominant,
+    } = computeQuestionBudgets(isHint, budget, ranking, headBytes, places, prodPlaces);
     const { shown, blocks, source } = bestSources(view, places, sourceBudget, {
-        maxBlocks: isHint ? 4 : Infinity,
-        firstShareCap: isHint
-            ? Math.min(
-                  singleNamedTop1 ? 2050 : hintDominant ? 1850 : 1520,
-                  Math.floor(sourceBudget * (singleNamedTop1 ? 0.84 : hintDominant ? 0.76 : 0.64)),
-              )
-            : null,
+        maxBlocks: isHint ? 5 : Infinity,
+        firstShareCap,
         firstShareRatio: singleNamedTop1 ? 0.56 : exploreDominant ? 0.54 : 0.45,
         secondShareRatio: exploreDominant ? 0.4 : 0.37,
         restShareRatio: 0.27,
@@ -1262,51 +1634,48 @@ function answerQuestion({ root, graph, idx, budget, title, isHint, question }, r
                           (!view.allowExamples && EXAMPLE_OR_BENCH_PATH.test(node.path)),
                   ),
               ];
-    // Skip every shown symbol whose source block already starts inside the first 2 KB so Top places never repeats
-    // source visible right below it, while still indexing deeper blocks (> 2 KB) and unshown top candidates.
+    // Skip every shown symbol whose source block already starts inside the first 2 KB (or all shown blocks on Turn-0
+    // hints, where every block fits inside 3.2 KB) so Top places never repeats source visible right below it.
     const visibleIn2KB = [];
-    let sourceOffset = Buffer.byteLength(head) + 2 + (topBudgetEstimate ? topBudgetEstimate + 16 : 0);
+    let sourceOffset = headBytes + 2 + (topBudgetEstimate ? topBudgetEstimate + 16 : 0);
     for (let i = 0; i < shown.length; i++) {
         if (i === 0 || sourceOffset <= 1780) visibleIn2KB.push(shown[i]);
         sourceOffset += Buffer.byteLength(blocks[i]) + 2;
     }
+    const inlineHintPlaces = isHint && shown.length > 0;
     const top = topBudgetEstimate
-        ? listPlaces(view, topCandidates, visibleIn2KB, topBudgetEstimate, {
+        ? listPlaces(view, topCandidates, isHint ? shown : visibleIn2KB, topBudgetEstimate, {
               maxSig: MAX_SIGNATURE,
               maxSameName: MAX_SAME_NAME,
+              maxPerFile: inlineHintPlaces ? 3 : Infinity,
               compact: true,
+              inline: inlineHintPlaces,
           })
         : { text: "", listed: new Set() };
     const topSection = top.text ? `Top places:\n${top.text}` : "";
-    const allowEnrich = !isHint && shown.length > 0 && effectiveBudget >= 2400;
-    const typesSection = allowEnrich ? referencedTypesSection(graph, idx, read, shown, MAX_TYPES_BYTES) : "";
-    const testsSection = allowEnrich ? coupledTestsFooter(root, graph, shown, MAX_TESTS_BYTES) : "";
-    const relatedSigIds = allowEnrich
-        ? (() => {
-              const ids = new Set();
-              const shownPaths = new Set(shown.map((n) => n.path));
-              for (const node of shown) {
-                  for (const e of idx.outEdges.get(node.id) ?? []) if (relationWeight(e) > 0) ids.add(e.target);
-                  for (const e of idx.inEdges.get(node.id) ?? []) if (relationWeight(e) > 0) ids.add(e.source);
-              }
-              for (const { node } of prodPlaces.slice(0, 12)) if (shownPaths.has(node.path)) ids.add(node.id);
-              return ids;
-          })()
-        : null;
-    const usedBytes =
-        Buffer.byteLength(head) +
-        (topSection ? Buffer.byteLength(topSection) + 2 : 0) +
-        (source ? Buffer.byteLength(source) + 2 : 0) +
-        (typesSection ? Buffer.byteLength(typesSection) + 2 : 0) +
-        (testsSection ? Buffer.byteLength(testsSection) + 2 : 0);
+    const { typesSection, testsSection, relatedSigIds, usedBytes } = buildEnrichedSections({
+        root,
+        graph,
+        idx,
+        read,
+        isHint,
+        effectiveBudget,
+        headerPad,
+        headBytes,
+        topSection,
+        source,
+        shown,
+        prodPlaces,
+    });
     const skipFurther = [...shown, ...top.listed];
     const list = furtherPlaces(
         view,
         places,
         skipFurther,
-        Math.max(0, effectiveBudget - usedBytes - 40),
+        Math.max(0, effectiveBudget - usedBytes - headerPad),
         true,
         relatedSigIds,
+        { inline: inlineHintPlaces, maxPerFile: inlineHintPlaces ? 6 : Infinity },
     );
     const text = [
         head,
@@ -1377,6 +1746,8 @@ export function explore(dir, query, opts = {}) {
         idx,
         within,
         repoWords: repoNameWords(context.root),
+        root: context.root,
+        graph,
     });
     if (!ranking) return empty(NO_INDEX);
     const places = answerQuestion(context, ranking);
