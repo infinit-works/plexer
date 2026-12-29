@@ -5,7 +5,7 @@ import { capHeadTailBytes, foldRepeatedLines, stripLeadingCmdWrappers } from "./
 export { loadConfiguredTestRunners };
 
 const TEST_CMD_RE =
-    /^(?:node\s+(?:[^\s;|&]*\s+)?--test\b|npm\s+(?:run\s+)?test\b|pnpm\s+(?:(?:run|exec)\s+)?(?:test|vitest|jest)\b|yarn\s+(?:(?:run|exec)\s+)?(?:test|vitest|jest)\b|(?:bunx|pnpx)\s+(?:vitest|jest)\b|bun\s+test\b|(?:uv|poetry)\s+run\s+(?:pytest|python3?\s+-m\s+(?:pytest|unittest))\b|pytest\b|python3?\s+-m\s+(?:pytest|unittest)\b|vitest\b|jest\b|go\s+test\b|cargo\s+test\b|mocha\b|ava\b|luau\b[^\n;|&]*test|lune\s+run\b[^\n;|&]*test)/i;
+    /^(?:node\s+(?:[^\s;|&]*\s+)?--test\b|npm\s+(?:run\s+)?test(?::\S+)?\b|pnpm\s+(?:(?:run|exec)\s+)?(?:test(?::\S+)?|vitest|jest)\b|yarn\s+(?:(?:run|exec)\s+)?(?:test(?::\S+)?|vitest|jest)\b|(?:bunx|pnpx)\s+(?:vitest|jest)\b|bun\s+test\b|turbo\s+(?:run\s+)?test(?::\S+)?\b|(?:uv|poetry)\s+run\s+(?:pytest|python3?\s+-m\s+(?:pytest|unittest))\b|pytest\b|python3?\s+-m\s+(?:pytest|unittest)\b|vitest\b|jest\b|go\s+test\b|cargo\s+(?:test|nextest)\b|mocha\b|ava\b|luau\b[^\n;|&]*test|lune\s+run\b[^\n;|&]*test)/i;
 const PASSING_CASE_RE =
     /^(?:\s*(?:✔|✓|ok\s+\d+|PASS\s+\S|---\s+PASS:|test\S*\s+.*\.\.\.\s+ok\s*$|\+\s+PASS\b|\[PASS\]|PASSED\b|\S+::\S+\s+PASSED(?:\s+\[\s*\d+%\])?\s*$)|\s*▶\s+)/;
 const PASSING_SUMMARY_KEEP_RE =
@@ -31,13 +31,14 @@ function isFailureBoilerplateLine(line, inFailure) {
     return false;
 }
 
-function compactRuleBanner(line) {
+export function compactRuleBanner(line) {
     return line
         .replace(
-            /^([=_⎯─-]{6,})\s+(.+?)\s+([=_⎯─-]{6,})$/,
+            /^([=_⎯─━═-]{6,})\s+(.+?)\s+([=_⎯─━═-]{6,})$/,
             (_, l, mid, r) => `${l.slice(0, 3)} ${mid} ${r.slice(0, 3)}`,
         )
-        .replace(/^([=_⎯─]{12,})$/, (m) => m.slice(0, 3));
+        .replace(/^([=_⎯─━═]{12,})$/, (m) => m.slice(0, 3))
+        .replace(/(\s)([━═─⎯]{6,})\s*$/, (_, sp, bar) => `${sp}${bar.slice(0, 3)}`);
 }
 
 export function collapseExtraBlanks(lines) {
@@ -70,10 +71,14 @@ export function matchesConfiguredTestRunner(coreCmd, runners) {
     return false;
 }
 
+export function stripLeadingBinDir(core) {
+    return String(core || "").replace(/^(?:\.?\.?\/|[A-Za-z]:[\\/])?(?:[^\s/\\]+[/\\])+([^\s/\\]+)/, "$1");
+}
+
 export function isTestRunnerCommand(cmd, opts = {}) {
     const core = stripLeadingCmdWrappers(cmd);
     if (!core || /^(?:git|bash|sh|zsh|dash|echo|printf)\b/i.test(core)) return false;
-    if (TEST_CMD_RE.test(core)) return true;
+    if (TEST_CMD_RE.test(core) || TEST_CMD_RE.test(stripLeadingBinDir(core))) return true;
     const runners =
         opts.extraTestRunners || opts.testRunners || opts.repoRoot
             ? loadConfiguredTestRunners(opts.repoRoot ?? null, opts)

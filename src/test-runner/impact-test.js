@@ -19,6 +19,7 @@ import { linkTestsForGraph } from "../context/test-links.js";
 import { normalizeTerminalOutput } from "../exec/filters/ansi.js";
 import { filterTestOutput } from "../exec/filters/tests.js";
 import { formatImpactTestResult, resolveRunnerExtraArgs } from "./format-result.js";
+import { buildExecEnv } from "../exec/env.js";
 import { spawnCaptured } from "../exec/process.js";
 import { writeExecSpillFile } from "../exec/run.js";
 import { impactOfMany } from "../graph/traverse.js";
@@ -352,7 +353,7 @@ function resolveExplicitTargets(absRoot, ctxDir, graph, targets) {
 }
 
 function spawnBounded(cmd, args, { cwd, timeoutMs }) {
-    const childEnv = { ...process.env, PLEXER_NO_DAEMON: "1" };
+    const childEnv = { ...buildExecEnv(cwd, process.env), PLEXER_NO_DAEMON: "1" };
     delete childEnv.NODE_TEST_CONTEXT;
     return spawnCaptured({
         cmdArgv: [cmd, ...args],

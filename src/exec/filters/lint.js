@@ -1,13 +1,22 @@
 import { capHeadTailBytes, foldRepeatedLines, stripLeadingCmdWrappers } from "./ansi.js";
-import { CARGO_PROGRESS_RE, collapseExtraBlanks, RUSTC_FOOTER_RE } from "./tests.js";
+import {
+    CARGO_PROGRESS_RE,
+    collapseExtraBlanks,
+    compactRuleBanner,
+    RUSTC_FOOTER_RE,
+    stripLeadingBinDir,
+} from "./tests.js";
 
 const LINT_BUILD_RE =
-    /^(?:tsc\b|eslint\b|biome\b|selene\b|stylua\b|luau-lsp\b|ruff\b|mypy\b|flake8\b|pylint\b|cargo\s+(?:check|clippy|build)\b|go\s+(?:build|vet)\b|npm\s+(?:install|ci|i|audit|run\s+(?:build|lint|typecheck|check))\b|pnpm\s+(?:install|build|lint)\b|pip\s+install\b)/i;
+    /^(?:tsc\b|eslint\b|biome\b|oxlint\b|prettier\b|selene\b|stylua\b|luau-lsp\b|ruff\b|mypy\b|(?:based)?pyright\b|ty\b|pyrefly\b|flake8\b|pylint\b|golangci-lint\b|staticcheck\b|tsup\b|esbuild\b|rollup\b|webpack\b|vite\s+build\b|python3?\s+-m\s+(?:mypy|ruff|(?:based)?pyright|flake8|pylint|py_compile)\b|(?:uv|poetry)\s+run\s+(?:mypy|ruff|(?:based)?pyright|flake8|pylint|ty|pyrefly)\b|cargo\s+(?:check|clippy|build)\b|go\s+(?:build|vet)\b|turbo\s+(?:run\s+)?(?:build|lint|typecheck|check|format|fmt)\b|npm\s+(?:install|ci|i|audit|run\s+(?:build|lint|typecheck|check|format|fmt|biome|eslint|tsc))\b|(?:pnpm|yarn|bun)\s+(?:install|(?:run\s+)?(?:build|lint|typecheck|check|format|fmt))\b|pip\s+install\b)/i;
 const PKG_PROGRESS_RE =
     /^(?:Installing\s+\S+|Collecting\s+\S+|Using cached\s+\S+|Requirement already satisfied:|npm http\b|npm notice\b|npm warn\b|added \d+ packages\b|up to date\b|audited \d+ packages\b|found 0 vulnerabilities\b|\[\d+\/\d+\]\s|>\s+\S+@[\d.]+\s+\S+)/;
 const DIAG_KEEP_RE = /^\s*(?:error|warning)(?:\[|:|\s)/i;
 
-export const isLintOrBuildCommand = (cmd) => LINT_BUILD_RE.test(stripLeadingCmdWrappers(cmd));
+export const isLintOrBuildCommand = (cmd) => {
+    const core = stripLeadingCmdWrappers(cmd);
+    return LINT_BUILD_RE.test(core) || LINT_BUILD_RE.test(stripLeadingBinDir(core));
+};
 
 const DIAG_CLUSTER_RE =
     /^(.+?(?:\(\d+,\d+\)|:\d+(?::\d+)?))\s*[:-]?\s*((?:error|warning)\s+(?:TS\d+|E\d+|W\d+|F\d+|[A-Za-z0-9_-]+):\s*.+)$/i;
@@ -66,6 +75,7 @@ export function filterLintBuildOutput(normalized, { exitCode = 0, maxBytes = 600
     }
     const kept = [];
     let dropped = 0;
+    let compactedBanners = 0;
     for (const line of lines) {
         const isBoilerplate =
             !DIAG_KEEP_RE.test(line) &&
@@ -73,11 +83,15 @@ export function filterLintBuildOutput(normalized, { exitCode = 0, maxBytes = 600
                 PKG_PROGRESS_RE.test(line) ||
                 (exitCode !== 0 && RUSTC_FOOTER_RE.test(line)));
         if (isBoilerplate) dropped++;
-        else kept.push(line);
+        else {
+            const compacted = compactRuleBanner(line);
+            if (compacted !== line) compactedBanners++;
+            kept.push(compacted);
+        }
     }
     const { lines: deduped, clustered } = clusterRepeatedDiagnostics(kept);
     let folded = foldRepeatedLines(deduped, 3);
-    if (exitCode !== 0 && dropped > 0) folded = collapseExtraBlanks(folded);
+    if (exitCode !== 0 && (dropped > 0 || compactedBanners > 0)) folded = collapseExtraBlanks(folded);
     if (exitCode === 0 && folded.length === 0) {
         return {
             text: `[plexer exec · build/lint OK · ${dropped} progress lines collapsed]\n${lines.slice(-3).join("\n")}`,
@@ -94,6 +108,6 @@ export function filterLintBuildOutput(normalized, { exitCode = 0, maxBytes = 600
     return {
         text: c.text,
         truncated: c.truncated || emitHeader,
-        filtered: notes.length > 0 || c.truncated,
+        filtered: notes.length > 0 || c.truncated || compactedBanners > 0,
     };
 }

@@ -34,6 +34,15 @@ const RUST_PANIC_RE = /panicked\s+at\s+(?:(?:'[^']*',\s*)?)((?:[A-Za-z]:[\\/])?[
 const GO_FRAME_RE = /^\s*((?:[A-Za-z]:[\\/])?[^\s:]+\.go):(\d+)(?::(\d+))?(?:\s+\+0x[0-9a-f]+|\s*:)/i;
 const TS_COMPILER_RE = /^\s*((?:[A-Za-z]:[\\/])?[^\s()]+?\.[A-Za-z0-9]{1,8})\((\d+),(\d+)\):\s*(?:error|warning)\b/;
 const LUAU_SCRIPT_RE = /\bScript\s+['"]([^'"]+)['"],\s+Line\s+(\d+)/i;
+const BIOME_HEADER_RE =
+    /^\s*((?:[A-Za-z]:[\\/])?[^\s:()]+?\.[A-Za-z0-9]{1,8})\s+(?:format|lint\/\S+|assist\/\S+|parse|organizeImports|check)\b(?:\s+\S+)*\s*(?:[━═─⎯]{3,}|-{4,}|={4,})\s*$/;
+const BIOME_DIFF_LINE_RE = /^\s*(?:>\s*)?(\d+)\s*[│|]\s*[+-]/;
+const BIOME_POINTER_LINE_RE = /^\s*>\s*(\d+)\s*[│|]/;
+const BIOME_CTX_LINE_RE = /^\s*(\d+)\s+\d+\s*[│|]/;
+const BIOME_GUTTER_LINE_RE = /^\s*(?:>\s*)?(?:\d+\s*){0,2}[│|]/;
+const BIOME_SUMMARY_RE = /^\s*(?:Checked\s+\d+\s+files?\b|Found\s+\d+\s+(?:error|warning)|check\s+[━═─⎯-]{3,})/;
+const STANDALONE_PATH_RE = /^\s*((?:[A-Za-z]:[\\/])?[^\s:'"()[\]]+?\.[A-Za-z0-9]{1,8})\s*$/;
+const ESLINT_ITEM_RE = /^\s+(\d+):(\d+)\s+(?:error|warning)\s+\S/i;
 const GENERIC_LOC_RE =
     /(?:^|[\s(['"])((?:file:\/\/)?(?:[A-Za-z]:[\\/])?[^\s:'"()[\]]+?\.[A-Za-z0-9]{1,8}):(\d+)(?::(\d+))?(?=$|[:\s,)\]'"])/g;
 
@@ -47,6 +56,12 @@ const ERROR_LINE_RES = [
     /^\s*(?:✖|✗|×)\s+[^\n]+/,
     /^\s*---\s+FAIL:\s+[^\n]+/,
     /^\s*FAILED\s+[^\n]+/,
+    /\berror\s+TS\d+:\s*[^\n]+/,
+    /\.py:\d+(?::\d+)?:\s*(?:-\s*)?error:\s*[^\n]+/,
+    /^\s*\d+:\d+\s+error\s+[^\n]+/i,
+    /\.go:\d+(?::\d+)?:\s+[^\n]+/,
+    /^\s*FAIL\s+\S+[^\n]*/,
+    /^\s*!\s+[A-Z][^\n]+/,
 ];
 
 const CALLER_REL_RANK = { calls: 0, references: 1, reexports: 2, implements: 3, extends: 4, imports: 5 };
@@ -79,7 +94,7 @@ function findUniqueSuffixPath(cleaned, repoPaths) {
     return match;
 }
 
-function normalizeFramePath(rawPath, absRoot, realRoot, repoPaths = null) {
+function normalizeFramePath(rawPath, absRoot, realRoot, repoPaths = null, absCwd = null) {
     if (!rawPath || typeof rawPath !== "string") return null;
     let cand = rawPath.trim().replace(/^['"`]+|['"`]+$/g, "");
     if (!cand || IGNORED_PATH_PREFIX_RE.test(cand)) return null;
@@ -106,22 +121,40 @@ function normalizeFramePath(rawPath, absRoot, realRoot, repoPaths = null) {
         }
         if (!rel) return null;
     } else {
-        const cleaned = posixCand.replace(/^\.\//, "");
-        if (!cleaned || cleaned === "." || cleaned === ".." || cleaned.startsWith("../") || cleaned.startsWith("..\\"))
-            return null;
-        const resolved = resolve(absRoot, cleaned);
-        const checkedRel = relative(absRoot, resolved);
-        if (isOutsideRelativePath(checkedRel)) return null;
-        const normChecked = toPosixPath(checkedRel).replace(/^\.\//, "");
-        const existsOnDisk = Boolean(tryStatSync(resolved)?.isFile());
-        const exactInGraph = Boolean(repoPaths?.set?.has(normChecked));
-        if (!existsOnDisk && !exactInGraph && repoPaths) {
-            const suffixMatch = findUniqueSuffixPath(normChecked, repoPaths);
-            if (suffixMatch) rel = suffixMatch;
+        if (absCwd && absCwd !== absRoot) {
+            const fromCwd = resolve(absCwd, posixCand);
+            const relFromRoot = relative(absRoot, fromCwd);
+            if (!isOutsideRelativePath(relFromRoot)) {
+                const normFromCwd = toPosixPath(relFromRoot).replace(/^\.\//, "");
+                if (normFromCwd && (tryStatSync(fromCwd)?.isFile() || repoPaths?.set?.has(normFromCwd))) {
+                    rel = normFromCwd;
+                }
+            }
         }
         if (!rel) {
-            if (!FILE_EXT_RE.test(cleaned) && !existsOnDisk) return null;
-            rel = checkedRel;
+            const cleaned = posixCand.replace(/^\.\//, "");
+            if (
+                !cleaned ||
+                cleaned === "." ||
+                cleaned === ".." ||
+                cleaned.startsWith("../") ||
+                cleaned.startsWith("..\\")
+            )
+                return null;
+            const resolved = resolve(absRoot, cleaned);
+            const checkedRel = relative(absRoot, resolved);
+            if (isOutsideRelativePath(checkedRel)) return null;
+            const normChecked = toPosixPath(checkedRel).replace(/^\.\//, "");
+            const existsOnDisk = Boolean(tryStatSync(resolved)?.isFile());
+            const exactInGraph = Boolean(repoPaths?.set?.has(normChecked));
+            if (!existsOnDisk && !exactInGraph && repoPaths) {
+                const suffixMatch = findUniqueSuffixPath(normChecked, repoPaths);
+                if (suffixMatch) rel = suffixMatch;
+            }
+            if (!rel) {
+                if (!FILE_EXT_RE.test(cleaned) && !existsOnDisk) return null;
+                rel = checkedRel;
+            }
         }
     }
 
@@ -170,17 +203,21 @@ function extractLineFrames(line) {
     return out;
 }
 
-export function extractFailureFrames(rawOutput, rootDir, { alreadyStripped = false, graph = null } = {}) {
+export function extractFailureFrames(rawOutput, rootDir, { alreadyStripped = false, graph = null, cwd = null } = {}) {
     const clean = (alreadyStripped ? String(rawOutput ?? "") : stripAnsi(rawOutput)).replace(/\r\n/g, "\n");
     if (!clean.trim()) return [];
     const absRoot = rootDir ? resolve(rootDir) : process.cwd();
     const realRoot = tryRealpath(absRoot) ?? absRoot;
+    const rawCwd = cwd ? resolve(cwd) : null;
+    const absCwd = rawCwd && !isOutsideRelativePath(relative(absRoot, rawCwd)) ? rawCwd : null;
     const repoPaths = collectGraphRepoPaths(graph);
 
     const ordered = [];
     const fallbackMeta = [];
     let pyBlock = null;
     let pyShortBlock = null;
+    let pendingBiome = null;
+    let pendingStylishFile = null;
     const flushPyBlock = () => {
         if (pyBlock && pyBlock.length > 0) {
             pyBlock.reverse();
@@ -195,18 +232,101 @@ export function extractFailureFrames(rawOutput, rootDir, { alreadyStripped = fal
         }
         pyShortBlock = null;
     };
+    const flushBiome = () => {
+        if (pendingBiome && !pendingBiome.emitted) {
+            ordered.push({
+                file: pendingBiome.file,
+                line: pendingBiome.fallbackLine ?? 1,
+                col: null,
+                fn: null,
+                raw: pendingBiome.raw,
+            });
+        }
+        pendingBiome = null;
+    };
 
     for (const line of clean.split("\n")) {
         if (PY_TRACEBACK_HDR_RE.test(line)) {
+            flushBiome();
+            pendingStylishFile = null;
             flushPyShortBlock();
             flushPyBlock();
             pyBlock = [];
             continue;
         }
+        const biomeHdr = BIOME_HEADER_RE.exec(line);
+        if (biomeHdr) {
+            flushBiome();
+            pendingStylishFile = null;
+            flushPyShortBlock();
+            flushPyBlock();
+            const file = normalizeFramePath(biomeHdr[1], absRoot, realRoot, repoPaths, absCwd);
+            if (file) {
+                pendingBiome = { file, fallbackLine: null, emitted: false, raw: line.trim() };
+            }
+            continue;
+        }
+        if (pendingBiome) {
+            if (BIOME_SUMMARY_RE.test(line)) {
+                flushBiome();
+            } else {
+                const diffM = BIOME_DIFF_LINE_RE.exec(line) || BIOME_POINTER_LINE_RE.exec(line);
+                if (diffM) {
+                    if (!pendingBiome.emitted) {
+                        const ln = parseLineNum(diffM[1]);
+                        if (ln) {
+                            ordered.push({ file: pendingBiome.file, line: ln, col: null, fn: null, raw: line.trim() });
+                            pendingBiome.emitted = true;
+                        }
+                    }
+                    continue;
+                }
+                const ctxM = BIOME_CTX_LINE_RE.exec(line);
+                if (ctxM) {
+                    if (!pendingBiome.emitted && pendingBiome.fallbackLine === null) {
+                        pendingBiome.fallbackLine = parseLineNum(ctxM[1]);
+                    }
+                    continue;
+                }
+                if (BIOME_GUTTER_LINE_RE.test(line)) {
+                    continue;
+                }
+            }
+        }
+        if (pendingStylishFile) {
+            const esM = ESLINT_ITEM_RE.exec(line);
+            if (esM) {
+                const ln = parseLineNum(esM[1]);
+                if (ln) {
+                    flushBiome();
+                    flushPyShortBlock();
+                    flushPyBlock();
+                    ordered.push({
+                        file: pendingStylishFile,
+                        line: ln,
+                        col: parseLineNum(esM[2]),
+                        fn: null,
+                        raw: line.trim(),
+                    });
+                    continue;
+                }
+            } else if (line.trim() && !/^\s+/.test(line)) {
+                pendingStylishFile = null;
+            }
+        }
         const candidates = extractLineFrames(line);
         if (candidates.length === 0) {
             if (pyBlock && /^\S/.test(line)) flushPyBlock();
             if (pyShortBlock && /^\S/.test(line)) flushPyShortBlock();
+            if (!/^\s+/.test(line)) {
+                const pathM = STANDALONE_PATH_RE.exec(line);
+                if (pathM) {
+                    const f = normalizeFramePath(pathM[1], absRoot, realRoot, repoPaths, absCwd);
+                    if (f && (repoPaths?.set?.has(f) || tryStatSync(resolve(absRoot, f))?.isFile())) {
+                        pendingStylishFile = f;
+                    }
+                }
+            }
             continue;
         }
         for (const parsed of candidates) {
@@ -215,7 +335,7 @@ export function extractFailureFrames(rawOutput, rootDir, { alreadyStripped = fal
                 flushPyBlock();
                 if (!pyShortBlock) pyShortBlock = [];
             }
-            const file = normalizeFramePath(parsed.rawPath, absRoot, realRoot, repoPaths);
+            const file = normalizeFramePath(parsed.rawPath, absRoot, realRoot, repoPaths, absCwd);
             if (!file) continue;
             const entry = { file, line: parsed.line, col: parsed.col ?? null, fn: parsed.fn ?? null, raw: line.trim() };
             if (parsed.kind === "meta") {
@@ -225,12 +345,14 @@ export function extractFailureFrames(rawOutput, rootDir, { alreadyStripped = fal
             } else if (pyShortBlock && parsed.kind === "pyshort") {
                 pyShortBlock.push(entry);
             } else {
+                flushBiome();
                 flushPyShortBlock();
                 flushPyBlock();
                 ordered.push(entry);
             }
         }
     }
+    flushBiome();
     flushPyShortBlock();
     flushPyBlock();
 
@@ -425,12 +547,12 @@ export function localizeFailureToSymbols(
     rootDir,
     graph,
     rawOutput,
-    { maxFrames = 3, maxBytes = 1400, contextLines = 3 } = {},
+    { maxFrames = 3, maxBytes = 1400, contextLines = 3, cwd = null } = {},
 ) {
     const absRoot = rootDir ? resolve(rootDir) : process.cwd();
     const realRoot = tryRealpath(absRoot) ?? absRoot;
     const cleanOutput = stripAnsi(rawOutput);
-    const allFrames = extractFailureFrames(cleanOutput, absRoot, { alreadyStripped: true, graph });
+    const allFrames = extractFailureFrames(cleanOutput, absRoot, { alreadyStripped: true, graph, cwd });
     const rankedFrames = rankFailureFrames(allFrames);
     const errorSummary = extractErrorSummary(cleanOutput, { alreadyStripped: true });
     const cap = Math.max(1, Number(maxFrames) || 3);

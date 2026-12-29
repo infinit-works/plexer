@@ -4,7 +4,8 @@
  * can detect the repo's runner without introducing a cross-directory dependency cycle.
  */
 import { existsSync, readdirSync, readFileSync } from "node:fs";
-import { basename, dirname, isAbsolute, join, posix, resolve } from "node:path";
+import { basename, delimiter, dirname, isAbsolute, join, posix, resolve } from "node:path";
+import { buildExecEnv, findPoetryVenvBinDirs, isSafeAncestorDir } from "../exec/env.js";
 import { nodePackageEntry } from "../lsp/registry.js";
 import { isContainedWithinRoot, resolveBinary } from "../util/binary.js";
 import { readJson, tryStatSync } from "../util/fs.js";
@@ -140,28 +141,57 @@ function npmCommand(name, args) {
     return { cmd: name, baseArgs: args };
 }
 
-function resolveInstalledJsTestBin(absRoot, kind) {
-    const checkModules = (modulesDir) => {
+function resolveInstalledJsTestBin(absRoot, kind, { allowExternal = false } = {}) {
+    const checkModules = (modulesDir, requireContained = true) => {
         if (process.platform === "win32") {
             const entry = nodePackageEntry(modulesDir, kind, kind);
-            return entry && isContainedWithinRoot(entry, absRoot) ? { cmd: process.execPath, entry } : null;
+            return entry && (!requireContained || isContainedWithinRoot(entry, absRoot))
+                ? { cmd: process.execPath, entry }
+                : null;
         }
         const bin = join(modulesDir, ".bin", kind);
-        return existsSync(bin) && isContainedWithinRoot(bin, absRoot) ? { cmd: bin, entry: null } : null;
+        if (existsSync(bin) && (!requireContained || isContainedWithinRoot(bin, absRoot))) {
+            return { cmd: bin, entry: null };
+        }
+        const entry = nodePackageEntry(modulesDir, kind, kind);
+        return entry && (!requireContained || isContainedWithinRoot(entry, absRoot))
+            ? { cmd: process.execPath, entry }
+            : null;
     };
-    const rootHit = checkModules(join(absRoot, "node_modules"));
+    const rootHit = checkModules(join(absRoot, "node_modules"), true);
     if (rootHit) return rootHit;
-    const pkgDir = join(absRoot, "packages");
-    if (existsSync(pkgDir)) {
+    for (const container of ["packages", "apps", "workspaces"]) {
+        const wsDir = join(absRoot, container);
+        if (!existsSync(wsDir)) continue;
         try {
-            for (const ent of readdirSync(pkgDir, { withFileTypes: true })) {
+            for (const ent of readdirSync(wsDir, { withFileTypes: true })) {
                 if (!ent.isDirectory()) continue;
-                const hit = checkModules(join(pkgDir, ent.name, "node_modules"));
+                const hit = checkModules(join(wsDir, ent.name, "node_modules"), true);
                 if (hit) return hit;
             }
         } catch {
             /* ignore unreadable workspace dirs */
         }
+    }
+    if (!allowExternal) return null;
+    for (const entry of String(process.env.NODE_PATH ?? "")
+        .split(delimiter)
+        .filter(Boolean)) {
+        const modDir = resolve(entry);
+        const directHit = checkModules(modDir, false);
+        if (directHit) return directHit;
+        if (basename(modDir) !== "node_modules") {
+            const nestedHit = checkModules(join(modDir, "node_modules"), false);
+            if (nestedHit) return nestedHit;
+        }
+    }
+    let anc = dirname(absRoot);
+    for (let up = 0; up < 3 && anc && anc !== absRoot && isSafeAncestorDir(anc); up++) {
+        const ancHit = checkModules(join(anc, "node_modules"), false);
+        if (ancHit) return ancHit;
+        const next = dirname(anc);
+        if (!next || next === anc) break;
+        anc = next;
     }
     return null;
 }
@@ -170,7 +200,7 @@ function jsTestRunner(absRoot, kind) {
     const args = kind === "vitest" ? ["run"] : [];
     const fullCommand = ["npx", kind, ...args].join(" ");
     const runner = { kind, name: kind, fullCommand, supportsFileArgs: true };
-    const installed = resolveInstalledJsTestBin(absRoot, kind);
+    const installed = resolveInstalledJsTestBin(absRoot, kind, { allowExternal: true });
     if (installed) {
         return installed.entry
             ? { ...runner, cmd: installed.cmd, baseArgs: [installed.entry, ...args] }
@@ -227,16 +257,55 @@ function resolveConfiguredCustomRunner(absRoot) {
 }
 
 function resolveLocalVenvPytest(absRoot) {
-    const candidates =
-        process.platform === "win32"
-            ? [
-                  join(absRoot, ".venv", "Scripts", "pytest.exe"),
-                  join(absRoot, "venv", "Scripts", "pytest.exe"),
-                  join(absRoot, ".venv", "Scripts", "pytest"),
-                  join(absRoot, "venv", "Scripts", "pytest"),
-              ]
-            : [join(absRoot, ".venv", "bin", "pytest"), join(absRoot, "venv", "bin", "pytest")];
-    return candidates.find((p) => existsSync(p) && isContainedWithinRoot(p, absRoot)) ?? null;
+    const binSub = process.platform === "win32" ? "Scripts" : "bin";
+    const names = process.platform === "win32" ? ["pytest.exe", "pytest"] : ["pytest"];
+    const localVenvs = [".venv", "venv", "virtualenv", ".virtualenv", "env"];
+    for (const v of localVenvs) {
+        if (v === "env" && !existsSync(join(absRoot, v, "pyvenv.cfg"))) continue;
+        for (const n of names) {
+            const p = join(absRoot, v, binSub, n);
+            if (existsSync(p) && isContainedWithinRoot(p, absRoot)) return p;
+        }
+    }
+    for (const envKey of ["UV_PROJECT_ENVIRONMENT", "VIRTUAL_ENV", "CONDA_PREFIX"]) {
+        const dir = process.env[envKey];
+        if (!dir) continue;
+        for (const n of names) {
+            const p = join(dir, binSub, n);
+            if (existsSync(p)) return p;
+        }
+    }
+    for (const binDir of findPoetryVenvBinDirs(absRoot, process.env)) {
+        for (const n of names) {
+            const p = join(binDir, n);
+            if (existsSync(p)) return p;
+        }
+    }
+    return null;
+}
+
+function resolveLocalVenvPythonWithPytest(absRoot) {
+    const binSub = process.platform === "win32" ? "Scripts" : "bin";
+    const pyNames = process.platform === "win32" ? ["python.exe", "python3.exe"] : ["python3", "python"];
+    for (const v of [".venv", "venv", "virtualenv", ".virtualenv"]) {
+        const vRoot = join(absRoot, v);
+        const pyBin = pyNames
+            .map((n) => join(vRoot, binSub, n))
+            .find((p) => existsSync(p) && isContainedWithinRoot(p, absRoot));
+        if (!pyBin) continue;
+        if (existsSync(join(vRoot, "Lib", "site-packages", "pytest"))) return pyBin;
+        const libDir = join(vRoot, "lib");
+        if (!existsSync(libDir)) continue;
+        try {
+            for (const ent of readdirSync(libDir, { withFileTypes: true })) {
+                if (!ent.isDirectory() || !ent.name.startsWith("python")) continue;
+                if (existsSync(join(libDir, ent.name, "site-packages", "pytest"))) return pyBin;
+            }
+        } catch {
+            /* ignore unreadable lib dirs */
+        }
+    }
+    return null;
 }
 
 function detectPackageScriptRunner(absRoot, pkg, rawScript, visited = new Set()) {
@@ -287,7 +356,9 @@ function packageRunner(absRoot) {
     const direct = detectPackageScriptRunner(absRoot, pkg, script, new Set(["test"]));
     if (direct) return direct;
     const deps = { ...(pkg.dependencies ?? {}), ...(pkg.devDependencies ?? {}) };
-    const installedKind = ["vitest", "jest"].find((name) => Boolean(resolveInstalledJsTestBin(absRoot, name)));
+    const installedKind = ["vitest", "jest"].find((name) =>
+        Boolean(resolveInstalledJsTestBin(absRoot, name, { allowExternal: false })),
+    );
     const depKind = ["vitest", "jest"].find((name) => name in deps);
     const hasRealScript = Boolean(script && !/Error:\s*no test specified/i.test(script));
     const cleanScript = stripQuoted(script).trim();
@@ -314,16 +385,19 @@ function pythonRunner(absRoot) {
         return null;
     const localVenvPytest = resolveLocalVenvPytest(absRoot);
     if (localVenvPytest) return makeRunner("pytest", "pytest", localVenvPytest, []);
+    const localVenvPy = resolveLocalVenvPythonWithPytest(absRoot);
+    if (localVenvPy) return makeRunner("pytest", "python -m pytest", localVenvPy, ["-m", "pytest"], "pytest");
+    const execEnv = buildExecEnv(absRoot, process.env);
     if (has("uv.lock") || fileTextContains(pyprojectPath, /\[tool\.uv\b/i)) {
-        const uvBin = resolveBinary("uv", { absRoot });
+        const uvBin = resolveBinary("uv", { absRoot, env: execEnv });
         if (uvBin) return makeRunner("pytest", "uv run pytest", uvBin, ["run", "pytest"], "uv run pytest");
     }
     if (has("poetry.lock") || fileTextContains(pyprojectPath, /\[tool\.poetry\b/i)) {
-        const poetryBin = resolveBinary("poetry", { absRoot });
+        const poetryBin = resolveBinary("poetry", { absRoot, env: execEnv });
         if (poetryBin)
             return makeRunner("pytest", "poetry run pytest", poetryBin, ["run", "pytest"], "poetry run pytest");
     }
-    const pytestBin = resolveBinary("pytest", { absRoot, checkVenvBin: true });
+    const pytestBin = resolveBinary("pytest", { absRoot, checkVenvBin: true, env: execEnv });
     if (pytestBin) return makeRunner("pytest", "pytest", pytestBin, []);
     const asksForPytest =
         has("pytest.ini") ||

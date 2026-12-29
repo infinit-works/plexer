@@ -589,4 +589,101 @@ describe("plexer test: pass-through flags, runner detection, 1-line pass, failur
             assert.equal(det.supportsFileArgs, false);
         });
     });
+
+    it("detects JS runners in apps/NODE_PATH/parent worktrees and Python pytest in VIRTUAL_ENV/site-packages", async () => {
+        const binSub = process.platform === "win32" ? "Scripts" : "bin";
+        const extNodePath = mkdtempSync(join(tmpdir(), "plexer-tr-nodepath-"));
+        const virtEnv = mkdtempSync(join(tmpdir(), "plexer-tr-venv-"));
+        const prevNodePath = process.env.NODE_PATH;
+        const prevVirtEnv = process.env.VIRTUAL_ENV;
+        try {
+            // 1. JS runner provided via NODE_PATH (without local node_modules)
+            mkdirSync(join(extNodePath, ".bin"), { recursive: true });
+            const npVitest = join(extNodePath, ".bin", "vitest");
+            writeFileSync(npVitest, "#!/bin/sh\nexit 0\n", "utf8");
+            chmodSync(npVitest, 0o755);
+            process.env.NODE_PATH = extNodePath;
+
+            withTmpRepo("plexer-tr-np-", (repo) => {
+                writeFileSync(
+                    join(repo, "package.json"),
+                    JSON.stringify({ name: "np-demo", scripts: { test: "vitest run" } }),
+                    "utf8",
+                );
+                const det = detectTestRunner(repo);
+                assert.equal(det.kind, "vitest");
+                if (process.platform !== "win32") assert.equal(det.cmd, npVitest);
+            });
+
+            // 1b. Ancestor / NODE_PATH vitest must NOT hijack non-vitest JS scripts or Python repos with a docs package.json
+            withTmpRepo("plexer-tr-nohijack-parent-", (parentDir) => {
+                mkdirSync(join(parentDir, "node_modules", ".bin"), { recursive: true });
+                const parentVitest = join(parentDir, "node_modules", ".bin", "vitest");
+                writeFileSync(parentVitest, "#!/bin/sh\nexit 0\n", "utf8");
+                chmodSync(parentVitest, 0o755);
+
+                const tsxRepo = join(parentDir, "tsx-app");
+                mkdirSync(tsxRepo, { recursive: true });
+                writeFileSync(
+                    join(tsxRepo, "package.json"),
+                    JSON.stringify({ name: "tsx-app", scripts: { test: "tsx test/run.ts" } }),
+                    "utf8",
+                );
+                const detTsx = detectTestRunner(tsxRepo);
+                assert.equal(detTsx.kind, "npm-test", "parent/NODE_PATH vitest must not hijack tsx test script");
+
+                const pyDocsRepo = join(parentDir, "py-app");
+                mkdirSync(pyDocsRepo, { recursive: true });
+                writeFileSync(
+                    join(pyDocsRepo, "package.json"),
+                    JSON.stringify({ name: "py-docs", devDependencies: { prettier: "^3.0.0" } }),
+                    "utf8",
+                );
+                writeFileSync(join(pyDocsRepo, "pyproject.toml"), "[tool.pytest.ini_options]\n", "utf8");
+                const detPy = detectTestRunner(pyDocsRepo);
+                assert.equal(
+                    detPy.kind,
+                    "pytest",
+                    "parent/NODE_PATH vitest must not hijack Python repo with a docs package.json",
+                );
+            });
+
+            // 2. Python pytest resolved via active VIRTUAL_ENV
+            delete process.env.NODE_PATH;
+            mkdirSync(join(virtEnv, binSub), { recursive: true });
+            const envPytest = join(virtEnv, binSub, process.platform === "win32" ? "pytest.exe" : "pytest");
+            writeFileSync(envPytest, "#!/bin/sh\nexit 0\n", "utf8");
+            chmodSync(envPytest, 0o755);
+            process.env.VIRTUAL_ENV = virtEnv;
+
+            withTmpRepo("plexer-tr-ve-", (repo) => {
+                writeFileSync(join(repo, "pyproject.toml"), "[tool.pytest.ini_options]\n", "utf8");
+                const det = detectTestRunner(repo);
+                assert.equal(det.kind, "pytest");
+                assert.equal(det.cmd, envPytest);
+            });
+
+            // 3. Python venv with site-packages/pytest but no console script -> python -m pytest
+            delete process.env.VIRTUAL_ENV;
+            withTmpRepo("plexer-tr-pymod-", (repo) => {
+                mkdirSync(join(repo, ".venv", binSub), { recursive: true });
+                mkdirSync(join(repo, ".venv", "lib", "python3.12", "site-packages", "pytest"), { recursive: true });
+                const pyBin = join(repo, ".venv", binSub, process.platform === "win32" ? "python.exe" : "python3");
+                writeFileSync(pyBin, "#!/bin/sh\nexit 0\n", "utf8");
+                chmodSync(pyBin, 0o755);
+                writeFileSync(join(repo, "pyproject.toml"), "[tool.pytest.ini_options]\n", "utf8");
+                const det = detectTestRunner(repo);
+                assert.equal(det.kind, "pytest");
+                assert.equal(det.cmd, pyBin);
+                assert.deepEqual(det.baseArgs, ["-m", "pytest"]);
+            });
+        } finally {
+            if (prevNodePath === undefined) delete process.env.NODE_PATH;
+            else process.env.NODE_PATH = prevNodePath;
+            if (prevVirtEnv === undefined) delete process.env.VIRTUAL_ENV;
+            else process.env.VIRTUAL_ENV = prevVirtEnv;
+            rmSync(extNodePath, { recursive: true, force: true });
+            rmSync(virtEnv, { recursive: true, force: true });
+        }
+    });
 });

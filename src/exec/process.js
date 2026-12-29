@@ -37,8 +37,8 @@ export function buildSpawnCommandArgs({
     }
     if (linuxPipeWrap) {
         return shString !== null
-            ? { cmd: "bash", args: ["-c", LINUX_PIPE_SH_WRAPPER, "--", shString] }
-            : { cmd: "bash", args: ["-c", LINUX_PIPE_ARGV_WRAPPER, "--", cmdArgv[0], ...cmdArgv.slice(1)] };
+            ? { cmd: "bash", args: ["-c", LINUX_PIPE_SH_WRAPPER, "bash", shString] }
+            : { cmd: "bash", args: ["-c", LINUX_PIPE_ARGV_WRAPPER, "bash", cmdArgv[0], ...cmdArgv.slice(1)] };
     }
     return shString !== null ? { cmd: "bash", args: ["-c", shString] } : { cmd: cmdArgv[0], args: cmdArgv.slice(1) };
 }
