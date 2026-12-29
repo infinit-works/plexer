@@ -25,6 +25,8 @@ const SPILL_MAX_AGE_MS = 24 * 60 * 60 * 1000;
 const SPILL_MAX_FILES = 50;
 const SMALL_RAW_BYPASS_BYTES = 6144;
 const SMALL_RAW_BYPASS_LINES = 80;
+const TINY_FAIL_BYPASS_BYTES = 350;
+const TINY_FAIL_BYPASS_LINES = 10;
 
 const ignoreFsErr = (fn) => {
     try {
@@ -162,15 +164,6 @@ export function writeExecSpillFile(displayCmd, combined) {
     });
 }
 
-/** Saves the full output to a log and names it at the end of the text, when that still pays off. */
-function spillAndHint(displayCmd, combined, probe, maxBytes, captureTruncated) {
-    const spill = writeExecSpillFile(displayCmd, combined);
-    if (!spill) return probe.text;
-    const hint = formatSpillHint(probe.rawBytes, spill, { partial: captureTruncated });
-    const withHint = appendSpillHint(probe.text, hint, maxBytes);
-    return Buffer.byteLength(withHint, "utf8") < probe.rawBytes ? withHint : probe.text;
-}
-
 /** The symbols a failure points at, as text of at most the room left in the budget. */
 async function localizeFailure(cwd, output, room) {
     const [
@@ -187,8 +180,13 @@ async function localizeFailure(cwd, output, room) {
     const { root } = nearestPlexerRoot(cwd);
     const graph = loadGraphCached(contextDirFor(root));
     if (!graph) return "";
-    const maxBytes = Math.max(200, Math.min(1100, room));
-    const found = localizeFailureToSymbols(root, graph, output, { maxFrames: 2, maxBytes, contextLines: 2 });
+    const maxBytes = Math.min(1800, Math.floor(room));
+    if (maxBytes < 120) return "";
+    const found = localizeFailureToSymbols(root, graph, output, {
+        maxFrames: room >= 600 ? 2 : 1,
+        maxBytes,
+        contextLines: room >= 500 ? 3 : 2,
+    });
     return formatLocalizedFailure(found, { maxBytes });
 }
 
@@ -202,22 +200,38 @@ async function digestOutput(displayCmd, combined, { cwd, exitCode, maxBytes, cap
         reserveSpillHint: failed,
         repoRoot: cwd,
     });
+    const maxAllowed = Math.min(effectiveMax, probe.rawBytes);
     const cut = (probe.truncated || captureTruncated) && probe.compressedBytes < probe.rawBytes;
-    let text = cut ? spillAndHint(displayCmd, combined, probe, effectiveMax, captureTruncated) : probe.text;
+    let text = probe.text;
     if (failed && !text.includes("[plexer root-cause]")) {
         try {
-            const room = Math.min(effectiveMax, probe.rawBytes) - Buffer.byteLength(text, "utf8") - 2;
+            const reserveSpill = cut && probe.rawBytes >= 2000 ? 110 : 0;
+            const room = maxAllowed - Buffer.byteLength(text, "utf8") - reserveSpill - 2;
             if (room >= 120) {
                 const cause = await localizeFailure(cwd, combined, room);
                 if (cause) {
                     const candidate = `${text.trimEnd()}\n${cause}`;
-                    if (Buffer.byteLength(candidate, "utf8") <= Math.min(effectiveMax, probe.rawBytes)) {
+                    if (Buffer.byteLength(candidate, "utf8") <= maxAllowed) {
                         text = candidate;
                     }
                 }
             }
         } catch {
             /* failure localization is best-effort */
+        }
+    }
+    if (cut) {
+        const spill = writeExecSpillFile(displayCmd, combined);
+        if (spill) {
+            const hint = formatSpillHint(probe.rawBytes, spill, { partial: captureTruncated });
+            const withHint = `${text.trimEnd()}\n${hint}`;
+            const withHintBytes = Buffer.byteLength(withHint, "utf8");
+            if (withHintBytes <= maxAllowed && withHintBytes < probe.rawBytes) {
+                text = withHint;
+            } else if (!text.includes("[plexer root-cause]")) {
+                const fitted = appendSpillHint(text, hint, effectiveMax);
+                if (Buffer.byteLength(fitted, "utf8") < probe.rawBytes) text = fitted;
+            }
         }
     }
     // Enforce never_worse: compressed output must never exceed raw stdout+stderr bytes.
@@ -291,7 +305,11 @@ export async function runExecCommand(argv, io = {}) {
 
     const rawBytes = Buffer.byteLength(combined, "utf8");
     const rawLines = combined.split("\n").length - (combined.endsWith("\n") ? 1 : 0);
-    if (!truncated && rawBytes <= Math.min(SMALL_RAW_BYPASS_BYTES, maxBytes) && rawLines <= SMALL_RAW_BYPASS_LINES) {
+    const isSmallPass =
+        exitCode === 0 && rawBytes <= Math.min(SMALL_RAW_BYPASS_BYTES, maxBytes) && rawLines <= SMALL_RAW_BYPASS_LINES;
+    const isTinyFail =
+        exitCode !== 0 && rawBytes <= Math.min(TINY_FAIL_BYPASS_BYTES, maxBytes) && rawLines <= TINY_FAIL_BYPASS_LINES;
+    if (!truncated && (isSmallPass || isTinyFail)) {
         await printAndCache(combined, rawBytes);
         return { exitCode, rawBytes, compressedBytes: rawBytes, cached: false, bypassed: true, orphanPipesClosed };
     }

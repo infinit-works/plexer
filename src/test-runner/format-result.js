@@ -1,6 +1,7 @@
 /**
  * Runner flag mapping and output formatting for `plexer test`.
  */
+import { formatLocalizedFailure } from "../blast/localize.js";
 import { formatSpillHint, normalizeTerminalOutput } from "../exec/filters/ansi.js";
 import { extractPassingTestCounts, hasPassingTestSummary } from "../exec/filters/tests.js";
 import { stripAnsi } from "../util/ansi.js";
@@ -78,6 +79,24 @@ function describeTestScope(res) {
     return res.runnerArgs?.length ? "filtered tests" : "0 coupled tests";
 }
 
+function trimOutputTailLines(text, maxBytes) {
+    if (!text || maxBytes <= 0) return "";
+    if (Buffer.byteLength(text, "utf8") <= maxBytes) return text;
+    const lines = text.split("\n");
+    const kept = [];
+    let used = 0;
+    const suffix = "\n...";
+    const suffixBytes = Buffer.byteLength(suffix, "utf8");
+    for (const ln of lines) {
+        const add = Buffer.byteLength(ln, "utf8") + (kept.length > 0 ? 1 : 0);
+        if (used + add + suffixBytes > maxBytes) break;
+        kept.push(ln);
+        used += add;
+    }
+    if (kept.length > 0) return `${kept.join("\n")}${suffix}`;
+    return truncateUtf8Bytes(text, maxBytes, "...");
+}
+
 function fitFailureNeverWorse(res, status, dur, spillHint, rawBytes) {
     const candidates = [
         [`[plexer test] ${status} (${dur})`, res.rootCause, res.output, spillHint],
@@ -89,12 +108,57 @@ function fitFailureNeverWorse(res, status, dur, spillHint, rawBytes) {
     }
     const norm = normalizeTerminalOutput(res.rawOutput);
     const fallback = Buffer.byteLength(norm, "utf8") <= rawBytes ? norm : res.rawOutput;
-    if (!res.rootCause || rawBytes < 180) return fallback;
-    const head = `[plexer test] ${status}\n${res.rootCause}`;
-    const headBytes = Buffer.byteLength(head, "utf8");
-    if (headBytes > rawBytes) return fallback;
+    const hasLocalized = Boolean(res.localized?.frames?.length);
+    if ((!res.rootCause && !hasLocalized) || rawBytes < 180) return fallback;
+
+    const statusHeader = `[plexer test] ${status}`;
+    const statusHeaderBytes = Buffer.byteLength(statusHeader, "utf8");
+    const outputText = res.output || fallback || "";
+    const outputBytes = Buffer.byteLength(outputText, "utf8");
+    const spillBytes = spillHint ? Buffer.byteLength(spillHint, "utf8") + 1 : 0;
+
+    let rootCause = res.rootCause || "";
+    let head = rootCause ? `${statusHeader}\n${rootCause}` : statusHeader;
+    let headBytes = Buffer.byteLength(head, "utf8");
+
+    const needsRefit =
+        hasLocalized &&
+        (!rootCause ||
+            headBytes > rawBytes ||
+            (rawBytes >= 220 && rawBytes - headBytes - 1 < Math.min(120, outputBytes)));
+    if (needsRefit) {
+        const maxAllowedRc = rawBytes - statusHeaderBytes - 1;
+        const reservedOut = rawBytes >= 260 ? Math.min(240, outputBytes) : Math.min(60, outputBytes);
+        const reservedSpill = spillHint && rawBytes >= 600 ? spillBytes : 0;
+        const targetRcBytes = Math.min(
+            maxAllowedRc,
+            Math.max(140, rawBytes - statusHeaderBytes - reservedOut - reservedSpill - 8),
+        );
+        if (targetRcBytes >= 80) {
+            const refit =
+                formatLocalizedFailure(res.localized, { maxBytes: targetRcBytes }) ||
+                (maxAllowedRc > targetRcBytes ? formatLocalizedFailure(res.localized, { maxBytes: maxAllowedRc }) : "");
+            if (refit) {
+                rootCause = refit;
+                head = `${statusHeader}\n${rootCause}`;
+                headBytes = Buffer.byteLength(head, "utf8");
+            }
+        }
+    }
+
+    if (!rootCause || headBytes > rawBytes) return fallback;
     const rem = rawBytes - headBytes - 1;
-    return rem >= 32 ? `${head}\n${truncateUtf8Bytes(res.output || fallback, rem, "...")}` : head;
+    if (spillHint && rem >= spillBytes + 48) {
+        const trimmedOut = trimOutputTailLines(outputText, rem - spillBytes);
+        const withSpill = `${head}\n${trimmedOut}\n${spillHint}`;
+        if (Buffer.byteLength(withSpill, "utf8") <= rawBytes) return withSpill;
+    }
+    if (rem >= 32) {
+        const trimmedOut = trimOutputTailLines(outputText, rem);
+        const combined = `${head}\n${trimmedOut}`;
+        if (Buffer.byteLength(combined, "utf8") <= rawBytes) return combined;
+    }
+    return head;
 }
 
 export function formatImpactTestResult(res) {

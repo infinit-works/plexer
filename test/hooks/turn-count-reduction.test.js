@@ -101,13 +101,22 @@ describe("Pillar 1 — Turn-Count Assassins", () => {
                 assert.match(formatted, /callers:/);
                 assert.ok(Buffer.byteLength(formatted, "utf8") <= 1400);
 
-                // Tight maxBytes budget must never be exceeded
-                const tight = formatLocalizedFailure(loc, { maxBytes: 220 });
-                assert.match(tight, /^\[plexer root-cause\]/);
-                assert.ok(
-                    Buffer.byteLength(tight, "utf8") <= 220,
-                    `expected <= 220B, got ${Buffer.byteLength(tight, "utf8")}B`,
-                );
+                // Tight maxBytes budgets (120/140/180/220 B) must emit #1 via bare mode and never emit a frameless header
+                for (const cap of [120, 140, 180, 220]) {
+                    const tight = formatLocalizedFailure(loc, { maxBytes: cap });
+                    assert.match(tight, /^\[plexer root-cause\]/, `expected root-cause at ${cap}B`);
+                    assert.match(tight, /#1 src\/calc\.js:3 in computeTotal/, `expected #1 frame at ${cap}B`);
+                    assert.ok(
+                        Buffer.byteLength(tight, "utf8") <= cap,
+                        `expected <= ${cap}B, got ${Buffer.byteLength(tight, "utf8")}B`,
+                    );
+                }
+                // Budget too tight to fit header + bare #1 returns empty string instead of a frameless header
+                const longPathLoc = {
+                    ...loc,
+                    frames: [{ ...loc.frames[0], file: "src/very/deeply/nested/workspace/crate/module/calc.js" }],
+                };
+                assert.equal(formatLocalizedFailure(longPathLoc, { maxBytes: 80 }), "");
 
                 // Python traceback: innermost frame (bottom of traceback) becomes #1
                 const pyTrace = [
@@ -142,6 +151,130 @@ describe("Pillar 1 — Turn-Count Assassins", () => {
                     polyFrames.map((f) => `${f.file}:${f.line}`),
                     ["pkg/server.go:18", "src/engine.rs:42", "src/combat.luau:14"],
                 );
+            });
+        });
+
+        it("parses pytest short-tb, Rust panics, Go test/panic, graph suffix paths, ranks mixed prod+test frames, and renders enclosing symbol body", async () => {
+            await withTempRepo("plexer-w5-loc-", async (repo) => {
+                const longBodyLines = [
+                    "export function longPipeline(input) {",
+                    "    const normalized = String(input).trim();",
+                    "    const step0 = normalized.length;",
+                    ...Array.from({ length: 24 }, (_, i) => `    const mid_${i} = step0 + ${i};`),
+                    "    if (mid_23 > 0) {",
+                    "        throw new Error('deep pipeline boom');",
+                    "    }",
+                    "    return mid_0;",
+                    "}",
+                ];
+                writeFilesAndCommit(repo, {
+                    "src/pipe.js": `${longBodyLines.join("\n")}\n`,
+                    "test/pipe.test.js":
+                        [
+                            "import { longPipeline } from '../src/pipe.js';",
+                            "export function testPipe() {",
+                            "    return longPipeline('abc');",
+                            "}",
+                        ].join("\n") + "\n",
+                    "crates/parser/Cargo.toml": '[package]\nname = "parser"\nversion = "0.1.0"\n',
+                    "crates/parser/src/decoder.rs":
+                        [
+                            "pub fn decode_header(buf: &[u8]) -> usize {",
+                            "    let magic = buf[0];",
+                            "    assert_eq!(magic, 42);",
+                            "    buf.len()",
+                            "}",
+                        ].join("\n") + "\n",
+                    "pkg/net/handler.go":
+                        [
+                            "package net",
+                            "func HandleReq(x int) int {",
+                            "    if x < 0 {",
+                            '        panic("neg")',
+                            "    }",
+                            "    return x",
+                            "}",
+                        ].join("\n") + "\n",
+                    "pkg/net/handler_test.go":
+                        ["package net", "func TestHandleReq() {", "    HandleReq(-1)", "}"].join("\n") + "\n",
+                    "src/auth.py":
+                        [
+                            "def verify_token(tok):",
+                            "    if not tok:",
+                            "        raise ValueError('empty')",
+                            "    return True",
+                        ].join("\n") + "\n",
+                    "tests/test_auth.py":
+                        ["from src.auth import verify_token", "def test_login():", "    assert verify_token('')"].join(
+                            "\n",
+                        ) + "\n",
+                });
+                await buildGraph(repo, { force: true });
+                const graph = loadGraphCached(contextDirFor(repo));
+
+                // 1. Pytest short-tb preserves bottom-up innermost-first order + ranks prod #1, test #2 + full <=24L symbol body
+                const pyShort = [
+                    "tests/test_auth.py:3: in test_login",
+                    "    assert verify_token('')",
+                    "src/auth.py:3: in verify_token",
+                    "    raise ValueError('empty')",
+                    "E   ValueError: empty",
+                ].join("\n");
+                const pyLoc = localizeFailureToSymbols(repo, graph, pyShort, { maxFrames: 2, maxBytes: 1400 });
+                assert.equal(pyLoc.frames.length, 2);
+                assert.equal(pyLoc.frames[0].file, "src/auth.py");
+                assert.equal(pyLoc.frames[0].symbol?.name, "verify_token");
+                assert.equal(pyLoc.frames[1].file, "tests/test_auth.py");
+                assert.equal(pyLoc.frames[0].symbolLines.length, 4, "full enclosing <=24L body captured");
+                const pyFmt = formatLocalizedFailure(pyLoc, { maxBytes: 1400 });
+                assert.match(pyFmt, /1 \| def verify_token\(tok\):/);
+                assert.match(pyFmt, /> 3 \|         raise ValueError\('empty'\)/);
+                assert.match(pyFmt, /4 \|     return True/);
+
+                // 2. Rust panic (both new & legacy syntax) + crate-relative suffix lookup via graph._nodesByPath
+                const rustPanic = [
+                    "thread 'tests::bad_magic' panicked at src/decoder.rs:3:5:",
+                    "assertion `left == right` failed",
+                ].join("\n");
+                const rustLoc = localizeFailureToSymbols(repo, graph, rustPanic, { maxFrames: 2, maxBytes: 1400 });
+                assert.equal(rustLoc.frames[0].file, "crates/parser/src/decoder.rs");
+                assert.equal(rustLoc.frames[0].line, 3);
+                assert.equal(rustLoc.frames[0].symbol?.name, "decode_header");
+
+                const rustLegacy = "thread 'main' panicked at 'boom', src/decoder.rs:3:5";
+                const rustLegacyFrames = extractFailureFrames(rustLegacy, repo, { graph });
+                assert.equal(rustLegacyFrames[0].file, "crates/parser/src/decoder.rs");
+                assert.equal(rustLegacyFrames[0].line, 3);
+
+                // 3. Go test/panic frames + unique suffix lookup for basename-only Go test frame
+                const goOut = [
+                    "panic: neg",
+                    "goroutine 1 [running]:",
+                    `\t${join(repo, "pkg/net/handler.go")}:4 +0x38`,
+                    "    handler_test.go:3: unexpected panic",
+                ].join("\n");
+                const goLoc = localizeFailureToSymbols(repo, graph, goOut, { maxFrames: 2, maxBytes: 1400 });
+                assert.equal(goLoc.frames[0].file, "pkg/net/handler.go");
+                assert.equal(goLoc.frames[0].symbol?.name, "HandleReq");
+                assert.equal(goLoc.frames[1].file, "pkg/net/handler_test.go");
+
+                // 4. Mixed test-first stack ranks innermost prod #1 and deepest failing test #2, and >24L symbol uses sig + ellipsis + [line-4..line+4]
+                const mixedStack = [
+                    "Error: deep pipeline boom",
+                    `    at testPipe (${join(repo, "test/pipe.test.js")}:3:12)`,
+                    `    at longPipeline (${join(repo, "src/pipe.js")}:29:15)`,
+                ].join("\n");
+                const mixedLoc = localizeFailureToSymbols(repo, graph, mixedStack, { maxFrames: 2, maxBytes: 1800 });
+                assert.equal(mixedLoc.frames[0].file, "src/pipe.js", "innermost prod frame must rank #1");
+                assert.equal(mixedLoc.frames[1].file, "test/pipe.test.js", "deepest failing test frame must rank #2");
+                assert.ok(
+                    mixedLoc.frames[0].symbolLines.some((s) => s.ellipsis),
+                    ">24L symbol must include ellipsis between signature and failing window",
+                );
+                const mixedFmt = formatLocalizedFailure(mixedLoc, { maxBytes: 1800 });
+                assert.match(mixedFmt, /1 \| export function longPipeline\(input\)/);
+                assert.match(mixedFmt, /\.\.\. \(\d+ lines omitted\)/);
+                assert.match(mixedFmt, /> 29 \|         throw new Error\('deep pipeline boom'\);/);
             });
         });
     });

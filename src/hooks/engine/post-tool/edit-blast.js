@@ -2,14 +2,16 @@
 import { randomUUID } from "node:crypto";
 import { spawn } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
-import { basename, extname, isAbsolute, join, relative, resolve } from "node:path";
+import { basename, extname, isAbsolute, join, posix, relative, resolve } from "node:path";
+import { detectTestRunner, formatTargetedTestCommand, resolveCargoTestTarget } from "../../../config/test-runner.js";
 import { loadGraphCached } from "../../../context/graph-store.js";
+import { linkTestsForGraph } from "../../../context/test-links.js";
 import { flushWiringJsonIfDirty, isSqliteWiringDirty, openSqliteStore } from "../../../storage/sqlite-store.js";
 import { checkSwarmEditCollision } from "../../agy/swarm-sync.js";
 import { recordWorkingSetEdit } from "../../agy/working-set.js";
 import { contentHash } from "../../../util/id.js";
 import { isFileLikeNode, isWithinRoot, tryRealpath } from "../../../util/fs.js";
-import { contextDirFor, isLexicallyWithin } from "../../../util/paths.js";
+import { contextDirFor, isLexicallyWithin, isTestPath, toPosixPath } from "../../../util/paths.js";
 import {
     clearReadWarnings,
     invalidateEditedSpans,
@@ -370,7 +372,16 @@ export const notifyFileEditedAsync = (fn, repoRoot, editedFile) => {
 };
 
 const MAX_ADVISORY_BYTES = 1400;
+const MAX_VERIFY_HINT_BYTES = 115;
 const OMITTED_ADVISORIES = "[plexer] More notices omitted. Run plexer diag and plexer blast --diff for details.";
+const NON_PROD_VERIFY_EXT_RE =
+    /\.(?:md|mdx|txt|rst|adoc|json|jsonc|json5|ya?ml|toml|ini|cfg|conf|lock|xml|html?|css|scss|sass|less|svg|sql|csv|tsv|env|log|snap|golden)$/i;
+const NON_RUNNABLE_TEST_DIR_RE =
+    /(?:^|\/)(?:archive|archives|fixtures?|testdata|__snapshots__|snapshots?|__mocks__|mocks?)\//i;
+const HELPER_DIR_RE = /(?:^|\/)helpers?\//i;
+const NAMED_AS_TEST_RE = /(?:^test_|_test\.|[.-](?:test|spec)\.|Tests?\.)/;
+const NON_RUNNABLE_TEST_FILE_RE =
+    /^(?:conftest\.py|__init__\.py|setup(?:[-_.]?tests?)?\.[cm]?[jt]sx?|(?:jest|vitest)\.setup\.[cm]?[jt]sx?|test[-_]?helpers?\.[a-z0-9]+|helpers?\.[cm]?[jt]sx?|fixtures?\.[a-z0-9]+)$/i;
 
 export function fitAdvisories(text) {
     if (Buffer.byteLength(text) <= MAX_ADVISORY_BYTES) return text;
@@ -379,7 +390,8 @@ export function fitAdvisories(text) {
         impacts = [];
     for (const block of text.split(/\n(?=\S)/)) {
         if (block === OMITTED_ADVISORIES) continue;
-        if (block.startsWith("[plexer] post-edit impact for ")) impacts.push(block);
+        if (block.startsWith("[plexer] post-edit impact for ") || block.startsWith("[plexer] verify: "))
+            impacts.push(block);
         else alerts.push(block);
     }
     let remaining = MAX_ADVISORY_BYTES - Buffer.byteLength(OMITTED_ADVISORIES);
@@ -665,20 +677,111 @@ function recordWorkingCapsuleAndConflicts({ repoRoot, rel, editedSyms, contractB
     return null;
 }
 
-function joinPrefixAndImpact(rel, impact, astFindings, prefixLines, maxBytes, baseCap = maxBytes) {
-    if (!prefixLines.length) return formatPostEditImpactAdvisory(rel, impact, astFindings, { maxBytes });
+function isRunnableCoupledTestPath(absRoot, relPath) {
+    if (!relPath || typeof relPath !== "string") return false;
+    const norm = toPosixPath(relPath).replace(/^\.\//, "");
+    if (!norm || !isTestPath(norm) || NON_PROD_VERIFY_EXT_RE.test(norm)) return false;
+    const base = posix.basename(norm);
+    if (NON_RUNNABLE_TEST_DIR_RE.test(norm) || NON_RUNNABLE_TEST_FILE_RE.test(base)) return false;
+    if (HELPER_DIR_RE.test(norm) && !NAMED_AS_TEST_RE.test(base)) return false;
+    if (/\.(?:py|go)$/.test(base) && !/^tests?[_.]|_test\.\w+$/.test(base)) return false;
+    if (norm.endsWith(".rs")) {
+        const cargoTarget = resolveCargoTestTarget(absRoot, norm);
+        if (cargoTarget && cargoTarget.runnable === false) return false;
+    }
+    return true;
+}
+
+function resolveCoupledRunnableTests(absRoot, rel, graph, existingTests = null) {
+    if (!rel || isTestPath(rel) || NON_PROD_VERIFY_EXT_RE.test(rel)) return [];
+    const raw =
+        Array.isArray(existingTests) && existingTests.length > 0
+            ? existingTests
+            : graph?.nodes?.length
+              ? (linkTestsForGraph(graph).testsForFile(rel) ?? []).map((e) => e.testFile)
+              : [];
+    const out = [];
+    const seen = new Set();
+    for (const tf of raw) {
+        if (!tf || seen.has(tf) || !isRunnableCoupledTestPath(absRoot, tf)) continue;
+        seen.add(tf);
+        out.push(tf);
+        if (out.length >= 3) break;
+    }
+    return out;
+}
+
+const VERIFY_HINT_KEY_PREFIX = "verify::t";
+
+function verifyHintKey(agyState, key) {
+    const turn = Number(agyState?.promptTurnCount) || 0;
+    return `${VERIFY_HINT_KEY_PREFIX}${turn}::${key}`;
+}
+
+function hasEmittedVerifyHint(agyState, key) {
+    const list = Array.isArray(agyState?.emittedImpactKeys) ? agyState.emittedImpactKeys : [];
+    return list.includes(verifyHintKey(agyState, key));
+}
+
+function markEmittedVerifyHint(agyState, key) {
+    if (!agyState || typeof agyState !== "object" || !key) return;
+    const turn = Number(agyState.promptTurnCount) || 0;
+    const currentTurnPrefix = `${VERIFY_HINT_KEY_PREFIX}${turn}::`;
+    const entry = `${currentTurnPrefix}${key}`;
+    const prev = Array.isArray(agyState.emittedImpactKeys) ? agyState.emittedImpactKeys : [];
+    if (prev.includes(entry)) return;
+    const pruned = prev.filter(
+        (k) => typeof k === "string" && (!k.startsWith(VERIFY_HINT_KEY_PREFIX) || k.startsWith(currentTurnPrefix)),
+    );
+    agyState.emittedImpactKeys = [...pruned, entry].slice(-64);
+}
+
+function resolveCompactTestCommand(absRoot, tests) {
+    if (!absRoot || !Array.isArray(tests) || tests.length === 0) return "";
+    try {
+        const runner = detectTestRunner(absRoot);
+        if (!runner || runner.kind === "unknown") return "";
+        return formatTargetedTestCommand(runner, tests.slice(0, 1), absRoot);
+    } catch {
+        return "";
+    }
+}
+
+function formatQuietVerifyHint(absRoot, rel, runnableTests, maxBytes) {
+    const cap = Math.min(MAX_VERIFY_HINT_BYTES, maxBytes);
+    const base = `[plexer] verify: plexer test ${rel}`;
+    const cmd = resolveCompactTestCommand(absRoot, runnableTests);
+    if (cmd) {
+        const withCmd = `${base} (or: ${cmd})`;
+        if (Buffer.byteLength(withCmd, "utf8") <= cap) return withCmd;
+    }
+    return Buffer.byteLength(base, "utf8") <= cap ? base : truncateUtf8Bytes(base, cap, "...");
+}
+
+function joinPrefixAndImpact(rel, impact, astFindings, prefixLines, maxBytes, baseCap = maxBytes, testCmd = "") {
+    if (!prefixLines.length) return formatPostEditImpactAdvisory(rel, impact, astFindings, { maxBytes, testCmd });
     const prefixBlock = prefixLines.join("\n"),
         remBytes = maxBytes - Buffer.byteLength(prefixBlock, "utf8") - 1;
     const budget = astFindings.length ? remBytes : Math.min(baseCap, remBytes);
-    const rawBase = budget >= 80 ? formatPostEditImpactAdvisory(rel, impact, astFindings, { maxBytes: budget }) : null;
+    const rawBase =
+        budget >= 80 ? formatPostEditImpactAdvisory(rel, impact, astFindings, { maxBytes: budget, testCmd }) : null;
     // Below a proven line, a bare list of links needs no heading.
     const onlyLinks = rawBase && !astFindings.length && !impact?.callers?.length && !impact?.tests?.length;
     const baseAdvisory = onlyLinks ? rawBase.slice(rawBase.indexOf("\n") + 1) : rawBase;
     return baseAdvisory ? `${prefixBlock}\n${baseAdvisory}` : prefixBlock;
 }
 
-function assembleQuietAdvisory(rel, restImpact, astFindings, prefixLines, maxBytes, verifiedEdit) {
+function assembleQuietAdvisory(
+    rel,
+    restImpact,
+    astFindings,
+    prefixLines,
+    maxBytes,
+    verifiedEdit,
+    { absRoot = null, graph = null, agyState = null } = {},
+) {
     const runtimeDriftLinks = (restImpact?.driftLinks ?? []).filter((d) => d.relation !== "doc_link");
+    const verifyKey = absRoot ? `${absRoot}::${rel}` : rel;
     if (!prefixLines.length && !astFindings.length) {
         if (runtimeDriftLinks.length > 0) {
             return formatPostEditImpactAdvisory(
@@ -688,30 +791,45 @@ function assembleQuietAdvisory(rel, restImpact, astFindings, prefixLines, maxByt
                 { maxBytes: Math.min(260, maxBytes) },
             );
         }
-        if (verifiedEdit) return null;
+        if (verifiedEdit) {
+            if (!hasEmittedVerifyHint(agyState, verifyKey)) {
+                const runnableTests = resolveCoupledRunnableTests(absRoot, rel, graph, restImpact?.tests);
+                if (runnableTests.length > 0) {
+                    markEmittedVerifyHint(agyState, verifyKey);
+                    return formatQuietVerifyHint(absRoot, rel, runnableTests, maxBytes);
+                }
+            }
+            return null;
+        }
         const compactTests = (restImpact?.tests ?? []).slice(0, 2);
-        return compactTests.length
-            ? formatPostEditImpactAdvisory(
-                  rel,
-                  { ...restImpact, callers: [], driftLinks: [], tests: compactTests },
-                  [],
-                  { maxBytes: Math.min(160, maxBytes) },
-              )
-            : null;
+        if (!compactTests.length) return null;
+        markEmittedVerifyHint(agyState, verifyKey);
+        return formatPostEditImpactAdvisory(
+            rel,
+            { ...restImpact, callers: [], driftLinks: [], tests: compactTests },
+            [],
+            { maxBytes: Math.min(160, maxBytes), testCmd: resolveCompactTestCommand(absRoot, compactTests) },
+        );
     }
+    const hardTests = (restImpact?.tests ?? []).slice(0, 2);
     const hardImpact =
-        runtimeDriftLinks.length || restImpact?.tests?.length
+        runtimeDriftLinks.length || hardTests.length
             ? {
                   ...restImpact,
                   callers: [],
                   driftLinks: runtimeDriftLinks,
-                  tests: (restImpact?.tests ?? []).slice(0, 2),
+                  tests: hardTests,
               }
             : null;
-    return joinPrefixAndImpact(rel, hardImpact, astFindings, prefixLines, maxBytes, 200);
+    if (hardTests.length) markEmittedVerifyHint(agyState, verifyKey);
+    const testCmd = hardTests.length ? resolveCompactTestCommand(absRoot, hardTests) : "";
+    return joinPrefixAndImpact(rel, hardImpact, astFindings, prefixLines, maxBytes, 200, testCmd);
 }
 
 function assemblePostEditAdvisory({
+    absRoot = null,
+    graph = null,
+    agyState = null,
     rel,
     impact,
     astFindings,
@@ -743,9 +861,15 @@ function assemblePostEditAdvisory({
         tests: unshown(impact.tests),
     };
     const prefixLines = [contractLine, staleLines, lspLine, radarLine].filter(Boolean);
+    const testCmd =
+        !quietImpact && restImpact?.tests?.length ? resolveCompactTestCommand(absRoot, restImpact.tests) : "";
     const advisory = quietImpact
-        ? assembleQuietAdvisory(rel, restImpact, astFindings, prefixLines, maxBytes, verifiedEdit)
-        : joinPrefixAndImpact(rel, restImpact, astFindings, prefixLines, maxBytes);
+        ? assembleQuietAdvisory(rel, restImpact, astFindings, prefixLines, maxBytes, verifiedEdit, {
+              absRoot,
+              graph,
+              agyState,
+          })
+        : joinPrefixAndImpact(rel, restImpact, astFindings, prefixLines, maxBytes, maxBytes, testCmd);
     return { advisory, impact: restImpact, astFindings, contractBreaks };
 }
 
@@ -1008,6 +1132,9 @@ function analyzeEdit({ repoRoot, editedFile, rel, agyState, edit, opts, diskLine
     });
     return {
         ...assemblePostEditAdvisory({
+            absRoot,
+            graph,
+            agyState,
             rel,
             impact,
             astFindings,
@@ -1134,6 +1261,7 @@ const WORKER_STATE_WRITE_FIELDS = [
 
 export function extractWorkerStateSlice(agyState) {
     const slice = {
+        promptTurnCount: Number(agyState?.promptTurnCount) || 0,
         editedFilesInSession: Array.isArray(agyState?.editedFilesInSession) ? [...agyState.editedFilesInSession] : [],
         editedFilesInPrompt: Array.isArray(agyState?.editedFilesInPrompt) ? [...agyState.editedFilesInPrompt] : [],
         workingSet: agyState?.workingSet ? structuredClone(agyState.workingSet) : null,

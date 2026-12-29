@@ -306,7 +306,9 @@ const FAILURE_START_RE =
 const FAILURE_CONT_RE =
     /(?:^\s*(?:at\s+|File\s+"|[\^~]+|\||\d+\s*\||[+-]\s|>\s+\d+\s*\||expected\b|actual\b|received\b|operator\b|code\b|generatedMessage\b|diff:|note:|help:|caused by:|Caused by:|-->\s+\S+:\d+|\.\.\.\s+\d+\s+more|E\s+)|\.(?:[cm]?[jt]sx?|py|rs|go|java|kt|rb|php|cs|swift|c|cc|cpp|h|hpp|luau?):\d+)/i;
 const INTERNAL_NOISE_FRAME_RE =
-    /^\s*at\s+(?:Test\.|Suite\.|node:internal\/|async\s+node:internal\/|process\.processTicksAndRejections)/;
+    /^\s*at\s+(?:Test\.|Suite\.|node:internal\/|async\s+node:internal\/|process\.processTicksAndRejections|.*\((?:node:internal\/|internal\/))/;
+const GENERIC_FAIL_BOILERPLATE_RE =
+    /^\s*(?:Node\.js\s+v\d+\.\d+\.\d+\s*$|note:\s+run with `RUST_BACKTRACE=(?:1|full)`|For more information about (?:this error|an error), try `rustc --explain\b|Some errors have detailed explanations:\s*)/;
 
 function isPassingBoilerplateLine(line) {
     const s = String(line ?? "");
@@ -530,6 +532,24 @@ export function compressExecOutput(cmd, rawOutput, opts = {}) {
     if (exitCode !== 0 && kind !== "lint" && kind !== "git") {
         const lines = normalized.split("\n");
         if (rawBytes <= maxBytes && lines.length <= 80) {
+            const cleanedLines = lines.filter(
+                (ln) => !INTERNAL_NOISE_FRAME_RE.test(ln) && !GENERIC_FAIL_BOILERPLATE_RE.test(ln),
+            );
+            const cleanedText = cleanedLines
+                .join("\n")
+                .replace(/\n{3,}/g, "\n\n")
+                .trimEnd();
+            const cleanedBytes = Buffer.byteLength(cleanedText, "utf8");
+            if (cleanedLines.length < lines.length && cleanedText.length > 0 && cleanedBytes < rawBytes) {
+                return {
+                    text: cleanedText,
+                    kind,
+                    rawBytes,
+                    compressedBytes: cleanedBytes,
+                    truncated: false,
+                    filtered: true,
+                };
+            }
             const normBytes = Buffer.byteLength(normalized, "utf8");
             return {
                 text: normBytes <= rawBytes ? normalized : rawStr,

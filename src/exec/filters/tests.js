@@ -18,6 +18,40 @@ const INCOMPLETE_SUMMARY_RE =
     /(?:\b(?:no tests?|collected 0|0 tests?|[1-9]\d*\s+(?:failed|errors?|skipped|pending|cancelled|todo))\b|^(?:ℹ|#)\s+(?:fail|skipped|cancelled|todo)\s+[1-9]|^\s*(?:---\s+)?(?:SKIP|PENDING)\b|^\s*ok\s+\d+.*#\s*(?:SKIP|TODO)\b)/i;
 const INTERNAL_FRAME_RE =
     /^\s*at\s+(?:Test\.|Suite\.|startSubtestAfterBootstrap\b|node:internal\/|async\s+node:internal\/|process\.)/;
+export const CARGO_PROGRESS_RE =
+    /^\s*(?:(?:Compiling|Checking|Fresh|Documenting|Packaging|Archiving|Downloaded|Downloading)\s+[A-Za-z0-9_.-]+\s+v\d+\.\d+|(?:Updating|Fetching)\s+(?:crates\.io\b|\S+\s+index\b|git\b)|Locking\s+\d+\s+packages?\b|Blocking\s+waiting\s+for\s+file\s+lock\b|Finished\s+(?:`[^`]+`\s+profile|(?:dev|test|release|bench)\s+\[)|Running\s+(?:unittests|tests|doctests|`[^`]+`)\s+\S+|Doc-tests\s+\S+\s*$|running\s+\d+\s+tests?\s*$)/;
+export const RUSTC_FOOTER_RE =
+    /^\s*(?:note:\s+run with `RUST_BACKTRACE=(?:1|full)`|For more information about (?:this error|an error), try `rustc --explain\b|Some errors have detailed explanations:\s*)/;
+const RUNNER_PREAMBLE_RE =
+    /^(?:=+\s*test session starts\s*=+|platform\s+\S+\s+--\s+Python\b|(?:rootdir|configfile|testpaths|cachedir|plugins|asyncio|hypothesis)\s*:|collecting\s*\.\.\.\s*$|collected\s+[1-9]\d*\s+items?\b|\s*(?:RUN|DEV)\s+v\d+\.\d+\.\d+\s+\S+|Determining test suites to run\.\.\.|>\s+\S+@[\d.]+\s+\S+|npm\s+(?:notice|warn)\b|Node\.js\s+v\d+\.\d+\.\d+\s*$|\s*⎯{8,}\s*$)/;
+
+function isFailureBoilerplateLine(line, inFailure) {
+    if (RUSTC_FOOTER_RE.test(line) || CARGO_PROGRESS_RE.test(line)) return true;
+    if (RUNNER_PREAMBLE_RE.test(line)) return !inFailure || /^(?:Node\.js\s+v\d|\s*⎯{8,}\s*$)/.test(line);
+    return false;
+}
+
+function compactRuleBanner(line) {
+    return line
+        .replace(
+            /^([=_⎯─-]{6,})\s+(.+?)\s+([=_⎯─-]{6,})$/,
+            (_, l, mid, r) => `${l.slice(0, 3)} ${mid} ${r.slice(0, 3)}`,
+        )
+        .replace(/^([=_⎯─]{12,})$/, (m) => m.slice(0, 3));
+}
+
+export function collapseExtraBlanks(lines) {
+    const out = [];
+    let prevBlank = true;
+    for (const line of lines) {
+        const blank = line.trim().length === 0;
+        if (blank && prevBlank) continue;
+        out.push(line);
+        prevBlank = blank;
+    }
+    while (out.length > 0 && out[out.length - 1].trim().length === 0) out.pop();
+    return out;
+}
 
 export function matchesConfiguredTestRunner(coreCmd, runners) {
     if (!coreCmd || !Array.isArray(runners) || runners.length === 0) return false;
@@ -155,6 +189,7 @@ export function filterFailingTestOutput(lines, exitCode, maxBytes, spillHint) {
         failureLines = [];
     let droppedPasses = 0,
         droppedFrames = 0,
+        droppedBoilerplate = 0,
         inFailure = false;
     for (let i = 0; i < lines.length; i++) {
         const line = lines[i];
@@ -163,12 +198,26 @@ export function filterFailingTestOutput(lines, exitCode, maxBytes, spillHint) {
             droppedPasses++;
         } else if (FAILURE_MARKER_RE.test(line)) {
             inFailure = true;
-            failureLines.push(line);
-        } else if (PASSING_SUMMARY_KEEP_RE.test(line) || TEST_NOTICE_RE.test(line)) failureLines.push(line);
-        else if (inFailure && INTERNAL_FRAME_RE.test(line)) droppedFrames++;
-        else if (inFailure || i >= lines.length - 30) failureLines.push(line);
-        else if (/^\s*(?:npm notice|>\s+\S+@|\.+)$/.test(line) || contextLines.length >= 24) droppedPasses++;
-        else contextLines.push(line);
+            const compacted = compactRuleBanner(line);
+            if (compacted !== line) droppedBoilerplate++;
+            failureLines.push(compacted);
+        } else if (isFailureBoilerplateLine(line, inFailure)) {
+            droppedBoilerplate++;
+        } else if (PASSING_SUMMARY_KEEP_RE.test(line) || TEST_NOTICE_RE.test(line)) {
+            const compacted = compactRuleBanner(line);
+            if (compacted !== line) droppedBoilerplate++;
+            failureLines.push(compacted);
+        } else if (INTERNAL_FRAME_RE.test(line)) {
+            droppedFrames++;
+        } else if (inFailure || i >= lines.length - 30) {
+            const compacted = compactRuleBanner(line);
+            if (compacted !== line) droppedBoilerplate++;
+            failureLines.push(compacted);
+        } else if (/^\s*(?:npm notice|>\s+\S+@|\.+)$/.test(line) || contextLines.length >= 24) {
+            droppedPasses++;
+        } else {
+            contextLines.push(line);
+        }
     }
     const foldedFailures = foldRepeatedLines(failureLines, 3);
     const foldedContext = foldRepeatedLines(contextLines, 3);
@@ -189,18 +238,24 @@ export function filterFailingTestOutput(lines, exitCode, maxBytes, spillHint) {
         droppedPasses += foldedContext.length - keptSetup.length;
         keptLines = [...keptSetup, ...foldedFailures];
     }
+    if (droppedBoilerplate > 0) keptLines = collapseExtraBlanks(keptLines);
     const meta = [];
     if (droppedPasses > 0) meta.push(`${droppedPasses} passing/setup lines collapsed`);
     if (droppedFrames > 0) meta.push(`${droppedFrames} internal stack frames omitted`);
+    const emitHeader = droppedPasses > 0 || droppedFrames >= 8;
     const status = exitCode === 0 ? "exit 0" : `test FAIL (exit ${exitCode})`;
-    const header = meta.length ? `[plexer exec · ${status} · ${meta.join(", ")}]\n` : "";
+    const header = emitHeader && meta.length ? `[plexer exec · ${status} · ${meta.join(", ")}]\n` : "";
     const capped = capHeadTailBytes(header + keptLines.join("\n"), maxBytes, spillHint);
-    return { text: capped.text, truncated: capped.truncated || meta.length > 0, filtered: meta.length > 0 };
+    return {
+        text: capped.text,
+        truncated: capped.truncated || emitHeader,
+        filtered: meta.length > 0 || droppedBoilerplate > 0,
+    };
 }
 
 export function filterTestOutput(normalized, { exitCode = 0, maxBytes = 6000, spillHint = "" } = {}) {
     const lines = normalized.split("\n");
-    if (lines.length <= 24 && Buffer.byteLength(normalized, "utf8") <= Math.min(maxBytes, 1800)) {
+    if (exitCode === 0 && lines.length <= 24 && Buffer.byteLength(normalized, "utf8") <= Math.min(maxBytes, 1800)) {
         return { text: normalized, truncated: false, filtered: false };
     }
     return exitCode === 0

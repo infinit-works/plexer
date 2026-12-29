@@ -7,6 +7,11 @@ import { describe, it } from "node:test";
 import { parseCliArgv } from "../../src/cli/argv.js";
 import { runCli } from "../../src/cli/cli-main.js";
 import { buildGraph } from "../../src/graph/build.js";
+import {
+    formatTargetedTestCommand,
+    resolveCargoTestTarget,
+    resolveCargoWorkspacePackage,
+} from "../../src/config/test-runner.js";
 import { detectTestRunner, formatImpactTestResult, runImpactTests } from "../../src/test-runner/impact-test.js";
 
 function withTmpRepo(prefix, fn) {
@@ -284,6 +289,235 @@ describe("plexer test: pass-through flags, runner detection, 1-line pass, failur
         } finally {
             process.env.PATH = prevPath;
             rmSync(fakeBinDir, { recursive: true, force: true });
+        }
+    });
+
+    it("resolves multi-crate Cargo workspace targets, skips tests/ helper modules, and groups invocations by package", async () => {
+        await withTmpRepoAsync("plexer-cargo-ws-", async (repo) => {
+            mkdirSync(join(repo, "crates", "foo", "src"), { recursive: true });
+            mkdirSync(join(repo, "crates", "foo", "tests", "common"), { recursive: true });
+            mkdirSync(join(repo, "crates", "foo", "tests", "suite"), { recursive: true });
+            mkdirSync(join(repo, "pkg", "src"), { recursive: true });
+            mkdirSync(join(repo, "pkg", "tests", "common"), { recursive: true });
+
+            writeFileSync(
+                join(repo, "Cargo.toml"),
+                '[workspace]\nmembers = ["crates/foo", "pkg"]\nresolver = "2"\n',
+                "utf8",
+            );
+            writeFileSync(
+                join(repo, "crates", "foo", "Cargo.toml"),
+                '[package]\nname = "foo-core"\nversion = "0.1.0"\n',
+                "utf8",
+            );
+            writeFileSync(join(repo, "crates", "foo", "src", "parser.rs"), "pub fn parse() -> usize { 1 }\n", "utf8");
+            writeFileSync(join(repo, "crates", "foo", "tests", "bar.rs"), "#[test] fn t_bar() {}\n", "utf8");
+            writeFileSync(
+                join(repo, "crates", "foo", "tests", "suite", "main.rs"),
+                "#[test] fn t_suite() {}\n",
+                "utf8",
+            );
+            writeFileSync(join(repo, "crates", "foo", "tests", "suite", "helper.rs"), "pub fn help() {}\n", "utf8");
+            writeFileSync(join(repo, "crates", "foo", "tests", "common", "mod.rs"), "pub fn setup() {}\n", "utf8");
+
+            writeFileSync(join(repo, "pkg", "Cargo.toml"), '[package]\nname = "my-pkg"\nversion = "0.1.0"\n', "utf8");
+            writeFileSync(join(repo, "pkg", "src", "lib.rs"), "pub fn run() {}\n", "utf8");
+            writeFileSync(join(repo, "pkg", "tests", "baz.rs"), "#[test] fn t_baz() {}\n", "utf8");
+            writeFileSync(join(repo, "pkg", "tests", "common", "mod.rs"), "pub fn helper() {}\n", "utf8");
+
+            assert.deepEqual(resolveCargoWorkspacePackage(repo, "crates/foo/tests/bar.rs"), {
+                pkg: "foo-core",
+                crateRelDir: "crates/foo",
+                isWorkspaceMember: true,
+            });
+            assert.deepEqual(resolveCargoWorkspacePackage(repo, "pkg/tests/baz.rs"), {
+                pkg: "my-pkg",
+                crateRelDir: "pkg",
+                isWorkspaceMember: true,
+            });
+
+            assert.deepEqual(resolveCargoTestTarget(repo, "crates/foo/tests/bar.rs"), {
+                kind: "test",
+                pkg: "foo-core",
+                crateRelDir: "crates/foo",
+                isWorkspaceMember: true,
+                target: "bar",
+                runnable: true,
+            });
+            assert.deepEqual(resolveCargoTestTarget(repo, "crates/foo/tests/suite/main.rs"), {
+                kind: "test",
+                pkg: "foo-core",
+                crateRelDir: "crates/foo",
+                isWorkspaceMember: true,
+                target: "suite",
+                runnable: true,
+            });
+            assert.equal(resolveCargoTestTarget(repo, "crates/foo/tests/suite/helper.rs")?.runnable, false);
+            assert.equal(resolveCargoTestTarget(repo, "crates/foo/tests/common/mod.rs")?.runnable, false);
+            assert.equal(resolveCargoTestTarget(repo, "pkg/tests/common/mod.rs")?.runnable, false);
+            assert.deepEqual(resolveCargoTestTarget(repo, "crates/foo/src/parser.rs"), {
+                kind: "lib",
+                pkg: "foo-core",
+                crateRelDir: "crates/foo",
+                isWorkspaceMember: true,
+                filter: "parser",
+                runnable: true,
+            });
+
+            const runner = detectTestRunner(repo);
+            assert.equal(runner.kind, "cargo-test");
+            assert.equal(
+                formatTargetedTestCommand(
+                    runner,
+                    [
+                        "crates/foo/tests/bar.rs",
+                        "crates/foo/tests/suite/main.rs",
+                        "crates/foo/tests/common/mod.rs",
+                        "pkg/tests/baz.rs",
+                        "pkg/tests/common/mod.rs",
+                    ],
+                    repo,
+                ),
+                "cargo test -p foo-core --test bar --test suite && cargo test -p my-pkg --test baz",
+            );
+
+            // Directory dry-run skips non-runnable Rust helper modules and groups invocations by package
+            const dry = await runImpactTests(repo, {
+                targets: ["crates/foo/tests", "pkg/tests"],
+                dryRun: true,
+            });
+            assert.equal(dry.ok, true);
+            assert.deepEqual(dry.coupledTests, [
+                "crates/foo/tests/bar.rs",
+                "crates/foo/tests/suite/main.rs",
+                "pkg/tests/baz.rs",
+            ]);
+            assert.equal(
+                dry.command,
+                "cargo test -p foo-core --test bar --test suite && cargo test -p my-pkg --test baz",
+            );
+
+            // Convention fallback when absRoot is null + bin-only crate & src/bin/<name>.rs targets
+            assert.equal(
+                formatTargetedTestCommand(runner, ["crates/alpha/tests/integ.rs", "crates/alpha/tests/suite/main.rs"]),
+                "cargo test -p alpha --test integ --test suite",
+            );
+            mkdirSync(join(repo, "crates", "cli", "src", "bin"), { recursive: true });
+            writeFileSync(
+                join(repo, "crates", "cli", "Cargo.toml"),
+                '[package]\nname = "cli-bin"\nversion = "0.1.0"\n',
+                "utf8",
+            );
+            writeFileSync(join(repo, "crates", "cli", "src", "main.rs"), "fn main() {}\n", "utf8");
+            writeFileSync(join(repo, "crates", "cli", "src", "helper.rs"), "pub fn h() {}\n", "utf8");
+            writeFileSync(join(repo, "crates", "cli", "src", "bin", "tool.rs"), "fn main() {}\n", "utf8");
+            assert.equal(
+                formatTargetedTestCommand(runner, ["crates/cli/src/bin/tool.rs"], repo),
+                "cargo test -p cli-bin --bin tool",
+            );
+            assert.equal(
+                formatTargetedTestCommand(runner, ["crates/cli/src/main.rs"], repo),
+                "cargo test -p cli-bin --bins",
+            );
+            assert.equal(
+                formatTargetedTestCommand(runner, ["crates/cli/src/helper.rs"], repo),
+                "cargo test -p cli-bin --bins helper",
+            );
+        });
+    });
+
+    it("dynamically re-formats res.localized inside small-byte failures (>=220 B) instead of dropping [plexer root-cause]", () => {
+        const rawOutput = [
+            "FAIL test/calc.test.js",
+            "AssertionError: Expected 5 to strictly equal 999 in computeTotal",
+            "    at computeTotal (src/calc.js:4:9)",
+            "    at test/calc.test.js:12:5",
+            "1 failed, 0 passed in 0.04s",
+            "extra verbose padding line for realistic compact failure size around 420 bytes",
+            "more runner tail context line that can be trimmed to fit rawBytes",
+        ].join("\n");
+        const rawBytes = Buffer.byteLength(rawOutput, "utf8");
+        assert.ok(rawBytes >= 220 && rawBytes < 500, `expected compact failure ~350-450B, got ${rawBytes}B`);
+
+        // Simulate a pre-rendered rootCause that was rendered too large (> rawBytes)
+        const localized = {
+            ok: true,
+            errorSummary: "AssertionError: Expected 5 to strictly equal 999 in computeTotal",
+            maxBytes: 1400,
+            totalFrames: 2,
+            frames: [
+                {
+                    file: "src/calc.js",
+                    line: 4,
+                    col: 9,
+                    fn: "computeTotal",
+                    symbol: { id: "src/calc.js#computeTotal", name: "computeTotal", kind: "function", span: "L1-L7" },
+                    callers: [{ name: "bill", path: "src/billing.js", line: 10, span: "L8-L12" }],
+                    snippet: "> 4 |   return a + b;",
+                    snippetLines: [
+                        { line: 3, text: "  const x = a;", isFailing: false },
+                        { line: 4, text: "  return x + b;", isFailing: true },
+                        { line: 5, text: "}", isFailing: false },
+                    ],
+                    symbolLines: [
+                        { line: 1, text: "export function computeTotal(a, b) {", isFailing: false },
+                        { line: 2, text: "  if (b < 0) throw new Error('neg');", isFailing: false },
+                        { line: 3, text: "  const x = a;", isFailing: false },
+                        { line: 4, text: "  return x + b;", isFailing: true },
+                        { line: 5, text: "}", isFailing: false },
+                    ],
+                },
+            ],
+        };
+        const oversizedRootCause = `[plexer root-cause] ${"x".repeat(rawBytes + 100)}`;
+
+        const rendered = formatImpactTestResult({
+            ok: false,
+            skipped: false,
+            dryRun: false,
+            exitCode: 1,
+            timedOut: false,
+            durationMs: 42,
+            runner: { name: "node --test" },
+            command: "node --test test/calc.test.js",
+            coupledTests: ["test/calc.test.js"],
+            output: "AssertionError: Expected 5 to strictly equal 999\n1 failed",
+            rawOutput,
+            maxBytes: 6000,
+            localized,
+            rootCause: oversizedRootCause,
+        });
+
+        assert.ok(
+            Buffer.byteLength(rendered, "utf8") <= rawBytes,
+            `never_worse violated: ${Buffer.byteLength(rendered, "utf8")} > ${rawBytes}`,
+        );
+        assert.match(rendered, /\[plexer root-cause\]/, "must retain [plexer root-cause] via dynamic re-fit");
+        assert.match(rendered, /src\/calc\.js:4 in computeTotal/, "must keep localized symbol frame");
+
+        // Also verify tightest 240/275/325/385 B failures retain [plexer root-cause] + #1 frame (never frameless)
+        for (const targetSize of [240, 275, 325, 385]) {
+            const sizedRaw = rawOutput.slice(0, targetSize).padEnd(targetSize, " ");
+            const sizedBytes = Buffer.byteLength(sizedRaw, "utf8");
+            const renderedSized = formatImpactTestResult({
+                ok: false,
+                skipped: false,
+                dryRun: false,
+                exitCode: 1,
+                timedOut: false,
+                durationMs: 12,
+                runner: { name: "node --test" },
+                command: "node --test test/calc.test.js",
+                coupledTests: ["test/calc.test.js"],
+                output: "AssertionError: Expected 5 to strictly equal 999",
+                rawOutput: sizedRaw,
+                maxBytes: 6000,
+                localized,
+                rootCause: oversizedRootCause,
+            });
+            assert.ok(Buffer.byteLength(renderedSized, "utf8") <= sizedBytes, `never_worse violated at ${sizedBytes}B`);
+            assert.match(renderedSized, /\[plexer root-cause\]/, `missing root-cause at ${sizedBytes}B`);
+            assert.match(renderedSized, /#1 src\/calc\.js:4 in computeTotal/, `missing #1 frame at ${sizedBytes}B`);
         }
     });
 });

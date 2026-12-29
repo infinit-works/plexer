@@ -163,4 +163,187 @@ describe("plexer exec hardening: never_worse, failure diagnostics, pytest/cargo/
         assert.match(showRes.text, /\+const timeout = 5000;/);
         assert.match(showRes.text, /unchanged lines/);
     });
+
+    it("localizes non-zero plexer exec failures >350 B without bypassing and strips compact pytest/cargo boilerplate", async () => {
+        const repo = mkdtempSync(join(tmpdir(), "plexer-exec-loc-"));
+        try {
+            mkdirSync(join(repo, "src"), { recursive: true });
+            writeFileSync(
+                join(repo, "src", "calc.js"),
+                [
+                    "export function computeRate(base, factor) {",
+                    "  const scaled = base * factor;",
+                    "  if (scaled < 0) {",
+                    "    throw new Error('invalid negative rate');",
+                    "  }",
+                    "  return scaled;",
+                    "}",
+                    "computeRate(10, -2);",
+                ].join("\n") + "\n",
+                "utf8",
+            );
+            await buildGraph(repo, { force: true });
+
+            // 1. Failing node script (>350 B due to node:internal stack frames): must NOT bypass, must localize strictly <= rawBytes
+            let outFail = "";
+            const resFail = await runExecCommand(["--cwd", repo, "--", process.execPath, "src/calc.js"], {
+                out: (s) => {
+                    outFail += s;
+                },
+                err: () => {},
+            });
+            assert.notEqual(resFail.exitCode, 0);
+            assert.notEqual(resFail.bypassed, true, "failures >350 B must not take SMALL_RAW_BYPASS");
+            assert.ok(resFail.rawBytes > 350, `expected >350 B raw output, got ${resFail.rawBytes}`);
+            assert.ok(
+                resFail.compressedBytes <= resFail.rawBytes,
+                `never_worse violated: ${resFail.compressedBytes} > ${resFail.rawBytes}`,
+            );
+            assert.match(outFail, /invalid negative rate/);
+            assert.match(outFail, /\[plexer root-cause\]/, "failing exec >350 B must attach [plexer root-cause]");
+            assert.match(outFail, /src\/calc\.js:4 in computeRate/);
+
+            // 2. Tiny failure (<=350 B && <=10L) still bypasses verbatim
+            let outTiny = "";
+            const resTiny = await runExecCommand(
+                ["--cwd", repo, "--", process.execPath, "-e", "console.error('tiny fail'); process.exit(2);"],
+                {
+                    out: (s) => {
+                        outTiny += s;
+                    },
+                    err: () => {},
+                },
+            );
+            assert.equal(resTiny.exitCode, 2);
+            assert.equal(resTiny.bypassed, true);
+            assert.equal(resTiny.compressedBytes, resTiny.rawBytes);
+            assert.match(outTiny, /tiny fail/);
+
+            // 3. Compact failing pytest & cargo check strip deterministic boilerplate to create headroom inside rawBytes
+            const compactPytest = [
+                "============================= test session starts ==============================",
+                "platform linux -- Python 3.12.3, pytest-8.3.2, pluggy-1.5.0",
+                "rootdir: /workspace/demo-app",
+                "configfile: pyproject.toml",
+                "plugins: anyio-4.4.0, cov-5.0.0",
+                "collected 2 items",
+                "",
+                "tests/test_auth.py F                                                     [100%]",
+                "=================================== FAILURES ===================================",
+                "__________________________________ test_login __________________________________",
+                "tests/test_auth.py:12: in test_login",
+                "    assert verify('bad')",
+                "E   AssertionError: assert False",
+                "1 failed in 0.08s",
+            ].join("\n");
+            const pyComp = compressCommandOutput("pytest tests/test_auth.py", compactPytest, {
+                exitCode: 1,
+                maxBytes: 4000,
+            });
+            assert.equal(pyComp.filtered, true);
+            assert.ok(pyComp.compressedBytes <= pyComp.rawBytes - 200, "pytest boilerplate must free >=200 B headroom");
+            assert.doesNotMatch(pyComp.text, /test session starts|platform linux|rootdir:|plugins:/);
+            assert.match(pyComp.text, /AssertionError: assert False/);
+
+            const compactCargoCheck = [
+                "   Compiling serde v1.0.210",
+                "   Compiling demo-core v0.1.0 (/workspace/crates/demo-core)",
+                "    Checking demo-cli v0.1.0 (/workspace/crates/demo-cli)",
+                "error[E0308]: mismatched types",
+                " --> crates/demo-cli/src/main.rs:14:12",
+                "  |",
+                '14 |     return "bad";',
+                "  |            ^^^^^ expected `usize`, found `&str`",
+                "",
+                "For more information about this error, try `rustc --explain E0308`.",
+                "error: could not compile `demo-cli` (bin) due to 1 previous error",
+            ].join("\n");
+            const cargoComp = compressCommandOutput("cargo check", compactCargoCheck, {
+                exitCode: 1,
+                maxBytes: 4000,
+            });
+            assert.equal(cargoComp.kind, "lint");
+            assert.equal(cargoComp.filtered, true);
+            assert.ok(
+                cargoComp.compressedBytes <= cargoComp.rawBytes - 180,
+                "cargo check boilerplate must free >=180 B headroom",
+            );
+            assert.doesNotMatch(cargoComp.text, /Compiling serde|Checking demo-cli|rustc --explain/);
+            assert.match(cargoComp.text, /error\[E0308\]: mismatched types/);
+            assert.match(cargoComp.text, /crates\/demo-cli\/src\/main\.rs:14:12/);
+
+            // 4. Case-sensitive Cargo progress regex never drops indented Python/JS code inside tracebacks
+            const pyCodeLines = [
+                "tests/test_cache.py:10: in test_cache",
+                "    fresh = get_cache()",
+                "    updating = set_state()",
+                "    checking = validate_item()",
+                "    locking = acquire_lock()",
+                "E   AssertionError: cache mismatch",
+                "1 failed in 0.05s",
+            ].join("\n");
+            const pyPreserve = compressCommandOutput("pytest tests/test_cache.py", pyCodeLines, {
+                exitCode: 1,
+                maxBytes: 4000,
+            });
+            assert.match(pyPreserve.text, /fresh = get_cache\(\)/);
+            assert.match(pyPreserve.text, /updating = set_state\(\)/);
+            assert.match(pyPreserve.text, /checking = validate_item\(\)/);
+            assert.match(pyPreserve.text, /locking = acquire_lock\(\)/);
+
+            // 5. ~794 B node --test failure with 4 internal stack frames must attach [plexer root-cause] (spill hint must not steal headroom)
+            writeFileSync(
+                join(repo, "package.json"),
+                JSON.stringify({ name: "exec-loc-demo", type: "module" }),
+                "utf8",
+            );
+            mkdirSync(join(repo, "test"), { recursive: true });
+            writeFileSync(
+                join(repo, "test", "calc.test.js"),
+                [
+                    'import test from "node:test";',
+                    'import { computeRate } from "../src/calc.js";',
+                    'test("negative rate fails", () => { computeRate(10, -2); });',
+                ].join("\n") + "\n",
+                "utf8",
+            );
+            writeFileSync(
+                join(repo, "src", "calc.js"),
+                [
+                    "export function computeRate(base, factor) {",
+                    "  const scaled = base * factor;",
+                    "  if (scaled < 0) {",
+                    "    throw new Error('invalid negative rate');",
+                    "  }",
+                    "  return scaled;",
+                    "}",
+                ].join("\n") + "\n",
+                "utf8",
+            );
+            await buildGraph(repo, { force: true });
+            let outNodeTest = "";
+            const prevTestCtx = process.env.NODE_TEST_CONTEXT;
+            delete process.env.NODE_TEST_CONTEXT;
+            let resNodeTest;
+            try {
+                resNodeTest = await runExecCommand(
+                    ["--cwd", repo, "--", process.execPath, "--test", "test/calc.test.js"],
+                    {
+                        out: (s) => {
+                            outNodeTest += s;
+                        },
+                        err: () => {},
+                    },
+                );
+            } finally {
+                if (prevTestCtx !== undefined) process.env.NODE_TEST_CONTEXT = prevTestCtx;
+            }
+            assert.notEqual(resNodeTest.exitCode, 0);
+            assert.ok(resNodeTest.compressedBytes <= resNodeTest.rawBytes, "never_worse on compact node --test fail");
+            assert.match(outNodeTest, /\[plexer root-cause\]/, "compact node --test failure must include root-cause");
+            assert.match(outNodeTest, /src\/calc\.js:4 in computeRate/);
+        } finally {
+            rmSync(repo, { recursive: true, force: true });
+        }
+    });
 });

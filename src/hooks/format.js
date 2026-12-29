@@ -145,6 +145,27 @@ export function formatBlastRadius(w, filePath, cap = 8, dir, opts = {}) {
     return Buffer.byteLength(withRem, "utf8") <= maxBytes ? withRem : `${header}\n${kept.join("\n")}`;
 }
 
+function formatCompactTestLine(relFile, tests, testCmd, maxLineBytes) {
+    const topTest = tests[0];
+    const candidates = [];
+    if (testCmd) {
+        if (testCmd.includes(topTest)) {
+            candidates.push(` • test: plexer test ${relFile} (or: ${testCmd})`);
+        } else {
+            candidates.push(` • test: plexer test ${relFile} (or: ${testCmd}; ${topTest})`);
+            candidates.push(` • test: plexer test ${relFile} (or: ${testCmd})`);
+        }
+    }
+    candidates.push(` • test: plexer test ${relFile} (${tests.join(", ")})`);
+    if (tests.length > 1) candidates.push(` • test: plexer test ${relFile} (${topTest})`);
+    candidates.push(` • tests: ${tests.join(", ")}`);
+    if (tests.length > 1) candidates.push(` • tests: ${topTest}`);
+    for (const cand of candidates) {
+        if (Buffer.byteLength(cand, "utf8") <= maxLineBytes) return cand;
+    }
+    return candidates[candidates.length - 1];
+}
+
 export function formatPostEditImpactAdvisory(relFile, impact = null, astFindings = [], opts = {}) {
     const maxBytes = Number.isFinite(opts.maxBytes) ? opts.maxBytes : 780;
     const lines = [];
@@ -153,6 +174,7 @@ export function formatPostEditImpactAdvisory(relFile, impact = null, astFindings
     const tests = [...new Set((impact?.tests ?? []).filter(Boolean))].slice(0, 3);
     const driftLinks = Array.isArray(impact?.driftLinks) ? impact.driftLinks : [];
     const astLine = formatAstGuardAdvisory(relFile, astFindings);
+    const testCmd = String(opts.testCmd ?? impact?.testCmd ?? "").trim();
 
     if (callers.length || tests.length || driftLinks.length) {
         lines.push(
@@ -163,7 +185,12 @@ export function formatPostEditImpactAdvisory(relFile, impact = null, astFindings
             const snip = c.snippet ? ` — ${String(c.snippet).replace(/\s+/g, " ").trim().slice(0, 72)}` : "";
             lines.push(` • ${c.relation || "calls"} ← ${c.symbol ? `${c.symbol} (${loc})` : loc}${snip}`);
         }
-        if (tests.length) lines.push(` • tests: ${tests.join(", ")}`);
+        if (tests.length) {
+            const usedSoFar = lines.reduce((sum, ln) => sum + Buffer.byteLength(ln, "utf8") + 1, 0);
+            const astReserved = astLine ? Buffer.byteLength(astLine, "utf8") + 1 : 0;
+            const availForTest = Math.max(40, maxBytes - usedSoFar - astReserved);
+            lines.push(formatCompactTestLine(relFile, tests, testCmd, availForTest));
+        }
         if (driftLinks.length) {
             const seen = new Set();
             const entries = [];

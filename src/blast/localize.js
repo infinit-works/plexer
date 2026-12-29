@@ -5,7 +5,7 @@ import { computeInDegree } from "../context/symbol-query.js";
 import { stripAnsi } from "../util/ansi.js";
 import { isFileLikeNode, tryRealpath, tryStatSync } from "../util/fs.js";
 import { isArtifactNode, NON_SCHEMA_ARTIFACT_LINK_RELATIONS, isInterfaceDispatchEdge } from "../util/graph-types.js";
-import { fileUriToPath, toPosixPath } from "../util/paths.js";
+import { fileUriToPath, isTestPath, toPosixPath } from "../util/paths.js";
 import {
     MAX_SOURCE_READ_BYTES,
     isOutsideRelativePath,
@@ -28,7 +28,10 @@ const NODE_TEST_LOC_RE = /^\s*location:\s*['"]?(.+?):(\d+)(?::(\d+))?['"]?\s*$/;
 const NODE_TEST_HEADER_RE = /^\s*test\s+at\s+(.+?):(\d+)(?::(\d+))?\s*$/;
 const PY_TRACEBACK_HDR_RE = /^\s*Traceback\s+\(most recent call last\):/i;
 const PY_FRAME_RE = /^\s*File\s+"([^"]+)",\s+line\s+(\d+)(?:,\s+in\s+(.+?))?\s*$/;
+const PYTEST_SHORT_TB_RE = /^\s*((?:[A-Za-z]:[\\/])?[^\s:]+\.py):(\d+):\s+in\s+(\S+)\s*$/;
 const RUST_ARROW_RE = /^\s*-->\s+(.+?):(\d+)(?::(\d+))?\s*$/;
+const RUST_PANIC_RE = /panicked\s+at\s+(?:(?:'[^']*',\s*)?)((?:[A-Za-z]:[\\/])?[^:\s,'"]+):(\d+):(\d+)/;
+const GO_FRAME_RE = /^\s*((?:[A-Za-z]:[\\/])?[^\s:]+\.go):(\d+)(?::(\d+))?(?:\s+\+0x[0-9a-f]+|\s*:)/i;
 const TS_COMPILER_RE = /^\s*((?:[A-Za-z]:[\\/])?[^\s()]+?\.[A-Za-z0-9]{1,8})\((\d+),(\d+)\):\s*(?:error|warning)\b/;
 const LUAU_SCRIPT_RE = /\bScript\s+['"]([^'"]+)['"],\s+Line\s+(\d+)/i;
 const GENERIC_LOC_RE =
@@ -48,7 +51,35 @@ const ERROR_LINE_RES = [
 
 const CALLER_REL_RANK = { calls: 0, references: 1, reexports: 2, implements: 3, extends: 4, imports: 5 };
 
-function normalizeFramePath(rawPath, absRoot, realRoot) {
+function collectGraphRepoPaths(graph) {
+    if (!graph) return null;
+    if (graph._nodesByPath instanceof Map && graph._nodesByPath.size > 0) {
+        return { set: graph._nodesByPath, list: [...graph._nodesByPath.keys()] };
+    }
+    if (Array.isArray(graph.nodes) && graph.nodes.length > 0) {
+        const set = new Set();
+        for (const n of graph.nodes) {
+            if (n?.path) set.add(toPosixPath(String(n.path)).replace(/^\.\//, ""));
+        }
+        if (set.size > 0) return { set, list: [...set] };
+    }
+    return null;
+}
+
+function findUniqueSuffixPath(cleaned, repoPaths) {
+    if (!repoPaths || !cleaned) return null;
+    const suffix = `/${cleaned}`;
+    let match = null;
+    for (const p of repoPaths.list) {
+        if (p === cleaned || p.endsWith(suffix)) {
+            if (match && match !== p) return null;
+            match = p;
+        }
+    }
+    return match;
+}
+
+function normalizeFramePath(rawPath, absRoot, realRoot, repoPaths = null) {
     if (!rawPath || typeof rawPath !== "string") return null;
     let cand = rawPath.trim().replace(/^['"`]+|['"`]+$/g, "");
     if (!cand || IGNORED_PATH_PREFIX_RE.test(cand)) return null;
@@ -81,8 +112,17 @@ function normalizeFramePath(rawPath, absRoot, realRoot) {
         const resolved = resolve(absRoot, cleaned);
         const checkedRel = relative(absRoot, resolved);
         if (isOutsideRelativePath(checkedRel)) return null;
-        if (!FILE_EXT_RE.test(cleaned) && !tryStatSync(resolved)?.isFile()) return null;
-        rel = checkedRel;
+        const normChecked = toPosixPath(checkedRel).replace(/^\.\//, "");
+        const existsOnDisk = Boolean(tryStatSync(resolved)?.isFile());
+        const exactInGraph = Boolean(repoPaths?.set?.has(normChecked));
+        if (!existsOnDisk && !exactInGraph && repoPaths) {
+            const suffixMatch = findUniqueSuffixPath(normChecked, repoPaths);
+            if (suffixMatch) rel = suffixMatch;
+        }
+        if (!rel) {
+            if (!FILE_EXT_RE.test(cleaned) && !existsOnDisk) return null;
+            rel = checkedRel;
+        }
     }
 
     const norm = toPosixPath(rel).replace(/^\.\//, "");
@@ -104,8 +144,14 @@ function extractLineFrames(line) {
     if (m) return [{ rawPath: m[2], line: parseLineNum(m[3]), col: parseLineNum(m[4]), fn: m[1].trim(), kind: "js" }];
     m = PY_FRAME_RE.exec(line);
     if (m) return [{ rawPath: m[1], line: parseLineNum(m[2]), col: null, fn: m[3]?.trim() || null, kind: "py" }];
+    m = PYTEST_SHORT_TB_RE.exec(line);
+    if (m) return [{ rawPath: m[1], line: parseLineNum(m[2]), col: null, fn: m[3]?.trim() || null, kind: "pyshort" }];
     m = RUST_ARROW_RE.exec(line);
     if (m) return [{ rawPath: m[1], line: parseLineNum(m[2]), col: parseLineNum(m[3]), fn: null, kind: "compiler" }];
+    m = RUST_PANIC_RE.exec(line);
+    if (m) return [{ rawPath: m[1], line: parseLineNum(m[2]), col: parseLineNum(m[3]), fn: null, kind: "rust_panic" }];
+    m = GO_FRAME_RE.exec(line);
+    if (m) return [{ rawPath: m[1], line: parseLineNum(m[2]), col: parseLineNum(m[3]), fn: null, kind: "go" }];
     m = NODE_TEST_LOC_RE.exec(line);
     if (m) return [{ rawPath: m[1], line: parseLineNum(m[2]), col: parseLineNum(m[3]), fn: null, kind: "meta" }];
     m = NODE_TEST_HEADER_RE.exec(line);
@@ -124,15 +170,17 @@ function extractLineFrames(line) {
     return out;
 }
 
-export function extractFailureFrames(rawOutput, rootDir, { alreadyStripped = false } = {}) {
+export function extractFailureFrames(rawOutput, rootDir, { alreadyStripped = false, graph = null } = {}) {
     const clean = (alreadyStripped ? String(rawOutput ?? "") : stripAnsi(rawOutput)).replace(/\r\n/g, "\n");
     if (!clean.trim()) return [];
     const absRoot = rootDir ? resolve(rootDir) : process.cwd();
     const realRoot = tryRealpath(absRoot) ?? absRoot;
+    const repoPaths = collectGraphRepoPaths(graph);
 
     const ordered = [];
     const fallbackMeta = [];
     let pyBlock = null;
+    let pyShortBlock = null;
     const flushPyBlock = () => {
         if (pyBlock && pyBlock.length > 0) {
             pyBlock.reverse();
@@ -140,9 +188,17 @@ export function extractFailureFrames(rawOutput, rootDir, { alreadyStripped = fal
         }
         pyBlock = null;
     };
+    const flushPyShortBlock = () => {
+        if (pyShortBlock && pyShortBlock.length > 0) {
+            pyShortBlock.reverse();
+            ordered.push(...pyShortBlock);
+        }
+        pyShortBlock = null;
+    };
 
     for (const line of clean.split("\n")) {
         if (PY_TRACEBACK_HDR_RE.test(line)) {
+            flushPyShortBlock();
             flushPyBlock();
             pyBlock = [];
             continue;
@@ -150,23 +206,32 @@ export function extractFailureFrames(rawOutput, rootDir, { alreadyStripped = fal
         const candidates = extractLineFrames(line);
         if (candidates.length === 0) {
             if (pyBlock && /^\S/.test(line)) flushPyBlock();
+            if (pyShortBlock && /^\S/.test(line)) flushPyShortBlock();
             continue;
         }
         for (const parsed of candidates) {
             if (!parsed.line) continue;
-            const file = normalizeFramePath(parsed.rawPath, absRoot, realRoot);
+            if (parsed.kind === "pyshort") {
+                flushPyBlock();
+                if (!pyShortBlock) pyShortBlock = [];
+            }
+            const file = normalizeFramePath(parsed.rawPath, absRoot, realRoot, repoPaths);
             if (!file) continue;
             const entry = { file, line: parsed.line, col: parsed.col ?? null, fn: parsed.fn ?? null, raw: line.trim() };
             if (parsed.kind === "meta") {
                 fallbackMeta.push(entry);
             } else if (pyBlock && parsed.kind === "py") {
                 pyBlock.push(entry);
+            } else if (pyShortBlock && parsed.kind === "pyshort") {
+                pyShortBlock.push(entry);
             } else {
+                flushPyShortBlock();
                 flushPyBlock();
                 ordered.push(entry);
             }
         }
     }
+    flushPyShortBlock();
     flushPyBlock();
 
     const unique = [];
@@ -280,7 +345,38 @@ function collectTopCallers(graph, targetIds, selfId, limit = 2) {
     return callers.slice(0, limit).map(({ _rank, _deg, ...rest }) => rest);
 }
 
-function readContextSnippet(absRoot, realRoot, relPath, line, contextLines, fileCache) {
+const MAX_SYMBOL_BODY_LINES = 24;
+
+function buildSymbolBodyLines(lines, line, symbol) {
+    const sp = symbol ? parseNodeSpan(symbol) : null;
+    if (!sp) return [];
+    const symStart = Math.max(1, sp.start);
+    const symEnd = Math.min(lines.length, sp.end);
+    if (symStart > symEnd || line < symStart || line > symEnd) return [];
+    const pushRange = (out, from, to) => {
+        for (let ln = from; ln <= to; ln++) {
+            out.push({ line: ln, text: lines[ln - 1] ?? "", isFailing: ln === line });
+        }
+    };
+    const out = [];
+    if (symEnd - symStart + 1 <= MAX_SYMBOL_BODY_LINES) {
+        pushRange(out, symStart, symEnd);
+        return out;
+    }
+    const sigEnd = Math.min(symStart + 2, symEnd);
+    const winStart = Math.max(symStart, line - 4);
+    const winEnd = Math.min(symEnd, line + 4);
+    if (winStart <= sigEnd + 1) {
+        pushRange(out, symStart, Math.max(sigEnd, winEnd));
+        return out;
+    }
+    pushRange(out, symStart, sigEnd);
+    out.push({ line: null, ellipsis: true, text: `... (${winStart - sigEnd - 1} lines omitted)`, isFailing: false });
+    pushRange(out, winStart, winEnd);
+    return out;
+}
+
+function readContextSnippet(absRoot, realRoot, relPath, line, contextLines, fileCache, symbol = null) {
     let lines = fileCache.get(relPath);
     if (lines === undefined) {
         lines = null;
@@ -296,7 +392,7 @@ function readContextSnippet(absRoot, realRoot, relPath, line, contextLines, file
         }
         fileCache.set(relPath, lines);
     }
-    if (!lines || line < 1 || line > lines.length) return { snippet: "", snippetLines: [] };
+    if (!lines || line < 1 || line > lines.length) return { snippet: "", snippetLines: [], symbolLines: [] };
     const radius = Math.max(0, Number(contextLines) || 0);
     const start = Math.max(1, line - radius);
     const end = Math.min(lines.length, line + radius);
@@ -310,7 +406,19 @@ function readContextSnippet(absRoot, realRoot, relPath, line, contextLines, file
     const snippet = snippetLines
         .map((s) => `${s.isFailing ? ">" : " "} ${String(s.line).padStart(width, " ")} | ${s.text}`)
         .join("\n");
-    return { snippet, snippetLines };
+    const symbolLines = buildSymbolBodyLines(lines, line, symbol);
+    return { snippet, snippetLines, symbolLines };
+}
+
+function rankFailureFrames(allFrames) {
+    const prod = [];
+    const tests = [];
+    for (const f of allFrames) {
+        if (isTestPath(f.file)) tests.push(f);
+        else prod.push(f);
+    }
+    if (prod.length === 0 || tests.length === 0) return allFrames;
+    return [prod[0], tests[0], ...prod.slice(1), ...tests.slice(1)];
 }
 
 export function localizeFailureToSymbols(
@@ -322,25 +430,27 @@ export function localizeFailureToSymbols(
     const absRoot = rootDir ? resolve(rootDir) : process.cwd();
     const realRoot = tryRealpath(absRoot) ?? absRoot;
     const cleanOutput = stripAnsi(rawOutput);
-    const allFrames = extractFailureFrames(cleanOutput, absRoot, { alreadyStripped: true });
+    const allFrames = extractFailureFrames(cleanOutput, absRoot, { alreadyStripped: true, graph });
+    const rankedFrames = rankFailureFrames(allFrames);
     const errorSummary = extractErrorSummary(cleanOutput, { alreadyStripped: true });
     const cap = Math.max(1, Number(maxFrames) || 3);
     const budget = Math.max(120, Number(maxBytes) || 1400);
     const fileCache = new Map();
 
     const localizedFrames = [];
-    for (const f of allFrames.slice(0, cap)) {
+    for (const f of rankedFrames.slice(0, cap)) {
         const symbol = findEnclosingSymbol(graph, f.file, f.line);
         const callers = symbol
             ? collectTopCallers(graph, [symbol.id], symbol.id, 2)
             : collectTopCallers(graph, [f.file], f.file, 2);
-        const { snippet, snippetLines } = readContextSnippet(
+        const { snippet, snippetLines, symbolLines } = readContextSnippet(
             absRoot,
             realRoot,
             f.file,
             f.line,
             contextLines,
             fileCache,
+            symbol,
         );
         localizedFrames.push({
             file: f.file,
@@ -351,6 +461,7 @@ export function localizeFailureToSymbols(
             callers,
             snippet,
             snippetLines,
+            symbolLines,
         });
     }
 
@@ -371,21 +482,33 @@ function renderFrameBlock(frame, index, snippetMode = "full") {
           ? ` in ${frame.fn}`
           : "";
     const lines = [`#${index + 1} ${loc}${symPart}`];
-    if (Array.isArray(frame.callers) && frame.callers.length > 0) {
+    if (snippetMode !== "bare" && Array.isArray(frame.callers) && frame.callers.length > 0) {
         const callerText = frame.callers
             .map((c) => `${c.name} (${c.path}:${c.line ? `L${c.line}` : c.span})`)
             .join(", ");
         lines.push(`  callers: ${callerText}`);
     }
-    if (snippetMode !== "none" && Array.isArray(frame.snippetLines) && frame.snippetLines.length > 0) {
-        let chosen = frame.snippetLines;
+    const sourceLines =
+        snippetMode === "body" && Array.isArray(frame.symbolLines) && frame.symbolLines.length > 0
+            ? frame.symbolLines
+            : frame.snippetLines;
+    if (snippetMode !== "none" && snippetMode !== "bare" && Array.isArray(sourceLines) && sourceLines.length > 0) {
+        let chosen = sourceLines;
         if (snippetMode === "tight") {
-            chosen = frame.snippetLines.filter((s) => Math.abs(s.line - frame.line) <= 1);
+            chosen = sourceLines.filter((s) => !s.ellipsis && Math.abs(s.line - frame.line) <= 1);
         } else if (snippetMode === "line") {
-            chosen = frame.snippetLines.filter((s) => s.isFailing);
+            chosen = sourceLines.filter((s) => s.isFailing);
         }
-        const width = String(chosen[chosen.length - 1]?.line ?? frame.line).length;
+        const maxLn = chosen.reduce(
+            (acc, s) => (typeof s.line === "number" && s.line > acc ? s.line : acc),
+            frame.line,
+        );
+        const width = String(maxLn).length;
         for (const s of chosen) {
+            if (s.ellipsis) {
+                lines.push(`    ${" ".repeat(width)} | ${s.text}`);
+                continue;
+            }
             const text = s.text.length > 140 ? `${s.text.slice(0, 137)}...` : s.text;
             lines.push(`  ${s.isFailing ? ">" : " "} ${String(s.line).padStart(width, " ")} | ${text}`);
         }
@@ -396,7 +519,14 @@ function renderFrameBlock(frame, index, snippetMode = "full") {
 export function formatLocalizedFailure(localized, opts = {}) {
     if (!localized || !Array.isArray(localized.frames) || localized.frames.length === 0) return "";
     const maxBytes = Math.max(80, Number(opts.maxBytes ?? localized.maxBytes ?? 1400) || 1400);
-    const header = localized.errorSummary ? `[plexer root-cause] ${localized.errorSummary}` : "[plexer root-cause]";
+    const baseHeader = "[plexer root-cause]";
+    let header = localized.errorSummary ? `${baseHeader} ${localized.errorSummary}` : baseHeader;
+    const firstMinimalBytes = Buffer.byteLength(renderFrameBlock(localized.frames[0], 0, "bare"), "utf8");
+    const maxHeaderBytes = maxBytes - firstMinimalBytes - 1;
+    if (maxHeaderBytes < Buffer.byteLength(baseHeader, "utf8")) return "";
+    if (Buffer.byteLength(header, "utf8") > maxHeaderBytes) {
+        header = maxHeaderBytes <= 23 ? baseHeader : truncateUtf8Bytes(header, maxHeaderBytes, "...");
+    }
 
     const parts = [header];
     let used = Buffer.byteLength(header, "utf8");
@@ -404,8 +534,13 @@ export function formatLocalizedFailure(localized, opts = {}) {
 
     for (let i = 0; i < localized.frames.length; i++) {
         const frame = localized.frames[i];
+        const hasBody = Array.isArray(frame.symbolLines) && frame.symbolLines.length > 0;
+        const modes =
+            hasBody && (i === 0 || frame.symbolLines.length <= 16)
+                ? ["body", "full", "tight", "line", "none", "bare"]
+                : ["full", "tight", "line", "none", "bare"];
         let placed = false;
-        for (const mode of ["full", "tight", "line", "none"]) {
+        for (const mode of modes) {
             const block = renderFrameBlock(frame, i, mode);
             const needed = 1 + Buffer.byteLength(block, "utf8");
             if (used + needed <= maxBytes) {
@@ -418,6 +553,8 @@ export function formatLocalizedFailure(localized, opts = {}) {
         }
         if (!placed) break;
     }
+
+    if (emitted === 0) return "";
 
     const remaining = Math.max(0, (localized.totalFrames ?? localized.frames.length) - emitted);
     if (remaining > 0) {

@@ -4,10 +4,11 @@
  * can detect the repo's runner without introducing a cross-directory dependency cycle.
  */
 import { existsSync, readdirSync, readFileSync } from "node:fs";
-import { basename, dirname, isAbsolute, join, resolve } from "node:path";
+import { basename, dirname, isAbsolute, join, posix, resolve } from "node:path";
 import { nodePackageEntry } from "../lsp/registry.js";
 import { isContainedWithinRoot, resolveBinary } from "../util/binary.js";
-import { readJson } from "../util/fs.js";
+import { readJson, tryStatSync } from "../util/fs.js";
+import { toPosixPath } from "../util/paths.js";
 import { cacheDir } from "../util/state.js";
 import { globalConfigPath } from "./middleware.js";
 
@@ -305,4 +306,254 @@ export function detectTestRunner(rootDir) {
         return makeRunner("lune", "lune run tests", "lune", ["run"], "lune");
     if (hasExtensionShallow(absRoot, /\.(?:test|spec)\.[cm]?js$/i)) return nodeRunner();
     return { ...makeRunner("unknown", "", "", [], "unknown"), supportsFileArgs: false };
+}
+
+const CARGO_TOML_CACHE_MAX = 512;
+const cargoTomlPkgCache = new Map();
+
+function parseCargoPackageName(tomlText) {
+    let inPackage = false;
+    for (const rawLine of String(tomlText || "").split(/\r?\n/)) {
+        const line = rawLine.replace(/#.*$/, "").trim();
+        if (!line) continue;
+        if (line.startsWith("[")) {
+            inPackage = /^\[\s*package\s*\]$/.test(line);
+            continue;
+        }
+        if (inPackage) {
+            const m = /^name\s*=\s*(?:"([^"]+)"|'([^']+)')/.exec(line);
+            if (m) return m[1] || m[2] || null;
+        }
+    }
+    return null;
+}
+
+function readCargoTomlPackageName(tomlPath) {
+    const st = tryStatSync(tomlPath);
+    if (!st?.isFile()) return undefined;
+    const cached = cargoTomlPkgCache.get(tomlPath);
+    if (cached && cached.mtimeMs === st.mtimeMs && cached.size === st.size) return cached.pkg;
+    let pkg = null;
+    try {
+        pkg = parseCargoPackageName(readFileSync(tomlPath, "utf8"));
+    } catch {
+        pkg = null;
+    }
+    if (cargoTomlPkgCache.size >= CARGO_TOML_CACHE_MAX) {
+        const oldestKey = cargoTomlPkgCache.keys().next().value;
+        if (oldestKey !== undefined) cargoTomlPkgCache.delete(oldestKey);
+    }
+    cargoTomlPkgCache.set(tomlPath, { mtimeMs: st.mtimeMs, size: st.size, pkg });
+    return pkg;
+}
+
+/** Walks up from `dirname(relPath)` to `absRoot` reading the nearest `Cargo.toml` `[package]` name. */
+export function resolveCargoWorkspacePackage(absRoot, relPath) {
+    const empty = { pkg: null, crateRelDir: "", isWorkspaceMember: false };
+    if (!absRoot || !relPath || typeof relPath !== "string") return empty;
+    const root = resolve(absRoot);
+    const norm = toPosixPath(relPath).replace(/^\.\//, "");
+    if (!norm) return empty;
+    let curRel = posix.dirname(norm);
+    if (curRel === ".") curRel = "";
+    while (true) {
+        const tomlPath = curRel ? join(root, curRel, "Cargo.toml") : join(root, "Cargo.toml");
+        const pkg = readCargoTomlPackageName(tomlPath);
+        if (pkg !== undefined) {
+            if (pkg) {
+                return { pkg, crateRelDir: curRel, isWorkspaceMember: curRel !== "" };
+            }
+            if (!curRel) return empty;
+        }
+        if (!curRel) break;
+        const parent = posix.dirname(curRel);
+        curRel = parent === "." || parent === curRel ? "" : parent;
+    }
+    return empty;
+}
+
+/** Resolves a Rust path to its Cargo integration `--test`, `--bin`/`--bins`, `--lib` filter, or non-runnable `helper` module. */
+export function resolveCargoTestTarget(absRoot, relPath) {
+    if (!relPath || typeof relPath !== "string") return null;
+    const norm = toPosixPath(relPath).replace(/^\.\//, "");
+    if (!norm.endsWith(".rs")) return null;
+    let { pkg, crateRelDir, isWorkspaceMember } = absRoot
+        ? resolveCargoWorkspacePackage(absRoot, norm)
+        : { pkg: null, crateRelDir: "", isWorkspaceMember: false };
+    if (!crateRelDir) {
+        const crateConv = /^crates\/([^/]+)\/(?:tests|src)\//.exec(norm);
+        if (crateConv) {
+            pkg = crateConv[1];
+            crateRelDir = `crates/${crateConv[1]}`;
+            isWorkspaceMember = true;
+        }
+    }
+    const crateInner = crateRelDir && norm.startsWith(`${crateRelDir}/`) ? norm.slice(crateRelDir.length + 1) : norm;
+
+    if (crateInner.startsWith("tests/")) {
+        const afterTests = crateInner.slice("tests/".length);
+        const parts = afterTests.split("/").filter(Boolean);
+        if (parts.length === 1) {
+            return {
+                kind: "test",
+                pkg,
+                crateRelDir,
+                isWorkspaceMember,
+                target: posix.basename(parts[0], ".rs"),
+                runnable: true,
+            };
+        }
+        if (parts.length === 2 && parts[1] === "main.rs") {
+            return {
+                kind: "test",
+                pkg,
+                crateRelDir,
+                isWorkspaceMember,
+                target: parts[0],
+                runnable: true,
+            };
+        }
+        return { kind: "helper", pkg, crateRelDir, isWorkspaceMember, runnable: false };
+    }
+
+    if (crateInner.startsWith("src/")) {
+        const afterSrc = crateInner.slice("src/".length);
+        if (afterSrc.startsWith("bin/")) {
+            const binParts = afterSrc.slice("bin/".length).split("/").filter(Boolean);
+            const target = binParts.length === 1 ? posix.basename(binParts[0], ".rs") : binParts[0] || null;
+            if (target) {
+                return { kind: "bin", pkg, crateRelDir, isWorkspaceMember, target, runnable: true };
+            }
+        }
+        if (afterSrc === "main.rs") {
+            return { kind: "bins", pkg, crateRelDir, isWorkspaceMember, filter: null, runnable: true };
+        }
+        let filter = null;
+        if (afterSrc !== "lib.rs") {
+            const base = posix.basename(afterSrc, ".rs");
+            if (base === "mod") {
+                const parent = posix.basename(posix.dirname(afterSrc));
+                filter = parent && parent !== "." ? parent : null;
+            } else {
+                filter = base.replace(/_test$/, "") || null;
+            }
+        }
+        if (absRoot && afterSrc !== "lib.rs") {
+            const crateAbs = crateRelDir ? join(resolve(absRoot), crateRelDir) : resolve(absRoot);
+            if (!existsSync(join(crateAbs, "src", "lib.rs")) && existsSync(join(crateAbs, "src", "main.rs"))) {
+                return { kind: "bins", pkg, crateRelDir, isWorkspaceMember, filter, runnable: true };
+            }
+        }
+        return { kind: "lib", pkg, crateRelDir, isWorkspaceMember, filter, runnable: true };
+    }
+
+    const mod = posix.basename(norm, ".rs").replace(/_test$/, "");
+    return { kind: "lib", pkg, crateRelDir, isWorkspaceMember, filter: mod || null, runnable: true };
+}
+
+/** Groups Cargo test files by workspace package into exact `cargo test` argv lists. */
+export function buildCargoTestArgGroups(testFiles, absRoot = null) {
+    const groups = new Map();
+    for (const f of testFiles ?? []) {
+        const resolved = resolveCargoTestTarget(absRoot, f);
+        if (!resolved || resolved.runnable === false) continue;
+        const pkg = resolved.isWorkspaceMember && resolved.pkg ? resolved.pkg : "";
+        let bucket = groups.get(pkg);
+        if (!bucket) {
+            bucket = {
+                pkg: pkg || null,
+                integ: new Set(),
+                bins: new Set(),
+                binFilters: new Set(),
+                hasUnfilteredBins: false,
+                libFilters: new Set(),
+                hasUnfilteredLib: false,
+            };
+            groups.set(pkg, bucket);
+        }
+        if (resolved.kind === "test" && resolved.target) {
+            bucket.integ.add(resolved.target);
+        } else if (resolved.kind === "bin" && resolved.target) {
+            bucket.bins.add(resolved.target);
+        } else if (resolved.kind === "bins") {
+            if (resolved.filter) bucket.binFilters.add(resolved.filter);
+            else bucket.hasUnfilteredBins = true;
+        } else if (resolved.kind === "lib") {
+            if (resolved.filter) bucket.libFilters.add(resolved.filter);
+            else bucket.hasUnfilteredLib = true;
+        }
+    }
+    const argLists = [];
+    const sortedKeys = [...groups.keys()].sort((a, b) => a.localeCompare(b));
+    const pushFilteredTarget = (pkgArgs, flag, hasUnfiltered, filters) => {
+        if (!hasUnfiltered && filters.size === 0) return;
+        if (hasUnfiltered) {
+            argLists.push(["test", ...pkgArgs, flag]);
+            return;
+        }
+        const uniqueFilters = [...filters];
+        argLists.push(
+            uniqueFilters.length === 1
+                ? ["test", ...pkgArgs, flag, uniqueFilters[0]]
+                : ["test", ...pkgArgs, flag, "--", ...uniqueFilters],
+        );
+    };
+    for (const key of sortedKeys) {
+        const bucket = groups.get(key);
+        const pkgArgs = bucket.pkg ? ["-p", bucket.pkg] : [];
+        if (bucket.integ.size > 0) {
+            argLists.push(["test", ...pkgArgs, ...[...bucket.integ].flatMap((t) => ["--test", t])]);
+        }
+        if (bucket.bins.size > 0) {
+            argLists.push(["test", ...pkgArgs, ...[...bucket.bins].flatMap((b) => ["--bin", b])]);
+        }
+        pushFilteredTarget(pkgArgs, "--bins", bucket.hasUnfilteredBins, bucket.binFilters);
+        pushFilteredTarget(pkgArgs, "--lib", bucket.hasUnfilteredLib, bucket.libFilters);
+    }
+    return argLists;
+}
+
+function toUnittestModuleTarget(relPath) {
+    const norm = toPosixPath(relPath).replace(/^\.\//, "");
+    if (!norm.endsWith(".py")) return norm;
+    const parts = norm.slice(0, -3).split("/");
+    return parts.every((p) => /^[A-Za-z_][A-Za-z0-9_]*$/.test(p)) ? parts.join(".") : norm;
+}
+
+/** Formats a workspace-aware targeted runnable test command across supported runners. */
+export function formatTargetedTestCommand(runner, files, absRoot = null) {
+    if (!runner || runner.kind === "unknown" || !Array.isArray(files) || files.length === 0) return "";
+    if (runner.kind === "node-test") {
+        const base = runner.baseArgs?.length ? runner.baseArgs : ["--test"];
+        return `node ${[...base, ...files].join(" ")}`;
+    }
+    if (runner.kind === "vitest") return `npx vitest run ${files.join(" ")}`;
+    if (runner.kind === "jest") return `npx jest ${files.join(" ")}`;
+    if (runner.kind === "bun") return `bun test ${files.join(" ")}`;
+    if (runner.kind === "pytest" && runner.available !== false) {
+        return `${runner.fullCommand || "pytest"} ${files.join(" ")}`;
+    }
+    if (runner.kind === "unittest" || (runner.kind === "pytest" && runner.available === false)) {
+        const targets = files.map((f) => toUnittestModuleTarget(String(f || "").split("::")[0]));
+        return `python3 -m unittest ${targets.join(" ")}`;
+    }
+    if (runner.kind === "go-test") {
+        const pkgs = [
+            ...new Set(
+                files.map((f) => {
+                    const d = posix.dirname(toPosixPath(f).replace(/^\.\//, ""));
+                    return !d || d === "." ? "." : d.startsWith("./") ? d : `./${d}`;
+                }),
+            ),
+        ].sort();
+        return `go test ${pkgs.join(" ")}`;
+    }
+    if (runner.kind === "cargo-test") {
+        const argLists = buildCargoTestArgGroups(files, absRoot);
+        if (argLists.length === 0) return "";
+        return argLists.map((args) => `cargo ${args.join(" ")}`).join(" && ");
+    }
+    if (runner.kind === "lune") return `lune run ${files[0]}`;
+    if (runner.kind === "npm-test" || !runner.supportsFileArgs) return runner.fullCommand || "npm test";
+    return `${runner.fullCommand || basename(runner.cmd || "")} ${files.join(" ")}`.trim();
 }

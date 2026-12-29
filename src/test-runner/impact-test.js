@@ -6,7 +6,12 @@ import { basename, isAbsolute, join, posix, relative, resolve } from "node:path"
 import { blastRadiusIn, warmBlastGrammars } from "../blast/blast.js";
 import { changedFiles, refExists } from "../blast/diff.js";
 import { formatLocalizedFailure, localizeFailureToSymbols } from "../blast/localize.js";
-import { detectTestRunner, makeUnittestRunner } from "../config/test-runner.js";
+import {
+    buildCargoTestArgGroups,
+    detectTestRunner,
+    makeUnittestRunner,
+    resolveCargoTestTarget,
+} from "../config/test-runner.js";
 import { loadGraphCached } from "../context/graph-store.js";
 import { contextDirFor, isTestPath, toPosixPath } from "../util/paths.js";
 import { resolveSymbol } from "../context/symbol-query.js";
@@ -51,6 +56,10 @@ function isRunnableTestFile(absRoot, relPath) {
     if (HELPER_DIR_RE.test(norm) && !NAMED_AS_TEST_RE.test(base)) return false;
     // pytest and go go by the name
     if (/\.(?:py|go)$/.test(base) && !/^tests?[_.]|_test\.\w+$/.test(base)) return false;
+    if (norm.endsWith(".rs")) {
+        const cargoTarget = resolveCargoTestTarget(absRoot, norm);
+        if (cargoTarget && cargoTarget.runnable === false) return false;
+    }
     return Boolean(tryStatSync(join(absRoot, norm))?.isFile());
 }
 
@@ -100,7 +109,7 @@ function appendCargoArgs(baseArgs, extraArgs) {
     return [...baseArgs, ...extraArgs];
 }
 
-function buildInvocations(runner, testFiles, all, timeoutMs = 60000, extraArgs = []) {
+function buildInvocations(runner, testFiles, all, timeoutMs = 60000, extraArgs = [], absRoot = null) {
     const extra = Array.isArray(extraArgs) ? extraArgs.filter((x) => x !== undefined && x !== null && x !== "") : [];
     const displayCmdFor = () => {
         if (runner.cmd === process.execPath) return "node";
@@ -162,32 +171,13 @@ function buildInvocations(runner, testFiles, all, timeoutMs = 60000, extraArgs =
         return [{ cmd: runner.cmd, args, display: `go ${args.join(" ")}` }];
     }
     if (runner.kind === "cargo-test") {
-        const integ = [];
-        const filters = [];
-        for (const f of testFiles) {
-            const norm = toPosixPath(f).replace(/^\.\//, "");
-            if (norm.startsWith("tests/") && norm.endsWith(".rs")) {
-                integ.push(basename(norm, ".rs"));
-            } else {
-                const mod = basename(norm, ".rs").replace(/_test$/, "");
-                if (mod) filters.push(mod);
-            }
+        const argLists = buildCargoTestArgGroups(testFiles, absRoot);
+        if (argLists.length > 0) {
+            return argLists.map((base) => {
+                const args = appendCargoArgs(base, extra);
+                return { cmd: runner.cmd, args, display: `cargo ${args.join(" ")}` };
+            });
         }
-        const invocations = [];
-        if (integ.length > 0) {
-            const args = appendCargoArgs(["test", ...[...new Set(integ)].flatMap((t) => ["--test", t])], extra);
-            invocations.push({ cmd: runner.cmd, args, display: `cargo ${args.join(" ")}` });
-        }
-        if (filters.length > 0) {
-            const uniqueFilters = [...new Set(filters)];
-            const base =
-                uniqueFilters.length === 1
-                    ? ["test", "--lib", uniqueFilters[0]]
-                    : ["test", "--lib", "--", ...uniqueFilters];
-            const args = appendCargoArgs(base, extra);
-            invocations.push({ cmd: runner.cmd, args, display: `cargo ${args.join(" ")}` });
-        }
-        if (invocations.length > 0) return invocations;
         const args = appendCargoArgs(["test"], extra);
         return [{ cmd: runner.cmd, args, display: `cargo ${args.join(" ")}` }];
     }
@@ -421,13 +411,13 @@ async function runInvocations(invocations, cwd, timeoutMs) {
 }
 
 function localizeTestFailure(absRoot, graph, rawOutput, budget, rawBytes = 0) {
-    const baseCap = rawBytes > 0 ? Math.min(budget, Math.max(360, Math.floor(rawBytes * 0.45))) : budget;
-    const maxBytes = Math.min(1400, Math.max(220, Math.floor(baseCap * 0.65)));
-    const compact = rawBytes > 0 && rawBytes < 1400;
+    const baseCap = rawBytes > 0 ? Math.min(budget, Math.max(420, Math.floor(rawBytes * 0.55))) : budget;
+    const maxBytes = Math.min(2000, Math.max(220, Math.floor(baseCap * 0.72)));
+    const compact = rawBytes > 0 && rawBytes < 900;
     const localized = localizeFailureToSymbols(absRoot, graph, rawOutput, {
-        maxFrames: compact ? 1 : 3,
+        maxFrames: compact ? 2 : 3,
         maxBytes,
-        contextLines: compact ? 1 : 3,
+        contextLines: compact ? 2 : 3,
     });
     return { localized, rootCause: formatLocalizedFailure(localized, { maxBytes }) };
 }
@@ -519,7 +509,7 @@ export async function runImpactTests(
 
     // A runner that takes no files runs every test anyway.
     const distantTests = runner.supportsFileArgs ? selection.distantTests : [];
-    const invocations = buildInvocations(runner, coupledTests, Boolean(all), timeoutMs, extraArgs);
+    const invocations = buildInvocations(runner, coupledTests, Boolean(all), timeoutMs, extraArgs, absRoot);
     const command = invocations.map((inv) => inv.display).join(" && ");
     if (dryRun) {
         return {

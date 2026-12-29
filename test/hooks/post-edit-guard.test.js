@@ -420,7 +420,7 @@ describe("Wave 3: Consolidated Hooks, Lean Turn-0, Zero-Friction PreToolUse, Fai
                 );
             }
 
-            // 5h. AGY PostToolUse stays quiet on verified harmless edits (0 B) while immediately staging hard breaks & syntax errors
+            // 5h. AGY PostToolUse suppresses caller/impact dumps on verified harmless edits, emitting at most a once-per-prompt 1-line verify hint when coupled tests exist (0 B on repeat edits), while immediately staging hard breaks & syntax errors
             writeFileSync(
                 billingFile,
                 [
@@ -451,10 +451,49 @@ describe("Wave 3: Consolidated Hooks, Lean Turn-0, Zero-Friction PreToolUse, Fai
                 { captureStdout: true, sessionStore: agyStore, getGraph: () => graph },
             );
             assert.equal(agyRes.trim(), "{}");
+            const firstQuietAdv = agyStore.get("w3-agy-1")?.pendingAdvisory ?? "";
+            assert.match(
+                firstQuietAdv,
+                /^\[plexer\] verify: plexer test src\/billing\.js \(or: node --test test\/billing\.test\.js\)$/,
+                "first verified production edit with coupled tests emits only the compact 1-line verify hint",
+            );
+            assert.ok(Buffer.byteLength(firstQuietAdv, "utf8") <= 115);
+            assert.doesNotMatch(firstQuietAdv, /• calls ←|post-edit impact/);
+
+            // Second verified harmless edit to the same file in the same prompt stays strictly 0 B
+            agyStore.get("w3-agy-1").pendingAdvisory = null;
+            writeFileSync(
+                billingFile,
+                [
+                    "export function computeTotal(price, qty, tax = 4) {",
+                    "  return price * qty * tax;",
+                    "}",
+                    "export function formatCurrency(val) {",
+                    "  return `USD ${val.toFixed(2)}`;",
+                    "}",
+                    "",
+                ].join("\n"),
+            );
+            handleAgyPostTool(
+                {
+                    conversationId: "w3-agy-1",
+                    cwd: tmp,
+                    workspacePaths: [tmp],
+                    toolCall: {
+                        name: "edit_file",
+                        args: {
+                            Path: billingFile,
+                            Target: "computeTotal(price, qty, tax = 3) {",
+                            Replacement: "computeTotal(price, qty, tax = 4) {",
+                        },
+                    },
+                },
+                { captureStdout: true, sessionStore: agyStore, getGraph: () => graph },
+            );
             assert.equal(
                 agyStore.get("w3-agy-1")?.pendingAdvisory ?? null,
                 null,
-                "AGY PostToolUse must suppress non-fatal caller dumps on verified harmless edits",
+                "repeat verified harmless edit in the same prompt must stay completely quiet",
             );
 
             // Hard contract break in AGY PostToolUse must still stage immediately in pendingAdvisory
@@ -479,7 +518,7 @@ describe("Wave 3: Consolidated Hooks, Lean Turn-0, Zero-Friction PreToolUse, Fai
                         name: "edit_file",
                         args: {
                             Path: billingFile,
-                            Target: "computeTotal(price, qty, tax = 3) {\n  return price * qty * tax;",
+                            Target: "computeTotal(price, qty, tax = 4) {\n  return price * qty * tax;",
                             Replacement:
                                 "computeTotal(price, qty, tax, discount) {\n  return price * qty * tax - discount;",
                         },
