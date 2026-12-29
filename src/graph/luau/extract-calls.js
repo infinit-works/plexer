@@ -353,13 +353,26 @@ function scanLuauMemberAssignment(lhs, rhs, stmtNode, luauCtx) {
         exportLuauLocalAlias(luauCtx, key, unwRhs.text, stmtNode);
 }
 
-function extendLuauParamScope(fnNode, parentParams) {
+function isChunkReturnedFn(n) {
+    if (n?.type !== "function_definition") return false;
+    let cur = n.parent;
+    while (cur && (cur.type === "parenthesized_expression" || cur.type === "cast_expression")) cur = cur.parent;
+    return (
+        cur?.type === "expression_list" &&
+        cur.parent?.type === "return_statement" &&
+        cur.parent.parent?.type === "chunk" &&
+        unwrapExpr(cur.namedChild(0))?.id === n.id
+    );
+}
+
+function extendLuauParamScope(fnNode, parentParams, skipFirst = false) {
     const paramsNode =
         fnNode.childForFieldName("parameters") ?? fnNode.namedChildren?.find((c) => c.type === "parameters");
     const names = extractParamNames(paramsNode);
-    if (!names.length) return parentParams;
+    const list = skipFirst ? names.slice(1) : names;
+    if (!list.length) return parentParams;
     const next = new Set(parentParams);
-    for (const nm of names) next.add(nm);
+    for (const nm of list) next.add(nm);
     return next;
 }
 
@@ -648,7 +661,17 @@ function typedMemberCall(type, members) {
 const isLuauStdlibHead = (head) => LUAU_STDLIB_TABLES.has(head) || head === "vector";
 
 /** What `head.members()` calls, by what the head is. */
-function luauMemberCall(luauCtx, chain, scopeTypes, scopeParams, scopeLocals, scopePlainTables, pos, isColon = false) {
+function luauMemberCall(
+    luauCtx,
+    chain,
+    scopeTypes,
+    scopeParams,
+    scopeLocals,
+    scopePlainTables,
+    pos,
+    isColon = false,
+    scopeInnerParams = null,
+) {
     const head = chain[0],
         leaf = chain[chain.length - 1],
         members = chain.slice(1);
@@ -660,9 +683,18 @@ function luauMemberCall(luauCtx, chain, scopeTypes, scopeParams, scopeLocals, sc
     const isLocalShadow = isShadowedByLocal(scopeLocals, head, pos);
     const isNestedFnShadow = Boolean(resolveLexicalSameFileFn(luauCtx, head, pos)?.inNestedFn);
     const isParam = Boolean(scopeParams?.has(head));
+    const isInnerParam = Boolean(scopeInnerParams?.has(head));
+    if (
+        !isLocalShadow &&
+        !isNestedFnShadow &&
+        !isInnerParam &&
+        (!isParam || luauCtx.paramNames.has(head)) &&
+        luauCtx.isBarrelTarget(head)
+    ) {
+        return { name: leaf, barrel: true, chain: members, isColon };
+    }
     const isShadowed = isParam || isLocalShadow || isNestedFnShadow;
     if (!isShadowed) {
-        if (luauCtx.isBarrelTarget(head)) return { name: leaf, barrel: true, chain: members, isColon };
         const binding = luauCtx.reqBindings.get(head);
         if (binding) return moduleMember(binding, members);
         const isPrimary = luauCtx.isPrimaryTable(head);
@@ -728,6 +760,7 @@ function recordLuauChainCall(
     scopeLocals,
     scopePlainTables = null,
     isColon = false,
+    scopeInnerParams = null,
 ) {
     if (chain.length === 1)
         return recordLuauNameCall(luauCtx, chain[0], node, null, scopeTypes, scopeParams, scopeLocals);
@@ -746,6 +779,7 @@ function recordLuauChainCall(
                 scopePlainTables,
                 node.startIndex,
                 isColon,
+                scopeInnerParams,
             ),
         );
 }
@@ -760,7 +794,16 @@ function inspectLuauReceiverExprCall(callee, luauCtx, scopeTypes) {
     return Boolean(call);
 }
 
-function inspectLuauCallArgs(args, chain, luauCtx, scopeTypes, scopeParams, scopeLocals, scopePlainTables) {
+function inspectLuauCallArgs(
+    args,
+    chain,
+    luauCtx,
+    scopeTypes,
+    scopeParams,
+    scopeLocals,
+    scopePlainTables,
+    scopeInnerParams = null,
+) {
     if (!args) return;
     const isHO =
         chain && (HIGHER_ORDER_CALL_KEYS.has(chain.join(".")) || HIGHER_ORDER_CALL_LEAVES.has(chain[chain.length - 1]));
@@ -780,7 +823,17 @@ function inspectLuauCallArgs(args, chain, luauCtx, scopeTypes, scopeParams, scop
         } else if (isHO && arg.type === "dot_index_expression") {
             const ac = extractAccessChain(arg);
             if (ac)
-                recordLuauChainCall(luauCtx, ac, arg, scopeTypes, scopeParams, scopeLocals, scopePlainTables, false);
+                recordLuauChainCall(
+                    luauCtx,
+                    ac,
+                    arg,
+                    scopeTypes,
+                    scopeParams,
+                    scopeLocals,
+                    scopePlainTables,
+                    false,
+                    scopeInnerParams,
+                );
         }
     }
 }
@@ -813,7 +866,15 @@ function inspectLuauDirectRequireCallee(callee, luauCtx) {
     }
 }
 
-function inspectLuauFunctionCall(n, luauCtx, scopeTypes, scopeParams, scopeLocals, scopePlainTables) {
+function inspectLuauFunctionCall(
+    n,
+    luauCtx,
+    scopeTypes,
+    scopeParams,
+    scopeLocals,
+    scopePlainTables,
+    scopeInnerParams = null,
+) {
     const callee = unwrapExpr(n.childForFieldName("name")),
         args = n.childForFieldName("arguments");
     if (!callee) return;
@@ -848,16 +909,36 @@ function inspectLuauFunctionCall(n, luauCtx, scopeTypes, scopeParams, scopeLocal
     const tok = callee.childForFieldName?.("field") ?? callee.childForFieldName?.("method") ?? callee;
     if (!chain || tblType === "parenthesized_expression" || tblType === "cast_expression") {
         if (!inspectLuauReceiverExprCall(callee, luauCtx, scopeTypes) && chain)
-            recordLuauChainCall(luauCtx, chain, tok, scopeTypes, scopeParams, scopeLocals, scopePlainTables, isColon);
+            recordLuauChainCall(
+                luauCtx,
+                chain,
+                tok,
+                scopeTypes,
+                scopeParams,
+                scopeLocals,
+                scopePlainTables,
+                isColon,
+                scopeInnerParams,
+            );
     } else {
         const last = chain[chain.length - 1];
-        recordLuauChainCall(luauCtx, chain, tok, scopeTypes, scopeParams, scopeLocals, scopePlainTables, isColon);
+        recordLuauChainCall(
+            luauCtx,
+            chain,
+            tok,
+            scopeTypes,
+            scopeParams,
+            scopeLocals,
+            scopePlainTables,
+            isColon,
+            scopeInnerParams,
+        );
         if ((last === "new" || last === "create") && chain.length >= 2 && !isLuauStdlibHead(chain[0]) && args) {
             const cls = extractStringLiteral(args);
             if (cls && /^[A-Z][A-Za-z0-9_]*$/.test(cls)) pushCall(luauCtx, tok, { name: last, factoryClass: cls });
         }
     }
-    inspectLuauCallArgs(args, chain, luauCtx, scopeTypes, scopeParams, scopeLocals, scopePlainTables);
+    inspectLuauCallArgs(args, chain, luauCtx, scopeTypes, scopeParams, scopeLocals, scopePlainTables, scopeInnerParams);
 }
 
 function extendLuauTypeParams(node, parentTypeParams) {
@@ -1115,12 +1196,14 @@ function scanLuauCallsAndTypes(
     typeParams = null,
     scopeLocals = new Map(),
     scopePlainTables = new Set(),
+    scopeInnerParams = new Set(),
 ) {
     let activeScope = scopeTypes,
         activeParams = scopeParams,
         activeTypeParams = typeParams,
         activeLocals = scopeLocals,
-        activePlainTables = scopePlainTables;
+        activePlainTables = scopePlainTables,
+        activeInnerParams = scopeInnerParams;
     if (n.type === "type_definition") activeTypeParams = extendLuauTypeParams(n, typeParams);
     else if (n.type === "block") {
         activeLocals = new Map(scopeLocals);
@@ -1152,6 +1235,7 @@ function scanLuauCallsAndTypes(
     } else if (n.type === "function_declaration" || n.type === "function_definition") {
         activeScope = pushFunctionScopeTypes(n, luauCtx, scopeTypes);
         activeParams = extendLuauParamScope(n, scopeParams);
+        activeInnerParams = extendLuauParamScope(n, scopeInnerParams, isChunkReturnedFn(n));
         activeLocals = new Map(scopeLocals);
         activePlainTables = new Set(scopePlainTables);
     } else if (n.type === "assignment_statement") {
@@ -1159,7 +1243,15 @@ function scanLuauCallsAndTypes(
         recordLocalShadowNames(n, activeLocals, activePlainTables);
     } else if (n.type === "dot_index_expression") inspectLuauDotIndex(n, luauCtx);
     else if (n.type === "function_call")
-        inspectLuauFunctionCall(n, luauCtx, activeScope, activeParams, activeLocals, activePlainTables);
+        inspectLuauFunctionCall(
+            n,
+            luauCtx,
+            activeScope,
+            activeParams,
+            activeLocals,
+            activePlainTables,
+            activeInnerParams,
+        );
     else if (n.type === "field_type") inspectLuauFieldType(n, luauCtx);
     else if (n.type === "identifier") inspectLuauIdentifier(n, luauCtx, activeParams, activeTypeParams, activeLocals);
     for (let i = 0; i < n.namedChildCount; i++)
@@ -1171,6 +1263,7 @@ function scanLuauCallsAndTypes(
             activeTypeParams,
             activeLocals,
             activePlainTables,
+            activeInnerParams,
         );
 }
 

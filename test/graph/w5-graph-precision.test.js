@@ -1051,4 +1051,49 @@ describe("Wave 5 Pillar 3 — Luau graph precision (LUAU-1..LUAU-6)", () => {
         // Unconfigured @external_dep/Types must NOT collide with local src/Types.luau
         assert.ok(!hasEdge(graph, "src/App.luau", "src/Types.luau", "imports"));
     });
+
+    test("LUAU-7: DI chunkParam resolves barrel calls while inner param/local shadows stay guarded", async () => {
+        const graph = await buildAndLoad("luau-7-di-chunk-param", {
+            "src/Shared/Util/Table.luau": [
+                "local Table = {}",
+                "function Table.freezeDeep(t)",
+                "    return t",
+                "end",
+                "return Table",
+                "",
+            ].join("\n"),
+            "src/Shared/Util/init.luau": ["local Table = require(script.Table)", "return { Table = Table }", ""].join(
+                "\n",
+            ),
+            "src/init.luau": [
+                "local Shared = script:WaitForChild('Shared')",
+                "local App = {",
+                "    Util = require(Shared:WaitForChild('Util')),",
+                "}",
+                "return App",
+                "",
+            ].join("\n"),
+            "src/Commands/Kick.luau": [
+                "return function(app)",
+                "    function app.kickPlayer(ctx, target)",
+                "        return app.Util.Table.freezeDeep(target)",
+                "    end",
+                "    function app.shadowedByParam(app)",
+                "        return app.Util.Table.freezeDeep(app)",
+                "    end",
+                "    function app.shadowedByLocal()",
+                "        local app = { Util = { Table = { freezeDeep = function(v) return v end } } }",
+                "        return app.Util.Table.freezeDeep({})",
+                "    end",
+                "end",
+                "",
+            ].join("\n"),
+        });
+
+        assert.ok(
+            hasEdge(graph, "src/Commands/Kick.luau#kickPlayer", "src/Shared/Util/Table.luau#freezeDeep", "calls"),
+        );
+        assert.ok(!hasEdge(graph, "src/Commands/Kick.luau#shadowedByParam", "src/Shared/Util/Table.luau#freezeDeep"));
+        assert.ok(!hasEdge(graph, "src/Commands/Kick.luau#shadowedByLocal", "src/Shared/Util/Table.luau#freezeDeep"));
+    });
 });
