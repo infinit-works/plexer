@@ -270,12 +270,19 @@ function resolveLuauImportsPass(luauRaw, idx, factoryClasses, emit) {
     }
 }
 
-function findLuauSubmoduleTarget(curFile, subKey, idx) {
+function findLuauSubmoduleTarget(curFile, subKey, idx, preferType = false) {
     let cur = curFile;
     for (let d = 0; d < 4; d++) {
         const fn = idx.byId.get(cur);
         if (!fn) break;
-        if (Object.hasOwn(fn.submodules ?? {}, subKey)) return { fromFile: cur, ...fn.submodules[subKey] };
+        if (preferType) {
+            if (Object.hasOwn(fn.typeExports ?? {}, subKey)) return { fromFile: cur, ...fn.typeExports[subKey] };
+            if ((idx.perFileName.get(cur)?.get(subKey) ?? []).some((n) => n.kind === "type")) return null;
+            if (Object.hasOwn(fn.submodules ?? {}, subKey)) return { fromFile: cur, ...fn.submodules[subKey] };
+        } else {
+            if (Object.hasOwn(fn.submodules ?? {}, subKey)) return { fromFile: cur, ...fn.submodules[subKey] };
+            if (Object.hasOwn(fn.typeExports ?? {}, subKey)) return { fromFile: cur, ...fn.typeExports[subKey] };
+        }
         const nxt = advanceDelegateFile(fn, cur, idx);
         if (!nxt || nxt === cur) break;
         cur = nxt;
@@ -291,9 +298,12 @@ function lookupLuauSymbolInChainFile(curFile, rem, kinds, isDirect, idx) {
         const fm = idx.perFileName.get(walkFile),
             symFull = rem.join("."),
             symLeaf = rem[rem.length - 1];
-        let cands = (
-            symFull && fm?.get(symFull) ? fm.get(symFull) : symLeaf && fm?.get(symLeaf) ? fm.get(symLeaf) : []
-        ).filter((n) => kinds.includes(n.kind));
+        const fullCands = symFull ? (fm?.get(symFull) ?? []).filter((n) => kinds.includes(n.kind)) : [];
+        let cands = fullCands.length
+            ? fullCands
+            : symLeaf
+              ? (fm?.get(symLeaf) ?? []).filter((n) => kinds.includes(n.kind))
+              : [];
         if (!cands.length && idx.barrelFileSet.has(walkFile)) {
             const pb = pickUniqueLuauCandidate(
                 (idx.barrelSymbols.get(symFull) ?? idx.barrelSymbols.get(symLeaf) ?? []).filter((n) =>
@@ -302,13 +312,26 @@ function lookupLuauSymbolInChainFile(curFile, rem, kinds, isDirect, idx) {
             );
             if (pb) return { node: pb, moduleFile: pb.path };
         }
-        if (!cands.length && (isDirect || !rem.length))
-            cands = (
-                (fnode.returnedSymbol ? fm?.get(fnode.returnedSymbol) : null) ??
-                fm?.get(moduleStem(walkFile)) ??
-                fm?.get("new") ??
-                []
-            ).filter((n) => kinds.includes(n.kind));
+        if (!cands.length && (isDirect || !rem.length)) {
+            const hasExportedFn =
+                fnode.returnedValue &&
+                [...(fm?.values() ?? [])].some((list) =>
+                    list.some((n) => n.exported && (n.kind === "function" || n.kind === "method")),
+                );
+            const fallbackKeys = [
+                fnode.returnedSymbol,
+                ...(fnode.returnedValue && !hasExportedFn ? [fnode.returnedValue] : []),
+                moduleStem(walkFile),
+                "new",
+            ].filter(Boolean);
+            for (const key of fallbackKeys) {
+                const hit = (fm?.get(key) ?? []).filter((n) => kinds.includes(n.kind));
+                if (hit.length) {
+                    cands = hit;
+                    break;
+                }
+            }
+        }
         const picked = pickUniqueLuauCandidate(cands);
         if (picked || cands.length > 1) return { node: picked, moduleFile: curFile };
         const nextFile = advanceDelegateFile(fnode, walkFile, idx);
@@ -345,10 +368,11 @@ function resolveLuauChainTarget(startSpec, startBarrel, fromFile, rawChain, kind
         }
     } else if (startSpec) curFile = resolveSpec(startSpec, fromFile, idx);
     if (!curFile || !idx.byId.has(curFile)) return null;
+    const preferType = kinds.length === 1 && kinds[0] === "type";
     for (let hop = 0; hop < 5 && rem.length; hop++) {
         let advanced = false;
         for (let len = rem.length; len >= 1; len--) {
-            const subTarget = findLuauSubmoduleTarget(curFile, rem.slice(0, len).join("."), idx);
+            const subTarget = findLuauSubmoduleTarget(curFile, rem.slice(0, len).join("."), idx, preferType);
             const nextFile = subTarget?.spec ? resolveSpec(subTarget.spec, subTarget.fromFile, idx) : null;
             if (!nextFile || !idx.byId.has(nextFile)) continue;
             curFile = nextFile;
@@ -370,14 +394,20 @@ function resolveLuauReturnBase(e, callKinds, idx) {
         e.file,
         e.callReturnOf.chain ?? [],
         callKinds,
-        false,
+        Boolean(e.callReturnOf.directModuleCall),
         null,
         idx,
     )?.node;
     const rt = fnNode?.returnTarget;
     if (!rt) return null;
     if (rt.sameFileClass)
-        return { spec: fnNode.path, barrel: false, fromFile: fnNode.path, baseChain: [], isRet: true };
+        return {
+            spec: fnNode.path,
+            barrel: false,
+            fromFile: fnNode.path,
+            baseChain: [rt.sameFileClass],
+            isRet: true,
+        };
     if (rt.spec || rt.barrel)
         return {
             spec: rt.spec,
@@ -413,7 +443,7 @@ function resolveLuauLocalOrFallbackCall(e, callKinds, sites, idx, emit) {
         )
             return;
         const cands = (idx.methodsByLeaf.get(leaf) ?? []).filter(
-            (n) => n.id !== e.source && n.path !== e.file && isLuauNodePath(n.path, idx.luauFileSet),
+            (n) => n.exported && n.id !== e.source && n.path !== e.file && isLuauNodePath(n.path, idx.luauFileSet),
         );
         const impCands = impSet ? cands.filter((n) => impSet.has(n.path)) : [];
         const impPicked = pickUniqueLuauCandidate(impCands);
@@ -433,7 +463,11 @@ function resolveLuauLocalOrFallbackCall(e, callKinds, sites, idx, emit) {
     if (!impSet?.size) return;
     const pickedGlobal = pickUniqueLuauCandidate(
         (idx.globalName.get(e.name) ?? []).filter(
-            (n) => callKinds.includes(n.kind) && impSet.has(n.path) && isLuauNodePath(n.path, idx.luauFileSet),
+            (n) =>
+                n.exported &&
+                callKinds.includes(n.kind) &&
+                impSet.has(n.path) &&
+                isLuauNodePath(n.path, idx.luauFileSet),
         ),
     );
     if (pickedGlobal) emit(e.source, pickedGlobal.id, "calls", "inferred", false, sites);
@@ -467,26 +501,26 @@ function resolveLuauValueRefEdge(e, sites, idx, emit) {
     if (e.targetReturnedValue && e.specifier) {
         const targetFile = resolveSpec(e.specifier, e.file, idx);
         const fnode = idx.byId.get(targetFile);
-        if (!fnode?.returnedValue) return;
-        const valNode = pickUniqueLuauCandidate(
-            (idx.perFileName.get(targetFile)?.get(fnode.returnedValue) ?? []).filter((n) =>
-                valueKinds.includes(n.kind),
-            ),
-        );
-        if (valNode) emit(e.source, valNode.id, "references", "extracted", false, sites);
+        if (!fnode) return;
+        const fm = idx.perFileName.get(targetFile);
+        if (fnode.returnedValue) {
+            const valNode = pickUniqueLuauCandidate(
+                (fm?.get(fnode.returnedValue) ?? []).filter((n) => valueKinds.includes(n.kind)),
+            );
+            if (valNode) emit(e.source, valNode.id, "references", "extracted", false, sites);
+            return;
+        }
+        if (e.allowFnRef && fnode.returnedSymbol) {
+            const fnNode = pickUniqueLuauCandidate(
+                (fm?.get(fnode.returnedSymbol) ?? []).filter((n) => n.kind === "function" || n.kind === "method"),
+            );
+            if (fnNode) emit(e.source, fnNode.id, "references", "extracted", false, sites);
+        }
         return;
     }
     if (e.valueRef && (e.specifier || e.barrel)) {
-        const res = resolveLuauChainTarget(
-            e.specifier,
-            e.barrel,
-            e.file,
-            e.chain ?? [e.name],
-            valueKinds,
-            false,
-            null,
-            idx,
-        );
+        const kinds = e.allowFnRef ? [...valueKinds, "function", "method"] : valueKinds;
+        const res = resolveLuauChainTarget(e.specifier, e.barrel, e.file, e.chain ?? [e.name], kinds, false, null, idx);
         if (res?.node) emit(e.source, res.node.id, "references", "extracted", false, sites);
     }
 }
@@ -502,6 +536,10 @@ function resolveLuauCallOrRefEdge(e, idx, factoryClasses, emit) {
         return;
     }
     if (e.relation !== "calls" || !e.name) return;
+    if (e.targetId) {
+        if (idx.byId.has(e.targetId)) emit(e.source, e.targetId, "calls", "extracted", false, sites);
+        return;
+    }
     const callKinds = ["function", "method"];
     if (e.factoryClass) {
         const fm = idx.perFileName.get(factoryClasses.get(e.factoryClass));

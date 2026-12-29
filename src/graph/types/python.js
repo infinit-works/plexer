@@ -114,6 +114,9 @@ function declareImport(node, declare) {
 }
 
 const isAlias = (assignment) => /(?:^|\.)TypeAlias$/.test(field(assignment, "type")?.text);
+const BARE_TYPE_WRAPPERS = /(?:^|\.)(?:Final|ClassVar|TypeAlias)$/;
+const TYPING_GENERICS =
+    /(?:^|\.)(?:Annotated|AsyncGenerator|AsyncIterable|AsyncIterator|Awaitable|Callable|ClassVar|Collection|Coroutine|Dict|Final|FrozenSet|Generator|Iterable|Iterator|List|Literal|Mapping|MutableMapping|MutableSequence|MutableSet|NotRequired|Optional|Required|Sequence|Set|Tuple|Type|TypeGuard|TypeIs|Union)$/;
 
 /**
  * Whether an expression stands for a type: in an annotation, among the parents of a class, or by the case of its name.
@@ -121,7 +124,12 @@ const isAlias = (assignment) => /(?:^|\.)TypeAlias$/.test(field(assignment, "typ
 function isTypeExpression(node) {
     let top = node;
     while (PARTS_OF_TYPES.has(top.parent.type)) top = top.parent;
-    return top.parent.type === "type" || top.parent.fieldName === "superclasses" || isAlias(top.parent);
+    return (
+        top.parent.type === "type" ||
+        top.parent.fieldName === "superclasses" ||
+        isAlias(top.parent) ||
+        (top.type === "subscript" && TYPING_GENERICS.test(field(top, "value")?.text))
+    );
 }
 
 /** The type that a string names: `"Request"` or `"Optional[werkzeug.Request] | None"`. */
@@ -420,7 +428,8 @@ export const python = {
             node.namedChildren.forEach((parameter) => declareParameter(parameter, declare)),
         ),
         assignment(node, declare) {
-            const type = isAlias(node) ? null : field(node, "type"),
+            const rawType = field(node, "type"),
+                type = !rawType || BARE_TYPE_WRAPPERS.test(rawType.text) ? null : rawType,
                 right = field(node, "right"),
                 { scope } = declare;
             const isMember = scope.kind === "class" && /(?:Enum|Flag)\b/.test(field(scope.node, "superclasses")?.text);

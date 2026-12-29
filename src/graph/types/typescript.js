@@ -232,8 +232,9 @@ function expected(node, t) {
         case "optional_parameter":
             return t.type(field(parent, "type"));
         case "as_expression":
+            return parent.namedChildren[1]?.text === "const" ? expected(parent, t) : t.type(parent.namedChildren[1]);
         case "satisfies_expression":
-            return t.type(parent.namedChildren[1]);
+            return parent.namedChildren[0] === node && parent.namedChildren[1] ? t.type(parent.namedChildren[1]) : null;
         case "assignment_expression": {
             const left = field(parent, "left"),
                 known = left.type === "identifier" && t.lookup(left.text, node.scope, left.startIndex);
@@ -247,8 +248,6 @@ function expected(node, t) {
             const scope = node.scope.closest((s) => s.kind === "function");
             return scope ? expectedReturn(scope.node, scope, t) : null;
         }
-        case "satisfies_expression":
-            return parent.namedChildren[0] === node && parent.namedChildren[1] ? t.type(parent.namedChildren[1]) : null;
         case "arrow_function":
             return expectedReturn(parent, parent.opens, t);
         default:
@@ -629,7 +628,13 @@ export const typescript = {
                 type,
                 (node, t) => t.any(node.namedChildren.map((part) => t.of(part))),
             ]),
-            ["as_expression", (node, t) => (node.namedChildren[1] ? t.type(node.namedChildren[1]) : inner(node, t))],
+            [
+                "as_expression",
+                (node, t) =>
+                    node.namedChildren[1] && node.namedChildren[1].text !== "const"
+                        ? t.type(node.namedChildren[1])
+                        : inner(node, t),
+            ],
             [
                 "satisfies_expression",
                 (node, t) =>
@@ -685,6 +690,7 @@ export const typescript = {
                     const called = t.of(of),
                         args = named(field(node, "arguments")),
                         types = named(field(node, "type_arguments")).map((type) => t.of(type));
+                    if (args.length >= 1 && /^Object\.(?:freeze|seal)$/.test(of.text)) return t.of(args[0]);
                     if (of.text === "Promise.all" && args[0]?.type === "array")
                         return t.promise(t.tuple(args[0].namedChildren.map((part) => t.awaited(t.of(part)))));
                     const result = t.call(t.with(called, types), args.length),

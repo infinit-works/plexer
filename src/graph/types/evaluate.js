@@ -235,7 +235,14 @@ export class Evaluator {
             case "shorthand":
                 return { shorthand: a };
             case "get":
-                return each(a, (value) => this.sized(file, this.memberFor(file, value, b)));
+                return each(a, (value) =>
+                    this.sized(file, this.sharing(file, this.memberFor(file, value, b), Boolean(c))),
+                );
+            case "key": {
+                const type = this.unaliased(this.held(of(a)));
+                if (type?.isOutside && (type.name === "map" || type.name === "slice")) return of(b);
+                return each(a, (value) => this.sized(file, this.memberFor(file, value, c)));
+            }
             case "call":
                 return each(a, (value) => (c ? this.made(value, b) : this.result(value, b)));
             case "extended": {
@@ -853,6 +860,15 @@ export class Evaluator {
     }
 
     member(value, name, file) {
+        const found = this.memberRaw(value, name, file);
+        if ((!found || found.isOutside) && value?.node && !value.isInstance && !isClass(value.node)) {
+            const ns = this.index.variants(value.node).find((one) => one.kind === "module");
+            if (ns) return this.memberOfClass({ node: ns }, name, file) ?? found;
+        }
+        return found;
+    }
+
+    memberRaw(value, name, file) {
         if (value?.added)
             return this.otherwise(this.member({ ...value, added: undefined }, name, file), () =>
                 this.member(value.added, name, file),

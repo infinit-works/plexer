@@ -553,3 +553,467 @@ describe("reStructuredText (.rst) prose, inline literal, directive, and Sphinx r
         );
     });
 });
+
+describe("Wave 4 cross-language graph extraction and module-value resolution", () => {
+    test("Luau resolves metatable OOP, strict typeof casts, barrel type vs value exports, constants, lexical scope, and shadows", async () => {
+        const graph = await buildAndLoad("luau-w4", {
+            "default.project.json": JSON.stringify({ name: "Demo", tree: { $path: "src" } }),
+            "src/Types.luau": [
+                "export type Value<T> = {",
+                "    get: (self: any) -> T,",
+                "    set: (self: any, v: T) -> (),",
+                "}",
+                "export type Counter = { count: number }",
+                "return {}",
+                "",
+            ].join("\n"),
+            "src/State/Value.luau": [
+                "local Types = require(script.Parent.Parent.Types)",
+                "local class = {}",
+                "local CLASS_METATABLE = table.freeze({ __index = class })",
+                "function class:get()",
+                "    return self._value",
+                "end",
+                "function class:set(v)",
+                "    self._value = v",
+                "end",
+                "local function Value<T>(initialValue: T): Types.Value<T>",
+                "    return setmetatable({ _value = initialValue }, CLASS_METATABLE) :: any",
+                "end",
+                "return Value",
+                "",
+            ].join("\n"),
+            "src/State/None.luau": [
+                'local NONE_SENTINEL = table.freeze({ type = "Symbol" })',
+                "return NONE_SENTINEL",
+                "",
+            ].join("\n"),
+            "src/Constants.luau": [
+                "local MAX_DEPTH = 32",
+                "local M = {}",
+                "M.MAX_DEPTH = MAX_DEPTH",
+                "M.LIMITS = table.freeze({ soft = 8, hard = 32 })",
+                "local Internal = { hidden = function() return 0 end }",
+                "function M.useInternal()",
+                "    return Internal.hidden()",
+                "end",
+                "return M",
+                "",
+            ].join("\n"),
+            "src/Cleanup.luau": ["local function cleanup(item)", "    return item", "end", "return cleanup", ""].join(
+                "\n",
+            ),
+            "src/init.luau": [
+                "local Types = require(script.Types)",
+                "local Value = require(script.State.Value)",
+                "local None = require(script.State.None)",
+                "local Constants = require(script.Constants)",
+                "local cleanup = require(script.Cleanup)",
+                "export type Value<T> = Types.Value<T>",
+                "return table.freeze({",
+                "    Value = Value,",
+                "    None = None,",
+                "    Constants = Constants,",
+                "    cleanup = cleanup,",
+                '    VERSION = "1.0.0",',
+                "})",
+                "",
+            ].join("\n"),
+            "src/App.luau": [
+                "local Lib = require(script.Parent)",
+                "local Value = require(script.Parent.State.Value)",
+                "local Constants = require(script.Parent.Constants)",
+                "local cleanup = require(script.Parent.Cleanup)",
+                "local MAX_DEPTH = Constants.MAX_DEPTH",
+                "",
+                "local function outerHelper()",
+                "    return 1",
+                "end",
+                "",
+                "local function choose(flag: boolean, Constants: any)",
+                "    local function innerHelper()",
+                "        return 2",
+                "    end",
+                "    local picked = if flag then outerHelper else innerHelper",
+                "    return picked, Constants",
+                "end",
+                "",
+                "local function run(x: Lib.Value<number>)",
+                "    local v1 = Value(0)",
+                "    v1:set(1)",
+                "    local v2 = Lib.Value(2)",
+                "    local cur = v2:get()",
+                "    local cb = cleanup",
+                "    return cur, Lib.None, Lib.VERSION, MAX_DEPTH, Constants.LIMITS, cb, x, choose(true, nil)",
+                "end",
+                "",
+                "return { run = run }",
+                "",
+            ].join("\n"),
+        });
+
+        const nodeById = new Map(graph.nodes.map((n) => [n.id, n]));
+        assert.ok(nodeById.get("src/Constants.luau#MAX_DEPTH")?.exported);
+        assert.ok(nodeById.get("src/Constants.luau#LIMITS")?.exported);
+        assert.ok(nodeById.get("src/init.luau#VERSION")?.exported);
+        assert.ok(nodeById.get("src/State/None.luau#NONE_SENTINEL")?.exported);
+        assert.equal(nodeById.get("src/Constants.luau#Internal.hidden")?.exported, false);
+
+        // Metatable OOP across direct and barrel factory calls, even through `:: any` and `: Types.Value<T>`.
+        assert.ok(hasEdge(graph, "src/App.luau#run", "src/State/Value.luau#Value", "calls"));
+        assert.ok(hasEdge(graph, "src/App.luau#run", "src/State/Value.luau#class.set", "calls"));
+        assert.ok(hasEdge(graph, "src/App.luau#run", "src/State/Value.luau#class.get", "calls"));
+
+        // Exported module values, barrel returned values, aliased constants, and non-call function refs.
+        assert.ok(hasEdge(graph, "src/App.luau#run", "src/State/None.luau#NONE_SENTINEL", "references"));
+        assert.ok(hasEdge(graph, "src/App.luau#run", "src/init.luau#VERSION", "references"));
+        assert.ok(hasEdge(graph, "src/App.luau#run", "src/Constants.luau#MAX_DEPTH", "references"));
+        assert.ok(hasEdge(graph, "src/App.luau#run", "src/Constants.luau#LIMITS", "references"));
+        assert.ok(hasEdge(graph, "src/App.luau#run", "src/Cleanup.luau#cleanup", "references"));
+
+        // Barrel type export resolves to Types.Value instead of colliding with the runtime Value submodule.
+        assert.ok(hasEdge(graph, "src/App.luau#run", "src/Types.luau#Value", "references"));
+
+        // Non-call same-file function references resolve lexically, and parameter shadowing blocks false module refs.
+        assert.ok(hasEdge(graph, "src/App.luau#choose", "src/App.luau#outerHelper", "calls"));
+        assert.ok(hasEdge(graph, "src/App.luau#choose", "src/App.luau#innerHelper", "calls"));
+        assert.ok(
+            !hasEdge(graph, "src/App.luau#choose", "src/Constants.luau#M"),
+            "parameter named Constants must shadow imported Constants module binding",
+        );
+    });
+
+    test("TypeScript resolves declaration merges, as const, Object.freeze, export declare const, default re-exports, and dist/esm mapping", async () => {
+        const graph = await buildAndLoad("ts-w4", {
+            "package.json": JSON.stringify({ name: "my-lib", exports: { ".": "./dist/esm/index.js" } }),
+            "src/defs.ts": [
+                "export declare const AMBIENT_TOKEN: string;",
+                "declare const localAmbientOnly: string;",
+                "export type Merged = { kind: string };",
+                "export const Merged = { run() { return 1; } };",
+                "export function combo() { return 2; }",
+                'export namespace combo { export const TAG = "v1"; }',
+                'export const ROLES = { admin: "admin", make() { return new Worker(); } } as const;',
+                "export const FROZEN = Object.freeze({ build() { return new Worker(); } });",
+                "export class Worker { work() { return AMBIENT_TOKEN + localAmbientOnly; } static readonly LIMIT = 99; }",
+                "export enum Mode { Fast, Slow }",
+                "export namespace Inner { const secret = 7; export { secret }; }",
+                "const defObj = { ping() { return 3; } };",
+                "export default { defObj };",
+                "",
+            ].join("\n"),
+            "src/default-mod.ts": ["const mainVal = { ok: true };", "export default mainVal;", ""].join("\n"),
+            "src/barrel.ts": [
+                'export * as defs from "./defs";',
+                'export { default as DefaultMain } from "./default-mod";',
+                "",
+            ].join("\n"),
+            "src/index.ts": ['export * from "./defs";', 'export * from "./barrel";', ""].join("\n"),
+            "src/consumer.ts": [
+                'import { defs, DefaultMain, AMBIENT_TOKEN, ROLES, FROZEN, Worker, Mode, combo, Inner } from "my-lib";',
+                'import { default as MainViaNamed } from "./default-mod";',
+                'import defBundle from "./defs";',
+                "export function useAll(m: defs.Merged) {",
+                "    const a = defs.Merged.run();",
+                "    const b = ROLES.make().work();",
+                "    const c = FROZEN.build().work();",
+                "    const d = combo.TAG;",
+                "    const e = Worker.LIMIT;",
+                "    const f = Mode.Fast;",
+                "    const g = Inner.secret;",
+                "    const h = defBundle.defObj;",
+                "    return [m, a, b, c, d, e, f, g, h, AMBIENT_TOKEN, DefaultMain, MainViaNamed];",
+                "}",
+                "",
+            ].join("\n"),
+        });
+
+        const nodeIds = new Set(graph.nodes.map((n) => n.id));
+        assert.ok(nodeIds.has("src/defs.ts#AMBIENT_TOKEN"));
+        assert.ok(!nodeIds.has("src/defs.ts#localAmbientOnly"), "unexported ambient declare const must not emit");
+        assert.ok(nodeIds.has("src/defs.ts#Inner.secret"));
+        assert.ok(nodeIds.has("src/defs.ts#defObj"));
+
+        assert.ok(hasEdge(graph, "src/consumer.ts", "src/index.ts", "imports"));
+        assert.ok(hasEdge(graph, "src/consumer.ts#useAll", "src/defs.ts#Merged", "references"));
+        assert.ok(hasEdge(graph, "src/consumer.ts#useAll", "src/defs.ts#Merged~2", "references"));
+        assert.ok(hasEdge(graph, "src/consumer.ts#useAll", "src/defs.ts#Merged.run", "calls"));
+        assert.ok(hasEdge(graph, "src/consumer.ts#useAll", "src/defs.ts#ROLES.make", "calls"));
+        assert.ok(hasEdge(graph, "src/consumer.ts#useAll", "src/defs.ts#FROZEN.build", "calls"));
+        assert.ok(hasEdge(graph, "src/consumer.ts#useAll", "src/defs.ts#Worker.work", "calls"));
+        assert.ok(hasEdge(graph, "src/consumer.ts#useAll", "src/defs.ts#combo.TAG", "references"));
+        assert.ok(hasEdge(graph, "src/consumer.ts#useAll", "src/defs.ts#Worker.LIMIT", "references"));
+        assert.ok(hasEdge(graph, "src/consumer.ts#useAll", "src/defs.ts#Mode", "references"));
+        assert.ok(hasEdge(graph, "src/consumer.ts#useAll", "src/defs.ts#Inner.secret", "references"));
+        assert.ok(hasEdge(graph, "src/consumer.ts#useAll", "src/default-mod.ts#mainVal", "references"));
+        assert.ok(hasEdge(graph, "src/consumer.ts#useAll", "src/defs.ts#defObj", "references"));
+    });
+
+    test("Python extracts conditional, chained, unpacked, bare Final, quoted forward refs, multi-imports, and PEP 420 subpackages", async () => {
+        const graph = await buildAndLoad("py-w4", {
+            "pkg/__init__.py": [
+                "from .vals import MAX_CONN, DEFAULT_CLIENT",
+                '__all__ = ["MAX_CONN", "DEFAULT_CLIENT"]',
+                "",
+            ].join("\n"),
+            "pkg/vals.py": [
+                "import sys",
+                "from typing import Annotated, Final, Union",
+                "",
+                "class URL:",
+                '    def host(self): return "h"',
+                "",
+                "class Client:",
+                "    def fetch(self): return 1",
+                "",
+                'if sys.platform == "win32":',
+                "    MAX_CONN = 16",
+                "else:",
+                "    MAX_CONN = 64",
+                "",
+                "A = B = Client()",
+                "C, D = 10, 20",
+                "DEFAULT_CLIENT: Final = Client()",
+                'TAGGED: Annotated[int, "meta"] = 5',
+                'URLTypes = Union["URL", str]',
+                "",
+                'if __name__ == "__main__":',
+                "    MAIN_ONLY = 999",
+                "",
+            ].join("\n"),
+            "pkg/ns/submod.py": "NS_CONST = 42\n",
+            "pkg/consumer.py": [
+                "import os, pkg.vals as pv",
+                "import pkg.ns.submod",
+                "from .vals import MAX_CONN as MC, A, B, C, D, DEFAULT_CLIENT, TAGGED, URLTypes",
+                "",
+                "def run(u: URLTypes):",
+                "    MAX_CONN = 1",
+                "    _ = MAX_CONN",
+                "    return (MC, pv.MAX_CONN, A.fetch(), B.fetch(), C, D, DEFAULT_CLIENT.fetch(), TAGGED, pkg.ns.submod.NS_CONST, u)",
+                "",
+                "def shadowed_only():",
+                "    TAGGED = 0",
+                "    return TAGGED",
+                "",
+            ].join("\n"),
+        });
+
+        const nodeIds = new Set(graph.nodes.map((n) => n.id));
+        assert.ok(nodeIds.has("pkg/vals.py#MAX_CONN"));
+        assert.ok(nodeIds.has("pkg/vals.py#A") && nodeIds.has("pkg/vals.py#B"));
+        assert.ok(nodeIds.has("pkg/vals.py#C") && nodeIds.has("pkg/vals.py#D"));
+        assert.ok(!nodeIds.has("pkg/vals.py#MAIN_ONLY"), "if __name__ == '__main__' must not emit module values");
+
+        assert.ok(hasEdge(graph, "pkg/consumer.py", "pkg/vals.py", "imports"));
+        assert.ok(hasEdge(graph, "pkg/vals.py#URLTypes", "pkg/vals.py#URL", "references"));
+        assert.ok(hasEdge(graph, "pkg/consumer.py#run", "pkg/vals.py#MAX_CONN", "references"));
+        assert.ok(hasEdge(graph, "pkg/consumer.py#run", "pkg/vals.py#A", "references"));
+        assert.ok(hasEdge(graph, "pkg/consumer.py#run", "pkg/vals.py#B", "references"));
+        assert.ok(hasEdge(graph, "pkg/consumer.py#run", "pkg/vals.py#C", "references"));
+        assert.ok(hasEdge(graph, "pkg/consumer.py#run", "pkg/vals.py#D", "references"));
+        assert.ok(hasEdge(graph, "pkg/consumer.py#run", "pkg/vals.py#Client.fetch", "calls"));
+        assert.ok(hasEdge(graph, "pkg/consumer.py#run", "pkg/vals.py#TAGGED", "references"));
+        assert.ok(hasEdge(graph, "pkg/consumer.py#run", "pkg/ns/submod.py#NS_CONST", "references"));
+        assert.ok(
+            !hasEdge(graph, "pkg/consumer.py#shadowed_only", "pkg/vals.py#TAGGED"),
+            "local variable shadowing must not link to module binding",
+        );
+    });
+
+    test("Go resolves iota type inheritance, map literal constant keys, pointer embeds, external _test isolation, and gen.go main coexistence", async () => {
+        const graph = await buildAndLoad("go-w4", {
+            "go.mod": "module example.com/app\n\ngo 1.23\n",
+            "pkg/gen.go": "//go:build ignore\npackage main\nfunc main() {}\n",
+            "pkg/kinds.go": [
+                "package pkg",
+                "",
+                "type Kind int",
+                "",
+                "const (",
+                "    KindA Kind = iota",
+                "    KindB",
+                "    KindC",
+                ")",
+                "",
+                'func (k Kind) Label() string { return "k" }',
+                "",
+                "type Base struct{}",
+                "func (b *Base) Ping() {}",
+                "",
+                "type Child struct { *Base }",
+                "",
+                "var Labels = map[Kind]string{",
+                '    KindA: "a",',
+                '    KindB: "b",',
+                "}",
+                "",
+                "var X, Y = 1, 2",
+                "var hiddenSecret = 42",
+                "",
+            ].join("\n"),
+            "pkg/sibling.go": [
+                "package pkg",
+                "",
+                "func useSibling() string {",
+                "    c := &Child{}",
+                "    c.Base.Ping()",
+                "    c.Ping()",
+                "    _ = X + Y + hiddenSecret",
+                "    return KindB.Label()",
+                "}",
+                "",
+            ].join("\n"),
+            "pkg/ext_test.go": [
+                "package pkg_test",
+                "",
+                'import p "example.com/app/pkg"',
+                "",
+                "func testExt() string {",
+                "    _ = hiddenSecret",
+                "    return p.KindC.Label()",
+                "}",
+                "",
+            ].join("\n"),
+            "cmd/use.go": [
+                "package cmd",
+                "",
+                'import . "example.com/app/pkg"',
+                "",
+                "func useDot() string {",
+                "    _ = Labels[KindA]",
+                "    return KindB.Label()",
+                "}",
+                "",
+            ].join("\n"),
+        });
+
+        assert.ok(hasEdge(graph, "pkg/kinds.go#Labels", "pkg/kinds.go#KindA", "references"));
+        assert.ok(hasEdge(graph, "pkg/kinds.go#Labels", "pkg/kinds.go#KindB", "references"));
+        assert.ok(hasEdge(graph, "pkg/sibling.go#useSibling", "pkg/kinds.go#Kind.Label", "calls"));
+        assert.ok(hasEdge(graph, "pkg/sibling.go#useSibling", "pkg/kinds.go#Base.Ping", "calls"));
+        assert.ok(hasEdge(graph, "pkg/sibling.go#useSibling", "pkg/kinds.go#X", "references"));
+        assert.ok(hasEdge(graph, "pkg/sibling.go#useSibling", "pkg/kinds.go#Y", "references"));
+        assert.ok(hasEdge(graph, "pkg/ext_test.go#testExt", "pkg/kinds.go#Kind.Label", "calls"));
+        assert.ok(
+            !hasEdge(graph, "pkg/ext_test.go#testExt", "pkg/kinds.go#hiddenSecret"),
+            "external pkg_test package must not see unexported pkg symbols",
+        );
+        assert.ok(hasEdge(graph, "cmd/use.go#useDot", "pkg/kinds.go#Labels", "references"));
+        assert.ok(hasEdge(graph, "cmd/use.go#useDot", "pkg/kinds.go#KindA", "references"));
+        assert.ok(hasEdge(graph, "cmd/use.go#useDot", "pkg/kinds.go#Kind.Label", "calls"));
+    });
+
+    test("Rust resolves cross-file associated consts, LazyLock/OnceLock, crate-root #[macro_export], inline mods, and workspace [[bin]] roots", async () => {
+        const graph = await buildAndLoad("rust-w4", {
+            "Cargo.toml": '[workspace]\nmembers = ["crates/my-core", "crates/my-cli"]\n',
+            "crates/my-core/Cargo.toml": [
+                "[package]",
+                'name = "my-core"',
+                'version = "0.1.0"',
+                'edition = "2021"',
+                "",
+                "[[bin]]",
+                'name = "tool"',
+                'path = "src/tool.rs"',
+                "",
+            ].join("\n"),
+            "crates/my-core/src/tool.rs": "fn main() {}\n",
+            "crates/my-core/src/macros.rs": [
+                "#[macro_export]",
+                "macro_rules! mk_val {",
+                "    ($x:expr) => { $x };",
+                "}",
+                "",
+            ].join("\n"),
+            "crates/my-core/src/core/mod.rs": [
+                "pub mod inner;",
+                "pub use self::inner::{Widget, GLOBAL_CAP, GLOBAL_WIDGET, Color};",
+                "",
+            ].join("\n"),
+            "crates/my-core/src/core/inner.rs": [
+                "use std::sync::LazyLock;",
+                "pub const GLOBAL_CAP: usize = 128;",
+                "pub enum Color { Red, Blue }",
+                "pub struct Widget;",
+                "impl Widget {",
+                "    pub const ASSOC_CAP: usize = 64;",
+                "    pub fn draw(&self) {}",
+                "}",
+                "pub static GLOBAL_WIDGET: LazyLock<Widget> = LazyLock::new(|| Widget);",
+                "",
+            ].join("\n"),
+            "crates/my-core/src/sub.rs": [
+                "pub use super::CORE_VER;",
+                "pub fn read_ver() -> &'static str { crate::CORE_VER }",
+                "",
+            ].join("\n"),
+            "crates/my-core/src/lib.rs": [
+                'pub const CORE_VER: &str = "1.0";',
+                "pub mod macros;",
+                "pub mod core;",
+                "pub mod sub;",
+                "pub mod inline_m {",
+                "    pub const INLINE_VAL: u32 = 7;",
+                "}",
+                "pub use crate::core::*;",
+                "",
+            ].join("\n"),
+            "crates/my-cli/Cargo.toml": '[package]\nname = "my-cli"\nversion = "0.1.0"\nedition = "2021"\n',
+            "crates/my-cli/src/main.rs": [
+                "use my_core::{Widget, GLOBAL_CAP, GLOBAL_WIDGET, Color};",
+                "use my_core::mk_val as mv;",
+                "use my_core::inline_m::INLINE_VAL;",
+                "use my_core::sub::{CORE_VER, read_ver};",
+                "",
+                "fn main() {",
+                "    let w = Widget;",
+                "    w.draw();",
+                "    GLOBAL_WIDGET.draw();",
+                "    let _ = (GLOBAL_CAP, Widget::ASSOC_CAP, Color::Red, INLINE_VAL, CORE_VER, read_ver(), mv!(1));",
+                "}",
+                "",
+            ].join("\n"),
+        });
+
+        assert.ok(
+            hasEdge(graph, "crates/my-core/src/sub.rs#read_ver", "crates/my-core/src/lib.rs#CORE_VER", "references"),
+        );
+        assert.ok(
+            hasEdge(graph, "crates/my-cli/src/main.rs#main", "crates/my-core/src/core/inner.rs#Widget.draw", "calls"),
+        );
+        assert.ok(
+            hasEdge(
+                graph,
+                "crates/my-cli/src/main.rs#main",
+                "crates/my-core/src/core/inner.rs#GLOBAL_WIDGET",
+                "references",
+            ),
+        );
+        assert.ok(
+            hasEdge(
+                graph,
+                "crates/my-cli/src/main.rs#main",
+                "crates/my-core/src/core/inner.rs#GLOBAL_CAP",
+                "references",
+            ),
+        );
+        assert.ok(
+            hasEdge(
+                graph,
+                "crates/my-cli/src/main.rs#main",
+                "crates/my-core/src/core/inner.rs#Widget.ASSOC_CAP",
+                "references",
+            ),
+        );
+        assert.ok(
+            hasEdge(graph, "crates/my-cli/src/main.rs#main", "crates/my-core/src/core/inner.rs#Color", "references"),
+        );
+        assert.ok(
+            hasEdge(graph, "crates/my-cli/src/main.rs#main", "crates/my-core/src/lib.rs#INLINE_VAL", "references"),
+        );
+        assert.ok(hasEdge(graph, "crates/my-cli/src/main.rs#main", "crates/my-core/src/lib.rs#CORE_VER", "references"));
+        assert.ok(hasEdge(graph, "crates/my-cli/src/main.rs#main", "crates/my-core/src/sub.rs#read_ver", "calls"));
+        assert.ok(hasEdge(graph, "crates/my-cli/src/main.rs#main", "crates/my-core/src/macros.rs#mk_val", "calls"));
+    });
+});

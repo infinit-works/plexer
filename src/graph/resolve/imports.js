@@ -222,7 +222,14 @@ function probePackageTargets(pkgDir, targets, byId) {
         // The repository has the source of a built file.
         const hit =
             probeImportPath(posix.join(pkgDir, t), byId) ??
-            probeImportPath(posix.join(pkgDir, t.replace(/^(?:\.\/)?(dist|build|lib|out)\//, "./src/")), byId);
+            probeImportPath(posix.join(pkgDir, t.replace(/^(?:\.\/)?(dist|build|lib|out)\//, "./src/")), byId) ??
+            probeImportPath(
+                posix.join(
+                    pkgDir,
+                    t.replace(/^(?:\.\/)?(?:dist|build|lib|out)(?:\/(?:esm|cjs|mjs|types|src))+\//, "./src/"),
+                ),
+                byId,
+            );
         if (hit) return hit;
     }
     return null;
@@ -512,14 +519,14 @@ function under(dir, path) {
     return joined === "." ? "" : joined;
 }
 
-function resolveRustModuleCandidates(baseDir, segs, rootFiles, byId) {
+function resolveRustModuleCandidates(baseDir, segs, rootFiles, byId, allowRootFallback = false) {
     for (let k = segs.length; k >= 1; k--) {
         const path = under(baseDir, segs.slice(0, k).join("/")),
             hits = [`${path}.rs`, `${path}/mod.rs`].filter((file) => byId.has(file));
         if (hits.length) return hits.length === 1 ? hits[0] : null;
     }
     // The library comes before the program.
-    return segs.length <= 1 ? (rootFiles.find((file) => byId.has(file)) ?? null) : null;
+    return allowRootFallback || segs.length <= 1 ? (rootFiles.find((file) => byId.has(file)) ?? null) : null;
 }
 
 function resolveRustRelativeUse(normSpec, fpath, byId, owningRoot, crateRootFiles) {
@@ -540,7 +547,7 @@ function resolveRustRelativeUse(normSpec, fpath, byId, owningRoot, crateRootFile
         cur === "" || cur === owningRoot
             ? ["lib.rs", "main.rs", "mod.rs"].map((file) => under(cur, file))
             : [`${cur}.rs`, `${cur}/mod.rs`];
-    return resolveRustModuleCandidates(cur, parts.slice(idx), fallbacks, byId) ?? fallback;
+    return resolveRustModuleCandidates(cur, parts.slice(idx), fallbacks, byId, true) ?? fallback;
 }
 
 function resolveRustUse(spec, file, byId, crateRoots, cargoCrates, crateRootFiles) {
@@ -558,6 +565,7 @@ function resolveRustUse(spec, file, byId, crateRoots, cargoCrates, crateRootFile
             normSpec.split("/").slice(1),
             [info.libFile, under(root, "lib.rs"), under(root, "main.rs")],
             byId,
+            true,
         );
         if (wsHit) return wsHit;
     }
@@ -568,15 +576,24 @@ function resolveRustUse(spec, file, byId, crateRoots, cargoCrates, crateRootFile
             if (localHit) return localHit;
         }
     }
+    const isExplicitCrate = normSpec === "crate" || normSpec.startsWith("crate/");
     const full = normSpec.replace(/^crate\/?/, ""),
         fallback = full === "" ? "crate" : `crate::${full.replace(/\//g, "::")}`;
     if (owningRoot === null) return fallback;
-    const rootFiles = [
-        ...[...crateRootFiles].filter((path) => under(posix.dirname(path), "") === owningRoot),
-        under(owningRoot, "lib.rs"),
-        under(owningRoot, "main.rs"),
-    ];
-    return resolveRustModuleCandidates(owningRoot, full === "" ? [] : full.split("/"), rootFiles, byId) ?? fallback;
+    const libFile = under(owningRoot, "lib.rs"),
+        mainFile = under(owningRoot, "main.rs"),
+        extraRoots = [...crateRootFiles].filter(
+            (path) =>
+                under(posix.dirname(path), "") === owningRoot &&
+                path !== libFile &&
+                path !== mainFile &&
+                path !== fpath,
+        );
+    const rootFiles = [...(crateRootFiles.has(fpath) ? [fpath] : []), libFile, ...extraRoots, mainFile];
+    return (
+        resolveRustModuleCandidates(owningRoot, full === "" ? [] : full.split("/"), rootFiles, byId, isExplicitCrate) ??
+        fallback
+    );
 }
 
 /** The longest module path, or replacement in a `go.mod`, that the import starts with decides. */

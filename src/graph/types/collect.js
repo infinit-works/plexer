@@ -496,6 +496,12 @@ class Declare {
         Object.assign(this.scope, { home: value, takesReceiver: isParameter, membersFrom: from?.endIndex });
     }
 
+    /** The class of a non-function member written outside its class, such as an associated const in Rust. */
+    homeOf(node, value) {
+        const suffix = this.suffixOf(node);
+        if (suffix !== undefined) this.collector.placed.push([suffix, { home: value }]);
+    }
+
     /**
      * The file can use all names of another one, and of the files that one includes. The path is written as "store.h"
      * or <store.h>.
@@ -779,7 +785,7 @@ class Collector extends Terms {
         if (language.names.has(node.type)) return this.meant(node);
         if (language.sends?.[node.type]) return this.call(this.called(node), language.argumentsOf?.(node).length);
         const access = this.accessOf(node);
-        return access && this.get(this.of(access.of), access.name?.text);
+        return access && this.get(this.of(access.of), access.name?.text, this.isTypeName(access.name));
     }
 
     /** What a bare name names, or the more specific value that it has at that place. */
@@ -1156,7 +1162,8 @@ class Collector extends Terms {
             const versions = this.versions(name, this.scopes[0]);
             if (versions.length > 1 || (versions.length && versions[0] !== name)) set(name, { versions });
         }
-        for (const [suffix, values] of this.placed) set(suffix, values);
+        for (const [suffix, values] of this.placed)
+            set(suffix, typeof values.home === "function" ? { ...values, home: this.ask(values.home, this) } : values);
         return Object.fromEntries(facts);
     }
 

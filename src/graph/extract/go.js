@@ -1,8 +1,10 @@
 /**
  * Go depth-tier extraction module.
  */
-import { emitExtractedDefNode } from "./core.js";
+import { contentHash } from "../../util/id.js";
+import { clean, emitExtractedDefNode } from "./core.js";
 import * as H from "./lang-helpers.js";
+import { isExported } from "./visibility.js";
 import { goImportSpecifier } from "../types/go.js";
 
 function collectGoImportedPackages(root) {
@@ -52,16 +54,33 @@ export const goSpec = H.buildSpec({
         if (!isField && (!/^(?:const|var)_spec$/.test(node.type) || ctx.enclosingKind !== null)) return false;
         const names = node.childrenForFieldName("name").filter(({ text }) => text !== "_"),
             kind = isField ? "field" : node.type === "const_spec" ? "constant" : "variable";
-        for (const name of names)
-            emitExtractedDefNode(
-                node,
-                { name: name.text, nameNode: name, kind, headerEnd: node.endIndex, hashNode: node },
-                ctx,
-                out,
-                edges,
-                minted,
-                goSpec,
-            );
-        return names.length > 0;
+        if (!names.length) return false;
+        emitExtractedDefNode(
+            node,
+            { name: names[0].text, nameNode: names[0], kind, headerEnd: node.endIndex, hashNode: node },
+            ctx,
+            out,
+            edges,
+            minted,
+            goSpec,
+        );
+        if (names.length > 1) {
+            const bodyHash = contentHash(node.text),
+                signature = clean(ctx.source.slice(node.startIndex, node.endIndex));
+            for (let i = 1; i < names.length; i++) {
+                const name = names[i];
+                H.pushSyntheticNode(out, edges, minted, ctx, {
+                    name: name.text,
+                    nameNode: name,
+                    kind,
+                    node,
+                    signature: signature ?? name.text,
+                    exported: isExported(ctx.lang, node, name.text, ctx),
+                    bodyHash,
+                    ...(isField ? { owner: ctx.enclosingClass ?? undefined } : {}),
+                });
+            }
+        }
+        return true;
     },
 });

@@ -14,9 +14,9 @@ const isUpper = (text) => /^[A-Z]/.test(text);
 const fieldName = ({ text }) => (/^\d/.test(text) ? text : `.${text}`);
 
 /** Types with the members of what they hold. */
-const WRAPPERS = /(?:^|::)(?:Arc|Box|Cow|Pin|Rc|Ref|RefMut|MutexGuard)$/;
+const WRAPPERS = /(?:^|::)(?:Arc|Box|Cow|Lazy|LazyLock|MutexGuard|Pin|Rc|Ref|RefMut|RwLockReadGuard|RwLockWriteGuard)$/;
 const MAKES_WRAPPER = /(?:^|::)(?:Arc|Box|Cow|Pin|Rc)::new$/;
-const MAKES_HOLDER = /^(?:Some|Ok)$|(?:^|::)(?:Cell|Mutex|OnceCell|RefCell|RwLock)::new$/;
+const MAKES_HOLDER = /^(?:Some|Ok)$|(?:^|::)(?:Cell|Mutex|OnceCell|OnceLock|RefCell|RwLock)::new$/;
 /** Methods that a type mostly gets without a line of code, and that return the type itself. */
 const KEEPS_TYPE = /(?:\.(?:as_mut|as_ref|borrow|borrow_mut|by_ref|clone|to_owned)|::(?:default|from|new))$/;
 /** An `Option`, which `unwrap` opens. The guard of a lock and the entry of a map can also be the value itself. */
@@ -27,7 +27,7 @@ const errorOf = ({ args }) => args.slice(0, -1);
 const OUTSIDE_MEMBERS = {
     ...COMMON_MEMBERS,
     ...each(
-        "borrow borrow_mut expect into_inner or_default or_insert or_insert_with swap_remove unwrap unwrap_or unwrap_or_default",
+        "borrow borrow_mut expect get_or_init get_or_try_init into_inner or_default or_insert or_insert_with swap_remove unwrap unwrap_or unwrap_or_default",
         element,
     ),
     ...each(
@@ -35,7 +35,7 @@ const OUTSIDE_MEMBERS = {
         opened,
     ),
     ...each("get_mut", (value) =>
-        /^(?:Cell|Mutex|OnceCell|RefCell|RwLock)$/.test(value.name) ? element(value) : opened(value),
+        /^(?:Cell|Mutex|OnceCell|OnceLock|RefCell|RwLock)$/.test(value.name) ? element(value) : opened(value),
     ),
     ...each("find max_by max_by_key min_by min_by_key", (value) => ({ ...opened(value), takes: [element(value)] })),
     ...each("next next_back nth", (value) => ({ ...pairs(value), canBeElement: true })),
@@ -528,6 +528,8 @@ export const rust = {
         type_binding: (node, declare) => declare.label(field(node, "name")), // `Item` in `Iterator<Item = User>`.
         type_item: (node, declare) => declare.alias((t) => t.of(field(node, "type"))),
         ...always("const_item static_item", (node, declare) => {
+            const implType = node.parent?.parent?.type === "impl_item" ? field(node.parent.parent, "type") : null;
+            if (implType) declare.homeOf(node, (t) => t.of(implType));
             declare.variable(field(node, "name"), (t) => t.type(field(node, "type")), { isTyped: true });
         }),
     },

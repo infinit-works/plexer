@@ -94,17 +94,27 @@ class Repository {
     }
 
     nameImports() {
-        const names = new Map(
-            [...this.files.values()]
-                .filter(({ packageName }) => packageName)
-                .map(({ path, packageName }) => [posix.dirname(path), packageName]),
-        );
+        this.goPackageFiles = new Map();
+        const names = new Map();
+        for (const file of this.files.values()) {
+            const { path, packageName } = file;
+            if (!packageName || packageName === "main" || packageName.endsWith("_test")) continue;
+            const dir = posix.dirname(path);
+            if (!this.goPackageFiles.has(dir)) this.goPackageFiles.set(dir, file);
+            names.set(dir, packageName);
+        }
         for (const file of this.files.values()) {
             for (const [name, imported] of file.language.packageName ? [...file.imports] : []) {
                 const target = name === imported.specifier ? this.target(file, name) : null;
                 if (target) file.imports.set(names.get(posix.dirname(target.path)), imported);
             }
         }
+    }
+
+    canonicalPackageFile(target) {
+        if (!target?.language.packageName) return target;
+        if (target.packageName && target.packageName !== "main" && !target.packageName.endsWith("_test")) return target;
+        return this.goPackageFiles?.get(posix.dirname(target.path)) ?? target;
     }
 
     readSharedNames() {
@@ -680,7 +690,7 @@ class Repository {
     /** What is known about the file that an import names, or null when it is outside the repository. */
     target(file, specifier) {
         const path = resolveImportTargetForFile(specifier, file.path, this.resolution, this.options);
-        return this.files.get(path) ?? null;
+        return this.canonicalPackageFile(this.files.get(path) ?? null);
     }
 
     /** A name of another file that needs no import, as in a Go package. */
@@ -857,10 +867,12 @@ class Repository {
         if (!file.language.isModuleTree || !/^(?:crate|(?:super::)*super)$/.test(specifier)) return null;
         this.above ??= this.modulesAbove();
         let steps = specifier === "crate" ? Infinity : specifier.split("::").length;
+        const start = file;
         for (const seen = new Set(); steps > 0 && this.above.has(file) && !seen.has(file); steps--) {
             seen.add(file);
             file = this.above.get(file);
         }
+        if (specifier === "crate" && file === start) return this.target(file, "crate") ?? file;
         return steps === 0 || steps === Infinity ? file : null;
     }
 
@@ -885,11 +897,11 @@ class Repository {
         const around = this.around(file, specifier);
         if (around) return { node: this.node(around.path) };
         const path = resolveImportTargetForFile(specifier, file.path, this.resolution, this.options),
-            target = this.files.get(path);
+            target = this.canonicalPackageFile(this.files.get(path));
         if (isComponent(path)) return { node: this.node(path) };
         // In Python, `import app.store` makes `app` a package, also without a file for it.
         if (!target) return file.language.submodule ? { isOutside: true, package: specifier, file } : OUTSIDE;
-        return (name && this.exported(evaluator, target, name, seen)) || { node: this.node(path) };
+        return (name && this.exported(evaluator, target, name, seen)) || { node: this.node(target.path) };
     }
 
     imported(evaluator, file, { specifier, name, isNamespace, isDefault, others }, seen) {
@@ -906,7 +918,18 @@ class Repository {
     submodule(file, specifier, name) {
         const inside = file.language.submodule?.(specifier, name),
             target = inside && this.target(file, inside);
-        return target ? { node: this.node(target.path) } : null;
+        if (target) return { node: this.node(target.path) };
+        if (!inside || specifier !== ".") return null;
+        const dir = posix.join(posix.dirname(file.path), name);
+        if (!this.pySubpackageDirs) {
+            this.pySubpackageDirs = new Set();
+            for (const path of this.files.keys()) {
+                if (!/\.pyi?$/i.test(path)) continue;
+                for (let cur = posix.dirname(path); cur && cur !== "."; cur = posix.dirname(cur))
+                    this.pySubpackageDirs.add(cur);
+            }
+        }
+        return this.pySubpackageDirs.has(dir) ? { isOutside: true, package: inside, file } : null;
     }
 
     explicitExport(evaluator, file, name, seen) {
@@ -979,6 +1002,9 @@ class Repository {
         return (
             (imported && this.imported(evaluator, file, imported, seen)) ??
             this.visible(evaluator, file, name) ??
+            (file.language.macroName && this.around(file, "crate") === file
+                ? this.visible(evaluator, file, `${name}\u01c3`)
+                : null) ??
             this.fromStars(evaluator, file, name, seen) ??
             this.submodule(file, ".", name)
         );

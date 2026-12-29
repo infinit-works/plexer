@@ -68,6 +68,7 @@ const PLAIN = {
     self: 1,
     super: 1,
     literal: 1,
+    get: 3,
     call: 2,
     at: 2,
     parameter: 2,
@@ -149,8 +150,11 @@ export class Terms {
     shorthand(name) {
         return this.add(["shorthand", name]);
     }
-    get(of, name) {
-        return name == null ? null : this.step("get", of, name);
+    get(of, name, isType) {
+        return name == null ? null : this.step("get", of, name, ...(isType ? [1] : []));
+    }
+    key(of, fallback, name) {
+        return of == null ? fallback : this.add(["key", of, fallback, name]);
     }
     call(of, count) {
         return this.step("call", of, count);

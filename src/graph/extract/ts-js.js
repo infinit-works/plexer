@@ -136,6 +136,7 @@ function collectImportClause(node, specifier, out) {
             out.set(field(one, "alias")?.text ?? name, {
                 name,
                 specifier,
+                ...(name === "default" ? { isDefault: true } : {}),
                 ...(typeOnly || isTypeOnlySpecifier(one) ? { typeOnly: true } : {}),
             });
     }
@@ -220,6 +221,19 @@ function* exportsOf(node) {
         }
         if (value?.type === "identifier")
             yield { name: value.text, as: "default", site: node, isTypeOnly: isTypeStatement(node) };
+        else if (value?.type === "object" && hasToken(node, "default")) {
+            for (const one of value.namedChildren) {
+                const { type, text } = field(one, "value") ?? one,
+                    key = field(one, "key") ?? one;
+                if (/^(?:shorthand_property_)?identifier$/.test(type))
+                    yield {
+                        name: text,
+                        as: key.text.replace(/^['"]|['"]$/g, ""),
+                        site: one,
+                        isTypeOnly: isTypeStatement(node),
+                    };
+            }
+        }
     } else if (node.type === "assignment_expression" && field(node, "left").text === WHOLE) {
         const value = unwrapExpr(field(node, "right"));
         if (value?.type === "identifier") yield { name: value.text, as: "default", site: node };
@@ -266,8 +280,14 @@ function identifiersIn(pattern) {
     }
 }
 
-const isExportedVariable = (node) =>
-    node.parent.parent?.type === "export_statement" && !requiredBy(field(node, "value"));
+const isExportedVariable = (node, ctx) => {
+    const parent = node.parent?.parent;
+    const isAmbient = parent?.type === "ambient_declaration";
+    const isExp =
+        parent?.type === "export_statement" ||
+        (isAmbient && (parent.parent?.type === "export_statement" || /\.d\.[cm]?ts$/i.test(ctx?.rel ?? "")));
+    return isExp && !requiredBy(field(node, "value"));
+};
 
 function describeVariable(node, ctx) {
     const target = field(node, "name"),
@@ -281,7 +301,7 @@ function describeVariable(node, ctx) {
         (ctx.enclosingKind === null || ctx.enclosingKind === "module") &&
         !requiredBy(value) &&
         (ctx.exportedNames.has(name) || ctx.defaultExportNames.has(name));
-    return isNamed || isExportedVariable(node)
+    return isNamed || isExportedVariable(node, ctx)
         ? {
               name,
               kind: kindOfValue(name),
@@ -419,6 +439,7 @@ function emitExportFrom(node, specifier, ctx, edges) {
                     specifier,
                     exportedName: field(one, "alias")?.text ?? localName,
                     localName,
+                    ...(localName === "default" ? { isDefault: true } : {}),
                     ...(isTypeOnly || isTypeOnlySpecifier(one) ? { typeOnly: true } : {}),
                 },
                 one,
@@ -583,9 +604,18 @@ export const tsJsSpec = {
     describe,
     collectImportedSymbols,
     emitFileExtras(root, ctx, edges) {
-        for (const node of root.namedChildren)
-            for (const one of exportsOf(node.type === "expression_statement" ? node.namedChildren[0] : node))
-                noteExport(ctx, one);
+        const scanExports = (container) => {
+            for (const node of container.namedChildren) {
+                const stmt = node.type === "expression_statement" ? node.namedChildren[0] : node;
+                for (const one of exportsOf(stmt)) noteExport(ctx, one);
+                const decl = stmt.type === "export_statement" ? field(stmt, "declaration") : stmt;
+                if (decl?.type === "internal_module" || decl?.type === "module") {
+                    const body = field(decl, "body");
+                    if (body) scanExports(body);
+                }
+            }
+        };
+        scanExports(root);
         emitReferences(root, ctx, edges);
     },
     /** `export const { a, b } = make()` and `const { a, b } = make(); export { a, b }` define each exported name. */
@@ -593,7 +623,7 @@ export const tsJsSpec = {
         const target = node.type === "variable_declarator" ? field(node, "name") : null,
             value = field(node, "value");
         if (!/^(?:object|array)_pattern$/.test(target?.type)) return false;
-        const isInlineExport = isExportedVariable(node);
+        const isInlineExport = isExportedVariable(node, ctx);
         const names = identifiersIn(target);
         const isSeparateExport =
             !isInlineExport &&

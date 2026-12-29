@@ -39,9 +39,8 @@ function literalTypeNode(body) {
     return outer ? (field(around, "value") ?? field(around, "element")) : field(body.parent, "type");
 }
 
-function bindAll(node, names, values, declare) {
-    const type = field(node, "type"),
-        after = { after: node };
+function bindAll(node, names, values, declare, type = field(node, "type")) {
+    const after = { after: node };
     names.forEach((name, i) => {
         if (name.type !== "identifier" || name.text === "_") return;
         if (type) declare.variable(name, (t) => t.type(type), { isTyped: true, ...after });
@@ -147,9 +146,28 @@ export const go = {
             const type = field(node, "type");
             declare.parameter(field(node, "name"), (t) => t.with(t.literal(), [t.of(type)]));
         },
-        ...always("var_spec const_spec", (node, declare) =>
+        var_spec: (node, declare) =>
             bindAll(node, node.childrenForFieldName("name"), named(field(node, "value")), declare),
-        ),
+        const_spec(node, declare) {
+            let type = field(node, "type"),
+                values = named(field(node, "value"));
+            if (!type && !values.length) {
+                for (
+                    let prev = node.previousNamedSibling;
+                    prev?.type === "const_spec";
+                    prev = prev.previousNamedSibling
+                ) {
+                    const pt = field(prev, "type"),
+                        pv = named(field(prev, "value"));
+                    if (pt || pv.length) {
+                        type = pt;
+                        values = pv;
+                        break;
+                    }
+                }
+            }
+            bindAll(node, node.childrenForFieldName("name"), values, declare, type);
+        },
         short_var_declaration: (node, declare) =>
             bindAll(node, named(field(node, "left")), named(field(node, "right")), declare),
         range_clause(node, declare) {
@@ -185,7 +203,7 @@ export const go = {
             for (const name of names) declare.field(name.text, value);
             if (names.length) return;
             declare.parent(type, (t) => t.of(type));
-            declare.field(type.text.replace(/\[.*$/s, "").split(".").at(-1), value);
+            declare.field(type.text.replace(/^\*+/, "").replace(/\[.*$/s, "").split(".").at(-1), value);
         },
         type_elem(node, declare) {
             if (node.parent.type === "interface_type")
@@ -204,7 +222,9 @@ export const go = {
             )
                 return;
             declare.label(key);
-            declare.use(key, (t) => t.get(t.instance(literalType(node.parent, t)), key.text));
+            declare.use(key, (t) =>
+                t.key(t.instance(literalType(node.parent, t)), t.named(key.text, node.scope, key.startIndex), key.text),
+            );
         },
     },
 
@@ -237,9 +257,9 @@ export const go = {
         // `First[User](users)` looks like the conversion to a generic type, and may be a call.
         type_conversion_expression: (node, t) => t.call(t.of(field(node, "type")), 1),
         ...always("slice_type array_type implicit_length_array_type", (node, t) =>
-            t.with(t.literal(), [t.of(field(node, "element"))]),
+            t.with(t.literal("slice"), [t.of(field(node, "element"))]),
         ),
-        map_type: (node, t) => t.with(t.literal(), [t.of(field(node, "key")), t.of(field(node, "value"))]),
+        map_type: (node, t) => t.with(t.literal("map"), [t.of(field(node, "key")), t.of(field(node, "value"))]),
         /** A loop over a channel gives its values where one over a map gives the keys. */
         channel_type(node, t) {
             const value = t.of(field(node, "value"));
@@ -276,15 +296,14 @@ export const go = {
     isStructural: true,
     replaces: () => "interface",
 
-    /** Files of a package share their names. Those of tests are only visible to tests. */
+    /** Files of a package share their names. External `_test` packages do not see unexported names of the main package. */
     isVisible(from, to, index) {
-        const { packageName } = index.file(from),
-            isInPackage = !packageName || packageName === index.file(to).packageName;
+        const fromPkg = index.file(from).packageName,
+            toPkg = index.file(to).packageName;
+        const isInPackage = Boolean(fromPkg && fromPkg === toPkg) || (!fromPkg && !toPkg);
         return isInPackage && go.seesMember(from, { path: to }) && posix.dirname(from) === posix.dirname(to);
     },
     seesMember: (from, { path }) => !path.endsWith("_test.go") || from.endsWith("_test.go"),
 
-    /** A program can't be imported, and may be a script beside a package. */
-    packageName: (root) =>
-        /^(?!main$|.*_test$).+/.exec(child(child(root, "package_clause"), "package_identifier")?.text)?.[0],
+    packageName: (root) => child(child(root, "package_clause"), "package_identifier")?.text ?? null,
 };

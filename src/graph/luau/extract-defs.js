@@ -80,7 +80,7 @@ export function enclosingTableContext(fieldNode, isPrimaryTable) {
         if (chain.length === 1 && isPrimaryTable(chain[0])) return { prefix: null, exported: true };
         return {
             prefix: chain.length > 1 && isPrimaryTable(chain[0]) ? chain.slice(1).join(".") : chain.join("."),
-            exported: !isInsideNestedFunction(p2),
+            exported: isPrimaryTable(chain[0]) && !isInsideNestedFunction(p2),
         };
     }
     return null;
@@ -176,9 +176,12 @@ export function buildLuauExtractContext(rel, lines, fileNode, nodes, rawEdges, r
         spanSeen: new Set(),
         defs: [],
         defNameAt: new Set(),
+        localValueDecls: new Map(),
+        typeExports: Object.create(null),
         instancePaths: new Map(),
         reqBindings: new Map(),
         localTables: new Set(),
+        metatableIndex: new Map(),
         typeAliases: new Map(),
         fnReturnInfo: new Map(),
         remoteVars: new Map(),
@@ -235,7 +238,14 @@ function inspectFnNodeReturnMetadata(whole, isPrimaryTable) {
     return Object.keys(meta).length ? meta : null;
 }
 
-export function appendLuauDef(luauCtx, name, kind, whole, exported = true) {
+function enclosingBlockRange(node) {
+    for (let p = node?.parent; p; p = p.parent) {
+        if (p.type === "block" || p.type === "chunk") return { scopeStart: p.startIndex, scopeEnd: p.endIndex };
+    }
+    return { scopeStart: 0, scopeEnd: Infinity };
+}
+
+export function appendLuauDef(luauCtx, name, kind, whole, exported = true, extra = null) {
     const { rel, lines, minted, spanSeen, nodes, defs, isPrimaryTable } = luauCtx;
     if (spanSeen.has(whole.startIndex)) return null;
     spanSeen.add(whole.startIndex);
@@ -258,6 +268,7 @@ export function appendLuauDef(luauCtx, name, kind, whole, exported = true) {
         summary: extractLeadingSummary(lines, startRow, rawSlice),
         ...(retMeta ?? {}),
     };
+    const { scopeStart, scopeEnd } = enclosingBlockRange(whole);
     nodes.push(nodeObj);
     defs.push({
         id,
@@ -265,6 +276,9 @@ export function appendLuauDef(luauCtx, name, kind, whole, exported = true) {
         kind,
         exported,
         inNestedFn: isInsideNestedFunction(whole),
+        isMemberDef: Boolean(extra?.isMemberDef),
+        scopeStart,
+        scopeEnd,
         startIndex: whole.startIndex,
         endIndex: whole.endIndex,
     });
@@ -289,11 +303,13 @@ export function extractLuauQueryDefs(luauCtx, root) {
         const origHeader = (luauCtx.lines?.[whole.startPosition.row] || "").trimStart();
         let symName = cap.name.text,
             exported = !inNested,
-            symKind = KIND[defKey.slice(11)] ?? "function";
+            symKind = KIND[defKey.slice(11)] ?? "function",
+            isMemberDef = false;
         if (/^(?:export\s+)?type\s+function\b/.test(origHeader)) {
             symKind = "type";
             exported = !inNested && origHeader.startsWith("export ");
         } else if (rawDef.type === "field") {
+            isMemberDef = true;
             const ctx = enclosingTableContext(rawDef, luauCtx.isPrimaryTable);
             if (!ctx?.prefix && inNested) continue;
             if (ctx?.prefix) {
@@ -306,8 +322,10 @@ export function extractLuauQueryDefs(luauCtx, root) {
                     ? rawDef.childForFieldName("name")
                     : rawDef.namedChild(0)?.namedChild(0),
             );
-            if (chain?.length >= 2) ({ symName, exported } = applyChainNaming(chain, inNested, luauCtx));
-            else if (
+            if (chain?.length >= 2) {
+                isMemberDef = true;
+                ({ symName, exported } = applyChainNaming(chain, inNested, luauCtx));
+            } else if (
                 rawDef.type === "assignment_statement" ||
                 inNested ||
                 isInsideChunkReturnedFunction(whole) ||
@@ -318,7 +336,7 @@ export function extractLuauQueryDefs(luauCtx, root) {
             exported = rawDef.text.trimStart().startsWith("export ");
         }
         luauCtx.defNameAt.add(cap.name.startIndex);
-        appendLuauDef(luauCtx, symName, symKind, whole, exported);
+        appendLuauDef(luauCtx, symName, symKind, whole, exported, { isMemberDef });
     }
 }
 
@@ -335,7 +353,7 @@ export function scanLuauExtraDefs(n, luauCtx) {
                     ? applyChainNaming(chain, isInsideNestedFunction(n), luauCtx)
                     : { symName: chain[0], exported: false };
             luauCtx.defNameAt.add(lhs.startIndex);
-            appendLuauDef(luauCtx, symName, "function", n, exported);
+            appendLuauDef(luauCtx, symName, "function", n, exported, { isMemberDef: chain.length >= 2 });
         }
     }
     for (let i = 0; i < n.namedChildCount; i++) scanLuauExtraDefs(n.namedChild(i), luauCtx);
@@ -362,7 +380,7 @@ export function exportLuauLocalAlias(luauCtx, fullKey, targetName, siteNode) {
         if (!sym.summary && fieldSummary) sym.summary = fieldSummary;
         if (sym.name === targetName) matchedTargetNode = sym;
     }
-    if (fullKey === targetName || hasFullKeyNode || !matchedTargetNode) return;
+    if (fullKey === targetName || hasFullKeyNode || !matchedTargetNode) return Boolean(matchedTargetNode);
     const aliasId = mintId(`${rel}#${fullKey}`, minted),
         line = nodeLine(siteNode);
     nodes.push({
@@ -380,6 +398,9 @@ export function exportLuauLocalAlias(luauCtx, fullKey, targetName, siteNode) {
         exported: true,
         aliasOf: matchedTargetNode.id,
         inNestedFn: false,
+        isMemberDef: true,
+        scopeStart: matchedTargetDef?.scopeStart ?? 0,
+        scopeEnd: matchedTargetDef?.scopeEnd ?? Infinity,
         startIndex: matchedTargetDef?.startIndex ?? siteNode.startIndex,
         endIndex: matchedTargetDef?.endIndex ?? siteNode.endIndex,
     });
@@ -391,4 +412,5 @@ export function exportLuauLocalAlias(luauCtx, fullKey, targetName, siteNode) {
         sameFileOnly: true,
         ...(line ? { line } : {}),
     });
+    return true;
 }

@@ -4,6 +4,7 @@ import {
     extractRequireSpec,
     findFnReturnTypeNode,
     unwrapExpr,
+    unwrapFunctionDef,
 } from "./ast-utils.js";
 import { LUAU_CONSTRUCTOR_NAMES, LUAU_PRIMITIVE_TYPES } from "./normalize.js";
 
@@ -49,15 +50,54 @@ function resolveLuauTypeNode(node, luauCtx, seen = new Set()) {
 
 function inferLuauFnReturnTarget(fnNode, luauCtx) {
     const retType = findFnReturnTypeNode(fnNode);
-    if (retType) return resolveLuauTypeNode(retType, luauCtx);
+    const typed = retType ? resolveLuauTypeNode(retType, luauCtx) : null;
     const block = fnNode.childForFieldName("body") ?? fnNode.namedChildren?.find((c) => c.type === "block");
-    for (let i = 0; i < (block?.namedChildCount ?? 0); i++) {
-        const st = block.namedChild(i);
-        if (st?.type !== "return_statement") continue;
-        const resolved = inferExprModuleTarget(st.namedChild(0)?.namedChild(0), luauCtx, null);
-        if (resolved) return resolved;
+    if (!block) return typed;
+    const fnScope = pushFunctionScopeTypes(fnNode, luauCtx, new Map());
+    const scanBlock = (node) => {
+        if (!node) return null;
+        if (node.type === "function_declaration" || node.type === "function_definition") return null;
+        if (node.type === "assignment_statement") recordAssignmentScopeTypes(node, luauCtx, fnScope);
+        else if (node.type === "return_statement") {
+            const resolved = inferExprModuleTarget(node.namedChild(0)?.namedChild(0), luauCtx, fnScope);
+            if (resolved && !resolved.isUntypedOrPrimitive) return resolved;
+        }
+        for (let i = 0; i < node.namedChildCount; i++) {
+            const hit = scanBlock(node.namedChild(i));
+            if (hit) return hit;
+        }
+        return null;
+    };
+    const bodyTarget = scanBlock(block);
+    // A concrete same-file metatable/class constructor takes precedence over an imported interface return type.
+    if (bodyTarget?.sameFileClass) return bodyTarget;
+    if (typed && !typed.isUntypedOrPrimitive) return typed;
+    return bodyTarget ?? typed;
+}
+
+function attachFnReturnTarget(fnNode, keyChain, spanStartNode, bySpanStart, nodeById, luauCtx) {
+    const resolved = inferLuauFnReturnTarget(fnNode, luauCtx);
+    if (!resolved) return;
+    if (keyChain?.length) {
+        luauCtx.fnReturnInfo.set(keyChain.join("."), resolved);
+        if (keyChain.length >= 2 && luauCtx.isPrimaryTable(keyChain[0]))
+            luauCtx.fnReturnInfo.set(keyChain.slice(1).join("."), resolved);
     }
-    return null;
+    if (!resolved.isUntypedOrPrimitive) {
+        const id =
+            bySpanStart.get(spanStartNode.startIndex) ??
+            bySpanStart.get(spanStartNode.parent?.startIndex) ??
+            bySpanStart.get(fnNode.startIndex);
+        const nodeObj = id ? nodeById.get(id) : null;
+        if (nodeObj) {
+            nodeObj.returnTarget = {
+                ...(resolved.spec ? { spec: resolved.spec } : {}),
+                ...(resolved.barrel ? { barrel: true } : {}),
+                ...(resolved.chain?.length ? { chain: resolved.chain } : {}),
+                ...(resolved.sameFileClass ? { sameFileClass: resolved.sameFileClass } : {}),
+            };
+        }
+    }
 }
 
 export function collectTypeAliasesAndFnReturns(rootNode, luauCtx) {
@@ -69,27 +109,37 @@ export function collectTypeAliasesAndFnReturns(rootNode, luauCtx) {
             const typeName = nameNode?.type === "generic_type" ? nameNode.namedChild(0)?.text : nameNode?.text;
             const rhs = n.namedChild(n.namedChildCount - 1);
             const resolved = typeName && rhs && rhs.id !== nameNode?.id ? resolveLuauTypeNode(rhs, luauCtx) : null;
-            if (resolved) luauCtx.typeAliases.set(typeName, resolved);
-        } else if (n.type === "function_declaration") {
-            const resolved = inferLuauFnReturnTarget(n, luauCtx);
-            const chain = resolved ? extractAccessChain(n.childForFieldName("name")) : null;
-            if (resolved && chain?.length) {
-                luauCtx.fnReturnInfo.set(chain.join("."), resolved);
-                if (chain.length >= 2 && luauCtx.isPrimaryTable(chain[0]))
-                    luauCtx.fnReturnInfo.set(chain.slice(1).join("."), resolved);
-                if (!resolved.isUntypedOrPrimitive) {
-                    const id = bySpanStart.get(n.startIndex) ?? bySpanStart.get(n.parent?.startIndex);
-                    const nodeObj = id ? nodeById.get(id) : null;
-                    if (nodeObj) {
-                        nodeObj.returnTarget = {
-                            ...(resolved.spec ? { spec: resolved.spec } : {}),
-                            ...(resolved.barrel ? { barrel: true } : {}),
-                            ...(resolved.chain?.length ? { chain: resolved.chain } : {}),
-                            ...(resolved.sameFileClass ? { sameFileClass: resolved.sameFileClass } : {}),
-                        };
-                    }
+            if (resolved) {
+                const isSameFileTbl =
+                    resolved.isUntypedOrPrimitive &&
+                    (luauCtx.localTables.has(typeName) || luauCtx.isPrimaryTable(typeName));
+                const effective = isSameFileTbl ? { sameFileClass: typeName } : resolved;
+                luauCtx.typeAliases.set(typeName, effective);
+                if (
+                    !effective.isUntypedOrPrimitive &&
+                    (effective.spec || effective.barrel) &&
+                    n.text.trimStart().startsWith("export ")
+                ) {
+                    luauCtx.typeExports[typeName] = {
+                        ...(effective.spec ? { spec: effective.spec } : {}),
+                        ...(effective.barrel ? { barrel: true } : {}),
+                        ...(effective.chain?.length ? { chain: effective.chain } : {}),
+                    };
                 }
             }
+        } else if (n.type === "function_declaration") {
+            const chain = extractAccessChain(n.childForFieldName("name"));
+            attachFnReturnTarget(n, chain, n, bySpanStart, nodeById, luauCtx);
+        } else if (n.type === "assignment_statement") {
+            const vars = n.namedChild(0),
+                exprs = n.namedChild(1);
+            const lhs = vars?.type === "variable_list" ? vars.namedChild(0) : null;
+            const fnDef = exprs?.type === "expression_list" ? unwrapFunctionDef(exprs.namedChild(0)) : null;
+            if (lhs && fnDef) attachFnReturnTarget(fnDef, extractAccessChain(lhs), n, bySpanStart, nodeById, luauCtx);
+        } else if (n.type === "return_statement" && n.parent?.type === "chunk") {
+            const val = unwrapExpr(n.namedChild(0)?.namedChild(0));
+            if (val?.type === "function_definition")
+                attachFnReturnTarget(val, [luauCtx.stem], val, bySpanStart, nodeById, luauCtx);
         }
         for (let i = 0; i < n.namedChildCount; i++) visit(n.namedChild(i));
     };
@@ -119,13 +169,47 @@ function inferCallModuleTarget(callNode, luauCtx, scopeTypes) {
     if (!unw) return null;
     if (unw.type === "identifier") {
         if (unw.text === "setmetatable") {
-            const mt = unwrapExpr(callNode.childForFieldName("arguments")?.namedChild(1));
-            return mt
-                ? (inferExprModuleTarget(mt, luauCtx, scopeTypes) ??
-                      (luauCtx.isPrimaryTable(mt.text) ? { sameFileClass: mt.text } : null))
-                : null;
+            let mt = unwrapExpr(callNode.childForFieldName("arguments")?.namedChild(1));
+            if (mt?.type === "table_constructor") {
+                for (let i = 0; i < mt.namedChildCount; i++) {
+                    const f = mt.namedChild(i);
+                    if (f?.type === "field" && f.childForFieldName("name")?.text === "__index") {
+                        mt = unwrapExpr(f.childForFieldName("value"));
+                        break;
+                    }
+                }
+            }
+            if (!mt) return null;
+            if (mt.type === "identifier" && luauCtx.metatableIndex?.has(mt.text)) {
+                const targetName = luauCtx.metatableIndex.get(mt.text);
+                return (
+                    scopeTypes?.get(targetName) ??
+                    luauCtx.reqBindings.get(targetName) ??
+                    (luauCtx.isPrimaryTable(targetName) || luauCtx.localTables.has(targetName)
+                        ? { sameFileClass: targetName }
+                        : null)
+                );
+            }
+            return (
+                inferExprModuleTarget(mt, luauCtx, scopeTypes) ??
+                (mt.type === "identifier" && (luauCtx.isPrimaryTable(mt.text) || luauCtx.localTables.has(mt.text))
+                    ? { sameFileClass: mt.text }
+                    : null)
+            );
         }
-        return luauCtx.fnReturnInfo.get(unw.text) ?? null;
+        if (luauCtx.fnReturnInfo.has(unw.text)) return luauCtx.fnReturnInfo.get(unw.text);
+        const b = scopeTypes?.get(unw.text) ?? luauCtx.reqBindings.get(unw.text);
+        if (b && !b.isUntypedOrPrimitive && (b.spec || b.barrel)) {
+            return {
+                callReturnOf: {
+                    spec: b.spec,
+                    barrel: b.barrel,
+                    chain: [...(b.chain ?? [])],
+                    directModuleCall: !b.chain?.length,
+                },
+            };
+        }
+        return null;
     }
     if (callee?.type !== "dot_index_expression" && callee?.type !== "method_index_expression") return null;
     const recvNode = callee.childForFieldName("table");
@@ -155,18 +239,31 @@ export function inferExprModuleTarget(rawExpr, luauCtx, scopeTypes) {
     if (!rawExpr) return null;
     if (rawExpr.type === "parenthesized_expression")
         return inferExprModuleTarget(rawExpr.namedChild(0), luauCtx, scopeTypes);
-    if (rawExpr.type === "cast_expression")
+    if (rawExpr.type === "cast_expression") {
+        const castT = resolveLuauTypeNode(rawExpr.namedChild(1), luauCtx);
+        if (castT && !castT.isUntypedOrPrimitive) return castT;
+        return inferExprModuleTarget(rawExpr.namedChild(0), luauCtx, scopeTypes) ?? castT;
+    }
+    if (rawExpr.type === "binary_expression")
         return (
-            resolveLuauTypeNode(rawExpr.namedChild(1), luauCtx) ??
+            inferExprModuleTarget(rawExpr.namedChild(1), luauCtx, scopeTypes) ??
             inferExprModuleTarget(rawExpr.namedChild(0), luauCtx, scopeTypes)
         );
+    if (rawExpr.type === "if_expression") {
+        for (let i = 1; i < rawExpr.namedChildCount; i++) {
+            const hit = inferExprModuleTarget(rawExpr.namedChild(i), luauCtx, scopeTypes);
+            if (hit) return hit;
+        }
+        return null;
+    }
     if (rawExpr.type === "identifier")
         return scopeTypes?.get(rawExpr.text) ?? luauCtx.reqBindings.get(rawExpr.text) ?? null;
     if (rawExpr.type === "dot_index_expression") {
         const chain = extractAccessChain(rawExpr);
         if (!chain || chain.length < 2) return null;
-        const b = luauCtx.reqBindings.get(chain[0]);
-        if (b) return { spec: b.spec, barrel: b.barrel, chain: [...(b.chain ?? []), ...chain.slice(1)] };
+        const b = scopeTypes?.get(chain[0]) ?? luauCtx.reqBindings.get(chain[0]);
+        if (b && !b.isUntypedOrPrimitive && (b.spec || b.barrel))
+            return { spec: b.spec, barrel: b.barrel, chain: [...(b.chain ?? []), ...chain.slice(1)] };
         return luauCtx.isBarrelTarget(chain[0]) ? { barrel: true, chain: chain.slice(1) } : null;
     }
     return rawExpr.type === "function_call" ? inferCallModuleTarget(rawExpr, luauCtx, scopeTypes) : null;
