@@ -1856,3 +1856,72 @@ Primary score: **named no code** (a short answer that still names unrelated code
 | :-- | --: | --: | --: | --: |
 | Plexer `explore` | 19 of 24 | 3.9 | 1.8 KB | 19 of 24 |
 | Plexer `prompt hook` | 19 of 24 | 2.2 | 0.5 KB | 19 of 24 |
+
+## 2026-12-29, zod, click, httpx, cobra, gin, clap, flux
+
+Sealed projects. 15 s (all processes together: graph 51 s).
+
+How this is measured, and its limits: [README.md](README.md). A graph score combines how many of the listed uses are **right** and how many of the real ones were **found** (F1). Brackets and ± give the range that chance alone explains, 95% of the time. **Shown in 8 KB** is the share of the functions to change that appear in the first 8 KB of the answer, by name or line range, so a line in a list is enough: an answer can name dozens of places. **Source printed** is the share of their lines that can be read there; a list of places scores zero. A dash means there was nothing to score.
+
+Measured on 2026-12-29, AMD Ryzen 7 5800X 8-Core Processor, 4 cores, with plexer 4.0.0.
+
+### Graph: which files use a definition?
+
+| project | Plexer |
+| :-- | --: |
+| zod (typescript) | 83% (95% right, 74% found) ±3 |
+| click (python) | 97% (100% right, 95% found) ±3 |
+| httpx (python) | 94% (99% right, 90% found) ±3 |
+| cobra (go) | 100% (100% right, 100% found) ±0 |
+| gin (go) | 98% (100% right, 97% found) ±1 |
+| clap (rust) | 89% (100% right, 80% found) ±2 |
+| flux (luau) | 82% (69% right, 99% found) ±6 |
+| **mean without Luau** | **94%** (93–95) |
+
+### Graph: which functions use it?
+
+| project | Plexer |
+| :-- | --: |
+| zod (typescript) | 92% (99% right, 87% found) |
+| click (python) | 98% (100% right, 97% found) |
+| httpx (python) | 89% (100% right, 81% found) |
+| cobra (go) | 100% (100% right, 100% found) |
+| gin (go) | 99% (100% right, 99% found) |
+| clap (rust) | 94% (99% right, 89% found) |
+| flux (luau) | 92% (85% right, 99% found) |
+| **mean without Luau** | **95%** (94–97) |
+
+### Graph: module-level values (file-level F1)
+
+| project | Plexer |
+| :-- | --: |
+| zod (typescript) | 65% (71% right, 61% found) |
+| click (python) | 100% (100% right, 100% found) |
+| httpx (python) | 98% (100% right, 96% found) |
+| cobra (go) | 100% (100% right, 100% found) |
+| gin (go) | 100% (100% right, 99% found) |
+| clap (rust) | 75% (100% right, 60% found) |
+| flux (luau) | 38% (25% right, 78% found) |
+| **mean without Luau** | **90%** (84–95) |
+
+### Graph: all definitions including module-level values (file-level F1)
+
+| project | Plexer |
+| :-- | --: |
+| zod (typescript) | 80% (91% right, 72% found) |
+| click (python) | 97% (100% right, 95% found) |
+| httpx (python) | 95% (99% right, 91% found) |
+| cobra (go) | 100% (100% right, 100% found) |
+| gin (go) | 99% (100% right, 97% found) |
+| clap (rust) | 89% (100% right, 80% found) |
+| flux (luau) | 73% (58% right, 96% found) |
+| **mean without Luau** | **93%** (92–94) |
+
+### Graph: share of files found, by kind of use, without Luau
+
+|  | Plexer |
+| :-- | --: |
+| calls | 81% |
+| uses of types | 83% |
+| names defined more than once | 69% |
+| uses of module-level values | 70% |
