@@ -366,14 +366,14 @@ export function buildPlexerAgyHooksJson(hookRunSh, hookClientCjs) {
                 PreInvocation: [{ type: "command", command: cmd("agy-pre-invocation"), timeout: 15 }],
                 PreToolUse: [
                     {
-                        matcher: "read_file|view_file|run_command|grep_search|find_by_name",
+                        matcher: "run_command",
                         hooks: [{ type: "command", command: cmd("agy-pre-tool"), timeout: 10 }],
                     },
                 ],
                 PostToolUse: [
                     {
                         matcher:
-                            "edit_file|write_file|replace_file_content|multi_replace_file_content|write_to_file|read_file|view_file|run_command|exit_plan_mode|enter_plan_mode",
+                            "edit_file|write_file|replace_file_content|multi_replace_file_content|write_to_file|run_command|exit_plan_mode|enter_plan_mode",
                         hooks: [{ type: "command", command: cmd("agy-post-tool"), timeout: 10 }],
                     },
                 ],

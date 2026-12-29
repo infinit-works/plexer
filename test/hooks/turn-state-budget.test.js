@@ -91,6 +91,13 @@ test("a concurrent graph refresh can finish before the prompt acquires the lock"
     };
     assert.ok((await refreshWorkspaceDirs([repo], opts)).has(repo));
 
+    // A clean drift probe must verify the repo even if an unrelated background refresh is marked in flight.
+    const cleanWhileInFlight = await refreshWorkspaceDirs([repo], {
+        hasInFlightRefresh: () => true,
+        scheduleRefresh() {},
+    });
+    assert.equal(cleanWhileInFlight.has(repo), true);
+
     writeFileSync(file, "// moved again\n\nexport function subtotal() { return 3; }\n");
     for (const result of [{ refreshed: false }, { refreshed: false, note: "busy" }, { timedOut: true }]) {
         const verified = await refreshWorkspaceDirs([repo], {

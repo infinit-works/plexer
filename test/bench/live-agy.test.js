@@ -509,10 +509,17 @@ describe("live agy harness", () => {
             mkdirSync(join(workPlexer, ".agents", "agents"), { recursive: true });
             mkdirSync(join(workPlexer, "plexer"), { recursive: true });
             const hooksPath = join(workPlexer, ".agents", "hooks.json");
-            writeFileSync(
-                hooksPath,
-                buildPlexerAgyHooksJson("/opt/plexer/plexer-hook-run.sh", "/opt/plexer/plexer-hook-client.cjs"),
+            const builtHooksRaw = buildPlexerAgyHooksJson(
+                "/opt/plexer/plexer-hook-run.sh",
+                "/opt/plexer/plexer-hook-client.cjs",
             );
+            const builtHooks = JSON.parse(builtHooksRaw)["plexer-hooks"];
+            const repoHooks = JSON.parse(readFileSync(join(ROOT, "hooks.json"), "utf8")).plexer;
+            assert.equal(builtHooks.PreToolUse[0].matcher, repoHooks.PreToolUse[0].matcher);
+            assert.equal(builtHooks.PostToolUse[0].matcher, repoHooks.PostToolUse[0].matcher);
+            assert.doesNotMatch(builtHooks.PreToolUse[0].matcher, /\b(?:read_file|view_file)\b/);
+            assert.doesNotMatch(builtHooks.PostToolUse[0].matcher, /\b(?:read_file|view_file)\b/);
+            writeFileSync(hooksPath, builtHooksRaw);
             writeFileSync(
                 join(workPlexer, ".agents", "agents", "bench-plexer.md"),
                 makeAgyAgentMd({

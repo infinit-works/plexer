@@ -92,6 +92,10 @@ export async function refreshWorkspaceDirs(workspaceDirs, opts = {}) {
             }
             const drift =
                 typeof opts.probeDrift === "function" ? opts.probeDrift(wsDir, outDir) : probeDrift(wsDir, outDir);
+            if (drift && isClean(drift)) {
+                verified.add(wsDir);
+                continue;
+            }
             const namedDrifted = promptMentionsDriftedFile(opts.prompt, drift);
             // A single-root upgrade needs a cold build. Bound it like a named
             // change and avoid multiplying the wait across a workspace.
@@ -110,10 +114,6 @@ export async function refreshWorkspaceDirs(workspaceDirs, opts = {}) {
             }
             if (drift === null ? !upgrade : driftCount(drift) > (namedDrifted ? MAX_CHANGED_NAMED : MAX_CHANGED)) {
                 scheduleBg(wsDir);
-                continue;
-            }
-            if (drift && isClean(drift)) {
-                verified.add(wsDir);
                 continue;
             }
             const waitMs =
