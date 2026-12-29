@@ -1,5 +1,5 @@
 import { grammarNameOf, grammarOf, parseWasm, warmGrammars } from "./grammars.js";
-import { normalizeLuauForParse } from "./luau/normalize.js";
+import { maskLuauProtectedSpans, normalizeLuauForParse } from "./luau/normalize.js";
 
 const IDENT_TYPES = new Set([
     "identifier",
@@ -122,7 +122,38 @@ const SIMPLE_IDENT_BIND_TYPES = new Set([
 ]);
 const LUA_LOCAL_DECL_RE = /^local\b/;
 
-function inspectTreeErrors(root) {
+export function isKnownGrammarFalseSyntaxError(filePath, node, rawText = String(node?.text || "")) {
+    // tree-sitter-typescript does not know `export type * from "…"` (TypeScript 5.0).
+    if (rawText === "type" && node?.parent?.type === "export_statement") return true;
+    // tree-sitter-tsx rejects unescaped `&` in JSX text (e.g. `<h3>Date & Time</h3>`) even though React/Babel/Vite accept it.
+    if (node?.parent?.type === "jsx_element" && /^&\s*[^<{};]*$/.test(rawText)) return true;
+    // tree-sitter-rust treats `&raw` as Rust 2024 `&raw const`/`&raw mut` even when `raw` is an ordinary variable name.
+    if (
+        /\.rs$/i.test(filePath || "") &&
+        (node?.parent?.type === "reference_expression" || node?.parent?.type === "arguments") &&
+        /^&?raw\b/.test(rawText)
+    )
+        return true;
+    // tree-sitter-luau rejects valid leading `|` / `&` in multiline union/intersection type definitions.
+    if (
+        /\.luau?$/i.test(filePath || "") &&
+        (rawText === "|" || rawText === "&") &&
+        (node?.parent?.type === "type_definition" || node?.parent?.type === "object_type")
+    )
+        return true;
+    return false;
+}
+
+const isErrorNode = (n) => Boolean(n && (n.type === "ERROR" || n.isError || n.isMissing));
+
+function pushErrorChildren(node, stack) {
+    for (let c = (node.childCount || 0) - 1; c >= 0; c--) {
+        const ch = node.child(c);
+        if (ch && (typeof ch.hasError !== "boolean" || ch.hasError || isErrorNode(ch))) stack.push(ch);
+    }
+}
+
+function inspectTreeErrors(root, filePath = "") {
     if (!root || (typeof root.hasError === "boolean" && !root.hasError)) {
         return { errorCount: 0, firstErrorLine: null, firstErrorSnippet: "", errors: [] };
     }
@@ -134,15 +165,13 @@ function inspectTreeErrors(root) {
     while (stack.length) {
         const node = stack.pop();
         if (!node) continue;
-        if (node.type === "ERROR" || node.isError || node.isMissing) {
+        if (isErrorNode(node)) {
+            const rawText = String(node.text || "");
+            if (filePath && isKnownGrammarFalseSyntaxError(filePath, node, rawText)) continue;
             errorCount++;
             const ln = (node.startPosition?.row ?? 0) + 1;
-            const snippet = String(node.text || "")
-                .replace(/\s+/g, " ")
-                .trim()
-                .slice(0, 60);
-            const fp = `${node.isMissing ? "MISSING" : node.type}:${snippet}`;
-            errors.push({ line: ln, snippet, fp });
+            const snippet = rawText.replace(/\s+/g, " ").trim().slice(0, 60);
+            errors.push({ line: ln, snippet, fp: `${node.isMissing ? "MISSING" : node.type}:${snippet}` });
             if (firstErrorLine === null || ln < firstErrorLine) {
                 firstErrorLine = ln;
                 firstErrorSnippet = snippet;
@@ -150,29 +179,110 @@ function inspectTreeErrors(root) {
             continue;
         }
         if (typeof node.hasError === "boolean" && !node.hasError) continue;
-        for (let c = (node.childCount || 0) - 1; c >= 0; c--) {
-            const ch = node.child(c);
-            if (
-                ch &&
-                (typeof ch.hasError !== "boolean" || ch.hasError || ch.isMissing || ch.isError || ch.type === "ERROR")
-            )
-                stack.push(ch);
-        }
+        pushErrorChildren(node, stack);
     }
     return { errorCount, firstErrorLine, firstErrorSnippet, errors };
+}
+
+function parseAndInspectErrors(lang, text, wasm, filePath) {
+    const root = parseWasm(lang, text, wasm);
+    if (!root) return null;
+    try {
+        return inspectTreeErrors(root, filePath);
+    } finally {
+        root._tree?.delete?.();
+    }
+}
+
+const RUST_PROTECTED_TOKEN_RE = /r(#*)"[\s\S]*?"\1|"(?:\\.|[^"\\])*"|\/\/[^\n]*/g;
+
+function normalizeRustRawBorrowForParse(sourceText, normalizeRawConstMut = false) {
+    const text = String(sourceText ?? "");
+    const rewriteCode = (seg) => {
+        let out = seg.replace(/&([ \t]*)raw\b(?![ \t]+(?:const|mut)\b)/g, "&$1_raw");
+        if (normalizeRawConstMut) {
+            out = out.replace(/&[ \t]*raw[ \t]+const\b/g, "&").replace(/&[ \t]*raw[ \t]+mut\b/g, "&mut");
+        }
+        return out;
+    };
+    let out = "";
+    let last = 0;
+    for (const m of text.matchAll(RUST_PROTECTED_TOKEN_RE)) {
+        if (m.index > last) out += rewriteCode(text.slice(last, m.index));
+        out += m[0];
+        last = m.index + m[0].length;
+    }
+    if (last < text.length) out += rewriteCode(text.slice(last));
+    return out;
+}
+
+function normalizeLuauSafeForSyntaxGuard(sourceText) {
+    const { text: masked, saved, re: maskedRe } = maskLuauProtectedSpans(String(sourceText ?? ""));
+    const safe = masked
+        .replace(/^(\s*)(?:export\s+)?type\s+function\b/gm, "$1local function")
+        .replace(/^(\s*)declare\s+([A-Za-z_]\w*)\s*:\s*([^\n]+)/gm, "$1local $2: $3")
+        .replace(
+            /(^|[=(\s])(@\[[^\]\n]*\]|@[A-Za-z_]\w*(?:[ \t]*(?:\([^)\n]*\)|\{[^}\n]*\}))?)(?=[ \t\n]+(?:local|function|declare|export|const))/gm,
+            (_, pre, attr) => pre + " ".repeat(attr.length),
+        )
+        .replace(/(^|[;\n][ \t]*|\b(?:then|do|else|repeat)[ \t]+|\)[ \t]+)const(?=[ \t\n]+[A-Za-z_])/gm, "$1local")
+        .replace(
+            /(^[ \t]*|[{;,|][ \t]*)(read|write)(?=[ \t]+[A-Za-z_\[])/gm,
+            (_, lead, kw) => lead + " ".repeat(kw.length),
+        )
+        .replace(/([=:(][ \t]*(?:\n[ \t]*)+)[|&](?=[ \t])/g, "$1 ")
+        .replace(/([=:][ \t]*)[|&](?=[ \t]*["'\w{(\[])/g, "$1 ")
+        .replace(/([:=|&(]\s*)<[^>\n]+>(?=\s*\()/g, "$1")
+        .replace(/\bfunction\s*<[^>\n]+>(?=\s*\()/g, "function")
+        .replace(/<<[^\r\n>]+(?:>[^\r\n>]+)*>>(?=\s*[\(\{"'`])/g, "")
+        // Only strip type-pack generics attached to an identifier (never `< ... >` spanning expressions like `if a < b then xpcall(fn, h, ...) elseif c > d`).
+        .replace(/(\b[A-Za-z_]\w*[ \t]*)<([A-Za-z0-9_.,:\s=?]*\.\.\.[A-Za-z0-9_.,:\s=?]*)>/g, "$1")
+        .replace(/([(,]\s*)[A-Za-z_]\w*\.\.\.(?=\s*\))/g, "$1...any")
+        .replace(/(->|\)\s*:)\s*(?:[A-Za-z_]\w*\.\.\.|\.\.\.\s*[A-Za-z_]\w*)/g, "$1 any")
+        .replace(/\.\.\.\s*:\s*[A-Za-z_]\w*\.\.\./g, "...: any")
+        .replace(/>>(?![=>])/g, "> >")
+        .replace(/>>(?![=>])/g, "> >");
+    return saved?.length ? safe.replace(maskedRe, (_, idx) => saved[Number(idx)] ?? "") : safe;
 }
 
 export function inspectSyntaxErrorsSync(filePath, sourceText) {
     const wasm = grammarNameOf(filePath),
         lang = grammarOf(wasm);
     if (!lang) return null;
-    const root = parseWasm(lang, wasm === "luau" ? normalizeLuauForParse(sourceText) : sourceText, wasm);
-    if (!root) return null;
-    try {
-        return inspectTreeErrors(root);
-    } finally {
-        root._tree?.delete?.();
+    const primary = parseAndInspectErrors(
+        lang,
+        wasm === "luau" ? normalizeLuauForParse(sourceText) : sourceText,
+        wasm,
+        filePath,
+    );
+    if (!primary || primary.errorCount === 0) return primary;
+    if (wasm === "rust" && /&[ \t]*raw\b/.test(sourceText)) {
+        const rustVarNorm = parseAndInspectErrors(
+            lang,
+            normalizeRustRawBorrowForParse(sourceText, false),
+            wasm,
+            filePath,
+        );
+        if (rustVarNorm && rustVarNorm.errorCount === 0) return rustVarNorm;
+        const rustRawNorm = parseAndInspectErrors(
+            lang,
+            normalizeRustRawBorrowForParse(sourceText, true),
+            wasm,
+            filePath,
+        );
+        if (rustRawNorm && rustRawNorm.errorCount < (rustVarNorm?.errorCount ?? primary.errorCount)) return rustRawNorm;
+        if (rustVarNorm && rustVarNorm.errorCount < primary.errorCount) return rustVarNorm;
     }
+    if (wasm === "luau") {
+        let best = primary;
+        for (const candidate of [sourceText, normalizeLuauSafeForSyntaxGuard(sourceText)]) {
+            const alt = parseAndInspectErrors(lang, candidate, wasm, filePath);
+            if (alt && alt.errorCount < best.errorCount) best = alt;
+            if (best.errorCount === 0) return best;
+        }
+        return best;
+    }
+    return primary;
 }
 
 export function checkSyntaxDeltaSync(filePath, beforeText, afterText) {

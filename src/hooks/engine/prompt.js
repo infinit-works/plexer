@@ -1,5 +1,6 @@
 /** Prompt, session start and compaction for Claude Code, Codex and Cursor. */
 import { existsSync } from "node:fs";
+import { resolve } from "node:path";
 import { readWorkspaceMeta } from "../../context/workspace-path.js";
 import { nearestPlexerRoot } from "../../graph/root.js";
 import { contextDirFor } from "../../util/paths.js";
@@ -21,6 +22,25 @@ import { forbidsRepoReads } from "../prompt/limits.js";
 import { hasIndex, refreshWorkspaceDirs } from "../prompt/refresh.js";
 import { workspaceDirsOf } from "../prompt/workspaces.js";
 import { resetSessionForCompaction } from "../../util/session.js";
+
+export function orderIndexedDirsDeterministic(dirs) {
+    if (!Array.isArray(dirs) || dirs.length <= 1) return Array.isArray(dirs) ? [...dirs] : [];
+    const seen = new Set();
+    seen.add(resolve(dirs[0]));
+    const rest = [];
+    for (let i = 1; i < dirs.length; i++) {
+        const canon = resolve(dirs[i]);
+        if (seen.has(canon)) continue;
+        seen.add(canon);
+        rest.push(dirs[i]);
+    }
+    rest.sort((a, b) => {
+        const ra = resolve(a);
+        const rb = resolve(b);
+        return ra < rb ? -1 : ra > rb ? 1 : 0;
+    });
+    return [dirs[0], ...rest];
+}
 
 function formatHostTurn0Output(hostKind, additionalContext) {
     if (hostKind === "cursor")
@@ -82,10 +102,12 @@ export async function handleTurn0Hook(hostKind, input, opts = {}) {
         agyState = readEngineSession(sid, opts);
     const workspaceDirs = forbidsRepoReads(rawPrompt) ? [] : workspaceDirsOf(rawDir, root, input, agyState, opts);
     const verified = await refreshWorkspaceDirs(workspaceDirs, { ...opts, prompt: rawPrompt });
-    const indexedDirs = workspaceDirs.filter(
-        (dir) =>
-            existsSync(contextDirFor(dir)) &&
-            (hasIndex(contextDirFor(dir)) || !readWorkspaceMeta(dir, contextDirFor(dir))),
+    const indexedDirs = orderIndexedDirsDeterministic(
+        workspaceDirs.filter(
+            (dir) =>
+                existsSync(contextDirFor(dir)) &&
+                (hasIndex(contextDirFor(dir)) || !readWorkspaceMeta(dir, contextDirFor(dir))),
+        ),
     );
     let context = "";
     if (indexedDirs.length) {

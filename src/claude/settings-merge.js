@@ -27,9 +27,9 @@ function hookCmd(arg, helpers = REPO_HELPERS, platform = process.platform) {
 }
 
 const HOOK_SPECS = [
-    ["PreToolUse", "Read|Bash|Grep|Glob", "pre-tool-use", 8],
+    ["PreToolUse", "Bash", "pre-tool-use", 8],
     ["PostToolUse", "Write|Edit|MultiEdit", "post-edit", 10],
-    ["PostToolUse", "Read|ExitPlanMode|Bash", "post-tool-use", 8],
+    ["PostToolUse", "ExitPlanMode|Bash", "post-tool-use", 8],
     ["PostToolUseFailure", "Bash", "post-tool-use", 8],
     ["UserPromptSubmit", null, "prompt", 15],
     ["SessionStart", "startup|resume|compact", "session-start", 8],

@@ -8,7 +8,12 @@ import { claudeDistDir, packageRootDir } from "../util/claude-paths.js";
 import { codexHome, toPosixPath } from "../util/paths.js";
 import { isManagedMcpEntry, MCP_CODE_MODE_LAUNCH as BIN_LAUNCH, globalMcpLaunch } from "../util/config-write.js";
 import { managedPluginDigest, windowsPluginLayout } from "./antigravity.js";
-import { codexHookEntries, codexHooksFeatureSection, geminiHookEntries } from "./hooks.js";
+import {
+    codexHookEntries,
+    codexHooksFeatureSection,
+    geminiHookEntries,
+    isCodexInstructionsConfigured,
+} from "./hooks.js";
 import { codexMcpSection } from "./mcp-config.js";
 import { globalSetupTargets } from "./setup.js";
 
@@ -53,6 +58,8 @@ function inspect(target, pkg, platform, shims) {
         );
     }
     if (id === "codex-hooks-feature") return codexHooksFeatureSection(read(path)).status;
+    if (id === "codex-instructions")
+        return state(isCodexInstructionsConfigured(read(path), { hooks: target.hooks !== false }));
     if (id === "antigravity-plugin") {
         const current =
             platform === "win32" ? managedPluginDigest(path) === windowsPluginLayout(pkg).digest : same(path, pkg);

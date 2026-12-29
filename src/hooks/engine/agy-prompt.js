@@ -31,6 +31,7 @@ import { hasIndex, isIndexable, refreshWorkspaceDirs } from "../prompt/refresh.j
 import { detectCompactionReset } from "../../util/session.js";
 import { writeAgyLastRepo } from "../../util/state.js";
 import { triggerBackgroundSync } from "./post-tool/edit-blast.js";
+import { orderIndexedDirsDeterministic } from "./prompt.js";
 
 const NOTHING = "{}\n";
 
@@ -159,7 +160,7 @@ export async function handleAgyPreInvocation(input, opts = {}) {
         isNewPrompt || needsBuild || wantsAnchor
             ? await refreshWorkspaceDirs(workspaceDirs, { ...opts, prompt: rawPrompt })
             : new Set();
-    const indexedDirs = workspaceDirs.filter((root) => existsSync(contextDirFor(root)));
+    const indexedDirs = orderIndexedDirsDeterministic(workspaceDirs.filter((root) => existsSync(contextDirFor(root))));
     if (indexedDirs.length) setIndexedWorkspaces(agyState, indexedDirs);
     if (dir && indexedDirs.length) writeAgyLastRepo(dir);
     const parts = isNewPrompt

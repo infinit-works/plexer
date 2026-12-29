@@ -80,6 +80,9 @@ const READ_WIDEN_PROFILES = {
 const AST_SNAP_MAX_EXTRA_LINES = 45;
 const AST_SNAP_MAX_EXTRA_RATIO = 0.25;
 const ENCLOSING_SMALL_SYMBOL_MAX_LINES = 60;
+const DUP_READ_SILENT_MAX_LINES = 40;
+const DUP_READ_SOFT_CLAMP_MAX_LINES = 120;
+const DUP_READ_DENY_STREAK = 3;
 const BRAIN_ARTIFACT_PATH_RE = /(?:^|[\\/])(?:\.gemini[\\/]antigravity[\\/])?brain[\\/][^\\/]+[\\/].+\.md$/i;
 const SESSION_ELIGIBLE_SUBCOMMANDS = new Set(["view", "batch", "callers", "callees", "impact", "grep"]);
 
@@ -292,7 +295,7 @@ function computeAstSnapBounds(absRepo, relNorm, lines, reqStart, reqEnd, opts, m
     );
 }
 
-function recordSeenWithMtime(agyState, spanKey, relNorm, start, end, stat, lines = null) {
+function recordSeenWithMtime(agyState, { spanKey, relNorm, stat, lines = null }, start, end) {
     if (!agyState || typeof agyState !== "object") return;
     agyState.seenSpans = agyState.seenSpans && typeof agyState.seenSpans === "object" ? agyState.seenSpans : {};
     agyState.lastFileReadEnd =
@@ -304,15 +307,35 @@ function recordSeenWithMtime(agyState, spanKey, relNorm, start, end, stat, lines
     stampSeenMtime(agyState, spanKey, stat);
 }
 
+function resetDuplicateStreak(agyState) {
+    if (!agyState || typeof agyState !== "object") return;
+    agyState.lastDuplicateReadKey = null;
+    agyState.consecutiveDupReadCount = 0;
+}
+
+function buildSoftClampDuplicateRead(relNorm, effStart, effEnd, warnDenyNext = false) {
+    const clampedEnd = Math.min(effEnd, effStart + 19);
+    const clampSuffix = clampedEnd < effEnd ? ` (clamped to L${effStart}-L${clampedEnd})` : "";
+    const denySuffix = warnDenyNext ? " The next identical read will be denied." : "";
+    return {
+        covered: true,
+        blocked: false,
+        softNudge: true,
+        retryAllowed: false,
+        relNorm,
+        startLine: effStart,
+        endLine: clampedEnd,
+        limit: clampedEnd - effStart + 1,
+        additionalContext: `[plexer] ${relNorm}:L${effStart}-L${effEnd} is already in context${clampSuffix}. Reuse it.${denySuffix}`,
+    };
+}
+
 function checkDuplicateCoveredRead(agyState, read, effStart, effEnd, keyTag) {
-    const { spanKey, relNorm, lines, seenIntervals } = read;
+    const { spanKey, relNorm, seenIntervals } = read;
     const covered =
         seenIntervals.some(([s, e]) => s <= effStart && e >= effEnd) ||
         isSpanCovered({ [spanKey]: seenIntervals }, spanKey, effStart, effEnd, 1);
     if (!covered) return { covered: false, blocked: false, retryAllowed: false };
-    const spanLines = effEnd - effStart + 1;
-    const spanBytes = byteLengthOfLines(lines, effStart, effEnd);
-    const isPostPlanExec = agyState?.orchestratorPhase === "execute" && !agyState?.editedInPrompt;
     const matchKey = (raw) => {
         const nk = normalizeRelFile(String(raw ?? "").split(":")[0]);
         return Boolean(
@@ -324,19 +347,30 @@ function checkDuplicateCoveredRead(agyState, read, effStart, effEnd, keyTag) {
     );
     if (isUneditedTurn0 && agyState?.turn0Delivered === false)
         return { covered: false, blocked: false, retryAllowed: false };
-    const strict = isPostPlanExec || isUneditedTurn0;
+    const spanLines = effEnd - effStart + 1;
     const blockKey = `${spanKey}:${keyTag}`;
-    if (spanLines < (strict ? 35 : 90) && spanBytes < (strict ? 1400 : 3200)) {
+    if (spanLines <= DUP_READ_SILENT_MAX_LINES) {
         consumeKeyInState(agyState, "blockedReadKeys", "lastBlockedReadKey", blockKey);
         consumeKeyInState(agyState, "warnedReadKeys", "lastWarnedReadKey", blockKey);
+        resetDuplicateStreak(agyState);
         return { covered: true, blocked: false, retryAllowed: false };
+    }
+    if (spanLines <= DUP_READ_SOFT_CLAMP_MAX_LINES) {
+        consumeKeyInState(agyState, "blockedReadKeys", "lastBlockedReadKey", blockKey);
+        resetDuplicateStreak(agyState);
+        recordBlockedKey(agyState, "warnedReadKeys", "lastWarnedReadKey", blockKey);
+        return buildSoftClampDuplicateRead(relNorm, effStart, effEnd, false);
     }
     if (hasKeyInState(agyState, "blockedReadKeys", "lastBlockedReadKey", blockKey)) {
         consumeKeyInState(agyState, "blockedReadKeys", "lastBlockedReadKey", blockKey);
         consumeKeyInState(agyState, "warnedReadKeys", "lastWarnedReadKey", blockKey);
+        resetDuplicateStreak(agyState);
         return { covered: true, blocked: false, retryAllowed: true };
     }
-    if (hasKeyInState(agyState, "warnedReadKeys", "lastWarnedReadKey", blockKey)) {
+    const streak =
+        agyState?.lastDuplicateReadKey === blockKey ? (Number(agyState.consecutiveDupReadCount) || 0) + 1 : 1;
+    if (streak >= DUP_READ_DENY_STREAK) {
+        resetDuplicateStreak(agyState);
         recordBlockedKey(agyState, "blockedReadKeys", "lastBlockedReadKey", blockKey);
         return {
             covered: true,
@@ -348,19 +382,12 @@ function checkDuplicateCoveredRead(agyState, read, effStart, effEnd, keyTag) {
             reason: `[plexer] ${relNorm}:L${effStart}-L${effEnd} is already in your context window. Reuse it or retry once to reread.`,
         };
     }
+    if (agyState && typeof agyState === "object") {
+        agyState.lastDuplicateReadKey = blockKey;
+        agyState.consecutiveDupReadCount = streak;
+    }
     recordBlockedKey(agyState, "warnedReadKeys", "lastWarnedReadKey", blockKey);
-    const clampedEnd = spanLines > 20 ? Math.min(effEnd, effStart + 19) : effEnd;
-    return {
-        covered: true,
-        blocked: false,
-        softNudge: true,
-        retryAllowed: false,
-        relNorm,
-        startLine: effStart,
-        endLine: clampedEnd,
-        limit: clampedEnd - effStart + 1,
-        additionalContext: `[plexer] ${relNorm}:L${effStart}-L${effEnd} is already in context${clampedEnd < effEnd ? ` (clamped to L${effStart}-L${clampedEnd})` : ""}. Reuse it. The next identical read will be denied.`,
-    };
+    return buildSoftClampDuplicateRead(relNorm, effStart, effEnd, streak === DUP_READ_DENY_STREAK - 1);
 }
 
 function computeSequentialReadSnapBounds(read, request, limits, opts) {
@@ -470,14 +497,14 @@ function computeTrimmedUnboundedSpan(seenIntervals, effEnd, totalLines) {
     return { startLine: uStart, endLine: uEnd };
 }
 
-const markSeen = (agyState, { spanKey, relNorm, stat, lines }, start, end) =>
-    recordSeenWithMtime(agyState, spanKey, relNorm, start, end, stat, lines);
+const markSeen = (agyState, read, start, end) => recordSeenWithMtime(agyState, read, start, end);
 
 const readPlan = (relNorm, startLine, endLine) => ({ relNorm, startLine, endLine, limit: endLine - startLine + 1 });
 
 function forgetRepeatWarnings(agyState, key) {
     consumeKeyInState(agyState, "blockedReadKeys", "lastBlockedReadKey", key);
     consumeKeyInState(agyState, "warnedReadKeys", "lastWarnedReadKey", key);
+    resetDuplicateStreak(agyState);
 }
 
 function handleUnboundedReadWidening(read, toolArgs, agyState, opts) {
@@ -532,7 +559,7 @@ function handleTargetedJumpRead(read, reqStart, reqEnd, agyState, opts) {
         reqEnd,
         seenIntervals,
         true,
-        35,
+        25,
     );
     const useTrimmed = trimmedStart > reqStart || trimmedEnd < reqEnd;
     const baseStart = useTrimmed ? trimmedStart : reqStart;

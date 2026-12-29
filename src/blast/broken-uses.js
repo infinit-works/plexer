@@ -25,6 +25,7 @@ import {
     defaultReturnedLuauFunction,
     findLuauRemovedFieldUses,
     isLuauAnyReceiver,
+    isLuauFalseGoneUse,
     isSealedByBarrelCast,
     isUnmappedRojoServiceCaller,
     removedLuauTypeFields,
@@ -824,7 +825,20 @@ function lostLuauUses({ path, before, after, changed, edited, isWritten }) {
         if (!left.has(place({ source, target, line }))) {
             const suffix = suffixOf(target),
                 holder = suffix.includes(".") ? suffix.split(".").slice(0, -1).at(-1) : "";
-            return isWritten(fnName, holder) ? null : hidden.has(target) ? HIDDEN : GONE;
+            if (isWritten(fnName, holder)) return null;
+            const callerFile = fileOf(source);
+            if (
+                isLuauFalseGoneUse({
+                    afterText: after.text(path),
+                    callerFile,
+                    callerText: before.text(callerFile),
+                    line,
+                    name: fnName,
+                    holder,
+                })
+            )
+                return null;
+            return hidden.has(target) ? HIDDEN : GONE;
         }
         const change = relation === "calls" && changed.get(suffixOf(target)),
             file = fileOf(source);

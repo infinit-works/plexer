@@ -28,7 +28,7 @@ const PRE_TOOL_EVENTS = new Set([
     "gemini-before-tool",
 ]);
 const SHELL_TOOLS =
-    "run_command|Bash|run_shell_command|shell|exec_command|shell_command|execute_command|local_shell|read_file|view_file|Read";
+    "run_command|Bash|run_shell_command|shell|exec|exec_command|shell_command|execute_command|local_shell|read_file|view_file|Read";
 const PRE_TOOLS = new RegExp(`^(?:${SHELL_TOOLS}|grep_search|Grep|find_by_name|Glob)$`, "i");
 const POST_TOOLS = new RegExp(
     `^(?:${SHELL_TOOLS}|edit_file|write_file|replace_file_content|multi_replace_file_content|write_to_file|sed_file|delete_file|Edit|Write|MultiEdit|NotebookEdit|apply_patch|replace|str_replace_editor|plexer_edit|enter_plan_mode|EnterPlanMode|exit_plan_mode|ExitPlanMode)$`,

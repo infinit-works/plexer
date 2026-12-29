@@ -83,31 +83,59 @@ async function ensureFreshGraphCoalesced(targetRoot, opts = {}) {
 }
 
 export const capMcpText = (text, maxBytes = MCP_HARD_MAX_BYTES) => capMcpBytes(text, maxBytes ?? MCP_HARD_MAX_BYTES);
-const READ_ONLY_ANNOTATIONS = {
+const cmpLex = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
+
+function canonicalizeSchemaValue(value) {
+    if (Array.isArray(value)) return Object.freeze(value.map(canonicalizeSchemaValue));
+    if (!value || typeof value !== "object") return value;
+    const out = {};
+    for (const key of Object.keys(value).sort(cmpLex)) {
+        out[key] = canonicalizeSchemaValue(value[key]);
+    }
+    return Object.freeze(out);
+}
+
+const READ_ONLY_ANNOTATIONS = canonicalizeSchemaValue({
     readOnlyHint: true,
     destructiveHint: false,
     idempotentHint: true,
     openWorldHint: false,
-};
-const HEALTH_ANNOTATIONS = { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false };
-const EDIT_ANNOTATIONS = { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false };
-
-const STR = { type: "string" },
-    NUM = { type: "number" },
-    BOOL = { type: "boolean" };
-const prop = (type, description, extra) => ({
-    ...(type ? { type } : {}),
-    ...(description ? { description } : {}),
-    ...extra,
 });
-const mkTool = (name, description, properties, required = null, annotations = READ_ONLY_ANNOTATIONS) => ({
-    name,
-    description,
-    ...(annotations ? { annotations } : {}),
-    inputSchema: { type: "object", properties, ...(required ? { required } : {}) },
+const HEALTH_ANNOTATIONS = canonicalizeSchemaValue({
+    readOnlyHint: false,
+    destructiveHint: true,
+    idempotentHint: false,
+    openWorldHint: false,
+});
+const EDIT_ANNOTATIONS = canonicalizeSchemaValue({
+    readOnlyHint: false,
+    destructiveHint: true,
+    idempotentHint: false,
+    openWorldHint: false,
 });
 
-export const TOOLS = [
+const STR = Object.freeze({ type: "string" }),
+    NUM = Object.freeze({ type: "number" }),
+    BOOL = Object.freeze({ type: "boolean" });
+const prop = (type, description, extra) =>
+    canonicalizeSchemaValue({
+        ...(type ? { type } : {}),
+        ...(description ? { description } : {}),
+        ...extra,
+    });
+const mkTool = (name, description, properties, required = null, annotations = READ_ONLY_ANNOTATIONS) =>
+    Object.freeze({
+        name,
+        description,
+        ...(annotations ? { annotations: canonicalizeSchemaValue(annotations) } : {}),
+        inputSchema: Object.freeze({
+            type: "object",
+            properties: canonicalizeSchemaValue(properties),
+            ...(required ? { required: Object.freeze([...required].sort(cmpLex)) } : {}),
+        }),
+    });
+
+export const TOOLS = Object.freeze([
     mkTool(
         "plexer_explore",
         "Start here. How something works, how X reaches Y, or all about one symbol: source, call path, further places.",
@@ -207,10 +235,10 @@ export const TOOLS = [
         null,
         HEALTH_ANNOTATIONS,
     ),
-];
+]);
 
 const MAX_BATCH_OPS = 12;
-export const BATCH_MCP_OPS = [
+export const BATCH_MCP_OPS = Object.freeze([
     "explore",
     "read",
     "view",
@@ -225,10 +253,10 @@ export const BATCH_MCP_OPS = [
     "exec",
     "health",
     "freshness",
-];
-export const EDIT_MCP_ACTIONS = ["patch", "rename", "move", "refactor"];
-const ANY = {};
-export const CODE_MODE_TOOLS = [
+]);
+export const EDIT_MCP_ACTIONS = Object.freeze(["patch", "rename", "move", "refactor"]);
+const ANY = Object.freeze({});
+export const CODE_MODE_TOOLS = Object.freeze([
     mkTool(
         "plexer_batch",
         "Batch <=12 ops (read/fold/skeleton, callees, health, freshness, test, exec).",
@@ -288,7 +316,7 @@ export const CODE_MODE_TOOLS = [
         ["action"],
         EDIT_ANNOTATIONS,
     ),
-];
+]);
 
 /** True when an MCP `tools/call` may mutate files, index state, or run external commands/tests. */
 export function isMutatingMcpToolCall(name, args = {}) {

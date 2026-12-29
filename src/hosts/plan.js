@@ -3,7 +3,7 @@ import { dirname, join } from "node:path";
 import { homedir } from "node:os";
 import { HOSTS, detectClaude, detectHosts } from "./registry.js";
 import { CLI_MCP_OPT_IN_HOSTS, mcpTargets } from "./mcp-config.js";
-import { cursorHookTargets, geminiHookTargets, hookTargets } from "./hooks.js";
+import { codexInstructionsTarget, cursorHookTargets, geminiHookTargets, hookTargets } from "./hooks.js";
 import { antigravitySkillTargets, hasGeminiCli } from "./antigravity.js";
 import { claudeGlobalTargets, claudeTargets } from "../claude/init.js";
 
@@ -41,7 +41,10 @@ export function planInit(repo, opts = {}) {
     const hasExplicit = Array.isArray(opts.ids);
     const skipAgyAgents = hasExplicit && shouldSkipAntigravityAgentsMd(opts.ids, opts);
     const extraTargets = {
-        agents: () => hookTargets(home),
+        agents: () => {
+            const instr = codexInstructionsTarget(home, { hooks: opts.hooks !== false });
+            return [...(instr ? [instr] : []), ...hookTargets(home)];
+        },
         gemini: () => geminiHookTargets({ home, repo }),
         cursor: () => cursorHookTargets(repo),
         antigravity: () =>

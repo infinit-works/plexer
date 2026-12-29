@@ -3,7 +3,7 @@ import { homedir } from "node:os";
 import { HOSTS, detectHosts } from "./registry.js";
 import { upsertSection } from "./sections.js";
 import { CLI_MCP_OPT_IN_HOSTS, registerMcpConfigs } from "./mcp-config.js";
-import { installCodexHooks, installCursorHooks, installGeminiHooks } from "./hooks.js";
+import { installCodexHooks, installCodexInstructions, installCursorHooks, installGeminiHooks } from "./hooks.js";
 import { installAntigravitySkill } from "./antigravity.js";
 import { shouldSkipAntigravityAgentsMd } from "./plan.js";
 import { writeOwned } from "../util/config-write.js";
@@ -48,6 +48,9 @@ export function runHostsInit(repo, opts = {}) {
     const mcp = mcpHostIds.length === 0 ? [] : registerMcpConfigs(repo, mcpHostIds, { home, global: opts.global });
     const wantHooks = opts.hooks !== false;
     const hooks = [
+        ...(opts.global !== false && selectedIds.has("agents")
+            ? installCodexInstructions(home, { hooks: wantHooks })
+            : []),
         ...(wantHooks && opts.global !== false && selectedIds.has("agents") ? installCodexHooks(home) : []),
         ...(wantHooks && selectedIds.has("gemini")
             ? installGeminiHooks({ home: opts.global === false ? undefined : home, repo })

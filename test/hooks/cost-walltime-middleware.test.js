@@ -101,7 +101,7 @@ describe("Workstream 3: Empirical API Cost & Wall-Time Reduction + Heuristic Cle
         const repo = mkdtempSync(join(tmpdir(), "plexer-pretool-w3-"));
         try {
             mkdirSync(join(repo, "src"), { recursive: true });
-            const codeLines = Array.from({ length: 120 }, (_, i) => `export const line_${i + 1} = ${i + 1};`).join(
+            const codeLines = Array.from({ length: 160 }, (_, i) => `export const line_${i + 1} = ${i + 1};`).join(
                 "\n",
             );
             const codeFile = join(repo, "src", "mod.js");
@@ -119,9 +119,9 @@ describe("Workstream 3: Empirical API Cost & Wall-Time Reduction + Heuristic Cle
                 null,
             );
 
-            // First-time duplicate covered read -> soft allow with clamped preview + additionalContext (NOT deny!)
+            // <=120L duplicate covered read soft-clamps without ever spending a turn on deny
             const dupState = emptyAgySession();
-            dupState.seenSpans = { "src/mod.js": [[1, 120]] };
+            dupState.seenSpans = { "src/mod.js": [[1, 150]] };
             dupState.turn0Matched = true;
             dupState.turn0SeenKeys = ["src/mod.js"];
             const firstDup = evaluateAgyPreTool(
@@ -134,20 +134,34 @@ describe("Workstream 3: Empirical API Cost & Wall-Time Reduction + Heuristic Cle
                 "First-time duplicate read should clamp to minimal preview",
             );
             assert.match(firstDup.additionalContext || "", /already in context/);
-
-            // Second identical duplicate read -> escalates to deny
-            const secondDup = evaluateAgyPreTool(
+            const secondSmallDup = evaluateAgyPreTool(
                 { toolCall: { name: "read_file", args: { Path: codeFile, StartLine: 1, EndLine: 100 } } },
                 { repoRoot: repo, agyState: dupState, budgetTier: "default" },
             );
-            assert.equal(secondDup.decision, "deny", "Repeated identical duplicate read must escalate to deny");
+            assert.equal(secondSmallDup.decision, "allow", "<=120L repeated read must never spend a turn denying");
 
-            // Third explicit retry -> unlocks full read
-            const thirdDup = evaluateAgyPreTool(
-                { toolCall: { name: "read_file", args: { Path: codeFile, StartLine: 1, EndLine: 100 } } },
+            // >120L duplicate read soft-clamps calls 1 & 2, denies on 3rd consecutive identical read, unlocks on 4th retry
+            const big1 = evaluateAgyPreTool(
+                { toolCall: { name: "read_file", args: { Path: codeFile, StartLine: 1, EndLine: 140 } } },
                 { repoRoot: repo, agyState: dupState, budgetTier: "default" },
             );
-            assert.equal(thirdDup.decision, "allow", "Explicit retry after deny must unlock");
+            assert.equal(big1.decision, "allow");
+            const big2 = evaluateAgyPreTool(
+                { toolCall: { name: "read_file", args: { Path: codeFile, StartLine: 1, EndLine: 140 } } },
+                { repoRoot: repo, agyState: dupState, budgetTier: "default" },
+            );
+            assert.equal(big2.decision, "allow");
+            const big3 = evaluateAgyPreTool(
+                { toolCall: { name: "read_file", args: { Path: codeFile, StartLine: 1, EndLine: 140 } } },
+                { repoRoot: repo, agyState: dupState, budgetTier: "default" },
+            );
+            assert.equal(big3.decision, "deny", "3rd consecutive identical >120L duplicate read must deny");
+
+            const big4 = evaluateAgyPreTool(
+                { toolCall: { name: "read_file", args: { Path: codeFile, StartLine: 1, EndLine: 140 } } },
+                { repoRoot: repo, agyState: dupState, budgetTier: "default" },
+            );
+            assert.equal(big4.decision, "allow", "Explicit retry after deny must unlock");
 
             // Broad exploration past turn 6 stays silent (no naggy exploration-budget tip or deny)
             const exploreState = emptyAgySession();

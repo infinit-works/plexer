@@ -386,8 +386,8 @@ describe("PreToolUse, PostToolUse & Shell Rewrite", () => {
         );
         assert.ok(!wQaTop || wQaTop.endLine <= 240, "Q&A must not apply TOP_PAGE_WIDEN=360L");
 
-        // Claude duplicate read soft-clamps + nudges on 1st attempt, denies on 2nd repeat, unlocks on 3rd retry
-        const dupClaudeState = { seenSpans: { "src/big.js": [[1, 80]] }, seenMtimes: {} };
+        // Claude duplicate read: <=120L soft-clamps without denying; >120L denies only on 3rd consecutive identical read
+        const dupClaudeState = { seenSpans: { "src/big.js": [[1, 150]] }, seenMtimes: {} };
         stampSeenMtime(dupClaudeState, "src/big.js", target);
         const dupClaudeSoft = evaluateAgyPreTool(
             { tool_name: "Read", tool_input: { file_path: target, offset: 1, limit: 80 } },
@@ -402,8 +402,43 @@ describe("PreToolUse, PostToolUse & Shell Rewrite", () => {
         assert.equal(dupClaudeSoft.decision, "allow");
         assert.deepEqual(dupClaudeSoft.overwrite, { StartLine: 1, EndLine: 20 });
         assert.match(dupClaudeSoft.additionalContext || "", /already in context/);
-        const dupClaude = evaluateAgyPreTool(
+        const dupClaudeRepeatSmall = evaluateAgyPreTool(
             { tool_name: "Read", tool_input: { file_path: target, offset: 1, limit: 80 } },
+            {
+                workspaceDirs: [repo],
+                repoRoot: repo,
+                agyState: dupClaudeState,
+                hostKind: "claude",
+                budgetTier: "compact",
+            },
+        );
+        assert.equal(dupClaudeRepeatSmall.decision, "allow");
+        assert.deepEqual(dupClaudeRepeatSmall.overwrite, { StartLine: 1, EndLine: 20 });
+
+        const dupClaudeBig1 = evaluateAgyPreTool(
+            { tool_name: "Read", tool_input: { file_path: target, offset: 1, limit: 140 } },
+            {
+                workspaceDirs: [repo],
+                repoRoot: repo,
+                agyState: dupClaudeState,
+                hostKind: "claude",
+                budgetTier: "compact",
+            },
+        );
+        assert.equal(dupClaudeBig1.decision, "allow");
+        const dupClaudeBig2 = evaluateAgyPreTool(
+            { tool_name: "Read", tool_input: { file_path: target, offset: 1, limit: 140 } },
+            {
+                workspaceDirs: [repo],
+                repoRoot: repo,
+                agyState: dupClaudeState,
+                hostKind: "claude",
+                budgetTier: "compact",
+            },
+        );
+        assert.equal(dupClaudeBig2.decision, "allow");
+        const dupClaude = evaluateAgyPreTool(
+            { tool_name: "Read", tool_input: { file_path: target, offset: 1, limit: 140 } },
             {
                 workspaceDirs: [repo],
                 repoRoot: repo,
@@ -415,7 +450,7 @@ describe("PreToolUse, PostToolUse & Shell Rewrite", () => {
         assert.equal(dupClaude.decision, "deny");
         assert.match(dupClaude.reason || "", /already in your context window/);
         const dupClaudeRetry = evaluateAgyPreTool(
-            { tool_name: "Read", tool_input: { file_path: target, offset: 1, limit: 80 } },
+            { tool_name: "Read", tool_input: { file_path: target, offset: 1, limit: 140 } },
             {
                 workspaceDirs: [repo],
                 repoRoot: repo,

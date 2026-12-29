@@ -3,7 +3,7 @@ export const READ_TOOL_RE = /^(?:read_file|view_file|Read|read)$/i;
 export const EDIT_TOOL_RE =
     /^(?:edit_file|write_file|replace_file_content|multi_replace_file_content|write_to_file|sed_file|delete_file|Edit|Write|MultiEdit|NotebookEdit|apply_patch|replace|str_replace_editor|plexer_edit)$/i;
 export const SHELL_TOOL_RE =
-    /^(?:run_command|Bash|run_shell_command|shell|exec_command|shell_command|execute_command|local_shell)$/i;
+    /^(?:run_command|Bash|run_shell_command|shell|exec|exec_command|shell_command|execute_command|local_shell)$/i;
 export const SEARCH_TOOL_RE = /^(?:grep_search|Grep|find_by_name|Glob)$/i;
 export const PLAN_EXIT_TOOL_RE = /^(?:exit_plan_mode|ExitPlanMode)$/i;
 export const PLAN_ENTER_TOOL_RE = /^(?:enter_plan_mode|EnterPlanMode)$/i;

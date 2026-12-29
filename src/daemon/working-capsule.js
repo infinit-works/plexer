@@ -85,7 +85,17 @@ function findNeighborFiles(graph, relFile, symbols) {
     return neighbors;
 }
 
-export function formatConflictWarning({ direct, cone }) {
+const RAW_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const LONG_HEX_ID_RE = /^[0-9a-f]{24,}$/i;
+
+function formatSessionTag(sessionId) {
+    const raw = String(sessionId ?? "").trim();
+    if (!raw) return "other";
+    if (RAW_UUID_RE.test(raw) || LONG_HEX_ID_RE.test(raw)) return `s:${raw.slice(0, 8)}`;
+    return raw.length > 24 ? `${raw.slice(0, 20)}…` : raw;
+}
+
+export function formatConflictWarning({ direct = [], cone = [] } = {}, { includeCone = false } = {}) {
     const section = (label, items, describe) => {
         const extra = items.length > 3 ? ` +${items.length - 3} more` : "";
         return items.length > 0 && `${label}: ${items.slice(0, 3).map(describe).join(", ")}${extra}`;
@@ -93,9 +103,11 @@ export function formatConflictWarning({ direct, cone }) {
     const sections = [
         section("same file", direct, (d) => {
             const symbols = (d.overlapSymbols.length > 0 ? d.overlapSymbols : d.symbols).slice(0, 2);
-            return `${d.sessionId} on ${d.relFile}${symbols.length > 0 ? ` (${symbols.join(",")})` : ""}`;
+            return `${formatSessionTag(d.sessionId)} on ${d.relFile}${symbols.length > 0 ? ` (${symbols.join(",")})` : ""}`;
         }),
-        section("linked", cone, (c) => `${c.sessionId} on ${c.relFile} (${c.direction})`),
+        includeCone
+            ? section("linked", cone, (c) => `${formatSessionTag(c.sessionId)} on ${c.relFile} (${c.direction})`)
+            : false,
     ].filter(Boolean);
     if (sections.length === 0) return "";
     return truncateUtf8Bytes(
@@ -127,8 +139,8 @@ function mergeSymbols(known, added) {
 const normSessionId = (sid) => String(sid ?? "").trim() || null;
 
 function canonicalRepoKey(absRoot) {
-    const key = tryRealpath(absRoot) || resolve(absRoot);
-    return IS_WIN32 ? key.toLowerCase() : key;
+    const real = tryRealpath(absRoot) || resolve(absRoot);
+    return IS_WIN32 ? real.toLowerCase() : real;
 }
 
 function dropOldest(map, maxEntries) {
@@ -236,10 +248,18 @@ class WorkingCapsuleStore {
         return true;
     }
 
-    /** Other sessions that recently edited the same file (`direct`) or a file one graph edge away (`cone`). */
+    /** Other sessions in the same checkout/worktree that recently edited the same file (`direct`, or `cone` if opted in). */
     detectSessionConflicts(
         absRoot,
-        { sessionId, relFile, symbols, graph, windowMs = DEFAULT_CONFLICT_WINDOW_MS, now = this.#now() },
+        {
+            sessionId,
+            relFile,
+            symbols,
+            graph,
+            includeCone = false,
+            windowMs = DEFAULT_CONFLICT_WINDOW_MS,
+            now = this.#now(),
+        },
     ) {
         const file = normalizeRelFile(relFile);
         const entry = this.#repos.get(canonicalRepoKey(absRoot));
@@ -259,7 +279,7 @@ class WorkingCapsuleStore {
                 symbols: t.symbols,
                 overlapSymbols: t.symbols.filter((s) => symbolSet.has(s)),
             }));
-        if (!graph || direct.length === others.length) return { direct, cone: [] };
+        if (!includeCone || !graph || direct.length === others.length) return { direct, cone: [] };
 
         const neighbors = findNeighborFiles(graph, file, symbolSet);
         const cone = others
@@ -311,8 +331,8 @@ class WorkingCapsuleStore {
     }
 
     // Callers get the store passed in and do not import this file.
-    formatConflictWarning(conflicts) {
-        return formatConflictWarning(conflicts);
+    formatConflictWarning(conflicts, opts) {
+        return formatConflictWarning(conflicts, opts);
     }
 }
 

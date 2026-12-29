@@ -1,7 +1,8 @@
 /** Finds likely bugs and needless complexity in one file, from its syntax tree. */
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { builtinModules } from "node:module";
-import { dirname, join, resolve } from "node:path";
+import { dirname, join, relative, resolve } from "node:path";
+import { inspectSyntaxErrorsSync, isKnownGrammarFalseSyntaxError } from "../graph/ast-guard.js";
 import { grammarNameOf, grammarOf, parseWasm } from "../graph/grammars.js";
 import { normalizeLuauForParse } from "../graph/luau/normalize.js";
 import {
@@ -19,6 +20,7 @@ import {
     TERMINATOR_TYPES,
     walkTreeCursor,
 } from "./ast-cursor.js";
+import { isWithinRoot } from "../util/fs.js";
 import { parseJsonc } from "../util/jsonc.js";
 import { fileReader } from "../util/spans.js";
 import { findFastHelperReinvention } from "./clones.js";
@@ -217,52 +219,44 @@ export function barePackageName(spec) {
     return pkg && VALID_NPM_PKG_RE.test(pkg) ? pkg : null;
 }
 
-function isKnownGrammarFalseSyntaxError(filePath, node, rawText) {
-    // tree-sitter-typescript does not know `export type * from "…"` (TypeScript 5.0).
-    if (rawText === "type" && node.parent?.type === "export_statement") return true;
-    // tree-sitter-tsx rejects unescaped `&` in JSX text (e.g. `<h3>Date & Time</h3>`) even though React/Babel/Vite
-    // accept it.
-    if (node.parent?.type === "jsx_element" && /^&\s*[^<{};]*$/.test(rawText)) return true;
-    // tree-sitter-rust treats `&raw` as Rust 2024 `&raw const`/`&raw mut` even when `raw` is an ordinary variable name.
+function recordSyntaxErrorNode(filePath, node, touchedSet, reported, findings) {
+    const rawText = String(node.text || "");
+    if (isKnownGrammarFalseSyntaxError(filePath, node, rawText)) return;
+    const startLine = (node.startPosition?.row ?? 0) + 1;
+    const endLine = (node.endPosition?.row ?? startLine - 1) + 1;
     if (
-        /\.rs$/i.test(filePath || "") &&
-        (node.parent?.type === "reference_expression" || node.parent?.type === "arguments") &&
-        /^&?raw\b/.test(rawText)
+        (touchedSet && !spanTouchesLines(Math.max(1, startLine - 1), endLine + 1, touchedSet)) ||
+        reported.has(startLine)
     )
-        return true;
-    return false;
+        return;
+    reported.add(startLine);
+    const snippet = rawText.replace(/\s+/g, " ").trim().slice(0, 60);
+    emit(
+        findings,
+        "syntax_error",
+        "slop_correctness",
+        "critical",
+        filePath,
+        startLine,
+        endLine,
+        null,
+        `Syntax error${snippet ? ` near \`${snippet}\`` : ""}.`,
+    );
 }
 
-export function checkSyntaxErrors(filePath, root, touchedSet, findings) {
+export function checkSyntaxErrors(filePath, root, touchedSet, findings, content = null) {
     if (!root?.hasError || /\.zsh$/i.test(filePath || "")) return; // zsh is read with the grammar for bash
+    if (typeof content === "string" && /\.(?:rs|luau?)$/i.test(filePath || "")) {
+        const verified = inspectSyntaxErrorsSync(filePath, content);
+        if (verified && verified.errorCount === 0) return;
+    }
     const reported = new Set();
     const stack = [root];
     while (stack.length > 0) {
         const node = stack.pop();
         if (!node) continue;
         if (node.type === "ERROR" || node.isError || node.isMissing) {
-            const rawText = String(node.text || "");
-            if (isKnownGrammarFalseSyntaxError(filePath, node, rawText)) continue;
-            const startLine = (node.startPosition?.row ?? 0) + 1;
-            const endLine = (node.endPosition?.row ?? startLine - 1) + 1;
-            if (
-                (!touchedSet || spanTouchesLines(Math.max(1, startLine - 1), endLine + 1, touchedSet)) &&
-                !reported.has(startLine)
-            ) {
-                reported.add(startLine);
-                const snippet = rawText.replace(/\s+/g, " ").trim().slice(0, 60);
-                emit(
-                    findings,
-                    "syntax_error",
-                    "slop_correctness",
-                    "critical",
-                    filePath,
-                    startLine,
-                    endLine,
-                    null,
-                    `Syntax error${snippet ? ` near \`${snippet}\`` : ""}.`,
-                );
-            }
+            recordSyntaxErrorNode(filePath, node, touchedSet, reported, findings);
             continue;
         }
         for (let i = (node.childCount || 0) - 1; i >= 0; i--) stack.push(node.child(i));
@@ -477,6 +471,48 @@ const ERROR_NARROW_RE = /\b(?:instanceof|typeof|isinstance|is\s+not|code|name|st
 const SAFE_PROBE_TRY_RE =
     /\b(?:JSON\.parse|parseJsonc|parseJson|parseYaml|parseToml|readFileSync|readFile|statSync|lstatSync|realpathSync|readdirSync|accessSync|existsSync|execFileSync|execSync|spawnSync|decodeURIComponent|new\s+URL|new\s+RegExp|require\s*\(|import\s*\(|openSqliteStore|getAllSqliteMeta|getSqliteMeta|prepareStmt|readJson|tryRealpath|loadGraph|loadCache|fetch\s*\(|querySqlite|stat\s*\()\b/;
 const CLEANUP_TRY_RE = /\b(?:rmSync|unlinkSync|rmdirSync|close|destroy|delete|kill|abort)\b/;
+const TEST_OR_BENCH_CATCH_SKIP_RE =
+    /(?:^|\/)(?:tests?|__tests__|spec|benchmarks?)\/|(?:^|\/)test_[^/]+\.[^/]+$|[_.-](?:test|spec)\.[^/]+$/i;
+const WORKSPACE_PKG_PREFIX_RE = /^(?:crates|packages|apps|services|libs|modules|workspaces)\/([^/]+)\//i;
+const WORKSPACE_MANIFEST_FILES = ["Cargo.toml", "package.json", "go.mod", "pyproject.toml"];
+const CROSS_PACKAGE_REINVENTION_MAX_LINES = 25;
+const REINVENTION_TARGET_RE = /\bin\s+([^\s:]+):L\d+/;
+
+function resolveWorkspacePackageScope(relFile, repoRoot) {
+    const rel = normPath(relFile || "");
+    if (!rel) return null;
+    const prefixHit = WORKSPACE_PKG_PREFIX_RE.exec(rel);
+    if (prefixHit) return prefixHit[0].toLowerCase();
+    if (!repoRoot) return null;
+    const absRoot = resolve(repoRoot);
+    let cur = dirname(resolve(absRoot, rel));
+    while (isWithinRoot(cur, absRoot) && cur !== absRoot) {
+        for (const manifest of WORKSPACE_MANIFEST_FILES) {
+            if (existsSync(join(cur, manifest))) {
+                const sub = relative(absRoot, cur).replace(/\\/g, "/");
+                return sub ? `${sub.toLowerCase()}/` : null;
+            }
+        }
+        const parent = dirname(cur);
+        if (parent === cur) break;
+        cur = parent;
+    }
+    return null;
+}
+
+function filterHelperReinventionFindings(normFile, items, repoRoot) {
+    if (!Array.isArray(items) || items.length === 0) return [];
+    const srcScope = resolveWorkspacePackageScope(normFile, repoRoot);
+    return items.filter((item) => {
+        const spanLines = Math.max(1, (item.endLine ?? item.line ?? 1) - (item.line ?? 1) + 1);
+        const targetFile = REINVENTION_TARGET_RE.exec(item.message || "")?.[1] ?? null;
+        if (!targetFile) return true;
+        const targetScope = resolveWorkspacePackageScope(targetFile, repoRoot);
+        if ((srcScope || targetScope) && srcScope !== targetScope && spanLines <= CROSS_PACKAGE_REINVENTION_MAX_LINES)
+            return false;
+        return true;
+    });
+}
 
 function isLogStatement(stmt) {
     if (stmt?.type !== "expression_statement") return false;
@@ -484,6 +520,56 @@ function isLogStatement(stmt) {
     if (expr?.type !== "call_expression" && expr?.type !== "call") return false;
     const fn = expr.childForFieldName?.("function") ?? expr.namedChild(0);
     return Boolean(fn?.text && LOG_CALLEE_RE.test(fn.text.trim()));
+}
+
+function findCatchBody(catchNode) {
+    const direct = catchNode.childForFieldName?.("body");
+    if (direct) return direct;
+    for (let i = 0, n = catchNode.namedChildCount || 0; i < n; i++) {
+        const ch = catchNode.namedChild(i);
+        if (BLOCK_TYPES.has(ch?.type)) return ch;
+    }
+    return null;
+}
+
+function checkCatchFallbackReturn(
+    filePath,
+    catchNode,
+    body,
+    tryBlock,
+    retStmt,
+    { content, startLine, endLine, findings },
+) {
+    const bodyText = nodeSlice(body, content);
+    const emptyRet = catchNode.type === "except_clause" || /\.py[iw]?$/i.test(filePath || "") ? "None" : "undefined";
+    const retVal = retStmt.namedChild(0) ? normalizeAstNodeText(retStmt.namedChild(0)) : emptyRet;
+    const catchHeader =
+        typeof content === "string"
+            ? content.slice(catchNode.startIndex, body.startIndex)
+            : (catchNode.text || "").slice(0, Math.max(0, (body.startIndex ?? 0) - (catchNode.startIndex ?? 0)));
+    const isNarrowPy =
+        catchNode.type === "except_clause" &&
+        !/\b(?:Exception|BaseException)\b/.test(catchHeader) &&
+        /\bexcept\s+\w+/.test(catchHeader);
+    if (!TRIVIAL_FALLBACK_VALS.has(retVal) || isNarrowPy || ERROR_NARROW_RE.test(bodyText)) return;
+    if (/\/\*|\/\/|#/.test(bodyText)) return;
+    if (
+        tryBlock &&
+        getExecutableStatements(tryBlock).length <= 5 &&
+        SAFE_PROBE_TRY_RE.test(nodeSlice(tryBlock, content))
+    )
+        return;
+    emit(
+        findings,
+        "fallback_masking",
+        "slop_correctness",
+        "medium",
+        filePath,
+        startLine,
+        endLine,
+        null,
+        `This catch block returns \`${retVal}\` for every kind of error.`,
+    );
 }
 
 function checkCatchClause(
@@ -496,23 +582,14 @@ function checkCatchClause(
     const startLine = (catchNode.startPosition?.row ?? 0) + 1;
     const endLine = (catchNode.endPosition?.row ?? startLine - 1) + 1;
     if (touchedSet && !spanTouchesLines(startLine, endLine, touchedSet)) return;
-    let body = catchNode.childForFieldName?.("body");
-    if (!body) {
-        for (let i = 0, n = catchNode.namedChildCount || 0; i < n; i++) {
-            const ch = catchNode.namedChild(i);
-            if (BLOCK_TYPES.has(ch?.type)) {
-                body = ch;
-                break;
-            }
-        }
-    }
+    const body = findCatchBody(catchNode);
     if (!body) return;
-    const bodyText = nodeSlice(body, content);
     const stmts = getExecutableStatements(body);
     const tryBlock = catchNode.parent?.childForFieldName?.("body");
+    const isTestOrBench = zone === "test" || TEST_OR_BENCH_CATCH_SKIP_RE.test(filePath || "");
 
     if (stmts.length === 0 || (stmts.length === 1 && stmts[0].type === "pass_statement")) {
-        if (/\/\*|\/\/|#/.test(nodeSlice(catchNode, content))) return;
+        if (isTestOrBench || /\/\*|\/\/|#/.test(nodeSlice(catchNode, content))) return;
         if (!fastGuard && zone === "test" && tryBlock && CLEANUP_TRY_RE.test(nodeSlice(tryBlock, content))) return;
         return emit(
             findings,
@@ -539,36 +616,18 @@ function checkCatchClause(
             "This catch block only logs the error. The caller does not learn that something failed.",
         );
     }
-    if (stmts.length === 1 && stmts[0].type === "return_statement" && (fastGuard || zone === "production")) {
-        const retVal = stmts[0].namedChild(0) ? normalizeAstNodeText(stmts[0].namedChild(0)) : "undefined";
-        const catchHeader =
-            typeof content === "string"
-                ? content.slice(catchNode.startIndex, body.startIndex)
-                : (catchNode.text || "").slice(0, Math.max(0, (body.startIndex ?? 0) - (catchNode.startIndex ?? 0)));
-        const isNarrowPy =
-            catchNode.type === "except_clause" &&
-            !/\b(?:Exception|BaseException)\b/.test(catchHeader) &&
-            /\bexcept\s+\w+/.test(catchHeader);
-        if (TRIVIAL_FALLBACK_VALS.has(retVal) && !isNarrowPy && !ERROR_NARROW_RE.test(bodyText)) {
-            if (/\/\*|\/\/|#/.test(bodyText)) return;
-            if (
-                tryBlock &&
-                getExecutableStatements(tryBlock).length <= 5 &&
-                SAFE_PROBE_TRY_RE.test(nodeSlice(tryBlock, content))
-            )
-                return;
-            emit(
-                findings,
-                "fallback_masking",
-                "slop_correctness",
-                "medium",
-                filePath,
-                startLine,
-                endLine,
-                null,
-                `This catch block returns \`${retVal}\` for every kind of error.`,
-            );
-        }
+    if (
+        stmts.length === 1 &&
+        stmts[0].type === "return_statement" &&
+        !isTestOrBench &&
+        (fastGuard || zone === "production")
+    ) {
+        checkCatchFallbackReturn(filePath, catchNode, body, tryBlock, stmts[0], {
+            content,
+            startLine,
+            endLine,
+            findings,
+        });
     }
 }
 
@@ -1223,7 +1282,7 @@ export function checkFileAstSlop(filePath, content, opts = {}) {
             if (!fastGuard) checkCommentsAndStubs(normFile, lines, touchedSet, findings, { root: null, wasm });
             return findings;
         }
-        checkSyntaxErrors(normFile, root, touchedSet, findings);
+        checkSyntaxErrors(normFile, root, touchedSet, findings, content);
         const walked = checkNodes(root, { normFile, content, zone, fastGuard }, lines, touchedSet, findings);
         checkImportsAndPhantomDeps(normFile, root, wasm, content, {
             touchedSet,
@@ -1244,16 +1303,15 @@ export function checkFileAstSlop(filePath, content, opts = {}) {
                 zone,
             });
             if (!touchedSet && zone === "production") checkFileLevelAbstractions(normFile, root, lines, findings);
-        } else if (opts.db) {
-            findings.push(
-                ...findFastHelperReinvention(normFile, root, {
-                    store: opts.db,
-                    read: opts.repoRoot ? fileReader(opts.repoRoot) : null,
-                    repoRoot: opts.repoRoot ?? null,
-                    touchedLines: touchedSet,
-                    threshold: 0.9,
-                }),
-            );
+        } else if (opts.db && !opts.skipReinvention) {
+            const rawReinventions = findFastHelperReinvention(normFile, root, {
+                store: opts.db,
+                read: opts.repoRoot ? fileReader(opts.repoRoot) : null,
+                repoRoot: opts.repoRoot ?? null,
+                touchedLines: touchedSet,
+                threshold: 0.9,
+            });
+            findings.push(...filterHelperReinventionFindings(normFile, rawReinventions, opts.repoRoot ?? null));
         }
         return findings;
     } finally {

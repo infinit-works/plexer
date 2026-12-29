@@ -72,6 +72,42 @@ function normalizeTouchedLineSet(touchedLines) {
     return s.size > 0 ? s : null;
 }
 
+function checkFallbackJsTsLine(lines, ln, raw, trimmed, isTestFile, push) {
+    const win = lines.slice(ln - 1, Math.min(lines.length, ln + 2)).join(" ");
+    if (!isTestFile && /\bcatch\s*(?:\([^)]*\))?\s*\{\s*\}/.test(win)) {
+        push("empty_catch", "high", ln, ln, "Empty catch block swallows errors silently");
+        return true;
+    }
+    if (
+        !isTestFile &&
+        /\bcatch\s*(?:\([^)]*\))?\s*\{\s*return\s+(?:null|undefined|false|\[\]|\{\})\s*;?\s*\}/.test(win)
+    ) {
+        push("fallback_masking_catch", "medium", ln, ln, "Catch block masks errors with broad fallback return");
+        return true;
+    }
+    if (!isTestFile && /\b(?:console\.log|debugger)\b/.test(trimmed) && !/\/\/\s*plexer-ignore/.test(raw)) {
+        push("stray_debug_log", "low", ln, ln, "Stray debug statement in touched code");
+        return true;
+    }
+    return false;
+}
+
+function checkFallbackUnreachable({ lines, ln, raw, trimmed, isPy, touchedSet, push }) {
+    if (!/^(?:return\b|throw\b)/.test(trimmed) || !(trimmed.endsWith(";") || isPy)) return;
+    if (ln >= lines.length || !touchedSet?.has(ln + 1)) return;
+    const nextRaw = lines[ln];
+    const nextTrim = nextRaw.trim();
+    const curIndent = raw.match(/^\s*/)?.[0].length ?? 0;
+    const nextIndent = nextRaw.match(/^\s*/)?.[0].length ?? 0;
+    if (
+        nextTrim &&
+        nextIndent === curIndent &&
+        !/^(?:\/\/|#|\/\*|\*|[}\])]|\b(?:case|default|catch|finally|else|elif|except)\b)/.test(nextTrim)
+    ) {
+        push("unreachable_statement", "high", ln + 1, ln + 1, "Unreachable statement after return/throw");
+    }
+}
+
 function runLightweightFallbackSlop(filePath, content, touchedSet, lang, { scanAll = false } = {}) {
     const lines = String(content ?? "").split(/\r?\n/);
     const lineNumbers = touchedSet?.size
@@ -83,7 +119,10 @@ function runLightweightFallbackSlop(filePath, content, touchedSet, lang, { scanA
     const findings = [];
     const isJsTs = JS_TS_LANGS.has(lang);
     const isPy = lang === "python";
-    const isTestFile = /(?:^|\/)(?:test|tests|__tests__|spec)\b|\.(?:test|spec)\./i.test(filePath);
+    const isTestFile =
+        /(?:^|\/)(?:tests?|__tests__|spec|benchmarks?)\/|(?:^|\/)test_[^/]+\.[^/]+$|[_.-](?:test|spec)\.[^/]+$/i.test(
+            filePath,
+        );
     const push = (rule, severity, line, endLine, message) => findings.push({ rule, severity, line, endLine, message });
 
     for (const ln of lineNumbers) {
@@ -91,44 +130,17 @@ function runLightweightFallbackSlop(filePath, content, touchedSet, lang, { scanA
         const raw = lines[ln - 1];
         const trimmed = raw.trim();
         if (!trimmed || trimmed.startsWith("//") || trimmed.startsWith("#") || trimmed.startsWith("*")) continue;
-
-        if (isJsTs) {
-            const win = lines.slice(ln - 1, Math.min(lines.length, ln + 2)).join(" ");
-            if (/\bcatch\s*(?:\([^)]*\))?\s*\{\s*\}/.test(win)) {
-                push("empty_catch", "high", ln, ln, "Empty catch block swallows errors silently");
-                continue;
-            }
-            if (/\bcatch\s*(?:\([^)]*\))?\s*\{\s*return\s+(?:null|undefined|false|\[\]|\{\})\s*;?\s*\}/.test(win)) {
-                push("fallback_masking_catch", "medium", ln, ln, "Catch block masks errors with broad fallback return");
-                continue;
-            }
-            if (!isTestFile && /\b(?:console\.log|debugger)\b/.test(trimmed) && !/\/\/\s*plexer-ignore/.test(raw)) {
-                push("stray_debug_log", "low", ln, ln, "Stray debug statement in touched code");
-                continue;
-            }
-        } else if (isPy && /^except(?:\s+Exception)?\s*:\s*$/.test(trimmed) && (lines[ln] ?? "").trim() === "pass") {
+        if (isJsTs && checkFallbackJsTsLine(lines, ln, raw, trimmed, isTestFile, push)) continue;
+        if (
+            !isTestFile &&
+            isPy &&
+            /^except(?:\s+Exception)?\s*:\s*$/.test(trimmed) &&
+            (lines[ln] ?? "").trim() === "pass"
+        ) {
             push("empty_catch", "high", ln, ln + 1, "Bare/broad except: pass swallows errors silently");
             continue;
         }
-
-        if (
-            /^(?:return\b|throw\b)/.test(trimmed) &&
-            (trimmed.endsWith(";") || isPy) &&
-            ln < lines.length &&
-            touchedSet?.has(ln + 1)
-        ) {
-            const nextRaw = lines[ln];
-            const nextTrim = nextRaw.trim();
-            const curIndent = raw.match(/^\s*/)?.[0].length ?? 0;
-            const nextIndent = nextRaw.match(/^\s*/)?.[0].length ?? 0;
-            if (
-                nextTrim &&
-                nextIndent === curIndent &&
-                !/^(?:\/\/|#|\/\*|\*|[}\])]|\b(?:case|default|catch|finally|else|elif|except)\b)/.test(nextTrim)
-            ) {
-                push("unreachable_statement", "high", ln + 1, ln + 1, "Unreachable statement after return/throw");
-            }
-        }
+        checkFallbackUnreachable({ lines, ln, raw, trimmed, isPy, touchedSet, push });
     }
     return findings;
 }
@@ -225,6 +237,7 @@ export function runPostEditAstGuard(filePath, content, opts = {}) {
                 graph: opts.graph ?? null,
                 repoRoot: opts.repoRoot ?? null,
                 fastGuard: true,
+                skipReinvention: Boolean(opts.skipReinvention),
             };
             try {
                 slopRaw = checker(checkerPath, text, cOpts) ?? [];

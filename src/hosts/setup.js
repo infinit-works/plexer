@@ -6,7 +6,14 @@ import { packageRootDir } from "../util/claude-paths.js";
 import { dirExists } from "../util/fs.js";
 import { codexHome } from "../util/paths.js";
 import { ensureNativeShim, resolveShimPath } from "../util/shim.js";
-import { geminiHookTargets, hookTargets, installCodexHooks, installGeminiHooks } from "./hooks.js";
+import {
+    codexInstructionsTarget,
+    geminiHookTargets,
+    hookTargets,
+    installCodexHooks,
+    installCodexInstructions,
+    installGeminiHooks,
+} from "./hooks.js";
 import { antigravitySkillTargets, ensureSymlink, hasGeminiCli, installAntigravitySkill } from "./antigravity.js";
 import { globalMcpLaunch, mergeJsonKey } from "../util/config-write.js";
 import { mcpTargets, registerMcpConfigs } from "./mcp-config.js";
@@ -105,6 +112,26 @@ function globalSkillTargets(c, opts) {
     return targets;
 }
 
+function globalMcpTargets(c, opts) {
+    if (opts.mcp !== true) return [];
+    const out = [];
+    if (c.hasClaude) out.push(...claudeGlobalTargets(c.home).filter((t) => t.kind === "mcp"));
+    if (c.hasCodex) out.push(...mcpTargets(c.pkgRoot, ["agents"], { home: c.home, platform: opts.platform }));
+    if (c.hasGemini)
+        out.push({
+            hostId: "gemini",
+            id: "gemini-global-mcp",
+            path: join(c.home, ".gemini", "settings.json"),
+            scope: "global",
+            kind: "mcp",
+            what: "mcpServers.plexer",
+            topKey: "mcpServers",
+            entry: globalMcpLaunch({ platform: opts.platform }),
+        });
+    if (c.hasAgy) out.push(...mcpTargets(c.pkgRoot, ["antigravity"], { home: c.home, platform: opts.platform }));
+    return out;
+}
+
 export function globalSetupTargets(opts = {}) {
     const c = resolveSetupContext(opts);
     const out = [];
@@ -118,28 +145,17 @@ export function globalSetupTargets(opts = {}) {
             what: "plexer CLI symlink",
         });
     out.push(...globalSkillTargets(c, opts));
+    if (c.hasCodex) {
+        const codexInstr = codexInstructionsTarget(c.home, { hooks: opts.hooks !== false });
+        if (codexInstr) out.push(codexInstr);
+    }
     if (opts.hooks !== false) {
         if (c.hasClaude) out.push(...claudeGlobalTargets(c.home).filter((t) => t.kind !== "mcp"));
         if (c.hasCodex) out.push(...hookTargets(c.home));
         if (c.hasGemini) out.push(...geminiHookTargets({ home: c.home }));
         if (c.hasAgy) out.push(...antigravitySkillTargets(c.home).filter((t) => t.id === "antigravity-plugin"));
     }
-    if (opts.mcp === true) {
-        if (c.hasClaude) out.push(...claudeGlobalTargets(c.home).filter((t) => t.kind === "mcp"));
-        if (c.hasCodex) out.push(...mcpTargets(c.pkgRoot, ["agents"], { home: c.home, platform: opts.platform }));
-        if (c.hasGemini)
-            out.push({
-                hostId: "gemini",
-                id: "gemini-global-mcp",
-                path: join(c.home, ".gemini", "settings.json"),
-                scope: "global",
-                kind: "mcp",
-                what: "mcpServers.plexer",
-                topKey: "mcpServers",
-                entry: globalMcpLaunch({ platform: opts.platform }),
-            });
-        if (c.hasAgy) out.push(...mcpTargets(c.pkgRoot, ["antigravity"], { home: c.home, platform: opts.platform }));
-    }
+    out.push(...globalMcpTargets(c, opts));
     if (c.shimOptions) {
         const shimPath = resolveShimPath(c.shimOptions);
         out.push(
@@ -172,6 +188,7 @@ export function runGlobalSetup(opts = {}) {
         results.bin.push(ensureSymlink("plexer-bin", join(c.binDir, "plexer"), cliEntry, "file"));
     }
     results.skills = globalSkillTargets(c, opts).map(({ id, path, source }) => ensureSymlink(id, path, source));
+    if (c.hasCodex) results.hooks.push(...installCodexInstructions(c.home, { hooks: opts.hooks !== false }));
     if (opts.hooks !== false) {
         if (c.hasClaude)
             results.hooks.push(...installClaudeGlobal(c.home, { hooks: true, mcp: false, platform: opts.platform }));

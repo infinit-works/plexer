@@ -421,3 +421,260 @@ export function defaultReturnedLuauFunction(text) {
     }
     return null;
 }
+
+const LUAU_TEST_PATH_RE = /(?:^|\/)(?:tests?|__tests__|spec)\/|(?:^|\/)test_[^/]+\.luau?$|[_.-](?:test|spec)\.luau?$/i;
+
+function stripLuauComments(text) {
+    return String(text || "")
+        .replace(/--\[(=*)\[[\s\S]*?\]\1\]/g, (m) => m.replace(/[^\n]/g, " "))
+        .replace(/--[^\n]*/g, "");
+}
+
+function stripLuauStrings(line) {
+    return String(line || "").replace(/"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`/g, '""');
+}
+
+function extractBalancedBraceBody(text, openIdx) {
+    if (openIdx < 0 || text[openIdx] !== "{") return null;
+    let depth = 1;
+    let quote = null;
+    let i = openIdx + 1;
+    while (i < text.length && depth > 0) {
+        const ch = text[i];
+        if (quote) {
+            if (ch === "\\" && i + 1 < text.length) i++;
+            else if (ch === quote) quote = null;
+        } else if (ch === '"' || ch === "'" || ch === "`") {
+            quote = ch;
+        } else if (ch === "{") {
+            depth++;
+        } else if (ch === "}") {
+            depth--;
+        }
+        i++;
+    }
+    return depth === 0 ? text.slice(openIdx + 1, i - 1) : null;
+}
+
+function extractTopLevelTableKeys(body) {
+    const map = new Map();
+    if (!body) return map;
+    let depth = 0;
+    let quote = null;
+    let cur = "";
+    const flush = () => {
+        const entry = cur.trim();
+        cur = "";
+        if (!entry) return;
+        const m = /^(?:([A-Za-z_]\w*)|\[\s*["']([A-Za-z_]\w*)["']\s*\])\s*=\s*([\s\S]+)$/.exec(entry);
+        if (!m) return;
+        const key = m[1] || m[2];
+        const rhs = m[3].trim();
+        map.set(key, !/^nil(?:\b|$)/.test(rhs));
+    };
+    for (let i = 0; i < body.length; i++) {
+        const ch = body[i];
+        if (quote) {
+            if (ch === "\\" && i + 1 < body.length) {
+                cur += ch + body[++i];
+                continue;
+            }
+            if (ch === quote) quote = null;
+            cur += ch;
+            continue;
+        }
+        if (ch === '"' || ch === "'" || ch === "`") {
+            quote = ch;
+            cur += ch;
+        } else if (ch === "{" || ch === "(" || ch === "[") {
+            depth++;
+            cur += ch;
+        } else if (ch === "}" || ch === ")" || ch === "]") {
+            depth = Math.max(0, depth - 1);
+            cur += ch;
+        } else if (depth === 0 && (ch === "," || ch === ";" || ch === "\n")) {
+            flush();
+        } else {
+            cur += ch;
+        }
+    }
+    flush();
+    return map;
+}
+
+function findReturnedLuauTable(cleanText) {
+    const lines = cleanText.split("\n");
+    let retLineIdx = -1;
+    for (let i = lines.length - 1; i >= 0; i--) {
+        if (/^return\b/.test(lines[i])) {
+            retLineIdx = i;
+            break;
+        }
+    }
+    if (retLineIdx < 0) {
+        for (let i = lines.length - 1; i >= 0; i--) {
+            if (/^\s*return\b/.test(lines[i])) {
+                retLineIdx = i;
+                break;
+            }
+        }
+    }
+    if (retLineIdx < 0) return null;
+    const indent = lines[retLineIdx].match(/^[ \t]*/)?.[0] ?? "";
+    const tail = lines.slice(retLineIdx).join("\n").trim();
+    const directOpen = /^return\s+(?:table\.freeze\s*\(\s*)?(?:setmetatable\s*\(\s*)?\{/.exec(tail);
+    if (directOpen) {
+        const body = extractBalancedBraceBody(tail, directOpen[0].length - 1);
+        return { name: null, indent, keys: extractTopLevelTableKeys(body) };
+    }
+    const named =
+        /^return\s+(?:table\.freeze\s*\(\s*)?(?:setmetatable\s*\(\s*)?([A-Za-z_]\w*)(?:\s*::[^,\n)]+)?(?:\s*,|\s*\)|\s*$)/.exec(
+            tail,
+        );
+    if (!named) return null;
+    return { name: named[1], indent, keys: new Map() };
+}
+
+function collectNamedTableExports(cleanText, tableName, targetIndent = "") {
+    const keys = new Map();
+    const esc = escapeRegExp(tableName);
+    const ind = escapeRegExp(targetIndent);
+    const stmtRe = new RegExp(
+        `^${ind}(?:(?:local|const)\\s+${esc}(?:\\s*:\\s*[^=\\n]+)?\\s*=\\s*([^\\n]*)|${esc}\\s*=\\s*([^\\n]*)|function\\s+${esc}[.:]([A-Za-z_]\\w*)|${esc}\\.([A-Za-z_]\\w*)\\s*=\\s*([^\\n;]+))`,
+        "gm",
+    );
+    for (const m of cleanText.matchAll(stmtRe)) {
+        const declRhs = m[1] ?? m[2];
+        if (declRhs !== undefined) {
+            keys.clear();
+            const openRel = /^(?:table\.freeze\s*\(\s*)?(?:setmetatable\s*\(\s*)?\{/.exec(declRhs);
+            if (openRel) {
+                const rhsStart = m.index + m[0].length - declRhs.length;
+                const body = extractBalancedBraceBody(cleanText, rhsStart + openRel[0].length - 1);
+                for (const [k, exported] of extractTopLevelTableKeys(body)) keys.set(k, exported);
+            }
+        } else if (m[3]) {
+            keys.set(m[3], true);
+        } else if (m[4]) {
+            keys.set(m[4], !/^nil(?:\b|$)/.test(m[5].trim()));
+        }
+    }
+    return keys;
+}
+
+/**
+ * True if `afterText` still exports `name` as a non-nil top-level entry on the module's returned table
+ * (e.g. `local Pulse = table.freeze({ read = read }); return Pulse` or `Pulse.read = Graph.read`).
+ * Rejects nested sub-table `holder` mismatches (e.g. `M.Sub.read` when only `M.read` exists).
+ */
+export function isLuauModuleTableExport(afterText, name, holder = "") {
+    if (!afterText || !name) return false;
+    const clean = stripLuauComments(afterText);
+    const ret = findReturnedLuauTable(clean);
+    if (!ret) return false;
+    if (holder && (!ret.name || holder !== ret.name)) return false;
+    if (!ret.name) return ret.keys.get(name) === true;
+    const keys = collectNamedTableExports(clean, ret.name, ret.indent);
+    return keys.get(name) === true;
+}
+
+function extractBalancedParenBody(text, openIdx) {
+    if (openIdx < 0 || text[openIdx] !== "(") return null;
+    let depth = 1;
+    let i = openIdx + 1;
+    while (i < text.length && depth > 0) {
+        if (text[i] === "(") depth++;
+        else if (text[i] === ")") depth--;
+        i++;
+    }
+    return depth === 0 ? text.slice(openIdx + 1, i - 1) : null;
+}
+
+function extractParamNamesFromList(paramList) {
+    const names = [];
+    if (!paramList) return names;
+    let depth = 0;
+    let cur = "";
+    const flush = () => {
+        const m = /^\s*([A-Za-z_]\w*)\b/.exec(cur);
+        if (m) names.push(m[1]);
+        cur = "";
+    };
+    for (const ch of paramList) {
+        if (ch === "(" || ch === "{" || ch === "<" || ch === "[") {
+            depth++;
+            cur += ch;
+        } else if (ch === ")" || ch === "}" || ch === ">" || ch === "]") {
+            depth = Math.max(0, depth - 1);
+            cur += ch;
+        } else if (depth === 0 && ch === ",") {
+            flush();
+        } else {
+            cur += ch;
+        }
+    }
+    flush();
+    return names;
+}
+
+function hasActiveEnclosingParam(priorSource, name) {
+    const lines = priorSource.split("\n");
+    const stack = [];
+    const fnRe = /\bfunction(?:\s+[A-Za-z_][\w.:]*)?\s*(?:<[^>\n]*>)?\s*\(/g;
+    for (const rawLine of lines) {
+        const indent = rawLine.match(/^[ \t]*/)?.[0].length ?? 0;
+        if (/^\s*end\b/.test(rawLine)) {
+            while (stack.length > 0 && stack[stack.length - 1].indent >= indent) stack.pop();
+        }
+        for (const m of rawLine.matchAll(fnRe)) {
+            const openIdx = m.index + m[0].length - 1;
+            const paramBody = extractBalancedParenBody(rawLine, openIdx);
+            const params = extractParamNamesFromList(paramBody);
+            const closedSameLine = /\bend\b/.test(rawLine.slice(openIdx));
+            if (!closedSameLine) stack.push({ indent, params });
+        }
+    }
+    return stack.some((frame) => frame.params.includes(name));
+}
+
+function hasPriorLocalBinding(priorSource, name) {
+    const esc = escapeRegExp(name);
+    if (new RegExp(`\\blocal\\s+function\\s+${esc}\\b`).test(priorSource)) return true;
+    for (const m of priorSource.matchAll(/\b(?:local|const)\s+([^=\n;]+)/g)) {
+        if (extractParamNamesFromList(m[1]).includes(name)) return true;
+    }
+    for (const m of priorSource.matchAll(/\bfor\s+([^=\n]+?)(?=\s+(?:in|=)\b)/g)) {
+        if (extractParamNamesFromList(m[1]).includes(name)) return true;
+    }
+    return hasActiveEnclosingParam(priorSource, name);
+}
+
+/**
+ * True if the use of `name` at `line` in `callerText` is a bare (unqualified) call/reference to a
+ * locally declared variable/helper (e.g. `local s = Pulse.signal(1); s()` in `tests/spec.luau`)
+ * rather than a qualified member access (`Pulse.s()`) or an alias of the module export (`local s = Pulse.s`).
+ */
+export function isLuauLocalOrShadowedUse(callerFile, callerText, line, name) {
+    if (!callerText || !name || !Number.isFinite(line) || line < 1) return false;
+    const lines = callerText.split("\n");
+    const rawLine = lines[line - 1];
+    if (!rawLine) return false;
+    const esc = escapeRegExp(name);
+    const cleanLine = stripLuauStrings(rawLine.replace(/--.*$/, ""));
+    if (new RegExp(`[A-Za-z0-9_\\)\\]\\}]\\s*[.:]\\s*${esc}(?!\\w)`).test(cleanLine)) return false;
+    if (!new RegExp(`(?<![A-Za-z0-9_.:])${esc}(?!\\w)`).test(cleanLine)) return false;
+    const priorSource = stripLuauComments(lines.slice(0, line).join("\n"));
+    const importAliasRe = new RegExp(
+        `\\b(?:local|const)\\s+${esc}(?:\\s*:\\s*[^=\\n]+)?\\s*=\\s*(?:require\\s*\\(|[A-Za-z_]\\w*\\s*(?:\\.\\s*${esc}(?!\\w)|\\[\\s*["']${esc}["']\\s*\\]))`,
+    );
+    if (importAliasRe.test(priorSource)) return false;
+    if (hasPriorLocalBinding(priorSource, name)) return true;
+    return name.length === 1 && LUAU_TEST_PATH_RE.test(callerFile || "");
+}
+
+/** Combined guard for false-positive Luau `is gone` / `is private` Stop-hook findings. */
+export function isLuauFalseGoneUse({ afterText, callerFile, callerText, line, name, holder = "" }) {
+    return (
+        isLuauModuleTableExport(afterText, name, holder) || isLuauLocalOrShadowedUse(callerFile, callerText, line, name)
+    );
+}

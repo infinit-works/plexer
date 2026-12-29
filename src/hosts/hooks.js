@@ -11,6 +11,8 @@ import {
 } from "../util/config-write.js";
 import { dirExists, writeFileAtomic } from "../util/fs.js";
 import { codexHome } from "../util/paths.js";
+import { instructionBody } from "./instructions.js";
+import { PLEXER_END, PLEXER_START, upsertSection } from "./sections.js";
 
 const GEMINI_PROJECT_EXPR = projectDirExpression("GEMINI");
 const CURSOR_PROJECT_EXPR = projectDirExpression("CURSOR");
@@ -65,14 +67,14 @@ const CODEX_HOOK_DEFS = [
     { event: "UserPromptSubmit", sub: "codex-prompt", timeout: 15 },
     {
         event: "PreToolUse",
-        matcher: "Read|Bash|Grep|Glob|shell|exec_command|shell_command|local_shell",
+        matcher: "Read|Bash|Grep|Glob|shell|exec|exec_command|shell_command|local_shell",
         sub: "codex-pre-tool",
         timeout: 8,
     },
     { event: "PostToolUse", matcher: "apply_patch|Write|Edit|MultiEdit", sub: "codex-post-edit", timeout: 10 },
     {
         event: "PostToolUse",
-        matcher: "Read|ExitPlanMode|Bash|shell|exec_command|shell_command|local_shell",
+        matcher: "Read|ExitPlanMode|Bash|shell|exec|exec_command|shell_command|local_shell",
         sub: "codex-post-tool",
         timeout: 8,
     },
@@ -86,56 +88,35 @@ const FEATURES_TABLE = /^\[features\](?:\s*#.*)?$/;
 const CODEX_HOOKS_KEY = /^codex_hooks\s*=\s*(true|false)(?:\s*(#.*))?$/;
 const PLEXER_MANAGED_HOOKS_LINE = /^\s*codex_hooks\s*=\s*true\s*#\s*plexer\s*$/;
 
+function skipTomlQuoted(line, start, quote) {
+    let i = start + 1;
+    while (i < line.length) {
+        if (quote === '"' && line[i] === "\\") i += 2;
+        else if (line[i] === quote) return i + 1;
+        else i += 1;
+    }
+    return i;
+}
+
 function advanceTomlTripleState(line, tripleDelim) {
     let delim = tripleDelim;
     let i = 0;
     while (i < line.length) {
         if (delim) {
-            if (delim === '"""' && line[i] === "\\") {
-                i += 2;
-                continue;
-            }
-            if (line.startsWith(delim, i)) {
+            if (delim === '"""' && line[i] === "\\") i += 2;
+            else if (line.startsWith(delim, i)) {
                 delim = null;
                 i += 3;
-                continue;
-            }
-            i += 1;
+            } else i += 1;
             continue;
         }
         if (line[i] === "#") break;
-        if (line.startsWith('"""', i)) {
-            delim = '"""';
+        if (line.startsWith('"""', i) || line.startsWith("'''", i)) {
+            delim = line.slice(i, i + 3);
             i += 3;
-            continue;
-        }
-        if (line.startsWith("'''", i)) {
-            delim = "'''";
-            i += 3;
-            continue;
-        }
-        if (line[i] === '"') {
-            i += 1;
-            while (i < line.length) {
-                if (line[i] === "\\") {
-                    i += 2;
-                    continue;
-                }
-                if (line[i] === '"') {
-                    i += 1;
-                    break;
-                }
-                i += 1;
-            }
-            continue;
-        }
-        if (line[i] === "'") {
-            i += 1;
-            while (i < line.length && line[i] !== "'") i += 1;
-            if (i < line.length) i += 1;
-            continue;
-        }
-        i += 1;
+        } else if (line[i] === '"' || line[i] === "'") {
+            i = skipTomlQuoted(line, i, line[i]);
+        } else i += 1;
     }
     return delim;
 }
@@ -289,6 +270,36 @@ export function geminiHookEntries(shimPath, opts = {}) {
             ],
         },
     }));
+}
+
+export function codexInstructionsTarget(home, { hooks = true } = {}) {
+    const base = codexHome(home);
+    if (!dirExists(base)) return null;
+    return {
+        hostId: "agents",
+        scope: "global",
+        kind: "instruction",
+        id: "codex-instructions",
+        path: join(base, "AGENTS.md"),
+        what: "global Codex fenced plexer instructions",
+        hooks,
+    };
+}
+
+export function isCodexInstructionsConfigured(text, { hooks = true } = {}) {
+    const lines = String(text ?? "").split(/\r\n|\n/);
+    const start = lines.findIndex((l) => l.trim() === PLEXER_START);
+    const end = start < 0 ? -1 : lines.findIndex((l, i) => i > start && l.trim() === PLEXER_END);
+    if (start < 0 || end < 0) return false;
+    const expected = `${PLEXER_START}\n${instructionBody({ hooks }).replace(/\r/g, "").replace(/\s+$/, "")}\n${PLEXER_END}`;
+    return lines.slice(start, end + 1).join("\n") === expected;
+}
+
+export function installCodexInstructions(home, { hooks = true } = {}) {
+    const target = codexInstructionsTarget(home, { hooks });
+    if (!target) return [];
+    const { action } = upsertSection(target.path, instructionBody({ hooks }));
+    return [{ id: target.id, path: target.path, action }];
 }
 
 export function installCodexHooks(home) {

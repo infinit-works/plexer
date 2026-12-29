@@ -898,7 +898,7 @@ describe("detectors: cached detectors, oracle and radar", () => {
                 assert.deepEqual(selfConflicts, { direct: [], cone: [] });
                 assert.equal(formatConflictWarning(selfConflicts), "");
 
-                // New session worker-z touching src/auth.js sees direct (worker-a) + 1-hop caller (worker-b) & callee (worker-c), NOT worker-d
+                // Default conflict detection reports direct same-file conflict only (no noisy 1-hop cone spam)
                 const conflicts = store.detectSessionConflicts(repo, {
                     sessionId: "worker-z",
                     relFile: "src/auth.js",
@@ -912,20 +912,35 @@ describe("detectors: cached detectors, oracle and radar", () => {
                 assert.equal(conflicts.direct[0].sessionId, "worker-a");
                 assert.equal(conflicts.direct[0].relFile, "src/auth.js");
                 assert.deepEqual(conflicts.direct[0].overlapSymbols, ["verifyToken"]);
-
-                assert.equal(conflicts.cone.length, 2);
-                assert.deepEqual(
-                    conflicts.cone.map((c) => `${c.sessionId}:${c.relFile}:${c.direction}`),
-                    ["worker-b:src/routes.js:caller", "worker-c:src/crypto.js:callee"],
-                );
+                assert.equal(conflicts.cone.length, 0, "default conflict detection must suppress 1-hop cone spam");
 
                 const warning = store.formatConflictWarning(conflicts);
                 assert.ok(warning.startsWith("[plexer] other sessions are editing here: "));
                 assert.ok(!warning.includes("\n"), "warning must be single-line");
                 assert.match(warning, /worker-a on src\/auth\.js/);
-                assert.match(warning, /worker-b on src\/routes\.js \(caller\)/);
-                assert.match(warning, /worker-c on src\/crypto\.js \(callee\)/);
+                assert.ok(!warning.includes("worker-b"));
+                assert.ok(!warning.includes("worker-c"));
                 assert.ok(!warning.includes("worker-d"));
+
+                // Opting into includeCone: true still surfaces 1-hop caller/callee conflicts when requested
+                const withCone = store.detectSessionConflicts(repo, {
+                    sessionId: "worker-z",
+                    relFile: "src/auth.js",
+                    symbols: ["verifyToken"],
+                    graph,
+                    includeCone: true,
+                    windowMs: 15 * 60_000,
+                    now: clock + 5_000,
+                });
+                assert.equal(withCone.cone.length, 2);
+                assert.deepEqual(
+                    withCone.cone.map((c) => `${c.sessionId}:${c.relFile}:${c.direction}`),
+                    ["worker-b:src/routes.js:caller", "worker-c:src/crypto.js:callee"],
+                );
+                const coneWarning = store.formatConflictWarning(withCone, { includeCone: true });
+                assert.match(coneWarning, /worker-b on src\/routes\.js \(caller\)/);
+                assert.match(coneWarning, /worker-c on src\/crypto\.js \(callee\)/);
+                assert.ok(!coneWarning.includes("worker-d"));
 
                 // Window expiry: after 16 minutes (> 15m windowMs), touches expire cleanly
                 const expired = store.detectSessionConflicts(repo, {

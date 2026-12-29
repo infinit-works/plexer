@@ -190,7 +190,7 @@ describe("Workstream 3: Cost Reduction, Host Hook Parity & Compact 123: Wire For
             const codexHooks = JSON.parse(readFileSync(join(home, ".codex", "hooks.json"), "utf8")).hooks;
             assert.equal(
                 codexHooks.PreToolUse?.[0]?.matcher,
-                "Read|Bash|Grep|Glob|shell|exec_command|shell_command|local_shell",
+                "Read|Bash|Grep|Glob|shell|exec|exec_command|shell_command|local_shell",
             );
             assert.ok(codexHooks.PostToolUse?.some((h) => h.matcher?.includes("Read")));
 
@@ -227,30 +227,49 @@ describe("Workstream 3: Cost Reduction, Host Hook Parity & Compact 123: Wire For
             assert.equal(widenOut.decision, "allow");
             assert.equal(widenOut.overwrite?.EndLine, 190);
 
-            // Unedited Turn-0 40-line span triggers 35L/1.4KB soft clamp + nudge on 1st attempt, deny on 2nd repeat, allow on 3rd retry
+            // Wave 6A zero-turn duplicate-read policy: <=40L passes silently, 41..120L soft-clamps without denying,
+            // and >120L denies only on 3rd consecutive identical unchanged read (unlocking on explicit 4th retry).
             const t0State = {
                 turn0Matched: true,
                 editedInPrompt: false,
                 turn0SeenKeys: ["src/big190.js"],
-                seenSpans: { "src/big190.js": [[1, 45]] },
+                seenSpans: { "src/big190.js": [[1, 150]] },
                 seenMtimes: {},
             };
             stampSeenMtime(t0State, "src/big190.js", file190);
-            const t0Soft = evaluateAgyPreTool(
+            const t0Tiny = evaluateAgyPreTool(
                 { tool_name: "Read", tool_input: { file_path: file190, offset: 1, limit: 40 } },
                 { workspaceDirs: [repo], repoRoot: repo, agyState: t0State, hostKind: "claude", geminiProfile: false },
             );
-            assert.equal(t0Soft.decision, "allow");
-            assert.deepEqual(t0Soft.overwrite, { StartLine: 1, EndLine: 20 });
-            assert.match(String(t0Soft.additionalContext || ""), /already in context/);
+            assert.equal(t0Tiny.decision, "allow");
+            assert.equal(t0Tiny.overwrite, undefined);
+            const t0Mid = evaluateAgyPreTool(
+                { tool_name: "Read", tool_input: { file_path: file190, offset: 1, limit: 80 } },
+                { workspaceDirs: [repo], repoRoot: repo, agyState: t0State, hostKind: "claude", geminiProfile: false },
+            );
+            assert.equal(t0Mid.decision, "allow");
+            assert.deepEqual(t0Mid.overwrite, { StartLine: 1, EndLine: 20 });
+            assert.match(String(t0Mid.additionalContext || ""), /already in context/);
+            const t0Big1 = evaluateAgyPreTool(
+                { tool_name: "Read", tool_input: { file_path: file190, offset: 1, limit: 140 } },
+                { workspaceDirs: [repo], repoRoot: repo, agyState: t0State, hostKind: "claude", geminiProfile: false },
+            );
+            assert.equal(t0Big1.decision, "allow");
+            assert.deepEqual(t0Big1.overwrite, { StartLine: 1, EndLine: 20 });
+            const t0Big2 = evaluateAgyPreTool(
+                { tool_name: "Read", tool_input: { file_path: file190, offset: 1, limit: 140 } },
+                { workspaceDirs: [repo], repoRoot: repo, agyState: t0State, hostKind: "claude", geminiProfile: false },
+            );
+            assert.equal(t0Big2.decision, "allow");
+            assert.deepEqual(t0Big2.overwrite, { StartLine: 1, EndLine: 20 });
             const t0Deny = evaluateAgyPreTool(
-                { tool_name: "Read", tool_input: { file_path: file190, offset: 1, limit: 40 } },
+                { tool_name: "Read", tool_input: { file_path: file190, offset: 1, limit: 140 } },
                 { workspaceDirs: [repo], repoRoot: repo, agyState: t0State, hostKind: "claude", geminiProfile: false },
             );
             assert.equal(t0Deny.decision, "deny");
             assert.match(String(t0Deny.reason || ""), /already in your context window/);
             const t0Retry = evaluateAgyPreTool(
-                { tool_name: "Read", tool_input: { file_path: file190, offset: 1, limit: 40 } },
+                { tool_name: "Read", tool_input: { file_path: file190, offset: 1, limit: 140 } },
                 { workspaceDirs: [repo], repoRoot: repo, agyState: t0State, hostKind: "claude", geminiProfile: false },
             );
             assert.equal(t0Retry.decision, "allow");

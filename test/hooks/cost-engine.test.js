@@ -79,16 +79,24 @@ describe("Cost engine & anti-drift hook fixes", () => {
                         "file-kind fenced hit must be recorded in turn0SeenKeys",
                     );
 
-                    // Duplicate read of the >=35L inlined test file gets soft-clamped on first repeat
-                    const dupPlan = computeReadPreToolWidening(
+                    // <=40L duplicate read passes silently; >40L inlined test file gets soft-clamped without denying
+                    const tinyDup = computeReadPreToolWidening(
                         { AbsolutePath: join(repo, "test", "fees.test.js"), StartLine: 1, EndLine: 40 },
+                        repo,
+                        st,
+                        { budgetTier: "high" },
+                    );
+                    assert.equal(tinyDup, null, "<=40L duplicate read must pass silently without blocking");
+
+                    const dupPlan = computeReadPreToolWidening(
+                        { AbsolutePath: join(repo, "test", "fees.test.js"), StartLine: 1, EndLine: 42 },
                         repo,
                         st,
                         { budgetTier: "high" },
                     );
                     assert.ok(
                         dupPlan?.softNudge,
-                        "re-reading Turn-0 inlined file-kind hit must soft-clamp instead of silently dumping",
+                        "re-reading >40L Turn-0 inlined file-kind hit must soft-clamp instead of silently dumping",
                     );
                     assert.match(dupPlan.additionalContext || "", /already in context/i);
                 }

@@ -5,7 +5,13 @@ import { homedir } from "node:os";
 import { HOSTS } from "./registry.js";
 import { PLEXER_START, PLEXER_END, hasSection } from "./sections.js";
 import { mcpTargets, stripTomlSection } from "./mcp-config.js";
-import { cursorHookTargets, geminiHookTargets, hookTargets, stripCodexHooksFeature } from "./hooks.js";
+import {
+    codexInstructionsTarget,
+    cursorHookTargets,
+    geminiHookTargets,
+    hookTargets,
+    stripCodexHooksFeature,
+} from "./hooks.js";
 import { antigravitySkillTargets, isManagedSkillDir, managedPluginDigest } from "./antigravity.js";
 import { claudeGlobalTargets, claudeTargets } from "../claude/init.js";
 import { isPlexerAllowEntry, isPlexerFooterRegex, isPlexerStatusline } from "../claude/settings-merge.js";
@@ -326,6 +332,9 @@ function addGlobalTargets(add, home, opts, exclude, sets) {
                 return t.path.endsWith(".json") ? stripCodexHooks(t.path, a) : removeFile(t.path, a);
             });
         }
+        const codexInstr = codexInstructionsTarget(home);
+        if (codexInstr)
+            add("agents", codexInstr.path, codexInstr.what, "global", (a) => stripSection(codexInstr.path, a));
         const sl = join(home, ".agents", "skills", "plexer");
         add("agents", sl, "plexer skill symlink", "global", (a) => removeSymlink(sl, a));
     }
