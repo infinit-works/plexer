@@ -1757,3 +1757,102 @@ Runs per cell: 5 first indexes, 10 questions, 5 edits, 20 post-edit hooks, 10 pr
 - **From the shell**, Plexer and codegraph start without their background service. codebase-memory's is running, and its client takes about half a second per command whatever the project.
 - **After an edit**, Plexer runs `callers`, which refreshes the index. codegraph runs `sync` and `callers`; codebase-memory `index_repository` and `trace_path`. In a session their servers can also watch the files themselves.
 - **\* Running server:** median output size in KB is shown alongside latency because each server returns a different payload size (Plexer `explore`, codegraph `codegraph_explore`, codebase-memory `search_graph`).
+
+## 2026-12-29, zod, click, httpx, cobra, gin, clap, flux
+
+Sealed projects. 151 s (all processes together: retrieval 512 s, plain 51 s, graph 24 s).
+
+How this is measured, and its limits: [README.md](README.md). A graph score combines how many of the listed uses are **right** and how many of the real ones were **found** (F1). Brackets and ± give the range that chance alone explains, 95% of the time. **Shown in 8 KB** is the share of the functions to change that appear in the first 8 KB of the answer, by name or line range, so a line in a list is enough: an answer can name dozens of places. **Source printed** is the share of their lines that can be read there; a list of places scores zero. A dash means there was nothing to score.
+
+Measured on 2026-12-29, AMD Ryzen 7 5800X 8-Core Processor, 4 cores, with plexer 4.0.0.
+
+### Graph: which files use a definition?
+
+| project | Plexer |
+| :-- | --: |
+| zod (typescript) | 86% (95% right, 79% found) ±3 |
+| click (python) | 97% (100% right, 95% found) ±3 |
+| httpx (python) | 94% (99% right, 90% found) ±3 |
+| cobra (go) | 100% (100% right, 100% found) ±0 |
+| gin (go) | 98% (100% right, 97% found) ±1 |
+| clap (rust) | 89% (100% right, 80% found) ±2 |
+| flux (luau) | 82% (69% right, 99% found) ±6 |
+| **mean without Luau** | **94%** (93–95) |
+
+### Graph: which functions use it?
+
+| project | Plexer |
+| :-- | --: |
+| zod (typescript) | 92% (99% right, 87% found) |
+| click (python) | 98% (100% right, 97% found) |
+| httpx (python) | 89% (100% right, 81% found) |
+| cobra (go) | 100% (100% right, 100% found) |
+| gin (go) | 99% (100% right, 99% found) |
+| clap (rust) | 94% (99% right, 89% found) |
+| flux (luau) | 92% (85% right, 99% found) |
+| **mean without Luau** | **95%** (94–97) |
+
+### Graph: module-level values (file-level F1)
+
+| project | Plexer |
+| :-- | --: |
+| zod (typescript) | 31% (48% right, 23% found) |
+| click (python) | 100% (100% right, 100% found) |
+| httpx (python) | 98% (100% right, 96% found) |
+| cobra (go) | 100% (100% right, 100% found) |
+| gin (go) | 100% (100% right, 99% found) |
+| clap (rust) | 75% (100% right, 60% found) |
+| flux (luau) | 38% (25% right, 78% found) |
+| **mean without Luau** | **84%** (78–89) |
+
+### Graph: all definitions including module-level values (file-level F1)
+
+| project | Plexer |
+| :-- | --: |
+| zod (typescript) | 79% (91% right, 70% found) |
+| click (python) | 97% (100% right, 95% found) |
+| httpx (python) | 95% (99% right, 91% found) |
+| cobra (go) | 100% (100% right, 100% found) |
+| gin (go) | 99% (100% right, 97% found) |
+| clap (rust) | 89% (100% right, 80% found) |
+| flux (luau) | 73% (58% right, 96% found) |
+| **mean without Luau** | **93%** (92–94) |
+
+### Graph: share of files found, by kind of use, without Luau
+
+|  | Plexer |
+| :-- | --: |
+| calls | 81% |
+| uses of types | 93% |
+| names defined more than once | 74% |
+| uses of module-level values | 41% |
+
+### Retrieval: 138 requests that do not name the code (main score)
+
+| tool | in 2 KB | in 4 KB | in 8 KB | code-ready (2/4/8 KB) | zod, 8 KB | click, 8 KB | cobra, 8 KB | clap, 8 KB | source printed, 8 KB | whole answer | answer size |
+| :-- | --: | --: | --: | --: | --: | --: | --: | --: | --: | --: | --: |
+| Plexer `explore` | 51% (43–59) | 52% (44–61) | 70% (62–77) | 11% / 20% / 29% | 73% | 68% | 83% | 57% | 31% | 70% | 7.0 KB |
+| Plexer `prompt hook` (alternative) | 46% (38–54) | 55% (47–64) | 55% (47–64) | 9% / 11% / 11% | 62% | 54% | 72% | 35% | 13% | 55% | 2.4 KB |
+
+### Retrieval: 22 requests that name the code (easy)
+
+| tool | in 2 KB | in 4 KB | in 8 KB | code-ready (2/4/8 KB) | zod, 8 KB | click, 8 KB | cobra, 8 KB | clap, 8 KB | source printed, 8 KB | whole answer | answer size |
+| :-- | --: | --: | --: | --: | --: | --: | --: | --: | --: | --: | --: |
+| Plexer `explore` | 80% (68–92) | 82% (70–94) | 92% (85–99) | 41% / 63% / 67% | 88% | 96% | 93% | 100% | 69% | 92% | 7.8 KB |
+| Plexer `prompt hook` (alternative) | 75% (61–90) | 81% (66–93) | 81% (66–93) | 44% / 48% / 48% | 88% | 93% | 53% | 75% | 51% | 81% | 3.0 KB |
+
+### Retrieval: 45 everyday questions, one right place is enough
+
+| tool | in 2 KB | in 4 KB | in 8 KB | code-ready (2/4/8 KB) | zod, 8 KB | click, 8 KB | cobra, 8 KB | bug, 8 KB | change, 8 KB | how, 8 KB | where, 8 KB | type, 8 KB | top-level, 8 KB | declaration printed, 8 KB | answer size |
+| :-- | --: | --: | --: | --: | --: | --: | --: | --: | --: | --: | --: | --: | --: | --: | --: |
+| Plexer `explore` | 53% (38–67) | 53% (38–67) | 76% (62–89) | 20% / 31% / 40% | 67% | 87% | 73% | 75% | 67% | 100% | 67% | 67% | 67% | 40% | 7.1 KB |
+| Plexer `prompt hook` | 53% (38–67) | 58% (44–71) | 58% (44–71) | 22% / 24% / 24% | 47% | 67% | 60% | 42% | 67% | 78% | 67% | 67% | 0% | 24% | 2.7 KB |
+
+### Retrieval: requests that have nothing to do with the project
+
+Primary score: **named no code** (a short answer that still names unrelated code files fails).
+
+| tool | named no code | code files named | answer size | under 1 KB (secondary) |
+| :-- | --: | --: | --: | --: |
+| Plexer `explore` | 19 of 24 | 3.9 | 1.8 KB | 19 of 24 |
+| Plexer `prompt hook` | 19 of 24 | 2.2 | 0.5 KB | 19 of 24 |
