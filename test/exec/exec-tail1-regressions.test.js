@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { delimiter, join, resolve } from "node:path";
 import { describe, it } from "node:test";
 import { classifyExecFilterKind } from "../../src/exec/compress.js";
-import { buildExecEnv, collectWalkRoots, extractLeadingCdDir, isSafeAncestorDir } from "../../src/exec/env.js";
+import { buildExecEnv, collectWalkRoots, extractLeadingCdDir, isSafeAncestorDir } from "../../src/util/exec-env.js";
 import { filterLintBuildOutput } from "../../src/exec/filters/lint.js";
 import { buildSpawnCommandArgs } from "../../src/exec/process.js";
 import { runExecCommand } from "../../src/exec/run.js";

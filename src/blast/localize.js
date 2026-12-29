@@ -203,159 +203,165 @@ function extractLineFrames(line) {
     return out;
 }
 
-export function extractFailureFrames(rawOutput, rootDir, { alreadyStripped = false, graph = null, cwd = null } = {}) {
-    const clean = (alreadyStripped ? String(rawOutput ?? "") : stripAnsi(rawOutput)).replace(/\r\n/g, "\n");
-    if (!clean.trim()) return [];
-    const absRoot = rootDir ? resolve(rootDir) : process.cwd();
-    const realRoot = tryRealpath(absRoot) ?? absRoot;
-    const rawCwd = cwd ? resolve(cwd) : null;
-    const absCwd = rawCwd && !isOutsideRelativePath(relative(absRoot, rawCwd)) ? rawCwd : null;
-    const repoPaths = collectGraphRepoPaths(graph);
-
-    const ordered = [];
-    const fallbackMeta = [];
-    let pyBlock = null;
-    let pyShortBlock = null;
-    let pendingBiome = null;
-    let pendingStylishFile = null;
-    const flushPyBlock = () => {
-        if (pyBlock && pyBlock.length > 0) {
-            pyBlock.reverse();
-            ordered.push(...pyBlock);
-        }
-        pyBlock = null;
-    };
-    const flushPyShortBlock = () => {
-        if (pyShortBlock && pyShortBlock.length > 0) {
-            pyShortBlock.reverse();
-            ordered.push(...pyShortBlock);
-        }
-        pyShortBlock = null;
-    };
-    const flushBiome = () => {
-        if (pendingBiome && !pendingBiome.emitted) {
-            ordered.push({
-                file: pendingBiome.file,
-                line: pendingBiome.fallbackLine ?? 1,
-                col: null,
-                fn: null,
-                raw: pendingBiome.raw,
-            });
-        }
-        pendingBiome = null;
-    };
-
-    for (const line of clean.split("\n")) {
-        if (PY_TRACEBACK_HDR_RE.test(line)) {
-            flushBiome();
-            pendingStylishFile = null;
-            flushPyShortBlock();
-            flushPyBlock();
-            pyBlock = [];
-            continue;
-        }
-        const biomeHdr = BIOME_HEADER_RE.exec(line);
-        if (biomeHdr) {
-            flushBiome();
-            pendingStylishFile = null;
-            flushPyShortBlock();
-            flushPyBlock();
-            const file = normalizeFramePath(biomeHdr[1], absRoot, realRoot, repoPaths, absCwd);
-            if (file) {
-                pendingBiome = { file, fallbackLine: null, emitted: false, raw: line.trim() };
-            }
-            continue;
-        }
-        if (pendingBiome) {
-            if (BIOME_SUMMARY_RE.test(line)) {
-                flushBiome();
-            } else {
-                const diffM = BIOME_DIFF_LINE_RE.exec(line) || BIOME_POINTER_LINE_RE.exec(line);
-                if (diffM) {
-                    if (!pendingBiome.emitted) {
-                        const ln = parseLineNum(diffM[1]);
-                        if (ln) {
-                            ordered.push({ file: pendingBiome.file, line: ln, col: null, fn: null, raw: line.trim() });
-                            pendingBiome.emitted = true;
-                        }
-                    }
-                    continue;
-                }
-                const ctxM = BIOME_CTX_LINE_RE.exec(line);
-                if (ctxM) {
-                    if (!pendingBiome.emitted && pendingBiome.fallbackLine === null) {
-                        pendingBiome.fallbackLine = parseLineNum(ctxM[1]);
-                    }
-                    continue;
-                }
-                if (BIOME_GUTTER_LINE_RE.test(line)) {
-                    continue;
-                }
-            }
-        }
-        if (pendingStylishFile) {
-            const esM = ESLINT_ITEM_RE.exec(line);
-            if (esM) {
-                const ln = parseLineNum(esM[1]);
-                if (ln) {
-                    flushBiome();
-                    flushPyShortBlock();
-                    flushPyBlock();
-                    ordered.push({
-                        file: pendingStylishFile,
-                        line: ln,
-                        col: parseLineNum(esM[2]),
-                        fn: null,
-                        raw: line.trim(),
-                    });
-                    continue;
-                }
-            } else if (line.trim() && !/^\s+/.test(line)) {
-                pendingStylishFile = null;
-            }
-        }
-        const candidates = extractLineFrames(line);
-        if (candidates.length === 0) {
-            if (pyBlock && /^\S/.test(line)) flushPyBlock();
-            if (pyShortBlock && /^\S/.test(line)) flushPyShortBlock();
-            if (!/^\s+/.test(line)) {
-                const pathM = STANDALONE_PATH_RE.exec(line);
-                if (pathM) {
-                    const f = normalizeFramePath(pathM[1], absRoot, realRoot, repoPaths, absCwd);
-                    if (f && (repoPaths?.set?.has(f) || tryStatSync(resolve(absRoot, f))?.isFile())) {
-                        pendingStylishFile = f;
-                    }
-                }
-            }
-            continue;
-        }
-        for (const parsed of candidates) {
-            if (!parsed.line) continue;
-            if (parsed.kind === "pyshort") {
-                flushPyBlock();
-                if (!pyShortBlock) pyShortBlock = [];
-            }
-            const file = normalizeFramePath(parsed.rawPath, absRoot, realRoot, repoPaths, absCwd);
-            if (!file) continue;
-            const entry = { file, line: parsed.line, col: parsed.col ?? null, fn: parsed.fn ?? null, raw: line.trim() };
-            if (parsed.kind === "meta") {
-                fallbackMeta.push(entry);
-            } else if (pyBlock && parsed.kind === "py") {
-                pyBlock.push(entry);
-            } else if (pyShortBlock && parsed.kind === "pyshort") {
-                pyShortBlock.push(entry);
-            } else {
-                flushBiome();
-                flushPyShortBlock();
-                flushPyBlock();
-                ordered.push(entry);
-            }
-        }
+function flushPyBlock(state) {
+    if (state.pyBlock && state.pyBlock.length > 0) {
+        state.pyBlock.reverse();
+        state.ordered.push(...state.pyBlock);
     }
-    flushBiome();
-    flushPyShortBlock();
-    flushPyBlock();
+    state.pyBlock = null;
+}
 
+function flushPyShortBlock(state) {
+    if (state.pyShortBlock && state.pyShortBlock.length > 0) {
+        state.pyShortBlock.reverse();
+        state.ordered.push(...state.pyShortBlock);
+    }
+    state.pyShortBlock = null;
+}
+
+function flushBiome(state) {
+    if (state.pendingBiome && !state.pendingBiome.emitted) {
+        state.ordered.push({
+            file: state.pendingBiome.file,
+            line: state.pendingBiome.fallbackLine ?? 1,
+            col: null,
+            fn: null,
+            raw: state.pendingBiome.raw,
+        });
+    }
+    state.pendingBiome = null;
+}
+
+function flushAllPendingBlocks(state) {
+    flushBiome(state);
+    flushPyShortBlock(state);
+    flushPyBlock(state);
+}
+
+function consumePendingBiomeLine(line, state) {
+    if (!state.pendingBiome) return false;
+    if (BIOME_SUMMARY_RE.test(line)) {
+        flushBiome(state);
+        return false;
+    }
+    const diffM = BIOME_DIFF_LINE_RE.exec(line) || BIOME_POINTER_LINE_RE.exec(line);
+    if (diffM) {
+        if (!state.pendingBiome.emitted) {
+            const ln = parseLineNum(diffM[1]);
+            if (ln) {
+                state.ordered.push({ file: state.pendingBiome.file, line: ln, col: null, fn: null, raw: line.trim() });
+                state.pendingBiome.emitted = true;
+            }
+        }
+        return true;
+    }
+    const ctxM = BIOME_CTX_LINE_RE.exec(line);
+    if (ctxM) {
+        if (!state.pendingBiome.emitted && state.pendingBiome.fallbackLine === null) {
+            state.pendingBiome.fallbackLine = parseLineNum(ctxM[1]);
+        }
+        return true;
+    }
+    return BIOME_GUTTER_LINE_RE.test(line);
+}
+
+function consumePendingStylishLine(line, state) {
+    if (!state.pendingStylishFile) return false;
+    const esM = ESLINT_ITEM_RE.exec(line);
+    if (esM) {
+        const ln = parseLineNum(esM[1]);
+        if (!ln) return false;
+        flushAllPendingBlocks(state);
+        state.ordered.push({
+            file: state.pendingStylishFile,
+            line: ln,
+            col: parseLineNum(esM[2]),
+            fn: null,
+            raw: line.trim(),
+        });
+        return true;
+    }
+    if (line.trim() && !/^\s+/.test(line)) {
+        state.pendingStylishFile = null;
+    }
+    return false;
+}
+
+function handleNoFrameLine(line, state) {
+    if (state.pyBlock && /^\S/.test(line)) flushPyBlock(state);
+    if (state.pyShortBlock && /^\S/.test(line)) flushPyShortBlock(state);
+    if (/^\s+/.test(line)) return;
+    const pathM = STANDALONE_PATH_RE.exec(line);
+    if (!pathM) return;
+    const f = normalizeFramePath(pathM[1], state.absRoot, state.realRoot, state.repoPaths, state.absCwd);
+    if (f && (state.repoPaths?.set?.has(f) || tryStatSync(resolve(state.absRoot, f))?.isFile())) {
+        state.pendingStylishFile = f;
+    }
+}
+
+function routeFrameEntry(kind, entry, state) {
+    if (kind === "meta") {
+        state.fallbackMeta.push(entry);
+        return;
+    }
+    if (state.pyBlock && kind === "py") {
+        state.pyBlock.push(entry);
+        return;
+    }
+    if (state.pyShortBlock && kind === "pyshort") {
+        state.pyShortBlock.push(entry);
+        return;
+    }
+    flushAllPendingBlocks(state);
+    state.ordered.push(entry);
+}
+
+function appendParsedCandidates(candidates, line, state) {
+    const raw = line.trim();
+    for (const parsed of candidates) {
+        if (!parsed.line) continue;
+        if (parsed.kind === "pyshort") {
+            flushPyBlock(state);
+            if (!state.pyShortBlock) state.pyShortBlock = [];
+        }
+        const file = normalizeFramePath(parsed.rawPath, state.absRoot, state.realRoot, state.repoPaths, state.absCwd);
+        if (!file) continue;
+        routeFrameEntry(
+            parsed.kind,
+            { file, line: parsed.line, col: parsed.col ?? null, fn: parsed.fn ?? null, raw },
+            state,
+        );
+    }
+}
+
+function processFailureLine(line, state) {
+    if (PY_TRACEBACK_HDR_RE.test(line)) {
+        state.pendingStylishFile = null;
+        flushAllPendingBlocks(state);
+        state.pyBlock = [];
+        return;
+    }
+    const biomeHdr = BIOME_HEADER_RE.exec(line);
+    if (biomeHdr) {
+        state.pendingStylishFile = null;
+        flushAllPendingBlocks(state);
+        const file = normalizeFramePath(biomeHdr[1], state.absRoot, state.realRoot, state.repoPaths, state.absCwd);
+        if (file) {
+            state.pendingBiome = { file, fallbackLine: null, emitted: false, raw: line.trim() };
+        }
+        return;
+    }
+    if (consumePendingBiomeLine(line, state)) return;
+    if (consumePendingStylishLine(line, state)) return;
+    const candidates = extractLineFrames(line);
+    if (candidates.length === 0) {
+        handleNoFrameLine(line, state);
+        return;
+    }
+    appendParsedCandidates(candidates, line, state);
+}
+
+function dedupeFrames(ordered, fallbackMeta) {
     const unique = [];
     const seen = new Map();
     for (const f of [...ordered, ...fallbackMeta]) {
@@ -370,6 +376,32 @@ export function extractFailureFrames(rawOutput, rootDir, { alreadyStripped = fal
         unique.push(f);
     }
     return unique;
+}
+
+export function extractFailureFrames(rawOutput, rootDir, { alreadyStripped = false, graph = null, cwd = null } = {}) {
+    const clean = (alreadyStripped ? String(rawOutput ?? "") : stripAnsi(rawOutput)).replace(/\r\n/g, "\n");
+    if (!clean.trim()) return [];
+    const absRoot = rootDir ? resolve(rootDir) : process.cwd();
+    const realRoot = tryRealpath(absRoot) ?? absRoot;
+    const rawCwd = cwd ? resolve(cwd) : null;
+    const absCwd = rawCwd && !isOutsideRelativePath(relative(absRoot, rawCwd)) ? rawCwd : null;
+    const state = {
+        absRoot,
+        realRoot,
+        absCwd,
+        repoPaths: collectGraphRepoPaths(graph),
+        ordered: [],
+        fallbackMeta: [],
+        pyBlock: null,
+        pyShortBlock: null,
+        pendingBiome: null,
+        pendingStylishFile: null,
+    };
+    for (const line of clean.split("\n")) {
+        processFailureLine(line, state);
+    }
+    flushAllPendingBlocks(state);
+    return dedupeFrames(state.ordered, state.fallbackMeta);
 }
 
 function extractErrorSummary(rawOutput, { alreadyStripped = false } = {}) {

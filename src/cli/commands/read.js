@@ -574,30 +574,32 @@ async function maybeAutoFoldOverflowBlocks(ctx, dir, globalDir, blocks, opts, { 
     return replacements;
 }
 
-export async function executeReadOrViewAction(ctx, spansArg, opts, isViewAlias = false) {
-    if (await printSpill(ctx, spanTokens(spansArg)[0] || "", opts)) return;
-    if (opts.skeleton) {
-        const files = (Array.isArray(spansArg) ? spansArg : [spansArg])
-            .flatMap((s) => String(s).split(","))
-            .map((s) => parseSpanSpec(s)?.file || s.trim())
-            .filter(Boolean);
-        return printSkeletons(ctx, files, opts);
-    }
+function resolveSkeletonFiles(spansArg) {
+    return (Array.isArray(spansArg) ? spansArg : [spansArg])
+        .flatMap((s) => String(s).split(","))
+        .map((s) => parseSpanSpec(s)?.file || s.trim())
+        .filter(Boolean);
+}
+
+function parseReadNumericOptions(ctx, opts) {
     const limit = parseNonNegIntOption(opts.limit, "--limit", ctx, 1);
     const explicitMaxBytes = parseNonNegIntOption(opts.maxBytes, "--max-bytes", ctx, 128);
-    const maxBytes =
-        explicitMaxBytes ?? (ctx.io.inBatch && !opts.full ? ctx.io.batchMaxBytes || BATCH_MAX_BYTES : undefined);
     const startOpt = parseNonNegIntOption(opts.start, "--start", ctx, 1);
     const endOpt = parseNonNegIntOption(opts.end, "--end", ctx, 1);
-    if (
+    const invalid =
         (opts.limit !== undefined && limit === undefined) ||
         (opts.maxBytes !== undefined && explicitMaxBytes === undefined) ||
         (opts.start !== undefined && startOpt === undefined) ||
-        (opts.end !== undefined && endOpt === undefined)
-    )
-        return;
+        (opts.end !== undefined && endOpt === undefined);
+    if (invalid) return null;
+    const maxBytes =
+        explicitMaxBytes ?? (ctx.io.inBatch && !opts.full ? ctx.io.batchMaxBytes || BATCH_MAX_BYTES : undefined);
+    return { limit, maxBytes, startOpt, endOpt };
+}
 
-    const effectiveLines = (Array.isArray(opts.lines) ? opts.lines : opts.lines ? [opts.lines] : [])
+function buildEffectiveReadOpts(opts, startOpt, endOpt) {
+    const rawLines = Array.isArray(opts.lines) ? opts.lines : opts.lines ? [opts.lines] : [];
+    const effectiveLines = rawLines
         .flatMap((rng) => String(rng).split(","))
         .map(normalizeLineRangeToken)
         .filter(Boolean);
@@ -606,79 +608,54 @@ export async function executeReadOrViewAction(ctx, spansArg, opts, isViewAlias =
         const e = endOpt !== undefined ? Math.max(s, endOpt) : s + 119;
         effectiveLines.push(`L${s}-L${e}`);
     }
-    const effectiveOpts =
-        effectiveLines.length !== (Array.isArray(opts.lines) ? opts.lines.length : opts.lines ? 1 : 0)
-            ? { ...opts, lines: effectiveLines }
-            : opts;
-    if (shouldRouteToFoldedView(spansArg, effectiveOpts, isViewAlias))
-        return executeFoldedView(ctx, spansArg, effectiveOpts, maxBytes);
+    const origLen = Array.isArray(opts.lines) ? opts.lines.length : opts.lines ? 1 : 0;
+    const effectiveOpts = effectiveLines.length !== origLen ? { ...opts, lines: effectiveLines } : opts;
+    return { effectiveLines, effectiveOpts };
+}
 
-    let { rawList, dirArg } = ctx.splitTrailingDir(spansArg);
-    if (effectiveLines.length > 0) {
-        const isBare = (tok) => {
-            const p = parseSpanSpec(tok);
-            return !p?.hasExplicitRange && !p?.symbol;
-        };
-        if (rawList.length === 1) {
-            if (isBare(rawList[0])) {
-                rawList = effectiveLines.map((rng) => `${rawList[0]}:${String(rng).trim()}`);
-            }
-        } else if (rawList.length > 1) {
-            const bareCount = rawList.filter(isBare).length;
-            let bareIdx = 0;
-            rawList = rawList.flatMap((tok, idx) => {
-                if (!isBare(tok)) return [tok];
-                if (effectiveLines.length === 1) return [`${tok}:${String(effectiveLines[0]).trim()}`];
-                if (effectiveLines.length === rawList.length) return [`${tok}:${String(effectiveLines[idx]).trim()}`];
-                if (effectiveLines.length === bareCount) return [`${tok}:${String(effectiveLines[bareIdx++]).trim()}`];
-                return effectiveLines.map((rng) => `${tok}:${String(rng).trim()}`);
-            });
-        }
+function isBareSpanToken(tok) {
+    const p = parseSpanSpec(tok);
+    return !p?.hasExplicitRange && !p?.symbol;
+}
+
+function applyEffectiveLinesToRawList(rawList, effectiveLines) {
+    if (effectiveLines.length === 0) return rawList;
+    if (rawList.length === 1) {
+        return isBareSpanToken(rawList[0])
+            ? effectiveLines.map((rng) => `${rawList[0]}:${String(rng).trim()}`)
+            : rawList;
     }
-    const dir = ctx.queryRoot(dirArg),
-        globalDir = ctx.getGlobalDir();
-    rawList = rawList
-        .flatMap((sp) => String(sp ?? "").split(","))
-        .map((sp) => sp.trim())
-        .filter(Boolean)
-        .map((sp) => mapCwdRelativeTarget(ctx, dir, sp, true));
-    const [{ canFastSliceExplicitSpans, readSpans, formatReadSpans }, { readWorkspaceMeta }] = await Promise.all([
-        import("../../ask/read-spans.js"),
-        import("../../context/workspace-path.js"),
-    ]);
-    const isWs = Boolean(readWorkspaceMeta(dir, globalDir));
-    const canBatchAutoFold =
+    if (rawList.length <= 1) return rawList;
+    const bareCount = rawList.filter(isBareSpanToken).length;
+    let bareIdx = 0;
+    return rawList.flatMap((tok, idx) => {
+        if (!isBareSpanToken(tok)) return [tok];
+        if (effectiveLines.length === 1) return [`${tok}:${String(effectiveLines[0]).trim()}`];
+        if (effectiveLines.length === rawList.length) return [`${tok}:${String(effectiveLines[idx]).trim()}`];
+        if (effectiveLines.length === bareCount) return [`${tok}:${String(effectiveLines[bareIdx++]).trim()}`];
+        return effectiveLines.map((rng) => `${tok}:${String(rng).trim()}`);
+    });
+}
+
+function isBatchAutoFoldEligible(ctx, opts, isWs, limit) {
+    return (
         !isWs &&
         Boolean(ctx.io.inBatch) &&
         !opts.full &&
         !opts.hashes &&
         !opts.json &&
         !opts.callers &&
-        limit === undefined;
+        limit === undefined
+    );
+}
 
-    const history = await loadReadHistory(ctx, dir);
-    const preFolded = canBatchAutoFold
-        ? await planBatchAutoFold(ctx, dir, globalDir, rawList, opts, history, { maxBytes })
-        : null;
-
-    if (preFolded && preFolded.size === rawList.length) {
-        const views = rawList.map((_, idx) => preFolded.get(idx));
-        const { rendered, wasTruncated, combinedBytes } = renderAutoFoldedViews(views, maxBytes);
-        ctx.outLine(rendered);
-        await recordFoldedSeenSpans(ctx, dir, views, wasTruncated, combinedBytes);
-        return;
-    }
-
-    const remainingSpecs = preFolded ? rawList.filter((_, idx) => !preFolded.has(idx)) : rawList;
-    if (isWs || opts.callers || !canFastSliceExplicitSpans(dir, remainingSpecs))
-        await ctx.refreshBefore(dir, opts, { bounded: true, targetPaths: remainingSpecs });
-
+function buildReadSpansOpts({ ctx, opts, history, rawListLen, limit, maxBytes, preFolded }) {
     const { seenSpans, seenMtimes, seenVersions, readSnapshots } = history?.state ?? {};
     const allowSeenStub =
         !opts.full &&
         !opts.json &&
         Boolean(seenSpans) &&
-        (Boolean(ctx.io.inBatch) || rawList.length >= 2 || Boolean(opts.dedup));
+        (Boolean(ctx.io.inBatch) || rawListLen >= 2 || Boolean(opts.dedup));
     const preFoldedBytes = preFolded
         ? [...preFolded.values()].reduce(
               (sum, v) => sum + Buffer.byteLength(`${v.text}\n${BATCH_AUTO_FOLD_FOOTER}`, "utf8") + 2,
@@ -697,78 +674,80 @@ export async function executeReadOrViewAction(ctx, spansArg, opts, isViewAlias =
         ...(readMaxBytes !== undefined ? { maxBytes: readMaxBytes } : {}),
         antigravityPipeCap: Boolean(ctx.io.antigravityPipeCap),
     };
-    const r = isWs
-        ? (await import("../../workspace/workspace.js")).federateRead(dir, globalDir, remainingSpecs, readOpts)
-        : readSpans(dir, remainingSpecs, { contextDir: globalDir, ...readOpts });
+    return { readOpts, readMaxBytes };
+}
 
-    const postFolded = canBatchAutoFold
-        ? await maybeAutoFoldOverflowBlocks(ctx, dir, globalDir, r.blocks, opts, {
-              maxBytes: readMaxBytes,
-              formatReadSpans,
-          })
-        : new Map();
+async function emitPlainReadResult({ ctx, dir, r, opts, history, formatReadSpans }) {
+    const rendered = opts.json ? "" : formatReadSpans(r);
+    await recordReadSeenSpans(ctx, dir, r, rendered, history);
+    if (opts.json) ctx.outLine(JSON.stringify(r, null, 2));
+    else ctx.writeOut(rendered);
+    if (r.blocks.every((b) => b.error)) ctx.exit(1);
+}
 
-    if (!preFolded && postFolded.size === 0) {
-        const rendered = opts.json ? "" : formatReadSpans(r);
-        await recordReadSeenSpans(ctx, dir, r, rendered, history);
-        if (opts.json) ctx.outLine(JSON.stringify(r, null, 2));
-        else ctx.writeOut(rendered);
-        if (r.blocks.every((b) => b.error)) ctx.exit(1);
-        return;
-    }
-
-    const foldedViews = [];
-    const verbatimBlocks = [];
-    const pieces = [];
-    const specQueueByText = new Map();
+function buildSpecIndexQueues(rawList, preFolded) {
+    const queues = new Map();
     for (let idx = 0; idx < rawList.length; idx++) {
         if (preFolded?.has(idx)) continue;
         const sp = rawList[idx];
-        let q = specQueueByText.get(sp);
+        let q = queues.get(sp);
         if (!q) {
             q = [];
-            specQueueByText.set(sp, q);
+            queues.set(sp, q);
         }
         q.push(idx);
     }
+    return queues;
+}
+
+function claimEarliestSpecSlot(rawSpec, specQueueByText) {
+    if (!rawSpec) return Infinity;
+    const exactQ = specQueueByText.get(rawSpec);
+    if (exactQ?.length) return exactQ.shift();
+    let earliestIdx = Infinity;
+    for (const part of rawSpec.split(", ")) {
+        const q = specQueueByText.get(part);
+        if (q?.length) earliestIdx = Math.min(earliestIdx, q.shift());
+    }
+    return earliestIdx;
+}
+
+function mapBlocksToSpecSlots(rawList, preFolded, blocks) {
+    const specQueueByText = buildSpecIndexQueues(rawList, preFolded);
     const blockSlots = new Map();
     const unmappedBlocks = [];
-    for (let bIdx = 0; bIdx < r.blocks.length; bIdx++) {
-        const rawSpec = String(r.blocks[bIdx]?.spec ?? "");
-        let earliestIdx = Infinity;
-        const exactQ = rawSpec ? specQueueByText.get(rawSpec) : null;
-        if (exactQ?.length) {
-            earliestIdx = exactQ.shift();
-        } else if (rawSpec) {
-            for (const part of rawSpec.split(", ")) {
-                const q = specQueueByText.get(part);
-                if (q?.length) earliestIdx = Math.min(earliestIdx, q.shift());
-            }
-        }
-        if (Number.isFinite(earliestIdx)) {
-            let list = blockSlots.get(earliestIdx);
-            if (!list) {
-                list = [];
-                blockSlots.set(earliestIdx, list);
-            }
-            list.push(bIdx);
-        } else {
+    for (let bIdx = 0; bIdx < blocks.length; bIdx++) {
+        const earliestIdx = claimEarliestSpecSlot(String(blocks[bIdx]?.spec ?? ""), specQueueByText);
+        if (!Number.isFinite(earliestIdx)) {
             unmappedBlocks.push(bIdx);
+            continue;
         }
+        let list = blockSlots.get(earliestIdx);
+        if (!list) {
+            list = [];
+            blockSlots.set(earliestIdx, list);
+        }
+        list.push(bIdx);
     }
+    return { blockSlots, unmappedBlocks };
+}
 
+function collectMergedReadPieces({ rawList, blocks, preFolded, postFolded, formatReadSpans }) {
+    const { blockSlots, unmappedBlocks } = mapBlocksToSpecSlots(rawList, preFolded, blocks);
+    const foldedViews = [];
+    const verbatimBlocks = [];
+    const pieces = [];
     const pushReadBlock = (bIdx) => {
         if (postFolded.has(bIdx)) {
             const v = postFolded.get(bIdx);
             foldedViews.push(v);
             pieces.push(`${v.text}\n${BATCH_AUTO_FOLD_FOOTER}`);
-        } else {
-            const blk = r.blocks[bIdx];
-            verbatimBlocks.push(blk);
-            pieces.push(formatReadSpans({ blocks: [blk] }).trimEnd());
+            return;
         }
+        const blk = blocks[bIdx];
+        verbatimBlocks.push(blk);
+        pieces.push(formatReadSpans({ blocks: [blk] }).trimEnd());
     };
-
     for (let idx = 0; idx < rawList.length; idx++) {
         if (preFolded?.has(idx)) {
             const v = preFolded.get(idx);
@@ -776,20 +755,36 @@ export async function executeReadOrViewAction(ctx, spansArg, opts, isViewAlias =
             pieces.push(`${v.text}\n${BATCH_AUTO_FOLD_FOOTER}`);
             continue;
         }
-        const mapped = blockSlots.get(idx);
-        if (mapped) {
-            for (const bIdx of mapped) pushReadBlock(bIdx);
-        }
+        for (const bIdx of blockSlots.get(idx) ?? []) pushReadBlock(bIdx);
     }
     for (const bIdx of unmappedBlocks) pushReadBlock(bIdx);
+    return { foldedViews, verbatimBlocks, pieces };
+}
 
+async function emitMergedReadAndFoldedOutput({
+    ctx,
+    dir,
+    rawList,
+    r,
+    preFolded,
+    postFolded,
+    maxBytes,
+    history,
+    formatReadSpans,
+}) {
+    const { foldedViews, verbatimBlocks, pieces } = collectMergedReadPieces({
+        rawList,
+        blocks: r.blocks,
+        preFolded,
+        postFolded,
+        formatReadSpans,
+    });
     if (verbatimBlocks.length === 0 && foldedViews.length > 0) {
         const { rendered, wasTruncated, combinedBytes } = renderAutoFoldedViews(foldedViews, maxBytes);
         ctx.outLine(rendered);
         await recordFoldedSeenSpans(ctx, dir, foldedViews, wasTruncated, combinedBytes);
         return;
     }
-
     const rawCombined = pieces.filter(Boolean).join("\n\n");
     const combinedBytes = Buffer.byteLength(rawCombined, "utf8");
     const rendered =
@@ -804,4 +799,82 @@ export async function executeReadOrViewAction(ctx, spansArg, opts, isViewAlias =
     await recordFoldedSeenSpans(ctx, dir, foldedViews, combinedTruncated, combinedBytes);
     ctx.writeOut(renderedWithNewline);
     if (foldedViews.length === 0 && verbatimBlocks.every((b) => b.error)) ctx.exit(1);
+}
+
+export async function executeReadOrViewAction(ctx, spansArg, opts, isViewAlias = false) {
+    if (await printSpill(ctx, spanTokens(spansArg)[0] || "", opts)) return;
+    if (opts.skeleton) return printSkeletons(ctx, resolveSkeletonFiles(spansArg), opts);
+
+    const parsedNums = parseReadNumericOptions(ctx, opts);
+    if (!parsedNums) return;
+    const { limit, maxBytes, startOpt, endOpt } = parsedNums;
+    const { effectiveLines, effectiveOpts } = buildEffectiveReadOpts(opts, startOpt, endOpt);
+    if (shouldRouteToFoldedView(spansArg, effectiveOpts, isViewAlias))
+        return executeFoldedView(ctx, spansArg, effectiveOpts, maxBytes);
+
+    const split = ctx.splitTrailingDir(spansArg);
+    const dir = ctx.queryRoot(split.dirArg);
+    const globalDir = ctx.getGlobalDir();
+    const rawList = applyEffectiveLinesToRawList(split.rawList, effectiveLines)
+        .flatMap((sp) => String(sp ?? "").split(","))
+        .map((sp) => sp.trim())
+        .filter(Boolean)
+        .map((sp) => mapCwdRelativeTarget(ctx, dir, sp, true));
+    const [{ canFastSliceExplicitSpans, readSpans, formatReadSpans }, { readWorkspaceMeta }] = await Promise.all([
+        import("../../ask/read-spans.js"),
+        import("../../context/workspace-path.js"),
+    ]);
+    const isWs = Boolean(readWorkspaceMeta(dir, globalDir));
+    const canBatchAutoFold = isBatchAutoFoldEligible(ctx, opts, isWs, limit);
+    const history = await loadReadHistory(ctx, dir);
+    const preFolded = canBatchAutoFold
+        ? await planBatchAutoFold(ctx, dir, globalDir, rawList, opts, history, { maxBytes })
+        : null;
+
+    if (preFolded && preFolded.size === rawList.length) {
+        const views = rawList.map((_, idx) => preFolded.get(idx));
+        const { rendered, wasTruncated, combinedBytes } = renderAutoFoldedViews(views, maxBytes);
+        ctx.outLine(rendered);
+        await recordFoldedSeenSpans(ctx, dir, views, wasTruncated, combinedBytes);
+        return;
+    }
+
+    const remainingSpecs = preFolded ? rawList.filter((_, idx) => !preFolded.has(idx)) : rawList;
+    if (isWs || opts.callers || !canFastSliceExplicitSpans(dir, remainingSpecs))
+        await ctx.refreshBefore(dir, opts, { bounded: true, targetPaths: remainingSpecs });
+
+    const { readOpts, readMaxBytes } = buildReadSpansOpts({
+        ctx,
+        opts,
+        history,
+        rawListLen: rawList.length,
+        limit,
+        maxBytes,
+        preFolded,
+    });
+    const r = isWs
+        ? (await import("../../workspace/workspace.js")).federateRead(dir, globalDir, remainingSpecs, readOpts)
+        : readSpans(dir, remainingSpecs, { contextDir: globalDir, ...readOpts });
+    const postFolded = canBatchAutoFold
+        ? await maybeAutoFoldOverflowBlocks(ctx, dir, globalDir, r.blocks, opts, {
+              maxBytes: readMaxBytes,
+              formatReadSpans,
+          })
+        : new Map();
+
+    if (!preFolded && postFolded.size === 0) {
+        await emitPlainReadResult({ ctx, dir, r, opts, history, formatReadSpans });
+        return;
+    }
+    await emitMergedReadAndFoldedOutput({
+        ctx,
+        dir,
+        rawList,
+        r,
+        preFolded,
+        postFolded,
+        maxBytes,
+        history,
+        formatReadSpans,
+    });
 }

@@ -19,7 +19,7 @@ import { linkTestsForGraph } from "../context/test-links.js";
 import { normalizeTerminalOutput } from "../exec/filters/ansi.js";
 import { filterTestOutput } from "../exec/filters/tests.js";
 import { formatImpactTestResult, resolveRunnerExtraArgs } from "./format-result.js";
-import { buildExecEnv } from "../exec/env.js";
+import { buildExecEnv } from "../util/exec-env.js";
 import { spawnCaptured } from "../exec/process.js";
 import { writeExecSpillFile } from "../exec/run.js";
 import { impactOfMany } from "../graph/traverse.js";

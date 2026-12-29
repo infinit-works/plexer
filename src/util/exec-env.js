@@ -6,7 +6,7 @@
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { basename, delimiter, dirname, isAbsolute, join, resolve } from "node:path";
-import { tryRealpath, tryStatSync } from "../util/fs.js";
+import { tryRealpath, tryStatSync } from "./fs.js";
 
 const WORKSPACE_CONTAINERS = ["packages", "apps", "workspaces"];
 const MAX_WORKSPACE_CHILDREN = 64;

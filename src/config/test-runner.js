@@ -5,7 +5,7 @@
  */
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { basename, delimiter, dirname, isAbsolute, join, posix, resolve } from "node:path";
-import { buildExecEnv, findPoetryVenvBinDirs, isSafeAncestorDir } from "../exec/env.js";
+import { buildExecEnv, findPoetryVenvBinDirs, isSafeAncestorDir } from "../util/exec-env.js";
 import { nodePackageEntry } from "../lsp/registry.js";
 import { isContainedWithinRoot, resolveBinary } from "../util/binary.js";
 import { readJson, tryStatSync } from "../util/fs.js";

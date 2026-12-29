@@ -24,7 +24,7 @@ import {
     isCacheableReadOnlyCommand,
     isExplicitJsonCommand,
 } from "./compress.js";
-import { buildExecEnv, collectNodeModuleDirs, collectWalkRoots, extractLeadingCdDir } from "./env.js";
+import { buildExecEnv, collectNodeModuleDirs, collectWalkRoots, extractLeadingCdDir } from "../util/exec-env.js";
 import { appendSpillHint, formatSpillHint } from "./filters/ansi.js";
 import { spawnCaptured } from "./process.js";
 
