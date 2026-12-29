@@ -504,7 +504,15 @@ export function resolveCallableTypeNode(typeNode, root, seen = new Set()) {
  * Checks TS typed variable assignment (`const cb: CallbackType = sharedCallback`) or returned object property
  * (`const cb = sharedCallback; return { cb }`) against `wrongCallbackSignature`.
  */
-export function checkTypedVarCallbackAssign(callerRoot, line, name, change, lang, wrongCallbackSignature) {
+export function checkTypedVarCallbackAssign(
+    callerRoot,
+    line,
+    name,
+    change,
+    lang,
+    wrongCallbackSignature,
+    typeCtx = null,
+) {
     if (!callerRoot || lang !== "ts" || change.old.length !== 1 || change.now.length !== 1) return null;
     for (const decl of withinLine(callerRoot, line, /^variable_declarator$/)) {
         if (decl.startPosition.row + 1 !== line) continue;
@@ -514,7 +522,14 @@ export function checkTypedVarCallbackAssign(callerRoot, line, name, change, lang
         if (ann) {
             const callable = resolveCallableTypeNode(ann, callerRoot);
             if (callable) {
-                const reason = wrongCallbackSignature(change.old[0], change.now[0], callable, lang, callerRoot);
+                const reason = wrongCallbackSignature(
+                    change.old[0],
+                    change.now[0],
+                    callable,
+                    lang,
+                    callerRoot,
+                    typeCtx,
+                );
                 if (reason) return reason;
             }
         }
@@ -529,7 +544,7 @@ export function checkTypedVarCallbackAssign(callerRoot, line, name, change, lang
         const propType = propTypeInTsType(encRet, localName, callerRoot);
         const callable = propType && resolveCallableTypeNode(propType, callerRoot);
         if (callable) {
-            const reason = wrongCallbackSignature(change.old[0], change.now[0], callable, lang, callerRoot);
+            const reason = wrongCallbackSignature(change.old[0], change.now[0], callable, lang, callerRoot, typeCtx);
             if (reason) return reason;
         }
     }

@@ -42,7 +42,14 @@ import {
     rustCfgTestRanges,
     rustCratePrefix,
 } from "./rust-cfg.js";
-import { changedTypes, GONE, isTypeScript, unfitShapes } from "./shape-fit.js";
+import {
+    changedTypes,
+    GONE,
+    isOnlyInTsSpreadLiteral,
+    isTypeScript,
+    tsIndexSigTypeNames,
+    unfitShapes,
+} from "./shape-fit.js";
 import {
     classifyType,
     fitsCategory,
@@ -50,6 +57,7 @@ import {
     isPythonNonNoneFieldAssign,
     langOfPath,
     narrowedPythonNoneFields,
+    rustStructFieldTypeByName,
     typeOfArg,
     wrongCallbackSignature,
 } from "./type-fit.js";
@@ -61,7 +69,7 @@ import {
     newlyOmittedTypeKeys,
 } from "./ts-fit.js";
 import { isTestPath, pushMap } from "../util/paths.js";
-import { plural } from "../util/spans.js";
+import { escapeRegExp, plural } from "../util/spans.js";
 import { writtenAgain } from "./written-names.js";
 
 const LUAU = /\.luau?$/,
@@ -137,7 +145,7 @@ function takesChanged({ nodes }, text, names) {
     return ({ kind, span }) => {
         if (!types.length) return false;
         if (FUNCTION.test(kind)) return types.some((name) => headerAt(lines, rangeOf(span)[0]).includes(name));
-        if (kind === "class" || kind === "field") {
+        if (kind === "class" || kind === "field" || kind === "variable" || kind === "constant") {
             const [start, end] = rangeOf(span);
             const slice = lines.slice(start - 1, Math.min(end, start + 60)).join("\n");
             return types.some((name) => slice.includes(name));
@@ -181,8 +189,10 @@ function changedFunctions(path, projects, texts, names) {
         const file = project.files.get(path),
             hasChangedType = takesChanged(file, texts[i], names),
             found = new Map();
+        const isCallableNode = (node) =>
+            FUNCTION.test(node.kind) || (isTs && /^(?:variable|constant)$/.test(node.kind));
         const wanted = file.nodes.filter(
-            (node) => FUNCTION.test(node.kind) && (names.has(suffixOf(node.id)) || hasChangedType(node)),
+            (node) => isCallableNode(node) && (names.has(suffixOf(node.id)) || hasChangedType(node)),
         );
         const all = wanted.length || isTs ? functionsOf(path, project.tree(path)) : [];
         for (const { id, name, span } of wanted) {
@@ -258,7 +268,7 @@ function fitsArgTypes(fn, call, ctx) {
         const argCls = typeOfArg(call.args[i], call.node, lang, ctx.callerRoot, ctx);
         if (!argCls) continue;
         const paramCls = classifyType(param.type, lang, fn.root);
-        if (paramCls && !fitsCategory(argCls, paramCls, lang)) return false;
+        if (paramCls && !fitsCategory(argCls, paramCls, lang, ctx)) return false;
     }
     return true;
 }
@@ -270,9 +280,17 @@ function fitsArgTypes(fn, call, ctx) {
 function whyUnfit(
     { old, now },
     calls,
-    { isCounted, isEdited, callerRoot = null, callerPath = "", paramTypeAt = null, returnTypeOfCall = null },
+    {
+        isCounted,
+        isEdited,
+        callerRoot = null,
+        callerPath = "",
+        paramTypeAt = null,
+        returnTypeOfCall = null,
+        typeCtx = null,
+    },
 ) {
-    const ctx = callerRoot ? { callerRoot, callerPath, paramTypeAt, returnTypeOfCall } : null;
+    const ctx = callerRoot ? { ...typeCtx, callerRoot, callerPath, paramTypeAt, returnTypeOfCall } : null;
     for (const call of calls) {
         if (isExpectedToFail(call.node)) continue;
         const fit = (one) => (isCounted ? null : misfit(one, call)),
@@ -307,7 +325,10 @@ function callExprReturnType(before, file, callExpr) {
     for (const { line: useLine, isCall, term } of usesIn(file)) {
         if (!isCall || useLine !== line) continue;
         const target = calledBy(before.linker, file, term)?.value?.node;
-        if (!target || !FUNCTION.test(target.kind) || !before.files.has(target.path)) continue;
+        const canCall =
+            target &&
+            (FUNCTION.test(target.kind) || (isTypeScript(target.path) && /^(?:variable|constant)$/.test(target.kind)));
+        if (!canCall || !before.files.has(target.path)) continue;
         const last = target.name.split(".").at(-1);
         if (last !== calledName) continue;
         const [start, end] = rangeOf(target.span);
@@ -325,7 +346,10 @@ function outerParamTypeNode(before, user, file, outerCall, argIdx) {
     for (const { line: useLine, isCall, term } of usesIn(file)) {
         if (!isCall || useLine !== line) continue;
         const target = calledBy(before.linker, file, term)?.value?.node;
-        if (!target || !FUNCTION.test(target.kind) || !before.files.has(target.path)) continue;
+        const canCall =
+            target &&
+            (FUNCTION.test(target.kind) || (isTypeScript(target.path) && /^(?:variable|constant)$/.test(target.kind)));
+        if (!canCall || !before.files.has(target.path)) continue;
         const [start, end] = rangeOf(target.span);
         const last = target.name.split(".").at(-1);
         const fn = functionsOf(target.path, before.tree(target.path)).find(
@@ -356,7 +380,7 @@ function outerParamTypeNode(before, user, file, outerCall, argIdx) {
 }
 
 /** Checks if a changed function passed by value as an argument (`r.Use(CleanPath)`) no longer fits the callback type. */
-function checkCallbackPass(before, user, file, line, name, change, calls, callerRoot) {
+function checkCallbackPass(before, user, file, line, name, change, calls, typeCtx) {
     if (!change || change.old.length !== 1 || change.now.length !== 1) return null;
     const lang = langOfPath(user);
     for (const call of calls.get(String(line)) ?? []) {
@@ -369,7 +393,14 @@ function checkCallbackPass(before, user, file, line, name, change, calls, caller
         if (idx < 0) continue;
         const paramInfo = outerParamTypeNode(before, user, file, call.node, idx);
         if (!paramInfo) continue;
-        const reason = wrongCallbackSignature(change.old[0], change.now[0], paramInfo.typeNode, lang, paramInfo.root);
+        const reason = wrongCallbackSignature(
+            change.old[0],
+            change.now[0],
+            paramInfo.typeNode,
+            lang,
+            paramInfo.root,
+            typeCtx,
+        );
         if (reason) return reason;
     }
     return null;
@@ -477,6 +508,7 @@ function checkTsHolderUse(ctx, line, isCall, term) {
             callerPath: user,
             paramTypeAt,
             returnTypeOfCall,
+            typeCtx: edit.typeCtx,
         });
         if (reason) {
             report(line, prop, `${ownerSuffix}.${prop}`, reason);
@@ -500,6 +532,7 @@ function checkNonCallUse(ctx, line, node, suffix, change, name) {
                 callerPath: user,
                 paramTypeAt,
                 returnTypeOfCall,
+                typeCtx: edit.typeCtx,
             });
             if (decReason) {
                 report(line, node.name, suffix, decReason);
@@ -509,8 +542,16 @@ function checkNonCallUse(ctx, line, node, suffix, change, name) {
     }
     if (isEdited) return;
     const cbReason =
-        checkCallbackPass(edit.before, user, files[0], line, name, change, calls(), callerRoot) ??
-        checkTypedVarCallbackAssign(callerRoot, line, name, change, langOfPath(user), wrongCallbackSignature) ??
+        checkCallbackPass(edit.before, user, files[0], line, name, change, calls(), edit.typeCtx) ??
+        checkTypedVarCallbackAssign(
+            callerRoot,
+            line,
+            name,
+            change,
+            langOfPath(user),
+            wrongCallbackSignature,
+            edit.typeCtx,
+        ) ??
         checkClassImplAsyncField(edit.before, user, callerRoot, line, name, change);
     if (cbReason) report(line, node.name, suffix, cbReason);
 }
@@ -570,6 +611,7 @@ function checkUseSite(ctx, { line, isCall, count, term }) {
             change,
             langOfPath(user),
             wrongCallbackSignature,
+            edit.typeCtx,
         );
         if (assignReason) {
             report(line, node.name, suffix, assignReason);
@@ -594,6 +636,7 @@ function checkUseSite(ctx, { line, isCall, count, term }) {
             callerPath: user,
             paramTypeAt,
             returnTypeOfCall,
+            typeCtx: edit.typeCtx,
         });
         if (reason) report(at, node.name, suffix, reason);
     }
@@ -650,6 +693,7 @@ function lostUses(edit, user) {
     const calls = () => (known ??= callsOf(user, before.tree(user)));
     const report = (line, name, symbol, reason, more) =>
         lost.set(`${line} ${name}`, { line, name, symbol, reason, ...more });
+    const callerRoot = before.tree(user);
     const compare = (line, stateAt, passedAs) => {
         const { missing, holder, hidden, isInherited, from } = stateAt(1),
             name = (missing ?? hidden)?.split(".").at(-1);
@@ -668,7 +712,9 @@ function lostUses(edit, user) {
             wasHidden ||
             isReady(name) ||
             (isInherited && canInherit(linkers[0], files[0], node, holder)) ||
-            edit.isWritten(name, holderName)
+            edit.isWritten(name, holderName) ||
+            (missing && holder?.path === path && edit.tsIndexSigTypes?.has(holder.name)) ||
+            (isTypeScript(user) && missing && !node && isOnlyInTsSpreadLiteral(callerRoot, line, name))
         )
             return;
         if (isRust && node?.path === path && node.span) {
@@ -691,7 +737,7 @@ function lostUses(edit, user) {
         rustTestRanges,
         pathBeforeLines: isRust ? pathBeforeText.split("\n") : [],
         pathAfterLines: isRust ? pathAfterText.split("\n") : [],
-        callerRoot: before.tree(user),
+        callerRoot,
         calls,
         lost,
         compare,
@@ -747,7 +793,11 @@ function lostUses(edit, user) {
             }
         }
     }
-    return [...lost.values(), ...(types.length ? unfitShapes(before, after, user, types) : [])];
+    const shapeHits = types.length ? unfitShapes(before, after, user, types, edit.isWritten) : [];
+    for (const hit of shapeHits) {
+        if (!lost.has(`${hit.line} ${hit.name}`)) lost.set(`${hit.line} ${hit.name}`, hit);
+    }
+    return [...lost.values()];
 }
 
 /** The same for all files with Luau code, which has links of its own. */
@@ -959,6 +1009,308 @@ export function readEdit(root, path, beforeText, afterText, project = Project.op
     };
 }
 
+const RUST_STDLIB_CONCRETE_TYPES = new Set([
+    "PathBuf",
+    "Path",
+    "OsString",
+    "OsStr",
+    "CString",
+    "CStr",
+    "SocketAddr",
+    "IpAddr",
+    "Ipv4Addr",
+    "Ipv6Addr",
+    "Duration",
+    "Instant",
+    "SystemTime",
+]);
+
+const TS_KNOWN_NON_PROMISE_BUILTINS = new Set([
+    "Response",
+    "Request",
+    "Headers",
+    "URL",
+    "URLSearchParams",
+    "Date",
+    "RegExp",
+    "Error",
+    "TypeError",
+    "RangeError",
+    "SyntaxError",
+    "ReferenceError",
+    "URIError",
+    "EvalError",
+    "Map",
+    "WeakMap",
+    "Set",
+    "WeakSet",
+    "Buffer",
+    "ArrayBuffer",
+    "SharedArrayBuffer",
+    "DataView",
+    "Blob",
+    "File",
+    "FormData",
+    "ReadableStream",
+    "WritableStream",
+    "TransformStream",
+    "AbortController",
+    "AbortSignal",
+    "Uint8Array",
+    "Int8Array",
+    "Uint16Array",
+    "Int16Array",
+    "Uint32Array",
+    "Int32Array",
+    "Float32Array",
+    "Float64Array",
+    "BigInt64Array",
+    "BigUint64Array",
+    "HTMLElement",
+    "Element",
+    "Node",
+    "Document",
+    "Window",
+    "Event",
+    "EventTarget",
+    "WebSocket",
+    "MessageEvent",
+    "TextEncoder",
+    "TextDecoder",
+]);
+
+const TS_NON_PROMISE_GENERIC_RE = /^(?:Array|ReadonlyArray|Set|WeakSet|Map|WeakMap)$/;
+const TS_PROMISE_WORD_RE = /\b(?:Promise|PromiseLike|Thenable|Awaitable|unknown|any|object|Object)\b/;
+
+/** Finds a top-level/exported/ambient TS interface or type-alias AST node matching `name` in `root`. */
+function findTsTypeDeclNode(root, name, kind) {
+    if (!root || !name) return null;
+    const want = kind === "interface" ? "interface_declaration" : "type_alias_declaration";
+    const walk = (n) => {
+        if (n.type === want && n.childForFieldName("name")?.text === name) return n;
+        if (n === root || n.type === "export_statement" || n.type === "ambient_declaration") {
+            for (const c of n.namedChildren) {
+                const hit = walk(c);
+                if (hit) return hit;
+            }
+        }
+        return null;
+    };
+    return walk(root);
+}
+
+/** True when a TS type AST expression could accept a `Promise` (fail-safe true on unknown/complex type nodes). */
+function tsTypeExprAllowsPromise(expr, checkName, depth, seen) {
+    let cur = expr;
+    while (cur && /^(?:type_annotation|parenthesized_type|readonly_type)$/.test(cur.type)) cur = cur.namedChildren[0];
+    if (!cur) return true;
+    const raw = cur.text.replace(/\s+/g, " ").trim();
+    if (!raw || raw.replace(/\s+/g, "") === "{}" || TS_PROMISE_WORD_RE.test(raw)) return true;
+    if (
+        /^(?:predefined_type|literal_type|template_literal_type|array_type|tuple_type|function_type|constructor_type)$/.test(
+            cur.type,
+        )
+    )
+        return false;
+    if (cur.type === "object_type") return cur.namedChildren.length === 0;
+    if (cur.type === "union_type")
+        return cur.namedChildren.some((m) => tsTypeExprAllowsPromise(m, checkName, depth, seen));
+    if (cur.type === "type_identifier") return checkName(cur.text, depth + 1, seen);
+    if (cur.type === "nested_type_identifier") return checkName(cur.text.split(".").at(-1), depth + 1, seen);
+    if (cur.type === "generic_type") {
+        const gName = cur.childForFieldName("name")?.text?.split(".").at(-1) ?? "";
+        if (TS_NON_PROMISE_GENERIC_RE.test(gName)) return false;
+        return checkName(gName, depth + 1, seen);
+    }
+    return true;
+}
+
+/** Extracts top-level Rust generic type parameter names from `impl<...>` parameter text. */
+function rustGenericTypeParamNames(paramText) {
+    const names = new Set();
+    let depth = 0,
+        cur = "";
+    const flush = () => {
+        const head = cur.split(":")[0].split("=")[0].trim();
+        if (/^[A-Za-z_]\w*$/.test(head) && !head.startsWith("const ")) names.add(head);
+        cur = "";
+    };
+    for (const ch of paramText) {
+        if (ch === "<" || ch === "(" || ch === "[") depth++;
+        else if (ch === ">" || ch === ")" || ch === "]") depth--;
+        else if (ch === "," && depth === 0) {
+            flush();
+            continue;
+        }
+        cur += ch;
+    }
+    flush();
+    return names;
+}
+
+/** Builds cached project-level type context helpers (Rust concrete nominals, struct fields, TS Promise alias guard). */
+function buildTypeCtx(before, after, path) {
+    const isRs = path.endsWith(".rs");
+    const isTs = isTypeScript(path);
+    const ctx = {};
+    if (isRs) {
+        const nominalCache = new Map();
+        const derefCache = new Map();
+        const typeNodes = (project, name) =>
+            project.linker.repository.named(name).filter((n) => /^(?:struct|enum|type|trait|union)$/.test(n.kind));
+
+        ctx.isConcreteRustNominal = (name) => {
+            if (!name || name.length <= 1) return false;
+            if (nominalCache.has(name)) return nominalCache.get(name);
+            const all = [...typeNodes(before, name), ...typeNodes(after, name)];
+            const hasAliasOrTrait = all.some((n) => n.kind === "type" || n.kind === "trait");
+            const hasStructOrEnum = all.some((n) => n.kind === "struct" || n.kind === "enum");
+            const res = !hasAliasOrTrait && (hasStructOrEnum || RUST_STDLIB_CONCRETE_TYPES.has(name));
+            nominalCache.set(name, res);
+            return res;
+        };
+
+        ctx.rustHasDeref = (name) => {
+            if (!name) return false;
+            if (derefCache.has(name)) return derefCache.get(name);
+            const re = new RegExp(`\\bimpl(?:\\s*<[^>]*>)?\\s+(?:[\\w:]+::)?Deref\\s+for\\s+${escapeRegExp(name)}\\b`);
+            let res = false;
+            for (const fPath of after.files.keys()) {
+                if (fPath.endsWith(".rs") && re.test(after.text(fPath) ?? "")) {
+                    res = true;
+                    break;
+                }
+            }
+            derefCache.set(name, res);
+            return res;
+        };
+
+        let blanketTraits = null;
+        const rustBlanketTraits = () => {
+            if (blanketTraits) return blanketTraits;
+            blanketTraits = new Set();
+            const re =
+                /\bimpl\s*<([^>]+)>\s+(?:[A-Za-z_]\w*::)*([A-Za-z_]\w*)(?:<[^>]*>)?\s+for\s+(?:&(?:'\w+\s+)?(?:mut\s+)?)?([A-Za-z_]\w*)\b/g;
+            for (const fPath of after.files.keys()) {
+                if (!fPath.endsWith(".rs")) continue;
+                const text = after.text(fPath) ?? "";
+                if (!text.includes("impl")) continue;
+                for (const m of text.matchAll(re)) {
+                    if (rustGenericTypeParamNames(m[1]).has(m[3])) blanketTraits.add(m[2]);
+                }
+            }
+            return blanketTraits;
+        };
+
+        ctx.rustHasMember = (typeName, memberName, isMethodCall = false) => {
+            if (!typeName || !memberName) return true;
+            const nodes = after.linker.repository
+                .named(typeName)
+                .filter((n) => n.kind === "struct" || n.kind === "enum");
+            if (!nodes.length || ctx.rustHasDeref(typeName)) return true;
+            const ev = after.linker.evaluator;
+            if (
+                nodes.some((node) => {
+                    const inst = { node, isInstance: true };
+                    if (ev.memberOfClass(inst, memberName)) return true;
+                    const fields = ev.facts(node)?.fields ?? {};
+                    if (Object.hasOwn(fields, memberName) || Object.hasOwn(fields, `.${memberName}`)) return true;
+                    if (!isMethodCall) return false;
+                    if (ev.outsideParents(inst).length > 0) return true;
+                    return ev
+                        .parents(node)
+                        .some((p) => p?.node && ev.memberOfClass({ node: p.node, isInstance: true }, memberName));
+                })
+            )
+                return true;
+            if (!isMethodCall) return false;
+            for (const traitName of rustBlanketTraits()) {
+                const traits = after.linker.repository
+                    .named(traitName)
+                    .filter((n) => n.kind === "interface" || n.kind === "trait");
+                if (traits.some((t) => ev.memberOfClass({ node: t, isInstance: true }, memberName))) return true;
+            }
+            return false;
+        };
+
+        ctx.rustFieldTypeOf = (structName, fieldName) => {
+            const structs = before.linker.repository.named(structName).filter((n) => n.kind === "struct");
+            if (structs.length !== 1 || !before.files.has(structs[0].path)) return null;
+            return rustStructFieldTypeByName(structName, fieldName, before.tree(structs[0].path));
+        };
+    }
+    if (isTs) {
+        const promAliasCache = new Map();
+        const checkTsNameAllowsPromise = (name, depth = 0, seen = new Set()) => {
+            if (!name) return true;
+            if (TS_KNOWN_NON_PROMISE_BUILTINS.has(name)) return false;
+            if (depth === 0 && promAliasCache.has(name)) return promAliasCache.get(name);
+            if (depth > 4 || seen.has(name)) return true;
+            const nextSeen = new Set(seen);
+            nextSeen.add(name);
+            const decls = before.linker.repository
+                .named(name)
+                .filter((n) => /^(?:type|interface|class|enum)$/.test(n.kind));
+            if (!decls.length) {
+                if (depth === 0) promAliasCache.set(name, true);
+                return true;
+            }
+            let allows = false;
+            for (const decl of decls) {
+                if (!before.files.has(decl.path)) {
+                    allows = true;
+                    break;
+                }
+                if (decl.kind === "interface") {
+                    const ast = findTsTypeDeclNode(before.tree(decl.path), name, "interface");
+                    const body = ast?.childForFieldName("body");
+                    if (!ast || (body && body.namedChildren.length === 0)) {
+                        const ext = ast?.namedChildren.find((c) => c.type === "extends_type_clause");
+                        if (!ext) {
+                            allows = true;
+                            break;
+                        }
+                        if (
+                            ext.namedChildren.some((b) =>
+                                tsTypeExprAllowsPromise(b, checkTsNameAllowsPromise, depth, nextSeen),
+                            )
+                        ) {
+                            allows = true;
+                            break;
+                        }
+                    }
+                } else if (decl.kind === "type") {
+                    const ast = findTsTypeDeclNode(before.tree(decl.path), name, "type");
+                    const val = ast?.childForFieldName("value");
+                    if (val) {
+                        if (tsTypeExprAllowsPromise(val, checkTsNameAllowsPromise, depth, nextSeen)) {
+                            allows = true;
+                            break;
+                        }
+                    } else if (decl.span) {
+                        const [start, end] = rangeOf(decl.span);
+                        const slice = (before.text(decl.path) ?? "")
+                            .split("\n")
+                            .slice(start - 1, Math.min(end, start + 15))
+                            .join("\n");
+                        if (TS_PROMISE_WORD_RE.test(slice)) {
+                            allows = true;
+                            break;
+                        }
+                    }
+                }
+            }
+            if (depth === 0) promAliasCache.set(name, allows);
+            return allows;
+        };
+        ctx.isTsPossiblePromiseAlias = (cls) => {
+            if (cls?.kind !== "nominal" || !cls.name) return false;
+            return checkTsNameAllowsPromise(cls.name);
+        };
+    }
+    return ctx;
+}
+
 /**
  * The uses that an edit broke, as `{ file, line, name, symbol, reason }`. `symbol` and `reason` make a sentence.
  * - `edited`: other files that changed as well.
@@ -1008,11 +1360,13 @@ export function findBrokenUses(
         edited,
         changed,
         hasPropFnChanges,
+        typeCtx: buildTypeCtx(before, after, path),
         types: isLuau ? [] : changedTypes(before, after, path, texts, names),
         removedExternCrates,
         narrowedNoneFields: path.endsWith(".py") ? narrowedPythonNoneFields(before.tree(path), after.tree(path)) : null,
         omittedByType: isTypeScript(path) ? newlyOmittedTypeKeys(before.tree(path), after.tree(path)) : null,
         nonNullTsFields: isTypeScript(path) ? narrowedNonNullTsFields(before.tree(path), after.tree(path)) : null,
+        tsIndexSigTypes: isTypeScript(path) ? tsIndexSigTypeNames(after.tree(path)) : null,
     };
     const lostIn = (user) =>
         [...lostUses(edit, user), ...lostInRunText(edit, user)].map((use) => ({ file: user, ...use }));

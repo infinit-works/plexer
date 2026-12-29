@@ -2,7 +2,7 @@
 import { WHOLE } from "../graph/types/terms.js";
 import { escapeRegExp } from "../util/spans.js";
 import { lastName, moduleOf } from "./project.js";
-import { isRestrictedRustPub, rustCratePrefix } from "./rust-cfg.js";
+import { isRustRestrictedPubHidden } from "./rust-cfg.js";
 import { isTypeScript } from "./shape-fit.js";
 
 const UNKNOWN = Object.freeze({});
@@ -34,13 +34,9 @@ function isPrivate({ name, signature }) {
 }
 
 /** `isNamed` says that the file asks another file for the name, as with an import. */
-function isHidden(file, node, isNamed) {
+function isHidden(file, node, isNamed, repository = null) {
     if (node.path === file.path) return false;
-    if (
-        file.lang === "rust" &&
-        isRestrictedRustPub(node.signature) &&
-        rustCratePrefix(file.path) !== rustCratePrefix(node.path)
-    )
+    if (file.lang === "rust" && isRustRestrictedPubHidden(file.path, node.path, node.signature, repository))
         return true;
     return isPrivate(node) || (!node.exported && Boolean(HIDES[file.lang]?.(file.path, node, isNamed)));
 }
@@ -218,7 +214,63 @@ const PYTHON_BUILTIN_MEMBERS = {
     ]),
     int: new Set(["as_integer_ratio", "bit_count", "bit_length", "conjugate", "from_bytes", "is_integer", "to_bytes"]),
     float: new Set(["as_integer_ratio", "conjugate", "fromhex", "hex", "is_integer"]),
+    Generic: new Set(),
+    Protocol: new Set(),
+    ABC: new Set(),
+    BaseException: new Set(["args", "with_traceback", "add_note", "__notes__"]),
+    Exception: new Set(["args", "with_traceback", "add_note", "__notes__"]),
+    RuntimeError: new Set(["args", "with_traceback", "add_note", "__notes__"]),
+    ValueError: new Set(["args", "with_traceback", "add_note", "__notes__"]),
+    TypeError: new Set(["args", "with_traceback", "add_note", "__notes__"]),
+    KeyError: new Set(["args", "with_traceback", "add_note", "__notes__"]),
+    AttributeError: new Set(["args", "with_traceback", "add_note", "__notes__", "name", "obj"]),
+    LookupError: new Set(["args", "with_traceback", "add_note", "__notes__"]),
+    IndexError: new Set(["args", "with_traceback", "add_note", "__notes__"]),
+    NotImplementedError: new Set(["args", "with_traceback", "add_note", "__notes__"]),
+    AssertionError: new Set(["args", "with_traceback", "add_note", "__notes__"]),
+    StopIteration: new Set(["args", "with_traceback", "add_note", "__notes__", "value"]),
+    SyntaxError: new Set([
+        "args",
+        "with_traceback",
+        "add_note",
+        "__notes__",
+        "msg",
+        "lineno",
+        "offset",
+        "text",
+        "filename",
+    ]),
+    ImportError: new Set(["args", "with_traceback", "add_note", "__notes__", "msg", "name", "path"]),
+    OSError: new Set([
+        "args",
+        "with_traceback",
+        "add_note",
+        "__notes__",
+        "errno",
+        "strerror",
+        "filename",
+        "filename2",
+        "winerror",
+    ]),
+    IOError: new Set([
+        "args",
+        "with_traceback",
+        "add_note",
+        "__notes__",
+        "errno",
+        "strerror",
+        "filename",
+        "filename2",
+        "winerror",
+    ]),
+    Warning: new Set(["args", "with_traceback", "add_note", "__notes__"]),
+    UserWarning: new Set(["args", "with_traceback", "add_note", "__notes__"]),
+    DeprecationWarning: new Set(["args", "with_traceback", "add_note", "__notes__"]),
+    RuntimeWarning: new Set(["args", "with_traceback", "add_note", "__notes__"]),
+    FutureWarning: new Set(["args", "with_traceback", "add_note", "__notes__"]),
 };
+
+const PY_STDLIB_PREFIX_RE = /^(?:builtins|typing|typing_extensions|t|abc|collections\.abc)\./;
 
 /** Splits top-level base class names from a Python `class Name(Base1, Base2[T]):` signature. */
 function pythonBaseNames(signature) {
@@ -240,12 +292,7 @@ function pythonBaseNames(signature) {
     if (cur.trim()) bases.push(cur.trim());
     return bases
         .filter((b) => !b.includes("="))
-        .map((b) =>
-            b
-                .replace(/\[.*$/, "")
-                .trim()
-                .replace(/^builtins\./, ""),
-        );
+        .map((b) => b.replace(/\[.*$/, "").trim().replace(PY_STDLIB_PREFIX_RE, ""));
 }
 
 /**
@@ -255,11 +302,22 @@ function pythonBaseNames(signature) {
 export function canInherit({ evaluator }, { lang, language }, node, holder) {
     if (lang === "python" && node?.kind === "field" && /\b\w*(?:Enum|Flag)\b[^(]*\)/.test(holder?.signature))
         return false;
-    if (lang === "python" && node && holder?.signature) {
-        const bases = pythonBaseNames(holder.signature);
-        if (bases?.length && bases.every((b) => Object.hasOwn(PYTHON_BUILTIN_MEMBERS, b))) {
-            const member = lastName(node.name);
-            if (!member.startsWith("__") && !bases.some((b) => PYTHON_BUILTIN_MEMBERS[b].has(member))) return false;
+    if (lang === "python" && node && holder) {
+        const member = lastName(node.name);
+        if (!member.startsWith("__")) {
+            const outside = evaluator.outsideParents({ node: holder, isInstance: true });
+            const outsideNames = outside.map((p) =>
+                (p.name ?? p.package)?.replace(/\[.*$/, "").trim().replace(PY_STDLIB_PREFIX_RE, ""),
+            );
+            if (outsideNames.length && outsideNames.every((b) => b && Object.hasOwn(PYTHON_BUILTIN_MEMBERS, b))) {
+                if (!outsideNames.some((b) => PYTHON_BUILTIN_MEMBERS[b].has(member))) return false;
+            }
+            if (holder.signature) {
+                const bases = pythonBaseNames(holder.signature);
+                if (bases?.length && bases.every((b) => Object.hasOwn(PYTHON_BUILTIN_MEMBERS, b))) {
+                    if (!bases.some((b) => PYTHON_BUILTIN_MEMBERS[b].has(member))) return false;
+                }
+            }
         }
     }
     if (language.replacesByName) return Boolean(node) && evaluator.facts(node).replaces === "interface";
@@ -278,14 +336,14 @@ const lists = ({ repository }, node, name) =>
  * The state of a name with this value. The `holder` is what has the name, if known: a class, or the file that was
  * asked. With `isListed`, that offers it by this name.
  */
-function stateWith(value, isMissing, file, name, holder = null, isListed = false) {
+function stateWith(value, isMissing, file, name, holder = null, isListed = false, repository = null) {
     if (isMissing) return { missing: name, holder };
     const node = value?.isInstance ? null : value?.node,
         isNamed = holder ? holder.kind === "file" : true;
     return {
         isFound: true,
         node: value?.node,
-        hidden: node && !isListed && isHidden(file, node, isNamed) ? node.name : null,
+        hidden: node && !isListed && isHidden(file, node, isNamed, repository) ? node.name : null,
     };
 }
 
@@ -306,11 +364,13 @@ export function stateOf(linker, file, term, isCall = false) {
     if (op === "name") {
         const value = repository.free(evaluator, file, a, b),
             imported = file.imports.get(a);
-        return imported ? importState(linker, file, imported, value) : stateWith(value, isNothing(value), file, a);
+        return imported
+            ? importState(linker, file, imported, value)
+            : stateWith(value, isNothing(value), file, a, null, false, repository);
     }
     if (op === "global") {
         const value = repository.global(evaluator, file, a);
-        return stateWith(value, isNothing(value), file, a);
+        return stateWith(value, isNothing(value), file, a, null, false, repository);
     }
     if (op !== "get" || a === null) return UNKNOWN;
     const holder = evaluator.held(evaluator.evaluate(file, a)),
@@ -340,11 +400,18 @@ function memberState(linker, file, holder, name, isCall) {
         isModule = holder.node.kind === "file" || repository.isModule(holder.node);
     const value = (isCall && member?.called?.(member)) || member; // A field and a method can have the same name.
     // A field of an alias can hold a type from outside, such as `string`.
-    if ((!isNothing(value) || (value && holder.node.kind === "type")) && !isOnlyAskedFor(file, holder.node, value)) {
+    const isOutsideParentFallback =
+        Boolean(value?.isOutside && !value.isField && !isModule && holder.node.kind !== "type") &&
+        evaluator.outsideParents(holder).length > 0;
+    if (
+        !isOutsideParentFallback &&
+        (!isNothing(value) || (value && holder.node.kind === "type")) &&
+        !isOnlyAskedFor(file, holder.node, value)
+    ) {
         const state =
             value.isOutside && !value.isField
                 ? UNKNOWN
-                : stateWith(value, false, file, name, holder.node, lists(linker, holder.node, name));
+                : stateWith(value, false, file, name, holder.node, lists(linker, holder.node, name), repository);
         return state.hidden && answersAll(linker, holder) ? UNKNOWN : state;
     }
     if (value === null && !isModule && holder.node.kind !== "module" && evaluator.memberOfClass(holder, name) === null)
@@ -354,7 +421,7 @@ function memberState(linker, file, holder, name, isCall) {
     // A module can have a file of its own.
     const own = (holder.node.kind === "module" && evaluator.unaliased(holder)?.node) || holder.node;
     return {
-        ...stateWith(value, true, file, name, own),
+        ...stateWith(value, true, file, name, own, false, repository),
         from: isModule ? own.path : null,
         isInherited: !isModule && evaluator.outsideParents(holder).length > 0,
     };
@@ -376,13 +443,13 @@ export function importState(linker, file, entry, value = linker.repository.impor
         whole === undefined || entry.isDefault
             ? null
             : evaluator.memberFor(target, evaluator.evaluate(target, whole), entry.name);
-    if (!isNothing(added)) return stateWith(added, false, file, entry.name, from, true);
+    if (!isNothing(added)) return stateWith(added, false, file, entry.name, from, true, repository);
     // What `require` gives for a file without a default export is the file.
     const isMissing =
         value === null || Boolean(entry.isDefault && value.node?.kind === "file" && isTypeScript(file.path));
     if (isMissing && from && (answersAll(linker, { node: from }) || holds(target, entry.name))) return UNKNOWN;
     return {
-        ...stateWith(value, isMissing, file, entry.name, from, lists(linker, from, entry.name)),
+        ...stateWith(value, isMissing, file, entry.name, from, lists(linker, from, entry.name), repository),
         from: from?.path,
     };
 }

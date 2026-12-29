@@ -23,7 +23,7 @@ class Store(Base):
     @property
     def name(self): return self.path
 
-class Outside(Exception):
+class Outside(ThirdPartyBase):
     def show(self): pass
 
 def load(store, key, default=None): return store.load(key)

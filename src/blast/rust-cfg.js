@@ -11,57 +11,227 @@ import { escapeRegExp } from "../util/spans.js";
 /** Cache parsed Cargo.toml `[features]` per directory within a process run. */
 const CARGO_CACHE = new Map();
 
-/** Parses `[features]` in a Cargo.toml and returns `{ hasFeatures, declared, defaults }`. */
-function parseCargoFeatures(tomlText) {
-    const declared = new Set();
-    const deps = new Map();
-    let inFeatures = false;
-    for (const raw of tomlText.split(/\r?\n/)) {
-        const line = raw.replace(/#.*$/, "").trim();
-        if (!line) continue;
-        if (line.startsWith("[")) {
-            inFeatures = /^\[features\]\s*$/.test(line);
-            continue;
-        }
-        if (!inFeatures) continue;
-        const m = /^([A-Za-z0-9_-]+)\s*=\s*\[([^\]]*)\]/.exec(line);
-        if (!m) continue;
-        const [, name, rhs] = m;
-        declared.add(name);
-        deps.set(
-            name,
-            [...rhs.matchAll(/"([A-Za-z0-9_-]+)"/g)].map((hit) => hit[1]),
-        );
+/** Strips a `# ...` TOML comment outside double-quoted strings. */
+function stripTomlComment(raw) {
+    let inStr = false;
+    for (let i = 0; i < raw.length; i++) {
+        const ch = raw[i];
+        if (ch === '"' && raw[i - 1] !== "\\") inStr = !inStr;
+        else if (ch === "#" && !inStr) return raw.slice(0, i).trim();
     }
-    const defaults = new Set();
-    const queue = [...(deps.get("default") ?? [])];
-    while (queue.length) {
-        const feat = queue.pop();
-        if (defaults.has(feat)) continue;
-        defaults.add(feat);
-        for (const next of deps.get(feat) ?? []) if (declared.has(next)) queue.push(next);
-    }
-    return { hasFeatures: declared.size > 0, declared, defaults };
+    return raw.trim();
 }
 
-/** Finds the nearest Cargo.toml walking up from `relPath` inside `root` and returns its parsed features. */
+/** Counts net open/close delimiters (`open` vs `close`) outside double-quoted strings. */
+function delimiterDelta(text, open, close) {
+    let delta = 0,
+        inStr = false;
+    for (let i = 0; i < text.length; i++) {
+        const ch = text[i];
+        if (ch === '"' && text[i - 1] !== "\\") inStr = !inStr;
+        else if (!inStr) {
+            if (ch === open) delta++;
+            else if (ch === close) delta--;
+        }
+    }
+    return delta;
+}
+
+/** Extracts quoted feature entries from a TOML `[ ... ]` string. */
+function extractTomlStrings(text) {
+    return [...text.matchAll(/"([^"]+)"/g)].map((hit) => hit[1]);
+}
+
+/** Parses an inline TOML dependency table `{ path = "...", package = "...", features = [...] }`. */
+function parseInlineDepSpec(key, body) {
+    const pkg = /\bpackage\s*=\s*"([^"]+)"/.exec(body)?.[1] ?? null;
+    const path = /\bpath\s*=\s*"([^"]+)"/.exec(body)?.[1] ?? null;
+    const featM = /\bfeatures\s*=\s*\[([\s\S]*?)\]/.exec(body);
+    const features = featM ? extractTomlStrings(featM[1]) : [];
+    return pkg || path || features.length ? { key, pkg, path, features } : null;
+}
+
+/** Parses `[package]`, `[workspace]`, `[features]`, and `[dependencies]`/`[workspace.dependencies]` in a Cargo.toml. */
+function parseCargoToml(tomlText) {
+    const declared = new Set();
+    const featDeps = new Map();
+    const depSpecs = [];
+    let pkgName = null;
+    let isWorkspace = false;
+    let section = "";
+    let pending = null; // { kind: "feat" | "depTable" | "depFeat", key, buf, depth, spec }
+    let tableSpec = null;
+
+    const flushTableSpec = () => {
+        if (tableSpec && (tableSpec.pkg || tableSpec.path || tableSpec.features.length)) depSpecs.push(tableSpec);
+        tableSpec = null;
+    };
+
+    const finishPending = () => {
+        if (!pending) return;
+        const { kind, key, buf, spec } = pending;
+        pending = null;
+        if (kind === "feat") {
+            declared.add(key);
+            featDeps.set(key, extractTomlStrings(buf));
+        } else if (kind === "depTable") {
+            const parsed = parseInlineDepSpec(key, buf);
+            if (parsed) depSpecs.push(parsed);
+        } else if (kind === "depFeat" && spec) {
+            spec.features.push(...extractTomlStrings(buf));
+        }
+    };
+
+    for (const raw of tomlText.split(/\r?\n/)) {
+        const line = stripTomlComment(raw);
+        if (!line) continue;
+        if (pending) {
+            const [open, close] = pending.kind === "depTable" ? ["{", "}"] : ["[", "]"];
+            pending.buf += ` ${line}`;
+            pending.depth += delimiterDelta(line, open, close);
+            if (pending.depth <= 0) finishPending();
+            continue;
+        }
+        if (line.startsWith("[")) {
+            flushTableSpec();
+            section = line.replace(/\s+/g, "");
+            if (section === "[workspace]") isWorkspace = true;
+            const depSec = /^\[(?:workspace\.)?dependencies\.([A-Za-z0-9_-]+)\]$/.exec(section);
+            if (depSec) tableSpec = { key: depSec[1], pkg: null, path: null, features: [] };
+            continue;
+        }
+        if (section === "[package]") {
+            const m = /^name\s*=\s*"([^"]+)"/.exec(line);
+            if (m) pkgName = m[1];
+            continue;
+        }
+        if (section === "[features]") {
+            const m = /^([A-Za-z0-9_-]+)\s*=\s*(\[.*)$/.exec(line);
+            if (!m) continue;
+            const [, name, rhs] = m;
+            const depth = delimiterDelta(rhs, "[", "]");
+            pending = { kind: "feat", key: name, buf: rhs, depth, spec: null };
+            if (depth <= 0) finishPending();
+            continue;
+        }
+        if (section === "[dependencies]" || section === "[workspace.dependencies]") {
+            const m = /^([A-Za-z0-9_-]+)\s*=\s*(\{.*)$/.exec(line);
+            if (!m) continue;
+            const [, key, rhs] = m;
+            const depth = delimiterDelta(rhs, "{", "}");
+            pending = { kind: "depTable", key, buf: rhs, depth, spec: null };
+            if (depth <= 0) finishPending();
+            continue;
+        }
+        if (tableSpec) {
+            const pkgM = /^package\s*=\s*"([^"]+)"/.exec(line);
+            if (pkgM) tableSpec.pkg = pkgM[1];
+            const pathM = /^path\s*=\s*"([^"]+)"/.exec(line);
+            if (pathM) tableSpec.path = pathM[1];
+            const featM = /^features\s*=\s*(\[.*)$/.exec(line);
+            if (featM) {
+                const depth = delimiterDelta(featM[1], "[", "]");
+                pending = { kind: "depFeat", key: tableSpec.key, buf: featM[1], depth, spec: tableSpec };
+                if (depth <= 0) finishPending();
+            }
+        }
+    }
+    finishPending();
+    flushTableSpec();
+
+    const defaults = new Set();
+    const defaultCross = new Map();
+    const queue = [...(featDeps.get("default") ?? [])];
+    while (queue.length) {
+        const entry = queue.pop();
+        const cross = /^([A-Za-z0-9_-]+)\??\/([A-Za-z0-9_-]+)$/.exec(entry);
+        if (cross) {
+            const [, depKey, feat] = cross;
+            if (!defaultCross.has(depKey)) defaultCross.set(depKey, new Set());
+            defaultCross.get(depKey).add(feat);
+            continue;
+        }
+        if (!/^[A-Za-z0-9_-]+$/.test(entry) || defaults.has(entry)) continue;
+        defaults.add(entry);
+        for (const next of featDeps.get(entry) ?? []) queue.push(next);
+    }
+    return {
+        pkgName,
+        isWorkspace,
+        hasFeatures: declared.size > 0,
+        declared,
+        featDeps,
+        defaults,
+        defaultCross,
+        depSpecs,
+    };
+}
+
+/** Reads and parses a single Cargo.toml if present, returning `{ parsed, stamp }` or null. */
+function readCargoAt(root, dir) {
+    const cargoPath = dir === "." ? join(root, "Cargo.toml") : join(root, dir, "Cargo.toml");
+    if (!existsSync(cargoPath)) return null;
+    const st = tryFsCall(null, () => statSync(cargoPath));
+    const stamp = st ? `${st.mtimeMs}:${st.size}` : "0";
+    const rawKey = `raw::${cargoPath}::${stamp}`;
+    if (!CARGO_CACHE.has(rawKey)) {
+        const text = tryFsCall(null, () => readFileSync(cargoPath, "utf8"));
+        CARGO_CACHE.set(rawKey, text ? parseCargoToml(text) : null);
+    }
+    const parsed = CARGO_CACHE.get(rawKey);
+    return parsed ? { dir, parsed, stamp } : null;
+}
+
+/** Finds the nearest Cargo.toml walking up from `relPath` inside `root`, merging workspace-enabled default features. */
 export function cargoFeaturesFor(root, relPath) {
     if (!root || !relPath) return null;
     let dir = posix.dirname(relPath);
+    let crate = null;
     while (true) {
-        const cargoPath = dir === "." ? join(root, "Cargo.toml") : join(root, dir, "Cargo.toml");
-        if (existsSync(cargoPath)) {
-            const st = tryFsCall(null, () => statSync(cargoPath));
-            const key = `${root}::${dir}::${st ? `${st.mtimeMs}:${st.size}` : "0"}`;
-            if (!CARGO_CACHE.has(key)) {
-                const text = tryFsCall(null, () => readFileSync(cargoPath, "utf8"));
-                CARGO_CACHE.set(key, text ? parseCargoFeatures(text) : null);
-            }
-            return CARGO_CACHE.get(key);
-        }
+        crate = readCargoAt(root, dir);
+        if (crate) break;
         if (dir === "." || dir === "/" || !dir) return null;
         dir = posix.dirname(dir);
     }
+    const ancestors = [];
+    let ancDir = crate.dir;
+    while (ancDir !== "." && ancDir !== "/" && ancDir) {
+        ancDir = posix.dirname(ancDir);
+        const anc = readCargoAt(root, ancDir);
+        if (anc) ancestors.push(anc);
+    }
+    const key = `merged::${root}::${crate.dir}::${crate.stamp}::${ancestors.map((a) => `${a.dir}:${a.stamp}`).join("|")}`;
+    if (CARGO_CACHE.has(key)) return CARGO_CACHE.get(key);
+
+    const defaults = new Set(crate.parsed.defaults);
+    const extraQueue = [];
+    for (const anc of ancestors) {
+        const { isWorkspace, depSpecs, defaultCross } = anc.parsed;
+        for (const spec of depSpecs) {
+            const normPath = spec.path
+                ? posix.normalize(anc.dir === "." ? spec.path : posix.join(anc.dir, spec.path))
+                : null;
+            const targetsCrate =
+                normPath === crate.dir ||
+                (isWorkspace && Boolean(crate.parsed.pkgName) && (spec.pkg ?? spec.key) === crate.parsed.pkgName);
+            if (!targetsCrate) continue;
+            for (const f of spec.features) extraQueue.push(f);
+            for (const f of defaultCross.get(spec.key) ?? []) extraQueue.push(f);
+            if (spec.pkg) for (const f of defaultCross.get(spec.pkg) ?? []) extraQueue.push(f);
+        }
+        if (isWorkspace && crate.parsed.pkgName) {
+            for (const f of defaultCross.get(crate.parsed.pkgName) ?? []) extraQueue.push(f);
+        }
+    }
+    while (extraQueue.length) {
+        const feat = extraQueue.pop();
+        if (!/^[A-Za-z0-9_-]+$/.test(feat) || defaults.has(feat)) continue;
+        defaults.add(feat);
+        for (const next of crate.parsed.featDeps.get(feat) ?? []) extraQueue.push(next);
+    }
+    const result = { hasFeatures: crate.parsed.hasFeatures, declared: crate.parsed.declared, defaults };
+    CARGO_CACHE.set(key, result);
+    return result;
 }
 
 /**
@@ -180,6 +350,113 @@ export function isRustModuleOptInFeature(root, project, user) {
 export function rustCratePrefix(path) {
     const m = /^(.*?\/)?(?:src|tests|benches|examples)\//.exec(path);
     return m ? (m[1] ?? "") : "";
+}
+
+/** Module directory prefix for a Rust file (`src/sub.rs` and `src/sub/mod.rs` -> `src/sub/`). */
+function rustModulePrefix(path) {
+    return path.replace(/(?:(?:^|(?<=\/))(?:lib|main|mod)|(?<=\w))\.rs$/, "").replace(/\/?$/, "/");
+}
+
+/**
+ * Compilation unit identifier for a Rust file. Integration tests (`tests/`), examples (`examples/`),
+ * benches (`benches/`), binaries (`src/bin/`), and `src/main.rs` (when `src/lib.rs` exists) are
+ * separate crates from the library crate (`src/lib.rs` and its submodules).
+ */
+export function rustCompilationUnit(path, hasLib = true) {
+    const m = /^(.*?\/)?(src|tests|benches|examples)\/(.+)$/.exec(path ?? "");
+    if (!m) return rustCratePrefix(path ?? "");
+    const [, pkg = "", section, rest] = m;
+    if (section === "src") {
+        if (rest.startsWith("bin/")) {
+            const name = rest.slice(4).split("/")[0].replace(/\.rs$/, "");
+            return `bin:${pkg}:${name}`;
+        }
+        if (rest === "main.rs" && hasLib) return `bin:${pkg}:main`;
+        return `lib:${pkg}`;
+    }
+    const name = rest.split("/")[0].replace(/\.rs$/, "");
+    const kind = section === "tests" ? "test" : section === "examples" ? "example" : "bench";
+    return `${kind}:${pkg}:${name}`;
+}
+
+/** True when a Rust package has a library crate root `<pkg>src/lib.rs`. */
+function hasRustLibCrate(pkg, repository) {
+    const libPath = `${pkg}src/lib.rs`;
+    if (repository?.files?.has(libPath)) return true;
+    const root = repository?.options?.root;
+    return Boolean(root && existsSync(join(root, libPath)));
+}
+
+/** True when `<pkg>src/main.rs` directly declares `mod <stem>;` for a file under `<pkg>src/`. */
+function isOwnedByMainBin(pkg, nodePath, repository) {
+    const srcPrefix = `${pkg}src/`;
+    if (!nodePath.startsWith(srcPrefix) || nodePath === `${srcPrefix}lib.rs` || nodePath === `${srcPrefix}main.rs`)
+        return false;
+    const stem = nodePath.slice(srcPrefix.length).split("/")[0].replace(/\.rs$/, "");
+    const root = repository?.options?.root;
+    if (!root || !stem) return false;
+    const mainText = tryFsCall(null, () => readFileSync(join(root, `${srcPrefix}main.rs`), "utf8"));
+    return Boolean(
+        mainText &&
+            new RegExp(`^\\s*(?:pub(?:\\s*\\([^)]*\\))?\\s+)?mod\\s+${escapeRegExp(stem)}\\s*;`, "m").test(mainText),
+    );
+}
+
+/**
+ * True when a Rust item with restricted visibility (`pub(crate)`, `pub(super)`, `pub(in ...)`)
+ * at `nodePath` is inaccessible from `callerPath`.
+ */
+export function isRustRestrictedPubHidden(callerPath, nodePath, signature, repository = null) {
+    if (!callerPath || !nodePath || callerPath === nodePath || !isRestrictedRustPub(signature)) return false;
+    const callerPkg = rustCratePrefix(callerPath);
+    const nodePkg = rustCratePrefix(nodePath);
+    if (callerPkg !== nodePkg) return true;
+
+    const hasLib = hasRustLibCrate(nodePkg, repository);
+    const callerUnit = rustCompilationUnit(callerPath, hasLib);
+    const nodeUnit = rustCompilationUnit(nodePath, hasLib);
+    if (callerUnit !== nodeUnit) {
+        // Two files in the same non-lib target directory (`tests/`, `examples/`, `benches/`, `src/bin/`)
+        // can only reference each other via `mod` inside one crate (e.g. `tests/common/mod.rs`).
+        const sameTargetDir = ["tests/", "examples/", "benches/", "src/bin/"].some(
+            (dir) => callerPath.startsWith(`${nodePkg}${dir}`) && nodePath.startsWith(`${nodePkg}${dir}`),
+        );
+        const mainOwnsNode = callerPath === `${nodePkg}src/main.rs` && isOwnedByMainBin(nodePkg, nodePath, repository);
+        const mainOwnsCaller =
+            nodePath === `${nodePkg}src/main.rs` && isOwnedByMainBin(nodePkg, callerPath, repository);
+        if (!sameTargetDir && !mainOwnsNode && !mainOwnsCaller) return true;
+    }
+
+    const visM = /\bpub\s*\(\s*([^)]+)\s*\)/.exec(signature ?? "");
+    const vis = visM?.[1]?.replace(/\s+/g, " ").trim() ?? "";
+    if (!vis || vis === "crate" || vis === "in crate") return false;
+
+    const nodeMod = rustModulePrefix(nodePath);
+    const callerMod = rustModulePrefix(callerPath);
+    const srcRoot = nodePath.startsWith(`${nodePkg}src/`) ? `${nodePkg}src/` : nodePkg;
+    const parentOf = (mod) => (mod.length <= srcRoot.length ? srcRoot : mod.replace(/[^/]+\/$/, ""));
+
+    if (vis === "super" || vis === "in super") {
+        const allowed = parentOf(nodeMod);
+        return !callerMod.startsWith(allowed);
+    }
+    if (vis === "in self") return !callerMod.startsWith(nodeMod);
+    if (vis.startsWith("in ")) {
+        const target = vis.slice(3).trim();
+        if (target.startsWith("crate::")) {
+            const segs = target.slice(7).split("::").filter(Boolean);
+            if (!segs.length || !segs.every((s) => /^[A-Za-z_]\w*$/.test(s))) return false;
+            const allowed = `${srcRoot}${segs.join("/")}/`;
+            // Soundness guard: `pub(in ...)` must be an ancestor module of `nodePath`.
+            return nodeMod.startsWith(allowed) && !callerMod.startsWith(allowed);
+        }
+        if (/^super(?:::super)*$/.test(target)) {
+            let allowed = nodeMod;
+            for (let i = 0; i < target.split("::").length; i++) allowed = parentOf(allowed);
+            return !callerMod.startsWith(allowed);
+        }
+    }
+    return false;
 }
 
 /** True when a Rust declaration has restricted visibility (`pub(crate)`, `pub(super)`, `pub(in ...)`). */

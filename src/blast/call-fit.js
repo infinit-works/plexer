@@ -7,7 +7,7 @@ import { child, field, named } from "../graph/types/nodes.js";
 import { pushMap } from "../util/paths.js";
 import { escapeRegExp, plural } from "../util/spans.js";
 import { demandsOf, hasDemands } from "./guards.js";
-import { missingIn, requiredIn, writtenType } from "./shape-fit.js";
+import { missingIn, requiredIn, tsFreshObjectLiteralExtraKeys, tsPropsOfType, writtenType } from "./shape-fit.js";
 import {
     classifyType,
     isArgTypeBroken,
@@ -212,7 +212,8 @@ export function isIdentityPythonDecorator(fn) {
 function isAsync(node) {
     const start = field(node, "name") ?? field(node, "parameters") ?? field(node, "parameter"),
         before = node.text.slice(0, start.startIndex - node.startIndex);
-    if (!/\basync\b/.test(before) && !/^:\s*Promise</.test(field(node, "return_type")?.text)) return false;
+    if (!/\basync\b/.test(before) && !/^(?::\s*)?Promise\s*</.test(field(node, "return_type")?.text ?? ""))
+        return false;
     return decoratorsOf(node).every((text) => /^@(?:static|class)method$/.test(text));
 }
 
@@ -221,27 +222,39 @@ const isGetter = (node) => node.children.some(({ type }) => type === "get");
 
 const FUNCTIONS = new WeakMap();
 
-/** Resolves a TS type identifier on a `variable_declarator` (`const fn: CallableType = ...`) to its call signatures. */
+/** Resolves a TS type node on a `variable_declarator` (`const fn: CallableType = ...`) to its call signatures or function type. */
 function tsCallSignaturesFor(typeNode, root) {
     let cur = typeNode;
-    while (cur && /^(?:type_annotation|parenthesized_type)$/.test(cur.type)) cur = cur.namedChildren[0];
-    if (!cur) return null;
-    if (cur.type === "type_identifier") {
-        let target = null;
-        const walk = (n) => {
-            if (target) return;
-            if (n.type === "type_alias_declaration" || n.type === "interface_declaration") {
-                if (field(n, "name")?.text === cur.text) {
-                    target = n.type === "interface_declaration" ? field(n, "body") : field(n, "value");
-                    return;
+    const seen = new Set();
+    let hops = 0;
+    while (cur && !seen.has(cur.id) && hops++ < 16) {
+        seen.add(cur.id);
+        if (cur.type === "type_annotation" || cur.type === "parenthesized_type") {
+            cur = cur.namedChildren[0];
+            continue;
+        }
+        if (cur.type === "type_identifier") {
+            if (seen.has(`name:${cur.text}`)) break;
+            seen.add(`name:${cur.text}`);
+            let target = null;
+            const walk = (n) => {
+                if (target) return;
+                if (n.type === "type_alias_declaration" || n.type === "interface_declaration") {
+                    if (field(n, "name")?.text === cur.text) {
+                        target = n.type === "interface_declaration" ? field(n, "body") : field(n, "value");
+                        return;
+                    }
                 }
-            }
-            if (n === root || n.type === "export_statement") for (const c of n.namedChildren) walk(c);
-        };
-        walk(root);
-        cur = target;
+                if (n === root || n.type === "export_statement") for (const c of n.namedChildren) walk(c);
+            };
+            walk(root);
+            cur = target;
+            continue;
+        }
+        break;
     }
     if (!cur) return null;
+    if (cur.type === "function_type") return [cur];
     if (cur.type === "object_type" || cur.type === "interface_body") {
         const sigs = named(cur).filter((m) => m.type === "call_signature");
         return sigs.length ? sigs : null;
@@ -302,6 +315,25 @@ export function functionsOf(path, root) {
                 }
             }
         }
+        // TS factory-created typed callable `const parse: (s: string) => Result = makeParser()`.
+        if (isTs && node.type === "variable_declarator") {
+            const varName = field(node, "name");
+            const varType = field(node, "type");
+            let val = field(node, "value");
+            while (val?.type === "parenthesized_expression") val = val.namedChildren[0];
+            const isFnLiteral = /^(?:arrow_function|function_expression)$/.test(val?.type ?? "");
+            if (varName?.type === "identifier" && varType && !isFnLiteral) {
+                const callSigs = tsCallSignaturesFor(varType, root);
+                if (callSigs) {
+                    for (const sig of callSigs) {
+                        const sigList = field(sig, "parameters");
+                        if (sigList) {
+                            found.push(makeEntry(sig, varName, sigList, { isOverloadDecl: true, isVarFn: true }));
+                        }
+                    }
+                }
+            }
+        }
         const list = field(node, "parameters") ?? field(node, "parameter"),
             name = list && nameOfFunction(node);
         if (name && !isGetter(node)) {
@@ -353,6 +385,7 @@ function readCall(node, called, path) {
         node,
         args: [],
         names: [],
+        namedArgs: [],
         isLoose: LOOSE.test(path) || PHP.test(path),
         isColon: called.type === "method_index_expression",
     };
@@ -363,8 +396,13 @@ function readCall(node, called, path) {
             one.type === "pair" && field(one, "key").type !== "hash_key_symbol"
                 ? null
                 : field(one, one.type === "pair" ? "key" : "name");
-        if (name && /^(?:keyword_argument|argument|pair)$/.test(one.type)) call.names.push(name.text);
-        else if (/^(?:dictionary_splat|hash_splat_argument)$/.test(one.type)) call.hasNamedSpread = true;
+        if (name && /^(?:keyword_argument|argument|pair)$/.test(one.type)) {
+            call.names.push(name.text);
+            if (one.type === "keyword_argument") {
+                const value = field(one, "value");
+                if (value) call.namedArgs.push({ name: name.text, value });
+            }
+        } else if (/^(?:dictionary_splat|hash_splat_argument)$/.test(one.type)) call.hasNamedSpread = true;
         else if (one.type === "block_argument") continue;
         else if (SPREAD.test(one.type) || one.namedChildren[0]?.type === "variadic_unpacking" || isMany(one))
             call.hasSpread = true;
@@ -414,6 +452,7 @@ export function callsOf(path, root) {
                         node,
                         args: [decorated],
                         names: [],
+                        namedArgs: [],
                         isLoose: false,
                         isColon: false,
                         isDecoratorApply: true,
@@ -633,7 +672,7 @@ function isUsedAtOnce({ node }) {
 export function wrongUse(before, now, call, isEdited, ctx = null) {
     if (now.isWrapped) return null;
     const lang = now.lang || before.lang || "";
-    if (now.isAsync && !before.isAsync && (isUsedAtOnce(call) || isUsedSynchronously(call, lang, ctx?.callerPath)))
+    if (now.isAsync && !before.isAsync && (isUsedAtOnce(call) || isUsedSynchronously(call, lang, ctx?.callerPath, ctx)))
         return "has to be awaited";
     if (call.isColon !== now.isColon || before.isColon !== now.isColon) return null;
     const [old, places] = [before, now].map(({ signature }) => signature.places),
@@ -643,9 +682,14 @@ export function wrongUse(before, now, call, isEdited, ctx = null) {
             is = places[i];
         if (!was || !is) continue;
         const from = at(is.name, old),
-            hasMoved = was.name !== is.name && from >= 0 && from < call.args.length && at(was.name, places) >= 0;
-        if (!isEdited && hasMoved && /[^\W_]/.test(is.name))
-            return `takes \`${is.name}\` where it took \`${was.name}\``;
+            to = at(was.name, places),
+            hasMoved =
+                Boolean(was.name && is.name && /[^\W_]/.test(was.name) && /[^\W_]/.test(is.name)) &&
+                was.name !== is.name &&
+                from >= 0 &&
+                to >= 0 &&
+                (from < call.args.length || (from > i && to > i));
+        if (!isEdited && hasMoved) return `takes \`${is.name}\` where it took \`${was.name}\``;
         if (arg.type === "object") {
             const needed = ([parameter, fn]) =>
                 new Set([...requiredIn(parameter.type, fn.root), ...demandedOf(parameter, fn).filter(Boolean)]);
@@ -657,16 +701,46 @@ export function wrongUse(before, now, call, isEdited, ctx = null) {
                 ].map(needed),
             );
             if (missing) return `needs \`${missing}\` in its argument`;
+            if (lang === "ts" && !isEdited && was.type && is.type) {
+                const oldProps = tsPropsOfType(was.type, before.root);
+                const newProps = tsPropsOfType(is.type, now.root);
+                if (oldProps && newProps && !newProps.hasIndexSig && !newProps.hasUnknownBase) {
+                    const removed = [...oldProps.props].filter((p) => !newProps.props.has(p));
+                    const [extra] = removed.length ? tsFreshObjectLiteralExtraKeys(arg, removed) : [];
+                    if (extra) return `has no property \`${extra.name}\` in its argument`;
+                }
+            }
         }
+        const paramLabel = is.name ? ` for \`${is.name}\`` : ` for parameter ${i + 1}`;
         if (literalKind(arg) !== null && isOfOldType(arg, was, is))
-            return `takes ${nameOfType(is.type)} for \`${is.name}\`, not ${nameOfType(was.type)}`;
+            return `takes ${nameOfType(is.type)}${paramLabel}, not ${nameOfType(was.type)}`;
         if (was.type && is.type && lang && ctx?.callerRoot) {
             const argCls = typeOfArg(arg, call.node, lang, ctx.callerRoot, ctx);
             if (argCls) {
                 const wasCls = classifyType(was.type, lang, before.root),
                     isCls = classifyType(is.type, lang, now.root);
-                if (isArgTypeBroken(argCls, wasCls, isCls, lang))
-                    return `takes ${nameOfType(is.type)} for \`${is.name}\`, not ${nameOfType(was.type)}`;
+                if (isArgTypeBroken(argCls, wasCls, isCls, lang, ctx))
+                    return `takes ${nameOfType(is.type)}${paramLabel}, not ${nameOfType(was.type)}`;
+            }
+        }
+    }
+    if (call.namedArgs?.length) {
+        const oldAll = [...old, ...before.signature.onlyByName],
+            newAll = [...places, ...now.signature.onlyByName];
+        for (const { name, value } of call.namedArgs) {
+            const was = oldAll.find((p) => p.name === name),
+                is = newAll.find((p) => p.name === name);
+            if (!was || !is) continue;
+            if (literalKind(value) !== null && isOfOldType(value, was, is))
+                return `takes ${nameOfType(is.type)} for \`${is.name}\`, not ${nameOfType(was.type)}`;
+            if (was.type && is.type && lang && ctx?.callerRoot) {
+                const argCls = typeOfArg(value, call.node, lang, ctx.callerRoot, ctx);
+                if (argCls) {
+                    const wasCls = classifyType(was.type, lang, before.root),
+                        isCls = classifyType(is.type, lang, now.root);
+                    if (isArgTypeBroken(argCls, wasCls, isCls, lang, ctx))
+                        return `takes ${nameOfType(is.type)} for \`${is.name}\`, not ${nameOfType(was.type)}`;
+                }
             }
         }
     }
