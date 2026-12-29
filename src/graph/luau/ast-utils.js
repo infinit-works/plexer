@@ -189,6 +189,12 @@ export function isLuauAstTypeContext(node, lines) {
             node.startIndex >= (p.namedChild(1)?.startIndex ?? Infinity)
         )
             return true;
+        if (p.parent?.type === "variable_list" && p.previousSibling?.type === ":") return true;
+        if (
+            (p.parent?.type === "function_declaration" || p.parent?.type === "function_definition") &&
+            p.previousSibling?.type === ":"
+        )
+            return true;
         if (
             p.type === "function_declaration" &&
             /^(?:export\s+)?type\s+function\b/.test((lines?.[p.startPosition.row] || "").trimStart())

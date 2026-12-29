@@ -289,6 +289,11 @@ const isExportedVariable = (node, ctx) => {
     return isExp && !requiredBy(field(node, "value"));
 };
 
+const isExportedInScope = (name, ctx) =>
+    ctx.enclosingKind === null
+        ? ctx.exportedNames.has(name) || ctx.defaultExportNames.has(name)
+        : ctx.enclosingKind === "module" && Boolean(ctx.nsExportedNames?.get(ctx.scope.join("."))?.has(name));
+
 function describeVariable(node, ctx) {
     const target = field(node, "name"),
         value = field(node, "value"),
@@ -297,10 +302,7 @@ function describeVariable(node, ctx) {
     if (target.type !== "identifier") return null;
     if (run || value?.type === "class")
         return { name, kind: run ? "function" : "class", headerEnd: headerBefore(run ?? value, node), hashNode: node };
-    const isNamed =
-        (ctx.enclosingKind === null || ctx.enclosingKind === "module") &&
-        !requiredBy(value) &&
-        (ctx.exportedNames.has(name) || ctx.defaultExportNames.has(name));
+    const isNamed = !requiredBy(value) && isExportedInScope(name, ctx);
     return isNamed || isExportedVariable(node, ctx)
         ? {
               name,
@@ -466,7 +468,7 @@ function emitSpecialStatementEdges(node, ctx, edges) {
     if (specifier) emitExportFrom(node, specifier, ctx, edges);
     for (const one of isExport || ctx.enclosingKind === null ? exportsOf(node) : []) {
         const imported = ctx.importedSymbols.get(one.name);
-        noteExport(ctx, one);
+        if (ctx.enclosingKind === null) noteExport(ctx, one);
         if (!imported) continue;
         const localName = imported.isDefault ? one.name : imported.name,
             typeOnly = imported.typeOnly || one.isTypeOnly;
@@ -604,18 +606,26 @@ export const tsJsSpec = {
     describe,
     collectImportedSymbols,
     emitFileExtras(root, ctx, edges) {
-        const scanExports = (container) => {
+        ctx.nsExportedNames = new Map();
+        const scanExports = (container, nsPath) => {
             for (const node of container.namedChildren) {
                 const stmt = node.type === "expression_statement" ? node.namedChildren[0] : node;
-                for (const one of exportsOf(stmt)) noteExport(ctx, one);
+                for (const one of exportsOf(stmt)) {
+                    if (nsPath) {
+                        let set = ctx.nsExportedNames.get(nsPath);
+                        if (!set) ctx.nsExportedNames.set(nsPath, (set = new Set()));
+                        set.add(one.name);
+                    } else noteExport(ctx, one);
+                }
                 const decl = stmt.type === "export_statement" ? field(stmt, "declaration") : stmt;
                 if (decl?.type === "internal_module" || decl?.type === "module") {
-                    const body = field(decl, "body");
-                    if (body) scanExports(body);
+                    const name = field(decl, "name")?.text,
+                        body = field(decl, "body");
+                    if (name && body) scanExports(body, nsPath ? `${nsPath}.${name}` : name);
                 }
             }
         };
-        scanExports(root);
+        scanExports(root, "");
         emitReferences(root, ctx, edges);
     },
     /** `export const { a, b } = make()` and `const { a, b } = make(); export { a, b }` define each exported name. */
@@ -626,15 +636,12 @@ export const tsJsSpec = {
         const isInlineExport = isExportedVariable(node, ctx);
         const names = identifiersIn(target);
         const isSeparateExport =
-            !isInlineExport &&
-            (ctx.enclosingKind === null || ctx.enclosingKind === "module") &&
-            !requiredBy(value) &&
-            names.some((id) => ctx.exportedNames.has(id.text) || ctx.defaultExportNames.has(id.text));
+            !isInlineExport && !requiredBy(value) && names.some((id) => isExportedInScope(id.text, ctx));
         if (!isInlineExport && !isSeparateExport) return false;
         const bodyHash = contentHash(node.text);
         for (const nameNode of names) {
             const name = nameNode.text;
-            if (!isInlineExport && !ctx.exportedNames.has(name) && !ctx.defaultExportNames.has(name)) continue;
+            if (!isInlineExport && !isExportedInScope(name, ctx)) continue;
             pushSyntheticNode(out, edges, minted, ctx, {
                 name,
                 nameNode,

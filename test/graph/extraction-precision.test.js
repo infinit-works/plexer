@@ -671,8 +671,9 @@ describe("Wave 4 cross-language graph extraction and module-value resolution", (
         assert.ok(hasEdge(graph, "src/App.luau#run", "src/Constants.luau#LIMITS", "references"));
         assert.ok(hasEdge(graph, "src/App.luau#run", "src/Cleanup.luau#cleanup", "references"));
 
-        // Barrel type export resolves to Types.Value instead of colliding with the runtime Value submodule.
-        assert.ok(hasEdge(graph, "src/App.luau#run", "src/Types.luau#Value", "references"));
+        // Barrel type export resolves to init.luau#Value (which in turn references Types.luau#Value) without colliding with the runtime Value submodule.
+        assert.ok(hasEdge(graph, "src/App.luau#run", "src/init.luau#Value", "references"));
+        assert.ok(hasEdge(graph, "src/init.luau#Value", "src/Types.luau#Value", "references"));
 
         // Non-call same-file function references resolve lexically, and parameter shadowing blocks false module refs.
         assert.ok(hasEdge(graph, "src/App.luau#choose", "src/App.luau#outerHelper", "calls"));
@@ -736,7 +737,6 @@ describe("Wave 4 cross-language graph extraction and module-value resolution", (
 
         assert.ok(hasEdge(graph, "src/consumer.ts", "src/index.ts", "imports"));
         assert.ok(hasEdge(graph, "src/consumer.ts#useAll", "src/defs.ts#Merged", "references"));
-        assert.ok(hasEdge(graph, "src/consumer.ts#useAll", "src/defs.ts#Merged~2", "references"));
         assert.ok(hasEdge(graph, "src/consumer.ts#useAll", "src/defs.ts#Merged.run", "calls"));
         assert.ok(hasEdge(graph, "src/consumer.ts#useAll", "src/defs.ts#ROLES.make", "calls"));
         assert.ok(hasEdge(graph, "src/consumer.ts#useAll", "src/defs.ts#FROZEN.build", "calls"));
@@ -1015,5 +1015,257 @@ describe("Wave 4 cross-language graph extraction and module-value resolution", (
         assert.ok(hasEdge(graph, "crates/my-cli/src/main.rs#main", "crates/my-core/src/lib.rs#CORE_VER", "references"));
         assert.ok(hasEdge(graph, "crates/my-cli/src/main.rs#main", "crates/my-core/src/sub.rs#read_ver", "calls"));
         assert.ok(hasEdge(graph, "crates/my-cli/src/main.rs#main", "crates/my-core/src/macros.rs#mk_val", "calls"));
+    });
+
+    test("Luau keeps re-exported type alias ownership, blocks spurious submodule/value refs, and exports metatable class methods", async () => {
+        const graph = await buildAndLoad("luau-w4-regressions", {
+            "default.project.json": JSON.stringify({ name: "ReactiveLib", tree: { $path: "src" } }),
+            "src/PubTypes.luau": [
+                "export type StateObject<T> = { type: string }",
+                "export type Value<T> = StateObject<T> & { set: (self: any, v: T) -> () }",
+                "export type Scope<T> = { [number]: any }",
+                "return nil",
+                "",
+            ].join("\n"),
+            "src/Types.luau": [
+                "local PubTypes = require(script.Parent.PubTypes)",
+                "export type StateObject<T> = PubTypes.StateObject<T>",
+                "export type Value<T> = PubTypes.Value<T>",
+                "export type Scope<T> = PubTypes.Scope<T>",
+                "export type InternalNode = { deps: { any } }",
+                "return nil",
+                "",
+            ].join("\n"),
+            "src/Unimported.luau": [
+                "export type Value = { unrelated: boolean }",
+                "export type Scope = { unrelated: boolean }",
+                "return {}",
+                "",
+            ].join("\n"),
+            "src/Safety.luau": [
+                "local Safety = {}",
+                "local function assertValid(v: any)",
+                "    return v ~= nil",
+                "end",
+                "Safety.assertValid = assertValid",
+                "return Safety",
+                "",
+            ].join("\n"),
+            "src/Sub.luau": [
+                "local M = {}",
+                "function M.new()",
+                "    return {}",
+                "end",
+                "function M.helper()",
+                "    return 42",
+                "end",
+                "return M",
+                "",
+            ].join("\n"),
+            "src/State/Value.luau": [
+                "local Package = script.Parent.Parent",
+                "local Types = require(Package.Types)",
+                "local Safety = require(Package.Safety)",
+                "local class = {}",
+                "local CLASS_METATABLE = table.freeze({ __index = class })",
+                "function class:syncReactiveValue(v: any)",
+                "    if Safety.assertValid(v) then",
+                "        self._value = v",
+                "    end",
+                "end",
+                "local function Value<T>(scope: Types.Scope<unknown>, initialValue: T): Types.Value<T>",
+                "    return setmetatable({ _value = initialValue }, CLASS_METATABLE) :: any",
+                "end",
+                "return Value",
+                "",
+            ].join("\n"),
+            "src/init.luau": [
+                "local Types = require(script.Types)",
+                "local Value = require(script.State.Value)",
+                "local Sub = require(script.Sub)",
+                "export type StateObject<T> = Types.StateObject<T>",
+                "export type Value<T> = Types.Value<T>",
+                "export type Scope<T> = Types.Scope<T>",
+                "local Lib = table.freeze({",
+                "    Value = Value,",
+                "    Sub = Sub,",
+                "})",
+                "return Lib",
+                "",
+            ].join("\n"),
+            "src/Consumer.luau": [
+                "local Lib = require(script.Parent)",
+                "local Value = require(script.Parent.State.Value)",
+                "type Value = { localOnly: number }",
+                "local function computeHelper(n: number)",
+                "    return n + 1",
+                "end",
+                "local function useAll(scope: Lib.Scope<any>, item): Value",
+                "    local computeHelper = computeHelper(1)",
+                "    local v: Lib.Value<number> = Lib.Value(scope, computeHelper)",
+                "    item:syncReactiveValue(v)",
+                "    local h = Lib.Sub.helper()",
+                "    local localTyped: Value = { localOnly = h }",
+                "    return localTyped",
+                "end",
+                "return { useAll = useAll }",
+                "",
+            ].join("\n"),
+        });
+
+        const nodeById = new Map(graph.nodes.map((n) => [n.id, n]));
+
+        // Re-exported type aliases stay bound to the imported module's alias rather than skipping upstream.
+        assert.ok(hasEdge(graph, "src/Types.luau#Value", "src/PubTypes.luau#Value", "references"));
+        assert.ok(hasEdge(graph, "src/init.luau#Value", "src/Types.luau#Value", "references"));
+        assert.ok(
+            !hasEdge(graph, "src/init.luau#Value", "src/PubTypes.luau#Value"),
+            "init.luau re-export of Types.Value must not bypass Types.luau to PubTypes.luau",
+        );
+        assert.ok(hasEdge(graph, "src/State/Value.luau#Value", "src/Types.luau#Scope", "references"));
+        assert.ok(hasEdge(graph, "src/State/Value.luau#Value", "src/Types.luau#Value", "references"));
+        assert.ok(
+            !hasEdge(graph, "src/State/Value.luau#Value", "src/PubTypes.luau#Value"),
+            "Types.Value must resolve to Types.luau#Value, not bypass to PubTypes.luau#Value",
+        );
+        assert.ok(hasEdge(graph, "src/Consumer.luau#useAll", "src/init.luau#Scope", "references"));
+        assert.ok(hasEdge(graph, "src/Consumer.luau#useAll", "src/init.luau#Value", "references"));
+        assert.ok(
+            !hasEdge(graph, "src/Consumer.luau#useAll", "src/Types.luau#Value"),
+            "Lib.Value type annotation must resolve to init.luau#Value",
+        );
+        assert.ok(
+            !hasEdge(graph, "src/Consumer.luau#useAll", "src/PubTypes.luau#Value"),
+            "Lib.Value type annotation must not bypass to PubTypes.luau#Value",
+        );
+
+        // Bare type names resolve only to same-file declarations, never unimported files or required functions.
+        assert.ok(hasEdge(graph, "src/Consumer.luau#useAll", "src/Consumer.luau#Value", "references"));
+        assert.ok(!hasEdge(graph, "src/Consumer.luau#useAll", "src/Unimported.luau#Value"));
+        assert.ok(
+            !hasEdge(graph, "src/Consumer.luau#useAll", "src/State/Value.luau#Value", "references"),
+            "bare type annotations `: Value` must not emit a runtime reference to required Value function",
+        );
+
+        // Chained submodule calls (`Lib.Sub.helper()`) must not falsely reference Sub.new, and M.foo = foo marks foo exported.
+        assert.ok(hasEdge(graph, "src/Consumer.luau#useAll", "src/Sub.luau#helper", "calls"));
+        assert.ok(
+            !hasEdge(graph, "src/Consumer.luau#useAll", "src/Sub.luau#new"),
+            "Lib.Sub.helper() must not falsely reference Sub.new",
+        );
+        assert.ok(
+            hasEdge(graph, "src/State/Value.luau#class.syncReactiveValue", "src/Safety.luau#assertValid", "calls"),
+        );
+        assert.ok(nodeById.get("src/Safety.luau#assertValid")?.exported, "M.foo = foo must mark foo exported");
+
+        // Metatable class methods returned by an exported constructor are exported; local shadow RHS stays resolved.
+        assert.ok(nodeById.get("src/State/Value.luau#class.syncReactiveValue")?.exported);
+        assert.ok(hasEdge(graph, "src/Consumer.luau#useAll", "src/State/Value.luau#class.syncReactiveValue", "calls"));
+        assert.ok(hasEdge(graph, "src/Consumer.luau#useAll", "src/Consumer.luau#computeHelper", "calls"));
+    });
+
+    test("TypeScript preserves merged type references, instance field flow, namespace types, and scoped namespace exports", async () => {
+        const graph = await buildAndLoad("ts-w4-regressions", {
+            "src/core.ts": [
+                "export interface Ctor<T> {",
+                "    new (): T;",
+                "    init(inst: T): void;",
+                "}",
+                "export function Ctor<T>(name: string): Ctor<T> { return null as any; }",
+                "export interface Schema { parse(v: unknown): string; }",
+                "export const Schema: Ctor<Schema> = Ctor<Schema>('Schema');",
+                "export const Dual = { run() { return 1; } } as const;",
+                "export type Dual = { kind: string };",
+                "export const FrozenHolder = Object.freeze({ schema: null as unknown as Schema });",
+                "export interface Holder { schema: Schema; }",
+                "export namespace Util { export type Helper<T> = T; }",
+                "export const Util = { ping() { return 2; } };",
+                "export interface Tagged { tag: string; }",
+                "export namespace Tagged { export type Meta = { id: number }; }",
+                "export namespace Scoped {",
+                "    const hiddenTop = 1;",
+                "    export { hiddenTop };",
+                "}",
+                "const hiddenTop = 2;",
+                "export type hiddenTop = { top: true };",
+                "",
+            ].join("\n"),
+            "src/barrel.ts": ['export * from "./core";', 'export * as core from "./core";', ""].join("\n"),
+            "src/consumer.ts": [
+                'import * as coreNs from "./core";',
+                'import type { Holder, Schema as SchemaType } from "./core";',
+                'import { core, Dual, Util, Tagged, FrozenHolder, type hiddenTop } from "./barrel";',
+                "import UtilAlias = coreNs.Util;",
+                "",
+                "export type T1 = coreNs.Schema;",
+                "export type T2 = core.Schema;",
+                "export type T3 = coreNs.Dual;",
+                "export type T4 = coreNs.Util.Helper<string>;",
+                "export type T5 = Util.Helper<number>;",
+                "export type T6 = coreNs.Tagged.Meta;",
+                "export type T7 = Tagged.Meta;",
+                'export type T8 = import("./core").Schema;',
+                "export type T9 = hiddenTop;",
+                "export type T10 = UtilAlias.Helper<boolean>;",
+                "",
+                "export function useRuntime(h: Holder, s: SchemaType) {",
+                "    coreNs.Schema.init(s);",
+                "    const ctor = coreNs.Ctor<SchemaType>('X');",
+                "    const a = h.schema.parse('ok');",
+                "    const b = FrozenHolder.schema.parse('ok');",
+                "    const c = coreNs.Dual.run();",
+                "    const d = Dual.run();",
+                "    const e = coreNs.Util.ping();",
+                "    return [ctor, a, b, c, d, e];",
+                "}",
+                "",
+            ].join("\n"),
+        });
+
+        const nodeById = new Map(graph.nodes.map((n) => [n.id, n]));
+
+        // Instance field accesses (`h.schema`, `FrozenHolder.schema`) must preserve isInstance and resolve `.parse()`.
+        assert.ok(hasEdge(graph, "src/consumer.ts#useRuntime", "src/core.ts#Schema.parse", "calls"));
+        assert.ok(
+            !hasEdge(graph, "src/consumer.ts#useRuntime", "src/core.ts#Schema~2"),
+            "merged interface+const value/field uses must not falsely switch away from Schema interface onto Schema~2",
+        );
+        // Qualified value access to merged interface+const keeps Schema type edge AND resolves `.init()` via variant fallback.
+        assert.ok(hasEdge(graph, "src/consumer.ts#useRuntime", "src/core.ts#Schema", "references"));
+        assert.ok(hasEdge(graph, "src/consumer.ts#useRuntime", "src/core.ts#Ctor.init", "calls"));
+
+        // Interface + function merge switches to callable function on qualified call.
+        assert.ok(hasEdge(graph, "src/consumer.ts#useRuntime", "src/core.ts#Ctor~2", "calls"));
+
+        // Const-first + type-second resolves type position to Dual~2 (type) and value position to Dual (variable).
+        assert.ok(hasEdge(graph, "src/consumer.ts#T3", "src/core.ts#Dual~2", "references"));
+        assert.ok(hasEdge(graph, "src/consumer.ts#useRuntime", "src/core.ts#Dual", "references"));
+        assert.ok(hasEdge(graph, "src/consumer.ts#useRuntime", "src/core.ts#Dual.run", "calls"));
+
+        // Nested namespace type accesses resolve to Util (module), not Util~2 (variable), while runtime ping still works.
+        assert.ok(hasEdge(graph, "src/consumer.ts#T4", "src/core.ts#Util", "references"));
+        assert.ok(hasEdge(graph, "src/consumer.ts#T4", "src/core.ts#Util.Helper", "references"));
+        assert.ok(!hasEdge(graph, "src/consumer.ts#T4", "src/core.ts#Util~2"));
+        assert.ok(hasEdge(graph, "src/consumer.ts#T5", "src/core.ts#Util", "references"));
+        assert.ok(hasEdge(graph, "src/consumer.ts#T5", "src/core.ts#Util.Helper", "references"));
+        assert.ok(!hasEdge(graph, "src/consumer.ts#T5", "src/core.ts#Util~2"));
+        assert.ok(hasEdge(graph, "src/consumer.ts#useRuntime", "src/core.ts#Util.ping", "calls"));
+
+        // Interface + namespace merge resolves namespace member types.
+        assert.ok(hasEdge(graph, "src/consumer.ts#T6", "src/core.ts#Tagged.Meta", "references"));
+        assert.ok(hasEdge(graph, "src/consumer.ts#T7", "src/core.ts#Tagged.Meta", "references"));
+
+        // Inline import("./core").Schema in type position resolves to Schema (interface), not Schema~2.
+        assert.ok(hasEdge(graph, "src/consumer.ts#T8", "src/core.ts#Schema", "references"));
+        assert.ok(!hasEdge(graph, "src/consumer.ts#T8", "src/core.ts#Schema~2"));
+
+        // Namespace export `{ hiddenTop }` must not leak into top-level unexported `const hiddenTop`.
+        assert.ok(nodeById.has("src/core.ts#Scoped.hiddenTop"));
+        assert.equal(nodeById.get("src/core.ts#hiddenTop")?.kind, "type");
+        assert.ok(!nodeById.has("src/core.ts#hiddenTop~2"));
+        assert.ok(hasEdge(graph, "src/consumer.ts#T9", "src/core.ts#hiddenTop", "references"));
+
+        // `import Alias = coreNs.Util` resolves as a type/namespace alias when `isTypeName` is enabled.
+        assert.ok(hasEdge(graph, "src/consumer.ts#T10", "src/core.ts#Util.Helper", "references"));
     });
 });

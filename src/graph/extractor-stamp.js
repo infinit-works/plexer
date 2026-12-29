@@ -137,7 +137,7 @@ export function computeExtractorStamp({
     try {
         const h = createHash("sha256");
         // Bump `extract` to invalidate indexes for a reason the code itself does not show.
-        h.update(`schema:${schema}\0extract:3\n`);
+        h.update(`schema:${schema}\0extract:4\n`);
         for (const name of PARSER_PACKAGES) h.update(`${name}\0${parserVersion(name)}\n`);
         const files = [...EXTRACTOR_FILES];
         for (const dir of EXTRACTOR_DIRS) for (const f of readdirSync(join(src, dir)).sort()) files.push(`${dir}/${f}`);

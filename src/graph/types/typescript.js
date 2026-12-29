@@ -314,13 +314,13 @@ function documented(node, tag, t, name) {
         const [, path, first, rest] =
             /^(?:import\(["']([^"']+)["']\))?([\w$]*)((?:\.[\w$]+)*)$/.exec(type.trim()) ?? [];
         const isKnown = first && (t.imports.has(first) || t.lookup(first, node.scope, node.startIndex));
-        const start = path ? t.module(path, WHOLE) : isKnown ? t.named(first, node.scope, node.startIndex) : null;
+        const start = path ? t.module(path, WHOLE) : isKnown ? t.named(first, node.scope, node.startIndex, true) : null;
         return start === null
             ? null
             : rest
                   .split(".")
                   .slice(1)
-                  .reduce((of, member) => t.get(of, member), start);
+                  .reduce((of, member) => t.get(of, member, true), start);
     };
     return types ? t.instance(t.any(types.split("|").map(read))) : null;
 }
@@ -404,6 +404,20 @@ const parents = (relation) => (node, declare) => {
             );
 };
 
+function isTypeContext(node) {
+    for (let p = node.parent; p; p = p.parent) {
+        if (p.type === "type_query") return false;
+        if (TYPES.has(p.type)) return true;
+        if (
+            (p.type === "as_expression" || p.type === "satisfies_expression") &&
+            p.namedChildren[1] &&
+            node.startIndex >= p.namedChildren[1].startIndex
+        )
+            return true;
+    }
+    return false;
+}
+
 export const typescript = {
     scopes: Object.fromEntries([
         ...kindsOf("class", CLASSES),
@@ -416,6 +430,13 @@ export const typescript = {
     ]),
     names: new Set(["identifier", "type_identifier", "shorthand_property_identifier"]),
     typeNames: new Set(["type_identifier"]),
+    isTypeName: (node) =>
+        node.type === "type_identifier" ||
+        (node.parent?.type === "nested_type_identifier" && field(node.parent, "module") === node) ||
+        (node.parent?.type === "nested_identifier" && field(node.parent, "property") === node) ||
+        (node.parent?.type === "member_expression" &&
+            field(node.parent, "property") === node &&
+            isTypeContext(node.parent)),
     access: {
         member_expression: ["object", "property"],
         nested_identifier: ["object", "property"],
@@ -579,7 +600,7 @@ export const typescript = {
         namespace_export: (node, declare) => declare.label(node.namedChildren[0]),
         import_alias(node, declare) {
             if (node.namedChildren[1]?.type !== "import_require_clause")
-                declare.variable(node.namedChildren[0], (t) => t.of(node.namedChildren[1]));
+                declare.variable(node.namedChildren[0], (t) => t.of(node.namedChildren[1]), { isAlias: true });
         },
         jsx_attribute: (node, declare) => declare.use(node.namedChildren[0], (t) => attribute(node, t)),
         pair: (node, declare) => key(field(node, "key"), node.parent, declare),
@@ -656,7 +677,11 @@ export const typescript = {
                 member_expression: (node, t) =>
                     prototypeOf(node)
                         ? t.made(t.of(prototypeOf(node)))
-                        : t.get(t.of(field(node, "object")), field(node, "property").text),
+                        : t.get(
+                              t.of(field(node, "object")),
+                              field(node, "property").text,
+                              t.isTypeName(field(node, "property")),
+                          ),
                 await_expression: (node, t) => t.awaited(inner(node, t)),
                 type_predicate_annotation: inner,
                 type_predicate: (node, t) => t.object([[PREDICATE, t.of(field(node, "type"))]]),

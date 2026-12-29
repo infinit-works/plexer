@@ -235,9 +235,10 @@ export class Evaluator {
             case "shorthand":
                 return { shorthand: a };
             case "get":
-                return each(a, (value) =>
-                    this.sized(file, this.sharing(file, this.memberFor(file, value, b), Boolean(c))),
-                );
+                return each(a, (value) => {
+                    const member = this.memberFor(file, value, b);
+                    return this.sized(file, c ? this.sharing(file, member, true) : this.sharingCallable(file, member));
+                });
             case "key": {
                 const type = this.unaliased(this.held(of(a)));
                 if (type?.isOutside && (type.name === "map" || type.name === "slice")) return of(b);
@@ -365,11 +366,19 @@ export class Evaluator {
 
     /** Of a type and a value with the same name, the one that is meant: `const Shape: Shape`. */
     sharing(file, value, isType) {
-        if (!file.language.typeNames || !value?.node) return value;
+        if (!file.language.typeNames || !value?.node || value.isInstance) return value;
         const fits = ({ kind }) => (isType ? CLASS_KINDS.has(kind) : !/^(?:interface|type|module)$/.test(kind));
         if (fits(value.node)) return value;
         const node = this.index.variants(value.node).find(fits);
-        return node ? { node } : value;
+        return node ? { ...value, node } : value;
+    }
+
+    /** On a qualified value access (`ns.Foo`), switch a type-only declaration only to a callable sibling. */
+    sharingCallable(file, value) {
+        if (!file.language.typeNames || !value?.node || value.isInstance) return value;
+        if (!/^(?:interface|type|module)$/.test(value.node.kind)) return value;
+        const node = this.index.variants(value.node).find(({ kind }) => FUNCTION_KINDS.has(kind));
+        return node ? { ...value, node } : value;
     }
 
     /** The same for a name in the place of a type, which is no member with the name of its type: `Tag Tag { get; }`. */
@@ -861,9 +870,27 @@ export class Evaluator {
 
     member(value, name, file) {
         const found = this.memberRaw(value, name, file);
-        if ((!found || found.isOutside) && value?.node && !value.isInstance && !isClass(value.node)) {
-            const ns = this.index.variants(value.node).find((one) => one.kind === "module");
-            if (ns) return this.memberOfClass({ node: ns }, name, file) ?? found;
+        if (
+            (!found || found.isOutside) &&
+            value?.node &&
+            !value.isInstance &&
+            !this.checkingVariants?.has(value.node)
+        ) {
+            (this.checkingVariants ??= new Set()).add(value.node);
+            try {
+                for (const variant of this.index.variants(value.node)) {
+                    if (variant === value.node) continue;
+                    const hit =
+                        variant.kind === "module"
+                            ? this.memberOfClass({ node: variant }, name, file)
+                            : HOLDER_KINDS.has(variant.kind) || FUNCTION_KINDS.has(variant.kind)
+                              ? this.memberRaw({ node: variant }, name, file)
+                              : null;
+                    if (hit && !hit.isOutside) return hit;
+                }
+            } finally {
+                this.checkingVariants.delete(value.node);
+            }
         }
         return found;
     }
