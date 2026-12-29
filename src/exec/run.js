@@ -26,6 +26,7 @@ import {
 } from "./compress.js";
 import { buildExecEnv, collectNodeModuleDirs, collectWalkRoots, extractLeadingCdDir } from "../util/exec-env.js";
 import { appendSpillHint, formatSpillHint } from "./filters/ansi.js";
+import { detectGitSubcommand } from "./filters/git.js";
 import { spawnCaptured } from "./process.js";
 
 const SPILL_MAX_AGE_MS = 24 * 60 * 60 * 1000;
@@ -447,6 +448,59 @@ async function localizeFailure(cwd, output, room) {
     return { localized, cause: formatLocalizedFailure(localized, { maxBytes }), formatLocalizedFailure };
 }
 
+async function tryTrimAndAttachLocalization(text, combined, locRes, { effectiveCwd, budgetForBoth, maxAllowed }) {
+    const minOutReserve = budgetForBoth >= 260 ? 64 : 32;
+    const reservedOut = Math.min(240, Math.max(minOutReserve, Math.floor(budgetForBoth * 0.35)));
+    const targetRc = Math.min(1400, Math.max(80, budgetForBoth - reservedOut - 2));
+    const resolved = locRes ?? (await localizeFailure(effectiveCwd, combined, targetRc));
+    if (!resolved?.localized?.frames?.length) return null;
+    let cause = resolved.formatLocalizedFailure(resolved.localized, { maxBytes: targetRc });
+    if (!cause && budgetForBoth - minOutReserve - 1 >= 80) {
+        cause = resolved.formatLocalizedFailure(resolved.localized, {
+            maxBytes: budgetForBoth - minOutReserve - 1,
+        });
+    }
+    if (!cause) return null;
+    const outAvail = budgetForBoth - Buffer.byteLength(cause, "utf8") - 1;
+    if (outAvail < 32) return null;
+    const trimmedOut = trimOutputTailLines(text.trimEnd(), outAvail);
+    const candidate = `${trimmedOut}\n${cause}`;
+    return Buffer.byteLength(candidate, "utf8") <= maxAllowed ? candidate : null;
+}
+
+async function attachFailureLocalization(text, combined, { effectiveCwd, maxAllowed, cut, rawBytes }) {
+    const reserveSpill = cut && rawBytes >= 2000 ? 110 : 0;
+    const budgetForBoth = maxAllowed - reserveSpill;
+    const room = budgetForBoth - Buffer.byteLength(text, "utf8") - 2;
+    let locRes = null;
+    if (room >= 80) {
+        locRes = await localizeFailure(effectiveCwd, combined, room);
+        if (locRes.cause) {
+            const candidate = `${text.trimEnd()}\n${locRes.cause}`;
+            if (Buffer.byteLength(candidate, "utf8") <= maxAllowed) return candidate;
+        }
+    }
+    if (budgetForBoth < TINY_FAIL_HARD_FLOOR_BYTES) return text;
+    const fitted = await tryTrimAndAttachLocalization(text, combined, locRes, {
+        effectiveCwd,
+        budgetForBoth,
+        maxAllowed,
+    });
+    return fitted ?? text;
+}
+
+function attachSpillHintToDigest(text, displayCmd, combined, { probe, captureTruncated, maxAllowed, effectiveMax }) {
+    const spill = writeExecSpillFile(displayCmd, combined);
+    if (!spill) return text;
+    const hint = formatSpillHint(probe.rawBytes, spill, { partial: captureTruncated });
+    const withHint = `${text.trimEnd()}\n${hint}`;
+    const withHintBytes = Buffer.byteLength(withHint, "utf8");
+    if (withHintBytes <= maxAllowed && withHintBytes < probe.rawBytes) return withHint;
+    if (text.includes("[plexer root-cause]")) return text;
+    const fitted = appendSpillHint(text, hint, effectiveMax);
+    return Buffer.byteLength(fitted, "utf8") < probe.rawBytes ? fitted : text;
+}
+
 /** The compressed output with a hint to the full log and, after a failure, where in the code it comes from. */
 async function digestOutput(displayCmd, combined, { cwd, effectiveCwd = cwd, exitCode, maxBytes, captureTruncated }) {
     const failed = exitCode !== 0;
@@ -462,67 +516,23 @@ async function digestOutput(displayCmd, combined, { cwd, effectiveCwd = cwd, exi
     let text = probe.text;
     if (failed && !text.includes("[plexer root-cause]")) {
         try {
-            const reserveSpill = cut && probe.rawBytes >= 2000 ? 110 : 0;
-            const budgetForBoth = maxAllowed - reserveSpill;
-            const room = budgetForBoth - Buffer.byteLength(text, "utf8") - 2;
-            let attached = false;
-            let locRes = null;
-
-            if (room >= 80) {
-                locRes = await localizeFailure(effectiveCwd, combined, room);
-                if (locRes.cause) {
-                    const candidate = `${text.trimEnd()}\n${locRes.cause}`;
-                    if (Buffer.byteLength(candidate, "utf8") <= maxAllowed) {
-                        text = candidate;
-                        attached = true;
-                    }
-                }
-            }
-
-            if (!attached && budgetForBoth >= TINY_FAIL_HARD_FLOOR_BYTES) {
-                const minOutReserve = budgetForBoth >= 260 ? 64 : 32;
-                const reservedOut = Math.min(240, Math.max(minOutReserve, Math.floor(budgetForBoth * 0.35)));
-                const targetRc = Math.min(1400, Math.max(80, budgetForBoth - reservedOut - 2));
-                if (!locRes) {
-                    locRes = await localizeFailure(effectiveCwd, combined, targetRc);
-                }
-                if (locRes?.localized?.frames?.length) {
-                    let cause = locRes.formatLocalizedFailure(locRes.localized, { maxBytes: targetRc });
-                    if (!cause && budgetForBoth - minOutReserve - 1 >= 80) {
-                        cause = locRes.formatLocalizedFailure(locRes.localized, {
-                            maxBytes: budgetForBoth - minOutReserve - 1,
-                        });
-                    }
-                    if (cause) {
-                        const outAvail = budgetForBoth - Buffer.byteLength(cause, "utf8") - 1;
-                        if (outAvail >= 32) {
-                            const trimmedOut = trimOutputTailLines(text.trimEnd(), outAvail);
-                            const candidate = `${trimmedOut}\n${cause}`;
-                            if (Buffer.byteLength(candidate, "utf8") <= maxAllowed) {
-                                text = candidate;
-                                attached = true;
-                            }
-                        }
-                    }
-                }
-            }
+            text = await attachFailureLocalization(text, combined, {
+                effectiveCwd,
+                maxAllowed,
+                cut,
+                rawBytes: probe.rawBytes,
+            });
         } catch {
             /* failure localization is best-effort */
         }
     }
     if (cut) {
-        const spill = writeExecSpillFile(displayCmd, combined);
-        if (spill) {
-            const hint = formatSpillHint(probe.rawBytes, spill, { partial: captureTruncated });
-            const withHint = `${text.trimEnd()}\n${hint}`;
-            const withHintBytes = Buffer.byteLength(withHint, "utf8");
-            if (withHintBytes <= maxAllowed && withHintBytes < probe.rawBytes) {
-                text = withHint;
-            } else if (!text.includes("[plexer root-cause]")) {
-                const fitted = appendSpillHint(text, hint, effectiveMax);
-                if (Buffer.byteLength(fitted, "utf8") < probe.rawBytes) text = fitted;
-            }
-        }
+        text = attachSpillHintToDigest(text, displayCmd, combined, {
+            probe,
+            captureTruncated,
+            maxAllowed,
+            effectiveMax,
+        });
     }
     // Enforce never_worse: compressed output must never exceed raw stdout+stderr bytes.
     if (Buffer.byteLength(text, "utf8") > probe.rawBytes) {
@@ -599,8 +609,14 @@ export async function runExecCommand(argv, io = {}) {
 
     const rawBytes = Buffer.byteLength(combined, "utf8");
     const rawLines = combined.split("\n").length - (combined.endsWith("\n") ? 1 : 0);
+    const gitSub = detectGitSubcommand(displayCmd);
+    const isCompactableGit =
+        exitCode === 0 && rawBytes > 300 && (gitSub === "log" || gitSub === "show" || gitSub === "diff");
     const isSmallPass =
-        exitCode === 0 && rawBytes <= Math.min(SMALL_RAW_BYPASS_BYTES, maxBytes) && rawLines <= SMALL_RAW_BYPASS_LINES;
+        exitCode === 0 &&
+        !isCompactableGit &&
+        rawBytes <= Math.min(SMALL_RAW_BYPASS_BYTES, maxBytes) &&
+        rawLines <= SMALL_RAW_BYPASS_LINES;
     const isTinyFail =
         exitCode !== 0 &&
         rawLines <= TINY_FAIL_BYPASS_LINES &&

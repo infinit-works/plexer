@@ -652,7 +652,10 @@ describe("plexer explore", () => {
             assert.ok(res.ok, res.text);
             assert.match(res.text, /\(AST-folded\)/, `expected AST-folded container in:\n${res.text}`);
             assert.match(res.text, /Types:\n[\s\S]*SettlementRule/, `expected compact Types in:\n${res.text}`);
-            assert.match(res.text, /Tests: test\/engine\.test\.js -> plexer test src\/engine\.ts/);
+            assert.match(
+                res.text,
+                /Tests: test\/engine\.test\.js -> plexer test test\/engine\.test\.js -- --test-name-pattern runs/,
+            );
             assert.doesNotMatch(res.text, /Run: node --test/, "Turn-0 hint must use plexer test, not raw node --test");
         } finally {
             closeSqliteStores();
@@ -703,7 +706,7 @@ describe("plexer explore", () => {
             });
             assert.match(
                 hintRes.text,
-                /Tests: pkg-core\/tests\/engine_integration\.rs -> plexer test pkg-core\/src\/engine\.rs/,
+                /Tests: pkg-core\/tests\/engine_integration\.rs -> plexer test pkg-core\/tests\/engine_integration\.rs -- engine_runs/,
                 `expected Turn-0 hint to route through plexer test in:\n${hintRes.text}`,
             );
             assert.doesNotMatch(hintRes.text, /cargo test/, "Turn-0 hint must not emit raw cargo test command");
@@ -753,7 +756,7 @@ describe("plexer explore", () => {
             });
             assert.match(
                 hintRes.text,
-                /Tests: src\/tests\/sub\/scheduler_test\.rs -> plexer test src\/scheduler\.rs/,
+                /Tests: src\/tests\/sub\/scheduler_test\.rs -> plexer test src\/tests\/sub\/scheduler_test\.rs -- runs_slot/,
                 `expected Turn-0 hint to route through plexer test in:\n${hintRes.text}`,
             );
         } finally {

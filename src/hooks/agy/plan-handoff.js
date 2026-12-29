@@ -6,7 +6,7 @@ import { incomingEdges } from "../format.js";
 import { linkTestsForGraph } from "../../context/test-links.js";
 import { isFileLikeNode } from "../../util/fs.js";
 import { GENERIC_MEMBER_NAMES } from "../../util/id.js";
-import { contextDirFor } from "../../util/paths.js";
+import { contextDirFor, isTestPath } from "../../util/paths.js";
 import {
     fileReader,
     fmtLine,
@@ -432,12 +432,29 @@ function appendUnseenFileSummaryBlocks(ctx) {
     }
 }
 
+const IMPORT_LINE_RE =
+    /^\s*(?:import\b|from\s+\S+\s+import\b|use\s+|require\s*\(|export\s+(?:type\s+)?\{[^}]*\}\s+from\b)/;
+
+function formatCallerSiteExcerpt(readLines, relPath, line, maxLen = 88) {
+    if (!line || line < 1) return "";
+    const text = String(readLines(relPath)?.[line - 1] ?? "")
+        .trim()
+        .replace(/\s+/g, " ");
+    if (!text || IMPORT_LINE_RE.test(text)) return "";
+    return text.length > maxLen ? `${text.slice(0, maxLen - 1)}…` : text;
+}
+
 function collectUnseenRepoCallers(ctx, rel) {
     const { dir, graph, byId, readLines, agyState, label, ptrPrefix, state } = ctx;
-    for (const e of incomingEdges(graph, resolve(dir, rel), dir)) {
+    const edges = incomingEdges(graph, resolve(dir, rel), dir).sort((a, b) => {
+        const sa = byId.get(a.source);
+        const sb = byId.get(b.source);
+        return Number(isTestPath(sa?.path ?? "")) - Number(isTestPath(sb?.path ?? ""));
+    });
+    for (const e of edges) {
         if (state.callerItems.length >= 4) break;
         const src = byId.get(e.source);
-        if (!src?.path || !src?.name) continue;
+        if (!src?.path || !src?.name || src.path === rel) continue;
         const key = `${src.name}@${src.path}`;
         if (
             state.seenCallers.has(key) ||
@@ -446,6 +463,15 @@ function collectUnseenRepoCallers(ctx, rel) {
             continue;
         state.seenCallers.add(key);
         const sites = (e.sites ?? []).filter((ln) => typeof ln === "number" && Number.isFinite(ln) && ln >= 1);
+        const primarySite = sites[0] ?? (typeof e.line === "number" && e.line >= 1 ? e.line : null);
+        const siteCode =
+            !isTestPath(src.path) && state.callerSiteLines.length < 3
+                ? formatCallerSiteExcerpt(readLines, src.path, primarySite)
+                : "";
+        if (siteCode) {
+            const symTag = src.name && !siteCode.includes(src.name) ? ` [${src.name}]` : "";
+            state.callerSiteLines.push(`caller: ${ptrPrefix}${src.path}:${primarySite} | ${siteCode}${symTag}`);
+        }
         state.callerItems.push(
             `${src.name} (${sites.length ? `${ptrPrefix}${src.path}:L${sites.slice(0, 2).join(",L")}` : `${ptrPrefix}${basename(src.path)}`})`,
         );
@@ -560,10 +586,15 @@ function formatPlanHandoffResult(state, opts, isExpanded, tier = "default") {
     const header = opts.includeExecuteDirective
         ? "[plexer] execution handoff (unseen plan spans below; already-read files are in context — batch planned edits in 1 parallel turn without re-reading or returning to plan review):"
         : "[plexer] execution handoff (unseen plan targets & callers):";
+    const callerSection = state.callerSiteLines.length
+        ? `unseen callers:\n${state.callerSiteLines.map((line) => `  ${line}`).join("\n")}`
+        : state.callerItems.length
+          ? `unseen callers: ${state.callerItems.join(", ")}`
+          : "";
     const sections = [
         header,
         state.targetBlocks.join("\n"),
-        state.callerItems.length && `unseen callers: ${state.callerItems.join(", ")}`,
+        callerSection,
         state.testItems.length && `unseen tests: ${state.testItems.join(", ")}`,
     ].filter(Boolean);
     const maxBytes = opts.maxBytes ?? (isExpanded ? 2200 : tier === "compact" ? 1600 : 1800);
@@ -591,6 +622,7 @@ export function buildPlanExecutionHandoff(workspaceDirs, planText, agyState, opt
     const state = {
         targetBlocks: [],
         callerItems: [],
+        callerSiteLines: [],
         testItems: [],
         seenCallers: new Set(),
         seenTests: new Set(),

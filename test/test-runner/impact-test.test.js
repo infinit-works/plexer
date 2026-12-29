@@ -206,7 +206,10 @@ describe("plexer test: pass-through flags, runner detection, 1-line pass, failur
             assert.match(filteredPass.command, /--test-name-pattern positive/);
             const oneLine = formatImpactTestResult(filteredPass);
             assert.equal(oneLine.split("\n").length, 1, `expected 1-line clean pass, got:\n${oneLine}`);
-            assert.match(oneLine, /^\[plexer test\] PASS: OK 1\/1 tests passed \(.*\) · node --test · 0 breaks$/);
+            assert.match(
+                oneLine,
+                /^\[plexer test\] PASS: OK 1\/1 tests passed \(1\/1 coupled · .*\) · node --test · 0 breaks · coupled checks green$/,
+            );
 
             // 2. Explicit directory target discovers runnable tests inside it
             const dirRun = await runImpactTests(repo, { targets: ["test/unit"], dryRun: true });
@@ -685,5 +688,84 @@ describe("plexer test: pass-through flags, runner detection, 1-line pass, failur
             rmSync(extNodePath, { recursive: true, force: true });
             rmSync(virtEnv, { recursive: true, force: true });
         }
+    });
+
+    it("suppresses distant --all nudge on clean low-fanout edits and keeps targeted reminder on high-fanout (>=10) or --strict edits", async () => {
+        await withTmpRepoAsync("plexer-w6a-fanout-", async (repo) => {
+            mkdirSync(join(repo, "src"), { recursive: true });
+            mkdirSync(join(repo, "test"), { recursive: true });
+            writeFileSync(
+                join(repo, "package.json"),
+                JSON.stringify({ name: "fanout-demo", type: "module", scripts: { test: "node --test" } }),
+                "utf8",
+            );
+            writeFileSync(
+                join(repo, "src", "core.js"),
+                "export function sharedHelper(x) { return x + 1; }\nexport function localHelper(x) { return x * 2; }\n",
+                "utf8",
+            );
+            for (let i = 0; i < 11; i++) {
+                writeFileSync(
+                    join(repo, "src", `caller_${i}.js`),
+                    `import { sharedHelper } from "./core.js";\nexport function useShared_${i}(v) { return sharedHelper(v + ${i}); }\n`,
+                    "utf8",
+                );
+            }
+            writeFileSync(
+                join(repo, "src", "local_caller.js"),
+                'import { localHelper } from "./core.js";\nexport function useLocal(v) { return localHelper(v); }\n',
+                "utf8",
+            );
+            writeFileSync(
+                join(repo, "test", "core.test.js"),
+                [
+                    'import test from "node:test";',
+                    'import assert from "node:assert/strict";',
+                    'import { sharedHelper, localHelper } from "../src/core.js";',
+                    'test("helpers work", () => { assert.equal(sharedHelper(1), 2); assert.equal(localHelper(2), 4); });',
+                    "",
+                ].join("\n"),
+                "utf8",
+            );
+            await buildGraph(repo, { force: true });
+
+            // 1. Low-fanout clean pass with distant tests: suppresses `not run: ... --all` nudge
+            const lowRes = await runImpactTests(repo, { targets: ["localHelper"] });
+            assert.equal(lowRes.ok, true);
+            assert.ok(lowRes.maxExportedFanout < 10, `expected <10 fanout, got ${lowRes.maxExportedFanout}`);
+            const lowFormatted = formatImpactTestResult({ ...lowRes, distantTests: ["test/far.test.js"] });
+            assert.equal(lowFormatted.split("\n").length, 1, `expected crisp 1-line closure:\n${lowFormatted}`);
+            assert.match(
+                lowFormatted,
+                /PASS: OK 1\/1 tests passed \(1\/1 coupled · .*\) · node --test · 0 breaks · coupled checks green/,
+            );
+            assert.doesNotMatch(lowFormatted, /plexer test --all|not run:/);
+
+            // 2. High-fanout (>=10 external callers) exported edit: keeps targeted reminder
+            const highRes = await runImpactTests(repo, { targets: ["sharedHelper"] });
+            assert.equal(highRes.ok, true);
+            assert.ok(highRes.maxExportedFanout >= 10, `expected >=10 fanout, got ${highRes.maxExportedFanout}`);
+            const highFormatted = formatImpactTestResult({ ...highRes, distantTests: ["test/far.test.js"] });
+            assert.match(highFormatted, /high-fanout edit \(\d+ callers on sharedHelper\)/);
+            assert.match(highFormatted, /consider `plexer test --all`/);
+
+            // 3. --strict preserves distant test reminder even on low-fanout pass
+            const strictFormatted = formatImpactTestResult({
+                ...lowRes,
+                strict: true,
+                distantTests: ["test/far.test.js"],
+            });
+            assert.match(strictFormatted, /not run: 1 test file further away \(test\/far\.test\.js\)/);
+
+            // 4. Static contract break or syntax error disables green closure cue
+            const brokenFormatted = formatImpactTestResult({
+                ...lowRes,
+                contractBreakCount: 2,
+                distantTests: ["test/far.test.js"],
+            });
+            assert.doesNotMatch(brokenFormatted, /0 breaks · coupled checks green/);
+            assert.match(brokenFormatted, /2 breaks/);
+            assert.match(brokenFormatted, /not run: 1 test file further away/);
+        });
     });
 });

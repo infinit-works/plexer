@@ -1,9 +1,10 @@
 /** Finds the symbols of this repository that a failure or stack trace points to, and who calls them. */
 import { readFileSync } from "node:fs";
-import { basename, isAbsolute, relative, resolve } from "node:path";
+import { basename, dirname, isAbsolute, relative, resolve } from "node:path";
 import { computeInDegree } from "../context/symbol-query.js";
 import { stripAnsi } from "../util/ansi.js";
 import { isFileLikeNode, tryRealpath, tryStatSync } from "../util/fs.js";
+import { git, resolveGitDirs } from "../util/git.js";
 import { isArtifactNode, NON_SCHEMA_ARTIFACT_LINK_RELATIONS, isInterfaceDispatchEdge } from "../util/graph-types.js";
 import { fileUriToPath, isTestPath, toPosixPath } from "../util/paths.js";
 import {
@@ -50,7 +51,8 @@ const ERROR_LINE_RES = [
     /^\s*(?:AssertionError|TypeError|ReferenceError|RangeError|SyntaxError|URIError|EvalError|Error)\b[^\n]*/,
     /^\s*[A-Z][A-Za-z0-9_]*(?:Error|Exception|Failure):\s+[^\n]+/,
     /^\s*error:\s*['"]?([^|\n][^'\n]*)['"]?\s*$/,
-    /^\s*(?:E\s+(?:AssertionError|[A-Z]\w*Error|Failed)\b[^\n]*)/,
+    /^\s*(?:E\s+(?:AssertionError|[A-Z]\w*Error|Failed|assert\b)[^\n]*)/,
+    /^\s*assertion\s+`[^`]+`\s+failed[^\n]*/,
     /^\s*(?:panic:|thread\s+'[^']+'\s+panicked\s+at\b)[^\n]*/i,
     /^\s*error(?:\[[A-Z0-9]+\])?:\s+[^\n]+/i,
     /^\s*(?:✖|✗|×)\s+[^\n]+/,
@@ -63,6 +65,17 @@ const ERROR_LINE_RES = [
     /^\s*FAIL\s+\S+[^\n]*/,
     /^\s*!\s+[A-Z][^\n]+/,
 ];
+
+const MAX_DIFF_SCAN_CHARS = 256 * 1024;
+const DIFF_HUNK_HDR_RE = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/;
+const EXPECTED_LINE_RE = /^\s*(Expected|expected)\s*:\s*(.+?)\s*$/;
+const RECEIVED_LINE_RE = /^\s*(Received|Actual|received|actual)\s*:\s*(.+?)\s*$/;
+const RUST_LEFT_RE = /^\s*left\s*:\s*(.+?)\s*$/;
+const RUST_RIGHT_RE = /^\s*right\s*:\s*(.+?)\s*$/;
+const PYTEST_ASSERT_RE = /^\s*E\s+(assert\b.+?)\s*$/;
+const PYTEST_DETAIL_RE = /^\s*E\s+(?:\+\s+where\b|[-+]\s+).+$/;
+const GO_WANT_GOT_RE = /(?:\bwant\b[^\n]{1,120}\bgot\b|\bgot\b[^\n]{1,120}\bwant\b|\s=\s[^\n]{1,80},\s*want\b)/i;
+const NODE_DIFF_BANNER_RE = /^\s*\+\s*actual\s+-\s*expected\b/i;
 
 const CALLER_REL_RANK = { calls: 0, references: 1, reexports: 2, implements: 3, extends: 4, imports: 5 };
 
@@ -94,6 +107,47 @@ function findUniqueSuffixPath(cleaned, repoPaths) {
     return match;
 }
 
+function resolveAbsoluteFramePath(cand, absRoot, realRoot) {
+    const directRel = relative(absRoot, cand);
+    if (!isOutsideRelativePath(directRel)) return directRel;
+    if (!realRoot) return null;
+    const realCand = tryRealpath(cand);
+    if (!realCand) return null;
+    const rr = relative(realRoot, realCand);
+    return isOutsideRelativePath(rr) ? null : rr;
+}
+
+function resolveRelativeFromCwd(posixCand, absRoot, repoPaths, absCwd) {
+    if (!absCwd || absCwd === absRoot) return null;
+    const fromCwd = resolve(absCwd, posixCand);
+    const relFromRoot = relative(absRoot, fromCwd);
+    if (isOutsideRelativePath(relFromRoot)) return null;
+    const normFromCwd = toPosixPath(relFromRoot).replace(/^\.\//, "");
+    if (!normFromCwd) return null;
+    return tryStatSync(fromCwd)?.isFile() || repoPaths?.set?.has(normFromCwd) ? normFromCwd : null;
+}
+
+function resolveRelativeFramePath(posixCand, absRoot, repoPaths, absCwd) {
+    const fromCwd = resolveRelativeFromCwd(posixCand, absRoot, repoPaths, absCwd);
+    if (fromCwd) return fromCwd;
+    const cleaned = posixCand.replace(/^\.\//, "");
+    if (!cleaned || cleaned === "." || cleaned === ".." || cleaned.startsWith("../") || cleaned.startsWith("..\\")) {
+        return null;
+    }
+    const resolved = resolve(absRoot, cleaned);
+    const checkedRel = relative(absRoot, resolved);
+    if (isOutsideRelativePath(checkedRel)) return null;
+    const normChecked = toPosixPath(checkedRel).replace(/^\.\//, "");
+    const existsOnDisk = Boolean(tryStatSync(resolved)?.isFile());
+    const exactInGraph = Boolean(repoPaths?.set?.has(normChecked));
+    if (!existsOnDisk && !exactInGraph && repoPaths) {
+        const suffixMatch = findUniqueSuffixPath(normChecked, repoPaths);
+        if (suffixMatch) return suffixMatch;
+    }
+    if (!FILE_EXT_RE.test(cleaned) && !existsOnDisk) return null;
+    return checkedRel;
+}
+
 function normalizeFramePath(rawPath, absRoot, realRoot, repoPaths = null, absCwd = null) {
     if (!rawPath || typeof rawPath !== "string") return null;
     let cand = rawPath.trim().replace(/^['"`]+|['"`]+$/g, "");
@@ -105,58 +159,13 @@ function normalizeFramePath(rawPath, absRoot, realRoot, repoPaths = null, absCwd
     const posixCand = cand.replace(/\\/g, "/");
     if (IGNORED_PATH_PREFIX_RE.test(posixCand) || VENDOR_SEG_RE.test(posixCand)) return null;
 
-    let rel = null;
     const isWinAbs = /^[A-Za-z]:[\\/]/.test(cand);
     if (isWinAbs && !/^[A-Za-z]:[\\/]/.test(absRoot)) return null;
-    if (isAbsolute(cand) || isWinAbs) {
-        const directRel = relative(absRoot, cand);
-        if (!isOutsideRelativePath(directRel)) {
-            rel = directRel;
-        } else if (realRoot) {
-            const realCand = tryRealpath(cand);
-            if (realCand) {
-                const rr = relative(realRoot, realCand);
-                if (!isOutsideRelativePath(rr)) rel = rr;
-            }
-        }
-        if (!rel) return null;
-    } else {
-        if (absCwd && absCwd !== absRoot) {
-            const fromCwd = resolve(absCwd, posixCand);
-            const relFromRoot = relative(absRoot, fromCwd);
-            if (!isOutsideRelativePath(relFromRoot)) {
-                const normFromCwd = toPosixPath(relFromRoot).replace(/^\.\//, "");
-                if (normFromCwd && (tryStatSync(fromCwd)?.isFile() || repoPaths?.set?.has(normFromCwd))) {
-                    rel = normFromCwd;
-                }
-            }
-        }
-        if (!rel) {
-            const cleaned = posixCand.replace(/^\.\//, "");
-            if (
-                !cleaned ||
-                cleaned === "." ||
-                cleaned === ".." ||
-                cleaned.startsWith("../") ||
-                cleaned.startsWith("..\\")
-            )
-                return null;
-            const resolved = resolve(absRoot, cleaned);
-            const checkedRel = relative(absRoot, resolved);
-            if (isOutsideRelativePath(checkedRel)) return null;
-            const normChecked = toPosixPath(checkedRel).replace(/^\.\//, "");
-            const existsOnDisk = Boolean(tryStatSync(resolved)?.isFile());
-            const exactInGraph = Boolean(repoPaths?.set?.has(normChecked));
-            if (!existsOnDisk && !exactInGraph && repoPaths) {
-                const suffixMatch = findUniqueSuffixPath(normChecked, repoPaths);
-                if (suffixMatch) rel = suffixMatch;
-            }
-            if (!rel) {
-                if (!FILE_EXT_RE.test(cleaned) && !existsOnDisk) return null;
-                rel = checkedRel;
-            }
-        }
-    }
+    const rel =
+        isAbsolute(cand) || isWinAbs
+            ? resolveAbsoluteFramePath(cand, absRoot, realRoot)
+            : resolveRelativeFramePath(posixCand, absRoot, repoPaths, absCwd);
+    if (!rel) return null;
 
     const norm = toPosixPath(rel).replace(/^\.\//, "");
     if (!norm || VENDOR_SEG_RE.test(norm)) return null;
@@ -404,6 +413,77 @@ export function extractFailureFrames(rawOutput, rootDir, { alreadyStripped = fal
     return dedupeFrames(state.ordered, state.fallbackMeta);
 }
 
+const clipInline = (text, max) => (text.length > max ? `${text.slice(0, max - 3)}...` : text);
+
+function findPairedMismatch(lines, firstRe, secondRe, firstLabel, secondLabel, windowLen) {
+    for (let i = 0; i < lines.length; i++) {
+        const m1 = firstRe.exec(lines[i]);
+        if (!m1) continue;
+        const cap = Math.min(lines.length, i + windowLen + 1);
+        for (let j = i + 1; j < cap; j++) {
+            const m2 = secondRe.exec(lines[j]);
+            if (!m2) continue;
+            const v1 = (m1[2] ?? m1[1]).replace(/\s+/g, " ").trim();
+            const v2 = (m2[2] ?? m2[1]).replace(/\s+/g, " ").trim();
+            const lbl1 = firstLabel ?? m1[1];
+            const lbl2 = secondLabel ?? m2[1];
+            return clipInline(`${lbl1}: ${v1} | ${lbl2}: ${v2}`, 240);
+        }
+    }
+    return "";
+}
+
+function findNodeDiffMismatch(lines) {
+    for (let i = 0; i < lines.length; i++) {
+        if (!NODE_DIFF_BANNER_RE.test(lines[i])) continue;
+        let plus = "";
+        let minus = "";
+        for (let j = i + 1; j < Math.min(lines.length, i + 8); j++) {
+            const t = lines[j].trim();
+            if (!plus && /^\+\s+\S/.test(t)) plus = t.slice(1).trim();
+            else if (!minus && /^-\s+\S/.test(t)) minus = t.slice(1).trim();
+            if (plus && minus) return clipInline(`Expected: ${minus} | Received: ${plus}`, 240);
+        }
+    }
+    return "";
+}
+
+function extractAssertionMismatch(clean) {
+    const lines = clean.split("\n");
+    const expRec = findPairedMismatch(lines, EXPECTED_LINE_RE, RECEIVED_LINE_RE, null, null, 6);
+    if (expRec) return expRec;
+    const leftRight = findPairedMismatch(lines, RUST_LEFT_RE, RUST_RIGHT_RE, "left", "right", 4);
+    if (leftRight) return leftRight;
+    const nodeDiff = findNodeDiffMismatch(lines);
+    if (nodeDiff) return nodeDiff;
+    for (let i = 0; i < lines.length; i++) {
+        const pyM = PYTEST_ASSERT_RE.exec(lines[i]);
+        if (pyM) {
+            const parts = [pyM[1].replace(/\s+/g, " ").trim()];
+            for (let j = i + 1; j < Math.min(lines.length, i + 4); j++) {
+                if (PYTEST_DETAIL_RE.test(lines[j])) {
+                    parts.push(
+                        lines[j]
+                            .replace(/^\s*E\s+/, "")
+                            .replace(/\s+/g, " ")
+                            .trim(),
+                    );
+                } else break;
+            }
+            return clipInline(parts.join(" | "), 240);
+        }
+    }
+    for (const raw of lines) {
+        if (!GO_WANT_GOT_RE.test(raw)) continue;
+        const stripped = raw
+            .trim()
+            .replace(/^[^\s:]+\.go:\d+(?::\d+)?:\s*/, "")
+            .replace(/\s+/g, " ");
+        if (stripped) return clipInline(stripped, 240);
+    }
+    return "";
+}
+
 function extractErrorSummary(rawOutput, { alreadyStripped = false } = {}) {
     const clean = (alreadyStripped ? String(rawOutput ?? "") : stripAnsi(rawOutput)).replace(/\r\n/g, "\n");
     const lines = clean.split("\n");
@@ -413,11 +493,130 @@ function extractErrorSummary(rawOutput, { alreadyStripped = false } = {}) {
             if (!trimmed) continue;
             if (re.test(trimmed)) {
                 const msg = trimmed.replace(/\s+/g, " ").trim();
-                return msg.length > 160 ? `${msg.slice(0, 157)}...` : msg;
+                return clipInline(msg, 220);
             }
         }
     }
-    return "";
+    return extractAssertionMismatch(clean);
+}
+
+function hasGitRootNearby(absRoot) {
+    let cur = absRoot;
+    for (let depth = 0; depth < 5 && cur; depth++) {
+        if (resolveGitDirs(cur)) return true;
+        const parent = dirname(cur);
+        if (!parent || parent === cur) break;
+        cur = parent;
+    }
+    return false;
+}
+
+function parseDiffTargetPath(line) {
+    const raw = line.slice(4).trim();
+    if (raw === "/dev/null") return null;
+    const cleaned = raw.replace(/^"|"$/g, "").replace(/^[abciwo]\//, "");
+    return toPosixPath(cleaned).replace(/^\.\//, "") || null;
+}
+
+function parseDiffHunkHeader(line) {
+    const m = DIFF_HUNK_HDR_RE.exec(line);
+    if (!m) return null;
+    const start = Math.max(1, Number(m[3]));
+    const count = m[4] === undefined ? 1 : Number(m[4]);
+    return { start, end: count === 0 ? start : start + count - 1, lines: [] };
+}
+
+function appendHunkDiffLine(curHunk, line) {
+    if (!curHunk || curHunk.lines.length >= 16 || !/^[+\- ]/.test(line)) return;
+    const cleanLine = line.endsWith("\r") ? line.slice(0, -1) : line;
+    curHunk.lines.push(cleanLine.length > 120 ? `${cleanLine.slice(0, 117)}...` : cleanLine);
+}
+
+function parseUnifiedDiffHunks(patchText) {
+    const byFile = new Map();
+    if (!patchText) return byFile;
+    const bounded = patchText.length > MAX_DIFF_SCAN_CHARS ? patchText.slice(0, MAX_DIFF_SCAN_CHARS) : patchText;
+    let curFile = null;
+    let curHunk = null;
+    for (const line of bounded.split("\n")) {
+        if (line.startsWith("diff --git ")) {
+            curFile = null;
+            curHunk = null;
+        } else if (!curHunk && line.startsWith("+++ ")) {
+            curFile = parseDiffTargetPath(line);
+            if (curFile && !byFile.has(curFile)) byFile.set(curFile, []);
+        } else if (curFile && line.startsWith("@@ ")) {
+            curHunk = parseDiffHunkHeader(line);
+            if (curHunk) byFile.get(curFile).push(curHunk);
+        } else {
+            appendHunkDiffLine(curHunk, line);
+        }
+    }
+    return byFile;
+}
+
+function loadUncommittedDiffHunks(absRoot) {
+    if (!absRoot || !hasGitRootNearby(absRoot)) return new Map();
+    const baseArgs = ["diff", "-U1", "--relative", "--no-color", "--no-ext-diff", "--no-textconv"];
+    let patch = git(absRoot, [...baseArgs, "HEAD", "--"], 1500);
+    if (patch === null) patch = git(absRoot, [...baseArgs, "--"], 1500);
+    return patch ? parseUnifiedDiffHunks(patch) : new Map();
+}
+
+function findMatchingDiffHunk(hunks, line, symbol) {
+    if (!Array.isArray(hunks) || !hunks.length) return null;
+    const sp = symbol ? parseNodeSpan(symbol) : null;
+    const rangeStart = sp ? sp.start : Math.max(1, line - 5);
+    const rangeEnd = sp ? sp.end : line + 5;
+    let best = null;
+    let bestDist = Infinity;
+    for (const h of hunks) {
+        const overlaps = h.start <= rangeEnd + 2 && h.end >= Math.max(1, rangeStart - 2);
+        if (!overlaps) continue;
+        const dist = line < h.start ? h.start - line : line > h.end ? line - h.end : 0;
+        if (dist < bestDist) {
+            best = h;
+            bestDist = dist;
+        }
+    }
+    return best;
+}
+
+function pickTightDiffSnippet(hunk, maxLines = 5) {
+    const lines = hunk?.lines ?? [];
+    if (!lines.length) return [];
+    if (lines.length <= maxLines) return lines;
+    const firstChange = lines.findIndex((l) => l.startsWith("+") || l.startsWith("-"));
+    if (firstChange < 0) return lines.slice(0, maxLines);
+    const start = Math.max(0, firstChange - 1);
+    return lines.slice(start, start + maxLines);
+}
+
+function findEditedOneHopCallee(graph, file, symbol, diffMap) {
+    if (!graph?.nodes?.length || !diffMap.size) return null;
+    const byId = graph._byId ?? new Map(graph.nodes.map((n) => [n.id, n]));
+    const sourceId = symbol?.id ?? file;
+    const outEdges = graph._outEdges
+        ? (graph._outEdges.get(sourceId) ?? [])
+        : (graph.edges ?? []).filter((e) => e.source === sourceId);
+    for (const e of outEdges) {
+        if (!e || e.broken || e.relation === "contains" || NON_SCHEMA_ARTIFACT_LINK_RELATIONS.has(e.relation)) continue;
+        const tgt = byId.get(e.target);
+        if (!tgt?.path || isFileLikeNode(tgt) || isArtifactNode(tgt) || isTestPath(tgt.path)) continue;
+        const hunks = diffMap.get(tgt.path);
+        if (!hunks?.length) continue;
+        const sp = parseNodeSpan(tgt);
+        const match = findMatchingDiffHunk(hunks, sp?.start ?? 1, tgt);
+        if (match) {
+            return {
+                name: tgt.name || basename(tgt.path),
+                file: tgt.path,
+                span: tgt.span || (sp ? `L${sp.start}-L${sp.end}` : "L1-L1"),
+                diffSnippet: pickTightDiffSnippet(match, 5),
+            };
+        }
+    }
+    return null;
 }
 
 function findEnclosingSymbol(graph, relPath, line) {
@@ -587,6 +786,8 @@ export function localizeFailureToSymbols(
     const allFrames = extractFailureFrames(cleanOutput, absRoot, { alreadyStripped: true, graph, cwd });
     const rankedFrames = rankFailureFrames(allFrames);
     const errorSummary = extractErrorSummary(cleanOutput, { alreadyStripped: true });
+    const assertionMismatch = extractAssertionMismatch(cleanOutput.replace(/\r\n/g, "\n"));
+    const diffMap = loadUncommittedDiffHunks(absRoot);
     const cap = Math.max(1, Number(maxFrames) || 3);
     const budget = Math.max(120, Number(maxBytes) || 1400);
     const fileCache = new Map();
@@ -606,6 +807,10 @@ export function localizeFailureToSymbols(
             fileCache,
             symbol,
         );
+        const matchedHunk = findMatchingDiffHunk(diffMap.get(f.file), f.line, symbol);
+        const editedThisSession = Boolean(matchedHunk);
+        const diffSnippet = matchedHunk ? pickTightDiffSnippet(matchedHunk, 5) : [];
+        const editedCallee = matchedHunk ? null : findEditedOneHopCallee(graph, f.file, symbol, diffMap);
         localizedFrames.push({
             file: f.file,
             line: f.line,
@@ -616,16 +821,34 @@ export function localizeFailureToSymbols(
             snippet,
             snippetLines,
             symbolLines,
+            editedThisSession,
+            diffSnippet,
+            ...(editedCallee ? { editedCallee } : {}),
         });
     }
 
     return {
         ok: localizedFrames.length > 0,
         errorSummary,
+        ...(assertionMismatch ? { assertionMismatch } : {}),
         maxBytes: budget,
         totalFrames: allFrames.length,
         frames: localizedFrames,
     };
+}
+
+function appendDiffLines(lines, frame, includeDiff) {
+    if (!includeDiff) return;
+    if (Array.isArray(frame.diffSnippet) && frame.diffSnippet.length > 0) {
+        lines.push("  diff:");
+        for (const dl of frame.diffSnippet) lines.push(`    ${dl}`);
+        return;
+    }
+    if (frame.editedCallee?.diffSnippet?.length) {
+        const c = frame.editedCallee;
+        lines.push(`  callee ${c.name} (${c.file}:${c.span}) [edited this session]:`);
+        for (const dl of c.diffSnippet) lines.push(`    ${dl}`);
+    }
 }
 
 function renderFrameBlock(frame, index, snippetMode = "full") {
@@ -635,7 +858,8 @@ function renderFrameBlock(frame, index, snippetMode = "full") {
         : frame.fn
           ? ` in ${frame.fn}`
           : "";
-    const lines = [`#${index + 1} ${loc}${symPart}`];
+    const editedTag = snippetMode !== "bare" && frame.editedThisSession ? " [edited this session]" : "";
+    const lines = [`#${index + 1} ${loc}${symPart}${editedTag}`];
     if (snippetMode !== "bare" && Array.isArray(frame.callers) && frame.callers.length > 0) {
         const callerText = frame.callers
             .map((c) => `${c.name} (${c.path}:${c.line ? `L${c.line}` : c.span})`)
@@ -667,7 +891,22 @@ function renderFrameBlock(frame, index, snippetMode = "full") {
             lines.push(`  ${s.isFailing ? ">" : " "} ${String(s.line).padStart(width, " ")} | ${text}`);
         }
     }
+    appendDiffLines(lines, frame, snippetMode === "body" || snippetMode === "full");
     return lines.join("\n");
+}
+
+function fitSingleFrame(frame, index, used, maxBytes) {
+    const hasBody = Array.isArray(frame.symbolLines) && frame.symbolLines.length > 0;
+    const modes =
+        hasBody && (index === 0 || frame.symbolLines.length <= 16)
+            ? ["body", "full", "nodiff", "tight", "line", "none", "bare"]
+            : ["full", "nodiff", "tight", "line", "none", "bare"];
+    for (const mode of modes) {
+        const block = renderFrameBlock(frame, index, mode);
+        const needed = 1 + Buffer.byteLength(block, "utf8");
+        if (used + needed <= maxBytes) return { block, needed };
+    }
+    return null;
 }
 
 export function formatLocalizedFailure(localized, opts = {}) {
@@ -684,30 +923,22 @@ export function formatLocalizedFailure(localized, opts = {}) {
 
     const parts = [header];
     let used = Buffer.byteLength(header, "utf8");
-    let emitted = 0;
-
-    for (let i = 0; i < localized.frames.length; i++) {
-        const frame = localized.frames[i];
-        const hasBody = Array.isArray(frame.symbolLines) && frame.symbolLines.length > 0;
-        const modes =
-            hasBody && (i === 0 || frame.symbolLines.length <= 16)
-                ? ["body", "full", "tight", "line", "none", "bare"]
-                : ["full", "tight", "line", "none", "bare"];
-        let placed = false;
-        for (const mode of modes) {
-            const block = renderFrameBlock(frame, i, mode);
-            const needed = 1 + Buffer.byteLength(block, "utf8");
-            if (used + needed <= maxBytes) {
-                parts.push(block);
-                used += needed;
-                emitted++;
-                placed = true;
-                break;
-            }
+    if (localized.assertionMismatch && !header.includes(localized.assertionMismatch)) {
+        const mismatchLine = `  mismatch: ${localized.assertionMismatch}`;
+        const mismatchBytes = 1 + Buffer.byteLength(mismatchLine, "utf8");
+        if (used + mismatchBytes + 1 + firstMinimalBytes <= maxBytes) {
+            parts.push(mismatchLine);
+            used += mismatchBytes;
         }
-        if (!placed) break;
     }
-
+    let emitted = 0;
+    for (let i = 0; i < localized.frames.length; i++) {
+        const fit = fitSingleFrame(localized.frames[i], i, used, maxBytes);
+        if (!fit) break;
+        parts.push(fit.block);
+        used += fit.needed;
+        emitted++;
+    }
     if (emitted === 0) return "";
 
     const remaining = Math.max(0, (localized.totalFrames ?? localized.frames.length) - emitted);

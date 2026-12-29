@@ -1088,6 +1088,9 @@ it("plexer test names the tests it leaves out because they are further away", as
         assert.deepEqual(result.coupledTests, ["test/s1.test.js"]);
         assert.ok(formatImpactTestResult(result).endsWith(left), formatImpactTestResult(result));
     }
-    const ran = formatImpactTestResult(await runImpactTests(root, { targets: ["src/s1.js"] }));
-    assert.match(ran, /PASS[\s\S]*not run: 1 test file further away/);
+    const ranDefault = formatImpactTestResult(await runImpactTests(root, { targets: ["src/s1.js"] }));
+    assert.match(ranDefault, /PASS[\s\S]*0 breaks · coupled checks green/);
+    assert.doesNotMatch(ranDefault, /not run: 1 test file further away|plexer test --all/);
+    const ranStrict = formatImpactTestResult(await runImpactTests(root, { targets: ["src/s1.js"], strict: true }));
+    assert.match(ranStrict, /PASS[\s\S]*not run: 1 test file further away/);
 });

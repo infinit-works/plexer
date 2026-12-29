@@ -1,5 +1,6 @@
 import "../helpers/surface-helpers.js";
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -150,6 +151,123 @@ describe("Failure localization: Biome, ESLint stylish, tsc, and monorepo cwd pat
                 loc.frames.map((f) => `${f.file}:${f.line}:${f.symbol?.name}`),
                 ["packages/shared/src/util.js:2:parseAmount", "packages/app/src/index.js:2:startApp"],
             );
+        });
+    });
+
+    it("preserves structured assertion mismatches (Expected/Received, left/right, pytest E assert, Go want/got) and tags session-edited frames + 1-hop callees", async () => {
+        await withTempRepo("plexer-loc-diff-", async (repo) => {
+            const runGit = (...args) =>
+                execFileSync("git", args, {
+                    cwd: repo,
+                    encoding: "utf8",
+                    env: {
+                        ...process.env,
+                        GIT_AUTHOR_NAME: "Dev",
+                        GIT_AUTHOR_EMAIL: "dev@example.com",
+                        GIT_COMMITTER_NAME: "Dev",
+                        GIT_COMMITTER_EMAIL: "dev@example.com",
+                    },
+                });
+            runGit("init", "-q");
+            mkdirSync(join(repo, "src"), { recursive: true });
+            mkdirSync(join(repo, "test"), { recursive: true });
+            writeFileSync(
+                join(repo, "src", "calc.js"),
+                ["export function computeTotal(a, b) {", "    return a + b;", "}", ""].join("\n"),
+                "utf8",
+            );
+            writeFileSync(
+                join(repo, "test", "calc.test.js"),
+                [
+                    'import { computeTotal } from "../src/calc.js";',
+                    "export function runCalcCase() {",
+                    "    const got = computeTotal(4, 5);",
+                    "    if (got !== 9) throw new Error('mismatch');",
+                    "}",
+                    "",
+                ].join("\n"),
+                "utf8",
+            );
+            runGit("add", ".");
+            runGit("commit", "-q", "-m", "initial");
+
+            // Introduce an uncommitted bug in src/calc.js
+            writeFileSync(
+                join(repo, "src", "calc.js"),
+                ["export function computeTotal(a, b) {", "    return a - b;", "}", ""].join("\n"),
+                "utf8",
+            );
+            await buildGraph(repo, { force: true });
+            const graph = loadGraphCached(contextDirFor(repo));
+
+            // 1. Vitest Expected/Received + direct edited frame tagging
+            const vitestOut = [
+                "AssertionError: expected -1 to deeply equal 9",
+                "Expected: 9",
+                "Received: -1",
+                "    at computeTotal (src/calc.js:2:5)",
+                "    at runCalcCase (test/calc.test.js:3:17)",
+            ].join("\n");
+            const vLoc = localizeFailureToSymbols(repo, graph, vitestOut, { maxFrames: 2, maxBytes: 1600 });
+            assert.equal(vLoc.assertionMismatch, "Expected: 9 | Received: -1");
+            assert.equal(vLoc.frames[0].editedThisSession, true);
+            assert.ok(vLoc.frames[0].diffSnippet.some((l) => l.includes("-    return a + b;")));
+            assert.ok(vLoc.frames[0].diffSnippet.some((l) => l.includes("+    return a - b;")));
+            const vFmt = formatLocalizedFailure(vLoc, { maxBytes: 1600 });
+            assert.match(vFmt, /mismatch: Expected: 9 \| Received: -1/);
+            assert.match(vFmt, /#1 src\/calc\.js:2 in computeTotal .* \[edited this session\]/);
+            assert.match(vFmt, /\+ {4}return a - b;/);
+
+            // 2. Test-only frame cross-references 1-hop edited callee `computeTotal`
+            const testOnlyOut = [
+                "AssertionError: mismatch",
+                "Expected: 9",
+                "Received: -1",
+                "    at runCalcCase (test/calc.test.js:4:5)",
+            ].join("\n");
+            const tLoc = localizeFailureToSymbols(repo, graph, testOnlyOut, { maxFrames: 1, maxBytes: 1600 });
+            assert.equal(tLoc.frames[0].editedThisSession, false);
+            assert.equal(tLoc.frames[0].editedCallee?.name, "computeTotal");
+            const tFmt = formatLocalizedFailure(tLoc, { maxBytes: 1600 });
+            assert.match(tFmt, /callee computeTotal \(src\/calc\.js:L1-L3\) \[edited this session\]:/);
+            assert.match(tFmt, /\+ {4}return a - b;/);
+
+            // 3. Tight budget strictly enforces maxBytes (never_worse) without dropping #1 frame
+            for (const cap of [180, 260, 380]) {
+                const tight = formatLocalizedFailure(vLoc, { maxBytes: cap });
+                assert.ok(
+                    Buffer.byteLength(tight, "utf8") <= cap,
+                    `exceeded ${cap}B: ${Buffer.byteLength(tight, "utf8")}B`,
+                );
+                assert.match(tight, /#1 src\/calc\.js:2 in computeTotal/);
+            }
+
+            // 4. Rust left/right, Pytest E assert, and Go want/got structured mismatch extraction
+            const rustOut = [
+                "thread 'calc::tests::adds' panicked at src/calc.js:2:5:",
+                "assertion `left == right` failed",
+                "  left: 42",
+                " right: 99",
+            ].join("\n");
+            const rLoc = localizeFailureToSymbols(repo, graph, rustOut, { maxFrames: 1, maxBytes: 1200 });
+            assert.equal(rLoc.assertionMismatch, "left: 42 | right: 99");
+            assert.match(formatLocalizedFailure(rLoc, { maxBytes: 1200 }), /left: 42 \| right: 99/);
+
+            const pyOut = [
+                "src/calc.js:2: in computeTotal",
+                "E       assert {'status': 'err'} == {'status': 'ok'}",
+                "E       + where {'status': 'err'} = computeTotal(4, 5)",
+            ].join("\n");
+            const pLoc = localizeFailureToSymbols(repo, graph, pyOut, { maxFrames: 1, maxBytes: 1200 });
+            assert.match(pLoc.assertionMismatch, /assert \{'status': 'err'\} == \{'status': 'ok'\}/);
+            assert.match(
+                formatLocalizedFailure(pLoc, { maxBytes: 1200 }),
+                /assert \{'status': 'err'\} == \{'status': 'ok'\}/,
+            );
+
+            const goOut = ['src/calc.js:2: Parse("raw") = 4, want 5'].join("\n");
+            const gLoc = localizeFailureToSymbols(repo, graph, goOut, { maxFrames: 1, maxBytes: 1200 });
+            assert.match(gLoc.assertionMismatch, /Parse\("raw"\) = 4, want 5/);
         });
     });
 });

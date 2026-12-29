@@ -532,3 +532,66 @@ test("Turn-0 compacts distant sibling methods inside huge containers so (AST-fol
     assert.match(context, /Math\.round\(baseCost \* urgencyFactor \+ 150\)/);
     assert.match(context, /members folded/);
 });
+
+test("Turn-0 expands Types up to 240B and appends 1-line plexer test single-test filter when budget permits, staying <= 3200 B", async (t) => {
+    const repo = await makeRepo(t, {
+        ...unrelatedModules(["ingest", "route", "archive"]),
+        "package.json": JSON.stringify({ name: "turn0-w6a-demo", type: "module", scripts: { test: "vitest run" } }),
+        "src/ledger/types.ts": [
+            "export interface RateSchedule {",
+            "    ceilingUnits: number;",
+            "    windowMillis: number;",
+            "}",
+            "export interface AdmitReceipt {",
+            "    granted: boolean;",
+            "    leftoverUnits: number;",
+            "}",
+            "",
+        ].join("\n"),
+        "src/ledger/enforcer.ts": [
+            'import type { RateSchedule, AdmitReceipt } from "./types.ts";',
+            "export function evaluateBurstQuota(cost: number, sched: RateSchedule): AdmitReceipt {",
+            "    const leftover = sched.ceilingUnits - cost;",
+            "    return { granted: leftover >= 0, leftoverUnits: Math.max(0, leftover) };",
+            "}",
+            "",
+        ].join("\n"),
+        "src/ledger/gateway.ts": [
+            'import { evaluateBurstQuota } from "./enforcer.ts";',
+            "export function dispatchTicket(cost: number) {",
+            "    return evaluateBurstQuota(cost, { ceilingUnits: 100, windowMillis: 60000 });",
+            "}",
+            "",
+        ].join("\n"),
+        "test/enforcer.test.ts": [
+            'import { evaluateBurstQuota } from "../src/ledger/enforcer.ts";',
+            'test("allows exact burst quota limit", () => {',
+            "    expect(evaluateBurstQuota(10, { ceilingUnits: 10, windowMillis: 1000 }).granted).toBe(true);",
+            "});",
+            "",
+        ].join("\n"),
+    });
+    const context = contextOf(
+        await repo.prompt("Update `evaluateBurstQuota` so exact remaining burst limit is allowed"),
+    );
+    const bytes = Buffer.byteLength(context, "utf8");
+    assert.ok(bytes <= 3200, `Turn-0 exceeded 3200 B: ${bytes}B:\n${context}`);
+    assert.match(context, /Types:\nsrc\/ledger\/types\.ts/);
+    assert.match(context, /RateSchedule/);
+    assert.match(context, /AdmitReceipt/);
+    const typesStart = context.indexOf("Types:\n");
+    const typesEnd = context.indexOf("\n\n", typesStart);
+    const typesBytes = Buffer.byteLength(
+        context.slice(typesStart, typesEnd > typesStart ? typesEnd : undefined),
+        "utf8",
+    );
+    assert.ok(
+        typesBytes > 130 && typesBytes <= 240,
+        `expected expanded Turn-0 Types in (130, 240]B, got ${typesBytes}B`,
+    );
+    assert.match(
+        context,
+        /Tests: test\/enforcer\.test\.ts -> plexer test test\/enforcer\.test\.ts -- -t "allows exact burst quota limit"/,
+    );
+    assert.doesNotMatch(context, /\(or:|vitest run/);
+});

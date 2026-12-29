@@ -169,3 +169,181 @@ export function linkTestsForGraph(graph) {
     graph._testLinksStamp = stamp;
     return result;
 }
+
+const JS_TEST_DECL_RE = /^\s*(?:export\s+)?(?:it|test)(?:\.(?:only|skip))?\s*\(\s*["'`]([^"'`\n]{2,90})["'`]/;
+const PY_TEST_DECL_RE = /^\s*(?:async\s+)?def\s+(test_[A-Za-z0-9_]+)\s*\(/;
+const GO_TEST_DECL_RE = /^\s*func\s+(Test[A-Za-z0-9_]+)\s*\(/;
+const RUST_TEST_ATTR_RE = /^\s*#\[(?:[A-Za-z0-9_:]+::)?(?:test|rstest)\b/;
+const RUST_FN_DECL_RE = /^\s*(?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?fn\s+([A-Za-z0-9_]+)\s*\(/;
+const ASSERTION_LINE_RE =
+    /(?:^\s*assert\b|\b(?:expect|assert)(?:\.[A-Za-z_]\w*)*\s*\(|\bassert(?:_eq|_ne|_matches)?!\s*\(|\bpytest\.raises\s*\(|\bself\.assert[A-Z]\w*\s*\(|\bt\.(?:Fatal|Fatalf|Error|Errorf|FailNow)\s*\(|\brequire\.[A-Z]\w*\s*\()/;
+const MAX_TEST_SCAN_LINES = 1500;
+const MAX_TEST_BODY_LINES = 45;
+
+function matchTestDeclAt(lines, idx) {
+    const line = lines[idx];
+    const m = JS_TEST_DECL_RE.exec(line) || PY_TEST_DECL_RE.exec(line) || GO_TEST_DECL_RE.exec(line);
+    if (m) return { name: m[1].trim(), startIdx: idx };
+    if (RUST_TEST_ATTR_RE.test(line)) {
+        const cap = Math.min(lines.length, idx + 5);
+        for (let j = idx + 1; j < cap; j++) {
+            const fm = RUST_FN_DECL_RE.exec(lines[j]);
+            if (fm) return { name: fm[1].trim(), startIdx: j };
+            if (/^\s*$/.test(lines[j]) || /^\s*(?:#\[|\/\/)/.test(lines[j])) continue;
+            break;
+        }
+    }
+    return null;
+}
+
+function scanTestBlocks(lines) {
+    if (!Array.isArray(lines) || !lines.length) return [];
+    const limit = Math.min(lines.length, MAX_TEST_SCAN_LINES);
+    const decls = [];
+    const seenStart = new Set();
+    for (let i = 0; i < limit; i++) {
+        const hit = matchTestDeclAt(lines, i);
+        if (!hit || seenStart.has(hit.startIdx)) continue;
+        seenStart.add(hit.startIdx);
+        decls.push(hit);
+    }
+    return decls.map((d, idx) => {
+        const nextStart = idx + 1 < decls.length ? decls[idx + 1].startIdx : limit;
+        const endIdx = Math.min(nextStart, d.startIdx + MAX_TEST_BODY_LINES, limit);
+        return { name: d.name, line: d.startIdx + 1, startIdx: d.startIdx, endIdx };
+    });
+}
+
+function tokenizeLower(text) {
+    const out = new Set();
+    for (const raw of String(text ?? "").match(/[A-Za-z_][A-Za-z0-9_]{1,}/g) ?? []) {
+        out.add(raw.toLowerCase());
+        for (const part of raw
+            .replace(/([a-z0-9])([A-Z])/g, "$1_$2")
+            .toLowerCase()
+            .split("_")) {
+            if (part.length >= 2) out.add(part);
+        }
+    }
+    return out;
+}
+
+function extractCompactAssertions(lines, startIdx, endIdx, maxAssertions, maxLineLen) {
+    const out = [];
+    const seen = new Set();
+    for (let i = startIdx; i < endIdx && out.length < maxAssertions; i++) {
+        const raw = lines[i] ?? "";
+        if (!ASSERTION_LINE_RE.test(raw)) continue;
+        const clean = raw.trim().replace(/\s+/g, " ");
+        if (!clean || seen.has(clean)) continue;
+        seen.add(clean);
+        out.push(clean.length > maxLineLen ? `${clean.slice(0, maxLineLen - 1)}…` : clean);
+    }
+    return out;
+}
+
+/**
+ * Extracts the top 1-2 BM25-matching test functions and their compact assertion lines from a test file.
+ */
+export function extractTopTestContracts(
+    lines,
+    { queryTerms = [], symbolNames = [], maxTests = 2, maxAssertionsPerTest = 2, maxLineLen = 96 } = {},
+) {
+    const blocks = scanTestBlocks(lines);
+    if (!blocks.length) return [];
+    const terms = [...new Set(queryTerms.map((t) => String(t).toLowerCase()).filter((t) => t.length >= 2))];
+    const symLower = [
+        ...new Set(
+            symbolNames
+                .map((s) =>
+                    String(s ?? "")
+                        .split(/[.#]|::/)
+                        .pop()
+                        ?.toLowerCase(),
+                )
+                .filter((s) => s && s.length >= 2),
+        ),
+    ];
+    const blockInfo = blocks.map((b) => {
+        const bodyText = lines.slice(b.startIdx, b.endIdx).join("\n");
+        const nameToks = tokenizeLower(b.name);
+        const bodyToks = tokenizeLower(bodyText);
+        return { ...b, bodyLower: bodyText.toLowerCase(), nameToks, bodyToks };
+    });
+    const df = new Map();
+    for (const t of terms) {
+        let count = 0;
+        for (const info of blockInfo) if (info.nameToks.has(t) || info.bodyToks.has(t)) count++;
+        if (count > 0) df.set(t, count);
+    }
+    const nDocs = blockInfo.length;
+    const scored = blockInfo.map((info) => {
+        let score = 0;
+        for (const s of symLower) {
+            if (info.nameToks.has(s) || info.name.toLowerCase().includes(s)) score += 4.0;
+            else if (info.bodyToks.has(s) || info.bodyLower.includes(s)) score += 2.5;
+        }
+        for (const t of terms) {
+            const docFreq = df.get(t);
+            if (!docFreq) continue;
+            const idf = Math.log(1 + (nDocs - docFreq + 0.5) / (docFreq + 0.5));
+            if (info.nameToks.has(t)) score += idf * 2.2;
+            else if (info.bodyToks.has(t)) score += idf;
+        }
+        return { ...info, score };
+    });
+    scored.sort((a, b) => b.score - a.score || a.line - b.line);
+    const chosen = scored[0].score > 0 ? scored.filter((s) => s.score > 0).slice(0, maxTests) : scored.slice(0, 1);
+    return chosen.map((item) => ({
+        name: item.name,
+        line: item.line,
+        score: item.score,
+        assertions: extractCompactAssertions(lines, item.startIdx, item.endIdx, maxAssertionsPerTest, maxLineLen),
+    }));
+}
+
+const REGEX_FILTER_RUNNERS = new Set(["vitest", "jest", "bun", "node-test", "go-test"]);
+
+function extractSafeFilterToken(testName, isRegexRunner) {
+    const splitter = isRegexRunner ? /[\r\n"'`$\\;|&<>()[\]{}+*?^.]+/ : /[^A-Za-z0-9_.:/-]+/;
+    const minLen = isRegexRunner ? 3 : 2;
+    let best = "";
+    for (const part of String(testName ?? "").split(splitter)) {
+        const cleaned = part.replace(/\s+/g, " ").trim();
+        if (cleaned.length > best.length) best = cleaned;
+    }
+    const clipped = best.slice(0, 48).trim();
+    return clipped.length >= minLen ? clipped : "";
+}
+
+function resolveFilterKind(runnerKind, cleanTarget) {
+    if (runnerKind === "pytest" || runnerKind === "unittest") return "pytest";
+    if (runnerKind === "vitest" || runnerKind === "jest" || runnerKind === "bun") return "js-t";
+    if (runnerKind === "go-test") return "go-test";
+    if (runnerKind === "cargo-test") return "cargo-test";
+    if (runnerKind === "node-test") return "node-test";
+    if (cleanTarget.endsWith(".py")) return "pytest";
+    if (cleanTarget.endsWith(".go")) return "go-test";
+    if (cleanTarget.endsWith(".rs")) return "cargo-test";
+    return "none";
+}
+
+/**
+ * Formats a runnable 1-command single-test filter ALWAYS routed through `plexer test`.
+ */
+export function formatSingleTestFilterCommand(runnerKind, targetRel, testName) {
+    const cleanTarget = String(targetRel ?? "").trim();
+    if (!cleanTarget) return "";
+    const kind = resolveFilterKind(runnerKind, cleanTarget);
+    if (kind === "none") return `plexer test ${cleanTarget}`;
+    const isRegex =
+        REGEX_FILTER_RUNNERS.has(runnerKind) || kind === "go-test" || kind === "js-t" || kind === "node-test";
+    const token = extractSafeFilterToken(testName, isRegex);
+    if (!token) return `plexer test ${cleanTarget}`;
+    const arg = /^[A-Za-z0-9_.:/-]+$/.test(token) ? token : `"${token}"`;
+    if (kind === "pytest") return `plexer test ${cleanTarget} -- -k ${arg}`;
+    if (kind === "js-t") return `plexer test ${cleanTarget} -- -t ${arg}`;
+    if (kind === "go-test") return `plexer test ${cleanTarget} -- -run ${arg}`;
+    if (kind === "cargo-test") return `plexer test ${cleanTarget} -- ${arg}`;
+    return `plexer test ${cleanTarget} -- --test-name-pattern ${arg}`;
+}

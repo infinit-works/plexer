@@ -353,8 +353,8 @@ function assembleTurn0Bounded({ header, places, nextStep, coupled, learnings }, 
         out = join(curPlaces, curNext, curCoupled, curLearnings);
         if (Buffer.byteLength(out, "utf8") <= maxBytes) return out;
     }
-    // 5. Final safety fallback for extreme headers/sections so <= 3200 B invariant is unbreakable.
-    for (const headingRe of [TOP_PLACES_HEADING_RE, /^Tests:/m, /^Types:$/m]) {
+    // 5. Final safety fallback for extreme headers/sections so <= 3200 B invariant is unbreakable (never drop Top places:).
+    for (const headingRe of [/^Callers:$/m, /^Test contracts\b/m, /^Tests:/m, /^Types:$/m]) {
         if (!headingRe.test(curPlaces)) continue;
         curPlaces = removeSectionByHeading(curPlaces, headingRe);
         out = join(curPlaces, curNext, curCoupled, curLearnings);

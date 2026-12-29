@@ -26,6 +26,8 @@ const BAIL_FLAGS = {
     bun: "--bail",
 };
 
+const HIGH_FANOUT_CALLER_THRESHOLD = 10;
+
 export function mapFilterFlagForRunner(runnerKind, pattern, rawFlag) {
     if (!pattern) return [];
     if (runnerKind === "cargo-test") return [pattern];
@@ -143,31 +145,83 @@ function fitFailureNeverWorse(res, status, dur, spillHint, rawBytes) {
     return head;
 }
 
+function formatHighFanoutReminder(res) {
+    const fanout = Number(res.maxExportedFanout) || 0;
+    const symPart = res.highFanoutSymbol ? ` on ${res.highFanoutSymbol}` : "";
+    const distant = res.distantTests?.length
+        ? ` (${res.distantTests.length} distant test file${res.distantTests.length === 1 ? "" : "s"})`
+        : "";
+    return `high-fanout edit (${fanout} callers${symPart})${distant}; consider \`plexer test --all\``;
+}
+
+function formatPassingTestResult(res, plainRaw, dur, runnerName, scope, budget) {
+    const counts = extractPassingTestCounts(plainRaw);
+    const passedDesc = counts ? `${counts.passed}/${counts.total} ${counts.unit || "tests"} passed` : `${scope} passed`;
+    const breakCount = Number(res.contractBreakCount) || 0;
+    const syntaxCount = Number(res.syntaxErrorCount) || 0;
+    const fanout = Number(res.maxExportedFanout) || 0;
+    const isClean = breakCount === 0 && syntaxCount === 0;
+    const isHighFanout = fanout >= HIGH_FANOUT_CALLER_THRESHOLD;
+    const coupledPart =
+        !res.all && res.coupledTests?.length
+            ? `${res.coupledTests.length}/${res.coupledTests.length} coupled · ${dur}`
+            : dur;
+    const issues = [];
+    if (breakCount > 0) issues.push(`${breakCount} break${breakCount === 1 ? "" : "s"}`);
+    if (syntaxCount > 0) issues.push(`${syntaxCount} syntax error${syntaxCount === 1 ? "" : "s"}`);
+    const summaryLine = isClean
+        ? `[plexer test] PASS: OK ${passedDesc} (${coupledPart}) · ${runnerName} · 0 breaks · coupled checks green`
+        : `[plexer test] PASS: OK ${passedDesc} (${coupledPart}) · ${runnerName} · ${issues.join(" · ")}`;
+    const lines = [summaryLine];
+    if (!isClean) {
+        lines.push(...distantTestsLine(res.distantTests));
+    } else if (isHighFanout) {
+        lines.push(formatHighFanoutReminder(res));
+    } else if (res.strict) {
+        lines.push(...distantTestsLine(res.distantTests));
+    }
+    const rendered = lines.join("\n");
+    return Buffer.byteLength(rendered, "utf8") <= budget ? rendered : truncateUtf8Bytes(rendered, budget, "...");
+}
+
+function formatSkippedResult(res, budget) {
+    const lines = [
+        `[plexer test] SKIPPED (${res.reason || "skipped"} · exit ${res.exitCode ?? 0})`,
+        ...(res.changedFiles?.length ? [`changed: ${res.changedFiles.join(", ")}`] : []),
+        ...(res.hint ? [res.hint] : []),
+        ...distantTestsLine(res.distantTests),
+    ];
+    return truncateUtf8Bytes(lines.join("\n"), budget, "...");
+}
+
+function formatDryRunResult(res, budget) {
+    const tests = res.coupledTests ?? [];
+    const unlisted = tests.filter((file) => !res.command.includes(file));
+    const scopeLabel = res.all ? "all tests" : `${tests.length} test file${tests.length === 1 ? "" : "s"}`;
+    const lines = [
+        `[plexer test] DRY RUN · ${res.runner?.name || "runner"} · ${scopeLabel}`,
+        `cmd: ${res.command}`,
+        ...(unlisted.length ? [`tests: ${tests.join(", ")}`] : []),
+        ...distantTestsLine(res.distantTests),
+    ];
+    return truncateUtf8Bytes(lines.join("\n"), budget, "...");
+}
+
+function resolveOkReminderLines(res) {
+    if (!res.ok) return distantTestsLine(res.distantTests);
+    const isClean = (Number(res.contractBreakCount) || 0) === 0 && (Number(res.syntaxErrorCount) || 0) === 0;
+    if (!isClean) return distantTestsLine(res.distantTests);
+    if ((Number(res.maxExportedFanout) || 0) >= HIGH_FANOUT_CALLER_THRESHOLD) {
+        return [formatHighFanoutReminder(res)];
+    }
+    return res.strict ? distantTestsLine(res.distantTests) : [];
+}
+
 export function formatImpactTestResult(res) {
     if (!res) return "[plexer test] no result";
     const budget = Math.max(300, Number(res.maxBytes) || 6000);
-
-    if (res.skipped) {
-        const lines = [
-            `[plexer test] SKIPPED (${res.reason || "skipped"} · exit ${res.exitCode ?? 0})`,
-            ...(res.changedFiles?.length ? [`changed: ${res.changedFiles.join(", ")}`] : []),
-            ...(res.hint ? [res.hint] : []),
-            ...distantTestsLine(res.distantTests),
-        ];
-        return truncateUtf8Bytes(lines.join("\n"), budget, "...");
-    }
-
-    if (res.dryRun) {
-        const tests = res.coupledTests ?? [];
-        const unlisted = tests.filter((file) => !res.command.includes(file));
-        const lines = [
-            `[plexer test] DRY RUN · ${res.runner?.name || "runner"} · ${res.all ? "all tests" : `${tests.length} test file${tests.length === 1 ? "" : "s"}`}`,
-            `cmd: ${res.command}`,
-            ...(unlisted.length ? [`tests: ${tests.join(", ")}`] : []),
-            ...distantTestsLine(res.distantTests),
-        ];
-        return truncateUtf8Bytes(lines.join("\n"), budget, "...");
-    }
+    if (res.skipped) return formatSkippedResult(res, budget);
+    if (res.dryRun) return formatDryRunResult(res, budget);
 
     const plainRaw = stripAnsi(res.rawOutput ?? res.output ?? "");
     const dur = formatDurationCompact(res.durationMs);
@@ -175,15 +229,7 @@ export function formatImpactTestResult(res) {
     const scope = describeTestScope(res);
 
     if (res.ok && hasPassingTestSummary(plainRaw)) {
-        const counts = extractPassingTestCounts(plainRaw);
-        const passedDesc = counts
-            ? `${counts.passed}/${counts.total} ${counts.unit || "tests"} passed`
-            : `${scope} passed`;
-        const rendered = [
-            `[plexer test] PASS: OK ${passedDesc} (${dur}) · ${runnerName} · 0 breaks`,
-            ...distantTestsLine(res.distantTests),
-        ].join("\n");
-        return Buffer.byteLength(rendered, "utf8") <= budget ? rendered : truncateUtf8Bytes(rendered, budget, "...");
+        return formatPassingTestResult(res, plainRaw, dur, runnerName, scope, budget);
     }
 
     const status = res.ok ? "exit 0" : res.timedOut ? "TIMEOUT" : `FAIL (exit ${res.exitCode})`;
@@ -192,7 +238,7 @@ export function formatImpactTestResult(res) {
     const parts = [
         `[plexer test] ${status} (${dur}) · ${runnerName} · ${scope}`,
         `cmd: ${res.command}`,
-        ...distantTestsLine(res.distantTests),
+        ...resolveOkReminderLines(res),
     ];
     if (!res.ok && res.rootCause) parts.push("", res.rootCause);
     if (res.output) parts.push("", res.output);

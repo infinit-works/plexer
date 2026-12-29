@@ -1,7 +1,7 @@
 /**
  * `plexer test`: finds the test runner, runs the tests that reach a change, and names the symbols a failure points to.
  */
-import { readdirSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { basename, isAbsolute, join, posix, relative, resolve } from "node:path";
 import { blastRadiusIn, warmBlastGrammars } from "../blast/blast.js";
 import { changedFiles, refExists } from "../blast/diff.js";
@@ -22,10 +22,11 @@ import { formatImpactTestResult, resolveRunnerExtraArgs } from "./format-result.
 import { buildExecEnv } from "../util/exec-env.js";
 import { spawnCaptured } from "../exec/process.js";
 import { writeExecSpillFile } from "../exec/run.js";
+import { inspectSyntaxErrorsSync } from "../graph/ast-guard.js";
 import { impactOfMany } from "../graph/traverse.js";
-import { tryStatSync } from "../util/fs.js";
-import { NON_SCHEMA_ARTIFACT_LINK_RELATIONS } from "../util/graph-types.js";
-import { isOutsideRelativePath, spanRange } from "../util/spans.js";
+import { tryFsCall, tryRealpath, tryStatSync } from "../util/fs.js";
+import { isInterfaceDispatchEdge, NON_SCHEMA_ARTIFACT_LINK_RELATIONS } from "../util/graph-types.js";
+import { isOutsideRelativePath, MAX_SOURCE_READ_BYTES, resolveSafeRepoFile, spanRange } from "../util/spans.js";
 
 export { detectTestRunner };
 
@@ -235,6 +236,81 @@ function collectCoupledTestsFromBlast(absRoot, graph, blast, seedFiles) {
     return [...ranked.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])).map(([p]) => p);
 }
 
+function isExportedSymbol(sym, fileNodes) {
+    if (sym.exported) return true;
+    return Boolean(sym.owner && fileNodes.some((n) => n.name === sym.owner && n.exported));
+}
+
+function countExternalCallers(graph, byId, sym) {
+    const edges = graph._inEdges
+        ? (graph._inEdges.get(sym.id) ?? [])
+        : (graph.edges ?? []).filter((e) => e.target === sym.id);
+    const callers = new Set();
+    for (const e of edges) {
+        if (
+            !e ||
+            e.broken ||
+            e.relation === "contains" ||
+            NON_SCHEMA_ARTIFACT_LINK_RELATIONS.has(e.relation) ||
+            isInterfaceDispatchEdge(e)
+        )
+            continue;
+        if (!e.source || e.source === sym.id) continue;
+        const src = byId.get(e.source);
+        if (!src?.path || src.path === sym.path || isTestPath(src.path)) continue;
+        callers.add(src.id);
+    }
+    return callers.size;
+}
+
+/** Max external production caller fanout across edited exported symbols. */
+function computeEditedExportedFanout(graph, files) {
+    if (!graph?.nodes?.length || !Array.isArray(files) || !files.length) {
+        return { maxExportedFanout: 0, highFanoutSymbol: null };
+    }
+    const byId = graph._byId ?? new Map(graph.nodes.map((n) => [n.id, n]));
+    let maxExportedFanout = 0;
+    let highFanoutSymbol = null;
+    for (const f of files) {
+        if (!f?.path || f.status === "deleted" || isTestPath(f.path)) continue;
+        const fileNodes = graph._nodesByPath?.get(f.path) ?? graph.nodes.filter((n) => n.path === f.path);
+        const symbols = fileNodes.filter((n) => n.kind !== "file" && isExportedSymbol(n, fileNodes));
+        const touched = f.ranges?.length
+            ? symbols.filter((n) => {
+                  const sp = spanRange(n.span);
+                  return sp && f.ranges.some((r) => r.start <= sp.end && r.end >= sp.start);
+              })
+            : symbols;
+        for (const sym of touched) {
+            const count = countExternalCallers(graph, byId, sym);
+            if (count > maxExportedFanout) {
+                maxExportedFanout = count;
+                highFanoutSymbol = sym.name || null;
+            }
+        }
+    }
+    return { maxExportedFanout, highFanoutSymbol };
+}
+
+function countSyntaxErrorsInFiles(absRoot, files) {
+    if (!Array.isArray(files) || !files.length) return 0;
+    const realRoot = tryRealpath(absRoot) ?? absRoot;
+    let total = 0;
+    let checked = 0;
+    for (const f of files) {
+        if (checked >= 12) break;
+        if (!f?.path || f.status === "deleted" || isTestPath(f.path)) continue;
+        const safe = resolveSafeRepoFile(absRoot, realRoot, f.path, { maxBytes: MAX_SOURCE_READ_BYTES });
+        if (!safe) continue;
+        const source = tryFsCall(null, () => readFileSync(safe.realFile, "utf8"));
+        if (typeof source !== "string") continue;
+        checked++;
+        const diag = inspectSyntaxErrorsSync(f.path, source);
+        if (diag?.errorCount) total += diag.errorCount;
+    }
+    return total;
+}
+
 /** Runnable tests that also reach the changed code, but over more steps than the ones chosen. */
 function findDistantTests(absRoot, graph, files, chosen) {
     const seeds = files.flatMap((f) => {
@@ -345,10 +421,15 @@ function resolveExplicitTargets(absRoot, ctxDir, graph, targets) {
     const merged = new Set([...directTests, ...collectCoupledTestsFromBlast(absRoot, graph, blast, seedFiles)]);
     collectDirectInEdgeTests(absRoot, graph, byId, seedFiles, merged);
 
+    const { maxExportedFanout, highFanoutSymbol } = computeEditedExportedFanout(graph, seedFiles);
     return {
         changedPaths: resolvedInputLabels,
         coupledTests: [...merged].sort(),
         distantTests: findDistantTests(absRoot, graph, seedFiles, merged),
+        seedFiles,
+        contractBreakCount: blast?.contractBreaks?.length ?? 0,
+        maxExportedFanout,
+        highFanoutSymbol,
     };
 }
 
@@ -381,10 +462,15 @@ async function resolveDiffTargets(absRoot, ctxDir, graph, base) {
               })
             : null;
     const coupledTests = collectCoupledTestsFromBlast(absRoot, graph, blast, files);
+    const { maxExportedFanout, highFanoutSymbol } = computeEditedExportedFanout(graph, files);
     return {
         changedPaths: files.map((f) => f.path).sort(),
         coupledTests,
         distantTests: findDistantTests(absRoot, graph, files, coupledTests),
+        seedFiles: files,
+        contractBreakCount: blast?.contractBreaks?.length ?? 0,
+        maxExportedFanout,
+        highFanoutSymbol,
     };
 }
 
@@ -474,7 +560,15 @@ export async function runImpactTests(
         };
     }
     const selection = all
-        ? { changedPaths: [], coupledTests: [], distantTests: [] }
+        ? {
+              changedPaths: [],
+              coupledTests: [],
+              distantTests: [],
+              seedFiles: [],
+              contractBreakCount: 0,
+              maxExportedFanout: 0,
+              highFanoutSymbol: null,
+          }
         : hasTargets
           ? resolveExplicitTargets(absRoot, ctxDir, activeGraph, targets)
           : await resolveDiffTargets(absRoot, ctxDir, activeGraph, base);
@@ -532,6 +626,11 @@ export async function runImpactTests(
 
     const { exitCode, timedOut, durationMs, rawOutput } = await runInvocations(invocations, absRoot, timeoutMs);
     const ok = exitCode === 0 && !timedOut;
+    let syntaxErrorCount = 0;
+    if (ok && selection.seedFiles?.length) {
+        if (activeGraph) await warmBlastGrammars(selection.seedFiles, activeGraph);
+        syntaxErrorCount = countSyntaxErrorsInFiles(absRoot, selection.seedFiles);
+    }
     const rawBytes = Buffer.byteLength(rawOutput ?? "", "utf8");
     const failure = ok ? {} : localizeTestFailure(absRoot, activeGraph, rawOutput, budget, rawBytes);
     const normalized = normalizeTerminalOutput(rawOutput);
@@ -572,6 +671,7 @@ export async function runImpactTests(
         skipped: false,
         dryRun: false,
         all: Boolean(all),
+        strict: Boolean(strict),
         exitCode,
         timedOut,
         durationMs,
@@ -580,6 +680,10 @@ export async function runImpactTests(
         changedFiles: changedPaths,
         coupledTests,
         distantTests,
+        contractBreakCount: selection.contractBreakCount ?? 0,
+        syntaxErrorCount,
+        maxExportedFanout: selection.maxExportedFanout ?? 0,
+        ...(selection.highFanoutSymbol ? { highFanoutSymbol: selection.highFanoutSymbol } : {}),
         ...(extraArgs.length ? { runnerArgs: extraArgs } : {}),
         output,
         rawOutput,
