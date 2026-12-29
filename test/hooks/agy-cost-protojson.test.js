@@ -183,7 +183,7 @@ describe("Antigravity first-class cost & protojson contracts", () => {
             writeFileSync(join(repo, "src", "ledger.js"), fnLines.join("\n"));
             await buildGraph(repo, { force: true });
 
-            // 1. SessionStart warms asynchronously and injects 0 B
+            // 1. SessionStart skips redundant refresh on an already-clean index and schedules only on drift
             let scheduledWarm = null;
             const startOut = JSON.parse(
                 await handleAgySessionStart(
@@ -200,7 +200,25 @@ describe("Antigravity first-class cost & protojson contracts", () => {
                 ),
             );
             assert.deepEqual(startOut, {});
-            assert.equal(scheduledWarm, repo);
+            assert.equal(scheduledWarm, null, "clean index must not schedule a no-op refresh on SessionStart");
+
+            const dirtyStartOut = JSON.parse(
+                await handleAgySessionStart(
+                    {
+                        conversationId: sid,
+                        workspacePaths: [repo],
+                    },
+                    {
+                        captureStdout: true,
+                        probeDrift: () => ({ changed: ["src/ledger.js"], added: [], removed: [] }),
+                        scheduleRefresh: (d) => {
+                            scheduledWarm = d;
+                        },
+                    },
+                ),
+            );
+            assert.deepEqual(dirtyStartOut, {});
+            assert.equal(scheduledWarm, repo, "drifted index must schedule async refresh on SessionStart");
 
             // 2. App Turn-0 omits metadata by default
             const tPath = join(appData, "antigravity", "brain", sid, ".system_generated", "logs", "transcript.jsonl");

@@ -629,12 +629,13 @@ function probeDriftCached(state, repoRoot, outDir) {
     if (state.workspaceWatcher?.isRepoWatcherClean(absRoot, outDir)) {
         return { changed: [], added: [], removed: [] };
     }
-    const key = `${absRoot}::${outDir || ""}`;
+    const normOut = outDir ? resolve(outDir) : "";
+    const key = `${absRoot}::${normOut}`;
     const now = Date.now();
     // The last observation is useful for exec stamps. Only the watcher can
     // establish that no file changed between independent requests.
     const defaultOut = resolve(contextDirFor(absRoot));
-    const isDefaultOut = !outDir || resolve(outDir) === defaultOut;
+    const isDefaultOut = !normOut || normOut === defaultOut;
     const graph = isDefaultOut && state.workspaceWatcher ? getHotGraphForState(state, absRoot) : null;
     const epochBefore = state.workspaceWatcher?.getWatchEpoch(absRoot) ?? 0;
     const drift = runtimeMods.probeDrift(absRoot, outDir);
@@ -858,10 +859,22 @@ class BackgroundRefreshRunner {
 /** `limits` overrides the worker script and its timeouts in tests. */
 export const createBackgroundRefreshRunner = (state, limits = {}) => new BackgroundRefreshRunner(state, limits);
 
+export function hasActiveDirtyRefresh(state, rt, repoRoot) {
+    if (!repoRoot) return false;
+    const abs = resolve(repoRoot);
+    if (!state.repoRefreshChains.has(abs)) return false;
+    const outDir = resolve(contextDirFor(abs));
+    if (state.workspaceWatcher?.isRepoWatcherClean(abs, outDir)) return false;
+    const cached = state.driftCache.get(`${abs}::${outDir}`) ?? state.driftCache.get(`${abs}::`);
+    if (cached?.drift && Date.now() - cached.ts <= DRIFT_STAMP_TTL_MS && rt.isClean(cached.drift)) return false;
+    return true;
+}
+
 function launchRepoRefreshJob(state, absRoot) {
     if (state.closing || state.draining || !absRoot) return null;
+    if (state.workspaceWatcher?.isRepoWatcherClean(absRoot)) return null;
     return runSerializedForRepo(state, absRoot, async () => {
-        if (state.closing || state.draining) return;
+        if (state.closing || state.draining || state.workspaceWatcher?.isRepoWatcherClean(absRoot)) return;
         try {
             const rt = await loadRuntimeMods();
             const outDir = contextDirFor(absRoot);
@@ -1047,7 +1060,7 @@ async function handleHookMessage(state, msg) {
             withRepoLock: (r, fn) => runSerializedForRepo(state, r, fn),
             coldBuild: (r) => runColdBuildInWorker(state, rt, r),
             scheduleRefresh: (r) => scheduleRefreshForState(state, r),
-            hasInFlightRefresh: (r) => Boolean(r && state.repoRefreshChains.has(resolve(r))),
+            hasInFlightRefresh: (r) => hasActiveDirtyRefresh(state, rt, r),
             deferSessionTask: agyDeferredEdit ? (taskFn) => enqueueDeferredSessionTask(state, sid, taskFn) : undefined,
             runEditInWorker:
                 agyDeferredEdit && state.editWorker ? (payload) => state.editWorker.run(payload) : undefined,

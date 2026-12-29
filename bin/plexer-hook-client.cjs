@@ -210,15 +210,20 @@ function spawnDaemonProcess(pkgRoot, sockPath) {
 function readDaemonTokenFast(sockPath, env = process.env) {
     const isPipe = process.platform === "win32" || String(sockPath || "").startsWith("\\\\.\\pipe\\");
     const candidates = [];
-    if (!isPipe && sockPath) candidates.push(path.join(path.dirname(sockPath), "daemon.token"));
-    if (env.XDG_CACHE_HOME?.trim()) candidates.push(path.join(env.XDG_CACHE_HOME.trim(), "plexer", "daemon.token"));
-    if (process.platform === "win32" && env.LOCALAPPDATA?.trim())
-        candidates.push(path.join(env.LOCALAPPDATA.trim(), "plexer", "daemon.token"));
-    candidates.push(path.join(env.HOME || os.homedir(), ".cache", "plexer", "daemon.token"));
+    if (!isPipe && sockPath) {
+        candidates.push(path.join(path.dirname(sockPath), "daemon.token"));
+    } else {
+        if (env.XDG_CACHE_HOME?.trim()) candidates.push(path.join(env.XDG_CACHE_HOME.trim(), "plexer", "daemon.token"));
+        if (process.platform === "win32" && env.LOCALAPPDATA?.trim())
+            candidates.push(path.join(env.LOCALAPPDATA.trim(), "plexer", "daemon.token"));
+        candidates.push(path.join(env.HOME || os.homedir(), ".cache", "plexer", "daemon.token"));
+    }
     for (const tokPath of candidates) {
         try {
             const st = fs.lstatSync(tokPath);
             if (!st.isFile() || st.isSymbolicLink() || st.size <= 0 || st.size > 256) continue;
+            if (process.platform !== "win32" && typeof process.getuid === "function" && st.uid !== process.getuid())
+                continue;
             const tok = fs.readFileSync(tokPath, "utf8").trim();
             if (tok) return tok;
         } catch {
@@ -234,18 +239,24 @@ function withDaemonToken(sockPath, reqObj, env = process.env) {
 }
 
 async function tryExistingDaemon(ctx) {
-    const { sockPath, req, version, connectTimeoutMs, rpcTimeoutMs, fallbackOut } = ctx;
+    const { sockPath, req, version, connectTimeoutMs, rpcTimeoutMs, fallbackOut, event } = ctx;
     try {
-        const res = await sendRpcFastBun(sockPath, withDaemonToken(sockPath, req), { connectTimeoutMs, rpcTimeoutMs });
+        let res = await sendRpcFastBun(sockPath, withDaemonToken(sockPath, req), { connectTimeoutMs, rpcTimeoutMs });
+        if (res?.unauthorized) {
+            res = await sendRpcFastBun(sockPath, withDaemonToken(sockPath, req), { connectTimeoutMs, rpcTimeoutMs });
+        }
         const versionOk = !version || !res?.version || res.version === version;
         if (res && (res.restartRequired || !versionOk)) {
-            if (!res.restartRequired)
+            if (!res.restartRequired && !res.unauthorized)
                 await sendRpcFastBun(sockPath, withDaemonToken(sockPath, { id: 99, type: "shutdown" }), {
                     connectTimeoutMs: 60,
                     rpcTimeoutMs: 200,
                 }).catch(() => null);
             await getIpc().waitForSocketTeardown(sockPath, 500);
             return { handled: false, shouldSpawn: isSocketGoneOrPipe(sockPath) };
+        }
+        if (res?.unauthorized || (!res?.ok && rules.PROMPT_EVENTS.has(event))) {
+            return { handled: false, shouldSpawn: false };
         }
         writeAll((res?.ok && res.stdout) || fallbackOut);
         return { handled: true, shouldSpawn: false };
@@ -257,30 +268,45 @@ async function tryExistingDaemon(ctx) {
 }
 
 async function spawnAndRetryDaemon(ctx) {
-    const { pkgRoot, sockPath, req, version, connectTimeoutMs, rpcTimeoutMs, startedAt, totalBudgetMs, fallbackOut } =
-        ctx;
+    const {
+        pkgRoot,
+        sockPath,
+        req,
+        version,
+        connectTimeoutMs,
+        rpcTimeoutMs,
+        startedAt,
+        totalBudgetMs,
+        fallbackOut,
+        event,
+    } = ctx;
     const { sendRpc } = getIpc();
-    let childExited = false;
+    let childFailed = false;
+    let childExitedClean = false;
     const child = spawnDaemonProcess(pkgRoot, sockPath);
     if (child && typeof child.once === "function") {
-        child.once("exit", () => {
-            childExited = true;
+        child.once("exit", (code) => {
+            if (code === 0) childExitedClean = true;
+            else childFailed = true;
         });
         child.once("error", () => {
-            childExited = true;
+            childFailed = true;
         });
     }
     const deadline = Date.now() + 900;
-    while (!childExited && Date.now() < deadline) {
+    while (!childFailed && Date.now() < deadline) {
         await new Promise((r) => setTimeout(r, 25));
-        if (childExited) return false;
+        if (childFailed) return false;
+        const exitedClean = childExitedClean;
         const rem = Math.max(200, totalBudgetMs - (Date.now() - startedAt));
         try {
             const res = await sendRpc(sockPath, withDaemonToken(sockPath, req), {
                 connectTimeoutMs,
                 rpcTimeoutMs: Math.min(rpcTimeoutMs, rem),
             });
+            if (res?.unauthorized) continue;
             if (res?.restartRequired || (version && res?.version && res.version !== version)) return false;
+            if (!res?.ok && rules.PROMPT_EVENTS.has(event)) return false;
             writeAll((res?.ok && res.stdout) || fallbackOut);
             return true;
         } catch (err) {
@@ -288,7 +314,7 @@ async function spawnAndRetryDaemon(ctx) {
                 writeAll(fallbackOut);
                 return true;
             }
-            if (!isConnectMiss(err)) return false;
+            if (!isConnectMiss(err) || exitedClean) return false;
         }
     }
     return false;

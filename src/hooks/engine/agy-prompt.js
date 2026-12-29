@@ -26,6 +26,7 @@ import { takeCompactionAnchor } from "../prompt/anchor.js";
 import { MAX_CONTEXT, contextForPrompt, setIndexedWorkspaces, startPrompt, takeNotices } from "../prompt/context.js";
 import { forbidsRepoReads } from "../prompt/limits.js";
 import { hasPlanToHandOver, syncAgyOrchestratorInvocationState, takePlan } from "../prompt/plan.js";
+import { isClean, probeDrift } from "../../graph/fingerprint.js";
 import { hasIndex, isIndexable, refreshWorkspaceDirs } from "../prompt/refresh.js";
 import { detectCompactionReset } from "../../util/session.js";
 import { writeAgyLastRepo } from "../../util/state.js";
@@ -42,7 +43,19 @@ export async function handleAgySessionStart(input, opts = {}) {
     }
     const { agyState, dir } = loadAgyContext(input, { ...opts, skipTranscriptParse: true });
     for (const root of activeWorkspaceDirs(input, agyState, dir, opts)) {
-        if (isIndexable(root)) (opts.scheduleRefresh ?? triggerBackgroundSync)(root);
+        if (!isIndexable(root)) continue;
+        const outDir = contextDirFor(root);
+        let clean = false;
+        if (hasIndex(outDir)) {
+            try {
+                const drift =
+                    typeof opts.probeDrift === "function" ? opts.probeDrift(root, outDir) : probeDrift(root, outDir);
+                clean = Boolean(drift && isClean(drift));
+            } catch {
+                clean = false;
+            }
+        }
+        if (!clean) (opts.scheduleRefresh ?? triggerBackgroundSync)(root);
     }
     return emitHookPayload(NOTHING, opts);
 }
