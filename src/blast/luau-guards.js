@@ -243,7 +243,7 @@ function indexLuauTypeFunctions(beforeText, typeNames) {
     return { retFns, paramFns };
 }
 
-/** Indexes exported Luau table types whose fields hold arrays/tables of any `typeNames` (`channels: { PlannedChannel }`). */
+/** Indexes exported Luau table types whose fields hold arrays/tables of any `typeNames` (`items: { EntryType }`). */
 function indexLuauContainerFields(beforeText, typeNames) {
     const containers = new Map();
     const re = /^\s*(?:export\s+)?type\s+([A-Za-z_]\w*)(?:<[^>\n]*>)?\s*=\s*\{/gm;

@@ -3,7 +3,7 @@
  * - Null-guard analysis for `becameNullable` locals and `Record<K, V | undefined>` value nullability
  * - Return-type union widening (`A -> A | B`, `Promise<A> -> Promise<A | B>`) losing accessed properties
  * - Contextual arrow parameter types, `Object.entries`/`Object.keys`/`for..in` string keys, and `obj.prop` types
- * - Typed variable / return-property callback assignment (`const k: KeyframesType = keyframesCommon`)
+ * - Typed variable / return-property callback assignment (`const cb: CallbackType = sharedCallback`)
  * - Class field implementing a synchronous interface method (`class C implements I { m = asyncFn }`)
  * - `Omit<T, 'k'>` removed keys, generic type-argument arity, and reordered interface method object literals
  */
@@ -501,8 +501,8 @@ export function resolveCallableTypeNode(typeNode, root, seen = new Set()) {
 }
 
 /**
- * Checks TS typed variable assignment (`const keyframes: KeyframesType = keyframesCommon`) or returned object property
- * (`const keyframes = keyframesCommon; return { keyframes }`) against `wrongCallbackSignature`.
+ * Checks TS typed variable assignment (`const cb: CallbackType = sharedCallback`) or returned object property
+ * (`const cb = sharedCallback; return { cb }`) against `wrongCallbackSignature`.
  */
 export function checkTypedVarCallbackAssign(callerRoot, line, name, change, lang, wrongCallbackSignature) {
     if (!callerRoot || lang !== "ts" || change.old.length !== 1 || change.now.length !== 1) return null;
@@ -518,7 +518,7 @@ export function checkTypedVarCallbackAssign(callerRoot, line, name, change, lang
                 if (reason) return reason;
             }
         }
-        // Check `const keyframes = keyframesCommon; return { ..., keyframes }` against enclosing return type property.
+        // Check `const cb = sharedCallback; return { ..., cb }` against enclosing return type property.
         const localName = field(decl, "name")?.text;
         if (!localName) continue;
         let enc = decl.parent;
