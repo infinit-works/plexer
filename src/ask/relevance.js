@@ -132,6 +132,18 @@ export function correctionNote({ corrected }) {
         : "";
 }
 
+/** Filters out unit/numeric/mixed-alphanumeric OOV literals from the rarity denominator when real words exist. */
+export function effectiveRarityWords(rarity, size) {
+    const words = [...rarity],
+        maxIdf = Math.log(1 + Math.max(1, size)),
+        nonLiteral = words.filter(
+            ([word, weight]) =>
+                !UNIT_LITERAL.test(word) &&
+                !(weight >= maxIdf - 1e-9 && (NUMERIC_LITERAL.test(word) || MIXED_ALNUM_LITERAL.test(word))),
+        );
+    return nonLiteral.length ? nonLiteral : words;
+}
+
 /**
  * @param {{ ranked: object[], rarity: Map<string, number>, corrected: Map<string, string>, isVague: boolean, named:
  * string[], size: number }} ranking From `rank`.
@@ -144,13 +156,7 @@ export function correctionNote({ corrected }) {
  */
 export function relevance({ ranked, rarity, corrected, isVague, named, size }, places = ranked) {
     const words = [...rarity],
-        maxIdf = Math.log(1 + Math.max(1, size)),
-        nonLiteral = words.filter(
-            ([word, weight]) =>
-                !UNIT_LITERAL.test(word) &&
-                !(weight >= maxIdf - 1e-9 && (NUMERIC_LITERAL.test(word) || MIXED_ALNUM_LITERAL.test(word))),
-        ),
-        denomWords = nonLiteral.length ? nonLiteral : words,
+        denomWords = effectiveRarityWords(rarity, size),
         total = denomWords.reduce((sum, [, weight]) => sum + weight, 0),
         guessed = new Set(corrected.values()),
         logSize = Math.log(Math.max(2, size));

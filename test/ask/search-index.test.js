@@ -365,4 +365,38 @@ describe("word index", () => {
         const enumIdx = enumRank.ranked.findIndex((r) => r.node.name === "DispatchMode");
         assert.ok(enumIdx >= 0 && enumIdx <= 1, `expected DispatchMode near top, got rank ${enumIdx}`);
     });
+
+    it("keeps type queries focused on type declarations without hoisting container classes or misreading exception flow", async () => {
+        write(
+            "src/view-types.ts",
+            [
+                "export type WidgetReturn = string | [string, number];",
+                "export class WidgetPanel {",
+                "    renderWidget(value: WidgetReturn) { return value; }",
+                "    formatWidget(value: WidgetReturn) { return String(value); }",
+                "}",
+            ].join("\n"),
+        );
+        write(
+            "src/errors.ts",
+            [
+                "export class GatewayException extends Error {",
+                "    status = 500;",
+                "}",
+                "export function routeGatewayError(err: unknown) {",
+                "    // nested handler catches the exception from the sub-router",
+                "    return err instanceof GatewayException ? err.status : 500;",
+                "}",
+            ].join("\n"),
+        );
+        await buildGraph(repo, { graphOnly: true });
+
+        const typeRank = rankPlaces(repo, "is there a ready-made type for widget return values");
+        const typeIdx = typeRank.ranked.findIndex((r) => r.node.name === "WidgetReturn");
+        const classIdx = typeRank.ranked.findIndex((r) => r.node.name === "WidgetPanel");
+        assert.ok(typeIdx >= 0 && (classIdx < 0 || typeIdx < classIdx), "type alias must outrank container class");
+
+        const excFlow = rankPlaces(repo, "which sub-router handler gets the exception when a gateway page fails");
+        assert.equal(excFlow.ranked[0]?.node.name, "routeGatewayError");
+    });
 });

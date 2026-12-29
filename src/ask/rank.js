@@ -29,8 +29,7 @@ const DECLARATION = 0.8,
     NOT_OURS = 0.5;
 const LINK = 0.3,
     LINK_SECOND = 0.2,
-    OWNER_LINK = 0.35,
-    FILE_COHERENCE = 0.05,
+    OWNER_LINK = 0.25,
     NAMED = 0.5,
     NAMED_QUALIFIED = 0.85,
     NAME_MATCH_BONUS = 0.14;
@@ -51,7 +50,8 @@ const ABOUT_TYPES =
     /\b(?:typedefs?|interfaces?|structs?|enums?|traits?|protocols?)\b|\b(?:which|what(?:'s|\s+is)?|ready-made)\s+(?:[a-z]+\s+)?types?\b/i;
 const ABOUT_CONSTANTS =
     /\b(?:constants?|const|built-?in\s+list|default\s+(?:list|map|set|table|headers?|types?|values?))\b/i;
-const ABOUT_CLASSES = /\b(?:class(?:es)?|exceptions?|error\s+class|subclass(?:es)?)\b/i;
+const ABOUT_CLASSES =
+    /\b(?:class(?:es)?|error\s+class|subclass(?:es)?)\b|\b(?:which|what(?:'s|\s+is)?|name\s+of\s+(?:the\s+)?)\s+(?:[a-z]+\s+){0,2}exceptions?\b/i;
 export const EXAMPLE_OR_BENCH_PATH =
     /(?:^|\/)_?(?:examples?|benches|benchmarks?|samples?|demos?|perf[-_]?measures?)\//i;
 export const TEST_SYMBOL_NAME = /^(?:test_|Test[A-Z]|bench_|Benchmark[A-Z])/;
@@ -74,7 +74,7 @@ function kindFactor(node, intents) {
     if (CALLABLE_KINDS.has(node.kind) || SCHEMA_FILE.test(node.path)) return 1;
     if (intents.aboutTypes && TYPE_KINDS.has(node.kind)) return DECL_ASKED_FOR;
     if (intents.aboutConstants && CONST_KINDS.has(node.kind)) return DECL_ASKED_FOR;
-    if ((intents.aboutClasses || intents.aboutTypes) && node.kind === "class") return 1.1;
+    if (intents.aboutClasses && node.kind === "class") return DECL_ASKED_FOR;
     return DECLARATION;
 }
 
@@ -238,23 +238,11 @@ function lendAlongLinks(found, idx, nodeOf, within, intents) {
         for (const [id, [b1, b2]] of best) credit(id, LINK * (b1 + LINK_SECOND * b2));
     for (const [id, [b1]] of asOwner) {
         const node = nodeOf(id);
-        if (node && (node.kind === "class" || TYPE_KINDS.has(node.kind))) credit(id, OWNER_LINK * b1);
-    }
-    // Gentle same-file coherence for matched production symbols in the highest-scoring modules.
-    const fileTop = new Map();
-    for (const [id, score] of lenders.slice(0, 40)) {
-        const node = nodeOf(id);
-        if (!node?.path || isFileLikeNode(node)) continue;
-        if (productionFactor(node, intents.aboutTests, intents.aboutExamples) < 0.9) continue;
-        fileTop.set(node.path, Math.max(fileTop.get(node.path) ?? 0, score));
-    }
-    for (const entry of found.values()) {
-        if (!entry.matched.size || isFileLikeNode(entry.node)) continue;
-        const fTop = fileTop.get(entry.node.path);
-        if (fTop && entry.score < fTop) {
-            entry.score +=
-                FILE_COHERENCE * fTop * productionFactor(entry.node, intents.aboutTests, intents.aboutExamples);
-        }
+        if (
+            node &&
+            ((intents.aboutClasses && node.kind === "class") || (intents.aboutTypes && TYPE_KINDS.has(node.kind)))
+        )
+            credit(id, OWNER_LINK * b1);
     }
 }
 

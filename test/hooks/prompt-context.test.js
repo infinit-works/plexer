@@ -328,6 +328,40 @@ describe("the prompt hook speaks only when the index clearly has the answer", ()
         );
         assert.match(grounded, /resolveSocketPathFast/);
     });
+    test("does not suppress grounded everyday questions when multiple modules share a common method name", async (t) => {
+        const files = {
+            ...unrelatedModules(["ingest", "route", "archive", "audit", "dispatch"]),
+            "src/codecs/json-codec.js": [
+                "export class JsonCodec {",
+                "    parse(rawPayload, options = {}) {",
+                "        const strict = options.strictMode ?? true;",
+                "        return strict ? JSON.parse(rawPayload) : { rawPayload };",
+                "    }",
+                "}",
+            ].join("\n"),
+            "src/codecs/yaml-codec.js": [
+                "export class YamlCodec {",
+                "    parse(rawPayload, options = {}) {",
+                "        const strict = options.strictMode ?? true;",
+                "        return { format: 'yaml', strict, rawPayload };",
+                "    }",
+                "}",
+            ].join("\n"),
+            "src/codecs/toml-codec.js": [
+                "export class TomlCodec {",
+                "    parse(rawPayload, options = {}) {",
+                "        const strict = options.strictMode ?? true;",
+                "        return { format: 'toml', strict, rawPayload };",
+                "    }",
+                "}",
+            ].join("\n"),
+        };
+        const repo = await makeRepo(t, files);
+        const context = contextOf(
+            await repo.prompt("how do the codecs handle raw payload decoding when strict mode is disabled?"),
+        );
+        assert.match(context, /src\/codecs\/(json|yaml|toml)-codec\.js/, `expected codec hint, got:\n${context}`);
+    });
     test("the terse note is off until someone turns it on", async (t) => {
         const repo = await makeRepo(t, PARCELS);
         assert.doesNotMatch(contextOf(await repo.prompt("fix `weighParcel`")), /terse/);

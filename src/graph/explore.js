@@ -29,6 +29,7 @@ import {
     MAX_QUESTION,
     NO_GOOD_MATCH,
     correctionNote,
+    effectiveRarityWords,
     relevance,
     repoNameWords,
 } from "../ask/relevance.js";
@@ -46,8 +47,8 @@ const WHOLE_ON_PATH = 26;
 /** So many good places that do not fit end the search for source. */
 const MAX_MISSES = 4;
 /** Share of available budget for the compact top-ranked index and for inline source blocks. */
-const TOP_MAP_SHARE = 0.064,
-    MAX_TOP_MAP_BYTES = 490,
+const TOP_MAP_SHARE = 0.072,
+    MAX_TOP_MAP_BYTES = 570,
     SOURCE_SHARE = 0.7;
 /** A hint stays compact: places-only when uncertain, or 1-4 focused source excerpts when high-confidence. */
 const HINT_BYTES = 1650,
@@ -643,7 +644,7 @@ function bestSources(
     const shareFor = (count) => {
         const raw =
             count === 0
-                ? Math.min(left, firstShareCap ?? Math.max(2000, Math.floor(budget * firstShareRatio)))
+                ? Math.min(left, firstShareCap ?? Math.max(1900, Math.floor(budget * firstShareRatio)))
                 : count <= 2
                   ? Math.min(left, Math.max(1600, Math.floor(budget * secondShareRatio)))
                   : Math.min(left, Math.max(1150, Math.floor(budget * restShareRatio)));
@@ -726,10 +727,14 @@ function bestSources(
         const { isWrapper, delegate } = inspectWrapper(idx, lines, node, explicitSet);
         if (isWrapper) {
             wrapperIds.add(node.id);
+            const delegateAlreadyShown = Boolean(delegate && cuts.has(delegate));
+            if (delegateAlreadyShown) {
+                deferredOther.push(node);
+                continue;
+            }
             deferredWrappers.push({ node, score });
             if (
                 delegate &&
-                !cuts.has(delegate) &&
                 !queued.has(delegate.id) &&
                 !isLargeContainer(graph, delegate) &&
                 !inspectWrapper(idx, read(delegate.path), delegate, explicitSet).isWrapper
@@ -796,7 +801,7 @@ function listPlaces(
             isKnown = byFile.has(node.path);
         if (isWholeFile(node) && !at && (isKnown || skip.some((seen) => seen.path === node.path))) continue;
         const wantRichSig =
-            !isWholeFile(node) && compact && sigIds?.has(node.id) && richSigs < maxRichSigs && used < budget - 220;
+            !isWholeFile(node) && compact && sigIds?.has(node.id) && richSigs < maxRichSigs && used < budget - 320;
         const line = !isWholeFile(node)
             ? `  ${node.span.replaceAll("L", "")}  ${oneLine(node, wantRichSig ? 48 : maxSig, wantRichSig ? false : compact)}`
             : at
@@ -1079,9 +1084,7 @@ function coupledTestsFooter(root, graph, shown, maxBytes = MAX_TESTS_BYTES) {
  * places-only list. Requires a real repository (>= 50 indexed symbols), a production top hit (unless tests were asked
  * for), size-normalized BM25 evidence, and clear telling-word coverage or dominance over the runner-up.
  */
-function shouldShowHintSource(ranking, places, view) {
-    if (ranking.named.length > 0) return true;
-    if (ranking.isVague || ranking.size < 50 || (view.graph?._nodesByPath?.size ?? 0) < 10) return false;
+function topHintEvidence(ranking, places, view) {
     const prod = view.allowTests
         ? places
         : places.filter(
@@ -1091,18 +1094,29 @@ function shouldShowHintSource(ranking, places, view) {
                   (view.allowExamples || !EXAMPLE_OR_BENCH_PATH.test(node.path)),
           );
     const top1 = prod[0];
-    if (!top1 || (isWholeFile(top1.node) && !view.topLevel(top1.node.path).size)) return false;
-    if (places[0] && top1.score < places[0].score * 0.85) return false;
+    if (!top1) return null;
     const logSize = Math.log(Math.max(2, ranking.size));
-    const words = [...ranking.rarity];
-    const totalWeight = words.reduce((sum, [, w]) => sum + w, 0);
-    if (!totalWeight) return false;
+    const denomWords = effectiveRarityWords(ranking.rarity, ranking.size);
+    const totalWeight = denomWords.reduce((sum, [, w]) => sum + w, 0);
+    if (!totalWeight) return null;
     const guessed = new Set(ranking.corrected.values());
-    const exact = words.filter(([word]) => top1.matched.has(word) && !guessed.has(word));
-    if (!exact.length) return false;
-    const cov1 = exact.reduce((sum, [, w]) => sum + w, 0) / totalWeight;
+    const exact = [...ranking.rarity].filter(([word]) => top1.matched.has(word) && !guessed.has(word));
+    const exactWeight = exact.reduce((sum, [, w]) => sum + w, 0);
+    const cov1 = exactWeight / totalWeight;
     const naming = new Set(searchWords(`${top1.node.name} ${top1.node.owner ?? ""} ${top1.node.path}`));
     const strong1 = exact.filter(([word]) => naming.has(word)).reduce((sum, [, w]) => sum + w, 0) / totalWeight;
+    return { prod, top1, logSize, exact, exactWeight, cov1, strong1 };
+}
+
+function shouldShowHintSource(ranking, places, view) {
+    if (ranking.named.length > 0) return true;
+    if (ranking.isVague || ranking.size < 50 || (view.graph?._nodesByPath?.size ?? 0) < 10) return false;
+    const ev = topHintEvidence(ranking, places, view);
+    if (!ev) return false;
+    const { prod, top1, logSize, exact, exactWeight, cov1, strong1 } = ev;
+    if (isWholeFile(top1.node) && !view.topLevel(top1.node.path).size) return false;
+    if (places[0] && top1.score < places[0].score * 0.85) return false;
+    if (!exact.length) return false;
     const scoreFloor =
         exact.length >= 2 && cov1 >= 0.45
             ? Math.max(7.2, 1.05 * logSize)
@@ -1111,15 +1125,14 @@ function shouldShowHintSource(ranking, places, view) {
               : Math.max(9.5, 1.35 * logSize);
     if (top1.score < scoreFloor) return false;
     // Do not inline source on low-score body-only 2-word coincidences (let weak-hint filter inspect places-only).
-    if (top1.score < 15 && strong1 === 0 && cov1 < 0.4) return false;
+    if (top1.score < Math.max(12.5, 1.8 * logSize) && strong1 === 0 && cov1 < 0.4) return false;
+    // Require real information content before replacing a compact places list with 2+ KB of source.
+    if (exact.length <= 2 && cov1 < 0.4 && exactWeight < 0.79 * logSize) return false;
 
     const top2 = prod[1];
     const nextFile = prod.find(({ node }) => node.path !== top1.node.path);
     const ratio12 = top2 ? top1.score / Math.max(1e-9, top2.score) : Infinity;
     const fileRatio = nextFile ? top1.score / Math.max(1e-9, nextFile.score) : Infinity;
-    // Do not inline source on low-score, low-coverage flat ties across repeated identical-named copies.
-    const sameNameTop = prod.slice(0, 8).filter(({ node }) => node.name === top1.node.name).length;
-    if (top1.score < 15 && cov1 < 0.3 && ratio12 < 1.08 && sameNameTop >= 3) return false;
 
     if (exact.length >= 2 && cov1 >= 0.2) return true;
     if (exact.length >= 2 && cov1 >= 0.14 && (ratio12 >= 1.1 || fileRatio >= 1.12 || strong1 >= 0.06)) return true;
@@ -1186,39 +1199,55 @@ function answerQuestion({ root, graph, idx, budget, title, isHint, question }, r
     if (isHint && !shouldShowHintSource(ranking, places, view)) {
         const list = furtherPlaces(view, places, [], Math.min(budget, HINT_BYTES) - Buffer.byteLength(head) - 40);
         const text = [head, list && `Places, best first:\n${list}`].filter(Boolean).join("\n\n");
-        return { mode: "flow", symbols: [], score, confident: true, text: `${text}\n` };
+        const ev = topHintEvidence(ranking, places, view);
+        const top1Weak = Boolean(ev && ev.exact.length <= 2 && ev.cov1 < 0.35 && ev.exactWeight < 0.79 * ev.logSize);
+        return {
+            mode: "flow",
+            symbols: [],
+            score,
+            confident: true,
+            hintMeta: { size: ranking.size, top1Weak },
+            text: `${text}\n`,
+        };
     }
     const effectiveBudget = isHint
         ? Math.min(budget, ranking.named.length ? HINT_BYTES_WITH_SOURCE : HINT_BYTES_UNNAMED_SOURCE)
         : budget;
     const avail = Math.max(400, effectiveBudget - Buffer.byteLength(head) - (isHint ? 28 : 70));
+    const hasNamed = ranking.named.length > 0;
     const topBudgetEstimate =
         places.length > 1 && avail >= 800
             ? isHint
                 ? effectiveBudget >= 2400
-                    ? 400
+                    ? hasNamed
+                        ? 340
+                        : 480
                     : 0
-                : Math.min(Math.floor(avail * TOP_MAP_SHARE), MAX_TOP_MAP_BYTES)
+                : Math.min(Math.floor(avail * (hasNamed ? 0.058 : TOP_MAP_SHARE)), hasNamed ? 460 : MAX_TOP_MAP_BYTES)
             : 0;
     const sourceBudget = isHint
-        ? Math.min(
-              Math.floor(avail * (ranking.named.length ? 0.78 : 0.76)),
-              Math.max(300, avail - topBudgetEstimate - 340),
-          )
+        ? Math.min(Math.floor(avail * (hasNamed ? 0.78 : 0.74)), Math.max(300, avail - topBudgetEstimate - 260))
         : Math.floor(Math.max(300, avail - topBudgetEstimate) * SOURCE_SHARE);
     const top1Node = prodPlaces[0]?.node ?? places[0].node;
     const top1Score = prodPlaces[0]?.score ?? places[0].score;
+    const top2Score = prodPlaces[1]?.score ?? places[1]?.score ?? 0;
     const nextFileScore = prodPlaces.find(({ node }) => node.path !== top1Node.path)?.score ?? 0;
-    const dominantFile = nextFileScore <= 0 || top1Score >= 1.2 * nextFileScore;
     const top1Named = ranking.named.includes(top1Node.name);
-    const hintDominant = dominantFile || top1Named;
+    const singleNamedTop1 = top1Named && ranking.named.length === 1;
+    const dominantSymbol =
+        ranking.named.length <= 1 && (top2Score <= 0 || top1Score >= (top1Named ? 1.15 : 1.3) * top2Score);
+    const hintDominant = dominantSymbol || singleNamedTop1;
+    const exploreDominant = hintDominant || nextFileScore <= 0 || top1Score >= 1.25 * nextFileScore;
     const { shown, blocks, source } = bestSources(view, places, sourceBudget, {
         maxBlocks: isHint ? 4 : Infinity,
         firstShareCap: isHint
-            ? Math.min(hintDominant ? 2150 : 1580, Math.floor(sourceBudget * (hintDominant ? 0.88 : 0.66)))
+            ? Math.min(
+                  singleNamedTop1 ? 2050 : hintDominant ? 1850 : 1520,
+                  Math.floor(sourceBudget * (singleNamedTop1 ? 0.84 : hintDominant ? 0.76 : 0.64)),
+              )
             : null,
-        firstShareRatio: dominantFile || top1Named ? 0.56 : 0.48,
-        secondShareRatio: dominantFile ? 0.42 : 0.37,
+        firstShareRatio: singleNamedTop1 ? 0.56 : exploreDominant ? 0.54 : 0.45,
+        secondShareRatio: exploreDominant ? 0.4 : 0.37,
         restShareRatio: 0.27,
         skipTestBackfill: isHint && !view.allowTests,
     });

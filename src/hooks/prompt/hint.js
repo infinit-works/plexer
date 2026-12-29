@@ -71,25 +71,30 @@ function parsePlaceGroups(places) {
 const sharesStem = (a, b) => a === b || (a.length >= 5 && b.length >= 5 && (a.startsWith(b) || b.startsWith(a)));
 
 /** Reject unsolicited prose-only hints whose matches are typo-guessed comments or ungrounded low-score hits. */
-function isWeakUnsolicitedHint(question, places, score, repoDir = null) {
+function isWeakUnsolicitedHint(question, places, score, repoDir = null, hintMeta = null) {
     if (places.includes("```")) return false;
     const parsed = parsePlaceGroups(places);
     const top = parsed?.groups[0];
     if (!top) return false;
     if (TYPO_NOTE_RE.test(places) && top.lines[0] && BARE_COMMENT_LINE_RE.test(top.lines[0])) return true;
     const { telling } = wordsOfQuestion(question, { repoWords: repoNameWords(repoDir) });
-    if (telling.size >= 4 && score < UNGROUNDED_SCORE_FLOOR) {
+    if (TYPO_NOTE_RE.test(places)) {
+        for (const [, fixed] of places.matchAll(/\bas "([^"]+)"/g)) {
+            for (const word of searchWords(fixed)) telling.add(word);
+        }
+    }
+    const scoreFloor = hintMeta?.size
+        ? Math.max(12.5, 1.85 * Math.log(Math.max(2, hintMeta.size)))
+        : UNGROUNDED_SCORE_FLOOR;
+    if (telling.size >= 4 && score < scoreFloor) {
         const hitsIn = (group) => {
-            const words = [...new Set(searchWords(`${group.path} ${group.lines.slice(0, 4).join(" ")}`))];
+            const words = [...new Set(searchWords(`${group.path} ${group.lines.slice(0, 6).join(" ")}`))];
             return [...telling].filter((word) => words.some((candidate) => sharesStem(word, candidate))).length;
         };
         const firstHits = hitsIn(top);
         const maxTop5 = Math.max(...parsed.groups.slice(0, 5).map(hitsIn));
         if (firstHits === 0 && maxTop5 <= 1) return true;
-        const symName = (g) => SYMBOL_LINE_RE.exec(g?.lines[0] ?? "")?.[2] ?? "";
-        const s0 = symName(top);
-        const sameNameGroups = s0 ? parsed.groups.slice(0, 6).filter((g) => symName(g) === s0).length : 0;
-        if (telling.size >= 5 && firstHits <= 1 && maxTop5 <= 1 && sameNameGroups >= 2) return true;
+        if (telling.size >= 5 && maxTop5 <= 1 && hintMeta?.top1Weak) return true;
     }
     return false;
 }
@@ -186,6 +191,7 @@ export function promptHint(state, dirs, prompt) {
         text: answer,
         symbols,
         score,
+        hintMeta,
     } = exploreRepos(
         dirs.map((dir, index) => ({ dir, label: labels[index] })),
         question,
@@ -194,7 +200,7 @@ export function promptHint(state, dirs, prompt) {
     if (!ok) return null;
     const dir = dirs[labels.indexOf(repo)];
     const rawPlaces = answer.replace(/^# explore: .*\n+/m, "").trim();
-    if (isWeakUnsolicitedHint(question, rawPlaces, score, dir)) return null;
+    if (isWeakUnsolicitedHint(question, rawPlaces, score, dir, hintMeta)) return null;
     const hasFence = rawPlaces.includes("```");
     const places = compactPlaceList(
         rawPlaces,

@@ -526,6 +526,72 @@ describe("plexer explore", () => {
         }
     });
 
+    it("defers a redundant pass-through wrapper whose delegate is already shown and keeps room for same-file peers in hints", async () => {
+        const root = mkdtempSync(join(tmpdir(), "plexer-explore-hint-pack-"));
+        try {
+            mkdirSync(join(root, "src"), { recursive: true });
+            const pad = Array.from(
+                { length: 42 },
+                (_, i) => `    const step${i} = payload.items[${i}] ?? "${i}"; total += step${i}.length;`,
+            ).join("\n");
+            writeFileSync(
+                join(root, "src/pipeline.js"),
+                [
+                    "export const defaultLedgerLayout = '[time] [level] [module]';",
+                    "export function buildLedgerLogger(app) {",
+                    "    const out = { layout: defaultLedgerLayout, name: app.name };",
+                    "    return out;",
+                    "}",
+                    "export function getLedgerLogger(app) {",
+                    ...Array.from(
+                        { length: 18 },
+                        (_, i) => `    // Detailed wrapper doc note ${i} about ledger layout`,
+                    ),
+                    "    return buildLedgerLogger(app);",
+                    "}",
+                    "export function summarizePayload(payload) {",
+                    "    let total = 0;",
+                    pad,
+                    "    return total;",
+                    "}",
+                    "export function finalizePayload(payload) {",
+                    "    return summarizePayload(payload) + payload.checksum;",
+                    "}",
+                ].join("\n") + "\n",
+            );
+            // Add enough sibling modules so hint source-inlining activates cleanly.
+            for (let i = 0; i < 10; i++) {
+                writeFileSync(
+                    join(root, `src/mod${i}.js`),
+                    Array.from(
+                        { length: 6 },
+                        (_, j) => `export function helper_${i}_${j}(x) { return x + ${j}; }`,
+                    ).join("\n") + "\n",
+                );
+            }
+            await buildGraph(root, { graphOnly: true });
+
+            // Wrapper whose delegate (`buildLedgerLogger`) already printed must not starve `defaultLedgerLayout`.
+            const loggerHint = explore(root, "where is the default ledger layout configured for buildLedgerLogger", {
+                isHint: true,
+                budgetBytes: 1700,
+            });
+            assert.match(loggerHint.text, /defaultLedgerLayout = '\[time\]/);
+
+            // Same-file peer symbols share hint source budget instead of letting block 1 consume 88%.
+            const peerHint = explore(root, "how do summarizePayload and finalizePayload process payload checksum", {
+                isHint: true,
+                budgetBytes: 3200,
+            });
+            const symNames = peerHint.symbols.map((s) => s.name);
+            assert.ok(symNames.includes("summarizePayload"), `missing summarizePayload in ${symNames}`);
+            assert.ok(symNames.includes("finalizePayload"), `missing finalizePayload in ${symNames}`);
+        } finally {
+            closeSqliteStores();
+            rmSync(root, { recursive: true, force: true });
+        }
+    });
+
     it("runs from the CLI and inside a batch", () => {
         const run = (...args) =>
             execFileSync(process.execPath, [CLI, ...args], {
