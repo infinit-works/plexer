@@ -4,13 +4,12 @@
  * A question gets the source of the best matches in call order, then one line for each further place worth a look.
  * Symbol names get their definition with callers and callees, or the call path that joins them.
  */
-import { existsSync, readFileSync } from "node:fs";
-import { basename, dirname, join, posix, relative, resolve } from "node:path";
+import { posix, resolve } from "node:path";
 import { buildFoldedFileView } from "../ask/fold.js";
+import { detectTestRunner, formatTargetedTestCommand, resolveCargoTestTarget } from "../config/test-runner.js";
 import { loadGraphCached } from "../context/graph-store.js";
 import { assertPrefixIndexed } from "../context/scopes.js";
 import { canonicalFileStem, linkTestsForGraph } from "../context/test-links.js";
-import { detectTestRunner } from "../config/test-runner.js";
 import { describeSymbol } from "./about.js";
 import { isFileLikeNode, tryRealpath } from "../util/fs.js";
 import { isArtifactNode, qualifiedName } from "../util/graph-types.js";
@@ -1199,118 +1198,18 @@ function referencedTypesSection(
     return `Types:\n${groups.join("\n")}`;
 }
 
-function isRunnableCoupledTest(relPath) {
+function isRunnableCoupledTest(relPath, root = null) {
     const norm = toPosixPath(relPath).replace(/^\.\//, "");
     const base = posix.basename(norm);
     if (!norm || !isTestPath(norm) || NON_RUNNABLE_TEST_BASE_RE.test(base)) return false;
     if (HELPER_DIR_RE.test(norm) && !NAMED_AS_TEST_RE.test(base)) return false;
     if (/\.(?:py|go)$/.test(base) && !/^tests?[_.]|_test\.\w+$/.test(base)) return false;
-    const rustInteg = !/(?:^|\/)src\//.test(norm) ? /(?:^|\/)tests\/(.+)\.rs$/.exec(norm) : null;
-    if (rustInteg) {
-        const sub = rustInteg[1];
-        if (sub.includes("/") && !/^[^/]+\/main$/.test(sub)) return false;
+    if (norm.endsWith(".rs")) {
+        if (resolveCargoTestTarget(root, norm)?.runnable === false) return false;
+        const rustInteg = !/(?:^|\/)src\//.test(norm) ? /(?:^|\/)tests\/(.+)\.rs$/.exec(norm) : null;
+        if (rustInteg && rustInteg[1].includes("/") && !/^[^/]+\/main$/.test(rustInteg[1])) return false;
     }
     return true;
-}
-
-function parseCargoPackageName(tomlText) {
-    let inPackage = false;
-    for (const rawLine of String(tomlText || "").split(/\r?\n/)) {
-        const line = rawLine.replace(/#.*$/, "").trim();
-        if (!line) continue;
-        if (line.startsWith("[")) {
-            inPackage = line === "[package]";
-            continue;
-        }
-        if (inPackage) {
-            const m = /^name\s*=\s*["']([^"']+)["']/.exec(line);
-            if (m) return m[1];
-        }
-    }
-    return null;
-}
-
-function resolveCargoWorkspacePackage(absRoot, relPath, cache = null) {
-    if (!absRoot || !relPath) return null;
-    const rootAbs = resolve(absRoot);
-    const startDir = dirname(resolve(rootAbs, toPosixPath(relPath).replace(/^\.\//, "")));
-    if (cache?.has(startDir)) return cache.get(startDir);
-    let cur = startDir;
-    let found = null;
-    while (cur === rootAbs || cur.startsWith(`${rootAbs}/`) || cur.startsWith(`${rootAbs}\\`)) {
-        const tomlPath = join(cur, "Cargo.toml");
-        if (existsSync(tomlPath)) {
-            try {
-                const pkg = parseCargoPackageName(readFileSync(tomlPath, "utf8"));
-                if (pkg) {
-                    const crateRel = toPosixPath(relative(rootAbs, cur)).replace(/^\.\//, "");
-                    const isWorkspaceMember = Boolean(crateRel && crateRel !== ".");
-                    found = { pkg, crateRelDir: isWorkspaceMember ? crateRel : "", isWorkspaceMember };
-                    break;
-                }
-            } catch {
-                /* ignore unreadable Cargo.toml */
-            }
-        }
-        if (cur === rootAbs) break;
-        const parent = dirname(cur);
-        if (parent === cur) break;
-        cur = parent;
-    }
-    cache?.set(startDir, found);
-    return found;
-}
-
-function targetedTestCommand(runner, files, root = null, cargoCache = null) {
-    if (!runner || runner.kind === "unknown" || !files.length) return "";
-    if (runner.kind === "node-test") {
-        const base = runner.baseArgs?.length ? runner.baseArgs : ["--test"];
-        return `node ${[...base, ...files].join(" ")}`;
-    }
-    if (runner.kind === "vitest") return `npx vitest run ${files.join(" ")}`;
-    if (runner.kind === "jest") return `npx jest ${files.join(" ")}`;
-    if (runner.kind === "bun") return `bun test ${files.join(" ")}`;
-    if (runner.kind === "pytest" && runner.available !== false) return `pytest ${files.join(" ")}`;
-    if (runner.kind === "unittest" || (runner.kind === "pytest" && runner.available === false)) {
-        const targets = files.map((f) => {
-            const norm = toPosixPath(f).replace(/^\.\//, "");
-            if (!norm.endsWith(".py")) return norm;
-            const parts = norm.slice(0, -3).split("/");
-            return parts.every((p) => /^[A-Za-z_][A-Za-z0-9_]*$/.test(p)) ? parts.join(".") : norm;
-        });
-        return `python3 -m unittest ${targets.join(" ")}`;
-    }
-    if (runner.kind === "go-test") {
-        const pkgs = [
-            ...new Set(
-                files.map((f) => {
-                    const d = posix.dirname(toPosixPath(f).replace(/^\.\//, ""));
-                    return !d || d === "." ? "." : d.startsWith("./") ? d : `./${d}`;
-                }),
-            ),
-        ].sort();
-        return `go test ${pkgs.join(" ")}`;
-    }
-    if (runner.kind === "cargo-test") {
-        const norm = toPosixPath(files[0]).replace(/^\.\//, "");
-        const pkgInfo = root ? resolveCargoWorkspacePackage(root, norm, cargoCache) : null;
-        const pkgFlag = pkgInfo?.isWorkspaceMember && pkgInfo.pkg ? `-p ${pkgInfo.pkg} ` : "";
-        const relToCrate =
-            pkgInfo?.crateRelDir && norm.startsWith(`${pkgInfo.crateRelDir}/`)
-                ? norm.slice(pkgInfo.crateRelDir.length + 1)
-                : norm;
-        const directInteg = /^tests\/([^/]+)\.rs$/.exec(relToCrate);
-        if (directInteg) return `cargo test ${pkgFlag}--test ${directInteg[1]}`;
-        const dirMainInteg = /^tests\/([^/]+)\/main\.rs$/.exec(relToCrate);
-        if (dirMainInteg) return `cargo test ${pkgFlag}--test ${dirMainInteg[1]}`;
-        const crateInteg = /^crates\/([^/]+)\/tests\/([^/]+)(?:\/main)?\.rs$/.exec(norm);
-        if (crateInteg) return `cargo test -p ${crateInteg[1]} --test ${crateInteg[2]}`;
-        const mod = basename(norm, ".rs").replace(/_test$/, "");
-        return mod ? `cargo test ${pkgFlag}--lib ${mod}` : `cargo test ${pkgFlag}`.trim();
-    }
-    if (runner.kind === "lune") return `lune run ${files[0]}`;
-    if (runner.kind === "npm-test" || !runner.supportsFileArgs) return runner.fullCommand || "npm test";
-    return `${runner.fullCommand || basename(runner.cmd)} ${files.join(" ")}`.trim();
 }
 
 /** Compact 1-2 line footer naming coupled test files and a targeted runnable test command. */
@@ -1328,7 +1227,7 @@ function coupledTestsFooter(root, graph, shown, maxBytes = MAX_TESTS_BYTES, { si
         const prodStem = canonicalFileStem(node.path);
         const weight = 1 / (rankIdx + 1);
         for (const { testFile, kind } of entries) {
-            if (!isRunnableCoupledTest(testFile)) continue;
+            if (!isRunnableCoupledTest(testFile, root)) continue;
             const stemBonus = prodStem.length >= 2 && canonicalFileStem(testFile) === prodStem ? 0.5 : 0;
             const tier = (tierRank[kind] ?? 1) + stemBonus;
             const rankScore = tier / (1 + rankIdx * 0.35);
@@ -1352,12 +1251,11 @@ function coupledTestsFooter(root, graph, shown, maxBytes = MAX_TESTS_BYTES, { si
         )
         .map(([file]) => file);
     const runner = detectTestRunner(root);
-    const cargoCache = new Map();
     for (let k = Math.min(singleLine ? 1 : 3, allTests.length); k >= 1; k--) {
         const picked = allTests.slice(0, k);
         const extra = !singleLine && allTests.length > k ? ` (+${allTests.length - k} more)` : "";
         const filesText = `${picked.join(", ")}${extra}`;
-        const cmd = targetedTestCommand(runner, picked, root, cargoCache);
+        const cmd = formatTargetedTestCommand(runner, picked, root);
         const single = cmd ? `Tests: ${filesText} | Run: ${cmd}` : `Tests: ${filesText}`;
         if (single.length <= (singleLine ? 150 : 130) && Buffer.byteLength(single) <= maxBytes) return single;
         if (singleLine && k === 1 && extra) {
