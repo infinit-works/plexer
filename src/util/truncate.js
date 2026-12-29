@@ -88,6 +88,25 @@ export function truncateUtf8Bytes(text, maxBytes, suffix = "…") {
     return utf8Prefix(raw, maxBytes - Buffer.byteLength(suffix)) + suffix;
 }
 
+/** Keeps complete leading lines within `maxBytes`, appending `"\n..."` when trimmed. */
+export function trimOutputTailLines(text, maxBytes) {
+    if (!text || maxBytes <= 0) return "";
+    if (Buffer.byteLength(text, "utf8") <= maxBytes) return text;
+    const lines = text.split("\n");
+    const kept = [];
+    let used = 0;
+    const suffix = "\n...";
+    const suffixBytes = Buffer.byteLength(suffix, "utf8");
+    for (const ln of lines) {
+        const add = Buffer.byteLength(ln, "utf8") + (kept.length > 0 ? 1 : 0);
+        if (used + add + suffixBytes > maxBytes) break;
+        kept.push(ln);
+        used += add;
+    }
+    if (kept.length > 0) return `${kept.join("\n")}${suffix}`;
+    return truncateUtf8Bytes(text, maxBytes, "...");
+}
+
 /** Default output limit of `plexer batch`. Hooks read it to avoid rewrites that would be cut. */
 export const BATCH_MAX_BYTES = 8800;
 

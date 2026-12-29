@@ -9,9 +9,10 @@ import {
     writeFileSync,
 } from "node:fs";
 import { homedir, tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { delimiter, dirname, join, resolve } from "node:path";
 import { loadMiddlewareConfig } from "../config/middleware.js";
 import { tryLstatSync, tryStatSync, tryUnlinkSync } from "../util/fs.js";
+import { trimOutputTailLines } from "../util/truncate.js";
 import {
     compressCommandOutput,
     FAILURE_BUDGET_FLOOR_BYTES,
@@ -164,6 +165,60 @@ export function writeExecSpillFile(displayCmd, combined) {
     });
 }
 
+function collectLocalBinDirs(cwd) {
+    const roots = [];
+    let cur = resolve(cwd || process.cwd());
+    for (let depth = 0; depth < 5; depth++) {
+        roots.push(cur);
+        if (tryStatSync(join(cur, ".git")) || tryStatSync(join(cur, ".plexer"))) break;
+        const parent = dirname(cur);
+        if (!parent || parent === cur) break;
+        cur = parent;
+    }
+    const relCandidates =
+        process.platform === "win32"
+            ? [
+                  ["node_modules", ".bin"],
+                  [".venv", "Scripts"],
+                  ["venv", "Scripts"],
+              ]
+            : [
+                  ["node_modules", ".bin"],
+                  [".venv", "bin"],
+                  ["venv", "bin"],
+              ];
+    const dirs = [];
+    const seen = new Set();
+    for (const root of roots) {
+        for (const parts of relCandidates) {
+            const cand = join(root, ...parts);
+            if (seen.has(cand)) continue;
+            if (tryStatSync(cand)?.isDirectory()) {
+                seen.add(cand);
+                dirs.push(cand);
+            }
+        }
+    }
+    return dirs;
+}
+
+function buildExecEnv(cwd, baseEnv = process.env) {
+    const localDirs = collectLocalBinDirs(cwd);
+    if (localDirs.length === 0) return baseEnv;
+    const pathKey =
+        process.platform === "win32"
+            ? (Object.keys(baseEnv).find((k) => k.toLowerCase() === "path") ?? "PATH")
+            : "PATH";
+    const curPath = String(baseEnv[pathKey] ?? "");
+    const curParts = new Set(curPath.split(delimiter).filter(Boolean));
+    const toPrepend = localDirs.filter((d) => !curParts.has(d));
+    if (toPrepend.length === 0) return baseEnv;
+    return {
+        ...baseEnv,
+        [pathKey]: curPath ? `${toPrepend.join(delimiter)}${delimiter}${curPath}` : toPrepend.join(delimiter),
+    };
+}
+
 /** The symbols a failure points at, as text of at most the room left in the budget. */
 async function localizeFailure(cwd, output, room) {
     const [
@@ -179,15 +234,15 @@ async function localizeFailure(cwd, output, room) {
     ]);
     const { root } = nearestPlexerRoot(cwd);
     const graph = loadGraphCached(contextDirFor(root));
-    if (!graph) return "";
+    if (!graph) return { localized: null, cause: "", formatLocalizedFailure };
     const maxBytes = Math.min(1800, Math.floor(room));
-    if (maxBytes < 120) return "";
-    const found = localizeFailureToSymbols(root, graph, output, {
+    if (maxBytes < 120) return { localized: null, cause: "", formatLocalizedFailure };
+    const localized = localizeFailureToSymbols(root, graph, output, {
         maxFrames: room >= 600 ? 2 : 1,
         maxBytes,
         contextLines: room >= 500 ? 3 : 2,
     });
-    return formatLocalizedFailure(found, { maxBytes });
+    return { localized, cause: formatLocalizedFailure(localized, { maxBytes }), formatLocalizedFailure };
 }
 
 /** The compressed output with a hint to the full log and, after a failure, where in the code it comes from. */
@@ -208,11 +263,34 @@ async function digestOutput(displayCmd, combined, { cwd, exitCode, maxBytes, cap
             const reserveSpill = cut && probe.rawBytes >= 2000 ? 110 : 0;
             const room = maxAllowed - Buffer.byteLength(text, "utf8") - reserveSpill - 2;
             if (room >= 120) {
-                const cause = await localizeFailure(cwd, combined, room);
+                const { cause } = await localizeFailure(cwd, combined, room);
                 if (cause) {
                     const candidate = `${text.trimEnd()}\n${cause}`;
                     if (Buffer.byteLength(candidate, "utf8") <= maxAllowed) {
                         text = candidate;
+                    }
+                }
+            } else if (maxAllowed - reserveSpill >= 220) {
+                const budgetForBoth = maxAllowed - reserveSpill;
+                const reservedOut = Math.min(240, Math.max(64, Math.floor(budgetForBoth * 0.38)));
+                const targetRc = Math.min(1400, Math.max(120, budgetForBoth - reservedOut - 2));
+                const {
+                    localized,
+                    cause: initialCause,
+                    formatLocalizedFailure,
+                } = await localizeFailure(cwd, combined, targetRc);
+                let cause = initialCause;
+                if (!cause && localized?.frames?.length && budgetForBoth - 64 >= 80) {
+                    cause = formatLocalizedFailure(localized, { maxBytes: budgetForBoth - 64 });
+                }
+                if (cause) {
+                    const outAvail = budgetForBoth - Buffer.byteLength(cause, "utf8") - 1;
+                    if (outAvail >= 48) {
+                        const trimmedOut = trimOutputTailLines(text.trimEnd(), outAvail);
+                        const candidate = `${trimmedOut}\n${cause}`;
+                        if (Buffer.byteLength(candidate, "utf8") <= maxAllowed) {
+                            text = candidate;
+                        }
                     }
                 }
             }
@@ -252,7 +330,7 @@ export async function runExecCommand(argv, io = {}) {
     const displayCmd = shString ?? cmdArgv.join(" ");
     const cfg = loadMiddlewareConfig(cwd);
     const maxBytes = Number.isFinite(maxBytesArg) && maxBytesArg > 0 ? maxBytesArg : cfg.execMaxBytes;
-    const spawnArgs = { shString, cmdArgv, cwd };
+    const spawnArgs = { shString, cmdArgv, cwd, env: buildExecEnv(cwd) };
 
     if (raw || !cfg.execCompress || isExplicitJsonCommand(displayCmd)) {
         const res = await spawnCaptured({ ...spawnArgs, onStdout: outWrite, onStderr: errWrite });

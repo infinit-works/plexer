@@ -520,4 +520,73 @@ describe("plexer test: pass-through flags, runner detection, 1-line pass, failur
             assert.match(renderedSized, /#1 src\/calc\.js:4 in computeTotal/, `missing #1 frame at ${sizedBytes}B`);
         }
     });
+
+    it("prefers local node_modules/.bin/vitest or workspace devDependencies over npm test fallback on monorepo wrapper scripts", async () => {
+        // 1. Monorepo wrapper script (e.g. turbo/pnpm -r) with local node_modules/.bin/vitest -> vitest with supportsFileArgs: true
+        await withTmpRepoAsync("plexer-monorepo-vitest-", async (repo) => {
+            mkdirSync(join(repo, "node_modules", ".bin"), { recursive: true });
+            mkdirSync(join(repo, "packages", "core", "tests"), { recursive: true });
+            const fakeVitest = join(repo, "node_modules", ".bin", "vitest");
+            writeFileSync(fakeVitest, '#!/bin/sh\necho vitest-ok "$@"\n', "utf8");
+            chmodSync(fakeVitest, 0o755);
+            writeFileSync(
+                join(repo, "package.json"),
+                JSON.stringify({
+                    name: "mono-demo",
+                    scripts: { test: "turbo run test" },
+                    devDependencies: { vitest: "^3.0.0" },
+                }),
+                "utf8",
+            );
+            writeFileSync(join(repo, "packages", "core", "tests", "math.test.ts"), "test('ok', () => {});\n", "utf8");
+
+            const det = detectTestRunner(repo);
+            assert.equal(det.kind, "vitest");
+            assert.equal(det.supportsFileArgs, true);
+            if (process.platform !== "win32") assert.equal(det.cmd, fakeVitest);
+
+            const dry = await runImpactTests(repo, {
+                targets: ["packages/core/tests/math.test.ts"],
+                dryRun: true,
+            });
+            assert.equal(dry.ok, true);
+            assert.equal(dry.command, "vitest run packages/core/tests/math.test.ts");
+        });
+
+        // 2. pnpm wrapper script with vitest in devDependencies (even without node_modules installed) -> vitest, not npm test
+        await withTmpRepoAsync("plexer-pnpm-vitest-", async (repo) => {
+            writeFileSync(
+                join(repo, "package.json"),
+                JSON.stringify({
+                    name: "pnpm-demo",
+                    scripts: { test: "pnpm -r test" },
+                    devDependencies: { vitest: "^3.0.0" },
+                }),
+                "utf8",
+            );
+            const det = detectTestRunner(repo);
+            assert.equal(det.kind, "vitest");
+            assert.equal(det.supportsFileArgs, true);
+        });
+
+        // 3. Explicit non-vitest runner (mocha) still falls back to npm-test even if vitest binary happens to exist
+        await withTmpRepoAsync("plexer-mocha-keep-", async (repo) => {
+            mkdirSync(join(repo, "node_modules", ".bin"), { recursive: true });
+            const fakeVitest = join(repo, "node_modules", ".bin", "vitest");
+            writeFileSync(fakeVitest, "#!/bin/sh\nexit 0\n", "utf8");
+            chmodSync(fakeVitest, 0o755);
+            writeFileSync(
+                join(repo, "package.json"),
+                JSON.stringify({
+                    name: "mocha-demo",
+                    scripts: { test: "mocha" },
+                    devDependencies: { vitest: "^3.0.0" },
+                }),
+                "utf8",
+            );
+            const det = detectTestRunner(repo);
+            assert.equal(det.kind, "npm-test");
+            assert.equal(det.supportsFileArgs, false);
+        });
+    });
 });

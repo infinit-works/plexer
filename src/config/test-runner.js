@@ -140,17 +140,41 @@ function npmCommand(name, args) {
     return { cmd: name, baseArgs: args };
 }
 
+function resolveInstalledJsTestBin(absRoot, kind) {
+    const checkModules = (modulesDir) => {
+        if (process.platform === "win32") {
+            const entry = nodePackageEntry(modulesDir, kind, kind);
+            return entry && isContainedWithinRoot(entry, absRoot) ? { cmd: process.execPath, entry } : null;
+        }
+        const bin = join(modulesDir, ".bin", kind);
+        return existsSync(bin) && isContainedWithinRoot(bin, absRoot) ? { cmd: bin, entry: null } : null;
+    };
+    const rootHit = checkModules(join(absRoot, "node_modules"));
+    if (rootHit) return rootHit;
+    const pkgDir = join(absRoot, "packages");
+    if (existsSync(pkgDir)) {
+        try {
+            for (const ent of readdirSync(pkgDir, { withFileTypes: true })) {
+                if (!ent.isDirectory()) continue;
+                const hit = checkModules(join(pkgDir, ent.name, "node_modules"));
+                if (hit) return hit;
+            }
+        } catch {
+            /* ignore unreadable workspace dirs */
+        }
+    }
+    return null;
+}
+
 function jsTestRunner(absRoot, kind) {
     const args = kind === "vitest" ? ["run"] : [];
     const fullCommand = ["npx", kind, ...args].join(" ");
     const runner = { kind, name: kind, fullCommand, supportsFileArgs: true };
-    const modules = join(absRoot, "node_modules");
-    if (process.platform === "win32") {
-        const entry = nodePackageEntry(modules, kind, kind);
-        if (entry) return { ...runner, cmd: process.execPath, baseArgs: [entry, ...args] };
-    } else {
-        const bin = join(modules, ".bin", kind);
-        if (existsSync(bin) && isContainedWithinRoot(bin, absRoot)) return { ...runner, cmd: bin, baseArgs: args };
+    const installed = resolveInstalledJsTestBin(absRoot, kind);
+    if (installed) {
+        return installed.entry
+            ? { ...runner, cmd: installed.cmd, baseArgs: [installed.entry, ...args] }
+            : { ...runner, cmd: installed.cmd, baseArgs: args };
     }
     return { ...runner, ...npmCommand("npx", [kind, ...args]) };
 }
@@ -250,6 +274,10 @@ function detectPackageScriptRunner(absRoot, pkg, rawScript, visited = new Set())
     return null;
 }
 
+const EXPLICIT_OTHER_JS_RUNNER_RE =
+    /\b(?:mocha|ava|tap|jasmine|karma|playwright|cypress)\b|node(?:\.exe)?\b[^\n]*--test\b/i;
+const WORKSPACE_WRAPPER_SCRIPT_RE = /^(?:pnpm|yarn|npm|bun|turbo|nx|lerna|wireit)\b/i;
+
 /** The runner that package.json names in its test script or, without a real script, in its dependencies. */
 function packageRunner(absRoot) {
     const pkgPath = join(absRoot, "package.json");
@@ -258,13 +286,22 @@ function packageRunner(absRoot) {
     const script = String(pkg.scripts?.test || "");
     const direct = detectPackageScriptRunner(absRoot, pkg, script, new Set(["test"]));
     if (direct) return direct;
-    if (script && !/Error:\s*no test specified/i.test(script)) {
+    const deps = { ...(pkg.dependencies ?? {}), ...(pkg.devDependencies ?? {}) };
+    const installedKind = ["vitest", "jest"].find((name) => Boolean(resolveInstalledJsTestBin(absRoot, name)));
+    const depKind = ["vitest", "jest"].find((name) => name in deps);
+    const hasRealScript = Boolean(script && !/Error:\s*no test specified/i.test(script));
+    const cleanScript = stripQuoted(script).trim();
+    if (installedKind && (!hasRealScript || !EXPLICIT_OTHER_JS_RUNNER_RE.test(cleanScript))) {
+        return jsTestRunner(absRoot, installedKind);
+    }
+    if (depKind && hasRealScript && WORKSPACE_WRAPPER_SCRIPT_RE.test(cleanScript)) {
+        return jsTestRunner(absRoot, depKind);
+    }
+    if (hasRealScript) {
         const { cmd, baseArgs } = npmCommand("npm", ["test"]);
         return { ...makeRunner("npm-test", "npm test", cmd, baseArgs), supportsFileArgs: false };
     }
-    const deps = { ...(pkg.dependencies ?? {}), ...(pkg.devDependencies ?? {}) };
-    const kind = ["vitest", "jest"].find((name) => name in deps);
-    return kind ? jsTestRunner(absRoot, kind) : null;
+    return depKind ? jsTestRunner(absRoot, depKind) : null;
 }
 
 function pythonRunner(absRoot) {

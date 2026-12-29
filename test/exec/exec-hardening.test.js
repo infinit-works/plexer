@@ -1,6 +1,6 @@
 import "../helpers/surface-helpers.js";
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
@@ -342,6 +342,84 @@ describe("plexer exec hardening: never_worse, failure diagnostics, pytest/cargo/
             assert.ok(resNodeTest.compressedBytes <= resNodeTest.rawBytes, "never_worse on compact node --test fail");
             assert.match(outNodeTest, /\[plexer root-cause\]/, "compact node --test failure must include root-cause");
             assert.match(outNodeTest, /src\/calc\.js:4 in computeRate/);
+        } finally {
+            rmSync(repo, { recursive: true, force: true });
+        }
+    });
+
+    it("prepends repo-local node_modules/.bin and .venv/bin to child PATH and refits root-cause on incompressible failures", async () => {
+        const repo = mkdtempSync(join(tmpdir(), "plexer-exec-localbin-"));
+        try {
+            mkdirSync(join(repo, "src"), { recursive: true });
+            mkdirSync(join(repo, "node_modules", ".bin"), { recursive: true });
+            mkdirSync(join(repo, ".venv", "bin"), { recursive: true });
+            writeFileSync(
+                join(repo, "src", "ledger.js"),
+                [
+                    "export function settleBalance(amount, fee) {",
+                    "  const net = amount - fee;",
+                    "  if (net < 0) throw new Error('negative net balance');",
+                    "  return net;",
+                    "}",
+                    "",
+                ].join("\n"),
+                "utf8",
+            );
+            await buildGraph(repo, { force: true });
+
+            if (process.platform !== "win32") {
+                const localJsBin = join(repo, "node_modules", ".bin", "demo-local-runner");
+                writeFileSync(localJsBin, '#!/bin/sh\necho "local-js-bin-ok:$1"\n', "utf8");
+                chmodSync(localJsBin, 0o755);
+
+                const localPyBin = join(repo, ".venv", "bin", "demo-venv-tool");
+                writeFileSync(localPyBin, '#!/bin/sh\necho "local-venv-bin-ok:$1"\n', "utf8");
+                chmodSync(localPyBin, 0o755);
+
+                let outJs = "";
+                const resJs = await runExecCommand(["--cwd", repo, "--", "demo-local-runner", "arg1"], {
+                    out: (s) => {
+                        outJs += s;
+                    },
+                    err: () => {},
+                });
+                assert.equal(resJs.exitCode, 0, `expected local node_modules/.bin to resolve, got: ${outJs}`);
+                assert.match(outJs, /local-js-bin-ok:arg1/);
+
+                let outPy = "";
+                const resPy = await runExecCommand(["--cwd", repo, "--", "demo-venv-tool", "arg2"], {
+                    out: (s) => {
+                        outPy += s;
+                    },
+                    err: () => {},
+                });
+                assert.equal(resPy.exitCode, 0, `expected local .venv/bin to resolve, got: ${outPy}`);
+                assert.match(outPy, /local-venv-bin-ok:arg2/);
+            }
+
+            // Incompressible ~520 B non-zero failure (0 bytes saved by compressor -> room < 120): must still refit [plexer root-cause] <= rawBytes
+            let outRefit = "";
+            const script = [
+                "console.error('AssertionError: negative net balance in settleBalance');",
+                `console.error('    at settleBalance (${join(repo, "src/ledger.js")}:3:22)');`,
+                "for (let i = 0; i < 6; i++) console.error('detail context line ' + i + ': balance check mismatch expected >= 0 got -15');",
+                "process.exit(1);",
+            ].join(" ");
+            const resRefit = await runExecCommand(["--cwd", repo, "--", process.execPath, "-e", script], {
+                out: (s) => {
+                    outRefit += s;
+                },
+                err: () => {},
+            });
+            assert.equal(resRefit.exitCode, 1);
+            assert.ok(resRefit.rawBytes > 350 && resRefit.rawBytes < 1200, `unexpected rawBytes=${resRefit.rawBytes}`);
+            assert.ok(
+                resRefit.compressedBytes <= resRefit.rawBytes,
+                `never_worse violated: ${resRefit.compressedBytes} > ${resRefit.rawBytes}`,
+            );
+            assert.match(outRefit, /AssertionError: negative net balance/, "must preserve primary error message");
+            assert.match(outRefit, /\[plexer root-cause\]/, "must refit [plexer root-cause] when room < 120");
+            assert.match(outRefit, /src\/ledger\.js:3 in settleBalance/);
         } finally {
             rmSync(repo, { recursive: true, force: true });
         }

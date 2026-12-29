@@ -5,7 +5,7 @@ import { formatLocalizedFailure } from "../blast/localize.js";
 import { formatSpillHint, normalizeTerminalOutput } from "../exec/filters/ansi.js";
 import { extractPassingTestCounts, hasPassingTestSummary } from "../exec/filters/tests.js";
 import { stripAnsi } from "../util/ansi.js";
-import { truncateUtf8Bytes } from "../util/truncate.js";
+import { trimOutputTailLines, truncateUtf8Bytes } from "../util/truncate.js";
 
 const FILTER_FLAGS = {
     "node-test": "--test-name-pattern",
@@ -77,24 +77,6 @@ function describeTestScope(res) {
     if (res.coupledTests?.length)
         return `${res.coupledTests.length} coupled test${res.coupledTests.length === 1 ? "" : "s"}`;
     return res.runnerArgs?.length ? "filtered tests" : "0 coupled tests";
-}
-
-function trimOutputTailLines(text, maxBytes) {
-    if (!text || maxBytes <= 0) return "";
-    if (Buffer.byteLength(text, "utf8") <= maxBytes) return text;
-    const lines = text.split("\n");
-    const kept = [];
-    let used = 0;
-    const suffix = "\n...";
-    const suffixBytes = Buffer.byteLength(suffix, "utf8");
-    for (const ln of lines) {
-        const add = Buffer.byteLength(ln, "utf8") + (kept.length > 0 ? 1 : 0);
-        if (used + add + suffixBytes > maxBytes) break;
-        kept.push(ln);
-        used += add;
-    }
-    if (kept.length > 0) return `${kept.join("\n")}${suffix}`;
-    return truncateUtf8Bytes(text, maxBytes, "...");
 }
 
 function fitFailureNeverWorse(res, status, dur, spillHint, rawBytes) {
