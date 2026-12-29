@@ -2178,3 +2178,41 @@ Measured on 2026-12-29, AMD Ryzen 7 5800X 8-Core Processor, 4 cores, with plexer
 | uses of types | 85% | 54% | 58% |
 | names defined more than once | 70% | 56% | 23% |
 | uses of module-level values | 70% | 8% | 88% |
+
+## 2026-12-29, zod, click, httpx, cobra, gin, clap, flux
+
+Sealed projects. 113 s (all processes together: retrieval 392 s, plain 36 s).
+
+How this is measured, and its limits: [README.md](README.md). A graph score combines how many of the listed uses are **right** and how many of the real ones were **found** (F1). Brackets and ± give the range that chance alone explains, 95% of the time. **Shown in 8 KB** is the share of the functions to change that appear in the first 8 KB of the answer, by name or line range, so a line in a list is enough: an answer can name dozens of places. **Source printed** is the share of their lines that can be read there; a list of places scores zero. A dash means there was nothing to score.
+
+Measured on 2026-12-29, AMD Ryzen 7 5800X 8-Core Processor, 4 cores, with plexer 4.0.0.
+
+### Retrieval: 138 requests that do not name the code (main score)
+
+| tool | in 2 KB | in 4 KB | in 8 KB | code-ready (2/4/8 KB) | zod, 8 KB | click, 8 KB | cobra, 8 KB | clap, 8 KB | source printed, 8 KB | whole answer | answer size |
+| :-- | --: | --: | --: | --: | --: | --: | --: | --: | --: | --: | --: |
+| Plexer `explore` | 51% (43–59) | 52% (44–61) | 71% (63–78) | 11% / 21% / 28% | 76% | 68% | 83% | 57% | 30% | 71% | 7.0 KB |
+| Plexer `prompt hook` (alternative) | 44% (36–52) | 54% (45–62) | 54% (45–62) | 9% / 13% / 13% | 59% | 57% | 68% | 34% | 14% | 54% | 2.3 KB |
+
+### Retrieval: 22 requests that name the code (easy)
+
+| tool | in 2 KB | in 4 KB | in 8 KB | code-ready (2/4/8 KB) | zod, 8 KB | click, 8 KB | cobra, 8 KB | clap, 8 KB | source printed, 8 KB | whole answer | answer size |
+| :-- | --: | --: | --: | --: | --: | --: | --: | --: | --: | --: | --: |
+| Plexer `explore` | 80% (68–92) | 82% (70–94) | 92% (85–99) | 41% / 65% / 70% | 88% | 96% | 93% | 100% | 70% | 92% | 7.8 KB |
+| Plexer `prompt hook` (alternative) | 73% (58–88) | 80% (64–93) | 80% (64–93) | 44% / 49% / 49% | 85% | 95% | 44% | 100% | 51% | 80% | 2.9 KB |
+
+### Retrieval: 45 everyday questions, one right place is enough
+
+| tool | in 2 KB | in 4 KB | in 8 KB | code-ready (2/4/8 KB) | zod, 8 KB | click, 8 KB | cobra, 8 KB | bug, 8 KB | change, 8 KB | how, 8 KB | where, 8 KB | type, 8 KB | top-level, 8 KB | declaration printed, 8 KB | answer size |
+| :-- | --: | --: | --: | --: | --: | --: | --: | --: | --: | --: | --: | --: | --: | --: | --: |
+| Plexer `explore` | 53% (38–67) | 53% (38–67) | 76% (62–89) | 20% / 29% / 38% | 67% | 87% | 73% | 75% | 67% | 100% | 67% | 67% | 67% | 38% | 7.1 KB |
+| Plexer `prompt hook` | 53% (38–67) | 56% (42–69) | 56% (42–69) | 22% / 22% / 22% | 33% | 67% | 67% | 42% | 56% | 67% | 67% | 67% | 33% | 22% | 2.7 KB |
+
+### Retrieval: requests that have nothing to do with the project
+
+Primary score: **named no code** (a short answer that still names unrelated code files fails).
+
+| tool | named no code | code files named | answer size | under 1 KB (secondary) |
+| :-- | --: | --: | --: | --: |
+| Plexer `explore` | 19 of 24 | 3.9 | 1.8 KB | 19 of 24 |
+| Plexer `prompt hook` | 19 of 24 | 2.2 | 0.5 KB | 19 of 24 |
