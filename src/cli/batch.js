@@ -2,7 +2,7 @@
  * Batched CLI query runner (`plexer batch` / `plexer _batch`) with a shared ~9 KB water-fill cap.
  */
 import { replacedCommand } from "../util/replaced.js";
-import { BATCH_MAX_BYTES, poolTextBlocks } from "../util/truncate.js";
+import { BATCH_MAX_BYTES, poolTextBlocks, truncateFenceSafeBytes, truncateUtf8Bytes } from "../util/truncate.js";
 
 export const BATCH_READ_MAX_BYTES = 16000;
 const BATCH_SUBCOMMAND_ALIASES = {
@@ -452,6 +452,7 @@ export function adaptiveBatchMaxBytes(commands, { antigravityPipeCap = false } =
         const sub = argv?.[0];
         if (sub !== "read" && sub !== "view") continue;
         let spansInCmd = 0;
+        let isCompactStructuralRead = false;
         for (let i = 1; i < argv.length; i++) {
             const tok = String(argv[i] ?? "");
             if (!tok) continue;
@@ -459,23 +460,177 @@ export function adaptiveBatchMaxBytes(commands, { antigravityPipeCap = false } =
                 spansInCmd += argv.length - i - 1;
                 break;
             }
+            if (
+                tok === "--skeleton" ||
+                tok === "--fold" ||
+                tok === "--focus" ||
+                tok === "-f" ||
+                tok.startsWith("--focus=")
+            ) {
+                isCompactStructuralRead = true;
+                if (tok === "--focus" || tok === "-f") i++;
+                continue;
+            }
             if (tok.startsWith("-")) {
-                if (
-                    /^(?:--limit|-n|--max-bytes|--focus|-f|--lines|-l|--start|--end|--query|--section|--dir|--session)$/.test(
-                        tok,
-                    )
-                )
+                if (/^(?:--limit|-n|--max-bytes|--lines|-l|--start|--end|--query|--section|--dir|--session)$/.test(tok))
                     i++;
                 continue;
             }
             spansInCmd++;
         }
+        if (isCompactStructuralRead) continue;
         readSpansCount += Math.max(1, spansInCmd);
     }
     if (readSpansCount <= 0) return BATCH_MAX_BYTES;
     if (readSpansCount === 1) return 11200;
     if (readSpansCount === 2) return 13600;
     return BATCH_READ_MAX_BYTES;
+}
+
+const FOLD_LINE_RE = /^([ \t]*)(?:\/\/\s*)?L(\d+)-L(\d+)\s+.*\/\/\s*\[folded\s+(\d+)L\]/;
+const CODE_LINE_RE = /^\d+(?:#[0-9a-f]{2})?: /;
+const READ_HEADER_RE = /^([^\s:`]+):L(\d+)-L(\d+) \(of \d+ lines\)/;
+const READ_HEADER_MULTILINE_RE = /^([^\s:`]+):L(\d+)-L(\d+) \(of \d+ lines\)/m;
+const FENCE_LINE_RE = /^[ \t]*(`{3,}|~{3,})(.*)$/;
+const DEFAULT_BATCH_TRUNC_FOOTER = "… [truncated in batch, rerun separately with --full]";
+
+function compactFoldedBlockText(block, targetBytes) {
+    if (!block.includes("// [folded ") || Buffer.byteLength(block, "utf8") <= targetBytes) return block;
+    const lines = block.split("\n");
+    const anchored = new Set();
+    for (let i = 0; i < lines.length; i++) {
+        if (CODE_LINE_RE.test(lines[i])) {
+            for (let k = Math.max(0, i - 2); k <= Math.min(lines.length - 1, i + 2); k++) anchored.add(k);
+        }
+    }
+    const collapseWithWindow = (minRun, respectAnchor) => {
+        const out = [];
+        let run = [];
+        const flush = () => {
+            if (run.length >= minRun) {
+                const start = run[0].s;
+                const end = run[run.length - 1].e;
+                out.push(
+                    `${run[0].indent}// L${start}-L${end}  [${run.length} symbols folded, ${Math.max(1, end - start + 1)}L]`,
+                );
+            } else {
+                for (const r of run) out.push(r.line);
+            }
+            run = [];
+        };
+        for (let i = 0; i < lines.length; i++) {
+            const m = !respectAnchor || !anchored.has(i) ? FOLD_LINE_RE.exec(lines[i]) : null;
+            if (!m) {
+                flush();
+                out.push(lines[i]);
+                continue;
+            }
+            const entry = { indent: m[1], s: Number(m[2]), e: Number(m[3]), line: lines[i] };
+            if (run.length > 0 && run[0].indent !== entry.indent) flush();
+            run.push(entry);
+        }
+        flush();
+        return out.join("\n");
+    };
+    const gentle = collapseWithWindow(3, true);
+    if (Buffer.byteLength(gentle, "utf8") <= targetBytes) return gentle;
+    const tight = collapseWithWindow(2, false);
+    return Buffer.byteLength(tight, "utf8") < Buffer.byteLength(gentle, "utf8") ? tight : gentle;
+}
+
+function waterFillShare(lengths, budget) {
+    let remaining = budget;
+    const sorted = [...lengths].sort((a, b) => a - b);
+    let share = 0;
+    for (let i = 0; i < sorted.length; i++) {
+        share = Math.floor(remaining / (sorted.length - i));
+        if (sorted[i] > share) break;
+        remaining -= sorted[i];
+    }
+    return share;
+}
+
+function lastReadCursor(text) {
+    let file = null;
+    let origEnd = 0;
+    let lastLine = 0;
+    let awaitingFence = false;
+    let inReadFence = false;
+    let openFenceChar = null;
+    let openFenceLen = 0;
+    const reset = () => {
+        file = null;
+        origEnd = 0;
+        lastLine = 0;
+        awaitingFence = false;
+        inReadFence = false;
+        openFenceChar = null;
+        openFenceLen = 0;
+    };
+    for (const ln of text.split("\n")) {
+        if (inReadFence) {
+            const fm = FENCE_LINE_RE.exec(ln);
+            if (fm && fm[1][0] === openFenceChar && fm[1].length >= openFenceLen && /^[ \t]*\r?$/.test(fm[2])) {
+                inReadFence = false;
+                openFenceChar = null;
+                openFenceLen = 0;
+                continue;
+            }
+            const lm = /^(\d+)(?:#[0-9a-f]{2})?: /.exec(ln);
+            if (lm) lastLine = Number(lm[1]);
+            continue;
+        }
+        const hm = READ_HEADER_RE.exec(ln);
+        if (hm) {
+            file = hm[1];
+            origEnd = Number(hm[3]);
+            lastLine = 0;
+            awaitingFence = true;
+            continue;
+        }
+        if (awaitingFence) {
+            if (ln.startsWith("callers: ")) continue;
+            const fm = FENCE_LINE_RE.exec(ln);
+            if (fm && (fm[1][0] !== "`" || !fm[2].includes("`"))) {
+                inReadFence = true;
+                awaitingFence = false;
+                openFenceChar = fm[1][0];
+                openFenceLen = fm[1].length;
+                continue;
+            }
+            if (ln.trim()) reset();
+            continue;
+        }
+        const trimmed = ln.trim();
+        if (!trimmed || trimmed.startsWith("… [truncated in batch") || trimmed.startsWith("↳ continues:")) continue;
+        reset();
+    }
+    return { file, origEnd, lastLine };
+}
+
+function truncateBatchBlockSmart(block, share) {
+    const provisional = truncateFenceSafeBytes(block, share, { footer: DEFAULT_BATCH_TRUNC_FOOTER, minKeepLines: 2 });
+    const est = lastReadCursor(provisional);
+    if (!est.file || !(est.lastLine > 0 && est.lastLine < est.origEnd)) return provisional;
+    const buildSmart = (file, origEnd, cutoff) => {
+        if (!file || !(cutoff > 0 && cutoff < origEnd)) return null;
+        const footer = `… [truncated in batch at L${cutoff}; next: \`plexer read ${file}:L${cutoff + 1}-L${origEnd}\` or --full]`;
+        if (Buffer.byteLength(footer, "utf8") + 1 > share / 2) return null;
+        const cut = truncateFenceSafeBytes(block, share, { footer, minKeepLines: 2 });
+        return Buffer.byteLength(cut, "utf8") <= share ? cut : null;
+    };
+    const firstTry = buildSmart(est.file, est.origEnd, est.lastLine);
+    if (!firstTry) return provisional;
+    const actual = lastReadCursor(firstTry);
+    if (actual.file === est.file && actual.lastLine === est.lastLine) return firstTry;
+    if (actual.file && actual.lastLine > 0 && actual.lastLine < actual.origEnd) {
+        const exact = buildSmart(actual.file, actual.origEnd, actual.lastLine);
+        if (exact) {
+            const verify = lastReadCursor(exact);
+            if (verify.file === actual.file && verify.lastLine === actual.lastLine) return exact;
+        }
+    }
+    return provisional;
 }
 
 export function poolBatchOutputs(blocks, maxBytes = BATCH_MAX_BYTES, onTruncate) {
@@ -492,14 +647,40 @@ export function poolBatchOutputs(blocks, maxBytes = BATCH_MAX_BYTES, onTruncate)
         counts.push(1);
         clean.push(blk);
     }
+    const bodyLimit = Math.max(0, maxBytes - 1);
     const annotated = clean.map((blk, i) => {
         if (counts[i] <= 1) return blk;
         const note = `\n[×${counts[i]} identical output]`;
-        return Buffer.byteLength(blk + note, "utf8") <= Math.max(0, maxBytes - 1) ? `${blk}${note}` : blk;
+        return Buffer.byteLength(blk + note, "utf8") <= bodyLimit ? `${blk}${note}` : blk;
     });
-    const pooled = poolTextBlocks(annotated, maxBytes - 1, {
-        footer: "… [truncated in batch, rerun separately with --full]",
-    }).filter(Boolean);
-    if (onTruncate && annotated.some((block, i) => block !== pooled[i])) onTruncate();
+    if (!annotated.length) return "";
+    const sepBytes = 2 * Math.max(0, annotated.length - 1);
+    const initLengths = annotated.map((b) => Buffer.byteLength(b, "utf8"));
+    const totalBytes = initLengths.reduce((acc, n) => acc + n, 0) + sepBytes;
+    if (totalBytes <= bodyLimit) return `${annotated.join("\n\n")}\n`;
+
+    // Pre-pass: compact long runs of unfocused folded lines in oversized AST-folded blocks before hard truncation.
+    const initShare = Math.max(256, waterFillShare(initLengths, bodyLimit - sepBytes));
+    const compacted = annotated.map((blk, i) =>
+        initLengths[i] > initShare ? compactFoldedBlockText(blk, initShare) : blk,
+    );
+    const lengths = compacted.map((b) => Buffer.byteLength(b, "utf8"));
+    const compactedTotal = lengths.reduce((acc, n) => acc + n, 0) + sepBytes;
+    if (compactedTotal <= bodyLimit) return `${compacted.join("\n\n")}\n`;
+
+    // Water-fill fairness: preserve compact sibling grep/callers/seen blocks and truncate oversized blocks smartly.
+    const share = waterFillShare(lengths, bodyLimit - sepBytes);
+    let pooled;
+    if (share < 1) {
+        pooled = [truncateUtf8Bytes(DEFAULT_BATCH_TRUNC_FOOTER, bodyLimit)].filter(Boolean);
+    } else if (compacted.some((b, i) => lengths[i] > share && READ_HEADER_MULTILINE_RE.test(b))) {
+        pooled = compacted
+            .map((blk, i) => (lengths[i] <= share ? blk : truncateBatchBlockSmart(blk, share)))
+            .filter(Boolean);
+    } else {
+        pooled = poolTextBlocks(compacted, bodyLimit, { footer: DEFAULT_BATCH_TRUNC_FOOTER }).filter(Boolean);
+    }
+    if (onTruncate && (pooled.length !== compacted.length || compacted.some((block, i) => block !== pooled[i])))
+        onTruncate();
     return pooled.length ? `${pooled.join("\n\n")}\n` : "";
 }

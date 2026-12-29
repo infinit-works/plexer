@@ -366,4 +366,230 @@ describe("Session-aware single-span read dedup, auto session IDs, and folded/ske
             rmSync(repo, { recursive: true, force: true });
         }
     });
+
+    it("handles mixed bare/ranged lists, 160-219L spans, dense 120-159L spans, huge :Symbol containers, and large --fold --focus files without losing focused code", async () => {
+        const repo = mkdtempSync(join(tmpdir(), "plexer-batch-tail2-"));
+        try {
+            mkdirSync(join(repo, "src"), { recursive: true });
+            const bigLines = ["// Header", "export const BASE = 1;", ""];
+            for (let i = 1; i <= 14; i++) {
+                bigLines.push(`export function worker_${i}(x) {`);
+                for (let j = 1; j <= 15; j++) bigLines.push(`    const s_${i}_${j} = x + ${i * 10 + j};`);
+                bigLines.push(`    return s_${i}_15;`);
+                bigLines.push("}");
+                bigLines.push("");
+            }
+            writeFileSync(join(repo, "src", "big.js"), `${bigLines.join("\n")}\n`, "utf8");
+            writeFileSync(
+                join(repo, "src", "small.js"),
+                "export function smallAdd(a, b) {\n    return a + b;\n}\n",
+                "utf8",
+            );
+
+            // Dense 135L file (>4800B) vs sparse 135L file (<=4800B)
+            const denseLines = [];
+            const sparseLines = [];
+            for (let i = 1; i <= 9; i++) {
+                denseLines.push(`export function denseFn_${i}(payloadRecord, extraConfig) {`);
+                sparseLines.push(`export function sp_${i}(x) {`);
+                for (let j = 1; j <= 12; j++) {
+                    denseLines.push(
+                        `    const denseIntermediateValue_${i}_${j} = payloadRecord.field_${j} + extraConfig.offset_${j} + ${i * 100 + j};`,
+                    );
+                    sparseLines.push(`    const a${j} = x + ${j};`);
+                }
+                denseLines.push(`    return denseIntermediateValue_${i}_12;`, "}", "");
+                sparseLines.push("    return a12;", "}", "");
+            }
+            writeFileSync(join(repo, "src", "dense.js"), `${denseLines.join("\n")}\n`, "utf8");
+            writeFileSync(join(repo, "src", "sparse.js"), `${sparseLines.join("\n")}\n`, "utf8");
+
+            // Huge :Symbol container (>160L class with 12 methods)
+            const engineLines = ["export class LedgerEngine {", "    constructor(rate) { this.rate = rate; }", ""];
+            for (let i = 1; i <= 12; i++) {
+                engineLines.push(`    computeStage_${i}(amount) {`);
+                for (let j = 1; j <= 12; j++) engineLines.push(`        const v_${j} = amount * this.rate + ${i + j};`);
+                engineLines.push("        return v_12;", "    }", "");
+            }
+            engineLines.push("}", "");
+            writeFileSync(join(repo, "src", "engine.js"), engineLines.join("\n"), "utf8");
+
+            // Mega 90-function file (~1800L) where focused target is near the bottom
+            const megaLines = Array.from({ length: 28 }, (_, i) => `// license header line ${i + 1}`);
+            megaLines.push("");
+            for (let i = 1; i <= 88; i++) {
+                megaLines.push(`export function fillerHandler_${i}(inputPayload, configOpts) {`);
+                for (let j = 1; j <= 16; j++)
+                    megaLines.push(`    const step_${j} = inputPayload + configOpts.scale + ${i * 100 + j};`);
+                megaLines.push("    return step_16;", "}", "");
+            }
+            megaLines.push(
+                "export function targetBottomHandler(orderValue) {",
+                "    const normalized = Math.max(0, orderValue);",
+                "    return normalized * 17 + 3;",
+                "}",
+                "",
+                "export function trailingHelper(x) { return x + 1; }",
+                "",
+            );
+            writeFileSync(join(repo, "src", "mega.js"), megaLines.join("\n"), "utf8");
+            await buildGraph(repo, { force: true });
+
+            // 1. Mixed multi-bare (large + small) auto-folds ONLY the large file and keeps the small file verbatim.
+            const mixedBare = await runCliCaptured(["batch", "read src/big.js src/small.js"], repo, {
+                sessionId: `tail2-mixed-bare-${process.pid}`,
+                sessionCache: Object.assign(new Map(), { _deferDiskWrite: true }),
+            });
+            assert.equal(mixedBare.exitCode, 0, mixedBare.stderr);
+            assert.match(mixedBare.stdout, /src\/big\.js .*AST-folded outline/);
+            assert.match(mixedBare.stdout, /src\/small\.js:L1-L3/);
+            assert.match(mixedBare.stdout, /return a \+ b;/);
+
+            // 2. 160-219L explicit range auto-folds in batch (both :Lx-Ly and --lines), while <120L and standalone stay verbatim.
+            for (const cmd of ["read src/big.js:L1-L180", "read src/big.js --lines 1-180"]) {
+                const res180 = await runCliCaptured(["batch", cmd], repo, {
+                    sessionId: `tail2-180-${cmd}-${process.pid}`,
+                    sessionCache: Object.assign(new Map(), { _deferDiskWrite: true }),
+                });
+                assert.equal(res180.exitCode, 0, res180.stderr);
+                assert.match(res180.stdout, /AST-folded range=L1-L180/);
+                assert.match(res180.stdout, /\(auto-folded in batch; use :Lx-Ly or --full for verbatim\)/);
+            }
+            const res110 = await runCliCaptured(["batch", "read src/big.js:L1-L110"], repo, {
+                sessionId: `tail2-110-${process.pid}`,
+                sessionCache: Object.assign(new Map(), { _deferDiskWrite: true }),
+            });
+            assert.equal(res110.exitCode, 0, res110.stderr);
+            assert.doesNotMatch(res110.stdout, /AST-folded/);
+            assert.match(res110.stdout, /const s_1_15 = x \+ 25;/);
+
+            const standalone180 = await runCliCaptured(["read", "src/big.js:L1-L180"], repo);
+            assert.equal(standalone180.exitCode, 0, standalone180.stderr);
+            assert.doesNotMatch(standalone180.stdout, /AST-folded/);
+
+            // 3. Dense 120-159L span (>4800B) auto-folds in batch; sparse 120-159L span (<=4800B) stays verbatim.
+            const denseRes = await runCliCaptured(["batch", "read src/dense.js:L1-L135"], repo, {
+                sessionId: `tail2-dense-${process.pid}`,
+                sessionCache: Object.assign(new Map(), { _deferDiskWrite: true }),
+            });
+            assert.equal(denseRes.exitCode, 0, denseRes.stderr);
+            assert.match(denseRes.stdout, /AST-folded range=L1-L135/);
+
+            const sparseRes = await runCliCaptured(["batch", "read src/sparse.js:L1-L135"], repo, {
+                sessionId: `tail2-sparse-${process.pid}`,
+                sessionCache: Object.assign(new Map(), { _deferDiskWrite: true }),
+            });
+            assert.equal(sparseRes.exitCode, 0, sparseRes.stderr);
+            assert.doesNotMatch(sparseRes.stdout, /AST-folded/);
+            assert.match(sparseRes.stdout, /const a12 = x \+ 12;/);
+
+            // 4. Huge :Symbol container auto-folds in batch, while standalone :Symbol stays verbatim.
+            const hugeSymBatch = await runCliCaptured(["batch", "read src/engine.js:LedgerEngine"], repo, {
+                sessionId: `tail2-sym-${process.pid}`,
+                sessionCache: Object.assign(new Map(), { _deferDiskWrite: true }),
+            });
+            assert.equal(hugeSymBatch.exitCode, 0, hugeSymBatch.stderr);
+            assert.match(hugeSymBatch.stdout, /AST-folded/);
+            assert.match(hugeSymBatch.stdout, /computeStage_12/);
+            assert.match(hugeSymBatch.stdout, /\(auto-folded in batch; use :Lx-Ly or --full for verbatim\)/);
+
+            const hugeSymStandalone = await runCliCaptured(["read", "src/engine.js:LedgerEngine"], repo);
+            assert.equal(hugeSymStandalone.exitCode, 0, hugeSymStandalone.stderr);
+            assert.doesNotMatch(hugeSymStandalone.stdout, /AST-folded/);
+            assert.match(hugeSymStandalone.stdout, /const v_12 = amount \* this\.rate/);
+
+            // 5. Repeat of an already-seen wide span emits compact [seen:] stub instead of re-folding.
+            const seenCache = Object.assign(new Map(), { _deferDiskWrite: true });
+            const seenSid = `tail2-seen-${process.pid}`;
+            const firstFull = await runCliCaptured(["batch", "read src/big.js:L1-L180 --full"], repo, {
+                sessionId: seenSid,
+                sessionCache: seenCache,
+            });
+            assert.equal(firstFull.exitCode, 0, firstFull.stderr);
+            const secondWide = await runCliCaptured(["batch", "read src/big.js:L1-L180"], repo, {
+                sessionId: seenSid,
+                sessionCache: seenCache,
+            });
+            assert.equal(secondWide.exitCode, 0, secondWide.stderr);
+            assert.match(secondWide.stdout, /\[seen: src\/big\.js:L1-L180; --full\]/);
+
+            // 6. `read --fold --focus` on a mega file near EOF stays compact (<8800B), preserves the focused symbol
+            //    verbatim, collapses distant unfocused symbols, and leaves sibling grep intact with zero truncation.
+            const megaBatch = await runCliCaptured(
+                ["batch", "read src/mega.js --fold --focus targetBottomHandler", "grep targetBottomHandler --in src"],
+                repo,
+                {
+                    sessionId: `tail2-mega-${process.pid}`,
+                    sessionCache: Object.assign(new Map(), { _deferDiskWrite: true }),
+                },
+            );
+            assert.equal(megaBatch.exitCode, 0, megaBatch.stderr);
+            const megaBytes = Buffer.byteLength(megaBatch.stdout, "utf8");
+            assert.ok(megaBytes < 8800, `expected compact <8800B mega fold batch, got ${megaBytes}B`);
+            assert.doesNotMatch(megaBatch.stdout, /truncated in batch/);
+            assert.doesNotMatch(megaBatch.stdout, /… \[truncated\]/);
+            assert.match(megaBatch.stdout, /return normalized \* 17 \+ 3;/);
+            assert.match(megaBatch.stdout, /symbols folded/);
+            assert.match(megaBatch.stdout, /src\/mega\.js:L\d+/);
+
+            // 7. Audit #3: Explicit --lines overlapping the file header stay verbatim under tight compactTargetBytes.
+            const { buildFoldedFileView } = await import("../../src/ask/fold.js");
+            const hdrLines = Array.from({ length: 24 }, (_, i) => `// header import/comment line ${i + 1}`);
+            for (let i = 1; i <= 25; i++) {
+                hdrLines.push(`export function hdrWorker_${i}(v) {`);
+                for (let j = 1; j <= 10; j++) hdrLines.push(`    const step_${j} = v + ${i * 10 + j};`);
+                hdrLines.push("    return step_10;", "}", "");
+            }
+            writeFileSync(join(repo, "src", "hdr.js"), hdrLines.join("\n"), "utf8");
+            await buildGraph(repo, { force: true });
+            const hdrFolded = buildFoldedFileView(repo, "src/hdr.js", {
+                lines: ["L1-L20"],
+                compactTargetBytes: 1200,
+            });
+            assert.ok(!hdrFolded.error, hdrFolded.error);
+            assert.match(hdrFolded.text, /^15: \/\/ header import\/comment line 15$/m);
+            assert.match(hdrFolded.text, /^20: \/\/ header import\/comment line 20$/m);
+            assert.doesNotMatch(hdrFolded.text, /header folded/);
+
+            // 8. Audit #4: Internal truncation of one folded view does NOT cancel seenSpans for an intact sibling file.
+            const medLines = Array.from({ length: 18 }, (_, i) => `export const medVal_${i + 1} = ${i + 1};`);
+            writeFileSync(join(repo, "src", "medium.js"), `${medLines.join("\n")}\n`, "utf8");
+            await buildGraph(repo, { force: true });
+            const mixedSeenCache = Object.assign(new Map(), { _deferDiskWrite: true });
+            const mixedSeenSid = `tail2-mixed-seen-${process.pid}`;
+            const mixedTight = await runCliCaptured(["batch", "read src/big.js src/medium.js --max-bytes 1100"], repo, {
+                sessionId: mixedSeenSid,
+                sessionCache: mixedSeenCache,
+            });
+            assert.equal(mixedTight.exitCode, 0, mixedTight.stderr);
+            assert.match(mixedTight.stdout, /medVal_18 = 18;/);
+            const medRepeat = await runCliCaptured(["batch", "read src/medium.js:L1-L18"], repo, {
+                sessionId: mixedSeenSid,
+                sessionCache: mixedSeenCache,
+            });
+            assert.equal(medRepeat.exitCode, 0, medRepeat.stderr);
+            assert.match(medRepeat.stdout, /\[seen: src\/medium\.js:L1-L18; --full\]/);
+
+            // 9. Audit #5: Coalesced spans in a mixed read preserve original argument order ([small, big, notes]).
+            writeFileSync(join(repo, "notes.txt"), "note line 1\nnote line 2\n", "utf8");
+            const coalescedOrder = await runCliCaptured(
+                ["batch", "read src/small.js:L1-L2 src/small.js:L2-L3 src/big.js notes.txt"],
+                repo,
+                {
+                    sessionId: `tail2-order-${process.pid}`,
+                    sessionCache: Object.assign(new Map(), { _deferDiskWrite: true }),
+                },
+            );
+            assert.equal(coalescedOrder.exitCode, 0, coalescedOrder.stderr);
+            const posSmall = coalescedOrder.stdout.indexOf("src/small.js:L1-L3");
+            const posBig = coalescedOrder.stdout.indexOf("src/big.js (");
+            const posNotes = coalescedOrder.stdout.indexOf("notes.txt:L1-L2");
+            assert.ok(
+                posSmall >= 0 && posBig > posSmall && posNotes > posBig,
+                `wrong order:\n${coalescedOrder.stdout}`,
+            );
+        } finally {
+            rmSync(repo, { recursive: true, force: true });
+        }
+    });
 });

@@ -651,6 +651,7 @@ function foldedContainerCut(root, graph, node, focusMembers, maxBytes, { outline
     const view = buildFoldedFileView(root, node.path, {
         graph,
         range: [span.start, span.end],
+        compactTargetBytes: Math.max(360, maxBytes - 48),
         ...(outlineOnly ? { outlineOnly: true } : { focus }),
     });
     if (view.error || !view.foldedCount) return null;

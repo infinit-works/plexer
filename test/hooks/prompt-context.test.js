@@ -502,3 +502,33 @@ test("Turn-0 drops non-code coupled links before clipping Further places and pac
         `expected Further places preserved instead of nuked by coupled links:\n${context}`,
     );
 });
+
+test("Turn-0 compacts distant sibling methods inside huge containers so (AST-folded) fits within share and <= 3200 B", async (t) => {
+    const classLines = ["export class FreightRouter {", "    constructor(baseRate) { this.baseRate = baseRate; }", ""];
+    for (let i = 1; i <= 36; i++) {
+        classLines.push(`    processManifestStage_${i}(parcelBatch, routeContext) {`);
+        classLines.push(`        const weight = parcelBatch.items.length + ${i};`);
+        classLines.push(`        return weight * this.baseRate + routeContext.zoneOffset;`);
+        classLines.push("    }", "");
+    }
+    classLines.push(
+        "    calculatePriorityTariff(parcelBatch, urgencyFactor) {",
+        "        const baseCost = parcelBatch.totalWeight * this.baseRate;",
+        "        return Math.round(baseCost * urgencyFactor + 150);",
+        "    }",
+        "}",
+        "",
+    );
+    const repo = await makeRepo(t, {
+        ...unrelatedModules(["ingest", "route", "archive", "audit", "dispatch"]),
+        "src/freight/router.js": classLines.join("\n"),
+    });
+    const context = contextOf(
+        await repo.prompt("Update `FreightRouter` and `calculatePriorityTariff` to cap urgencyFactor before rounding"),
+    );
+    const bytes = Buffer.byteLength(context, "utf8");
+    assert.ok(bytes <= 3200, `Turn-0 must stay <= 3200 B, got ${bytes}B:\n${context}`);
+    assert.match(context, /FreightRouter.*\(AST-folded\)/, `expected (AST-folded) container in Turn-0:\n${context}`);
+    assert.match(context, /Math\.round\(baseCost \* urgencyFactor \+ 150\)/);
+    assert.match(context, /members folded/);
+});

@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { BATCH_MAX_BYTES, poolTextBlocks, truncateFenceSafeBytes, truncateUtf8Bytes } from "../../src/util/truncate.js";
-import { poolBatchOutputs } from "../../src/cli/batch.js";
+import { adaptiveBatchMaxBytes, poolBatchOutputs } from "../../src/cli/batch.js";
 import { runCli } from "../../src/cli/cli-main.js";
 import { executeBatchAction } from "../../src/cli/commands/admin.js";
 import { invalidateSessionFilesAfterEdit } from "../../src/cli/commands/context.js";
@@ -154,4 +154,155 @@ test("a minimum line count or oversized suffix cannot override a tiny UTF-8 cap"
         checkBudget(poolBatchOutputs([text, text], budget), budget);
     }
     assert.equal(truncateUtf8Bytes("ab🍐c", 5), "ab…");
+});
+
+test("adaptiveBatchMaxBytes keeps compact --fold/--focus/--skeleton reads at BATCH_MAX_BYTES", () => {
+    assert.equal(
+        adaptiveBatchMaxBytes([
+            ["grep", "needle"],
+            ["read", "src/a.js", "--skeleton"],
+        ]),
+        BATCH_MAX_BYTES,
+    );
+    assert.equal(
+        adaptiveBatchMaxBytes([
+            ["grep", "needle"],
+            ["read", "src/a.js", "--fold", "--focus", "targetFn"],
+        ]),
+        BATCH_MAX_BYTES,
+    );
+    assert.equal(
+        adaptiveBatchMaxBytes([
+            ["read", "src/a.js", "--focus", "targetFn"],
+            ["read", "src/b.js", "--skeleton"],
+        ]),
+        BATCH_MAX_BYTES,
+    );
+    assert.equal(adaptiveBatchMaxBytes([["read", "src/a.js:L1-L50"]]), 11200);
+});
+
+test("poolBatchOutputs compacts distant folded runs before truncating and emits exact read continuation lines", () => {
+    const foldedHeader = "src/mega.js (1800L · AST-folded focus=[targetFn] · 80 folded)\n```";
+    const foldedLines = [];
+    for (let i = 1; i <= 75; i++) {
+        const s = i * 20;
+        foldedLines.push(`L${s}-L${s + 18}  export function helper_${i}(argOne, argTwo)  // [folded 19L]`);
+    }
+    foldedLines.push("1520: export function targetFn(v) {", "1521:     return v * 7;", "1522: }");
+    const bigFoldBlock = `${foldedHeader}\n${foldedLines.join("\n")}\n\`\`\``;
+    const siblingGrep = "src/mega.js:1520: export function targetFn(v) {";
+    let truncated = false;
+    const pooledFold = poolBatchOutputs([bigFoldBlock, siblingGrep], 2200, () => {
+        truncated = true;
+    });
+    checkBudget(pooledFold, 2200);
+    assert.equal(truncated, false, "compacting distant folded runs should avoid hard truncation");
+    assert.match(pooledFold, /return v \* 7;/);
+    assert.match(pooledFold, /symbols folded/);
+    assert.match(pooledFold, /src\/mega\.js:1520:/);
+
+    const verbatimBody = Array.from(
+        { length: 120 },
+        (_, i) => `${i + 1}: const row_${i + 1} = "${"z".repeat(48)}";`,
+    ).join("\n");
+    const bigReadBlock = `src/wide.js:L1-L120 (of 500 lines)\n\`\`\`\n${verbatimBody}\n\`\`\``;
+    const smallCallers = "callers of wideFn:\n  src/app.js:12  runWide()";
+    let readTruncated = false;
+    const pooledRead = poolBatchOutputs([bigReadBlock, smallCallers], 2400, () => {
+        readTruncated = true;
+    });
+    checkBudget(pooledRead, 2400);
+    assert.equal(readTruncated, true);
+    assert.match(pooledRead, /callers of wideFn:/, "small sibling callers block must stay intact");
+    const mNext = /truncated in batch at L(\d+); next: `plexer read src\/wide\.js:L(\d+)-L120`/.exec(pooledRead);
+    assert.ok(mNext, `expected exact continuation footer, got:\n${pooledRead}`);
+    const cutoff = Number(mNext[1]);
+    assert.equal(Number(mNext[2]), cutoff + 1);
+    assert.match(pooledRead, new RegExp(`^${cutoff}: const row_${cutoff} =`, "m"));
+    assert.doesNotMatch(pooledRead, new RegExp(`^${cutoff + 1}: const row_${cutoff + 1} =`, "m"));
+
+    // Multi-file read block truncated inside the SECOND file names the second file in its continuation footer.
+    const multiFileRead = [
+        "src/first.js:L1-L3 (of 3 lines)\n```\n1: export const a = 1;\n2: export const b = 2;\n3: export const c = 3;\n```",
+        `src/second.js:L1-L80 (of 200 lines)\n\`\`\`\n${Array.from({ length: 80 }, (_, i) => `${i + 1}: const secondRow_${i + 1} = "${"q".repeat(42)}";`).join("\n")}\n\`\`\``,
+    ].join("\n\n");
+    const pooledMulti = poolBatchOutputs([multiFileRead, smallCallers], 1800);
+    checkBudget(pooledMulti, 1800);
+    assert.match(pooledMulti, /next: `plexer read src\/second\.js:L\d+-L80`/);
+
+    // Audit #1: Complete verbatim block followed by truncated AST-folded block must NEVER point cursor back at first file.
+    const completeFirst = [
+        "src/a.js:L1-L10 (of 10 lines)",
+        "```",
+        ...Array.from({ length: 10 }, (_, i) => `${i + 1}: export const a_${i + 1} = ${i + 1};`),
+        "```",
+    ].join("\n");
+    const bigSecondFolded = [
+        "src/b.js (300L · AST-folded focus=[beta] · 12 folded)",
+        "```",
+        ...Array.from({ length: 30 }, (_, i) => `${i + 1}: const betaRow_${i + 1} = "${"m".repeat(40)}";`),
+        "```",
+    ].join("\n");
+    const mixedVerbatimThenFolded = `${completeFirst}\n\n${bigSecondFolded}`;
+    const pooledMixed1 = poolBatchOutputs([mixedVerbatimThenFolded], 900);
+    checkBudget(pooledMixed1, 900);
+    assert.doesNotMatch(pooledMixed1, /plexer read src\/a\.js:/, "must not point cursor at already-complete src/a.js");
+    assert.match(pooledMixed1, /truncated in batch, rerun separately with --full/);
+
+    // Audit #1b: AST-folded block followed by truncated verbatim block still emits exact continuation cursor for 2nd file.
+    const compactFoldedFirst = [
+        "src/a.js (300L · AST-folded outline · 4 folded)",
+        "```",
+        "1: // hdr",
+        "L3-L100  function alpha()  // [folded 98L]",
+        "```",
+        "(auto-folded in batch; use :Lx-Ly or --full for verbatim)",
+    ].join("\n");
+    const bigVerbatimSecond = [
+        "src/b.js:L1-L80 (of 200 lines)",
+        "```",
+        ...Array.from({ length: 80 }, (_, i) => `${i + 1}: const bRow_${i + 1} = "${"k".repeat(42)}";`),
+        "```",
+    ].join("\n");
+    const pooledMixed2 = poolBatchOutputs([`${compactFoldedFirst}\n\n${bigVerbatimSecond}`], 1400);
+    checkBudget(pooledMixed2, 1400);
+    const mMixed2 = /truncated in batch at L(\d+); next: `plexer read src\/b\.js:L(\d+)-L80`/.exec(pooledMixed2);
+    assert.ok(mMixed2, `expected smart cursor for src/b.js, got:\n${pooledMixed2}`);
+    assert.equal(Number(mMixed2[2]), Number(mMixed2[1]) + 1);
+
+    // Audit #2: Tight boundary budgets where longer smart footer pushes lines out must NEVER emit an unverified lying cursor.
+    const boundaryTwoFile = [
+        "src/first.js:L1-L3 (of 3 lines)",
+        "```",
+        "1: const x = 1;",
+        "2: const y = 2;",
+        "3: const z = 3;",
+        "```",
+        "",
+        "src/second-module.js:L1-L80 (of 200 lines)",
+        "```",
+        ...Array.from({ length: 80 }, (_, i) => `${i + 1}: const row_${i + 1} = "${"w".repeat(36)}";`),
+        "```",
+    ].join("\n");
+    for (let budget = 220; budget <= 360; budget += 2) {
+        const out = poolBatchOutputs([boundaryTwoFile], budget);
+        checkBudget(out, budget);
+        const m = /truncated in batch at L(\d+); next: `plexer read ([^\s:`]+):L(\d+)-L(\d+)`/.exec(out);
+        if (m) {
+            const cutoff = Number(m[1]);
+            const file = m[2];
+            assert.equal(Number(m[3]), cutoff + 1, `budget=${budget}`);
+            assert.match(out, new RegExp(`${file.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}:L1-L`), `budget=${budget}`);
+            assert.match(
+                out,
+                new RegExp(`^${cutoff}: `, "m"),
+                `budget=${budget}: cutoff L${cutoff} must actually be printed`,
+            );
+            assert.doesNotMatch(
+                out,
+                new RegExp(`^${cutoff + 1}: const row_${cutoff + 1}`, "m"),
+                `budget=${budget}: L${cutoff + 1} must not already be printed`,
+            );
+        }
+    }
 });

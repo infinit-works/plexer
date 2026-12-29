@@ -268,6 +268,8 @@ function resolveSpanBlockRequest(rawSpec, resolvePath, read, qctx, indexedPaths,
         targetEnd,
         unpooledEnd,
         full,
+        symbol: parsed.symbol ?? null,
+        hasExplicitRange: Boolean(parsed.hasExplicitRange),
         totalLines: lines.length,
         lines,
     };
@@ -302,8 +304,12 @@ function coalesceResolvedSpanRequests(items) {
                     prev.full || cur.full
                         ? mergedUnpooled
                         : Math.min(mergedUnpooled, prev.start + MAX_SINGLE_SPAN_LINES - 1);
-                if (prev.spec !== cur.spec) prev.spec = `${prev.spec}, ${cur.spec}`;
+                if (prev.spec !== cur.spec) {
+                    prev.spec = `${prev.spec}, ${cur.spec}`;
+                    prev.symbol = null;
+                }
                 prev.warning ??= cur.warning;
+                prev.hasExplicitRange = Boolean(prev.hasExplicitRange || cur.hasExplicitRange);
             } else {
                 merged.push(cur);
             }
@@ -387,6 +393,8 @@ function materializeSpanBlock(item, end) {
             start: item.start,
             targetEnd: item.targetEnd,
             unpooledEnd: item.unpooledEnd,
+            symbol: item.symbol ?? null,
+            hasExplicitRange: Boolean(item.hasExplicitRange),
         },
     });
     return {
@@ -623,6 +631,8 @@ function blockToBudgetEntry(blk) {
                 trimmedHead: m.trimmedHead,
                 trimmedTail: m.trimmedTail,
                 hashes: m.hashes,
+                symbol: m.symbol ?? null,
+                hasExplicitRange: Boolean(m.hasExplicitRange),
             },
         };
     }
