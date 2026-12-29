@@ -1,5 +1,6 @@
 import { readFileSync, statSync } from "node:fs";
 import { isAbsolute, relative, resolve } from "node:path";
+import { capCliTextOutput } from "../argv.js";
 import { loadSessionStoreHelpers, parseNonNegIntOption } from "./context.js";
 import { tryRealpath } from "../../util/fs.js";
 import { resolveModuleIndexPath, toPosixPath } from "../../util/paths.js";
@@ -115,6 +116,23 @@ function formatBatchedSkeletons(rawResults, formatSkeleton) {
     return `${blocks.join("\n\n")}\n`;
 }
 
+function parseSkeletonLimits(ctx, opts) {
+    const limitOpt = parseNonNegIntOption(opts.limit, "--limit", ctx, 1);
+    const maxLinesOpt = parseNonNegIntOption(opts.maxLines, "--max-lines", ctx, 1);
+    const maxBytesOpt = parseNonNegIntOption(opts.maxBytes, "--max-bytes", ctx, 128);
+    if (
+        (opts.limit !== undefined && limitOpt === undefined) ||
+        (opts.maxLines !== undefined && maxLinesOpt === undefined) ||
+        (opts.maxBytes !== undefined && maxBytesOpt === undefined)
+    )
+        return null;
+    const limit =
+        limitOpt !== undefined && maxLinesOpt !== undefined
+            ? Math.min(limitOpt, maxLinesOpt)
+            : (limitOpt ?? maxLinesOpt);
+    return { limit, maxLinesOpt, maxBytesOpt };
+}
+
 async function printSkeletons(ctx, filesArg, opts) {
     const { rawList, dirArg } = ctx.splitTrailingDir(filesArg);
     const files = rawList.flatMap((f) =>
@@ -126,7 +144,9 @@ async function printSkeletons(ctx, filesArg, opts) {
     const dir = ctx.queryRoot(dirArg),
         globalDir = ctx.getGlobalDir();
     const mappedFiles = files.map((f) => mapCwdRelativeTarget(ctx, dir, f, false));
-    const limit = parseNonNegIntOption(opts.limit, "--limit", ctx, 1);
+    const parsedLimits = parseSkeletonLimits(ctx, opts);
+    if (!parsedLimits) return;
+    const { limit, maxLinesOpt, maxBytesOpt } = parsedLimits;
     await ctx.refreshBefore(dir, opts, { bounded: true, targetPaths: mappedFiles });
     const [{ skeleton, formatSkeleton }, { readWorkspaceMeta }] = await Promise.all([
         import("../../ask/skeleton.js"),
@@ -150,10 +170,36 @@ async function printSkeletons(ctx, filesArg, opts) {
         results.push(cap(res));
     }
     if (opts.json) ctx.outLine(JSON.stringify(files.length === 1 ? results[0] : results, null, 2));
-    else if (files.length === 1 && !(Array.isArray(results[0].files) && results[0].files.length > 1))
-        ctx.writeOut(formatSkeleton(results[0]));
-    else ctx.writeOut(formatBatchedSkeletons(results, formatSkeleton));
+    else {
+        const rendered =
+            files.length === 1 && !(Array.isArray(results[0].files) && results[0].files.length > 1)
+                ? formatSkeleton(results[0])
+                : formatBatchedSkeletons(results, formatSkeleton);
+        ctx.writeOut(
+            maxBytesOpt !== undefined || maxLinesOpt !== undefined
+                ? capCliTextOutput(rendered, { maxLines: maxLinesOpt, maxBytes: maxBytesOpt })
+                : rendered,
+        );
+    }
     if (results.every((r) => !r.entries?.length && (r.note || r.error))) ctx.exit(1);
+}
+
+function recordBlocksUnderPipeCap(blocks, st, dir, mergeSpan, stampSeenMtime) {
+    const first = blocks.find((b) => b && !b.error && !b.alreadySeen && b.file && b.code);
+    if (!first) return false;
+    let bytes = Buffer.byteLength(`${first.file}:${first.span} (of ${first.totalLines} lines)\n\`\`\`\n`, "utf8"),
+        safeEnd = first.startLine - 1;
+    for (const ln of String(first.code).split("\n")) {
+        const lb = Buffer.byteLength(ln, "utf8") + 1;
+        if (bytes + lb > 4200) break;
+        const m = /^L?(\d+)(?:#[0-9a-f]{2})?[:|]/.exec(ln);
+        if (m) safeEnd = Number(m[1]);
+        bytes += lb;
+    }
+    if (safeEnd < first.startLine) return false;
+    mergeSpan(st.seenSpans, first.file, first.startLine, safeEnd);
+    stampSeenMtime(st, first.file, [dir]);
+    return true;
 }
 
 async function recordReadSeenSpans(ctx, dir, r, rendered, history) {
@@ -172,32 +218,13 @@ async function recordReadSeenSpans(ctx, dir, r, rendered, history) {
         st.readTurn = history.turn.sessionTurn;
         touched = true;
     }
-    if (!overPipe) {
+    if (overPipe) {
+        if (recordBlocksUnderPipeCap(r.blocks, st, dir, mergeSpan, stampSeenMtime)) touched = true;
+    } else {
         for (const blk of r.blocks) {
             if (!blk?.error && !blk.alreadySeen && blk.file && blk.startLine && blk.endLine) {
                 mergeSpan(st.seenSpans, blk.file, blk.startLine, blk.endLine);
                 stampSeenMtime(st, blk.file, [dir]);
-                touched = true;
-            }
-        }
-    } else {
-        const first = r.blocks.find((b) => b && !b.error && !b.alreadySeen && b.file && b.code);
-        if (first) {
-            let bytes = Buffer.byteLength(
-                    `${first.file}:${first.span} (of ${first.totalLines} lines)\n\`\`\`\n`,
-                    "utf8",
-                ),
-                safeEnd = first.startLine - 1;
-            for (const ln of String(first.code).split("\n")) {
-                const lb = Buffer.byteLength(ln, "utf8") + 1;
-                if (bytes + lb > 4200) break;
-                const m = /^L?(\d+):/.exec(ln);
-                if (m) safeEnd = Number(m[1]);
-                bytes += lb;
-            }
-            if (safeEnd >= first.startLine) {
-                mergeSpan(st.seenSpans, first.file, first.startLine, safeEnd);
-                stampSeenMtime(st, first.file, [dir]);
                 touched = true;
             }
         }
@@ -272,7 +299,7 @@ async function recordFoldedSeenSpans(ctx, dir, results, wasTruncated, combinedBy
     }
 }
 
-async function executeFoldedView(ctx, spansArg, opts, maxBytes) {
+async function executeFoldedView(ctx, spansArg, opts, maxBytes, maxLines) {
     const { rawList, dirArg } = ctx.splitTrailingDir(spansArg);
     const dir = ctx.queryRoot(dirArg),
         globalDir = ctx.getGlobalDir();
@@ -304,9 +331,10 @@ async function executeFoldedView(ctx, spansArg, opts, maxBytes) {
     if (opts.json) return ctx.outLine(JSON.stringify(results.length === 1 ? results[0] : results, null, 2));
     const combinedText = results.map((r) => (r.error ? `✗ ${r.error}` : r.text)).join("\n\n");
     const combinedBytes = Buffer.byteLength(combinedText, "utf8");
-    const rendered = maxBytes
+    let rendered = maxBytes
         ? truncateFenceSafeBytes(combinedText, maxBytes - 1, { footer: "… [truncated]" })
         : combinedText;
+    if (maxLines !== undefined) rendered = capCliTextOutput(rendered, { maxLines });
     ctx.outLine(rendered);
     await recordFoldedSeenSpans(ctx, dir, results, rendered !== combinedText, combinedBytes);
 }
@@ -330,9 +358,22 @@ function renderAutoFoldedViews(views, maxBytes) {
     return { rendered, wasTruncated: true, combinedBytes };
 }
 
+function isCompactHashesRequested(opts) {
+    return !opts.hashes && (Boolean(opts.compactHashes) || process.env.PLEXER_COMPACT_HASHES === "1");
+}
+
 function shouldRouteToFoldedView(spansArg, opts, isViewAlias) {
     if (opts.fold) return true;
-    if (Array.isArray(opts.focus) && opts.focus.length > 0 && !opts.full && !opts.hashes && !opts.json) return true;
+    const compactHashes = isCompactHashesRequested(opts);
+    if (
+        Array.isArray(opts.focus) &&
+        opts.focus.length > 0 &&
+        !opts.full &&
+        !opts.hashes &&
+        !compactHashes &&
+        !opts.json
+    )
+        return true;
     if (!isViewAlias || opts.full) return false;
     const tokens = spanTokens(spansArg);
     if (tokens.length === 0) return true;
@@ -354,6 +395,8 @@ async function printSpill(ctx, firstRaw, opts) {
         return true;
     }
     const maxBytes = parseNonNegIntOption(opts.maxBytes, "--max-bytes", ctx, 128) ?? 6000;
+    const maxLines = parseNonNegIntOption(opts.maxLines, "--max-lines", ctx, 1);
+    if (opts.maxLines !== undefined && maxLines === undefined) return true;
     const range = parsed?.hasExplicitRange ? firstRaw.match(/:L?(\d+)(?:-L?(\d+))?$/) : null;
     const startLine = range ? Number(range[1]) : null;
     const res = querySpillFile(file, {
@@ -364,7 +407,7 @@ async function printSpill(ctx, firstRaw, opts) {
         maxBytes,
     });
     if (opts.json) ctx.outLine(JSON.stringify(res, null, 2));
-    else if (res.ok) ctx.outLine(res.text);
+    else if (res.ok) ctx.outLine(maxLines !== undefined ? capCliTextOutput(res.text, { maxLines }) : res.text);
     else ctx.errLine(`✗ ${res.error || "spill query failed"}`);
     if (!res.ok) ctx.exit(1);
     return true;
@@ -582,19 +625,23 @@ function resolveSkeletonFiles(spansArg) {
 }
 
 function parseReadNumericOptions(ctx, opts) {
-    const limit = parseNonNegIntOption(opts.limit, "--limit", ctx, 1);
+    const rawLimit = parseNonNegIntOption(opts.limit, "--limit", ctx, 1);
+    const maxLines = parseNonNegIntOption(opts.maxLines, "--max-lines", ctx, 1);
     const explicitMaxBytes = parseNonNegIntOption(opts.maxBytes, "--max-bytes", ctx, 128);
     const startOpt = parseNonNegIntOption(opts.start, "--start", ctx, 1);
     const endOpt = parseNonNegIntOption(opts.end, "--end", ctx, 1);
     const invalid =
-        (opts.limit !== undefined && limit === undefined) ||
+        (opts.limit !== undefined && rawLimit === undefined) ||
+        (opts.maxLines !== undefined && maxLines === undefined) ||
         (opts.maxBytes !== undefined && explicitMaxBytes === undefined) ||
         (opts.start !== undefined && startOpt === undefined) ||
         (opts.end !== undefined && endOpt === undefined);
     if (invalid) return null;
+    const limit =
+        rawLimit !== undefined && maxLines !== undefined ? Math.min(rawLimit, maxLines) : (rawLimit ?? maxLines);
     const maxBytes =
         explicitMaxBytes ?? (ctx.io.inBatch && !opts.full ? ctx.io.batchMaxBytes || BATCH_MAX_BYTES : undefined);
-    return { limit, maxBytes, startOpt, endOpt };
+    return { limit, maxLines, maxBytes, explicitMaxBytes, startOpt, endOpt };
 }
 
 function buildEffectiveReadOpts(opts, startOpt, endOpt) {
@@ -643,6 +690,7 @@ function isBatchAutoFoldEligible(ctx, opts, isWs, limit) {
         Boolean(ctx.io.inBatch) &&
         !opts.full &&
         !opts.hashes &&
+        !isCompactHashesRequested(opts) &&
         !opts.json &&
         !opts.callers &&
         limit === undefined
@@ -664,10 +712,12 @@ function buildReadSpansOpts({ ctx, opts, history, rawListLen, limit, maxBytes, p
         : 0;
     const readMaxBytes =
         maxBytes !== undefined ? (preFoldedBytes > 0 ? Math.max(128, maxBytes - preFoldedBytes) : maxBytes) : undefined;
+    const compactHashes = isCompactHashesRequested(opts);
     const readOpts = {
         full: Boolean(opts.full),
         callers: Boolean(opts.callers),
         ...(opts.hashes ? { hashes: true } : {}),
+        ...(compactHashes ? { compactHashes: true } : {}),
         ...(allowSeenStub ? { seenSpans, seenMtimes, seenVersions, allowSeenStub } : {}),
         ...(history ? { readSnapshots, ...history.turn } : {}),
         ...(limit !== undefined ? { limit } : {}),
@@ -677,9 +727,13 @@ function buildReadSpansOpts({ ctx, opts, history, rawListLen, limit, maxBytes, p
     return { readOpts, readMaxBytes };
 }
 
-async function emitPlainReadResult({ ctx, dir, r, opts, history, formatReadSpans }) {
-    const rendered = opts.json ? "" : formatReadSpans(r);
-    await recordReadSeenSpans(ctx, dir, r, rendered, history);
+async function emitPlainReadResult({ ctx, dir, r, opts, explicitMaxBytes, history, formatReadSpans }) {
+    const rawRendered = opts.json ? "" : formatReadSpans(r);
+    const rendered =
+        !opts.json && explicitMaxBytes !== undefined && Buffer.byteLength(rawRendered, "utf8") > explicitMaxBytes
+            ? capCliTextOutput(rawRendered, { maxBytes: explicitMaxBytes })
+            : rawRendered;
+    if (rendered === rawRendered) await recordReadSeenSpans(ctx, dir, r, rendered, history);
     if (opts.json) ctx.outLine(JSON.stringify(r, null, 2));
     else ctx.writeOut(rendered);
     if (r.blocks.every((b) => b.error)) ctx.exit(1);
@@ -807,10 +861,10 @@ export async function executeReadOrViewAction(ctx, spansArg, opts, isViewAlias =
 
     const parsedNums = parseReadNumericOptions(ctx, opts);
     if (!parsedNums) return;
-    const { limit, maxBytes, startOpt, endOpt } = parsedNums;
+    const { limit, maxLines, maxBytes, explicitMaxBytes, startOpt, endOpt } = parsedNums;
     const { effectiveLines, effectiveOpts } = buildEffectiveReadOpts(opts, startOpt, endOpt);
     if (shouldRouteToFoldedView(spansArg, effectiveOpts, isViewAlias))
-        return executeFoldedView(ctx, spansArg, effectiveOpts, maxBytes);
+        return executeFoldedView(ctx, spansArg, effectiveOpts, maxBytes, maxLines);
 
     const split = ctx.splitTrailingDir(spansArg);
     const dir = ctx.queryRoot(split.dirArg);
@@ -863,7 +917,7 @@ export async function executeReadOrViewAction(ctx, spansArg, opts, isViewAlias =
         : new Map();
 
     if (!preFolded && postFolded.size === 0) {
-        await emitPlainReadResult({ ctx, dir, r, opts, history, formatReadSpans });
+        await emitPlainReadResult({ ctx, dir, r, opts, explicitMaxBytes, history, formatReadSpans });
         return;
     }
     await emitMergedReadAndFoldedOutput({

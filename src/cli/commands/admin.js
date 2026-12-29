@@ -93,7 +93,51 @@ function parseBuildConfigOptions(opts, ctx) {
     return { buildConfigPatch, onlyDirs, followSubmodulesWasExplicit, followNestedReposWasExplicit };
 }
 
+export async function executeGcCommand(ctx, dir, opts = {}) {
+    const repoRoot = resolve(ctx.cwd, dir || ".");
+    const dryRun = Boolean(opts.dryRun);
+    const [{ pruneOrphanedWorktrees }, { pruneAstCas }, { pruneHealthCas }] = await Promise.all([
+        import("../../storage/sqlite-store.js"),
+        import("../../graph/ast-cas.js"),
+        import("../../health/health-cas.js"),
+    ]);
+    const worktrees =
+        opts.worktrees === false
+            ? {
+                  mainRoot: repoRoot,
+                  dryRun,
+                  prunedWorktrees: [],
+                  compactedLive: [],
+                  removedWiring: [],
+                  skipped: [],
+                  reclaimedBytes: 0,
+              }
+            : pruneOrphanedWorktrees(repoRoot, { dryRun, compactLive: true, pruneWiring: true });
+    const cas =
+        opts.cas === false || dryRun
+            ? null
+            : {
+                  astCas: pruneAstCas(),
+                  healthCas: pruneHealthCas(),
+              };
+    const casReclaimed = (cas?.astCas?.reclaimedBytes ?? 0) + (cas?.healthCas?.reclaimedBytes ?? 0);
+    const totalReclaimedBytes = worktrees.reclaimedBytes + casReclaimed;
+    const summary = { dryRun, mainRoot: worktrees.mainRoot, worktrees, cas, totalReclaimedBytes };
+    if (opts.json) return ctx.outLine(JSON.stringify(summary, null, 2));
+    const fmtMb = (b) => `${(b / (1024 * 1024)).toFixed(2)} MB`;
+    const prefix = dryRun ? "gc (dry-run)" : "gc";
+    ctx.outLine(
+        `✓ ${prefix}: reclaimed ${fmtMb(totalReclaimedBytes)} (${worktrees.prunedWorktrees.length} orphaned worktrees, ${worktrees.compactedLive.length} WALs checkpointed, ${worktrees.removedWiring.length} stale wiring.json)`,
+    );
+    if (cas) {
+        const astP = cas.astCas?.pruned ?? 0;
+        const hP = cas.healthCas?.pruned ?? 0;
+        if (astP > 0 || hP > 0) ctx.outLine(`  cas: pruned ${astP} ast-cas and ${hP} health-cas entries`);
+    }
+}
+
 export async function executeBuildCommand(ctx, dir, opts) {
+    if (ctx.invokedName === "gc") return executeGcCommand(ctx, dir, opts);
     await warnUnsupportedExtensions(opts.extensions, ctx);
     const parsedCfg = parseBuildConfigOptions(opts, ctx);
     if (!parsedCfg) return;
@@ -465,14 +509,28 @@ function buildCoalescedBatchQueue(commands, parentSessionId, parentDir) {
     );
 }
 
-function applyBatchReadFlags(argv, { maxLines, full }) {
+const AGY_PIPE_SAFE_MAX_BYTES = 9600;
+
+function normalizeBatchCommandAlias(argv) {
+    if (!Array.isArray(argv) || argv.length === 0) return argv;
+    if (argv[0] === "skeleton") {
+        const rest = argv.slice(1);
+        return rest.includes("--skeleton") ? ["read", ...rest] : ["read", "--skeleton", ...rest];
+    }
+    if (argv[0] === "search") return ["grep", ...argv.slice(1)];
+    return argv;
+}
+
+function applyBatchReadFlags(argv, { maxLines, full, compactHashes }) {
     if (argv?.[0] !== "read" && argv?.[0] !== "view") return argv;
     const stop = argv.includes("--") ? argv.indexOf("--") : argv.length;
     const options = argv.slice(0, stop);
     const extra = [];
-    if (maxLines !== undefined && !options.some((arg) => /^(?:--limit|-n)(?:=|$)/.test(arg)))
+    if (maxLines !== undefined && !options.some((arg) => /^(?:--limit|--max-lines|-n)(?:=|$)/.test(arg)))
         extra.push("--limit", String(maxLines));
     if (full && !options.includes("--full")) extra.push("--full");
+    if (compactHashes && !options.includes("--hashes") && !options.includes("--compact-hashes"))
+        extra.push("--compact-hashes");
     return extra.length ? [argv[0], ...extra, ...argv.slice(1)] : argv;
 }
 
@@ -534,14 +592,21 @@ export async function executeBatchAction(ctx, payloadArgs, opts = {}, isInternal
     const runner = createBatchRunner(ctx, opts.json);
     const explicitMaxBytes = parseNonNegIntOption(opts.maxBytes, "--max-bytes", ctx, 256);
     const maxLines = parseNonNegIntOption(opts.maxLines, "--max-lines", ctx, 1);
-    const withReadFlags = (argv) => applyBatchReadFlags(argv, { maxLines, full: Boolean(opts.full) });
-    /** The limit for the whole output. A single command may use it too when it is above the default. */
-    const maxBytesFor = (argvs, capAllReads = false) => {
-        const readOpCount = argvs.filter((argv) => argv?.[0] === "read" || argv?.[0] === "view").length;
-        const antigravityPipeCap =
-            Boolean(ctx.io.antigravityPipeCap || isInternalBatch) && !opts.full && (capAllReads || readOpCount < 2);
+    const compactHashes = Boolean(opts.compactHashes) || process.env.PLEXER_COMPACT_HASHES === "1";
+    const withReadFlags = (argv) => applyBatchReadFlags(argv, { maxLines, full: Boolean(opts.full), compactHashes });
+    /** The limit for the whole output. Always keep AGY pipe cap active across ALL batch sizes. */
+    const maxBytesFor = (argvs) => {
+        const isAgyPipe = Boolean(ctx.io.antigravityPipeCap || isInternalBatch);
+        const antigravityPipeCap = isAgyPipe && !opts.full;
         let maxBytes = explicitMaxBytes ?? adaptiveBatchMaxBytes(argvs, { antigravityPipeCap });
-        if (opts.full && explicitMaxBytes === undefined) maxBytes = Math.max(maxBytes, BATCH_READ_MAX_BYTES);
+        if (opts.full && explicitMaxBytes === undefined) {
+            maxBytes = isAgyPipe
+                ? Math.min(AGY_PIPE_SAFE_MAX_BYTES, Math.max(maxBytes, BATCH_MAX_BYTES))
+                : Math.max(maxBytes, BATCH_READ_MAX_BYTES);
+        }
+        if (isAgyPipe && explicitMaxBytes === undefined) {
+            maxBytes = Math.min(maxBytes, AGY_PIPE_SAFE_MAX_BYTES);
+        }
         runner.itemMaxBytes = maxBytes > BATCH_MAX_BYTES ? maxBytes : null;
         return maxBytes;
     };
@@ -572,7 +637,8 @@ export async function executeBatchAction(ctx, payloadArgs, opts = {}, isInternal
         ctx.exit(1);
         return;
     }
-    const maxBytes = maxBytesFor(rawCommands, Boolean(isInternalBatch));
+    rawCommands = rawCommands.map(normalizeBatchCommandAlias);
+    const maxBytes = maxBytesFor(rawCommands);
     const queue = buildCoalescedBatchQueue(rawCommands.map(withReadFlags), ctx.getSessionId(), ctx.getGlobalDir());
     const results = await runPartitionedBatchQueue(queue, runner.run, 4);
     const failed = results.some(({ exitCode }) => exitCode !== 0);

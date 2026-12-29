@@ -1,14 +1,24 @@
 /**
  * Built-in `node:sqlite` WAL-backed persistence store at `<outDir>/.cache/index.sqlite`.
  */
-import { existsSync, mkdirSync, readdirSync, unlinkSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmdirSync, unlinkSync } from "node:fs";
 import { createRequire } from "node:module";
-import { dirname, join, resolve } from "node:path";
+import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { deflateRawSync, inflateRawSync } from "node:zlib";
-import { NON_CODE_FILE_NODE_KINDS, registerGraphCacheClearer, statOf } from "../util/fs.js";
+import {
+    isWithinRoot,
+    NON_CODE_FILE_NODE_KINDS,
+    registerGraphCacheClearer,
+    statOf,
+    tryLstatSync,
+    tryRealpath,
+    tryRmSync,
+    tryStatSync,
+    tryUnlinkSync,
+} from "../util/fs.js";
 
-import { readCheckoutHeadSha } from "../util/git.js";
-import { CACHE_DIR } from "../util/paths.js";
+import { readCheckoutHeadSha, readGitFilePointer, resolveGitDirs } from "../util/git.js";
+import { CACHE_DIR, contextDirFor } from "../util/paths.js";
 import { serializeGraph, writeSerializedGraph } from "./wiring-io.js";
 
 function loadNodeSqlite() {
@@ -251,6 +261,59 @@ function ensureSchema(db) {
     db.exec(WAVE1_ADDITIVE_TABLES_DDL);
 }
 
+function tryCheckpointDb(db, mode = "TRUNCATE") {
+    const safeMode = mode === "PASSIVE" || mode === "FULL" || mode === "RESTART" ? mode : "TRUNCATE";
+    try {
+        db.exec("PRAGMA busy_timeout = 50;");
+        const row = db.prepare(`PRAGMA wal_checkpoint(${safeMode});`).get();
+        if (safeMode === "TRUNCATE" && Number(row?.busy) === 1) {
+            db.exec("PRAGMA wal_checkpoint(PASSIVE);");
+        }
+        return true;
+    } catch (err) {
+        if (err && typeof err === "object" && ("code" in err || "errcode" in err)) return false;
+        throw err;
+    } finally {
+        try {
+            db.exec("PRAGMA busy_timeout = 5000;");
+        } catch {
+            /* handle closing */
+        }
+    }
+}
+
+export function removeStaleWiringJson(outDir, { requireSqlite = true } = {}) {
+    if (!outDir) return { removed: false, reclaimedBytes: 0 };
+    const absDir = resolve(outDir);
+    if (requireSqlite && !sqliteHasGraph(absDir)) return { removed: false, reclaimedBytes: 0 };
+    const graphDir = join(absDir, ".graph");
+    const wPath = join(graphDir, "wiring.json");
+    const st = tryLstatSync(wPath);
+    if (!st || st.isSymbolicLink() || !st.isFile()) return { removed: false, reclaimedBytes: 0 };
+    const reclaimedBytes = st.size;
+    const removed = tryUnlinkSync(wPath);
+    if (removed) {
+        try {
+            rmdirSync(graphDir);
+        } catch {
+            /* non-empty or already removed */
+        }
+    }
+    return { removed, reclaimedBytes: removed ? reclaimedBytes : 0 };
+}
+
+function runPostCommitHygiene(store) {
+    if (!store || store.closed || store.readOnly || store.txDepth > 0) return;
+    if (store._pruneStaleWiring) {
+        store._pruneStaleWiring = false;
+        removeStaleWiringJson(store.outDir, { requireSqlite: false });
+    }
+    if (store._needsWalTruncate) {
+        store._needsWalTruncate = false;
+        tryCheckpointDb(store.db, "TRUNCATE");
+    }
+}
+
 function closeEntry(key, entry, checkpoint = true) {
     if (!entry) return;
     entry.closed = true;
@@ -258,7 +321,7 @@ function closeEntry(key, entry, checkpoint = true) {
     entry.stmts.clear();
     if (checkpoint && !entry.readOnly) {
         try {
-            entry.db.exec("PRAGMA wal_checkpoint(PASSIVE);");
+            tryCheckpointDb(entry.db, "TRUNCATE");
         } catch {
             /* non-fatal */
         }
@@ -462,9 +525,11 @@ export function withSqliteTransaction(store, fn) {
     const sp = prevDepth === 0 ? null : `sp_${prevDepth + 1}`;
     store.db.exec(sp ? `SAVEPOINT ${sp}` : "BEGIN IMMEDIATE");
     store.txDepth = prevDepth + 1;
+    let committed = false;
     try {
         const result = fn(store);
         store.db.exec(sp ? `RELEASE SAVEPOINT ${sp}` : "COMMIT");
+        committed = true;
         return result;
     } catch (err) {
         try {
@@ -475,21 +540,71 @@ export function withSqliteTransaction(store, fn) {
         throw err;
     } finally {
         store.txDepth = prevDepth;
+        if (committed && prevDepth === 0) runPostCommitHygiene(store);
         if (store.detached && prevDepth === 0) closeEntry(store.outDir, store, true);
     }
 }
 
 export function checkpointSqliteStore(outDir, mode = "TRUNCATE") {
     const store = openStores.get(resolve(outDir));
-    if (!store || store.readOnly) return false;
-    const safeMode = mode === "PASSIVE" || mode === "FULL" || mode === "RESTART" ? mode : "TRUNCATE";
+    if (!store || store.readOnly || store.closed) return false;
+    const effectiveMode = mode === "PASSIVE" ? "TRUNCATE" : mode;
+    return tryCheckpointDb(store.db, effectiveMode);
+}
+
+export function checkpointAllSqliteStores(mode = "TRUNCATE") {
+    let count = 0;
+    for (const store of openStores.values()) {
+        if (!store || store.readOnly || store.closed || store.txDepth > 0) continue;
+        if (tryCheckpointDb(store.db, mode)) count += 1;
+    }
+    return count;
+}
+
+function isLiveSyncLock(outDir) {
+    const lockPath = join(resolve(outDir), CACHE_DIR, ".sync.lock");
+    const st = tryStatSync(lockPath);
+    if (!st) return false;
     try {
-        store.db.exec(`PRAGMA wal_checkpoint(${safeMode});`);
+        const raw = JSON.parse(readFileSync(lockPath, "utf8"));
+        const pid = Number(raw?.pid);
+        if (!Number.isInteger(pid) || pid <= 0) return false;
+        if (pid === process.pid) return true;
+        process.kill(pid, 0);
         return true;
     } catch (err) {
-        if (err && typeof err === "object" && ("code" in err || "errcode" in err)) return false;
-        throw err;
+        return err?.code === "EPERM";
     }
+}
+
+export function checkpointSqlitePath(outDir, mode = "TRUNCATE") {
+    const absDir = resolve(outDir);
+    const dbPath = sqliteStorePath(absDir);
+    if (!existsSync(dbPath)) return { checkpointed: false, reclaimedBytes: 0 };
+    const walBefore = tryStatSync(`${dbPath}-wal`)?.size ?? 0;
+    if (walBefore === 0) return { checkpointed: false, reclaimedBytes: 0 };
+    if (isLiveSyncLock(absDir)) return { checkpointed: false, reclaimedBytes: 0 };
+    const existing = openStores.get(absDir);
+    let ok = false;
+    if (existing && !existing.readOnly && !existing.closed && existing.txDepth === 0) {
+        ok = tryCheckpointDb(existing.db, mode);
+    } else if (!existing || existing.txDepth === 0) {
+        let db = null;
+        try {
+            db = new DatabaseSync(dbPath);
+            ok = tryCheckpointDb(db, mode);
+        } catch {
+            ok = false;
+        } finally {
+            try {
+                db?.close();
+            } catch {
+                /* ignore */
+            }
+        }
+    }
+    const walAfter = tryStatSync(`${dbPath}-wal`)?.size ?? 0;
+    return { checkpointed: ok, reclaimedBytes: Math.max(0, walBefore - walAfter) };
 }
 
 export const getSqliteMeta = (store, key) =>
@@ -912,7 +1027,11 @@ export function writeGraphToSqlite(store, graph) {
         CREATE INDEX IF NOT EXISTS idx_graph_nodes_path ON graph_nodes(path);
         CREATE INDEX IF NOT EXISTS idx_graph_edges_in_walk ON graph_edges(target, relation, source, confidence, type_only);
     `);
-    return commitGraphMetaVersion(store, graph.meta);
+    store._needsWalTruncate = true;
+    store._pruneStaleWiring = true;
+    const ver = commitGraphMetaVersion(store, graph.meta);
+    if (store.txDepth === 0) runPostCommitHygiene(store);
+    return ver;
 }
 
 function sameOptionalBlob(a, b) {
@@ -1045,7 +1164,11 @@ export function writeGraphDiffToSqlite(store, graph) {
         CREATE INDEX IF NOT EXISTS idx_graph_nodes_path ON graph_nodes(path);
         CREATE INDEX IF NOT EXISTS idx_graph_edges_in_walk ON graph_edges(target, relation, source, confidence, type_only);
     `);
-    return commitGraphMetaVersion(store, graph.meta);
+    store._needsWalTruncate = true;
+    store._pruneStaleWiring = true;
+    const ver = commitGraphMetaVersion(store, graph.meta);
+    if (store.txDepth === 0) runPostCommitHygiene(store);
+    return ver;
 }
 
 const NON_CODE_KINDS_SQL = "'doc', 'manifest', 'workflow', 'web', 'asset', 'config', 'other'";
@@ -1063,13 +1186,14 @@ function insertInto(store, nodes, edges) {
  * Stores the meta data of the graph with its new size, after a change of a part of it. Returns the new version and the
  * counts.
  */
-function commitUpdate(store) {
+function commitUpdate(store, { pruneStaleWiring = true } = {}) {
     const counts = readGraphCountsFromSqlite(store),
         { nodeCount, edgeCount } = counts;
-    return {
-        ...counts,
-        version: commitGraphMetaVersion(store, { ...readGraphMetaFromSqlite(store), nodeCount, edgeCount }),
-    };
+    store._needsWalTruncate = true;
+    if (pruneStaleWiring) store._pruneStaleWiring = true;
+    const version = commitGraphMetaVersion(store, { ...readGraphMetaFromSqlite(store), nodeCount, edgeCount });
+    if (store.txDepth === 0) runPostCommitHygiene(store);
+    return { ...counts, version };
 }
 
 /** Replaces the definitions of some files, and all links with these relations that start in them. */
@@ -1084,7 +1208,7 @@ export function replaceCodeInSqlite(store, { files, relations, nodes, edges }) {
         removeEdges.run(path, path, path, ...relations);
     }
     insertInto(store, nodes, edges);
-    return commitUpdate(store);
+    return commitUpdate(store, { pruneStaleWiring: true });
 }
 
 /** Replaces everything that is not code, and all links but those with the relations `kept`. */
@@ -1092,7 +1216,7 @@ export function replaceDocsInSqlite(store, { kept, nodes, edges }) {
     prepareStmt(store, `DELETE FROM graph_edges WHERE relation NOT IN (${placeholders(kept)})`).run(...kept);
     store.db.exec(`DELETE FROM graph_nodes WHERE kind IN (${NON_CODE_KINDS_SQL})`);
     insertInto(store, nodes, edges);
-    return commitUpdate(store);
+    return commitUpdate(store, { pruneStaleWiring: false });
 }
 
 export function flushWiringJsonIfDirty(outDir) {
@@ -1103,7 +1227,7 @@ export function flushWiringJsonIfDirty(outDir) {
     const { json, graphHash } = serializeGraph(loaded.graph, { alreadySorted: true });
     writeSerializedGraph(json, outDir);
     withSqliteTransaction(store, () => setSqliteMetaMany(store, { wiring_dirty: "0", graph_hash: graphHash }));
-    checkpointSqliteStore(outDir, "PASSIVE");
+    checkpointSqliteStore(outDir, "TRUNCATE");
     return true;
 }
 
@@ -1747,6 +1871,219 @@ export function listFrictionEvents(storeOrOutDir, opts = {}) {
             detail: r.detail ?? null,
         }));
     }, []);
+}
+
+function dirBytesTotal(dirPath, depth = 0) {
+    if (depth > 8) return 0;
+    const st = tryLstatSync(dirPath);
+    if (!st || st.isSymbolicLink()) return 0;
+    if (st.isFile()) return st.size;
+    if (!st.isDirectory()) return 0;
+    let total = 0;
+    let entries;
+    try {
+        entries = readdirSync(dirPath, { withFileTypes: true });
+    } catch {
+        return 0;
+    }
+    for (const ent of entries) total += dirBytesTotal(join(dirPath, ent.name), depth + 1);
+    return total;
+}
+
+function isVerifiedPlexerCacheDir(plexerDir) {
+    const st = tryLstatSync(plexerDir);
+    if (!st || st.isSymbolicLink() || !st.isDirectory()) return false;
+    return (
+        existsSync(join(plexerDir, CACHE_DIR, SQLITE_FILE)) ||
+        existsSync(join(plexerDir, ".graph", "wiring.json")) ||
+        existsSync(join(plexerDir, CACHE_DIR, "config.json"))
+    );
+}
+
+function resolveMainRepoAndCommonDir(repoRoot) {
+    const absRoot = resolve(repoRoot);
+    const dirs = resolveGitDirs(absRoot);
+    if (!dirs?.commonDir) return { mainRoot: absRoot, commonDir: null };
+    const commonDir = resolve(dirs.commonDir);
+    const mainRoot = basename(commonDir) === ".git" ? dirname(commonDir) : absRoot;
+    return { mainRoot, commonDir };
+}
+
+function isValidWorktreePointer(wtRoot, expectedGitDir) {
+    const ptr = readGitFilePointer(wtRoot);
+    if (!ptr?.gitDir || !existsSync(ptr.gitDir)) return false;
+    if (!expectedGitDir) return true;
+    return (
+        (tryRealpath(ptr.gitDir) ?? resolve(ptr.gitDir)) === (tryRealpath(expectedGitDir) ?? resolve(expectedGitDir))
+    );
+}
+
+function collectRegisteredWorktrees(commonDir) {
+    const liveRoots = new Set();
+    const staleRoots = new Set();
+    const wtMetaDir = commonDir ? join(commonDir, "worktrees") : null;
+    if (!wtMetaDir || !existsSync(wtMetaDir)) return { liveRoots, staleRoots };
+    let entries;
+    try {
+        entries = readdirSync(wtMetaDir, { withFileTypes: true });
+    } catch {
+        return { liveRoots, staleRoots };
+    }
+    for (const ent of entries) {
+        if (!ent.isDirectory()) continue;
+        const metaDir = join(wtMetaDir, ent.name);
+        const gitdirFile = join(metaDir, "gitdir");
+        let raw;
+        try {
+            raw = readFileSync(gitdirFile, "utf8").trim();
+        } catch {
+            continue;
+        }
+        if (!raw) continue;
+        const wtRoot = dirname(resolve(metaDir, raw));
+        if (isValidWorktreePointer(wtRoot, metaDir)) liveRoots.add(tryRealpath(wtRoot) ?? wtRoot);
+        else staleRoots.add(wtRoot);
+    }
+    return { liveRoots, staleRoots };
+}
+
+function collectLocalWorktreeCandidates(mainRoot) {
+    const candidates = new Set();
+    for (const relBase of [".claude/worktrees", ".worktrees"]) {
+        const base = join(mainRoot, relBase);
+        const st = tryLstatSync(base);
+        if (!st || st.isSymbolicLink() || !st.isDirectory()) continue;
+        let entries;
+        try {
+            entries = readdirSync(base, { withFileTypes: true });
+        } catch {
+            continue;
+        }
+        for (const ent of entries) {
+            if (ent.isDirectory() && !ent.isSymbolicLink()) candidates.add(join(base, ent.name));
+        }
+    }
+    return candidates;
+}
+
+function isProtectedOrLiveCheckout(wtRoot, liveRoots, protectedRoots) {
+    const abs = resolve(wtRoot);
+    const real = tryRealpath(abs) ?? abs;
+    if (liveRoots.has(real) || protectedRoots.has(real)) return true;
+    const dotGit = join(abs, ".git");
+    const st = tryLstatSync(dotGit);
+    if (!st) return false;
+    if (st.isDirectory()) return true;
+    return st.isFile() && isValidWorktreePointer(abs, null);
+}
+
+function compactLivePlexerDir(ctxDir, { dryRun, pruneWiring }) {
+    let walReclaimed = 0,
+        wiringReclaimed = 0,
+        wiringRemoved = false;
+    if (dryRun) {
+        walReclaimed = tryStatSync(`${sqliteStorePath(ctxDir)}-wal`)?.size ?? 0;
+        const wSt = sqliteHasGraph(ctxDir) ? tryLstatSync(join(ctxDir, ".graph", "wiring.json")) : null;
+        if (pruneWiring && wSt?.isFile()) {
+            wiringReclaimed = wSt.size;
+            wiringRemoved = true;
+        }
+        return { walReclaimed, wiringReclaimed, wiringRemoved };
+    }
+    walReclaimed = checkpointSqlitePath(ctxDir, "TRUNCATE").reclaimedBytes;
+    if (pruneWiring) {
+        const wRes = removeStaleWiringJson(ctxDir, { requireSqlite: true });
+        wiringRemoved = wRes.removed;
+        wiringReclaimed = wRes.reclaimedBytes;
+    }
+    return { walReclaimed, wiringReclaimed, wiringRemoved };
+}
+
+function localWorktreePlexerDir(wtRoot) {
+    const absRoot = resolve(wtRoot);
+    const envDir = process.env.PLEXER_DIR?.trim();
+    if (envDir && !isAbsolute(envDir)) {
+        const candidate = resolve(absRoot, envDir);
+        if (candidate !== absRoot && isWithinRoot(candidate, absRoot)) return candidate;
+    }
+    return join(absRoot, "plexer");
+}
+
+function collectProtectedContextDirs(liveRoots, protectedRoots) {
+    const protectedCtxDirs = new Set();
+    for (const root of new Set([...liveRoots, ...protectedRoots])) {
+        for (const candidate of [contextDirFor(root), join(root, "plexer")]) {
+            const abs = resolve(candidate);
+            protectedCtxDirs.add(abs);
+            const real = tryRealpath(abs);
+            if (real) protectedCtxDirs.add(real);
+        }
+    }
+    return protectedCtxDirs;
+}
+
+/**
+ * Safely prunes orphaned git worktree `plexer/` directories and checkpoints/compacts live worktrees.
+ * Never deletes active main-repo or live worktree DBs, including when `PLEXER_DIR` points to an absolute path.
+ */
+export function pruneOrphanedWorktrees(repoRoot, opts = {}) {
+    const { dryRun = false, compactLive = true, pruneWiring = true, protectRoots = [] } = opts;
+    const { mainRoot, commonDir } = resolveMainRepoAndCommonDir(repoRoot);
+    const { liveRoots, staleRoots } = collectRegisteredWorktrees(commonDir);
+    const realMain = tryRealpath(mainRoot) ?? mainRoot;
+    liveRoots.add(realMain);
+    const protectedRoots = new Set([realMain, tryRealpath(resolve(repoRoot)) ?? resolve(repoRoot)]);
+    for (const p of protectRoots) if (p) protectedRoots.add(tryRealpath(resolve(p)) ?? resolve(p));
+    const protectedCtxDirs = collectProtectedContextDirs(liveRoots, protectedRoots);
+    const candidates = new Set([...staleRoots, ...collectLocalWorktreeCandidates(mainRoot)]);
+    const prunedWorktrees = [],
+        compactedLive = [],
+        removedWiring = [],
+        skipped = [];
+    let reclaimedBytes = 0;
+
+    for (const wtRoot of candidates) {
+        const absWtRoot = resolve(wtRoot);
+        const ctxDir = localWorktreePlexerDir(absWtRoot);
+        if (!isVerifiedPlexerCacheDir(ctxDir)) continue;
+        const realCtx = tryRealpath(ctxDir) ?? resolve(ctxDir);
+        const isProtectedCtx =
+            !isWithinRoot(ctxDir, absWtRoot) ||
+            realCtx === (tryRealpath(absWtRoot) ?? absWtRoot) ||
+            protectedCtxDirs.has(resolve(ctxDir)) ||
+            protectedCtxDirs.has(realCtx);
+        if (
+            isProtectedCtx ||
+            isProtectedOrLiveCheckout(absWtRoot, liveRoots, protectedRoots) ||
+            isLiveSyncLock(ctxDir)
+        ) {
+            skipped.push(ctxDir);
+            continue;
+        }
+        const bytes = dirBytesTotal(ctxDir);
+        if (!dryRun) {
+            closeSqliteStores(ctxDir);
+            tryRmSync(ctxDir, { recursive: true, force: true });
+        }
+        prunedWorktrees.push({ path: ctxDir, bytes });
+        reclaimedBytes += bytes;
+    }
+
+    if (compactLive) {
+        const compactedDirs = new Set();
+        for (const liveRoot of liveRoots) {
+            const ctxDir = contextDirFor(liveRoot);
+            const key = tryRealpath(ctxDir) ?? resolve(ctxDir);
+            if (compactedDirs.has(key) || !sqliteStoreExists(ctxDir)) continue;
+            compactedDirs.add(key);
+            const res = compactLivePlexerDir(ctxDir, { dryRun, pruneWiring });
+            if (res.walReclaimed > 0) compactedLive.push({ path: ctxDir, walReclaimed: res.walReclaimed });
+            if (res.wiringRemoved)
+                removedWiring.push({ path: join(ctxDir, ".graph", "wiring.json"), bytes: res.wiringReclaimed });
+            reclaimedBytes += res.walReclaimed + res.wiringReclaimed;
+        }
+    }
+    return { mainRoot, dryRun, prunedWorktrees, compactedLive, removedWiring, skipped, reclaimedBytes };
 }
 
 registerGraphCacheClearer((outDir, opts) => {

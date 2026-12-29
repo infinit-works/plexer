@@ -13,6 +13,7 @@ import {
 } from "../../graph/callers.js";
 import { fuseLspReferencesForSymbol, mergeLspHitsIntoCallers } from "../../lsp/fuse.js";
 import { fileReader } from "../../util/spans.js";
+import { capCliTextOutput } from "../argv.js";
 import {
     parseChoiceOption,
     parseDepthOption,
@@ -52,6 +53,64 @@ async function addLanguageServerHits(entries, root, graph, opts, sharedPool) {
     }
 }
 
+function parseCallersRequestOptions(ctx, opts) {
+    const direction =
+        parseChoiceOption(ctx.invokedName === "callees" ? "out" : opts.direction, "--direction", ["in", "out"], ctx) ??
+        "in";
+    const confidence = opts.all ? "all" : parseChoiceOption(opts.confidence, "--confidence", ["extracted", "all"], ctx);
+    const depth = parseDepthOption(opts.depth, "--depth", ctx) ?? (ctx.invokedName === "impact" ? 2 : 1);
+    const maxBytes = parseNonNegIntOption(opts.maxBytes, "--max-bytes", ctx, 128);
+    const maxLines = parseNonNegIntOption(opts.maxLines, "--max-lines", ctx, 1);
+    if (
+        (opts.maxBytes !== undefined && maxBytes === undefined) ||
+        (opts.maxLines !== undefined && maxLines === undefined)
+    )
+        return null;
+    return {
+        direction,
+        maxBytes,
+        maxLines,
+        asked: {
+            direction,
+            confidence,
+            depth,
+            in: opts.in,
+            limit: parseNonNegIntOption(opts.limit, "--limit", ctx, 1),
+            links: Boolean(opts.links),
+        },
+    };
+}
+
+async function runWorkspaceCallers(ctx, { root, globalDir, queries, opts, asked, shown, capText, fail }) {
+    const { federateCallers } = await import("../../workspace/workspace.js");
+    let answer;
+    try {
+        answer = federateCallers(root, globalDir, queries, { ...asked, ...shown });
+    } catch (err) {
+        return fail(err instanceof Error ? err.message : String(err));
+    }
+    if (!answer.found) return fail(answer.text);
+    if (opts.json) {
+        return ctx.outLine(
+            JSON.stringify(
+                {
+                    query: queries.length === 1 ? queries[0] : queries,
+                    matches: answer.matches,
+                    ...(answer.coverage ? { note: answer.coverage } : {}),
+                },
+                null,
+                2,
+            ),
+        );
+    }
+    const cappedWs = capText(answer.text);
+    ctx.writeOut(cappedWs);
+    if (cappedWs === answer.text) {
+        for (const { repo, text } of answer.blocks) await rememberShownSource(ctx, root, text, `${repo}/`);
+    }
+    return undefined;
+}
+
 export async function runCallersAction(ctx, symbolsArg, opts) {
     const { rawList, dirArg } = ctx.splitTrailingDir(symbolsArg);
     const queries = rawList.flatMap((arg) =>
@@ -63,19 +122,9 @@ export async function runCallersAction(ctx, symbolsArg, opts) {
     const dir = ctx.queryRoot(dirArg),
         globalDir = ctx.getGlobalDir(),
         root = resolve(ctx.cwd, dir);
-    const direction =
-        parseChoiceOption(ctx.invokedName === "callees" ? "out" : opts.direction, "--direction", ["in", "out"], ctx) ??
-        "in";
-    const confidence = opts.all ? "all" : parseChoiceOption(opts.confidence, "--confidence", ["extracted", "all"], ctx);
-    const depth = parseDepthOption(opts.depth, "--depth", ctx) ?? (ctx.invokedName === "impact" ? 2 : 1);
-    const asked = {
-        direction,
-        confidence,
-        depth,
-        in: opts.in,
-        limit: parseNonNegIntOption(opts.limit, "--limit", ctx, 1),
-        links: Boolean(opts.links),
-    };
+    const parsed = parseCallersRequestOptions(ctx, opts);
+    if (!parsed) return undefined;
+    const { direction, maxBytes, maxLines, asked } = parsed;
     await ctx.refreshBefore(dir, opts, {
         bounded: true,
         targetPaths: queries.filter((name) => name.includes("/") || /\.[A-Za-z0-9]{1,8}$/.test(name)),
@@ -85,37 +134,17 @@ export async function runCallersAction(ctx, symbolsArg, opts) {
         direction,
         source: Boolean(opts.full) || opts.source !== false,
         seenSpans,
-        budgetBytes: opts.full ? CALLERS_FULL_BUDGET_BYTES : CALLERS_BUDGET_BYTES,
+        budgetBytes: maxBytes ?? (opts.full ? CALLERS_FULL_BUDGET_BYTES : CALLERS_BUDGET_BYTES),
     };
+    const capText = (t) =>
+        maxBytes !== undefined || maxLines !== undefined ? capCliTextOutput(t, { maxLines, maxBytes }) : t;
     const fail = (message) => {
         ctx.errLine(`✗ ${message}`);
         ctx.exit(1);
     };
 
     if (readWorkspaceMeta(dir, globalDir)) {
-        const { federateCallers } = await import("../../workspace/workspace.js");
-        let answer;
-        try {
-            answer = federateCallers(root, globalDir, queries, { ...asked, ...shown });
-        } catch (err) {
-            return fail(err instanceof Error ? err.message : String(err));
-        }
-        if (!answer.found) return fail(answer.text);
-        if (opts.json)
-            return ctx.outLine(
-                JSON.stringify(
-                    {
-                        query: queries.length === 1 ? queries[0] : queries,
-                        matches: answer.matches,
-                        ...(answer.coverage ? { note: answer.coverage } : {}),
-                    },
-                    null,
-                    2,
-                ),
-            );
-        ctx.writeOut(answer.text);
-        for (const { repo, text } of answer.blocks) await rememberShownSource(ctx, root, text, `${repo}/`);
-        return undefined;
+        return runWorkspaceCallers(ctx, { root, globalDir, queries, opts, asked, shown, capText, fail });
     }
 
     const contextDir = contextDirFor(root, globalDir),
@@ -145,7 +174,7 @@ export async function runCallersAction(ctx, symbolsArg, opts) {
                 2,
             ),
         );
-    const text = formatCallers(entries, read, shown);
+    const text = capText(formatCallers(entries, read, shown));
     ctx.writeOut(text);
     await rememberShownSource(ctx, root, text);
     return undefined;

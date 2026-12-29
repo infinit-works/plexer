@@ -1,9 +1,17 @@
 /** Short notes about a file or symbol, kept in the index. Plexer shows one only with the code it is about. */
-import { existsSync } from "node:fs";
-import { openSqliteStore, prepareStmt, sqliteStorePath, withSqliteTransaction } from "./sqlite-store.js";
+import { resolve } from "node:path";
+import { statOf } from "../util/fs.js";
+import {
+    openSqliteStore,
+    prepareStmt,
+    registerSqliteQueryCacheInvalidator,
+    sqliteStorePath,
+    withSqliteTransaction,
+} from "./sqlite-store.js";
 import { normalizeRelFile } from "../util/spans.js";
 
 const MAX_GRAPH_LEARNINGS = 200;
+const MAX_EMPTY_CACHE = 128;
 const VALID_KINDS = new Set(["invariant", "decision", "pitfall", "note"]);
 const MAX_NOTE_LEN = 240;
 const MAX_SCOPE_LEN = 200;
@@ -23,11 +31,70 @@ CREATE INDEX IF NOT EXISTS idx_graph_learnings_scope ON graph_learnings(scope_pa
 CREATE INDEX IF NOT EXISTS idx_graph_learnings_symbol ON graph_learnings(symbol);`;
 
 const ensuredDbs = new WeakSet();
+const emptyLearningsCache = new Map();
 const cleanText = (v, maxLen) =>
     String(v ?? "")
         .replace(/\s+/g, " ")
         .trim()
         .slice(0, maxLen);
+
+registerSqliteQueryCacheInvalidator((outDir) => {
+    if (outDir != null) emptyLearningsCache.delete(resolve(outDir));
+    else emptyLearningsCache.clear();
+});
+
+export function invalidateLearningsCache(outDir = null) {
+    if (outDir != null) emptyLearningsCache.delete(resolve(outDir));
+    else emptyLearningsCache.clear();
+}
+
+function dbFileSig(outDir) {
+    if (!outDir) return null;
+    const dbPath = sqliteStorePath(outDir);
+    const main = statOf(dbPath);
+    if (!main) return null;
+    const wal = statOf(`${dbPath}-wal`);
+    return `${main.dev}:${main.ino}:${main.mtimeMs}:${main.size}|${wal?.mtimeMs ?? 0}:${wal?.size ?? 0}`;
+}
+
+function setEmptyCache(absDir, sig, empty) {
+    if (!emptyLearningsCache.has(absDir) && emptyLearningsCache.size >= MAX_EMPTY_CACHE) {
+        emptyLearningsCache.delete(emptyLearningsCache.keys().next().value);
+    }
+    emptyLearningsCache.delete(absDir);
+    emptyLearningsCache.set(absDir, { sig, empty });
+}
+
+function checkHasLearnings(outDir) {
+    if (!outDir) return { hasRows: false, store: null };
+    const absDir = resolve(outDir);
+    const sig = dbFileSig(absDir);
+    if (!sig) {
+        emptyLearningsCache.delete(absDir);
+        return { hasRows: false, store: null };
+    }
+    const cached = emptyLearningsCache.get(absDir);
+    if (cached && cached.sig === sig && cached.empty) {
+        return { hasRows: false, store: null };
+    }
+    const store = openSqliteStore(absDir, { create: false, readOnly: true });
+    if (!store || !hasLearningsTable(store)) {
+        setEmptyCache(absDir, sig, true);
+        return { hasRows: false, store: null };
+    }
+    const hasAny = Boolean(prepareStmt(store, "SELECT 1 AS ok FROM graph_learnings LIMIT 1").get()?.ok);
+    setEmptyCache(absDir, sig, !hasAny);
+    return { hasRows: hasAny, store: hasAny ? store : null };
+}
+
+export function hasGraphLearnings(outDir) {
+    try {
+        return checkHasLearnings(outDir).hasRows;
+    } catch (err) {
+        if (isStorageErr(err)) return false;
+        throw err;
+    }
+}
 
 function ensureLearningsTable(store) {
     if (!store?.db || ensuredDbs.has(store.db)) return;
@@ -49,7 +116,7 @@ function hasLearningsTable(store) {
 }
 
 function sqliteDbExists(outDir) {
-    return Boolean(outDir && existsSync(sqliteStorePath(outDir)));
+    return Boolean(outDir && dbFileSig(outDir) !== null);
 }
 
 export function addGraphLearning(outDir, { scopePath = "", symbol = "", kind = "note", note = "" } = {}) {
@@ -98,16 +165,16 @@ export function addGraphLearning(outDir, { scopePath = "", symbol = "", kind = "
             ).run(count - MAX_GRAPH_LEARNINGS);
         }
     });
+    invalidateLearningsCache(outDir);
     return { ok: true, learning: saved };
 }
 
 const isStorageErr = (err) => Boolean(err && typeof err === "object" && ("code" in err || "errcode" in err));
 
 export function listGraphLearnings(outDir, { scopePath = "", symbol = "", limit = 50 } = {}) {
-    if (!sqliteDbExists(outDir)) return [];
     try {
-        const store = openSqliteStore(outDir, { create: false, readOnly: true });
-        if (!store || !hasLearningsTable(store)) return [];
+        const { hasRows, store } = checkHasLearnings(outDir);
+        if (!hasRows || !store) return [];
         const cap = Math.max(1, Math.min(200, Number(limit) || 50));
         const normScope = normalizeRelFile(cleanText(scopePath, MAX_SCOPE_LEN)).replace(/\/+$/, "");
         const normSym = cleanText(symbol, MAX_SYMBOL_LEN).toLowerCase();
@@ -142,6 +209,7 @@ export function removeGraphLearning(outDir, id) {
         const store = openSqliteStore(outDir, { create: false });
         if (!store || !hasLearningsTable(store)) return { ok: false, removed: 0 };
         const res = prepareStmt(store, "DELETE FROM graph_learnings WHERE id = ?").run(numId);
+        invalidateLearningsCache(outDir);
         return { ok: true, removed: Number(res.changes || 0) };
     } catch (err) {
         if (isStorageErr(err)) return { ok: false, removed: 0 };
@@ -150,7 +218,6 @@ export function removeGraphLearning(outDir, id) {
 }
 
 export function queryMatchingLearnings(outDir, { files = [], symbols = [], limit = 2 } = {}) {
-    if (!sqliteDbExists(outDir)) return [];
     const normFiles = [...new Set((files ?? []).map((f) => normalizeRelFile(f)).filter(Boolean))];
     const normSyms = new Set(
         (symbols ?? [])
@@ -163,8 +230,8 @@ export function queryMatchingLearnings(outDir, { files = [], symbols = [], limit
     );
     if (normFiles.length === 0 && normSyms.size === 0) return [];
     try {
-        const store = openSqliteStore(outDir, { create: false, readOnly: true });
-        if (!store || !hasLearningsTable(store)) return [];
+        const { hasRows, store } = checkHasLearnings(outDir);
+        if (!hasRows || !store) return [];
         const rows = prepareStmt(
             store,
             "SELECT id, scope_path, symbol, kind, note, updated_at FROM graph_learnings ORDER BY updated_at DESC, id DESC LIMIT 200",

@@ -3,6 +3,7 @@ import { isAbsolute, join, relative, resolve } from "node:path";
 import { describeBreak } from "../../blast/breaks.js";
 import { contextDirFor, isTestPath, toPosixPath } from "../../util/paths.js";
 import { fuseLspReferencesForSymbol } from "../../lsp/fuse.js";
+import { capCliTextOutput, captureExternalStdout } from "../argv.js";
 import { parseChoiceOption, parseDepthOption, parseNonNegIntOption } from "./context.js";
 import { plural } from "../../util/spans.js";
 
@@ -454,76 +455,125 @@ async function executeWorkspaceBlast(ctx, root, globalDir, opts, diffBase, limit
     return executeWorkspaceDiffBlast(ctx, repos, missing, opts, diffBase, limit);
 }
 
+async function runWithCappedBlastOutput(ctx, caps, fn) {
+    if (caps.maxBytes === undefined && caps.maxLines === undefined) return fn(ctx);
+    let captured = "";
+    const wrapped = {
+        ...ctx,
+        writeOut: (chunk) => {
+            captured += String(chunk ?? "");
+        },
+        outLine: (line = "") => {
+            captured += `${line}\n`;
+        },
+    };
+    try {
+        return await fn(wrapped);
+    } finally {
+        if (captured) ctx.writeOut(capCliTextOutput(captured, caps));
+    }
+}
+
+async function runExternalBlastCapped(ctx, caps, fn) {
+    if (caps.maxBytes === undefined && caps.maxLines === undefined) return ctx.runExternal(fn);
+    const captured = await captureExternalStdout(ctx, fn);
+    if (captured) ctx.writeOut(capCliTextOutput(captured, caps));
+}
+
+async function collectDeletedDiffImpacts(root, contextDir, preDiff, limit) {
+    const deletedPaths = new Set(preDiff.files.filter((f) => isDeletedDiffEntry(root, f)).map((f) => f.path));
+    if (deletedPaths.size === 0) return undefined;
+    const [{ loadGraphCached }, { computeSymbolPostEditImpact }] = await Promise.all([
+        import("../../context/graph-store.js"),
+        import("../../blast/blast.js"),
+    ]);
+    const preGraph = loadGraphCached(contextDir);
+    const deletedImpacts = new Map();
+    for (const f of preDiff.files) {
+        if (!deletedPaths.has(f.path)) continue;
+        const baseImpact = preGraph
+            ? computeSymbolPostEditImpact(preGraph, root, {
+                  file: f.path,
+                  diffLines: f.oldRanges?.length ? f.oldRanges : undefined,
+                  limit,
+              })
+            : { file: f.path, symbols: [], callers: [], tests: [], driftLinks: [] };
+        deletedImpacts.set(f.path, {
+            ...baseImpact,
+            callers: baseImpact.callers.filter((c) => !deletedPaths.has(c.file)),
+            status: "deleted",
+            deleted: true,
+        });
+    }
+    return deletedImpacts;
+}
+
+async function runScopedBlastRoute(ctx, { firstArg, opts, caps }) {
+    const dir = ctx.queryRoot(firstArg && ctx.isBlastRepoDir(firstArg) ? firstArg : undefined);
+    const root = resolve(ctx.cwd, dir),
+        globalDir = ctx.getGlobalDir(),
+        contextDir = contextDirFor(root, globalDir);
+    const diffBase = typeof opts.diff === "string" ? opts.diff : opts.base;
+    const limit = parseNonNegIntOption(opts.limit, "--limit", ctx, 1) ?? MAX_LISTED;
+    const { readWorkspaceMeta } = await import("../../context/workspace-path.js");
+    if (readWorkspaceMeta(root, globalDir)) {
+        return runWithCappedBlastOutput(ctx, caps, (c) =>
+            executeWorkspaceBlast(c, root, globalDir, opts, diffBase, limit),
+        );
+    }
+    let preDiff, deletedImpacts;
+    if (!opts.file && opts.diff !== undefined) {
+        preDiff = await readValidatedDiff(ctx, root, diffBase);
+        if (!preDiff) return undefined;
+        deletedImpacts = await collectDeletedDiffImpacts(root, contextDir, preDiff, limit);
+    }
+    const refreshTargets = opts.files?.length ? opts.files : opts.file ? [opts.file] : [];
+    await ctx.refreshBefore(dir, opts, { bounded: refreshTargets.length > 0, targetPaths: refreshTargets });
+    return runWithCappedBlastOutput(ctx, caps, (c) =>
+        runScopedSymbolBlast(c, root, contextDir, opts, diffBase, { limit, diff: preDiff, deletedImpacts }),
+    );
+}
+
+function resolveFullBlastArgs(ctx, firstArg, secondArg, opts) {
+    if (secondArg !== undefined) {
+        if (opts.base !== undefined) {
+            ctx.errLine(`✗ cannot pass both --base "${opts.base}" and a positional base ref "${firstArg}"`);
+            ctx.exit(1);
+            return null;
+        }
+        return { base: firstArg, dirArg: secondArg };
+    }
+    if (firstArg === undefined) return { base: opts.base, dirArg: undefined };
+    return opts.base !== undefined || ctx.isBlastRepoDir(firstArg)
+        ? { base: opts.base, dirArg: firstArg }
+        : { base: firstArg, dirArg: undefined };
+}
+
 export async function executeBlastAction(ctx, targetsArg, maybeSecond, maybeOpts) {
     const isArrayCall = Array.isArray(targetsArg);
     const posArgs = isArrayCall
         ? targetsArg.filter((a) => a !== undefined)
         : [targetsArg, maybeSecond].filter((a) => a !== undefined);
     let opts = isArrayCall ? maybeSecond || {} : maybeOpts || {};
+    const maxBytes = parseNonNegIntOption(opts.maxBytes, "--max-bytes", ctx, 128);
+    const maxLines = parseNonNegIntOption(opts.maxLines, "--max-lines", ctx, 1);
+    if (
+        (opts.maxBytes !== undefined && maxBytes === undefined) ||
+        (opts.maxLines !== undefined && maxLines === undefined)
+    )
+        return;
+    const caps =
+        opts.json || opts.format === "json" ? { maxBytes: undefined, maxLines: undefined } : { maxBytes, maxLines };
     const { files: posFiles, rest } = await resolvePositionalBlastFiles(ctx, posArgs, opts);
     if (posFiles.length === 1) opts = { ...opts, file: posFiles[0] };
     else if (posFiles.length > 1) opts = { ...opts, files: posFiles };
-    let [firstArg, secondArg] = rest;
+    const [firstArg, secondArg] = rest;
     if (opts.file || opts.files?.length || opts.diff !== undefined) {
-        const dir = ctx.queryRoot(firstArg && ctx.isBlastRepoDir(firstArg) ? firstArg : undefined);
-        const root = resolve(ctx.cwd, dir),
-            globalDir = ctx.getGlobalDir(),
-            contextDir = contextDirFor(root, globalDir);
-        const diffBase = typeof opts.diff === "string" ? opts.diff : opts.base;
-        const limit = parseNonNegIntOption(opts.limit, "--limit", ctx, 1) ?? MAX_LISTED;
-        const { readWorkspaceMeta } = await import("../../context/workspace-path.js");
-        if (readWorkspaceMeta(root, globalDir)) {
-            return executeWorkspaceBlast(ctx, root, globalDir, opts, diffBase, limit);
-        }
-        let preDiff, deletedImpacts;
-        if (!opts.file && opts.diff !== undefined) {
-            preDiff = await readValidatedDiff(ctx, root, diffBase);
-            if (!preDiff) return;
-            const deletedPaths = new Set(preDiff.files.filter((f) => isDeletedDiffEntry(root, f)).map((f) => f.path));
-            if (deletedPaths.size > 0) {
-                const [{ loadGraphCached }, { computeSymbolPostEditImpact }] = await Promise.all([
-                    import("../../context/graph-store.js"),
-                    import("../../blast/blast.js"),
-                ]);
-                const preGraph = loadGraphCached(contextDir);
-                deletedImpacts = new Map();
-                for (const f of preDiff.files) {
-                    if (!deletedPaths.has(f.path)) continue;
-                    const baseImpact = preGraph
-                        ? computeSymbolPostEditImpact(preGraph, root, {
-                              file: f.path,
-                              diffLines: f.oldRanges?.length ? f.oldRanges : undefined,
-                              limit,
-                          })
-                        : { file: f.path, symbols: [], callers: [], tests: [], driftLinks: [] };
-                    deletedImpacts.set(f.path, {
-                        ...baseImpact,
-                        callers: baseImpact.callers.filter((c) => !deletedPaths.has(c.file)),
-                        status: "deleted",
-                        deleted: true,
-                    });
-                }
-            }
-        }
-        const refreshTargets = opts.files?.length ? opts.files : opts.file ? [opts.file] : [];
-        await ctx.refreshBefore(dir, opts, { bounded: refreshTargets.length > 0, targetPaths: refreshTargets });
-        return runScopedSymbolBlast(ctx, root, contextDir, opts, diffBase, { limit, diff: preDiff, deletedImpacts });
+        return runScopedBlastRoute(ctx, { firstArg, opts, caps });
     }
-    let base = opts.base,
-        dirArg;
-    if (secondArg !== undefined) {
-        if (opts.base !== undefined) {
-            ctx.errLine(`✗ cannot pass both --base "${opts.base}" and a positional base ref "${firstArg}"`);
-            ctx.exit(1);
-            return;
-        }
-        base = firstArg;
-        dirArg = secondArg;
-    } else if (firstArg !== undefined) {
-        if (opts.base !== undefined || ctx.isBlastRepoDir(firstArg)) dirArg = firstArg;
-        else base = firstArg;
-    }
-    const dir = ctx.queryRoot(dirArg);
+    const resolved = resolveFullBlastArgs(ctx, firstArg, secondArg, opts);
+    if (!resolved) return;
+    const dir = ctx.queryRoot(resolved.dirArg);
     await ctx.refreshBefore(dir, opts);
     const format =
         parseChoiceOption(opts.format, "--format", ["text", "markdown", "mermaid", "json"], ctx) ??
@@ -531,9 +581,9 @@ export async function executeBlastAction(ctx, targetsArg, maybeSecond, maybeOpts
     const depth = parseDepthOption(opts.depth, "--depth", ctx) ?? 2;
     const { runBlastCommand } = await import("../../blast/blast-cli.js");
     const exportVizFn = opts.exportViz ? (await import("../../viz/export.js")).exportViz : undefined;
-    await ctx.runExternal(() =>
+    await runExternalBlastCapped(ctx, format === "json" ? {} : caps, () =>
         runBlastCommand(dir, {
-            base,
+            base: resolved.base,
             depth,
             format,
             exportViz: opts.exportViz,

@@ -159,6 +159,17 @@ if (sub === "_daemon") {
             if (isPipe || existsSync(sockPath)) {
                 const version = readCurrentVersion(import.meta.url);
                 const codeStamp = computeCodeStamp(fileURLToPath(new URL("..", import.meta.url)));
+                const clientEnv = {};
+                for (const key of ["ANTIGRAVITY_AGENT", "PLEXER_COMPACT_HASHES"]) {
+                    if (process.env[key]) clientEnv[key] = process.env[key];
+                }
+                for (const [k, v] of Object.entries(process.env)) {
+                    if (k.startsWith("AGY_") && v) clientEnv[k] = v;
+                }
+                const antigravityPipeCap =
+                    process.env.AGY_PIPE_CAP === "0" || process.env.ANTIGRAVITY_AGENT === "0"
+                        ? false
+                        : process.env.ANTIGRAVITY_AGENT === "1" || process.env.AGY_PIPE_CAP === "1";
                 const req = {
                     id: 1,
                     type: "cli",
@@ -167,6 +178,8 @@ if (sub === "_daemon") {
                     argv: process.argv.slice(2),
                     cwd: process.cwd(),
                     sessionId: rules.sessionIdFrom(process.env),
+                    antigravityPipeCap,
+                    ...(Object.keys(clientEnv).length ? { env: clientEnv } : {}),
                     ...(preReadStdinText !== undefined ? { stdinText: preReadStdinText } : {}),
                 };
                 const rpcTimeoutMs = rules.cliTimeoutMs(sub, process.env);

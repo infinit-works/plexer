@@ -4,6 +4,63 @@
 import { existsSync, statSync } from "node:fs";
 import { resolve } from "node:path";
 import { replacedCommand } from "../util/replaced.js";
+import { truncateFenceSafeBytes } from "../util/truncate.js";
+
+/** Applies clean line and UTF-8 byte caps to non-JSON CLI text output. */
+export function capCliTextOutput(text, { maxLines, maxBytes } = {}) {
+    let out = String(text ?? "");
+    if (!out) return out;
+    const hadNl = out.endsWith("\n");
+    if (Number.isInteger(maxLines) && maxLines >= 1) {
+        const lines = (hadNl ? out.slice(0, -1) : out).split("\n");
+        if (lines.length > maxLines) {
+            if (maxLines === 1) {
+                out = lines[0];
+            } else {
+                const kept = lines.slice(0, maxLines - 1);
+                out = `${kept.join("\n")}\n… (+${lines.length - kept.length} more lines)`;
+            }
+            if (hadNl) out += "\n";
+        }
+    }
+    if (Number.isInteger(maxBytes) && maxBytes >= 1 && Buffer.byteLength(out, "utf8") > maxBytes) {
+        const bodyLimit = hadNl && maxBytes > 1 ? maxBytes - 1 : maxBytes;
+        const cut = truncateFenceSafeBytes(hadNl ? out.slice(0, -1) : out, bodyLimit, {
+            footer: "… [truncated]",
+        });
+        out = hadNl && maxBytes > 1 ? `${cut}\n` : cut;
+    }
+    return out;
+}
+
+/** Captures stdout written during an external CLI runner invocation (both captured and live modes). */
+export async function captureExternalStdout(ctx, fn) {
+    let captured = "";
+    const prevIoOut = ctx.io.writeOut;
+    const prevProcOut = process.stdout.write;
+    const writeChunk = (chunk, enc, cb) => {
+        captured += Buffer.isBuffer(chunk)
+            ? chunk.toString(typeof enc === "string" ? enc : "utf8")
+            : String(chunk ?? "");
+        if (typeof enc === "function") enc();
+        else if (typeof cb === "function") cb();
+        return true;
+    };
+    if (ctx.io.isCaptured) {
+        ctx.io.writeOut = (s) => {
+            captured += String(s ?? "");
+        };
+    } else {
+        process.stdout.write = writeChunk;
+    }
+    try {
+        await ctx.runExternal(fn);
+    } finally {
+        ctx.io.writeOut = prevIoOut;
+        process.stdout.write = prevProcOut;
+    }
+    return captured;
+}
 
 const b = (key, long, desc, extra = {}) => ({ key, long, type: "bool", ...extra, desc });
 const bf = (key, long, desc, extra = {}) => b(key, long, desc, { default: false, ...extra });
@@ -111,6 +168,7 @@ const COMMAND_SPECS = [
             bf("skeleton", "--skeleton", "signatures only"),
             bf("callers", "--callers", "also list callers in other files"),
             bf("hashes", "--hashes", "start each line with a short hash that `patch` can check"),
+            bf("compactHashes", "--compact-hashes", "start each line with a compact 2-char hash", { hidden: true }),
             r("focus", "--focus", "symbols to show in full with --fold", {
                 short: "-f",
                 default: [],
@@ -121,11 +179,12 @@ const COMMAND_SPECS = [
             s("query", "--query", "find a JSON key or pattern in a saved log"),
             s("section", "--section", "print one Markdown section of a saved log"),
             s("limit", "--limit", "most lines for each place", { short: "-n" }),
+            s("maxLines", "--max-lines", "same as --limit"),
             s("maxBytes", "--max-bytes", "most bytes to print"),
             OPT_JSON,
             ...OPT_REFRESH,
         ],
-        { aliases: ["view"] },
+        { aliases: ["view", "skeleton"] },
     ),
     cmd(
         "batch",
@@ -136,6 +195,7 @@ const COMMAND_SPECS = [
             s("maxBytes", "--max-bytes", "most bytes to print, shared fairly (default 8800)"),
             s("maxLines", "--max-lines", "most lines for each `read`"),
             bf("full", "--full", "do not shorten `read`"),
+            bf("compactHashes", "--compact-hashes", "pass compact hashes to read ops", { hidden: true }),
             ...["read", "view", "grep", "callers", "blast"].map((k) =>
                 r(k, `--${k}`, `add one ${k}`, { default: [], noSplitCommas: true }),
             ),
@@ -213,6 +273,8 @@ const COMMAND_SPECS = [
             s("direction", "--direction", "in (who uses it, default) or out (what it uses)"),
             s("depth", "--depth", "steps to follow, or all (default 1)", { short: "-d" }),
             s("limit", "--limit", "most results for each symbol", { short: "-n" }),
+            s("maxLines", "--max-lines", "most lines to print"),
+            s("maxBytes", "--max-bytes", "most bytes to print"),
             ...OPT_SOURCE,
             ...OPT_FULL,
             bf("links", "--links", "also list docs, settings and workflows that name it"),
@@ -247,6 +309,8 @@ const COMMAND_SPECS = [
             s("base", "--base", "compare with where this branch left the ref"),
             s("depth", "--depth", "steps to follow, or all (default 2)", { short: "-d" }),
             s("limit", "--limit", "most callers, tests and linked files (default 10)", { short: "-n" }),
+            s("maxLines", "--max-lines", "most lines to print"),
+            s("maxBytes", "--max-bytes", "most bytes to print"),
             s("format", "--format", "text (default), markdown, mermaid or json"),
             bf("markdown", "--markdown", "same as --format markdown"),
             bf("mermaid", "--mermaid", "same as --format mermaid"),
@@ -308,6 +372,7 @@ const COMMAND_SPECS = [
             OPT_IN,
             s("budget", "--budget", "most bytes to print (default 8000)"),
             s("maxBytes", "--max-bytes", "same as --budget"),
+            s("maxLines", "--max-lines", "most lines to print"),
             OPT_JSON,
             ...OPT_REFRESH,
         ],
@@ -379,6 +444,7 @@ const COMMAND_SPECS = [
             s("beforeContext", "--before-context", "lines before each match", { short: "-B" }),
             s("context", "--context", "lines around each match", { short: "-C" }),
             r("ext", "--ext", "only these extensions, such as .ts,.luau"),
+            r("glob", "--glob", "only files matching this glob pattern", { short: "-g", noSplitCommas: true }),
             v("path", "--path", "same as --in"),
             s("maxLines", "--max-lines", "most lines to print"),
             s("maxBytes", "--max-bytes", "most bytes to print"),
@@ -388,7 +454,7 @@ const COMMAND_SPECS = [
             OPT_JSON,
             ...OPT_REFRESH,
         ],
-        { allowDashPositionals: true },
+        { aliases: ["search"], allowDashPositionals: true },
     ),
     cmd(
         "map",
@@ -522,6 +588,30 @@ const COMMAND_SPECS = [
         },
     ),
     cmd(
+        "gc",
+        "Prune orphaned git worktree caches, checkpoint WAL files, and enforce CAS caps",
+        [pos("dir", { optional: true, default: "." })],
+        [
+            OPT_DRY_RUN,
+            ...pair(
+                "cas",
+                "--cas",
+                "--no-cas",
+                "also prune ast-cas and health-cas caches (default)",
+                "skip global CAS",
+            ),
+            ...pair(
+                "worktrees",
+                "--worktrees",
+                "--no-worktrees",
+                "prune orphaned worktree caches (default)",
+                "skip worktree pruning",
+            ),
+            OPT_JSON,
+        ],
+        { dispatchCommand: "build" },
+    ),
+    cmd(
         "learn",
         "Keep notes about a file or symbol for later sessions",
         [pos("action", { optional: true, default: "list" }), pos("args", { variadic: true, optional: true })],
@@ -540,7 +630,7 @@ const COMMAND_GROUPS = [
     ["Find code", ["explore", "read", "grep", "callers", "map", "batch"]],
     ["Check a change", ["blast", "diff", "test", "diag", "exec", "health"]],
     ["Change code", ["patch", "rename", "move", "refactor"]],
-    ["Set up", ["init", "setup", "config", "status", "build", "check", "uninstall"]],
+    ["Set up", ["init", "setup", "config", "status", "build", "check", "gc", "uninstall"]],
 ];
 /** What the value of an option is called in its help. */
 const VALUE_NAMES = {
@@ -688,7 +778,8 @@ function formatCommandHelp(spec) {
                 : `${opt.long} ${opt.type === "optionalString" ? `[${value}]` : `<${value}>`}`;
         const label = opt.short ? `${opt.short}, ${shown}` : `    ${shown}`;
         // `--no-open` says enough when opening is the default.
-        if (seen.has(opt.long) || (opt.type === "bool" && /\((?:default|always on)\)$/.test(opt.desc))) continue;
+        if (opt.hidden || seen.has(opt.long) || (opt.type === "bool" && /\((?:default|always on)\)$/.test(opt.desc)))
+            continue;
         seen.add(opt.long);
         optLines.push(`  ${label.padEnd(30)} ${opt.desc}`);
     }
@@ -885,6 +976,10 @@ export function parseCliArgv(rawArgv = process.argv, { cwd = process.cwd(), vers
 
     const lookup = buildOptionLookup(spec);
     const state = { opts: buildDefaultOpts(spec), explicitOpts: new Set(), positionals: [], extraArgs: [] };
+    if (invokedName === "skeleton") {
+        state.opts.skeleton = true;
+        state.explicitOpts.add("skeleton");
+    }
     let afterDD = false;
     for (let i = 0; i < restArgs.length; ) {
         const tok = restArgs[i];
@@ -937,7 +1032,7 @@ export function parseCliArgv(rawArgv = process.argv, { cwd = process.cwd(), vers
     }
     return {
         type: "run",
-        command: spec.name,
+        command: spec.dispatchCommand ?? spec.name,
         invokedName,
         globalOpts,
         opts: state.opts,

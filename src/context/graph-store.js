@@ -6,6 +6,7 @@ import {
     openSqliteStore,
     queryNodesByPathFromSqlite,
     readGraphFromSqlite,
+    removeStaleWiringJson,
     sameWalRevision,
     sqliteHasGraph,
     sqliteWalRevision,
@@ -267,4 +268,9 @@ export function readWiring(projectDir, overrideDir) {
         if (loaded?.graph) return loaded.graph;
     }
     return readGraph(join(ctxDir, ".graph", "wiring.json"));
+}
+
+/** Removes redundant `.graph/wiring.json` once SQLite holds a valid graph, preserving read-only fallback otherwise. */
+export function pruneStaleWiringJson(outDir) {
+    return removeStaleWiringJson(outDir, { requireSqlite: true });
 }

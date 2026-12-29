@@ -19,6 +19,7 @@ import {
     fmtLine,
     isSensitiveOrDotPath,
     isSpanCovered,
+    lineAnchorHash,
     parseSpanSpec,
     resolveSafeRepoFile,
     spanRange,
@@ -31,6 +32,10 @@ import { markdownFence, suggestClosestFiles, suggestClosestSymbols } from "./tex
 const MAX_SINGLE_SPAN_LINES = 320;
 const MIN_READ_SEEN_EDGE_TRIM_LINES = 20;
 const MAX_READ_CALLER_EDGES = 64;
+const fmtCompactHashedLine = (n, text) => `${n}#${lineAnchorHash(text)}| ${text}`;
+const isCompactHashesEnabled = (opts) =>
+    opts?.compactHashes !== undefined ? Boolean(opts.compactHashes) : process.env.PLEXER_COMPACT_HASHES === "1";
+const lineFormatterFor = (item) => (item.hashes ? fmtHashedLine : item.compactHashes ? fmtCompactHashedLine : fmtLine);
 const normSlashes = (p) => String(p ?? "").replace(/\\/g, "/");
 const stripRootOrRel = (p, rootPrefix = "") => {
     const s = normSlashes(p).replace(/^\.\//, "");
@@ -54,7 +59,15 @@ const isArtEdge = (e) => Boolean(e && ARTIFACT_LINK_RELATIONS.has(e.relation));
 function parseReadSpanSpec(spec, rootPrefix = "") {
     const parsed = parseSpanSpec(spec);
     if (!parsed) return null;
-    const rawFile = normSlashes(parsed.file);
+    let rawFile = normSlashes(parsed.file);
+    let symbol = parsed.symbol;
+    if (!parsed.hasExplicitRange) {
+        const rustGenericM = /^(.+\.rs):([A-Za-z_][A-Za-z0-9_:.#<>',\s]*)$/.exec(parsed.raw);
+        if (rustGenericM) {
+            rawFile = normSlashes(rustGenericM[1]);
+            symbol = rustGenericM[2].trim();
+        }
+    }
     const file = stripRootOrRel(rawFile, rootPrefix);
     if (parsed.hasExplicitRange) {
         const hasEnd = /:L?\d+-L?\d+$/i.test(parsed.raw);
@@ -62,22 +75,282 @@ function parseReadSpanSpec(spec, rootPrefix = "") {
         const end = hasEnd ? Math.max(start, parsed.end) : start + 30;
         return { raw: parsed.raw, file, start, end, hasExplicitRange: true, symbol: null };
     }
-    if (parsed.symbol)
-        return { raw: parsed.raw, file, start: 1, end: 120, hasExplicitRange: false, symbol: parsed.symbol };
+    if (symbol) return { raw: parsed.raw, file, start: 1, end: 120, hasExplicitRange: false, symbol };
     return { raw: parsed.raw, file, start: 1, end: 120, hasExplicitRange: false, symbol: null };
+}
+
+function stripRustGenerics(text) {
+    let out = "";
+    let depth = 0;
+    for (let i = 0; i < text.length; i++) {
+        const ch = text[i];
+        if (ch === "<") depth++;
+        else if (ch === ">") depth = Math.max(0, depth - 1);
+        else if (depth === 0) out += ch;
+    }
+    return out;
+}
+
+function parseQualifiedSymbolTarget(targetName) {
+    const cleaned = stripRustGenerics(String(targetName ?? "")).replace(/\s+/g, "");
+    const normSep = cleaned.replace(/::/g, ".");
+    const lastSep = Math.max(normSep.lastIndexOf("."), normSep.lastIndexOf(":"), normSep.lastIndexOf("#"));
+    if (lastSep <= 0 || lastSep === normSep.length - 1)
+        return { qualifier: null, method: normSep, normalized: normSep };
+    const rawQual = normSep.slice(0, lastSep);
+    const qualTail = rawQual.split(/[.:#]/).pop() || rawQual;
+    return { qualifier: qualTail, method: normSep.slice(lastSep + 1), normalized: normSep };
 }
 
 function matchesQualified(n, target, ci) {
     const norm = (s) => (ci ? s.toLowerCase() : s);
-    const t = norm(target);
+    const parsed = parseQualifiedSymbolTarget(target);
+    const t = norm(parsed.normalized);
     const name = norm(n.name);
     if (name === t) return true;
+    if (n.owner && parsed.qualifier) {
+        const own = norm(stripRustGenerics(n.owner));
+        if (own === norm(parsed.qualifier) && name === norm(parsed.method)) return true;
+    }
     if (n.owner) {
         const own = norm(n.owner);
         if (`${own}.${name}` === t || `${own}:${name}` === t || `${own}#${name}` === t) return true;
     }
-    const id = norm(n.id);
+    const id = norm(String(n.id ?? "").replace(/#\d+$/, ""));
     return id.endsWith(`#${t}`) || id.endsWith(`.${t}`) || id.endsWith(`:${t}`);
+}
+
+const RUST_IMPL_KEYWORDS = new Set([
+    "impl",
+    "unsafe",
+    "default",
+    "for",
+    "where",
+    "dyn",
+    "mut",
+    "const",
+    "crate",
+    "self",
+    "super",
+    "pub",
+]);
+
+function extractRustImplOwners(header) {
+    const body = header.replace(/^\s*(?:unsafe\s+)?impl\b/, "");
+    const withoutWhere = body.split(/\bwhere\b/)[0] ?? body;
+    let i = 0;
+    while (i < withoutWhere.length && /\s/.test(withoutWhere[i])) i++;
+    if (withoutWhere[i] === "<") {
+        let depth = 1;
+        for (i += 1; i < withoutWhere.length && depth > 0; i++) {
+            if (withoutWhere[i] === "<") depth++;
+            else if (withoutWhere[i] === ">") depth--;
+        }
+    }
+    const rest = withoutWhere.slice(i);
+    const owners = new Set();
+    for (const part of rest.split(/\bfor\b/)) {
+        for (const m of part.matchAll(/(?:[A-Za-z_][A-Za-z0-9_]*::)*([A-Za-z_][A-Za-z0-9_]*)/g)) {
+            const ident = m[1];
+            if (ident && !RUST_IMPL_KEYWORDS.has(ident)) owners.add(ident);
+        }
+    }
+    return owners;
+}
+
+const RUST_FN_HEADER_RE =
+    /^(?:pub(?:\s*\([^)]*\))?\s+)?(?:default\s+)?(?:const\s+)?(?:async\s+)?(?:unsafe\s+)?(?:extern(?:\s+"[^"]*")?\s+)?fn\s+([A-Za-z_][A-Za-z0-9_]*)\b/;
+
+function advanceRustComment(line, i, state) {
+    const ch = line[i];
+    const next = line[i + 1];
+    if (ch === "/" && next === "*") {
+        state.blockComment++;
+        return i + 1;
+    }
+    if (ch === "*" && next === "/") {
+        state.blockComment--;
+        return i + 1;
+    }
+    return i;
+}
+
+function advanceRustString(line, i, state) {
+    if (line[i] === "\\" && line[i + 1] !== undefined) return i + 1;
+    if (line[i] === '"') state.inString = false;
+    return i;
+}
+
+const RUST_CHAR_LITERAL_RE = /^'(?:\\(?:u\{[0-9a-fA-F_]+\}|x[0-9a-fA-F]{2}|[^])|[^'\\])'/;
+
+function matchRustRawStringStart(line, i) {
+    if (i > 0 && /[A-Za-z0-9_]/.test(line[i - 1])) return null;
+    let pos = i;
+    if ((line[pos] === "b" || line[pos] === "c") && line[pos + 1] === "r") pos++;
+    if (line[pos] !== "r") return null;
+    let hashes = 0;
+    pos++;
+    while (line[pos] === "#") {
+        hashes++;
+        pos++;
+    }
+    return line[pos] === '"' ? { endIdx: pos, hashes } : null;
+}
+
+function advanceRustRawString(line, i, state) {
+    if (line[i] !== '"') return i;
+    for (let k = 1; k <= state.rawHashes; k++) {
+        if (line[i + k] !== "#") return i;
+    }
+    const end = i + state.rawHashes;
+    state.rawHashes = -1;
+    return end;
+}
+
+function tryConsumeRustLiteralOrComment(line, i, state) {
+    const ch = line[i];
+    const next = line[i + 1];
+    if (ch === "/" && next === "*") {
+        state.blockComment++;
+        return i + 1;
+    }
+    const rawStart = matchRustRawStringStart(line, i);
+    if (rawStart) {
+        state.rawHashes = rawStart.hashes;
+        return rawStart.endIdx;
+    }
+    const isByteChar = ch === "b" && next === "'" && (i === 0 || !/[A-Za-z0-9_]/.test(line[i - 1]));
+    if (ch === "'" || isByteChar) {
+        const qPos = isByteChar ? i + 1 : i;
+        const charM = RUST_CHAR_LITERAL_RE.exec(line.slice(qPos));
+        if (charM) return qPos + charM[0].length - 1;
+    }
+    if (ch === '"') {
+        state.inString = true;
+        return i;
+    }
+    return -1;
+}
+
+function scanRustCodeLine(line, state) {
+    let code = "";
+    let delta = 0;
+    for (let i = 0; i < line.length; i++) {
+        if (state.blockComment > 0) {
+            i = advanceRustComment(line, i, state);
+            continue;
+        }
+        if (state.rawHashes >= 0) {
+            i = advanceRustRawString(line, i, state);
+            continue;
+        }
+        if (state.inString) {
+            i = advanceRustString(line, i, state);
+            continue;
+        }
+        const ch = line[i];
+        if (ch === "/" && line[i + 1] === "/") break;
+        const consumed = tryConsumeRustLiteralOrComment(line, i, state);
+        if (consumed >= 0) {
+            i = consumed;
+            continue;
+        }
+        if (ch === "{") delta++;
+        else if (ch === "}") delta--;
+        code += ch;
+    }
+    return { code, delta };
+}
+
+function updateRustImplHeader(ctx, code, trimmed, depthBefore) {
+    if (ctx.pendingImpl !== null) {
+        ctx.pendingImpl += ` ${trimmed}`;
+        if (code.includes("{")) {
+            const header = ctx.pendingImpl.slice(0, ctx.pendingImpl.indexOf("{"));
+            ctx.implStack.push({ owners: extractRustImplOwners(header), exitDepth: depthBefore });
+            ctx.pendingImpl = null;
+        } else if (code.includes(";")) {
+            ctx.pendingImpl = null;
+        }
+        return;
+    }
+    if (ctx.pendingFn || !/^(?:unsafe\s+)?impl(?:\s|<)/.test(trimmed)) return;
+    if (code.includes("{")) {
+        const header = trimmed.slice(0, trimmed.indexOf("{"));
+        ctx.implStack.push({ owners: extractRustImplOwners(header), exitDepth: depthBefore });
+    } else if (!code.includes(";")) {
+        ctx.pendingImpl = trimmed;
+    }
+}
+
+function updateRustImplMethod(ctx, code, trimmed, depthBefore, depth, lineNo) {
+    if (ctx.pendingFn) {
+        if (!ctx.pendingFn.opened && code.includes("{")) ctx.pendingFn.opened = true;
+        const done =
+            (ctx.pendingFn.opened && depth <= ctx.pendingFn.baseDepth) || (!ctx.pendingFn.opened && code.includes(";"));
+        if (done) {
+            ctx.methods.push({
+                name: ctx.pendingFn.name,
+                owners: ctx.pendingFn.owners,
+                start: ctx.pendingFn.start,
+                end: lineNo,
+            });
+            ctx.pendingFn = null;
+        }
+        return;
+    }
+    const activeImpl = ctx.implStack[ctx.implStack.length - 1];
+    if (!activeImpl || depthBefore !== activeImpl.exitDepth + 1) return;
+    const fnM = RUST_FN_HEADER_RE.exec(trimmed);
+    if (!fnM) return;
+    const opened = code.includes("{");
+    if ((opened && depth <= depthBefore) || (!opened && code.includes(";"))) {
+        ctx.methods.push({ name: fnM[1], owners: activeImpl.owners, start: lineNo, end: lineNo });
+        return;
+    }
+    ctx.pendingFn = { name: fnM[1], owners: activeImpl.owners, start: lineNo, baseDepth: depthBefore, opened };
+}
+
+function collectRustImplMethods(lines) {
+    const ctx = { methods: [], implStack: [], pendingImpl: null, pendingFn: null };
+    const scanState = { blockComment: 0, inString: false, rawHashes: -1 };
+    let depth = 0;
+    for (let idx = 0; idx < lines.length; idx++) {
+        const depthBefore = depth;
+        const { code, delta } = scanRustCodeLine(lines[idx], scanState);
+        depth = Math.max(0, depth + delta);
+        const trimmed = code.trim();
+        updateRustImplHeader(ctx, code, trimmed, depthBefore);
+        updateRustImplMethod(ctx, code, trimmed, depthBefore, depth, idx + 1);
+        while (ctx.implStack.length > 0 && depth <= ctx.implStack[ctx.implStack.length - 1].exitDepth) {
+            ctx.implStack.pop();
+        }
+    }
+    return ctx.methods;
+}
+
+function findRustImplMethodSpan(lines, targetName) {
+    if (!Array.isArray(lines) || lines.length === 0 || !targetName) return null;
+    const { qualifier, method } = parseQualifiedSymbolTarget(targetName);
+    if (!method) return null;
+    const implMethods = collectRustImplMethods(lines);
+    if (implMethods.length === 0) return null;
+    const ownerMatches = (owners, q, ci) => {
+        if (!ci) return owners.has(q);
+        const ql = q.toLowerCase();
+        for (const o of owners) if (o.toLowerCase() === ql) return true;
+        return false;
+    };
+    for (const ci of [false, true]) {
+        const mTarget = ci ? method.toLowerCase() : method;
+        const hit = qualifier
+            ? implMethods.find(
+                  (m) => (ci ? m.name.toLowerCase() : m.name) === mTarget && ownerMatches(m.owners, qualifier, ci),
+              )
+            : implMethods.find((m) => (ci ? m.name.toLowerCase() : m.name) === mTarget);
+        if (hit) return { start: hit.start, end: hit.end };
+    }
+    return null;
 }
 
 function lookupSpanTarget(fileNodes, targetName) {
@@ -87,9 +360,9 @@ function lookupSpanTarget(fileNodes, targetName) {
             fileNodes.find((n) => matchesQualified(n, targetName, true));
         if (q) return q;
     }
-    const rawBare = targetName.split(/[.:#]/).pop() || targetName;
+    const { method: rawBare, normalized } = parseQualifiedSymbolTarget(targetName);
     for (const ci of [false, true]) {
-        const t = ci ? targetName.toLowerCase() : targetName;
+        const t = ci ? normalized.toLowerCase() : normalized;
         const b = ci ? rawBare.toLowerCase() : rawBare;
         const norm = (s) => (ci ? s.toLowerCase() : s);
         const hit =
@@ -99,7 +372,7 @@ function lookupSpanTarget(fileNodes, targetName) {
                 return nn === b || nn.endsWith(`.${b}`) || nn.endsWith(`:${b}`);
             }) ??
             fileNodes.find((n) => {
-                const id = norm(n.id);
+                const id = norm(String(n.id ?? "").replace(/#\d+$/, ""));
                 return id.endsWith(`#${t}`) || id.endsWith(`.${b}`);
             });
         if (hit) return hit;
@@ -229,20 +502,33 @@ function resolveSpanBlockRequest(rawSpec, resolvePath, read, qctx, indexedPaths,
                 error: `cannot resolve symbol "${parsed.symbol}" in "${resolvedFile}" — no wiring graph (run \`plexer build\` first)`,
             };
         const fileNodes = getPathNodes(qctx, resolvedFile).filter((n) => !isFileLikeNode(n) && n.span);
-        const matchNode = lookupSpanTarget(fileNodes, parsed.symbol);
-        if (!matchNode) {
+        const isRustFile = resolvedFile.toLowerCase().endsWith(".rs");
+        const hasQual = /[.:#]/.test(parsed.symbol);
+        let sr = null;
+        if (isRustFile && hasQual) {
+            const exactQ =
+                fileNodes.find((n) => matchesQualified(n, parsed.symbol, false)) ??
+                fileNodes.find((n) => matchesQualified(n, parsed.symbol, true));
+            sr = exactQ ? spanRange(exactQ.span) : findRustImplMethodSpan(lines, parsed.symbol);
+        }
+        if (!sr) {
+            const matchNode = lookupSpanTarget(fileNodes, parsed.symbol);
+            sr = matchNode
+                ? spanRange(matchNode.span)
+                : isRustFile
+                  ? findRustImplMethodSpan(lines, parsed.symbol)
+                  : null;
+        }
+        if (!sr) {
             const sug = suggestClosestSymbols(parsed.symbol, fileNodes, { max: 3, withSpan: true });
             const msg = sug.length
                 ? `no symbol "${parsed.symbol}" in "${resolvedFile}" — did you mean: ${sug.join(", ")}?`
                 : `no symbol "${parsed.symbol}" in "${resolvedFile}"`;
             return { spec: rawSpec, file: resolvedFile, error: msg };
         }
-        const sr = spanRange(matchNode.span);
-        if (sr) {
-            spanStartLine = sr.start;
-            spanEndLine = sr.end;
-            hasExplicit = true;
-        }
+        spanStartLine = sr.start;
+        spanEndLine = sr.end;
+        hasExplicit = true;
     }
     if (hasExplicit && spanStartLine > lines.length) {
         return {
@@ -360,7 +646,7 @@ function materializeSpanBlock(item, end) {
         };
     }
     const slice = [];
-    const lineFmt = item.hashes ? fmtHashedLine : fmtLine;
+    const lineFmt = lineFormatterFor(item);
     if (item.trimmedHead) slice.push(`// [seen: ${item.file}:L${item.trimmedHead[0]}-L${item.trimmedHead[1]}]`);
     for (let ln = item.start; ln <= end; ln++) slice.push(lineFmt(ln, item.lines[ln - 1]));
     if (item.trimmedTail && end >= item.unpooledEnd)
@@ -390,6 +676,7 @@ function materializeSpanBlock(item, end) {
             trimmedHead: item.trimmedHead ?? null,
             trimmedTail: item.trimmedTail ?? null,
             hashes: Boolean(item.hashes),
+            compactHashes: Boolean(item.compactHashes),
             start: item.start,
             targetEnd: item.targetEnd,
             unpooledEnd: item.unpooledEnd,
@@ -413,7 +700,7 @@ function fitItemToByteShare(item, byteBudget, minLinesFloor) {
             "utf8",
         ) + 96;
     let chosenEnd = item.start;
-    const lineFmt = item.hashes ? fmtHashedLine : fmtLine;
+    const lineFmt = lineFormatterFor(item);
     for (let ln = item.start; ln <= maxEnd; ln++) {
         const lineBytes = Buffer.byteLength(`${lineFmt(ln, item.lines[ln - 1])}\n`, "utf8");
         if (ln > minEnd && used + lineBytes > byteBudget) break;
@@ -552,7 +839,8 @@ function fitReadBlocksToBudget(fullResults, activeIndices, maxBytes) {
     const fixedOverhead = fullResults
         .filter((r) => r.item.error || r.item.alreadySeen)
         .reduce((a, r) => a + r.bytes, 0);
-    const totalPool = Math.max(1200, maxBytes - fixedOverhead);
+    const poolFloor = Math.min(1200, Math.max(128, maxBytes));
+    const totalPool = Math.max(poolFloor, maxBytes - fixedOverhead);
     const sorted = activeIndices
         .map((idx, pos) => ({ idx, pos, bytes: fullResults[idx].bytes }))
         .sort((a, b) => a.bytes - b.bytes || a.pos - b.pos);
@@ -567,15 +855,17 @@ function fitReadBlocksToBudget(fullResults, activeIndices, maxBytes) {
         }
     }
     const finalBlocks = fullResults.map((r) => r.block);
+    const blockFloor = Math.min(400, Math.max(128, maxBytes));
+    const minLines = maxBytes < 600 ? 1 : 5;
     let budgetLeft = totalPool;
     for (let i = 0; i < sorted.length; i++) {
         const { idx, bytes } = sorted[i];
-        const target = Math.max(400, Math.max(waterCap, Math.floor(budgetLeft / (sorted.length - i))));
+        const target = Math.max(blockFloor, Math.max(waterCap, Math.floor(budgetLeft / (sorted.length - i))));
         if (bytes <= target) {
             finalBlocks[idx] = fullResults[idx].block;
             budgetLeft = Math.max(0, budgetLeft - bytes);
         } else {
-            const fitted = fitItemToByteShare(fullResults[idx].item, Math.min(budgetLeft, target), 5);
+            const fitted = fitItemToByteShare(fullResults[idx].item, Math.min(budgetLeft, target), minLines);
             finalBlocks[idx] = fitted.block;
             budgetLeft = Math.max(0, budgetLeft - fitted.bytes);
         }
@@ -631,6 +921,7 @@ function blockToBudgetEntry(blk) {
                 trimmedHead: m.trimmedHead,
                 trimmedTail: m.trimmedTail,
                 hashes: m.hashes,
+                compactHashes: Boolean(m.compactHashes),
                 symbol: m.symbol ?? null,
                 hasExplicitRange: Boolean(m.hasExplicitRange),
             },
@@ -642,6 +933,7 @@ function blockToBudgetEntry(blk) {
     let trimmedHead = null;
     let trimmedTail = null;
     let hasHashes = false;
+    let hasCompactHashes = false;
     const lines = new Array(unpooledEnd);
     for (const raw of String(blk.code ?? "").split("\n")) {
         const mMore = /^… \(\+(\d+) more lines/.exec(raw);
@@ -657,11 +949,14 @@ function blockToBudgetEntry(blk) {
             else trimmedTail = [s, e];
             continue;
         }
-        const mLine = /^(\d+)(?:#([0-9a-f]{2}))?: (.*)$/.exec(raw);
+        const mLine = /^(\d+)(?:#([0-9a-f]{2}))?([:|]) (.*)$/.exec(raw);
         if (mLine) {
-            if (mLine[2]) hasHashes = true;
+            if (mLine[2]) {
+                if (mLine[3] === "|") hasCompactHashes = true;
+                else hasHashes = true;
+            }
             const ln = Number(mLine[1]);
-            if (ln >= 1 && ln <= unpooledEnd) lines[ln - 1] = mLine[3];
+            if (ln >= 1 && ln <= unpooledEnd) lines[ln - 1] = mLine[4];
         }
     }
     return {
@@ -679,6 +974,7 @@ function blockToBudgetEntry(blk) {
             trimmedHead,
             trimmedTail,
             hashes: hasHashes,
+            compactHashes: hasCompactHashes,
         },
     };
 }
@@ -763,7 +1059,12 @@ export function readSpans(dir, spanSpecs, opts = {}) {
     const items = coalesceResolvedSpanRequests(
         specs.map((s) => resolveSpanBlockRequest(s, resolvePath, read, qctx, indexedPaths, effOpts, rootPrefix)),
     );
-    if (opts.hashes) for (const it of items) if (!it.error) it.hashes = true;
+    const compactHashes = !opts.hashes && isCompactHashesEnabled(opts);
+    if (opts.hashes) {
+        for (const it of items) if (!it.error) it.hashes = true;
+    } else if (compactHashes) {
+        for (const it of items) if (!it.error) it.compactHashes = true;
+    }
     const deltaCtx = applyReadDeltaGuard(items, opts, full);
     if (!full && opts.seenSpans && opts.allowSeenStub === true) {
         const covOpts = {

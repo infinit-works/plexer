@@ -1,6 +1,7 @@
 import { existsSync, statSync } from "node:fs";
 import { isAbsolute, join, relative, resolve } from "node:path";
-import { contextDirFor, normalizePathPrefix, pathUnderPrefix, toPosixPath } from "../../util/paths.js";
+import { capCliTextOutput, captureExternalStdout } from "../argv.js";
+import { contextDirFor, matchGlob, normalizePathPrefix, pathUnderPrefix, toPosixPath } from "../../util/paths.js";
 import { hasPlexerIndex } from "../../graph/root.js";
 import {
     cachedNearestPlexerRoot,
@@ -15,13 +16,22 @@ export async function executeExploreAction(ctx, queryArgs, opts) {
         root = resolve(ctx.cwd, dir),
         contextDir = ctx.getGlobalDir();
     const query = (Array.isArray(queryArgs) ? queryArgs : [queryArgs]).filter(Boolean).join(" ");
+    const explicitBudget = parseNonNegIntOption(opts.budget, "--budget", ctx, 1000);
+    const explicitMaxBytes = parseNonNegIntOption(opts.maxBytes, "--max-bytes", ctx, 128);
+    const maxLines = parseNonNegIntOption(opts.maxLines, "--max-lines", ctx, 1);
+    if (
+        (opts.budget !== undefined && explicitBudget === undefined) ||
+        (opts.maxBytes !== undefined && explicitMaxBytes === undefined) ||
+        (opts.maxLines !== undefined && maxLines === undefined)
+    )
+        return;
     await ctx.refreshBefore(dir, opts, { bounded: true });
     const [{ DEFAULT_EXPLORE_BUDGET_BYTES, explore }, { readWorkspaceMeta }] = await Promise.all([
         import("../../graph/explore.js"),
         import("../../context/workspace-path.js"),
     ]);
-    const budget =
-        parseNonNegIntOption(opts.budget ?? opts.maxBytes, "--budget", ctx, 1000) ?? DEFAULT_EXPLORE_BUDGET_BYTES;
+    const requestedBudget = explicitBudget ?? explicitMaxBytes ?? DEFAULT_EXPLORE_BUDGET_BYTES;
+    const budget = Math.max(1000, requestedBudget);
     const asked = { budgetBytes: Math.min(budget, ctx.io.batchMaxBytes ?? budget), in: opts.in };
     let answer;
     try {
@@ -35,8 +45,12 @@ export async function executeExploreAction(ctx, queryArgs, opts) {
     }
     if (opts.json) ctx.outLine(JSON.stringify(answer, null, 2));
     else {
-        ctx.writeOut(answer.text);
-        await rememberShownSource(ctx, root, answer.text, answer.repo ? `${answer.repo}/` : "");
+        const rendered =
+            explicitMaxBytes !== undefined || maxLines !== undefined
+                ? capCliTextOutput(answer.text, { maxLines, maxBytes: explicitMaxBytes })
+                : answer.text;
+        ctx.writeOut(rendered);
+        await rememberShownSource(ctx, root, rendered, answer.repo ? `${answer.repo}/` : "");
     }
     if (!answer.ok) ctx.exit(1);
 }
@@ -187,8 +201,24 @@ function parseGrepOptions(ctx, opts, scopes) {
     };
 }
 
-async function grepWorkspace(ctx, dir, patterns, grepOpts) {
+async function grepWorkspace(ctx, dir, patterns, grepOpts, globFilter = null) {
     const globalDir = ctx.getGlobalDir();
+    if (globFilter?.needsPostFilter) {
+        const [{ federateGrep }, { formatGrepResult, zeroHitNote }] = await Promise.all([
+            import("../../workspace/workspace.js"),
+            import("../../search/grep-cli.js"),
+        ]);
+        try {
+            const rawResults = patterns.map((pattern) => federateGrep(dir, globalDir, pattern, grepOpts).result);
+            emitFilteredOrCappedGrepResults(ctx, rawResults, grepOpts, globFilter, formatGrepResult, zeroHitNote);
+        } catch (err) {
+            const message = err instanceof Error ? err.message : String(err);
+            if (grepOpts.json) ctx.outLine(JSON.stringify({ error: message }, null, 2));
+            else ctx.errLine(message);
+            ctx.exit(1);
+        }
+        return;
+    }
     if (!grepOpts.json || patterns.length === 1) {
         const { runWorkspaceGrep } = await import("../../workspace/workspace-cli.js");
         await ctx.runExternal(() => {
@@ -209,6 +239,143 @@ async function grepWorkspace(ctx, dir, patterns, grepOpts) {
     if (failed) ctx.exit(1);
 }
 
+function expandBraceGlob(raw) {
+    const s = String(raw ?? "")
+        .trim()
+        .replace(/\\/g, "/")
+        .replace(/^\.\//, "");
+    const m = /^([^{}]*)\{([^{}]+)\}([^{}]*)$/.exec(s);
+    if (!m) return s ? [s] : [];
+    return m[2]
+        .split(",")
+        .map((part) => `${m[1]}${part.trim()}${m[3]}`)
+        .filter(Boolean);
+}
+
+function compileGrepGlobFilter(rawGlobs) {
+    const items = listOf(rawGlobs)
+        .map((g) => String(g ?? "").trim())
+        .filter(Boolean);
+    if (items.length === 0) return null;
+    const includes = [],
+        excludes = [],
+        inferredExts = [];
+    let allSimpleExt = true;
+    for (const raw of items) {
+        const isNeg = raw.startsWith("!");
+        const expanded = expandBraceGlob(isNeg ? raw.slice(1) : raw);
+        for (const pat of expanded) {
+            if (isNeg) {
+                excludes.push(pat);
+                allSimpleExt = false;
+                continue;
+            }
+            includes.push(pat);
+            const extM = /^(?:\*\*\/)?\*(\.[a-z0-9]+)$/i.exec(pat);
+            if (extM) inferredExts.push(extM[1].toLowerCase());
+            else allSimpleExt = false;
+        }
+    }
+    return {
+        includes,
+        excludes,
+        inferredExts: allSimpleExt && inferredExts.length > 0 ? [...new Set(inferredExts)] : [],
+        needsPostFilter: !allSimpleExt || excludes.length > 0,
+    };
+}
+
+function matchSingleGlobPattern(pat, relPath) {
+    const norm = toPosixPath(String(relPath ?? "")).replace(/^\.\//, "");
+    if (matchGlob(pat, norm)) return true;
+    if (!pat.includes("/")) return matchGlob(`**/${pat}`, norm);
+    return false;
+}
+
+function matchesGlobFilter(relPath, filter) {
+    if (!filter) return true;
+    if (filter.includes.length > 0 && !filter.includes.some((p) => matchSingleGlobPattern(p, relPath))) return false;
+    if (filter.excludes.some((p) => matchSingleGlobPattern(p, relPath))) return false;
+    return true;
+}
+
+function filterGrepResultByGlob(res, filter) {
+    if (!filter || !res) return res;
+    const groups = (res.groups ?? []).filter((g) => matchesGlobFilter(g.path, filter));
+    const files = (res.files ?? []).filter((f) => matchesGlobFilter(f.path, filter));
+    const totalHits = files.reduce((acc, f) => acc + Number(f.hits ?? 0), 0);
+    return { ...res, groups, files, totalHits };
+}
+
+async function runSingleRepoGrep(ctx, { dir, globalDir, sessionId, patterns, grepOpts, globFilter, jsonMode }) {
+    const { formatGrepResult, runGrepCommand, zeroHitNote } = await import("../../search/grep-cli.js");
+    const target = patterns.length === 1 ? patterns[0] : patterns;
+    const baseOpts = { ...grepOpts, globalDir, sessionId, skipIgnoredScan: Boolean(ctx.io.skipIgnoredScan) };
+    const needsCustomFormat = Boolean(globFilter?.needsPostFilter || (!jsonMode && grepOpts.maxBytes !== undefined));
+    if (!needsCustomFormat) {
+        await ctx.runExternal(() => runGrepCommand(target, dir, baseOpts));
+        return;
+    }
+    const rawJson = await captureExternalStdout(ctx, () => runGrepCommand(target, dir, { ...baseOpts, json: true }));
+    if (!rawJson.trim()) return;
+    const parsed = JSON.parse(rawJson);
+    const list = Array.isArray(parsed) ? parsed : [parsed];
+    emitFilteredOrCappedGrepResults(ctx, list, grepOpts, globFilter, formatGrepResult, zeroHitNote);
+}
+
+function emitFilteredOrCappedGrepResults(ctx, rawResults, grepOpts, globFilter, formatGrepResult, zeroHitNote) {
+    const results = globFilter ? rawResults.map((r) => filterGrepResultByGlob(r, globFilter)) : rawResults;
+    if (grepOpts.json) {
+        ctx.outLine(JSON.stringify(results.length === 1 ? results[0] : results, null, 2));
+        return;
+    }
+    const hits = results.filter((r) => r.totalHits > 0);
+    const misses = results.filter((r) => r.totalHits === 0);
+    if (misses.length > 0) {
+        if (results.length >= 2 && hits.length > 0) {
+            ctx.errLine(
+                `no hits in ${misses[0].filesSearched} indexed files for: ${misses.map((r) => `"${r.pattern}"`).join(", ")}`,
+            );
+        } else {
+            for (const r of misses) ctx.errLine(zeroHitNote(r, grepOpts));
+        }
+    }
+    if (hits.length === 0) return;
+    const perBudget =
+        grepOpts.maxBytes ??
+        (hits.length >= 2 ? Math.max(850, Math.floor(7200 / hits.length)) : grepOpts.explicitContext ? 4800 : 3000);
+    const blocks = hits.map((r) =>
+        formatGrepResult(r, {
+            maxBytes:
+                hits.length >= 2 && grepOpts.maxBytes
+                    ? Math.max(256, Math.floor(grepOpts.maxBytes / hits.length))
+                    : perBudget,
+            explicitContext: Boolean(grepOpts.explicitContext),
+            context: grepOpts.context,
+            beforeContext: grepOpts.beforeContext,
+            afterContext: grepOpts.afterContext,
+            filesWithMatches: Boolean(grepOpts.filesWithMatches),
+            countOnly: Boolean(grepOpts.countOnly),
+            maxLines: grepOpts.maxLines,
+            seenSpans: grepOpts.seenSpans,
+        }).trimEnd(),
+    );
+    const joined = `${blocks.join("\n\n")}\n`;
+    ctx.writeOut(capCliTextOutput(joined, { maxLines: grepOpts.maxLines, maxBytes: grepOpts.maxBytes }));
+}
+
+async function runWorkspaceGrepAction(ctx, { dir, patterns, grepOpts, globFilter, jsonMode }) {
+    if (
+        !globFilter?.needsPostFilter &&
+        !jsonMode &&
+        (grepOpts.maxBytes !== undefined || grepOpts.maxLines !== undefined)
+    ) {
+        const raw = await captureExternalStdout(ctx, () => grepWorkspace(ctx, dir, patterns, grepOpts, globFilter));
+        if (raw) ctx.writeOut(capCliTextOutput(raw, { maxLines: grepOpts.maxLines, maxBytes: grepOpts.maxBytes }));
+        return;
+    }
+    await grepWorkspace(ctx, dir, patterns, grepOpts, globFilter);
+}
+
 export async function executeGrepAction(ctx, patternsArg, opts) {
     const { patterns, dirArg } = resolveGrepPatterns(ctx, patternsArg, opts.regexp);
     if (patterns.length === 0) {
@@ -222,27 +389,39 @@ export async function executeGrepAction(ctx, patternsArg, opts) {
     const peeledScopes = peelTrailingGrepScopes(patterns, resolve(dir), ctx.cwd, Boolean(ctx.io.skipPeelScopes));
     if (await failOnMissingTrailingPathScope(patterns, dir, globalDir, ctx)) return;
     const scopes = [...new Set([...optScopes, ...peeledScopes])];
+    const rawGlobFilter = compileGrepGlobFilter(opts.glob);
+    const explicitExts = listOf(opts.ext);
+    const mergedExt =
+        explicitExts.length === 0 && rawGlobFilter?.inferredExts?.length ? rawGlobFilter.inferredExts : opts.ext;
+    const globFilter =
+        rawGlobFilter && explicitExts.length > 0 ? { ...rawGlobFilter, needsPostFilter: true } : rawGlobFilter;
     await ctx.refreshBefore(dir, opts, { bounded: true, targetPaths: scopes });
 
-    const grepOpts = parseGrepOptions(ctx, opts, scopes);
+    const grepOpts = parseGrepOptions(ctx, { ...opts, ext: mergedExt }, scopes);
+    if (
+        (opts.maxLines !== undefined && grepOpts.maxLines === undefined) ||
+        (opts.maxBytes !== undefined && grepOpts.maxBytes === undefined)
+    )
+        return;
     const sessionId = ctx.getSessionId();
     if (!grepOpts.explicitContext && sessionId && !opts.json) {
         const { readEngineSession } = await loadSessionStoreHelpers(dir);
         grepOpts.seenSpans = readEngineSession(sessionId, { sessionCache: ctx.io.sessionCache })?.seenSpans;
     }
-    if ((await import("../../context/workspace-path.js")).readWorkspaceMeta(dir, globalDir))
-        return grepWorkspace(ctx, dir, patterns, grepOpts);
+    if ((await import("../../context/workspace-path.js")).readWorkspaceMeta(dir, globalDir)) {
+        return runWorkspaceGrepAction(ctx, { dir, patterns, grepOpts, globFilter, jsonMode: Boolean(opts.json) });
+    }
 
-    const { runGrepCommand } = await import("../../search/grep-cli.js");
     try {
-        await ctx.runExternal(() =>
-            runGrepCommand(patterns.length === 1 ? patterns[0] : patterns, dir, {
-                ...grepOpts,
-                globalDir,
-                sessionId,
-                skipIgnoredScan: Boolean(ctx.io.skipIgnoredScan),
-            }),
-        );
+        await runSingleRepoGrep(ctx, {
+            dir,
+            globalDir,
+            sessionId,
+            patterns,
+            grepOpts,
+            globFilter,
+            jsonMode: Boolean(opts.json),
+        });
     } catch (err) {
         if (!Number.isInteger(err?.exitCode)) throw err;
         if (opts.json) ctx.outLine(JSON.stringify(err.cliJson ?? { error: err.message }, null, 2));

@@ -42,6 +42,8 @@ export const READ_ONLY_REFRESH_AWAIT_MS = 120;
 const MUTATING_REFRESH_AWAIT_MS = 1500;
 
 const DEFAULT_IDLE_TIMEOUT_MS = 15 * 60 * 1000;
+const IDLE_MAINTENANCE_DELAY_MS = 45_000;
+const IDLE_MAINTENANCE_MIN_INTERVAL_MS = 5 * 60 * 1000;
 const SESSION_CACHE_MAX_ENTRIES = 64;
 const SESSION_CACHE_TTL_MS = 30 * 60 * 1000;
 const ROOT_CACHE_MAX_ENTRIES = 64;
@@ -179,6 +181,11 @@ function loadRuntimeMods() {
                 sqliteHasGraph: sqliteStore.sqliteHasGraph,
                 sqliteStoreExists: sqliteStore.sqliteStoreExists,
                 recordFrictionEvent: sqliteStore.recordFrictionEvent,
+                checkpointSqliteStore: sqliteStore.checkpointSqliteStore,
+                checkpointAllSqliteStores: sqliteStore.checkpointAllSqliteStores,
+                checkpointSqlitePath: sqliteStore.checkpointSqlitePath,
+                closeSqliteStores: sqliteStore.closeSqliteStores,
+                pruneOrphanedWorktrees: sqliteStore.pruneOrphanedWorktrees,
                 warmGrammars: grammars.warmGrammars,
             }),
     ));
@@ -884,7 +891,10 @@ function launchRepoRefreshJob(state, absRoot) {
                 : await rt.ensureFreshGraph(absRoot);
             if (state.closing || state.draining) return;
             invalidateDriftCache(state, absRoot);
-            if (refreshed?.refreshed) rt.invalidateGraphCaches(outDir);
+            if (refreshed?.refreshed) {
+                rt.invalidateGraphCaches(outDir);
+                rt.checkpointSqlitePath?.(outDir, "TRUNCATE");
+            }
             const graph = getHotGraphForState(state, absRoot);
             const refreshFailed = Boolean(
                 refreshed?.note && /skipped|already in flight|still copying/i.test(refreshed.note),
@@ -933,6 +943,10 @@ async function closeDaemonServer(state) {
             clearTimeout(state.idleTimer);
             state.idleTimer = null;
         }
+        if (state.maintenanceTimer) {
+            clearTimeout(state.maintenanceTimer);
+            state.maintenanceTimer = null;
+        }
         for (const t of state.pendingRefreshTimers.values()) clearTimeout(t);
         state.pendingRefreshTimers.clear();
         state.editWorker?.close();
@@ -956,6 +970,15 @@ async function closeDaemonServer(state) {
         } catch {
             /* ignore shutdown errors */
         }
+        try {
+            runtimeMods?.checkpointAllSqliteStores?.("TRUNCATE");
+            for (const absRoot of state.warmedRepos) {
+                runtimeMods?.checkpointSqlitePath?.(contextDirFor(absRoot), "TRUNCATE");
+            }
+            runtimeMods?.closeSqliteStores?.();
+        } catch (err) {
+            debugDaemonError("close sqlite checkpoint", err);
+        }
         const closed = new Promise((done) => (state.server?.listening ? state.server.close(done) : done()));
         if (!state.draining) unlinkOwnedSocket(state);
         unlinkOwnedToken(state);
@@ -971,7 +994,35 @@ async function closeDaemonServer(state) {
     })());
 }
 
+function runDaemonIdleMaintenance(state) {
+    if (state.closing || state.draining || state.inFlight > 0 || !runtimeMods) return;
+    const now = Date.now();
+    if (now - (state.lastMaintenanceMs || 0) < IDLE_MAINTENANCE_MIN_INTERVAL_MS) return;
+    state.lastMaintenanceMs = now;
+    try {
+        runtimeMods.checkpointAllSqliteStores?.("TRUNCATE");
+        for (const absRoot of state.warmedRepos) {
+            if (state.closing || state.draining || state.inFlight > 0) break;
+            runtimeMods.pruneOrphanedWorktrees?.(absRoot, { compactLive: true, pruneWiring: true });
+        }
+    } catch (err) {
+        debugDaemonError("idle maintenance", err);
+    }
+}
+
 function resetDaemonIdleTimer(state) {
+    if (state.maintenanceTimer) {
+        clearTimeout(state.maintenanceTimer);
+        state.maintenanceTimer = null;
+    }
+    if (!state.closing && !state.draining && state.inFlight === 0 && runtimeMods) {
+        state.maintenanceTimer = unrefTimer(
+            setTimeout(() => {
+                state.maintenanceTimer = null;
+                runDaemonIdleMaintenance(state);
+            }, IDLE_MAINTENANCE_DELAY_MS),
+        );
+    }
     if (!state.idleTimeoutMs || state.closing || state.draining) return;
     if (state.idleTimer) clearTimeout(state.idleTimer);
     state.idleTimer = unrefTimer(
@@ -1027,7 +1078,7 @@ async function handleHookMessage(state, msg) {
     const shellPostTool =
         process.platform === "linux" &&
         /^(?:agy-post-tool|post-tool-use|post-tool|codex-post-tool|gemini-after-tool)$/.test(msg.event) &&
-        /^(?:run_command|Bash|run_shell_command|shell|exec_command|shell_command|execute_command|local_shell)$/i.test(
+        /^(?:run_command|Bash|run_shell_command|shell|exec|exec_command|shell_command|execute_command|local_shell)$/i.test(
             toolName ?? "",
         ) &&
         !isProvablyReadOnlyCommand(msg.input);
@@ -1102,14 +1153,19 @@ function globalFlagValue(argv, flag) {
     return undefined;
 }
 
-function findCliSubcommand(argv) {
+function findCliSubcommandIndex(argv) {
     for (let i = 0; i < argv.length; i++) {
         const tok = argv[i];
-        if (tok === "--") return argv[i + 1] ?? argv[0];
+        if (tok === "--") return i + 1 < argv.length ? i + 1 : -1;
         if (GLOBAL_VALUE_FLAGS.has(tok)) i++;
-        else if (!tok.startsWith("-")) return tok;
+        else if (!tok.startsWith("-")) return i;
     }
-    return argv[0];
+    return argv.length > 0 ? 0 : -1;
+}
+
+function findCliSubcommand(argv) {
+    const idx = findCliSubcommandIndex(argv);
+    return idx >= 0 ? argv[idx] : argv[0];
 }
 
 function isMutatingBatchOp(opArgv) {
@@ -1365,28 +1421,52 @@ async function runReadOnlyCli(state, rt, sid, sub, run) {
     return res;
 }
 
+function resolveClientPipeCap(msg) {
+    if (typeof msg?.antigravityPipeCap === "boolean") return msg.antigravityPipeCap;
+    const env = msg?.env;
+    if (env && typeof env === "object") {
+        if (env.AGY_PIPE_CAP === "0" || env.ANTIGRAVITY_AGENT === "0") return false;
+        if (env.ANTIGRAVITY_AGENT === "1" || env.AGY_PIPE_CAP === "1") return true;
+    }
+    return false;
+}
+
+function withClientCompactHashesArgv(argv, sub, msg) {
+    if (msg?.env?.PLEXER_COMPACT_HASHES !== "1") return argv;
+    if (sub !== "read" && sub !== "view" && sub !== "batch" && sub !== "_batch") return argv;
+    const dd = argv.indexOf("--");
+    const head = dd >= 0 ? argv.slice(0, dd) : argv;
+    if (head.includes("--compact-hashes") || head.includes("--hashes")) return argv;
+    const subIdx = findCliSubcommandIndex(head);
+    if (subIdx < 0 || head[subIdx] !== sub) return argv;
+    return [...argv.slice(0, subIdx + 1), "--compact-hashes", ...argv.slice(subIdx + 1)];
+}
+
 async function handleCliMessage(state, msg) {
     const startedAt = performance.now();
     const [rt] = await Promise.all([
         loadRuntimeMods(),
         state.runCliCached ?? import("../cli/cli-main.js").then((m) => (state.runCliCached = m.runCli)),
     ]);
-    const argv = Array.isArray(msg.argv) ? msg.argv.map(String) : [];
+    const rawArgv = Array.isArray(msg.argv) ? msg.argv.map(String) : [];
     const baseCwd = msg.cwd && existsSync(msg.cwd) ? resolve(msg.cwd) : null;
-    const cliDir = globalFlagValue(argv, "--dir");
+    const cliDir = globalFlagValue(rawArgv, "--dir");
     const targetRoot = resolveCachedRepoRoot(state, rt, cliDir ? resolve(baseCwd || process.cwd(), cliDir) : baseCwd);
-    const sid = (globalFlagValue(argv, "--session") ?? String(msg.sessionId || "")) || null;
-    const sub = findCliSubcommand(argv);
+    const sid = (globalFlagValue(rawArgv, "--session") ?? String(msg.sessionId || "")) || null;
+    const sub = findCliSubcommand(rawArgv);
+    const argv = withClientCompactHashesArgv(rawArgv, sub, msg);
     const isMutating =
         isMutatingBatchCli(rt, sub, argv, msg.stdinText) || isMutatingHealth(argv.slice(argv.indexOf(sub)));
     const isReadOnlyCli = READ_ONLY_CLI_SUBS.has(sub) && !isMutating;
     const refreshWait = await awaitPendingRepoBuildForCli(state, rt, targetRoot, isReadOnlyCli);
     if (targetRoot && !state.warmedRepos.has(resolve(targetRoot))) getHotGraphForState(state, targetRoot);
 
+    const antigravityPipeCap = resolveClientPipeCap(msg);
     const run = (sessionCache) =>
         runCliInProcess(state.runCliCached, argv, msg.cwd, {
             sessionId: msg.sessionId ? String(msg.sessionId) : null,
             sessionCache,
+            antigravityPipeCap,
             probeDrift: (r, o) => probeDriftCached(state, r, o),
             lspPool: state.lspPool,
             workingCapsule: state.workingCapsule,
@@ -1616,16 +1696,27 @@ function enqueueDaemonRequest(state, conn, msg, onDone = null) {
 }
 
 function answerNativeClient(state, conn, chunk) {
+    let clientEnv = null;
     void serveNativeClient(conn, chunk, {
         version: state.version,
-        accepts: ({ token, root, hash }) => {
+        accepts: (request) => {
+            const { token, root, hash } = request;
             if (root !== state.pkgRoot || refusal(state, { token })) return false;
             const expected = (state.shimHash ??= computeShimHash(root));
-            if (hash === expected) return true;
+            if (hash === expected) {
+                clientEnv = request.env ?? null;
+                return true;
+            }
             if (typeof hash === "string" && VALID_SHIM_HASH_RE.test(hash)) maybeBuildPrivateSocketShim(state);
             return false;
         },
-        answer: (msg) => whileBusy(state, () => DAEMON_MSG_HANDLERS[msg.type](state, msg)),
+        answer: (msg) =>
+            whileBusy(state, () =>
+                DAEMON_MSG_HANDLERS[msg.type](
+                    state,
+                    msg.type === "cli" && clientEnv ? { ...msg, env: clientEnv } : msg,
+                ),
+            ),
     })
         .catch((err) => {
             debugDaemonError("native client", err);
@@ -1869,6 +1960,8 @@ function createDaemonState(socketPath, opts) {
         runCliCached: null,
         hookDispatchCached: null,
         idleTimer: null,
+        maintenanceTimer: null,
+        lastMaintenanceMs: 0,
         workingCapsule: createWorkingCapsuleStore(),
         lspPool: createLspPool(),
         closing: false,

@@ -4,6 +4,7 @@ import { existsSync } from "node:fs";
 import { posix } from "node:path";
 import {
     casRelExt,
+    pruneCasDirectory,
     readShardedCasJson,
     replacePathTokens,
     resolvePrivateCasDir,
@@ -14,7 +15,13 @@ import {
 const CAS_FORMAT_VERSION = 1;
 export const CAS_PATH_SENTINEL = "__PLEXER_CAS_PATH__";
 const CAS_BASENAME_SENTINEL = "__PLEXER_CAS_BASENAME__";
-const LIMITS = { maxBytes: 128 * 1024 * 1024, maxEntries: 20000 };
+export const AST_CAS_TTL_MS = 14 * 24 * 60 * 60 * 1000;
+export const AST_CAS_LIMITS = {
+    maxBytes: 128 * 1024 * 1024,
+    maxEntries: 20000,
+    maxAgeMs: AST_CAS_TTL_MS,
+    maxEntryBytes: 4 * 1024 * 1024,
+};
 
 const DOUBLE_DTS_RE = /\.d\.[cm]?ts$/i;
 const NODE_FIELDS = ["path", "id"];
@@ -24,8 +31,18 @@ export function isAstCasEnabled() {
     return process.env.PLEXER_NO_AST_CAS !== "1";
 }
 
-function resolveAstCasDir() {
-    return resolvePrivateCasDir({ enabled: isAstCasEnabled(), envVar: "PLEXER_AST_CAS_DIR", subdir: "ast-cas" });
+function resolveAstCasDir(overrideDir = null) {
+    return resolvePrivateCasDir({
+        enabled: isAstCasEnabled(),
+        overrideDir,
+        envVar: "PLEXER_AST_CAS_DIR",
+        subdir: "ast-cas",
+    });
+}
+
+export function pruneAstCas(overrideDir = null) {
+    const dir = resolveAstCasDir(overrideDir);
+    return dir ? pruneCasDirectory(dir, AST_CAS_LIMITS) : null;
 }
 
 export function hasAstCasDir() {
@@ -74,7 +91,12 @@ export function rebaseCasPayload(payload, rel) {
 export function readAstCasEntry({ stamp, relPath, hash, isLuau }) {
     const dir = resolveAstCasDir();
     return dir && canRebasePath(relPath)
-        ? rebaseCasPayload(readShardedCasJson(dir, computeAstCasKey({ stamp, relPath, hash, isLuau })), relPath)
+        ? rebaseCasPayload(
+              readShardedCasJson(dir, computeAstCasKey({ stamp, relPath, hash, isLuau }), {
+                  maxAgeMs: AST_CAS_TTL_MS,
+              }),
+              relPath,
+          )
         : null;
 }
 
@@ -88,7 +110,7 @@ export function shareExtraction(items, results, { writeStamp: stamp }) {
             dir,
             computeAstCasKey({ stamp, relPath: rel, hash, isLuau: items[i].isLuau }),
             () => normalizeCasPayload(rel, nodes, rawEdges),
-            LIMITS,
+            AST_CAS_LIMITS,
         );
     });
 }

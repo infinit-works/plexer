@@ -48,10 +48,11 @@
 #define STALLED_PIPE_MS 5000
 #define USE_NODE 125
 
-/* The rest of the environment stays here. Every PLEXER_ variable is sent as well. */
+/* The rest of the environment stays here. Every PLEXER_ and AGY_ variable is sent as well. */
 static const char *const SENT_VARIABLES[] = {
     "HOME", "PLUGIN_ROOT", "CODEX_HOME", "CLAUDE_PROJECT_DIR", "CODEX_PROJECT_DIR", "GEMINI_PROJECT_DIR",
-    "CURSOR_PROJECT_DIR", "ANTIGRAVITY_PROJECT_DIR", "ANTIGRAVITY_WORKSPACE_PATHS", "ANTIGRAVITY_CONVERSATION_ID",
+    "CURSOR_PROJECT_DIR", "ANTIGRAVITY_AGENT", "ANTIGRAVITY_PROJECT_DIR", "ANTIGRAVITY_WORKSPACE_PATHS",
+    "ANTIGRAVITY_CONVERSATION_ID", "ANTIGRAVITY_TRAJECTORY_ID", "ANTIGRAVITY_ROOT_CONVERSATION_ID",
     "CLAUDE_CODE_SESSION_ID", "CLAUDE_SESSION_ID", "CODEX_THREAD_ID", "CODEX_SESSION_ID", "CURSOR_TRACE_ID", NULL,
 };
 /* The same as QUICK_COMMANDS in src/cli/daemon-rules.js. */
@@ -218,7 +219,8 @@ static bool send_request(int sock, const char *token, const char *root, int argc
         if (name >= sizeof(text)) continue;
         memcpy(text, *entry, name);
         text[name] = '\0';
-        if (strncmp(text, "PLEXER_", 7) == 0 || one_of(text, SENT_VARIABLES)) add_string(&body, *entry);
+        if (strncmp(text, "PLEXER_", 7) == 0 || strncmp(text, "AGY_", 4) == 0 || one_of(text, SENT_VARIABLES))
+            add_string(&body, *entry);
     }
     int n = snprintf(text, sizeof(text), "plexer-client 1 %zu\n", body.len);
     return write_all(sock, text, (size_t)n) && write_all(sock, body.data, body.len);

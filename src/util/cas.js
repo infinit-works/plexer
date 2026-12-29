@@ -7,15 +7,25 @@ import { tryLstatSync, tryUnlinkSync } from "./fs.js";
 const IS_WIN32 = process.platform === "win32";
 const SHARDS = 256;
 const VALID_CAS_KEY_RE = /^[0-9a-f]{4,128}$/i;
+const HEX_SHARD_RE = /^[0-9a-f]{2}$/i;
 const STALE_TMP_MS = 60 * 60 * 1000;
 const ensuredDirs = new Set();
+const casGlobalState = new Map();
 let tmpSeq = 0;
 
 const isValidCasKey = (key) => typeof key === "string" && VALID_CAS_KEY_RE.test(key);
 
-export function readShardedCasJson(dir, key) {
+export function readShardedCasJson(dir, key, opts = null) {
     if (!dir || !isValidCasKey(key)) return null;
     const filePath = casEntryPath(dir, key);
+    if (opts?.maxAgeMs > 0) {
+        const st = tryLstatSync(filePath);
+        if (!st || !st.isFile()) return null;
+        if (Date.now() - st.mtimeMs > opts.maxAgeMs) {
+            tryUnlinkSync(filePath);
+            return null;
+        }
+    }
     try {
         return JSON.parse(readFileSync(filePath, "utf8"));
     } catch {
@@ -31,7 +41,9 @@ export function writeShardedCasJson(dir, key, payload, limits) {
     const tmpPath = join(shardDir, `.${key}.${process.pid}.${++tmpSeq}.tmp`);
     try {
         const json = JSON.stringify(payload());
-        if (Buffer.byteLength(json, "utf8") > limits.maxBytes) return false;
+        const entryBytes = Buffer.byteLength(json, "utf8");
+        if (entryBytes > limits.maxBytes) return false;
+        if (limits.maxEntryBytes > 0 && entryBytes > limits.maxEntryBytes) return false;
         const write = () => {
             ensurePrivateCasDir(dir);
             ensurePrivateCasDir(shardDir);
@@ -45,8 +57,8 @@ export function writeShardedCasJson(dir, key, payload, limits) {
             write();
         }
         renameSync(tmpPath, filePath);
-        // Keys are hashes, so this is one write in 16, also when each process writes only one entry.
-        if (key[2] === "0") pruneShard(shardDir, limits);
+        const shard = pruneShard(shardDir, limits);
+        maybeRunGlobalCasPrune(dir, entryBytes, limits, shard.overBudget);
         return true;
     } catch {
         tryUnlinkSync(tmpPath);
@@ -124,23 +136,116 @@ export function transformObjectFields(obj, fieldNames, transformFn) {
     return out;
 }
 
-/** Deletes the oldest entries of a shard until the rest fits in its part of the limits. The newest one always stays. */
-function pruneShard(shardDir, { maxBytes, maxEntries }) {
-    const entries = [],
-        now = Date.now();
-    let bytes = 0;
-    for (const name of readdirSync(shardDir)) {
+function collectShardEntries(shardDir, now, maxAgeMs) {
+    let names;
+    try {
+        names = readdirSync(shardDir);
+    } catch {
+        return { entries: [], bytes: 0, pruned: 0, reclaimedBytes: 0, scanned: 0 };
+    }
+    const entries = [];
+    let bytes = 0,
+        pruned = 0,
+        reclaimedBytes = 0,
+        scanned = 0;
+    for (const name of names) {
         const path = join(shardDir, name),
             stat = tryLstatSync(path);
-        if (name.endsWith(".tmp") && now - stat?.mtimeMs > STALE_TMP_MS) tryUnlinkSync(path);
-        if (!stat || !name.endsWith(".json")) continue;
+        if (!stat) continue;
+        if (name.endsWith(".tmp") && now - stat.mtimeMs > STALE_TMP_MS) {
+            if (tryUnlinkSync(path)) {
+                pruned += 1;
+                reclaimedBytes += stat.size;
+            }
+            continue;
+        }
+        if (!stat.isFile() || !name.endsWith(".json")) continue;
+        scanned += 1;
+        if (maxAgeMs > 0 && now - stat.mtimeMs > maxAgeMs) {
+            if (tryUnlinkSync(path)) {
+                pruned += 1;
+                reclaimedBytes += stat.size;
+            }
+            continue;
+        }
         entries.push({ path, size: stat.size, mtimeMs: stat.mtimeMs });
         bytes += stat.size;
     }
+    return { entries, bytes, pruned, reclaimedBytes, scanned };
+}
+
+/** Deletes expired and oldest entries of a shard until the rest fits in its part of the limits. */
+function pruneShard(shardDir, { maxBytes, maxEntries, maxAgeMs = 0 }) {
+    const { entries, bytes: initBytes } = collectShardEntries(shardDir, Date.now(), maxAgeMs);
+    let bytes = initBytes;
+    const shardMaxBytes = maxBytes / SHARDS;
+    const shardMaxEntries = maxEntries / SHARDS;
     entries.sort((a, b) => a.mtimeMs - b.mtimeMs);
-    while (entries.length > 1 && (bytes > maxBytes / SHARDS || entries.length > maxEntries / SHARDS)) {
+    while (entries.length > 1 && (bytes > shardMaxBytes || entries.length > shardMaxEntries)) {
         const { path, size } = entries.shift();
         tryUnlinkSync(path);
         bytes -= size;
     }
+    return { overBudget: bytes > shardMaxBytes || entries.length > shardMaxEntries, bytes, count: entries.length };
+}
+
+/** Global sweep across all 256 shards enforcing TTL, maxBytes, and maxEntries strictly. */
+export function pruneCasDirectory(dir, { maxBytes, maxEntries, maxAgeMs = 0 } = {}) {
+    const empty = { scanned: 0, pruned: 0, reclaimedBytes: 0, remainingBytes: 0, remainingEntries: 0 };
+    if (!dir || !existsSync(dir)) return empty;
+    let shardNames;
+    try {
+        shardNames = readdirSync(dir);
+    } catch {
+        return empty;
+    }
+    const now = Date.now();
+    const all = [];
+    let totalBytes = 0,
+        scanned = 0,
+        pruned = 0,
+        reclaimedBytes = 0;
+    for (const name of shardNames) {
+        if (!HEX_SHARD_RE.test(name)) continue;
+        const shardPath = join(dir, name);
+        const st = tryLstatSync(shardPath);
+        if (!st || st.isSymbolicLink() || !st.isDirectory()) continue;
+        const shard = collectShardEntries(shardPath, now, maxAgeMs);
+        scanned += shard.scanned;
+        pruned += shard.pruned;
+        reclaimedBytes += shard.reclaimedBytes;
+        totalBytes += shard.bytes;
+        for (const e of shard.entries) all.push(e);
+    }
+    all.sort((a, b) => a.mtimeMs - b.mtimeMs);
+    const capBytes = Number.isFinite(maxBytes) && maxBytes > 0 ? maxBytes : Infinity;
+    const capEntries = Number.isFinite(maxEntries) && maxEntries > 0 ? maxEntries : Infinity;
+    while (all.length > 0 && (totalBytes > capBytes || all.length > capEntries)) {
+        const { path, size } = all.shift();
+        if (tryUnlinkSync(path)) {
+            pruned += 1;
+            reclaimedBytes += size;
+        }
+        totalBytes -= size;
+    }
+    const key = resolve(dir);
+    if (!casGlobalState.has(key) && casGlobalState.size >= 32)
+        casGlobalState.delete(casGlobalState.keys().next().value);
+    casGlobalState.set(key, { knownBytes: totalBytes, knownEntries: all.length, writtenBytes: 0, writtenEntries: 0 });
+    return { scanned, pruned, reclaimedBytes, remainingBytes: totalBytes, remainingEntries: all.length };
+}
+
+function maybeRunGlobalCasPrune(dir, entryBytes, limits, overBudget) {
+    const key = resolve(dir);
+    const st = casGlobalState.get(key);
+    if (!st) {
+        if (overBudget) pruneCasDirectory(dir, limits);
+        return;
+    }
+    st.writtenBytes += entryBytes;
+    st.writtenEntries += 1;
+    const exceedsBytes = st.knownBytes + st.writtenBytes > limits.maxBytes;
+    const exceedsEntries = st.knownEntries + st.writtenEntries > limits.maxEntries;
+    const burst = overBudget && st.writtenBytes >= Math.max(4096, Math.floor(limits.maxBytes / 32));
+    if (exceedsBytes || exceedsEntries || burst) pruneCasDirectory(dir, limits);
 }

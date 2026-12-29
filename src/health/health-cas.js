@@ -4,6 +4,7 @@
 import { createHash } from "node:crypto";
 import {
     casRelExt,
+    pruneCasDirectory,
     readShardedCasJson,
     replacePathTokens,
     resolvePrivateCasDir,
@@ -14,7 +15,13 @@ import { isCliOutputPath, isSidecarPath } from "./ast-slop.js";
 
 const HEALTH_CAS_FORMAT_VERSION = 1;
 export const HEALTH_CAS_PATH_SENTINEL = "__PLEXER_HCAS_PATH__";
-const LIMITS = { maxBytes: 64 * 1024 * 1024, maxEntries: 15000 };
+export const HEALTH_CAS_TTL_MS = 14 * 24 * 60 * 60 * 1000;
+export const HEALTH_CAS_LIMITS = {
+    maxBytes: 64 * 1024 * 1024,
+    maxEntries: 15000,
+    maxAgeMs: HEALTH_CAS_TTL_MS,
+    maxEntryBytes: 2 * 1024 * 1024,
+};
 
 const DOUBLE_DTS_RE = /\.d\.(?:[cm]?ts|luau)$/i;
 const INDEX_FILE_RE = /(?:^|\/)index\.[a-z]+$/i;
@@ -95,7 +102,9 @@ export function readHealthCasEntry({ casDir, ...entry }) {
     if (!isHealthCasEnabled() || !canRebasePath(entry.relPath)) return null;
     const dir = resolveHealthCasDir(casDir),
         key = computeHealthCasKey(entry);
-    return dir && key ? rebaseHealthCasPayload(readShardedCasJson(dir, key), entry.relPath) : null;
+    return dir && key
+        ? rebaseHealthCasPayload(readShardedCasJson(dir, key, { maxAgeMs: HEALTH_CAS_TTL_MS }), entry.relPath)
+        : null;
 }
 
 export function writeHealthCasEntry({ findings, imports, subblocks, casDir, ...entry }) {
@@ -107,6 +116,11 @@ export function writeHealthCasEntry({ findings, imports, subblocks, casDir, ...e
         dir,
         key,
         () => normalizeHealthCasPayload(entry.relPath, findings, imports, subblocks),
-        LIMITS,
+        HEALTH_CAS_LIMITS,
     );
+}
+
+export function pruneHealthCas(overrideDir = null) {
+    const dir = resolveHealthCasDir(overrideDir);
+    return dir ? pruneCasDirectory(dir, HEALTH_CAS_LIMITS) : null;
 }

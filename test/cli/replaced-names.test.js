@@ -33,7 +33,6 @@ describe("names of older versions", () => {
         ["pack", "explore"],
         ["trace", "explore"],
         ["dossier", "map"],
-        ["skeleton", "read --skeleton"],
         ["outline", "read --skeleton"],
         ["symbols", "read --skeleton"],
     ]) {
@@ -45,6 +44,13 @@ describe("names of older versions", () => {
             assert.ok(stderr.includes(`plexer ${instead}`), stderr);
         });
     }
+
+    it("plexer skeleton aliases transparently to read --skeleton", async () => {
+        const { exitCode, stdout, stderr } = await captureRunCli(["skeleton", "tax.js"], repo);
+        assert.equal(exitCode, 0, stderr);
+        assert.match(stdout, /computeTax/);
+        assert.doesNotMatch(stdout, /amount \* 0\.2/);
+    });
 
     it("answers the other commands of a batch", async () => {
         const { exitCode, stdout, stderr } = await captureRunCli(["batch", "ask tax rate ;; read tax.js:L1-L1"], repo);
