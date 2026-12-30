@@ -1,5 +1,5 @@
 /** Which language server or type checker a repository has. */
-import { closeSync, existsSync, openSync, readdirSync, readSync, statSync } from "node:fs";
+import { closeSync, existsSync, openSync, readdirSync, readFileSync, readSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, delimiter, dirname, extname, isAbsolute, join, relative, resolve } from "node:path";
 import {
@@ -41,7 +41,14 @@ const DEFAULT_LSP_SPECS = Object.freeze([
     }),
     Object.freeze({
         id: "python",
-        configMarkers: Object.freeze(["pyrightconfig.json", "pyproject.toml", "ty.toml", "pyrefly.toml"]),
+        configMarkers: Object.freeze([
+            "pyrightconfig.json",
+            "pyproject.toml",
+            "ty.toml",
+            "pyrefly.toml",
+            "setup.cfg",
+            "setup.py",
+        ]),
         extensions: Object.freeze([".py", ".pyi"]),
         lspBinaries: Object.freeze([
             Object.freeze(["ty", Object.freeze(["server"])]),
@@ -352,7 +359,28 @@ export function resolveLuauLspExtras(absRoot) {
         cliExtraArgs.push(`--sourcemap=${sourcemapPath}`);
     }
     const missingRobloxDefs = isRobloxProject && defs.length === 0;
-    return { defs, hasSourcemap, hasLuaurc, isRobloxProject, missingRobloxDefs, lspExtraArgs, cliExtraArgs };
+    const isRojoModuleLibrary = (() => {
+        if (!isRobloxProject || hasSourcemap || defs.length > 0) return false;
+        const cfg = readJson(join(absRoot, "default.project.json"));
+        const tree = cfg?.tree;
+        if (!tree || typeof tree !== "object" || typeof tree.$path !== "string") return false;
+        if (tree.$className === "DataModel") return false;
+        return !Object.keys(tree).some((k) =>
+            /^(?:Workspace|ReplicatedStorage|ServerScriptService|ServerStorage|StarterPlayer|StarterGui|Lighting)$/i.test(
+                k,
+            ),
+        );
+    })();
+    return {
+        defs,
+        hasSourcemap,
+        hasLuaurc,
+        isRobloxProject,
+        isRojoModuleLibrary,
+        missingRobloxDefs,
+        lspExtraArgs,
+        cliExtraArgs,
+    };
 }
 
 /**
@@ -439,11 +467,90 @@ function getCliCandidates(spec, luauExtras = null) {
     return [...tuples.filter((t) => t.bin === "luau-lsp"), ...tuples.filter((t) => t.bin !== "luau-lsp")];
 }
 
+function readJsonc(filePath) {
+    try {
+        const raw = readFileSync(filePath, "utf8");
+        let stripped = "";
+        let inStr = false;
+        let escaped = false;
+        for (let i = 0; i < raw.length; i++) {
+            const ch = raw[i];
+            const next = raw[i + 1];
+            if (inStr) {
+                stripped += ch;
+                if (escaped) escaped = false;
+                else if (ch === "\\") escaped = true;
+                else if (ch === '"') inStr = false;
+                continue;
+            }
+            if (ch === '"') {
+                inStr = true;
+                stripped += ch;
+            } else if (ch === "/" && next === "/") {
+                while (i < raw.length && raw[i] !== "\n") i++;
+                stripped += "\n";
+            } else if (ch === "/" && next === "*") {
+                i += 2;
+                while (i < raw.length && !(raw[i] === "*" && raw[i + 1] === "/")) i++;
+                i++;
+            } else {
+                stripped += ch;
+            }
+        }
+        return JSON.parse(stripped.replace(/,\s*([}\]])/g, "$1"));
+    } catch {
+        return null;
+    }
+}
+
+/**
+ * Resolves a solution-style `tsconfig.json` (`"files": []` + `"references": [...]`) to a concrete
+ * referenced tsconfig so `tsgo --noEmit` / `tsc --noEmit` actually type-checks the project's sources.
+ */
+function resolveSolutionTsconfig(root) {
+    const cfg = readJsonc(join(root, "tsconfig.json"));
+    if (
+        !cfg ||
+        !Array.isArray(cfg.files) ||
+        cfg.files.length > 0 ||
+        cfg.include ||
+        !Array.isArray(cfg.references) ||
+        cfg.references.length === 0
+    ) {
+        return null;
+    }
+    const candidates = [];
+    for (const ref of cfg.references) {
+        const rawPath = typeof ref?.path === "string" ? ref.path.trim() : "";
+        if (!rawPath) continue;
+        let abs = resolve(root, rawPath);
+        const st = tryStatSync(abs);
+        if (st?.isDirectory()) abs = join(abs, "tsconfig.json");
+        if (!tryStatSync(abs)?.isFile()) continue;
+        const rel = relative(root, abs).replace(/\\/g, "/");
+        if (!rel || isOutsideRelativePath(rel)) continue;
+        const refCfg = readJsonc(abs);
+        const isTopLevel = !rel.includes("/");
+        const excludesTests =
+            Array.isArray(refCfg?.exclude) && refCfg.exclude.some((pat) => /\b(?:test|spec)\b/i.test(String(pat)));
+        const nameBoost = /(?:spec|test)/i.test(basename(rel)) ? 2 : /(?:app|build|src)/i.test(basename(rel)) ? 1 : 0;
+        candidates.push({ rel, score: (isTopLevel ? 10 : 0) + (excludesTests ? 0 : 4) + nameBoost });
+    }
+    if (candidates.length === 0) return null;
+    candidates.sort((a, b) => b.score - a.score);
+    return candidates[0].rel;
+}
+
 function buildCliCommand(spec, tuple, binPath, { root, matchedConfig, luauExtras }) {
-    const tsJsConfigArgs =
-        spec.id === "typescript" && (tuple.bin === "tsc" || tuple.bin === "tsgo") && matchedConfig === "jsconfig.json"
-            ? ["-p", "jsconfig.json"]
-            : [];
+    let tsJsConfigArgs = [];
+    if (spec.id === "typescript" && (tuple.bin === "tsc" || tuple.bin === "tsgo")) {
+        if (matchedConfig === "jsconfig.json") {
+            tsJsConfigArgs = ["-p", "jsconfig.json"];
+        } else if (matchedConfig === "tsconfig.json") {
+            const solutionRef = resolveSolutionTsconfig(root);
+            if (solutionRef) tsJsConfigArgs = ["-p", solutionRef];
+        }
+    }
     const args =
         luauExtras && tuple.bin !== "luau-analyze"
             ? [...tuple.args, ...luauExtras.cliExtraArgs]
@@ -666,7 +773,14 @@ function matchNativeShadowSpec(spec, absRoot, fileExt, { extraSpecs, allowLocalB
     if (!matchedConfig) return null;
 
     const luauExtras = spec.id === "luau" ? resolveLuauLspExtras(resolvedRoot) : null;
-    if (spec.id === "luau" && hit.tuple.bin === "luau-analyze" && luauExtras?.isRobloxProject) return null;
+    if (
+        spec.id === "luau" &&
+        hit.tuple.bin === "luau-analyze" &&
+        luauExtras?.isRobloxProject &&
+        !luauExtras?.isRojoModuleLibrary
+    ) {
+        return null;
+    }
 
     const cliCmd = buildCliCommand(spec, hit.tuple, hit.binPath, { root: resolvedRoot, matchedConfig, luauExtras });
     return {
@@ -676,7 +790,7 @@ function matchNativeShadowSpec(spec, absRoot, fileExt, { extraSpecs, allowLocalB
         cliCmd,
         isNativeFast: true,
         isNativeFastCli: true,
-        skipAutoPostEdit: Boolean(luauExtras?.missingRobloxDefs),
+        skipAutoPostEdit: Boolean(luauExtras?.missingRobloxDefs && !luauExtras?.isRojoModuleLibrary),
     };
 }
 

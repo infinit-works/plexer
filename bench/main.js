@@ -88,6 +88,10 @@ const JOBS = {
         const { runDrift } = await import("./drift.js");
         return runDrift(project, { tool, part, parts, limit, ways });
     },
+    async shadow({ project, tool, limit }) {
+        const { runShadow } = await import("./shadow.js");
+        return runShadow(project, { tool, limit });
+    },
     async speed({ project, tools, rounds }) {
         const { measureSpeed } = await import("./speed.js");
         return measureSpeed(project, { tools, rounds });
@@ -200,6 +204,10 @@ async function main() {
                         ways: tool === "baseline" ? ["tool"] : limit.ways,
                     });
             }
+    if (suites.includes("shadow"))
+        for (const project of chosen.filter((p) => has(p, "drift")))
+            for (const tool of tools.filter((t) => t === "plexer"))
+                jobs.push({ suite: "shadow", project, tool, limit: limit.edits });
     if (suites.includes("retrieval"))
         for (const project of chosen.filter((p) => has(p, "retrieval")))
             for (const tool of tools) {

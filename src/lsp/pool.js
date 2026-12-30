@@ -18,10 +18,11 @@ import {
 
 const DEFAULT_MAX_SERVERS = 2;
 const DEFAULT_IDLE_MS = 5 * 60_000;
-const DEFAULT_SHADOW_CHECK_TIMEOUT_MS = 1500;
+const DEFAULT_SHADOW_CHECK_TIMEOUT_MS = 3000;
 const MAX_SHADOW_CHECK_TIMEOUT_MS = 5000;
 const MAX_SHADOW_CACHE_ENTRIES = 64;
 const MAX_SHADOW_BASELINE_ENTRIES = 256;
+const MAX_SHADOW_BASELINE_FINGERPRINTS = 4096;
 const MAX_CLI_OUTPUT_BYTES = 16 * 1024 * 1024;
 const BOOT_FAIL_BACKOFF_MS = 30_000;
 
@@ -144,22 +145,23 @@ function runCliProcess(bin, args, { cwd, timeoutMs, onSpawn = null }) {
     });
 }
 
-function buildCliInvocationArgs(target, doc) {
+function buildCliInvocationArgs(target, doc, relatedFiles = null) {
     const { command, args } = target.cliCmd;
+    const extra = Array.isArray(relatedFiles) && relatedFiles.length > 0 ? relatedFiles : [];
     const isLuauAnalyze = target.id === "luau" && command === "luau-analyze" && args.every((a) => a.startsWith("-"));
     const isLuauLspAnalyze =
         target.id === "luau" &&
         command === "luau-lsp" &&
         args[0] === "analyze" &&
         args.slice(1).every((a) => a.startsWith("-"));
-    if (isLuauAnalyze || isLuauLspAnalyze) return [...args, doc?.relFile ?? "."];
+    if (isLuauAnalyze || isLuauLspAnalyze) return doc?.relFile ? [...args, doc.relFile, ...extra] : [...args, "."];
     const isScopedPyNative =
         doc?.relFile &&
         target.id === "python" &&
         (command === "ty" || command === "pyrefly") &&
         args[0] === "check" &&
         args.slice(1).every((a, idx, arr) => a.startsWith("-") || arr[idx - 1] === "--output-format");
-    if (isScopedPyNative) return [...args, doc.relFile];
+    if (isScopedPyNative) return [...args, doc.relFile, ...extra];
     return args;
 }
 
@@ -181,7 +183,7 @@ async function runCliDiagnostics(
     { minTimeoutMs = 250, onSpawn = null, relatedFiles = null } = {},
 ) {
     const { bin, command } = target.cliCmd;
-    const proc = await runCliProcess(bin, buildCliInvocationArgs(target, doc), {
+    const proc = await runCliProcess(bin, buildCliInvocationArgs(target, doc, relatedFiles), {
         cwd: root,
         timeoutMs: Math.max(minTimeoutMs, deadline - Date.now()),
         onSpawn,
@@ -223,6 +225,7 @@ class LspPool {
     #idleMs;
     #specsOverride;
     #shadowTimeoutMs;
+    #shadowOnly;
     #entries = new Map(); // `${root}::${langId}` -> entry, least recently used first
     #pendingShutdowns = new Set();
     #failedBoots = new Map(); // `${root}::${langId}` -> timestampMs
@@ -238,6 +241,7 @@ class LspPool {
         idleMs = DEFAULT_IDLE_MS,
         specsOverride = null,
         shadowCheckTimeoutMs = DEFAULT_SHADOW_CHECK_TIMEOUT_MS,
+        shadowOnly = false,
     } = {}) {
         this.#maxServers = Math.max(1, Number.isFinite(maxServers) ? Math.floor(maxServers) : DEFAULT_MAX_SERVERS);
         this.#idleMs = Number.isFinite(idleMs) ? Math.max(0, idleMs) : DEFAULT_IDLE_MS;
@@ -247,6 +251,7 @@ class LspPool {
             Number.isFinite(rawShadow) && rawShadow > 0
                 ? Math.max(20, Math.min(rawShadow, MAX_SHADOW_CHECK_TIMEOUT_MS))
                 : DEFAULT_SHADOW_CHECK_TIMEOUT_MS;
+        this.#shadowOnly = Boolean(shadowOnly);
     }
 
     #detectTargets(root, filePath) {
@@ -269,7 +274,7 @@ class LspPool {
 
     #setShadowBaseline(key, fingerprints) {
         this.#shadowBaselines.delete(key);
-        this.#shadowBaselines.set(key, fingerprints.slice(0, 128));
+        this.#shadowBaselines.set(key, fingerprints.slice(0, MAX_SHADOW_BASELINE_FINGERPRINTS));
         while (this.#shadowBaselines.size > MAX_SHADOW_BASELINE_ENTRIES) {
             this.#shadowBaselines.delete(this.#shadowBaselines.keys().next().value);
         }
@@ -313,13 +318,16 @@ class LspPool {
         this.#setShadowBaseline(`${root}::${doc.relFile}`, fps);
     }
 
-    #normalizeRelatedFiles(root, docRel, relatedFiles) {
+    #normalizeRelatedFiles(root, docRel, relatedFiles, extensions = null) {
         if (!Array.isArray(relatedFiles) || relatedFiles.length === 0) return [];
+        const allowedExts = Array.isArray(extensions) && extensions.length > 0 ? new Set(extensions) : null;
         const out = [];
         const seen = new Set();
         for (const raw of relatedFiles) {
             const norm = normalizeRelPath(root, raw);
             if (!norm || sameRelPath(norm.relFile, docRel) || seen.has(norm.relFile)) continue;
+            if (allowedExts && !allowedExts.has(extname(norm.relFile).toLowerCase())) continue;
+            if (!existsSync(norm.absFile)) continue;
             seen.add(norm.relFile);
             out.push(norm.relFile);
             if (out.length >= 16) break;
@@ -368,10 +376,12 @@ class LspPool {
             Number.isFinite(rawBudget) && rawBudget > 0
                 ? Math.max(20, Math.min(rawBudget, MAX_SHADOW_CHECK_TIMEOUT_MS))
                 : this.#shadowTimeoutMs;
-        const isWorkspaceChecker =
-            target.id === "typescript" && (target.cliCmd.command === "tsgo" || target.cliCmd.command === "tsc");
-        const normalizedRelated = isWorkspaceChecker
-            ? this.#normalizeRelatedFiles(root, doc.relFile, relatedFiles)
+        const supportsCrossFile =
+            (target.id === "typescript" && (target.cliCmd.command === "tsgo" || target.cliCmd.command === "tsc")) ||
+            (target.id === "python" && (target.cliCmd.command === "ty" || target.cliCmd.command === "pyrefly")) ||
+            (target.id === "luau" && target.cliCmd.command === "luau-analyze");
+        const normalizedRelated = supportsCrossFile
+            ? this.#normalizeRelatedFiles(root, doc.relFile, relatedFiles, target.extensions)
             : [];
         const runState = { version, cancelled: false, kill: null };
         this.#shadowRuns.set(shadowKey, runState);
@@ -389,7 +399,7 @@ class LspPool {
                 .then((res) => {
                     if (this.#shadowRuns.get(shadowKey) === runState) this.#shadowRuns.delete(shadowKey);
                     if (runState.cancelled || this.#shuttingDown || !res?.ok) return;
-                    const baselineFingerprints = this.#snapshotBaselinesFor(root, normalizedRelated);
+                    const baselineFingerprints = this.#snapshotBaselinesFor(root, [doc.relFile, ...normalizedRelated]);
                     this.#updateShadowBaselines(
                         root,
                         doc.relFile,
@@ -569,7 +579,7 @@ class LspPool {
      * `didChange` if already warm, and start on demand via explicit `plexer diag` / `--lsp`.
      */
     notifyFileChanged(absRoot, relFile, text = null, { save = false, autoStartFastOnly = false } = {}) {
-        if (this.#shuttingDown || !absRoot || !relFile) return notWarm();
+        if (this.#shuttingDown || this.#shadowOnly || !absRoot || !relFile) return notWarm();
         const root = canonicalizeRoot(absRoot);
         const doc = normalizeRelPath(root, relFile);
         const content = doc && (text ?? readRepoText(root, doc.relFile));
@@ -731,7 +741,9 @@ class LspPool {
         }
         if (!cliTarget) return noDiagnostics(false, targets[0].id);
         const normRelated =
-            doc && budget.relatedFiles ? this.#normalizeRelatedFiles(root, doc.relFile, budget.relatedFiles) : null;
+            doc && budget.relatedFiles
+                ? this.#normalizeRelatedFiles(root, doc.relFile, budget.relatedFiles, cliTarget.extensions)
+                : null;
         return runCliDiagnostics(root, doc, cliTarget, budget.deadline, {
             relatedFiles: normRelated?.length ? normRelated : null,
         });

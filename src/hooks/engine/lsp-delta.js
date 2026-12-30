@@ -8,6 +8,7 @@ import {
 } from "../../lsp/format.js";
 
 const MAX_LAST_LSP_DIAGS = 64;
+const MAX_LAST_LSP_FINGERPRINTS = 4096;
 const MAX_PENDING_LSP_FILES = 16;
 const MAX_ONE_HOP_IMPORTERS = 16;
 const PENDING_LSP_TTL_MS = 60_000;
@@ -25,7 +26,7 @@ function setLastLspDiags(agyState, lspKey, fingerprints) {
     const map = agyState.lastLspDiags && typeof agyState.lastLspDiags === "object" ? agyState.lastLspDiags : {};
     delete map[lspKey];
     if (Array.isArray(fingerprints)) {
-        map[lspKey] = fingerprints.slice(0, 128);
+        map[lspKey] = fingerprints.slice(0, MAX_LAST_LSP_FINGERPRINTS);
         const keys = Object.keys(map);
         while (keys.length > MAX_LAST_LSP_DIAGS) delete map[keys.shift()];
     }
@@ -82,9 +83,11 @@ function isCachedLspFresh(cached, pending) {
     return upd > 0 && upd > (pending.prevUpdatedAt ?? 0) && upd >= (pending.afterTs ?? 0);
 }
 
-function filterOwnDiagnostics(agyState, pending, ownDiags, { errorsOnly, requireDeltaBasis }) {
+function filterOwnDiagnostics(agyState, pending, cached, ownDiags, { errorsOnly, requireDeltaBasis }) {
     const lspKey = `${pending.absRoot}::${pending.rel}`;
-    const prevFps = Array.isArray(agyState?.lastLspDiags?.[lspKey]) ? agyState.lastLspDiags[lspKey] : null;
+    const prevState = agyState?.lastLspDiags?.[lspKey];
+    const prevPool = cached?.baselineFingerprints?.[pending.rel];
+    const prevFps = Array.isArray(prevState) ? prevState : Array.isArray(prevPool) ? prevPool : null;
     const hasPrior = Array.isArray(prevFps);
     const hasTouched = Array.isArray(pending.touchedLines) && pending.touchedLines.length > 0;
     let delta = [];
@@ -162,7 +165,7 @@ function applyLspDiagnosticsSnapshot(
             crossByFile.set(df, list);
         }
     }
-    const ownLine = filterOwnDiagnostics(agyState, pending, ownDiags, { errorsOnly, requireDeltaBasis });
+    const ownLine = filterOwnDiagnostics(agyState, pending, cached, ownDiags, { errorsOnly, requireDeltaBasis });
     const crossLines = filterCrossFileDiagnostics(agyState, pending, cached, crossByFile, { errorsOnly });
     const parts = [ownLine, ...crossLines].filter(Boolean);
     return parts.length > 0 ? parts.join("\n") : null;

@@ -550,6 +550,53 @@ function speedTable(jobs) {
     return `### Speed: typical time (slowest run)\n\n${core}${hooksSection}\n\nRuns per cell: 5 first indexes, 10 questions, 5 edits, 20 post-edit hooks, 10 prompt/stop hooks. The slowest run varies a lot, even between two copies of the same Plexer.\n\n- **From the shell**, Plexer and codegraph start without their background service. codebase-memory's is running, and its client takes about half a second per command whatever the project.\n- **After an edit**, Plexer runs \`callers\`, which refreshes the index. codegraph runs \`sync\` and \`callers\`; codebase-memory \`index_repository\` and \`trace_path\`. In a session their servers can also watch the files themselves.\n- **\\* Running server:** median output size in KB is shown alongside latency because each server returns a different payload size (Plexer \`explore\`, codegraph \`codegraph_explore\`, codebase-memory \`search_graph\`).`;
 }
 
+function shadowTables(jobs) {
+    const rows = jobs.map(({ project, result }) => {
+        const lang = CORPUS[project]?.lang ?? result.checker?.lang ?? "";
+        const checker = result.checker?.version ?? result.checker?.tool ?? "–";
+        const s = result.staticOnly;
+        const c = result.combined;
+        const editLift = (c?.warned ?? 0) - (s?.warned ?? 0);
+        const editLiftTag = editLift > 0 ? ` (+${editLift})` : editLift < 0 ? ` (${editLift})` : "";
+        const fileLift = (c?.right ?? 0) - (s?.right ?? 0);
+        const fileLiftTag = fileLift > 0 ? ` (+${fileLift})` : fileLift < 0 ? ` (${fileLift})` : "";
+        const lat = result.latencyMs;
+        const sync = result.hookSyncMs;
+        const latCell =
+            lat?.p50 != null
+                ? `${time(lat.p50)} / ${time(lat.p95)}${lat.timeouts ? ` (${lat.timeouts} timeout)` : ""}`
+                : "–";
+        const syncCell = sync?.p50 != null ? `${sync.p50.toFixed(1)} ms` : "–";
+        return [
+            lang ? `${project} (${lang})` : project,
+            checker,
+            syncCell,
+            latCell,
+            s?.broke ? `${s.warned} of ${s.broke} (${percent(s.warnedShare)})` : "–",
+            c?.broke ? `${c.warned} of ${c.broke} (${percent(c.warnedShare)})${editLiftTag}` : "–",
+            s?.files && c?.files ? `${percent(s.recall)} -> ${percent(c.recall)}${fileLiftTag}` : "–",
+            c?.precision != null ? percent(c.precision) : "–",
+            result.harmless ? `${result.harmless.shadowAlarms} of ${result.harmless.quiet}` : "–",
+            result.harmless ? `${result.harmless.totalAlarms} of ${result.harmless.quiet}` : "–",
+        ];
+    });
+    const head = [
+        "project",
+        "checker",
+        "hook sync p50",
+        "shadow p50 / p95",
+        "static-only caught",
+        "static + shadow caught",
+        "broken files recall",
+        "static + shadow precision",
+        "shadow harmless FA",
+        "total harmless FA",
+    ];
+    const note =
+        "Opt-in native shadow-checker suite (`--suite shadow`). Runs isolated checkers from `~/.cache/plexer-bench/native-checkers/` asynchronously via `LspPool` + `lsp-delta.js` (`PostToolUse` + `Stop` drain) without modifying default `PATH` or `--suite drift`.";
+    return `### Shadow: native type-checker lift over pure-static drift\n\n${note}\n\n${table(head, rows)}`;
+}
+
 const LEGEND = `How this is measured, and its limits: [README.md](README.md). A graph score combines how many of the listed uses are **right** and how many of the real ones were **found** (F1). Brackets and ± give the range that chance alone explains, 95% of the time. **Shown in 8 KB** is the share of the functions to change that appear in the first 8 KB of the answer, by name or line range, so a line in a list is enough: an answer can name dozens of places. **Source printed** is the share of their lines that can be read there; a list of places scores zero. A dash means there was nothing to score.`;
 
 export function renderReport(results, { seconds, sealed, versions = "" }) {
@@ -562,6 +609,7 @@ export function renderReport(results, { seconds, sealed, versions = "" }) {
     if (of("retrieval").length) parts.push(retrievalTable(of("retrieval")));
     if (of("plain").length) parts.push(plainTables(of("plain")));
     if (of("drift").length) parts.push(driftTables(of("drift")));
+    if (of("shadow").length) parts.push(shadowTables(of("shadow")));
     if (of("speed").length) parts.push(speedTable(of("speed")));
     return `${sealed ? "Sealed projects." : "Tuning projects."} ${seconds} s (all processes together: ${spent}).\n\n${[LEGEND, versions, ...summary(of), ...parts].filter(Boolean).join("\n\n")}\n`;
 }
