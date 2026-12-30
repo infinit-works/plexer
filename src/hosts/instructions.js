@@ -4,14 +4,14 @@
  */
 export function canonicalCoreRules({ hooks = false } = {}) {
     const start = hooks
-        ? "- **Find:** Lines `[plexer]` already showed are current; do not read them again. Else run"
+        ? "- **Find:** Lines `[plexer]` already showed are current; do not read them again. Else"
         : "- **Find:** Run";
     const verify = hooks
-        ? "- **Verify:** Fix `[plexer]` breaks; run `plexer test [files] [-- <flags>]` or `plexer exec -- <cmd>` (compact)."
-        : "- **Verify:** Run `plexer blast --diff`, `plexer test [files] [-- <flags>]`, or `plexer exec -- <cmd>` (compact).";
+        ? "- **Verify:** Fix `[plexer]` breaks; `plexer test [file]`; `plexer exec -- <cmd>` for `git log|show|diff`, `cargo clippy|check`, `tsc`."
+        : "- **Verify:** Run `plexer blast --diff`, `plexer test [file]`, or `plexer exec -- <cmd>` for `git log|show|diff`, `cargo clippy|check`, `tsc`.";
     return [
         `${start} \`plexer explore "<question or symbols>"\`. Skip it for one known file, docs and settings.`,
-        '- **Batch:** Replace serial reads & `git grep`/`rg` (`plexer grep`) in one call: `plexer batch "read a --fold --focus sym" "read b --skeleton" "callers fn" "grep pat"`.',
+        '- **Batch:** Replace serial reads & `rg`/`git grep` in one call: `plexer batch "read a --fold" "read b --skeleton" "callers fn" "grep pat"`.',
         "- **Edit:** `plexer callers <symbol>`; `plexer rename|move|patch` (`--dry-run`); `plexer refactor change-signature --apply`.",
         verify,
         "- Skip `SKILL.md` unless refactoring; on error use normal tools.",

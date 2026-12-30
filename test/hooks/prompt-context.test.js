@@ -442,10 +442,8 @@ test("Turn-0 stays strictly <= 3200 UTF-8 bytes with Types:, 1-line Tests:, Next
     assert.ok(bytes <= 3200, `Turn-0 must stay <= 3200 UTF-8 bytes, got ${bytes}B:\n${context}`);
     assert.match(context, /treat it as read/);
     assert.match(context, /Types:\n[\s\S]*DutySchedule/, `expected Types: in Turn-0:\n${context}`);
-    assert.match(
-        context,
-        /Tests: test\/tariff\.test\.js -> plexer test test\/tariff\.test\.js -- --test-name-pattern duty/,
-    );
+    assert.match(context, /Tests: test\/tariff\.test\.js -> plexer test test\/tariff\.test\.js\b/);
+    assert.doesNotMatch(context, /Tests: .* -- /, "Turn-0 Tests: must default to whole-file plexer test");
     assert.doesNotMatch(context, /Run: node --test/, "Turn-0 Tests: must route through plexer test, not raw runner");
     assert.match(context, /^Next: `plexer batch "read /m, `expected 1-line Next: batch hint in:\n${context}`);
 });
@@ -592,9 +590,7 @@ test("Turn-0 expands Types up to 240B and appends 1-line plexer test single-test
         typesBytes > 130 && typesBytes <= 240,
         `expected expanded Turn-0 Types in (130, 240]B, got ${typesBytes}B`,
     );
-    assert.match(
-        context,
-        /Tests: test\/enforcer\.test\.ts -> plexer test test\/enforcer\.test\.ts -- -t "allows exact burst quota limit"/,
-    );
+    assert.match(context, /Tests: test\/enforcer\.test\.ts -> plexer test test\/enforcer\.test\.ts\b/);
+    assert.doesNotMatch(context, /Tests: .* -- /, "Turn-0 Tests: must default to whole-file plexer test");
     assert.doesNotMatch(context, /\(or:|vitest run/);
 });

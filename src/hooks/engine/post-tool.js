@@ -1,10 +1,13 @@
 /** After a tool ran: what an edit broke, what was read, and what a shell command changed. */
 import { existsSync } from "node:fs";
-import { isAbsolute, join, resolve } from "node:path";
+import { isAbsolute, join, posix, resolve } from "node:path";
 import { whenReady } from "../../blast/breaks.js";
+import { resolveCargoTestTarget } from "../../config/test-runner.js";
+import { loadGraphCached } from "../../context/graph-store.js";
+import { linkTestsForGraph } from "../../context/test-links.js";
 import { nearestPlexerRoot } from "../../graph/root.js";
 import { pickRepoForTargetPath, findNearestRepoAncestor } from "../agy/workspace-paths.js";
-import { contextDirFor } from "../../util/paths.js";
+import { contextDirFor, isTestPath, toPosixPath } from "../../util/paths.js";
 import { readStats } from "../../util/state.js";
 import { isIgnoredTouchedPath } from "../agy-transcript.js";
 import {
@@ -21,7 +24,7 @@ import {
     resolveToolTargetPath,
     saveAgyContext,
 } from "../agy-context.js";
-import { unquoteArg } from "../../util/spans.js";
+import { normalizeRelFile, unquoteArg } from "../../util/spans.js";
 import { EDIT_TOOL_RE, PLAN_ENTER_TOOL_RE, PLAN_EXIT_TOOL_RE, READ_TOOL_RE, SHELL_TOOL_RE } from "../tool-names.js";
 import {
     contractTask,
@@ -415,6 +418,125 @@ function evaluateStopLspErrors(state, roots, input, host, opts, { wasClosed, con
     );
 }
 
+const STOP_NON_CODE_EXT_RE =
+    /\.(?:md|mdx|txt|rst|adoc|json|jsonc|json5|ya?ml|toml|ini|cfg|conf|lock|xml|html?|css|scss|sass|less|svg|sql|csv|tsv|env|log|snap|golden)$/i;
+const STOP_NON_RUNNABLE_TEST_DIR_RE =
+    /(?:^|\/)(?:archive|archives|fixtures?|testdata|__snapshots__|snapshots?|__mocks__|mocks?)\//i;
+const STOP_HELPER_DIR_RE = /(?:^|\/)helpers?\//i;
+const STOP_NAMED_AS_TEST_RE = /(?:^test_|_test\.|[.-](?:test|spec)\.|Tests?\.)/;
+const STOP_NON_RUNNABLE_TEST_BASE_RE =
+    /^(?:conftest\.py|__init__\.py|setup(?:[-_.]?tests?)?\.[cm]?[jt]sx?|(?:jest|vitest)\.setup\.[cm]?[jt]sx?|test[-_]?helpers?\.[a-z0-9]+|helpers?\.[cm]?[jt]sx?|fixtures?\.[a-z0-9]+)$/i;
+
+function isRunnableStopCoupledTest(absRoot, relPath, kind) {
+    if (!relPath || typeof relPath !== "string") return false;
+    const norm = toPosixPath(relPath).replace(/^\.\//, "");
+    const isInlineRust = kind === "inline_rust_test" && norm.endsWith(".rs");
+    if (!norm || (!isTestPath(norm) && !isInlineRust) || STOP_NON_CODE_EXT_RE.test(norm)) return false;
+    const base = posix.basename(norm);
+    if (STOP_NON_RUNNABLE_TEST_DIR_RE.test(norm) || STOP_NON_RUNNABLE_TEST_BASE_RE.test(base)) return false;
+    if (STOP_HELPER_DIR_RE.test(norm) && !STOP_NAMED_AS_TEST_RE.test(base)) return false;
+    if (/\.(?:py|go)$/.test(base) && !/^tests?[_.]|_test\.\w+$/.test(base)) return false;
+    if (norm.endsWith(".rs") && resolveCargoTestTarget(absRoot, norm)?.runnable === false) return false;
+    return existsSync(join(absRoot, norm));
+}
+
+function selectCoupledTestsForStop(absRoot, graph, prodRel) {
+    const entries = linkTestsForGraph(graph).testsForFile(prodRel) ?? [];
+    const primary = [];
+    const symbolCalls = [];
+    for (const { testFile, kind } of entries) {
+        if (!isRunnableStopCoupledTest(absRoot, testFile, kind)) continue;
+        const norm = toPosixPath(testFile).replace(/^\.\//, "");
+        if (kind === "stem_companion" || kind === "inline_rust_test") primary.push(norm);
+        else if (kind === "symbol_call") symbolCalls.push(norm);
+    }
+    if (symbolCalls.length === 1) primary.push(symbolCalls[0]);
+    return [...new Set(primary)];
+}
+
+function runCoversCoupledTest(run, absRoot, prodRel, coupledTests, lastEditSeq) {
+    if (!run || run.narrow === true) return false;
+    if ((Number(run.editSeq) || 0) < lastEditSeq) return false;
+    if (run.repoRoot && resolve(run.repoRoot) !== absRoot) return false;
+    if (run.all === true || run.barePlexerTest === true) return true;
+    const targets = Array.isArray(run.targets) ? run.targets.map((t) => normalizeRelFile(t)) : [];
+    if (targets.includes(prodRel) || targets.includes(".")) return true;
+    for (const tf of coupledTests) {
+        if (targets.includes(tf)) return true;
+        if (targets.some((t) => t && tf.startsWith(`${t.replace(/\/+$/, "")}/`))) return true;
+        if (tf.endsWith(".rs")) {
+            const cargoInfo = resolveCargoTestTarget(absRoot, tf);
+            if (cargoInfo?.pkg && Array.isArray(run.cargoPkgs) && run.cargoPkgs.includes(cargoInfo.pkg)) return true;
+            if (cargoInfo?.target && Array.isArray(run.cargoTargets) && run.cargoTargets.includes(cargoInfo.target))
+                return true;
+        }
+    }
+    return false;
+}
+
+function parseEditedPromptProdEntries(state, roots) {
+    const list = Array.isArray(state?.editedFilesInPrompt) ? state.editedFilesInPrompt : [];
+    if (!list.length) return [];
+    const activeRoots = new Set((roots ?? []).filter(Boolean).map((r) => resolve(r)));
+    const defaultRoot = roots?.[0] ? resolve(roots[0]) : "";
+    const out = [];
+    const seen = new Set();
+    for (const raw of list) {
+        const s = String(raw ?? "").trim();
+        if (!s) continue;
+        const sep = s.indexOf("::");
+        const entryRoot = sep > 0 ? resolve(s.slice(0, sep)) : defaultRoot;
+        const rel = normalizeRelFile(sep > 0 ? s.slice(sep + 2) : s);
+        if (!entryRoot || !rel || isTestPath(rel) || STOP_NON_CODE_EXT_RE.test(rel)) continue;
+        if (activeRoots.size > 0 && !activeRoots.has(entryRoot)) continue;
+        const key = `${entryRoot}::${rel}`;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        const lastEditSeq = Number(state?.editedFileSeqInPrompt?.[s] ?? state?.editedFileSeqInPrompt?.[key]) || 0;
+        out.push({ absRoot: entryRoot, rel, lastEditSeq });
+    }
+    return out;
+}
+
+function evaluateStopCoupledTests(state, roots, input, host, opts) {
+    if (!state || state.coupledTestStopContinued) return null;
+    const testedRuns = Array.isArray(state.testedInPrompt) ? state.testedInPrompt : [];
+    const hasPromptContext = Boolean(state.hasActivePrompt || state.lastUserPrompt || testedRuns.length > 0);
+    if (!hasPromptContext) return null;
+    if (host === "agy") {
+        if (input?.fullyIdle !== true) return null;
+        if (input?.error || (input?.terminationReason && input.terminationReason !== "NO_TOOL_CALL")) return null;
+        if (input?.continuationActive === true || (typeof input?.executionNum === "number" && input.executionNum > 0))
+            return null;
+    } else if (input?.stop_hook_active === true) {
+        return null;
+    }
+    const editedProd = parseEditedPromptProdEntries(state, roots);
+    if (!editedProd.length) return null;
+    const graphCache = new Map();
+    const getGraph = (absRoot) => {
+        if (graphCache.has(absRoot)) return graphCache.get(absRoot);
+        let g = null;
+        if (typeof opts?.getGraph === "function") g = opts.getGraph(absRoot);
+        else if (existsSync(contextDirFor(absRoot))) g = loadGraphCached(contextDirFor(absRoot));
+        graphCache.set(absRoot, g);
+        return g;
+    };
+    const missingTests = [];
+    for (const { absRoot, rel, lastEditSeq } of editedProd) {
+        const graph = getGraph(absRoot);
+        if (!graph?.nodes?.length) continue;
+        const coupled = selectCoupledTestsForStop(absRoot, graph, rel);
+        if (!coupled.length) continue;
+        const covered = testedRuns.some((run) => runCoversCoupledTest(run, absRoot, rel, coupled, lastEditSeq));
+        if (!covered && !missingTests.includes(coupled[0])) missingTests.push(coupled[0]);
+    }
+    if (!missingTests.length) return null;
+    state.coupledTestStopContinued = true;
+    const picked = missingTests.slice(0, 2);
+    return `[plexer] Verify coupled tests before stopping: \`plexer test ${picked.join(" ")}\`.`;
+}
+
 export function handleAgyStop(input, opts = {}) {
     const allow = '{"decision":"allow"}\n';
     if (hooksAreOff(opts.envFlags)) return emitHookPayload(allow, opts);
@@ -434,8 +556,17 @@ export function handleAgyStop(input, opts = {}) {
     const wasClosed = isStopTaskClosed(agyState, task);
     return whenReady(pendingEdits(agyState), () => {
         const contractReason = hasChecks ? verifyContractChecks(agyState, roots, input, "agy") : null;
-        const reason = evaluateStopLspErrors(agyState, roots, input, "agy", opts, { wasClosed, contractReason });
-        if (agyState._dirtyTranscriptOffset || hasChecks || hasLsp) saveAgyContext(sid, agyState, opts);
+        let reason = evaluateStopLspErrors(agyState, roots, input, "agy", opts, { wasClosed, contractReason });
+        let coupledChanged = false;
+        if (!reason) {
+            const coupledReason = evaluateStopCoupledTests(agyState, roots, input, "agy", opts);
+            if (coupledReason) {
+                reason = coupledReason;
+                coupledChanged = true;
+            }
+        }
+        if (agyState._dirtyTranscriptOffset || hasChecks || hasLsp || coupledChanged)
+            saveAgyContext(sid, agyState, opts);
         for (const wsDir of roots) {
             if (hooksAreOff(opts.envFlags)) continue;
             if (typeof opts.scheduleRefresh === "function") {
@@ -673,32 +804,42 @@ export function handleHostStopHook(input, opts = {}) {
     const sid = resolveHostSessionId(input, opts.envFlags);
     forgetCommands();
     const task = contractTask(null, input, "claude");
-    if (task) {
-        const state = readEngineSession(sid, opts);
-        const hasChecks = hasPendingContractOrDriftChecks(state);
-        const hasLsp = Boolean(opts.lspPool && state?.pendingLspFiles?.length);
-        if (hasChecks || hasLsp) {
-            const activeRoots = [
-                ...new Set(
-                    [
-                        root,
-                        ...(state?.pendingContractChecks ?? []).map((c) => c?.root),
-                        ...(state?.pendingDriftChecks ?? []).map((c) => c?.root),
-                        ...(state?.pendingLspFiles ?? []).map((c) => c?.absRoot),
-                    ].filter(Boolean),
-                ),
-            ];
-            const wasClosed = isStopTaskClosed(state, task);
-            return whenReady(pendingEdits(state), () => {
-                const contractReason = hasChecks ? verifyContractChecks(state, activeRoots, input, "codex") : null;
-                const reason = evaluateStopLspErrors(state, activeRoots, input, "codex", opts, {
-                    wasClosed,
-                    contractReason,
-                });
-                saveAgyContext(sid, state, opts);
-                return emitHookPayload(reason ? JSON.stringify({ decision: "block", reason }) + "\n" : "", opts);
-            });
-        }
+    const state = readEngineSession(sid, opts);
+    const hasChecks = Boolean(task && hasPendingContractOrDriftChecks(state));
+    const hasLsp = Boolean(task && opts.lspPool && state?.pendingLspFiles?.length);
+    const hasEditedProd = Boolean(!state?.coupledTestStopContinued && state?.editedFilesInPrompt?.length > 0);
+    if (hasChecks || hasLsp || hasEditedProd) {
+        const activeRoots = [
+            ...new Set(
+                [
+                    root,
+                    ...(state?.pendingContractChecks ?? []).map((c) => c?.root),
+                    ...(state?.pendingDriftChecks ?? []).map((c) => c?.root),
+                    ...(state?.pendingLspFiles ?? []).map((c) => c?.absRoot),
+                ].filter(Boolean),
+            ),
+        ];
+        const wasClosed = isStopTaskClosed(state, task);
+        return whenReady(pendingEdits(state), () => {
+            const contractReason = hasChecks ? verifyContractChecks(state, activeRoots, input, "codex") : null;
+            let reason =
+                hasChecks || hasLsp
+                    ? evaluateStopLspErrors(state, activeRoots, input, "codex", opts, {
+                          wasClosed,
+                          contractReason,
+                      })
+                    : null;
+            let coupledChanged = false;
+            if (!reason && hasEditedProd) {
+                const coupledReason = evaluateStopCoupledTests(state, activeRoots, input, "codex", opts);
+                if (coupledReason) {
+                    reason = coupledReason;
+                    coupledChanged = true;
+                }
+            }
+            if (hasChecks || hasLsp || coupledChanged) saveAgyContext(sid, state, opts);
+            return emitHookPayload(reason ? JSON.stringify({ decision: "block", reason }) + "\n" : "", opts);
+        });
     }
     return emitHookPayload("", opts);
 }

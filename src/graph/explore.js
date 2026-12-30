@@ -15,7 +15,8 @@ import {
     formatSingleTestFilterCommand,
     linkTestsForGraph,
 } from "../context/test-links.js";
-import { describeSymbol } from "./about.js";
+import { describeSymbol, findParallelSiblingImpls, formatParallelSiblingsStrip } from "./about.js";
+export { findParallelSiblingImpls };
 import { isFileLikeNode, tryRealpath } from "../util/fs.js";
 import { isArtifactNode, qualifiedName } from "../util/graph-types.js";
 import { contextDirFor, isTestPath, normalizePathPrefix, pathUnderPrefix, toPosixPath } from "../util/paths.js";
@@ -63,11 +64,13 @@ const MAX_TYPES_BYTES = 380,
     MAX_TYPE_LINE = 105,
     MAX_TESTS_BYTES = 140,
     MAX_CALLERS_BYTES = 240,
+    MAX_SIBLINGS_BYTES = 180,
     MAX_TEST_CONTRACTS_BYTES = 240,
     MAX_EXPLORE_ENRICH_BYTES = 860,
     EXPLORE_FURTHER_FLOOR_BYTES = 1450,
     HINT_TESTS_CAP_BYTES = 155,
     HINT_CALLERS_CAP_BYTES = 160,
+    HINT_SIBLINGS_CAP_BYTES = 180,
     HINT_FURTHER_CAP_BYTES = 280,
     COMPLETE_BODY_MAX_LINES = 90,
     COMPLETE_SECOND_BODY_MAX_LINES = 45;
@@ -1572,68 +1575,21 @@ function compactFlowCue(graph, idx, target, maxBytes = 140) {
     return Buffer.byteLength(line, "utf8") <= maxBytes ? line : truncateUtf8Bytes(line, maxBytes, "…");
 }
 
-const isInheritRel = (rel) => rel === "implements" || rel === "extends";
-
-function collectSharedParentSiblings(idx, targetId, addSibling) {
-    const parentIds = new Set();
-    for (const e of idx.outEdges.get(targetId) ?? []) {
-        if (isInheritRel(e.relation)) parentIds.add(e.target);
-    }
-    for (const pid of parentIds) {
-        for (const e of idx.inEdges.get(pid) ?? []) {
-            if (isInheritRel(e.relation)) addSibling(idx.nodeById.get(e.source));
-        }
-    }
-}
-
-function collectPeerMethodSiblings(graph, idx, target, addSibling) {
-    if (!target.owner || !target.name) return;
-    const ownerNode = (graph._nodesByPath?.get(target.path) ?? []).find(
-        (n) => CONTAINER_KINDS.has(n.kind) && (n.name === target.owner || qualifiedName(n) === target.owner),
-    );
-    if (!ownerNode) return;
-    const peerClasses = [];
-    for (const e of idx.outEdges.get(ownerNode.id) ?? []) {
-        if (!isInheritRel(e.relation)) continue;
-        for (const ie of idx.inEdges.get(e.target) ?? []) {
-            if (!isInheritRel(ie.relation) || ie.source === ownerNode.id) continue;
-            const peer = idx.nodeById.get(ie.source);
-            if (peer?.path) peerClasses.push(peer);
-        }
-    }
-    for (const peerClass of peerClasses) {
-        for (const cand of graph._nodesByPath?.get(peerClass.path) ?? []) {
-            if (cand.name === target.name && cand.owner === peerClass.name) addSibling(cand);
-        }
-    }
-}
-
-/** Compact 1-line sibling implementation cue when target shares an interface/trait/base or container with 2-6 siblings. */
-function compactSiblingCue(graph, idx, target, shown = [], maxBytes = 140) {
-    if (!target || isWholeFile(target) || maxBytes < 40) return "";
-    const shownIds = new Set(shown.map((n) => n.id));
-    shownIds.add(target.id);
-    const siblings = [];
-    const seen = new Set([target.id]);
-    const addSibling = (node) => {
-        if (!node || seen.has(node.id) || shownIds.has(node.id) || !isSymbol(node) || isTestish(node)) return;
-        seen.add(node.id);
-        siblings.push(node);
-    };
-    collectSharedParentSiblings(idx, target.id, addSibling);
-    if (!siblings.length) collectPeerMethodSiblings(graph, idx, target, addSibling);
-    if (siblings.length < 1 || siblings.length > 6) return "";
-    const items = [];
-    let used = Buffer.byteLength("Siblings: ", "utf8");
-    for (const sib of siblings.slice(0, 3)) {
-        const sp = parseNodeSpan(sib);
-        const item = `${labelOf(sib)} (${sib.path}${sp ? `:L${sp.start}` : ""})`;
-        const delta = (items.length ? 2 : 0) + Buffer.byteLength(item, "utf8");
-        if (used + delta > maxBytes) break;
-        items.push(item);
-        used += delta;
-    }
-    return items.length ? `Siblings: ${items.join(", ")}` : "";
+/** Compact 1-line sibling implementation parity cue (`Siblings: a.ts:42#fn, b.ts:38#fn`, <= 180 B). */
+function compactSiblingCue(graph, _idx, targets, shown = [], maxBytes = MAX_SIBLINGS_BYTES) {
+    const targetList = Array.isArray(targets) ? targets : targets ? [targets] : [];
+    const prodTargets = targetList.filter((n) => n && !isWholeFile(n) && !isTestish(n));
+    if (!prodTargets.length || maxBytes < 40) return "";
+    const excludeIds = new Set(shown.map((n) => n.id));
+    for (const t of prodTargets) excludeIds.add(t.id);
+    const excludeFiles = new Set(shown.map((n) => n.path));
+    for (const t of prodTargets) excludeFiles.add(t.path);
+    const siblings = findParallelSiblingImpls(graph, prodTargets, {
+        maxItems: 3,
+        excludeIds,
+        excludeFiles,
+    });
+    return formatParallelSiblingsStrip(siblings, { maxBytes: Math.min(MAX_SIBLINGS_BYTES, maxBytes) });
 }
 
 /** Single-symbol `--flow`: entrypoint -> target -> sink execution slice reusing followCalls + describePath + assemble. */
@@ -1957,10 +1913,13 @@ function externalCallersSection(
     return out.length > 1 ? out.join("\n") : "";
 }
 
-function isRunnableCoupledTest(relPath, root = null) {
+const RUST_INLINE_TEST_SOURCE_RE = /#\[(?:cfg\(test\)|(?:[A-Za-z0-9_:]+::)?(?:test|rstest)\b)/;
+
+function isRunnableCoupledTest(relPath, root = null, kind = null) {
     const norm = toPosixPath(relPath).replace(/^\.\//, "");
     const base = posix.basename(norm);
-    if (!norm || !isTestPath(norm) || NON_RUNNABLE_TEST_BASE_RE.test(base)) return false;
+    const isInlineRust = kind === "inline_rust_test" && norm.endsWith(".rs");
+    if (!norm || (!isTestPath(norm) && !isInlineRust) || NON_RUNNABLE_TEST_BASE_RE.test(base)) return false;
     if (HELPER_DIR_RE.test(norm) && !NAMED_AS_TEST_RE.test(base)) return false;
     if (/\.(?:py|go)$/.test(base) && !/^tests?[_.]|_test\.\w+$/.test(base)) return false;
     if (norm.endsWith(".rs")) {
@@ -1971,30 +1930,60 @@ function isRunnableCoupledTest(relPath, root = null) {
     return true;
 }
 
-function rankCoupledTestFiles(root, graph, prod) {
+function rankCoupledTestFiles(root, graph, prod, read = null) {
     const links = linkTestsForGraph(graph);
-    const tierRank = { symbol_call: 3, module_import: 2, stem_companion: 1 };
+    const tierRank = { symbol_call: 3, inline_rust_test: 2.5, module_import: 2, stem_companion: 1 };
     const scores = new Map();
+    const recordEntry = (node, rankIdx, testFile, kind) => {
+        if (!isRunnableCoupledTest(testFile, root, kind)) return;
+        const prodStem = canonicalFileStem(node.path);
+        const weight = 1 / (rankIdx + 1);
+        const stemBonus = prodStem.length >= 2 && canonicalFileStem(testFile) === prodStem ? 0.5 : 0;
+        const tier = (tierRank[kind] ?? 1) + stemBonus;
+        const rankScore = tier / (1 + rankIdx * 0.35);
+        const isExampleTest = /(?:^|[_.-])example[_.-]?test\./i.test(posix.basename(testFile));
+        const isCompanionOrInline = kind === "stem_companion" || kind === "inline_rust_test";
+        const prev = scores.get(testFile);
+        if (!prev) {
+            scores.set(testFile, {
+                bestScore: rankScore,
+                weight,
+                isExampleTest,
+                prodFile: node.path,
+                kind,
+                isCompanionOrInline,
+            });
+        } else {
+            if (rankScore > prev.bestScore) {
+                prev.bestScore = rankScore;
+                prev.prodFile = node.path;
+                prev.kind = kind;
+            }
+            if (isCompanionOrInline) prev.isCompanionOrInline = true;
+            prev.weight += weight;
+        }
+    };
+    const checkedInlineRs = new Set();
     for (const [rankIdx, node] of prod.entries()) {
         const entries = isWholeFile(node)
             ? links.testsForFile(node.path)
             : links.testsForSymbol(node.id, node.path, true);
-        const prodStem = canonicalFileStem(node.path);
-        const weight = 1 / (rankIdx + 1);
+        let sawInline = false;
         for (const { testFile, kind } of entries) {
-            if (!isRunnableCoupledTest(testFile, root)) continue;
-            const stemBonus = prodStem.length >= 2 && canonicalFileStem(testFile) === prodStem ? 0.5 : 0;
-            const tier = (tierRank[kind] ?? 1) + stemBonus;
-            const rankScore = tier / (1 + rankIdx * 0.35);
-            const isExampleTest = /(?:^|[_.-])example[_.-]?test\./i.test(posix.basename(testFile));
-            const prev = scores.get(testFile);
-            if (!prev) scores.set(testFile, { bestScore: rankScore, weight, isExampleTest, prodFile: node.path });
-            else {
-                if (rankScore > prev.bestScore) {
-                    prev.bestScore = rankScore;
-                    prev.prodFile = node.path;
-                }
-                prev.weight += weight;
+            if (kind === "inline_rust_test" && testFile === node.path) sawInline = true;
+            recordEntry(node, rankIdx, testFile, kind);
+        }
+        if (
+            !sawInline &&
+            read &&
+            node.path.endsWith(".rs") &&
+            !isTestPath(node.path) &&
+            !checkedInlineRs.has(node.path)
+        ) {
+            checkedInlineRs.add(node.path);
+            const lines = read(node.path);
+            if (lines?.some((ln) => RUST_INLINE_TEST_SOURCE_RE.test(ln))) {
+                recordEntry(node, rankIdx, node.path, "inline_rust_test");
             }
         }
     }
@@ -2007,7 +1996,8 @@ function rankCoupledTestFiles(root, graph, prod) {
                 (a[0] < b[0] ? -1 : 1),
         )
         .map(([file]) => file);
-    return { allTests, scores };
+    const companionOrInlineTests = allTests.filter((tf) => scores.get(tf)?.isCompanionOrInline);
+    return { allTests, scores, companionOrInlineTests };
 }
 
 /** Extracts 1-2 highest-BM25 test functions, compact assertions, and a runnable `plexer test` single-test filter. */
@@ -2057,9 +2047,8 @@ function coupledTestContractsSection(
 function formatPlexerHintTestLine(
     root,
     topTest,
-    targetRel,
     prod,
-    { maxBytes, read, queryTerms, includeFilter, enrichCache = null },
+    { maxBytes, read, queryTerms, includeFilter, companionOrInlineTests = [], enrichCache = null },
 ) {
     if (includeFilter && read) {
         let topFn;
@@ -2085,10 +2074,25 @@ function formatPlexerHintTestLine(
             if (Buffer.byteLength(bareFilteredLine) <= maxBytes) return bareFilteredLine;
         }
     }
-    const line = `Tests: ${topTest} -> plexer test ${targetRel}`;
+    if (companionOrInlineTests.length >= 2) {
+        const extraCount = companionOrInlineTests.length - 1;
+        const candidates = [
+            `Tests: ${companionOrInlineTests.slice(0, 2).join(", ")} -> plexer test`,
+            `Tests: ${topTest} (+${extraCount} more) -> plexer test`,
+            `Tests: ${posix.basename(topTest)} (+${extraCount} more) -> plexer test`,
+            `Tests: ${topTest} -> plexer test`,
+            "Tests: plexer test",
+        ];
+        for (const cand of candidates) {
+            if (Buffer.byteLength(cand) <= maxBytes) return cand;
+        }
+    }
+    const line = `Tests: ${topTest} -> plexer test ${topTest}`;
     if (Buffer.byteLength(line) <= maxBytes) return line;
-    const shortLine = `Tests: ${posix.basename(topTest)} -> plexer test ${targetRel}`;
+    const shortLine = `Tests: ${posix.basename(topTest)} -> plexer test ${topTest}`;
     if (Buffer.byteLength(shortLine) <= maxBytes) return shortLine;
+    const bareCmd = `Tests: plexer test ${topTest}`;
+    if (Buffer.byteLength(bareCmd) <= maxBytes) return bareCmd;
     const fallback = `Tests: ${topTest}`;
     return Buffer.byteLength(fallback) <= maxBytes ? fallback : truncateUtf8Bytes(fallback, maxBytes, "…");
 }
@@ -2133,18 +2137,18 @@ function coupledTestsFooter(
     if (!shown.length || maxBytes < 48) return "";
     const prod = shown.filter((node) => !isTestPath(node.path));
     if (!prod.length) return "";
-    const { allTests, scores } = enrichCache
-        ? (enrichCache.coupledTests ??= rankCoupledTestFiles(root, graph, prod))
-        : rankCoupledTestFiles(root, graph, prod);
+    const { allTests, companionOrInlineTests } = enrichCache
+        ? (enrichCache.coupledTests ??= rankCoupledTestFiles(root, graph, prod, read))
+        : rankCoupledTestFiles(root, graph, prod, read);
     if (!allTests.length) return "";
     if (plexerTest) {
         const topTest = allTests[0];
-        const targetRel = scores.get(topTest)?.prodFile ?? prod[0].path;
-        return formatPlexerHintTestLine(root, topTest, targetRel, prod, {
+        return formatPlexerHintTestLine(root, topTest, prod, {
             maxBytes,
             read,
             queryTerms,
             includeFilter,
+            companionOrInlineTests,
             enrichCache,
         });
     }
@@ -2301,7 +2305,7 @@ function buildExploreTestContracts(root, graph, read, shown, queryTerms, availBy
     const contractCap = Math.min(MAX_TEST_CONTRACTS_BYTES, Math.max(0, availBytes));
     if (contractCap < 80) return "";
     const prod = shown.filter((node) => !isTestPath(node.path));
-    const { allTests } = prod.length ? rankCoupledTestFiles(root, graph, prod) : { allTests: [] };
+    const { allTests } = prod.length ? rankCoupledTestFiles(root, graph, prod, read) : { allTests: [] };
     if (!allTests[0]) return "";
     return coupledTestContractsSection(root, read, allTests[0], prod, { queryTerms, maxBytes: contractCap });
 }
@@ -2341,7 +2345,7 @@ function buildEnrichedSections({
             callersCap >= 60 ? externalCallersSection(idx, read, shown, callersCap, 2, 72, enrichCache) : "";
         used += sectionBytes(callersSection);
 
-        // Enable filtered `plexer test <testPath> -- <filter>` directly on Turn-0 hints with 155 B cap.
+        // Default Turn-0 Tests: to whole-file `plexer test <topTest>` (or bare `plexer test` on multi-companion).
         const testsCap = allowEnrich ? Math.min(HINT_TESTS_CAP_BYTES, remBudget()) : 0;
         const testsSection =
             testsCap >= 48
@@ -2350,18 +2354,24 @@ function buildEnrichedSections({
                       plexerTest: true,
                       read,
                       queryTerms,
-                      includeFilter: true,
+                      includeFilter: false,
                       enrichCache,
                   })
                 : "";
         used += sectionBytes(testsSection);
+
+        const sibTargets = shown.filter((n) => !isTestish(n) && !isWholeFile(n)).slice(0, 2);
+        const sibCap = allowEnrich ? Math.min(HINT_SIBLINGS_CAP_BYTES, Math.max(0, remBudget() - 96)) : 0;
+        const cueSection =
+            sibCap >= 48 && sibTargets.length ? compactSiblingCue(graph, idx, sibTargets, shown, sibCap) : "";
+        used += sectionBytes(cueSection);
 
         return {
             typesSection,
             callersSection,
             testContractsSection: "",
             testsSection,
-            cueSection: "",
+            cueSection,
             relatedSigIds: null,
             usedBytes: used,
         };
@@ -2412,13 +2422,14 @@ function buildEnrichedSections({
     used += testsBytes;
     enrichUsed += testsBytes;
 
-    // Compact 1-line flow or sibling cue when non-trivial and remaining enrichment budget permits.
+    // Compact 1-line flow or sibling parity cue when non-trivial and remaining enrichment budget permits.
     let cueSection = "";
-    const cueCap = Math.min(140, enrichRem());
-    const topProdShown = shown.find((n) => !isTestish(n) && !isWholeFile(n));
+    const cueCap = Math.min(MAX_SIBLINGS_BYTES, enrichRem());
+    const prodShownTargets = shown.filter((n) => !isTestish(n) && !isWholeFile(n)).slice(0, 2);
+    const topProdShown = prodShownTargets[0];
     if (cueCap >= 48 && topProdShown) {
-        const flowCue = compactFlowCue(graph, idx, topProdShown, cueCap);
-        const sibCue = compactSiblingCue(graph, idx, topProdShown, shown, cueCap);
+        const flowCue = compactFlowCue(graph, idx, topProdShown, Math.min(140, cueCap));
+        const sibCue = compactSiblingCue(graph, idx, prodShownTargets, shown, cueCap);
         cueSection = isFlowQuery ? flowCue || sibCue : sibCue || flowCue;
         const cueBytes = sectionBytes(cueSection);
         used += cueBytes;
@@ -2467,16 +2478,16 @@ function expandHintEnrichments({
             }
         }
     }
-    if (avail >= 24 && (!nextTests || !nextTests.includes(" -- "))) {
+    if (avail >= 24 && !nextTests) {
         const curTestsBytes = nextTests ? Buffer.byteLength(nextTests) + 2 : 0;
         const expandedTestsCap = Math.min(185, curTestsBytes + avail);
-        if (expandedTestsCap > HINT_TESTS_CAP_BYTES || !nextTests) {
+        if (expandedTestsCap >= 48) {
             const expanded = coupledTestsFooter(root, graph, shown, expandedTestsCap, {
                 singleLine: true,
                 plexerTest: true,
                 read,
                 queryTerms,
-                includeFilter: true,
+                includeFilter: false,
                 enrichCache,
             });
             const newBytes = expanded ? Buffer.byteLength(expanded) + 2 : 0;
@@ -2501,11 +2512,35 @@ function expandHintEnrichments({
     return { typesSection: nextTypes, testsSection: nextTests, callersSection: nextCallers, remainingAvail: avail };
 }
 
-/** True when `isRelevant && !isClear` on a real repo still has >=2 exact telling-word hits across top-3 prod files. */
-function canEmitCandidatePlacesFallback(ranking, prodPlaces, view, isRelevant) {
-    if (!isRelevant || ranking.isVague || !prodPlaces.length) return false;
-    if (ranking.size < 50 || (view.graph?._nodesByPath?.size ?? 0) < 10) return false;
+function collectTestToProdBridgeCandidates(ranking, places, view, logSize) {
+    const idx = view?.idx;
+    if (!idx?.outEdges || !places?.length) return [];
     const guessed = new Set(ranking.corrected.values());
+    const bridged = [];
+    const seen = new Set();
+    const scoreFloor = Math.max(10.0, 1.3 * logSize);
+    for (const entry of places.slice(0, 6)) {
+        if (!isTestPath(entry.node.path) || entry.score < scoreFloor) continue;
+        const testMatched = [...ranking.rarity].filter(([w]) => !guessed.has(w) && entry.matched.has(w));
+        if (testMatched.length < 2) continue;
+        for (const edge of idx.outEdges.get(entry.node.id) ?? []) {
+            if (edge.broken || edge.typeOnly || edge.relation === "contains" || edge.relation === "imports") continue;
+            if (relationWeight(edge) <= 0) continue;
+            const target = idx.nodeById.get(edge.target);
+            if (!target || !isSymbol(target) || isTestish(target) || seen.has(target.id)) continue;
+            seen.add(target.id);
+            bridged.push({
+                node: target,
+                score: entry.score * 0.9,
+                matched: entry.matched,
+            });
+            if (bridged.length >= 4) return bridged;
+        }
+    }
+    return bridged;
+}
+
+function collectTop3FileEntries(prodPlaces) {
     const top3Files = new Set();
     const top3Entries = [];
     for (const entry of prodPlaces.slice(0, 12)) {
@@ -2514,10 +2549,18 @@ function canEmitCandidatePlacesFallback(ranking, prodPlaces, view, isRelevant) {
             top3Entries.push(entry);
         }
     }
+    return top3Entries;
+}
+
+function entryNamingWordSet(node) {
+    return new Set(searchWords(`${node.name} ${node.owner ?? ""} ${node.path} ${node.summary ?? ""}`));
+}
+
+function matchesRelevantCandidateFallback(ranking, prodPlaces, top3Entries, guessed, logSize, totalWeight) {
     const matchedWords = new Map();
     let hasNamingHit = false;
     for (const entry of top3Entries) {
-        const naming = new Set(searchWords(`${entry.node.name} ${entry.node.owner ?? ""} ${entry.node.path}`));
+        const naming = entryNamingWordSet(entry.node);
         for (const [word, weight] of ranking.rarity) {
             if (guessed.has(word) || !entry.matched.has(word)) continue;
             matchedWords.set(word, weight);
@@ -2525,14 +2568,57 @@ function canEmitCandidatePlacesFallback(ranking, prodPlaces, view, isRelevant) {
         }
     }
     if (matchedWords.size < 2) return false;
-    const logSize = Math.log(Math.max(2, ranking.size));
     const exactWeight = [...matchedWords.values()].reduce((s, w) => s + w, 0);
-    const denomWords = effectiveRarityWords(ranking.rarity, ranking.size);
-    const totalWeight = denomWords.reduce((s, [, w]) => s + w, 0) || 1;
     const top1Score = prodPlaces[0]?.score ?? 0;
-    if (top1Score < Math.max(8.5, 1.2 * logSize)) return false;
-    if (!hasNamingHit && exactWeight < 0.9 * logSize) return false;
-    return exactWeight / totalWeight >= 0.25 && exactWeight >= 0.72 * logSize;
+    return (
+        top1Score >= Math.max(8.5, 1.15 * logSize) &&
+        (hasNamingHit || exactWeight >= 0.9 * logSize) &&
+        exactWeight / totalWeight >= 0.25 &&
+        exactWeight >= 0.72 * logSize
+    );
+}
+
+function matchesSplitOrBridgeFallback(ranking, places, prodPlaces, top3Entries, view, guessed, logSize, totalWeight) {
+    const bridged = collectTestToProdBridgeCandidates(ranking, places, view, logSize);
+    const pool = bridged.length ? [...bridged, ...top3Entries] : top3Entries;
+    if (!pool.length) return null;
+    const topScore = Math.max(prodPlaces[0]?.score ?? 0, bridged[0]?.score ?? 0);
+    if (topScore < Math.max(9.0, 1.15 * logSize)) return null;
+    const namingWords = new Map();
+    for (const entry of pool) {
+        const naming = entryNamingWordSet(entry.node);
+        for (const [word, weight] of ranking.rarity) {
+            if (!guessed.has(word) && entry.matched.has(word) && naming.has(word)) namingWords.set(word, weight);
+        }
+    }
+    if (namingWords.size < 2) return null;
+    const namingWeight = [...namingWords.values()].reduce((s, w) => s + w, 0);
+    if (namingWeight / totalWeight < 0.3 || namingWeight < 0.85 * logSize) return null;
+    if (!bridged.length) return { candidates: prodPlaces };
+    const seenIds = new Set(bridged.map((e) => e.node.id));
+    return { candidates: [...bridged, ...prodPlaces.filter((e) => !seenIds.has(e.node.id))] };
+}
+
+/**
+ * Evaluates whether a compact Candidate places fallback (<= 760 B) should be emitted on >=50-symbol repos:
+ * - Path A: `isRelevant && !isClear` with >=2 exact telling-word matches across top-3 prod files.
+ * - Path B: `!isRelevant` behavioral split where >=2 distinct non-stopword telling stems match symbol/path/doc
+ *   words across top-3 prod files (or 1-hop prod callees of strong test hits) AND top-1 BM25 exceeds noise floor.
+ */
+function canEmitCandidatePlacesFallback(ranking, places, prodPlaces, view, isRelevant) {
+    if (ranking.isVague || ranking.size < 50 || (view.graph?._nodesByPath?.size ?? 0) < 10) return null;
+    const guessed = new Set(ranking.corrected.values());
+    const logSize = Math.log(Math.max(2, ranking.size));
+    const totalWeight = effectiveRarityWords(ranking.rarity, ranking.size).reduce((s, [, w]) => s + w, 0) || 1;
+    const top3Entries = collectTop3FileEntries(prodPlaces);
+    if (
+        isRelevant &&
+        top3Entries.length > 0 &&
+        matchesRelevantCandidateFallback(ranking, prodPlaces, top3Entries, guessed, logSize, totalWeight)
+    ) {
+        return { candidates: prodPlaces };
+    }
+    return matchesSplitOrBridgeFallback(ranking, places, prodPlaces, top3Entries, view, guessed, logSize, totalWeight);
 }
 
 /** A question: compact top-ranked map, source of the best implementations, then further places. */
@@ -2584,11 +2670,12 @@ function answerQuestion({ root, graph, idx, budget, title, isHint, question, rea
             ? relevance(ranking, prodPlaces, relOpts)
             : relevance(ranking, places, relOpts);
     if (isHint && !isClear) {
-        if (!canEmitCandidatePlacesFallback(ranking, prodPlaces, view, isRelevant)) return null;
+        const fallback = canEmitCandidatePlacesFallback(ranking, places, prodPlaces, view, isRelevant);
+        if (!fallback) return null;
         const fallbackBudget = Math.min(budget, 620);
         const list = furtherPlaces(
             view,
-            prodPlaces,
+            fallback.candidates,
             [],
             Math.max(160, fallbackBudget - Buffer.byteLength(head) - 40),
             true,
@@ -2771,6 +2858,7 @@ function answerQuestion({ root, graph, idx, budget, title, isHint, question, rea
                 secBytes(source) +
                 secBytes(finalTypesSection) +
                 secBytes(finalCallersSection) +
+                secBytes(cueSection) +
                 secBytes(finalTestsSection);
             const extraRoom = Math.max(0, effectiveBudget - usedAfterExpand - headerPad - 96);
             if (extraRoom >= initialFurtherBudget + 40) {

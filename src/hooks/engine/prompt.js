@@ -100,6 +100,13 @@ export async function handleTurn0Hook(hostKind, input, opts = {}) {
     ).trim();
     const sid = resolveHostSessionId(input, opts.envFlags),
         agyState = readEngineSession(sid, opts);
+    Object.assign(agyState, {
+        hasActivePrompt: true,
+        testedInPrompt: [],
+        editedFileSeqInPrompt: {},
+        coupledTestStopContinued: false,
+        rawTruncNudgeSent: false,
+    });
     const workspaceDirs = forbidsRepoReads(rawPrompt) ? [] : workspaceDirsOf(rawDir, root, input, agyState, opts);
     const verified = await refreshWorkspaceDirs(workspaceDirs, { ...opts, prompt: rawPrompt });
     const indexedDirs = orderIndexedDirsDeterministic(

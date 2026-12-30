@@ -107,8 +107,13 @@ describe("Wave 7 Track 1 Deliverables 3 & 4: Turn-0 triggers, explore 8 KB rebal
             );
             assert.match(
                 hint,
-                /Tests: .*plexer test test\/unit\/billing\/deep\/nested\/quota_ledger\.test\.ts -- -t "enforces quota ledger ceiling"/,
-                `expected filtered Tests: with compact basename fallback in:\n${hint}`,
+                /Tests: .*plexer test test\/unit\/billing\/deep\/nested\/quota_ledger\.test\.ts\b/,
+                `expected whole-file Tests: on Turn-0 in:\n${hint}`,
+            );
+            assert.doesNotMatch(
+                hint,
+                /Tests: .* -- -t /,
+                "Turn-0 Tests: must default to whole-file plexer test without narrow filter",
             );
         });
     });

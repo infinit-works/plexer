@@ -28,7 +28,7 @@ const BAIL_FLAGS = {
 
 const HIGH_FANOUT_CALLER_THRESHOLD = 10;
 
-export function mapFilterFlagForRunner(runnerKind, pattern, rawFlag) {
+function mapFilterFlagForRunner(runnerKind, pattern, rawFlag) {
     if (!pattern) return [];
     if (runnerKind === "cargo-test") return [pattern];
     return [FILTER_FLAGS[runnerKind] || rawFlag || "-k", pattern];
@@ -61,7 +61,7 @@ export function resolveRunnerExtraArgs(
     return out;
 }
 
-export function distantTestsLine(tests) {
+function distantTestsLine(tests) {
     if (!tests?.length) return [];
     const shown = tests.slice(0, 3).join(", ") + (tests.length > 3 ? ", …" : "");
     return [
@@ -69,7 +69,7 @@ export function distantTestsLine(tests) {
     ];
 }
 
-export function formatDurationCompact(durationMs) {
+function formatDurationCompact(durationMs) {
     const ms = Math.max(0, Number(durationMs) || 0);
     return ms >= 100 ? `${(ms / 1000).toFixed(1)}s` : `${Math.round(ms)}ms`;
 }
@@ -79,6 +79,21 @@ function describeTestScope(res) {
     if (res.coupledTests?.length)
         return `${res.coupledTests.length} coupled test${res.coupledTests.length === 1 ? "" : "s"}`;
     return res.runnerArgs?.length ? "filtered tests" : "0 coupled tests";
+}
+
+function refitLocalizedRootCause(res, rawBytes, statusHeaderBytes, outputBytes, spillHint, spillBytes) {
+    const maxAllowedRc = rawBytes - statusHeaderBytes - 1;
+    const reservedOut = rawBytes >= 260 ? Math.min(240, outputBytes) : Math.min(60, outputBytes);
+    const reservedSpill = spillHint && rawBytes >= 600 ? spillBytes : 0;
+    const targetRcBytes = Math.min(
+        maxAllowedRc,
+        Math.max(140, rawBytes - statusHeaderBytes - reservedOut - reservedSpill - 8),
+    );
+    if (targetRcBytes < 80) return "";
+    return (
+        formatLocalizedFailure(res.localized, { maxBytes: targetRcBytes }) ||
+        (maxAllowedRc > targetRcBytes ? formatLocalizedFailure(res.localized, { maxBytes: maxAllowedRc }) : "")
+    );
 }
 
 function fitFailureNeverWorse(res, status, dur, spillHint, rawBytes) {
@@ -104,42 +119,27 @@ function fitFailureNeverWorse(res, status, dur, spillHint, rawBytes) {
     let rootCause = res.rootCause || "";
     let head = rootCause ? `${statusHeader}\n${rootCause}` : statusHeader;
     let headBytes = Buffer.byteLength(head, "utf8");
-
     const needsRefit =
         hasLocalized &&
         (!rootCause ||
             headBytes > rawBytes ||
             (rawBytes >= 220 && rawBytes - headBytes - 1 < Math.min(120, outputBytes)));
     if (needsRefit) {
-        const maxAllowedRc = rawBytes - statusHeaderBytes - 1;
-        const reservedOut = rawBytes >= 260 ? Math.min(240, outputBytes) : Math.min(60, outputBytes);
-        const reservedSpill = spillHint && rawBytes >= 600 ? spillBytes : 0;
-        const targetRcBytes = Math.min(
-            maxAllowedRc,
-            Math.max(140, rawBytes - statusHeaderBytes - reservedOut - reservedSpill - 8),
-        );
-        if (targetRcBytes >= 80) {
-            const refit =
-                formatLocalizedFailure(res.localized, { maxBytes: targetRcBytes }) ||
-                (maxAllowedRc > targetRcBytes ? formatLocalizedFailure(res.localized, { maxBytes: maxAllowedRc }) : "");
-            if (refit) {
-                rootCause = refit;
-                head = `${statusHeader}\n${rootCause}`;
-                headBytes = Buffer.byteLength(head, "utf8");
-            }
+        const refit = refitLocalizedRootCause(res, rawBytes, statusHeaderBytes, outputBytes, spillHint, spillBytes);
+        if (refit) {
+            rootCause = refit;
+            head = `${statusHeader}\n${rootCause}`;
+            headBytes = Buffer.byteLength(head, "utf8");
         }
     }
-
     if (!rootCause || headBytes > rawBytes) return fallback;
     const rem = rawBytes - headBytes - 1;
     if (spillHint && rem >= spillBytes + 48) {
-        const trimmedOut = trimOutputTailLines(outputText, rem - spillBytes);
-        const withSpill = `${head}\n${trimmedOut}\n${spillHint}`;
+        const withSpill = `${head}\n${trimOutputTailLines(outputText, rem - spillBytes)}\n${spillHint}`;
         if (Buffer.byteLength(withSpill, "utf8") <= rawBytes) return withSpill;
     }
     if (rem >= 32) {
-        const trimmedOut = trimOutputTailLines(outputText, rem);
-        const combined = `${head}\n${trimmedOut}`;
+        const combined = `${head}\n${trimOutputTailLines(outputText, rem)}`;
         if (Buffer.byteLength(combined, "utf8") <= rawBytes) return combined;
     }
     return head;

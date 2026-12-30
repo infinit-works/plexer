@@ -2,7 +2,7 @@
  * Everything about one symbol, file or line range: source, contract, callers and callees, tests, linked files and
  * notes.
  */
-import { extname } from "node:path";
+import { extname, posix } from "node:path";
 import { buildFoldedFileView } from "../ask/fold.js";
 import { CONTAINER_KINDS } from "../ask/words.js";
 import { computeInDegree, isWalkEdgeAllowed } from "../context/symbol-query.js";
@@ -39,7 +39,250 @@ const RELATIONS = [
     "schema_link",
     "interface_dispatch",
 ];
-const TEST_LINKS = ["stem_companion", "module_import", "symbol_call"];
+const TEST_LINKS = ["stem_companion", "module_import", "inline_rust_test", "symbol_call"];
+const SIBLING_SKIP_NAMES = new Set([
+    "constructor",
+    "__init__",
+    "__repr__",
+    "__str__",
+    "__eq__",
+    "__hash__",
+    "__len__",
+    "__iter__",
+    "__next__",
+    "__enter__",
+    "__exit__",
+    "default",
+    "fmt",
+    "drop",
+    "clone",
+    "eq",
+    "ne",
+    "cmp",
+    "partial_cmp",
+    "hash",
+    "from",
+    "into",
+    "try_from",
+    "try_into",
+    "as_ref",
+    "as_mut",
+    "deref",
+    "deref_mut",
+    "toString",
+    "valueOf",
+    "toJSON",
+    "dispose",
+]);
+const SIBLING_EXAMPLE_OR_BENCH_RE = /(?:^|\/)(?:examples?|benches|benchmarks?|fixtures?|testdata)\//i;
+const SIBLING_INHERIT_RELS = new Set(["implements", "extends"]);
+
+function prodNodesByNameForGraph(graph) {
+    const nodes = graph?.nodes ?? [];
+    if (graph._prodNodesByName && graph._prodNodesByNameLen === nodes.length) return graph._prodNodesByName;
+    const byName = new Map();
+    for (const n of nodes) {
+        if (
+            !n?.name ||
+            !n.path ||
+            isFile(n) ||
+            isArtifactNode(n) ||
+            isTestPath(n.path) ||
+            SIBLING_EXAMPLE_OR_BENCH_RE.test(n.path)
+        )
+            continue;
+        let bucket = byName.get(n.name);
+        if (!bucket) {
+            bucket = [];
+            byName.set(n.name, bucket);
+        }
+        bucket.push(n);
+    }
+    if (graph && typeof graph === "object") {
+        Object.defineProperty(graph, "_prodNodesByName", {
+            value: byName,
+            enumerable: false,
+            configurable: true,
+            writable: true,
+        });
+        Object.defineProperty(graph, "_prodNodesByNameLen", {
+            value: nodes.length,
+            enumerable: false,
+            configurable: true,
+            writable: true,
+        });
+    }
+    return byName;
+}
+
+function countSegmentDiffs(aParts, bParts) {
+    let diffs = 0;
+    for (let i = 0; i < aParts.length; i++) {
+        if (aParts[i] !== bParts[i]) diffs++;
+    }
+    return diffs;
+}
+
+function isParallelModulePath(pathA, pathB) {
+    if (!pathA || !pathB || pathA === pathB) return false;
+    const aParts = String(pathA).replace(/\\/g, "/").split("/").filter(Boolean);
+    const bParts = String(pathB).replace(/\\/g, "/").split("/").filter(Boolean);
+    if (aParts.length === bParts.length && aParts.length >= 2 && countSegmentDiffs(aParts, bParts) === 1) {
+        return true;
+    }
+    if (aParts.at(-1) !== bParts.at(-1) || aParts[0] !== bParts[0]) return false;
+    if (posix.dirname(pathA) === posix.dirname(pathB)) return false;
+    return Math.min(aParts.length, bParts.length) >= 3 && Math.abs(aParts.length - bParts.length) <= 1;
+}
+
+function collectInheritedSiblings(graph, byId, inEdges, outEdges, target) {
+    const found = [];
+    const seen = new Set([target.id]);
+    const pushIfValid = (cand) => {
+        if (
+            !cand ||
+            seen.has(cand.id) ||
+            cand.path === target.path ||
+            isFile(cand) ||
+            isArtifactNode(cand) ||
+            isTestPath(cand.path) ||
+            SIBLING_EXAMPLE_OR_BENCH_RE.test(cand.path)
+        )
+            return;
+        seen.add(cand.id);
+        found.push(cand);
+    };
+    const collectPeersOf = (nodeId) => {
+        const peers = [];
+        for (const e of outEdges.get(nodeId) ?? []) {
+            if (!SIBLING_INHERIT_RELS.has(e.relation)) continue;
+            const impls = (inEdges.get(e.target) ?? []).filter((ie) => SIBLING_INHERIT_RELS.has(ie.relation));
+            if (impls.length > 6) continue;
+            for (const ie of impls) {
+                if (ie.source !== nodeId) {
+                    const peer = byId.get(ie.source);
+                    if (peer) peers.push(peer);
+                }
+            }
+        }
+        return peers;
+    };
+    for (const peer of collectPeersOf(target.id)) pushIfValid(peer);
+    if (target.owner && target.name) {
+        const fileNodes = graph._nodesByPath?.get(target.path) ?? [];
+        const ownerNode = fileNodes.find(
+            (n) => CONTAINER_KINDS.has(n.kind) && (n.name === target.owner || qualifiedName(n) === target.owner),
+        );
+        if (ownerNode) {
+            for (const peerOwner of collectPeersOf(ownerNode.id)) {
+                if (!peerOwner.path || peerOwner.path === target.path) continue;
+                for (const cand of graph._nodesByPath?.get(peerOwner.path) ?? []) {
+                    if (cand.name === target.name && cand.owner === peerOwner.name) pushIfValid(cand);
+                }
+            }
+        }
+    }
+    return found;
+}
+
+function collectParallelNameSiblings(target, byName) {
+    if (target.name.length < 3 || (!target.exported && !target.owner)) return [];
+    const parallel = (byName.get(target.name) ?? []).filter(
+        (cand) =>
+            cand.id !== target.id &&
+            cand.path !== target.path &&
+            (cand.exported || (target.owner && cand.owner)) &&
+            isParallelModulePath(target.path, cand.path),
+    );
+    return parallel.length >= 1 && parallel.length <= 5 ? parallel : [];
+}
+
+function buildFileExcludePredicate(excludeFiles) {
+    if (typeof excludeFiles === "function") return excludeFiles;
+    if (excludeFiles instanceof Set) return (p) => excludeFiles.has(p);
+    return () => false;
+}
+
+/**
+ * Finds 1-5 production sibling implementations in OTHER files that either:
+ * (a) implement the same interface/trait/superclass (or method on sibling implementors), or
+ * (b) define the exact same exported/method name in parallel module paths.
+ */
+export function findParallelSiblingImpls(
+    graph,
+    targetNodes,
+    { maxItems = 3, excludeFiles = null, excludeIds = null } = {},
+) {
+    if (!graph?.nodes?.length || !targetNodes) return [];
+    const targets = (Array.isArray(targetNodes) ? targetNodes : [targetNodes]).filter(
+        (n) => n?.name && n.path && !isFileLikeNode(n) && !isArtifactNode(n) && !isTestPath(n.path),
+    );
+    if (!targets.length) return [];
+    const byId = graph._byId ?? new Map(graph.nodes.map((n) => [n.id, n]));
+    const inEdges = graph._inEdges ?? new Map();
+    const outEdges = graph._outEdges ?? new Map();
+    const byName = prodNodesByNameForGraph(graph);
+    const isExcludedFile = buildFileExcludePredicate(excludeFiles);
+    const targetPaths = new Set(targets.map((t) => t.path));
+    const scored = new Map();
+
+    const record = (cand, priority, reason) => {
+        if (
+            !cand?.path ||
+            !cand.name ||
+            targetPaths.has(cand.path) ||
+            excludeIds?.has(cand.id) ||
+            isExcludedFile(cand.path)
+        )
+            return;
+        const prev = scored.get(cand.id);
+        if (!prev || priority > prev.priority) {
+            scored.set(cand.id, {
+                node: cand,
+                path: cand.path,
+                line: startOf(cand) || 1,
+                name: cand.name,
+                priority,
+                reason,
+            });
+        }
+    };
+
+    for (const target of targets) {
+        if (SIBLING_SKIP_NAMES.has(target.name)) continue;
+        const inherited = collectInheritedSiblings(graph, byId, inEdges, outEdges, target);
+        if (inherited.length >= 1 && inherited.length <= 5) {
+            for (const cand of inherited) record(cand, 2, "interface");
+        }
+        for (const cand of collectParallelNameSiblings(target, byName)) record(cand, 1, "parallel_path");
+    }
+
+    return [...scored.values()]
+        .sort(
+            (a, b) =>
+                b.priority - a.priority ||
+                compareUtf16(a.path, b.path) ||
+                a.line - b.line ||
+                compareUtf16(a.name, b.name),
+        )
+        .slice(0, maxItems);
+}
+
+/** Renders a compact `Siblings: a.ts:42#fn, b.ts:38#fn` parity strip strictly within `maxBytes` (default 180 B). */
+export function formatParallelSiblingsStrip(siblings, { maxBytes = 180, prefix = "Siblings: " } = {}) {
+    if (!Array.isArray(siblings) || !siblings.length || maxBytes < 24) return "";
+    const items = [];
+    let used = Buffer.byteLength(prefix, "utf8");
+    for (const sib of siblings) {
+        if (!sib?.path || !sib.name) continue;
+        const item = `${sib.path}:${sib.line || 1}#${sib.name}`;
+        const delta = (items.length ? 2 : 0) + Buffer.byteLength(item, "utf8");
+        if (used + delta > maxBytes) break;
+        items.push(item);
+        used += delta;
+    }
+    return items.length ? `${prefix}${items.join(", ")}` : "";
+}
 const TEST_NAME = [
     /\b(?:it|test|describe)(?:\.(?:only|skip))?\s*\(\s*["'`]([^"'`\n]{2,90})["'`]/,
     /^\s*(?:async\s+)?def\s+(test_\w+)/,

@@ -6,7 +6,108 @@ const NON_CODE_TEST_EXT_RE =
     /\.(?:json|jsonc|json5|ya?ml|toml|md|mdx|rst|adoc|asciidoc|txt|csv|tsv|xml|html?|css|scss|sass|less|svg|png|jpe?g|gif|webp|avif|ico|wasm|pdf|lock|log|snap|golden)$/i;
 const ARCHIVE_OR_FIXTURE_SEG_RE = /(?:^|\/)(?:archive|archives|fixtures?|testdata|__snapshots__|snapshots?)\//i;
 const BARREL_FILE_RE = /(?:^|\/)(?:index|init|__init__|mod)(?:\.[a-z0-9]+)*$/i;
-const TIER_RANK = { symbol_call: 3, module_import: 2, stem_companion: 1 };
+const TIER_RANK = { symbol_call: 3, inline_rust_test: 2.5, module_import: 2, stem_companion: 1 };
+const RUST_INLINE_TEST_MOD_RE = /^(?:tests?|.*_tests?)$/i;
+const RUST_INLINE_TEST_ATTR_RE = /#\[(?:cfg\(test\)|(?:[A-Za-z0-9_:]+::)?(?:test|rstest)\b)/;
+const RUST_TEST_SYMBOL_NAME_RE = /^(?:test_|Test[A-Z]|bench_|Benchmark[A-Z])/;
+const RUST_INTEG_HELPER_BASES = new Set(["common", "util", "utils", "helper", "helpers", "support", "macros", "hay"]);
+
+function isInlineRustTestNode(node) {
+    if (!node || node.kind === "file") return false;
+    if (node.isTest === true) return true;
+    const sig = String(node.signature ?? "");
+    if (RUST_INLINE_TEST_ATTR_RE.test(sig)) return true;
+    if (node.kind === "module" && RUST_INLINE_TEST_MOD_RE.test(node.name ?? "") && !sig.trim().endsWith(";")) {
+        return true;
+    }
+    if (node.owner && RUST_INLINE_TEST_MOD_RE.test(node.owner)) return true;
+    if (node.kind === "function" && RUST_TEST_SYMBOL_NAME_RE.test(node.name ?? "")) return true;
+    return false;
+}
+
+function parseRustCratePath(filePath) {
+    const norm = toPosixPath(filePath).replace(/^\.\//, "");
+    if (!norm.endsWith(".rs")) return null;
+    const srcMatch = /^(?:(.*)\/)?src\/(.+)$/.exec(norm);
+    if (srcMatch) return { crateDir: srcMatch[1] ?? "", area: "src", inner: srcMatch[2] };
+    const testMatch = /^(?:(.*)\/)?tests\/(.+)$/.exec(norm);
+    if (testMatch) return { crateDir: testMatch[1] ?? "", area: "tests", inner: testMatch[2] };
+    return null;
+}
+
+function isRunnableRustCrateIntegTest(inner) {
+    const parts = inner.split("/").filter(Boolean);
+    if (parts.length === 1) {
+        const stem = posix.basename(parts[0], ".rs").toLowerCase();
+        return !RUST_INTEG_HELPER_BASES.has(stem);
+    }
+    return parts.length === 2 && parts[1] === "main.rs";
+}
+
+function linkInlineRustFiles(graph, prodRsFiles, recordFile) {
+    if (graph._nodesByPath) {
+        for (const rsPath of prodRsFiles) {
+            if ((graph._nodesByPath.get(rsPath) ?? []).some(isInlineRustTestNode)) {
+                recordFile(rsPath, rsPath, "inline_rust_test");
+            }
+        }
+        return;
+    }
+    const grouped = new Map();
+    for (const n of graph.nodes) {
+        if (n.kind !== "file" && n.path?.endsWith(".rs") && !isTestPath(n.path)) pushMap(grouped, n.path, n);
+    }
+    for (const [rsPath, nodes] of grouped) {
+        if (nodes.some(isInlineRustTestNode)) recordFile(rsPath, rsPath, "inline_rust_test");
+    }
+}
+
+function linkSingleCrateIntegTest(testPath, crateProd, crateName, integCount, recordFile, fileTests) {
+    const testStem = canonicalFileStem(testPath);
+    const testBase = posix.basename(testPath, ".rs").toLowerCase().replace(/-/g, "_");
+    let matchedStem = false;
+    for (const prodPath of crateProd) {
+        const prodStem = canonicalFileStem(prodPath);
+        const isStemHit =
+            prodStem.length >= 2 &&
+            (testStem === prodStem || testBase.startsWith(`${prodStem}_`) || testBase.endsWith(`_${prodStem}`));
+        if (!isStemHit) continue;
+        recordFile(prodPath, testPath, "stem_companion");
+        matchedStem = true;
+    }
+    if (matchedStem) return;
+    const matchesCrate =
+        Boolean(crateName) &&
+        (testStem === crateName || testBase === `test_${crateName}` || testBase === `${crateName}_tests`);
+    if (integCount > 2 && testBase !== "tests" && testBase !== "integration" && !matchesCrate) return;
+    for (const prodPath of crateProd) {
+        if (!fileTests.get(prodPath)?.size) recordFile(prodPath, testPath, "stem_companion");
+    }
+}
+
+function linkRustInlineAndCrateTests(graph, prodRsFiles, testRsFiles, recordFile, fileTests) {
+    linkInlineRustFiles(graph, prodRsFiles, recordFile);
+    const prodByCrate = new Map();
+    for (const p of prodRsFiles) {
+        const parsed = parseRustCratePath(p);
+        if (parsed?.area === "src") pushMap(prodByCrate, parsed.crateDir, p);
+    }
+    const integByCrate = new Map();
+    for (const t of testRsFiles) {
+        const parsed = parseRustCratePath(t);
+        if (parsed?.area === "tests" && isRunnableRustCrateIntegTest(parsed.inner)) {
+            pushMap(integByCrate, parsed.crateDir, t);
+        }
+    }
+    for (const [crateDir, integTests] of integByCrate) {
+        const crateProd = prodByCrate.get(crateDir) ?? [];
+        if (!crateProd.length) continue;
+        const crateName = crateDir ? posix.basename(crateDir).toLowerCase().replace(/-/g, "_") : "";
+        for (const testPath of integTests) {
+            linkSingleCrateIntegTest(testPath, crateProd, crateName, integTests.length, recordFile, fileTests);
+        }
+    }
+}
 
 const isCodeTestPath = (p) =>
     Boolean(p && isTestPath(p) && !NON_CODE_TEST_EXT_RE.test(p) && !ARCHIVE_OR_FIXTURE_SEG_RE.test(p));
@@ -83,47 +184,49 @@ export function closestToTest(candidates, testPath) {
     return best.length === 1 || highest >= 1 ? best : [];
 }
 
-export function linkTestsForGraph(graph) {
-    const stamp = graphStamp(graph);
-    if (graph._testLinks && graph._testLinksStamp === stamp) {
-        return graph._testLinks;
-    }
-    const byId = graph._byId ?? new Map(graph.nodes.map((n) => [n.id, n]));
+function collectTestAndProdFiles(nodes) {
     const testFiles = [];
     const prodFilesByStem = new Map();
-    for (const n of graph.nodes) {
+    const prodRsFiles = [];
+    const testRsFiles = [];
+    for (const n of nodes) {
         if (n.kind !== "file") continue;
-        if (isCodeTestPath(n.path)) testFiles.push(n.path);
-        else if (!isTestPath(n.path)) {
-            const stem = canonicalFileStem(n.path);
-            if (stem.length >= 2) pushMap(prodFilesByStem, stem, n.path);
+        if (isCodeTestPath(n.path)) {
+            testFiles.push(n.path);
+            if (n.path.endsWith(".rs")) testRsFiles.push(n.path);
+            continue;
+        }
+        if (isTestPath(n.path)) continue;
+        if (n.path.endsWith(".rs")) prodRsFiles.push(n.path);
+        const stem = canonicalFileStem(n.path);
+        if (stem.length >= 2) pushMap(prodFilesByStem, stem, n.path);
+    }
+    return { testFiles, prodFilesByStem, prodRsFiles, testRsFiles };
+}
+
+function collectProdFileImports(edges, byId) {
+    const fileImportsOut = new Map();
+    for (const e of edges) {
+        if (e.relation !== "imports") continue;
+        const s = byId.get(e.source);
+        const t = byId.get(e.target);
+        if (s?.kind === "file" && t?.kind === "file" && !isTestPath(s.path) && !isTestPath(t.path)) {
+            pushMap(fileImportsOut, s.path, t.path);
         }
     }
+    return fileImportsOut;
+}
 
-    const fileImportsOut = new Map();
-    for (const e of graph.edges) {
-        if (e.relation !== "imports") continue;
-        const s = byId.get(e.source),
-            t = byId.get(e.target);
-        if (s?.kind === "file" && t?.kind === "file" && !isTestPath(s.path) && !isTestPath(t.path))
-            pushMap(fileImportsOut, s.path, t.path);
-    }
-
-    const symbolTests = new Map(),
-        fileTests = new Map();
-    const recordFile = (prod, test, kind) => {
-        if (prod) upsertTestTier(fileTests, prod, test, kind);
-    };
-
-    for (const e of graph.edges) {
+function linkGraphTestEdges(edges, byId, fileImportsOut, symbolTests, recordFile) {
+    for (const e of edges) {
         if (
             e.relation === "contains" ||
             NON_SCHEMA_ARTIFACT_LINK_RELATIONS.has(e.relation) ||
             isInterfaceDispatchEdge(e)
         )
             continue;
-        const src = byId.get(e.source),
-            tgt = byId.get(e.target);
+        const src = byId.get(e.source);
+        const tgt = byId.get(e.target);
         if (
             !src ||
             !tgt ||
@@ -138,18 +241,41 @@ export function linkTestsForGraph(graph) {
             const barrels = fileImportsOut.get(tgt.path) ?? [];
             const testStem = canonicalFileStem(src.path);
             const isBarrel = BARREL_FILE_RE.test(tgt.path);
-            for (const bt of barrels)
-                if (canonicalFileStem(bt) === testStem || (isBarrel && barrels.length <= 4))
+            for (const bt of barrels) {
+                if (canonicalFileStem(bt) === testStem || (isBarrel && barrels.length <= 4)) {
                     recordFile(bt, src.path, "module_import");
-        } else {
-            upsertTestTier(symbolTests, tgt.id, src.path, "symbol_call");
-            recordFile(tgt.path, src.path, "symbol_call");
+                }
+            }
+            continue;
         }
+        upsertTestTier(symbolTests, tgt.id, src.path, "symbol_call");
+        recordFile(tgt.path, src.path, "symbol_call");
     }
+}
+
+export function linkTestsForGraph(graph) {
+    const stamp = graphStamp(graph);
+    if (graph._testLinks && graph._testLinksStamp === stamp) {
+        return graph._testLinks;
+    }
+    const byId = graph._byId ?? new Map(graph.nodes.map((n) => [n.id, n]));
+    const { testFiles, prodFilesByStem, prodRsFiles, testRsFiles } = collectTestAndProdFiles(graph.nodes);
+    const fileImportsOut = collectProdFileImports(graph.edges, byId);
+    const symbolTests = new Map();
+    const fileTests = new Map();
+    const recordFile = (prod, test, kind) => {
+        if (prod) upsertTestTier(fileTests, prod, test, kind);
+    };
+
+    linkGraphTestEdges(graph.edges, byId, fileImportsOut, symbolTests, recordFile);
 
     for (const testPath of testFiles) {
         const candidates = prodFilesByStem.get(canonicalFileStem(testPath)) ?? [];
         for (const prod of closestToTest(candidates, testPath)) recordFile(prod, testPath, "stem_companion");
+    }
+
+    if (prodRsFiles.length > 0) {
+        linkRustInlineAndCrateTests(graph, prodRsFiles, testRsFiles, recordFile, fileTests);
     }
 
     const result = {

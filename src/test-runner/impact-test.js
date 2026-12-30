@@ -42,7 +42,7 @@ const NON_RUNNABLE_TEST_FILE_RE =
 const MAX_CAPTURE_BYTES = 2 * 1024 * 1024;
 const ORPHAN_PIPE_GRACE_MS = 150;
 const KILL_ESCALATION_MS = 500;
-const HIGH_TIER_COUPLED_KINDS = new Set(["symbol_call", "stem_companion"]);
+const HIGH_TIER_COUPLED_KINDS = new Set(["symbol_call", "stem_companion", "inline_rust_test"]);
 
 function resolveEnvSessionId(env) {
     if (!env || env.PLEXER_NO_SESSION === "1") return null;
@@ -114,7 +114,12 @@ function findUnrunHighTierCoupledTests(absRoot, graph, editedProdFiles, ranTests
         for (const { testFile, kind } of links.testsForFile(prodFile) ?? []) {
             if (!HIGH_TIER_COUPLED_KINDS.has(kind)) continue;
             const norm = toPosixPath(testFile).replace(/^\.\//, "");
-            if (!norm || ranSet.has(norm) || !isRunnableTestFile(absRoot, norm)) continue;
+            if (
+                !norm ||
+                ranSet.has(norm) ||
+                !isRunnableTestFile(absRoot, norm, { allowInlineRust: kind === "inline_rust_test" })
+            )
+                continue;
             const rank = kind === "symbol_call" ? 2 : 1;
             if (rank > (ranked.get(norm) ?? 0)) ranked.set(norm, rank);
         }
@@ -128,11 +133,12 @@ function stripPytestNodeId(raw) {
     return idx > 0 ? s.slice(0, idx) : s;
 }
 
-function isRunnableTestFile(absRoot, relPath) {
+function isRunnableTestFile(absRoot, relPath, { allowInlineRust = false } = {}) {
     if (!relPath || typeof relPath !== "string") return false;
     const baseRel = stripPytestNodeId(relPath);
     const norm = toPosixPath(baseRel).replace(/^\.\//, "");
-    if (!isTestPath(norm) || NON_CODE_TEST_EXT_RE.test(norm)) return false;
+    const inlineRust = allowInlineRust && norm.endsWith(".rs");
+    if ((!isTestPath(norm) && !inlineRust) || NON_CODE_TEST_EXT_RE.test(norm)) return false;
     const base = posix.basename(norm);
     if (NON_RUNNABLE_TEST_DIR_RE.test(norm) || NON_RUNNABLE_TEST_FILE_RE.test(base)) return false;
     if (HELPER_DIR_RE.test(norm) && !NAMED_AS_TEST_RE.test(base)) return false;
@@ -281,8 +287,8 @@ function buildInvocations(runner, testFiles, all, timeoutMs = 60000, extraArgs =
 
 function collectCoupledTestsFromBlast(absRoot, graph, blast, seedFiles) {
     const ranked = new Map();
-    const record = (tf, rank) => {
-        if (!isRunnableTestFile(absRoot, tf)) return;
+    const record = (tf, rank, allowInlineRust = false) => {
+        if (!isRunnableTestFile(absRoot, tf, { allowInlineRust })) return;
         const norm = toPosixPath(tf).replace(/^\.\//, "");
         if (rank > (ranked.get(norm) ?? -1)) ranked.set(norm, rank);
     };
@@ -308,7 +314,11 @@ function collectCoupledTestsFromBlast(absRoot, graph, blast, seedFiles) {
         for (const f of seedFiles) {
             if (f.status === "deleted") continue;
             for (const { testFile, kind } of testLinks.testsForFile(f.path) ?? []) {
-                record(testFile, kind === "symbol_call" ? 3 : kind === "module_import" ? 2 : 1);
+                record(
+                    testFile,
+                    kind === "symbol_call" ? 3 : kind === "inline_rust_test" ? 2.5 : kind === "module_import" ? 2 : 1,
+                    kind === "inline_rust_test",
+                );
             }
         }
     }
@@ -589,6 +599,55 @@ function localizeTestFailure(absRoot, graph, rawOutput, budget, rawBytes = 0) {
     return { localized, rootCause: formatLocalizedFailure(localized, { maxBytes }) };
 }
 
+const INTERNAL_STACK_LINE_RE =
+    /^\s*at\s+(?:Test\.|Suite\.|startSubtestAfterBootstrap\b|node:internal\/|async\s+node:internal\/|process\.)/;
+
+function compressTestRawOutput(rawOutput, rawBytes, ok, exitCode, outBudget) {
+    const normalized = normalizeTerminalOutput(rawOutput);
+    if (!normalized) return { output: "", wasFilteredOrTruncated: false };
+    const sourceText = ok
+        ? normalized
+        : normalized
+              .split("\n")
+              .filter((l) => !INTERNAL_STACK_LINE_RE.test(l))
+              .join("\n");
+    const filtered = filterTestOutput(sourceText, { exitCode, maxBytes: outBudget });
+    const wasFilteredOrTruncated = filtered.truncated || filtered.filtered || sourceText !== normalized;
+    const output =
+        Buffer.byteLength(filtered.text, "utf8") <= rawBytes
+            ? filtered.text
+            : Buffer.byteLength(normalized, "utf8") <= rawBytes
+              ? normalized
+              : rawOutput;
+    return { output, wasFilteredOrTruncated };
+}
+
+function emptyTestSelection() {
+    return {
+        changedPaths: [],
+        coupledTests: [],
+        distantTests: [],
+        seedFiles: [],
+        contractBreakCount: 0,
+        maxExportedFanout: 0,
+        highFanoutSymbol: null,
+    };
+}
+
+function makeSkippedTestResult({ ok, reason, exitCode, runner, changedPaths, coupledTests, distantTests, hint }) {
+    return {
+        ok,
+        skipped: true,
+        reason,
+        exitCode,
+        runner,
+        changedFiles: changedPaths,
+        coupledTests,
+        ...(distantTests ? { distantTests } : {}),
+        hint,
+    };
+}
+
 export async function runImpactTests(
     rootDir,
     {
@@ -629,27 +688,18 @@ export async function runImpactTests(
     });
 
     if (!all && !hasTargets && base !== undefined && !refExists(absRoot, base)) {
-        return {
+        return makeSkippedTestResult({
             ok: false,
-            skipped: true,
             reason: "invalid_base_ref",
             exitCode: 2,
             runner,
-            changedFiles: [],
+            changedPaths: [],
             coupledTests: [],
             hint: `Base ref "${base}" is not in this checkout.`,
-        };
+        });
     }
     const selection = all
-        ? {
-              changedPaths: [],
-              coupledTests: [],
-              distantTests: [],
-              seedFiles: [],
-              contractBreakCount: 0,
-              maxExportedFanout: 0,
-              highFanoutSymbol: null,
-          }
+        ? emptyTestSelection()
         : hasTargets
           ? resolveExplicitTargets(absRoot, ctxDir, activeGraph, targets)
           : await resolveDiffTargets(absRoot, ctxDir, activeGraph, base);
@@ -658,32 +708,29 @@ export async function runImpactTests(
     if (!all && coupledTests.length === 0 && (hasTargets || extraArgs.length === 0)) {
         const fullCmdHint = runner.fullCommand ? ` or \`${runner.fullCommand}\`` : "";
         const scopeDesc = changedPaths.length > 0 ? changedPaths.join(", ") : "current changes";
-        return {
+        return makeSkippedTestResult({
             ok: !strict,
-            skipped: true,
             reason: "no_coupled_tests",
             exitCode: strict ? 2 : 0,
             runner,
-            changedFiles: changedPaths,
+            changedPaths,
             coupledTests: [],
             distantTests: selection.distantTests,
             hint: `No tests near the change (${scopeDesc}). Run \`plexer test --all\`${fullCmdHint} to execute the full test suite.`,
-        };
+        });
     }
     if (runner.kind === "unknown") {
-        return {
+        return makeSkippedTestResult({
             ok: false,
-            skipped: true,
             reason: "no_runner_detected",
             exitCode: 2,
             runner,
-            changedFiles: changedPaths,
+            changedPaths,
             coupledTests,
             hint: "No supported test runner was detected in this repository.",
-        };
+        });
     }
 
-    // A runner that takes no files runs every test anyway.
     const distantTests = runner.supportsFileArgs ? selection.distantTests : [];
     const invocations = buildInvocations(runner, coupledTests, Boolean(all), timeoutMs, extraArgs, absRoot);
     const command = invocations.map((inv) => inv.display).join(" && ");
@@ -723,35 +770,8 @@ export async function runImpactTests(
         : [];
     const rawBytes = Buffer.byteLength(rawOutput ?? "", "utf8");
     const failure = ok ? {} : localizeTestFailure(absRoot, activeGraph, rawOutput, budget, rawBytes);
-    const normalized = normalizeTerminalOutput(rawOutput);
     const outBudget = Math.max(400, budget - Buffer.byteLength(failure.rootCause ?? "", "utf8") - 220);
-    let output = "";
-    let wasFilteredOrTruncated = false;
-    if (normalized) {
-        let filtered;
-        if (!ok) {
-            const strippedInternal = normalized
-                .split("\n")
-                .filter(
-                    (l) =>
-                        !/^\s*at\s+(?:Test\.|Suite\.|startSubtestAfterBootstrap\b|node:internal\/|async\s+node:internal\/|process\.)/.test(
-                            l,
-                        ),
-                )
-                .join("\n");
-            filtered = filterTestOutput(strippedInternal, { exitCode, maxBytes: outBudget });
-            wasFilteredOrTruncated = filtered.truncated || filtered.filtered || strippedInternal !== normalized;
-        } else {
-            filtered = filterTestOutput(normalized, { exitCode, maxBytes: outBudget });
-            wasFilteredOrTruncated = filtered.truncated || filtered.filtered;
-        }
-        output =
-            Buffer.byteLength(filtered.text, "utf8") <= rawBytes
-                ? filtered.text
-                : Buffer.byteLength(normalized, "utf8") <= rawBytes
-                  ? normalized
-                  : rawOutput;
-    }
+    const { output, wasFilteredOrTruncated } = compressTestRawOutput(rawOutput, rawBytes, ok, exitCode, outBudget);
     const spillPath =
         !ok && rawBytes > 0 && (wasFilteredOrTruncated || rawBytes > outBudget)
             ? writeExecSpillFile(command, rawOutput)

@@ -108,10 +108,22 @@ function isWeakUnsolicitedHint(question, places, score, repoDir = null, hintMeta
             const words = [...new Set(searchWords(`${group.path} ${body}`))];
             return [...telling].filter((word) => words.some((candidate) => sharesStem(word, candidate))).length;
         };
-        const firstHits = hitsIn(top);
-        const maxTop5 = Math.max(...parsed.groups.slice(0, 5).map(hitsIn));
-        if (firstHits === 0 && maxTop5 <= 1) return true;
-        if (telling.size >= 5 && maxTop5 <= 1 && hintMeta?.top1Weak) return true;
+        if (hintMeta?.candidateFallback) {
+            const combined = parsed.groups
+                .slice(0, 3)
+                .map((g) => `${g.path} ${[...(g.inlineItems ?? []), ...g.lines.slice(0, 4)].join(" ")}`)
+                .join(" ");
+            const unionWords = [...new Set(searchWords(combined))];
+            const unionHits = [...telling].filter((word) =>
+                unionWords.some((candidate) => sharesStem(word, candidate)),
+            ).length;
+            if (unionHits < 2) return true;
+        } else {
+            const firstHits = hitsIn(top);
+            const maxTop5 = Math.max(...parsed.groups.slice(0, 5).map(hitsIn));
+            if (firstHits === 0 && maxTop5 <= 1) return true;
+            if (telling.size >= 5 && maxTop5 <= 1 && hintMeta?.top1Weak) return true;
+        }
     }
     return false;
 }
@@ -335,9 +347,15 @@ function assembleTurn0Bounded({ header, places, nextStep, coupled, learnings }, 
     }
     // 3. Trim Further places line/item-by-line to exact remaining budget (bounding group 0 cleanly).
     if (tryTrimFurther()) return out;
-    // 4. Drop remaining learnings, then Next:, retrying Further places after each before dropping Further places.
+    // 4. Drop remaining learnings, then Siblings: (before Next:), then Next:, retrying Further places after each.
     if (curLearnings) {
         curLearnings = "";
+        out = join(curPlaces, curNext, curCoupled, curLearnings);
+        if (Buffer.byteLength(out, "utf8") <= maxBytes) return out;
+        if (tryTrimFurther()) return out;
+    }
+    if (/^Siblings:/m.test(curPlaces)) {
+        curPlaces = removeSectionByHeading(curPlaces, /^Siblings:/m);
         out = join(curPlaces, curNext, curCoupled, curLearnings);
         if (Buffer.byteLength(out, "utf8") <= maxBytes) return out;
         if (tryTrimFurther()) return out;
@@ -354,7 +372,7 @@ function assembleTurn0Bounded({ header, places, nextStep, coupled, learnings }, 
         if (Buffer.byteLength(out, "utf8") <= maxBytes) return out;
     }
     // 5. Final safety fallback for extreme headers/sections so <= 3200 B invariant is unbreakable (never drop Top places:).
-    for (const headingRe of [/^Callers:$/m, /^Test contracts\b/m, /^Tests:/m, /^Types:$/m]) {
+    for (const headingRe of [/^Siblings:/m, /^Callers:$/m, /^Test contracts\b/m, /^Tests:/m, /^Types:$/m]) {
         if (!headingRe.test(curPlaces)) continue;
         curPlaces = removeSectionByHeading(curPlaces, headingRe);
         out = join(curPlaces, curNext, curCoupled, curLearnings);

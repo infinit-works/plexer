@@ -118,7 +118,15 @@ export async function handleAgyPreInvocation(input, opts = {}) {
                 (typeof agyState.lastUserStep === "number" && agyState.lastUserStep !== agyState.lastProcessedStep)),
     );
     if (isNewPrompt)
-        Object.assign(agyState, { lastProcessedPrompt: promptKey, lastProcessedStep: agyState.lastUserStep });
+        Object.assign(agyState, {
+            hasActivePrompt: true,
+            lastProcessedPrompt: promptKey,
+            lastProcessedStep: agyState.lastUserStep,
+            testedInPrompt: [],
+            editedFileSeqInPrompt: {},
+            coupledTestStopContinued: false,
+            rawTruncNudgeSent: false,
+        });
     const finish = (text = "") => {
         if (text || isNewPrompt || wasCompacted || forkSeeded || agyState._dirtyTranscriptOffset)
             saveAgyContext(sid, agyState, opts);

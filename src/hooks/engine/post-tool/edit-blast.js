@@ -35,6 +35,7 @@ import { breaksOf, findBreaksOfGone, findDiffBreaks, formatBreaks, uncheckedNote
 import { readPreImageFilesBatch } from "../../../blast/diff.js";
 import { readEdit } from "../../../blast/broken-uses.js";
 import { buildConstantIndex, collectMountedRouterPrefixes, constantsIn } from "../../../graph/contract-facts.js";
+import { findParallelSiblingImpls, formatParallelSiblingsStrip } from "../../../graph/about.js";
 import {
     contractDelta,
     editedInPrompt,
@@ -466,7 +467,11 @@ export function fitAdvisories(text, maxBytes = MAX_ADVISORY_BYTES) {
         impacts = [];
     for (const block of text.split(/\n(?=\S)/)) {
         if (block === OMITTED_ADVISORIES) continue;
-        if (block.startsWith("[plexer] post-edit impact for ") || block.startsWith("[plexer] verify: "))
+        if (
+            block.startsWith("[plexer] post-edit impact for ") ||
+            block.startsWith("[plexer] verify: ") ||
+            block.startsWith("[plexer] Siblings: ")
+        )
             impacts.push(block);
         else alerts.push(block);
     }
@@ -727,10 +732,11 @@ function recordWorkingCapsuleAndConflicts({ repoRoot, rel, editedSyms, contractB
     return null;
 }
 
-function isRunnableCoupledTestPath(absRoot, relPath) {
+function isRunnableCoupledTestPath(absRoot, relPath, kind = null) {
     if (!relPath || typeof relPath !== "string") return false;
     const norm = toPosixPath(relPath).replace(/^\.\//, "");
-    if (!norm || !isTestPath(norm) || NON_PROD_VERIFY_EXT_RE.test(norm)) return false;
+    const isInlineRust = kind === "inline_rust_test" && norm.endsWith(".rs");
+    if (!norm || (!isTestPath(norm) && !isInlineRust) || NON_PROD_VERIFY_EXT_RE.test(norm)) return false;
     const base = posix.basename(norm);
     if (NON_RUNNABLE_TEST_DIR_RE.test(norm) || NON_RUNNABLE_TEST_FILE_RE.test(base)) return false;
     if (HELPER_DIR_RE.test(norm) && !NAMED_AS_TEST_RE.test(base)) return false;
@@ -744,16 +750,16 @@ function isRunnableCoupledTestPath(absRoot, relPath) {
 
 function resolveCoupledRunnableTests(absRoot, rel, graph, existingTests = null) {
     if (!rel || isTestPath(rel) || NON_PROD_VERIFY_EXT_RE.test(rel)) return [];
-    const raw =
+    const entries =
         Array.isArray(existingTests) && existingTests.length > 0
-            ? existingTests
+            ? existingTests.map((tf) => ({ testFile: tf, kind: null }))
             : graph?.nodes?.length
-              ? (linkTestsForGraph(graph).testsForFile(rel) ?? []).map((e) => e.testFile)
+              ? (linkTestsForGraph(graph).testsForFile(rel) ?? [])
               : [];
     const out = [];
     const seen = new Set();
-    for (const tf of raw) {
-        if (!tf || seen.has(tf) || !isRunnableCoupledTestPath(absRoot, tf)) continue;
+    for (const { testFile: tf, kind } of entries) {
+        if (!tf || seen.has(tf) || !isRunnableCoupledTestPath(absRoot, tf, kind)) continue;
         seen.add(tf);
         out.push(tf);
         if (out.length >= 3) break;
@@ -876,6 +882,13 @@ function assembleQuietAdvisory(
     return joinPrefixAndImpact(rel, hardImpact, astFindings, prefixLines, maxBytes, 200, testCmd);
 }
 
+function appendSiblingParityLine(baseAdvisory, siblingLine, maxBytes) {
+    if (!siblingLine) return baseAdvisory;
+    if (!baseAdvisory) return Buffer.byteLength(siblingLine, "utf8") <= maxBytes ? siblingLine : null;
+    const combined = `${baseAdvisory}\n${siblingLine}`;
+    return Buffer.byteLength(combined, "utf8") <= maxBytes ? combined : baseAdvisory;
+}
+
 function assemblePostEditAdvisory({
     absRoot = null,
     graph = null,
@@ -887,6 +900,7 @@ function assemblePostEditAdvisory({
     staleFindings,
     lspLine,
     radarLine,
+    siblingLine = null,
     maxBytes,
     quietImpact = false,
     verifiedEdit = false,
@@ -925,10 +939,11 @@ function assemblePostEditAdvisory({
               agyState,
           })
         : joinPrefixAndImpact(rel, restImpact, astFindings, prefixLines, maxBytes, maxBytes, testCmd);
-    const advisory =
+    const fittedBase =
         rawAdvisory && Buffer.byteLength(rawAdvisory, "utf8") > maxBytes
             ? fitAdvisories(rawAdvisory, maxBytes)
             : rawAdvisory;
+    const advisory = appendSiblingParityLine(fittedBase, siblingLine, maxBytes);
     return { advisory, impact: restImpact, astFindings, contractBreaks };
 }
 
@@ -1193,6 +1208,7 @@ function analyzeEdit({ repoRoot, editedFile, rel, agyState, edit, opts, diskLine
                 !staleFindings.length &&
                 !lspLine),
     );
+    const isEditedCheck = editedInSession(agyState, opts.prefix);
     const linked =
         graph &&
         !coalescedQuiet &&
@@ -1204,10 +1220,43 @@ function analyzeEdit({ repoRoot, editedFile, rel, agyState, edit, opts, diskLine
             touched,
             isContract,
             chunks,
-            isEdited: editedInSession(agyState, opts.prefix),
+            isEdited: isEditedCheck,
             skipImpact,
         });
     const impact = linked && isNewList(agyState, absRoot, rel, linked) ? linked : null;
+    let siblingLine = null;
+    const siblingTargets =
+        touched.length > 0
+            ? touched
+            : beforeText && afterText && beforeText !== afterText
+              ? resolveEditedSymbolsFromGraph(
+                    graph,
+                    rel,
+                    (() => {
+                        const { prefixLen, changedNew } = diffChunkLines(beforeText, afterText);
+                        return Array.from({ length: Math.max(1, changedNew.length) }, (_, i) => prefixLen + 1 + i);
+                    })(),
+                )
+              : [];
+    if (graph && !isTestPath(rel) && siblingTargets.length > 0) {
+        const siblings = findParallelSiblingImpls(graph, siblingTargets, {
+            maxItems: 3,
+            excludeFiles: isEditedCheck,
+        });
+        if (siblings.length > 0) {
+            const sibKey = `sib::${absRoot}::${rel}::${siblings.map((s) => `${s.path}#${s.name}`).join(",")}`;
+            if (!hasEmittedVerifyHint(agyState, sibKey)) {
+                const formatted = formatParallelSiblingsStrip(siblings, {
+                    maxBytes: Math.min(180, maxBytes),
+                    prefix: "[plexer] Siblings: ",
+                });
+                if (formatted) {
+                    markEmittedVerifyHint(agyState, sibKey);
+                    siblingLine = formatted;
+                }
+            }
+        }
+    }
     const editedSyms = impact?.symbols?.map((s) => s.name).filter(Boolean) ?? symNames;
     const radarLine = recordWorkingCapsuleAndConflicts({
         repoRoot,
@@ -1230,6 +1279,7 @@ function analyzeEdit({ repoRoot, editedFile, rel, agyState, edit, opts, diskLine
             staleFindings,
             lspLine,
             radarLine,
+            siblingLine,
             maxBytes,
             quietImpact: Boolean(opts.quietPostEditImpact),
             verifiedEdit: Boolean(change),
@@ -1245,6 +1295,11 @@ export function recordSessionEditedFiles(agyState, relFiles, prefix = "", repoRo
     const next = [...prev];
     const promptPrev = Array.isArray(agyState.editedFilesInPrompt) ? agyState.editedFilesInPrompt : [];
     const promptNext = [...promptPrev];
+    const seqMap =
+        agyState.editedFileSeqInPrompt && typeof agyState.editedFileSeqInPrompt === "object"
+            ? { ...agyState.editedFileSeqInPrompt }
+            : {};
+    const curEditSeq = Number(agyState.editSeq) || 0;
     const absRoot = repoRoot ? resolve(repoRoot) : "";
     for (const rel of relFiles) {
         if (!rel) continue;
@@ -1252,9 +1307,11 @@ export function recordSessionEditedFiles(agyState, relFiles, prefix = "", repoRo
         if (!next.includes(entry)) next.push(entry);
         const promptEntry = absRoot ? `${absRoot}::${normalizeRelFile(rel)}` : entry;
         if (!promptNext.includes(promptEntry)) promptNext.push(promptEntry);
+        seqMap[promptEntry] = Math.max(curEditSeq, Number(seqMap[promptEntry]) || 0);
     }
     agyState.editedFilesInSession = next.slice(-64);
     agyState.editedFilesInPrompt = promptNext.slice(-64);
+    agyState.editedFileSeqInPrompt = seqMap;
 }
 
 export function applyEditedFileGuard({

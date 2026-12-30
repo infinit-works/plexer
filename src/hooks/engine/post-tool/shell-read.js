@@ -13,6 +13,8 @@ import { recordConfirmedCoverage } from "../../../ask/coverage.js";
 import { recordWorkingSetCheck } from "../../agy/working-set.js";
 import { isLintOrBuildCommand } from "../../../exec/filters/lint.js";
 import { isTestRunnerCommand } from "../../../exec/filters/tests.js";
+import { detectGitSubcommand } from "../../../exec/filters/git.js";
+import { shouldAutoCompressCommand } from "../../../exec/compress.js";
 import { isWithinRoot, tryCloseSync, tryRealpath, tryStatSync } from "../../../util/fs.js";
 import { contextDirFor, isSensitivePath } from "../../../util/paths.js";
 import {
@@ -43,6 +45,469 @@ import {
 
 const GIT_MUTATION_RE =
     /\bgit\s+(?:checkout|switch|pull|restore|reset|apply|am|cherry-pick|revert|merge|rebase|stash\s+(?:pop|apply))\b/;
+const RAW_PLEXER_CMD_RE =
+    /^\s*(?:(?:[A-Za-z_][A-Za-z0-9_]*=(?:"[^"]*"|'[^']*'|[^\s]+)\s+)*)(?:env\s+(?:-[A-Za-z]+\s+\S+\s+|[A-Za-z_][A-Za-z0-9_]*=\S+\s+)*)?(?:npx\s+(?:--no-install\s+)?)?(?:node\s+\S*plexer\S*|(?:\S*\/)?plexer)\b/;
+const RAW_TRUNC_OUTPUT_RE = /<truncated\s+\d+\s+of\s+\d+\s+bytes/i;
+const RAW_TRUNC_MIN_BYTES = 10_000;
+const RAW_TRUNC_NUDGE =
+    "[plexer] Shell output exceeded 10 KB and truncated; run noisy git/build/test commands via `plexer exec -- <cmd>` or `plexer test`.";
+const NOISY_GIT_SUBS = new Set(["log", "show", "diff"]);
+
+const PLEXER_TEST_VALUE_FLAGS = new Set([
+    "--base",
+    "--budget",
+    "--max-bytes",
+    "--timeout",
+    "--context-dir",
+    "--dir",
+    "--session",
+    "-C",
+]);
+const PLEXER_TEST_NARROW_FLAGS = new Set([
+    "-f",
+    "--filter",
+    "-k",
+    "-g",
+    "--grep",
+    "--run",
+    "-run",
+    "-t",
+    "--test-name-pattern",
+    "--testNamePattern",
+    "--exact",
+]);
+const PYTEST_VALUE_FLAGS = new Set([
+    "-m",
+    "-o",
+    "--rootdir",
+    "-c",
+    "--confcutdir",
+    "--maxfail",
+    "-n",
+    "--junitxml",
+    "--tb",
+    "--capture",
+    "--log-level",
+    "--durations",
+    "-W",
+    "--ignore",
+    "--deselect",
+    "--basetemp",
+    "-p",
+]);
+const JS_TEST_VALUE_FLAGS = new Set([
+    "-c",
+    "--config",
+    "--root",
+    "--dir",
+    "--reporter",
+    "--outputFile",
+    "--pool",
+    "--maxWorkers",
+    "--testTimeout",
+    "--environment",
+    "--project",
+    "--setupFiles",
+    "--coverageProvider",
+    "--testPathIgnorePatterns",
+]);
+const JS_TEST_NARROW_FLAGS = new Set(["-t", "--testNamePattern", "--grep", "-g", "--exact", "--test-name-pattern"]);
+const NODE_TEST_VALUE_FLAGS = new Set([
+    "--test-reporter",
+    "--test-reporter-destination",
+    "--test-shard",
+    "--test-timeout",
+    "--test-concurrency",
+    "-r",
+    "--require",
+    "--import",
+    "--loader",
+    "--conditions",
+    "-C",
+    "--env-file",
+]);
+const GO_TEST_VALUE_FLAGS = new Set([
+    "-timeout",
+    "-count",
+    "-parallel",
+    "-cpu",
+    "-tags",
+    "-bench",
+    "-benchtime",
+    "-fuzz",
+    "-fuzztime",
+    "-coverprofile",
+    "-coverpkg",
+    "-o",
+    "-exec",
+    "-ldflags",
+    "-gcflags",
+    "-mod",
+    "-vet",
+]);
+const CARGO_TEST_VALUE_FLAGS = new Set([
+    "--example",
+    "--manifest-path",
+    "--target",
+    "--features",
+    "--profile",
+    "-j",
+    "--jobs",
+    "--color",
+    "--message-format",
+    "--target-dir",
+]);
+const CARGO_POST_DD_VALUE_FLAGS = new Set(["--test-threads", "--color", "--format", "--skip", "--logfile"]);
+
+function extractShellOutputText(input) {
+    const r = toolResult(input);
+    if (typeof r === "string") return r;
+    const primary = [r?.text, r?.content, r?.output, r?.output?.text].find((v) => typeof v === "string" && v);
+    if (primary) return primary;
+    const parts = [r?.stdout, r?.stderr].filter((v) => typeof v === "string" && v);
+    return parts.join("\n");
+}
+
+function normalizeTestTargetPath(rawArg, execDir, repoRoot) {
+    const clean = unquoteArg(rawArg).trim();
+    if (!clean) return "";
+    if (clean === "." || clean === "./") {
+        const rel = normalizeRelFile(relative(resolve(repoRoot), resolve(execDir)));
+        return !rel || rel === "." || isOutsideRelativePath(rel) ? "." : rel;
+    }
+    const loc = resolveRepoRel(repoRoot, resolve(execDir, clean));
+    return loc ? loc.rel : normalizeRelFile(clean);
+}
+
+function stripFlagName(tok) {
+    const eq = tok.indexOf("=");
+    return eq > 0 ? { flag: tok.slice(0, eq), hasEq: true } : { flag: tok, hasEq: false };
+}
+
+function consumeEnvPrefix(tokens, idx, dir) {
+    let cur = dir;
+    let i = idx + 1;
+    while (i < tokens.length) {
+        if (tokens[i] === "-C" && i + 1 < tokens.length) {
+            cur = resolveSafeCdTarget(cur, tokens[i + 1]) ?? cur;
+            i += 2;
+        } else if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(tokens[i])) {
+            i++;
+        } else break;
+    }
+    return { dir: cur, nextIdx: i };
+}
+
+function unwrapRunnerTokens(tokens, startDir) {
+    let dir = startDir;
+    let i = 0;
+    while (i < tokens.length) {
+        const t = tokens[i];
+        if (t === "env") {
+            const envRes = consumeEnvPrefix(tokens, i, dir);
+            dir = envRes.dir;
+            i = envRes.nextIdx;
+            continue;
+        }
+        if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(t)) {
+            i++;
+            continue;
+        }
+        if (t === "npx" || t === "pnpx" || t === "bunx") {
+            i += tokens[i + 1] === "--no-install" || tokens[i + 1] === "-y" || tokens[i + 1] === "--yes" ? 2 : 1;
+            continue;
+        }
+        if (
+            (t === "pnpm" || t === "yarn" || t === "uv" || t === "poetry") &&
+            (tokens[i + 1] === "exec" || tokens[i + 1] === "run")
+        ) {
+            i += 2;
+            continue;
+        }
+        break;
+    }
+    return { execDir: dir, rest: tokens.slice(i) };
+}
+
+function parsePlexerPostDash(args) {
+    for (let i = 0; i < args.length; i++) {
+        const t = args[i];
+        const { flag, hasEq } = stripFlagName(t);
+        if (PLEXER_TEST_NARROW_FLAGS.has(flag)) return true;
+        if (CARGO_POST_DD_VALUE_FLAGS.has(flag) || PYTEST_VALUE_FLAGS.has(flag)) {
+            if (!hasEq) i++;
+        } else if (!t.startsWith("-")) {
+            return true;
+        }
+    }
+    return false;
+}
+
+function parsePlexerTestTokens(args, execDir, repoRoot) {
+    if (args.includes("--dry-run")) return null;
+    const dd = args.indexOf("--");
+    const head = dd >= 0 ? args.slice(0, dd) : args;
+    const targets = [];
+    let all = false;
+    let narrow = dd >= 0 && parsePlexerPostDash(args.slice(dd + 1));
+    for (let i = 0; i < head.length; i++) {
+        const t = head[i];
+        const { flag, hasEq } = stripFlagName(t);
+        if (flag === "--all") {
+            all = true;
+            continue;
+        }
+        if (PLEXER_TEST_NARROW_FLAGS.has(flag)) {
+            narrow = true;
+            if (!hasEq && flag !== "--exact") i++;
+            continue;
+        }
+        if (PLEXER_TEST_VALUE_FLAGS.has(flag)) {
+            if (!hasEq) i++;
+            continue;
+        }
+        if (t.startsWith("-")) continue;
+        const res = normalizePyTarget(t, execDir, repoRoot, false);
+        narrow ||= res.narrow;
+        if (res.norm) targets.push(res.norm);
+    }
+    return {
+        repoRoot: resolve(repoRoot),
+        runner: "plexer",
+        targets,
+        all,
+        barePlexerTest: !all && !narrow && targets.length === 0,
+        narrow,
+    };
+}
+
+function normalizePyTarget(raw, execDir, repoRoot, isUnittest) {
+    const nodeIdx = raw.indexOf("::");
+    const rawTarget = nodeIdx > 0 ? raw.slice(0, nodeIdx) : raw;
+    const candidate =
+        isUnittest && !rawTarget.includes("/") && !rawTarget.endsWith(".py")
+            ? `${rawTarget.replace(/\./g, "/")}.py`
+            : rawTarget;
+    return { narrow: nodeIdx > 0, norm: normalizeTestTargetPath(candidate, execDir, repoRoot) };
+}
+
+function parsePytestLikeTokens(args, execDir, repoRoot, isUnittest = false) {
+    const targets = [];
+    let narrow = false;
+    for (let i = 0; i < args.length; i++) {
+        const t = args[i];
+        if (t === "--") continue;
+        const { flag, hasEq } = stripFlagName(t);
+        if (flag === "-k" || (!isUnittest && t.startsWith("-k") && t.length > 2)) {
+            narrow = true;
+            if (flag === "-k" && !hasEq) i++;
+            continue;
+        }
+        if (PYTEST_VALUE_FLAGS.has(flag)) {
+            if (!hasEq) i++;
+            continue;
+        }
+        if (isUnittest && t === "discover") {
+            return { repoRoot: resolve(repoRoot), runner: "unittest", targets: [], all: !narrow, narrow };
+        }
+        if (t.startsWith("-")) continue;
+        const res = normalizePyTarget(t, execDir, repoRoot, isUnittest);
+        narrow ||= res.narrow;
+        if (res.norm) targets.push(res.norm);
+    }
+    return {
+        repoRoot: resolve(repoRoot),
+        runner: isUnittest ? "unittest" : "pytest",
+        targets,
+        all: !narrow && targets.length === 0,
+        narrow,
+    };
+}
+
+function parseJsOrNodeTestTokens(runner, args, execDir, repoRoot) {
+    const targets = [];
+    let narrow = false;
+    const valFlags = runner === "node" ? NODE_TEST_VALUE_FLAGS : JS_TEST_VALUE_FLAGS;
+    const narrowFlags =
+        runner === "node" ? new Set(["--test-name-pattern", "--test-skip-pattern"]) : JS_TEST_NARROW_FLAGS;
+    let start = 0;
+    if (runner === "vitest" && args[0] === "run") start = 1;
+    for (let i = start; i < args.length; i++) {
+        const t = args[i];
+        if (t === "--") continue;
+        const { flag, hasEq } = stripFlagName(t);
+        if (narrowFlags.has(flag)) {
+            narrow = true;
+            if (!hasEq && flag !== "--exact") i++;
+        } else if (valFlags.has(flag)) {
+            if (!hasEq) i++;
+        } else if (!t.startsWith("-")) {
+            const norm = normalizeTestTargetPath(t, execDir, repoRoot);
+            if (norm) targets.push(norm);
+        }
+    }
+    return { repoRoot: resolve(repoRoot), runner, targets, all: !narrow && targets.length === 0, narrow };
+}
+
+function pushGoPkgTarget(tok, execDir, repoRoot, targets) {
+    if (tok === "./..." || tok === "...") return true;
+    const clean = tok.endsWith("/...") ? tok.slice(0, -4) : tok;
+    const norm = normalizeTestTargetPath(clean, execDir, repoRoot);
+    if (norm) targets.push(norm);
+    return false;
+}
+
+function parseGoTestTokens(args, execDir, repoRoot) {
+    const targets = [];
+    let all = false;
+    let narrow = false;
+    for (let i = 0; i < args.length; i++) {
+        const t = args[i];
+        const { flag, hasEq } = stripFlagName(t);
+        if (flag === "-run" || flag === "--run") {
+            narrow = true;
+            if (!hasEq) i++;
+        } else if (GO_TEST_VALUE_FLAGS.has(flag)) {
+            if (!hasEq) i++;
+        } else if (!t.startsWith("-")) {
+            all ||= pushGoPkgTarget(t, execDir, repoRoot, targets);
+        }
+    }
+    if (!all && !targets.length) {
+        const cur = normalizeTestTargetPath(".", execDir, repoRoot);
+        if (cur) targets.push(cur);
+    }
+    return { repoRoot: resolve(repoRoot), runner: "go", targets, all: all && !narrow, narrow };
+}
+
+function hasCargoPostDashNarrow(args) {
+    for (let i = 0; i < args.length; i++) {
+        const t = args[i];
+        const { flag, hasEq } = stripFlagName(t);
+        if (flag === "--exact") return true;
+        if (CARGO_POST_DD_VALUE_FLAGS.has(flag)) {
+            if (!hasEq) i++;
+        } else if (!t.startsWith("-")) {
+            return true;
+        }
+    }
+    return false;
+}
+
+function readCargoFlagValue(tok, nextTok, hasEq) {
+    return hasEq ? tok.slice(tok.indexOf("=") + 1) : nextTok;
+}
+
+function consumeCargoHeadToken(head, idx, state) {
+    const t = head[idx];
+    const { flag, hasEq } = stripFlagName(t);
+    const step = hasEq ? 0 : 1;
+    if (flag === "-p" || flag === "--package") {
+        const val = readCargoFlagValue(t, head[idx + 1], hasEq);
+        if (val) state.cargoPkgs.push(val);
+        return idx + step;
+    }
+    if (flag === "--test" || flag === "--bin") {
+        const val = readCargoFlagValue(t, head[idx + 1], hasEq);
+        if (val) state.cargoTargets.push(val);
+        return idx + step;
+    }
+    if (flag === "--workspace" || flag === "--all") state.all = true;
+    else if (flag === "--exact" || !t.startsWith("-")) state.narrow = true;
+    else if (CARGO_TEST_VALUE_FLAGS.has(flag)) return idx + step;
+    return idx;
+}
+
+function parseCargoTestTokens(args, _execDir, repoRoot) {
+    const dd = args.indexOf("--");
+    const head = dd >= 0 ? args.slice(0, dd) : args;
+    const state = {
+        cargoPkgs: [],
+        cargoTargets: [],
+        all: false,
+        narrow: dd >= 0 && hasCargoPostDashNarrow(args.slice(dd + 1)),
+    };
+    for (let i = 0; i < head.length; i++) i = consumeCargoHeadToken(head, i, state);
+    return {
+        repoRoot: resolve(repoRoot),
+        runner: "cargo",
+        targets: [],
+        cargoPkgs: state.cargoPkgs,
+        cargoTargets: state.cargoTargets,
+        all: (state.all || (state.cargoPkgs.length === 0 && state.cargoTargets.length === 0)) && !state.narrow,
+        narrow: state.narrow,
+    };
+}
+
+function parseNpmLikeTestTokens(rest, repoRoot) {
+    const isNpmTest = rest[1] === "test" || (rest[1] === "run" && rest[2] === "test");
+    if (!isNpmTest) return null;
+    const dd = rest.indexOf("--");
+    const tail = dd >= 0 ? rest.slice(dd + 1) : [];
+    const narrow = tail.some((a) => PLEXER_TEST_NARROW_FLAGS.has(stripFlagName(a).flag));
+    return { repoRoot: resolve(repoRoot), runner: "npm", targets: [], all: !narrow, narrow };
+}
+
+function dispatchRunnerByHead(head, rest, segDir, repoRoot) {
+    if (head === "plexer" && rest[1] === "test") return parsePlexerTestTokens(rest.slice(2), segDir, repoRoot);
+    if (head === "pytest" || head === "pytest.exe") return parsePytestLikeTokens(rest.slice(1), segDir, repoRoot);
+    if (head === "vitest" || head === "jest") return parseJsOrNodeTestTokens(head, rest.slice(1), segDir, repoRoot);
+    if (head === "bun" && rest[1] === "test") return parseJsOrNodeTestTokens("bun", rest.slice(2), segDir, repoRoot);
+    if (head === "go" && rest[1] === "test") return parseGoTestTokens(rest.slice(2), segDir, repoRoot);
+    if (head === "cargo" && rest[1] === "test") return parseCargoTestTokens(rest.slice(2), segDir, repoRoot);
+    if (head === "npm" || head === "pnpm" || head === "yarn") return parseNpmLikeTestTokens(rest, repoRoot);
+    return null;
+}
+
+function parseTestRunSegment(seg, execDir, repoRoot) {
+    const toks = tokenizeShellSegment(unwrapExecCommandForCheck(seg));
+    if (!toks?.length) return null;
+    const { execDir: segDir, rest } = unwrapRunnerTokens(toks, execDir);
+    if (!rest.length) return null;
+    const head = basename(rest[0]).toLowerCase();
+    const direct = dispatchRunnerByHead(head, rest, segDir, repoRoot);
+    if (direct) return direct;
+    if ((head === "python" || head === "python3") && rest[1] === "-m") {
+        if (rest[2] === "pytest") return parsePytestLikeTokens(rest.slice(3), segDir, repoRoot, false);
+        if (rest[2] === "unittest") return parsePytestLikeTokens(rest.slice(3), segDir, repoRoot, true);
+    }
+    if (head === "node" || head === "node.exe") {
+        if (/plexer\.js$/i.test(rest[1] ?? "") && rest[2] === "test") {
+            return parsePlexerTestTokens(rest.slice(3), segDir, repoRoot);
+        }
+        if (rest.includes("--test")) {
+            return parseJsOrNodeTestTokens(
+                "node",
+                rest.slice(1).filter((a) => a !== "--test"),
+                segDir,
+                repoRoot,
+            );
+        }
+    }
+    return null;
+}
+
+function parseExecutedTestRuns(cmd, repoRoot, execCwd = null) {
+    if (!cmd || !repoRoot) return [];
+    const segs =
+        splitSafeChainedCommands(cmd) ??
+        String(cmd)
+            .split(/\s*(?:&&|;|\n)\s*/)
+            .map((s) => s.trim())
+            .filter(Boolean);
+    let curDir = execCwd ? resolve(execCwd) : resolve(repoRoot);
+    const runs = [];
+    for (const seg of segs) {
+        const toks = tokenizeShellSegment(seg);
+        if (toks?.[0] === "cd" && toks.length === 2) {
+            curDir = resolveSafeCdTarget(curDir, toks[1]) ?? curDir;
+            continue;
+        }
+        const parsed = parseTestRunSegment(seg, curDir, repoRoot);
+        if (parsed) runs.push(parsed);
+    }
+    return runs;
+}
 
 function computeEffectiveReadEndLine(absTarget, startLine, maxReqEnd = Infinity, repoRoot = null) {
     const reqCap =
@@ -394,12 +859,75 @@ export function inspectShellEffects(cmd, repoRoot, opts, shellEdit = null) {
         ...(opts?.envFlags?.middlewareEnv ? { env: { ...process.env, ...opts.envFlags.middlewareEnv } } : {}),
     };
     const check = inner && (isTestRunnerCommand(inner, runnerOpts) || isLintOrBuildCommand(inner)) ? inner : null;
-    return isGitMut || shellEdit || shellRead || check ? { isGitMut, shellEdit, shellRead, check } : null;
+    const testRuns = parseExecutedTestRuns(cmd, repoRoot, opts.execCwd ?? repoRoot);
+    const isRawNonPlexer = !RAW_PLEXER_CMD_RE.test(cmd);
+    const gitSub = isRawNonPlexer ? detectGitSubcommand(cmd) : null;
+    const rawTruncEligible =
+        isRawNonPlexer && (shouldAutoCompressCommand(cmd, runnerOpts) || (gitSub ? NOISY_GIT_SUBS.has(gitSub) : false));
+    return isGitMut || shellEdit || shellRead || check || testRuns.length || rawTruncEligible
+        ? { isGitMut, shellEdit, shellRead, check, testRuns, rawTruncEligible }
+        : null;
+}
+
+function applyGitMutationReset(agyState, repoRoot, prefix, cmd, opts, invFiles) {
+    let execDir = opts?.execCwd ? resolve(opts.execCwd) : resolve(repoRoot);
+    const segs = splitSafeChainedCommands(cmd) ?? [];
+    let gitSeg = cmd;
+    if (segs.length >= 2) {
+        const firstToks = tokenizeShellSegment(segs[0]);
+        if (firstToks?.[0] === "cd" && firstToks.length === 2) {
+            execDir = resolveSafeCdTarget(execDir, firstToks[1]) ?? execDir;
+            gitSeg = segs[segs.length - 1];
+        }
+    }
+    const toks = tokenizeShellSegment(gitSeg) ?? [],
+        dd = toks.indexOf("--");
+    const pathArgs = dd >= 0 ? toks.slice(dd + 1) : [];
+    const rels = pathArgs.map((arg) => resolveRepoRel(repoRoot, resolve(execDir, arg))?.rel);
+    if (
+        rels.length &&
+        /\bgit\s+(?:checkout|restore)\b/.test(gitSeg) &&
+        rels.every((rel) => rel && tryStatSync(resolve(repoRoot, rel))?.isFile())
+    ) {
+        invFiles(rels.flatMap((rel) => (prefix ? [rel, `${prefix}${rel}`] : [rel])));
+        return;
+    }
+    Object.assign(agyState, {
+        seenSpans: {},
+        seenMtimes: {},
+        seenVersions: {},
+        turn0SeenKeys: [],
+        emittedImpactKeys: [],
+        emittedBlastFiles: [],
+        seenSearchKeys: [],
+        fileSliceCounts: {},
+        lastFileReadEnd: {},
+        editedFilesInPrompt: [],
+        editedFileSeqInPrompt: {},
+    });
+}
+
+function recordShellReadCoverage(agyState, repoRoot, prefix, shellRead, input, exitCode) {
+    if (!shellRead?.spans?.length || !agyState || hasToolErrorPayload(input) || Number(exitCode ?? 0) !== 0) return;
+    const readRoot = shellRead.repoRoot || repoRoot;
+    for (const sp of shellRead.spans) {
+        if (!sp?.rel) continue;
+        recordConfirmedCoverage(agyState, readRoot, prefix ? `${prefix}${sp.rel}` : sp.rel, sp.rel, sp.start, sp.end);
+    }
+}
+
+function evaluateRawTruncNudge(agyState, rawTruncEligible, input) {
+    if (!rawTruncEligible || !agyState || agyState.rawTruncNudgeSent) return null;
+    const outText = extractShellOutputText(input);
+    if (!outText) return null;
+    if (Buffer.byteLength(outText, "utf8") < RAW_TRUNC_MIN_BYTES && !RAW_TRUNC_OUTPUT_RE.test(outText)) return null;
+    agyState.rawTruncNudgeSent = true;
+    return RAW_TRUNC_NUDGE;
 }
 
 export function applyShellPostToolEffects({ agyState, repoRoot, prefix = "", cmd, input, opts, effects }) {
     if (!effects) return null;
-    const { isGitMut, shellEdit, shellRead, check } = effects;
+    const { isGitMut, shellEdit, shellRead, check, testRuns, rawTruncEligible } = effects;
     const invFiles = (rels) => {
         for (const r of rels) {
             invalidateEditedSpans(agyState.seenSpans, r, 1);
@@ -409,62 +937,24 @@ export function applyShellPostToolEffects({ agyState, repoRoot, prefix = "", cmd
         }
     };
     let msg = null;
-    if (isGitMut) {
-        let execDir = opts?.execCwd ? resolve(opts.execCwd) : resolve(repoRoot);
-        const segs = splitSafeChainedCommands(cmd) ?? [];
-        let gitSeg = cmd;
-        if (segs.length >= 2) {
-            const firstToks = tokenizeShellSegment(segs[0]);
-            if (firstToks?.[0] === "cd" && firstToks.length === 2) {
-                execDir = resolveSafeCdTarget(execDir, firstToks[1]) ?? execDir;
-                gitSeg = segs[segs.length - 1];
-            }
-        }
-        const toks = tokenizeShellSegment(gitSeg) ?? [],
-            dd = toks.indexOf("--");
-        const pathArgs = dd >= 0 ? toks.slice(dd + 1) : [];
-        const rels = pathArgs.map((arg) => resolveRepoRel(repoRoot, resolve(execDir, arg))?.rel);
-        if (
-            rels.length &&
-            /\bgit\s+(?:checkout|restore)\b/.test(gitSeg) &&
-            rels.every((rel) => rel && tryStatSync(resolve(repoRoot, rel))?.isFile())
-        ) {
-            invFiles(rels.flatMap((rel) => (prefix ? [rel, `${prefix}${rel}`] : [rel])));
-        } else {
-            agyState.seenSpans = {};
-            agyState.seenMtimes = {};
-            agyState.seenVersions = {};
-            agyState.turn0SeenKeys = [];
-            agyState.emittedImpactKeys = [];
-            agyState.emittedBlastFiles = [];
-            agyState.seenSearchKeys = [];
-            agyState.fileSliceCounts = {};
-            agyState.lastFileReadEnd = {};
-            agyState.editedFilesInPrompt = [];
-        }
+    if (isGitMut) applyGitMutationReset(agyState, repoRoot, prefix, cmd, opts, invFiles);
+    if (isGitMut || shellEdit) {
+        markEditMutationOnState(agyState);
+        notifyFileEditedAsync(opts.onFileEdited, repoRoot);
     }
     if (shellEdit) {
         const { changed, gone } = shellEdit;
         invFiles([...changed, ...gone].flatMap((rel) => (prefix ? [rel, `${prefix}${rel}`] : [rel])));
         msg = adviseOnCommand(repoRoot, shellEdit, agyState, { ...opts, prefix });
     }
-    if (isGitMut || shellEdit) {
-        markEditMutationOnState(agyState);
-        notifyFileEditedAsync(opts.onFileEdited, repoRoot);
+    const exitCode = checkExitCode(input);
+    recordShellReadCoverage(agyState, repoRoot, prefix, shellRead, input, exitCode);
+    if (check) recordWorkingSetCheck(agyState, check, exitCode);
+    if (testRuns?.length && agyState && !hasToolErrorPayload(input) && Number(exitCode ?? 0) !== 127) {
+        const prev = Array.isArray(agyState.testedInPrompt) ? agyState.testedInPrompt : [];
+        const editSeq = Number(agyState.editSeq) || 0;
+        agyState.testedInPrompt = [...prev, ...testRuns.map((run) => ({ ...run, exitCode, editSeq }))].slice(-32);
     }
-    if (
-        shellRead?.spans?.length &&
-        agyState &&
-        !hasToolErrorPayload(input) &&
-        Number(checkExitCode(input) ?? 0) === 0
-    ) {
-        const readRoot = shellRead.repoRoot || repoRoot;
-        for (const sp of shellRead.spans) {
-            if (!sp?.rel) continue;
-            const key = prefix ? `${prefix}${sp.rel}` : sp.rel;
-            recordConfirmedCoverage(agyState, readRoot, key, sp.rel, sp.start, sp.end);
-        }
-    }
-    if (check) recordWorkingSetCheck(agyState, check, checkExitCode(input));
-    return msg;
+    const truncNudge = evaluateRawTruncNudge(agyState, rawTruncEligible, input);
+    return [msg, truncNudge].filter(Boolean).join("\n") || null;
 }
