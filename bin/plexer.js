@@ -80,7 +80,11 @@ if (sub === "_daemon") {
             ]);
             io = createExecDaemonCacheClient((cwd) => nearestPlexerRoot(cwd)?.root);
         }
-        process.exit((await runExecCommand(process.argv.slice(3), io)).exitCode);
+        const antigravityPipeCap =
+            process.env.AGY_PIPE_CAP === "0" || process.env.ANTIGRAVITY_AGENT === "0"
+                ? false
+                : process.env.ANTIGRAVITY_AGENT === "1" || process.env.AGY_PIPE_CAP === "1";
+        process.exit((await runExecCommand(process.argv.slice(3), { ...io, antigravityPipeCap })).exitCode);
     }
 
     const rules = await import("../src/cli/daemon-rules.js");

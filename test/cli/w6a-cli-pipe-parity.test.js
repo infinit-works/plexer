@@ -123,7 +123,7 @@ describe("Wave 6A Track 1B: AGY pipe-cap, daemon forwarding & Codex exec parity"
 
         const nodeAgy = await runProcess(process.execPath, [PLEXER_JS, "batch", batchCmd], {
             cwd: repo,
-            env: { ...baseEnv, ANTIGRAVITY_AGENT: "1" },
+            env: { ...baseEnv, ANTIGRAVITY_AGENT: "1", PLEXER_SESSION_ID: "w6a-pipe-node-agy" },
         });
         assert.equal(nodeAgy.status, 0, nodeAgy.stderr);
         const nodeAgyBytes = Buffer.byteLength(nodeAgy.stdout, "utf8");
@@ -131,7 +131,7 @@ describe("Wave 6A Track 1B: AGY pipe-cap, daemon forwarding & Codex exec parity"
 
         const nodeNonAgy = await runProcess(process.execPath, [PLEXER_JS, "batch", batchCmd], {
             cwd: repo,
-            env: baseEnv,
+            env: { ...baseEnv, PLEXER_SESSION_ID: "w6a-pipe-node-nonagy" },
         });
         assert.equal(nodeNonAgy.status, 0, nodeNonAgy.stderr);
         assert.ok(
@@ -144,7 +144,7 @@ describe("Wave 6A Track 1B: AGY pipe-cap, daemon forwarding & Codex exec parity"
             assert.equal(built.ok, true, built.reason);
             const shimAgy = await runProcess("sh", [PLEXER_BIN, "batch", batchCmd], {
                 cwd: repo,
-                env: { ...baseEnv, ANTIGRAVITY_AGENT: "1" },
+                env: { ...baseEnv, ANTIGRAVITY_AGENT: "1", PLEXER_SESSION_ID: "w6a-pipe-shim-agy" },
             });
             assert.equal(shimAgy.status, 0, shimAgy.stderr);
             const shimAgyBytes = Buffer.byteLength(shimAgy.stdout, "utf8");
@@ -152,7 +152,7 @@ describe("Wave 6A Track 1B: AGY pipe-cap, daemon forwarding & Codex exec parity"
 
             const shimAgyPrefix = await runProcess("sh", [PLEXER_BIN, "batch", batchCmd], {
                 cwd: repo,
-                env: { ...baseEnv, AGY_PIPE_CAP: "1" },
+                env: { ...baseEnv, AGY_PIPE_CAP: "1", PLEXER_SESSION_ID: "w6a-pipe-shim-prefix" },
             });
             assert.equal(shimAgyPrefix.status, 0, shimAgyPrefix.stderr);
             const shimPrefixBytes = Buffer.byteLength(shimAgyPrefix.stdout, "utf8");

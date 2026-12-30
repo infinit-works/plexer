@@ -454,5 +454,6 @@ export function promptHint(state, dirs, prompt) {
         scope === "single-file" ? 2 : named.length ? MAX_LINKED : 2,
     );
     const learnings = learningsAbout(outDir, activeSymbols, scope === "single-file" ? 1 : MAX_LEARNINGS);
-    return assembleTurn0Bounded({ header, places, nextStep, coupled, learnings }, BROAD_BUDGET_BYTES);
+    const turn0Cap = hintMeta?.candidateFallback ? 760 : BROAD_BUDGET_BYTES;
+    return assembleTurn0Bounded({ header, places, nextStep, coupled, learnings }, turn0Cap);
 }

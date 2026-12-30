@@ -1,6 +1,7 @@
 import { readFileSync, statSync } from "node:fs";
 import { isAbsolute, relative, resolve } from "node:path";
 import { capCliTextOutput } from "../argv.js";
+import { getBatchContext } from "../batch.js";
 import { loadSessionStoreHelpers, parseNonNegIntOption } from "./context.js";
 import { tryRealpath } from "../../util/fs.js";
 import { resolveModuleIndexPath, toPosixPath } from "../../util/paths.js";
@@ -441,8 +442,31 @@ function normalizeLineRangeToken(raw) {
 const BATCH_WIDE_RANGE_MIN_LINES = 160;
 const BATCH_DENSE_RANGE_MIN_LINES = 120;
 const BATCH_DENSE_RANGE_MIN_BYTES = 4800;
+const BATCH_CROWDED_RANGE_MIN_LINES = 70;
 const BATCH_HUGE_SYMBOL_MIN_LINES = 160;
 const BATCH_HUGE_SYMBOL_MIN_BYTES = 5200;
+
+function resolveBatchAutoFoldThresholds(ctx) {
+    const meta = getBatchContext();
+    const batchOpCount = ctx.io.batchOpCount ?? meta?.batchOpCount ?? 1;
+    const batchSoftPerOpBytes = ctx.io.batchSoftPerOpBytes ?? meta?.batchSoftPerOpBytes ?? null;
+    if (batchOpCount >= 3 && Number.isFinite(batchSoftPerOpBytes) && batchSoftPerOpBytes > 0) {
+        return {
+            batchOpCount,
+            batchSoftPerOpBytes,
+            denseMinLines: BATCH_CROWDED_RANGE_MIN_LINES,
+            denseMinBytes: Math.min(BATCH_DENSE_RANGE_MIN_BYTES, Math.floor(batchSoftPerOpBytes * 1.25)),
+            minSymbols: 2,
+        };
+    }
+    return {
+        batchOpCount,
+        batchSoftPerOpBytes,
+        denseMinLines: BATCH_DENSE_RANGE_MIN_LINES,
+        denseMinBytes: BATCH_DENSE_RANGE_MIN_BYTES,
+        minSymbols: 3,
+    };
+}
 
 function readSafeLinesForSlice(dir, file) {
     const absRoot = resolve(dir);
@@ -480,7 +504,7 @@ function isRangeCoveredInHistory(history, dir, file, start, end, coverageMod) {
     return isSpanCovered(seenSpans, matched.key, start, end, 1);
 }
 
-function classifyBatchAutoFoldCandidate(ctx, dir, tok) {
+function classifyBatchAutoFoldCandidate(ctx, dir, tok, thresholds) {
     const p = parseSpanSpec(tok);
     if (!p?.file || p.symbol) return null;
     const file = mapCwdRelativeTarget(ctx, dir, p.file, false);
@@ -492,15 +516,17 @@ function classifyBatchAutoFoldCandidate(ctx, dir, tok) {
     if (spanLen >= BATCH_WIDE_RANGE_MIN_LINES) {
         return { kind: "wide_range", file, start: p.start, end: p.end, minRangeLines: BATCH_WIDE_RANGE_MIN_LINES };
     }
-    if (spanLen >= BATCH_DENSE_RANGE_MIN_LINES) {
+    const denseMinLines = thresholds?.denseMinLines ?? BATCH_DENSE_RANGE_MIN_LINES;
+    const denseMinBytes = thresholds?.denseMinBytes ?? BATCH_DENSE_RANGE_MIN_BYTES;
+    if (spanLen >= denseMinLines) {
         const lines = readSafeLinesForSlice(dir, file);
-        if (estimateSliceBytes(lines, p.start, p.end) > BATCH_DENSE_RANGE_MIN_BYTES) {
+        if (estimateSliceBytes(lines, p.start, p.end) > denseMinBytes) {
             return {
                 kind: "dense_range",
                 file,
                 start: p.start,
                 end: p.end,
-                minRangeLines: BATCH_DENSE_RANGE_MIN_LINES,
+                minRangeLines: denseMinLines,
             };
         }
     }
@@ -509,7 +535,12 @@ function classifyBatchAutoFoldCandidate(ctx, dir, tok) {
 
 async function planBatchAutoFold(ctx, dir, globalDir, rawList, opts, history, { maxBytes }) {
     if (!rawList.length) return null;
-    const candidates = rawList.map((tok, idx) => ({ idx, tok, cand: classifyBatchAutoFoldCandidate(ctx, dir, tok) }));
+    const thresholds = resolveBatchAutoFoldThresholds(ctx);
+    const candidates = rawList.map((tok, idx) => ({
+        idx,
+        tok,
+        cand: classifyBatchAutoFoldCandidate(ctx, dir, tok, thresholds),
+    }));
     const eligible = candidates.filter((c) => c.cand !== null);
     if (!eligible.length) return null;
 
@@ -528,9 +559,13 @@ async function planBatchAutoFold(ctx, dir, globalDir, rawList, opts, history, { 
               Math.floor((maxBytes - 1 - sepOverhead) / Math.max(1, rawList.length)) - BATCH_AUTO_FOLD_FOOTER_BYTES,
           )
         : undefined;
+    const softTargetCap =
+        thresholds.batchOpCount >= 3 && thresholds.batchSoftPerOpBytes
+            ? Math.max(1000, Math.floor(thresholds.batchSoftPerOpBytes * 1.15))
+            : 4200;
     const compactTargetBytes = opts.maxBytes
         ? perViewMaxBytes
-        : Math.min(perViewMaxBytes ?? 4200, Math.max(1800, Math.floor(4200 / candCount)));
+        : Math.min(perViewMaxBytes ?? softTargetCap, Math.max(1000, Math.floor(softTargetCap / candCount)));
 
     const foldedByIdx = new Map();
     for (const { idx, cand } of eligible) {
@@ -556,7 +591,7 @@ async function planBatchAutoFold(ctx, dir, globalDir, rawList, opts, history, { 
                       contextDir: globalDir,
                       range: [cand.start, cand.end],
                       minRangeLines: cand.minRangeLines,
-                      minSymbols: 3,
+                      minSymbols: thresholds.minSymbols,
                       compactTargetBytes,
                       ...(perViewMaxBytes ? { maxBytes: perViewMaxBytes } : {}),
                   });
@@ -690,7 +725,6 @@ function isBatchAutoFoldEligible(ctx, opts, isWs, limit) {
         Boolean(ctx.io.inBatch) &&
         !opts.full &&
         !opts.hashes &&
-        !isCompactHashesRequested(opts) &&
         !opts.json &&
         !opts.callers &&
         limit === undefined

@@ -59,12 +59,18 @@ const TOP_MAP_SHARE = 0.072,
 const HINT_BYTES = 1650,
     HINT_BYTES_WITH_SOURCE = 3200,
     HINT_BYTES_UNNAMED_SOURCE = 3200;
-const MAX_TYPES_BYTES = 600,
-    MAX_TYPE_LINE = 125,
-    MAX_TESTS_BYTES = 220,
-    MAX_CALLERS_BYTES = 340,
-    MAX_TEST_CONTRACTS_BYTES = 380,
-    COMPLETE_BODY_MAX_LINES = 90;
+const MAX_TYPES_BYTES = 380,
+    MAX_TYPE_LINE = 105,
+    MAX_TESTS_BYTES = 140,
+    MAX_CALLERS_BYTES = 240,
+    MAX_TEST_CONTRACTS_BYTES = 240,
+    MAX_EXPLORE_ENRICH_BYTES = 860,
+    EXPLORE_FURTHER_FLOOR_BYTES = 1450,
+    HINT_TESTS_CAP_BYTES = 155,
+    HINT_CALLERS_CAP_BYTES = 160,
+    HINT_FURTHER_CAP_BYTES = 280,
+    COMPLETE_BODY_MAX_LINES = 90,
+    COMPLETE_SECOND_BODY_MAX_LINES = 45;
 const BARREL_TYPE_FILE_RE = /(?:^|\/)(?:index|init|__init__|mod)(?:\.[a-z0-9]+)*$/i;
 const IMPORT_ONLY_LINE_RE =
     /^\s*(?:import\b|from\s+\S+\s+import\b|use\s+|require\s*\(|export\s+(?:type\s+)?\{[^}]*\}\s+from\b)/;
@@ -632,8 +638,8 @@ function alreadyCovered(seen, cut, node) {
 
 const CALLABLE_MEMBER_KINDS = new Set(["function", "method", "constructor", "component", "hook"]);
 
-/** True when `node` is a large container (`class`, `impl`, `struct`, ...) wrapping >=3 callable member symbols. */
-function isLargeContainer(graph, node) {
+/** True when `node` is a large container (`class`, `impl`, `struct`, ...) wrapping enough callable members. */
+function isLargeContainer(graph, node, minMembers = 3) {
     if (!CONTAINER_KINDS.has(node.kind)) return false;
     const span = parseNodeSpan(node);
     if (!span || span.end - span.start + 1 <= 45) return false;
@@ -641,18 +647,73 @@ function isLargeContainer(graph, node) {
     let memberCount = 0;
     for (const other of siblings) {
         if (other !== node && isSymbol(other) && CALLABLE_MEMBER_KINDS.has(other.kind) && contains(node, other)) {
-            if (++memberCount >= 3) return true;
+            if (++memberCount >= minMembers) return true;
         }
     }
     return false;
 }
 
+function excerptOversizedFocusInFoldedLines(keptLines, focusMembers, fileLines, rarity, targetChildLines) {
+    const spans = focusMembers
+        .map((m) => ({ node: m, span: parseNodeSpan(m) }))
+        .filter(({ span }) => span && span.end - span.start + 1 > Math.min(40, targetChildLines + 4));
+    if (!spans.length) return null;
+    const replacements = new Map();
+    for (const { node: m, span } of spans) {
+        const subCut = excerpt(fileLines, m, { maxLines: targetChildLines, rarity });
+        if (!subCut?.text) continue;
+        replacements.set(span.start, {
+            start: span.start,
+            end: span.end,
+            lines: subCut.text.split("\n").map((l) => clip(l, MAX_LINE)),
+            emitted: false,
+        });
+    }
+    if (!replacements.size) return null;
+    const out = [];
+    const expandedNums = [];
+    for (const line of keptLines) {
+        const mNum = /^(\d+): /.exec(line);
+        if (mNum) {
+            const ln = Number(mNum[1]);
+            let handled = false;
+            for (const rep of replacements.values()) {
+                if (ln >= rep.start && ln <= rep.end) {
+                    if (!rep.emitted) {
+                        rep.emitted = true;
+                        for (const rl of rep.lines) {
+                            out.push(rl);
+                            const rm = /^(\d+): /.exec(rl);
+                            if (rm) expandedNums.push(Number(rm[1]));
+                        }
+                    }
+                    handled = true;
+                    break;
+                }
+            }
+            if (handled) continue;
+            out.push(line);
+            expandedNums.push(ln);
+        } else {
+            out.push(line);
+        }
+    }
+    return expandedNums.length ? { text: out.join("\n"), lines: expandedNums } : null;
+}
+
 /**
  * AST-folded excerpt of a large container (`class`, `struct`, `impl`, ...) focusing on its matched member(s) while
  * folding untouched sibling methods to 1-line signatures, or rendering a folded container outline when `outlineOnly`.
- * Returns null if folding does not help or exceeds `maxBytes`.
+ * Excerpts >40L focused child bodies when needed so the folded container fits `maxBytes` instead of returning null.
  */
-function foldedContainerCut(root, graph, node, focusMembers, maxBytes, { outlineOnly = false } = {}) {
+function foldedContainerCut(
+    root,
+    graph,
+    node,
+    focusMembers,
+    maxBytes,
+    { outlineOnly = false, read = null, rarity = new Map() } = {},
+) {
     if (!root || !CONTAINER_KINDS.has(node.kind)) return null;
     if (!outlineOnly && !focusMembers.length) return null;
     const span = parseNodeSpan(node);
@@ -698,25 +759,148 @@ function foldedContainerCut(root, graph, node, focusMembers, maxBytes, { outline
     if (!foldedInside || !expandedNums.length) return null;
     const cut = { text: kept.join("\n"), complete: false, lines: expandedNums, folded: true };
     const bytes = Buffer.byteLength(blockOf(node, cut)) + 2;
-    return bytes <= maxBytes ? { cut, bytes } : null;
+    if (bytes <= maxBytes) return { cut, bytes };
+    if (!outlineOnly && read) {
+        const fileLines = read(node.path);
+        if (fileLines?.length) {
+            for (const childLines of [36, 28, 22, 16, 12]) {
+                const shrunk = excerptOversizedFocusInFoldedLines(kept, focusMembers, fileLines, rarity, childLines);
+                if (!shrunk) break;
+                const shrunkCut = { text: shrunk.text, complete: false, lines: shrunk.lines, folded: true };
+                const shrunkBytes = Buffer.byteLength(blockOf(node, shrunkCut)) + 2;
+                if (shrunkBytes <= maxBytes) return { cut: shrunkCut, bytes: shrunkBytes };
+            }
+        }
+    }
+    return null;
 }
 
-function tryCompleteTopBody(lines, node, { cutsCount, left, share, budget, isHint, rarity }) {
+function tryCompleteTopBody(
+    lines,
+    node,
+    { cutsCount, left, share, budget, isHint, rarity, allowSmallRepoComplete = false },
+) {
     if (cutsCount >= 2 || isWholeFile(node) || CONTAINER_KINDS.has(node.kind)) return null;
     const span = parseNodeSpan(node);
     if (!span || span.start > lines.length) return null;
     const total = Math.min(span.end, lines.length) - span.start + 1;
-    if (total <= 0 || total > COMPLETE_BODY_MAX_LINES) return null;
+    const maxLines = cutsCount === 0 ? COMPLETE_BODY_MAX_LINES : COMPLETE_SECOND_BODY_MAX_LINES;
+    if (total <= 0 || total > maxLines) return null;
     const completeCap = isHint
         ? share
         : cutsCount === 0
-          ? left
-          : Math.min(left, Math.max(share, Math.floor(budget * 0.75)));
+          ? allowSmallRepoComplete
+              ? left
+              : Math.min(left, Math.floor(budget * 0.54))
+          : Math.min(left, Math.floor(budget * 0.34));
     if (completeCap < 120) return null;
     const cut = excerpt(lines, node, { maxLines: total, wholeUpTo: total, rarity });
     if (!cut?.complete) return null;
     const bytes = Buffer.byteLength(blockOf(node, cut)) + 2;
     return bytes <= completeCap ? { cut, bytes } : null;
+}
+
+/** Groups >=2 top-5 prod symbols sharing a >60L enclosing container for Turn-0 AST folding. */
+function buildContainerClusterMap(graph, prodList, minContainerMembers) {
+    const clusterByMemberId = new Map();
+    const membersByContainer = new Map();
+    for (const { node: m } of prodList.slice(0, 5)) {
+        if (CONTAINER_KINDS.has(m.kind) || isWholeFile(m) || !parseNodeSpan(m)) continue;
+        const enclosing = (graph._nodesByPath?.get(m.path) ?? [])
+            .filter(
+                (c) =>
+                    c !== m &&
+                    CONTAINER_KINDS.has(c.kind) &&
+                    contains(c, m) &&
+                    isLargeContainer(graph, c, minContainerMembers),
+            )
+            .map((c) => {
+                const sp = parseNodeSpan(c);
+                return { c, len: sp ? sp.end - sp.start + 1 : 0 };
+            })
+            .filter(({ len }) => len > 60)
+            .sort((a, b) => a.len - b.len)[0];
+        if (!enclosing) continue;
+        let bucket = membersByContainer.get(enclosing.c.id);
+        if (!bucket) {
+            bucket = { container: enclosing.c, members: [] };
+            membersByContainer.set(enclosing.c.id, bucket);
+        }
+        if (!bucket.members.includes(m)) bucket.members.push(m);
+    }
+    for (const bucket of membersByContainer.values()) {
+        if (bucket.members.length < 2) continue;
+        const focusMembers = bucket.members.slice(0, 2);
+        for (const m of bucket.members) clusterByMemberId.set(m.id, { container: bucket.container, focusMembers });
+    }
+    return clusterByMemberId;
+}
+
+function scoreContainerChildren(graph, read, rarity, cuts, node) {
+    const lines = read(node.path) ?? [];
+    const childNodes = (graph._nodesByPath.get(node.path) ?? []).filter(
+        (m) => m !== node && isSymbol(m) && !CONTAINER_KINDS.has(m.kind) && contains(node, m) && !cuts.has(m),
+    );
+    return childNodes
+        .map((m) => {
+            const sp = parseNodeSpan(m);
+            if (!sp) return { m, val: 0, isCtor: false, len: 0 };
+            const endLn = Math.min(sp.end, lines.length);
+            let val = valueOf(`${m.name} ${m.signature ?? ""}`, rarity) * 2;
+            for (let l = sp.start; l <= endLn; l++) {
+                const raw = lines[l - 1];
+                if (!COMMENT_OR_BLANK.test(raw)) val += valueOf(raw, rarity);
+            }
+            const isCtor =
+                m.kind === "constructor" || /^(?:constructor|new|__init__|init|default)$/i.test(m.name ?? "");
+            return { m, val, isCtor, len: endLn - sp.start + 1 };
+        })
+        .sort((a, b) => b.val - a.val || Number(b.isCtor) - Number(a.isCtor) || b.len - a.len);
+}
+
+function tryFoldLargeContainerBlock({ root, graph, read, rarity, places, cuts, node, share }) {
+    const containerSpan = parseNodeSpan(node);
+    const containerLines = containerSpan ? containerSpan.end - containerSpan.start + 1 : 0;
+    const rankedMembers = places
+        .filter(({ node: m }) => m !== node && !CONTAINER_KINDS.has(m.kind) && contains(node, m) && !cuts.has(m))
+        .slice(0, 2)
+        .map(({ node: m }) => m);
+    const tryFold = (members) => {
+        if (!members.length) return null;
+        return (
+            foldedContainerCut(root, graph, node, members, share, { read, rarity }) ??
+            (members.length > 1
+                ? foldedContainerCut(root, graph, node, members.slice(0, 1), share, { read, rarity })
+                : null)
+        );
+    };
+    let folded = null;
+    let bestMember = rankedMembers[0] ?? null;
+    if (rankedMembers.length > 0) {
+        folded = tryFold(rankedMembers);
+    } else {
+        const matchedChildren = scoreContainerChildren(graph, read, rarity, cuts, node)
+            .filter((c) => c.val > 0)
+            .map((c) => c.m);
+        if (matchedChildren.length > 0) {
+            folded = tryFold(matchedChildren.slice(0, 2));
+            bestMember = matchedChildren[0];
+        }
+        if (!folded && containerLines > 100) {
+            folded = foldedContainerCut(root, graph, node, [], share, { outlineOnly: true });
+        }
+    }
+    return { folded, containerLines, bestMember };
+}
+
+function tryFoldClusterMembers(root, graph, read, rarity, cluster, share) {
+    let usedMembers = cluster.focusMembers;
+    let folded = foldedContainerCut(root, graph, cluster.container, usedMembers, share, { read, rarity });
+    if (!folded && usedMembers.length > 1) {
+        usedMembers = cluster.focusMembers.slice(0, 1);
+        folded = foldedContainerCut(root, graph, cluster.container, usedMembers, share, { read, rarity });
+    }
+    return folded ? { folded, usedMembers } : null;
 }
 
 /** Source of the best places that fit, prioritizing substantive implementations over thin wrappers and tests. */
@@ -745,6 +929,7 @@ function bestSources(
         restShareRatio = 0.26,
         skipTestBackfill = false,
         isHint = false,
+        allowSmallRepoComplete = false,
     } = {},
 ) {
     const scoreOf = new Map(places.map(({ node, score }) => [node.id, score]));
@@ -752,20 +937,51 @@ function bestSources(
     const explicitSet = new Set([...namedSet, ...literalNames]);
     const cuts = new Map(),
         deferredWrappers = [],
+        deferredSameFile = [],
         deferredOther = [],
         queued = new Set(),
-        wrapperIds = new Set();
+        wrapperIds = new Set(),
+        shownProdFiles = new Map(),
+        foldedFocusIds = new Set(),
+        attemptedClusterContainers = new Set();
     let left = budget,
         misses = 0;
+    const minContainerMembers = isHint ? 2 : 3;
+
+    const isProdPlace = (node) =>
+        !(
+            (!allowTests && (isTestPath(node.path) || TEST_SYMBOL_NAME.test(node.name ?? ""))) ||
+            (!allowExamples && EXAMPLE_OR_BENCH_PATH.test(node.path))
+        );
+    const prodList = places.filter(({ node }) => isProdPlace(node));
+    const top1ProdScore = prodList[0]?.score ?? 0;
+    const clusterByMemberId = isHint ? buildContainerClusterMap(graph, prodList, minContainerMembers) : new Map();
 
     const shareFor = (count) => {
         const raw =
             count === 0
                 ? Math.min(left, firstShareCap ?? Math.max(1900, Math.floor(budget * firstShareRatio)))
                 : count <= 2
-                  ? Math.min(left, Math.max(1600, Math.floor(budget * secondShareRatio)))
-                  : Math.min(left, Math.max(1150, Math.floor(budget * restShareRatio)));
+                  ? Math.min(left, Math.max(1500, Math.floor(budget * secondShareRatio)))
+                  : Math.min(left, Math.max(1100, Math.floor(budget * restShareRatio)));
         return Math.min(left, raw);
+    };
+
+    const recordAddedNode = (node) => {
+        if (isProdPlace(node)) shownProdFiles.set(node.path, (shownProdFiles.get(node.path) ?? 0) + 1);
+    };
+
+    const bestOtherProdFileScore = (firstPath) => {
+        for (const { node: p, score: s } of prodList) {
+            if (
+                p.path !== firstPath &&
+                !cuts.has(p) &&
+                !foldedFocusIds.has(p.id) &&
+                ![...cuts].some(([seen, cut]) => alreadyCovered(seen, cut, p))
+            )
+                return s;
+        }
+        return 0;
     };
 
     const tryAdd = (node) => {
@@ -774,6 +990,7 @@ function bestSources(
         if (
             !lines ||
             cuts.has(node) ||
+            foldedFocusIds.has(node.id) ||
             [...cuts].some(([seen, cut]) => alreadyCovered(seen, cut, node)) ||
             (!isExplicit(node.name) &&
                 [...cuts.keys()].filter((seen) => seen.name === node.name).length >= MAX_SAME_NAME)
@@ -789,10 +1006,12 @@ function bestSources(
             budget,
             isHint,
             rarity,
+            allowSmallRepoComplete,
         });
         if (completeFit) {
             cuts.set(node, completeFit.cut);
             left -= completeFit.bytes;
+            recordAddedNode(node);
             return true;
         }
         const cutTo = (maxLines) =>
@@ -803,6 +1022,7 @@ function bestSources(
         if (fit) {
             cuts.set(node, fit.cut);
             left -= fit.bytes;
+            recordAddedNode(node);
             return true;
         }
         misses++;
@@ -826,68 +1046,66 @@ function bestSources(
         if (cuts.size >= maxBlocks || misses >= MAX_MISSES || left < 160) break;
         flushWrappersAbove(score);
         if (cuts.size >= maxBlocks || misses >= MAX_MISSES || left < 160) break;
-        const testish =
-            (!allowTests && (isTestPath(node.path) || TEST_SYMBOL_NAME.test(node.name ?? ""))) ||
-            (!allowExamples && EXAMPLE_OR_BENCH_PATH.test(node.path));
+        const testish = !isProdPlace(node);
         if (testish && !isExplicit(node.name)) {
             deferredOther.push(node);
             continue;
         }
-        if (isLargeContainer(graph, node)) {
-            const containerSpan = parseNodeSpan(node);
-            const containerLines = containerSpan ? containerSpan.end - containerSpan.start + 1 : 0;
-            const rankedMembers = places
-                .filter(
-                    ({ node: m }) => m !== node && !CONTAINER_KINDS.has(m.kind) && contains(node, m) && !cuts.has(m),
-                )
-                .slice(0, 2)
-                .map(({ node: m }) => m);
-            const share = shareFor(cuts.size);
-            const tryFold = (members) => {
-                if (!members.length) return null;
-                return (
-                    foldedContainerCut(root, graph, node, members, share) ??
-                    (members.length > 1 ? foldedContainerCut(root, graph, node, members.slice(0, 1), share) : null)
-                );
-            };
-            let folded = null;
-            let bestMember = rankedMembers[0] ?? null;
-            if (rankedMembers.length > 0) {
-                folded = tryFold(rankedMembers);
-            } else {
-                const lines = read(node.path) ?? [];
-                const childNodes = (graph._nodesByPath.get(node.path) ?? []).filter(
-                    (m) =>
-                        m !== node && isSymbol(m) && !CONTAINER_KINDS.has(m.kind) && contains(node, m) && !cuts.has(m),
-                );
-                const scoredChildren = childNodes
-                    .map((m) => {
-                        const sp = parseNodeSpan(m);
-                        if (!sp) return { m, val: 0, len: 0 };
-                        const endLn = Math.min(sp.end, lines.length);
-                        let val = valueOf(`${m.name} ${m.signature ?? ""}`, rarity) * 2;
-                        for (let l = sp.start; l <= endLn; l++) {
-                            const raw = lines[l - 1];
-                            if (!COMMENT_OR_BLANK.test(raw)) val += valueOf(raw, rarity);
-                        }
-                        const isCtor =
-                            m.kind === "constructor" ||
-                            /^(?:constructor|new|__init__|init|default)$/i.test(m.name ?? "");
-                        return { m, val, isCtor, len: endLn - sp.start + 1 };
-                    })
-                    .sort((a, b) => b.val - a.val || Number(b.isCtor) - Number(a.isCtor) || b.len - a.len);
-                const matchedChildren = scoredChildren.filter((c) => c.val > 0).map((c) => c.m);
-                if (matchedChildren.length > 0) {
-                    folded = tryFold(matchedChildren.slice(0, 2));
-                    bestMember = matchedChildren[0];
-                }
-                if (!folded && containerLines > 100) {
-                    folded = foldedContainerCut(root, graph, node, [], share, { outlineOnly: true });
-                }
+        if (foldedFocusIds.has(node.id)) continue;
+
+        // Multi-file diversity guard in explore mode: stop one file from monopolizing all source slots
+        // when another production file has a competitive match.
+        if (
+            !isHint &&
+            !testish &&
+            shownProdFiles.size === 1 &&
+            shownProdFiles.has(node.path) &&
+            !isExplicit(node.name)
+        ) {
+            const inSameFile = shownProdFiles.get(node.path) ?? 0;
+            const otherScore = bestOtherProdFileScore(node.path);
+            const shouldDefer =
+                (inSameFile >= 2 && otherScore >= 0.55 * top1ProdScore) ||
+                (inSameFile >= 1 && otherScore >= 0.65 * top1ProdScore && otherScore >= 0.78 * score);
+            if (shouldDefer) {
+                deferredSameFile.push(node);
+                continue;
             }
+        }
+
+        const cluster = clusterByMemberId.get(node.id);
+        if (cluster && !attemptedClusterContainers.has(cluster.container.id)) {
+            attemptedClusterContainers.add(cluster.container.id);
+            const res = tryFoldClusterMembers(root, graph, read, rarity, cluster, shareFor(cuts.size));
+            if (
+                res &&
+                !cuts.has(cluster.container) &&
+                ![...cuts].some(([seen, cut]) => alreadyCovered(seen, cut, cluster.container))
+            ) {
+                cuts.set(cluster.container, res.folded.cut);
+                left -= res.folded.bytes;
+                recordAddedNode(cluster.container);
+                scoreOf.set(cluster.container.id, Math.max(scoreOf.get(cluster.container.id) ?? 0, score));
+                for (const m of res.usedMembers) foldedFocusIds.add(m.id);
+                continue;
+            }
+        }
+
+        if (isLargeContainer(graph, node, minContainerMembers)) {
+            const { folded, containerLines, bestMember } = tryFoldLargeContainerBlock({
+                root,
+                graph,
+                read,
+                rarity,
+                places,
+                cuts,
+                node,
+                share: shareFor(cuts.size),
+            });
             if (folded && !cuts.has(node) && ![...cuts].some(([seen, cut]) => alreadyCovered(seen, cut, node))) {
                 cuts.set(node, folded.cut);
                 left -= folded.bytes;
+                recordAddedNode(node);
                 continue;
             }
             if (containerLines <= 100) {
@@ -914,7 +1132,7 @@ function bestSources(
             if (
                 delegate &&
                 !queued.has(delegate.id) &&
-                !isLargeContainer(graph, delegate) &&
+                !isLargeContainer(graph, delegate, minContainerMembers) &&
                 !inspectWrapper(idx, read(delegate.path), delegate, explicitSet).isWrapper
             ) {
                 queued.add(delegate.id);
@@ -926,9 +1144,9 @@ function bestSources(
         tryAdd(node);
     }
 
-    // Pass 2: fill remaining budget with deferred wrappers, large containers, and test/example matches when room allows.
+    // Pass 2: fill remaining budget with deferred same-file symbols, wrappers, large containers, and test/example matches.
     misses = 0;
-    for (const node of [...deferredWrappers.map((w) => w.node), ...deferredOther]) {
+    for (const node of [...deferredSameFile, ...deferredWrappers.map((w) => w.node), ...deferredOther]) {
         if (cuts.size >= maxBlocks || misses >= MAX_MISSES || left < 160) break;
         if (
             skipTestBackfill &&
@@ -947,7 +1165,7 @@ function bestSources(
             siteOf(via) ? `  ← ${labelOf(idx.nodeById.get(via.from))}, line ${siteOf(via)}` : "",
         ),
     );
-    return { shown: rows.map((row) => row.node), blocks, source: blocks.join("\n\n") };
+    return { shown: rows.map((row) => row.node), blocks, source: blocks.join("\n\n"), cuts };
 }
 
 /** `Owner.name(parameters)` without modifiers, on one line. */
@@ -971,6 +1189,15 @@ function inlineSymbolText(node, seenOwners, { wantRichSig, maxSig, compact }) {
     return { text: clip(label, maxSig), addedOwner };
 }
 
+function isSkippedByShownList(skip, cutByNode, node) {
+    return skip.some((seen) => {
+        if (seen === node) return true;
+        if (!contains(seen, node)) return false;
+        const cut = cutByNode?.get(seen);
+        return !cut?.folded || alreadyCovered(seen, cut, node);
+    });
+}
+
 function listPlacesInline(
     { read, topLevel },
     places,
@@ -985,6 +1212,7 @@ function listPlacesInline(
         compact = false,
         sigIds = null,
         maxRichSigs = 4,
+        cutByNode = null,
     },
 ) {
     const byFile = new Map(),
@@ -996,7 +1224,7 @@ function listPlacesInline(
     const runPass = (mode, passBudget, maxFilesInPass, passMaxPerFile = maxPerFile) => {
         let misses = 0;
         for (const { node } of places) {
-            if (listed.has(node) || skip.some((seen) => seen === node || contains(seen, node))) continue;
+            if (listed.has(node) || isSkippedByShownList(skip, cutByNode, node)) continue;
             if (!isWholeFile(node) && (sameName.get(node.name) ?? 0) >= maxSameName) continue;
             const entry = byFile.get(node.path);
             if (mode === "new" && (entry || byFile.size >= maxFilesInPass)) continue;
@@ -1061,10 +1289,14 @@ function listPlacesInline(
     };
 
     if (fileFirst) {
-        runPass("new", Math.floor(budget * 0.72), 6, 1);
+        const pass1Files = Math.max(6, Math.floor(budget / 85));
+        runPass("new", Math.floor(budget * 0.72), pass1Files, 1);
         runPass("existing", budget, Infinity, Math.min(2, maxPerFile));
     }
     runPass("any", budget, Infinity, maxPerFile);
+    if (fileFirst && Number.isFinite(maxPerFile) && budget - used >= 40) {
+        runPass("any", budget, Infinity, maxPerFile * 2);
+    }
 
     const text = [...byFile]
         .map(([path, entry]) => {
@@ -1091,6 +1323,7 @@ function listPlaces(
         inline = false,
         sigIds = null,
         maxRichSigs = 4,
+        cutByNode = null,
     } = {},
 ) {
     if (inline) {
@@ -1103,6 +1336,7 @@ function listPlaces(
             compact,
             sigIds,
             maxRichSigs,
+            cutByNode,
         });
     }
     const byFile = new Map(),
@@ -1111,7 +1345,7 @@ function listPlaces(
     let used = 0,
         richSigs = 0;
     for (const { node } of places) {
-        if (skip.some((seen) => seen === node || contains(seen, node))) continue;
+        if (isSkippedByShownList(skip, cutByNode, node)) continue;
         if (!isWholeFile(node) && (sameName.get(node.name) ?? 0) >= maxSameName) continue;
         const [at] = isWholeFile(node) ? best(topLevel(node.path), 1) : [],
             isKnown = byFile.has(node.path);
@@ -1148,20 +1382,210 @@ function furtherPlaces(
     budget,
     compact = true,
     sigIds = null,
-    { inline = false, maxPerFile = Infinity } = {},
+    { inline = false, fileFirst = false, maxPerFile = Infinity, maxRichSigs = 4, cutByNode = null } = {},
 ) {
-    return listPlaces(view, places, shown, budget, { compact, inline, maxPerFile, sigIds }).text;
+    return listPlaces(view, places, shown, budget, {
+        compact,
+        inline,
+        fileFirst,
+        maxPerFile,
+        sigIds,
+        maxRichSigs,
+        cutByNode,
+    }).text;
 }
 
 const describe = (nodes) =>
     nodes.map((node) => ({ name: labelOf(node), kind: node.kind, file: node.path, span: node.span }));
 
-/** One symbol, file or line range: its source with callers and callees. */
-const answerSymbol = (context, nodes, range) => ({
-    mode: "symbol",
-    symbols: describe(nodes),
-    text: describeSymbol(context, nodes, range),
-});
+function nonTestCallInDegree(idx, id) {
+    let n = 0;
+    for (const e of idx.inEdges.get(id) ?? []) {
+        if (relationWeight(e) <= 0) continue;
+        const src = idx.nodeById.get(e.source);
+        if (src && isSymbol(src) && !isTestish(src)) n++;
+    }
+    return n;
+}
+
+function buildSingleSymbolFlowSteps(graph, idx, targetNodes) {
+    const ordered = [...targetNodes].sort(
+        (a, b) =>
+            Number(Boolean(b.exported)) - Number(Boolean(a.exported)) ||
+            nonTestCallInDegree(idx, b.id) - nonTestCallInDegree(idx, a.id) ||
+            (a.path < b.path ? -1 : a.path > b.path ? 1 : 0),
+    );
+    const primary = ordered[0];
+    const startSet = withMembers(graph, [primary]);
+    const startIds = new Set(startSet.map((n) => n.id));
+    const upMap = followCalls(idx, startSet, "source", 3);
+    const upCandidates = [];
+    for (const id of upMap.keys()) {
+        if (startIds.has(id)) continue;
+        const path = trail(idx, upMap, id);
+        const rootNode = path[0];
+        if (!rootNode) continue;
+        upCandidates.push({
+            id,
+            path,
+            isEntry: nonTestCallInDegree(idx, rootNode.id) === 0,
+            exported: Boolean(rootNode.exported),
+            depth: path.length,
+        });
+    }
+    upCandidates.sort(
+        (a, b) =>
+            Number(b.isEntry) - Number(a.isEntry) ||
+            Number(b.exported) - Number(a.exported) ||
+            b.depth - a.depth ||
+            (a.path[0].path < b.path[0].path ? -1 : a.path[0].path > b.path[0].path ? 1 : 0),
+    );
+
+    const downMap = followCalls(idx, startSet, "target", 2);
+    const downCandidates = [];
+    for (const id of downMap.keys()) {
+        if (startIds.has(id)) continue;
+        const path = trail(idx, downMap, id).reverse();
+        const sinkNode = path.at(-1);
+        if (!sinkNode) continue;
+        downCandidates.push({
+            id,
+            path,
+            depth: path.length,
+            inDeg: nonTestCallInDegree(idx, sinkNode.id),
+        });
+    }
+    downCandidates.sort(
+        (a, b) =>
+            b.depth - a.depth ||
+            b.inDeg - a.inDeg ||
+            (a.path.at(-1).path < b.path.at(-1).path ? -1 : a.path.at(-1).path > b.path.at(-1).path ? 1 : 0),
+    );
+
+    const bestUp = upCandidates[0]?.path ?? null;
+    const bestDown = downCandidates[0]?.path ?? null;
+    const mainPath = [];
+    const seenMain = new Set();
+    const pushUnique = (n) => {
+        if (n && !seenMain.has(n.id)) {
+            seenMain.add(n.id);
+            mainPath.push(n);
+        }
+    };
+    if (bestUp) for (const n of bestUp) pushUnique(n);
+    else pushUnique(primary);
+    if (bestDown) for (const n of bestDown) pushUnique(n);
+
+    const steps = [{ path: mainPath }];
+    const altUp = upCandidates.find((c) => c.path[0].id !== bestUp?.[0]?.id && !seenMain.has(c.path[0].id));
+    if (altUp) steps.push({ path: altUp.path });
+    const altDown = downCandidates.find(
+        (c) => c.path.at(-1).id !== bestDown?.at(-1)?.id && !seenMain.has(c.path.at(-1).id),
+    );
+    if (altDown) steps.push({ path: altDown.path });
+    return { primary, mainPath, steps };
+}
+
+/** Compact 1-line upstream -> [target] -> downstream flow cue when depth >= 3. */
+function compactFlowCue(graph, idx, target, maxBytes = 140) {
+    if (!target || isWholeFile(target) || maxBytes < 40) return "";
+    const { mainPath } = buildSingleSymbolFlowSteps(graph, idx, [target]);
+    if (mainPath.length < 3) return "";
+    const parts = mainPath.map((n) => (n.id === target.id ? `[${labelOf(n)}]` : labelOf(n)));
+    const line = `Flow: ${parts.join(" -> ")}`;
+    return Buffer.byteLength(line, "utf8") <= maxBytes ? line : truncateUtf8Bytes(line, maxBytes, "…");
+}
+
+/** Compact 1-line sibling implementation cue when target shares an interface/trait/base or container with 2-6 siblings. */
+function compactSiblingCue(graph, idx, target, shown = [], maxBytes = 140) {
+    if (!target || isWholeFile(target) || maxBytes < 40) return "";
+    const shownIds = new Set(shown.map((n) => n.id));
+    shownIds.add(target.id);
+    const siblings = [];
+    const seen = new Set([target.id]);
+    const addSibling = (node) => {
+        if (!node || seen.has(node.id) || shownIds.has(node.id) || !isSymbol(node) || isTestish(node)) return;
+        seen.add(node.id);
+        siblings.push(node);
+    };
+    // 1. Siblings implementing/extending the same interface, trait, or base class
+    const parentIds = new Set();
+    for (const e of idx.outEdges.get(target.id) ?? []) {
+        if (e.relation === "implements" || e.relation === "extends") parentIds.add(e.target);
+    }
+    for (const pid of parentIds) {
+        for (const e of idx.inEdges.get(pid) ?? []) {
+            if (e.relation === "implements" || e.relation === "extends") addSibling(idx.nodeById.get(e.source));
+        }
+    }
+    // 2. Sibling implementations of the same method name across parallel classes/implementers
+    if (!siblings.length && target.owner && target.name) {
+        const ownerNode = (graph._nodesByPath?.get(target.path) ?? []).find(
+            (n) => CONTAINER_KINDS.has(n.kind) && (n.name === target.owner || qualifiedName(n) === target.owner),
+        );
+        if (ownerNode) {
+            for (const e of idx.outEdges.get(ownerNode.id) ?? []) {
+                if (e.relation !== "implements" && e.relation !== "extends") continue;
+                for (const ie of idx.inEdges.get(e.target) ?? []) {
+                    if ((ie.relation !== "implements" && ie.relation !== "extends") || ie.source === ownerNode.id)
+                        continue;
+                    const peerClass = idx.nodeById.get(ie.source);
+                    if (!peerClass?.path) continue;
+                    for (const cand of graph._nodesByPath?.get(peerClass.path) ?? []) {
+                        if (cand.name === target.name && cand.owner === peerClass.name) addSibling(cand);
+                    }
+                }
+            }
+        }
+    }
+    if (siblings.length < 1 || siblings.length > 6) return "";
+    const items = [];
+    let used = Buffer.byteLength("Siblings: ", "utf8");
+    for (const sib of siblings.slice(0, 3)) {
+        const sp = parseNodeSpan(sib);
+        const item = `${labelOf(sib)} (${sib.path}${sp ? `:L${sp.start}` : ""})`;
+        const delta = (items.length ? 2 : 0) + Buffer.byteLength(item, "utf8");
+        if (used + delta > maxBytes) break;
+        items.push(item);
+        used += delta;
+    }
+    return items.length ? `Siblings: ${items.join(", ")}` : "";
+}
+
+/** Single-symbol `--flow`: entrypoint -> target -> sink execution slice reusing followCalls + describePath + assemble. */
+function answerSymbolFlow({ root, graph, idx, budget, title }, targetNodes) {
+    const { mainPath, steps } = buildSingleSymbolFlowSteps(graph, idx, targetNodes);
+    const rows = describePath(idx, steps);
+    const notes = mainPath.length <= 1 ? ["No static callers or callees found for this symbol."] : [];
+    const heading = mainPath.length > 1 ? "Execution flow:" : "Symbol:";
+    return {
+        mode: "path",
+        symbols: describe(rows.map(({ node }) => node)),
+        text: assemble({ root, idx, title, heading, rows, notes, budget }),
+    };
+}
+
+/** One symbol, file or line range: its source with callers and callees (plus optional 1-line flow/sibling cue). */
+function answerSymbol(context, nodes, range) {
+    let text = describeSymbol(context, nodes, range);
+    if (!context.isHint && !range && nodes.length >= 1 && !isWholeFile(nodes[0])) {
+        const rem = context.budget - Buffer.byteLength(text, "utf8") - 2;
+        if (rem >= 48) {
+            const cue =
+                compactFlowCue(context.graph, context.idx, nodes[0], Math.min(140, rem)) ||
+                compactSiblingCue(context.graph, context.idx, nodes[0], nodes, Math.min(140, rem));
+            if (cue) {
+                const candidate = `${text.trimEnd()}\n\n${cue}\n`;
+                if (Buffer.byteLength(candidate, "utf8") <= context.budget) text = candidate;
+            }
+        }
+    }
+    return {
+        mode: "symbol",
+        symbols: describe(nodes),
+        text,
+    };
+}
 
 /** Several symbols: the calls that join them. */
 function answerPath({ root, graph, idx, budget, title }, named) {
@@ -1401,7 +1825,7 @@ function collectExternalCallSites(idx, read, shown) {
 }
 
 /** Compact 1-line external caller call-site contract strip for top production symbols. */
-function externalCallersSection(idx, read, shown, maxBytes = MAX_CALLERS_BYTES, maxCallers = 3) {
+function externalCallersSection(idx, read, shown, maxBytes = MAX_CALLERS_BYTES, maxCallers = 2, maxLine = 80) {
     if (!shown.length || maxBytes < 60) return "";
     const candidates = collectExternalCallSites(idx, read, shown);
     if (!candidates.length) return "";
@@ -1421,7 +1845,7 @@ function externalCallersSection(idx, read, shown, maxBytes = MAX_CALLERS_BYTES, 
     const out = ["Callers:"];
     let used = Buffer.byteLength(out[0]);
     for (const c of picked) {
-        const line = `  caller: ${c.path}:${c.site} | ${clip(c.codeLine, 88)}`;
+        const line = `  caller: ${c.path}:${c.site} | ${clip(c.codeLine, maxLine)}`;
         const bytes = Buffer.byteLength(line) + 1;
         if (used + bytes > maxBytes) {
             if (out.length === 1) {
@@ -1501,16 +1925,19 @@ function coupledTestContractsSection(
     const lines = read(topTest);
     if (!lines?.length) return "";
     const symbolNames = prod.map((n) => n.name).filter(Boolean);
+    const tight = maxBytes <= 260;
     const contracts = extractTopTestContracts(lines, {
         queryTerms,
         symbolNames,
-        maxTests: 2,
-        maxAssertionsPerTest: 2,
-        maxLineLen: 92,
+        maxTests: tight ? 1 : 2,
+        maxAssertionsPerTest: tight ? 1 : 2,
+        maxLineLen: tight ? 84 : 92,
     });
     if (!contracts.length) return "";
     const runner = detectTestRunner(root);
     const filterCmd = formatSingleTestFilterCommand(runner?.kind, topTest, contracts[0].name);
+    const filterLine = filterCmd ? `  Run: ${filterCmd}` : "";
+    const filterReserve = filterLine ? Buffer.byteLength(filterLine) + 1 : 0;
     const out = [`Test contracts (${topTest}):`];
     let used = Buffer.byteLength(out[0]);
     for (const c of contracts) {
@@ -1519,14 +1946,13 @@ function coupledTestContractsSection(
             : [`  ${c.name} (L${c.line})`];
         for (const el of entryLines) {
             const bytes = Buffer.byteLength(el) + 1;
-            if (used + bytes > maxBytes - (filterCmd ? 54 : 0)) break;
+            if (used + bytes > maxBytes - filterReserve) break;
             out.push(el);
             used += bytes;
         }
     }
-    if (filterCmd) {
-        const filterLine = `  Run: ${filterCmd}`;
-        if (used + Buffer.byteLength(filterLine) + 1 <= maxBytes) out.push(filterLine);
+    if (filterLine && used + filterReserve <= maxBytes) {
+        out.push(filterLine);
     }
     return out.length > 1 ? out.join("\n") : "";
 }
@@ -1543,6 +1969,10 @@ function formatPlexerHintTestLine(root, topTest, targetRel, prod, { maxBytes, re
             const filterCmd = formatSingleTestFilterCommand(detectTestRunner(root)?.kind, topTest, topFn.name);
             const filteredLine = `Tests: ${topTest} -> ${filterCmd}`;
             if (Buffer.byteLength(filteredLine) <= maxBytes) return filteredLine;
+            const shortFilteredLine = `Tests: ${posix.basename(topTest)} -> ${filterCmd}`;
+            if (Buffer.byteLength(shortFilteredLine) <= maxBytes) return shortFilteredLine;
+            const bareFilteredLine = `Tests: ${filterCmd}`;
+            if (Buffer.byteLength(bareFilteredLine) <= maxBytes) return bareFilteredLine;
         }
     }
     const line = `Tests: ${topTest} -> plexer test ${targetRel}`;
@@ -1693,12 +2123,21 @@ function computeQuestionBudgets(isHint, budget, ranking, headBytes, places, prod
                     : 0
                 : Math.min(Math.floor(avail * (hasNamed ? 0.058 : TOP_MAP_SHARE)), hasNamed ? 460 : MAX_TOP_MAP_BYTES)
             : 0;
+    const exploreFurtherReserve =
+        !isHint && effectiveBudget >= 7000 && places.length > 6
+            ? EXPLORE_FURTHER_FLOOR_BYTES + MAX_EXPLORE_ENRICH_BYTES
+            : 0;
     const sourceBudget = isHint
         ? Math.min(
-              Math.floor(avail * (hasNamed ? 0.78 : 0.73)),
-              Math.max(300, avail - topBudgetEstimate - (hasNamed ? 340 : 380)),
+              Math.floor(avail * (hasNamed ? 0.75 : 0.69)),
+              Math.max(300, avail - topBudgetEstimate - (hasNamed ? 440 : 470)),
           )
-        : Math.floor(Math.max(300, avail - topBudgetEstimate) * SOURCE_SHARE);
+        : Math.min(
+              Math.floor(Math.max(300, avail - topBudgetEstimate) * SOURCE_SHARE),
+              exploreFurtherReserve
+                  ? Math.max(300, avail - topBudgetEstimate - exploreFurtherReserve)
+                  : Math.floor(Math.max(300, avail - topBudgetEstimate) * SOURCE_SHARE),
+          );
     const top1Named = ranking.named.includes(top1Node.name);
     const singleNamedTop1 = top1Named && ranking.named.length === 1;
     const dominantSymbol =
@@ -1748,6 +2187,7 @@ function buildEnrichedSections({
     idx,
     read,
     isHint,
+    isFlowQuery = false,
     effectiveBudget,
     headerPad,
     headBytes,
@@ -1755,6 +2195,7 @@ function buildEnrichedSections({
     source,
     shown,
     prodPlaces,
+    hasFurtherCandidates = false,
     queryTerms = [],
 }) {
     const allowEnrich = shown.length > 0 && effectiveBudget >= 2400;
@@ -1762,45 +2203,127 @@ function buildEnrichedSections({
     let used = headBytes + sectionBytes(topSection) + sectionBytes(source);
     const remBudget = () => Math.max(0, effectiveBudget - used - headerPad);
 
-    const typesCap = allowEnrich ? Math.min(isHint ? 130 : MAX_TYPES_BYTES, remBudget()) : 0;
+    if (isHint) {
+        const typesCap = allowEnrich ? Math.min(130, remBudget()) : 0;
+        const typesSection = typesCap >= 60 ? referencedTypesSection(graph, idx, read, shown, typesCap, 2, 85) : "";
+        used += sectionBytes(typesSection);
+
+        // Reserve up to 160 B for Turn-0 Callers before furtherPlaces so Callers: fires when callers exist.
+        const callersCap = allowEnrich ? Math.min(HINT_CALLERS_CAP_BYTES, remBudget()) : 0;
+        const callersSection = callersCap >= 60 ? externalCallersSection(idx, read, shown, callersCap, 2, 72) : "";
+        used += sectionBytes(callersSection);
+
+        // Enable filtered `plexer test <testPath> -- <filter>` directly on Turn-0 hints with 155 B cap.
+        const testsCap = allowEnrich ? Math.min(HINT_TESTS_CAP_BYTES, remBudget()) : 0;
+        const testsSection =
+            testsCap >= 48
+                ? coupledTestsFooter(root, graph, shown, testsCap, {
+                      singleLine: true,
+                      plexerTest: true,
+                      read,
+                      queryTerms,
+                      includeFilter: true,
+                  })
+                : "";
+        used += sectionBytes(testsSection);
+
+        return {
+            typesSection,
+            callersSection,
+            testContractsSection: "",
+            testsSection,
+            cueSection: "",
+            relatedSigIds: null,
+            usedBytes: used,
+        };
+    }
+
+    // Explore mode: cap total enrichments <= 860 B while protecting >= 1450 B floor for Further places at 8 KB.
+    const furtherFloor = effectiveBudget >= 7000 && hasFurtherCandidates ? EXPLORE_FURTHER_FLOOR_BYTES : 0;
+    const enrichTotalCap = allowEnrich
+        ? Math.min(MAX_EXPLORE_ENRICH_BYTES, Math.max(0, remBudget() - furtherFloor))
+        : 0;
+    let enrichUsed = 0;
+    const enrichRem = () => Math.max(0, Math.min(enrichTotalCap - enrichUsed, remBudget() - furtherFloor));
+
+    const typesCap = Math.min(MAX_TYPES_BYTES, enrichRem());
     const typesSection =
-        typesCap >= 60
-            ? referencedTypesSection(graph, idx, read, shown, typesCap, isHint ? 2 : 6, isHint ? 85 : MAX_TYPE_LINE)
-            : "";
-    used += sectionBytes(typesSection);
+        typesCap >= 60 ? referencedTypesSection(graph, idx, read, shown, typesCap, 4, MAX_TYPE_LINE) : "";
+    const typesBytes = sectionBytes(typesSection);
+    used += typesBytes;
+    enrichUsed += typesBytes;
 
-    const callersCap = !isHint && allowEnrich ? Math.min(MAX_CALLERS_BYTES, remBudget()) : 0;
-    const callersSection = callersCap >= 60 ? externalCallersSection(idx, read, shown, callersCap, 3) : "";
-    used += sectionBytes(callersSection);
+    const callersCap = Math.min(MAX_CALLERS_BYTES, enrichRem());
+    const callersSection = callersCap >= 60 ? externalCallersSection(idx, read, shown, callersCap, 2, 80) : "";
+    const callersBytes = sectionBytes(callersSection);
+    used += callersBytes;
+    enrichUsed += callersBytes;
 
-    const testsCap = allowEnrich ? Math.min(isHint ? 95 : MAX_TESTS_BYTES, remBudget()) : 0;
+    const contractCap = Math.min(MAX_TEST_CONTRACTS_BYTES, enrichRem());
+    const testContractsSection =
+        contractCap >= 80 ? buildExploreTestContracts(root, graph, read, shown, queryTerms, contractCap) : "";
+    const contractBytes = sectionBytes(testContractsSection);
+    used += contractBytes;
+    enrichUsed += contractBytes;
+
+    // Suppress redundant `Tests:` footer when Test contract already emits `Run: plexer test ...`.
+    const hasContractRun = Boolean(testContractsSection && /Run: plexer test\b/.test(testContractsSection));
+    const testsCap = hasContractRun ? 0 : Math.min(MAX_TESTS_BYTES, enrichRem());
     const testsSection =
         testsCap >= 48
             ? coupledTestsFooter(root, graph, shown, testsCap, {
-                  singleLine: isHint,
-                  plexerTest: isHint,
+                  singleLine: false,
+                  plexerTest: false,
                   read,
                   queryTerms,
-                  includeFilter: !isHint,
+                  includeFilter: true,
               })
             : "";
-    used += sectionBytes(testsSection);
+    const testsBytes = sectionBytes(testsSection);
+    used += testsBytes;
+    enrichUsed += testsBytes;
 
-    const testContractsSection =
-        !isHint && allowEnrich && testsSection
-            ? buildExploreTestContracts(root, graph, read, shown, queryTerms, remBudget())
-            : "";
-    used += sectionBytes(testContractsSection);
+    // Compact 1-line flow or sibling cue when non-trivial and remaining enrichment budget permits.
+    let cueSection = "";
+    const cueCap = Math.min(140, enrichRem());
+    const topProdShown = shown.find((n) => !isTestish(n) && !isWholeFile(n));
+    if (cueCap >= 48 && topProdShown) {
+        const flowCue = compactFlowCue(graph, idx, topProdShown, cueCap);
+        const sibCue = compactSiblingCue(graph, idx, topProdShown, shown, cueCap);
+        cueSection = isFlowQuery ? flowCue || sibCue : sibCue || flowCue;
+        const cueBytes = sectionBytes(cueSection);
+        used += cueBytes;
+        enrichUsed += cueBytes;
+    }
 
-    const relatedSigIds = !isHint && allowEnrich ? collectRelatedSigIds(idx, shown, prodPlaces) : null;
-    return { typesSection, callersSection, testContractsSection, testsSection, relatedSigIds, usedBytes: used };
+    const relatedSigIds = allowEnrich ? collectRelatedSigIds(idx, shown, prodPlaces) : null;
+    return {
+        typesSection,
+        callersSection,
+        testContractsSection,
+        testsSection,
+        cueSection,
+        relatedSigIds,
+        usedBytes: used,
+    };
 }
 
 /** Expands Turn-0 Types/Tests/Callers into genuinely unused headroom after Further places fits cleanly. */
-function expandHintEnrichments({ root, graph, idx, read, shown, queryTerms, typesSection, testsSection, leftover }) {
+function expandHintEnrichments({
+    root,
+    graph,
+    idx,
+    read,
+    shown,
+    queryTerms,
+    typesSection,
+    testsSection,
+    callersSection,
+    leftover,
+}) {
     let nextTypes = typesSection;
     let nextTests = testsSection;
-    let nextCallers = "";
+    let nextCallers = callersSection;
     let avail = leftover;
     if (avail >= 40) {
         const curTypesBytes = nextTypes ? Buffer.byteLength(nextTypes) + 2 : 0;
@@ -1814,15 +2337,16 @@ function expandHintEnrichments({ root, graph, idx, read, shown, queryTerms, type
             }
         }
     }
-    if (avail >= 30) {
+    if (avail >= 24 && (!nextTests || !nextTests.includes(" -- "))) {
         const curTestsBytes = nextTests ? Buffer.byteLength(nextTests) + 2 : 0;
-        const expandedTestsCap = Math.min(160, curTestsBytes + avail);
-        if (expandedTestsCap > 95) {
+        const expandedTestsCap = Math.min(185, curTestsBytes + avail);
+        if (expandedTestsCap > HINT_TESTS_CAP_BYTES || !nextTests) {
             const expanded = coupledTestsFooter(root, graph, shown, expandedTestsCap, {
                 singleLine: true,
                 plexerTest: true,
                 read,
                 queryTerms,
+                includeFilter: true,
             });
             const newBytes = expanded ? Buffer.byteLength(expanded) + 2 : 0;
             if (newBytes > curTestsBytes && newBytes - curTestsBytes <= avail) {
@@ -1831,10 +2355,53 @@ function expandHintEnrichments({ root, graph, idx, read, shown, queryTerms, type
             }
         }
     }
-    if (avail >= 96) {
-        nextCallers = externalCallersSection(idx, read, shown, Math.min(180, avail), 2);
+    if (avail >= 60) {
+        const curCallersBytes = nextCallers ? Buffer.byteLength(nextCallers) + 2 : 0;
+        const expandedCallersCap = Math.min(210, curCallersBytes + avail);
+        if (expandedCallersCap > Math.max(96, curCallersBytes)) {
+            const expanded = externalCallersSection(idx, read, shown, expandedCallersCap, 2, 84);
+            const newBytes = expanded ? Buffer.byteLength(expanded) + 2 : 0;
+            if (newBytes > curCallersBytes && newBytes - curCallersBytes <= avail) {
+                nextCallers = expanded;
+                avail -= newBytes - curCallersBytes;
+            }
+        }
     }
-    return { typesSection: nextTypes, testsSection: nextTests, callersSection: nextCallers };
+    return { typesSection: nextTypes, testsSection: nextTests, callersSection: nextCallers, remainingAvail: avail };
+}
+
+/** True when `isRelevant && !isClear` on a real repo still has >=2 exact telling-word hits across top-3 prod files. */
+function canEmitCandidatePlacesFallback(ranking, prodPlaces, view, isRelevant) {
+    if (!isRelevant || ranking.isVague || !prodPlaces.length) return false;
+    if (ranking.size < 50 || (view.graph?._nodesByPath?.size ?? 0) < 10) return false;
+    const guessed = new Set(ranking.corrected.values());
+    const top3Files = new Set();
+    const top3Entries = [];
+    for (const entry of prodPlaces.slice(0, 12)) {
+        if (top3Files.size < 3 || top3Files.has(entry.node.path)) {
+            top3Files.add(entry.node.path);
+            top3Entries.push(entry);
+        }
+    }
+    const matchedWords = new Map();
+    let hasNamingHit = false;
+    for (const entry of top3Entries) {
+        const naming = new Set(searchWords(`${entry.node.name} ${entry.node.owner ?? ""} ${entry.node.path}`));
+        for (const [word, weight] of ranking.rarity) {
+            if (guessed.has(word) || !entry.matched.has(word)) continue;
+            matchedWords.set(word, weight);
+            if (naming.has(word)) hasNamingHit = true;
+        }
+    }
+    if (matchedWords.size < 2) return false;
+    const logSize = Math.log(Math.max(2, ranking.size));
+    const exactWeight = [...matchedWords.values()].reduce((s, w) => s + w, 0);
+    const denomWords = effectiveRarityWords(ranking.rarity, ranking.size);
+    const totalWeight = denomWords.reduce((s, [, w]) => s + w, 0) || 1;
+    const top1Score = prodPlaces[0]?.score ?? 0;
+    if (top1Score < Math.max(8.5, 1.2 * logSize)) return false;
+    if (!hasNamingHit && exactWeight < 0.9 * logSize) return false;
+    return exactWeight / totalWeight >= 0.25 && exactWeight >= 0.72 * logSize;
 }
 
 /** A question: compact top-ranked map, source of the best implementations, then further places. */
@@ -1885,7 +2452,29 @@ function answerQuestion({ root, graph, idx, budget, title, isHint, question }, r
         isHint && !view.allowTests && !ranking.named.length
             ? relevance(ranking, prodPlaces, relOpts)
             : relevance(ranking, places, relOpts);
-    if (isHint && !isClear) return null;
+    if (isHint && !isClear) {
+        if (!canEmitCandidatePlacesFallback(ranking, prodPlaces, view, isRelevant)) return null;
+        const fallbackBudget = Math.min(budget, 620);
+        const list = furtherPlaces(
+            view,
+            prodPlaces,
+            [],
+            Math.max(160, fallbackBudget - Buffer.byteLength(head) - 40),
+            true,
+            null,
+            { inline: true, fileFirst: true, maxPerFile: 3 },
+        );
+        if (!list) return null;
+        const text = [head, `Places, best first:\n${list}`].filter(Boolean).join("\n\n");
+        return {
+            mode: "flow",
+            symbols: [],
+            score,
+            confident: true,
+            hintMeta: { size: ranking.size, top1Weak: false, candidateFallback: true },
+            text: `${text}\n`,
+        };
+    }
     if (!isRelevant) {
         return {
             mode: "flow",
@@ -1919,14 +2508,31 @@ function answerQuestion({ root, graph, idx, budget, title, isHint, question }, r
         singleNamedTop1,
         exploreDominant,
     } = computeQuestionBudgets(isHint, budget, ranking, headBytes, places, prodPlaces);
-    const { shown, blocks, source } = bestSources(view, places, sourceBudget, {
+    const allowSmallRepoComplete = !isHint && singleNamedTop1 && ranking.size < 30;
+    const {
+        shown,
+        blocks,
+        source,
+        cuts: cutByNode,
+    } = bestSources(view, places, sourceBudget, {
         maxBlocks: isHint ? 5 : Infinity,
         firstShareCap,
-        firstShareRatio: singleNamedTop1 ? 0.56 : exploreDominant ? 0.54 : 0.45,
-        secondShareRatio: exploreDominant ? 0.4 : 0.37,
-        restShareRatio: 0.27,
+        firstShareRatio: isHint
+            ? singleNamedTop1
+                ? 0.56
+                : exploreDominant
+                  ? 0.54
+                  : 0.45
+            : singleNamedTop1
+              ? 0.54
+              : exploreDominant
+                ? 0.52
+                : 0.45,
+        secondShareRatio: isHint ? (exploreDominant ? 0.4 : 0.37) : 0.34,
+        restShareRatio: isHint ? 0.27 : 0.25,
         skipTestBackfill: isHint && !view.allowTests,
         isHint,
+        allowSmallRepoComplete,
     });
     const topCandidates =
         view.allowTests && view.allowExamples
@@ -1962,16 +2568,20 @@ function answerQuestion({ root, graph, idx, budget, title, isHint, question }, r
               fileFirst: inlineHintPlaces && !singleFileFocus,
               compact: true,
               inline: inlineHintPlaces,
+              cutByNode,
           })
         : { text: "", listed: new Set() };
     const topSection = top.text ? `Top places:\n${top.text}` : "";
-    const { typesSection, callersSection, testContractsSection, testsSection, relatedSigIds, usedBytes } =
+    const skipFurther = [...shown, ...top.listed];
+    const hasFurtherCandidates = places.some(({ node }) => !isSkippedByShownList(skipFurther, cutByNode, node));
+    const { typesSection, callersSection, testContractsSection, testsSection, cueSection, relatedSigIds, usedBytes } =
         buildEnrichedSections({
             root,
             graph,
             idx,
             read,
             isHint,
+            isFlowQuery: view.isFlowQuery,
             effectiveBudget,
             headerPad,
             headBytes,
@@ -1979,26 +2589,32 @@ function answerQuestion({ root, graph, idx, budget, title, isHint, question }, r
             source,
             shown,
             prodPlaces,
+            hasFurtherCandidates,
             queryTerms: [...rarity.keys()],
         });
-    const skipFurther = [...shown, ...top.listed];
-    const list = furtherPlaces(
+    const furtherBudgetRaw = Math.max(0, effectiveBudget - usedBytes - headerPad);
+    const initialFurtherBudget = isHint
+        ? Math.min(Math.max(0, furtherBudgetRaw - 96), HINT_FURTHER_CAP_BYTES)
+        : furtherBudgetRaw;
+    let list = furtherPlaces(
         view,
         places,
         skipFurther,
-        Math.max(0, effectiveBudget - usedBytes - headerPad),
+        initialFurtherBudget,
         true,
         relatedSigIds,
-        { inline: inlineHintPlaces, maxPerFile: inlineHintPlaces ? 6 : Infinity },
+        isHint
+            ? { inline: inlineHintPlaces, maxPerFile: inlineHintPlaces ? 6 : Infinity, cutByNode }
+            : { inline: true, fileFirst: true, maxPerFile: 4, maxRichSigs: 3, cutByNode },
     );
-    const listSection = list && `${shown.length ? "Further places" : "Places"}, best first:\n${list}`;
+    let listSection = list && `${shown.length ? "Further places" : "Places"}, best first:\n${list}`;
     let finalTypesSection = typesSection;
     let finalTestsSection = testsSection;
     let finalCallersSection = callersSection;
     if (isHint && shown.length > 0 && effectiveBudget >= 2400) {
         const usedWithList = usedBytes + (listSection ? Buffer.byteLength(listSection) + 2 : 0);
-        const leftover = Math.max(0, effectiveBudget - usedWithList - headerPad - 110);
-        if (leftover >= 30) {
+        const leftover = Math.max(0, effectiveBudget - usedWithList - headerPad - 96);
+        if (leftover >= 24) {
             const expanded = expandHintEnrichments({
                 root,
                 graph,
@@ -2008,11 +2624,29 @@ function answerQuestion({ root, graph, idx, budget, title, isHint, question }, r
                 queryTerms: [...rarity.keys()],
                 typesSection,
                 testsSection,
+                callersSection,
                 leftover,
             });
             finalTypesSection = expanded.typesSection;
             finalTestsSection = expanded.testsSection;
             finalCallersSection = expanded.callersSection;
+            const secBytes = (s) => (s ? Buffer.byteLength(s) + 2 : 0);
+            const usedAfterExpand =
+                headBytes +
+                secBytes(topSection) +
+                secBytes(source) +
+                secBytes(finalTypesSection) +
+                secBytes(finalCallersSection) +
+                secBytes(finalTestsSection);
+            const extraRoom = Math.max(0, effectiveBudget - usedAfterExpand - headerPad - 96);
+            if (extraRoom >= initialFurtherBudget + 40) {
+                list = furtherPlaces(view, places, skipFurther, extraRoom, true, relatedSigIds, {
+                    inline: inlineHintPlaces,
+                    maxPerFile: inlineHintPlaces ? 6 : Infinity,
+                    cutByNode,
+                });
+                listSection = list && `${shown.length ? "Further places" : "Places"}, best first:\n${list}`;
+            }
         }
     }
     const text = [
@@ -2021,6 +2655,7 @@ function answerQuestion({ root, graph, idx, budget, title, isHint, question }, r
         source,
         finalTypesSection,
         finalCallersSection,
+        cueSection,
         listSection,
         testContractsSection,
         finalTestsSection,
@@ -2078,7 +2713,9 @@ export function explore(dir, query, opts = {}) {
     const span = !found.length && leftover.length === 1 ? parseSpanSpec(leftover[0]) : null,
         file = span && fileNode(graph, idx, span.file);
     if (file) return answer(answerSymbol(context, [file], span.hasExplicitRange ? span : null));
-    if (found.length === 1 && !leftover.length) return answer(answerSymbol(context, found[0].nodes));
+    if (found.length === 1 && !leftover.length) {
+        return answer(opts.flow ? answerSymbolFlow(context, found[0].nodes) : answerSymbol(context, found[0].nodes));
+    }
     if (found.length > 1 && leftover.length <= 1) return answer(answerPath(context, found));
 
     const ranking = rank(outDir, question, {

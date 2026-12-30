@@ -103,12 +103,41 @@ export function findPoetryVenvBinDirs(absRoot, baseEnv = process.env) {
 /** Extracts an existing subdirectory from a leading `cd <dir> && ...` / `cd <dir>; ...` shell prefix. */
 export function extractLeadingCdDir(shString, cwd) {
     if (!shString || typeof shString !== "string") return null;
-    const m = /^\s*cd\s+(?:--\s+)?(?:"([^"\n]+)"|'([^'\n]+)'|([^\s;&|]+))\s*(?:&&|;|\n)/.exec(shString);
+    const m =
+        /^\s*(?:[A-Za-z_][A-Za-z0-9_]*=(?:"[^"\n]*"|'[^'\n]*'|[^\s;&|]+)\s+)*cd\s+(?:--\s+)?(?:"([^"\n]+)"|'([^'\n]+)'|([^\s;&|]+))\s*(?:&&|;|\n)/.exec(
+            shString,
+        );
     if (!m) return null;
     const raw = (m[1] ?? m[2] ?? m[3] ?? "").trim();
     if (!raw || raw === "-" || raw.startsWith("$") || raw.includes("`")) return null;
     const target = isAbsolute(raw) ? raw : resolve(cwd || process.cwd(), raw);
     return tryStatSync(target)?.isDirectory() ? target : null;
+}
+
+function parseSemverTuple(name) {
+    const m = /^v?(\d+)(?:\.(\d+))?(?:\.(\d+))?/.exec(String(name ?? ""));
+    return m ? [Number(m[1]), Number(m[2] ?? 0), Number(m[3] ?? 0)] : [-1, -1, -1];
+}
+
+function findNewestVersionedBinDir(baseDir, suffixParts) {
+    if (!baseDir) return null;
+    let entries;
+    try {
+        entries = readdirSync(baseDir, { withFileTypes: true });
+    } catch {
+        return null;
+    }
+    const dirs = entries
+        .filter((e) => e.isDirectory() && !e.name.startsWith("."))
+        .map((e) => ({ name: e.name, ver: parseSemverTuple(e.name) }))
+        .sort(
+            (a, b) => b.ver[0] - a.ver[0] || b.ver[1] - a.ver[1] || b.ver[2] - a.ver[2] || b.name.localeCompare(a.name),
+        );
+    for (const d of dirs) {
+        const cand = join(baseDir, d.name, ...suffixParts);
+        if (tryStatSync(cand)?.isDirectory()) return cand;
+    }
+    return null;
 }
 
 export function collectWalkRoots(cwd, extraRoots = []) {
@@ -273,24 +302,41 @@ export function collectLocalBinDirs(cwd, baseEnv = process.env, { extraRoots = [
     }
 
     const home = homedir();
+    const nvmNewest = home && findNewestVersionedBinDir(join(home, ".nvm", "versions", "node"), ["bin"]);
+    const fnmNewest =
+        (home && findNewestVersionedBinDir(join(home, ".fnm", "node-versions"), ["installation", "bin"])) ||
+        (home &&
+            findNewestVersionedBinDir(join(home, ".local", "share", "fnm", "node-versions"), ["installation", "bin"]));
     const userToolDirs =
         process.platform === "win32"
             ? [
+                  home && join(home, ".rokit", "bin"),
                   home && join(home, ".cargo", "bin"),
                   baseEnv?.GOPATH && join(baseEnv.GOPATH, "bin"),
                   home && join(home, "go", "bin"),
                   home && join(home, ".local", "bin"),
                   home && join(home, ".bun", "bin"),
+                  home && join(home, ".deno", "bin"),
+                  home && join(home, ".yarn", "bin"),
               ]
             : [
                   home && join(home, ".local", "bin"),
+                  home && join(home, ".rokit", "bin"),
                   home && join(home, ".cargo", "bin"),
                   baseEnv?.GOPATH && join(baseEnv.GOPATH, "bin"),
                   home && join(home, "go", "bin"),
                   "/usr/local/go/bin",
+                  baseEnv?.NVM_BIN,
+                  nvmNewest,
+                  baseEnv?.FNM_MULTISHELL_PATH,
+                  fnmNewest,
                   home && join(home, ".bun", "bin"),
                   home && join(home, ".cache", ".bun", "bin"),
+                  home && join(home, ".deno", "bin"),
                   home && join(home, ".volta", "bin"),
+                  home && join(home, ".yarn", "bin"),
+                  home && join(home, ".config", "yarn", "global", "node_modules", ".bin"),
+                  home && join(home, ".npm-global", "bin"),
                   home && join(home, ".pyenv", "shims"),
                   home && join(home, ".asdf", "shims"),
                   home && join(home, ".mise", "shims"),

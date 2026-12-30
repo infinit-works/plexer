@@ -1,6 +1,7 @@
 import { existsSync, statSync } from "node:fs";
 import { isAbsolute, join, relative, resolve } from "node:path";
 import { capCliTextOutput, captureExternalStdout } from "../argv.js";
+import { getBatchContext } from "../batch.js";
 import { contextDirFor, matchGlob, normalizePathPrefix, pathUnderPrefix, toPosixPath } from "../../util/paths.js";
 import { hasPlexerIndex } from "../../graph/root.js";
 import {
@@ -32,7 +33,11 @@ export async function executeExploreAction(ctx, queryArgs, opts) {
     ]);
     const requestedBudget = explicitBudget ?? explicitMaxBytes ?? DEFAULT_EXPLORE_BUDGET_BYTES;
     const budget = Math.max(1000, requestedBudget);
-    const asked = { budgetBytes: Math.min(budget, ctx.io.batchMaxBytes ?? budget), in: opts.in };
+    const asked = {
+        budgetBytes: Math.min(budget, ctx.io.batchMaxBytes ?? budget),
+        in: opts.in,
+        ...(opts.flow ? { flow: true } : {}),
+    };
     let answer;
     try {
         answer = readWorkspaceMeta(root, contextDir)
@@ -432,6 +437,18 @@ export async function executeGrepAction(ctx, patternsArg, opts) {
         (opts.maxBytes !== undefined && grepOpts.maxBytes === undefined)
     )
         return;
+    const batchMeta = ctx.io.inBatch ? getBatchContext() : null;
+    if (
+        ctx.io.inBatch &&
+        !opts.full &&
+        opts.maxBytes === undefined &&
+        !opts.json &&
+        batchMeta &&
+        batchMeta.batchOpCount >= 3 &&
+        batchMeta.batchTotalMaxBytes
+    ) {
+        grepOpts.maxBytes = Math.max(256, Math.min(2400, Math.floor(batchMeta.batchTotalMaxBytes * 0.4)));
+    }
     const agyPipeCapBytes =
         ctx.io.antigravityPipeCap && !ctx.io.inBatch && !opts.full && opts.maxBytes === undefined && !opts.json
             ? AGY_STANDALONE_GREP_MAX_BYTES
@@ -520,7 +537,9 @@ export async function executeMapAction(ctx, pathOrDir, opts) {
         root = resolve(ctx.cwd, dir),
         globalDir = ctx.getGlobalDir();
     const maxDirsW = parseNonNegIntOption(opts.maxDirs ?? opts.limit ?? opts.maxLines, "--max-dirs", ctx, 1);
+    const maxBytesW = parseNonNegIntOption(opts.maxBytes, "--max-bytes", ctx, 128);
     const depthW = parseNonNegIntOption(opts.depth, "--depth", ctx, 1);
+    if (opts.maxBytes !== undefined && maxBytesW === undefined) return;
     const scopes = [];
     for (const item of opts.in ? (Array.isArray(opts.in) ? opts.in : String(opts.in).split(",")) : []) {
         const norm = normalizePathPrefix(item);
@@ -547,7 +566,7 @@ export async function executeMapAction(ctx, pathOrDir, opts) {
             import("../../workspace/workspace-cli.js"),
             opts.churn || opts.since ? import("../../storage/git-history.js") : Promise.resolve({}),
         ]);
-        return ctx.runExternal(() =>
+        const wsRun = () =>
             runWorkspaceMap(root, globalDir, {
                 maxDirs: maxDirsW,
                 ...(depthW !== undefined ? { depth: depthW } : {}),
@@ -555,8 +574,13 @@ export async function executeMapAction(ctx, pathOrDir, opts) {
                 churn: Boolean(opts.churn || opts.since),
                 since: opts.since,
                 analyzeGitHistory: histMod.analyzeGitHistory,
-            }),
-        );
+            });
+        if (!opts.json && maxBytesW !== undefined) {
+            const raw = await captureExternalStdout(ctx, wsRun);
+            if (raw) ctx.writeOut(capCliTextOutput(raw, { maxBytes: maxBytesW }));
+            return;
+        }
+        return ctx.runExternal(wsRun);
     }
     const [{ buildRepoMap, formatRepoMap }, { loadGraphCached }, { computeInDegree }, { languageLabelOf }] =
         await Promise.all([
@@ -613,7 +637,10 @@ export async function executeMapAction(ctx, pathOrDir, opts) {
     }
     if (scopes.length > 0) map.scope = scopes.length === 1 ? scopes[0] : scopes;
     if (opts.json) ctx.outLine(JSON.stringify(map, null, 2));
-    else ctx.writeOut(formatRepoMap(map));
+    else {
+        const rendered = formatRepoMap(map);
+        ctx.writeOut(maxBytesW !== undefined ? capCliTextOutput(rendered, { maxBytes: maxBytesW }) : rendered);
+    }
 }
 
 async function probeDaemonStatus(daemonFlag) {

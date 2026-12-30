@@ -154,6 +154,14 @@ function formatHighFanoutReminder(res) {
     return `high-fanout edit (${fanout} callers${symPart})${distant}; consider \`plexer test --all\``;
 }
 
+function formatUnrunCoupledTestsReminder(res) {
+    const unrun = Array.isArray(res?.unrunCoupledTests) ? res.unrunCoupledTests.filter(Boolean) : [];
+    if (!unrun.length || res?.all) return "";
+    const top = unrun.slice(0, 2);
+    const more = unrun.length > 2 ? ` (+${unrun.length - 2} more)` : "";
+    return `unrun coupled tests for edited files: ${top.join(", ")}${more} — run \`plexer test ${top.join(" ")}\``;
+}
+
 function formatPassingTestResult(res, plainRaw, dur, runnerName, scope, budget) {
     const counts = extractPassingTestCounts(plainRaw);
     const passedDesc = counts ? `${counts.passed}/${counts.total} ${counts.unit || "tests"} passed` : `${scope} passed`;
@@ -173,8 +181,11 @@ function formatPassingTestResult(res, plainRaw, dur, runnerName, scope, budget) 
         ? `[plexer test] PASS: OK ${passedDesc} (${coupledPart}) · ${runnerName} · 0 breaks · coupled checks green`
         : `[plexer test] PASS: OK ${passedDesc} (${coupledPart}) · ${runnerName} · ${issues.join(" · ")}`;
     const lines = [summaryLine];
+    const unrunReminder = formatUnrunCoupledTestsReminder(res);
     if (!isClean) {
         lines.push(...distantTestsLine(res.distantTests));
+    } else if (unrunReminder) {
+        lines.push(unrunReminder);
     } else if (isHighFanout) {
         lines.push(formatHighFanoutReminder(res));
     } else if (res.strict) {
@@ -211,6 +222,8 @@ function resolveOkReminderLines(res) {
     if (!res.ok) return distantTestsLine(res.distantTests);
     const isClean = (Number(res.contractBreakCount) || 0) === 0 && (Number(res.syntaxErrorCount) || 0) === 0;
     if (!isClean) return distantTestsLine(res.distantTests);
+    const unrunReminder = formatUnrunCoupledTestsReminder(res);
+    if (unrunReminder) return [unrunReminder];
     if ((Number(res.maxExportedFanout) || 0) >= HIGH_FANOUT_CALLER_THRESHOLD) {
         return [formatHighFanoutReminder(res)];
     }

@@ -45,19 +45,29 @@ function sessionFixture(t) {
     return { ctx, root, session: sessionCache.get("test") };
 }
 
-test("batch only publishes session history after output fits", async (t) => {
+test("batch commits exact surviving spans on truncation (full sibling + truncated prefix only)", async (t) => {
     const { ctx, root, session } = sessionFixture(t);
     ctx.cwd = root;
     ctx.runCliFn = runCli;
     session.seenSpans["old.js"] = [[1, 2]];
+    writeFileSync(join(root, "small.js"), "const s1 = 1;\nconst s2 = 2;\n");
     writeFileSync(join(root, "large.js"), "const item = 'abc';\n".repeat(40));
-    const cmd = "read large.js:L1-L40";
-    const payload = [cmd];
-    await executeBatchAction(ctx, payload, { maxBytes: 256 });
-    checkBudget(ctx.output, 256);
-    assert.match(ctx.output, /truncated/);
-    assert.deepEqual(ctx.io.sessionCache.get("test"), { seenSpans: { "old.js": [[1, 2]] } });
-    await executeBatchAction(ctx, payload, { maxBytes: 2000 });
+    await executeBatchAction(ctx, ["read small.js:L1-L2 ;; read large.js:L1-L40"], { maxBytes: 420 });
+    checkBudget(ctx.output, 420);
+    const mCutoff = /truncated in batch at L(\d+); next: `plexer read large\.js:L(\d+)-L40`/.exec(ctx.output);
+    assert.ok(mCutoff, `expected smart truncation footer without 'or --full', got:\n${ctx.output}`);
+    assert.doesNotMatch(ctx.output, /or --full/);
+    const cutoff = Number(mCutoff[1]);
+    assert.equal(Number(mCutoff[2]), cutoff + 1);
+    assert.ok(cutoff >= 1 && cutoff < 40);
+    const afterTruncState = ctx.io.sessionCache.get("test");
+    const afterTrunc = afterTruncState.seenSpans;
+    assert.deepEqual(afterTrunc["old.js"], [[1, 2]]);
+    assert.deepEqual(afterTrunc["small.js"], [[1, 2]]);
+    assert.deepEqual(afterTrunc["large.js"], [[1, cutoff]]);
+    assert.ok(afterTruncState.seenMtimes?.["small.js"] > 0, "expected seenMtimes stamped for surviving small.js");
+    assert.ok(afterTruncState.seenMtimes?.["large.js"] > 0, "expected seenMtimes stamped for surviving large.js");
+    await executeBatchAction(ctx, ["read large.js:L1-L40"], { maxBytes: 2000 });
     assert.match(ctx.output, /40: const item/);
     assert.deepEqual(ctx.io.sessionCache.get("test").seenSpans["large.js"], [[1, 40]]);
 });
@@ -68,12 +78,15 @@ test("truncating a mixed batch preserves edit invalidation", async (t) => {
     ctx.runCliFn = async (argv, io) => {
         if (argv.includes("patch")) {
             await invalidateSessionFilesAfterEdit({ ...ctx, io }, ["old.js"]);
+        } else if (argv.includes("old.js")) {
+            io.sessionCache.get("test").seenSpans["old.js"] = [[1, 2]];
+            io.writeOut("old.js:L1-L2 (of 2 lines)\n```\n1: const a = 1;\n2: const b = 2;\n```\n");
         } else {
             io.sessionCache.get("test").seenSpans["new.js"] = [[1, 30]];
             io.writeOut("x".repeat(1000));
         }
     };
-    await executeBatchAction(ctx, ["read new.js ;; patch old.js:L1 ;; read new.js"], { maxBytes: 256 });
+    await executeBatchAction(ctx, ["read old.js ;; patch old.js:L1 ;; read new.js"], { maxBytes: 256 });
     assert.deepEqual(ctx.io.sessionCache.get("test").seenSpans, {});
 });
 

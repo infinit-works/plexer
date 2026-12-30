@@ -768,4 +768,83 @@ describe("plexer test: pass-through flags, runner detection, 1-line pass, failur
             assert.match(brokenFormatted, /not run: 1 test file further away/);
         });
     });
+
+    it("appends a terse 1-line reminder of unrun high-tier coupled tests for editedFilesInPrompt on passing narrow runs only", async () => {
+        await withTmpRepoAsync("plexer-w7-unrun-nudge-", async (repo) => {
+            mkdirSync(join(repo, "src"), { recursive: true });
+            mkdirSync(join(repo, "test"), { recursive: true });
+            writeFileSync(
+                join(repo, "package.json"),
+                JSON.stringify({ name: "nudge-demo", type: "module", scripts: { test: "node --test" } }),
+                "utf8",
+            );
+            writeFileSync(
+                join(repo, "src", "billing.js"),
+                "export function computeTotal(x) { return x * 2; }\n",
+                "utf8",
+            );
+            writeFileSync(
+                join(repo, "test", "billing.test.js"),
+                [
+                    'import test from "node:test";',
+                    'import assert from "node:assert/strict";',
+                    'import { computeTotal } from "../src/billing.js";',
+                    'test("billing stem", () => assert.equal(computeTotal(2), 4));',
+                ].join("\n") + "\n",
+                "utf8",
+            );
+            writeFileSync(
+                join(repo, "test", "checkout.test.js"),
+                [
+                    'import test from "node:test";',
+                    'import assert from "node:assert/strict";',
+                    'import { computeTotal } from "../src/billing.js";',
+                    'test("checkout calls billing", () => assert.equal(computeTotal(3), 6));',
+                ].join("\n") + "\n",
+                "utf8",
+            );
+            writeFileSync(
+                join(repo, "test", "other.test.js"),
+                [
+                    'import test from "node:test";',
+                    'import assert from "node:assert/strict";',
+                    'test("other", () => assert.equal(1, 1));',
+                ].join("\n") + "\n",
+                "utf8",
+            );
+            await buildGraph(repo, { force: true });
+
+            // 1. Narrow single-file pass on test/other.test.js while src/billing.js was edited -> reminds top 1-2 unrun coupled tests
+            const narrowPass = await runImpactTests(repo, {
+                targets: ["test/other.test.js"],
+                editedFilesInPrompt: [`${repo}::src/billing.js`],
+            });
+            assert.equal(narrowPass.ok, true);
+            assert.deepEqual(narrowPass.unrunCoupledTests, ["test/billing.test.js", "test/checkout.test.js"]);
+            const narrowText = formatImpactTestResult(narrowPass);
+            assert.equal(narrowText.split("\n").length, 2, `expected pass + terse 1-line nudge:\n${narrowText}`);
+            assert.match(
+                narrowText,
+                /unrun coupled tests for edited files: test\/billing\.test\.js, test\/checkout\.test\.js — run `plexer test test\/billing\.test\.js test\/checkout\.test\.js`/,
+            );
+
+            // 2. Running BOTH coupled tests leaves no unrun coupled tests -> crisp 1-line PASS
+            const completePass = await runImpactTests(repo, {
+                targets: ["test/billing.test.js", "test/checkout.test.js"],
+                editedFilesInPrompt: [`${repo}::src/billing.js`],
+            });
+            assert.equal(completePass.ok, true);
+            assert.equal(completePass.unrunCoupledTests, undefined);
+            assert.equal(formatImpactTestResult(completePass).split("\n").length, 1);
+
+            // 3. Full suite (--all) never emits unrun reminder
+            const fullPass = await runImpactTests(repo, {
+                all: true,
+                editedFilesInPrompt: [`${repo}::src/billing.js`],
+            });
+            assert.equal(fullPass.ok, true);
+            assert.equal(fullPass.unrunCoupledTests, undefined);
+            assert.equal(formatImpactTestResult(fullPass).split("\n").length, 1);
+        });
+    });
 });

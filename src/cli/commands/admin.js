@@ -6,8 +6,14 @@ import { contextDirFor, normalizePathPrefix } from "../../util/paths.js";
 import { assertCacheTarget } from "../../util/cache-target.js";
 import { nearestPlexerRoot } from "../../graph/root.js";
 import { loadSessionStoreHelpers, parseNonNegIntOption, resolveQueryRootDir } from "./context.js";
-import { isMutatingBatchSub } from "../batch.js";
-import { plural } from "../../util/spans.js";
+import {
+    AGY_BATCH_MAX_BYTES,
+    extractSurvivingReadSpans,
+    getBatchContext,
+    isMutatingBatchSub,
+    runWithBatchContext,
+} from "../batch.js";
+import { mergeSpan, plural, stampSeenMtime } from "../../util/spans.js";
 
 const VIZ_TABS = ["context", "code", "files", "symbols", "outline", "treemap"];
 const KNOWN_AGENT_LIST =
@@ -267,32 +273,82 @@ function cloneSessionSnapshot(state) {
     };
 }
 
-// Stage read history until we know whether every captured excerpt reached the agent.
-function batchSessions(live, json) {
+// Stage read history until pooling finishes; on truncation commit only the exact surviving spans.
+function batchSessions(live, json, repoRoot = null, defaultSessionId = null) {
     const pending = new Map();
+    const initialSnapshots = new Map();
+    const touchedIds = new Set();
+    let hadMutation = false;
+    let truncatedPooled = null;
     const staged = {
         _deferDiskWrite: true,
         has: (id) => pending.has(id) || Boolean(live?.has?.(id)),
         get(id) {
+            touchedIds.add(id);
             if (!pending.has(id)) {
                 if (!live) return undefined;
                 const state = live.get(id);
                 if (!state) return undefined;
-                pending.set(id, cloneSessionSnapshot(state));
+                const snap = cloneSessionSnapshot(state);
+                if (!initialSnapshots.has(id)) initialSnapshots.set(id, cloneSessionSnapshot(state));
+                pending.set(id, snap);
             }
             return pending.get(id);
         },
-        set: (id, state) => pending.set(id, state),
+        set(id, state) {
+            touchedIds.add(id);
+            if (!initialSnapshots.has(id) && state) initialSnapshots.set(id, cloneSessionSnapshot(state));
+            pending.set(id, state);
+        },
     };
     return {
         cacheFor(mutating) {
             // Keep prior staged read history separate until commit/truncation; mutating ops run against live.
+            if (mutating) hadMutation = true;
             return mutating || json ? live : staged;
         },
-        onTruncate: () => pending.clear(),
+        onTruncate(pooledText = "") {
+            truncatedPooled = String(pooledText ?? "");
+            pending.clear();
+        },
         async commit() {
+            if (truncatedPooled !== null) {
+                if (hadMutation) {
+                    truncatedPooled = null;
+                    return;
+                }
+                const surviving = extractSurvivingReadSpans(truncatedPooled);
+                const files = Object.keys(surviving);
+                if (!files.length) {
+                    truncatedPooled = null;
+                    return;
+                }
+                const targetIds = touchedIds.size > 0 ? [...touchedIds] : defaultSessionId ? [defaultSessionId] : [];
+                if (!targetIds.length) {
+                    truncatedPooled = null;
+                    return;
+                }
+                const { readEngineSession, saveAgyContext } = await loadSessionStoreHelpers(repoRoot);
+                const mtimeRoots = repoRoot ? [repoRoot] : [];
+                for (const id of targetIds) {
+                    const base = live?.has?.(id)
+                        ? cloneSessionSnapshot(live.get(id))
+                        : initialSnapshots.has(id)
+                          ? cloneSessionSnapshot(initialSnapshots.get(id))
+                          : cloneSessionSnapshot(readEngineSession(id));
+                    if (!base) continue;
+                    base.seenSpans = base.seenSpans && typeof base.seenSpans === "object" ? base.seenSpans : {};
+                    for (const file of files) {
+                        for (const [s, e] of surviving[file]) mergeSpan(base.seenSpans, file, s, e);
+                        if (mtimeRoots.length) stampSeenMtime(base, file, mtimeRoots);
+                    }
+                    saveAgyContext(id, base, { sessionCache: live });
+                }
+                truncatedPooled = null;
+                return;
+            }
             if (!pending.size) return;
-            const { saveAgyContext } = await loadSessionStoreHelpers();
+            const { saveAgyContext } = await loadSessionStoreHelpers(repoRoot);
             for (const [id, state] of pending) saveAgyContext(id, state, { sessionCache: live });
             pending.clear();
         },
@@ -509,7 +565,7 @@ function buildCoalescedBatchQueue(commands, parentSessionId, parentDir) {
     );
 }
 
-const AGY_PIPE_SAFE_MAX_BYTES = 9600;
+const AGY_PIPE_SAFE_MAX_BYTES = AGY_BATCH_MAX_BYTES;
 
 function normalizeBatchCommandAlias(argv) {
     if (!Array.isArray(argv) || argv.length === 0) return argv;
@@ -564,19 +620,25 @@ async function runPartitionedBatchQueue(queue, runItem, concurrency = 4) {
 
 /** Runs the commands of one batch, which share a session and the graphs that were already checked. */
 function createBatchRunner(ctx, json) {
-    const sessions = batchSessions(ctx.io.sessionCache, json);
+    const repoRoot = ctx.cwd ? (nearestPlexerRoot(ctx.cwd, ctx.getGlobalDir?.())?.root ?? ctx.cwd) : null;
+    const sessions = batchSessions(ctx.io.sessionCache, json, repoRoot, ctx.getSessionId?.());
     const checkedGraphs = new Set();
     const runner = {
         sessions,
         itemMaxBytes: null,
+        batchMeta: null,
         async run(item) {
             if (item.isMutating) checkedGraphs.clear();
-            const result = await runBatchSubcommandCaptured(ctx, item.subArgv, {
-                sessionCache: sessions.cacheFor(item.isMutating),
-                skipPeelScopes: item.skipPeelScopes,
-                checkedGraphs: item.isMutating ? undefined : checkedGraphs,
-                batchMaxBytes: runner.itemMaxBytes,
-            });
+            const execCaptured = () =>
+                runBatchSubcommandCaptured(ctx, item.subArgv, {
+                    sessionCache: sessions.cacheFor(item.isMutating),
+                    skipPeelScopes: item.skipPeelScopes,
+                    checkedGraphs: item.isMutating ? undefined : checkedGraphs,
+                    batchMaxBytes: runner.itemMaxBytes,
+                });
+            const result = runner.batchMeta
+                ? await runWithBatchContext(runner.batchMeta, execCaptured)
+                : await execCaptured();
             if (result.exitCode !== 0) checkedGraphs.clear();
             return result;
         },
@@ -594,18 +656,15 @@ export async function executeBatchAction(ctx, payloadArgs, opts = {}, isInternal
     const maxLines = parseNonNegIntOption(opts.maxLines, "--max-lines", ctx, 1);
     const compactHashes = Boolean(opts.compactHashes) || process.env.PLEXER_COMPACT_HASHES === "1";
     const withReadFlags = (argv) => applyBatchReadFlags(argv, { maxLines, full: Boolean(opts.full), compactHashes });
-    /** The limit for the whole output. Always keep AGY pipe cap active across ALL batch sizes. */
+    /** The limit for the whole output. Always keep AGY pipe cap active across ALL batch sizes (9500 B). */
     const maxBytesFor = (argvs) => {
         const isAgyPipe = Boolean(ctx.io.antigravityPipeCap || isInternalBatch);
-        const antigravityPipeCap = isAgyPipe && !opts.full;
-        let maxBytes = explicitMaxBytes ?? adaptiveBatchMaxBytes(argvs, { antigravityPipeCap });
+        let maxBytes = explicitMaxBytes ?? adaptiveBatchMaxBytes(argvs, { antigravityPipeCap: false });
         if (opts.full && explicitMaxBytes === undefined) {
-            maxBytes = isAgyPipe
-                ? Math.min(AGY_PIPE_SAFE_MAX_BYTES, Math.max(maxBytes, BATCH_MAX_BYTES))
-                : Math.max(maxBytes, BATCH_READ_MAX_BYTES);
+            maxBytes = isAgyPipe ? AGY_PIPE_SAFE_MAX_BYTES : Math.max(maxBytes, BATCH_READ_MAX_BYTES);
         }
         if (isAgyPipe && explicitMaxBytes === undefined) {
-            maxBytes = Math.min(maxBytes, AGY_PIPE_SAFE_MAX_BYTES);
+            maxBytes = AGY_PIPE_SAFE_MAX_BYTES;
         }
         runner.itemMaxBytes = maxBytes > BATCH_MAX_BYTES ? maxBytes : null;
         return maxBytes;
@@ -640,6 +699,9 @@ export async function executeBatchAction(ctx, payloadArgs, opts = {}, isInternal
     rawCommands = rawCommands.map(normalizeBatchCommandAlias);
     const maxBytes = maxBytesFor(rawCommands);
     const queue = buildCoalescedBatchQueue(rawCommands.map(withReadFlags), ctx.getSessionId(), ctx.getGlobalDir());
+    const batchOpCount = queue.length;
+    const batchSoftPerOpBytes = Math.floor(maxBytes / Math.max(1, batchOpCount));
+    runner.batchMeta = { batchOpCount, batchSoftPerOpBytes, batchTotalMaxBytes: maxBytes };
     const results = await runPartitionedBatchQueue(queue, runner.run, 4);
     const failed = results.some(({ exitCode }) => exitCode !== 0);
     if (opts.json) {
@@ -980,18 +1042,31 @@ export async function executeRetractCommand(ctx, dir, opts) {
 
 export async function executeExecAction(ctx, cmdArgs, opts) {
     const { runExecCommand } = await import("../../exec/run.js");
+    const execCwd = opts.cwd ? resolve(ctx.cwd, opts.cwd) : ctx.cwd;
+    const batchMeta = ctx.io.inBatch ? getBatchContext() : null;
+    const batchCapBytes =
+        ctx.io.inBatch &&
+        !opts.raw &&
+        !opts.maxBytes &&
+        batchMeta &&
+        batchMeta.batchOpCount >= 2 &&
+        batchMeta.batchTotalMaxBytes
+            ? Math.max(256, Math.min(3600, Math.floor(batchMeta.batchTotalMaxBytes * 0.55)))
+            : null;
     const passthrough = [
         "--cwd",
-        ctx.cwd,
+        execCwd,
         ...(opts.raw ? ["--raw"] : []),
         ...(opts.cache === false ? ["--no-cache"] : []),
     ];
-    for (const [k, f] of [
-        ["maxBytes", "--max-bytes"],
-        ["sh", "--sh"],
-        ["b64", "--b64"],
+    const effectiveMaxBytes = opts.maxBytes ?? (batchCapBytes !== null ? String(batchCapBytes) : undefined);
+    for (const [val, f] of [
+        [effectiveMaxBytes, "--max-bytes"],
+        [opts.maxLines, "--max-lines"],
+        [opts.sh, "--sh"],
+        [opts.b64, "--b64"],
     ])
-        if (opts[k]) passthrough.push(f, String(opts[k]));
+        if (val) passthrough.push(f, String(val));
     if (cmdArgs?.length) passthrough.push("--", ...cmdArgs);
     const cacheIo =
         ctx.io.cacheGet || ctx.io.cacheSet
@@ -1006,6 +1081,8 @@ export async function executeExecAction(ctx, cmdArgs, opts) {
                 );
     const res = await runExecCommand(passthrough, {
         ...cacheIo,
+        antigravityPipeCap: Boolean(ctx.io.antigravityPipeCap),
+        ...(batchCapBytes !== null ? { batchCapBytes } : {}),
         out: (s) => ctx.writeOut(s),
         err: (s) => ctx.writeErr(s),
     });

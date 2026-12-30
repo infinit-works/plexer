@@ -296,6 +296,7 @@ export function classifyExecFilterKind(cmd, opts = {}) {
 
 const FINAL_TAIL_LINES_ON_FAIL = 25;
 export const FAILURE_BUDGET_FLOOR_BYTES = 12000;
+export const AGY_FAILURE_BUDGET_FLOOR_BYTES = 9000;
 
 const PASSING_BOILERPLATE_RE =
     /^(?:\s*(?:✔|✓|ok\s+\d+|ok\s+\S+\s+\d|PASS\b|---\s+PASS:|=== RUN\s+|test\s+\S+.*\.\.\.\s+ok\s*$|\+\s+PASS\b|\[PASS\]|PASSED\b|\S+::\S+\s+PASSED(?:\s+\[\s*\d+%\])?\s*$|▶\s+|npm\s+(?:notice|warn)|>\s+\S+@|\s*Compiling\s+\S+|\s*Downloading\s+\S+|\s*Fetching\s+\S+|\s*Updating\s+crates\.io|\.{3,}\s*$))/;
@@ -409,9 +410,16 @@ function collapsePassingBoilerplate(lines) {
     return { lines: out, collapsed };
 }
 
-function fitFailureBodyToBudget(header, failureLines, maxBytes, spillHint, reserveHintBytes = 0) {
+function fitFailureBodyToBudget(
+    header,
+    failureLines,
+    maxBytes,
+    spillHint,
+    reserveHintBytes = 0,
+    failureFloorBytes = FAILURE_BUDGET_FLOOR_BYTES,
+) {
     const fullBody = `${header}${failureLines.join("\n")}`;
-    const effectiveMax = Math.max(maxBytes, FAILURE_BUDGET_FLOOR_BYTES);
+    const effectiveMax = Math.max(maxBytes, failureFloorBytes);
     const hintBytes = spillHint ? Buffer.byteLength(spillHint, "utf8") + 2 : reserveHintBytes;
     if (Buffer.byteLength(fullBody, "utf8") + hintBytes <= effectiveMax) return { text: fullBody, truncated: false };
 
@@ -504,6 +512,8 @@ export function compressExecOutput(cmd, rawOutput, opts = {}) {
     const exitCode = Number.isFinite(Number(opts.exitCode)) ? Number(opts.exitCode) : 0;
     const rawMax = Number(opts.maxBytes);
     const maxBytes = Number.isFinite(rawMax) && rawMax > 0 ? Math.max(200, Math.min(32000, rawMax)) : 6000;
+    const rawFloor = Number(opts.failureBudgetFloorBytes);
+    const failureFloorBytes = Number.isFinite(rawFloor) && rawFloor > 0 ? rawFloor : FAILURE_BUDGET_FLOOR_BYTES;
     const spillHint = opts.spillPath ? formatSpillHint(rawBytes, opts.spillPath) : "";
     const normalized = normalizeTerminalOutput(rawStr);
     const kind = classifyExecFilterKind(cmd, opts);
@@ -512,7 +522,7 @@ export function compressExecOutput(cmd, rawOutput, opts = {}) {
         const res = filterFailingTestOutput(
             normalized.split("\n"),
             exitCode,
-            Math.max(maxBytes, FAILURE_BUDGET_FLOOR_BYTES),
+            Math.max(maxBytes, failureFloorBytes),
             spillHint,
         );
         const compBytes = Buffer.byteLength(res.text, "utf8");
@@ -579,6 +589,7 @@ export function compressExecOutput(cmd, rawOutput, opts = {}) {
             maxBytes,
             spillHint,
             opts.reserveSpillHint ? 140 : 0,
+            failureFloorBytes,
         );
         const compBytes = Buffer.byteLength(fitted.text, "utf8");
         if (compBytes >= rawBytes)

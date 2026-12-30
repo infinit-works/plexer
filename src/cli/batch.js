@@ -1,10 +1,23 @@
 /**
  * Batched CLI query runner (`plexer batch` / `plexer _batch`) with a shared ~9 KB water-fill cap.
  */
+import { AsyncLocalStorage } from "node:async_hooks";
 import { replacedCommand } from "../util/replaced.js";
+import { normalizeRelFile } from "../util/spans.js";
 import { BATCH_MAX_BYTES, poolTextBlocks, truncateFenceSafeBytes, truncateUtf8Bytes } from "../util/truncate.js";
 
 export const BATCH_READ_MAX_BYTES = 16000;
+export const AGY_BATCH_MAX_BYTES = 9500;
+
+const batchContextStorage = new AsyncLocalStorage();
+
+export function runWithBatchContext(meta, fn) {
+    return batchContextStorage.run(meta, fn);
+}
+
+export function getBatchContext() {
+    return batchContextStorage.getStore() ?? null;
+}
 const BATCH_SUBCOMMAND_ALIASES = {
     search: "grep",
     refs: "callers",
@@ -488,11 +501,96 @@ export function adaptiveBatchMaxBytes(commands, { antigravityPipeCap = false } =
 }
 
 const FOLD_LINE_RE = /^([ \t]*)(?:\/\/\s*)?L(\d+)-L(\d+)\s+.*\/\/\s*\[folded\s+(\d+)L\]/;
-const CODE_LINE_RE = /^\d+(?:#[0-9a-f]{2})?: /;
+const CODE_LINE_RE = /^\d+(?:#[0-9a-f]{2})?(?:: |\| )/;
 const READ_HEADER_RE = /^([^\s:`]+):L(\d+)-L(\d+) \(of \d+ lines\)/;
 const READ_HEADER_MULTILINE_RE = /^([^\s:`]+):L(\d+)-L(\d+) \(of \d+ lines\)/m;
+const SURVIVING_SPAN_HEADER_RE = /^(?:.* — )?([^\s:`]+):L\d+(?:-L?\d+)?(?:\s|$)/;
+const SURVIVING_FOLD_HEADER_RE = /^([^\s:`(]+) \(\d+L · AST-folded\b/;
+const NUMBERED_SOURCE_LINE_RE = /^(\d+)(?:#[0-9a-f]{2})?(?:: |\| )/;
 const FENCE_LINE_RE = /^[ \t]*(`{3,}|~{3,})(.*)$/;
 const DEFAULT_BATCH_TRUNC_FOOTER = "… [truncated in batch, rerun separately with --full]";
+
+function addSurvivingLine(lineSets, file, ln) {
+    const lm = NUMBERED_SOURCE_LINE_RE.exec(ln);
+    if (!lm) return;
+    const num = Number(lm[1]);
+    if (!Number.isInteger(num) || num < 1) return;
+    let set = lineSets.get(file);
+    if (!set) {
+        set = new Set();
+        lineSets.set(file, set);
+    }
+    set.add(num);
+}
+
+function mergeLineNumberSet(nums) {
+    const sorted = [...nums].sort((a, b) => a - b);
+    const intervals = [];
+    for (const n of sorted) {
+        const prev = intervals[intervals.length - 1];
+        if (prev && n <= prev[1] + 1) prev[1] = n;
+        else intervals.push([n, n]);
+    }
+    return intervals;
+}
+
+/**
+ * Extracts exact surviving `[start, end]` line intervals per file from fenced read/folded/explore blocks
+ * in a final pooled batch output string, so untruncated siblings keep full spans and truncated blocks
+ * commit only their surviving `Lstart..Lcutoff` prefix.
+ */
+export function extractSurvivingReadSpans(text) {
+    const lineSets = new Map();
+    const state = { file: null, awaitingFence: false, inFence: false, fenceChar: null, fenceLen: 0 };
+    const reset = () => {
+        state.file = null;
+        state.awaitingFence = false;
+        state.inFence = false;
+        state.fenceChar = null;
+        state.fenceLen = 0;
+    };
+
+    for (const ln of String(text ?? "").split("\n")) {
+        if (state.inFence) {
+            const fm = FENCE_LINE_RE.exec(ln);
+            const isClose =
+                fm && fm[1][0] === state.fenceChar && fm[1].length >= state.fenceLen && /^[ \t]*\r?$/.test(fm[2]);
+            if (isClose) reset();
+            else if (state.file) addSurvivingLine(lineSets, state.file, ln);
+            continue;
+        }
+        const hm = SURVIVING_SPAN_HEADER_RE.exec(ln) ?? SURVIVING_FOLD_HEADER_RE.exec(ln);
+        if (hm) {
+            const file = normalizeRelFile(hm[1]);
+            if (file) {
+                state.file = file;
+                state.awaitingFence = true;
+                continue;
+            }
+        }
+        if (state.awaitingFence) {
+            if (ln.startsWith("callers: ")) continue;
+            const fm = FENCE_LINE_RE.exec(ln);
+            if (fm && (fm[1][0] !== "`" || !fm[2].includes("`"))) {
+                state.inFence = true;
+                state.awaitingFence = false;
+                state.fenceChar = fm[1][0];
+                state.fenceLen = fm[1].length;
+            } else if (ln.trim()) {
+                reset();
+            }
+            continue;
+        }
+        if (ln.trim()) state.file = null;
+    }
+
+    const spansByFile = {};
+    for (const [file, nums] of lineSets) {
+        const intervals = mergeLineNumberSet(nums);
+        if (intervals.length) spansByFile[file] = intervals;
+    }
+    return spansByFile;
+}
 
 function compactFoldedBlockText(block, targetBytes) {
     if (!block.includes("// [folded ") || Buffer.byteLength(block, "utf8") <= targetBytes) return block;
@@ -576,7 +674,7 @@ function lastReadCursor(text) {
                 openFenceLen = 0;
                 continue;
             }
-            const lm = /^(\d+)(?:#[0-9a-f]{2})?: /.exec(ln);
+            const lm = NUMBERED_SOURCE_LINE_RE.exec(ln);
             if (lm) lastLine = Number(lm[1]);
             continue;
         }
@@ -614,7 +712,7 @@ function truncateBatchBlockSmart(block, share) {
     if (!est.file || !(est.lastLine > 0 && est.lastLine < est.origEnd)) return provisional;
     const buildSmart = (file, origEnd, cutoff) => {
         if (!file || !(cutoff > 0 && cutoff < origEnd)) return null;
-        const footer = `… [truncated in batch at L${cutoff}; next: \`plexer read ${file}:L${cutoff + 1}-L${origEnd}\` or --full]`;
+        const footer = `… [truncated in batch at L${cutoff}; next: \`plexer read ${file}:L${cutoff + 1}-L${origEnd}\`]`;
         if (Buffer.byteLength(footer, "utf8") + 1 > share / 2) return null;
         const cut = truncateFenceSafeBytes(block, share, { footer, minKeepLines: 2 });
         return Buffer.byteLength(cut, "utf8") <= share ? cut : null;
@@ -680,7 +778,8 @@ export function poolBatchOutputs(blocks, maxBytes = BATCH_MAX_BYTES, onTruncate)
     } else {
         pooled = poolTextBlocks(compacted, bodyLimit, { footer: DEFAULT_BATCH_TRUNC_FOOTER }).filter(Boolean);
     }
+    const out = pooled.length ? `${pooled.join("\n\n")}\n` : "";
     if (onTruncate && (pooled.length !== compacted.length || compacted.some((block, i) => block !== pooled[i])))
-        onTruncate();
-    return pooled.length ? `${pooled.join("\n\n")}\n` : "";
+        onTruncate(out);
+    return out;
 }

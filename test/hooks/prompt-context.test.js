@@ -442,7 +442,10 @@ test("Turn-0 stays strictly <= 3200 UTF-8 bytes with Types:, 1-line Tests:, Next
     assert.ok(bytes <= 3200, `Turn-0 must stay <= 3200 UTF-8 bytes, got ${bytes}B:\n${context}`);
     assert.match(context, /treat it as read/);
     assert.match(context, /Types:\n[\s\S]*DutySchedule/, `expected Types: in Turn-0:\n${context}`);
-    assert.match(context, /Tests: test\/tariff\.test\.js -> plexer test src\/billing\/tariff\.ts/);
+    assert.match(
+        context,
+        /Tests: test\/tariff\.test\.js -> plexer test test\/tariff\.test\.js -- --test-name-pattern duty/,
+    );
     assert.doesNotMatch(context, /Run: node --test/, "Turn-0 Tests: must route through plexer test, not raw runner");
     assert.match(context, /^Next: `plexer batch "read /m, `expected 1-line Next: batch hint in:\n${context}`);
 });

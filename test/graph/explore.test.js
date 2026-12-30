@@ -509,17 +509,23 @@ describe("plexer explore", () => {
             const res = explore(root, "how does the rebate surcharge apply the cap before rounding");
             assert.match(res.text, /Types:\n[\s\S]*LedgerConfig/);
             assert.match(res.text, /PrecisionRule/);
-            assert.match(res.text, /Tests: test\/settle\.test\.js \| Run: node --test test\/settle\.test\.js/);
+            assert.match(
+                res.text,
+                /Test contracts \(test\/settle\.test\.js\):[\s\S]*Run: plexer test test\/settle\.test\.js -- --test-name-pattern settles/,
+            );
+            assert.doesNotMatch(
+                res.text,
+                /^Tests:/m,
+                "redundant Tests: footer must be suppressed when Test contracts already emits Run: plexer test",
+            );
             const typesBlock = res.text.slice(
                 res.text.indexOf("Types:\n"),
                 res.text.indexOf("\n\n", res.text.indexOf("Types:\n")),
             );
-            const testsLine = res.text.slice(res.text.lastIndexOf("Tests:")).trim();
-            assert.ok(Buffer.byteLength(typesBlock) <= 400, `Types block too large: ${Buffer.byteLength(typesBlock)}B`);
-            assert.ok(Buffer.byteLength(testsLine) <= 250, `Tests footer too large: ${Buffer.byteLength(testsLine)}B`);
+            assert.ok(Buffer.byteLength(typesBlock) <= 380, `Types block too large: ${Buffer.byteLength(typesBlock)}B`);
             // Unrelated query emits neither Types nor Tests.
             const unrelated = explore(root, "how does photosynthesis work in rainforest leaves");
-            assert.doesNotMatch(unrelated.text, /\bTypes:\n|\bTests:/);
+            assert.doesNotMatch(unrelated.text, /\bTypes:\n|\bTests:|\bTest contracts\b/);
         } finally {
             closeSqliteStores();
             rmSync(root, { recursive: true, force: true });
@@ -696,10 +702,10 @@ describe("plexer explore", () => {
             assert.match(res.text, /Types:\n[\s\S]*QuotaLimit/, `expected compact Types in:\n${res.text}`);
             assert.match(
                 res.text,
-                /Tests: pkg-core\/tests\/engine_integration\.rs \| Run: cargo test -p ledger-core --test engine_integration/,
-                `expected workspace-aware Cargo test command in:\n${res.text}`,
+                /Test contracts \(pkg-core\/tests\/engine_integration\.rs\):[\s\S]*Run: plexer test pkg-core\/tests\/engine_integration\.rs -- engine_runs/,
+                `expected workspace-aware test contract command in:\n${res.text}`,
             );
-            assert.doesNotMatch(res.text, /Tests:.*tests\/common\/mod\.rs/, "must skip Rust test helpers in Tests:");
+            assert.doesNotMatch(res.text, /tests\/common\/mod\.rs/, "must skip Rust test helpers in test contracts");
             const hintRes = explore(root, "how does compute_ledger_stage multiply an amount", {
                 isHint: true,
                 budgetBytes: 3200,
@@ -742,12 +748,12 @@ describe("plexer explore", () => {
             assert.ok(res.ok, res.text);
             assert.match(
                 res.text,
-                /Tests: src\/tests\/sub\/scheduler_test\.rs \| Run: cargo test --lib scheduler/,
+                /Test contracts \(src\/tests\/sub\/scheduler_test\.rs\):[\s\S]*Run: plexer test src\/tests\/sub\/scheduler_test\.rs -- runs_slot/,
                 `expected src/tests/sub/scheduler_test.rs to stay runnable in:\n${res.text}`,
             );
             assert.doesNotMatch(
                 res.text,
-                /Tests:.*tests\/helpers\/scheduler_setup\.rs/,
+                /(?:Tests:|Test contracts \().*tests\/helpers\/scheduler_setup\.rs/,
                 "must still skip crate-root tests/helpers/scheduler_setup.rs",
             );
             const hintRes = explore(root, "how does schedule_dispatch_slot advance a slot", {

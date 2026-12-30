@@ -13,6 +13,7 @@ import {
     resolveCargoTestTarget,
 } from "../config/test-runner.js";
 import { loadGraphCached } from "../context/graph-store.js";
+import { readAgySession } from "../util/session.js";
 import { contextDirFor, isTestPath, toPosixPath } from "../util/paths.js";
 import { resolveSymbol } from "../context/symbol-query.js";
 import { linkTestsForGraph } from "../context/test-links.js";
@@ -41,6 +42,85 @@ const NON_RUNNABLE_TEST_FILE_RE =
 const MAX_CAPTURE_BYTES = 2 * 1024 * 1024;
 const ORPHAN_PIPE_GRACE_MS = 150;
 const KILL_ESCALATION_MS = 500;
+const HIGH_TIER_COUPLED_KINDS = new Set(["symbol_call", "stem_companion"]);
+
+function resolveEnvSessionId(env) {
+    if (!env || env.PLEXER_NO_SESSION === "1") return null;
+    return (
+        env.PLEXER_SESSION_ID ||
+        env.ANTIGRAVITY_CONVERSATION_ID ||
+        env.ANTIGRAVITY_TRAJECTORY_ID ||
+        env.ANTIGRAVITY_ROOT_CONVERSATION_ID ||
+        env.CLAUDE_CODE_SESSION_ID ||
+        env.CLAUDE_SESSION_ID ||
+        env.CODEX_THREAD_ID ||
+        env.CODEX_SESSION_ID ||
+        env.GEMINI_SESSION_ID ||
+        env.GEMINI_CLI_SESSION_ID ||
+        env.CURSOR_TRACE_ID ||
+        env.CURSOR_SESSION_ID ||
+        null
+    );
+}
+
+function loadSessionEditedFilesInPrompt() {
+    try {
+        const sid = resolveEnvSessionId(process.env);
+        if (!sid) return [];
+        const state = readAgySession(sid);
+        return Array.isArray(state?.editedFilesInPrompt) ? state.editedFilesInPrompt : [];
+    } catch {
+        return [];
+    }
+}
+
+function resolveEditedProdFilesInPrompt(absRoot, explicitEditedFiles) {
+    const rawList = Array.isArray(explicitEditedFiles) ? explicitEditedFiles : loadSessionEditedFilesInPrompt();
+    if (!rawList.length) return [];
+    const normAbs = toPosixPath(resolve(absRoot)).replace(/\/+$/, "");
+    const normReal = toPosixPath(tryRealpath(absRoot) ?? absRoot).replace(/\/+$/, "");
+    const out = [];
+    const seen = new Set();
+    for (const entry of rawList) {
+        const s = String(entry ?? "").trim();
+        if (!s) continue;
+        let rel = s;
+        const sepIdx = s.indexOf("::");
+        if (sepIdx > 0) {
+            const entryRoot = toPosixPath(s.slice(0, sepIdx)).replace(/\/+$/, "");
+            if (entryRoot !== normAbs && entryRoot !== normReal) continue;
+            rel = s.slice(sepIdx + 2);
+        } else if (isAbsolute(s)) {
+            const r = relative(absRoot, s);
+            if (isOutsideRelativePath(r)) continue;
+            rel = r;
+        }
+        rel = toPosixPath(rel).replace(/^\.\//, "");
+        if (!rel || isTestPath(rel) || seen.has(rel)) continue;
+        seen.add(rel);
+        out.push(rel);
+    }
+    return out;
+}
+
+function findUnrunHighTierCoupledTests(absRoot, graph, editedProdFiles, ranTests) {
+    if (!graph?.nodes?.length || !editedProdFiles.length) return [];
+    const ranSet = new Set(
+        (ranTests ?? []).map((tf) => toPosixPath(stripPytestNodeId(tf)).replace(/^\.\//, "")).filter(Boolean),
+    );
+    const links = linkTestsForGraph(graph);
+    const ranked = new Map();
+    for (const prodFile of editedProdFiles) {
+        for (const { testFile, kind } of links.testsForFile(prodFile) ?? []) {
+            if (!HIGH_TIER_COUPLED_KINDS.has(kind)) continue;
+            const norm = toPosixPath(testFile).replace(/^\.\//, "");
+            if (!norm || ranSet.has(norm) || !isRunnableTestFile(absRoot, norm)) continue;
+            const rank = kind === "symbol_call" ? 2 : 1;
+            if (rank > (ranked.get(norm) ?? 0)) ranked.set(norm, rank);
+        }
+    }
+    return [...ranked.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])).map(([file]) => file);
+}
 
 function stripPytestNodeId(raw) {
     const s = String(raw || "");
@@ -526,6 +606,7 @@ export async function runImpactTests(
         dryRun = false,
         contextDir,
         graph,
+        editedFilesInPrompt,
         maxBytes = 6000,
         timeoutMs = 60000,
     } = {},
@@ -631,6 +712,15 @@ export async function runImpactTests(
         if (activeGraph) await warmBlastGrammars(selection.seedFiles, activeGraph);
         syntaxErrorCount = countSyntaxErrorsInFiles(absRoot, selection.seedFiles);
     }
+    const isNarrowPass = ok && !all && runner.supportsFileArgs !== false && (hasTargets || extraArgs.length > 0);
+    const unrunCoupledTests = isNarrowPass
+        ? findUnrunHighTierCoupledTests(
+              absRoot,
+              activeGraph,
+              resolveEditedProdFilesInPrompt(absRoot, editedFilesInPrompt),
+              coupledTests,
+          )
+        : [];
     const rawBytes = Buffer.byteLength(rawOutput ?? "", "utf8");
     const failure = ok ? {} : localizeTestFailure(absRoot, activeGraph, rawOutput, budget, rawBytes);
     const normalized = normalizeTerminalOutput(rawOutput);
@@ -680,6 +770,7 @@ export async function runImpactTests(
         changedFiles: changedPaths,
         coupledTests,
         distantTests,
+        ...(unrunCoupledTests.length ? { unrunCoupledTests } : {}),
         contractBreakCount: selection.contractBreakCount ?? 0,
         syntaxErrorCount,
         maxExportedFanout: selection.maxExportedFanout ?? 0,
