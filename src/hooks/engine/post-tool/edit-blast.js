@@ -44,7 +44,7 @@ import {
     rememberUnfinished,
     wholeTextBefore,
 } from "../contract-checks.js";
-import { runPostEditAstGuard, warmAstSlopModule } from "../ast-guard.js";
+import { filterFindingsToTouchedNewDebt, runPostEditAstGuard, warmAstSlopModule } from "../ast-guard.js";
 import { collectCoupledArtifacts } from "../drift-links.js";
 import { collectPostEditLspAdvisory } from "../lsp-delta.js";
 import { findLinkedFiles, isNewList } from "./linked-files.js";
@@ -361,7 +361,7 @@ function resolveEditedSymbolsFromGraph(graph, rel, touchedLines) {
 }
 
 const EDIT_BURST_WINDOW_MS = 1500;
-const EDIT_BURST_THRESHOLD = 4;
+const EDIT_BURST_THRESHOLD = 2;
 const EDIT_REFRESH_COALESCE_MS = 60;
 const CLAUDE_MAX_ADVISORY_BYTES = 600;
 const editBurstByKey = new Map();
@@ -375,9 +375,9 @@ export function resetEditBurstState() {
     pendingNotifyByRepo.clear();
 }
 
-function recordEditBurst(repoRoot, { sessionId = null, now = Date.now() } = {}) {
+function recordEditBurst(repoRoot, { sessionId = null, promptTurn = 0, now = Date.now() } = {}) {
     if (!repoRoot) return { count: 1, coalescedBurst: false, skipStatsWrite: false };
-    const key = `${resolve(repoRoot)}\0${sessionId || "default"}`;
+    const key = `${resolve(repoRoot)}\0${sessionId || "default"}\0t${Number(promptTurn) || 0}`;
     const prev = editBurstByKey.get(key);
     const inWindow = Boolean(prev && now - prev.lastMs <= EDIT_BURST_WINDOW_MS);
     const count = inWindow ? prev.count + 1 : 1;
@@ -389,9 +389,9 @@ function recordEditBurst(repoRoot, { sessionId = null, now = Date.now() } = {}) 
     return { count, coalescedBurst, skipStatsWrite: coalescedBurst && statsPatched };
 }
 
-function markBurstStatsPatched(repoRoot, sessionId = null) {
+function markBurstStatsPatched(repoRoot, sessionId = null, promptTurn = 0) {
     if (!repoRoot) return;
-    const entry = editBurstByKey.get(`${resolve(repoRoot)}\0${sessionId || "default"}`);
+    const entry = editBurstByKey.get(`${resolve(repoRoot)}\0${sessionId || "default"}\0t${Number(promptTurn) || 0}`);
     if (entry) entry.statsPatched = true;
 }
 
@@ -581,39 +581,6 @@ function normalizeTouchedSet(touchedLines) {
     return s.size > 0 ? s : null;
 }
 
-function filterTouchedNewSlop(findings, touchedSet, beforeFindings = null) {
-    const preKeys = new Set((beforeFindings ?? []).filter(Boolean).map((bf) => `${bf.rule}::${bf.message}`));
-    const out = [];
-    const seen = new Set();
-    for (const raw of findings ?? []) {
-        if (!raw || typeof raw !== "object") continue;
-        const line = Number.isFinite(Number(raw.line)) ? Math.max(1, Math.floor(Number(raw.line))) : 1;
-        const endLine = Number.isFinite(Number(raw.endLine)) ? Math.max(line, Math.floor(Number(raw.endLine))) : line;
-        const f = {
-            rule: String(raw.rule || "ast_guard"),
-            severity: String(raw.severity || "medium"),
-            line,
-            endLine,
-            message: String(raw.message || raw.rule || "AST guard finding"),
-        };
-        if (f.rule !== "syntax_error" && touchedSet?.size) {
-            let overlaps = false;
-            for (let ln = f.line; ln <= f.endLine; ln++) {
-                if (touchedSet.has(ln)) {
-                    overlaps = true;
-                    break;
-                }
-            }
-            if (!overlaps) continue;
-        }
-        const dedupeKey = `${f.rule}:${f.line}`;
-        if (preKeys.has(`${f.rule}::${f.message}`) || seen.has(dedupeKey)) continue;
-        seen.add(dedupeKey);
-        out.push(f);
-    }
-    return out;
-}
-
 /** Parses `text` once into a tree-sitter tree shared across syntax checking and AST slop detection. */
 function runSingleParseAstGuard(
     filePath,
@@ -650,7 +617,7 @@ function runSingleParseAstGuard(
             slopRaw = checker(checkerPath, text, { ...cOpts, root }) ?? [];
             if (beforeText && slopRaw.length > 0) beforeSlop = checker(checkerPath, beforeText, cOpts) ?? [];
         }
-        for (const f of filterTouchedNewSlop(slopRaw, touchedSet, beforeSlop)) {
+        for (const f of filterFindingsToTouchedNewDebt(slopRaw, touchedSet, beforeSlop)) {
             if (f.rule === "syntax_error" && syntaxFinding) continue;
             findings.push(f);
         }
@@ -1121,13 +1088,14 @@ function findStale({ absRoot, rel, beforeText, afterText }, graph, edit, agyStat
     // Undefined when the text before the edit is unknown.
     const delta =
         beforeText && afterText ? contractDelta(absRoot, rel, beforeText, afterText, mountPrefixes) : undefined;
-    if (edit.noOp) return { staleFindings: [], isContract: Boolean(delta) };
+    if (edit.noOp) return { staleFindings: [], isContract: Boolean(delta), hasRuntimeLinks: false };
     const fileNodeIds = getFileNodes(graph, rel).map((n) => n.id);
     const links = collectCoupledArtifacts(graph, [rel], fileNodeIds, {
         contextText: editContextText(edit.chunks),
         maxItems: 64,
         everyLink: true,
     });
+    const hasRuntimeLinks = links.some((l) => l.relation && l.relation !== "doc_link");
     const staleFindings = findStaleLinks(agyState, absRoot, {
         file: rel,
         beforeText,
@@ -1137,7 +1105,7 @@ function findStale({ absRoot, rel, beforeText, afterText }, graph, edit, agyStat
         mountPrefixes,
         delta,
     });
-    return { staleFindings, isContract: Boolean(delta) };
+    return { staleFindings, isContract: Boolean(delta), hasRuntimeLinks };
 }
 
 function analyzeEdit({ repoRoot, editedFile, rel, agyState, edit, opts, diskLines, trackEdit = false }) {
@@ -1189,17 +1157,31 @@ function analyzeEdit({ repoRoot, editedFile, rel, agyState, edit, opts, diskLine
     const file = { absRoot, rel, beforeText, afterText };
     const change = readChange(absRoot, rel, beforeText, afterText);
     let contractBreaks = breaksInOtherFiles(file, change, agyState, task);
-    let { staleFindings, isContract } = graph
+    let { staleFindings, isContract, hasRuntimeLinks } = graph
         ? findStale(file, graph, edit, agyState, task)
-        : { staleFindings: [], isContract: false };
+        : { staleFindings: [], isContract: false, hasRuntimeLinks: false };
     if (edit.sinceCommit && agyState) {
         const scope = `${absRoot}::${rel}`;
         contractBreaks = onlyNew(agyState, task, scope, contractBreaks, (b) => `${b.symbol}:${b.reason}`);
         staleFindings = onlyNew(agyState, task, scope, staleFindings, (f) => `${f.path}:${f.text}`);
     }
-    const lspLine = collectPostEditLspAdvisory({ repoRoot, absRoot, rel, afterText, agyState, touchedLines, opts });
+    const lspLine = collectPostEditLspAdvisory({
+        repoRoot,
+        absRoot,
+        rel,
+        afterText,
+        agyState,
+        touchedLines,
+        graph,
+        opts,
+    });
     const coalescedQuiet = Boolean(
-        opts.coalescedBurst && !astFindings.length && !contractBreaks.length && !staleFindings.length && !lspLine,
+        opts.coalescedBurst &&
+            !hasRuntimeLinks &&
+            !astFindings.length &&
+            !contractBreaks.length &&
+            !staleFindings.length &&
+            !lspLine,
     );
     const skipImpact = Boolean(
         coalescedQuiet ||
@@ -1285,10 +1267,11 @@ export function applyEditedFileGuard({
     clearTrackers = false,
     recordSwarm = false,
 }) {
+    const promptTurn = Number(agyState?.promptTurnCount) || 0;
     const burst =
         opts.coalescedBurst !== undefined
             ? { coalescedBurst: Boolean(opts.coalescedBurst), skipStatsWrite: Boolean(opts.skipStatsWrite) }
-            : recordEditBurst(repoRoot, { sessionId: opts.sessionId || opts.sid, now: opts.now });
+            : recordEditBurst(repoRoot, { sessionId: opts.sessionId || opts.sid, promptTurn, now: opts.now });
     markEditMutationOnState(agyState);
     let advisory = null;
     if (rel) {
@@ -1326,7 +1309,7 @@ export function applyEditedFileGuard({
     }
     if (!burst.skipStatsWrite) {
         recordFileEdit(repoRoot, absEdited, { skipBlast: true });
-        markBurstStatsPatched(repoRoot, opts.sessionId || opts.sid);
+        markBurstStatsPatched(repoRoot, opts.sessionId || opts.sid, promptTurn);
     }
     if (recordSwarm && (opts.sessionId || opts.sid))
         checkSwarmEditCollision(opts.sessionId || opts.sid, repoRoot, absEdited, agyState, opts);
@@ -1357,7 +1340,8 @@ export function prepareAgyEditSnapshot(workspaceDirs, repoRoot, targetPath, agyS
     clearReadWarnings(agyState, key);
     if (prefix) clearReadWarnings(agyState, loc.rel);
     opts.onFileMutated?.(repoRoot, loc.absPath);
-    const burst = recordEditBurst(repoRoot, { sessionId: opts.sessionId || opts.sid, now: opts.now });
+    const promptTurn = Number(agyState?.promptTurnCount) || 0;
+    const burst = recordEditBurst(repoRoot, { sessionId: opts.sessionId || opts.sid, promptTurn, now: opts.now });
     return {
         repoRoot,
         absEdited: loc.absPath,
@@ -1397,23 +1381,83 @@ export function extractWorkerStateSlice(agyState) {
     return slice;
 }
 
-export function analyzeAgyEditSnapshotForWorker(snapshot, stateSlice, opts = {}) {
-    const { repoRoot, absEdited, rel, prefix, diskLines, chunks, coalescedBurst = false } = snapshot;
-    const edit = resolveEdit({
-        repoRoot,
-        rel,
-        afterText: diskLines?.join("\n") ?? "",
-        chunks,
+/** Coalesces queued same-file edit snapshots, preserving earliest `before` and latest disk state. */
+export function coalesceEditSnapshots(snapshots) {
+    if (!Array.isArray(snapshots) || snapshots.length <= 1) return Array.isArray(snapshots) ? snapshots : [];
+    const inBurst = snapshots.length >= EDIT_BURST_THRESHOLD;
+    const byKey = new Map();
+    for (const snap of snapshots) {
+        if (!snap?.repoRoot || !snap?.rel) continue;
+        const key = `${resolve(snap.repoRoot)}\0${snap.rel}`;
+        const prev = byKey.get(key);
+        if (!prev) {
+            byKey.set(key, inBurst && !snap.coalescedBurst ? { ...snap, coalescedBurst: true } : snap);
+            continue;
+        }
+        const before =
+            typeof prev.beforeText === "string"
+                ? { beforeText: prev.beforeText, exact: prev.beforeExact, sinceCommit: prev.beforeSinceCommit }
+                : resolveEdit({
+                      repoRoot: prev.repoRoot,
+                      rel: prev.rel,
+                      afterText: prev.diskLines?.join("\n") ?? "",
+                      chunks: prev.chunks ?? [],
+                  });
+        const merged = {
+            ...snap,
+            ...(typeof before.beforeText === "string"
+                ? { beforeText: before.beforeText, beforeExact: before.exact, beforeSinceCommit: before.sinceCommit }
+                : {}),
+            chunks: [...(prev.chunks ?? []), ...(snap.chunks ?? [])],
+            burstCount: Math.max(prev.burstCount ?? 1, snap.burstCount ?? 1),
+            coalescedBurst: true,
+            skipStatsWrite: Boolean(prev.skipStatsWrite && snap.skipStatsWrite),
+            coalescedCount: (prev.coalescedCount ?? 1) + (snap.coalescedCount ?? 1),
+        };
+        byKey.delete(key);
+        byKey.set(key, merged);
+    }
+    return [...byKey.values()];
+}
+
+function resolveEditForSnapshot(snapshot, opts = {}) {
+    const afterText = snapshot.diskLines?.join("\n") ?? "";
+    if (typeof snapshot.beforeText === "string") {
+        return {
+            chunks: snapshot.chunks ?? [],
+            beforeText: snapshot.beforeText,
+            exact: snapshot.beforeExact !== false,
+            noOp: snapshot.beforeText === afterText,
+            sinceCommit: Boolean(snapshot.beforeSinceCommit),
+        };
+    }
+    return resolveEdit({
+        repoRoot: snapshot.repoRoot,
+        rel: snapshot.rel,
+        afterText,
+        chunks: snapshot.chunks ?? [],
         originalText: opts.originalText,
         isNewFile: opts.isNewFile,
     });
+}
+
+export function analyzeAgyEditSnapshotForWorker(snapshot, stateSlice, opts = {}) {
+    const { repoRoot, absEdited, rel, prefix, diskLines, coalescedBurst = false } = snapshot;
+    const edit = resolveEditForSnapshot(snapshot, opts);
     const res = analyzeEdit({
         repoRoot,
         editedFile: absEdited,
         rel,
         agyState: stateSlice,
         edit,
-        opts: { ...opts, prefix, coalescedBurst, workingCapsule: null, lspPool: null, getGraph: undefined },
+        opts: {
+            ...opts,
+            prefix,
+            coalescedBurst,
+            workingCapsule: null,
+            lspPool: null,
+            getGraph: typeof opts.getGraph === "function" ? opts.getGraph : undefined,
+        },
         diskLines,
         trackEdit: true,
     });
@@ -1481,6 +1525,7 @@ export function applyAgyEditWorkerResults(snapshots, results, stateDelta, agySta
             afterText: diskLines ? diskLines.join("\n") : "",
             agyState,
             touchedLines: res.touchedLines ?? [],
+            graph: opts.getWarmGraph?.(repoRoot) ?? null,
             opts,
         });
         appendPendingAdvisory(agyState, res.advisory);
@@ -1488,7 +1533,7 @@ export function applyAgyEditWorkerResults(snapshots, results, stateDelta, agySta
         appendPendingAdvisory(agyState, radarLine);
         if (!snap.skipStatsWrite) {
             recordFileEdit(repoRoot, absEdited, { skipBlast: true });
-            markBurstStatsPatched(repoRoot, sid);
+            markBurstStatsPatched(repoRoot, sid, Number(agyState?.promptTurnCount) || 0);
         }
         if (sid) checkSwarmEditCollision(sid, repoRoot, absEdited, agyState, opts);
         notifyFileEditedAsync(opts.onFileEdited, repoRoot, absEdited, { coalescedBurst: Boolean(snap.coalescedBurst) });
@@ -1496,24 +1541,8 @@ export function applyAgyEditWorkerResults(snapshots, results, stateDelta, agySta
 }
 
 export function completeAgyEditSnapshot(snapshot, agyState, opts = {}) {
-    const {
-        repoRoot,
-        absEdited,
-        rel,
-        prefix,
-        diskLines,
-        chunks,
-        coalescedBurst = false,
-        skipStatsWrite = false,
-    } = snapshot;
-    const edit = resolveEdit({
-        repoRoot,
-        rel,
-        afterText: diskLines?.join("\n") ?? "",
-        chunks,
-        originalText: opts.originalText,
-        isNewFile: opts.isNewFile,
-    });
+    const { repoRoot, absEdited, rel, prefix, diskLines, coalescedBurst = false, skipStatsWrite = false } = snapshot;
+    const edit = resolveEditForSnapshot(snapshot, opts);
     const advisory = analyzeEdit({
         repoRoot,
         editedFile: absEdited,
@@ -1527,7 +1556,7 @@ export function completeAgyEditSnapshot(snapshot, agyState, opts = {}) {
     appendPendingAdvisory(agyState, advisory);
     if (!skipStatsWrite) {
         recordFileEdit(repoRoot, absEdited, { skipBlast: true });
-        markBurstStatsPatched(repoRoot, opts.sessionId || opts.sid);
+        markBurstStatsPatched(repoRoot, opts.sessionId || opts.sid, Number(agyState?.promptTurnCount) || 0);
     }
     if (opts.sessionId || opts.sid)
         checkSwarmEditCollision(opts.sessionId || opts.sid, repoRoot, absEdited, agyState, opts);

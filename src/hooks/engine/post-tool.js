@@ -35,6 +35,7 @@ import {
     applyAgyEditWorkerResults,
     applyEditedFileGuard,
     clearFailedEditSpans,
+    coalesceEditSnapshots,
     completeAgyEditSnapshot,
     editTargetsByPath,
     extractWorkerStateSlice,
@@ -147,6 +148,48 @@ function dispatchAgyEditTools({
     return [];
 }
 
+function persistAgySessionAfterEdit(sid, agyState, opts) {
+    if (typeof opts.scheduleSessionFlush === "function") {
+        opts.sessionCache?.set(sid, agyState);
+        opts.scheduleSessionFlush(sid);
+        return;
+    }
+    saveAgyContext(sid, agyState, opts);
+}
+
+async function runDeferredAgyEditSnapshots({ snapshots, agyState, sid, callOpts, opts }) {
+    const merged = coalesceEditSnapshots(snapshots);
+    if (!merged.length) return;
+    const readyTargets = merged.map(({ repoRoot: root, rel: file }) => ({ root, file }));
+    if (typeof opts.runEditInWorker === "function") {
+        const workerOpts = {
+            sessionId: callOpts.sessionId,
+            contractTask: callOpts.contractTask,
+            quietPostEditImpact: callOpts.quietPostEditImpact,
+            maxBytes: callOpts.maxBytes,
+            envFlags: callOpts.envFlags,
+            globalConfigPath: callOpts.globalConfigPath,
+            warmContracts: callOpts.warmContracts,
+        };
+        const out = await opts.runEditInWorker({
+            snapshots: merged,
+            stateSlice: extractWorkerStateSlice(agyState),
+            callOpts: workerOpts,
+        });
+        if (out?.coalesced) return;
+        if (out?.ok) {
+            const effectiveSnaps = Array.isArray(out.snapshots) ? out.snapshots : merged;
+            applyAgyEditWorkerResults(effectiveSnaps, out.results, out.stateDelta, agyState, callOpts);
+            persistAgySessionAfterEdit(sid, agyState, opts);
+            return;
+        }
+    }
+    await whenReady(readyTargets, () => {
+        for (const snap of merged) completeAgyEditSnapshot(snap, agyState, callOpts);
+        persistAgySessionAfterEdit(sid, agyState, opts);
+    });
+}
+
 function scheduleDeferredAgyEditTools({
     agyState,
     sid,
@@ -188,34 +231,15 @@ function scheduleDeferredAgyEditTools({
         }
     }
     if (!snapshots.length) return false;
-    const readyTargets = snapshots.map(({ repoRoot: root, rel: file }) => ({ root, file }));
-    opts.deferSessionTask(async () => {
-        if (typeof opts.runEditInWorker === "function") {
-            const workerOpts = {
-                sessionId: callOpts.sessionId,
-                contractTask: callOpts.contractTask,
-                quietPostEditImpact: callOpts.quietPostEditImpact,
-                maxBytes: callOpts.maxBytes,
-                envFlags: callOpts.envFlags,
-                globalConfigPath: callOpts.globalConfigPath,
-                warmContracts: callOpts.warmContracts,
-            };
-            const out = await opts.runEditInWorker({
-                snapshots,
-                stateSlice: extractWorkerStateSlice(agyState),
-                callOpts: workerOpts,
-            });
-            if (out?.ok) {
-                applyAgyEditWorkerResults(snapshots, out.results, out.stateDelta, agyState, callOpts);
-                saveAgyContext(sid, agyState, opts);
-                return;
-            }
-        }
-        await whenReady(readyTargets, () => {
-            for (const snap of snapshots) completeAgyEditSnapshot(snap, agyState, callOpts);
-            saveAgyContext(sid, agyState, opts);
+    if (typeof opts.deferEditSnapshots === "function") {
+        opts.deferEditSnapshots({
+            snapshots,
+            run: (batchedSnapshots) =>
+                runDeferredAgyEditSnapshots({ snapshots: batchedSnapshots, agyState, sid, callOpts, opts }),
         });
-    });
+        return true;
+    }
+    opts.deferSessionTask(() => runDeferredAgyEditSnapshots({ snapshots, agyState, sid, callOpts, opts }));
     return true;
 }
 
@@ -341,6 +365,55 @@ export function handleAgyPostTool(input, opts = {}) {
 export const handleAgyPostEdit = (input, opts = {}) =>
     handleAgyPostTool(input, { ...opts, _fallbackLastEditedFile: true });
 
+function isStopTaskClosed(state, task) {
+    return Boolean(task && (state?.closedContractTask === task || state?.closedContractTasks?.includes(task)));
+}
+
+function closeStopTask(state, task) {
+    if (!state || !task) return;
+    const closed = new Set(state.closedContractTasks ?? []);
+    if (state.closedContractTask) closed.add(state.closedContractTask);
+    closed.add(task);
+    const pinned = [
+        ...(state.pendingContractChecks ?? []).map((c) => c.task),
+        ...(state.pendingDriftChecks ?? []).map((c) => c.task),
+    ].filter((id) => closed.has(id));
+    state.closedContractTasks = [...new Set([...closed].slice(-8).concat(pinned))];
+    delete state.closedContractTask;
+}
+
+function evaluateStopLspErrors(state, roots, input, host, opts, { wasClosed, contractReason }) {
+    if (!opts?.lspPool || !Array.isArray(state?.pendingLspFiles) || !state.pendingLspFiles.length) {
+        return contractReason;
+    }
+    const task = contractTask(state, input, host);
+    if (!task) return contractReason;
+    if (host === "agy" && input.fullyIdle !== true) return contractReason;
+    const agyAbort = host === "agy" && (input.error || input.terminationReason !== "NO_TOOL_CALL");
+    const continued =
+        host === "agy"
+            ? input.continuationActive === true || (typeof input.executionNum === "number" && input.executionNum > 0)
+            : input.stop_hook_active === true;
+    const activeRoots = roots?.length ? new Set(roots.map((r) => resolve(r))) : null;
+    const lspErrors = drainPendingLspDiagnostics(state, {
+        lspPool: opts.lspPool,
+        errorsOnly: true,
+        requireDeltaBasis: true,
+        activeRoots,
+    });
+    if (agyAbort || continued || wasClosed) {
+        if (agyAbort || continued) closeStopTask(state, task);
+        return contractReason;
+    }
+    if (!lspErrors.length) return contractReason;
+    if (contractReason) return `${contractReason}\n${lspErrors.join("\n")}`;
+    closeStopTask(state, task);
+    return (
+        "[plexer] Verify these newly introduced type-checker errors before reporting success. Fix them or report anything unresolved.\n" +
+        lspErrors.join("\n")
+    );
+}
+
 export function handleAgyStop(input, opts = {}) {
     const allow = '{"decision":"allow"}\n';
     if (hooksAreOff(opts.envFlags)) return emitHookPayload(allow, opts);
@@ -355,9 +428,13 @@ export function handleAgyStop(input, opts = {}) {
     forgetCommands();
     const roots = activeWorkspaceDirs(input, agyState, dir, opts);
     const hasChecks = hasPendingContractOrDriftChecks(agyState);
+    const hasLsp = Boolean(opts.lspPool && agyState?.pendingLspFiles?.length);
+    const task = contractTask(agyState, input, "agy");
+    const wasClosed = isStopTaskClosed(agyState, task);
     return whenReady(pendingEdits(agyState), () => {
-        const reason = hasChecks && verifyContractChecks(agyState, roots, input, "agy");
-        if (agyState._dirtyTranscriptOffset || hasChecks) saveAgyContext(sid, agyState, opts);
+        const contractReason = hasChecks ? verifyContractChecks(agyState, roots, input, "agy") : null;
+        const reason = evaluateStopLspErrors(agyState, roots, input, "agy", opts, { wasClosed, contractReason });
+        if (agyState._dirtyTranscriptOffset || hasChecks || hasLsp) saveAgyContext(sid, agyState, opts);
         for (const wsDir of roots) {
             if (hooksAreOff(opts.envFlags)) continue;
             if (typeof opts.scheduleRefresh === "function") {
@@ -496,6 +573,7 @@ function finishHostEditTools({ hostKind, sid, edits, targets, toolInput, input, 
     const warmTargets = [];
     const guardOpts = {
         ...opts,
+        sessionId: opts.sessionId || sid,
         maxBytes: hostKind === "claude" ? 620 : 780,
         contractTask: contractTask(agyState, input, hostKind),
         ...(isOnlyEdit
@@ -593,20 +671,29 @@ export function handleHostStopHook(input, opts = {}) {
     handleStop(input, root);
     const sid = resolveHostSessionId(input, opts.envFlags);
     forgetCommands();
-    if (contractTask(null, input, "claude")) {
+    const task = contractTask(null, input, "claude");
+    if (task) {
         const state = readEngineSession(sid, opts);
-        if (hasPendingContractOrDriftChecks(state)) {
+        const hasChecks = hasPendingContractOrDriftChecks(state);
+        const hasLsp = Boolean(opts.lspPool && state?.pendingLspFiles?.length);
+        if (hasChecks || hasLsp) {
             const activeRoots = [
                 ...new Set(
                     [
                         root,
                         ...(state?.pendingContractChecks ?? []).map((c) => c?.root),
                         ...(state?.pendingDriftChecks ?? []).map((c) => c?.root),
+                        ...(state?.pendingLspFiles ?? []).map((c) => c?.absRoot),
                     ].filter(Boolean),
                 ),
             ];
+            const wasClosed = isStopTaskClosed(state, task);
             return whenReady(pendingEdits(state), () => {
-                const reason = verifyContractChecks(state, activeRoots, input, "codex");
+                const contractReason = hasChecks ? verifyContractChecks(state, activeRoots, input, "codex") : null;
+                const reason = evaluateStopLspErrors(state, activeRoots, input, "codex", opts, {
+                    wasClosed,
+                    contractReason,
+                });
                 saveAgyContext(sid, state, opts);
                 return emitHookPayload(reason ? JSON.stringify({ decision: "block", reason }) + "\n" : "", opts);
             });

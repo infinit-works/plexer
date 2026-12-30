@@ -9,13 +9,16 @@
 import { execFileSync, spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import {
+    accessSync,
     chmodSync,
+    constants as fsConstants,
     copyFileSync,
     existsSync,
     mkdirSync,
     mkdtempSync,
     readdirSync,
     readFileSync,
+    realpathSync,
     rmSync,
     statSync,
     symlinkSync,
@@ -23,7 +26,8 @@ import {
 } from "node:fs";
 import { createConnection } from "node:net";
 import { homedir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, join, resolve, sep } from "node:path";
+import { fileURLToPath } from "node:url";
 import { CACHE } from "../corpus.js";
 import { OUTSIDE } from "./session.js";
 import { packPlexer } from "./setups.js";
@@ -75,6 +79,13 @@ const BG_TASK_PRE_TOOL_REWRITE_RE =
     /Task id "[^"]+" finished with result:\r?\nA pre-tool hook changed the arguments\b/i;
 
 const PLEXER_LEAK_RE = /(?:\[plexer\]|plexer\/INDEX\.md|⚠\s*contract break:|⚠\s*stale:)/;
+
+const AGY_MIDDLE_TRUNC_RE = /<truncated\s+\d+\s+of\s+(\d+)\s+bytes\s+from\s+the\s+middle/gi;
+const AGY_MIDDLE_TRUNC_MIN_BYTES = 10_240;
+
+const SAFE_PLEXER_ENV_KEY_RE = /^PLEXER_[A-Z0-9_]+$/;
+const FORBIDDEN_PLEXER_ENV_KEYS = new Set(["PLEXER_DISABLED", "PLEXER_DAEMON_SOCK", "PLEXER_PKG_ROOT"]);
+const REPO_HOOKS_JSON = fileURLToPath(new URL("../../hooks.json", import.meta.url));
 
 const HOST_TOOLCHAIN_REL_PATHS = [
     ".rokit",
@@ -342,6 +353,45 @@ export function writeCodegraphMcpConfig(sterileHome, workDir, opts = {}) {
     return { mcpPath, config: cfg };
 }
 
+export function parsePlexerEnvOverrides(raw) {
+    if (!raw) return {};
+    const pairs = [];
+    if (Array.isArray(raw)) {
+        for (const item of raw) {
+            const text = String(item ?? "");
+            const eq = text.indexOf("=");
+            if (eq <= 0) throw new Error(`invalid --plexer-env entry "${text}": expected KEY=VAL`);
+            pairs.push([text.slice(0, eq), text.slice(eq + 1)]);
+        }
+    } else if (typeof raw === "object") {
+        for (const [k, v] of Object.entries(raw)) {
+            if (v === undefined) continue;
+            pairs.push([String(k), String(v)]);
+        }
+    } else {
+        throw new Error(`invalid plexerEnv value: expected array of KEY=VAL or object`);
+    }
+
+    const out = {};
+    for (const [key, val] of pairs) {
+        if (!SAFE_PLEXER_ENV_KEY_RE.test(key)) {
+            throw new Error(`unsupported --plexer-env key "${key}": only uppercase PLEXER_* overrides are allowed`);
+        }
+        if (FORBIDDEN_PLEXER_ENV_KEYS.has(key)) {
+            throw new Error(`forbidden --plexer-env key "${key}": cannot override harness isolation variables`);
+        }
+        if (/[\0\r\n]/.test(val)) {
+            throw new Error(`invalid --plexer-env value for "${key}": control characters are not allowed`);
+        }
+        out[key] = val;
+    }
+    return Object.fromEntries(
+        Object.keys(out)
+            .sort()
+            .map((k) => [k, out[k]]),
+    );
+}
+
 export function resolvePackedPlexerPaths(prefix) {
     const pkgRoot = join(prefix, "lib", "node_modules", "@plexer", "cli");
     return {
@@ -349,6 +399,7 @@ export function resolvePackedPlexerPaths(prefix) {
         binDir: join(prefix, "bin"),
         pkgRoot,
         plexerBin: join(prefix, "bin", "plexer"),
+        hooksJson: join(pkgRoot, "hooks.json"),
         hookRunSh: join(pkgRoot, "bin", "plexer-hook-run.sh"),
         hookClientCjs: join(pkgRoot, "bin", "plexer-hook-client.cjs"),
         rulesMd: join(pkgRoot, "rules", "AGENTS.md"),
@@ -356,33 +407,48 @@ export function resolvePackedPlexerPaths(prefix) {
     };
 }
 
-/** Build `.agents/hooks.json` wiring all 5 `agy-*` events to the packed hook runner and client. */
-export function buildPlexerAgyHooksJson(hookRunSh, hookClientCjs) {
-    const cmd = (event) => `sh ${JSON.stringify(hookRunSh)} ${JSON.stringify(hookClientCjs)} ${event}`;
-    return JSON.stringify(
-        {
-            "plexer-hooks": {
-                SessionStart: [{ type: "command", command: cmd("agy-session-start"), timeout: 5 }],
-                PreInvocation: [{ type: "command", command: cmd("agy-pre-invocation"), timeout: 15 }],
-                PreToolUse: [
-                    {
-                        matcher: "run_command",
-                        hooks: [{ type: "command", command: cmd("agy-pre-tool"), timeout: 10 }],
-                    },
-                ],
-                PostToolUse: [
-                    {
-                        matcher:
-                            "edit_file|write_file|replace_file_content|multi_replace_file_content|write_to_file|run_command|exit_plan_mode|enter_plan_mode",
-                        hooks: [{ type: "command", command: cmd("agy-post-tool"), timeout: 10 }],
-                    },
-                ],
-                Stop: [{ type: "command", command: cmd("agy-stop"), timeout: 10 }],
-            },
-        },
-        null,
-        2,
-    );
+function rewriteHookCommandPaths(command, hookRunSh, hookClientCjs) {
+    return String(command || "")
+        .replace(/(?:"[^"]*plexer-hook-run\.sh"|'[^']*plexer-hook-run\.sh'|\S*plexer-hook-run\.sh)/g, () =>
+            JSON.stringify(hookRunSh),
+        )
+        .replace(/(?:"[^"]*plexer-hook-client\.cjs"|'[^']*plexer-hook-client\.cjs'|\S*plexer-hook-client\.cjs)/g, () =>
+            JSON.stringify(hookClientCjs),
+        );
+}
+
+function rewriteHookNode(node, hookRunSh, hookClientCjs) {
+    if (Array.isArray(node)) return node.map((item) => rewriteHookNode(item, hookRunSh, hookClientCjs));
+    if (!node || typeof node !== "object") return node;
+    const out = {};
+    for (const [k, v] of Object.entries(node)) {
+        out[k] =
+            k === "command" && typeof v === "string"
+                ? rewriteHookCommandPaths(v, hookRunSh, hookClientCjs)
+                : rewriteHookNode(v, hookRunSh, hookClientCjs);
+    }
+    return out;
+}
+
+/**
+ * Derive `.agents/hooks.json` dynamically from packed `@plexer/cli`'s `hooks.json`,
+ * rewriting only script paths while preserving all matchers, events, and timeouts.
+ */
+export function buildPlexerAgyHooksJson(hookRunSh, hookClientCjs, { sourceHooksPath = null } = {}) {
+    const derivedFromRun = hookRunSh ? join(dirname(dirname(hookRunSh)), "hooks.json") : null;
+    const hooksSource =
+        (sourceHooksPath && existsSync(sourceHooksPath) && sourceHooksPath) ||
+        (derivedFromRun && existsSync(derivedFromRun) && derivedFromRun) ||
+        REPO_HOOKS_JSON;
+    if (!existsSync(hooksSource)) {
+        throw new Error(`packed plexer hooks.json missing at ${hooksSource}`);
+    }
+    const parsed = JSON.parse(readFileSync(hooksSource, "utf8"));
+    const group = parsed?.plexer ?? parsed?.["plexer-hooks"] ?? Object.values(parsed ?? {})[0];
+    if (!group || typeof group !== "object") {
+        throw new Error(`invalid plexer hooks.json structure at ${hooksSource}`);
+    }
+    return JSON.stringify({ "plexer-hooks": rewriteHookNode(group, hookRunSh, hookClientCjs) }, null, 2);
 }
 
 function stripFrontmatter(markdown) {
@@ -466,10 +532,12 @@ export function configureAgyArm({
     model = "gemini-4-neon-high",
     packedPlexerPrefix = null,
     codegraphBin = codegraphBinPath(),
+    plexerEnv = {},
 }) {
     if (!["none", "plexer", "codegraph"].includes(setup)) {
         throw new Error(`unsupported agy setup: ${setup}`);
     }
+    const safePlexerEnv = parsePlexerEnvOverrides(plexerEnv);
     const agentsRoot = join(workDir, ".agents");
     const agentsDir = join(agentsRoot, "agents");
     const rulesDir = join(agentsRoot, "rules");
@@ -487,6 +555,7 @@ export function configureAgyArm({
     let body = BASE_INSTRUCTIONS;
     let inheritMcp = false;
     let sockPath = null;
+    let resolvedPackedPrefix = null;
 
     if (setup === "none") {
         armEnv = {
@@ -495,6 +564,7 @@ export function configureAgyArm({
         };
     } else if (setup === "plexer") {
         const prefix = packedPlexerPrefix || packPlexer();
+        resolvedPackedPrefix = prefix;
         const plexer = resolvePackedPlexerPaths(prefix);
         if (!existsSync(plexer.plexerBin)) throw new Error(`packed plexer missing at ${plexer.plexerBin}`);
         if (!existsSync(plexer.hookRunSh) || !existsSync(plexer.hookClientCjs)) {
@@ -503,6 +573,7 @@ export function configureAgyArm({
         extraPath.unshift(plexer.binDir);
         sockPath = join(runDir, "plexerd.sock");
         armEnv = {
+            ...safePlexerEnv,
             PLEXER_DISABLE_HOOKS: "0",
             PLEXER_DAEMON_SOCK: sockPath,
             PLEXER_PKG_ROOT: plexer.pkgRoot,
@@ -524,7 +595,11 @@ export function configureAgyArm({
         setupSeconds = (performance.now() - t0) / 1000;
 
         mkdirSync(agentsRoot, { recursive: true });
-        writeFileSync(hooksPath, `${buildPlexerAgyHooksJson(plexer.hookRunSh, plexer.hookClientCjs)}\n`, "utf8");
+        writeFileSync(
+            hooksPath,
+            `${buildPlexerAgyHooksJson(plexer.hookRunSh, plexer.hookClientCjs, { sourceHooksPath: plexer.hooksJson })}\n`,
+            "utf8",
+        );
 
         // Mirror Antigravity plugin usage: packed rules/AGENTS.md + skills/plexer/SKILL.md availability.
         const rulesText = existsSync(plexer.rulesMd) ? stripFrontmatter(readFileSync(plexer.rulesMd, "utf8")) : "";
@@ -620,14 +695,56 @@ export function configureAgyArm({
         TMPDIR: "/var/tmp",
     };
 
-    return { env, setupSeconds, changed, sockPath };
+    return {
+        env,
+        setupSeconds,
+        changed,
+        sockPath,
+        packedPlexerPrefix: resolvedPackedPrefix,
+        plexerEnv: setup === "plexer" ? safePlexerEnv : {},
+    };
+}
+
+function findExecutableOnPath(binName, pathEnv) {
+    for (const dir of String(pathEnv || "").split(":")) {
+        if (!dir) continue;
+        const candidate = join(dir, binName);
+        try {
+            if (!statSync(candidate).isFile()) continue;
+            accessSync(candidate, fsConstants.X_OK);
+            return candidate;
+        } catch {
+            // Try next PATH entry
+        }
+    }
+    return null;
+}
+
+function isPathInsideDir(targetPath, rootDir) {
+    const absTarget = resolve(targetPath);
+    const absRoot = resolve(rootDir);
+    if (absTarget !== absRoot && !absTarget.startsWith(`${absRoot}${sep}`)) return false;
+    try {
+        const realTarget = realpathSync(absTarget);
+        const realRoot = realpathSync(absRoot);
+        return realTarget === realRoot || realTarget.startsWith(`${realRoot}${sep}`);
+    } catch {
+        return true;
+    }
 }
 
 /**
  * Verify strict arm isolation before running `agy`.
  * Throws an Error listing every violation if anything is misconfigured.
  */
-export function verifyAgyIsolation({ setup, workDir, sterileHomeDir, env, model = "gemini-4-neon-high" }) {
+export function verifyAgyIsolation({
+    setup,
+    workDir,
+    sterileHomeDir,
+    env,
+    model = "gemini-4-neon-high",
+    packedPlexerPrefix = null,
+}) {
     const errors = [];
     const mustBeEmpty = [
         join(sterileHomeDir, ".gemini", "config", "plugins"),
@@ -718,6 +835,16 @@ export function verifyAgyIsolation({ setup, workDir, sterileHomeDir, env, model 
         if (!existsSync(plexerIndexDir)) errors.push("plexer arm missing pre-built plexer/ index");
         if (existsSync(codegraphIndexDir)) errors.push("plexer arm must not have .codegraph/ index");
         if (existsSync(mcpPath)) errors.push("plexer arm must not have mcp_config.json");
+        const expectedPrefix =
+            packedPlexerPrefix || (env.PLEXER_PKG_ROOT ? resolve(env.PLEXER_PKG_ROOT, "..", "..", "..", "..") : null);
+        if (expectedPrefix) {
+            const resolvedPlexer = findExecutableOnPath("plexer", env.PATH);
+            if (!resolvedPlexer || !isPathInsideDir(resolvedPlexer, expectedPrefix)) {
+                errors.push(
+                    `plexer arm \`which plexer\` resolved to ${resolvedPlexer || "(not found)"}, expected inside ${expectedPrefix}`,
+                );
+            }
+        }
     } else if (setup === "codegraph") {
         if (env.PLEXER_DISABLED !== "1" || env.PLEXER_DISABLE_HOOKS !== "1") {
             errors.push("codegraph arm must set PLEXER_DISABLED=1 and PLEXER_DISABLE_HOOKS=1");
@@ -1081,6 +1208,15 @@ function extractPlexerNotePayload(content) {
     return (end > start ? content.slice(start, end) : content.slice(start)).trim();
 }
 
+function countAgyMiddleTruncations(text) {
+    if (!text || !text.includes("<truncated ")) return 0;
+    let count = 0;
+    for (const match of text.matchAll(AGY_MIDDLE_TRUNC_RE)) {
+        if (Number(match[1]) > AGY_MIDDLE_TRUNC_MIN_BYTES) count += 1;
+    }
+    return count;
+}
+
 /**
  * Parse an Antigravity brain transcript (`transcript_full.jsonl` or `transcript.jsonl`)
  * combined with `stream-json` summary metrics.
@@ -1111,6 +1247,7 @@ export function parseAgyTranscript(transcriptPath, { setup = "none", stream = {}
     let preToolRewrites = 0;
     let leakDetected = false;
     let preToolHookErrors = 0;
+    let middleTruncations = 0;
     let firstTs = null;
     let lastTs = null;
 
@@ -1122,6 +1259,7 @@ export function parseAgyTranscript(transcriptPath, { setup = "none", stream = {}
         }
 
         if ((step.type === "SYSTEM_MESSAGE" || step.type === "EPHEMERAL_MESSAGE") && typeof step.content === "string") {
+            middleTruncations += countAgyMiddleTruncations(step.content);
             if (setup !== "plexer" && PLEXER_LEAK_RE.test(step.content)) {
                 leakDetected = true;
             }
@@ -1189,6 +1327,7 @@ export function parseAgyTranscript(transcriptPath, { setup = "none", stream = {}
             }
         } else if (step.type === "GENERIC" && typeof step.content === "string") {
             const body = step.content.replace(/^Created At:[^\r\n]*\r?\n(?:Completed At:[^\r\n]*\r?\n)?/, "");
+            middleTruncations += countAgyMiddleTruncations(body);
             if (PRE_TOOL_REWRITE_RE.test(body.trimStart())) {
                 preToolRewrites += 1;
             }
@@ -1237,6 +1376,7 @@ export function parseAgyTranscript(transcriptPath, { setup = "none", stream = {}
         outside,
         leakDetected,
         preToolHookErrors,
+        middleTruncations,
         durationMs,
         stepCount: steps.length,
     };
@@ -1341,7 +1481,8 @@ function runAgyProcess({ args, workDir, env, timeoutMs }) {
 }
 
 /** Run one non-root Antigravity dry check for a task and setup (no API call). */
-export async function dryRunAgy(task, setup, { model = "gemini-4-neon-high", checkTests = true } = {}) {
+export async function dryRunAgy(task, setup, { model = "gemini-4-neon-high", checkTests = true, plexerEnv = {} } = {}) {
+    const safePlexerEnv = parsePlexerEnvOverrides(plexerEnv);
     await prepareTaskDirect(task);
     const runDir = mkdtempSync(RUN_PREFIX);
     const sterileHome = createSterileBenchHome(`${task.project}-${setup}`, {
@@ -1358,6 +1499,7 @@ export async function dryRunAgy(task, setup, { model = "gemini-4-neon-high", che
             sterileHome,
             toolchainEnv,
             model,
+            plexerEnv: safePlexerEnv,
         });
         sockPath = configured.sockPath;
         verifyAgyIsolation({
@@ -1366,6 +1508,7 @@ export async function dryRunAgy(task, setup, { model = "gemini-4-neon-high", che
             sterileHomeDir: sterileHome.homeDir,
             env: configured.env,
             model,
+            packedPlexerPrefix: configured.packedPlexerPrefix,
         });
 
         let before = { passed: false, output: "" };
@@ -1400,7 +1543,9 @@ export async function solveAgy({
     explicitEffort = false,
     minutes = DEFAULT_MINUTES,
     brainDir = undefined,
+    plexerEnv = {},
 }) {
+    const safePlexerEnv = parsePlexerEnvOverrides(plexerEnv);
     await prepareTaskDirect(task);
     const effectiveEffort = resolveAgyEffort(model, effort, explicitEffort);
     const runDir = mkdtempSync(RUN_PREFIX);
@@ -1418,6 +1563,7 @@ export async function solveAgy({
             sterileHome,
             toolchainEnv,
             model,
+            plexerEnv: safePlexerEnv,
         });
         sockPath = configured.sockPath;
         verifyAgyIsolation({
@@ -1426,6 +1572,7 @@ export async function solveAgy({
             sterileHomeDir: sterileHome.homeDir,
             env: configured.env,
             model,
+            packedPlexerPrefix: configured.packedPlexerPrefix,
         });
 
         const args = buildAgyCliArgs({
@@ -1495,6 +1642,7 @@ export async function solveAgy({
             leakDetected: parsed.leakDetected,
             usd: parsed.usd,
             pricingRates: parsed.pricingRates,
+            modelBreakdown: parsed.modelBreakdown,
             tokens: parsed.tokens,
             turns: parsed.turns,
             seconds: Math.round(durationMs / 1000),
@@ -1504,6 +1652,9 @@ export async function solveAgy({
             noteBytes: parsed.noteBytes,
             driftWarnings: parsed.driftWarnings,
             preToolRewrites: parsed.preToolRewrites,
+            preToolHookErrors: parsed.preToolHookErrors,
+            middleTruncations: parsed.middleTruncations,
+            plexerEnv: configured.plexerEnv,
             setupSeconds: Math.round(configured.setupSeconds * 10) / 10,
             outside: parsed.outside,
             ...(stream.authOrQuotaError ? { errorReason: stream.authOrQuotaError } : {}),

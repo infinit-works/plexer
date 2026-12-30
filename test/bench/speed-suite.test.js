@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { localCall, summarize } from "../../bench/speed.js";
+import { burst4HookRuns, daemonAskRuns, localCall, summarize } from "../../bench/speed.js";
 import { speed as cbmSpeed } from "../../bench/tools/codebase-memory.js";
 import { searches as codegraphSearches } from "../../bench/tools/codegraph.js";
 
@@ -127,5 +127,64 @@ test("corpus checkout removes FETCH_HEAD, reflogs, remotes, and future commits",
         assert.throws(() => git(out, "cat-file", "-e", second));
     } finally {
         rmSync(cache, { recursive: true, force: true });
+    }
+});
+
+test("burst4HookRuns executes 4 concurrent agy-post-tool hooks + drain and restores files cleanly", async () => {
+    const tmp = mkdtempSync(join(tmpdir(), "plexer-speed-burst4-"));
+    try {
+        const repo = join(tmp, "repo");
+        mkdirSync(join(repo, "src"), { recursive: true });
+        const files = ["src/a.ts", "src/b.ts", "src/c.ts", "src/d.ts"];
+        for (const f of files) {
+            writeFileSync(join(repo, f), `export function targetFn() { return "${f}"; }\n`);
+        }
+        const mockHook = join(tmp, "mock-hook.mjs");
+        writeFileSync(
+            mockHook,
+            "process.stdin.resume(); process.stdin.on('end', () => process.stdout.write('{}\\n'));\n",
+        );
+        const tool = { env: { ...process.env }, speed: { serverEnv: {} } };
+        const hooks = {
+            agyPostTool: [process.execPath, mockHook],
+            agyPreInvocation: [process.execPath, mockHook],
+        };
+        const runs = await burst4HookRuns({ tool, root: repo }, files, "typescript", "targetFn", hooks, 2);
+        assert.equal(runs.length, 2);
+        for (const r of runs) assert.ok(r.ms > 0);
+        for (const f of files) {
+            assert.equal(
+                readFileSync(join(repo, f), "utf8"),
+                `export function targetFn() { return "${f}"; }\n`,
+                `burst4HookRuns must restore ${f} after benchmarking`,
+            );
+        }
+    } finally {
+        rmSync(tmp, { recursive: true, force: true });
+    }
+});
+
+test("daemonAskRuns times daemon CLI without --no-daemon and skips non-daemon tools", () => {
+    const tmp = mkdtempSync(join(tmpdir(), "plexer-speed-daemon-ask-"));
+    try {
+        const mockCli = join(tmp, "mock-cli.mjs");
+        writeFileSync(mockCli, "process.stdout.write('answered:' + process.argv.slice(2).join(' ') + '\\n');\n");
+        const tool = {
+            env: { ...process.env, HOME: tmp },
+            speed: {
+                command: [process.execPath, mockCli, "--no-daemon"],
+                ask: (_root, q) => ["explore", q],
+                serverEnv: {},
+            },
+        };
+        const res = daemonAskRuns({ tool, root: tmp }, ["q1", "q2"]);
+        assert.ok(res.daemonAsk);
+        assert.equal(res.daemonAsk.runs, 2);
+        assert.ok(res.daemonAsk.p50 > 0);
+
+        const nonDaemon = daemonAskRuns({ tool: { env: {}, speed: { command: ["other"] } }, root: tmp }, ["q1"]);
+        assert.deepEqual(nonDaemon, {});
+    } finally {
+        rmSync(tmp, { recursive: true, force: true });
     }
 });

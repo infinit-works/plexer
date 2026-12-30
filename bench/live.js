@@ -17,7 +17,7 @@ import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs
 import { basename, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
-import { dryRunAgy, isAgyModel, solveAgy } from "./live/agy-runner.js";
+import { dryRunAgy, isAgyModel, parsePlexerEnvOverrides, solveAgy } from "./live/agy-runner.js";
 import { compareLive, reportLive } from "./live/report.js";
 import { endRun, inSandbox, newRun } from "./live/sandbox.js";
 import { setUp, solve } from "./live/session.js";
@@ -45,8 +45,11 @@ const { values: options } = parseArgs({
         sessions: { type: "string", default: "0" },
         model: { type: "string" },
         effort: { type: "string", default: "high" },
+        "plexer-env": { type: "string", multiple: true },
     },
 });
+
+const plexerEnv = parsePlexerEnvOverrides(options["plexer-env"]);
 
 const REPEATS = 4;
 const DEFAULT_MOST_STARTS = 112;
@@ -157,6 +160,7 @@ async function runSessions(tasks, runsPath, limit, { agent, setups, enforceStart
                           model: options.model,
                           effort: options.effort,
                           explicitEffort,
+                          plexerEnv,
                       })
                     : await solve({ ...next, model: options.model, effort: options.effort });
             appendFileSync(runsPath, `${JSON.stringify(row)}\n`);
@@ -201,6 +205,7 @@ async function runDryAgyAll(tasks, setups) {
             const res = await dryRunAgy(task, setup, {
                 model: options.model || "gemini-4-neon-high",
                 checkTests: true,
+                plexerEnv,
             });
             if (!res.ok) failed += 1;
             console.log(

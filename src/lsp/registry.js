@@ -1,5 +1,5 @@
 /** Which language server or type checker a repository has. */
-import { existsSync, readdirSync, statSync } from "node:fs";
+import { closeSync, existsSync, openSync, readdirSync, readSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, delimiter, dirname, extname, isAbsolute, join, relative, resolve } from "node:path";
 import {
@@ -10,6 +10,7 @@ import {
 import { lruMapSet, readJson, tryRealpath, tryStatSync } from "../util/fs.js";
 import { fileUriToPath } from "../util/paths.js";
 import { isOutsideRelativePath } from "../util/spans.js";
+import { cacheDir } from "../util/state.js";
 
 const DEFAULT_LSP_SPECS = Object.freeze([
     Object.freeze({
@@ -18,6 +19,7 @@ const DEFAULT_LSP_SPECS = Object.freeze([
         extensions: Object.freeze([".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs"]),
         lspBinaries: Object.freeze([
             Object.freeze(["tsgo", Object.freeze(["--lsp", "--stdio"])]),
+            Object.freeze(["tsc", Object.freeze(["--lsp", "--stdio"]), Object.freeze({ requireNativeBinary: true })]),
             Object.freeze(["typescript-language-server", Object.freeze(["--stdio"])]),
         ]),
         cliFallbacks: Object.freeze([
@@ -49,7 +51,7 @@ const DEFAULT_LSP_SPECS = Object.freeze([
         ]),
         cliFallbacks: Object.freeze([
             Object.freeze(["ty", Object.freeze(["check", "--output-format", "concise"])]),
-            Object.freeze(["pyrefly", Object.freeze(["check"])]),
+            Object.freeze(["pyrefly", Object.freeze(["check", "--output-format", "json"])]),
             Object.freeze(["pyright", Object.freeze(["--outputjson"])]),
         ]),
         checkNodeModulesBin: false,
@@ -74,6 +76,8 @@ const DEFAULT_LSP_SPECS = Object.freeze([
 ]);
 
 const SUBSECOND_NATIVE_CLI_CHECKERS = new Set(["tsgo", "ty", "pyrefly", "luau-analyze"]);
+const SUBSECOND_NATIVE_LSP_SERVERS = new Set(["tsgo", "ty", "pyrefly"]);
+const SCRIPT_EXT_RE = /\.(?:[cm]?js|cmd|bat|ps1|sh)$/i;
 
 const EXT_LANGUAGE_IDS = Object.freeze({
     ".ts": "typescript",
@@ -132,13 +136,131 @@ const BINARY_CACHE_MAX = 256;
 const NEGATIVE_BINARY_TTL_MS = 60_000;
 const LUAU_SCAN_CACHE_TTL_MS = 5_000;
 const LUAU_SCAN_CACHE_MAX = 32;
+const CONFIG_CACHE_TTL_MS = 5_000;
 const binaryCache = new Map();
 const luauScanCache = new Map();
+const nativeBinaryHeaderCache = new Map();
+const allowLocalConfigCache = new Map();
 
 export function clearBinaryCache() {
     binaryCache.clear();
     clearSharedBinaryCache();
     luauScanCache.clear();
+    nativeBinaryHeaderCache.clear();
+    allowLocalConfigCache.clear();
+}
+
+function isNativeMagicHeader(buf, n) {
+    if (n < 2) return false;
+    // ELF (\x7fELF)
+    if (n >= 4 && buf[0] === 0x7f && buf[1] === 0x45 && buf[2] === 0x4c && buf[3] === 0x46) return true;
+    // Mach-O 32/64/universal (BE & LE)
+    if (n >= 4) {
+        const b0 = buf[0],
+            b1 = buf[1],
+            b2 = buf[2],
+            b3 = buf[3];
+        if (
+            (b0 === 0xcf && b1 === 0xfa && b2 === 0xed && b3 === 0xfe) ||
+            (b0 === 0xfe && b1 === 0xed && b2 === 0xfa && b3 === 0xcf) ||
+            (b0 === 0xce && b1 === 0xfa && b2 === 0xed && b3 === 0xfe) ||
+            (b0 === 0xfe && b1 === 0xed && b2 === 0xfa && b3 === 0xce) ||
+            (b0 === 0xca && b1 === 0xfe && b2 === 0xba && b3 === 0xbe) ||
+            (b0 === 0xbe && b1 === 0xba && b2 === 0xfe && b3 === 0xca)
+        ) {
+            return true;
+        }
+    }
+    // Windows PE executable (.exe)
+    if (process.platform === "win32" && buf[0] === 0x4d && buf[1] === 0x5a) return true;
+    return false;
+}
+
+/**
+ * Checks whether `binPath` is a compiled native executable (ELF/Mach-O/PE) rather than a JS or shell script.
+ * Used to classify TypeScript 7.0 native-Go `tsc` as sub-second without misclassifying Node-based `tsc`.
+ */
+function isNativeExecutableBinary(binPath) {
+    if (!binPath || typeof binPath !== "string" || SCRIPT_EXT_RE.test(binPath)) return false;
+    const realPath = tryRealpath(binPath) ?? binPath;
+    if (SCRIPT_EXT_RE.test(realPath)) return false;
+    const st = tryStatSync(realPath);
+    if (!st?.isFile()) return false;
+    const cacheKey = `${realPath}\0${st.mtimeMs}\0${st.size}`;
+    const hit = nativeBinaryHeaderCache.get(cacheKey);
+    if (hit !== undefined) return hit;
+
+    let fd;
+    let isNative = false;
+    try {
+        fd = openSync(realPath, "r");
+        const buf = Buffer.alloc(8);
+        const n = readSync(fd, buf, 0, 8, 0);
+        // Reject shebang scripts explicitly before magic checks
+        if (!(n >= 2 && buf[0] === 0x23 && buf[1] === 0x21)) {
+            isNative = isNativeMagicHeader(buf, n);
+        }
+    } catch {
+        isNative = false;
+    } finally {
+        if (fd !== undefined) {
+            try {
+                closeSync(fd);
+            } catch {
+                /* ignore close error */
+            }
+        }
+    }
+    lruMapSet(nativeBinaryHeaderCache, cacheKey, isNative, 128);
+    return isNative;
+}
+
+function resolveUserHome(env = process.env) {
+    return env?.HOME || env?.USERPROFILE || homedir() || "";
+}
+
+function trustedUserToolDirs(env = process.env) {
+    const home = resolveUserHome(env);
+    if (!home) return [];
+    return [
+        join(home, ".local", "bin"),
+        join(home, ".cache", ".bun", "bin"),
+        join(home, ".bun", "bin"),
+        join(home, ".rokit", "bin"),
+        join(home, ".cargo", "bin"),
+    ];
+}
+
+function globalPlexerConfigPath(env = process.env) {
+    if (env?.XDG_CONFIG_HOME?.trim()) return join(env.XDG_CONFIG_HOME.trim(), "plexer", "config.json");
+    if (process.platform === "win32" && env?.APPDATA?.trim()) return join(env.APPDATA.trim(), "plexer", "config.json");
+    const home = resolveUserHome(env);
+    return home ? join(home, ".config", "plexer", "config.json") : "";
+}
+
+/**
+ * Checks whether local repo checkers (`node_modules/.bin`, `.venv/bin`) are explicitly opted in via
+ * `PLEXER_LSP_ALLOW_LOCAL_BIN`, `~/.config/plexer/config.json`, or repo `middleware.json` (`allowLocalCheckers`).
+ */
+function isAllowLocalCheckersEnabled(absRoot = null, { env = process.env, globalConfigPath = null } = {}) {
+    const rawEnv = env?.PLEXER_LSP_ALLOW_LOCAL_BIN;
+    if (rawEnv === "1") return true;
+    if (rawEnv === "0") return false;
+    const gPath = globalConfigPath || globalPlexerConfigPath(env);
+    const rPath = absRoot ? join(cacheDir(resolve(absRoot)), "middleware.json") : "";
+    const cacheKey = `${gPath}\0${rPath}`;
+    const now = Date.now();
+    const cached = allowLocalConfigCache.get(cacheKey);
+    if (cached && now - cached.at < CONFIG_CACHE_TTL_MS) return cached.value;
+
+    let enabled = false;
+    const globalCfg = gPath ? readJson(gPath) : null;
+    if (typeof globalCfg?.allowLocalCheckers === "boolean") enabled = globalCfg.allowLocalCheckers;
+    const repoCfg = rPath ? readJson(rPath) : null;
+    if (typeof repoCfg?.allowLocalCheckers === "boolean") enabled = repoCfg.allowLocalCheckers;
+
+    lruMapSet(allowLocalConfigCache, cacheKey, { value: enabled, at: now }, 64);
+    return enabled;
 }
 
 export function languageIdForFile(filePath, fallbackLangId = "plaintext") {
@@ -234,25 +356,45 @@ export function resolveLuauLspExtras(absRoot) {
 }
 
 /**
- * Fast cached binary lookup across safe repo-local `.venv`/`node_modules/.bin` and `PATH`.
- * Negative PATH lookups expire after 60s so newly installed servers are picked up.
+ * Fast cached binary lookup across safe repo-local `.venv`/`node_modules/.bin`, `PATH`,
+ * and trusted user-owned tool dirs (`~/.local/bin`, `~/.cache/.bun/bin`, `~/.bun/bin`, `~/.rokit/bin`, `~/.cargo/bin`).
+ * Negative lookups expire after 60s so newly installed servers are picked up.
  */
-export function resolveBinary(bin, { absRoot = null, checkNodeModulesBin = false, checkVenvBin = false } = {}) {
+export function resolveBinary(
+    bin,
+    { absRoot = null, checkNodeModulesBin = false, checkVenvBin = false, env = process.env } = {},
+) {
     if (!bin || typeof bin !== "string") return null;
+    const resolveWithTrustedFallback = (opts) => {
+        const direct = resolveSharedBinary(bin, opts);
+        if (direct) return direct;
+        if (bin.includes("/") || bin.includes("\\")) return null;
+        const trustedDirs = trustedUserToolDirs(env);
+        if (trustedDirs.length === 0) return null;
+        return resolveSharedBinary(bin, {
+            absRoot: null,
+            checkNodeModulesBin: false,
+            checkVenvBin: false,
+            env: { ...env, PATH: trustedDirs.join(delimiter) },
+            cache: null,
+        });
+    };
     if (bin.includes("/") || bin.includes("\\") || (absRoot && (checkNodeModulesBin || checkVenvBin))) {
-        return resolveSharedBinary(bin, { absRoot, checkNodeModulesBin, checkVenvBin, cache: null });
+        return resolveWithTrustedFallback({ absRoot, checkNodeModulesBin, checkVenvBin, env, cache: null });
     }
-    const pathEnv = process.env.PATH || "";
-    const pathext = process.platform === "win32" ? process.env.PATHEXT || "" : "";
-    const cacheKey = `${pathEnv}\0${pathext}\0${bin}`;
+    const pathEnv = env?.PATH || "";
+    const pathext = process.platform === "win32" ? env?.PATHEXT || "" : "";
+    const home = resolveUserHome(env);
+    const cacheKey = `${pathEnv}\0${pathext}\0${home}\0${bin}`;
     const hit = binaryCache.get(cacheKey);
     if (hit !== undefined && (hit.value !== null || Date.now() - hit.at < NEGATIVE_BINARY_TTL_MS)) {
         return hit.value;
     }
-    const value = resolveSharedBinary(bin, {
+    const value = resolveWithTrustedFallback({
         absRoot: null,
         checkNodeModulesBin: false,
         checkVenvBin: false,
+        env,
         cache: null,
     });
     lruMapSet(binaryCache, cacheKey, { value, at: Date.now() }, BINARY_CACHE_MAX);
@@ -262,13 +404,29 @@ export function resolveBinary(bin, { absRoot = null, checkNodeModulesBin = false
 function normalizeCmdTuple(entry) {
     if (!entry) return null;
     if (Array.isArray(entry)) {
-        const [bin, args = []] = entry;
-        return bin ? { bin, args: Array.isArray(args) ? [...args] : [] } : null;
+        const [bin, args = [], opts = null] = entry;
+        return bin
+            ? {
+                  bin,
+                  args: Array.isArray(args) ? [...args] : [],
+                  requireNativeBinary: Boolean(opts?.requireNativeBinary),
+              }
+            : null;
     }
     if (typeof entry === "object" && typeof entry.bin === "string") {
-        return { bin: entry.bin, args: Array.isArray(entry.args) ? [...entry.args] : [] };
+        return {
+            bin: entry.bin,
+            args: Array.isArray(entry.args) ? [...entry.args] : [],
+            requireNativeBinary: Boolean(entry.requireNativeBinary),
+        };
     }
     return null;
+}
+
+function isNativeFastCommand(cmd, allowSet) {
+    if (!cmd) return false;
+    if (allowSet.has(cmd.command)) return true;
+    return cmd.command === "tsc" && isNativeExecutableBinary(cmd.bin);
 }
 
 function getCliCandidates(spec, luauExtras = null) {
@@ -363,93 +521,119 @@ function hasLuauSourceFiles(rootDir) {
     return found;
 }
 
+function resolveSpecLspCommand(spec, { root, checkNodeBin, checkVenvBin, luauExtras }) {
+    const lspCandidates = Array.isArray(spec.lspBinaries) ? spec.lspBinaries : [];
+    for (const candidate of lspCandidates) {
+        const tuple = normalizeCmdTuple(candidate);
+        if (!tuple) continue;
+        const binPath = resolveBinary(tuple.bin, {
+            absRoot: root,
+            checkNodeModulesBin: checkNodeBin,
+            checkVenvBin,
+        });
+        if (!binPath || (tuple.requireNativeBinary && !isNativeExecutableBinary(binPath))) continue;
+        const args = luauExtras ? [...tuple.args, ...luauExtras.lspExtraArgs] : tuple.args;
+        return toolCommand(binPath, args, tuple.bin, root);
+    }
+    return null;
+}
+
+function resolveSpecCliCommand(spec, { root, matchedConfig, checkNodeBin, checkVenvBin, luauExtras }) {
+    for (const cliTuple of getCliCandidates(spec, luauExtras)) {
+        const binPath = resolveBinary(cliTuple.bin, {
+            absRoot: root,
+            checkNodeModulesBin: checkNodeBin,
+            checkVenvBin,
+        });
+        if (binPath) return buildCliCommand(spec, cliTuple, binPath, { root, matchedConfig, luauExtras });
+    }
+    return null;
+}
+
+function hasAnyGlobalBinaryForSpec(spec) {
+    for (const c of Array.isArray(spec.lspBinaries) ? spec.lspBinaries : []) {
+        const tuple = normalizeCmdTuple(c);
+        if (tuple && resolveBinary(tuple.bin)) return true;
+    }
+    for (const tuple of getCliCandidates(spec)) {
+        if (resolveBinary(tuple.bin)) return true;
+    }
+    return false;
+}
+
+function detectSingleSpecTarget(spec, { root, fileExt, effectiveAllowLocal, extraSpecs }) {
+    if (!spec?.id) return null;
+    const exts = Array.isArray(spec.extensions) ? spec.extensions.map((e) => String(e).toLowerCase()) : [];
+    if (fileExt && exts.length > 0 && !exts.includes(fileExt)) return null;
+
+    const checkNodeBin = Boolean(effectiveAllowLocal || spec.checkNodeModulesBin === true);
+    const checkVenvBin = Boolean(effectiveAllowLocal || spec.checkVenvBin === true);
+    if (!checkNodeBin && !checkVenvBin && !hasAnyGlobalBinaryForSpec(spec)) return null;
+
+    const matchedConfig = findMatchingConfigMarker(root, spec, fileExt);
+    if (!matchedConfig) return null;
+
+    const luauExtras = spec.id === "luau" ? resolveLuauLspExtras(root) : null;
+    const lspCmd = resolveSpecLspCommand(spec, { root, checkNodeBin, checkVenvBin, luauExtras });
+    const cliCmd = resolveSpecCliCommand(spec, { root, matchedConfig, checkNodeBin, checkVenvBin, luauExtras });
+    if (!lspCmd && !cliCmd) return null;
+
+    const isNativeFastLsp = Boolean(
+        isNativeFastCommand(lspCmd, SUBSECOND_NATIVE_LSP_SERVERS) ||
+            (extraSpecs && lspCmd && (spec.fastLsp === true || spec.shadowFast === true)),
+    );
+    const isNativeFastCli = Boolean(
+        isNativeFastCommand(cliCmd, SUBSECOND_NATIVE_CLI_CHECKERS) ||
+            (extraSpecs && cliCmd && spec.shadowFast === true),
+    );
+    return {
+        id: spec.id,
+        configFile: matchedConfig,
+        extensions: exts,
+        lspCmd,
+        cliCmd,
+        isNativeFast: Boolean(isNativeFastCli || isNativeFastLsp),
+        isNativeFastLsp,
+        isNativeFastCli,
+        skipAutoPostEdit: Boolean(luauExtras?.missingRobloxDefs),
+    };
+}
+
 export function detectRepoLspTargets(
     absRoot,
     {
         filePath = null,
         extraSpecs = null,
         replaceSpecs = false,
-        allowLocalBin = process.env.PLEXER_LSP_ALLOW_LOCAL_BIN === "1",
+        allowLocalBin = undefined,
+        globalConfigPath = null,
     } = {},
 ) {
     if (!absRoot || typeof absRoot !== "string") return [];
     const root = resolve(absRoot);
     if (!existsSync(root)) return [];
 
+    const effectiveAllowLocal =
+        typeof allowLocalBin === "boolean" ? allowLocalBin : isAllowLocalCheckersEnabled(root, { globalConfigPath });
     const fileExt = filePath ? extname(String(filePath)).toLowerCase() : null;
-    const specs = mergeSpecs(extraSpecs, replaceSpecs);
     const results = [];
-
-    for (const spec of specs) {
-        if (!spec || !spec.id) continue;
-
-        const exts = Array.isArray(spec.extensions) ? spec.extensions.map((e) => String(e).toLowerCase()) : [];
-        if (fileExt && exts.length > 0 && !exts.includes(fileExt)) continue;
-
-        const matchedConfig = findMatchingConfigMarker(root, spec, fileExt);
-        if (!matchedConfig) continue;
-
-        const checkNodeBin = Boolean(allowLocalBin || spec.checkNodeModulesBin === true);
-        const checkVenvBin = Boolean(allowLocalBin || spec.checkVenvBin === true);
-        const luauExtras = spec.id === "luau" ? resolveLuauLspExtras(root) : null;
-
-        let lspCmd = null;
-        const lspCandidates = Array.isArray(spec.lspBinaries) ? spec.lspBinaries : [];
-        for (const candidate of lspCandidates) {
-            const tuple = normalizeCmdTuple(candidate);
-            if (!tuple) continue;
-            const binPath = resolveBinary(tuple.bin, {
-                absRoot: root,
-                checkNodeModulesBin: checkNodeBin,
-                checkVenvBin,
-            });
-            if (binPath) {
-                const args = luauExtras ? [...tuple.args, ...luauExtras.lspExtraArgs] : tuple.args;
-                lspCmd = toolCommand(binPath, args, tuple.bin, root);
-                break;
-            }
-        }
-
-        let cliCmd = null;
-        for (const cliTuple of getCliCandidates(spec, luauExtras)) {
-            const binPath = resolveBinary(cliTuple.bin, {
-                absRoot: root,
-                checkNodeModulesBin: checkNodeBin,
-                checkVenvBin,
-            });
-            if (binPath) {
-                cliCmd = buildCliCommand(spec, cliTuple, binPath, { root, matchedConfig, luauExtras });
-                break;
-            }
-        }
-
-        if (!lspCmd && !cliCmd) continue;
-
-        results.push({
-            id: spec.id,
-            configFile: matchedConfig,
-            extensions: exts,
-            lspCmd,
-            cliCmd,
-            isNativeFast: Boolean(
-                (cliCmd && SUBSECOND_NATIVE_CLI_CHECKERS.has(cliCmd.command)) ||
-                    (lspCmd && SUBSECOND_NATIVE_CLI_CHECKERS.has(lspCmd.command)),
-            ),
-            skipAutoPostEdit: Boolean(luauExtras?.missingRobloxDefs),
-        });
+    for (const spec of mergeSpecs(extraSpecs, replaceSpecs)) {
+        const hit = detectSingleSpecTarget(spec, { root, fileExt, effectiveAllowLocal, extraSpecs });
+        if (hit) results.push(hit);
     }
-
     return results;
 }
 
-function findFirstFastShadowBinary(candidates, { root, checkNodeBin, checkVenvBin }) {
+function findFirstFastShadowBinary(candidates, { root, checkNodeBin, checkVenvBin, allowCustomFast }) {
     for (const tuple of candidates) {
         const binPath = resolveBinary(tuple.bin, {
             absRoot: root,
             checkNodeModulesBin: checkNodeBin,
             checkVenvBin,
         });
-        if (binPath) return { tuple, binPath };
+        if (!binPath) continue;
+        if (tuple.bin === "tsc" && !allowCustomFast && !isNativeExecutableBinary(binPath)) continue;
+        return { tuple, binPath };
     }
     return null;
 }
@@ -463,12 +647,17 @@ function matchNativeShadowSpec(spec, absRoot, fileExt, { extraSpecs, allowLocalB
     const checkVenvBin = Boolean(allowLocalBin || spec.checkVenvBin === true);
     const allowCustomFast = Boolean(extraSpecs && spec.shadowFast === true);
     const candidates = getCliCandidates(spec).filter(
-        (t) => SUBSECOND_NATIVE_CLI_CHECKERS.has(t.bin) || allowCustomFast,
+        (t) => SUBSECOND_NATIVE_CLI_CHECKERS.has(t.bin) || t.bin === "tsc" || allowCustomFast,
     );
     if (candidates.length === 0) return null;
 
     const localRoot = checkNodeBin || checkVenvBin ? resolve(absRoot) : null;
-    const hit = findFirstFastShadowBinary(candidates, { root: localRoot, checkNodeBin, checkVenvBin });
+    const hit = findFirstFastShadowBinary(candidates, {
+        root: localRoot,
+        checkNodeBin,
+        checkVenvBin,
+        allowCustomFast,
+    });
     if (!hit) return null;
 
     const resolvedRoot = localRoot ?? resolve(absRoot);
@@ -486,25 +675,28 @@ function matchNativeShadowSpec(spec, absRoot, fileExt, { extraSpecs, allowLocalB
         extensions: exts,
         cliCmd,
         isNativeFast: true,
+        isNativeFastCli: true,
         skipAutoPostEdit: Boolean(luauExtras?.missingRobloxDefs),
     };
 }
 
 /**
- * Fast cached check for a sub-second native CLI type-checker (`tsgo`, `ty`, `pyrefly`, `luau-analyze`)
+ * Fast cached check for a sub-second native CLI type-checker (`tsgo`, native-Go `tsc`, `ty`, `pyrefly`, `luau-analyze`)
  * suitable for non-blocking background shadow checks. Checks cached binary presence BEFORE touching
  * the filesystem so repos without native checkers installed incur ~0ms overhead and 0 spawns.
  */
 export function detectNativeShadowTarget(
     absRoot,
     filePath,
-    { extraSpecs = null, replaceSpecs = false, allowLocalBin = process.env.PLEXER_LSP_ALLOW_LOCAL_BIN === "1" } = {},
+    { extraSpecs = null, replaceSpecs = false, allowLocalBin = undefined, globalConfigPath = null } = {},
 ) {
     if (!absRoot || typeof absRoot !== "string" || !filePath) return null;
     const fileExt = extname(String(filePath)).toLowerCase();
     if (!fileExt) return null;
+    const effectiveAllowLocal =
+        typeof allowLocalBin === "boolean" ? allowLocalBin : isAllowLocalCheckersEnabled(absRoot, { globalConfigPath });
     for (const spec of mergeSpecs(extraSpecs, replaceSpecs)) {
-        const match = matchNativeShadowSpec(spec, absRoot, fileExt, { extraSpecs, allowLocalBin });
+        const match = matchNativeShadowSpec(spec, absRoot, fileExt, { extraSpecs, allowLocalBin: effectiveAllowLocal });
         if (match) return match;
     }
     return null;

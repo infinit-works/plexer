@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, describe, it } from "node:test";
@@ -8,6 +8,7 @@ import {
     drainPendingLspDiagnostics,
     hasWarmPendingLspForFile,
 } from "../../src/hooks/engine/lsp-delta.js";
+import { handleAgyStop, handleHostStopHook } from "../../src/hooks/engine/post-tool.js";
 import { createLspPool } from "../../src/lsp/pool.js";
 import {
     clearBinaryCache,
@@ -250,7 +251,7 @@ describe("w6b native 2026 type checkers: parsers, priority, 0ms absent invariant
         assert.equal(pyTarget2.lspCmd.command, "pyrefly");
         assert.deepEqual(pyTarget2.lspCmd.args, ["lsp"]);
         assert.equal(pyTarget2.cliCmd.command, "pyrefly");
-        assert.deepEqual(pyTarget2.cliCmd.args, ["check"]);
+        assert.deepEqual(pyTarget2.cliCmd.args, ["check", "--output-format", "json"]);
 
         // Remove pyrefly -> Python falls back cleanly to pyright
         rmSync(join(fakeBin, process.platform === "win32" ? "pyrefly.cmd" : "pyrefly"));
@@ -715,6 +716,549 @@ process.stdin.on("data", (chunk) => {
             );
         } finally {
             await pool.shutdownAll();
+        }
+    });
+
+    it("drains pendingLspFiles in handleAgyStop and handleHostStopHook (errors-only, 1-continuation cap, 0 FP on pre-existing)", () => {
+        const repo = join(tmpRoot, "stop-drain-repo");
+        mkdirSync(join(repo, "src"), { recursive: true });
+        writeFileSync(join(repo, "src", "app.ts"), "export const x: number = 'bad';\n", "utf8");
+
+        const mkFakePool = (diagnostics) => ({
+            getCachedDiagnostics: () => ({
+                warm: true,
+                source: "shadow",
+                tool: "tsgo",
+                langId: "typescript",
+                diagnostics,
+                updatedAt: Date.now(),
+                version: 1,
+                seq: 1,
+            }),
+        });
+
+        // 1. AGY Stop drains newly introduced error on touched line, continues once, and respects 1-continuation cap
+        const agyStore = new Map();
+        const agySid = "stop-lsp-agy";
+        agyStore.set(agySid, {
+            lastProcessedStep: 1,
+            lastProcessedPrompt: "Fix type in app.ts",
+            pendingLspFiles: [
+                {
+                    absRoot: repo,
+                    rel: "src/app.ts",
+                    touchedLines: [1],
+                    afterTs: Date.now() - 10,
+                    shadow: true,
+                    shadowTargetVersion: 1,
+                },
+            ],
+        });
+        const errPool = mkFakePool([
+            {
+                file: "src/app.ts",
+                line: 1,
+                col: 14,
+                severity: "error",
+                code: "TS2322",
+                message: "Type 'string' is not assignable to type 'number'",
+            },
+            {
+                file: "src/app.ts",
+                line: 2,
+                col: 1,
+                severity: "warning",
+                code: "TS9999",
+                message: "Minor warning only",
+            },
+            {
+                file: "src/app.ts",
+                line: 50,
+                col: 1,
+                severity: "error",
+                code: "TS2304",
+                message: "Pre-existing far away error",
+            },
+        ]);
+        const stopInput = {
+            conversationId: agySid,
+            workspacePaths: [repo],
+            cwd: repo,
+            fullyIdle: true,
+            terminationReason: "NO_TOOL_CALL",
+            continuationActive: false,
+            executionNum: 0,
+        };
+        const agyRes1 = JSON.parse(
+            handleAgyStop(stopInput, { captureStdout: true, sessionStore: agyStore, lspPool: errPool }),
+        );
+        assert.equal(agyRes1.decision, "continue");
+        assert.match(agyRes1.reason, /TS2322/);
+        assert.doesNotMatch(agyRes1.reason, /TS9999/, "Stop must filter strictly to severity === 'error'");
+        assert.doesNotMatch(agyRes1.reason, /TS2304/, "Stop must not emit pre-existing far-away errors");
+
+        // Re-queueing another error in the SAME task must NOT trigger a second continuation (1-continuation cap!)
+        agyStore.get(agySid).pendingLspFiles = [
+            {
+                absRoot: repo,
+                rel: "src/app.ts",
+                touchedLines: [1],
+                afterTs: Date.now() - 5,
+                shadow: true,
+                shadowTargetVersion: 2,
+            },
+        ];
+        const agyRes2 = JSON.parse(
+            handleAgyStop(
+                { ...stopInput, continuationActive: true, executionNum: 1 },
+                {
+                    captureStdout: true,
+                    sessionStore: agyStore,
+                    lspPool: mkFakePool([
+                        {
+                            file: "src/app.ts",
+                            line: 1,
+                            col: 1,
+                            severity: "error",
+                            code: "TS2322",
+                            message: "Still broken",
+                        },
+                    ]),
+                },
+            ),
+        );
+        assert.equal(agyRes2.decision, "allow", "1-continuation-per-task cap must block repeat AGY stop continuation");
+
+        // 2. Pre-existing error with NO touchedLines and NO baseline produces 0 FP on Stop
+        const fpStore = new Map();
+        fpStore.set("fp-agy", {
+            lastProcessedStep: 2,
+            lastProcessedPrompt: "Refactor",
+            pendingLspFiles: [
+                {
+                    absRoot: repo,
+                    rel: "src/app.ts",
+                    touchedLines: null,
+                    afterTs: Date.now() - 5,
+                    shadow: true,
+                    shadowTargetVersion: 1,
+                },
+            ],
+        });
+        const fpRes = JSON.parse(
+            handleAgyStop(
+                { ...stopInput, conversationId: "fp-agy" },
+                { captureStdout: true, sessionStore: fpStore, lspPool: errPool },
+            ),
+        );
+        assert.equal(fpRes.decision, "allow", "unbaselined file without touchedLines must produce 0 FP on Stop");
+
+        // 3. Warnings-only never trigger Stop continuation
+        const warnStore = new Map();
+        warnStore.set("warn-agy", {
+            lastProcessedStep: 3,
+            lastProcessedPrompt: "Edit",
+            pendingLspFiles: [
+                {
+                    absRoot: repo,
+                    rel: "src/app.ts",
+                    touchedLines: [1],
+                    afterTs: Date.now() - 5,
+                    shadow: true,
+                    shadowTargetVersion: 1,
+                },
+            ],
+        });
+        const warnRes = JSON.parse(
+            handleAgyStop(
+                { ...stopInput, conversationId: "warn-agy" },
+                {
+                    captureStdout: true,
+                    sessionStore: warnStore,
+                    lspPool: mkFakePool([
+                        {
+                            file: "src/app.ts",
+                            line: 1,
+                            col: 1,
+                            severity: "warning",
+                            code: "TS9000",
+                            message: "Warn only",
+                        },
+                    ]),
+                },
+            ),
+        );
+        assert.equal(warnRes.decision, "allow");
+
+        // 4. handleHostStopHook (Claude/Codex) also drains pendingLspFiles and enforces 1-block cap
+        const hostStore = new Map();
+        hostStore.set("host-stop-1", {
+            pendingLspFiles: [
+                {
+                    absRoot: repo,
+                    rel: "src/app.ts",
+                    touchedLines: [1],
+                    afterTs: Date.now() - 5,
+                    shadow: true,
+                    shadowTargetVersion: 1,
+                },
+            ],
+        });
+        const hostInput = { session_id: "host-stop-1", prompt_id: "p-1", cwd: repo, stop_hook_active: false };
+        const hostOut1 = handleHostStopHook(hostInput, {
+            captureStdout: true,
+            sessionStore: hostStore,
+            lspPool: errPool,
+        });
+        assert.ok(hostOut1.trim(), "handleHostStopHook must block on newly introduced error");
+        const hostParsed1 = JSON.parse(hostOut1);
+        assert.equal(hostParsed1.decision, "block");
+        assert.match(hostParsed1.reason, /TS2322/);
+
+        hostStore.get("host-stop-1").pendingLspFiles = [
+            {
+                absRoot: repo,
+                rel: "src/app.ts",
+                touchedLines: [1],
+                afterTs: Date.now() - 5,
+                shadow: true,
+                shadowTargetVersion: 2,
+            },
+        ];
+        const hostOut2 = handleHostStopHook(
+            { ...hostInput, stop_hook_active: true },
+            { captureStdout: true, sessionStore: hostStore, lspPool: errPool },
+        );
+        assert.equal(hostOut2, "", "handleHostStopHook must respect 1-continuation cap when stop_hook_active=true");
+    });
+
+    it("never auto-boots heavyweight LSPs on PostToolUse hooks (autoStartFastOnly) while keeping warm didChange and on-demand start", async () => {
+        const heavyBin = join(tmpRoot, "heavy-bin");
+        const rsRepo = join(tmpRoot, "heavy-rs");
+        const luauRepo = join(tmpRoot, "heavy-luau");
+        const goRepo = join(tmpRoot, "heavy-go");
+        const tsRepo = join(tmpRoot, "heavy-ts");
+        const pyRepo = join(tmpRoot, "heavy-py");
+        const spawnLog = join(tmpRoot, "heavy-spawns.log");
+        for (const d of [heavyBin, rsRepo, luauRepo, goRepo, tsRepo, pyRepo]) mkdirSync(d, { recursive: true });
+
+        writeFileSync(join(rsRepo, "Cargo.toml"), '[package]\nname="demo"\nversion="0.1.0"\n');
+        writeFileSync(join(rsRepo, "lib.rs"), "pub fn f() -> i32 { 1 }\n");
+        writeFileSync(join(luauRepo, ".luaurc"), '{"languageMode":"strict"}\n');
+        writeFileSync(join(luauRepo, "main.luau"), "return 1\n");
+        writeFileSync(join(goRepo, "go.mod"), "module demo\n");
+        writeFileSync(join(goRepo, "main.go"), "package main\n");
+        writeFileSync(join(tsRepo, "tsconfig.json"), "{}\n");
+        writeFileSync(join(tsRepo, "app.ts"), "export const x = 1;\n");
+        writeFileSync(join(pyRepo, "pyproject.toml"), '[project]\nname="demo"\n');
+        writeFileSync(join(pyRepo, "app.py"), "x = 1\n");
+
+        const logCmd = (name) => `echo "${name}" >> ${JSON.stringify(spawnLog)}; exit 0`;
+        for (const heavy of [
+            "rust-analyzer",
+            "luau-lsp",
+            "gopls",
+            "typescript-language-server",
+            "pyright-langserver",
+        ]) {
+            makeExecutable(heavyBin, heavy, logCmd(heavy));
+        }
+
+        const prevHome = process.env.HOME;
+        process.env.HOME = join(tmpRoot, "empty-home-heavy");
+        mkdirSync(process.env.HOME, { recursive: true });
+        process.env.PATH = heavyBin;
+        clearBinaryCache();
+
+        const pool = createLspPool({ maxServers: 2, idleMs: 5000 });
+        try {
+            for (const [repo, rel, text] of [
+                [rsRepo, "lib.rs", "pub fn f() -> i32 { 2 }\n"],
+                [luauRepo, "main.luau", "return 2\n"],
+                [goRepo, "main.go", "package main\n"],
+                [tsRepo, "app.ts", "export const x = 2;\n"],
+                [pyRepo, "app.py", "x = 2\n"],
+            ]) {
+                const res = pool.notifyFileChanged(repo, rel, text, { autoStartFastOnly: true });
+                assert.equal(res.warm, false, `heavyweight LSP for ${rel} must not auto-boot on hooks`);
+                assert.equal(res.queued, false, `heavyweight LSP for ${rel} must not queue cold boot on hooks`);
+            }
+            assert.equal(pool.getStatus().activeCount, 0, "0 heavyweight LSP servers should have been spawned");
+            assert.equal(
+                await new Promise((r) => setTimeout(() => r(existsSync(spawnLog)), 40)),
+                false,
+                "no heavyweight LSP binary should have been executed",
+            );
+
+            // Confirm warm heavyweight server STILL receives didChange when already started explicitly
+            const mockWarmLsp = join(tmpRoot, "mock-heavy-warm.mjs");
+            writeFileSync(
+                mockWarmLsp,
+                `
+const SEP = Buffer.from("\\r\\n\\r\\n", "ascii");
+let buf = Buffer.alloc(0);
+function send(m){ const b = Buffer.from(JSON.stringify(m)); process.stdout.write(Buffer.concat([Buffer.from(\`Content-Length: \${b.length}\\r\\n\\r\\n\`), b])); }
+process.stdin.on("data", (c) => {
+    buf = buf.length ? Buffer.concat([buf, c]) : c;
+    while (buf.length) {
+        const i = buf.indexOf(SEP); if (i < 0) return;
+        const m = /content-length:\\s*(\\d+)/i.exec(buf.subarray(0, i).toString("ascii"));
+        const s = i + SEP.length; if (!m) { buf = buf.subarray(s); continue; }
+        const len = Number.parseInt(m[1], 10); if (buf.length < s + len) return;
+        const msg = JSON.parse(buf.subarray(s, s + len).toString("utf8")); buf = buf.subarray(s + len);
+        if (msg.method === "initialize") send({ jsonrpc: "2.0", id: msg.id, result: { capabilities: { textDocumentSync: 1 } } });
+        else if (msg.method === "shutdown") send({ jsonrpc: "2.0", id: msg.id, result: null });
+        else if (msg.method === "exit") process.exit(0);
+    }
+});
+`,
+            );
+            const warmPool = createLspPool({
+                maxServers: 1,
+                idleMs: 5000,
+                specsOverride: [
+                    {
+                        id: "rust",
+                        configMarkers: ["Cargo.toml"],
+                        extensions: [".rs"],
+                        lspBinaries: [[process.execPath, [mockWarmLsp]]],
+                        shadowFast: false,
+                    },
+                ],
+            });
+            try {
+                // Cold hook notify does NOT start it
+                assert.equal(
+                    warmPool.notifyFileChanged(rsRepo, "lib.rs", "fn a(){}", { autoStartFastOnly: true }).queued,
+                    false,
+                );
+                assert.equal(warmPool.getStatus().activeCount, 0);
+                // Explicit ensureWarmAsync (as used by `plexer diag` / `--lsp`) DOES start it
+                const client = await warmPool.ensureWarmAsync(rsRepo, "lib.rs", { waitReady: true });
+                assert.ok(client);
+                // Once warm, hook notifyFileChanged({ autoStartFastOnly: true }) STILL pushes didChange!
+                const push = warmPool.notifyFileChanged(rsRepo, "lib.rs", "fn b(){}", { autoStartFastOnly: true });
+                assert.equal(push.warm, true);
+                assert.equal(push.version, 1);
+            } finally {
+                await warmPool.shutdownAll();
+            }
+        } finally {
+            await pool.shutdownAll();
+            process.env.HOME = prevHome;
+            process.env.PATH = origPath;
+            clearBinaryCache();
+        }
+    });
+
+    it("retains cross-file 1-hop importer errors from tsgo --noEmit with baseline diffing and 1500ms async shadow budget", async () => {
+        const repo = join(tmpRoot, "tsgo-crossfile-repo");
+        mkdirSync(join(repo, "src"), { recursive: true });
+        writeFileSync(join(repo, "tsconfig.json"), "{}\n");
+        writeFileSync(join(repo, "src", "api.ts"), "export function sum(a: number) { return a; }\n");
+        writeFileSync(join(repo, "src", "caller.ts"), 'import { sum } from "./api";\nexport const v = sum(1);\n');
+        writeFileSync(join(repo, "src", "other.ts"), "export const unrelated = 1;\n");
+
+        const mockTsgoBin = join(tmpRoot, "mock-tsgo-bin");
+        mkdirSync(mockTsgoBin, { recursive: true });
+        const mockTsgoScript = join(tmpRoot, "mock-tsgo-cross.mjs");
+        writeFileSync(
+            mockTsgoScript,
+            `
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+const api = readFileSync(join(process.cwd(), "src/api.ts"), "utf8");
+// Simulate realistic 320ms tsgo --noEmit runtime (exceeds old 240ms cap, well within new 1500ms budget)
+setTimeout(() => {
+    const out = [
+        "src/caller.ts(1,1): error TS2304: Pre-existing caller error",
+        "src/other.ts(1,1): error TS2304: Unrelated non-importer error",
+    ];
+    if (api.includes("b: number")) {
+        out.push("src/caller.ts(2,18): error TS2554: Expected 2 arguments, but got 1.");
+    }
+    process.stdout.write(out.join("\\n") + "\\n");
+    process.exit(2);
+}, 320);
+`,
+        );
+        makeExecutable(
+            mockTsgoBin,
+            "tsgo",
+            `exec ${JSON.stringify(process.execPath)} ${JSON.stringify(mockTsgoScript)} "$@"`,
+        );
+
+        const prevHome = process.env.HOME;
+        process.env.HOME = join(tmpRoot, "empty-home-tsgo");
+        mkdirSync(process.env.HOME, { recursive: true });
+        process.env.PATH = mockTsgoBin;
+        clearBinaryCache();
+
+        const pool = createLspPool({ maxServers: 1, idleMs: 5000 });
+        try {
+            // Direct runDiagnostics with relatedFiles retains 1-hop importer and drops unrelated file
+            const direct = await pool.runDiagnostics(repo, {
+                file: "src/api.ts",
+                preferLsp: false,
+                relatedFiles: ["src/caller.ts"],
+            });
+            assert.equal(direct.ok, true);
+            assert.ok(direct.diagnostics.some((d) => d.file === "src/caller.ts" && d.code === "TS2304"));
+            assert.ok(!direct.diagnostics.some((d) => d.file === "src/other.ts"));
+
+            // Seed pre-existing baseline on caller.ts, then edit api.ts to break caller.ts:L2
+            pool.seedShadowBaseline(repo, "src/caller.ts", [
+                {
+                    file: "src/caller.ts",
+                    line: 1,
+                    col: 1,
+                    severity: "error",
+                    code: "TS2304",
+                    message: "Pre-existing caller error",
+                },
+            ]);
+            const brokenApi = "export function sum(a: number, b: number) { return a + b; }\n";
+            writeFileSync(join(repo, "src", "api.ts"), brokenApi);
+
+            const fakeGraph = {
+                _byId: new Map([
+                    ["src/caller.ts", { id: "src/caller.ts", path: "src/caller.ts" }],
+                    ["src/api.ts#sum", { id: "src/api.ts#sum", path: "src/api.ts" }],
+                ]),
+                _nodesByPath: new Map([["src/api.ts", [{ id: "src/api.ts#sum", path: "src/api.ts" }]]]),
+                _inEdges: new Map([
+                    [
+                        "src/api.ts#sum",
+                        [
+                            {
+                                source: "src/caller.ts",
+                                target: "src/api.ts#sum",
+                                relation: "calls",
+                                sites: [{ line: 2 }],
+                            },
+                        ],
+                    ],
+                ]),
+            };
+            const agyState = {};
+            const sched = pool.scheduleShadowCheck(repo, "src/api.ts", { relatedFiles: ["src/caller.ts"] });
+            assert.equal(sched.scheduled, true);
+            agyState.pendingLspFiles = [
+                {
+                    absRoot: repo,
+                    rel: "src/api.ts",
+                    touchedLines: [1],
+                    relatedFiles: ["src/caller.ts"],
+                    relatedLineMap: { "src/caller.ts": [2] },
+                    afterTs: Date.now() - 10,
+                    shadow: true,
+                    shadowTargetVersion: sched.version,
+                },
+            ];
+            // Wait for 320ms tsgo shadow check (proving 1500ms budget does not kill it at 240ms!)
+            await waitFor(() => pool.getCachedDiagnostics(repo, "src/api.ts").source === "shadow", 2500);
+            const drained = drainPendingLspDiagnostics(agyState, { lspPool: pool });
+            assert.equal(drained.length, 1);
+            assert.match(drained[0], /src\/caller\.ts:2.*TS2554/, "must surface newly introduced 1-hop importer break");
+            assert.doesNotMatch(drained[0], /TS2304/, "must suppress pre-existing baseline error in caller.ts");
+            assert.ok(fakeGraph._byId.size > 0);
+        } finally {
+            await pool.shutdownAll();
+            process.env.HOME = prevHome;
+            process.env.PATH = origPath;
+            clearBinaryCache();
+        }
+    });
+
+    it("detects TS 7.0 native-Go tsc via ELF/Mach-O header, resolves trusted user tool dirs, and supports allowLocalCheckers config", () => {
+        const prevHome = process.env.HOME;
+        const prevXdg = process.env.XDG_CONFIG_HOME;
+        const prevAllow = process.env.PLEXER_LSP_ALLOW_LOCAL_BIN;
+        const fakeHome = join(tmpRoot, "user-home");
+        const localBin = join(fakeHome, ".local", "bin");
+        const bunBin = join(fakeHome, ".cache", ".bun", "bin");
+        const rokitBin = join(fakeHome, ".rokit", "bin");
+        const cargoBin = join(fakeHome, ".cargo", "bin");
+        const emptyPathDir = join(tmpRoot, "empty-path-ts7");
+        const tsRepo = join(tmpRoot, "ts7-repo");
+        for (const d of [localBin, bunBin, rokitBin, cargoBin, emptyPathDir, tsRepo]) mkdirSync(d, { recursive: true });
+        writeFileSync(join(tsRepo, "tsconfig.json"), "{}\n");
+
+        try {
+            process.env.HOME = fakeHome;
+            process.env.XDG_CONFIG_HOME = join(fakeHome, ".config");
+            delete process.env.PLEXER_LSP_ALLOW_LOCAL_BIN;
+            process.env.PATH = emptyPathDir;
+
+            // 1. Trusted user tool dirs (~/.local/bin, ~/.cache/.bun/bin, ~/.rokit/bin, ~/.cargo/bin) discovered even when missing from PATH
+            const tyUser = makeExecutable(localBin, "ty", "exit 0");
+            const tsgoUser = makeExecutable(bunBin, "tsgo", "exit 0");
+            const luauUser = makeExecutable(rokitBin, "luau-analyze", "exit 0");
+            const raUser = makeExecutable(cargoBin, "rust-analyzer", "exit 0");
+            clearBinaryCache();
+            assert.equal(resolveBinary("ty"), tyUser);
+            assert.equal(resolveBinary("tsgo"), tsgoUser);
+            assert.equal(resolveBinary("luau-analyze"), luauUser);
+            assert.equal(resolveBinary("rust-analyzer"), raUser);
+
+            // Remove tsgo so we can test JS tsc vs native-Go ELF/Mach-O tsc
+            rmSync(tsgoUser);
+
+            // 2. Legacy JS shebang `tsc` MUST NOT be classified as isNativeFast or shadow-eligible
+            const tscJsPath = join(emptyPathDir, "tsc");
+            writeFileSync(tscJsPath, "#!/usr/bin/env node\nconsole.log('js tsc');\n", "utf8");
+            if (process.platform !== "win32") chmodSync(tscJsPath, 0o755);
+            clearBinaryCache();
+            const [jsTscTarget] = detectRepoLspTargets(tsRepo, { filePath: "src/a.ts" });
+            assert.equal(jsTscTarget?.cliCmd?.command, "tsc");
+            assert.equal(jsTscTarget?.lspCmd, null, "JS tsc must NOT be treated as --lsp server");
+            assert.equal(jsTscTarget?.isNativeFast, false);
+            assert.equal(detectNativeShadowTarget(tsRepo, "src/a.ts"), null);
+
+            // 3. Native ELF binary `tsc` (TS 7.0 Go compiler) IS classified as isNativeFast + LSP + shadow-eligible
+            const elfBytes = Buffer.from([0x7f, 0x45, 0x4c, 0x46, 0x02, 0x01, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00]);
+            writeFileSync(tscJsPath, elfBytes);
+            if (process.platform !== "win32") chmodSync(tscJsPath, 0o755);
+            clearBinaryCache();
+            const [elfTscTarget] = detectRepoLspTargets(tsRepo, { filePath: "src/a.ts" });
+            assert.equal(elfTscTarget?.cliCmd?.command, "tsc");
+            assert.equal(elfTscTarget?.lspCmd?.command, "tsc");
+            assert.deepEqual(elfTscTarget?.lspCmd?.args, ["--lsp", "--stdio"]);
+            assert.equal(elfTscTarget?.isNativeFast, true);
+            assert.equal(elfTscTarget?.isNativeFastLsp, true);
+            assert.equal(detectNativeShadowTarget(tsRepo, "src/a.ts")?.cliCmd?.command, "tsc");
+
+            // Mach-O 64-bit binary header also detected as native
+            const machoBytes = Buffer.from([0xcf, 0xfa, 0xed, 0xfe, 0x07, 0x00, 0x00, 0x01]);
+            writeFileSync(tscJsPath, machoBytes);
+            clearBinaryCache();
+            assert.equal(detectRepoLspTargets(tsRepo, { filePath: "src/a.ts" })[0]?.isNativeFast, true);
+
+            // 4. Opt-in allowLocalCheckers in repo middleware.json enables repo-local node_modules/.bin
+            rmSync(tscJsPath);
+            const localRepo = join(tmpRoot, "allow-local-cfg-repo");
+            mkdirSync(join(localRepo, "node_modules", ".bin"), { recursive: true });
+            mkdirSync(join(localRepo, "plexer", ".cache"), { recursive: true });
+            writeFileSync(join(localRepo, "tsconfig.json"), "{}\n");
+            const localTsgo = makeExecutable(join(localRepo, "node_modules", ".bin"), "tsgo", "exit 0");
+            clearBinaryCache();
+            assert.deepEqual(detectRepoLspTargets(localRepo, { filePath: "src/a.ts" }), [], "disabled by default");
+            writeFileSync(
+                join(localRepo, "plexer", ".cache", "middleware.json"),
+                JSON.stringify({ allowLocalCheckers: true }),
+            );
+            clearBinaryCache();
+            const [cfgTarget] = detectRepoLspTargets(localRepo, { filePath: "src/a.ts" });
+            assert.equal(cfgTarget?.cliCmd?.bin, localTsgo);
+            assert.equal(detectNativeShadowTarget(localRepo, "src/a.ts")?.cliCmd?.bin, localTsgo);
+        } finally {
+            process.env.HOME = prevHome;
+            if (prevXdg === undefined) delete process.env.XDG_CONFIG_HOME;
+            else process.env.XDG_CONFIG_HOME = prevXdg;
+            if (prevAllow === undefined) delete process.env.PLEXER_LSP_ALLOW_LOCAL_BIN;
+            else process.env.PLEXER_LSP_ALLOW_LOCAL_BIN = prevAllow;
+            process.env.PATH = origPath;
+            clearBinaryCache();
         }
     });
 });

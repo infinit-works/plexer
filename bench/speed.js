@@ -14,8 +14,17 @@
  * Times depend on the machine, so they are only compared within one run. Tools take turns, so a slow moment hits all.
  */
 import { spawn, spawnSync } from "node:child_process";
-import { existsSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { extname, isAbsolute, join } from "node:path";
+import {
+    accessSync,
+    constants as fsConstants,
+    existsSync,
+    readdirSync,
+    readFileSync,
+    rmSync,
+    statSync,
+    writeFileSync,
+} from "node:fs";
+import { dirname, extname, isAbsolute, join, resolve } from "node:path";
 import { setTimeout as timer } from "node:timers";
 import { setTimeout } from "node:timers/promises";
 import { checkout, CORPUS } from "./corpus.js";
@@ -40,6 +49,100 @@ function timed(command, { cwd, env, input, mayFindNothing = false }) {
     if (result.code && !(mayFindNothing && result.code === 1 && result.out && !result.err))
         throw new Error(`${command.join(" ")} failed: ${result.err}`);
     return result;
+}
+
+function timedAsync(command, { cwd, env, input, mayFindNothing = false }) {
+    return new Promise((done, fail) => {
+        const began = performance.now();
+        const child = spawn(command[0], command.slice(1), {
+            cwd,
+            env,
+            stdio: ["pipe", "pipe", "pipe"],
+        });
+        let out = "";
+        let err = "";
+        child.stdout.setEncoding("utf8").on("data", (c) => {
+            out += c;
+        });
+        child.stderr.setEncoding("utf8").on("data", (c) => {
+            err += c;
+        });
+        child.on("error", fail);
+        child.stdin.on("error", () => {});
+        child.on("close", (code) => {
+            const ms = performance.now() - began;
+            if (code && !(mayFindNothing && code === 1 && out && !err)) {
+                fail(new Error(`${command.join(" ")} failed (exit ${code}): ${err.slice(-500)}`));
+                return;
+            }
+            done({ ms, code: code ?? 0, out, err, bytes: Buffer.byteLength(out, "utf8") });
+        });
+        child.stdin.end(input ?? "");
+    });
+}
+
+function isExecutable(filePath) {
+    if (!filePath || !existsSync(filePath)) return false;
+    try {
+        if (!statSync(filePath).isFile()) return false;
+        if (process.platform !== "win32") accessSync(filePath, fsConstants.X_OK);
+        return true;
+    } catch {
+        return false;
+    }
+}
+
+function ensureBenchShimBinary(pkgRoot, env) {
+    if (process.platform === "win32") return null;
+    const cacheHome = env.XDG_CACHE_HOME || (env.HOME ? join(env.HOME, ".cache") : null);
+    if (!cacheHome) return null;
+    const shimPath = join(cacheHome, "plexer", "bin", "plexer-shim");
+    if (isExecutable(shimPath)) return shimPath;
+    const buildScript = join(pkgRoot, "scripts", "build-shim.js");
+    if (!existsSync(buildScript)) return null;
+    spawnSync(process.execPath, [buildScript, "--quiet", "--out", shimPath], {
+        cwd: pkgRoot,
+        env: { ...env, PLEXER_NO_DAEMON: "1" },
+        stdio: "ignore",
+        timeout: 15_000,
+    });
+    return isExecutable(shimPath) ? shimPath : null;
+}
+
+/** Times hot-daemon Node CLI (`daemonAsk`) and native C shim (`shimAsk`) `explore` queries against warm `plexerd`. */
+export function daemonAskRuns({ tool, root }, questions) {
+    const baseCmd = tool?.speed?.command;
+    if (!Array.isArray(baseCmd) || !baseCmd.includes("--no-daemon") || !questions?.length) return {};
+    const daemonCmd = baseCmd.filter((arg) => arg !== "--no-daemon");
+    const env = { ...tool.env, ...tool.speed.serverEnv };
+    const cliEntry = daemonCmd[1];
+    const runOne = (cmd, question) => {
+        const res = timed([...cmd, ...tool.speed.ask(root, question)], { cwd: root, env, mayFindNothing: true });
+        return { ms: res.ms, bytes: Buffer.byteLength(res.out, "utf8") };
+    };
+
+    // Warm daemon + hot-RAM graph once before timing.
+    runOne(daemonCmd, "how are errors reported");
+    const daemonRuns = questions.map((q) => runOne(daemonCmd, q));
+    const out = { daemonAsk: summarize(daemonRuns) };
+
+    const pkgRoot = cliEntry ? resolve(dirname(cliEntry), "..") : null;
+    const shimWrapper = cliEntry ? join(dirname(cliEntry), "plexer") : null;
+    const shimBin = pkgRoot && shimWrapper && isExecutable(shimWrapper) ? ensureBenchShimBinary(pkgRoot, env) : null;
+    if (shimBin) {
+        const shimEnv = { ...env, PLEXER_PKG_ROOT: pkgRoot, PLEXER_NO_SHIM: "0" };
+        const runShim = (question) => {
+            const res = timed([shimWrapper, ...tool.speed.ask(root, question)], {
+                cwd: root,
+                env: shimEnv,
+                mayFindNothing: true,
+            });
+            return { ms: res.ms, bytes: Buffer.byteLength(res.out, "utf8") };
+        };
+        runShim("how are errors reported");
+        out.shimAsk = summarize(questions.map(runShim));
+    }
+    return out;
 }
 
 export const summarize = (runs) => ({
@@ -231,7 +334,8 @@ export async function measureSpeed(name, { tools = ["plexer"], rounds = 5 } = {}
             ask: summarize(s.ask),
             fresh: summarize(s.fresh),
             served: summarize(await served(s.tool, s.root, questions)),
-            ...(s.tool.speed.hook ? hookTimes(s, file, lang, called, files, questions) : {}),
+            ...daemonAskRuns(s, questions),
+            ...(s.tool.speed.hook ? await hookTimes(s, file, lang, called, files, questions) : {}),
         };
     }
     return out;
@@ -277,7 +381,7 @@ export function localCall(answers, root) {
     throw new Error("no function to call");
 }
 
-function hookTimes(state, file, lang, called, files, questions) {
+async function hookTimes(state, file, lang, called, files, questions) {
     const added = (text, n) => [text.slice(-60), text.slice(-60) + CALL[lang](called, 100 + n)];
     const renamed = (text, n) => {
         const now = `${called}${n}`,
@@ -293,13 +397,17 @@ function hookTimes(state, file, lang, called, files, questions) {
         again = `${head}\n${call.replace("return ", "")}`;
     const inside = () => [head, again];
     const isSource = (path) => path.endsWith(extname(file)) && !isTest(path) && existsSync(join(state.root, path));
-    const largest = files
-        .filter(isSource)
-        .sort((a, b) => statSync(join(state.root, b)).size - statSync(join(state.root, a)).size)[0];
+    const sourceFiles = files.filter(isSource);
+    const largest = [...sourceFiles].sort(
+        (a, b) => statSync(join(state.root, b)).size - statSync(join(state.root, a)).size,
+    )[0];
     const hooks = state.tool.speed.hooks ?? {};
     const origFile = readFileSync(join(state.root, file), "utf8"),
         origLargest = largest ? readFileSync(join(state.root, largest), "utf8") : null;
     try {
+        const burst4 = hooks.agyPostTool
+            ? summarize(await burst4HookRuns(state, sourceFiles.length ? sourceFiles : [file], lang, called, hooks, 5))
+            : null;
         return {
             hook: summarize(hookRuns(state, file, added, 20)),
             inside: summarize(hookRuns(state, file, inside, 20)),
@@ -315,11 +423,91 @@ function hookTimes(state, file, lang, called, files, questions) {
             ...(hooks.agyPostTool
                 ? { agyPostTool: summarize(agyPostToolRuns(state, file, added, hooks.agyPostTool, 20)) }
                 : {}),
+            ...(burst4 ? { burst4 } : {}),
             ...(hooks.agyStop ? { agyStop: summarize(stopHookRuns(state, file, added, hooks, "agy", 10)) } : {}),
         };
     } finally {
         writeFileSync(join(state.root, file), origFile);
         if (largest && origLargest !== null) writeFileSync(join(state.root, largest), origLargest);
+    }
+}
+
+/**
+ * Times a parallel 4-edit (`k=4`) burst of concurrent `agy-post-tool` hook invocations against
+ * the shared `plexerd` daemon, followed by `agy-pre-invocation` (or `agy-stop`) drain.
+ */
+export async function burst4HookRuns({ tool, root }, sourceFiles, lang, called, hooks, rounds = 5) {
+    if (!hooks?.agyPostTool || !sourceFiles?.length) return [];
+    const env = { ...tool.env, ...tool.speed.serverEnv };
+    const uniqueFiles = [...new Set(sourceFiles)].slice(0, 4);
+    const originals = new Map(uniqueFiles.map((rel) => [rel, readFileSync(join(root, rel), "utf8")]));
+    const buildSnippet = CALL[lang] ?? CALL.typescript;
+    const runs = [];
+    try {
+        for (let r = 0; r <= rounds; r++) {
+            for (const [rel, orig] of originals) writeFileSync(join(root, rel), orig);
+            const conversationId = `speed-burst4-${r}`;
+            const payloads = [];
+            const latestByRel = new Map(originals);
+            for (let i = 0; i < 4; i++) {
+                const rel = uniqueFiles[i % uniqueFiles.length];
+                const abs = join(root, rel);
+                const before = latestByRel.get(rel);
+                const tail = before.slice(-60);
+                const snippet = buildSnippet(called, 400 + r * 10 + i);
+                const after = before + snippet;
+                const startLine = before.slice(0, Math.max(0, before.length - tail.length)).split("\n").length;
+                const endLine = startLine + tail.split("\n").length - 1;
+                latestByRel.set(rel, after);
+                writeFileSync(abs, after);
+                payloads.push(
+                    JSON.stringify({
+                        conversationId,
+                        workspacePaths: [root],
+                        cwd: root,
+                        toolCall: {
+                            name: "replace_file_content",
+                            args: {
+                                TargetFile: abs,
+                                StartLine: startLine,
+                                EndLine: endLine,
+                                TargetContent: tail,
+                                ReplacementContent: tail + snippet,
+                                AllowMultiple: false,
+                            },
+                        },
+                    }),
+                );
+            }
+            const began = performance.now();
+            await Promise.all(payloads.map((input) => timedAsync(hooks.agyPostTool, { cwd: root, env, input })));
+            if (hooks.agyPreInvocation) {
+                await timedAsync(hooks.agyPreInvocation, {
+                    cwd: root,
+                    env,
+                    input: JSON.stringify({ conversationId, workspacePaths: [root], cwd: root }),
+                });
+            } else if (hooks.agyStop) {
+                await timedAsync(hooks.agyStop, {
+                    cwd: root,
+                    env,
+                    input: JSON.stringify({
+                        conversationId,
+                        workspacePaths: [root],
+                        cwd: root,
+                        terminationReason: "NO_TOOL_CALL",
+                        fullyIdle: true,
+                        continuationActive: false,
+                        executionNum: 0,
+                    }),
+                });
+            }
+            const ms = performance.now() - began;
+            if (r) runs.push({ ms });
+        }
+        return runs;
+    } finally {
+        for (const [rel, orig] of originals) writeFileSync(join(root, rel), orig);
     }
 }
 

@@ -5,11 +5,18 @@ import { existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from 
 import { createRequire } from "node:module";
 import { join, resolve } from "node:path";
 import { describe, it } from "node:test";
-import { startDaemon } from "../../src/daemon/plexerd.js";
+import { computeRefreshDebounceMs, createBackgroundEditRunner, startDaemon } from "../../src/daemon/plexerd.js";
 import { buildGraph } from "../../src/graph/build.js";
 import { findStaleLinks } from "../../src/hooks/engine/contract-checks.js";
+import {
+    coalesceEditSnapshots,
+    prepareAgyEditSnapshot,
+    resetEditBurstState,
+} from "../../src/hooks/engine/post-tool/edit-blast.js";
+import { filterFindingsToTouchedNewDebt } from "../../src/hooks/engine/ast-guard.js";
 import { recordReadPostTool } from "../../src/hooks/engine/post-tool/shell-read.js";
 import { closeSqliteStores } from "../../src/storage/sqlite-store.js";
+import { readAgySession } from "../../src/util/session.js";
 import { buildNativeShim, detectCompiler } from "../../src/util/shim.js";
 import { makeShortSocketDir, makeTempDir } from "../helpers/surface-helpers.js";
 
@@ -285,5 +292,136 @@ describe("Wave 4 AGY hook latency and daemon fast-path", () => {
             input: { tool_response: "Showing lines 1-5 of 5" },
         });
         assert.deepEqual(state.seenSpans["src/small.js"], [[1, 5]]);
+    });
+
+    it("coalesces parallel same-file k=4 burst preserving earliest before, raises burst refresh debounce to 250ms, and flushes session on drain", async (t) => {
+        // 1. Refresh debounce raises 40ms -> 250ms when editBurstCount >= 2 without breaking cooldown backoff
+        const now = 500_000;
+        assert.equal(computeRefreshDebounceMs(null, now), 40);
+        assert.equal(computeRefreshDebounceMs(null, now, { editBurstCount: 1 }), 40);
+        assert.equal(computeRefreshDebounceMs(null, now, { editBurstCount: 2 }), 250);
+        assert.equal(computeRefreshDebounceMs(null, now, { editBurstCount: 5 }), 250);
+        assert.equal(
+            computeRefreshDebounceMs({ lastFinishMs: now - 500, burstCount: 1 }, now, { editBurstCount: 4 }),
+            400,
+        );
+
+        // 2. Canonical filterFindingsToTouchedNewDebt dedupes pre-existing and filters to touched lines
+        const filtered = filterFindingsToTouchedNewDebt(
+            [
+                { rule: "empty_catch", severity: "high", line: 2, endLine: 2, message: "old" },
+                { rule: "empty_catch", severity: "high", line: 10, endLine: 10, message: "new" },
+                { rule: "stray_debug_log", severity: "low", line: 20, endLine: 20, message: "untouched" },
+            ],
+            new Set([2, 10]),
+            [{ rule: "empty_catch", severity: "high", line: 2, endLine: 2, message: "old" }],
+        );
+        assert.equal(filtered.length, 1);
+        assert.equal(filtered[0].line, 10);
+
+        // 3. Direct coalesceEditSnapshots preserves earliest before snapshot across 4 edits to the same file
+        const repo = makeContractRepo(t);
+        await buildGraph(repo, { graphOnly: true });
+        resetEditBurstState();
+        const billingPath = join(repo, "src", "billing.js");
+        const v0 = readFileSync(billingPath, "utf8");
+        const v1 = "export function computeInvoiceTotal(amount, tax) {\n    return amount + tax;\n}\n";
+        const v2 = `${v1}// edit 2\n`;
+        const v3 = `${v2}// edit 3\n`;
+        const v4 = `${v3}// edit 4\n`;
+        const agyState = { promptTurnCount: 1 };
+        const snaps = [];
+        for (const [prev, next] of [
+            [v0, v1],
+            [v1, v2],
+            [v2, v3],
+            [v3, v4],
+        ]) {
+            writeFileSync(billingPath, next);
+            snaps.push(
+                prepareAgyEditSnapshot(
+                    [repo],
+                    repo,
+                    billingPath,
+                    agyState,
+                    { sessionId: "coal-1" },
+                    {
+                        Target: prev.trimEnd(),
+                        Replacement: next.trimEnd(),
+                    },
+                ),
+            );
+        }
+        assert.equal(snaps[0].coalescedBurst, false);
+        assert.equal(snaps[1].coalescedBurst, true, "EDIT_BURST_THRESHOLD=2 should activate on edit #2");
+        const coalesced = coalesceEditSnapshots(snaps);
+        assert.equal(coalesced.length, 1);
+        assert.equal(coalesced[0].beforeText, v0);
+        assert.equal(coalesced[0].diskLines.join("\n"), v4);
+        assert.equal(coalesced[0].coalescedCount, 4);
+
+        // 4. End-to-end k=4 parallel burst over plexerd socket: lossless break detection + reliable disk flush on drain
+        writeFileSync(billingPath, v0);
+        const sockDir = makeShortSocketDir(t, "w7-k4-");
+        const sockPath = join(sockDir, "d.sock");
+        const daemon = await startDaemon({ socketPath: sockPath, pkgRoot: ROOT, codeStamp: "w7-k4" });
+        t.after(async () => {
+            await daemon.close();
+            closeSqliteStores();
+        });
+
+        const sid = `w7-k4-burst-${Date.now()}`;
+        const sendHook = async (event, input) => {
+            const res = await ipc.sendRpc(
+                sockPath,
+                {
+                    id: 1,
+                    type: "hook",
+                    event,
+                    input: { conversationId: sid, workspacePaths: [repo], cwd: repo, ...input },
+                },
+                { rpcTimeoutMs: 10_000 },
+            );
+            assert.equal(res.ok, true, `${event} failed: ${res.stderr}`);
+            return JSON.parse(res.stdout);
+        };
+
+        await sendHook("agy-pre-invocation", { prompt: "Add required tax parameter to computeInvoiceTotal" });
+        const writes = [
+            [v0, v1],
+            [v1, v2],
+            [v2, v3],
+            [v3, v4],
+        ];
+        const burstPromises = [];
+        for (const [prev, next] of writes) {
+            writeFileSync(billingPath, next);
+            burstPromises.push(
+                sendHook("agy-post-tool", {
+                    toolCall: {
+                        name: "edit_file",
+                        args: { Path: billingPath, Target: prev.trimEnd(), Replacement: next.trimEnd() },
+                    },
+                }),
+            );
+        }
+        await Promise.all(burstPromises);
+
+        // Drain on PreInvocation must deliver the contract break from v0 -> v4 AND flush session to disk
+        const inv = await sendHook("agy-pre-invocation", {});
+        const msg = inv.injectSteps?.[0]?.systemMessage?.systemMessage ?? "";
+        assert.match(msg, /contract break: computeInvoiceTotal/);
+        assert.match(msg, /src\/cart\.js:L2/);
+        const flushed = readAgySession(sid);
+        assert.ok(flushed.editedFilesInSession?.includes("src/billing.js"), "session must be flushed to disk on drain");
+
+        // 5. BackgroundEditRunner hasInFlight and worker warm-graph cache reuse across consecutive calls
+        const runner = createBackgroundEditRunner({ inProcessRefresh: false });
+        t.after(() => runner.close());
+        assert.equal(runner.hasInFlight(), false);
+        const r1 = await runner.run({ snapshots: [coalesced[0]], stateSlice: {}, callOpts: { sessionId: "w7-r" } });
+        assert.equal(r1?.ok, true);
+        assert.match(r1.results[0]?.advisory ?? "", /src\/cart\.js:L2/);
+        assert.equal(runner.hasInFlight(), false);
     });
 });

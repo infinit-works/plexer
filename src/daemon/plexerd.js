@@ -31,6 +31,7 @@ import {
     registerCleanRepoChecker,
 } from "../util/read-cache.js";
 import { isProvablyReadOnlyCommand, registerWatchEpochProvider } from "../hooks/engine/post-tool/changed-files.js";
+import { coalesceEditSnapshots } from "../hooks/engine/post-tool/edit-blast.js";
 import {
     computeCodeStamp,
     daemonTokenPath,
@@ -57,9 +58,10 @@ const PREFETCH_DEDUP_MAX = 256;
 const PREFETCH_DEDUP_TTL_MS = 60_000;
 const PREFETCH_FOLD_MAX_ENTRIES = 64;
 const PREFETCH_FOLD_MAX_BYTES = 2 * 1024 * 1024;
-const DEFAULT_SHADOW_CHECK_TIMEOUT_MS = 240;
+const DEFAULT_SHADOW_CHECK_TIMEOUT_MS = 1500;
 const SESSION_CACHE_MAX_ENTRIES = 64;
 const SESSION_CACHE_TTL_MS = 30 * 60 * 1000;
+const SESSION_FLUSH_IDLE_MS = 150;
 const ROOT_CACHE_MAX_ENTRIES = 64;
 const ROOT_CACHE_TTL_MS = 5000;
 const DEV_CODE_STAMP_THROTTLE_MS = 15_000;
@@ -75,6 +77,8 @@ const EDIT_WORKER_JOB_TIMEOUT_MS = 15_000;
 const REFRESH_WORKER_JOB_TIMEOUT_MS = 60_000;
 const REFRESH_WORKER_COLD_BUILD_TIMEOUT_MS = 600_000;
 const REFRESH_DEBOUNCE_BASE_MS = 40;
+const REFRESH_DEBOUNCE_BURST_MS = 250;
+const EDIT_BURST_WINDOW_MS = 1500;
 const AGY_EDIT_TOOL_RE = /^(?:edit_file|write_file|replace_file_content|multi_replace_file_content|write_to_file)$/i;
 const VALID_SHIM_HASH_RE = /^[0-9a-f]{64}$/i;
 const REFRESH_COOLDOWN_WINDOW_MS = 3000;
@@ -426,6 +430,53 @@ export function runSerializedForSession(state, sid, fn) {
     return !key || key === "default" ? Promise.resolve().then(fn) : runSerialized(state.sessionChains, key, fn);
 }
 
+function hasInFlightEditWork(state) {
+    return Boolean(
+        state.deferredSessionTasks?.size > 0 || state.pendingEditBatches?.size > 0 || state.editWorker?.hasInFlight?.(),
+    );
+}
+
+function flushDeferredRefreshesIfIdle(state) {
+    if (state.closing || state.draining || hasInFlightEditWork(state) || !state.deferredRefreshRepos?.size) return;
+    const repos = [...state.deferredRefreshRepos];
+    state.deferredRefreshRepos.clear();
+    for (const absRoot of repos) scheduleRefreshForState(state, absRoot);
+}
+
+function flushDirtySession(state, sid = null) {
+    if (!state.dirtySessionFlushes?.size) return;
+    const targets = sid ? (state.dirtySessionFlushes.has(sid) ? [sid] : []) : [...state.dirtySessionFlushes.keys()];
+    for (const key of targets) {
+        const timer = state.dirtySessionFlushes.get(key);
+        if (timer) clearTimeout(timer);
+        state.dirtySessionFlushes.delete(key);
+        const live = state.sessionCache?.get(key);
+        if (live && runtimeMods?.writeAgySession) {
+            try {
+                runtimeMods.writeAgySession(key, live);
+            } catch (err) {
+                debugDaemonError("dirty session flush", err);
+            }
+        }
+    }
+}
+
+function scheduleDirtySessionFlush(state, sid) {
+    if (!sid || !state.dirtySessionFlushes) return;
+    if (state.closing || state.draining) {
+        flushDirtySession(state, sid);
+        return;
+    }
+    const prev = state.dirtySessionFlushes.get(sid);
+    if (prev) clearTimeout(prev);
+    const timer = unrefTimer(
+        setTimeout(() => {
+            flushDirtySession(state, sid);
+        }, SESSION_FLUSH_IDLE_MS),
+    );
+    state.dirtySessionFlushes.set(sid, timer);
+}
+
 function enqueueDeferredSessionTask(state, sid, taskFn) {
     if (state.closing) return null;
     const key = sid ? String(sid) : "__default__";
@@ -451,30 +502,61 @@ function enqueueDeferredSessionTask(state, sid, taskFn) {
     );
     const tracked = next.finally(() => {
         if (state.deferredSessionTasks.get(key) === tracked) state.deferredSessionTasks.delete(key);
+        flushDeferredRefreshesIfIdle(state);
     });
     state.deferredSessionTasks.set(key, tracked);
     return tracked;
 }
 
-async function drainDeferredSessionTasks(state, sid) {
-    if (!state.deferredSessionTasks?.size) return;
+function enqueueDeferredEditBatch(state, sid, { snapshots, run }) {
+    if (state.closing || !Array.isArray(snapshots) || !snapshots.length) return null;
     const key = sid ? String(sid) : "__default__";
-    while (state.deferredSessionTasks.has(key)) {
-        await state.deferredSessionTasks.get(key);
+    const existing = state.pendingEditBatches.get(key);
+    if (existing) {
+        existing.snapshots.push(...snapshots);
+        existing.run = run;
+        return null;
     }
+    const batch = { snapshots: [...snapshots], run };
+    state.pendingEditBatches.set(key, batch);
+    return enqueueDeferredSessionTask(state, sid, async () => {
+        if (state.pendingEditBatches.get(key) === batch) state.pendingEditBatches.delete(key);
+        await batch.run(batch.snapshots);
+    });
 }
 
-/** Runs post-edit analysis off the daemon event loop in a warm worker thread. */
+async function drainDeferredSessionTasks(state, sid) {
+    const key = sid ? String(sid) : "__default__";
+    while (state.deferredSessionTasks?.has(key)) {
+        await state.deferredSessionTasks.get(key);
+    }
+    if (sid) flushDirtySession(state, sid);
+}
+
+function snapshotFileKeys(snapshots) {
+    const keys = new Set();
+    for (const s of snapshots ?? []) {
+        if (s?.repoRoot && s?.rel) keys.add(`${resolve(s.repoRoot)}\0${s.rel}`);
+    }
+    return keys;
+}
+
+/** Runs post-edit analysis off the daemon event loop in a warm worker thread with queued same-file coalescing. */
 class BackgroundEditRunner {
     #state;
     #worker = null;
     #idleTimer = null;
     #nextId = 1;
     #workerUnavailable = false;
-    #jobs = new Map();
+    #active = null; // { id, snapshots, resolve, timer }
+    #pending = []; // [{ payload, resolve }]
 
     constructor(state) {
         this.#state = state;
+    }
+
+    hasInFlight() {
+        return Boolean(this.#active || this.#pending.length > 0);
     }
 
     async run(payload) {
@@ -488,25 +570,69 @@ class BackgroundEditRunner {
             debugDaemonError("edit worker fallback", err);
             return null;
         }
-        const id = this.#nextId++;
         return new Promise((resolveJob) => {
-            const job = { resolve: resolveJob, timer: null };
-            this.#jobs.set(id, job);
-            this.#armOldestJob();
-            try {
-                this.#worker.postMessage({ id, ...payload });
-            } catch (err) {
-                debugDaemonError("edit worker postMessage", err);
-                this.#jobs.delete(id);
-                clearTimeout(job.timer);
-                resolveJob(null);
-                this.#stopWorker();
-            }
+            const coalescedPayload = this.#coalesceIntoPending(payload);
+            this.#pending.push({ payload: coalescedPayload, resolve: resolveJob });
+            this.#dispatchNext();
         });
     }
 
     close() {
         this.#stopWorker();
+    }
+
+    #coalesceIntoPending(payload) {
+        const sid = payload?.callOpts?.sessionId ?? null;
+        const incomingKeys = snapshotFileKeys(payload?.snapshots);
+        if (!incomingKeys.size || !this.#pending.length) {
+            return { ...payload, snapshots: coalesceEditSnapshots(payload?.snapshots ?? []) };
+        }
+        let combinedSnaps = [];
+        let matched = false;
+        const kept = [];
+        for (const item of this.#pending) {
+            const itemSid = item.payload?.callOpts?.sessionId ?? null;
+            const sameSession = sid === itemSid;
+            const overlaps =
+                sameSession && [...snapshotFileKeys(item.payload?.snapshots)].some((k) => incomingKeys.has(k));
+            if (overlaps) {
+                matched = true;
+                combinedSnaps.push(...(item.payload.snapshots ?? []));
+                item.resolve({ ok: true, coalesced: true, results: [], stateDelta: null });
+            } else {
+                kept.push(item);
+            }
+        }
+        if (!matched) return { ...payload, snapshots: coalesceEditSnapshots(payload?.snapshots ?? []) };
+        this.#pending = kept;
+        combinedSnaps.push(...(payload.snapshots ?? []));
+        return { ...payload, snapshots: coalesceEditSnapshots(combinedSnaps) };
+    }
+
+    #dispatchNext() {
+        if (this.#active || !this.#pending.length || !this.#worker) return;
+        const next = this.#pending.shift();
+        const id = this.#nextId++;
+        const snapshots = coalesceEditSnapshots(next.payload?.snapshots ?? []);
+        const job = { id, snapshots, resolve: next.resolve, timer: null };
+        job.timer = unrefTimer(
+            setTimeout(() => {
+                if (this.#active?.id !== id) return;
+                this.#active = null;
+                job.resolve(null);
+                this.#stopWorker();
+            }, EDIT_WORKER_JOB_TIMEOUT_MS),
+        );
+        this.#active = job;
+        try {
+            this.#worker.postMessage({ id, ...next.payload, snapshots });
+        } catch (err) {
+            debugDaemonError("edit worker postMessage", err);
+            clearTimeout(job.timer);
+            this.#active = null;
+            job.resolve(null);
+            this.#stopWorker();
+        }
     }
 
     #ensureWorker() {
@@ -529,36 +655,30 @@ class BackgroundEditRunner {
         this.#worker = worker;
     }
 
-    #armOldestJob() {
-        const [id, job] = this.#jobs.entries().next().value ?? [];
-        if (!job || job.timer) return;
-        job.timer = unrefTimer(
-            setTimeout(() => {
-                this.#jobs.delete(id);
-                job.resolve(null);
-                this.#stopWorker();
-            }, EDIT_WORKER_JOB_TIMEOUT_MS),
-        );
-    }
-
     #finishJob({ id, ok, results, stateDelta }) {
-        const job = this.#jobs.get(id);
-        if (!job) return;
-        this.#jobs.delete(id);
+        const job = this.#active;
+        if (!job || job.id !== id) return;
+        this.#active = null;
         clearTimeout(job.timer);
-        job.resolve(ok ? { ok: true, results, stateDelta } : null);
-        this.#armOldestJob();
-        if (this.#jobs.size > 0) return;
+        job.resolve(ok ? { ok: true, results, stateDelta, snapshots: job.snapshots } : null);
+        if (this.#pending.length > 0) {
+            this.#dispatchNext();
+            return;
+        }
+        flushDeferredRefreshesIfIdle(this.#state);
         clearTimeout(this.#idleTimer);
         this.#idleTimer = unrefTimer(setTimeout(() => this.#retireWorker(), EDIT_WORKER_IDLE_MS));
     }
 
     #failAllJobs() {
-        for (const job of this.#jobs.values()) {
-            clearTimeout(job.timer);
-            job.resolve(null);
+        if (this.#active) {
+            clearTimeout(this.#active.timer);
+            this.#active.resolve(null);
+            this.#active = null;
         }
-        this.#jobs.clear();
+        for (const item of this.#pending) item.resolve(null);
+        this.#pending = [];
+        flushDeferredRefreshesIfIdle(this.#state);
     }
 
     #stopWorker() {
@@ -583,6 +703,8 @@ class BackgroundEditRunner {
         }
     }
 }
+
+export const createBackgroundEditRunner = (state) => new BackgroundEditRunner(state);
 
 function maybeBuildPrivateSocketShim(state) {
     if (
@@ -1123,12 +1245,26 @@ function resolveCachedRepoRoot(state, rt, baseCwd) {
     return root;
 }
 
-export function computeRefreshDebounceMs(stats, now = Date.now()) {
-    if (!stats || !Number.isFinite(stats.lastFinishMs) || now - stats.lastFinishMs >= REFRESH_COOLDOWN_WINDOW_MS) {
-        return REFRESH_DEBOUNCE_BASE_MS;
+function recordRepoEditBurst(state, repoRoot, now = Date.now()) {
+    if (!repoRoot || !state.repoEditBurst) return 0;
+    const abs = resolve(repoRoot);
+    const prev = state.repoEditBurst.get(abs);
+    const count = prev && now - prev.lastMs <= EDIT_BURST_WINDOW_MS ? prev.count + 1 : 1;
+    if (!prev && state.repoEditBurst.size >= 64) {
+        state.repoEditBurst.delete(state.repoEditBurst.keys().next().value);
     }
-    const burst = Math.max(1, Number(stats.burstCount) || 1);
-    return Math.min(REFRESH_DEBOUNCE_MAX_MS, 400 * 2 ** Math.min(burst - 1, 4));
+    state.repoEditBurst.delete(abs);
+    state.repoEditBurst.set(abs, { count, lastMs: now });
+    return count;
+}
+
+export function computeRefreshDebounceMs(stats, now = Date.now(), { editBurstCount = 0 } = {}) {
+    if (stats && Number.isFinite(stats.lastFinishMs) && now - stats.lastFinishMs < REFRESH_COOLDOWN_WINDOW_MS) {
+        const burst = Math.max(1, Number(stats.burstCount) || 1);
+        return Math.min(REFRESH_DEBOUNCE_MAX_MS, 400 * 2 ** Math.min(burst - 1, 4));
+    }
+    const activeBurst = Math.max(Number(editBurstCount) || 0, Number(stats?.editBurstCount) || 0);
+    return activeBurst >= 2 ? REFRESH_DEBOUNCE_BURST_MS : REFRESH_DEBOUNCE_BASE_MS;
 }
 
 function recordRepoRefreshFinish(state, absRoot, now = Date.now()) {
@@ -1349,11 +1485,25 @@ function scheduleRefreshForState(state, repoRoot) {
     const absRoot = resolve(repoRoot);
     invalidateDriftCache(state, absRoot);
     const prev = state.pendingRefreshTimers.get(absRoot);
-    if (prev) clearTimeout(prev);
-    const delayMs = computeRefreshDebounceMs(state.repoRefreshStats?.get(absRoot));
+    if (prev) {
+        clearTimeout(prev);
+        state.pendingRefreshTimers.delete(absRoot);
+    }
+    if (hasInFlightEditWork(state)) {
+        state.deferredRefreshRepos?.add(absRoot);
+        return;
+    }
+    const now = Date.now();
+    const burstEntry = state.repoEditBurst?.get(absRoot);
+    const editBurstCount = burstEntry && now - burstEntry.lastMs <= EDIT_BURST_WINDOW_MS ? burstEntry.count : 0;
+    const delayMs = computeRefreshDebounceMs(state.repoRefreshStats?.get(absRoot), now, { editBurstCount });
     const timer = unrefTimer(
         setTimeout(() => {
             state.pendingRefreshTimers.delete(absRoot);
+            if (hasInFlightEditWork(state)) {
+                state.deferredRefreshRepos?.add(absRoot);
+                return;
+            }
             void launchRepoRefreshJob(state, absRoot);
         }, delayMs),
     );
@@ -1363,6 +1513,7 @@ function scheduleRefreshForState(state, repoRoot) {
 async function closeDaemonServer(state) {
     return (state.closePromise ??= (async () => {
         state.closing = true;
+        flushDirtySession(state);
         if (state.idleTimer) {
             clearTimeout(state.idleTimer);
             state.idleTimer = null;
@@ -1373,6 +1524,8 @@ async function closeDaemonServer(state) {
         }
         for (const t of state.pendingRefreshTimers.values()) clearTimeout(t);
         state.pendingRefreshTimers.clear();
+        state.deferredRefreshRepos?.clear();
+        state.pendingEditBatches?.clear();
         state.editWorker?.close();
         if (state.privateShimChild) {
             try {
@@ -1537,7 +1690,7 @@ async function handleHookMessage(state, msg) {
     }
     const stdout = await runSerializedForSession(state, sid, async () => {
         if (shouldDrainDeferred) await drainDeferredSessionTasks(state, sid);
-        return state.hookDispatchCached(msg.event, msg.input ?? {}, {
+        const resOut = await state.hookDispatchCached(msg.event, msg.input ?? {}, {
             captureStdout: true,
             pluginRoot: msg.envFlags?.pluginRoot,
             callerCwd: msg.envFlags?.callerCwd,
@@ -1554,13 +1707,17 @@ async function handleHookMessage(state, msg) {
             scheduleRefresh: (r) => scheduleRefreshForState(state, r),
             hasInFlightRefresh: (r) => hasActiveDirtyRefresh(state, rt, r),
             deferSessionTask: agyDeferredEdit ? (taskFn) => enqueueDeferredSessionTask(state, sid, taskFn) : undefined,
+            deferEditSnapshots: agyDeferredEdit ? (entry) => enqueueDeferredEditBatch(state, sid, entry) : undefined,
+            scheduleSessionFlush: agyDeferredEdit ? (s) => scheduleDirtySessionFlush(state, s) : undefined,
             runEditInWorker:
                 agyDeferredEdit && state.editWorker ? (payload) => state.editWorker.run(payload) : undefined,
             onFileMutated: (r) => {
+                recordRepoEditBurst(state, r);
                 bumpRepoEditGen(state, r);
                 invalidateDriftCache(state, r);
             },
             onFileEdited: (r) => {
+                recordRepoEditBurst(state, r);
                 bumpRepoEditGen(state, r);
                 invalidateDriftCache(state, r);
                 scheduleRefreshForState(state, r);
@@ -1570,6 +1727,8 @@ async function handleHookMessage(state, msg) {
                 rt.invalidateGraphCaches(contextDirFor(resolve(r)));
             },
         });
+        if (msg.event === "agy-stop" || msg.event === "stop") flushDirtySession(state, sid);
+        return resOut;
     });
     const outText = String(stdout ?? "");
     maybeScheduleTurn0Prefetch(state, rt, { promptEvent, outText, hookCwd, sid });
@@ -1784,6 +1943,9 @@ export async function awaitPendingRepoBuildForCli(state, rt, targetRoot, isReadO
     if (debouncedTimer) {
         clearTimeout(debouncedTimer);
         state.pendingRefreshTimers.delete(absRoot);
+        void launchRepoRefreshJob(state, absRoot);
+    } else if (state.deferredRefreshRepos?.has(absRoot) && !hasInFlightEditWork(state)) {
+        state.deferredRefreshRepos.delete(absRoot);
         void launchRepoRefreshJob(state, absRoot);
     }
     const pending = state.repoRefreshChains?.get(absRoot);
@@ -2393,6 +2555,10 @@ function createDaemonState(socketPath, opts) {
         sessionCache: createSessionLru(),
         sessionChains: new Map(),
         deferredSessionTasks: new Map(),
+        pendingEditBatches: new Map(),
+        deferredRefreshRepos: new Set(),
+        repoEditBurst: new Map(),
+        dirtySessionFlushes: new Map(),
         privateShimAttempted: false,
         privateShimChild: null,
         driftCache: new Map(),

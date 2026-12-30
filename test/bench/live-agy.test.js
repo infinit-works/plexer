@@ -19,17 +19,26 @@ import {
     buildCodegraphMcpConfig,
     buildPlexerAgyHooksJson,
     computeAgyCostUsd,
+    configureAgyArm,
     createSterileBenchHome,
     isAgyModel,
     makeAgyAgentMd,
     parseAgyStreamJson,
     parseAgyTranscript,
+    parsePlexerEnvOverrides,
     resolveAgyEffort,
     resolveAgyPricing,
     verifyAgyIsolation,
     writeCodegraphMcpConfig,
 } from "../../bench/live/agy-runner.js";
-import { compareLive, reportLive } from "../../bench/live/report.js";
+import {
+    compareLive,
+    computeKvCacheHitRate,
+    computeMcNemarFlips,
+    computeUsdBuckets,
+    computeWinCounts,
+    reportLive,
+} from "../../bench/live/report.js";
 import { OUTSIDE, tokensOf } from "../../bench/live/session.js";
 
 const ROOT = resolve(import.meta.dirname, "../..");
@@ -794,5 +803,259 @@ describe("live agy harness", () => {
             assert.equal(parsed.calls, 12);
             assert.equal(parsed.toolUses, 6, "only the 6 actual plexer CLI invocations should count as toolUses");
         });
+    });
+
+    it("validates --plexer-env overrides, derives hooks.json dynamically, asserts which plexer isolation, and tracks middleTruncations/report economics", () => {
+        // 1. parsePlexerEnvOverrides allows safe PLEXER_* and rejects unsafe/forbidden keys
+        assert.deepEqual(parsePlexerEnvOverrides(["PLEXER_TERSE=1", "PLEXER_COMPACT_HASHES=1"]), {
+            PLEXER_COMPACT_HASHES: "1",
+            PLEXER_TERSE: "1",
+        });
+        assert.throws(() => parsePlexerEnvOverrides(["PATH=/tmp"]), /only uppercase PLEXER_\*/);
+        assert.throws(() => parsePlexerEnvOverrides(["PLEXER_DISABLED=1"]), /forbidden --plexer-env key/);
+        assert.throws(() => parsePlexerEnvOverrides(["PLEXER_DAEMON_SOCK=/tmp/s"]), /forbidden --plexer-env key/);
+        assert.throws(() => parsePlexerEnvOverrides(["PLEXER_PKG_ROOT=/tmp/p"]), /forbidden --plexer-env key/);
+        assert.throws(() => parsePlexerEnvOverrides(["NO_EQUALS"]), /expected KEY=VAL/);
+
+        withTempDir((dir) => {
+            // 2. Dynamic hooks.json derivation reflects custom source hooks.json matchers/timeouts without hardcoding
+            const fakePkg = join(dir, "packed", "lib", "node_modules", "@plexer", "cli");
+            mkdirSync(join(fakePkg, "bin"), { recursive: true });
+            const customHooksPath = join(fakePkg, "hooks.json");
+            writeFileSync(
+                customHooksPath,
+                JSON.stringify({
+                    plexer: {
+                        SessionStart: [
+                            {
+                                type: "command",
+                                command: "sh ./bin/plexer-hook-run.sh ./bin/plexer-hook-client.cjs agy-session-start",
+                                timeout: 7,
+                            },
+                        ],
+                        PreInvocation: [
+                            {
+                                type: "command",
+                                command: "sh ./bin/plexer-hook-run.sh ./bin/plexer-hook-client.cjs agy-pre-invocation",
+                                timeout: 19,
+                            },
+                        ],
+                        PreToolUse: [
+                            {
+                                matcher: "run_command|custom_tool",
+                                hooks: [
+                                    {
+                                        type: "command",
+                                        command:
+                                            "sh ./bin/plexer-hook-run.sh ./bin/plexer-hook-client.cjs agy-pre-tool",
+                                        timeout: 11,
+                                    },
+                                ],
+                            },
+                        ],
+                        PostToolUse: [
+                            {
+                                matcher: "edit_file|custom_edit",
+                                hooks: [
+                                    {
+                                        type: "command",
+                                        command:
+                                            "sh ./bin/plexer-hook-run.sh ./bin/plexer-hook-client.cjs agy-post-tool",
+                                        timeout: 13,
+                                    },
+                                ],
+                            },
+                        ],
+                        Stop: [
+                            {
+                                type: "command",
+                                command: "sh ./bin/plexer-hook-run.sh ./bin/plexer-hook-client.cjs agy-stop",
+                                timeout: 12,
+                            },
+                        ],
+                    },
+                }),
+            );
+            const derived = JSON.parse(
+                buildPlexerAgyHooksJson(
+                    join(fakePkg, "bin", "plexer-hook-run.sh"),
+                    join(fakePkg, "bin", "plexer-hook-client.cjs"),
+                    {
+                        sourceHooksPath: customHooksPath,
+                    },
+                ),
+            )["plexer-hooks"];
+            assert.equal(derived.PreToolUse[0].matcher, "run_command|custom_tool");
+            assert.equal(derived.PostToolUse[0].matcher, "edit_file|custom_edit");
+            assert.equal(derived.SessionStart[0].timeout, 7);
+            assert.match(
+                derived.PostToolUse[0].hooks[0].command,
+                /packed\/lib\/node_modules\/@plexer\/cli\/bin\/plexer-hook-run\.sh/,
+            );
+
+            // 3. verifyAgyIsolation asserts `which plexer` inside packedPlexerPrefix
+            const packedPrefix = join(dir, "packed");
+            const packedBin = join(packedPrefix, "bin");
+            const outsideBin = join(dir, "outside-bin");
+            mkdirSync(packedBin, { recursive: true });
+            mkdirSync(outsideBin, { recursive: true });
+            writeFileSync(join(packedBin, "plexer"), "#!/bin/sh\nexit 0\n");
+            writeFileSync(join(outsideBin, "plexer"), "#!/bin/sh\nexit 0\n");
+            chmodSync(join(packedBin, "plexer"), 0o755);
+            chmodSync(join(outsideBin, "plexer"), 0o755);
+
+            const sterile = createSterileBenchHome("which-check", { tmpRoot: dir, realHome: join(dir, "empty-h") });
+            const work = join(dir, "repo");
+            mkdirSync(join(work, ".agents", "agents"), { recursive: true });
+            mkdirSync(join(work, "plexer"), { recursive: true });
+            const hPath = join(work, ".agents", "hooks.json");
+            writeFileSync(
+                hPath,
+                buildPlexerAgyHooksJson(
+                    join(fakePkg, "bin", "plexer-hook-run.sh"),
+                    join(fakePkg, "bin", "plexer-hook-client.cjs"),
+                ),
+            );
+            writeFileSync(
+                join(work, ".agents", "agents", "bench-plexer.md"),
+                makeAgyAgentMd({
+                    name: "bench-plexer",
+                    description: "p",
+                    body: "Work.",
+                    hooksPath: hPath,
+                    inheritMcp: false,
+                }),
+            );
+            assert.deepEqual(
+                verifyAgyIsolation({
+                    setup: "plexer",
+                    workDir: work,
+                    sterileHomeDir: sterile.homeDir,
+                    packedPlexerPrefix: packedPrefix,
+                    env: {
+                        PLEXER_DISABLE_HOOKS: "0",
+                        PLEXER_DAEMON_SOCK: join(dir, "d.sock"),
+                        PATH: `${packedBin}:${outsideBin}`,
+                    },
+                }),
+                { ok: true },
+            );
+            assert.throws(
+                () =>
+                    verifyAgyIsolation({
+                        setup: "plexer",
+                        workDir: work,
+                        sterileHomeDir: sterile.homeDir,
+                        packedPlexerPrefix: packedPrefix,
+                        env: {
+                            PLEXER_DISABLE_HOOKS: "0",
+                            PLEXER_DAEMON_SOCK: join(dir, "d.sock"),
+                            PATH: `${outsideBin}:${packedBin}`,
+                        },
+                    }),
+                /which plexer/,
+            );
+
+            // 4. configureAgyArm injects plexerEnv ONLY into plexer arm (never into none arm)
+            const noneWork = join(dir, "none-work");
+            mkdirSync(noneWork, { recursive: true });
+            execFileSync("git", ["init", "-q"], { cwd: noneWork });
+            const noneCfg = configureAgyArm({
+                setup: "none",
+                workDir: noneWork,
+                runDir: dir,
+                sterileHome: sterile,
+                plexerEnv: { PLEXER_COMPACT_HASHES: "1" },
+            });
+            assert.equal(noneCfg.env.PLEXER_COMPACT_HASHES, undefined);
+            assert.deepEqual(noneCfg.plexerEnv, {});
+            sterile.cleanup();
+
+            // 5. parseAgyTranscript counts >10KB AGY middle truncations and preToolHookErrors
+            const txPath = join(dir, "trunc.jsonl");
+            writeFileSync(
+                txPath,
+                `${[
+                    {
+                        type: "GENERIC",
+                        content: "Command output:\n<truncated 12000 of 22000 bytes from the middle of the output>\n",
+                    },
+                    {
+                        type: "GENERIC",
+                        content: "Small output:\n<truncated 100 of 8000 bytes from the middle of the output>\n",
+                    },
+                    {
+                        type: "GENERIC",
+                        content: "failed to unmarshal result from hook plexer-hooks",
+                    },
+                ]
+                    .map((s) => JSON.stringify(s))
+                    .join("\n")}\n`,
+            );
+            const parsedTx = parseAgyTranscript(txPath, { setup: "plexer", model: "gemini-4-neon-high" });
+            assert.equal(parsedTx.middleTruncations, 1, "only >10240B truncations should count");
+            assert.equal(parsedTx.preToolHookErrors, 1);
+        });
+
+        // 6. Enriched reportLive economics helpers and table
+        const tasks = [
+            { project: "p", commit: "1".repeat(40) },
+            { project: "p", commit: "2".repeat(40) },
+            { project: "p", commit: "3".repeat(40) },
+        ];
+        const mk = (task, setup, extra) => ({
+            project: task.project,
+            commit: task.commit,
+            setup,
+            model: "gemini-4-neon-high",
+            passed: true,
+            technical: false,
+            timedOut: false,
+            leakDetected: false,
+            usd: 1.0,
+            seconds: 100,
+            turns: 10,
+            calls: 10,
+            toolUses: setup === "none" ? 0 : 3,
+            notes: setup === "plexer" ? 2 : 0,
+            driftWarnings: 0,
+            middleTruncations: setup === "none" ? 2 : 0,
+            setupSeconds: 1,
+            tokens: {
+                input: 50_000,
+                cacheWrite5m: 50_000,
+                cacheWrite1h: 0,
+                cacheRead: 900_000,
+                output: 40_000,
+                thinking: 30_000,
+            },
+            ...extra,
+        });
+        const runs = [
+            mk(tasks[0], "none", { passed: true, usd: 2.0, seconds: 200 }),
+            mk(tasks[0], "plexer", { passed: true, usd: 1.0, seconds: 120 }),
+            mk(tasks[1], "none", { passed: false, usd: 2.0, seconds: 200 }),
+            mk(tasks[1], "plexer", { passed: true, usd: 1.5, seconds: 150 }),
+            mk(tasks[2], "none", { passed: false, usd: 1.0, seconds: 100 }),
+            mk(tasks[2], "plexer", { passed: false, usd: 1.2, seconds: 110 }),
+        ];
+        const items = tasks.map((task) => ({
+            task,
+            none: runs.find((r) => r.commit === task.commit && r.setup === "none"),
+            plexer: runs.find((r) => r.commit === task.commit && r.setup === "plexer"),
+        }));
+        assert.equal(Number(computeKvCacheHitRate(items.map((i) => i.plexer)).toFixed(3)), 0.9);
+        const buckets = computeUsdBuckets([items[0].plexer]);
+        // thinking: 30k*15/1e6=0.45, cacheRead: 900k*0.15/1e6=0.135, in+w: 100k*3/1e6=0.30, non-think out: 10k*15/1e6=0.15
+        assert.equal(Number(buckets.thinking.toFixed(3)), 0.45);
+        assert.equal(Number(buckets.cacheRead.toFixed(3)), 0.135);
+        assert.equal(Number(buckets.inputAndCacheWrite.toFixed(3)), 0.3);
+        assert.equal(Number(buckets.output.toFixed(3)), 0.15);
+        assert.deepEqual(computeWinCounts(items, "plexer"), { usdWins: 2, wallWins: 2, total: 3 });
+        assert.deepEqual(computeMcNemarFlips(items, "plexer"), { ss: 1, us: 1, su: 0, uu: 1 });
+        const rep = reportLive(tasks, runs, ["none", "plexer"]);
+        assert.match(rep, /KV hit \| USD \(Think \/ CacheR \/ In\+W \/ Out\) \| USD wins \| Wall wins \| McNemar/);
+        assert.match(rep, /\| plexer \| 90\.0% \| .* \| 2\/3 \| 2\/3 \| 1\/1\/0\/1 \| 0 \|/);
+        assert.match(rep, /\| none \| 90\.0% \| .* \| – \| – \| – \| 6 \|/);
     });
 });

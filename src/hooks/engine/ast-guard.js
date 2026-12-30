@@ -145,7 +145,7 @@ function runLightweightFallbackSlop(filePath, content, touchedSet, lang, { scanA
     return findings;
 }
 
-function filterFindingsToTouchedNewDebt(findings, touchedSet, beforeFindings = null) {
+export function filterFindingsToTouchedNewDebt(findings, touchedSet, beforeFindings = null) {
     const preKeys = new Set((beforeFindings ?? []).filter(Boolean).map((bf) => `${bf.rule}::${bf.message}`));
     const out = [];
     const seen = new Set();
