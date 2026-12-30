@@ -216,9 +216,26 @@ function collectCrossArtifactTwoHopLinks(graph, byId, found, code, relationSet, 
     return links.sort(compareArtifactLinks).slice(0, MAX_CROSS_ARTIFACT_HOP2);
 }
 
+const artifactEdgePresenceCache = new WeakMap();
+
+function hasAnyArtifactEdge(graph) {
+    const count = graph.edges?.length ?? 0;
+    const cached = artifactEdgePresenceCache.get(graph);
+    if (cached && cached.count === count) return cached.found;
+    let found = false;
+    for (const e of graph.edges ?? []) {
+        if (ARTIFACT_LINK_RELATIONS.has(e.relation)) {
+            found = true;
+            break;
+        }
+    }
+    artifactEdgePresenceCache.set(graph, { count, found });
+    return found;
+}
+
 export function artifactLinksForTarget(graph, nodeIds, opts = {}) {
     const idSet = toNodeIdSet(nodeIds);
-    if (!graph || !idSet.size) return [];
+    if (!graph || !idSet.size || !hasAnyArtifactEdge(graph)) return [];
     const byId = graph._byId ?? new Map((graph.nodes ?? []).map((n) => [n.id, n]));
     const relationSet = opts.includeSchema === false ? NON_SCHEMA_ARTIFACT_LINK_RELATIONS : ARTIFACT_LINK_RELATIONS;
     const includeBroken = opts.includeBroken !== false;

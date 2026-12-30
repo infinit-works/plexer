@@ -286,8 +286,38 @@ function renderMap(idx, rows) {
 }
 
 /** How much a line says about the question, going by the part that would be printed. */
-const valueOf = (line, rarity) =>
-    [...new Set(searchWords(clip(line, MAX_LINE)))].reduce((sum, word) => sum + (rarity.get(word) ?? 0), 0);
+function valueOf(line, rarity) {
+    if (!rarity?.size) return 0;
+    let sum = 0;
+    let seen = null;
+    for (const word of searchWords(clip(line, MAX_LINE))) {
+        const w = rarity.get(word);
+        if (!w) continue;
+        if (!seen) seen = new Set();
+        if (seen.has(word)) continue;
+        seen.add(word);
+        sum += w;
+    }
+    return sum;
+}
+
+/** Precomputes per-line match scores and comment flags once per symbol span so fitBlock/excerpt never re-tokenize. */
+function scoreSpanLines(lines, start, end, rarity) {
+    const total = end - start + 1;
+    const lineVals = new Float64Array(total);
+    const isComment = new Uint8Array(total);
+    let inDocstring = false;
+    for (let l = start; l <= end; l++) {
+        const raw = lines[l - 1];
+        const tripleCount = (raw.match(/"""|'''/g) ?? []).length;
+        const commentish = inDocstring || COMMENT_OR_BLANK.test(raw);
+        if (tripleCount % 2 === 1) inDocstring = !inDocstring;
+        const idx = l - start;
+        if (commentish) isComment[idx] = 1;
+        lineVals[idx] = valueOf(raw, rarity);
+    }
+    return { start, end, total, lineVals, isComment };
+}
 
 /** Lines of a multi-line declaration header starting at `start`, up to the closing signature delimiter. */
 function signatureEnd(lines, start, end, limit) {
@@ -309,7 +339,7 @@ function signatureEnd(lines, start, end, limit) {
 }
 
 /** Boosts the highest-density contiguous body window inside a >50L symbol so excerpts stay readable instead of scattering 1-liners. */
-function boostContiguousBodyWindow(lines, span, sigEnd, end, maxLines, isCommentLine, rarity, want) {
+function boostContiguousBodyWindow(lines, span, sigEnd, end, maxLines, scored, want) {
     const bodyBudget = Math.max(0, maxLines - (sigEnd - span.start + 1));
     if (bodyBudget <= 0) return;
     const lineScore = new Float64Array(end - span.start + 1);
@@ -318,12 +348,13 @@ function boostContiguousBodyWindow(lines, span, sigEnd, end, maxLines, isComment
         const raw = lines[l - 1];
         if (!raw.trim() || TRIVIAL_LINE.test(raw)) continue;
         execBody.push(l);
-        const commentish = isCommentLine.has(l);
-        const matched = valueOf(raw, rarity);
+        const idx = l - span.start;
+        const commentish = scored.isComment[idx] === 1;
+        const matched = scored.lineVals[idx];
         let score = commentish ? 0.15 : 1.0;
         if (matched) score += commentish ? 0.8 + matched * 0.2 : 12 + matched * 2;
         if (!commentish && BRANCH_LINE.test(raw)) score += /\breturn\b/.test(raw) ? 3.5 : 2.0;
-        lineScore[l - span.start] = score;
+        lineScore[idx] = score;
     }
     if (!execBody.length) return;
     const k = Math.min(Math.max(6, Math.floor(bodyBudget * 0.72)), execBody.length);
@@ -340,17 +371,18 @@ function boostContiguousBodyWindow(lines, span, sigEnd, end, maxLines, isComment
     }
     for (let i = bestStartIdx; i < bestStartIdx + k; i++) {
         const l = execBody[i];
-        const own = lineScore[l - span.start];
-        want(l, (isCommentLine.has(l) ? 2.5 : 22) + own * 0.5);
+        const idx = l - span.start;
+        const own = lineScore[idx];
+        want(l, (scored.isComment[idx] ? 2.5 : 22) + own * 0.5);
     }
 }
 
 /**
  * A whole body when it is short. Otherwise the signature, matched regions with neighboring context, branches, and
  * remaining executable code lines up to `maxLines`.
- * @param {{ maxLines: number, wholeUpTo?: number, keyLines?: number[], rarity?: Map<string, number> }} view
+ * @param {{ maxLines: number, wholeUpTo?: number, keyLines?: number[], rarity?: Map<string, number>, scored?: object }} view
  */
-function excerpt(lines, node, { maxLines, wholeUpTo = maxLines, keyLines = [], rarity = new Map() }) {
+function excerpt(lines, node, { maxLines, wholeUpTo = maxLines, keyLines = [], rarity = new Map(), scored = null }) {
     const span = parseNodeSpan(node);
     if (!span || span.start > lines.length) return null;
     const end = Math.min(span.end, lines.length);
@@ -364,6 +396,7 @@ function excerpt(lines, node, { maxLines, wholeUpTo = maxLines, keyLines = [], r
     if (total <= Math.min(wholeUpTo, maxLines)) {
         for (let l = span.start; l <= end; l++) want(l, 1, true);
     } else {
+        const lineInfo = scored ?? scoreSpanLines(lines, span.start, end, rarity);
         const sigEnd = signatureEnd(lines, span.start, end, Math.min(8, Math.max(2, Math.floor(maxLines / 3))));
         want(span.start, 100, true);
         for (let l = span.start + 1; l <= sigEnd; l++) want(l, 80);
@@ -372,16 +405,12 @@ function excerpt(lines, node, { maxLines, wholeUpTo = maxLines, keyLines = [], r
             want(line - 1, 20);
             want(line + 1, 20);
         }
-        let inDocstring = false;
-        const isCommentLine = new Set();
         const branchScore = total > 50 && keyLines.length === 0 ? 3 : 4;
         for (let l = span.start; l <= end; l++) {
             const raw = lines[l - 1];
-            const tripleCount = (raw.match(/"""|'''/g) ?? []).length;
-            const commentish = inDocstring || COMMENT_OR_BLANK.test(raw);
-            if (tripleCount % 2 === 1) inDocstring = !inDocstring;
-            if (commentish) isCommentLine.add(l);
-            const matched = valueOf(raw, rarity);
+            const idx = l - span.start;
+            const commentish = lineInfo.isComment[idx] === 1;
+            const matched = lineInfo.lineVals[idx];
             if (matched) {
                 if (commentish) {
                     want(l, 1.2 + Math.min(1.0, matched * 0.15));
@@ -395,14 +424,14 @@ function excerpt(lines, node, { maxLines, wholeUpTo = maxLines, keyLines = [], r
             if (!commentish && BRANCH_LINE.test(raw)) want(l, branchScore);
         }
         if (total > 50 && keyLines.length === 0 && !CONTAINER_KINDS.has(node.kind)) {
-            boostContiguousBodyWindow(lines, span, sigEnd, end, maxLines, isCommentLine, rarity, want);
+            boostContiguousBodyWindow(lines, span, sigEnd, end, maxLines, lineInfo, want);
         }
         // Fill remaining line capacity with contiguous executable code before pure doc/comment filler.
         for (let l = span.start; l <= end; l++) {
             if (keep.has(l)) continue;
             const raw = lines[l - 1];
             if (TRIVIAL_LINE.test(raw)) continue;
-            if (isCommentLine.has(l)) {
+            if (lineInfo.isComment[l - span.start] === 1) {
                 if (raw.trim()) want(l, 0.3);
                 continue;
             }
@@ -448,16 +477,19 @@ function topLevelFinder(graph, read, rarity) {
     return (path) => {
         if (known.has(path)) return known.get(path);
         const lines = read(path) ?? [],
-            inside = new Set(),
+            inside = new Uint8Array(lines.length + 1),
             found = new Map(),
             directNonComment = [];
         for (const node of graph._nodesByPath.get(path) ?? []) {
             const span = isSymbol(node) ? parseNodeSpan(node) : null;
-            if (span) for (let line = startWithComment(span, lines); line <= span.end; line++) inside.add(line);
+            if (span) {
+                const end = Math.min(span.end, lines.length);
+                for (let line = Math.max(1, startWithComment(span, lines)); line <= end; line++) inside[line] = 1;
+            }
         }
         lines.forEach((text, i) => {
             const lineNum = i + 1;
-            const rawVal = inside.has(lineNum) ? 0 : valueOf(text, rarity);
+            const rawVal = inside[lineNum] ? 0 : valueOf(text, rarity);
             if (rawVal) {
                 const isComment = COMMENT_OR_BLANK.test(text);
                 const value = isComment ? rawVal * 0.35 : rawVal;
@@ -466,7 +498,7 @@ function topLevelFinder(graph, read, rarity) {
             }
         });
         const creditNeighbor = (lineNum, val) => {
-            if (lineNum < 1 || lineNum > lines.length || inside.has(lineNum)) return;
+            if (lineNum < 1 || lineNum > lines.length || inside[lineNum]) return;
             const text = lines[lineNum - 1];
             if (!text.trim() || COMMENT_OR_BLANK.test(text)) return;
             found.set(lineNum, Math.max(found.get(lineNum) ?? 0, val));
@@ -491,11 +523,17 @@ const blockOf = (node, cut, note = "") =>
  * @param {(maxLines: number) => object | null} cutTo
  * @param {number[]} sizes Longest first. The last one may take all the bytes `left`, the others only their `share`.
  */
-function fitBlock(node, cutTo, sizes, left, share = left) {
+function fitBlock(node, cutTo, sizes, left, share = left, totalLines = Infinity) {
+    let triedWhole = false;
+    const lastSize = sizes.at(-1);
     for (const maxLines of sizes) {
+        if (maxLines !== lastSize && maxLines >= totalLines) {
+            if (triedWhole) continue;
+            triedWhole = true;
+        }
         const cut = cutTo(maxLines);
         const bytes = cut ? Buffer.byteLength(blockOf(node, cut)) + 2 : Infinity;
-        if (bytes <= (maxLines === sizes.at(-1) ? left : Math.min(share, left))) return { cut, bytes };
+        if (bytes <= (maxLines === lastSize ? left : Math.min(share, left))) return { cut, bytes };
     }
     return null;
 }
@@ -670,14 +708,29 @@ function appendReplacementLines(rep, out, expandedNums) {
     }
 }
 
-function excerptOversizedFocusInFoldedLines(keptLines, focusMembers, fileLines, rarity, targetChildLines) {
+function excerptOversizedFocusInFoldedLines(
+    keptLines,
+    focusMembers,
+    fileLines,
+    rarity,
+    targetChildLines,
+    scoredById = null,
+) {
     const spans = focusMembers
         .map((m) => ({ node: m, span: parseNodeSpan(m) }))
         .filter(({ span }) => span && span.end - span.start + 1 > Math.min(40, targetChildLines + 4));
     if (!spans.length) return null;
     const replacements = new Map();
     for (const { node: m, span } of spans) {
-        const subCut = excerpt(fileLines, m, { maxLines: targetChildLines, rarity });
+        let scored = scoredById?.get(m.id);
+        if (!scored && scoredById) {
+            const end = Math.min(span.end, fileLines.length);
+            if (span.start <= fileLines.length) {
+                scored = scoreSpanLines(fileLines, span.start, end, rarity);
+                scoredById.set(m.id, scored);
+            }
+        }
+        const subCut = excerpt(fileLines, m, { maxLines: targetChildLines, rarity, scored });
         if (!subCut?.text) continue;
         replacements.set(span.start, {
             start: span.start,
@@ -726,10 +779,12 @@ function foldedContainerCut(
     if (!span || span.end - span.start + 1 <= 45) return null;
     const focus = outlineOnly ? [] : focusMembers.map((m) => qualifiedName(m) || m.name).filter(Boolean);
     if (!outlineOnly && !focus.length) return null;
+    const fileLines = read ? read(node.path) : null;
     const view = buildFoldedFileView(root, node.path, {
         graph,
         range: [span.start, span.end],
         compactTargetBytes: Math.max(360, maxBytes - 48),
+        ...(fileLines ? { lines: fileLines, trustedRel: true, skipStats: true } : {}),
         ...(outlineOnly ? { outlineOnly: true } : { focus }),
     });
     if (view.error || !view.foldedCount) return null;
@@ -766,16 +821,21 @@ function foldedContainerCut(
     const cut = { text: kept.join("\n"), complete: false, lines: expandedNums, folded: true };
     const bytes = Buffer.byteLength(blockOf(node, cut)) + 2;
     if (bytes <= maxBytes) return { cut, bytes };
-    if (!outlineOnly && read) {
-        const fileLines = read(node.path);
-        if (fileLines?.length) {
-            for (const childLines of [36, 28, 22, 16, 12]) {
-                const shrunk = excerptOversizedFocusInFoldedLines(kept, focusMembers, fileLines, rarity, childLines);
-                if (!shrunk) break;
-                const shrunkCut = { text: shrunk.text, complete: false, lines: shrunk.lines, folded: true };
-                const shrunkBytes = Buffer.byteLength(blockOf(node, shrunkCut)) + 2;
-                if (shrunkBytes <= maxBytes) return { cut: shrunkCut, bytes: shrunkBytes };
-            }
+    if (!outlineOnly && fileLines?.length) {
+        const scoredById = new Map();
+        for (const childLines of [36, 28, 22, 16, 12]) {
+            const shrunk = excerptOversizedFocusInFoldedLines(
+                kept,
+                focusMembers,
+                fileLines,
+                rarity,
+                childLines,
+                scoredById,
+            );
+            if (!shrunk) break;
+            const shrunkCut = { text: shrunk.text, complete: false, lines: shrunk.lines, folded: true };
+            const shrunkBytes = Buffer.byteLength(blockOf(node, shrunkCut)) + 2;
+            if (shrunkBytes <= maxBytes) return { cut: shrunkCut, bytes: shrunkBytes };
         }
     }
     return null;
@@ -893,7 +953,7 @@ function tryFoldLargeContainerBlock({ root, graph, read, rarity, places, cuts, n
             bestMember = matchedChildren[0];
         }
         if (!folded && containerLines > 100) {
-            folded = foldedContainerCut(root, graph, node, [], share, { outlineOnly: true });
+            folded = foldedContainerCut(root, graph, node, [], share, { outlineOnly: true, read });
         }
     }
     return { folded, containerLines, bestMember };
@@ -1020,11 +1080,21 @@ function bestSources(
             recordAddedNode(node);
             return true;
         }
+        let scored = null;
+        let totalSpanLines = Infinity;
+        if (!isWholeFile(node)) {
+            const sp = parseNodeSpan(node);
+            if (sp && sp.start <= lines.length) {
+                const end = Math.min(sp.end, lines.length);
+                totalSpanLines = end - sp.start + 1;
+                scored = scoreSpanLines(lines, sp.start, end, rarity);
+            }
+        }
         const cutTo = (maxLines) =>
             isWholeFile(node)
                 ? printLines(lines, best(topLevel(node.path), Math.min(maxLines, MAX_TOP_LEVEL_LINES)), 1, lines.length)
-                : excerpt(lines, node, { maxLines, rarity });
-        const fit = fitBlock(node, cutTo, ANSWER_SIZES, left, share);
+                : excerpt(lines, node, { maxLines, rarity, scored });
+        const fit = fitBlock(node, cutTo, ANSWER_SIZES, left, share, totalSpanLines);
         if (fit) {
             cuts.set(node, fit.cut);
             left -= fit.bytes;
@@ -1764,9 +1834,12 @@ function referencedTypesSection(
     maxBytes = MAX_TYPES_BYTES,
     maxTypes = 5,
     maxLine = MAX_TYPE_LINE,
+    enrichCache = null,
 ) {
     if (!shown.length || maxBytes < 60) return "";
-    const ranked = collectReferencedTypes(graph, idx, read, shown);
+    const ranked = enrichCache
+        ? (enrichCache.types ??= collectReferencedTypes(graph, idx, read, shown))
+        : collectReferencedTypes(graph, idx, read, shown);
     if (!ranked.length) return "";
     const byFile = new Map();
     let used = Buffer.byteLength("Types:");
@@ -1839,9 +1912,19 @@ function collectExternalCallSites(idx, read, shown) {
 }
 
 /** Compact 1-line external caller call-site contract strip for top production symbols. */
-function externalCallersSection(idx, read, shown, maxBytes = MAX_CALLERS_BYTES, maxCallers = 2, maxLine = 80) {
+function externalCallersSection(
+    idx,
+    read,
+    shown,
+    maxBytes = MAX_CALLERS_BYTES,
+    maxCallers = 2,
+    maxLine = 80,
+    enrichCache = null,
+) {
     if (!shown.length || maxBytes < 60) return "";
-    const candidates = collectExternalCallSites(idx, read, shown);
+    const candidates = enrichCache
+        ? (enrichCache.callers ??= collectExternalCallSites(idx, read, shown))
+        : collectExternalCallSites(idx, read, shown);
     if (!candidates.length) return "";
     const picked = [];
     const seenFiles = new Set();
@@ -1971,14 +2054,27 @@ function coupledTestContractsSection(
     return out.length > 1 ? out.join("\n") : "";
 }
 
-function formatPlexerHintTestLine(root, topTest, targetRel, prod, { maxBytes, read, queryTerms, includeFilter }) {
+function formatPlexerHintTestLine(
+    root,
+    topTest,
+    targetRel,
+    prod,
+    { maxBytes, read, queryTerms, includeFilter, enrichCache = null },
+) {
     if (includeFilter && read) {
-        const topFn = extractTopTestContracts(read(topTest), {
-            queryTerms,
-            symbolNames: prod.map((n) => n.name).filter(Boolean),
-            maxTests: 1,
-            maxAssertionsPerTest: 0,
-        })[0];
+        let topFn;
+        if (enrichCache && "topTestFn" in enrichCache) {
+            topFn = enrichCache.topTestFn;
+        } else {
+            topFn =
+                extractTopTestContracts(read(topTest), {
+                    queryTerms,
+                    symbolNames: prod.map((n) => n.name).filter(Boolean),
+                    maxTests: 1,
+                    maxAssertionsPerTest: 0,
+                })[0] ?? null;
+            if (enrichCache) enrichCache.topTestFn = topFn;
+        }
         if (topFn?.name) {
             const filterCmd = formatSingleTestFilterCommand(detectTestRunner(root)?.kind, topTest, topFn.name);
             const filteredLine = `Tests: ${topTest} -> ${filterCmd}`;
@@ -2025,17 +2121,32 @@ function coupledTestsFooter(
     graph,
     shown,
     maxBytes = MAX_TESTS_BYTES,
-    { singleLine = false, plexerTest = false, read = null, queryTerms = [], includeFilter = true } = {},
+    {
+        singleLine = false,
+        plexerTest = false,
+        read = null,
+        queryTerms = [],
+        includeFilter = true,
+        enrichCache = null,
+    } = {},
 ) {
     if (!shown.length || maxBytes < 48) return "";
     const prod = shown.filter((node) => !isTestPath(node.path));
     if (!prod.length) return "";
-    const { allTests, scores } = rankCoupledTestFiles(root, graph, prod);
+    const { allTests, scores } = enrichCache
+        ? (enrichCache.coupledTests ??= rankCoupledTestFiles(root, graph, prod))
+        : rankCoupledTestFiles(root, graph, prod);
     if (!allTests.length) return "";
     if (plexerTest) {
         const topTest = allTests[0];
         const targetRel = scores.get(topTest)?.prodFile ?? prod[0].path;
-        return formatPlexerHintTestLine(root, topTest, targetRel, prod, { maxBytes, read, queryTerms, includeFilter });
+        return formatPlexerHintTestLine(root, topTest, targetRel, prod, {
+            maxBytes,
+            read,
+            queryTerms,
+            includeFilter,
+            enrichCache,
+        });
     }
     return formatRunnerTestsFooter(root, allTests, maxBytes, singleLine);
 }
@@ -2211,6 +2322,7 @@ function buildEnrichedSections({
     prodPlaces,
     hasFurtherCandidates = false,
     queryTerms = [],
+    enrichCache = null,
 }) {
     const allowEnrich = shown.length > 0 && effectiveBudget >= 2400;
     const sectionBytes = (s) => (s ? Buffer.byteLength(s) + 2 : 0);
@@ -2219,12 +2331,14 @@ function buildEnrichedSections({
 
     if (isHint) {
         const typesCap = allowEnrich ? Math.min(130, remBudget()) : 0;
-        const typesSection = typesCap >= 60 ? referencedTypesSection(graph, idx, read, shown, typesCap, 2, 85) : "";
+        const typesSection =
+            typesCap >= 60 ? referencedTypesSection(graph, idx, read, shown, typesCap, 2, 85, enrichCache) : "";
         used += sectionBytes(typesSection);
 
         // Reserve up to 160 B for Turn-0 Callers before furtherPlaces so Callers: fires when callers exist.
         const callersCap = allowEnrich ? Math.min(HINT_CALLERS_CAP_BYTES, remBudget()) : 0;
-        const callersSection = callersCap >= 60 ? externalCallersSection(idx, read, shown, callersCap, 2, 72) : "";
+        const callersSection =
+            callersCap >= 60 ? externalCallersSection(idx, read, shown, callersCap, 2, 72, enrichCache) : "";
         used += sectionBytes(callersSection);
 
         // Enable filtered `plexer test <testPath> -- <filter>` directly on Turn-0 hints with 155 B cap.
@@ -2237,6 +2351,7 @@ function buildEnrichedSections({
                       read,
                       queryTerms,
                       includeFilter: true,
+                      enrichCache,
                   })
                 : "";
         used += sectionBytes(testsSection);
@@ -2334,6 +2449,7 @@ function expandHintEnrichments({
     testsSection,
     callersSection,
     leftover,
+    enrichCache = null,
 }) {
     let nextTypes = typesSection;
     let nextTests = testsSection;
@@ -2343,7 +2459,7 @@ function expandHintEnrichments({
         const curTypesBytes = nextTypes ? Buffer.byteLength(nextTypes) + 2 : 0;
         const expandedTypesCap = Math.min(240, curTypesBytes + avail);
         if (expandedTypesCap > 130) {
-            const expanded = referencedTypesSection(graph, idx, read, shown, expandedTypesCap, 3, 105);
+            const expanded = referencedTypesSection(graph, idx, read, shown, expandedTypesCap, 3, 105, enrichCache);
             const newBytes = expanded ? Buffer.byteLength(expanded) + 2 : 0;
             if (newBytes > curTypesBytes && newBytes - curTypesBytes <= avail) {
                 nextTypes = expanded;
@@ -2361,6 +2477,7 @@ function expandHintEnrichments({
                 read,
                 queryTerms,
                 includeFilter: true,
+                enrichCache,
             });
             const newBytes = expanded ? Buffer.byteLength(expanded) + 2 : 0;
             if (newBytes > curTestsBytes && newBytes - curTestsBytes <= avail) {
@@ -2373,7 +2490,7 @@ function expandHintEnrichments({
         const curCallersBytes = nextCallers ? Buffer.byteLength(nextCallers) + 2 : 0;
         const expandedCallersCap = Math.min(210, curCallersBytes + avail);
         if (expandedCallersCap > Math.max(96, curCallersBytes)) {
-            const expanded = externalCallersSection(idx, read, shown, expandedCallersCap, 2, 84);
+            const expanded = externalCallersSection(idx, read, shown, expandedCallersCap, 2, 84, enrichCache);
             const newBytes = expanded ? Buffer.byteLength(expanded) + 2 : 0;
             if (newBytes > curCallersBytes && newBytes - curCallersBytes <= avail) {
                 nextCallers = expanded;
@@ -2419,7 +2536,7 @@ function canEmitCandidatePlacesFallback(ranking, prodPlaces, view, isRelevant) {
 }
 
 /** A question: compact top-ranked map, source of the best implementations, then further places. */
-function answerQuestion({ root, graph, idx, budget, title, isHint, question }, ranking) {
+function answerQuestion({ root, graph, idx, budget, title, isHint, question, read: sharedRead }, ranking) {
     const places = ranking.ranked.filter(({ node }) => isSymbol(node) || (isWholeFile(node) && !isArtifactNode(node)));
     const documents = isHint ? "" : documentLine(ranking);
     if (!places.length)
@@ -2433,7 +2550,7 @@ function answerQuestion({ root, graph, idx, budget, title, isHint, question }, r
               }
             : null;
     const { rarity } = ranking,
-        read = fileReader(root),
+        read = sharedRead ?? fileReader(root, { lineCache: (graph._lineCache ??= new Map()) }),
         topLevel = topLevelFinder(graph, read, rarity),
         namedSet = new Set(ranking.named),
         literalNames = new Set(question.match(/\b[A-Z][A-Za-z0-9_]{2,}\b/g) ?? []),
@@ -2588,6 +2705,7 @@ function answerQuestion({ root, graph, idx, budget, title, isHint, question }, r
     const topSection = top.text ? `Top places:\n${top.text}` : "";
     const skipFurther = [...shown, ...top.listed];
     const hasFurtherCandidates = places.some(({ node }) => !isSkippedByShownList(skipFurther, cutByNode, node));
+    const enrichCache = {};
     const { typesSection, callersSection, testContractsSection, testsSection, cueSection, relatedSigIds, usedBytes } =
         buildEnrichedSections({
             root,
@@ -2605,6 +2723,7 @@ function answerQuestion({ root, graph, idx, budget, title, isHint, question }, r
             prodPlaces,
             hasFurtherCandidates,
             queryTerms: [...rarity.keys()],
+            enrichCache,
         });
     const furtherBudgetRaw = Math.max(0, effectiveBudget - usedBytes - headerPad);
     const initialFurtherBudget = isHint
@@ -2640,6 +2759,7 @@ function answerQuestion({ root, graph, idx, budget, title, isHint, question }, r
                 testsSection,
                 callersSection,
                 leftover,
+                enrichCache,
             });
             finalTypesSection = expanded.typesSection;
             finalTestsSection = expanded.testsSection;
@@ -2732,6 +2852,7 @@ export function explore(dir, query, opts = {}) {
     }
     if (found.length > 1 && leftover.length <= 1) return answer(answerPath(context, found));
 
+    const sharedRead = fileReader(context.root, { lineCache: (graph._lineCache ??= new Map()) });
     const ranking = rank(outDir, question, {
         nodeOf: (id) => idx.nodeById.get(id),
         idx,
@@ -2739,9 +2860,10 @@ export function explore(dir, query, opts = {}) {
         repoWords: repoNameWords(context.root),
         root: context.root,
         graph,
+        read: sharedRead,
     });
     if (!ranking) return empty(NO_INDEX);
-    const places = answerQuestion(context, ranking);
+    const places = answerQuestion({ ...context, read: sharedRead }, ranking);
     return places
         ? answer(places)
         : empty(`Nothing in the index matches "${asked}". Try a symbol name, or \`plexer grep\` for literal text.`);

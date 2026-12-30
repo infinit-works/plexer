@@ -1239,17 +1239,6 @@ export class Linker {
             return;
         }
         if (value) {
-            if (
-                file.language.separateTypes &&
-                value.signature &&
-                !value.node &&
-                !value.isOutside &&
-                op === "get" &&
-                !(flags & USE.NO_GUESS)
-            ) {
-                this.unknown.push({ ...use, name, colonOnly: true });
-                return;
-            }
             if (receiver?.isOutside && receiver.name && !receiver.isPassedOn && !receiver.from)
                 ensureMapSet(this.outsideNames, path).add(name);
             return;
@@ -1295,12 +1284,10 @@ export function linkUses(records, resolution, options, { emit, guess, files, out
         if (!files || files.has(file))
             for (const use of linker.usesIn(file)) for (const value of use.values) linker.link(value, use, emit);
     const known = new Set([...outsideNames, ...[...linker.outsideNames.values()].flatMap((names) => [...names])]);
-    for (const { name, colonOnly, ...use } of linker.unknown) {
+    for (const { name, ...use } of linker.unknown) {
         const args = use.flags >> ARGUMENTS_SHIFT,
             count = args ? args - 1 : undefined;
-        const node = known.has(name)
-            ? null
-            : guess(name, use.path, use.source, { count, evaluator: linker.evaluator, colonOnly });
+        const node = known.has(name) ? null : guess(name, use.path, use.source, { count, evaluator: linker.evaluator });
         if (node) linker.link({ node, isInferred: true }, use, emit);
     }
     return Object.fromEntries([...linker.outsideNames].map(([file, names]) => [file, [...names]]));

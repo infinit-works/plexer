@@ -378,10 +378,13 @@ function learningsAbout(outDir, symbols, limit = MAX_LEARNINGS) {
 /** Workflows, specs, settings and docs that depend on these symbols. An edit can break them. */
 function linkedFiles(outDir, symbols, prompt, maxItems = MAX_LINKED) {
     if (!symbols.length) return "";
-    const graph = loadGraphCached(outDir),
-        ids = graph.nodes
-            .filter((node) => symbols.some(({ file, span }) => node.path === file && node.span === span))
-            .map(({ id }) => id);
+    const graph = loadGraphCached(outDir);
+    const ids = [];
+    for (const { file, span } of symbols) {
+        for (const node of graph._nodesByPath?.get(file) ?? graph.nodes) {
+            if (node.path === file && node.span === span) ids.push(node.id);
+        }
+    }
     return formatCoupledFooter(
         collectCoupledArtifacts(
             graph,

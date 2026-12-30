@@ -406,8 +406,21 @@ function pythonRunner(absRoot) {
     return asksForPytest ? { ...makeRunner("pytest", "pytest", "pytest", []), available: false } : makeUnittestRunner();
 }
 
-export function detectTestRunner(rootDir) {
-    const absRoot = resolve(rootDir);
+const TEST_RUNNER_CACHE_MAX = 64;
+const testRunnerCache = new Map();
+const RUNNER_STAMP_FILES = ["package.json", ".plexer.json", "pyproject.toml", "setup.cfg", "go.mod", "Cargo.toml"];
+
+function testRunnerFingerprint(absRoot) {
+    const dirSt = tryStatSync(absRoot);
+    const parts = [process.env.PATH ?? "", dirSt ? String(dirSt.mtimeMs) : ""];
+    for (const rel of RUNNER_STAMP_FILES) {
+        const st = tryStatSync(join(absRoot, rel));
+        parts.push(st ? `${st.mtimeMs}:${st.size}` : "");
+    }
+    return parts.join("\0");
+}
+
+function detectTestRunnerUncached(absRoot) {
     const runner = resolveConfiguredCustomRunner(absRoot) ?? packageRunner(absRoot) ?? pythonRunner(absRoot);
     if (runner) return runner;
     const has = (name) => existsSync(join(absRoot, name));
@@ -417,6 +430,18 @@ export function detectTestRunner(rootDir) {
         return makeRunner("lune", "lune run tests", "lune", ["run"], "lune");
     if (hasExtensionShallow(absRoot, /\.(?:test|spec)\.[cm]?js$/i)) return nodeRunner();
     return { ...makeRunner("unknown", "", "", [], "unknown"), supportsFileArgs: false };
+}
+
+export function detectTestRunner(rootDir) {
+    const absRoot = resolve(rootDir);
+    if (process.env.PLEXER_NO_CACHE === "1") return detectTestRunnerUncached(absRoot);
+    const fp = testRunnerFingerprint(absRoot);
+    const cached = testRunnerCache.get(absRoot);
+    if (cached && cached.fp === fp) return cached.runner;
+    const runner = detectTestRunnerUncached(absRoot);
+    if (testRunnerCache.size >= TEST_RUNNER_CACHE_MAX) testRunnerCache.delete(testRunnerCache.keys().next().value);
+    testRunnerCache.set(absRoot, { fp, runner });
+    return runner;
 }
 
 const CARGO_TOML_CACHE_MAX = 512;

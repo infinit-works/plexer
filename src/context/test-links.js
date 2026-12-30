@@ -196,8 +196,12 @@ function matchTestDeclAt(lines, idx) {
     return null;
 }
 
+const testBlocksCache = new WeakMap();
+
 function scanTestBlocks(lines) {
     if (!Array.isArray(lines) || !lines.length) return [];
+    const cached = testBlocksCache.get(lines);
+    if (cached) return cached;
     const limit = Math.min(lines.length, MAX_TEST_SCAN_LINES);
     const decls = [];
     const seenStart = new Set();
@@ -207,11 +211,23 @@ function scanTestBlocks(lines) {
         seenStart.add(hit.startIdx);
         decls.push(hit);
     }
-    return decls.map((d, idx) => {
+    const blocks = decls.map((d, idx) => {
         const nextStart = idx + 1 < decls.length ? decls[idx + 1].startIdx : limit;
         const endIdx = Math.min(nextStart, d.startIdx + MAX_TEST_BODY_LINES, limit);
-        return { name: d.name, line: d.startIdx + 1, startIdx: d.startIdx, endIdx };
+        const bodyText = lines.slice(d.startIdx, endIdx).join("\n");
+        return {
+            name: d.name,
+            nameLower: d.name.toLowerCase(),
+            nameToks: tokenizeLower(d.name),
+            line: d.startIdx + 1,
+            startIdx: d.startIdx,
+            endIdx,
+            bodyText,
+            bodyLower: bodyText.toLowerCase(),
+        };
     });
+    testBlocksCache.set(lines, blocks);
+    return blocks;
 }
 
 function tokenizeLower(text) {
@@ -226,6 +242,27 @@ function tokenizeLower(text) {
         }
     }
     return out;
+}
+
+function compileTermIdentMatcher(term) {
+    const esc = term.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const re = new RegExp(`[A-Za-z_][A-Za-z0-9_]*${esc}[A-Za-z0-9_]*|${esc}[A-Za-z0-9_]*`, "gi");
+    return (info) => {
+        if (!info.bodyLower.includes(term)) return false;
+        re.lastIndex = 0;
+        for (let m = re.exec(info.bodyText); m; m = re.exec(info.bodyText)) {
+            const raw = m[0];
+            if (raw.length < 2 || !/^[A-Za-z_]/.test(raw)) continue;
+            if (raw.toLowerCase() === term) return true;
+            for (const part of raw
+                .replace(/([a-z0-9])([A-Z])/g, "$1_$2")
+                .toLowerCase()
+                .split("_")) {
+                if (part === term) return true;
+            }
+        }
+        return false;
+    };
 }
 
 function extractCompactAssertions(lines, startIdx, endIdx, maxAssertions, maxLineLen) {
@@ -249,8 +286,8 @@ export function extractTopTestContracts(
     lines,
     { queryTerms = [], symbolNames = [], maxTests = 2, maxAssertionsPerTest = 2, maxLineLen = 96 } = {},
 ) {
-    const blocks = scanTestBlocks(lines);
-    if (!blocks.length) return [];
+    const blockInfo = scanTestBlocks(lines);
+    if (!blockInfo.length) return [];
     const terms = [...new Set(queryTerms.map((t) => String(t).toLowerCase()).filter((t) => t.length >= 2))];
     const symLower = [
         ...new Set(
@@ -264,31 +301,38 @@ export function extractTopTestContracts(
                 .filter((s) => s && s.length >= 2),
         ),
     ];
-    const blockInfo = blocks.map((b) => {
-        const bodyText = lines.slice(b.startIdx, b.endIdx).join("\n");
-        const nameToks = tokenizeLower(b.name);
-        const bodyToks = tokenizeLower(bodyText);
-        return { ...b, bodyLower: bodyText.toLowerCase(), nameToks, bodyToks };
-    });
+    const termMatchers = terms.map((t) => ({ term: t, inBody: compileTermIdentMatcher(t) }));
+    const bodyHitsByTerm = new Map();
     const df = new Map();
-    for (const t of terms) {
+    for (const { term, inBody } of termMatchers) {
         let count = 0;
-        for (const info of blockInfo) if (info.nameToks.has(t) || info.bodyToks.has(t)) count++;
-        if (count > 0) df.set(t, count);
+        const bodyHits = new Set();
+        for (const info of blockInfo) {
+            if (info.nameToks.has(term)) {
+                count++;
+            } else if (inBody(info)) {
+                count++;
+                bodyHits.add(info);
+            }
+        }
+        if (count > 0) {
+            df.set(term, count);
+            bodyHitsByTerm.set(term, bodyHits);
+        }
     }
     const nDocs = blockInfo.length;
     const scored = blockInfo.map((info) => {
         let score = 0;
         for (const s of symLower) {
-            if (info.nameToks.has(s) || info.name.toLowerCase().includes(s)) score += 4.0;
-            else if (info.bodyToks.has(s) || info.bodyLower.includes(s)) score += 2.5;
+            if (info.nameToks.has(s) || info.nameLower.includes(s)) score += 4.0;
+            else if (info.bodyLower.includes(s)) score += 2.5;
         }
         for (const t of terms) {
             const docFreq = df.get(t);
             if (!docFreq) continue;
             const idf = Math.log(1 + (nDocs - docFreq + 0.5) / (docFreq + 0.5));
             if (info.nameToks.has(t)) score += idf * 2.2;
-            else if (info.bodyToks.has(t)) score += idf;
+            else if (bodyHitsByTerm.get(t)?.has(info)) score += idf;
         }
         return { ...info, score };
     });

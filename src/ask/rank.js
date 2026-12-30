@@ -375,39 +375,62 @@ function scoreWords(hot, store, { telling, everyday, exact }, nodeOf, within, in
     return { found, rarity, corrected, size: docs.nodeIds.size };
 }
 
-function topLevelCodeLines(read, graph, path) {
+const topLevelLineCache = new WeakMap();
+
+function topLevelCodeInfo(read, graph, path) {
     const lines = read?.(path);
-    if (!lines?.length) return [];
-    const inside = new Set();
+    if (!lines?.length) return null;
+    const cached = topLevelLineCache.get(lines);
+    if (cached && cached.graph === graph) return cached;
+    const inside = new Uint8Array(lines.length + 1);
     for (const n of graph?._nodesByPath?.get(path) ?? []) {
         if (!n?.path || !n.span || isFileLikeNode(n) || isArtifactNode(n)) continue;
         const span = parseNodeSpan(n);
-        if (span) for (let l = startWithComment(span, lines); l <= span.end; l++) inside.add(l);
-    }
-    const out = [];
-    for (let i = 0; i < lines.length; i++) {
-        if (inside.has(i + 1)) continue;
-        const text = lines[i];
-        if (COMMENT_OR_BLANK_LINE.test(text) || IMPORT_OR_PKG_LINE.test(text)) continue;
-        out.push(text);
-    }
-    return out;
-}
-
-function hasTopLevelExactIdentifier(topLines, token) {
-    if (!topLines.length) return false;
-    const esc = token.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-    const identRe = new RegExp(`(?<![A-Za-z0-9_$])${esc}(?![A-Za-z0-9_$])`);
-    return topLines.some((text) => identRe.test(text));
-}
-
-function hasTopLevelMatchedCodeWord(topLines, matched, guessed) {
-    for (const text of topLines) {
-        for (const w of searchWords(text)) {
-            if (!guessed.has(w) && matched.has(w)) return true;
+        if (span) {
+            const end = Math.min(span.end, lines.length);
+            for (let l = Math.max(1, startWithComment(span, lines)); l <= end; l++) inside[l] = 1;
         }
     }
+    const topLines = [];
+    for (let i = 0; i < lines.length; i++) {
+        if (inside[i + 1]) continue;
+        const text = lines[i];
+        if (COMMENT_OR_BLANK_LINE.test(text) || IMPORT_OR_PKG_LINE.test(text)) continue;
+        topLines.push(text);
+    }
+    const info = { graph, topLines, topWords: new Set(), scannedIdx: 0 };
+    topLevelLineCache.set(lines, info);
+    return info;
+}
+
+function compileIdentRe(token) {
+    const esc = token.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    return new RegExp(`(?<![A-Za-z0-9_$])${esc}(?![A-Za-z0-9_$])`);
+}
+
+function hasTopLevelMatchedCodeWord(info, matched, guessed) {
+    for (const w of matched) {
+        if (!guessed.has(w) && info.topWords.has(w)) return true;
+    }
+    const { topLines, topWords } = info;
+    while (info.scannedIdx < topLines.length) {
+        const text = topLines[info.scannedIdx++];
+        let hit = false;
+        for (const w of searchWords(text)) {
+            topWords.add(w);
+            if (!guessed.has(w) && matched.has(w)) hit = true;
+        }
+        if (hit) return true;
+    }
     return false;
+}
+
+function cachedWordSet(cache, key, fn) {
+    let set = cache?.get(key);
+    if (set) return set;
+    set = new Set(fn(key));
+    cache?.set(key, set);
+    return set;
 }
 
 /** Gently boosts symbols whose own name directly matches telling query words (countering BM25 TF saturation). */
@@ -415,40 +438,53 @@ function boostNameMatches(
     found,
     rarity,
     corrected,
-    { codeTokens = [], read = null, graph = null, aboutTopLevel = false } = {},
+    { codeTokens = [], read = null, graph = null, aboutTopLevel = false, aboutTests = false } = {},
 ) {
     const guessed = new Set(corrected.values());
-    const tokenWords = codeTokens.map((tok) => ({
-        tok,
-        words: nameWords(tok),
-        flat: isCompound(tok) ? tok.replaceAll("_", "").toLowerCase() : null,
-    }));
+    const nameCache = graph ? (graph._nameWordSetCache ??= new Map()) : null;
+    const pathCache = graph ? (graph._pathWordSetCache ??= new Map()) : null;
+    const tokenWords = codeTokens.map((tok) => {
+        const words = nameWords(tok);
+        const requiredWords = words.filter((w) => rarity.has(w) && !guessed.has(w));
+        return {
+            tok,
+            identRe: compileIdentRe(tok),
+            words,
+            requiredWords,
+            flat: isCompound(tok) ? tok.replaceAll("_", "").toLowerCase() : null,
+        };
+    });
     for (const entry of found.values()) {
         const { node, matched, factor } = entry;
         if (!matched.size || node.kind === "doc") continue;
         if (isFileLikeNode(node)) {
-            const pathWords = new Set(searchWords(node.path));
+            const pathWords = cachedWordSet(pathCache, node.path, searchWords);
             const hasTopLevelWordMatch = [...matched].some((w) => !guessed.has(w) && !pathWords.has(w));
             if (!hasTopLevelWordMatch) continue;
-            const topLines = read && graph ? topLevelCodeLines(read, graph, node.path) : null;
-            if (aboutTopLevel && (topLines ? hasTopLevelMatchedCodeWord(topLines, matched, guessed) : true)) {
+            const matchedTokens = [];
+            for (const tw of tokenWords) {
+                if (!tw.requiredWords.length || !tw.requiredWords.every((w) => matched.has(w))) continue;
+                matchedTokens.push(tw);
+            }
+            if (!aboutTopLevel && !matchedTokens.length) continue;
+            const skipTestRead = !aboutTests && !matchedTokens.length && isTestPath(node.path);
+            const topInfo = read && graph && !skipTestRead ? topLevelCodeInfo(read, graph, node.path) : null;
+            if (aboutTopLevel && (topInfo ? hasTopLevelMatchedCodeWord(topInfo, matched, guessed) : !skipTestRead)) {
                 entry.score *= 1 / DECLARATION;
             }
-            if (!tokenWords.length) continue;
+            if (!matchedTokens.length) continue;
             let nameIdf = 0;
-            for (const { tok, words, flat } of tokenWords) {
-                const candidateWords = words.filter((w) => !guessed.has(w) && matched.has(w));
-                if (!candidateWords.length) continue;
-                const literalHit = topLines
-                    ? hasTopLevelExactIdentifier(topLines, tok)
+            for (const { identRe, requiredWords, flat } of matchedTokens) {
+                const literalHit = topInfo
+                    ? topInfo.topLines.some((text) => identRe.test(text))
                     : Boolean(flat && !guessed.has(flat) && matched.has(flat) && !pathWords.has(flat));
                 if (!literalHit) continue;
-                for (const w of candidateWords) nameIdf += rarity.get(w) ?? 0;
+                for (const w of requiredWords) nameIdf += rarity.get(w) ?? 0;
             }
             if (nameIdf > 0) entry.score += factor * NAME_MATCH_BONUS * nameIdf;
             continue;
         }
-        const nWords = new Set(nameWords(node.name));
+        const nWords = cachedWordSet(nameCache, node.name, nameWords);
         let nameIdf = 0;
         for (const word of matched) {
             if (guessed.has(word) || !nWords.has(word)) continue;
@@ -564,7 +600,7 @@ function lendAlongLinks(found, idx, nodeOf, within, intents) {
  *   Best first, with the weight of each word searched for, and the words taken for typos. `sections` are places in
  *   documents that match better than any code. Null when the index has to be built first.
  */
-export function rank(outDir, question, { nodeOf, idx, within, repoWords, root, graph }) {
+export function rank(outDir, question, { nodeOf, idx, within, repoWords, root, graph, read: providedRead }) {
     const store = openSearchIndex(outDir);
     if (!store) return null;
     const { hot } = getHotSearchState(outDir, store);
@@ -589,8 +625,18 @@ export function rank(outDir, question, { nodeOf, idx, within, repoWords, root, g
     const sections = takeSections(found);
     applyCentralityPrior(found, getCachedCentrality(hot, idx, nodeOf), intents);
     const codeTokens = [...codeNames(text)].filter((n) => n.length >= 2);
-    const read = root && (codeTokens.length || intents.aboutTopLevel) ? fileReader(root) : null;
-    boostNameMatches(found, rarity, corrected, { codeTokens, read, graph, aboutTopLevel: intents.aboutTopLevel });
+    const read =
+        providedRead ??
+        (root && (codeTokens.length || intents.aboutTopLevel)
+            ? fileReader(root, { lineCache: graph ? (graph._lineCache ??= new Map()) : undefined })
+            : null);
+    boostNameMatches(found, rarity, corrected, {
+        codeTokens,
+        read,
+        graph,
+        aboutTopLevel: intents.aboutTopLevel,
+        aboutTests: intents.aboutTests,
+    });
     const named = favorNamed(found, text, intents);
     lendAlongLinks(found, idx, nodeOf, within, intents);
     const asWritten = (word) => text.match(/\w+/g).find((written) => searchWords(written).includes(word)) ?? word;

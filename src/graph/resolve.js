@@ -227,7 +227,6 @@ function resolveUniqueUntypedMember(name, file, source, resIdx, ctx = null) {
         (c) =>
             baseIdOf(c.id) !== srcBase &&
             isValidUntypedMember(c, file) &&
-            (!ctx?.colonOnly || c.kind === "method" || /^function\s+[\w.]+:/.test(c.signature ?? "")) &&
             reachable(file, c.path) &&
             (callerIsTest || !cachedIsTestPath(c.path, resIdx)) &&
             !crossesBoundaryOrFixture(file, c.path, resIdx, true),
@@ -653,11 +652,13 @@ export function linkCode(nodes, rawEdges, opts = {}, { files, outsideNames } = {
               let cur = target;
               const seen = new Set([cur]);
               for (let hop = 0; hop < 4; hop++) {
-                  const aliased = resIdx.luauAliasTargets.get(cur);
-                  if (!aliased || seen.has(aliased)) break;
-                  seen.add(aliased);
-                  if (srcFile !== aliased.split("#")[0]) emit(source, aliased, "calls", confidence, isType, line);
-                  cur = aliased;
+                  const entry = resIdx.luauAliasTargets.get(cur);
+                  if (!entry || seen.has(entry.target)) break;
+                  seen.add(entry.target);
+                  const hopConf = hop === 0 && entry.direct ? confidence : "interface_dispatch";
+                  if (srcFile !== entry.target.split("#")[0])
+                      emit(source, entry.target, "calls", hopConf, isType, line);
+                  cur = entry.target;
               }
           }
         : emit;

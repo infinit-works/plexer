@@ -50,7 +50,7 @@ afterEach(() => {
 });
 
 describe("Wave 7 Track 4 — Luau File Recall Recovery (L1..L9)", () => {
-    test("L1: follows transitive Luau barrel member re-exports with extracted confidence and cycle safety", async () => {
+    test("L1: follows transitive Luau barrel member re-exports as interface_dispatch with cycle safety and no factoryClass leak", async () => {
         const graph = await buildAndLoad("luau-l1-barrel", {
             "src/Leaf.luau": [
                 "local Leaf = {}",
@@ -75,8 +75,12 @@ describe("Wave 7 Track 4 — Luau File Recall Recovery (L1..L9)", () => {
             "caller should call init barrel alias as extracted",
         );
         assert.ok(
-            hasEdge(graph, "src/Caller.luau#run", "src/Leaf.luau#compute", "calls", "extracted"),
-            "caller should transitively resolve 2-hop Leaf implementation as extracted (not interface_dispatch)",
+            hasEdge(graph, "src/Caller.luau#run", "src/Leaf.luau#compute", "calls", "interface_dispatch"),
+            "transitive barrel alias forwarding must stay interface_dispatch (not extracted)",
+        );
+        assert.ok(
+            !hasEdge(graph, "src/Caller.luau#run", "src/Leaf.luau#compute", "calls", "extracted"),
+            "2-hop barrel alias must not promote to extracted",
         );
 
         // Cycle safety: A aliases B aliases A must terminate cleanly.
@@ -91,6 +95,42 @@ describe("Wave 7 Track 4 — Luau File Recall Recovery (L1..L9)", () => {
             ].join("\n"),
         });
         assert.ok(hasEdge(cyclic, "src/Main.luau#run", "src/A.luau#ping", "calls"));
+
+        // factoryClass calls inside a helper must not pollute aliasTargets for callers of that helper.
+        const factory = await buildAndLoad("luau-l1-factory-guard", {
+            "src/Enemy.luau": [
+                "local Enemy = {}",
+                "Enemy.__index = Enemy",
+                "function Enemy.new() return setmetatable({}, Enemy) end",
+                "return Enemy",
+                "",
+            ].join("\n"),
+            "src/Registry.luau": [
+                "local Registry = {}",
+                "for _, child in script.Parent:GetChildren() do local _ = child end",
+                "function Registry.new(kind: string) return {} end",
+                "return Registry",
+                "",
+            ].join("\n"),
+            "src/Builder.luau": [
+                "local Registry = require(script.Parent.Registry)",
+                "local Builder = {}",
+                'function Builder.spawn() return Registry.new("Enemy") end',
+                "return Builder",
+                "",
+            ].join("\n"),
+            "src/Game.luau": [
+                "local Builder = require(script.Parent.Builder)",
+                "local function main() return Builder.spawn() end",
+                "return { main = main }",
+                "",
+            ].join("\n"),
+        });
+        assert.ok(hasEdge(factory, "src/Game.luau#main", "src/Builder.luau#spawn", "calls"));
+        assert.ok(
+            !hasEdge(factory, "src/Game.luau#main", "src/Enemy.luau#new"),
+            "caller of Builder.spawn must not inherit a bogus call edge to Enemy.new via aliasTargets",
+        );
     });
 
     test("L2 & L3: typeof(setmetatable({} :: { ... }, Widget)) with same-name export type and self-referential __index", async () => {
@@ -260,48 +300,123 @@ describe("Wave 7 Track 4 — Luau File Recall Recovery (L1..L9)", () => {
         );
     });
 
-    test("L8 & L9: typed-any parenthesized require and structural interface colon dispatch with dot-fn guard", async () => {
-        const graph = await buildAndLoad("luau-l8-l9", {
-            "src/Foo.luau": ["local Foo = {}", "function Foo.bar(): number return 1 end", "return Foo", ""].join("\n"),
+    test("L7b/L8/L9 precision guards: zero false-positive edges on polymorphic interfaces, non-chunk barrels, and parenthesized any-cast require", async () => {
+        const graph = await buildAndLoad("luau-precision-guards", {
             "src/Types.luau": [
-                "export type GraphObj = {",
-                "    destroyNode: (self: GraphObj) -> (),",
-                "    parseChunk: (self: GraphObj) -> (),",
+                "export type GraphObject = {",
+                "    _evaluate: (self: GraphObject) -> boolean,",
+                "    getValue: (self: GraphObject) -> any,",
+                "    addDependent: (self: GraphObject, dep: GraphObject) -> (),",
+                "    destroyNode: (self: GraphObject) -> (),",
+                "}",
+                "export type Scope = {",
+                "    doCleanup: (self: Scope) -> (),",
                 "}",
                 "return nil",
                 "",
             ].join("\n"),
-            "src/State.luau": [
-                "local State = {}",
-                "State.__index = State",
-                "function State:destroyNode() end",
-                "return State",
+            "src/Value.luau": [
+                "local Types = require(script.Parent.Types)",
+                "local Value = {}",
+                "Value.__index = Value",
+                "export type Value<T> = typeof(setmetatable({} :: { _value: T }, Value))",
+                "function Value.new<T>(v: T): Value<T> return setmetatable({ _value = v }, Value) end",
+                "function Value:_evaluate(): boolean return false end",
+                "function Value:getValue() return self._value end",
+                "function Value:addDependent(dep: Types.GraphObject) end",
+                "function Value:destroyNode() end",
+                "return Value",
                 "",
             ].join("\n"),
-            "src/Parser.luau": ["local Parser = {}", "function Parser.parseChunk() end", "return Parser", ""].join(
-                "\n",
-            ),
-            "src/Main.luau": [
-                "local Foo: any = (require)(script.Parent.Foo)",
+            "src/Computed.luau": [
+                "local Computed = {}",
+                "Computed.__index = Computed",
+                "export type Computed<T> = typeof(setmetatable({} :: { _fn: () -> T }, Computed))",
+                "function Computed.new<T>(fn: () -> T): Computed<T> return setmetatable({ _fn = fn }, Computed) end",
+                "function Computed:_evaluate(): boolean return true end",
+                "function Computed:getValue() return self._fn() end",
+                "function Computed:destroyNode() end",
+                "return Computed",
+                "",
+            ].join("\n"),
+            "src/UnrelatedTree.luau": [
+                "local Tree = {}",
+                "Tree.__index = Tree",
+                "function Tree:doCleanup() end",
+                "return Tree",
+                "",
+            ].join("\n"),
+            "src/AnyMod.luau": [
+                "local AnyMod = {}",
+                "function AnyMod.escapedHelper() return 1 end",
+                "return AnyMod",
+                "",
+            ].join("\n"),
+            "src/Config.luau": ["return { flag = false }", ""].join("\n"),
+            "src/SideEffect.luau": [
+                "local Config = require(script.Parent.Config)",
+                "Config.flag = true",
+                "local Side = {}",
+                "function Side.secretInternal() return 99 end",
+                "return Side",
+                "",
+            ].join("\n"),
+            "src/init.luau": [
+                "local Value = require(script.Value)",
+                "local Computed = require(script.Computed)",
+                "return { Value = Value, Computed = Computed }",
+                "",
+            ].join("\n"),
+            "src/Scheduler.luau": [
                 "local Types = require(script.Parent.Types)",
-                "local function run(obj: Types.GraphObj)",
+                "local Value = require(script.Parent.Value)",
+                "local Computed = require(script.Parent.Computed)",
+                "local Lib = require(script.Parent)",
+                "local AnyEsc: any = (require)(script.Parent.AnyMod)",
+                "local Scheduler = {}",
+                "function Scheduler.tick(obj: Types.GraphObject, scope: Types.Scope, v: Value.Value<number>, c: Computed.Computed<number>)",
+                "    obj:_evaluate()",
+                "    obj:getValue()",
+                "    obj:addDependent(obj)",
                 "    obj:destroyNode()",
-                "    obj:parseChunk()",
-                "    return Foo.bar()",
+                "    scope:doCleanup()",
+                "    local _ = Lib.secretInternal()",
+                "    AnyEsc.escapedHelper()",
+                "    return v:getValue(), c:getValue()",
                 "end",
-                "return { run = run }",
+                "return Scheduler",
                 "",
             ].join("\n"),
         });
 
-        assert.ok(hasEdge(graph, "src/Main.luau#run", "src/Foo.luau#bar", "calls"), "L8: (require) with : any");
+        // Concrete typeof-typed instances still resolve accurately to their own classes with zero cross-class leakage.
+        assert.ok(hasEdge(graph, "src/Scheduler.luau#tick", "src/Value.luau#getValue", "calls", "extracted"));
+        assert.ok(hasEdge(graph, "src/Scheduler.luau#tick", "src/Computed.luau#getValue", "calls", "extracted"));
+
+        // Polymorphic structural interface calls must NOT guess concrete classes.
         assert.ok(
-            hasEdge(graph, "src/Main.luau#run", "src/State.luau#destroyNode", "calls"),
-            "L9: structural interface colon method resolves to colon method definition",
+            !hasEdge(graph, "src/Scheduler.luau#tick", "src/Value.luau#_evaluate"),
+            "polymorphic interface call obj:_evaluate() must not guess Value#_evaluate",
         );
         assert.ok(
-            !hasEdge(graph, "src/Main.luau#run", "src/Parser.luau#parseChunk"),
-            "L9 guard: colon call on structural interface must not hijack unrelated module dot-function",
+            !hasEdge(graph, "src/Scheduler.luau#tick", "src/Value.luau#addDependent"),
+            "polymorphic interface call obj:addDependent() must not guess Value#addDependent",
+        );
+        assert.ok(
+            !hasEdge(graph, "src/Scheduler.luau#tick", "src/Value.luau#destroyNode"),
+            "polymorphic interface call obj:destroyNode() must not guess Value#destroyNode",
+        );
+        assert.ok(
+            !hasEdge(graph, "src/Scheduler.luau#tick", "src/UnrelatedTree.luau#doCleanup"),
+            "structural scope:doCleanup() must not guess UnrelatedTree#doCleanup",
+        );
+        assert.ok(
+            !hasEdge(graph, "src/Scheduler.luau#tick", "src/AnyMod.luau#escapedHelper"),
+            "parenthesized (require) with : any escape hatch must not emit false-positive call edge",
+        );
+        assert.ok(
+            !hasEdge(graph, "src/Scheduler.luau#tick", "src/SideEffect.luau#secretInternal"),
+            "non-chunk-param file mutating a sibling module must not leak symbols onto barrel init.luau",
         );
     });
 });

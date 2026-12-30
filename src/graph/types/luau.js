@@ -301,25 +301,32 @@ function rhsTermAt(exprs, i, totalVars, t) {
     return t.at(t.of(exprs.at(-1)), i - (exprs.length - 1));
 }
 
-function assignBindingInfo(exprs, i, totalVars, typeNode, meta, isLocal) {
+function assignBindingInfo(exprs, i, totalVars, typeNode, meta, isTopLevel) {
     const rhs = exprs[i] ?? null,
         unwRhs = unwrapExpr(rhs);
     const unwExpr0 = exprs.length === 1 ? unwrapExpr(exprs[0]) : null;
     const isPcallReq = i === 1 && totalVars >= 2 && Boolean(unwExpr0 && meta?.requireSpecs?.has(unwExpr0.startIndex));
     const isDirectReq = Boolean(unwRhs && meta?.requireSpecs?.has(unwRhs.startIndex));
+    const isAnyCastReq =
+        isDirectReq &&
+        Boolean(typeNode && isAnyType(typeNode)) &&
+        unwRhs.type === "function_call" &&
+        unwrapExpr(field(unwRhs, "name")) !== field(unwRhs, "name");
     const hasConcreteType = Boolean(typeNode && !isAnyType(typeNode));
     const initTable = unwrapTableConstructor(rhs);
-    const isTypedTableInit = isLocal && hasConcreteType && initTable !== null;
-    const valFn = isTypedTableInit
-        ? (t) => t.any([t.of(rhs), t.type(typeNode)])
-        : hasConcreteType
-          ? (t) => t.type(typeNode)
-          : (t) => rhsTermAt(exprs, i, totalVars, t);
+    const isTypedTableInit = isTopLevel && hasConcreteType && initTable !== null;
+    const valFn = isAnyCastReq
+        ? () => null
+        : isTypedTableInit
+          ? (t) => t.any([t.of(rhs), t.type(typeNode)])
+          : hasConcreteType
+            ? (t) => t.type(typeNode)
+            : (t) => rhsTermAt(exprs, i, totalVars, t);
     return {
         rhs,
         valFn,
         isTyped: hasConcreteType && !isTypedTableInit,
-        isReq: isDirectReq || isPcallReq,
+        isReq: (isDirectReq && !isAnyCastReq) || isPcallReq,
         initTable,
     };
 }
@@ -331,6 +338,7 @@ function declareAssignment(node, declare) {
     const vars = extractLuauAssignmentVars(varsNode),
         exprs = named(exprsNode),
         isLocal = node.parent?.type === "variable_declaration",
+        isTopLevel = isLocal && node.parent?.parent?.type === "chunk",
         meta = metaOf(node);
     for (let i = 0; i < vars.length; i++) {
         const { node: lhs, typeNode } = vars[i];
@@ -341,7 +349,7 @@ function declareAssignment(node, declare) {
             vars.length,
             typeNode,
             meta,
-            isLocal,
+            isTopLevel,
         );
         if (lhs.type === "identifier") {
             const opts = { isTyped, isAlias: isReq, after: node };
@@ -734,13 +742,13 @@ function prepareRepository(repo) {
     }
     const barrelMembersByRoot = new Map();
     for (const n of luauFileNodes) {
-        if (!n.isBarrelContributor) continue;
+        if (!n.hasChunkParam) continue;
         const rootPath = barrelRootByPrefix.get(barrelRootOf(n.path));
         if (!rootPath || rootPath === n.path) continue;
         let members = barrelMembersByRoot.get(rootPath);
         if (!members) barrelMembersByRoot.set(rootPath, (members = new Map()));
         for (const sym of repo.nodes(n.path)) {
-            if (sym.kind === "file" || !sym.exported || sym.inNestedFn) continue;
+            if (sym.kind === "file" || sym.kind === "type" || !sym.exported || sym.inNestedFn) continue;
             pushMap(members, sym.name, sym);
         }
     }

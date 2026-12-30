@@ -150,6 +150,7 @@ export function buildLuauExtractContext(rel, lines, fileNode, nodes, rawEdges, r
         paramNames = new Set(chunkParam ? [chunkParam] : []);
     prescanLuauNode(rootNode, candidateTables, rootImportedTables, augmentedTables);
     if (isRootInit || chunkParam) fileNode.barrelTable = returnedTable || chunkParam || stem;
+    if (chunkParam) fileNode.hasChunkParam = true;
     const isBarrelTarget = (t) =>
         Boolean(
             t &&

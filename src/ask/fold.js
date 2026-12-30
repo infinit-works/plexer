@@ -95,20 +95,24 @@ function renderSlice(lines, s, e) {
 }
 
 /** The symbols of a file in line order, with the ones nested in another as its children. */
-function fileSymbolTree(qctx, rel, totalLines) {
+function fileSymbolTree(qctx, rel, totalLines, range = null) {
     const nodes =
         qctx.mode === "sqlite"
             ? queryFileNodesSqlite(qctx.outDir, rel)
-            : (qctx.graph?.nodes ?? []).filter((n) => normalizeRel(n.path || n.file) === rel);
-    const symbols = nodes
-        .filter((n) => !isFileLikeNode(n))
-        .map((n) => {
-            const sp = parseNodeSpan(n),
-                s = sp?.start ?? n.lineStart ?? n.line ?? 0;
-            return { node: n, start: s, end: Math.max(s, sp?.end ?? n.lineEnd ?? s) };
-        })
-        .filter((x) => x.start >= 1 && x.start <= totalLines)
-        .sort((a, b) => a.start - b.start || b.end - a.end);
+            : (qctx.graph?._nodesByPath?.get(rel) ??
+              (qctx.graph?.nodes ?? []).filter((n) => normalizeRel(n.path || n.file) === rel));
+    const [rStart, rEnd] = range ?? [1, totalLines];
+    const symbols = [];
+    for (const n of nodes) {
+        if (isFileLikeNode(n)) continue;
+        const sp = parseNodeSpan(n),
+            s = sp?.start ?? n.lineStart ?? n.line ?? 0;
+        if (s < 1 || s > totalLines) continue;
+        const e = Math.max(s, sp?.end ?? n.lineEnd ?? s);
+        if (e < rStart || s > rEnd) continue;
+        symbols.push({ node: n, start: s, end: e });
+    }
+    symbols.sort((a, b) => a.start - b.start || b.end - a.end);
     const topLevel = [];
     for (const item of symbols) {
         const parent = topLevel[topLevel.length - 1];
@@ -741,25 +745,34 @@ export function buildFoldedFileView(rootDir, fileArg, opts = {}) {
         realRoot = tryRealpath(absRoot) ?? absRoot;
     const ctxDir = opts.contextDir ? resolve(opts.contextDir) : contextDirFor(absRoot);
     const qctx = opts.graph ? { mode: "ram", graph: opts.graph } : resolveFastQueryMode(ctxDir, opts);
-    const indexedFiles =
-        qctx.mode === "sqlite"
-            ? queryIndexedFilesSqlite(qctx.outDir).map(normalizeRel).filter(Boolean)
-            : [...new Set((qctx.graph?.nodes ?? []).map((n) => normalizeRel(n.path || n.file)).filter(Boolean))];
-    const target = resolveTargetFile(absRoot, realRoot, indexedFiles, fileArg);
-    if (target.error) return errRes(target.error);
+    let target, rawBytes, lines;
+    if (opts.trustedRel && Array.isArray(opts.lines)) {
+        target = { rel: normalizeRel(fileArg) };
+        lines = opts.lines;
+        rawBytes = opts.skipStats ? 0 : lines.reduce((sum, l) => sum + Buffer.byteLength(l, "utf8") + 1, 0);
+    } else {
+        const indexedFiles =
+            qctx.mode === "sqlite"
+                ? queryIndexedFilesSqlite(qctx.outDir).map(normalizeRel).filter(Boolean)
+                : qctx.graph?._nodesByPath
+                  ? [...qctx.graph._nodesByPath.keys()].map(normalizeRel).filter(Boolean)
+                  : [...new Set((qctx.graph?.nodes ?? []).map((n) => normalizeRel(n.path || n.file)).filter(Boolean))];
+        target = resolveTargetFile(absRoot, realRoot, indexedFiles, fileArg);
+        if (target.error) return errRes(target.error);
 
-    let rawText;
-    try {
-        rawText = readSourceFile(target.abs, target.stat);
-    } catch (err) {
-        const reason = err && typeof err === "object" && "code" in err ? err.code : (err?.message ?? "read error");
-        return errRes(`Failed to read file: ${fileArg} (${reason})`);
+        let rawText;
+        try {
+            rawText = readSourceFile(target.abs, target.stat);
+        } catch (err) {
+            const reason = err && typeof err === "object" && "code" in err ? err.code : (err?.message ?? "read error");
+            return errRes(`Failed to read file: ${fileArg} (${reason})`);
+        }
+        if (rawText === null) return errRes(`Unsupported file encoding: ${fileArg}`);
+
+        rawBytes = Buffer.byteLength(rawText, "utf8");
+        lines = rawText.split(/\r?\n/);
     }
-    if (rawText === null) return errRes(`Unsupported file encoding: ${fileArg}`);
-
-    const rawBytes = Buffer.byteLength(rawText, "utf8"),
-        lines = rawText.split(/\r?\n/),
-        totalLines = lines.length;
+    const totalLines = lines.length;
     const outlineOnly = Boolean(opts.outlineOnly);
     const explicitRange = normalizeExplicitRange(opts.range, totalLines);
     const maxBytes = Number.isFinite(Number(opts.maxBytes)) && Number(opts.maxBytes) > 0 ? Number(opts.maxBytes) : null;
@@ -815,7 +828,7 @@ export function buildFoldedFileView(rootDir, fileArg, opts = {}) {
         const body = renderSlice(lines, 1, totalLines).join("\n");
         return { ...result(`:L1-L${totalLines} (${totalLines}L, verbatim)`, body, [[1, totalLines]]), savingsPct: 0 };
     }
-    const topLevel = fileSymbolTree(qctx, target.rel, totalLines);
+    const topLevel = fileSymbolTree(qctx, target.rel, totalLines, explicitRange);
     const symbolCount = countSymbolsInTree(topLevel, explicitRange);
     if (opts.minSymbols && symbolCount < opts.minSymbols) {
         return { skipped: true, file: target.rel, totalLines, symbolCount, text: "" };

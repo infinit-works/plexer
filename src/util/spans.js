@@ -60,12 +60,20 @@ export function offsetToLine(lineStarts, offset) {
     return lo + 1;
 }
 
+const parsedSpanCache = new WeakMap();
+
 export function parseNodeSpan(node) {
-    const start = Number(node?.startLine),
-        end = Number(node?.endLine);
+    if (!node || typeof node !== "object") return null;
+    const start = Number(node.startLine),
+        end = Number(node.endLine);
     if (Number.isFinite(start) && Number.isFinite(end) && start >= 1 && end >= start) return { start, end };
-    const r = spanRange(node?.span);
-    return r && r.end >= r.start ? r : null;
+    const raw = node.span;
+    const cached = parsedSpanCache.get(node);
+    if (cached && cached.raw === raw) return cached.val;
+    const r = spanRange(raw);
+    const val = r && r.end >= r.start ? r : null;
+    parsedSpanCache.set(node, { raw, val });
+    return val;
 }
 
 export function spanStart(span, fallback = 0) {
@@ -212,7 +220,7 @@ export function resolveSafeRepoFile(absRoot, realRoot, relPath, opts = {}) {
     }
 }
 
-function readVerifiedLines({ realFile, stat }, shared, limit = 256) {
+function readVerifiedLines({ absFile, realFile, stat }, shared, limit = 256) {
     const version = shared && fileVersion(stat);
     const cached = shared?.get(realFile);
     if (cached && cached.mtimeMs === stat.mtimeMs && cached.version === version) {
@@ -227,9 +235,38 @@ function readVerifiedLines({ realFile, stat }, shared, limit = 256) {
     if (shared && limit > 0) {
         if (shared.size >= limit && !cached) shared.delete(shared.keys().next().value);
         shared.delete(realFile);
-        shared.set(realFile, { mtimeMs: stat.mtimeMs, version, lines });
+        const entry = { mtimeMs: stat.mtimeMs, size: stat.size, ino: stat.ino, dev: stat.dev, version, lines };
+        shared.set(realFile, entry);
+        if (absFile && absFile !== realFile) shared.set(absFile, entry);
     }
     return lines;
+}
+
+function tryFastCachedLines(absRoot, path, shared, opts) {
+    if (!shared) return undefined;
+    const absFile = resolve(absRoot, path);
+    const rel = relative(absRoot, absFile);
+    if (isOutsideRelativePath(rel) || isSensitivePath(rel) || (!opts.allowDot && isHiddenDotPath(rel))) return null;
+    const cached = shared.get(absFile);
+    if (!cached) return undefined;
+    try {
+        const st = lstatSync(absFile);
+        const maxBytes = opts.maxBytes ?? MAX_SOURCE_READ_BYTES;
+        if (
+            !st.isSymbolicLink() &&
+            st.isFile() &&
+            !(maxBytes > 0 && st.size > maxBytes) &&
+            st.mtimeMs === cached.mtimeMs &&
+            st.size === cached.size &&
+            st.ino === cached.ino &&
+            st.dev === cached.dev
+        ) {
+            return cached.lines;
+        }
+    } catch {
+        return undefined;
+    }
+    return undefined;
 }
 
 export function fileReader(root, opts = {}) {
@@ -241,12 +278,15 @@ export function fileReader(root, opts = {}) {
         if (!absRoot || !realRoot || typeof path !== "string" || !path) return null;
         const hit = cache.get(path);
         if (hit !== undefined) return hit;
-        let lines = null;
-        try {
-            const safe = resolveSafeRepoFile(absRoot, realRoot, path, opts);
-            if (safe) lines = readVerifiedLines(safe, shared);
-        } catch {
+        let lines = tryFastCachedLines(absRoot, path, shared, opts);
+        if (lines === undefined) {
             lines = null;
+            try {
+                const safe = resolveSafeRepoFile(absRoot, realRoot, path, opts);
+                if (safe) lines = readVerifiedLines(safe, shared);
+            } catch {
+                lines = null;
+            }
         }
         cache.set(path, lines);
         return lines;

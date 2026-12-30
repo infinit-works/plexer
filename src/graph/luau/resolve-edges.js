@@ -454,7 +454,7 @@ function resolveLuauChainTarget(
     return lookupLuauSymbolInChainFile(curFile, rem, kinds, isDirect, idx, isValueRef, fromFile, fromCallArg);
 }
 
-function resolveLuauSpecialCallEdge(e, idx, factoryClasses, emit) {
+function resolveLuauSpecialCallEdge(e, idx, factoryClasses, emit, aliasTargets = null) {
     if (e.relation !== "calls" || !e.name) return;
     const sites = e.line,
         callKinds = ["function", "method"];
@@ -470,21 +470,23 @@ function resolveLuauSpecialCallEdge(e, idx, factoryClasses, emit) {
     if (e.sameFileOnly) {
         const fm = idx.perFileName.get(e.file);
         const local = pickUniqueLuauCandidate((fm?.get(e.name) ?? []).filter((n) => callKinds.includes(n.kind)));
-        if (local) emit(e.source, local.id, "calls", "extracted", false, sites);
+        if (local) {
+            emit(e.source, local.id, "calls", "extracted", false, sites);
+            if (e.source !== local.id) aliasTargets?.set(e.source, { target: local.id, direct: true });
+        }
         return;
     }
     if (e.specifier) {
-        const res = resolveLuauChainTarget(
-            e.specifier,
-            false,
-            e.file,
-            e.chain ?? [e.name],
-            callKinds,
-            false,
-            null,
-            idx,
-        );
-        if (res?.node) emit(e.source, res.node.id, "calls", "extracted", false, sites);
+        const chain = e.chain ?? [e.name];
+        const res = resolveLuauChainTarget(e.specifier, false, e.file, chain, callKinds, false, null, idx);
+        if (res?.node) {
+            emit(e.source, res.node.id, "calls", "extracted", false, sites);
+            if (e.source !== res.node.id) {
+                const directFile = resolveSpec(e.specifier, e.file, idx);
+                const direct = Boolean(directFile && res.node.path === directFile && res.node.name === chain.join("."));
+                aliasTargets?.set(e.source, { target: res.node.id, direct });
+            }
+        }
     }
 }
 
@@ -496,14 +498,16 @@ function emitStandaloneLuauTypeLinks(nodes, rawEdges, luauRaw, idx, opts, aliasT
     const forward = (source, target, relation, confidence, isType, line) => {
         emit(source, target, relation, confidence, isType, line);
         if (relation !== "calls") return;
+        const srcFile = source.split("#")[0];
         let cur = target;
         const seen = new Set([cur]);
         for (let hop = 0; hop < 4; hop++) {
-            const aliased = aliasTargets.get(cur);
-            if (!aliased || seen.has(aliased)) break;
-            seen.add(aliased);
-            emit(source, aliased, relation, confidence, isType, line);
-            cur = aliased;
+            const entry = aliasTargets.get(cur);
+            if (!entry || seen.has(entry.target)) break;
+            seen.add(entry.target);
+            const hopConf = hop === 0 && entry.direct ? confidence : "interface_dispatch";
+            if (srcFile !== entry.target.split("#")[0]) emit(source, entry.target, relation, hopConf, isType, line);
+            cur = entry.target;
         }
     };
     linkUses(typeRecords, localResIdx, opts, {
@@ -552,11 +556,7 @@ export function resolveLuauEdges(nodes, rawEdges, addEdge, opts = {}, resIdx = n
             emit(fn.path, base, "extends", "extracted", false, fn.delegateLine);
     }
     const aliasTargets = new Map();
-    const recordAliasEmit = (source, target, relation, confidence, typeOnly, line) => {
-        emit(source, target, relation, confidence, typeOnly, line);
-        if (relation === "calls" && source !== target) aliasTargets.set(source, target);
-    };
-    for (const e of luauRaw) resolveLuauSpecialCallEdge(e, idx, factoryClasses, recordAliasEmit);
+    for (const e of luauRaw) resolveLuauSpecialCallEdge(e, idx, factoryClasses, emit, aliasTargets);
     if (resIdx) resIdx.luauAliasTargets = aliasTargets;
     else emitStandaloneLuauTypeLinks(nodes, rawEdges, luauRaw, idx, opts, aliasTargets, emit);
 }
