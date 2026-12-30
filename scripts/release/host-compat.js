@@ -183,9 +183,12 @@ export function checkLifecycle(ctx) {
     assert.deepEqual(json(hooks), broken);
     run(setup);
     const report = check();
+    const codexAgents = join(codexHome, "AGENTS.md");
     assert.equal(report.ok, true);
     assert.equal(report.activation, "unverified");
-    assert.equal(report.components.length, 7);
+    assert.equal(report.components.length, 8);
+    assert.ok(report.components.some((item) => item.id === "codex-instructions" && item.status === "configured"));
+    assert.ok(existsSync(codexAgents));
     assert.ok(!existsSync(join(home, ".codex")));
     assert.match(read(join(plugin, "skills", "plexer", "SKILL.md")), /^name: plexer$/m);
     assert.equal(json(hooks).hooks.Stop.length, 2);
@@ -202,6 +205,7 @@ export function checkLifecycle(ctx) {
     for (const file of [
         plugin,
         shim,
+        codexAgents,
         join(home, ".agents", "skills", "plexer"),
         join(home, ".local", "bin", "plexer"),
     ]) {
