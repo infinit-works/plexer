@@ -167,10 +167,93 @@ function tieBreakByBarrel(pool, barrel, name) {
     return narrowCandidates(pool, (c) => barrel.all.has(c.path));
 }
 
+const COMMON_DUP_NAMES = new Set(["new", "parse", "get", "build", "validate"]);
+const ROOT_BUCKET_DIRS = new Set(["src", "lib", "app", "pkg", "packages", "internal", "cmd", "test", "tests"]);
+
+function sharedDirDepth(a, b) {
+    const da = posix.dirname(a),
+        db = posix.dirname(b);
+    if (da === "." || db === ".") return da === db ? 1 : 0;
+    const pa = da.split("/"),
+        pb = db.split("/");
+    let i = 0;
+    while (i < pa.length && i < pb.length && pa[i] === pb[i]) i++;
+    return i;
+}
+
+function nearestDirPrefixCandidates(pool, file, pkg) {
+    const samePkg = pkg !== file ? pool.filter((c) => packageOf(c.path) === pkg) : pool;
+    if (samePkg.length < 2) return null;
+    const depths = samePkg.map((c) => sharedDirDepth(file, c.path));
+    const maxDepth = Math.max(...depths),
+        minDepth = Math.min(...depths);
+    if (maxDepth === 0 || maxDepth === minDepth) return null;
+    if (maxDepth === 1) {
+        const topSeg = posix.dirname(file).split("/")[0];
+        if (ROOT_BUCKET_DIRS.has(topSeg)) return null;
+    }
+    const nearest = samePkg.filter((_, i) => depths[i] === maxDepth);
+    return { filtered: nearest, unique: uniqueByBaseId(nearest) };
+}
+
+function matchesKwArgs(cand, kwArgs, evaluator) {
+    const facts = evaluator.facts(cand);
+    if (!facts) return false;
+    const names = facts.names ? new Set(facts.names.filter(Boolean)) : null;
+    if (names?.size && kwArgs.every((k) => names.has(k))) return true;
+    if (facts.params?.length) {
+        for (const pTerm of facts.params) {
+            if (pTerm == null) continue;
+            const pVal = evaluator.unaliased(evaluator.held(evaluator.evaluate(facts.file, pTerm)));
+            if (!pVal || pVal.isOutside) continue;
+            if (pVal.members && kwArgs.every((k) => Object.hasOwn(pVal.members, k))) return true;
+            if (
+                pVal.node &&
+                kwArgs.every((k) => {
+                    const m = evaluator.memberOfClass({ ...pVal, isInstance: true }, k, facts.file);
+                    return Boolean(m && !m.isOutside);
+                })
+            )
+                return true;
+        }
+    }
+    return false;
+}
+
+function tieBreakByLocality(pool, file) {
+    const dir = posix.dirname(file),
+        pkg = packageOf(file);
+    const sameDirOrPkg = narrowCandidates(
+        pool,
+        (c) => posix.dirname(c.path) === dir || (pkg !== file && packageOf(c.path) === pkg),
+    );
+    if (sameDirOrPkg.unique || sameDirOrPkg.filtered.length) return sameDirOrPkg;
+    return nearestDirPrefixCandidates(pool, file, pkg);
+}
+
+function tieBreakByContext(pool, bestTier, ctx) {
+    if (!ctx) return null;
+    if (ctx.qualifier) {
+        const q = narrowCandidates(pool, (c) => c.owner === ctx.qualifier);
+        if (q.unique) return { node: q.unique, tier: bestTier || 4 };
+        if (q.filtered.length) pool = q.filtered;
+    }
+    if (ctx.kwArgs?.length && ctx.evaluator) {
+        const kw = narrowCandidates(pool, (c) => matchesKwArgs(c, ctx.kwArgs, ctx.evaluator));
+        if (kw.unique) return { node: kw.unique, tier: bestTier || 4, kwMatched: true };
+        if (kw.filtered.length) pool = kw.filtered;
+    }
+    if (ctx.evaluator && ctx.count !== undefined) {
+        const a = narrowCandidates(pool, (c) => ctx.evaluator.choice.accepts(c, ctx.count));
+        if (a.unique) return { node: a.unique, tier: bestTier || 4 };
+    }
+    return null;
+}
+
 /**
  * Deterministic 4-tier scope-graph tie-breaker when >1 candidate shares a name:
- * (1) direct import / same file, (2) 1-hop imported barrel re-export,
- * (3) same package/directory module, (4) qualifier/owner or call-arity match via evaluator.
+ * (1) direct import, (2) 1-hop imported barrel re-export,
+ * (3) same package / nearest directory-prefix locality, (4) qualifier, keyword-arg, or call-arity match.
  */
 function tieBreakCandidates(cands, file, name, resIdx, ctx = null) {
     const { directByFile, barrel1HopByFile } = resIdx.scopeGraph;
@@ -188,25 +271,11 @@ function tieBreakCandidates(cands, file, name, resIdx, ctx = null) {
         if (t2.filtered.length) [pool, bestTier] = [t2.filtered, 2];
     }
 
-    const dir = posix.dirname(file),
-        pkg = packageOf(file);
-    const t3 = narrowCandidates(
-        pool,
-        (c) => posix.dirname(c.path) === dir || (pkg !== file && packageOf(c.path) === pkg),
-    );
-    if (t3.unique) return { node: t3.unique, tier: bestTier || 3 };
-    if (t3.filtered.length) [pool, bestTier] = [t3.filtered, bestTier || 3];
+    const t3 = tieBreakByLocality(pool, file);
+    if (t3?.unique) return { node: t3.unique, tier: bestTier || 3 };
+    if (t3?.filtered.length) [pool, bestTier] = [t3.filtered, bestTier || 3];
 
-    if (ctx?.qualifier) {
-        const q = narrowCandidates(pool, (c) => c.owner === ctx.qualifier);
-        if (q.unique) return { node: q.unique, tier: bestTier || 4 };
-        if (q.filtered.length) pool = q.filtered;
-    }
-    if (ctx?.evaluator && ctx.count !== undefined) {
-        const a = narrowCandidates(pool, (c) => ctx.evaluator.choice.accepts(c, ctx.count));
-        if (a.unique) return { node: a.unique, tier: bestTier || 4 };
-    }
-    return null;
+    return tieBreakByContext(pool, bestTier, ctx);
 }
 
 function isValidUntypedMember(found, file) {
@@ -218,9 +287,24 @@ function isValidUntypedMember(found, file) {
     return found.kind === "method" || found.kind === "property" || isFunction;
 }
 
+function allowUntypedCandidate(tied, name, isCommonDup, isSeen, ctx) {
+    if (!tied) return null;
+    if (isCommonDup) {
+        const kwOk = tied.kwMatched || matchesKwArgs(tied.node, ctx.kwArgs, ctx.evaluator);
+        return kwOk && (tied.tier <= 3 || isSeen(tied.node)) ? tied.node : null;
+    }
+    const ok =
+        tied.tier <= 2 || isSeen(tied.node) || (tied.tier === 3 && (isCompoundIdentifierName(name) || tied.kwMatched));
+    return ok ? tied.node : null;
+}
+
 /** The only definition with a name (or unique via scope-graph tie-breaking), for a call on an unknown type. */
 function resolveUniqueUntypedMember(name, file, source, resIdx, ctx = null) {
-    if (!name || name.length < 4 || GENERIC_MEMBER_NAMES.has(name.toLowerCase())) return null;
+    if (!name) return null;
+    const lower = name.toLowerCase(),
+        isCommonDup = COMMON_DUP_NAMES.has(lower);
+    if (isCommonDup ? !ctx?.kwArgs?.length || !ctx?.evaluator : name.length < 4 || GENERIC_MEMBER_NAMES.has(lower))
+        return null;
     const callerIsTest = cachedIsTestPath(file, resIdx),
         srcBase = baseIdOf(source);
     const all = [...(resIdx.globalName.get(name) ?? []), ...(resIdx.callableBySuffix.get(name) ?? [])].filter(
@@ -235,12 +319,11 @@ function resolveUniqueUntypedMember(name, file, source, resIdx, ctx = null) {
     const imported = resIdx.luauImportedByFile?.get(file) ?? resIdx.importedFilesByFile.get(file);
     const isSeen = (c) => c.path === file || Boolean(imported?.has(c.path));
     const single = uniqueByBaseId(all);
-    if (single) return isSeen(single) || isCompoundIdentifierName(name) ? single : null;
-    const tied = tieBreakCandidates(all, file, name, resIdx, ctx);
-    if (!tied) return null;
-    return tied.tier <= 2 || isSeen(tied.node) || (tied.tier === 3 && isCompoundIdentifierName(name))
-        ? tied.node
-        : null;
+    if (single) {
+        if (isCommonDup) return isSeen(single) && matchesKwArgs(single, ctx.kwArgs, ctx.evaluator) ? single : null;
+        return isSeen(single) || isCompoundIdentifierName(name) ? single : null;
+    }
+    return allowUntypedCandidate(tieBreakCandidates(all, file, name, resIdx, ctx), name, isCommonDup, isSeen, ctx);
 }
 
 const VALUE_MEMBER_KINDS = new Set([

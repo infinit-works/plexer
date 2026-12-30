@@ -304,6 +304,14 @@ function declareParameter(node, declare) {
     else {
         bind(target, of, declare, { isTyped: Boolean(type) });
         scope.params.push(of);
+        if (target.type === "object_pattern") {
+            for (const part of named(target)) {
+                if (part.type === "rest_pattern") continue;
+                const key =
+                    field(part, "key") ?? (part.type === "object_assignment_pattern" ? field(part, "left") : part);
+                if (key) (scope.paramNames ??= []).push(unquoted(key.text));
+            }
+        }
     }
     if (
         node.namedChildren.some((c) => c.type === "accessibility_modifier" || c.type === "override_modifier") ||
@@ -494,7 +502,11 @@ export const typescript = {
     scopes: Object.fromEntries([
         ...kindsOf("class", CLASSES),
         ...kindsOf("function", FUNCTIONS),
-        ...kindsOf("block", BLOCKS),
+        ...kindsOf(
+            "block",
+            BLOCKS.filter((t) => t !== "statement_block"),
+        ),
+        ["statement_block", (node) => (/^(?:internal_module|module)$/.test(node.parent?.type) ? null : "block")],
         ["class_static_block", "function"],
         ["public_field_definition", (node) => (typescript.isStatic(node) ? "function" : null)],
         ["internal_module", "module"],
@@ -526,6 +538,21 @@ export const typescript = {
         ...each("then", ({ args }) => ({ ...OUTSIDE, isPromise: true, args: [null], takes: args })),
     },
     hasExports: true,
+    callKwArgs(call) {
+        const args = named(field(call, "arguments"));
+        const keys = [];
+        for (const arg of args) {
+            if (arg.type !== "object") continue;
+            if (arg.namedChildren.some((c) => c.type === "spread_element")) continue;
+            for (const part of named(arg)) {
+                const k = field(part, "key") ?? (part.type === "shorthand_property_identifier" ? part : null);
+                if (!k || k.type === "computed_property_name") continue;
+                const txt = unquoted(k.text);
+                if (txt && !keys.includes(txt)) keys.push(txt);
+            }
+        }
+        return keys.length ? keys : null;
+    },
     isType: (node) => TYPES.has(node.type),
     definitionOf,
     sourceOf(node) {
@@ -676,7 +703,9 @@ export const typescript = {
             } else if (EXPORTS.test(object.text)) {
                 const suffix = declare.suffixOf(node),
                     isName = /^(?:identifier|member_expression)$/.test(right.type);
-                const own = (t) => t.first([isName ? value(t) : null, t.def(suffix)]);
+                const knownRight = isName && right.type === "identifier" ? declare.known(right) : null;
+                const isLocalAlias = Boolean(knownRight && knownRight.suffix === undefined && !knownRight.isAlias);
+                const own = (t) => (isLocalAlias ? t.def(suffix) : t.first([isName ? value(t) : null, t.def(suffix)]));
                 declare.export(field(left, "property").text, suffix === undefined ? value : own, {
                     isMember: true,
                     type: { suffix, value },
@@ -820,7 +849,8 @@ export const typescript = {
                         const arg = named(field(base, "type_arguments"))[0];
                         return arg ? t.parameter(t.of(arg), Number(idx.text)) : null;
                     }
-                    return t.get(t.of(base), unquoted(idx.text), true);
+                    const key = unquoted(idx.text);
+                    return t.otherwise(t.get(t.instance(t.of(base)), key), t.get(t.of(base), key, true));
                 },
                 assignment_expression: (node, t) => t.of(field(node, "right")),
                 type_query: (node, t) => t.itself(inner(node, t)),

@@ -237,6 +237,26 @@ function parameterOf(fnNode, at, t) {
     return t.parameter(taker(cur.parent.parent, t, cur), args.indexOf(cur), at);
 }
 
+function recordSelfCastForMetatable(args, explicitTypeNode, declare) {
+    if (args.length < 2) return;
+    const mt = unwrapExpr(args[1]);
+    if (mt?.type !== "identifier") return;
+    const mtBind = declare.known(mt);
+    if (!mtBind || mtBind.isAlias || !mtBind._plainTable) return;
+    let castType = explicitTypeNode && !isAnyType(explicitTypeNode) ? explicitTypeNode : extractCastType(args[0]);
+    if (!castType) {
+        const targetIdent = unwrapExpr(args[0]);
+        if (targetIdent?.type === "identifier") {
+            const targetBind = declare.known(targetIdent);
+            if (targetBind?.isTyped && targetBind._typeNode && !isAnyType(targetBind._typeNode))
+                castType = targetBind._typeNode;
+        }
+    }
+    if (!castType || isAnyType(castType)) return;
+    if (castType.type === "object_type" || castType.type === "identifier")
+        (mtBind._selfCastTypes ??= []).push(castType);
+}
+
 function bindSelfForMethod(tableNode, declare) {
     if (!tableNode) return;
     const known = tableNode.type === "identifier" ? declare.known(tableNode) : null;
@@ -244,14 +264,26 @@ function bindSelfForMethod(tableNode, declare) {
     const val = (t) => {
         const base = known?.suffix !== undefined ? t.add(["self", known.suffix, 1]) : t.of(tableNode);
         if (tableNode.type !== "identifier") return base;
+        const extras = [];
         const typeBind = t.lookup(tableNode.text, tableNode.scope, tableNode.startIndex, { isType: true });
         if (
             typeBind?.kind === "class" &&
             typeBind.suffix !== undefined &&
             modScope._safeSelfTypes?.has(typeBind.suffix)
         )
-            return t.any([base, t.instance(t.def(typeBind.suffix, true))]);
-        return base;
+            extras.push(t.instance(t.def(typeBind.suffix, true)));
+        if (known?._hasSelfIndex && known._selfCastTypes?.length) {
+            for (const castNode of known._selfCastTypes) {
+                if (castNode.type === "object_type") {
+                    extras.push(t.type(castNode));
+                } else if (castNode.type === "identifier" && castNode.scope) {
+                    const tb = t.lookup(castNode.text, castNode.scope, castNode.startIndex, { isType: true });
+                    if (tb?.kind === "class" && tb.suffix !== undefined && modScope._safeSelfTypes?.has(tb.suffix))
+                        extras.push(t.instance(t.def(tb.suffix, true)));
+                }
+            }
+        }
+        return extras.length ? t.any([base, ...extras]) : base;
     };
     declare.scope.bind("self", { start: 0, scope: declare.scope, isTyped: true, value: val });
 }
@@ -360,6 +392,21 @@ function assignBindingInfo(exprs, i, totalVars, typeNode, meta, isTopLevel, lhsN
     };
 }
 
+function attachLocalAssignmentMeta(lhs, rhs, typeNode, initTable, plainTable, declare) {
+    const hasType = Boolean(typeNode && !isAnyType(typeNode));
+    if (initTable || plainTable || hasType) {
+        const bound = declare.scopeOf(lhs.text).names.get(lhs.text)?.at(-1);
+        if (bound) {
+            if (initTable) bound._initTable = initTable;
+            if (plainTable) bound._plainTable = plainTable;
+            if (hasType) bound._typeNode = typeNode;
+        }
+    }
+    const unwRhs = hasType ? unwrapExpr(rhs) : null;
+    if (unwRhs?.type === "function_call" && unwrapExpr(field(unwRhs, "name"))?.text === "setmetatable")
+        recordSelfCastForMetatable(named(field(unwRhs, "arguments")), typeNode, declare);
+}
+
 function declareAssignment(node, declare) {
     const varsNode = node.namedChildren[0],
         exprsNode = node.namedChildren[1];
@@ -385,13 +432,7 @@ function declareAssignment(node, declare) {
             const opts = { isTyped, isAlias: isReq, after: node };
             if (isLocal) {
                 declare.variable(lhs, valFn, opts);
-                if (initTable || plainTable) {
-                    const bound = declare.scopeOf(lhs.text).names.get(lhs.text)?.at(-1);
-                    if (bound) {
-                        if (initTable) bound._initTable = initTable;
-                        if (plainTable) bound._plainTable = plainTable;
-                    }
-                }
+                attachLocalAssignmentMeta(lhs, rhs, typeNode, initTable, plainTable, declare);
             } else declare.assign(lhs, valFn, opts);
         } else if (lhs.type === "dot_index_expression") {
             labelChain(lhs, declare);
@@ -529,17 +570,15 @@ function declareFunctionCall(node, declare) {
         }
         return;
     }
-    if (
-        node.parent?.type === "block" &&
-        callee?.type === "identifier" &&
-        callee.text === "setmetatable" &&
-        args.length >= 2
-    ) {
-        const targetIdent = unwrapExpr(args[0]);
-        if (targetIdent?.type !== "identifier") return;
-        const known = declare.known(targetIdent);
-        if (!known || known.isTyped || known.isDefinition || known.scope !== declare.scope) return;
-        declare.assign(targetIdent, (t) => setmetatableTerm(args, t), { after: node });
+    if (callee?.type === "identifier" && callee.text === "setmetatable" && args.length >= 2) {
+        recordSelfCastForMetatable(args, null, declare);
+        if (node.parent?.type === "block") {
+            const targetIdent = unwrapExpr(args[0]);
+            if (targetIdent?.type !== "identifier") return;
+            const known = declare.known(targetIdent);
+            if (!known || known.isTyped || known.isDefinition || known.scope !== declare.scope) return;
+            declare.assign(targetIdent, (t) => setmetatableTerm(args, t), { after: node });
+        }
     }
 }
 

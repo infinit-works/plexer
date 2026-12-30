@@ -1070,7 +1070,11 @@ class Collector extends Terms {
     signature(scope) {
         const params = this.params(scope),
             least = scope.required ?? 0,
-            more = this.language.choosesByTypes && least < params.length ? [{ least }] : [];
+            meta = {
+                ...(this.language.choosesByTypes && least < params.length ? { least } : {}),
+                ...(scope.hasRest ? { rest: scope.rest } : {}),
+            },
+            more = Object.keys(meta).length ? [meta] : [];
         const term = this.add(["function", params, `${scope.node.startIndex}`, ...more]);
         this.later.set(term, () => ["function", params, this.result(scope), ...more]);
         return term;
@@ -1150,10 +1154,10 @@ class Collector extends Terms {
                 generic,
                 isPrivate,
             } = scope;
+            const sigs = overloads.get(suffix);
             set(suffix, {
-                type: overloads.has(suffix)
-                    ? this.guess(this.any(overloads.get(suffix).map((one) => this.result(one))), 1)
-                    : this.result(scope),
+                type: sigs ? this.guess(this.any(sigs.map((one) => this.result(one))), 1) : this.result(scope),
+                overloadSignatures: sigs?.length > 1 ? sigs.map((one) => this.signature(one)) : undefined,
                 arity: hasRest ? [required, null, rest] : required < params.length && [required, params.length],
                 labels: labels?.some((label) => label !== "_") && labels,
                 isConst: this.language.isConst?.(node),
@@ -1334,6 +1338,11 @@ class Collector extends Terms {
             const named = term ?? (isMember && call ? this.add(["get", null, name.text]) : null),
                 known = call ? this.calledWith(named, call) : named;
             if (known == null || (this.reopened.has(name) && this.isOwn(known))) continue;
+            const line = name.startPosition.row + 1;
+            if (call && this.language.callKwArgs) {
+                const kw = this.language.callKwArgs(call);
+                if (kw?.length) (this.callKwArgs ??= Object.create(null))[`${source}\0${line}\0${known}`] = kw;
+            }
             const noGuess =
                 isMember && this.language.canGuessMember && !this.language.canGuessMember(node) ? USE.NO_GUESS : 0;
             const flags =
@@ -1342,7 +1351,7 @@ class Collector extends Terms {
                 (isType ? USE.TYPE : 0) |
                 noGuess |
                 useFlags;
-            add(source, name.startPosition.row + 1, flags, known);
+            add(source, line, flags, known);
         }
         return Object.fromEntries(uses);
     }
@@ -1477,6 +1486,7 @@ function collectTypes(root, collector) {
         methods,
         names: collector.names,
         includes: [...collector.includes],
+        ...(collector.callKwArgs ? { callKwArgs: collector.callKwArgs } : {}),
     };
     return {
         terms: collector.list,

@@ -55,6 +55,7 @@ function visible({ nodes, rawEdges }, shapes) {
             terms = [],
             defs = {},
             uses,
+            callKwArgs,
             parents = [],
             stars,
             globalStars,

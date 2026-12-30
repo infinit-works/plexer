@@ -14,8 +14,9 @@ const isUpper = (text) => /^[A-Z]/.test(text);
 const fieldName = ({ text }) => (/^\d/.test(text) ? text : `.${text}`);
 
 /** Types with the members of what they hold. */
+const DEREF_WRAPPERS = /^(?:Arc|Box|Cow|Lazy|LazyLock|MutexGuard|Pin|Rc|Ref|RefMut|RwLockReadGuard|RwLockWriteGuard)$/;
 const WRAPPERS = /(?:^|::)(?:Arc|Box|Cow|Lazy|LazyLock|MutexGuard|Pin|Rc|Ref|RefMut|RwLockReadGuard|RwLockWriteGuard)$/;
-const MAKES_WRAPPER = /(?:^|::)(?:Arc|Box|Cow|Pin|Rc)::(?:new|clone|pin|Borrowed|Owned)$/;
+const MAKES_WRAPPER = /(?:^|::)(?:Arc|Box|Cow|Pin|Rc)::(?:new|clone|from|pin|Borrowed|Owned)$/;
 const MAKES_LAZY = /(?:^|::)(?:Lazy|LazyLock)::new$/;
 const MAKES_HOLDER = /^(?:Some|Ok)$|(?:^|::)(Cell|Mutex|OnceCell|OnceLock|RefCell|RwLock)::new$/;
 const MAKES_MAP =
@@ -30,11 +31,11 @@ const errorOf = ({ args }) => args.slice(0, -1);
 const OUTSIDE_MEMBERS = {
     ...COMMON_MEMBERS,
     ...each(
-        "borrow borrow_mut expect get_or_init get_or_try_init into_inner or_default or_insert or_insert_with swap_remove unwrap unwrap_or unwrap_or_default",
+        "borrow borrow_mut deref deref_mut expect get_or_init get_or_try_init into_inner or_default or_insert or_insert_with swap_remove unwrap unwrap_or unwrap_or_default",
         element,
     ),
     ...each(
-        "first first_mut get insert last last_mut lock max min ok peek peek_mut pop pop_back pop_front read write",
+        "first first_mut get insert last last_mut lock max min ok peek peek_mut pop pop_back pop_front read try_borrow try_borrow_mut try_lock try_read try_write write",
         opened,
     ),
     ...each("get_mut", (value) =>
@@ -689,6 +690,7 @@ export const rust = {
     isTypeName: (node) => node.type === "type_identifier" || node.fieldName === "path",
     outsideMembers: OUTSIDE_MEMBERS,
     outsideTypes: {},
+    derefWrappers: DEREF_WRAPPERS,
     argumentsOf: (call) => named(field(call, "arguments")),
     choosesByTypes: true,
     replacesByName: true,

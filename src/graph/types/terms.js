@@ -93,7 +93,7 @@ export function mapTerm([op, ...parts], ofTerm) {
             : Array.isArray(part)
               ? part.map(map)
               : part && typeof part === "object"
-                ? Object.entries(part).map(([key, one]) => [key, key === "least" ? one : map(one)])
+                ? Object.entries(part).map(([key, one]) => [key, key === "least" || key === "rest" ? one : map(one)])
                 : part;
     return [op, ...parts.map((part, i) => (typeof part === "number" && i + 1 >= PLAIN[op] ? part : map(part)))];
 }

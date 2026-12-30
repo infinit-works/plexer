@@ -2,7 +2,16 @@
 import { posix } from "node:path";
 import { containerLangOf, reachable } from "../../util/languages.js";
 import { ARGUMENTS_SHIFT, USE } from "./collect.js";
-import { Evaluator, FUNCTION_KINDS, HOLDER_KINDS, isClass, OUTSIDE, own } from "./evaluate.js";
+import {
+    Evaluator,
+    FUNCTION_KINDS,
+    HOLDER_KINDS,
+    isClass,
+    isExportedModuleValue,
+    OUTSIDE,
+    own,
+    withValueNode,
+} from "./evaluate.js";
 import { guessed, outside } from "./outside.js";
 import { Subtypes } from "./subtypes.js";
 import { WHOLE } from "./terms.js";
@@ -989,16 +998,28 @@ class Repository {
         return this.pySubpackageDirs.has(dir) ? { isOutside: true, package: inside, file } : null;
     }
 
+    exportedHolder(file, name) {
+        if (!name || name === WHOLE) return null;
+        const node = this.node(`${file.path}#${name}`);
+        if (!node) return null;
+        return isExportedModuleValue(node) ? node : (this.variants(node).find(isExportedModuleValue) ?? null);
+    }
+
     explicitExport(evaluator, file, name, seen, isType) {
         const { exports } = file.defs[""] ?? {},
-            term = (name === "default" ? exports?.[WHOLE] : undefined) ?? own(exports, name),
+            usesWhole = name === "default" && exports?.[WHOLE] !== undefined,
+            term = (usesWhole ? exports[WHOLE] : undefined) ?? own(exports, name),
             filterSpace = isType !== undefined && Boolean(file.language.typeNames);
         if (term !== undefined) {
             const val = evaluator.evaluate(file, term);
             const out = filterSpace ? evaluator.sharing(file, val, Boolean(isType)) : val;
-            return name === WHOLE && out && this.luau?.barrelMembersByRoot?.has(file.path)
-                ? { ...out, barrelRoot: file.path }
-                : out;
+            const lostNode = !out?.node || out.isInstance || out.isResult;
+            const holder =
+                !isType && !usesWhole && out && !out.valueNode && lostNode ? this.exportedHolder(file, name) : null;
+            const carried = holder ? withValueNode(out, holder) : out;
+            return name === WHOLE && carried && this.luau?.barrelMembersByRoot?.has(file.path)
+                ? { ...carried, barrelRoot: file.path }
+                : carried;
         }
         const reexports = (this.resolution.reexportsByFile.get(file.path) ?? []).filter((r) => r.exportedName === name);
         if (reexports.length) {
@@ -1246,6 +1267,14 @@ export class Linker {
         if (op === "get" && !(flags & USE.NO_GUESS)) this.unknown.push({ ...use, name });
     }
 
+    /** Emits a cross-file reference to an exported module-level value holder preserved across instance/result evaluation. */
+    emitValueHolder(value, node, use, emit) {
+        const holder = value?.isStored === "field" ? null : value?.valueNode;
+        if (!holder || holder.path === use.path || holder.id === use.source || holder === node) return;
+        if (!use.parents.has(holder.id))
+            emit(use.source, holder.id, "references", "extracted", Boolean(use.flags & USE.TYPE), use.line);
+    }
+
     /** The parents come first in the uses of a file, so a call of a parent such as `Base()` adds nothing to them. */
     link(value, use, emit) {
         const { source, flags, line, parents } = use;
@@ -1261,7 +1290,10 @@ export class Linker {
             if (!node || node.id === source) return;
             parents.add(node.id);
             emit(source, node.id, flags & USE.EXTENDS ? "extends" : "implements", "extracted", false, line);
-        } else if (value?.enumNode && !node) {
+            return;
+        }
+        this.emitValueHolder(value, node, use, emit);
+        if (value?.enumNode && !node) {
             if (value.enumNode.id !== source && !parents.has(value.enumNode.id))
                 emit(source, value.enumNode.id, "references", "extracted", isType, line);
         } else if (node) {
@@ -1286,8 +1318,12 @@ export function linkUses(records, resolution, options, { emit, guess, files, out
     const known = new Set([...outsideNames, ...[...linker.outsideNames.values()].flatMap((names) => [...names])]);
     for (const { name, ...use } of linker.unknown) {
         const args = use.flags >> ARGUMENTS_SHIFT,
-            count = args ? args - 1 : undefined;
-        const node = known.has(name) ? null : guess(name, use.path, use.source, { count, evaluator: linker.evaluator });
+            count = args ? args - 1 : undefined,
+            srcSuffix = use.source === use.path ? "" : use.source.slice(use.path.length + 1),
+            kwArgs = use.file.callKwArgs?.[`${srcSuffix}\0${use.line}\0${use.term}`];
+        const node = known.has(name)
+            ? null
+            : guess(name, use.path, use.source, { count, kwArgs, evaluator: linker.evaluator });
         if (node) linker.link({ node, isInferred: true }, use, emit);
     }
     return Object.fromEntries([...linker.outsideNames].map(([file, names]) => [file, [...names]]));

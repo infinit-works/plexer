@@ -110,6 +110,36 @@ class TooDeep {
 }
 const CLASS_KINDS = new Set(["class", "struct", "interface", "trait", "enum", "type", "object", "module"]);
 export const HOLDER_KINDS = new Set(["field", "variable", "constant"]);
+export const isExportedModuleValue = (node) =>
+    Boolean(node && !node.owner && node.exported && HOLDER_KINDS.has(node.kind));
+
+export function withValueNode(value, valueNode) {
+    if (!value || !valueNode) return value;
+    if (value.anyOf) return { ...value, anyOf: value.anyOf.map((one) => withValueNode(one, valueNode)) };
+    if (value.valueNode || (value.node === valueNode && !value.isInstance && !value.isResult)) return value;
+    return { ...value, valueNode };
+}
+
+function clearValueNode(value) {
+    if (!value) return value;
+    if (value.anyOf) {
+        const changed = value.anyOf.some((one) => one?.valueNode);
+        return changed ? { ...value, anyOf: value.anyOf.map(clearValueNode) } : value;
+    }
+    return value.valueNode ? { ...value, valueNode: undefined } : value;
+}
+
+function clearMatchingValueNode(value, holder) {
+    if (!value || !holder) return value;
+    if (value.anyOf) {
+        const changed = value.anyOf.some((one) => one?.valueNode === holder);
+        return changed ? { ...value, anyOf: value.anyOf.map((one) => clearMatchingValueNode(one, holder)) } : value;
+    }
+    return value.valueNode === holder ? { ...value, valueNode: undefined } : value;
+}
+
+const ownValueNodeOf = (value) =>
+    value?.valueNode ?? (isExportedModuleValue(value?.node) && !value.isInstance ? value.node : null);
 const MAX_ALIAS_STEPS = 8;
 /** What a mixin of very many classes expects from them says nothing about who is called. */
 const MAX_USERS = 24;
@@ -622,6 +652,7 @@ export class Evaluator {
         if (value?.added) return value;
         if (value?.anyOf && before.length) return this.each(value, (one) => this.held(one, before));
         if (!value?.node || value.isInstance || value.node.kind === "file" || isClass(value.node)) return value;
+        const holder = value.valueNode ?? (isExportedModuleValue(value.node) ? value.node : null);
         const facts = before.length < MAX_ALIAS_STEPS && !before.includes(value.node) ? this.facts(value.node) : null,
             { isConst } = value.receiver ?? {};
         const held =
@@ -629,7 +660,8 @@ export class Evaluator {
             (facts ? reshaped(this.substitute(this.evaluate(facts.file, facts.type), value), { isConst }) : null);
         // A variable can hold the value of another one, and a property give that of another property.
         const isFound = FUNCTION_KINDS.has(held?.node?.kind) && !(held.owner && FUNCTION_KINDS.has(value.node.kind));
-        return isFound ? held : this.held(held, [...before, value.node]);
+        const resolved = isFound ? held : this.held(held, [...before, value.node]);
+        return holder && resolved ? withValueNode(resolved, holder) : resolved;
     }
 
     /** Replaces a type by the type it is another name for. */
@@ -690,6 +722,11 @@ export class Evaluator {
 
     /** The result of a call. Calling a class creates an instance. */
     result(value, count, before = [], depth = 0) {
+        const res = this.resultRaw(value, count, before, depth);
+        return clearMatchingValueNode(res, ownValueNodeOf(value));
+    }
+
+    resultRaw(value, count, before = [], depth = 0) {
         if (!value) return value;
         if (depth >= MAX_ALIAS_STEPS) return null;
         const instead = value.called?.(value, count);
@@ -960,6 +997,7 @@ export class Evaluator {
     }
 
     member(value, name, file, isType) {
+        const recvValueNode = ownValueNodeOf(value);
         const found = this.memberRaw(value, name, file, isType);
         if (
             (!found || found.isOutside) &&
@@ -983,13 +1021,13 @@ export class Evaluator {
                               : HOLDER_KINDS.has(variant.kind) || FUNCTION_KINDS.has(variant.kind)
                                 ? this.memberRaw({ node: variant }, name, file, isType)
                                 : null;
-                    if (hit && !hit.isOutside) return hit;
+                    if (hit && !hit.isOutside) return clearMatchingValueNode(hit, recvValueNode);
                 }
             } finally {
                 this.checkingVariants.delete(value.node);
             }
         }
-        return found;
+        return clearMatchingValueNode(found, recvValueNode);
     }
 
     memberAdded(value, name, file, isType) {
@@ -1024,8 +1062,9 @@ export class Evaluator {
         if (value?.added) return this.withBarrelFallback(barrelRoot, this.memberAdded(value, name, file, isType), name);
         const assigned = isFunction(value) && !value.receiver && this.memberOfClass(value, name);
         if (assigned) return assigned;
-        const held = this.held(value);
-        if (!held) return this.withBarrelFallback(barrelRoot, null, name);
+        const rawHeld = this.held(value);
+        if (!rawHeld) return this.withBarrelFallback(barrelRoot, null, name);
+        const held = rawHeld.valueNode ? clearValueNode(rawHeld) : rawHeld;
         if (held.added) return this.withBarrelFallback(barrelRoot, this.memberAdded(held, name, file, isType), name);
         if (held.anyOf)
             return this.withBarrelFallback(
@@ -1039,12 +1078,18 @@ export class Evaluator {
             if (own(held.members, name) === undefined)
                 return this.withBarrelFallback(barrelRoot, held.isClosed ? OUTSIDE : null, name);
             const hit = this.evaluate(held.file, held.members[name]);
-            return hit?.node && !hit.receiver && held.isClosed ? { ...hit, receiver: value } : hit;
+            return hit?.node && !hit.receiver && held.isClosed ? { ...hit, receiver: clearValueNode(value) } : hit;
         }
         if (held.space !== undefined) return this.index.fromSpace(this, held, name);
         if (held.package && !held.args)
             return this.index.module(this, held.file, held.file.language.submodule(held.package, name));
-        if (held.isOutside) return this.orForAll(this.memberOutside(held, name, file), held, name, file);
+        if (held.isOutside) {
+            if (held.args?.length && file?.language.derefWrappers?.test(held.name)) {
+                const deref = this.member(this.instance(held.args[0]), name, file, isType);
+                if (deref && !deref.isOutside) return deref;
+            }
+            return this.orForAll(this.memberOutside(held, name, file), held, name, file);
+        }
         if (held.names?.includes(name)) return this.at(held, held.names.indexOf(name));
         if (held.tuple && /^\d+$/.test(name)) return this.at(held, name);
         // In Java, the component of a record is `user` inside and `user()` outside.
@@ -1673,6 +1718,11 @@ export class Evaluator {
     }
 
     item(value, file, part) {
+        const res = this.itemRaw(value, file, part);
+        return clearMatchingValueNode(res, ownValueNodeOf(value));
+    }
+
+    itemRaw(value, file, part) {
         const type = this.unaliased(this.held(value)),
             of = singled(type?.node && !type.args?.length ? (this.outsideParents(type)[0] ?? type) : type);
         const typeLang = (type?.isInstance && type.node && this.index.file(type.node.path)?.language) || {};
@@ -1721,6 +1771,11 @@ export class Evaluator {
     }
 
     at(value, position) {
+        const res = this.atRaw(value, position);
+        return clearMatchingValueNode(res, ownValueNodeOf(value));
+    }
+
+    atRaw(value, position) {
         const of = this.unaliased(this.held(value));
         if (of?.tuple) return this.instance(of.tuple[position]);
         if (of?.members) return this.instance(this.member(of, String(position)));
@@ -1738,6 +1793,43 @@ export class Evaluator {
         return of?.tuple || of?.args?.length === 2 ? this.instance((of.tuple ?? of.args)[position]) : undefined;
     }
 
+    /** Evaluates one parameter (or callback inner parameter) from a single signature. */
+    paramFromSignature({ file, params, names, labels, self, rest, ...context }, value, position, inner) {
+        const at =
+            value.given?.labels && position >= 0
+                ? this.choice.places({ file, params, labels }, value.given)?.[position]
+                : position;
+        const term = at === undefined ? null : parameterAt(at, params, names, self, rest);
+        if (term == null) return null;
+        const rawType = this.substitute(this.evaluate(file, term), context);
+        const type =
+            rest !== undefined &&
+            typeof at === "number" &&
+            at >= rest &&
+            rawType?.isOutside &&
+            rawType.args?.length === 1
+                ? this.instance(rawType.args[0])
+                : rawType;
+        return inner === null ? this.instance(type) : this.parameter(this.instance(type), inner, null);
+    }
+
+    /** Overload signature entries for a TypeScript/JS function with multiple declaration overloads. */
+    overloadSignaturesOf(value) {
+        if (!isFunction(value)) return [];
+        const facts = this.facts(value.node);
+        if (!facts?.overloadSignatures?.length) return [];
+        return facts.overloadSignatures
+            .map((term) => this.evaluate(facts.file, term))
+            .filter((sig) => sig?.signature)
+            .map((sig) => ({
+                ...sig.signature,
+                file: facts.file,
+                owner: value.owner,
+                receiver: value.receiver,
+                called: value,
+            }));
+    }
+
     /** Parameter `position` of a function, or parameter `inner` of the function that is passed there. */
     parameter(value, position, inner) {
         if (!value) return null;
@@ -1746,28 +1838,19 @@ export class Evaluator {
         if (value.node?.kind === "interface" && !value.isInstance && inner !== null)
             return this.parameter(this.instance(value), inner, null); // `Handler { it.run() }`
         const signatures = isFunction(value)
-            ? this.definitions(value).flatMap((node) => this.signaturesOf({ ...value, node }))
+            ? this.definitions(value).flatMap((node) => [
+                  ...this.overloadSignaturesOf({ ...value, node }),
+                  ...this.signaturesOf({ ...value, node }),
+              ])
             : this.signaturesOf(value);
         if (!signatures.length) signatures.push(...this.signaturesOf(this.onlyMethod(value)));
-        for (const { file, params, names, labels, self, rest, ...context } of signatures) {
-            const at =
-                value.given?.labels && position >= 0
-                    ? this.choice.places({ file, params, labels }, value.given)?.[position]
-                    : position;
-            const term = at === undefined ? null : parameterAt(at, params, names, self, rest);
-            if (term == null) continue;
-            const rawType = this.substitute(this.evaluate(file, term), context);
-            const type =
-                rest !== undefined &&
-                typeof at === "number" &&
-                at >= rest &&
-                rawType?.isOutside &&
-                rawType.args?.length === 1
-                    ? this.instance(rawType.args[0])
-                    : rawType;
-            const found = inner === null ? this.instance(type) : this.parameter(this.instance(type), inner, null);
-            if (found) return found;
+        let fallback = null;
+        for (const sig of signatures) {
+            const found = this.paramFromSignature(sig, value, position, inner);
+            if (found && !found.isOutside) return found;
+            fallback ??= found;
         }
+        if (fallback) return fallback;
         if (!value.isOutside || position === "this" || inner === "this") return null;
         // In `Entity<Order>(it => …)`, that can also be something for orders.
         const taken = this.taken({ from: value }, position, inner);

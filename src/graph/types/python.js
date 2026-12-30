@@ -410,6 +410,18 @@ export const python = {
         "TypeError",
     ]),
     sharesNames: true,
+    hasNamedArguments: true,
+    callKwArgs(call) {
+        const args = field(call, "arguments");
+        if (!args || args.type !== "argument_list") return null;
+        const keys = [];
+        for (const arg of args.namedChildren) {
+            if (arg.type !== "keyword_argument") continue;
+            const k = field(arg, "name")?.text;
+            if (k && !keys.includes(k)) keys.push(k);
+        }
+        return keys.length ? keys : null;
+    },
     seesClassBody: true,
     refinesFields: true,
     isType: (node) => node.type === "type",
