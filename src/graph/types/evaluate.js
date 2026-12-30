@@ -2037,8 +2037,22 @@ export class Evaluator {
         return { fieldsByName, openAliasClasses };
     }
 
-    /** Clears memoized values ONLY for files with inferred params and their transitive importers/dependents. */
-    resetDependentValues(seedFiles) {
+    addFileReverseDeps(file, reexportsByFile, addRev) {
+        const linkSpec = (spec, bidirectional = false) => {
+            if (!spec) return;
+            const target = this.index.target(file, spec);
+            if (!target) return;
+            addRev(target.path, file.path);
+            if (bidirectional) addRev(file.path, target.path);
+        };
+        for (const imp of file.imports.values()) linkSpec(imp.specifier);
+        for (const re of reexportsByFile.get(file.path) ?? []) linkSpec(re.specifier);
+        for (const inc of file.includes ?? []) linkSpec(inc.slice(1, -1).trim());
+        for (const t of file.terms) if (t?.[0] === "module") linkSpec(t[1]);
+        for (const def of Object.values(file.defs)) if (def.augments) linkSpec(def.augments[0], true);
+    }
+
+    buildReverseDepMap() {
         const revDeps = new Map();
         const addRev = (targetPath, dependentPath) => {
             if (!targetPath || !dependentPath || targetPath === dependentPath) return;
@@ -2047,27 +2061,13 @@ export class Evaluator {
             set.add(dependentPath);
         };
         const { reexportsByFile } = this.index.resolution;
-        for (const file of this.index.files.values()) {
-            for (const imp of file.imports.values()) {
-                const target = this.index.target(file, imp.specifier);
-                if (target) addRev(target.path, file.path);
-            }
-            for (const re of reexportsByFile.get(file.path) ?? []) {
-                const target = this.index.target(file, re.specifier);
-                if (target) addRev(target.path, file.path);
-            }
-            for (const inc of file.includes ?? []) {
-                const target = this.index.target(file, inc.slice(1, -1).trim());
-                if (target) addRev(target.path, file.path);
-            }
-            for (const star of file.stars ?? []) {
-                const t = file.terms[star];
-                if (t?.[0] === "module") {
-                    const target = this.index.target(file, t[1]);
-                    if (target) addRev(target.path, file.path);
-                }
-            }
-        }
+        for (const file of this.index.files.values()) this.addFileReverseDeps(file, reexportsByFile, addRev);
+        return revDeps;
+    }
+
+    /** Clears memoized values ONLY for files with inferred params and their transitive importers/dependents. */
+    resetDependentValues(seedFiles) {
+        const revDeps = this.buildReverseDepMap();
         const dirty = new Set(seedFiles);
         const queue = [...seedFiles];
         const implicitLangs = new Set();
@@ -2075,9 +2075,7 @@ export class Evaluator {
             const p = queue[i];
             const f = this.index.file(p);
             if (f && (f.language.isVisible || f.language.visibleSpaces)) implicitLangs.add(f.language);
-            const dependents = revDeps.get(p);
-            if (!dependents) continue;
-            for (const dep of dependents) {
+            for (const dep of revDeps.get(p) ?? []) {
                 if (dirty.has(dep)) continue;
                 dirty.add(dep);
                 queue.push(dep);

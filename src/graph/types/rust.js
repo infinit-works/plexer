@@ -18,7 +18,8 @@ const WRAPPERS = /(?:^|::)(?:Arc|Box|Cow|Lazy|LazyLock|MutexGuard|Pin|Rc|Ref|Ref
 const MAKES_WRAPPER = /(?:^|::)(?:Arc|Box|Cow|Pin|Rc)::(?:new|clone|pin|Borrowed|Owned)$/;
 const MAKES_LAZY = /(?:^|::)(?:Lazy|LazyLock)::new$/;
 const MAKES_HOLDER = /^(?:Some|Ok)$|(?:^|::)(Cell|Mutex|OnceCell|OnceLock|RefCell|RwLock)::new$/;
-const MAKES_MAP = /(?:^|::)(?:BTreeMap|HashMap|IndexMap)::(?:new|with_capacity|default)$/;
+const MAKES_MAP =
+    /(?:^|::)(?:BTreeMap|HashMap|IndexMap)::(?:new|with_capacity|default|from|with_hasher|with_capacity_and_hasher)$/;
 /** Methods that a type mostly gets without a line of code, and that return the type itself. */
 const KEEPS_TYPE = /(?:\.(?:as_mut|as_ref|borrow|borrow_mut|by_ref|clone|to_owned)|::(?:default|from|new))$/;
 /** An `Option`, which `unwrap` opens. The guard of a lock and the entry of a map can also be the value itself. */
@@ -830,7 +831,7 @@ export const rust = {
                     args = named(field(node, "arguments"));
                 if (recv?.type !== "identifier") return;
                 const known = declare.known(recv);
-                if (!known || known.isTyped || known.isDefinition) return;
+                if (!known || known.isTyped || known.isDefinition || !known._isRustMap) return;
                 if (mth === "entry" && args.length === 1) {
                     const outerField =
                         node.parent?.type === "field_expression" && field(node.parent, "value") === node
@@ -860,7 +861,7 @@ export const rust = {
                             ]),
                         { after: outerCall ?? node },
                     );
-                } else if (mth === "insert" && args.length === 2 && known._isRustMap) {
+                } else if (mth === "insert" && args.length === 2) {
                     declare.assign(recv, (t) => t.with(t.literal("Map"), [t.of(args[0]), t.of(args[1])]), {
                         after: node,
                     });

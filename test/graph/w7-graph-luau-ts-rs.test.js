@@ -448,7 +448,41 @@ describe("Wave 7 Track 4 — Non-Luau TS/Rust Extraction, OPT-5 Scoped Reset, an
         assert.ok(hasEdge(graph, "src/lib.rs#report", "src/counter.rs#Counter.MAGIC", "references"));
     });
 
-    test("OPT-5: scoped file.values reset invalidates transitive callers so 3-hop inferred return types stay fresh", async () => {
+    test("RS-G3 guard: repo struct with .entry() method is NOT overwritten to Map and keeps resolving subsequent methods", async () => {
+        const graph = await buildAndLoad("rs-g3-entry-guard", {
+            "Cargo.toml": '[package]\nname = "demo"\nversion = "0.1.0"\nedition = "2021"\n',
+            "src/cache.rs": [
+                "pub struct MyCache;",
+                "impl MyCache {",
+                "    pub fn new() -> Self { MyCache }",
+                "    pub fn entry(&mut self, _k: &str) {}",
+                "    pub fn flush(&mut self) {}",
+                "}",
+                "",
+            ].join("\n"),
+            "src/lib.rs": [
+                "pub mod cache;",
+                "use crate::cache::MyCache;",
+                "pub fn run() {",
+                "    let mut c = MyCache::new();",
+                '    c.entry("a");',
+                "    c.flush();",
+                "}",
+                "",
+            ].join("\n"),
+        });
+
+        assert.ok(
+            hasEdge(graph, "src/lib.rs#run", "src/cache.rs#MyCache.entry", "calls"),
+            "MyCache::entry call must link to repo struct method",
+        );
+        assert.ok(
+            hasEdge(graph, "src/lib.rs#run", "src/cache.rs#MyCache.flush", "calls"),
+            "MyCache::flush call after .entry() must still resolve to repo struct method",
+        );
+    });
+
+    test("OPT-5: scoped file.values reset invalidates transitive callers (ESM + CJS require) so inferred return types stay fresh", async () => {
         const graph = await buildAndLoad("opt5-transitive-reset", {
             "src/models.js": [
                 "export class Cursor {",
@@ -483,13 +517,25 @@ describe("Wave 7 Track 4 — Non-Luau TS/Rust Extraction, OPT-5 Scoped Reset, an
                 "}",
                 "",
             ].join("\n"),
+            "src/cjs_top.js": [
+                "function runCjs(conn) {",
+                "    const mid = require('./mid.js');",
+                "    return mid.wrapCursor(conn).readRow();",
+                "}",
+                "module.exports = { runCjs };",
+                "",
+            ].join("\n"),
         });
 
         assert.ok(hasEdge(graph, "src/leaf.js#makeCursor", "src/models.js#TxConn.beginTx", "calls"));
         assert.ok(hasEdge(graph, "src/leaf.js#makeCursor", "src/models.js#TxConn.openCursor", "calls"));
         assert.ok(
             hasEdge(graph, "src/top.js#run", "src/models.js#Cursor.readRow", "calls"),
-            "3-hop transitive caller must see freshly inferred Cursor return type",
+            "3-hop ESM transitive caller must see freshly inferred Cursor return type",
+        );
+        assert.ok(
+            hasEdge(graph, "src/cjs_top.js#runCjs", "src/models.js#Cursor.readRow", "calls"),
+            "CJS require() caller must also be invalidated via module terms",
         );
     });
 
