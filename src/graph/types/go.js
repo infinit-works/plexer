@@ -144,7 +144,10 @@ export const go = {
         },
         variadic_parameter_declaration(node, declare) {
             const type = field(node, "type");
-            declare.parameter(field(node, "name"), (t) => t.with(t.literal(), [t.of(type)]));
+            declare.parameter(field(node, "name"), (t) => t.with(t.literal(), [t.of(type)]), {
+                isTyped: true,
+                isRest: true,
+            });
         },
         var_spec: (node, declare) =>
             bindAll(node, node.childrenForFieldName("name"), named(field(node, "value")), declare),
@@ -268,11 +271,23 @@ export const go = {
         // Nothing is known about one with methods.
         interface_type: (node, t) => (node.namedChildren.length ? t.param("") : t.literal("any")),
         struct_type(node, t) {
-            const fields = named(node.namedChildren[0]).map((one) => [
-                one.childrenForFieldName("name"),
-                t.type(field(one, "type")),
-            ]);
-            return t.object(fields.flatMap(([names, type]) => names.map((name) => [name.text, type])));
+            const own = [],
+                embedded = [];
+            for (const one of named(node.namedChildren[0])) {
+                const type = field(one, "type");
+                if (!type) continue;
+                const names = one.childrenForFieldName("name"),
+                    value = t.type(type);
+                if (names.length) {
+                    for (const name of names) own.push([name.text, value]);
+                } else {
+                    const embedName = type.text.replace(/^\*+/, "").replace(/\[.*$/s, "").split(".").at(-1);
+                    own.push([embedName, value]);
+                    embedded.push(value);
+                }
+            }
+            const obj = t.object(own);
+            return embedded.length ? t.any([obj, ...embedded]) : obj;
         },
         index_expression: (node, t) => t.item(t.of(field(node, "operand")), null, t.of(field(node, "index"))),
         slice_expression: (node, t) => t.of(field(node, "operand")),

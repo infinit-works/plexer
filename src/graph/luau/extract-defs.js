@@ -1,6 +1,7 @@
 import { moduleStem } from "../../context/symbol-query.js";
 import { contentHash, mintId } from "../../util/id.js";
 import { defScope, extractLeadingSummary, KIND } from "../extract/ast.js";
+import { Definitions } from "../types/collect.js";
 import {
     exprContainsRequire,
     extractAccessChain,
@@ -170,8 +171,10 @@ export function buildLuauExtractContext(rel, lines, fileNode, nodes, rawEdges, r
         isGetfenvModule,
         paramNames,
         returnedTable,
+        chunkParam,
         isBarrelTarget,
         isPrimaryTable,
+        definitions: new Definitions(rel),
         minted: new Set([rel]),
         spanSeen: new Set(),
         defs: [],
@@ -180,6 +183,7 @@ export function buildLuauExtractContext(rel, lines, fileNode, nodes, rawEdges, r
         typeExports: Object.create(null),
         instancePaths: new Map(),
         reqBindings: new Map(),
+        requireSpecs: new Map(),
         localTables: new Set(),
         metatableIndex: new Map(),
         typeAliases: new Map(),
@@ -190,10 +194,8 @@ export function buildLuauExtractContext(rel, lines, fileNode, nodes, rawEdges, r
         instanceExports: {},
         delegateTargets: [],
         rawCalls: [],
-        rawRefs: [],
-        rawValueRefs: [],
         reexportIdentStarts: new Set(),
-        sameFileFnNames: new Set(),
+        reexportFieldStarts: new Set(),
         typeUsedReqVars: new Set(),
         runtimeUsedReqVars: new Set(),
     };
@@ -270,6 +272,7 @@ export function appendLuauDef(luauCtx, name, kind, whole, exported = true, extra
     };
     const { scopeStart, scopeEnd } = enclosingBlockRange(whole);
     nodes.push(nodeObj);
+    luauCtx.definitions.add(id, whole, extra?.nameNode ?? null);
     defs.push({
         id,
         name,
@@ -336,7 +339,7 @@ export function extractLuauQueryDefs(luauCtx, root) {
             exported = rawDef.text.trimStart().startsWith("export ");
         }
         luauCtx.defNameAt.add(cap.name.startIndex);
-        appendLuauDef(luauCtx, symName, symKind, whole, exported, { isMemberDef });
+        appendLuauDef(luauCtx, symName, symKind, whole, exported, { isMemberDef, nameNode: cap.name });
     }
 }
 
@@ -353,7 +356,10 @@ export function scanLuauExtraDefs(n, luauCtx) {
                     ? applyChainNaming(chain, isInsideNestedFunction(n), luauCtx)
                     : { symName: chain[0], exported: false };
             luauCtx.defNameAt.add(lhs.startIndex);
-            appendLuauDef(luauCtx, symName, "function", n, exported, { isMemberDef: chain.length >= 2 });
+            appendLuauDef(luauCtx, symName, "function", n, exported, {
+                isMemberDef: chain.length >= 2,
+                nameNode: lhs.type === "identifier" ? lhs : null,
+            });
         }
     }
     for (let i = 0; i < n.namedChildCount; i++) scanLuauExtraDefs(n.namedChild(i), luauCtx);
@@ -410,6 +416,7 @@ export function exportLuauLocalAlias(luauCtx, fullKey, targetName, siteNode) {
         file: rel,
         name: targetName,
         sameFileOnly: true,
+        isAliasCall: true,
         ...(line ? { line } : {}),
     });
     return true;

@@ -223,18 +223,41 @@ function declareParameter(node, declare) {
     }
     const type = field(node, "type"),
         one = (t) => (type ? t.type(type) : (t.of(field(node, "value")) ?? passedTo(node, t)));
-    declare.parameter(name, isMany ? (t) => t.with(t.literal(), [one(t)]) : one);
+    declare.parameter(name, isMany ? (t) => t.with(t.literal(), [one(t)]) : one, {
+        isTyped: Boolean(type),
+        isRest: isMany,
+    });
 }
 
-/** The declared result of a function. That of a `@contextmanager` is what `with` gives. */
+const PLAIN_DECORATORS =
+    /(?:^|\.)(?:abstractmethod|asynccontextmanager|cache|cached_property|classmethod|contextmanager|dataclass|final|lru_cache|overload|override|property|setter|deleter|staticmethod|wraps)$/;
+
+/** The declared result of a function. That of a `@contextmanager` is what `with` gives, and non-plain decorators can wrap a function into an object. */
 function resultOf(node, t) {
     const type = field(node, "return_type"),
         [, isAsync] = decorators(node)
             .map((mark) => /^@(?:\w+\.)*(async)?contextmanager$/.exec(mark))
             .find(Boolean) ?? [null, null];
-    return type && isAsync !== null
-        ? t.object([[isAsync ? "__aenter__" : "__enter__", t.function([], t.item(t.type(type), "key"))]])
-        : type;
+    if (type && isAsync !== null)
+        return t.object([[isAsync ? "__aenter__" : "__enter__", t.function([], t.item(t.type(type), "key"))]]);
+    if (type) return type;
+    if (node.type !== "function_definition" || node.parent?.type !== "decorated_definition") return null;
+    const decs = named(node.parent).filter((c) => c.type === "decorator");
+    if (!decs.length) return null;
+    const own = returnedIn(field(node, "body"))
+        .filter((v) => v && v.type !== "none")
+        .map((v) => t.of(v));
+    if (own.some((v) => v != null)) return null;
+    const wrapped = decs
+        .map((d) => d.namedChildren[0])
+        .filter((expr) => {
+            if (!expr) return false;
+            const head = expr.type === "call" ? field(expr, "function")?.text : expr.text;
+            return head && !PLAIN_DECORATORS.test(head);
+        })
+        .map((expr) => t.step("known", t.call(t.of(expr), 1)))
+        .filter((term) => term != null);
+    return wrapped.length ? t.any(wrapped) : null;
 }
 
 /** The arguments without a name. In `next(x for x in users)` there are no parentheses around the only one. */
@@ -366,6 +389,7 @@ export const python = {
     names: new Set(["identifier"]),
     access: { attribute: ["object", "attribute"] },
     calls: { call: "function" },
+    usesMro: true,
     carriers: { subscript: "value" },
     skip: new Set(["import_statement", "import_from_statement", "future_import_statement"]),
     builtins: new Set([
@@ -433,7 +457,11 @@ export const python = {
                 right = field(node, "right"),
                 { scope } = declare;
             const isMember = scope.kind === "class" && /(?:Enum|Flag)\b/.test(field(scope.node, "superclasses")?.text);
-            const value = type ? (t) => t.type(type) : isMember ? (t) => t.exactly(t.class(scope)) : (t) => t.of(right);
+            const value = type
+                ? (t) => t.type(type)
+                : isMember
+                  ? (t) => t.exactly(t.class(scope))
+                  : (t) => dataclassFieldValue(right, t);
             bind(field(node, "left"), value, declare, { isTyped: Boolean(type), after: node });
         },
         named_expression(node, declare) {
@@ -492,8 +520,10 @@ export const python = {
         call(node, t) {
             const called = field(node, "function"),
                 args = named(field(node, "arguments"));
-            if (called.text === "super") return t.super(node.scope);
+            if (called.text === "super") return args.length >= 1 ? t.above(t.of(args[0])) : t.super(node.scope);
             if (/(?:^|\.)cast$/.test(called.text) && args.length === 2) return t.instance(typeIn(args[0], t));
+            if (/(?:^|\.)TypedDict$/.test(called.text) && args[1]?.type === "dictionary")
+                return functionalTypedDict(args[1], t);
             if (/(?:^|\.)TypeVar$/.test(called.text)) {
                 const bound = args.find((arg) => field(arg, "name")?.text === "bound")?.childForFieldName("value");
                 return t.param(args[0].text.slice(1, -1), typeIn(bound, t));
@@ -505,15 +535,22 @@ export const python = {
             const name = builtIn(node, t);
             if (name && args.length)
                 return SAME_ELEMENTS.test(name) ? listOf(elementOf(node, t), t) : BUILT_IN[name](positional(node), t);
+            const key =
+                called.type === "attribute" && field(called, "attribute")?.text === "get" && args.length >= 1
+                    ? stringIn(args[0])
+                    : null;
+            if (key) return t.otherwise(t.get(t.of(field(called, "object")), key), t.call(t.of(called), args.length));
             return t.call(t.of(called), args.length);
         },
         type: (node, t) => (/^(?:\w+\.)?Self$/.test(node.text) ? t.self(node.scope) : inner(node, t)),
         subscript(node, t) {
             const of = field(node, "value");
-            if (!isTypeExpression(node) && !TYPE_NAME.test(of.text))
-                return field(node, "subscript").type === "slice"
-                    ? t.call(t.get(t.of(of), "slice"), 0)
-                    : t.item(t.of(of));
+            if (!isTypeExpression(node) && !TYPE_NAME.test(of.text)) {
+                const sub = field(node, "subscript");
+                if (sub?.type === "slice") return t.call(t.get(t.of(of), "slice"), 0);
+                const key = stringIn(sub);
+                return key ? t.otherwise(t.get(t.of(of), key), t.item(t.of(of))) : t.item(t.of(of));
+            }
             return applied(
                 of,
                 node
@@ -539,3 +576,26 @@ export const python = {
         ...always("false float integer true", (_node, t) => t.literal()),
     },
 };
+
+function dataclassFieldValue(right, t) {
+    if (right?.type !== "call") return t.of(right);
+    const fn = field(right, "function")?.text ?? "";
+    if (!/(?:^|\.)field$/.test(fn)) return t.of(right);
+    const args = named(field(right, "arguments"));
+    const factory = args.find((a) => a.type === "keyword_argument" && field(a, "name")?.text === "default_factory");
+    if (factory) return t.call(t.of(field(factory, "value")), 0);
+    const def = args.find((a) => a.type === "keyword_argument" && field(a, "name")?.text === "default");
+    if (def) return t.of(field(def, "value"));
+    return t.of(right);
+}
+
+function functionalTypedDict(dictNode, t) {
+    const entries = [];
+    for (const pair of named(dictNode)) {
+        if (pair.type !== "pair") continue;
+        const key = stringIn(field(pair, "key"));
+        const val = field(pair, "value");
+        if (key && val) entries.push([key, t.instance(typeIn(val, t))]);
+    }
+    return entries.length ? t.object(entries) : null;
+}

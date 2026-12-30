@@ -146,7 +146,7 @@ export function collectTypeAliasesAndFnReturns(rootNode, luauCtx) {
     visit(rootNode);
 }
 
-export function pushFunctionScopeTypes(fnNode, luauCtx, parentScope) {
+function pushFunctionScopeTypes(fnNode, luauCtx, parentScope) {
     const scope = new Map(parentScope);
     const params = fnNode.childForFieldName("parameters") ?? fnNode.namedChildren?.find((c) => c.type === "parameters");
     for (let i = 0; i < (params?.namedChildCount ?? 0); i++) {
@@ -235,7 +235,7 @@ function inferCallModuleTarget(callNode, luauCtx, scopeTypes) {
         : null;
 }
 
-export function inferExprModuleTarget(rawExpr, luauCtx, scopeTypes) {
+function inferExprModuleTarget(rawExpr, luauCtx, scopeTypes) {
     if (!rawExpr) return null;
     if (rawExpr.type === "parenthesized_expression")
         return inferExprModuleTarget(rawExpr.namedChild(0), luauCtx, scopeTypes);
@@ -269,7 +269,7 @@ export function inferExprModuleTarget(rawExpr, luauCtx, scopeTypes) {
     return rawExpr.type === "function_call" ? inferCallModuleTarget(rawExpr, luauCtx, scopeTypes) : null;
 }
 
-export function recordAssignmentScopeTypes(stmtNode, luauCtx, scopeTypes) {
+function recordAssignmentScopeTypes(stmtNode, luauCtx, scopeTypes) {
     const vars = stmtNode.namedChild(0),
         exprs = stmtNode.namedChild(1);
     if (vars?.type !== "variable_list") return;

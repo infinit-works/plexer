@@ -12,15 +12,17 @@ export class Subtypes {
         this.evaluator = evaluator;
         this.children = new Map();
         this.withMethods = new Map();
-        for (const node of repository.classes()) if (repository.whole(node) === node) this.addParents(node);
+        const wholes = repository.classes().filter((node) => repository.whole(node) === node);
+        for (const node of wholes) this.addExplicitParents(node);
+        for (const node of wholes) {
+            if (node.kind === "interface" && repository.file(node.path).language.isStructural)
+                for (const type of this.satisfying(node)) ensureMapSet(this.children, node.id).add(type);
+        }
     }
 
-    addParents(node) {
-        const add = (parent, child) => ensureMapSet(this.children, parent.id).add(child);
+    addExplicitParents(node) {
         for (const parent of this.evaluator.parents(node))
-            if (parent?.node && parent.node !== node) add(parent.node, node);
-        if (node.kind === "interface" && this.repository.file(node.path).language.isStructural)
-            for (const type of this.satisfying(node)) add(node, type);
+            if (parent?.node && parent.node !== node) ensureMapSet(this.children, parent.node.id).add(node);
     }
 
     /** In Go, a type satisfies an interface by having its methods. Many interfaces can ask for the same ones. */
@@ -34,26 +36,39 @@ export class Subtypes {
             : found.filter((type) => posix.dirname(type.path) === posix.dirname(node.path));
     }
 
-    /** The types with methods of these names and shapes. */
+    /** The types with methods of these names and shapes, including structs promoting methods via embedded types. */
     having(required) {
-        const types = new Set(
-            [...required.keys()]
-                .flatMap((name) => [...this.evaluator.withHome(name).keys()])
-                .filter((home) => home && home.kind !== "interface"),
-        );
-        return [...types].filter((type) =>
-            [...required].every(([name, shape]) => {
-                const method = this.evaluator.memberOfClass({ node: type }, name)?.node;
-                return (
-                    method?.kind === "method" &&
-                    this.shape(method).every(
-                        (types, i) =>
-                            types.length === shape[i].length &&
-                            types.every((id, j) => id === null || shape[i][j] === null || id === shape[i][j]),
-                    )
-                );
-            }),
-        );
+        const types = new Set();
+        const queue = [];
+        for (const name of required.keys()) {
+            for (const home of this.evaluator.withHome(name).keys()) {
+                if (!home || types.has(home)) continue;
+                types.add(home);
+                queue.push(home);
+            }
+        }
+        for (let i = 0; i < queue.length; i++) {
+            for (const child of this.children.get(queue[i].id) ?? []) {
+                if (types.has(child)) continue;
+                types.add(child);
+                queue.push(child);
+            }
+        }
+        return [...types]
+            .filter((home) => home.kind !== "interface")
+            .filter((type) =>
+                [...required].every(([name, shape]) => {
+                    const method = this.evaluator.memberOfClass({ node: type }, name)?.node;
+                    return (
+                        method?.kind === "method" &&
+                        this.shape(method).every(
+                            (types, i) =>
+                                types.length === shape[i].length &&
+                                types.every((id, j) => id === null || shape[i][j] === null || id === shape[i][j]),
+                        )
+                    );
+                }),
+            );
     }
 
     /**

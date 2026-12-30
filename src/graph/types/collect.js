@@ -112,7 +112,16 @@ import { pushMap } from "../../util/paths.js";
 import { exitOf, part } from "./nodes.js";
 import { NO_CALL, Terms } from "./terms.js";
 
-export const USE = Object.freeze({ CALL: 1, MEMBER: 2, TYPE: 4, EXTENDS: 8, IMPLEMENTS: 16 });
+export const USE = Object.freeze({
+    CALL: 1,
+    MEMBER: 2,
+    TYPE: 4,
+    EXTENDS: 8,
+    IMPLEMENTS: 16,
+    CALL_IF_FN: 32,
+    VALUE_ONLY: 64,
+    NO_GUESS: 128,
+});
 /** The flags of a call also hold the number of its arguments plus one, from this bit on. */
 export const ARGUMENTS_SHIFT = 8;
 const UNKNOWN = () => null;
@@ -181,7 +190,7 @@ function lookup(
     name,
     from,
     position,
-    { sharesNames, seesClassBody, callsOnlyMethods, isClosed, isTypeName, isModuleTree, macroName },
+    { sharesNames, seesClassBody, callsOnlyMethods, isClosed, isTypeName, isModuleTree, separateTypes, macroName },
     { isCall, isNarrowed, isType },
 ) {
     let isOuter = false,
@@ -202,11 +211,16 @@ function lookup(
         if (sharesNames && scope.kind === "function" && position < scope.bodyStart)
             bindings = bindings?.filter((b) => b.isTypeParameter);
         if (isOutOfSight) bindings = bindings?.filter((b) => b.isDefinition || b.isAlias);
-        // In Rust, a module and a function can have the same name.
+        // In Rust, a module and a function can have the same name; in Luau, types and values live in separate namespaces.
         const fitting = isModuleTree
             ? bindings?.filter(({ kind }) => (isType ? /^(?:class|module)$/.test(kind) : kind !== "module"))
-            : null;
+            : separateTypes
+              ? bindings?.filter((b) =>
+                    isType ? b.kind === "class" || b.isTypeParameter : b.kind !== "class" && !b.isTypeParameter,
+                )
+              : null;
         if (fitting?.length) bindings = fitting;
+        else if (separateTypes) bindings = null;
         if (bindings?.length) {
             const known = bindings.findLast(holds);
             if (known) return known;
@@ -354,8 +368,16 @@ class Declare {
         value = UNKNOWN,
         { isTyped = true, isOptional = false, isRest = false, isInitial = false, label } = {},
     ) {
-        const { scope } = this;
-        this.variable(name, value, { isTyped, isInitial });
+        const { scope } = this,
+            idx = scope.params.length;
+        const canInferArg =
+            !isTyped &&
+            !isRest &&
+            scope.kind === "function" &&
+            scope.suffix !== undefined &&
+            !this.collector.language.choosesByTypes;
+        const boundValue = canInferArg ? (t) => value(t) ?? t.arg(scope.suffix, idx) : value;
+        this.variable(name, boundValue, { isTyped, isInitial });
         scope.params.push(value);
         if (this.collector.language.hasNamedArguments) (scope.paramNames ??= []).push(name?.text ?? null);
         if (label) (scope.labels ??= []).push(label);
@@ -433,7 +455,7 @@ class Declare {
                 members = (known.members = [[name, value]]);
             known.value = (t) => {
                 known.term = before(t); // A new member can use the value as it was.
-                return (known.term = t.extended(known.term, members));
+                return (known.term = t.extended(known.term, members, this.collector.language.memberOverrides));
             };
         }
     }
@@ -550,8 +572,18 @@ class Declare {
      * The use of a name that `terms` can't work out from its place in the tree, such as a key in a literal. With
      * `count`, a call.
      */
-    use(name, value, { isType = this.isType, count } = {}) {
-        if (name) this.collector.pending.push({ node: name, name, value, source: this.source, isType, count });
+    use(name, value, { isType = this.isType, isCall = false, count, useFlags = 0 } = {}) {
+        if (name)
+            this.collector.pending.push({
+                node: name,
+                name,
+                value,
+                source: this.source,
+                isType,
+                isCall,
+                count,
+                useFlags,
+            });
     }
 
     /** The use of a name in the text of a node that the parser does not look into, such as the body of a macro. */
@@ -1240,7 +1272,7 @@ class Collector extends Terms {
                 if (term != null && relation) add(suffix, line, relation, term);
             }
         }
-        for (const { node, name, value, source, isType, isCall, count } of this.pending) {
+        for (const { node, name, value, source, isType, isCall, count, useFlags = 0 } of this.pending) {
             const isSend = this.language.sends?.[node.type] && !value,
                 isMember = isSend ? Boolean(this.accessOf(node).of) : node !== name;
             if (!isMember && !value) {
@@ -1285,10 +1317,14 @@ class Collector extends Terms {
             const named = term ?? (isMember && call ? this.add(["get", null, name.text]) : null),
                 known = call ? this.calledWith(named, call) : named;
             if (known == null || (this.reopened.has(name) && this.isOwn(known))) continue;
+            const noGuess =
+                isMember && this.language.canGuessMember && !this.language.canGuessMember(node) ? USE.NO_GUESS : 0;
             const flags =
                 (isCall ? USE.CALL : this.callFlags(call, count)) |
                 (isMember ? USE.MEMBER : 0) |
-                (isType ? USE.TYPE : 0);
+                (isType ? USE.TYPE : 0) |
+                noGuess |
+                useFlags;
             add(source, name.startPosition.row + 1, flags, known);
         }
         return Object.fromEntries(uses);
@@ -1356,6 +1392,47 @@ export function readUses(root, lang, language, definitions, imports) {
     return { ...result, edge: { source: path, relation: "uses", file: path, lang, types } };
 }
 
+function collectArgMembers(terms) {
+    const byFn = new Map();
+    for (let i = 0; i < terms.length; i++) {
+        const t = terms[i];
+        if (!t || t[0] !== "get" || typeof t[1] !== "number" || typeof t[2] !== "string") continue;
+        const recv = terms[t[1]];
+        if (!recv || recv[0] !== "arg") continue;
+        const [, suffix, idx] = recv;
+        let byIdx = byFn.get(suffix);
+        if (!byIdx) byFn.set(suffix, (byIdx = new Map()));
+        let set = byIdx.get(idx);
+        if (!set) byIdx.set(idx, (set = new Set()));
+        set.add(t[2]);
+    }
+    return byFn;
+}
+
+function termReferencesArg(terms, root, seen = new Set()) {
+    if (typeof root !== "number" || seen.has(root)) return false;
+    seen.add(root);
+    const t = terms[root];
+    if (!t) return false;
+    if (t[0] === "arg") return true;
+    for (let i = 1; i < t.length; i++) {
+        const p = t[i];
+        if (typeof p === "number" && termReferencesArg(terms, p, seen)) return true;
+        if (Array.isArray(p) && p.some((x) => typeof x === "number" && termReferencesArg(terms, x, seen))) return true;
+    }
+    return false;
+}
+
+/** Keeps incremental `visible()` aware of usage-driven param signatures whenever a function's return type depends on them. */
+function recordReturnedArgMembers(terms, defs) {
+    const byFn = collectArgMembers(terms);
+    for (const [suffix, byIdx] of byFn) {
+        const fact = defs[suffix];
+        if (!fact || fact.type == null || !termReferencesArg(terms, fact.type)) continue;
+        fact.argMembers = Object.fromEntries([...byIdx].map(([idx, set]) => [String(idx), [...set].sort()]));
+    }
+}
+
 function collectTypes(root, collector) {
     const { language } = collector;
     collector.hasErrors = root.hasError;
@@ -1373,6 +1450,7 @@ function collectTypes(root, collector) {
         collector.askAll(collector[key]).filter(isSome),
     );
     for (const [term, read] of collector.later) collector.list[term] = read();
+    recordReturnedArgMembers(collector.list, defs);
     const some = {
         parents: parents.map((one) => one.slice(0, 3)),
         stars,

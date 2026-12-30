@@ -1,11 +1,17 @@
 import { existsSync } from "node:fs";
 import { join, posix } from "node:path";
-import { GENERIC_MEMBER_NAMES, isCompoundIdentifierName } from "../util/id.js";
+import { ensureMapSet, GENERIC_MEMBER_NAMES, isCompoundIdentifierName } from "../util/id.js";
 import { compareUtf16 } from "../util/paths.js";
 import { reachable } from "../util/languages.js";
 import { resolveLuauEdges } from "./luau/resolve-edges.js";
 import { linkUses } from "./types/links.js";
-import { isLuauModeEdge, preferConcreteDefs, PY_EXT, resolveImportTargetForFile } from "./resolve/imports.js";
+import {
+    isLuauModeEdge,
+    packageOf,
+    preferConcreteDefs,
+    PY_EXT,
+    resolveImportTargetForFile,
+} from "./resolve/imports.js";
 import {
     buildResolutionIndex,
     cachedIsTestPath,
@@ -69,26 +75,169 @@ const isNestedInnerFn = (n) =>
             n.id.indexOf(".", n.id.indexOf("#") + 1) >= 0,
     );
 
-/** The only definition with a name, for a call on something of an unknown type. */
-function resolveUniqueUntypedMember(name, file, source, resIdx) {
-    if (!name || name.length < 4 || GENERIC_MEMBER_NAMES.has(name.toLowerCase())) return null;
-    const callerIsTest = cachedIsTestPath(file, resIdx),
-        all = [...(resIdx.globalName.get(name) ?? []), ...(resIdx.callableBySuffix.get(name) ?? [])].filter(
-            (c) =>
-                reachable(file, c.path) &&
-                (callerIsTest || !cachedIsTestPath(c.path, resIdx)) &&
-                !crossesBoundaryOrFixture(file, c.path, resIdx, true),
-        );
-    const [found] = all,
-        first = (id) => id.replace(/~\d+$/, "");
-    if (new Set(all.map(({ id }) => first(id))).size !== 1 || first(found.id) === first(source)) return null;
+const baseIdOf = (id) => id.replace(/~\d+$/, "");
+
+function uniqueByBaseId(list) {
+    if (!list.length) return null;
+    const base = baseIdOf(list[0].id);
+    for (let i = 1; i < list.length; i++) if (baseIdOf(list[i].id) !== base) return null;
+    return list[0];
+}
+
+function attachScopeGraph(resIdx, rawEdges, opts) {
+    Object.defineProperty(resIdx, "scopeGraph", {
+        configurable: true,
+        get() {
+            if (!this._scopeGraph) this._scopeGraph = buildScopeGraph(rawEdges, this, opts);
+            return this._scopeGraph;
+        },
+    });
+}
+
+function collectBarrel1Hop(direct, resIdx, opts, filesOf) {
+    const all = new Set(),
+        byName = new Map();
+    const { byId, reexportsByFile } = resIdx;
+    for (const imp of direct) {
+        for (const re of reexportsByFile.get(imp) ?? []) {
+            const hop = resolveImportTargetForFile(re.specifier, imp, resIdx, opts);
+            if (!byId.has(hop)) continue;
+            for (const f of filesOf(hop)) {
+                all.add(f);
+                if (re.exportedName) ensureMapSet(byName, re.exportedName).add(f);
+            }
+        }
+    }
+    return all.size ? { all, byName } : null;
+}
+
+function buildScopeGraph(rawEdges, resIdx, opts) {
+    const directByFile = new Map(),
+        barrel1HopByFile = new Map();
+    const { byId, filesByPackage, hasLua } = resIdx;
+    const filesOf = (file) => filesByPackage.get(packageOf(file))?.filter((one) => !one.endsWith("_test.go")) ?? [file];
+    for (const e of rawEdges) {
+        if (e.relation !== "imports" || !e.specifier || !e.file || (hasLua && isLuauModeEdge(e, byId))) continue;
+        const target = resolveImportTargetForFile(e.specifier, e.file, resIdx, opts, e.isRustMod);
+        if (!byId.has(target)) continue;
+        for (const f of filesOf(target)) ensureMapSet(directByFile, e.file).add(f);
+    }
+    for (const [file, direct] of directByFile) {
+        const hop = collectBarrel1Hop(direct, resIdx, opts, filesOf);
+        if (hop) barrel1HopByFile.set(file, hop);
+    }
+    return { directByFile, barrel1HopByFile };
+}
+
+function narrowCandidates(pool, pred) {
+    const filtered = pool.filter(pred);
+    const unique = uniqueByBaseId(filtered);
+    return { filtered, unique };
+}
+
+function tieBreakByBarrel(pool, barrel, name) {
+    if (!barrel?.all) return { filtered: [], unique: null };
+    const named = barrel.byName?.get(name);
+    if (named) {
+        const hit = narrowCandidates(pool, (c) => named.has(c.path));
+        if (hit.unique || hit.filtered.length) return hit;
+    }
+    return narrowCandidates(pool, (c) => barrel.all.has(c.path));
+}
+
+/**
+ * Deterministic 4-tier scope-graph tie-breaker when >1 candidate shares a name:
+ * (1) direct import / same file, (2) 1-hop imported barrel re-export,
+ * (3) same package/directory module, (4) qualifier/owner or call-arity match via evaluator.
+ */
+function tieBreakCandidates(cands, file, name, resIdx, ctx = null) {
+    const { directByFile, barrel1HopByFile } = resIdx.scopeGraph;
+    const direct = directByFile.get(file);
+    let pool = cands,
+        bestTier = 0;
+
+    const t1 = narrowCandidates(pool, (c) => Boolean(direct?.has(c.path)));
+    if (t1.unique) return { node: t1.unique, tier: 1 };
+    if (t1.filtered.length) [pool, bestTier] = [t1.filtered, 1];
+
+    if (!bestTier) {
+        const t2 = tieBreakByBarrel(pool, barrel1HopByFile.get(file), name);
+        if (t2.unique) return { node: t2.unique, tier: 2 };
+        if (t2.filtered.length) [pool, bestTier] = [t2.filtered, 2];
+    }
+
+    const dir = posix.dirname(file),
+        pkg = packageOf(file);
+    const t3 = narrowCandidates(
+        pool,
+        (c) => posix.dirname(c.path) === dir || (pkg !== file && packageOf(c.path) === pkg),
+    );
+    if (t3.unique) return { node: t3.unique, tier: bestTier || 3 };
+    if (t3.filtered.length) [pool, bestTier] = [t3.filtered, bestTier || 3];
+
+    if (ctx?.qualifier) {
+        const q = narrowCandidates(pool, (c) => c.owner === ctx.qualifier);
+        if (q.unique) return { node: q.unique, tier: bestTier || 4 };
+        if (q.filtered.length) pool = q.filtered;
+    }
+    if (ctx?.evaluator && ctx.count !== undefined) {
+        const a = narrowCandidates(pool, (c) => ctx.evaluator.choice.accepts(c, ctx.count));
+        if (a.unique) return { node: a.unique, tier: bestTier || 4 };
+    }
+    return null;
+}
+
+function isValidUntypedMember(found, file) {
+    if (found.path !== file && found.path.endsWith(".luau") && !found.exported) return false;
     const isFunction =
         found.kind === "function" &&
         !STRICT_NOMINAL_METHOD_EXT.test(file) &&
         (found.owner || (found.exported && found.path !== file && !isNestedInnerFn(found)));
-    if (found.kind !== "method" && found.kind !== "property" && !isFunction) return null;
-    const isSeen = found.path === file || resIdx.importedFilesByFile.get(file)?.has(found.path);
-    return isSeen || isCompoundIdentifierName(name) ? found : null;
+    return found.kind === "method" || found.kind === "property" || isFunction;
+}
+
+/** The only definition with a name (or unique via scope-graph tie-breaking), for a call on an unknown type. */
+function resolveUniqueUntypedMember(name, file, source, resIdx, ctx = null) {
+    if (!name || name.length < 4 || GENERIC_MEMBER_NAMES.has(name.toLowerCase())) return null;
+    const callerIsTest = cachedIsTestPath(file, resIdx),
+        srcBase = baseIdOf(source);
+    const all = [...(resIdx.globalName.get(name) ?? []), ...(resIdx.callableBySuffix.get(name) ?? [])].filter(
+        (c) =>
+            baseIdOf(c.id) !== srcBase &&
+            isValidUntypedMember(c, file) &&
+            reachable(file, c.path) &&
+            (callerIsTest || !cachedIsTestPath(c.path, resIdx)) &&
+            !crossesBoundaryOrFixture(file, c.path, resIdx, true),
+    );
+    if (!all.length) return null;
+    const imported = resIdx.luauImportedByFile?.get(file) ?? resIdx.importedFilesByFile.get(file);
+    const isSeen = (c) => c.path === file || Boolean(imported?.has(c.path));
+    const single = uniqueByBaseId(all);
+    if (single) return isSeen(single) || isCompoundIdentifierName(name) ? single : null;
+    const tied = tieBreakCandidates(all, file, name, resIdx, ctx);
+    if (!tied) return null;
+    return tied.tier <= 2 || isSeen(tied.node) || (tied.tier === 3 && isCompoundIdentifierName(name))
+        ? tied.node
+        : null;
+}
+
+const VALUE_MEMBER_KINDS = new Set([
+    "constant",
+    "field",
+    "variable",
+    "property",
+    "enum",
+    "class",
+    "type",
+    "function",
+    "method",
+]);
+
+function ownerOfNode(n) {
+    if (n.owner) return n.owner;
+    const tail = n.id.includes("#") ? n.id.slice(n.id.indexOf("#") + 1) : "";
+    const dot = tail.lastIndexOf(".");
+    return dot > 0 ? tail.slice(0, dot) : null;
 }
 
 /** `Store.get()`, by the name of the owner. */
@@ -106,9 +255,59 @@ function resolveQualified(owner, name, file, resIdx) {
     return members.find((c) => c.path === file) ?? (members.length === 1 ? members[0] : null);
 }
 
-function resolveReferenceEdge(e, resIdx, emit, line) {
-    const kinds = ["class", "interface", "struct", "enum", "type", "module", "function", "variable"];
-    const hit = resolveName(e.name, e.file, kinds, resIdx);
+/** `Class.DEFAULT`, `mod.CONST`, `pkg.ErrFoo` for non-call qualified value accesses. */
+function resolveQualifiedValue(qualifier, name, file, resIdx) {
+    const callerIsTest = cachedIsTestPath(file, resIdx),
+        imported = resIdx.importedFilesByFile.get(file);
+    const allow = (c) =>
+        reachable(file, c.path) &&
+        (c.path === file ||
+            ((callerIsTest || !cachedIsTestPath(c.path, resIdx)) &&
+                !crossesBoundaryOrFixture(file, c.path, resIdx, true) &&
+                (c.exported || imported?.has(c.path))));
+    const owned = preferConcreteDefs(
+        (resIdx.globalName.get(name) ?? []).filter(
+            (c) => VALUE_MEMBER_KINDS.has(c.kind) && ownerOfNode(c) === qualifier && allow(c),
+        ),
+    );
+    const localOwned = owned.find((c) => c.path === file);
+    if (localOwned) return localOwned;
+    if (owned.length === 1) return owned[0];
+    if (owned.length > 1) {
+        const hit = tieBreakCandidates(owned, file, name, resIdx);
+        if (hit) return hit.node;
+    }
+    if (!imported?.size) return null;
+    const byStem = [];
+    for (const impFile of imported) {
+        const stem = posix.basename(impFile, posix.extname(impFile));
+        if (stem !== qualifier && posix.basename(posix.dirname(impFile)) !== qualifier) continue;
+        for (const c of definedIn(impFile, name, resIdx))
+            if (VALUE_MEMBER_KINDS.has(c.kind) && allow(c)) byStem.push(c);
+    }
+    return uniqueByBaseId(preferConcreteDefs(byStem));
+}
+
+function resolveReferenceEdge(e, resIdx, emit, opts, line) {
+    if (e.viaAlias) {
+        const file = resolveImportTargetForFile(e.viaAlias, e.file, resIdx, opts),
+            all = preferConcreteDefs(definedIn(file, e.name, resIdx));
+        const fit = all.filter(({ kind }) => VALUE_MEMBER_KINDS.has(kind)),
+            [found, other] = fit.length ? fit : all;
+        if (found && !other && found.id !== e.source) {
+            emit(e.source, found.id, "references", "extracted", false, line);
+            return;
+        }
+    }
+    if (e.qualifier) {
+        const member = resolveQualifiedValue(e.qualifier, e.name, e.file, resIdx);
+        if (member && member.id !== e.source) {
+            emit(e.source, member.id, "references", member.path === e.file ? "extracted" : "inferred", false, line);
+            return;
+        }
+    }
+    const kinds = ["class", "interface", "struct", "enum", "type", "module", "function", "variable", "constant"];
+    const hit = resolveName(e.name, e.file, kinds, resIdx, { qualifier: e.qualifier });
     if (hit && hit.id !== e.source) emit(e.source, hit.id, "references", hit.confidence, false, line);
 }
 
@@ -130,7 +329,7 @@ function resolveCallEdge(e, resIdx, emit, opts, line) {
             return;
         }
     }
-    const hit = resolveName(e.name, e.file, ["function", "method"], resIdx);
+    const hit = resolveName(e.name, e.file, ["function", "method"], resIdx, { qualifier: e.qualifier });
     // `items.add(1)` can call any `add`, but not after `function items.add(n)` in Lua. In a method `add`, it is hardly
     // that method itself.
     const isGuess =
@@ -150,7 +349,7 @@ function resolveCallEdge(e, resIdx, emit, opts, line) {
 
 const definedIn = (file, name, resIdx) => (resIdx.globalName.get(name) ?? []).filter(({ path }) => path === file);
 
-function resolveName(name, file, kinds, resIdx) {
+function resolveName(name, file, kinds, resIdx, ctx = null) {
     const local = preferConcreteDefs(definedIn(file, name, resIdx).filter((n) => kinds.includes(n.kind)));
     if (local.length === 1) return { id: local[0].id, confidence: "extracted" };
     const callerIsTest = cachedIsTestPath(file, resIdx),
@@ -167,9 +366,17 @@ function resolveName(name, file, kinds, resIdx) {
                         (n.exported || imported?.has(n.path)))),
         ),
     );
-    const seen = all.filter((n) => imported?.has(n.path)),
-        [found] = seen.length === 1 ? seen : all.length === 1 ? all : [];
-    return found ? { id: found.id, confidence: imported?.has(found.path) ? "extracted" : "inferred" } : null;
+    if (!all.length) return null;
+    const seen = all.filter((n) => imported?.has(n.path));
+    if (seen.length === 1) return { id: seen[0].id, confidence: "extracted" };
+    if (all.length === 1) return { id: all[0].id, confidence: imported?.has(all[0].path) ? "extracted" : "inferred" };
+    const pool = seen.length ? seen : all;
+    const hit = tieBreakCandidates(pool, file, name, resIdx, ctx);
+    if (!hit) return null;
+    return {
+        id: hit.node.id,
+        confidence: hit.tier <= 2 || imported?.has(hit.node.path) ? "extracted" : "inferred",
+    };
 }
 
 // ── Heritage, Asset Links & Dynamic Loads ────────────────────────────────────
@@ -368,8 +575,34 @@ function resolveNonLuauRawEdge(e, resIdx, emit, opts) {
         return;
     }
     if (e.relation === "extends" || e.relation === "implements") resolveHeritageRawEdge(e, resIdx, emit, line);
-    else if (e.relation === "references" && e.name) resolveReferenceEdge(e, resIdx, emit, line);
+    else if (e.relation === "references" && e.name) resolveReferenceEdge(e, resIdx, emit, opts, line);
     else if (e.relation === "calls") resolveCallEdge(e, resIdx, emit, opts, line);
+}
+
+function emitLuauBarrelTransitiveImports(edges, resIdx) {
+    const reexportsByBarrel = new Map(),
+        directImports = new Map();
+    for (const e of edges.list) {
+        if (e.relation === "reexports") ensureMapSet(reexportsByBarrel, e.source).add(e.target);
+        else if (e.relation === "imports") ensureMapSet(directImports, e.source).add(e.target);
+    }
+    if (!reexportsByBarrel.size) return;
+    const pending = [];
+    for (const e of edges.list) {
+        if (e.relation !== "calls" && e.relation !== "references") continue;
+        const srcFile = e.source.split("#")[0],
+            tgtFile = e.target.split("#")[0];
+        if (!srcFile || !tgtFile || srcFile === tgtFile || directImports.get(srcFile)?.has(tgtFile)) continue;
+        const srcNode = resIdx.byId.get(srcFile);
+        if (!srcNode || (!srcFile.endsWith(".luau") && !srcNode.luauMode)) continue;
+        for (const imp of directImports.get(srcFile) ?? []) {
+            if (reexportsByBarrel.get(imp)?.has(tgtFile)) {
+                pending.push([srcFile, tgtFile, e.sites?.[0]]);
+                break;
+            }
+        }
+    }
+    for (const [srcFile, tgtFile, line] of pending) edges.add(srcFile, tgtFile, "imports", "extracted", false, line);
 }
 
 /**
@@ -379,16 +612,27 @@ function resolveNonLuauRawEdge(e, resIdx, emit, opts) {
 export function linkCode(nodes, rawEdges, opts = {}, { files, outsideNames } = {}) {
     const resIdx = buildResolutionIndex(nodes, rawEdges, opts),
         { hasLua } = resIdx;
+    attachScopeGraph(resIdx, rawEdges, opts);
     const edges = new Edges(),
         emit = edges.add.bind(edges);
-    if (hasLua && !files) resolveLuauEdges(nodes, rawEdges, emit, opts);
+    if (hasLua && !files) resolveLuauEdges(nodes, rawEdges, emit, opts, resIdx);
     for (const e of rawEdges)
         if ((!files || files.has(e.file)) && (!hasLua || !isLuauModeEdge(e, resIdx.byId)))
             resolveNonLuauRawEdge(e, resIdx, emit, opts);
     // An update gets the edited files first.
     const uses = rawEdges.filter((e) => e.types).sort((a, b) => compareUtf16(a.file, b.file));
-    const guess = (name, file, source) => resolveUniqueUntypedMember(name, file, source, resIdx);
-    const found = uses.length ? linkUses(uses, resIdx, opts, { emit, guess, files, outsideNames }) : {};
+    const guess = (name, file, source, ctx) => resolveUniqueUntypedMember(name, file, source, resIdx, ctx);
+    const emitUse = resIdx.luauAliasTargets?.size
+        ? (source, target, relation, confidence, isType, line) => {
+              emit(source, target, relation, confidence, isType, line);
+              if (relation !== "calls") return;
+              const aliased = resIdx.luauAliasTargets.get(target);
+              if (aliased && aliased !== target && source.split("#")[0] !== aliased.split("#")[0])
+                  emit(source, aliased, "calls", "interface_dispatch", isType, line);
+          }
+        : emit;
+    const found = uses.length ? linkUses(uses, resIdx, opts, { emit: emitUse, guess, files, outsideNames }) : {};
+    if (hasLua && !files) emitLuauBarrelTransitiveImports(edges, resIdx);
     if (!files) emitUnambiguousSchemaLinks(nodes, resIdx.schemaNodes, emit);
     return { edges: edges.finish(), outsideNames: found };
 }

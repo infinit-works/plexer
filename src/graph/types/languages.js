@@ -6,6 +6,7 @@ import { elixir } from "./elixir.js";
 import { go } from "./go.js";
 import { java } from "./java.js";
 import { kotlin } from "./kotlin.js";
+import { luau } from "./luau.js";
 import { php } from "./php.js";
 import { python } from "./python.js";
 import { r } from "./r.js";
@@ -22,6 +23,7 @@ export const TYPE_LANGUAGES = {
     go,
     java,
     kotlin,
+    luau,
     php,
     python,
     r,

@@ -85,6 +85,7 @@ class Repository {
             });
         }
         for (const language of new Set([...this.files.values()].map((file) => file.language))) {
+            language.prepareRepository?.(this);
             const files = [...this.files.values()].filter((file) => file.language === language),
                 spaces = language.spacesOf?.(
                     files.map(({ path }) => path),
@@ -629,15 +630,30 @@ class Repository {
             : null;
     }
 
-    /** Reads the parents that types get outside their own file, before anything asks for the members of a type. */
+    /** Targets of an external implementation: either the concrete type or each trait bound in a blanket impl. */
+    implementationTargets(target, parentVal) {
+        if (target?.node) return [target.node];
+        if (target?.param === undefined || !target.bound) return [];
+        return (target.bound.anyOf ?? [target.bound])
+            .map((b) => b?.node)
+            .filter((n) => n && (n.kind === "interface" || n.kind === "trait") && n !== parentVal.node);
+    }
+
+    /** Reads the parents that types get outside their own file, including blanket `impl<T: TraitA> TraitB for T`. */
     readImplementations(evaluator) {
         const found = [];
         for (const file of this.files.values()) {
-            for (const [type, parent] of file.parents ?? [])
-                found.push([evaluator.evaluate(file, type)?.node, evaluator.evaluate(file, parent)]);
+            for (const [type, parent] of file.parents ?? []) {
+                const parentVal = evaluator.evaluate(file, parent);
+                if (!parentVal) continue;
+                for (const node of this.implementationTargets(evaluator.evaluate(file, type), parentVal))
+                    found.push([node, parentVal]);
+            }
         }
-        for (const [node, parent] of found)
-            if (node && parent) this.parentsOf.set(node, [...this.implemented(node), parent]);
+        for (const [node, parent] of found) {
+            const cur = this.implemented(node);
+            if (!cur.some((p) => p?.node && p.node === parent.node)) this.parentsOf.set(node, [...cur, parent]);
+        }
     }
 
     implemented(node) {
@@ -692,9 +708,14 @@ class Repository {
         return path ? (this.byPath.get(path) ?? []) : [...this.files.keys()].flatMap((p) => this.byPath.get(p) ?? []);
     }
 
+    resolvePath(file, specifier) {
+        if (file.language.resolveSpecifier) return file.language.resolveSpecifier(specifier, file, this);
+        return resolveImportTargetForFile(specifier, file.path, this.resolution, this.options);
+    }
+
     /** What is known about the file that an import names, or null when it is outside the repository. */
     target(file, specifier) {
-        const path = resolveImportTargetForFile(specifier, file.path, this.resolution, this.options);
+        const path = this.resolvePath(file, specifier);
         return this.canonicalPackageFile(this.files.get(path) ?? null);
     }
 
@@ -909,9 +930,9 @@ class Repository {
     module(evaluator, file, specifier, name, seen, isType) {
         const around = this.around(file, specifier);
         if (around) return { node: this.node(around.path) };
-        const path = resolveImportTargetForFile(specifier, file.path, this.resolution, this.options),
+        const path = this.resolvePath(file, specifier),
             target = this.canonicalPackageFile(this.files.get(path));
-        if (isComponent(path)) return { node: this.node(path) };
+        if (path && isComponent(path)) return { node: this.node(path) };
         // In Python, `import app.store` makes `app` a package, also without a file for it.
         if (!target) return file.language.submodule ? { isOutside: true, package: specifier, file } : OUTSIDE;
         return (name && this.exported(evaluator, target, name, seen, "", isType)) || { node: this.node(target.path) };
@@ -982,7 +1003,8 @@ class Repository {
             return fallback;
         }
         const node = this.node(`${file.path}#${name}`);
-        if (node) return filterSpace ? evaluator.sharing(file, { node }, Boolean(isType)) : { node };
+        if (node && (!file.language.separateTypes || node.exported))
+            return filterSpace ? evaluator.sharing(file, { node }, Boolean(isType)) : { node };
         return name === "default"
             ? null
             : (evaluator.field(file, "", name) ?? this.fromStars(evaluator, file, name, seen, "", isType));
@@ -1073,6 +1095,7 @@ export class Linker {
             evaluator = (this.evaluator = new Evaluator(repository));
         repository.readImplementations(evaluator);
         this.subtypes = evaluator.subtypes = new Subtypes(repository, evaluator);
+        evaluator.inferParams();
         /**
          * The calls on values that nothing is known about, and by file the names of members that values of outside
          * types have.
@@ -1127,19 +1150,89 @@ export class Linker {
         );
     }
 
+    /** Whether a stored non-call value should be skipped (keeps exported module-level constants/values/enums/classes). */
+    shouldSkipNode(value, node, callEdge, use) {
+        const { source, flags, parents } = use;
+        if (flags & USE.VALUE_ONLY && FUNCTION_KINDS.has(node.kind)) return true;
+        if (value.isInferred && node.kind === "function" && !callEdge) return true;
+        if (value.receiver?.isArgInferred && FUNCTION_KINDS.has(node.kind) && !callEdge) return true;
+        if (value.isStored && !callEdge) {
+            const isExportedModuleValue =
+                value.isStored !== "field" &&
+                Boolean(node.exported) &&
+                !node.owner &&
+                (HOLDER_KINDS.has(node.kind) || node.kind === "enum" || isClass(node));
+            if (!isExportedModuleValue) return true;
+        }
+        return (
+            (node.kind === "file" && !isComponent(node.path)) ||
+            (!callEdge && node.id === source) ||
+            parents.has(node.id)
+        );
+    }
+
+    /** Confidence tier for a resolved node link. */
+    linkConfidence(value, node, targets, callEdge, count, use) {
+        const { path, file } = use;
+        const { hasExactArity, replacesByName, hasExports } = file.language;
+        const isOne = count !== undefined || hasExactArity || replacesByName;
+        const isUnclear = targets.length > 1 && (value.overloads || (isOne && !isClass(node)));
+        const isPrivateDispatch =
+            callEdge && use.values.length > 1 && node.path !== path && node.exported === false && Boolean(hasExports);
+        if (isPrivateDispatch) return "interface_dispatch";
+        return this.isGuess(value, file) || this.isGuess(value.receiver, file) || isUnclear ? "inferred" : "extracted";
+    }
+
+    /** Emits resolved call/reference links and any dynamic interface_dispatch overrides for `node`. */
+    linkNode(value, node, callEdge, count, use, emit) {
+        if (this.shouldSkipNode(value, node, callEdge, use)) return;
+        const { repository, evaluator, subtypes } = this;
+        const { path, source, flags, line } = use,
+            isType = Boolean(flags & USE.TYPE);
+        const all = isClass(node) && !value.overloads ? repository.mainParts(node) : evaluator.overloads(value, count);
+        const targets = !callEdge && value.overloads && node.path === path ? all.filter((o) => o.path === path) : all;
+        const confidence = this.linkConfidence(value, node, targets, callEdge, count, use);
+        for (const { id } of targets) emit(source, id, callEdge ? "calls" : "references", confidence, isType, line);
+        const skipOverrides =
+            !callEdge ||
+            !value.receiver ||
+            !reachesOverrides(value.receiver) ||
+            (evaluator.isStatic(node) && !value.receiver.isSelf);
+        if (skipOverrides) return;
+        for (const { id } of subtypes.overrides(value, targets, count, path))
+            emit(source, id, "calls", "interface_dispatch", isType, line);
+    }
+
+    /** Handles an unresolved member call: subclass dispatch, outside tracking, or unknown-member queue. */
+    linkUnknownMember(value, count, use, emit) {
+        const { evaluator, subtypes } = this;
+        const { path, source, flags, line, file, term } = use,
+            isType = Boolean(flags & USE.TYPE);
+        const [op, of, name] = calledTerm(file, term),
+            receiver = op === "get" ? evaluator.evaluate(file, of) : null;
+        if (evaluator.isOpen(receiver) && (!value || reachesOverrides(receiver))) {
+            for (const { id } of subtypes.overrides({ node: { name }, receiver }, [], count, path))
+                emit(source, id, "calls", "interface_dispatch", isType, line);
+            return;
+        }
+        if (value) {
+            if (receiver?.isOutside && receiver.name && !receiver.isPassedOn && !receiver.from)
+                ensureMapSet(this.outsideNames, path).add(name);
+            return;
+        }
+        if (op === "get" && !(flags & USE.NO_GUESS)) this.unknown.push({ ...use, name });
+    }
+
     /** The parents come first in the uses of a file, so a call of a parent such as `Base()` adds nothing to them. */
     link(value, use, emit) {
-        const { repository, evaluator, subtypes } = this,
-            { path, source, flags, line, parents, file, term } = use;
-        const node = value?.isInstance || value?.isResult ? null : value?.node,
-            isCall = Boolean(flags & USE.CALL),
+        const { source, flags, line, parents } = use;
+        const node = value?.isInstance || value?.isResult ? null : value?.node;
+        const isCall = Boolean(flags & USE.CALL),
             isType = Boolean(flags & USE.TYPE);
         const args = flags >> ARGUMENTS_SHIFT,
             count = args ? args - 1 : undefined;
-        const inside =
-            isCall && (value?.isInstance || (HOLDER_KINDS.has(node?.kind) && !value.isAccessor))
-                ? evaluator.callMember(value)
-                : null;
+        const canCallInside = isCall && (value?.isInstance || (HOLDER_KINDS.has(node?.kind) && !value.isAccessor));
+        const inside = canCallInside ? this.evaluator.callMember(value) : null;
         if (inside) this.link(inside, use, emit);
         if (flags & (USE.EXTENDS | USE.IMPLEMENTS)) {
             if (!node || node.id === source) return;
@@ -1149,47 +1242,10 @@ export class Linker {
             if (value.enumNode.id !== source && !parents.has(value.enumNode.id))
                 emit(source, value.enumNode.id, "references", "extracted", isType, line);
         } else if (node) {
-            if (value.isInferred && node.kind === "function" && !isCall) return;
-            // `task.status` is a field, not the constant that it got first, and `Pet = Dog` is no `Dog`.
-            if (value.isStored && !isCall) return;
-            if (
-                (node.kind === "file" && !isComponent(node.path)) ||
-                (!isCall && node.id === source) ||
-                parents.has(node.id)
-            )
-                return;
-            const all =
-                isClass(node) && !value.overloads ? repository.mainParts(node) : evaluator.overloads(value, count);
-            // Without arguments that tell, a name most likely means the function of its own file.
-            const targets =
-                !isCall && value.overloads && node.path === path ? all.filter((one) => one.path === path) : all;
-            // Of several overloads that fit, only one is called.
-            const { hasExactArity, replacesByName } = file.language,
-                isOne = count !== undefined || hasExactArity || replacesByName;
-            const isUnclear = targets.length > 1 && (value.overloads || (isOne && !isClass(node)));
-            const confidence =
-                this.isGuess(value, file) || this.isGuess(value.receiver, file) || isUnclear ? "inferred" : "extracted";
-            for (const { id } of targets) emit(source, id, isCall ? "calls" : "references", confidence, isType, line);
-            if (
-                !isCall ||
-                !value.receiver ||
-                !reachesOverrides(value.receiver) ||
-                (evaluator.isStatic(node) && !value.receiver.isSelf)
-            )
-                return;
-            for (const { id } of subtypes.overrides(value, targets, count, path))
-                emit(source, id, "calls", "interface_dispatch", isType, line);
+            const callEdge = isCall || Boolean(flags & USE.CALL_IF_FN && FUNCTION_KINDS.has(node.kind));
+            this.linkNode(value, node, callEdge, count, use, emit);
         } else if (isCall && flags & USE.MEMBER) {
-            const [op, of, name] = calledTerm(file, term),
-                receiver = op === "get" ? evaluator.evaluate(file, of) : null;
-            // A method that no class of the repository above this one has can still be one of a subclass.
-            if (evaluator.isOpen(receiver) && (!value || reachesOverrides(receiver))) {
-                for (const { id } of subtypes.overrides({ node: { name }, receiver }, [], count, path))
-                    emit(source, id, "calls", "interface_dispatch", isType, line);
-            } else if (value) {
-                if (receiver?.isOutside && receiver.name && !receiver.isPassedOn && !receiver.from)
-                    ensureMapSet(this.outsideNames, path).add(name);
-            } else if (op === "get") this.unknown.push({ ...use, name });
+            this.linkUnknownMember(value, count, use, emit);
         }
     }
 }
@@ -1206,7 +1262,9 @@ export function linkUses(records, resolution, options, { emit, guess, files, out
             for (const use of linker.usesIn(file)) for (const value of use.values) linker.link(value, use, emit);
     const known = new Set([...outsideNames, ...[...linker.outsideNames.values()].flatMap((names) => [...names])]);
     for (const { name, ...use } of linker.unknown) {
-        const node = known.has(name) ? null : guess(name, use.path, use.source);
+        const args = use.flags >> ARGUMENTS_SHIFT,
+            count = args ? args - 1 : undefined;
+        const node = known.has(name) ? null : guess(name, use.path, use.source, { count, evaluator: linker.evaluator });
         if (node) linker.link({ node, isInferred: true }, use, emit);
     }
     return Object.fromEntries([...linker.outsideNames].map(([file, names]) => [file, [...names]]));

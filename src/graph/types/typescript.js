@@ -1,5 +1,6 @@
 /** How TypeScript and JavaScript name, type and call things. */
 import { USE } from "./collect.js";
+import { OUTSIDE } from "./evaluate.js";
 import { exitOf, field, inner, named, positionOf, returnedIn } from "./nodes.js";
 import { COMMON_MEMBERS, each, mapped } from "./outside.js";
 import { WHOLE } from "./terms.js";
@@ -53,7 +54,7 @@ const VALUES = new Set(["arrow_function", "class", "function_expression", "gener
 /** The member of the result of a function with the type `x is User` that holds `User`. */
 const PREDICATE = "x is";
 /** Types of the language that have the members of their first argument. */
-const WRAPPERS = /^(?:Awaited|NonNullable|Omit|Partial|Pick|Readonly|Required)$/;
+const WRAPPERS = /^(?:NonNullable|Omit|Partial|Pick|Readonly|Required)$/;
 const FUNCTION_WRAPPERS = /(?:^|\.)(?:memo|forwardRef)$/;
 /**
  * The functions of React whose type argument is what their first argument is or returns, or for `useContext` what it
@@ -210,9 +211,19 @@ function bind(target, value, declare, options) {
     }
 }
 
-/** What gets the arguments of a call or of `new`. */
-const taker = (call, t) =>
-    call.type === "new_expression" ? t.get(madeBy(call, t), "constructor") : t.of(field(call, "function"));
+/** What gets the arguments of a call or of `new`, preserving explicit and inferred type arguments. */
+function taker(call, t, skipArg = null) {
+    if (call.type === "new_expression") return t.get(madeBy(call, t), "constructor");
+    const args = named(field(call, "arguments"));
+    const types = named(field(call, "type_arguments")).map((type) => t.of(type));
+    const fn = t.with(t.of(field(call, "function")), types);
+    return args.length
+        ? t.given(
+              fn,
+              args.map((arg) => (arg === skipArg ? null : t.of(arg))),
+          )
+        : fn;
+}
 
 /**
  * The type that the code around an expression asks for, such as the declared type of the variable it is assigned to.
@@ -228,7 +239,7 @@ function expected(node, t) {
         case "jsx_attribute":
             return attribute(parent, t);
         case "arguments":
-            return t.parameter(taker(parent.parent, t), parent.namedChildren.indexOf(node));
+            return t.parameter(taker(parent.parent, t, node), parent.namedChildren.indexOf(node));
         case "object":
             return t.get(expected(parent, t), unquoted(field(node, "name").text));
         case "variable_declarator":
@@ -289,7 +300,7 @@ function declareParameter(node, declare) {
             ? t.type(type)
             : (t.of(value) ?? documented(scope.node, "param", t, pattern.text) ?? parameterOf(scope.node, at, t));
     const target = isRest ? pattern.namedChildren[0] : pattern;
-    if (target.type === "identifier") declare.parameter(target, of, { isTyped: Boolean(type) });
+    if (target.type === "identifier") declare.parameter(target, of, { isTyped: Boolean(type), isRest });
     else {
         bind(target, of, declare, { isTyped: Boolean(type) });
         scope.params.push(of);
@@ -348,7 +359,7 @@ const given = (node, type, value) => (t) => {
 function parameterOf(node, at, t) {
     const { parent } = node;
     if (parent?.type !== "arguments") return t.parameter(expected(node, t), at);
-    return t.parameter(taker(parent.parent, t), parent.namedChildren.indexOf(node), at);
+    return t.parameter(taker(parent.parent, t, node), parent.namedChildren.indexOf(node), at);
 }
 
 function returned(node) {
@@ -445,6 +456,14 @@ function isExtendsMemberChain(node) {
     return cur?.parent?.type === "extends_clause" && field(cur.parent, "value") === cur;
 }
 
+function inTypeQuery(node) {
+    for (let p = node.parent; p; p = p.parent) {
+        if (p.type === "type_query") return true;
+        if (p.type !== "nested_identifier" && p.type !== "member_expression") return false;
+    }
+    return false;
+}
+
 function isTypeContext(node) {
     if (isAsTypeMember(node) || isExtendsMemberChain(node)) return true;
     for (let p = node.parent; p; p = p.parent) {
@@ -488,6 +507,7 @@ export const typescript = {
         isExtendsMemberChain(node) ||
         (node.parent?.type === "nested_type_identifier" && field(node.parent, "module") === node) ||
         (node.parent?.type === "nested_identifier" &&
+            !inTypeQuery(node) &&
             (field(node.parent, "property") === node || field(node.parent, "object") === node)) ||
         (isTypeOnlyExport(node.parent) && field(node.parent, "name") === node) ||
         (node.parent?.type === "member_expression" && isTypeContext(node.parent)),
@@ -501,9 +521,9 @@ export const typescript = {
     builtins: new Set(),
     outsideMembers: {
         ...COMMON_MEMBERS,
-        ...each("forEach", ({ args }) => ({ isOutside: true, takes: args.length === 2 ? args.toReversed() : args })),
+        ...each("forEach", ({ args }) => ({ ...OUTSIDE, takes: args.length === 2 ? args.toReversed() : args })),
         ...each("catch finally", (value) => ({ ...value, takes: [] })),
-        ...each("then", ({ args }) => ({ isOutside: true, isPromise: true, args: [null], takes: args })),
+        ...each("then", ({ args }) => ({ ...OUTSIDE, isPromise: true, args: [null], takes: args })),
     },
     hasExports: true,
     isType: (node) => TYPES.has(node.type),
@@ -517,9 +537,19 @@ export const typescript = {
         while (next?.type === "decorator") next = next.nextNamedSibling;
         return next;
     },
-    resultOf: (node, t) =>
-        field(node, "return_type") ??
-        (/^construct/.test(node.type) ? field(node, "type") : documented(node, "return", t)),
+    resultOf(node, t) {
+        const explicit =
+            field(node, "return_type") ??
+            (/^construct/.test(node.type) ? field(node, "type") : documented(node, "return", t));
+        if (explicit != null) return explicit;
+        if (!hasToken(node, "async")) return null;
+        const terms = returned(node)
+            .filter((value) => value && !/^(?:null|undefined|void)$/.test(value.type))
+            .map((value) => t.of(value));
+        const known = t.any(terms);
+        if (known == null) return null;
+        return t.promise(terms.includes(null) ? t.guess(known) : known);
+    },
     isStatic(node) {
         const member = definitionOf(node);
         return (
@@ -737,6 +767,10 @@ export const typescript = {
                 generic_type(node, t) {
                     const name = field(node, "name"),
                         args = named(field(node, "type_arguments"));
+                    if (name.text === "Awaited" && args[0]) return t.awaited(t.of(args[0]));
+                    if (name.text === "ReturnType" && args[0]) return t.call(t.of(args[0]));
+                    if (name.text === "InstanceType" && args[0]) return t.made(t.of(args[0]));
+                    if (name.text === "Parameters" && args[0]) return t.of(args[0]);
                     return WRAPPERS.test(name.text) ? t.of(args[0]) : typed(name, args, t);
                 },
                 instantiation_expression(node, t) {
@@ -757,10 +791,19 @@ export const typescript = {
                 type_predicate_annotation: inner,
                 type_predicate: (node, t) => t.object([[PREDICATE, t.of(field(node, "type"))]]),
                 tuple_type: (node, t) => t.tuple(node.namedChildren.map((part) => t.of(field(part, "type") ?? part))),
-                lookup_type: (node, t) =>
-                    node.namedChildren[1]?.type === "literal_type"
-                        ? t.get(inner(node, t), unquoted(node.namedChildren[1].text), true)
-                        : null,
+                lookup_type(node, t) {
+                    const [base, idx] = node.namedChildren;
+                    if (idx?.type !== "literal_type") return null;
+                    if (
+                        base?.type === "generic_type" &&
+                        field(base, "name")?.text === "Parameters" &&
+                        /^\d+$/.test(idx.text)
+                    ) {
+                        const arg = named(field(base, "type_arguments"))[0];
+                        return arg ? t.parameter(t.of(arg), Number(idx.text)) : null;
+                    }
+                    return t.get(t.of(base), unquoted(idx.text), true);
+                },
                 assignment_expression: (node, t) => t.of(field(node, "right")),
                 type_query: (node, t) => t.itself(inner(node, t)),
                 new_expression: (node, t) => t.exactly(madeBy(node, t)),

@@ -34,6 +34,69 @@ import { Overloads } from "./overloads.js";
 import { guessed } from "./outside.js";
 import { NO_CALL } from "./terms.js";
 
+/** Common stdlib/collection member names that alone do not identify a repository class. */
+const TRIVIAL_MEMBERS = new Set([
+    "length",
+    "size",
+    "tostring",
+    "valueof",
+    "push",
+    "pop",
+    "shift",
+    "unshift",
+    "map",
+    "filter",
+    "foreach",
+    "reduce",
+    "find",
+    "some",
+    "every",
+    "includes",
+    "indexof",
+    "slice",
+    "splice",
+    "concat",
+    "join",
+    "split",
+    "trim",
+    "strip",
+    "lower",
+    "upper",
+    "replace",
+    "startswith",
+    "endswith",
+    "format",
+    "encode",
+    "decode",
+    "keys",
+    "values",
+    "items",
+    "entries",
+    "get",
+    "set",
+    "setdefault",
+    "has",
+    "add",
+    "delete",
+    "remove",
+    "append",
+    "extend",
+    "insert",
+    "count",
+    "index",
+    "update",
+    "copy",
+    "clear",
+    "open",
+    "close",
+    "read",
+    "write",
+    "next",
+    "then",
+    "catch",
+    "finally",
+]);
+
 export const OUTSIDE = Object.freeze({ isOutside: true });
 const ACTIVE = Symbol("active");
 /** Terms inside terms, before the stack of JavaScript ends. What is deeper is worked out by itself first. */
@@ -102,9 +165,10 @@ function reshaped(value, { pointers, isConst, reference } = {}) {
 }
 
 /** The term of a parameter. A single one can be there for all arguments, as in `(...args)`. */
-function parameterAt(position, params, names, self) {
+function parameterAt(position, params, names, self, rest) {
     if (position === "this") return self;
     if (typeof position === "string") return params[names?.indexOf(position)];
+    if (rest !== undefined && position >= rest) return params[rest] ?? null;
     return position < params.length || params.length === 1 ? params.at(Math.min(position, params.length - 1)) : null;
 }
 
@@ -124,6 +188,8 @@ export class Evaluator {
         this.known = new Map();
         this.relatives = new Map(ROLES.map((role) => [role, new Map()]));
         this.factsOf = new Map();
+        this.inferredParams = null;
+        this.mros = new Map();
         this.choice = new Overloads(this);
     }
 
@@ -230,6 +296,12 @@ export class Evaluator {
                 return this.index.foreign(this, file, a);
             case "param":
                 return { param: a, bound: of(b) };
+            case "arg":
+                return this.inferredParams?.get(`${file.path}#${a}`)?.[b] ?? null;
+            case "known": {
+                const v = of(a);
+                return v && !v.isOutside ? v : null;
+            }
             case "literal":
                 return a ? { isOutside: true, name: a, ...(b ? { isConstant: true } : {}) } : OUTSIDE;
             case "shorthand":
@@ -247,8 +319,9 @@ export class Evaluator {
                 return each(a, (value) => (c ? this.made(value, b) : this.result(value, b)));
             case "extended": {
                 const value = of(a),
-                    added = { members: b, file, isOpen: !value };
-                return value ? { ...value, added } : added;
+                    added = { members: b, file, isOpen: !value, ...(c ? { overrides: true } : {}) };
+                const chain = (prev, next) => (prev ? { ...prev, added: chain(prev.added, next) } : next);
+                return value ? { ...value, added: chain(value.added, added) } : added;
             }
             case "given": {
                 const [inner, all, count, isType] = file.terms[a],
@@ -283,8 +356,10 @@ export class Evaluator {
                     const type = this.unaliased(this.held(value));
                     return type && { ...type, isInstance: false };
                 });
-            case "promise":
-                return { isOutside: true, isPromise: true, args: [of(a)] };
+            case "promise": {
+                const inner = of(a);
+                return inner?.isPromise ? inner : { isOutside: true, isPromise: true, args: [inner] };
+            }
             case "awaited":
                 return each(a, (value) => (value?.isPromise ? this.instance(value.args[0]) : value));
             case "nullable":
@@ -337,7 +412,7 @@ export class Evaluator {
             case "tuple":
                 return { tuple: a.map(of), names: b };
             case "object":
-                return { members: a, file, isOpen: Boolean(b) };
+                return { members: a, file, isOpen: b === 1, ...(b === 2 ? { isClosed: true } : {}) };
         }
         throw new Error(`unknown term: ${op}`);
     }
@@ -513,7 +588,7 @@ export class Evaluator {
     substitute(value, { owner, receiver = owner?.isFor, called } = {}) {
         if (!value) return null;
         if (value.anyOf) return this.each(value, (one) => this.substitute(one, { owner, receiver, called }));
-        if (value.isSelf && receiver && value.node === owner?.node)
+        if (value.isSelf && receiver && (!owner?.node || value.node === owner.node))
             return { ...receiver, isInstance: value.isInstance, skipsOwn: false, pointers: value.pointers };
         const paramVal = this.paramOf(value);
         if (paramVal) {
@@ -542,7 +617,8 @@ export class Evaluator {
      */
     held(value, before = []) {
         if (value?.anyOf && before.length) return this.each(value, (one) => this.held(one, before));
-        if (!value?.node || value.isInstance || value.node.kind === "file" || isClass(value.node)) return value;
+        if (!value?.node || value.isInstance || value.added || value.node.kind === "file" || isClass(value.node))
+            return value;
         const facts = before.length < MAX_ALIAS_STEPS && !before.includes(value.node) ? this.facts(value.node) : null,
             { isConst } = value.receiver ?? {};
         const held =
@@ -893,10 +969,24 @@ export class Evaluator {
     }
 
     memberRaw(value, name, file, isType) {
-        if (value?.added)
-            return this.otherwise(this.member({ ...value, added: undefined }, name, file, isType), () =>
+        if (isType && value) {
+            const modFile =
+                (value.node ? this.index.file(value.node.path) : null) ??
+                (value.file?.language.separateTypes ? value.file : null);
+            if (modFile && modFile !== file && modFile.language.separateTypes) {
+                return this.index.exported(this, modFile, name, undefined, "", true) ?? OUTSIDE;
+            }
+        }
+        if (value?.added) {
+            if (value.added.overrides) {
+                const ownHit = this.member(value.added, name, file, isType);
+                if (ownHit && !ownHit.isOutside) return ownHit.node ? { ...ownHit, receiver: value } : ownHit;
+            }
+            const hit = this.otherwise(this.member({ ...value, added: undefined }, name, file, isType), () =>
                 this.member(value.added, name, file, isType),
             );
+            return value.added.overrides && hit?.node ? { ...hit, receiver: value } : hit;
+        }
         const assigned = isFunction(value) && !value.receiver && this.memberOfClass(value, name);
         if (assigned) return assigned;
         const held = this.held(value);
@@ -904,8 +994,11 @@ export class Evaluator {
         if (held.anyOf || held.added) return this.each(held, (one) => this.member(one, name, file, isType));
         if (held.param !== undefined)
             return this.member(held.isInstance ? this.instance(held.bound) : held.bound, name, file, isType);
-        if (held.members)
-            return own(held.members, name) === undefined ? null : this.evaluate(held.file, held.members[name]);
+        if (held.members) {
+            if (own(held.members, name) === undefined) return held.isClosed ? OUTSIDE : null;
+            const hit = this.evaluate(held.file, held.members[name]);
+            return hit?.node && !hit.receiver && held.isClosed ? { ...hit, receiver: value } : hit;
+        }
         if (held.space !== undefined) return this.index.fromSpace(this, held, name);
         if (held.package && !held.args)
             return this.index.module(this, held.file, held.file.language.submodule(held.package, name));
@@ -956,7 +1049,12 @@ export class Evaluator {
                 file,
             );
         // Without a receiver, the name can also be that of a type.
-        const member = { ...this.memberOutside(outside[0], name, file), isRead: false };
+        let outParent = outside[0];
+        if (!outParent.args && this.index.file(held.node.path)?.language.isModuleTree) {
+            const iterItem = this.rustIterItem(held, file);
+            if (iterItem) outParent = { ...outParent, args: [iterItem] };
+        }
+        const member = { ...this.memberOutside(outParent, name, file), isRead: false };
         // What a class has from an outside parent, such as `User.find(1)` or `User.where(…)`, likely gives values of
         // the class.
         const isMaker = !held.isInstance && member.isOutside && !member.isResult;
@@ -1129,12 +1227,24 @@ export class Evaluator {
                       ? undefined
                       : asField(reshaped(value, { isConst: type.isConst }));
               });
-        if (definition) return stored?.node || stored?.anyOf ? { ...definition, holds: stored } : definition;
+        if (definition) {
+            if (type.skipsOwn && this.subtypes && this.index.file(type.node.path)?.language.usesMro) {
+                const viaMro = this.mroMember(type, name, definition.owner?.node);
+                if (viaMro) return this.anyOf([definition, viaMro]);
+            }
+            return stored?.node || stored?.anyOf ? { ...definition, holds: stored } : definition;
+        }
         // A class can hold another name of a class: `Shop::Error`.
         if (stored !== undefined)
             return this.each(stored, (value) =>
-                value?.node && isClass(value.node) && !type.isInstance ? value : this.adding(value, { isStored: true }),
+                value?.node && isClass(value.node) && !type.isInstance
+                    ? value
+                    : this.adding(value, { isStored: type.isInstance ? "field" : true }),
             );
+        if (type.skipsOwn && this.subtypes && this.index.file(type.node.path)?.language.usesMro) {
+            const viaMro = this.mroMember(type, name, null);
+            if (viaMro) return viaMro;
+        }
         const ofUsers = type.isSelf ? this.memberOfUsers(type, name) : null;
         if (ofUsers) return ofUsers;
         const target = this.aliased(type);
@@ -1236,7 +1346,7 @@ export class Evaluator {
             const homes = new Map();
             for (const node of this.index.ending(name)) {
                 const { home, takesReceiver } = this.facts(node) ?? {};
-                if (home != null) pushMap(homes, this.home(node), node);
+                if (home != null) for (const target of this.homesOf(node)) pushMap(homes, target, node);
                 // `Each.First(users)` and `users.First()` call the same method in C#.
                 if (home == null ? !this.index.isAddition(node) : takesReceiver)
                     pushMap(homes, this.index.container(node), node);
@@ -1276,6 +1386,26 @@ export class Evaluator {
             );
         }
         return [...new Set(nodes)];
+    }
+
+    /** All classes/traits a method written outside its type belongs to (including multi-bound blanket impls). */
+    homesOf(method) {
+        const type = this.homeType(method);
+        if (type?.param !== undefined && type.bound?.anyOf) {
+            return type.bound.anyOf
+                .map((b) => b?.node)
+                .filter(
+                    (node) =>
+                        node &&
+                        !(
+                            node.kind === "interface" &&
+                            !this.facts(method).takesReceiver &&
+                            this.index.node(`${node.id}.${method.name}`)
+                        ),
+                );
+        }
+        const one = this.home(method);
+        return one ? [one] : [];
     }
 
     /** The class of a method that is written outside its class. */
@@ -1427,7 +1557,7 @@ export class Evaluator {
         if (overloads) return overloads;
         const facts = this.facts(node),
             isByName = facts?.file.language.replacesByName; // A page without a script has no facts.
-        if (receiver)
+        if (receiver && owner)
             return this.membersOf(owner, node.name).filter(
                 (one) => !isByName || this.facts(one).replaces === facts.replaces,
             );
@@ -1563,14 +1693,22 @@ export class Evaluator {
             ? this.definitions(value).flatMap((node) => this.signaturesOf({ ...value, node }))
             : this.signaturesOf(value);
         if (!signatures.length) signatures.push(...this.signaturesOf(this.onlyMethod(value)));
-        for (const { file, params, names, labels, self, ...context } of signatures) {
+        for (const { file, params, names, labels, self, rest, ...context } of signatures) {
             const at =
                 value.given?.labels && position >= 0
                     ? this.choice.places({ file, params, labels }, value.given)?.[position]
                     : position;
-            const term = at === undefined ? null : parameterAt(at, params, names, self);
+            const term = at === undefined ? null : parameterAt(at, params, names, self, rest);
             if (term == null) continue;
-            const type = this.substitute(this.evaluate(file, term), context);
+            const rawType = this.substitute(this.evaluate(file, term), context);
+            const type =
+                rest !== undefined &&
+                typeof at === "number" &&
+                at >= rest &&
+                rawType?.isOutside &&
+                rawType.args?.length === 1
+                    ? this.instance(rawType.args[0])
+                    : rawType;
             const found = inner === null ? this.instance(type) : this.parameter(this.instance(type), inner, null);
             if (found) return found;
         }
@@ -1616,6 +1754,7 @@ export class Evaluator {
                           names,
                           labels: facts.labels,
                           result: facts.type,
+                          rest: facts.arity?.[1] === null ? Math.max(0, facts.arity[2] - start) : undefined,
                           owner: type.owner,
                           receiver: type.receiver,
                           called: type,
@@ -1645,4 +1784,153 @@ export class Evaluator {
             owner: type,
         }));
     }
+
+    /** Python C3 linearization for `super().method()` cooperative multiple inheritance. */
+    c3Mro(node, seen = new Set()) {
+        if (this.mros.has(node)) return this.mros.get(node);
+        if (seen.has(node)) return [node];
+        seen.add(node);
+        const direct = this.parents(node)
+            .map((p) => p?.node)
+            .filter((p) => p && isClass(p) && p !== node);
+        const seqs = [...direct.map((p) => [...this.c3Mro(p, seen)]), [...direct]];
+        const out = [node];
+        while (seqs.some((s) => s.length)) {
+            const head = seqs.find((s) => s.length && seqs.every((other) => other.indexOf(s[0]) <= 0))?.[0];
+            if (!head) break;
+            out.push(head);
+            for (const s of seqs) if (s[0] === head) s.shift();
+        }
+        seen.delete(node);
+        this.mros.set(node, out);
+        return out;
+    }
+
+    /** Cooperative MRO lookup for `super().name()` across subclasses of a mixin or base class. */
+    mroMember(type, name, stopAt) {
+        const subs = [...(this.subtypes?.children.get(type.node.id) ?? [])];
+        if (!subs.length || subs.length > MAX_USERS) return null;
+        const hits = [];
+        for (const sub of subs) {
+            const mro = this.c3Mro(sub),
+                idx = mro.indexOf(type.node);
+            if (idx < 0) continue;
+            for (let i = idx + 1; i < mro.length; i++) {
+                const cand = mro[i];
+                if (cand === stopAt) break;
+                const [member] = this.membersOf({ node: cand, isInstance: type.isInstance }, name);
+                if (member) {
+                    hits.push({ node: member, owner: { node: cand, isInstance: type.isInstance }, receiver: type });
+                    break;
+                }
+            }
+        }
+        return hits.length ? this.anyOf(hits) : null;
+    }
+
+    /** Bounded O(E) Pass 2: usage-driven structural parameter inference against strictly in-scope classes. */
+    inferParams() {
+        const inferred = new Map(),
+            scopeCache = new Map();
+        for (const file of this.index.files.values()) {
+            const byFn = collectArgMembersOfFile(file);
+            if (!byFn.size) continue;
+            const candidates = this.inScopeClasses(file, scopeCache);
+            if (!candidates.length) continue;
+            for (const [suffix, byIdx] of byFn) {
+                for (const [idx, members] of byIdx) {
+                    if (!isSpecificMemberSignature(members)) continue;
+                    const match = this.matchStructuralClass(file, members, candidates);
+                    if (!match) continue;
+                    const key = `${file.path}#${suffix}`;
+                    const arr = inferred.get(key) ?? [];
+                    arr[idx] = match;
+                    inferred.set(key, arr);
+                }
+            }
+        }
+        this.inferredParams = inferred;
+        if (inferred.size) {
+            for (const file of this.index.files.values()) {
+                file.values.length = 0;
+                file.depths.length = 0;
+            }
+        }
+    }
+
+    inScopeClasses(file, cache) {
+        if (cache.has(file.path)) return cache.get(file.path);
+        const paths = new Set([file.path]);
+        for (const imp of file.imports.values()) {
+            const target = this.index.target(file, imp.specifier);
+            if (!target) continue;
+            paths.add(target.path);
+            for (const re of this.index.resolution.reexportsByFile.get(target.path) ?? []) {
+                const hop = this.index.target(target, re.specifier);
+                if (hop) paths.add(hop.path);
+            }
+        }
+        const wholes = new Set();
+        for (const p of paths) {
+            for (const node of this.index.nodes(p)) {
+                if (isClass(node)) wholes.add(this.index.whole(node));
+            }
+        }
+        const list = [...wholes];
+        cache.set(file.path, list);
+        return list;
+    }
+
+    matchStructuralClass(file, members, candidates) {
+        const entries = [...members.entries()];
+        const hits = candidates.filter((cand) =>
+            entries.every(([m, isCalled]) => {
+                const found = this.memberOfClass({ node: cand, isInstance: true }, m, file);
+                if (!found || found.isOutside) return false;
+                if (isCalled && found.node && !FUNCTION_KINDS.has(found.node.kind) && !this.isCallable(found))
+                    return false;
+                return true;
+            }),
+        );
+        if (!hits.length) return null;
+        if (hits.length === 1) return { node: hits[0], isInstance: true, isInferred: true, isArgInferred: true };
+        const lineages = hits.map((h) => new Set(this.lineage({ node: h, isInstance: true }).map((t) => t.node)));
+        const common = hits.filter((base) => lineages.every((lin) => lin.has(base)));
+        return common.length === 1
+            ? { node: common[0], isInstance: true, isInferred: true, isArgInferred: true }
+            : null;
+    }
+}
+
+function collectArgMembersOfFile(file) {
+    const byFn = new Map(),
+        { terms } = file;
+    const calledGets = new Set();
+    for (let i = 0; i < terms.length; i++) {
+        const t = terms[i];
+        if (!t) continue;
+        if (t[0] === "call" && typeof t[1] === "number") {
+            let target = t[1];
+            while (terms[target]?.[0] === "given" || terms[target]?.[0] === "with") target = terms[target][1];
+            calledGets.add(target);
+        }
+    }
+    for (let i = 0; i < terms.length; i++) {
+        const t = terms[i];
+        if (!t || t[0] !== "get" || typeof t[1] !== "number" || typeof t[2] !== "string") continue;
+        const recv = terms[t[1]];
+        if (!recv || recv[0] !== "arg") continue;
+        const [, suffix, idx] = recv;
+        let byIdx = byFn.get(suffix);
+        if (!byIdx) byFn.set(suffix, (byIdx = new Map()));
+        let map = byIdx.get(idx);
+        if (!map) byIdx.set(idx, (map = new Map()));
+        map.set(t[2], (map.get(t[2]) ?? false) || calledGets.has(i));
+    }
+    return byFn;
+}
+
+function isSpecificMemberSignature(members) {
+    if (members.size < 2) return false;
+    return [...members.keys()].some((m) => !TRIVIAL_MEMBERS.has(m.toLowerCase()));
 }

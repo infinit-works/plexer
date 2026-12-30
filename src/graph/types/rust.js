@@ -15,8 +15,9 @@ const fieldName = ({ text }) => (/^\d/.test(text) ? text : `.${text}`);
 
 /** Types with the members of what they hold. */
 const WRAPPERS = /(?:^|::)(?:Arc|Box|Cow|Lazy|LazyLock|MutexGuard|Pin|Rc|Ref|RefMut|RwLockReadGuard|RwLockWriteGuard)$/;
-const MAKES_WRAPPER = /(?:^|::)(?:Arc|Box|Cow|Pin|Rc)::new$/;
-const MAKES_HOLDER = /^(?:Some|Ok)$|(?:^|::)(?:Cell|Mutex|OnceCell|OnceLock|RefCell|RwLock)::new$/;
+const MAKES_WRAPPER = /(?:^|::)(?:Arc|Box|Cow|Pin|Rc)::(?:new|clone|pin|Borrowed|Owned)$/;
+const MAKES_LAZY = /(?:^|::)(?:Lazy|LazyLock)::new$/;
+const MAKES_HOLDER = /^(?:Some|Ok)$|(?:^|::)(Cell|Mutex|OnceCell|OnceLock|RefCell|RwLock)::new$/;
 /** Methods that a type mostly gets without a line of code, and that return the type itself. */
 const KEEPS_TYPE = /(?:\.(?:as_mut|as_ref|borrow|borrow_mut|by_ref|clone|to_owned)|::(?:default|from|new))$/;
 /** An `Option`, which `unwrap` opens. The guard of a lock and the entry of a map can also be the value itself. */
@@ -867,7 +868,11 @@ export const rust = {
                 type = field(node, "type"),
                 trait = field(node, "trait"),
                 self = (t) => t.of(type);
-            const target = /\bDeref$/.test(trait?.text) ? child(field(node, "body"), "type_item") : null;
+            const target = /\bDeref(?:Mut)?$/.test(trait?.text)
+                ? (named(field(node, "body")).find(
+                      (c) => c.type === "type_item" && field(c, "name")?.text === "Target",
+                  ) ?? child(field(node, "body"), "type_item"))
+                : null;
             scope.self = (t) => t.type(type);
             declareSelf(scope);
             declare.reopen(nameIn(type));
@@ -890,6 +895,12 @@ export const rust = {
             declareSelf(declare.scope);
             for (const bound of named(field(node, "bounds")))
                 if (bound.type !== "lifetime") declare.parent(bound, (t) => t.of(bound));
+            const where = node.namedChildren.find((c) => c.type === "where_clause");
+            for (const pred of named(where)) {
+                if (field(pred, "left")?.text !== "Self") continue;
+                for (const bound of named(field(pred, "bounds")))
+                    if (bound.type !== "lifetime") declare.parent(bound, (t) => t.of(bound));
+            }
         },
         function_item(node, declare) {
             const type = node.parent.parent?.type === "impl_item" ? field(node.parent.parent, "type") : null;
@@ -1066,9 +1077,11 @@ export const rust = {
             const called = field(node, "function"),
                 args = named(field(node, "arguments"));
             if (args.length && MAKES_WRAPPER.test(called.text)) return t.of(args[0]);
+            if (args.length && MAKES_LAZY.test(called.text)) return t.call(t.of(args[0]), 0);
             if (called.type === "field_expression" && field(called, "field").text === "enumerate")
                 return t.with(t.literal(), [t.tuple([t.literal(), t.item(t.of(field(called, "value")))])]);
-            if (args.length && MAKES_HOLDER.test(called.text)) return t.with(t.literal(), [t.of(args[0])]);
+            const holderMatch = args.length ? MAKES_HOLDER.exec(called.text) : null;
+            if (holderMatch) return t.with(t.literal(holderMatch[1]), [t.of(args[0])]);
             const result = mapped(
                 t.call(t.calledWith(t.of(called), node), args.length),
                 field(called, "field")?.text,

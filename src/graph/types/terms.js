@@ -77,6 +77,8 @@ const PLAIN = {
     new: 2,
     guess: 2,
     object: 2,
+    arg: 2,
+    extended: 3,
 };
 
 /** A copy of a term with something else in place of each other term in it. */
@@ -131,6 +133,9 @@ export class Terms {
     }
     param(name, bound = null) {
         return this.add(["param", name, bound]);
+    }
+    arg(suffix, index) {
+        return this.add(["arg", suffix, index]);
     }
     above(of) {
         return this.step("above", of);
@@ -229,14 +234,14 @@ export class Terms {
     function(params, result, more) {
         return this.add(more ? ["function", params, result, more] : ["function", params, result]);
     }
-    /** With `isOpen`, it can have others too. */
+    /** With `isOpen` = true/1, it can have others too; with `isOpen` = 2, it is closed (missing keys are outside). */
     object(members, isOpen) {
-        return this.add(["object", Object.fromEntries(members), ...(isOpen ? [1] : [])]);
+        return this.add(["object", Object.fromEntries(members), ...(isOpen === 2 ? [2] : isOpen ? [1] : [])]);
     }
-    /** `members` are pairs of a name and a function for its term. */
-    extended(of, members) {
+    /** `members` are pairs of a name and a function for its term. With `overrides`, added members shadow `of`. */
+    extended(of, members, overrides = false) {
         const known = members.map(([name, value]) => [name, this.ask(value, this)]).filter(([, term]) => term != null);
-        return known.length ? this.add(["extended", of, Object.fromEntries(known)]) : of;
+        return known.length ? this.add(["extended", of, Object.fromEntries(known), ...(overrides ? [1] : [])]) : of;
     }
 
     otherwise(of, instead) {
