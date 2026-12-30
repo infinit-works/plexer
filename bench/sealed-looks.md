@@ -2648,3 +2648,128 @@ Runs per cell: 5 first indexes, 10 questions, 5 edits, 20 post-edit hooks, 10 pr
 - **From the shell**, Plexer and codegraph start without their background service. codebase-memory's is running, and its client takes about half a second per command whatever the project.
 - **After an edit**, Plexer runs `callers`, which refreshes the index. codegraph runs `sync` and `callers`; codebase-memory `index_repository` and `trace_path`. In a session their servers can also watch the files themselves.
 - **\* Running server:** median output size in KB is shown alongside latency because each server returns a different payload size (Plexer `explore`, codegraph `codegraph_explore`, codebase-memory `search_graph`).
+
+## 2026-12-30, zod, click, httpx, cobra, gin, clap, flux
+
+Sealed projects. 442 s (all processes together: retrieval 654 s, plain 64 s, graph 24 s, speed 249 s).
+
+How this is measured, and its limits: [README.md](README.md). A graph score combines how many of the listed uses are **right** and how many of the real ones were **found** (F1). Brackets and ± give the range that chance alone explains, 95% of the time. **Shown in 8 KB** is the share of the functions to change that appear in the first 8 KB of the answer, by name or line range, so a line in a list is enough: an answer can name dozens of places. **Source printed** is the share of their lines that can be read there; a list of places scores zero. A dash means there was nothing to score.
+
+Measured on 2026-12-30, AMD Ryzen 7 5800X 8-Core Processor, 4 cores, with plexer 4.0.0.
+
+Wave 7.1 locked look at `54c5d78` (`graph,retrieval,speed`). Drift is carried forward unchanged from Wave 7 (`7e50549`: 82/132 real explicit at 100% precision / 0 FA, 148/179 generated explicit at 0 FA) because `54c5d78` did not modify `src/blast/*`. Note on speed timings: host load average was ~32.7 from unrelated background workloads during this run, scaling untouched baselines (`first index`, `stop`, `post-tool`) ~1.5x to 2.1x vs `7e50549`.
+
+### Graph: which files use a definition?
+
+| project | Plexer |
+| :-- | --: |
+| zod (typescript) | 84% (95% right, 75% found) ±3 |
+| click (python) | 99% (100% right, 99% found) ±0 |
+| httpx (python) | 94% (99% right, 90% found) ±3 |
+| cobra (go) | 100% (100% right, 100% found) ±0 |
+| gin (go) | 98% (100% right, 97% found) ±1 |
+| clap (rust) | 89% (99% right, 81% found) ±3 |
+| flux (luau) | 67% (59% right, 78% found) ±6 |
+| **mean without Luau** | **94%** (93–95) |
+
+### Graph: which functions use it?
+
+| project | Plexer |
+| :-- | --: |
+| zod (typescript) | 92% (99% right, 87% found) |
+| click (python) | 100% (100% right, 99% found) |
+| httpx (python) | 89% (100% right, 81% found) |
+| cobra (go) | 100% (100% right, 100% found) |
+| gin (go) | 99% (100% right, 99% found) |
+| clap (rust) | 94% (99% right, 89% found) |
+| flux (luau) | 90% (85% right, 96% found) |
+| **mean without Luau** | **96%** (94–97) |
+
+### Graph: module-level values (file-level F1)
+
+| project | Plexer |
+| :-- | --: |
+| zod (typescript) | 65% (71% right, 61% found) |
+| click (python) | 100% (100% right, 100% found) |
+| httpx (python) | 98% (100% right, 96% found) |
+| cobra (go) | 100% (100% right, 100% found) |
+| gin (go) | 100% (100% right, 99% found) |
+| clap (rust) | 75% (100% right, 60% found) |
+| flux (luau) | 36% (23% right, 80% found) |
+| **mean without Luau** | **90%** (83–95) |
+
+### Graph: all definitions including module-level values (file-level F1)
+
+| project | Plexer |
+| :-- | --: |
+| zod (typescript) | 81% (91% right, 73% found) |
+| click (python) | 99% (100% right, 99% found) |
+| httpx (python) | 95% (99% right, 91% found) |
+| cobra (go) | 100% (100% right, 100% found) |
+| gin (go) | 99% (100% right, 97% found) |
+| clap (rust) | 89% (99% right, 81% found) |
+| flux (luau) | 60% (49% right, 78% found) |
+| **mean without Luau** | **94%** (93–95) |
+
+### Graph: share of files found, by kind of use, without Luau
+
+|  | Plexer |
+| :-- | --: |
+| calls | 82% |
+| uses of types | 85% |
+| names defined more than once | 71% |
+| uses of module-level values | 70% |
+
+### Retrieval: 138 requests that do not name the code (main score)
+
+| tool | in 2 KB | in 4 KB | in 8 KB | code-ready (2/4/8 KB) | zod, 8 KB | click, 8 KB | cobra, 8 KB | clap, 8 KB | source printed, 8 KB | whole answer | answer size |
+| :-- | --: | --: | --: | --: | --: | --: | --: | --: | --: | --: | --: |
+| Plexer `explore` | 52% (43–60) | 53% (45–61) | 68% (61–76) | 12% / 20% / 24% | 71% | 68% | 80% | 57% | 26% | 68% | 7.0 KB |
+| Plexer `prompt hook` (alternative) | 44% (37–53) | 55% (47–64) | 55% (47–64) | 10% / 12% / 12% | 55% | 61% | 71% | 35% | 13% | 55% | 2.4 KB |
+
+### Retrieval: 22 requests that name the code (easy)
+
+| tool | in 2 KB | in 4 KB | in 8 KB | code-ready (2/4/8 KB) | zod, 8 KB | click, 8 KB | cobra, 8 KB | clap, 8 KB | source printed, 8 KB | whole answer | answer size |
+| :-- | --: | --: | --: | --: | --: | --: | --: | --: | --: | --: | --: |
+| Plexer `explore` | 80% (68–92) | 82% (70–94) | 87% (77–97) | 38% / 61% / 65% | 90% | 96% | 67% | 100% | 64% | 87% | 7.8 KB |
+| Plexer `prompt hook` (alternative) | 72% (57–88) | 80% (64–93) | 80% (64–93) | 44% / 48% / 48% | 85% | 95% | 44% | 100% | 53% | 80% | 2.9 KB |
+
+### Retrieval: 45 everyday questions, one right place is enough
+
+| tool | in 2 KB | in 4 KB | in 8 KB | code-ready (2/4/8 KB) | zod, 8 KB | click, 8 KB | cobra, 8 KB | bug, 8 KB | change, 8 KB | how, 8 KB | where, 8 KB | type, 8 KB | top-level, 8 KB | declaration printed, 8 KB | answer size |
+| :-- | --: | --: | --: | --: | --: | --: | --: | --: | --: | --: | --: | --: | --: | --: | --: |
+| Plexer `explore` | 56% (42–69) | 56% (42–69) | 71% (58–84) | 22% / 33% / 40% | 60% | 80% | 73% | 58% | 78% | 100% | 67% | 67% | 33% | 40% | 7.1 KB |
+| Plexer `prompt hook` | 53% (38–67) | 58% (44–71) | 58% (44–71) | 22% / 22% / 22% | 40% | 67% | 67% | 42% | 67% | 67% | 67% | 67% | 33% | 22% | 2.7 KB |
+
+### Retrieval: requests that have nothing to do with the project
+
+Primary score: **named no code** (a short answer that still names unrelated code files fails).
+
+| tool | named no code | code files named | answer size | under 1 KB (secondary) |
+| :-- | --: | --: | --: | --: |
+| Plexer `explore` | 19 of 24 | 4.9 | 1.8 KB | 19 of 24 |
+| Plexer `prompt hook` | 19 of 24 | 2.2 | 0.5 KB | 19 of 24 |
+
+### Speed: typical time (slowest run)
+
+| project | tool | first index | one question, from the shell | answer correct after an edit | question to a running server* | peak memory while indexing |
+| :-- | --: | --: | --: | --: | --: | --: |
+| zod | Plexer | 5.6 s (6.6 s) | 603 ms (1.2 s) | 820 ms (1.0 s) | 91 ms (173 ms, 7.8 KB) | 794 MB |
+| click | Plexer | 2.0 s (2.3 s) | 286 ms (313 ms) | 569 ms (640 ms) | 38 ms (53 ms, 7.8 KB) | 435 MB |
+| cobra | Plexer | 1.4 s (1.4 s) | 235 ms (249 ms) | 374 ms (399 ms) | 29 ms (59 ms, 7.8 KB) | 193 MB |
+| clap | Plexer | 4.4 s (4.7 s) | 408 ms (454 ms) | 1.1 s (1.2 s) | 54 ms (112 ms, 7.8 KB) | 735 MB |
+
+### Speed: hook timings, typical time (slowest run)
+
+| project | tool | Claude prompt | Claude edit (add) | Claude edit (inside) | Claude edit (rename) | Claude edit (largest file) | Claude stop | Antigravity pre-invocation | Antigravity post-tool | Antigravity stop |
+| :-- | --: | --: | --: | --: | --: | --: | --: | --: | --: | --: |
+| zod | Plexer | 103 ms (146 ms) | 17 ms (25 ms) | 16 ms (20 ms) | 46 ms (178 ms) | 349 ms (407 ms) | 72 ms (106 ms) | 95 ms (763 ms) | 9 ms (33 ms) | 43 ms (61 ms) |
+| click | Plexer | 33 ms (61 ms) | 27 ms (33 ms) | 25 ms (30 ms) | 75 ms (165 ms) | 92 ms (119 ms) | 46 ms (75 ms) | 28 ms (647 ms) | 7 ms (12 ms) | 67 ms (73 ms) |
+| cobra | Plexer | 36 ms (68 ms) | 14 ms (17 ms) | 12 ms (19 ms) | 52 ms (80 ms) | 60 ms (71 ms) | 59 ms (111 ms) | 32 ms (467 ms) | 7 ms (9 ms) | 116 ms (183 ms) |
+| clap | Plexer | 64 ms (111 ms) | 204 ms (335 ms) | 209 ms (334 ms) | 337 ms (376 ms) | 476 ms (982 ms) | 45 ms (50 ms) | 58 ms (769 ms) | 9 ms (14 ms) | 443 ms (487 ms) |
+
+Runs per cell: 5 first indexes, 10 questions, 5 edits, 20 post-edit hooks, 10 prompt/stop hooks. The slowest run varies a lot, even between two copies of the same Plexer.
+
+- **From the shell**, Plexer and codegraph start without their background service. codebase-memory's is running, and its client takes about half a second per command whatever the project.
+- **After an edit**, Plexer runs `callers`, which refreshes the index. codegraph runs `sync` and `callers`; codebase-memory `index_repository` and `trace_path`. In a session their servers can also watch the files themselves.
+- **\* Running server:** median output size in KB is shown alongside latency because each server returns a different payload size (Plexer `explore`, codegraph `codegraph_explore`, codebase-memory `search_graph`).
