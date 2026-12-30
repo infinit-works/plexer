@@ -34,6 +34,13 @@ export function whenReady(edits, then) {
     return areGrammarsLoaded(paths) ? then() : warmGrammars(paths).then(then);
 }
 
+const SECONDARY_DIR_RE = /(?:^|\/)(?:examples?|benchmarks?|runtime-tests|perf-measures|samples?|demos?|docs?)\//;
+
+function callerPriority(file) {
+    if (SECONDARY_DIR_RE.test(file)) return 2;
+    return isTestPath(file) ? 1 : 0;
+}
+
 /**
  * What an edit broke, by its cause, as `{ symbol, reason, file, callers: [{ file, line }] }`, with the number of
  * `unchecked` files when there are too many.
@@ -57,7 +64,11 @@ export function breaksOf(edit, options) {
         if (!callers.some((one) => one.file === place.file && one.line === place.line)) callers.push(place);
     }
     for (const { callers } of causes.values())
-        callers.sort((a, b) => (a.file === b.file ? a.line - b.line : a.file < b.file ? -1 : 1));
+        callers.sort((a, b) => {
+            const p = callerPriority(a.file) - callerPriority(b.file);
+            if (p !== 0) return p;
+            return a.file === b.file ? a.line - b.line : a.file < b.file ? -1 : 1;
+        });
     return [...causes.values()];
 }
 

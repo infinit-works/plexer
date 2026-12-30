@@ -72,22 +72,49 @@ function pythonFieldsByClass(nodes) {
     return map;
 }
 
+/** Collects non-doc Rust `#[...]` attributes or Python `@...` decorators immediately preceding 1-indexed `start`. */
+function leadingContractAttrs(lines, start, filePath) {
+    const isRs = filePath.endsWith(".rs");
+    const isPy = /\.pyi?$/.test(filePath);
+    if (!isRs && !isPy) return "";
+    if (isPy && /^\s*@/.test(lines[start - 1] ?? "")) return "";
+    const out = [];
+    for (let i = start - 2; i >= Math.max(0, start - 24); i--) {
+        const t = (lines[i] ?? "").trim();
+        if (!t || (isRs && t.startsWith("//")) || (isPy && t.startsWith("#"))) continue;
+        if (isRs && (t.startsWith("#[") || (out.length && (t.endsWith("]") || t.endsWith(","))))) {
+            if (!t.startsWith("#[doc")) out.unshift(t);
+            continue;
+        }
+        if (isPy && t.startsWith("@")) {
+            out.unshift(t);
+            continue;
+        }
+        break;
+    }
+    return out.length ? `${out.join("\n")}\n` : "";
+}
+
 /** Formats declaration text for one symbol node in `readDeclarations`. */
-function declarationText(node, lines, isChecking, pyFieldsByClass) {
+function declarationText(node, lines, isChecking, pyFieldsByClass, filePath = "") {
     const { id, kind, signature, span } = node;
     const [start, end] = rangeOf(span),
-        code = lines.slice(start - 1, end).join("\n");
+        code = lines.slice(start - 1, end).join("\n"),
+        attrs = /^(?:struct|enum|trait|class|function|method)$/.test(kind)
+            ? leadingContractAttrs(lines, start, filePath)
+            : "";
     if (/^(?:class|module|namespace)$/.test(kind)) {
         if (pyFieldsByClass && kind === "class" && isOrderedPythonRecord(lines, start, signature)) {
             const ordered = (pyFieldsByClass.get(suffixOf(id)) ?? [])
                 .sort((a, b) => a[0] - b[0])
                 .map(([, name]) => name);
-            if (ordered.length) return `${signature} [${ordered.join(",")}]`;
+            if (ordered.length) return `${attrs}${signature} [${ordered.join(",")}]`;
         }
-        return signature; // Its code is that of its members.
+        return `${attrs}${signature}`; // Its code is that of its members.
     }
-    if (kind === "function" || kind === "method") return headerAt(lines, start) + (isChecking ? checksIn(code) : "");
-    return code;
+    if (kind === "function" || kind === "method")
+        return attrs + headerAt(lines, start) + (isChecking ? checksIn(code) : "");
+    return attrs + code;
 }
 
 /**
@@ -105,7 +132,7 @@ function readDeclarations({ nodes }, source) {
         pushMap(shapes, suffixOf(node.id), [
             node.kind,
             node.exported,
-            declarationText(node, lines, isChecking, pyFields),
+            declarationText(node, lines, isChecking, pyFields, filePath),
         ]);
     }
     return shapes;
@@ -132,6 +159,10 @@ function readOutline(file, source) {
     for (const [suffix, facts] of Object.entries(record.defs)) pushMap(shapes, suffix, inTerm("", facts, 0));
     const passedOn = rawEdges.filter(({ relation }) => relation === "reexports").map(({ line, ...edge }) => edge);
     pushMap(shapes, "", [record.imports, record.stars?.map((star) => expand(star)), passedOn]);
+    if (/\.pyi?$/.test(file.nodes[0]?.path ?? "") && /^\s*__all__\s*=/m.test(source)) {
+        const m = /^\s*__all__\s*=\s*[\[(][\s\S]*?[\])]/m.exec(source);
+        if (m) pushMap(shapes, "__all__", m[0].replace(/\s+/g, " ").trim());
+    }
     return shapes;
 }
 

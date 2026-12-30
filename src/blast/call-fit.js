@@ -201,7 +201,7 @@ function hasReceiver(node) {
 
 /** Python decorators that leave the parameters as they are. Any other one can pass something itself. */
 export const KEEPS_PARAMETERS =
-    /^@(?:staticmethod|classmethod|property|override|overload|final|(?:functools\.)?(?:lru_cache|cache|wraps)|(?:abc\.)?abstractmethod|(?:contextlib\.)?(?:async)?contextmanager|(?:typing\.)?(?:override|overload|final))\b/;
+    /^@(?:staticmethod|classmethod|property|override|overload|final|(?:functools\.)?(?:lru_cache|cache|wraps)|(?:abc\.)?abstractmethod|(?:contextlib\.)?(?:async)?contextmanager|(?:(?:t|typing|typing_extensions)\.)?(?:override|overload|final))\b/;
 
 const NON_TYPEVAR_PY_TYPE = /^(?:Any|object|str|int|float|bool|bytes|bytearray|None|list|dict|set|tuple|Callable)$/;
 
@@ -315,7 +315,9 @@ export function functionsOf(path, root) {
             code,
             body: code?.text ?? "",
             decorators: decs,
-            isOverloadDecl: /^(?:function_signature|method_signature|call_signature)$/.test(node.type),
+            isOverloadDecl:
+                /^(?:function_signature|method_signature|call_signature)$/.test(node.type) ||
+                (PYTHON.test(path) && decs.some((d) => /^@(?:(?:t|typing|typing_extensions)\.)?overload\b/.test(d))),
             isColon: nameNode.type === "method_index_expression",
             isAsync: isAsync(node),
             isWrapped: !decs.every((text) => KEEPS_PARAMETERS.test(text)),

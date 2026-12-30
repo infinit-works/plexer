@@ -12,7 +12,7 @@ import { openSqliteStore, prepareStmt } from "../storage/sqlite-store.js";
 import { tryFsCall } from "../util/fs.js";
 import { contentHash } from "../util/id.js";
 import { contextDirFor, pushMap } from "../util/paths.js";
-import { readSourceFileUncached } from "../util/read-cache.js";
+import { invalidateFileCache, readSourceFileCached } from "../util/read-cache.js";
 import { escapeRegExp } from "../util/spans.js";
 import { withKnownLoads } from "./written-paths.js";
 
@@ -36,8 +36,38 @@ export const lastName = (id) => suffixOf(id).split(".").at(-1);
 export const moduleOf = (path) =>
     path.replace(/(?:(?:^|(?<=\/))(?:lib|main|mod)|(?<=\w))\.rs$/, "").replace(/\/?$/, "/");
 
-/** The syntax trees of files as they were extracted. */
+/** The syntax trees of files as they were extracted, plus a bounded (path, hash) LRU shared across edits and Stop rechecks. */
 const TREES = new WeakMap();
+const TREE_LRU = new Map();
+const MAX_TREE_LRU = 64;
+
+function getTreeLru(key) {
+    const hit = TREE_LRU.get(key);
+    if (!hit) return null;
+    TREE_LRU.delete(key);
+    TREE_LRU.set(key, hit);
+    return hit;
+}
+
+function putTreeLru(key, root) {
+    if (!root) return;
+    TREE_LRU.delete(key);
+    TREE_LRU.set(key, root);
+    while (TREE_LRU.size > MAX_TREE_LRU) {
+        const oldest = TREE_LRU.keys().next().value;
+        if (oldest === undefined) break;
+        TREE_LRU.delete(oldest);
+    }
+}
+
+/** Exposes bounded tree LRU inspection/clearing for unit tests. */
+export function _treeLruStats() {
+    return { size: TREE_LRU.size, max: MAX_TREE_LRU, keys: [...TREE_LRU.keys()] };
+}
+
+export function _clearTreeLru() {
+    TREE_LRU.clear();
+}
 
 /**
  * What is at the other end of the links of a file, with the end in the file. All ids of its definitions start with its
@@ -79,8 +109,7 @@ function reexportersOf(store, path) {
 }
 
 const BARREL_FILE_RE = /(?:^|\/)(?:index\.[cm]?[jt]sx?|__init__\.pyi?|lib\.rs|mod\.rs|init\.luau?)$/;
-const BARREL_TEXT_RE =
-    /\b(?:export\s+(?:type\s+)?(?:\*|\{)|pub(?:\s*\([^)]*\))?\s+(?:use|type)\b|__all__\s*=|\bexport\s+type\s+[A-Za-z_$])/;
+const BARREL_TEXT_RE = /\b(?:export\s+(?:type\s+)?(?:\*|\{[^}]*\}\s*from)\b|pub(?:\s*\([^)]*\))?\s+use\b|__all__\s*=)/;
 
 /** Extracts local alias names in `text` that re-export or alias any name in `watchNames` (e.g. `foo as bar`, `type Public = Orig`). */
 function barrelAliasesIn(text, watchNames) {
@@ -100,8 +129,13 @@ function barrelAliasesIn(text, watchNames) {
 }
 
 /** True when `filePath` acts as a barrel/facade (re-exports `path` or exports aliases/re-exports of its symbols). */
-function isBarrelCandidate(filePath, text, explicitReexporters) {
-    return explicitReexporters.has(filePath) || BARREL_FILE_RE.test(filePath) || BARREL_TEXT_RE.test(text);
+function isBarrelCandidate(filePath, text, explicitReexporters, watchNames = null) {
+    return (
+        explicitReexporters.has(filePath) ||
+        BARREL_FILE_RE.test(filePath) ||
+        BARREL_TEXT_RE.test(text) ||
+        Boolean(watchNames?.size && barrelAliasesIn(text, watchNames).size > 0)
+    );
 }
 
 /** Strips generics, pointers, references, and qualifiers to recover the clean type path segments. */
@@ -216,6 +250,22 @@ function keptFor(root, known) {
     return last;
 }
 
+/** Top-level/re-exportable names for barrel matching: avoids matching generic member names like `new`/`get` across unrelated crate files. */
+function barrelMatchNames(watchNames, path = "") {
+    const isLuau = /\.luau?$/.test(path);
+    const out = new Set();
+    for (const n of watchNames) {
+        if (!n) continue;
+        if (!n.includes(".")) {
+            out.add(n);
+            continue;
+        }
+        out.add(n.slice(0, n.indexOf(".")));
+        if (isLuau) out.add(lastName(n));
+    }
+    return out;
+}
+
 export class Project {
     constructor(
         files,
@@ -226,6 +276,7 @@ export class Project {
             files,
             options,
             texts,
+            textHashes: new Map(),
             store,
             known,
             facts,
@@ -299,18 +350,28 @@ export class Project {
     /** Expands one barrel file into downstream consumer candidates and optional next-hop barrels. */
     expandBarrelHop(barrel, path, names, watchNames, hop, consumerSet, consumers, nextFrontier) {
         const { store, known } = this;
-        for (const alias of barrelAliasesIn(this.text(barrel), watchNames)) watchNames.add(alias);
-        const isNamed = inText(watchNames);
+        const bText = this.text(barrel);
+        const matchNames = barrelMatchNames(watchNames, path);
+        for (const alias of barrelAliasesIn(bText, matchNames)) {
+            watchNames.add(alias);
+            matchNames.add(alias);
+        }
+        const isNamed = inText(matchNames);
         const nextExplicit = new Set(reexportersOf(store, barrel).filter((f) => f !== path && known.has(f)));
         for (const { other } of linksOf(store, barrel, "target", "source")) {
             const user = fileOf(other);
             if (user === barrel || consumerSet.has(user) || !known.has(user)) continue;
             const uText = this.text(user);
-            const isNextBarrel = nextExplicit.has(user) || (hop === 0 && BARREL_FILE_RE.test(user));
-            if (!names.has("") && !isNextBarrel && !isNamed(uText)) continue;
+            const matchesName = names.has("") || isNamed(uText);
+            if (
+                hop === 0 &&
+                (nextExplicit.has(user) || (matchesName && isBarrelCandidate(user, uText, nextExplicit, matchNames)))
+            ) {
+                nextFrontier.push(user);
+            }
+            if (!matchesName) continue;
             consumerSet.add(user);
             consumers.push(user);
-            if (hop === 0 && isBarrelCandidate(user, uText, nextExplicit)) nextFrontier.push(user);
             if (consumers.length >= 48) break;
         }
     }
@@ -326,8 +387,15 @@ export class Project {
             barrels = new Set(),
             consumers = [],
             consumerSet = new Set([path]);
+        const seedNames = barrelMatchNames(watchNames, path);
+        const seedNamed = inText(seedNames);
         const seedBarrels = [...new Set([...explicit0, ...directImporters])].slice(0, 32);
-        let frontier = seedBarrels.filter((f) => isBarrelCandidate(f, this.text(f), explicit0));
+        let frontier = seedBarrels.filter((f) => {
+            if (explicit0.has(f)) return true;
+            const fText = this.text(f);
+            if (!isBarrelCandidate(f, fText, explicit0, seedNames)) return false;
+            return names.has("") || seedNamed(fText) || barrelAliasesIn(fText, seedNames).size > 0;
+        });
         for (let hop = 0; hop < 2 && frontier.length && consumers.length < 48; hop++) {
             const nextFrontier = [];
             for (const barrel of frontier.slice(0, 20)) {
@@ -458,18 +526,32 @@ export class Project {
         try {
             const { size, mtimeMs } = statSync(abs);
             if (known?.size === size && known.mtimeMs === mtimeMs) return;
+            invalidateFileCache(abs);
             this.texts.delete(path);
+            this.textHashes.delete(path);
             const file = this.extract(path, this.text(path));
             if (file.nodes) this.files.set(path, file); // Settings and docs have no definitions.
         } catch {
+            invalidateFileCache(abs);
+            this.texts.delete(path);
+            this.textHashes.delete(path);
             this.files.delete(path);
         }
     }
 
     text(path) {
         if (!this.texts.has(path))
-            this.texts.set(path, tryFsCall(null, () => readSourceFileUncached(join(this.options.root, path))) ?? "");
+            this.texts.set(path, tryFsCall(null, () => readSourceFileCached(join(this.options.root, path))) ?? "");
         return this.texts.get(path);
+    }
+
+    textHash(path) {
+        if (!this.textHashes.has(path)) {
+            const file = this.files.get(path);
+            const source = this.text(path);
+            this.textHashes.set(path, file?.hash && file.source === source ? file.hash : contentHash(source));
+        }
+        return this.textHashes.get(path);
     }
 
     /** What a file with this text says. */
@@ -501,14 +583,29 @@ export class Project {
                 },
             }),
         };
-        if (root) TREES.set(file, root);
+        if (root) {
+            TREES.set(file, root);
+            putTreeLru(`${path}\0${hash}`, root);
+        }
         return file;
     }
 
     tree(path) {
         const file = this.files.get(path);
-        if (!TREES.has(file)) TREES.set(file, syntaxTree(path, this.text(path)));
-        return TREES.get(file);
+        if (file && TREES.has(file)) return TREES.get(file);
+        const hash = this.textHash(path);
+        const lruKey = `${path}\0${hash}`;
+        const cached = getTreeLru(lruKey);
+        if (cached) {
+            if (file) TREES.set(file, cached);
+            return cached;
+        }
+        const root = syntaxTree(path, this.text(path));
+        if (root) {
+            putTreeLru(lruKey, root);
+            if (file) TREES.set(file, root);
+        }
+        return root;
     }
 
     /**

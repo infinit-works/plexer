@@ -86,6 +86,37 @@ import {
     removedTsUnionTags,
     tsAssignedExprOnLine,
 } from "./ts-fit.js";
+import { changedExportedConstTypes, checkExportedConstUses } from "./lang/const-drift.js";
+import { checkGoPtrReceiverUses, goValueToPointerReceivers } from "./lang/go-drift.js";
+import {
+    checkPyAllRemovalUses,
+    checkPyCallableAliasUses,
+    checkPyDecoratorReturnArityUses,
+    checkPyGetattrUses,
+    checkPyPropertyFlipUses,
+    collectPyAliasContainerAttrs,
+    pyAllRemovals,
+    pyDecoratorReturnArityChanges,
+    pyGetattrDrift,
+    pyPropertyFlips,
+    widenedPyCallableAliases,
+} from "./lang/py-drift.js";
+import {
+    checkRustLostDeriveUses,
+    checkRustResultAliasUses,
+    lostRustDerivedTraits,
+    rustResultAliasChanges,
+} from "./lang/rust-drift.js";
+import {
+    checkAsConstWideningUses,
+    checkTsCallableReturnUses,
+    checkTsDiscriminatedUnionUses,
+    checkTsPoisonedGenericCallers,
+    tsCrossFileGenericArityMismatches,
+    tsDiscriminatedUnionNarrowings,
+    widenedAsConstStringArrays,
+    widenedTsCallableReturnTypes,
+} from "./lang/ts-drift.js";
 import { isTestPath, pushMap } from "../util/paths.js";
 import { escapeRegExp, plural } from "../util/spans.js";
 import { writtenAgain } from "./written-names.js";
@@ -222,9 +253,20 @@ function changedFunctions(path, projects, texts, names) {
         const all = wanted.length || isTs ? functionsOf(path, project.tree(path)) : [];
         for (const { id, name, span } of wanted) {
             const [start, end] = rangeOf(span),
-                last = name.split(".").at(-1);
+                last = name.split(".").at(-1),
+                isTop = !suffixOf(id).includes(".");
             const matches = all.filter(
-                (one) => !one.isPropFn && one.name === last && one.line >= start && one.line <= end,
+                (one) =>
+                    !one.isPropFn &&
+                    one.name === last &&
+                    ((one.line >= start && one.line <= end) ||
+                        (isTs &&
+                            one.isOverloadDecl &&
+                            one.line < start &&
+                            start - one.line <= 40 &&
+                            (!isTop ||
+                                one.declNode?.parent?.type === "program" ||
+                                one.declNode?.parent?.type === "export_statement"))),
             );
             for (const it of matches) pushMap(found, suffixOf(id), unwrapIdentityPythonDecorators(project, path, it));
         }
@@ -236,8 +278,8 @@ function changedFunctions(path, projects, texts, names) {
                 if (names.has(it.ownerName) || names.has(key)) pushMap(found, key, it);
             }
         }
-        // In TypeScript, when overload signatures exist alongside an implementation body, callers only match the overloads.
-        if (isTs) {
+        // In TypeScript and Python, when overload signatures exist alongside an implementation body, callers only match the overloads.
+        if (isTs || /\.pyi?$/.test(path)) {
             for (const [suffix, list] of found) {
                 if (
                     list.length > 1 &&
@@ -623,7 +665,7 @@ function checkTsHolderUse(ctx, line, isCall, term) {
         linkers,
         files,
         isEdited,
-        callerRoot,
+        getCallerRoot,
         calls,
         report,
         paramTypeAt,
@@ -644,7 +686,6 @@ function checkTsHolderUse(ctx, line, isCall, term) {
     if (op !== "get" || !prop) return false;
     const held = linkers[0].evaluator.held(linkers[0].evaluator.evaluate(files[0], recv));
     const holders = held ? (held.anyOf ?? [held]) : [];
-    const callCtx = { ...edit.typeCtx, callerRoot, callerPath: user, paramTypeAt, returnTypeOfCall, evalExprType };
     for (const h of holders) {
         if (h?.node?.path !== path) continue;
         const ownerSuffix = suffixOf(h.node.id);
@@ -652,18 +693,36 @@ function checkTsHolderUse(ctx, line, isCall, term) {
             report(line, prop, `${ownerSuffix}.${prop}`, GONE);
             return true;
         }
-        if (
-            !isCall &&
-            !isEdited &&
-            checkTsHolderPropMutation(edit, callerRoot, line, prop, ownerSuffix, holders.length === 1, callCtx, report)
-        )
-            return true;
+        if (!isCall && !isEdited) {
+            const callerRoot = getCallerRoot();
+            const callCtx = {
+                ...edit.typeCtx,
+                callerRoot,
+                callerPath: user,
+                paramTypeAt,
+                returnTypeOfCall,
+                evalExprType,
+            };
+            if (
+                checkTsHolderPropMutation(
+                    edit,
+                    callerRoot,
+                    line,
+                    prop,
+                    ownerSuffix,
+                    holders.length === 1,
+                    callCtx,
+                    report,
+                )
+            )
+                return true;
+        }
         const propChange = isCall && changed.get(`${ownerSuffix}.${prop}`);
         const reason = propChange
             ? whyUnfit(propChange, callsAt(calls(), line, prop) ?? [], {
                   isCounted: false,
                   isEdited,
-                  callerRoot,
+                  callerRoot: getCallerRoot(),
                   callerPath: user,
                   paramTypeAt,
                   returnTypeOfCall,
@@ -681,7 +740,8 @@ function checkTsHolderUse(ctx, line, isCall, term) {
 
 /** Checks non-call uses of a changed function: Python bare `@decorator`, callback pass, typed var assign, and class async field. */
 function checkNonCallUse(ctx, line, node, suffix, change, name) {
-    const { edit, user, files, isEdited, callerRoot, calls, report, paramTypeAt, returnTypeOfCall, evalExprType } = ctx;
+    const { edit, user, files, isEdited, getCallerRoot, calls, report, paramTypeAt, returnTypeOfCall, evalExprType } =
+        ctx;
     if (!change) return;
     if (user.endsWith(".py")) {
         const decCalls = (callsAt(calls(), line, name) ?? []).filter((c) => c.isDecoratorApply);
@@ -689,7 +749,7 @@ function checkNonCallUse(ctx, line, node, suffix, change, name) {
             const decReason = whyUnfit(change, decCalls, {
                 isCounted: false,
                 isEdited,
-                callerRoot,
+                callerRoot: getCallerRoot(),
                 callerPath: user,
                 paramTypeAt,
                 returnTypeOfCall,
@@ -703,6 +763,7 @@ function checkNonCallUse(ctx, line, node, suffix, change, name) {
         }
     }
     if (isEdited) return;
+    const callerRoot = getCallerRoot();
     const cbReason =
         checkCallbackPass(edit.before, user, files[0], line, name, change, calls(), {
             ...edit.typeCtx,
@@ -725,7 +786,7 @@ function checkNonCallUse(ctx, line, node, suffix, change, name) {
 /** Checks Rust private-field access (`val.field`) and Go struct field type assignments (`s.Field = val`). */
 function checkMemberFieldUse(ctx, line, isCall, term) {
     if (isCall || ctx.isEdited) return;
-    const { edit, user, linkers, files, callerRoot, report, paramTypeAt, returnTypeOfCall, evalExprType } = ctx;
+    const { edit, user, linkers, files, getCallerRoot, report, paramTypeAt, returnTypeOfCall, evalExprType } = ctx;
     const [op, recv, rawProp] = files[0].terms[term] ?? [];
     if (op !== "get" || !rawProp) return;
     if (ctx.isRust && edit.narrowedRustFields?.size && rawProp.startsWith(".")) {
@@ -748,6 +809,7 @@ function checkMemberFieldUse(ctx, line, isCall, term) {
         const structName = suffixOf(held.node.id);
         const ch = edit.goStructFieldChanges.get(structName)?.fieldMap?.get(rawProp);
         if (!ch || (!ch.exported && posix.dirname(user) !== posix.dirname(edit.path))) return;
+        const callerRoot = getCallerRoot();
         const callCtx = { ...edit.typeCtx, callerRoot, callerPath: user, paramTypeAt, returnTypeOfCall, evalExprType };
         const visit = (n) => {
             if (!n || n.startPosition.row + 1 > line || n.endPosition.row + 1 < line) return;
@@ -808,7 +870,7 @@ function checkUseSite(ctx, { line, isCall, count, term }) {
         rustTestRanges,
         pathBeforeLines,
         pathAfterLines,
-        callerRoot,
+        getCallerRoot,
         calls,
         lost,
         compare,
@@ -840,7 +902,7 @@ function checkUseSite(ctx, { line, isCall, count, term }) {
     if (!isCall && !KEPT.test(lines[line - 1])) return checkNonCallUse(ctx, line, node, suffix, change, name);
     if (!isCall && KEPT.test(lines[line - 1]) && !isEdited && change) {
         const assignReason = checkTypedVarCallbackAssign(
-            callerRoot,
+            getCallerRoot(),
             line,
             name,
             change,
@@ -857,7 +919,9 @@ function checkUseSite(ctx, { line, isCall, count, term }) {
         ? []
         : isCall
           ? [{ line, all: callsAt(calls(), line, name) ?? [] }]
-          : callsByVariable(calls(), callerRoot, line, name);
+          : callsByVariable(calls(), getCallerRoot(), line, name);
+    if (!own.length) return;
+    const callerRoot = getCallerRoot();
     for (const { line: at, all } of own) {
         const reason = whyUnfit(change, all, {
             isCounted: isCall && count >= 0,
@@ -933,10 +997,11 @@ function collectTypeOnlyImportedLocals(edit, file, callerRoot) {
 
 /** Checks TS runtime value uses of symbols whose export changed from `export` to `export type`. */
 function checkTsTypeOnlyExportUses(ctx) {
-    const { edit, user, files, callerRoot, report, isEdited } = ctx;
+    const { edit, user, files, getCallerRoot, report, isEdited } = ctx;
     const { path, typeOnlyExports } = edit;
     if (isEdited || !isTypeScript(path) || !isTypeScript(user) || user.endsWith(".d.ts")) return;
     if (!typeOnlyExports?.names?.size && !typeOnlyExports?.starSpecifiers?.size) return;
+    const callerRoot = getCallerRoot();
     const affectedLocals = collectTypeOnlyImportedLocals(edit, files[0], callerRoot);
     if (!affectedLocals.size) return;
     for (const { line, isType, term } of usesIn(files[0])) {
@@ -950,13 +1015,14 @@ function checkTsTypeOnlyExportUses(ctx) {
 
 /** Checks Python `TypedDict` subscript accesses (`cfg["removed_key"]`) on values typed as a changed `TypedDict`. */
 function checkPyTypedDictSubscripts(ctx) {
-    const { edit, user, callerRoot, report, isEdited, evalExprType } = ctx;
+    const { edit, user, getCallerRoot, report, isEdited, evalExprType } = ctx;
     if (isEdited || !edit.path.endsWith(".py") || !user.endsWith(".py") || !edit.pyTypedDictChanges?.size) return;
     const removedByTd = new Map();
     for (const [tdName, info] of edit.pyTypedDictChanges) {
         if (info.removed.length) removedByTd.set(tdName, new Set(info.removed));
     }
     if (!removedByTd.size) return;
+    const callerRoot = getCallerRoot();
     const callCtx = { ...edit.typeCtx, callerRoot, callerPath: user, evalExprType };
     const visit = (node) => {
         if (!node) return;
@@ -977,7 +1043,7 @@ function checkPyTypedDictSubscripts(ctx) {
 
 /** Checks Python class fields narrowed to `None` against non-`None` assignments in `user`. */
 function checkPyNarrowedNoneFieldUses(ctx) {
-    const { edit, user, linkers, files, callerRoot, isEdited, report } = ctx;
+    const { edit, user, linkers, files, getCallerRoot, isEdited, report } = ctx;
     const { path, before } = edit;
     if (isEdited || !path.endsWith(".py") || !user.endsWith(".py") || !edit.narrowedNoneFields?.size) return;
     for (const { line, isCall, term } of usesIn(files[0])) {
@@ -999,7 +1065,8 @@ function checkPyNarrowedNoneFieldUses(ctx) {
             hasExplicitNonNonePythonField(before.tree(held.node.path), lastName(held.node.name), prop)
         )
             continue;
-        if (isPythonNonNoneFieldAssign(callerRoot, line, prop)) report(line, prop, `${hit.cls}.${prop}`, "is None now");
+        if (isPythonNonNoneFieldAssign(getCallerRoot(), line, prop))
+            report(line, prop, `${hit.cls}.${prop}`, "is None now");
     }
 }
 
@@ -1020,6 +1087,91 @@ function checkRustFileExtras(ctx, pathBeforeText, pathAfterText) {
     if (edit.removedExternCrates?.length && rustCratePrefix(user) === rustCratePrefix(edit.path)) {
         for (const { line, name, symbol } of findRustExternCrateAliasUses(source, edit.removedExternCrates))
             report(line, name, symbol, GONE);
+    }
+}
+
+function checkTsDriftExtras(ctx, hasAnyName, makeCallCtx, emit) {
+    const { edit, user, source, files, getCallerRoot } = ctx;
+    const { path, before } = edit;
+    if (edit.tsDiscUnions?.size && source.includes("{")) {
+        emit(checkTsDiscriminatedUnionUses(before, files[0], getCallerRoot(), edit.tsDiscUnions, makeCallCtx()));
+    }
+    if (edit.tsWidenedAsConst?.size && hasAnyName(edit.tsWidenedAsConst.keys())) {
+        emit(checkAsConstWideningUses(before, user, getCallerRoot(), edit.tsWidenedAsConst));
+    }
+    if (edit.tsWidenedCallables?.size && hasAnyName(edit.tsWidenedCallables.keys())) {
+        emit(checkTsCallableReturnUses(before, user, getCallerRoot(), edit.tsWidenedCallables, makeCallCtx()));
+    }
+    if (edit.tsGenericArityMismatches?.size) {
+        emit(checkTsPoisonedGenericCallers(before, path, files[0], edit.tsGenericArityMismatches));
+    }
+}
+
+function checkPyDriftExtras(ctx, hasAnyName, emit) {
+    const { edit, source, files, getCallerRoot } = ctx;
+    const { path, before } = edit;
+    const attrNames = edit.pyAliasContainerAttrs?.size
+        ? [...edit.pyAliasContainerAttrs.keys()].map((k) => k.replace(/^self\./, ""))
+        : [];
+    if (edit.pyWidenedCallables?.size && (hasAnyName(edit.pyWidenedCallables.keys()) || hasAnyName(attrNames))) {
+        emit(checkPyCallableAliasUses(getCallerRoot(), edit.pyWidenedCallables, edit.pyAliasContainerAttrs));
+    }
+    if (edit.pyDecArities?.size && hasAnyName(edit.pyDecArities.keys())) {
+        emit(checkPyDecoratorReturnArityUses(getCallerRoot(), edit.pyDecArities));
+    }
+    if (edit.pyGaDrift) emit(checkPyGetattrUses(before, path, files[0], getCallerRoot(), edit.pyGaDrift));
+    if (edit.pyPropFlips?.size)
+        emit(checkPyPropertyFlipUses(before, path, files[0], getCallerRoot(), edit.pyPropFlips));
+    if (edit.pyRemovedAll?.size && source.includes("*")) {
+        emit(checkPyAllRemovalUses(before, path, files[0], getCallerRoot(), edit.pyRemovedAll));
+    }
+}
+
+function checkRustDriftExtras(ctx, hasAnyName, makeCallCtx, emit) {
+    const { edit, source, files, getCallerRoot } = ctx;
+    if (edit.rustLostDerives?.size && hasAnyName(edit.rustLostDerives.keys())) {
+        emit(checkRustLostDeriveUses(getCallerRoot(), source, edit.rustLostDerives, makeCallCtx()));
+    }
+    if (edit.rustResAliases?.size && (source.includes("?") || source.includes("Err"))) {
+        emit(checkRustResultAliasUses(edit.before, edit.path, files[0], getCallerRoot(), source, edit.rustResAliases));
+    }
+}
+
+/** Runs modular language-specific Wave 7 drift checks (D1..D9) for one caller file with lazy AST parsing. */
+function checkLangDriftExtras(ctx) {
+    const { edit, user, source, isEdited, getCallerRoot, report, paramTypeAt, returnTypeOfCall, evalExprType } = ctx;
+    if (isEdited) return;
+    const { path, before } = edit;
+    const emit = (hits) => {
+        for (const h of hits) report(h.line, h.name, h.symbol, h.reason);
+    };
+    const hasAnyName = (keys) => {
+        for (const k of keys) if (source.includes(k)) return true;
+        return false;
+    };
+    const makeCallCtx = () => ({
+        ...edit.typeCtx,
+        before,
+        after: edit.after,
+        callerPath: user,
+        callerRoot: getCallerRoot(),
+        paramTypeAt,
+        returnTypeOfCall,
+        evalExprType,
+    });
+    if (edit.exportedConstChanges?.size && hasAnyName(edit.exportedConstChanges.keys())) {
+        emit(checkExportedConstUses(user, getCallerRoot(), edit.exportedConstChanges, makeCallCtx()));
+    }
+    if (isTypeScript(path) && isTypeScript(user)) checkTsDriftExtras(ctx, hasAnyName, makeCallCtx, emit);
+    else if (/\.pyi?$/.test(path) && /\.pyi?$/.test(user)) checkPyDriftExtras(ctx, hasAnyName, emit);
+    else if (ctx.isRust) checkRustDriftExtras(ctx, hasAnyName, makeCallCtx, emit);
+    else if (
+        path.endsWith(".go") &&
+        user.endsWith(".go") &&
+        edit.goPtrReceivers?.size &&
+        hasAnyName(edit.goPtrReceivers.keys())
+    ) {
+        emit(checkGoPtrReceiverUses(before, user, getCallerRoot(), edit.goPtrReceivers, makeCallCtx()));
     }
 }
 
@@ -1044,10 +1196,12 @@ function lostUses(edit, user) {
     const pathBeforeText = isRust ? before.text(path) : "",
         pathAfterText = isRust ? after.text(path) : "";
     let known = null;
-    const calls = () => (known ??= callsOf(user, before.tree(user)));
+    let parsedCallerRoot;
+    const getCallerRoot = () =>
+        parsedCallerRoot === undefined ? (parsedCallerRoot = before.tree(user)) : parsedCallerRoot;
+    const calls = () => (known ??= callsOf(user, getCallerRoot()));
     const report = (line, name, symbol, reason, more) =>
         lost.set(`${line} ${name}`, { line, name, symbol, reason, ...more });
-    const callerRoot = before.tree(user);
     const evalExprType = makeEvalExprType(before, files[0], user);
     const compare = (line, stateAt, passedAs) => {
         const { missing, holder, hidden, isInherited, from } = stateAt(1),
@@ -1068,7 +1222,7 @@ function lostUses(edit, user) {
             (isInherited && canInherit(linkers[0], files[0], node, holder)) ||
             edit.isWritten(name, holderName) ||
             (missing && holder?.path === path && edit.tsIndexSigTypes?.has(holder.name)) ||
-            (isTypeScript(user) && missing && !node && isOnlyInTsSpreadLiteral(callerRoot, line, name))
+            (isTypeScript(user) && missing && !node && isOnlyInTsSpreadLiteral(getCallerRoot(), line, name))
         )
             return;
         if (
@@ -1094,7 +1248,7 @@ function lostUses(edit, user) {
         rustTestRanges,
         pathBeforeLines: isRust ? pathBeforeText.split("\n") : [],
         pathAfterLines: isRust ? pathAfterText.split("\n") : [],
-        callerRoot,
+        getCallerRoot,
         calls,
         lost,
         compare,
@@ -1118,6 +1272,7 @@ function lostUses(edit, user) {
     checkPyTypedDictSubscripts(ctx);
     checkRustFileExtras(ctx, pathBeforeText, pathAfterText);
     checkPyNarrowedNoneFieldUses(ctx);
+    checkLangDriftExtras(ctx);
     const shapeHits = types.length
         ? unfitShapes(before, after, user, types, edit.isWritten, {
               ...edit.typeCtx,
@@ -1663,6 +1818,226 @@ function buildTypeCtx(before, after, path) {
     return ctx;
 }
 
+/** True when every changed name is a brand-new top-level non-member definition absent from `old.nodes` and `oldText`. */
+function isPureTopLevelAddition(names, oldSuffixes, nowSuffixes, oldText, nowNodes, removedExternCrates) {
+    if (!names.size || removedExternCrates.length || oldSuffixes.has("__getattr__")) return false;
+    for (const s of oldSuffixes) if (!nowSuffixes.has(s)) return false;
+    const added = [];
+    for (const n of names) {
+        if (!n || n.includes(".") || oldSuffixes.has(n) || !nowSuffixes.has(n)) return false;
+        added.push(n);
+    }
+    const addedSet = new Set(added);
+    for (const node of nowNodes) {
+        if (!node.id.includes("#")) continue;
+        const suf = suffixOf(node.id);
+        if (addedSet.has(suf) && /^(?:impl|module)$/.test(node.kind)) return false;
+    }
+    const pat = new RegExp(`(?<![\\w$])(?:${added.map(escapeRegExp).join("|")})(?![\\w$])`);
+    return !pat.test(oldText);
+}
+
+/** Summarizes which declaration kinds were touched by `names` so AST type walkers only run when relevant. */
+function changedKindFlags(oldNodes, nowNodes, names) {
+    let hasTypeOrIface = names.has(""),
+        hasClass = names.has(""),
+        hasStruct = names.has(""),
+        hasConstOrVar = names.has(""),
+        hasMember = false;
+    const roots = new Set();
+    for (const n of names) {
+        if (!n) continue;
+        roots.add(n);
+        if (n.includes(".")) {
+            hasMember = true;
+            roots.add(n.slice(0, n.indexOf(".")));
+        }
+    }
+    for (const list of [oldNodes, nowNodes]) {
+        for (const node of list) {
+            if (!node.id.includes("#")) continue;
+            const suf = suffixOf(node.id);
+            if (!roots.has(suf)) continue;
+            if (node.kind === "interface" || node.kind === "type") hasTypeOrIface = true;
+            else if (node.kind === "class") hasClass = true;
+            else if (node.kind === "struct") hasStruct = true;
+            else if (node.kind === "constant" || node.kind === "variable") hasConstOrVar = true;
+        }
+    }
+    return { hasTypeOrIface, hasClass, hasStruct, hasConstOrVar, hasMember };
+}
+
+function collectTsEditState({
+    beforeRoot,
+    afterRoot,
+    beforeCtx,
+    afterCtx,
+    after,
+    path,
+    texts,
+    names,
+    edited,
+    kinds,
+    typeCtx,
+}) {
+    const hasT = kinds.hasTypeOrIface;
+    const narrowedTsProps = hasT
+        ? narrowedTsPropTypes(beforeRoot, afterRoot, beforeCtx, afterCtx, classifyType, fitsCategory)
+        : null;
+    const removedTsUnions = hasT ? removedTsUnionTags(beforeRoot, afterRoot, beforeCtx, afterCtx) : null;
+    typeCtx.narrowedTsProps = narrowedTsProps;
+    typeCtx.removedTsUnions = removedTsUnions;
+    return {
+        omittedByType: hasT ? newlyOmittedTypeKeys(beforeRoot, afterRoot) : null,
+        nonNullTsFields: hasT ? narrowedNonNullTsFields(beforeRoot, afterRoot) : null,
+        narrowedTsProps,
+        removedTsUnions,
+        newlyReadonlyTsFields:
+            hasT || kinds.hasClass || kinds.hasMember ? newlyReadonlyTsFields(beforeRoot, afterRoot) : null,
+        typeOnlyExports:
+            names.has("") || texts[1].includes("export type") ? newlyTypeOnlyExports(beforeRoot, afterRoot) : null,
+        tsIndexSigTypes: hasT ? tsIndexSigTypeNames(afterRoot, afterCtx) : null,
+        tsDiscUnions: hasT ? tsDiscriminatedUnionNarrowings(beforeRoot, afterRoot) : null,
+        tsWidenedAsConst:
+            (kinds.hasConstOrVar || names.has("")) && texts[0].includes("as const")
+                ? widenedAsConstStringArrays(beforeRoot, afterRoot)
+                : null,
+        tsWidenedCallables: hasT
+            ? widenedTsCallableReturnTypes(beforeRoot, afterRoot, beforeCtx, afterCtx, typeCtx)
+            : null,
+        tsGenericArityMismatches: tsCrossFileGenericArityMismatches(after, path, beforeRoot, afterRoot, names, edited),
+    };
+}
+
+function collectPyEditState({ beforeRoot, afterRoot, texts, kinds, typeCtx }) {
+    const pyTdChanges =
+        kinds.hasClass && (texts[0].includes("TypedDict") || texts[1].includes("TypedDict"))
+            ? pyTypedDictChanges(beforeRoot, afterRoot)
+            : null;
+    typeCtx.pyTypedDictChanges = pyTdChanges;
+    const hasCallable = texts[1].includes("Callable");
+    const hasProp = texts[0].includes("property") || texts[1].includes("property");
+    return {
+        pyTypedDictChanges: pyTdChanges,
+        narrowedNoneFields: kinds.hasClass || kinds.hasMember ? narrowedPythonNoneFields(beforeRoot, afterRoot) : null,
+        pyWidenedCallables: hasCallable ? widenedPyCallableAliases(beforeRoot, afterRoot) : null,
+        pyAliasContainerAttrs: null,
+        pyDecArities: hasCallable ? pyDecoratorReturnArityChanges(beforeRoot, afterRoot) : null,
+        pyGaDrift: texts[1].includes("__getattr__") ? pyGetattrDrift(beforeRoot, afterRoot) : null,
+        pyPropFlips: (kinds.hasClass || kinds.hasMember) && hasProp ? pyPropertyFlips(beforeRoot, afterRoot) : null,
+        pyRemovedAll: texts[1].includes("__all__") ? pyAllRemovals(beforeRoot, afterRoot) : null,
+    };
+}
+
+function collectLangEditState(ctx) {
+    const { path, texts, kinds, beforeRoot, afterRoot, beforeCtx, afterCtx, after, typeCtx } = ctx;
+    if (isTypeScript(path)) return collectTsEditState(ctx);
+    if (/\.pyi?$/.test(path)) return collectPyEditState(ctx);
+    if (path.endsWith(".rs")) {
+        return {
+            narrowedRustFields:
+                kinds.hasStruct || kinds.hasMember ? narrowedRustStructFields(beforeRoot, afterRoot) : null,
+            rustLostDerives:
+                texts[0].includes("derive") || texts[1].includes("derive")
+                    ? lostRustDerivedTraits(beforeRoot, afterRoot, texts[0], texts[1], path, after, typeCtx)
+                    : null,
+            rustResAliases:
+                texts[0].includes("Result") && texts[1].includes("Result")
+                    ? rustResultAliasChanges(beforeRoot, afterRoot, texts[0], texts[1])
+                    : null,
+        };
+    }
+    if (path.endsWith(".go")) {
+        return {
+            goStructFieldChanges:
+                kinds.hasStruct || kinds.hasMember
+                    ? goStructFieldTypeChanges(beforeRoot, afterRoot, beforeCtx, afterCtx)
+                    : null,
+            goPtrReceivers: kinds.hasMember ? goValueToPointerReceivers(beforeRoot, afterRoot) : null,
+        };
+    }
+    return {};
+}
+
+function collectExtraPyCallableHits(project, before, path, edited, edit) {
+    if (!edit.pyWidenedCallables?.size) return [];
+    edit.pyAliasContainerAttrs = collectPyAliasContainerAttrs(before, project.users, edit.pyWidenedCallables);
+    if (!edit.pyAliasContainerAttrs.size) return [];
+    const attrNames = new Set([...edit.pyAliasContainerAttrs.keys()].map((k) => k.replace(/^self\./, "")));
+    const userSet = new Set(project.users);
+    const extraUsers = [];
+    for (const cand of project.mentioning(path, attrNames)) {
+        if (!userSet.has(cand) && !edited.includes(cand)) {
+            userSet.add(cand);
+            extraUsers.push(cand);
+        }
+    }
+    return extraUsers.flatMap((u) =>
+        checkPyCallableAliasUses(before.tree(u), edit.pyWidenedCallables, edit.pyAliasContainerAttrs).map((h) => ({
+            file: u,
+            ...h,
+        })),
+    );
+}
+
+function buildFullEdit({
+    project,
+    path,
+    texts,
+    old,
+    now,
+    names,
+    edited,
+    before,
+    after,
+    changed,
+    isLuau,
+    removedExternCrates,
+}) {
+    let isWritten = null;
+    const beforeRoot = before.tree(path),
+        afterRoot = after.tree(path),
+        beforeCtx = { project: before, path, depth: 0 },
+        afterCtx = { project: after, path, depth: 0 };
+    const kinds = changedKindFlags(old.nodes, now.nodes, names);
+    const typeCtx = buildTypeCtx(before, after, path);
+    const langState = collectLangEditState({
+        path,
+        texts,
+        names,
+        edited,
+        kinds,
+        beforeRoot,
+        afterRoot,
+        beforeCtx,
+        afterCtx,
+        after,
+        typeCtx,
+    });
+    const hasPropFnChanges = [...changed.values()].some(({ old: oldFns }) => oldFns.some((f) => f.isPropFn));
+    const baseTypes = isLuau ? [] : changedTypes(before, after, path, texts, names, typeCtx);
+    const types = baseTypes.length ? [...baseTypes, ...barrelAliasedTypes(before, path, baseTypes)] : [];
+    const exportedConstChanges =
+        !isLuau && (kinds.hasConstOrVar || names.has(""))
+            ? changedExportedConstTypes(beforeRoot, afterRoot, path, beforeCtx, afterCtx, typeCtx)
+            : null;
+    return {
+        isWritten: (...n) => (isWritten ??= writtenAgain(path, texts, afterRoot))(...n),
+        path,
+        before,
+        after,
+        names,
+        edited,
+        changed,
+        hasPropFnChanges,
+        typeCtx,
+        types,
+        removedExternCrates,
+        exportedConstChanges,
+        ...langState,
+    };
+}
+
 /**
  * The uses that an edit broke, as `{ file, line, name, symbol, reason }`. `symbol` and `reason` make a sentence.
  * - `edited`: other files that changed as well.
@@ -1675,25 +2050,28 @@ export function findBrokenUses(
     { edited = [], users = [], isIndexed = false } = {},
 ) {
     if (!names.size) return [];
+    const oldSuffixes = new Set(old.nodes.filter((n) => n.id.includes("#")).map(({ id }) => suffixOf(id)));
+    const nowSuffixes = new Set(now.nodes.filter((n) => n.id.includes("#")).map(({ id }) => suffixOf(id)));
+    const removedExternCrates = path.endsWith(".rs") ? removedRustExternCrateAliases(texts[0], texts[1], path) : [];
+    if (isPureTopLevelAddition(names, oldSuffixes, nowSuffixes, texts[0], now.nodes, removedExternCrates)) {
+        project.users = [];
+        return [];
+    }
     const near = [...(isIndexed ? [] : edited), ...project.newImports(path, old, now)];
-    // Who only calls a function with a literal does not name the type of that.
     const ownerNames = [...names].filter((n) => n.includes(".")).map((n) => n.slice(0, n.lastIndexOf(".")));
     const all = new Set([
         ...names,
         ...ownerNames,
         ...old.nodes.filter(takesChanged(old, texts[0], names)).map(({ id }) => suffixOf(id)),
     ]);
-    // Removing a module-level catch-all (`__getattr__`) can break any file importing from this module.
-    if (names.has("__getattr__")) all.add("");
+    if (names.has("__getattr__") || names.has("__all__")) all.add("");
     const isKnown = isIndexed || project.has(path, texts[1]);
-    const nowSuffixes = new Set(now.nodes.map(({ id }) => suffixOf(id)));
     const removedNames = new Set(
         old.nodes
             .map(({ id }) => suffixOf(id))
             .filter((suffix) => suffix && all.has(suffix) && !nowSuffixes.has(suffix)),
     );
     const isLuau = LUAU.test(path);
-    const removedExternCrates = path.endsWith(".rs") ? removedRustExternCrateAliases(texts[0], texts[1], path) : [];
     const extraFallback = [
         ...(isKnown ? project.mentioning(path, all, removedNames) : []),
         ...(removedExternCrates.length
@@ -1702,55 +2080,35 @@ export function findBrokenUses(
     ];
     project.readUsers(path, all, near, users, extraFallback);
     const [before, after] = texts.map((text) => project.with(path, text));
-    let isWritten = null;
-    const isTs = isTypeScript(path),
-        isRs = path.endsWith(".rs"),
-        isGo = path.endsWith(".go"),
-        isPy = /\.pyi?$/.test(path);
-    const beforeRoot = before.tree(path),
-        afterRoot = after.tree(path),
-        beforeCtx = { project: before, path, depth: 0 },
-        afterCtx = { project: after, path, depth: 0 };
-    const typeCtx = buildTypeCtx(before, after, path);
-    const narrowedTsProps = isTs
-        ? narrowedTsPropTypes(beforeRoot, afterRoot, beforeCtx, afterCtx, classifyType, fitsCategory)
-        : null;
-    const removedTsUnions = isTs ? removedTsUnionTags(beforeRoot, afterRoot, beforeCtx, afterCtx) : null;
-    const pyTdChanges = isPy ? pyTypedDictChanges(beforeRoot, afterRoot) : null;
-    typeCtx.narrowedTsProps = narrowedTsProps;
-    typeCtx.removedTsUnions = removedTsUnions;
-    typeCtx.pyTypedDictChanges = pyTdChanges;
     const changed = changedFunctions(path, [before, after], texts, names);
-    const hasPropFnChanges = [...changed.values()].some(({ old }) => old.some((f) => f.isPropFn));
-    const baseTypes = isLuau ? [] : changedTypes(before, after, path, texts, names, typeCtx);
-    const types = baseTypes.length ? [...baseTypes, ...barrelAliasedTypes(before, path, baseTypes)] : [];
-    const edit = {
-        isWritten: (...names) => (isWritten ??= writtenAgain(path, texts, afterRoot))(...names),
+    if (!isLuau && project.users.length === 0) {
+        let isWritten = null;
+        return lostInOwnFile({
+            isWritten: (...n) => (isWritten ??= writtenAgain(path, texts, after.tree(path)))(...n),
+            path,
+            before,
+            after,
+            changed,
+        });
+    }
+    const edit = buildFullEdit({
+        project,
         path,
-        before,
-        after,
+        texts,
+        old,
+        now,
         names,
         edited,
+        before,
+        after,
         changed,
-        hasPropFnChanges,
-        typeCtx,
-        types,
+        isLuau,
         removedExternCrates,
-        narrowedRustFields: isRs ? narrowedRustStructFields(beforeRoot, afterRoot) : null,
-        goStructFieldChanges: isGo ? goStructFieldTypeChanges(beforeRoot, afterRoot, beforeCtx, afterCtx) : null,
-        pyTypedDictChanges: pyTdChanges,
-        narrowedNoneFields: isPy ? narrowedPythonNoneFields(beforeRoot, afterRoot) : null,
-        omittedByType: isTs ? newlyOmittedTypeKeys(beforeRoot, afterRoot) : null,
-        nonNullTsFields: isTs ? narrowedNonNullTsFields(beforeRoot, afterRoot) : null,
-        narrowedTsProps,
-        removedTsUnions,
-        newlyReadonlyTsFields: isTs ? newlyReadonlyTsFields(beforeRoot, afterRoot) : null,
-        typeOnlyExports: isTs ? newlyTypeOnlyExports(beforeRoot, afterRoot) : null,
-        tsIndexSigTypes: isTs ? tsIndexSigTypeNames(afterRoot, afterCtx) : null,
-    };
+    });
+    const extraPyHits = collectExtraPyCallableHits(project, before, path, edited, edit);
     const lostIn = (user) =>
         [...lostUses(edit, user), ...lostInRunText(edit, user)].map((use) => ({ file: user, ...use }));
-    const found = isLuau ? lostLuauUses(edit) : project.users.flatMap(lostIn);
+    const found = isLuau ? lostLuauUses(edit) : [...project.users.flatMap(lostIn), ...extraPyHits];
     return [
         ...withoutPassedOn(
             found.filter(({ file }) => file !== path),

@@ -290,10 +290,16 @@ function classifyStructuralNode(node, raw, lang, root, seen, resolveCtx = null) 
         };
     if (node.type === "union_type" || (node.type === "binary_operator" && raw.includes("|")))
         return classifyUnionType(node, raw, lang, root, seen, resolveCtx);
+    if (lang === "ts" && node.type === "intersection_type") {
+        const parts = node.namedChildren.map((c) => classifyType(c, lang, root, seen, resolveCtx)).filter(Boolean);
+        const prim = parts.find((p) => /^(?:string|number|boolean|symbol|bytes)$/.test(p.kind));
+        if (prim) return { ...prim, raw };
+    }
     if (node.type === "tuple_type") {
         const elems = node.namedChildren;
         const hasRest = elems.some((c) => /rest|variadic/.test(c.type) || c.text.startsWith("..."));
-        return { kind: "list", isTuple: true, tupleLen: elems.length, hasRest, raw };
+        const elemTypes = elems.map((c) => classifyType(c, lang, root, seen, resolveCtx));
+        return { kind: "list", isTuple: true, tupleLen: elems.length, elemTypes, hasRest, raw };
     }
     if (node.type === "array_type" || node.type === "slice_type") {
         const elemNode = field(node, "element") ?? node.namedChildren[0];
@@ -308,8 +314,9 @@ function resolveAliasTarget(baseName, raw, lang, root, seen, resolveCtx) {
     if (root && /^[A-Za-z_]\w*$/.test(baseName) && !seen.has(baseName)) {
         const aliasTarget = aliasesIn(root).get(baseName);
         if (aliasTarget) {
-            seen.add(baseName);
-            return classifyType(aliasTarget, lang, root, seen, resolveCtx);
+            const nextSeen = new Set(seen);
+            nextSeen.add(baseName);
+            return classifyType(aliasTarget, lang, root, nextSeen, resolveCtx);
         }
     }
     const depth = resolveCtx?.depth ?? 0;
@@ -320,8 +327,9 @@ function resolveAliasTarget(baseName, raw, lang, root, seen, resolveCtx) {
     if (seen.has(seenKey)) return null;
     const aliasTarget = aliasesIn(hit.root).get(hit.name);
     if (!aliasTarget) return null;
-    seen.add(seenKey);
-    return classifyType(aliasTarget, lang, hit.root, seen, {
+    const nextSeen = new Set(seen);
+    nextSeen.add(seenKey);
+    return classifyType(aliasTarget, lang, hit.root, nextSeen, {
         project: resolveCtx.project,
         path: hit.path,
         depth: depth + 1,
@@ -532,6 +540,14 @@ function lookupLocalType(name, callNode, lang, callerRoot, ctx = null) {
         if (/^(?:statement_block|block|statement_list|chunk|program|source_file|module)$/.test(scope.type)) {
             for (const stmt of scope.namedChildren) {
                 if (stmt.startIndex >= callNode.startIndex) break;
+                // Skip the declaration statement that encloses `callNode` itself (e.g. `let x = x.clone();`).
+                if (
+                    stmt.endIndex >= callNode.endIndex &&
+                    /^(?:let_declaration|lexical_declaration|variable_declaration|var_declaration|short_var_declaration|expression_statement|export_statement)$/.test(
+                        stmt.type,
+                    )
+                )
+                    continue;
                 const found = declTypeInStatement(stmt, name, lang, callerRoot, ctx);
                 if (found) return found;
             }
@@ -852,35 +868,38 @@ export function classifyEvaluatorValue(val, evaluator, before, lang, depth = 0) 
 
 /** Infers the static type classification of a call argument `arg` in `callerRoot`. */
 export function typeOfArg(arg, callNode, lang, callerRoot, ctx = null) {
+    const depth = (ctx?._argDepth ?? 0) + 1;
+    if (depth > 8) return null;
+    const nextCtx = ctx ? { ...ctx, _argDepth: depth } : { _argDepth: depth };
     // Rust `&ident` or `&mut ident`: preserve `isRef: true` even when inner identifier's type is known or unknown.
     if (lang === "rs" && arg?.type === "reference_expression") {
         const inner = arg.namedChildren.at(-1);
         const sub =
             inner?.type === "identifier"
-                ? (lookupLocalType(inner.text, callNode, lang, callerRoot, ctx) ??
-                  ctx?.evalExprType?.(inner, callNode) ??
+                ? (lookupLocalType(inner.text, callNode, lang, callerRoot, nextCtx) ??
+                  nextCtx.evalExprType?.(inner, callNode) ??
                   null)
-                : (exprType(inner, lang, callerRoot, ctx) ?? ctx?.evalExprType?.(inner, callNode) ?? null);
+                : (exprType(inner, lang, callerRoot, nextCtx) ?? nextCtx.evalExprType?.(inner, callNode) ?? null);
         return sub ? { ...sub, isRef: true } : { kind: "ref", raw: "&", isRef: true };
     }
-    const direct = exprType(arg, lang, callerRoot, ctx);
+    const direct = exprType(arg, lang, callerRoot, nextCtx);
     if (direct) return direct;
     if (arg?.type === "identifier") {
-        const local = lookupLocalType(arg.text, callNode, lang, callerRoot, ctx);
+        const local = lookupLocalType(arg.text, callNode, lang, callerRoot, nextCtx);
         if (local) return local;
     }
     if (lang === "ts" && arg?.type === "member_expression") {
-        const memType = tsMemberArgType(arg, callNode, callerRoot, classifyType, ctx);
+        const memType = tsMemberArgType(arg, callNode, callerRoot, classifyType, nextCtx);
         if (memType) return memType;
     }
     if (arg?.type === "unary_expression" && arg.text.startsWith("&")) {
         const inner = arg.namedChildren.at(-1);
         if (inner?.type === "identifier") {
-            const local = lookupLocalType(inner.text, callNode, lang, callerRoot, ctx);
+            const local = lookupLocalType(inner.text, callNode, lang, callerRoot, nextCtx);
             if (local) return local;
         }
     }
-    return ctx?.evalExprType?.(arg, callNode) ?? null;
+    return nextCtx.evalExprType?.(arg, callNode) ?? null;
 }
 
 /** Checks whether `was -> is` is an inner-type break (becameNullable or incompatible). */
@@ -1193,6 +1212,14 @@ function isIncompatibleAccessReturnUse(at, parent, { was, is }, lang) {
     ) {
         if (isProvablyNonCallable(is, lang)) return true;
     }
+    if (
+        lang === "py" &&
+        parent.type === "decorator" &&
+        was.kind === "function" &&
+        is.kind !== "function" &&
+        is.kind !== "open"
+    )
+        return true;
     if (parent.type === "decorator" && isProvablyNonCallable(is, lang)) return true;
     if (
         (parent.type === "for_in_statement" || parent.type === "for_of_statement" || parent.type === "for_statement") &&
@@ -1371,7 +1398,7 @@ function isShrunkTupleReturnUse(at, parent, info, lang) {
 }
 
 /** True when `node` is consumed in a way incompatible with the new return type `info`. */
-function isIncompatibleReturnUse(node, info, lang, callerRoot, ctx) {
+export function isIncompatibleReturnUse(node, info, lang, callerRoot, ctx) {
     let at = node;
     while (at.parent?.type === "parenthesized_expression") at = at.parent;
     const { parent } = at;

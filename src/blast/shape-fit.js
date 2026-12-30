@@ -35,6 +35,7 @@ export function writtenType(node) {
 }
 
 function* within(node, types) {
+    if (!node) return;
     if (types.test(node.type)) yield node;
     for (const child of node.namedChildren) yield* within(child, types);
 }
@@ -1929,19 +1930,22 @@ function checkLanguageShapeUses(env, type, lines) {
  */
 export function unfitShapes(before, after, user, types, isWritten = () => false, extraCtx = null) {
     const file = before.linker.repository.file(user),
-        userTree = before.tree(user),
         found = [],
-        callerCtx = { project: before, path: user, depth: 0 },
-        callCtx = extraCtx ? { ...extraCtx, before, after, callerPath: user, callerRoot: userTree } : null,
-        env = { before, after, user, userTree, isWritten, callerCtx, callCtx, found };
+        callerCtx = { project: before, path: user, depth: 0 };
+    let parsedTree;
+    const getUserTree = () => (parsedTree === undefined ? (parsedTree = before.tree(user)) : parsedTree);
     for (const type of types) {
         const { node, added } = type;
         const targetNode = before.linker.repository.node(node.id);
         const lines = linesReferencingTarget(file, before.linker.evaluator, targetNode);
         checkInterfaceImplementers(before, after, file, user, node, added, targetNode, found);
         if (user.endsWith(".go") && type.goIfaceMethods)
-            checkGoIfaceImplUses(before, user, userTree, node, type.goIfaceMethods, lines, callerCtx, found);
+            checkGoIfaceImplUses(before, user, getUserTree(), node, type.goIfaceMethods, lines, callerCtx, found);
         if (!lines.size) continue;
+        const userTree = getUserTree();
+        if (!userTree) continue;
+        const callCtx = extraCtx ? { ...extraCtx, before, after, callerPath: user, callerRoot: userTree } : null;
+        const env = { before, after, user, userTree, isWritten, callerCtx, callCtx, found };
         checkLanguageShapeUses(env, type, lines);
         checkAddedRemovedLiterals(userTree, type, lines, isWritten, found);
     }
