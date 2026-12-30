@@ -1177,6 +1177,7 @@ function analyzeEdit({ repoRoot, editedFile, rel, agyState, edit, opts, diskLine
     });
     const coalescedQuiet = Boolean(
         opts.coalescedBurst &&
+            opts.quietPostEditImpact &&
             !hasRuntimeLinks &&
             !astFindings.length &&
             !contractBreaks.length &&

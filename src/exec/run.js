@@ -343,24 +343,14 @@ function normalizeDirectSpawnArgs({ shString, cmdArgv, cwd, baseEnv = process.en
 
 function shouldRunDirectlyNotViaNode(entryPath) {
     if (/\.[cm]?js$/i.test(entryPath)) return false;
+    const buf = Buffer.alloc(64);
+    let n = 0;
     let fd;
     try {
         fd = openSync(entryPath, fsConstants.O_RDONLY);
-        const buf = Buffer.alloc(64);
-        const n = readSync(fd, buf, 0, 64, 0);
-        if (n >= 4) {
-            // ELF or Mach-O native executable
-            if (buf[0] === 0x7f && buf[1] === 0x45 && buf[2] === 0x4c && buf[3] === 0x46) return true;
-            if (
-                (buf[0] === 0xcf && buf[1] === 0xfa && buf[2] === 0xed && buf[3] === 0xfe) ||
-                (buf[0] === 0xfe && buf[1] === 0xed && buf[2] === 0xfa && buf[3] === 0xcf)
-            )
-                return true;
-        }
-        const head = buf.subarray(0, n).toString("utf8");
-        if (head.startsWith("#!") && !/\bnode\b/i.test(head.split("\n")[0] ?? "")) return true;
+        n = readSync(fd, buf, 0, 64, 0);
     } catch {
-        return false;
+        /* unreadable or non-regular entry */
     } finally {
         if (fd !== undefined) {
             try {
@@ -370,7 +360,18 @@ function shouldRunDirectlyNotViaNode(entryPath) {
             }
         }
     }
-    return false;
+    if (n <= 0) return false;
+    if (n >= 4) {
+        // ELF or Mach-O native executable
+        if (buf[0] === 0x7f && buf[1] === 0x45 && buf[2] === 0x4c && buf[3] === 0x46) return true;
+        if (
+            (buf[0] === 0xcf && buf[1] === 0xfa && buf[2] === 0xed && buf[3] === 0xfe) ||
+            (buf[0] === 0xfe && buf[1] === 0xed && buf[2] === 0xfa && buf[3] === 0xcf)
+        )
+            return true;
+    }
+    const head = buf.subarray(0, n).toString("utf8");
+    return head.startsWith("#!") && !/\bnode\b/i.test(head.split("\n")[0] ?? "");
 }
 
 function resolveNodeBinFallback(bin, cwd, env, repoRoots) {

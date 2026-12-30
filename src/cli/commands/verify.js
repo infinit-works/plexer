@@ -101,6 +101,16 @@ export async function executeDiffAction(ctx, dirArg, opts) {
     emitVerifyText(ctx, formatSemanticDiff(res, { maxBytes }), maxLines, maxBytes);
 }
 
+async function readPromptEditedFiles(ctx, root) {
+    const sessionId = ctx.getSessionId?.();
+    if (!sessionId) return undefined;
+    const { readEngineSession } = await loadSessionStoreHelpers(root);
+    const st = readEngineSession(sessionId, { sessionCache: ctx.io?.sessionCache });
+    return Array.isArray(st?.editedFilesInPrompt) && st.editedFilesInPrompt.length > 0
+        ? st.editedFilesInPrompt
+        : undefined;
+}
+
 export async function executeTestAction(ctx, targetsArg, opts, extraArgs = []) {
     const rawTargets = Array.isArray(targetsArg) ? targetsArg.filter(Boolean) : [];
     const runnerArgs = Array.isArray(extraArgs) ? extraArgs.filter(Boolean) : [];
@@ -111,15 +121,7 @@ export async function executeTestAction(ctx, targetsArg, opts, extraArgs = []) {
     const maxBytes = parseNonNegIntOption(opts.maxBytes, "--max-bytes", ctx, 256) ?? 6000;
     const maxLines = parseNonNegIntOption(opts.maxLines, "--max-lines", ctx, 1);
     const timeoutMs = parseNonNegIntOption(opts.timeout, "--timeout", ctx, 1000) ?? 60_000;
-    let editedFilesInPrompt;
-    const sessionId = ctx.getSessionId?.();
-    if (sessionId) {
-        const { readEngineSession } = await loadSessionStoreHelpers(root);
-        const st = readEngineSession(sessionId, { sessionCache: ctx.io?.sessionCache });
-        if (Array.isArray(st?.editedFilesInPrompt) && st.editedFilesInPrompt.length > 0) {
-            editedFilesInPrompt = st.editedFilesInPrompt;
-        }
-    }
+    const editedFilesInPrompt = await readPromptEditedFiles(ctx, root);
     const commonTestOpts = {
         base: opts.base,
         runnerArgs,

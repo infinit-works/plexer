@@ -243,6 +243,52 @@ export function collectNodeModuleDirs(cwd, baseEnv = process.env, { extraRoots =
     return dirs;
 }
 
+function collectUserToolchainDirs(home, baseEnv) {
+    const atHome = (...parts) => (home ? join(home, ...parts) : null);
+    const goPathBin = baseEnv?.GOPATH ? join(baseEnv.GOPATH, "bin") : null;
+    if (process.platform === "win32") {
+        return [
+            atHome(".rokit", "bin"),
+            atHome(".cargo", "bin"),
+            goPathBin,
+            atHome("go", "bin"),
+            atHome(".local", "bin"),
+            atHome(".bun", "bin"),
+            atHome(".deno", "bin"),
+            atHome(".yarn", "bin"),
+        ];
+    }
+    const nvmNewest = home ? findNewestVersionedBinDir(join(home, ".nvm", "versions", "node"), ["bin"]) : null;
+    const fnmNewest = home
+        ? findNewestVersionedBinDir(join(home, ".fnm", "node-versions"), ["installation", "bin"]) ||
+          findNewestVersionedBinDir(join(home, ".local", "share", "fnm", "node-versions"), ["installation", "bin"])
+        : null;
+    return [
+        atHome(".local", "bin"),
+        atHome(".rokit", "bin"),
+        atHome(".cargo", "bin"),
+        goPathBin,
+        atHome("go", "bin"),
+        "/usr/local/go/bin",
+        baseEnv?.NVM_BIN,
+        nvmNewest,
+        baseEnv?.FNM_MULTISHELL_PATH,
+        fnmNewest,
+        atHome(".bun", "bin"),
+        atHome(".cache", ".bun", "bin"),
+        atHome(".deno", "bin"),
+        atHome(".volta", "bin"),
+        atHome(".yarn", "bin"),
+        atHome(".config", "yarn", "global", "node_modules", ".bin"),
+        atHome(".npm-global", "bin"),
+        atHome(".pyenv", "shims"),
+        atHome(".asdf", "shims"),
+        atHome(".mise", "shims"),
+        atHome(".local", "share", "pnpm"),
+        atHome(".pnpm"),
+    ];
+}
+
 /**
  * Collects repo-local bin dirs (to prepend) and external/toolchain fallback bin dirs (to append).
  */
@@ -301,49 +347,7 @@ export function collectLocalBinDirs(cwd, baseEnv = process.env, { extraRoots = [
         pushDirIfExists(append, seen, dirname(process.execPath));
     }
 
-    const home = homedir();
-    const nvmNewest = home && findNewestVersionedBinDir(join(home, ".nvm", "versions", "node"), ["bin"]);
-    const fnmNewest =
-        (home && findNewestVersionedBinDir(join(home, ".fnm", "node-versions"), ["installation", "bin"])) ||
-        (home &&
-            findNewestVersionedBinDir(join(home, ".local", "share", "fnm", "node-versions"), ["installation", "bin"]));
-    const userToolDirs =
-        process.platform === "win32"
-            ? [
-                  home && join(home, ".rokit", "bin"),
-                  home && join(home, ".cargo", "bin"),
-                  baseEnv?.GOPATH && join(baseEnv.GOPATH, "bin"),
-                  home && join(home, "go", "bin"),
-                  home && join(home, ".local", "bin"),
-                  home && join(home, ".bun", "bin"),
-                  home && join(home, ".deno", "bin"),
-                  home && join(home, ".yarn", "bin"),
-              ]
-            : [
-                  home && join(home, ".local", "bin"),
-                  home && join(home, ".rokit", "bin"),
-                  home && join(home, ".cargo", "bin"),
-                  baseEnv?.GOPATH && join(baseEnv.GOPATH, "bin"),
-                  home && join(home, "go", "bin"),
-                  "/usr/local/go/bin",
-                  baseEnv?.NVM_BIN,
-                  nvmNewest,
-                  baseEnv?.FNM_MULTISHELL_PATH,
-                  fnmNewest,
-                  home && join(home, ".bun", "bin"),
-                  home && join(home, ".cache", ".bun", "bin"),
-                  home && join(home, ".deno", "bin"),
-                  home && join(home, ".volta", "bin"),
-                  home && join(home, ".yarn", "bin"),
-                  home && join(home, ".config", "yarn", "global", "node_modules", ".bin"),
-                  home && join(home, ".npm-global", "bin"),
-                  home && join(home, ".pyenv", "shims"),
-                  home && join(home, ".asdf", "shims"),
-                  home && join(home, ".mise", "shims"),
-                  home && join(home, ".local", "share", "pnpm"),
-                  home && join(home, ".pnpm"),
-              ];
-    for (const dir of userToolDirs) {
+    for (const dir of collectUserToolchainDirs(homedir(), baseEnv)) {
         pushDirIfExists(append, seen, dir);
     }
 

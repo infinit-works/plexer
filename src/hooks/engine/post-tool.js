@@ -231,6 +231,7 @@ function scheduleDeferredAgyEditTools({
         }
     }
     if (!snapshots.length) return false;
+    if (typeof opts.scheduleSessionFlush === "function") persistAgySessionAfterEdit(sid, agyState, opts);
     if (typeof opts.deferEditSnapshots === "function") {
         opts.deferEditSnapshots({
             snapshots,

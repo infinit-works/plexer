@@ -291,6 +291,7 @@ describe("exec: smart digest distiller", () => {
             const rJson = await runExecCommand(
                 ["--", process.execPath, "-e", `console.log(${JSON.stringify(payload)})`, "--", "--json"],
                 {
+                    antigravityPipeCap: false,
                     out: (s) => {
                         jsonOut += s;
                     },

@@ -1678,6 +1678,11 @@ async function handleHookMessage(state, msg) {
             toolName ?? "",
         ) &&
         !isProvablyReadOnlyCommand(msg.input);
+    const agyShellPreTool =
+        msg.event === "agy-pre-tool" &&
+        /^(?:run_command|Bash|run_shell_command|shell|exec|exec_command|shell_command|execute_command|local_shell)$/i.test(
+            toolName ?? "",
+        );
     // Let prompt handlers decide whether the task needs a graph or a drift probe.
     const promptEvent =
         /^(?:prompt|user-prompt-submit|agy-pre-invocation|gemini-before-agent|cursor-before-submit)$/.test(msg.event);
@@ -1692,6 +1697,7 @@ async function handleHookMessage(state, msg) {
     }
     const stdout = await runSerializedForSession(state, sid, async () => {
         if (shouldDrainDeferred) await drainDeferredSessionTasks(state, sid);
+        else if (agyShellPreTool) flushDirtySession(state, sid);
         const resOut = await state.hookDispatchCached(msg.event, msg.input ?? {}, {
             captureStdout: true,
             pluginRoot: msg.envFlags?.pluginRoot,

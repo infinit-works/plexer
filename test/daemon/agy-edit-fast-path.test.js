@@ -1,7 +1,7 @@
 import "../helpers/surface-helpers.js";
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { join, resolve } from "node:path";
 import { describe, it } from "node:test";
@@ -18,7 +18,7 @@ import { handleAgyPostTool } from "../../src/hooks/engine/post-tool.js";
 import { filterFindingsToTouchedNewDebt } from "../../src/hooks/engine/ast-guard.js";
 import { recordReadPostTool } from "../../src/hooks/engine/post-tool/shell-read.js";
 import { closeSqliteStores } from "../../src/storage/sqlite-store.js";
-import { readAgySession } from "../../src/util/session.js";
+import { agySessionPath, readAgySession } from "../../src/util/session.js";
 import { buildNativeShim, detectCompiler } from "../../src/util/shim.js";
 import { makeShortSocketDir, makeTempDir } from "../helpers/surface-helpers.js";
 
@@ -544,6 +544,99 @@ describe("Wave 4 AGY hook latency and daemon fast-path", () => {
             store.get(sid)?.pendingAdvisory ?? "",
             /contract break:.*(?:target|third)/,
             "in-process fallback must analyze absorbed snapshots returned on worker failure",
+        );
+    });
+
+    it("surfaces coupled-test nudge via plexer test immediately after coalesced agy-post-tool edit (daemon sessionCache + pre-tool shell flush)", async (t) => {
+        const repo = makeTempDir(t, "w7-gate8-nudge-");
+        mkdirSync(join(repo, "src"), { recursive: true });
+        mkdirSync(join(repo, "test"), { recursive: true });
+        writeFileSync(join(repo, "package.json"), JSON.stringify({ name: "w7-gate8-nudge", type: "module" }), "utf8");
+        const corePath = join(repo, "src", "core.js");
+        const v0 = "export function computeTotal(x) {\n    return x * 2;\n}\n";
+        const v1 = "export function computeTotal(x) {\n    const factor = 2;\n    return x * factor;\n}\n";
+        writeFileSync(corePath, v0, "utf8");
+        writeFileSync(
+            join(repo, "test", "a.test.js"),
+            'import test from "node:test";\nimport assert from "node:assert/strict";\nimport { computeTotal } from "../src/core.js";\ntest("a", () => assert.equal(computeTotal(2), 4));\n',
+            "utf8",
+        );
+        writeFileSync(
+            join(repo, "test", "b.test.js"),
+            'import test from "node:test";\nimport assert from "node:assert/strict";\nimport { computeTotal } from "../src/core.js";\ntest("b", () => assert.equal(computeTotal(3), 6));\n',
+            "utf8",
+        );
+        execFileSync("git", ["init", "-q"], { cwd: repo });
+        execFileSync("git", ["config", "user.email", "test@example.com"], { cwd: repo });
+        execFileSync("git", ["config", "user.name", "Test"], { cwd: repo });
+        execFileSync("git", ["add", "."], { cwd: repo });
+        execFileSync("git", ["commit", "-q", "-m", "init"], { cwd: repo });
+        await buildGraph(repo, { force: true, quiet: true });
+
+        const sockDir = makeShortSocketDir(t, "w7-g8-");
+        const sockPath = join(sockDir, "d.sock");
+        const sid = `w7-gate8-${process.pid}-${Date.now()}`;
+        const daemon = await startDaemon({ socketPath: sockPath, pkgRoot: ROOT, codeStamp: "w7-g8" });
+        t.after(async () => {
+            await daemon.close();
+            closeSqliteStores();
+            rmSync(agySessionPath(sid), { force: true });
+        });
+
+        const sendHook = async (event, input) => {
+            const res = await ipc.sendRpc(
+                sockPath,
+                {
+                    id: 1,
+                    type: "hook",
+                    event,
+                    input: { conversationId: sid, workspacePaths: [repo], cwd: repo, ...input },
+                },
+                { rpcTimeoutMs: 10_000 },
+            );
+            assert.equal(res.ok, true, `${event} failed: ${res.stderr}`);
+            return res;
+        };
+
+        await sendHook("agy-pre-invocation", { prompt: "Refactor computeTotal in src/core.js" });
+        writeFileSync(corePath, v1, "utf8");
+        await sendHook("agy-post-tool", {
+            toolCall: {
+                name: "edit_file",
+                args: { Path: corePath, Target: v0.trimEnd(), Replacement: v1.trimEnd() },
+            },
+        });
+
+        // 1. Daemon-IPC `plexer test` reads editedFilesInPrompt immediately from daemon sessionCache before 150ms disk flush
+        const cliRes = await ipc.sendRpc(
+            sockPath,
+            {
+                id: 2,
+                type: "cli",
+                argv: ["test", "test/a.test.js"],
+                cwd: repo,
+                sessionId: sid,
+            },
+            { rpcTimeoutMs: 15_000 },
+        );
+        assert.equal(cliRes.exitCode, 0, cliRes.stderr || cliRes.stdout);
+        assert.match(
+            cliRes.stdout,
+            /unrun coupled tests for edited files: test\/b\.test\.js — run `plexer test test\/b\.test\.js`/,
+        );
+
+        // 2. Out-of-process shell `run_command` triggers agy-pre-tool flush so disk session immediately reflects editedFilesInPrompt
+        await sendHook("agy-pre-tool", {
+            toolCall: {
+                name: "run_command",
+                args: { CommandLine: "plexer test test/a.test.js" },
+            },
+        });
+        const onDisk = readAgySession(sid);
+        assert.ok(
+            Array.isArray(onDisk?.editedFilesInPrompt) &&
+                onDisk.editedFilesInPrompt.some((entry) => String(entry).endsWith("src/core.js")),
+            `expected agy-pre-tool(run_command) to flush editedFilesInPrompt to disk, got: ${JSON.stringify(onDisk?.editedFilesInPrompt)}`,
         );
     });
 });
