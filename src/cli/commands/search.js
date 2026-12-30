@@ -201,7 +201,9 @@ function parseGrepOptions(ctx, opts, scopes) {
     };
 }
 
-async function grepWorkspace(ctx, dir, patterns, grepOpts, globFilter = null) {
+const AGY_STANDALONE_GREP_MAX_BYTES = 9600;
+
+async function grepWorkspace(ctx, dir, patterns, grepOpts, globFilter = null, agyPipeCapBytes = undefined) {
     const globalDir = ctx.getGlobalDir();
     if (globFilter?.needsPostFilter) {
         const [{ federateGrep }, { formatGrepResult, zeroHitNote }] = await Promise.all([
@@ -210,7 +212,15 @@ async function grepWorkspace(ctx, dir, patterns, grepOpts, globFilter = null) {
         ]);
         try {
             const rawResults = patterns.map((pattern) => federateGrep(dir, globalDir, pattern, grepOpts).result);
-            emitFilteredOrCappedGrepResults(ctx, rawResults, grepOpts, globFilter, formatGrepResult, zeroHitNote);
+            emitFilteredOrCappedGrepResults(
+                ctx,
+                rawResults,
+                grepOpts,
+                globFilter,
+                formatGrepResult,
+                zeroHitNote,
+                agyPipeCapBytes,
+            );
         } catch (err) {
             const message = err instanceof Error ? err.message : String(err);
             if (grepOpts.json) ctx.outLine(JSON.stringify({ error: message }, null, 2));
@@ -306,12 +316,20 @@ function filterGrepResultByGlob(res, filter) {
     return { ...res, groups, files, totalHits };
 }
 
-async function runSingleRepoGrep(ctx, { dir, globalDir, sessionId, patterns, grepOpts, globFilter, jsonMode }) {
+async function runSingleRepoGrep(
+    ctx,
+    { dir, globalDir, sessionId, patterns, grepOpts, globFilter, jsonMode, agyPipeCapBytes },
+) {
     const { formatGrepResult, runGrepCommand, zeroHitNote } = await import("../../search/grep-cli.js");
     const target = patterns.length === 1 ? patterns[0] : patterns;
     const baseOpts = { ...grepOpts, globalDir, sessionId, skipIgnoredScan: Boolean(ctx.io.skipIgnoredScan) };
     const needsCustomFormat = Boolean(globFilter?.needsPostFilter || (!jsonMode && grepOpts.maxBytes !== undefined));
     if (!needsCustomFormat) {
+        if (agyPipeCapBytes !== undefined) {
+            const raw = await captureExternalStdout(ctx, () => runGrepCommand(target, dir, baseOpts));
+            if (raw) ctx.writeOut(capCliTextOutput(raw, { maxBytes: agyPipeCapBytes }));
+            return;
+        }
         await ctx.runExternal(() => runGrepCommand(target, dir, baseOpts));
         return;
     }
@@ -319,10 +337,18 @@ async function runSingleRepoGrep(ctx, { dir, globalDir, sessionId, patterns, gre
     if (!rawJson.trim()) return;
     const parsed = JSON.parse(rawJson);
     const list = Array.isArray(parsed) ? parsed : [parsed];
-    emitFilteredOrCappedGrepResults(ctx, list, grepOpts, globFilter, formatGrepResult, zeroHitNote);
+    emitFilteredOrCappedGrepResults(ctx, list, grepOpts, globFilter, formatGrepResult, zeroHitNote, agyPipeCapBytes);
 }
 
-function emitFilteredOrCappedGrepResults(ctx, rawResults, grepOpts, globFilter, formatGrepResult, zeroHitNote) {
+function emitFilteredOrCappedGrepResults(
+    ctx,
+    rawResults,
+    grepOpts,
+    globFilter,
+    formatGrepResult,
+    zeroHitNote,
+    agyPipeCapBytes = undefined,
+) {
     const results = globFilter ? rawResults.map((r) => filterGrepResultByGlob(r, globFilter)) : rawResults;
     if (grepOpts.json) {
         ctx.outLine(JSON.stringify(results.length === 1 ? results[0] : results, null, 2));
@@ -360,20 +386,23 @@ function emitFilteredOrCappedGrepResults(ctx, rawResults, grepOpts, globFilter, 
         }).trimEnd(),
     );
     const joined = `${blocks.join("\n\n")}\n`;
-    ctx.writeOut(capCliTextOutput(joined, { maxLines: grepOpts.maxLines, maxBytes: grepOpts.maxBytes }));
+    ctx.writeOut(
+        capCliTextOutput(joined, { maxLines: grepOpts.maxLines, maxBytes: grepOpts.maxBytes ?? agyPipeCapBytes }),
+    );
 }
 
-async function runWorkspaceGrepAction(ctx, { dir, patterns, grepOpts, globFilter, jsonMode }) {
+async function runWorkspaceGrepAction(ctx, { dir, patterns, grepOpts, globFilter, jsonMode, agyPipeCapBytes }) {
+    const effectiveMaxBytes = grepOpts.maxBytes ?? agyPipeCapBytes;
     if (
         !globFilter?.needsPostFilter &&
         !jsonMode &&
-        (grepOpts.maxBytes !== undefined || grepOpts.maxLines !== undefined)
+        (effectiveMaxBytes !== undefined || grepOpts.maxLines !== undefined)
     ) {
         const raw = await captureExternalStdout(ctx, () => grepWorkspace(ctx, dir, patterns, grepOpts, globFilter));
-        if (raw) ctx.writeOut(capCliTextOutput(raw, { maxLines: grepOpts.maxLines, maxBytes: grepOpts.maxBytes }));
+        if (raw) ctx.writeOut(capCliTextOutput(raw, { maxLines: grepOpts.maxLines, maxBytes: effectiveMaxBytes }));
         return;
     }
-    await grepWorkspace(ctx, dir, patterns, grepOpts, globFilter);
+    await grepWorkspace(ctx, dir, patterns, grepOpts, globFilter, agyPipeCapBytes);
 }
 
 export async function executeGrepAction(ctx, patternsArg, opts) {
@@ -403,13 +432,24 @@ export async function executeGrepAction(ctx, patternsArg, opts) {
         (opts.maxBytes !== undefined && grepOpts.maxBytes === undefined)
     )
         return;
+    const agyPipeCapBytes =
+        ctx.io.antigravityPipeCap && !ctx.io.inBatch && !opts.full && opts.maxBytes === undefined && !opts.json
+            ? AGY_STANDALONE_GREP_MAX_BYTES
+            : undefined;
     const sessionId = ctx.getSessionId();
     if (!grepOpts.explicitContext && sessionId && !opts.json) {
         const { readEngineSession } = await loadSessionStoreHelpers(dir);
         grepOpts.seenSpans = readEngineSession(sessionId, { sessionCache: ctx.io.sessionCache })?.seenSpans;
     }
     if ((await import("../../context/workspace-path.js")).readWorkspaceMeta(dir, globalDir)) {
-        return runWorkspaceGrepAction(ctx, { dir, patterns, grepOpts, globFilter, jsonMode: Boolean(opts.json) });
+        return runWorkspaceGrepAction(ctx, {
+            dir,
+            patterns,
+            grepOpts,
+            globFilter,
+            jsonMode: Boolean(opts.json),
+            agyPipeCapBytes,
+        });
     }
 
     try {
@@ -421,6 +461,7 @@ export async function executeGrepAction(ctx, patternsArg, opts) {
             grepOpts,
             globFilter,
             jsonMode: Boolean(opts.json),
+            agyPipeCapBytes,
         });
     } catch (err) {
         if (!Number.isInteger(err?.exitCode)) throw err;

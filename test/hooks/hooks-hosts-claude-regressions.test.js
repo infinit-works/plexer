@@ -239,6 +239,25 @@ describe("Worker 3 regression tests (hooks, hosts, Claude integration)", () => {
         assert.ok(strippedInside.rest.includes('desc = """\n[other]\ncodex_hooks = true # plexer\n"""'));
         assert.equal(strippedInside.rest.match(/codex_hooks = true # plexer/g)?.length, 1);
         assert.ok(strippedInside.rest.includes("[after]\nx = 1"));
+
+        // Same multiline protection for current [features].hooks = true # plexer key
+        const currentInsideFeat = [
+            "[features]",
+            'desc = """',
+            "[other]",
+            "hooks = true # plexer",
+            '"""',
+            "hooks = true # plexer",
+            "[after]",
+            "x = 1",
+            "",
+        ].join("\n");
+        assert.equal(codexHooksFeatureSection(currentInsideFeat).status, "configured");
+        const strippedCurrent = stripCodexHooksFeature(currentInsideFeat);
+        assert.equal(strippedCurrent.found, true);
+        assert.ok(strippedCurrent.rest.includes('desc = """\n[other]\nhooks = true # plexer\n"""'));
+        assert.equal(strippedCurrent.rest.match(/hooks = true # plexer/g)?.length, 1);
+        assert.ok(strippedCurrent.rest.includes("[after]\nx = 1"));
     });
 
     it("Q6: shouldSkipAntigravityAgentsMd and runHostsInit honor globalPluginInstalled after runGlobalSetup", () => {

@@ -159,6 +159,96 @@ describe("Wave 6A Track 1B: AGY pipe-cap, daemon forwarding & Codex exec parity"
             assert.ok(shimPrefixBytes > 200 && shimPrefixBytes <= 9600, `C shim AGY_* batch: ${shimPrefixBytes} B`);
         }
     });
+
+    it("caps standalone AGY plexer grep output <= 9600 B while preserving --full, --json, explicit --max-bytes, and non-AGY", async (t) => {
+        const repo = makeTempDir(t, "w6b-agy-grep-");
+        mkdirSync(join(repo, "src"), { recursive: true });
+        // Wide context (-C 25) across 8 spaced hits in one symbol produces >16 KB without an explicit byte cap.
+        const lines = ["export function giantMatcher(input) {"];
+        for (let i = 0; i < 8; i++) {
+            lines.push(`    const hit_${i} = "AGY_GREP_PIPE_MARKER_${i}_${"x".repeat(48)}";`);
+            for (let j = 0; j < 26; j++) {
+                lines.push(`    const pad_${i}_${j} = "padding_context_line_${i}_${j}_${"y".repeat(48)}";`);
+            }
+        }
+        lines.push("    return input;", "}", "");
+        writeFileSync(join(repo, "src", "big.js"), lines.join("\n"), "utf8");
+        await buildGraph(repo, { graphOnly: true });
+        t.after(() => closeSqliteStores());
+
+        // Non-AGY standalone grep is untouched (> 9600 B)
+        const nonAgy = await captureRunCli(["grep", "-C", "25", "AGY_GREP_PIPE_MARKER"], repo, {
+            antigravityPipeCap: false,
+        });
+        assert.equal(nonAgy.exitCode, 0, nonAgy.stderr);
+        assert.ok(
+            Buffer.byteLength(nonAgy.stdout, "utf8") > 9600,
+            `expected non-AGY grep > 9600 B, got ${Buffer.byteLength(nonAgy.stdout, "utf8")}`,
+        );
+
+        // Standalone AGY grep is cleanly capped <= 9600 B
+        const agyStandalone = await captureRunCli(["grep", "-C", "25", "AGY_GREP_PIPE_MARKER"], repo, {
+            antigravityPipeCap: true,
+        });
+        assert.equal(agyStandalone.exitCode, 0, agyStandalone.stderr);
+        const agyBytes = Buffer.byteLength(agyStandalone.stdout, "utf8");
+        assert.ok(agyBytes > 200 && agyBytes <= 9600, `expected AGY standalone grep <= 9600 B, got ${agyBytes}`);
+        assert.match(agyStandalone.stdout, /… \[truncated\]/);
+
+        // Standalone AGY grep with post-filtered --glob is also cleanly capped <= 9600 B
+        const agyGlob = await captureRunCli(
+            ["grep", "-C", "25", "--glob", "!*.test.js", "AGY_GREP_PIPE_MARKER"],
+            repo,
+            { antigravityPipeCap: true },
+        );
+        assert.equal(agyGlob.exitCode, 0, agyGlob.stderr);
+        const agyGlobBytes = Buffer.byteLength(agyGlob.stdout, "utf8");
+        assert.ok(agyGlobBytes > 200 && agyGlobBytes <= 9600, `expected AGY glob grep <= 9600 B, got ${agyGlobBytes}`);
+
+        // --full bypasses the standalone AGY pipe cap
+        const agyFull = await captureRunCli(["grep", "-C", "25", "--full", "AGY_GREP_PIPE_MARKER"], repo, {
+            antigravityPipeCap: true,
+        });
+        assert.equal(agyFull.exitCode, 0, agyFull.stderr);
+        assert.ok(
+            Buffer.byteLength(agyFull.stdout, "utf8") > 9600,
+            `expected AGY grep --full > 9600 B, got ${Buffer.byteLength(agyFull.stdout, "utf8")}`,
+        );
+
+        // --json bypasses the standalone AGY pipe cap and emits valid JSON
+        const agyJson = await captureRunCli(["grep", "-C", "25", "--json", "AGY_GREP_PIPE_MARKER"], repo, {
+            antigravityPipeCap: true,
+        });
+        assert.equal(agyJson.exitCode, 0, agyJson.stderr);
+        assert.ok(Buffer.byteLength(agyJson.stdout, "utf8") > 9600);
+        const parsed = JSON.parse(agyJson.stdout);
+        assert.equal(parsed.totalHits, 8);
+
+        // Explicit --max-bytes overrides the standalone AGY pipe cap (both larger and smaller)
+        const agyExplicitLarge = await captureRunCli(
+            ["grep", "-C", "25", "--max-bytes", "14000", "AGY_GREP_PIPE_MARKER"],
+            repo,
+            { antigravityPipeCap: true },
+        );
+        assert.equal(agyExplicitLarge.exitCode, 0, agyExplicitLarge.stderr);
+        const largeBytes = Buffer.byteLength(agyExplicitLarge.stdout, "utf8");
+        assert.ok(largeBytes > 9600 && largeBytes <= 14000, `expected explicit --max-bytes 14000, got ${largeBytes}`);
+
+        const agyExplicitSmall = await captureRunCli(
+            ["grep", "-C", "25", "--max-bytes", "600", "AGY_GREP_PIPE_MARKER"],
+            repo,
+            { antigravityPipeCap: true },
+        );
+        assert.equal(agyExplicitSmall.exitCode, 0, agyExplicitSmall.stderr);
+        assert.ok(Buffer.byteLength(agyExplicitSmall.stdout, "utf8") <= 600);
+
+        // Consecutive captured calls keep stdio bridge intact (regression: captureExternalStdout must not clobber process.stdout.write)
+        const agySecond = await captureRunCli(["grep", "-C", "25", "AGY_GREP_PIPE_MARKER"], repo, {
+            antigravityPipeCap: true,
+        });
+        assert.equal(agySecond.exitCode, 0, agySecond.stderr);
+        assert.equal(agySecond.stdout, agyStandalone.stdout);
+    });
 });
 
 describe("Wave 6A Track 1B: Universal CLI flags, transparent aliases & Rust impl lookup", () => {

@@ -85,8 +85,9 @@ const CODEX_HOOK_DEFS = [
 const hookTarget = (hostId, scope, id, path, what) => ({ hostId, scope, kind: "hook", id, path, what });
 
 const FEATURES_TABLE = /^\[features\](?:\s*#.*)?$/;
-const CODEX_HOOKS_KEY = /^codex_hooks\s*=\s*(true|false)(?:\s*(#.*))?$/;
-const PLEXER_MANAGED_HOOKS_LINE = /^\s*codex_hooks\s*=\s*true\s*#\s*plexer\s*$/;
+const HOOKS_KEY = /^hooks\s*=\s*(true|false)(?:\s*(#.*))?$/;
+const LEGACY_CODEX_HOOKS_KEY = /^codex_hooks\s*=\s*(true|false)(?:\s*(#.*))?$/;
+const PLEXER_MANAGED_HOOKS_LINE = /^\s*(?:hooks|codex_hooks)\s*=\s*true\s*#\s*plexer\s*$/;
 
 function skipTomlQuoted(line, start, quote) {
     let i = start + 1;
@@ -149,6 +150,27 @@ function findFeaturesSectionRange(lines) {
     return { featStart, featEnd, bodyIndices };
 }
 
+function findHooksFeatureEntries(lines, bodyIndices) {
+    let hooksEntry = null;
+    let legacyEntry = null;
+    for (const i of bodyIndices) {
+        const trimmed = lines[i].trim();
+        const hm = !hooksEntry && HOOKS_KEY.exec(trimmed);
+        if (hm) {
+            hooksEntry = { i, val: hm[1], comment: hm[2] };
+            continue;
+        }
+        const lm = !legacyEntry && LEGACY_CODEX_HOOKS_KEY.exec(trimmed);
+        if (lm) legacyEntry = { i, val: lm[1], comment: lm[2] };
+    }
+    return { hooksEntry, legacyEntry };
+}
+
+function formatEnabledHooksLine(line, comment) {
+    const indent = line.match(/^\s*/)?.[0] ?? "";
+    return `${indent}hooks = true${comment ? ` ${comment}` : ""}`;
+}
+
 export function codexHooksFeatureSection(text) {
     const raw = String(text ?? "");
     const eol = raw.includes("\r\n") ? "\r\n" : "\n";
@@ -157,18 +179,30 @@ export function codexHooksFeatureSection(text) {
     if (featStart < 0) {
         const doubleEol = eol + eol;
         const sep = raw.trim() === "" ? "" : raw.endsWith(doubleEol) ? "" : raw.endsWith(eol) ? eol : doubleEol;
-        return { status: "missing", next: `${raw}${sep}[features]${eol}codex_hooks = true # plexer${eol}` };
+        return { status: "missing", next: `${raw}${sep}[features]${eol}hooks = true # plexer${eol}` };
     }
-    for (const i of bodyIndices) {
-        const m = CODEX_HOOKS_KEY.exec(lines[i].trim());
-        if (!m) continue;
-        if (m[1] === "true") return { status: "configured", next: raw };
-        const indent = lines[i].match(/^\s*/)?.[0] ?? "";
-        const comment = m[2] ? ` ${m[2]}` : "";
-        lines[i] = `${indent}codex_hooks = true${comment}`;
+    const { hooksEntry, legacyEntry } = findHooksFeatureEntries(lines, bodyIndices);
+    const hasManagedLegacy = Boolean(legacyEntry && PLEXER_MANAGED_HOOKS_LINE.test(lines[legacyEntry.i]));
+    if (hooksEntry) {
+        if (hooksEntry.val === "true") {
+            if (!hasManagedLegacy) return { status: "configured", next: raw };
+            lines.splice(legacyEntry.i, 1);
+            return { status: "configured", next: lines.join(eol) };
+        }
+        lines[hooksEntry.i] = formatEnabledHooksLine(lines[hooksEntry.i], hooksEntry.comment);
+        if (hasManagedLegacy) lines.splice(legacyEntry.i, 1);
         return { status: "disabled", next: lines.join(eol) };
     }
-    lines.splice(featStart + 1, 0, "codex_hooks = true # plexer");
+    if (legacyEntry) {
+        if (legacyEntry.val === "true") {
+            if (!hasManagedLegacy) return { status: "configured", next: raw };
+            lines[legacyEntry.i] = formatEnabledHooksLine(lines[legacyEntry.i], "# plexer");
+            return { status: "configured", next: lines.join(eol) };
+        }
+        lines[legacyEntry.i] = formatEnabledHooksLine(lines[legacyEntry.i], legacyEntry.comment);
+        return { status: "disabled", next: lines.join(eol) };
+    }
+    lines.splice(featStart + 1, 0, "hooks = true # plexer");
     return { status: "missing", next: lines.join(eol) };
 }
 
@@ -240,7 +274,7 @@ export function hookTargets(home) {
             "global",
             "codex-hooks-feature",
             join(base, "config.toml"),
-            "enable [features] codex_hooks = true",
+            "enable [features] hooks = true",
         ),
     ];
 }

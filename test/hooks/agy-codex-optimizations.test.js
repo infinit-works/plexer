@@ -12,7 +12,7 @@ import { runCli } from "../../src/cli/cli-main.js";
 import { buildGraph } from "../../src/graph/build.js";
 import { resolveHostSessionId } from "../../src/hooks/agy-context.js";
 import { rememberBreaks, verifyContractChecks } from "../../src/hooks/engine/contract-checks.js";
-import { codexHooksFeatureSection, installCodexHooks } from "../../src/hosts/hooks.js";
+import { codexHooksFeatureSection, installCodexHooks, stripCodexHooksFeature } from "../../src/hosts/hooks.js";
 import { verifySetup } from "../../src/hosts/verify.js";
 import { runRetract } from "../../src/hosts/retract.js";
 import { closeSqliteStores } from "../../src/storage/sqlite-store.js";
@@ -48,11 +48,42 @@ async function runCapturedCli(argv, cwd, extraIo = {}) {
 }
 
 describe("Codex high-tier + Antigravity session optimizations", () => {
-    it("codexHooksFeatureSection and installCodexHooks enable [features] codex_hooks = true and retract preserves config.toml", async () => {
+    it("codexHooksFeatureSection and installCodexHooks enable [features] hooks = true, handle legacy codex_hooks, and retract cleanly", async () => {
         await withTmp("plexer-codex-feat-", async (home) => {
             const codexDir = join(home, ".codex");
             mkdirSync(codexDir, { recursive: true });
             const cfgPath = join(codexDir, "config.toml");
+
+            // Fresh config writes [features] hooks = true # plexer (not deprecated codex_hooks)
+            writeFileSync(cfgPath, 'model = "gpt-6.3-codex-tier"\n', "utf8");
+            assert.equal(codexHooksFeatureSection(readFileSync(cfgPath, "utf8")).status, "missing");
+            const freshInstall = installCodexHooks(home);
+            assert.ok(freshInstall.some((r) => r.id === "codex-hooks-feature" && r.action === "updated"));
+            const freshText = readFileSync(cfgPath, "utf8");
+            assert.match(freshText, /^hooks = true # plexer$/m);
+            assert.doesNotMatch(freshText, /\bcodex_hooks\b/);
+            assert.equal(codexHooksFeatureSection(freshText).status, "configured");
+            const strippedFresh = stripCodexHooksFeature(freshText);
+            assert.equal(strippedFresh.found, true);
+            assert.equal(strippedFresh.rest, 'model = "gpt-6.3-codex-tier"\n');
+
+            // Legacy plexer-managed codex_hooks = true # plexer reads as configured, migrates on setup, and strips on retract
+            const legacyManaged = 'model = "gpt-6.3-codex-tier"\n\n[features]\ncodex_hooks = true # plexer\n';
+            assert.equal(codexHooksFeatureSection(legacyManaged).status, "configured");
+            assert.equal(stripCodexHooksFeature(legacyManaged).found, true);
+            writeFileSync(cfgPath, legacyManaged, "utf8");
+            const migrated = installCodexHooks(home);
+            assert.ok(migrated.some((r) => r.id === "codex-hooks-feature" && r.action === "updated"));
+            const migratedText = readFileSync(cfgPath, "utf8");
+            assert.match(migratedText, /^hooks = true # plexer$/m);
+            assert.doesNotMatch(migratedText, /\bcodex_hooks\b/);
+
+            // User-written legacy codex_hooks = true is recognized as configured without mutating or stripping
+            const legacyUser = "[features]\ncodex_hooks = true\n";
+            assert.deepEqual(codexHooksFeatureSection(legacyUser), { status: "configured", next: legacyUser });
+            assert.deepEqual(stripCodexHooksFeature(legacyUser), { rest: legacyUser, found: false });
+
+            // Disabled legacy codex_hooks = false migrates to hooks = true preserving user comment and other flags
             writeFileSync(
                 cfgPath,
                 'model = "gpt-6.3-codex-tier"\n\n[features]\ncodex_hooks = false # user comment\nother_flag = true\n',
@@ -64,7 +95,8 @@ describe("Codex high-tier + Antigravity session optimizations", () => {
             assert.ok(installed.some((r) => r.id === "codex-hooks-feature" && r.action === "updated"));
 
             const after = readFileSync(cfgPath, "utf8");
-            assert.match(after, /codex_hooks = true # user comment/);
+            assert.match(after, /^hooks = true # user comment$/m);
+            assert.doesNotMatch(after, /\bcodex_hooks\b/);
             assert.match(after, /other_flag = true/);
             assert.equal(codexHooksFeatureSection(after).status, "configured");
 

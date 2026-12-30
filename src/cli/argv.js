@@ -37,27 +37,27 @@ export function capCliTextOutput(text, { maxLines, maxBytes } = {}) {
 export async function captureExternalStdout(ctx, fn) {
     let captured = "";
     const prevIoOut = ctx.io.writeOut;
-    const prevProcOut = process.stdout.write;
-    const writeChunk = (chunk, enc, cb) => {
-        captured += Buffer.isBuffer(chunk)
-            ? chunk.toString(typeof enc === "string" ? enc : "utf8")
-            : String(chunk ?? "");
-        if (typeof enc === "function") enc();
-        else if (typeof cb === "function") cb();
-        return true;
-    };
+    let prevProcOut = null;
     if (ctx.io.isCaptured) {
         ctx.io.writeOut = (s) => {
             captured += String(s ?? "");
         };
     } else {
-        process.stdout.write = writeChunk;
+        prevProcOut = process.stdout.write;
+        process.stdout.write = (chunk, enc, cb) => {
+            captured += Buffer.isBuffer(chunk)
+                ? chunk.toString(typeof enc === "string" ? enc : "utf8")
+                : String(chunk ?? "");
+            if (typeof enc === "function") enc();
+            else if (typeof cb === "function") cb();
+            return true;
+        };
     }
     try {
         await ctx.runExternal(fn);
     } finally {
         ctx.io.writeOut = prevIoOut;
-        process.stdout.write = prevProcOut;
+        if (prevProcOut !== null) process.stdout.write = prevProcOut;
     }
     return captured;
 }
