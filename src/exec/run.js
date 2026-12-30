@@ -63,7 +63,10 @@ const NODE_BIN_PACKAGE_MAP = new Map([
 const AGY_EXEC_HARD_CAP_BYTES = 9400;
 const AGY_EXEC_FAILURE_HARD_CAP_BYTES = 9200;
 const SHELL_OPERATOR_TOKENS = new Set(["&&", "||", "|", ";", "2>&1", "1>&2", ">", ">>", "<"]);
+const BINARY_OR_REDIR_OPS = new Set(["&&", "||", "|", ">", ">>", "<"]);
+const PATTERN_OR_CODE_FLAGS = new Set(["-e", "-E", "-F", "-c", "--regexp", "--pattern", "-m", "--match"]);
 const JS_PACKAGE_MANAGERS = ["pnpm", "npm", "yarn", "bun"];
+const JS_RUNNER_BINS = new Set(["pnpm", "npm", "yarn", "bun", "npx", "pnpx"]);
 const PYTHON_MODULE_TOOLS = new Map([
     ["pytest", "pytest"],
     ["mypy", "mypy"],
@@ -260,11 +263,31 @@ const shellQuoteIfNeeded = (arg) => {
 
 function hasMultiTokenShellOperators(argv) {
     if (!Array.isArray(argv) || argv.length <= 1) return false;
-    const ops = argv.filter((tok) => SHELL_OPERATOR_TOKENS.has(tok));
-    if (ops.length === 0) return false;
-    // Preserve `find ... -exec ... ;` where `;` is a literal terminator passed to `find`.
-    if (argv[0] === "find" && ops.every((op) => op === ";")) return false;
-    return true;
+    const cmd = argv[0];
+    const isSearchCmd = cmd === "rg" || cmd === "grep" || cmd === "egrep" || cmd === "fgrep";
+    let sawNonFlagPositional = false;
+    for (let i = 1; i < argv.length; i++) {
+        const tok = argv[i];
+        if (!SHELL_OPERATOR_TOKENS.has(tok)) {
+            if (!tok.startsWith("-") && (i === 1 || !PATTERN_OR_CODE_FLAGS.has(argv[i - 1]))) {
+                sawNonFlagPositional = true;
+            }
+            continue;
+        }
+        // Preserve `find ... -exec ... ;` where `;` is a literal terminator passed to `find`.
+        if (cmd === "find" && tok === ";") continue;
+        // Trailing binary/redirection operators have no RHS, so treat as literal arguments.
+        if (BINARY_OR_REDIR_OPS.has(tok) && i === argv.length - 1) continue;
+        // Tokens directly following pattern/code flags (`-e`, `-E`, `-F`, `-c`, `--regexp`, `--pattern`) are literal.
+        if (PATTERN_OR_CODE_FLAGS.has(argv[i - 1])) continue;
+        // Literal `|` pattern argument in grep/rg before any non-flag pattern was seen.
+        if (isSearchCmd && !sawNonFlagPositional && tok === "|") {
+            sawNonFlagPositional = true;
+            continue;
+        }
+        return true;
+    }
+    return false;
 }
 
 function serializeArgvWithShellOps(argv) {
@@ -506,7 +529,7 @@ function parseSimpleShFallbackTarget(shString, cwd, baseEnv) {
 }
 
 function resolveMissingJsRunnerUnwrap(bin, rest, cwd, env, repoRoots) {
-    if (!rest.length) return null;
+    if (!JS_RUNNER_BINS.has(bin) || !rest.length) return null;
     if (rest[0] === "exec") {
         let idx = 1;
         while (idx < rest.length) {
@@ -825,7 +848,11 @@ export async function runExecCommand(argv, io = {}) {
                   ? stderr
                   : `${stdout}${stdout.endsWith("\n") ? "" : "\n"}${stderr}`;
             const rawBytes = Buffer.byteLength(combined, "utf8");
-            let text = hardCapBytes ? spillCapOversizedOutput(displayCmd, combined, hardCapBytes, truncated) : combined;
+            const passthroughCap =
+                exitCode !== 0 && agyCapActive && !batchCapBytes ? AGY_EXEC_FAILURE_HARD_CAP_BYTES : hardCapBytes;
+            let text = passthroughCap
+                ? spillCapOversizedOutput(displayCmd, combined, passthroughCap, truncated)
+                : combined;
             if (maxLines) text = capExecTextLines(text, maxLines);
             writeOutLine(outWrite, text);
             return {

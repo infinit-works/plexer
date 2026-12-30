@@ -1,13 +1,16 @@
 import "../helpers/surface-helpers.js";
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, it } from "node:test";
 import { parseCliArgv } from "../../src/cli/argv.js";
 import { AGY_BATCH_MAX_BYTES, extractSurvivingReadSpans } from "../../src/cli/batch.js";
+import { runCli } from "../../src/cli/cli-main.js";
 import { runExecCommand } from "../../src/exec/run.js";
 import { buildGraph } from "../../src/graph/build.js";
 import { closeSqliteStores } from "../../src/storage/sqlite-store.js";
+import { resolveBinary } from "../../src/util/binary.js";
 import { collectLocalBinDirs, extractLeadingCdDir } from "../../src/util/exec-env.js";
 import { captureRunCli } from "../helpers/cli.js";
 import { makeTempDir, withEnv } from "../helpers/surface-helpers.js";
@@ -232,6 +235,26 @@ describe("Wave 7 Track 1 Deliverable 2: plexer exec AGY cap, shell ops, exit-127
         assert.ok(spillMatch && existsSync(spillMatch[1]), `expected spill path in:\n${agyJsonOut.slice(-400)}`);
         rmSync(spillMatch[1], { force: true });
 
+        // 2b. Failing oversized --json (passthrough mode) under AGY cap stays strictly <= 9200 B
+        const failJsonScript =
+            "console.log(JSON.stringify({ errors: Array.from({ length: 300 }, (_, i) => ({ id: i, msg: 'e'.repeat(50) })) })); process.exit(1);";
+        let agyFailJsonOut = "";
+        const agyFailJson = await runExecCommand(
+            ["--cwd", repo, "--", process.execPath, "-e", failJsonScript, "--", "--json"],
+            {
+                antigravityPipeCap: true,
+                out: (s) => {
+                    agyFailJsonOut += s;
+                },
+                err: () => {},
+            },
+        );
+        assert.equal(agyFailJson.exitCode, 1);
+        const failJsonBytes = Buffer.byteLength(agyFailJsonOut, "utf8");
+        assert.ok(failJsonBytes <= 9200, `expected AGY failing passthrough --json <= 9200 B, got ${failJsonBytes} B`);
+        const failJsonSpill = /saved: (\S+\.log)/.exec(agyFailJsonOut);
+        if (failJsonSpill?.[1]) rmSync(failJsonSpill[1], { force: true });
+
         // 3. Explicit --raw bypasses AGY cap
         let rawOut = "";
         const rawRes = await runExecCommand(
@@ -262,6 +285,32 @@ describe("Wave 7 Track 1 Deliverable 2: plexer exec AGY cap, shell ops, exit-127
         assert.equal(pipeRes.exitCode, 0, pipeRes.stderr);
         assert.match(pipeRes.stdout, /beta/);
         assert.doesNotMatch(pipeRes.stdout, /alpha/);
+
+        // Trailing binary/redirection operators and pattern-flag operators stay literal (never misrouted to bash -c)
+        let trailingPipeOut = "";
+        const trailingPipe = await runExecCommand(
+            ["--cwd", repo, "--", process.execPath, "-e", "console.log('ARG=' + process.argv[1])", "|"],
+            {
+                out: (s) => {
+                    trailingPipeOut += s;
+                },
+                err: () => {},
+            },
+        );
+        assert.equal(trailingPipe.exitCode, 0, `trailing | must stay literal, got: ${trailingPipeOut}`);
+        assert.match(trailingPipeOut, /ARG=\|/);
+
+        const pipeTarget = join(repo, "pipe-literal.txt");
+        writeFileSync(pipeTarget, "left | right\nother line\n", "utf8");
+        let flagPipeOut = "";
+        const flagPipe = await runExecCommand(["--cwd", repo, "--", "grep", "-F", "|", pipeTarget], {
+            out: (s) => {
+                flagPipeOut += s;
+            },
+            err: () => {},
+        });
+        assert.equal(flagPipe.exitCode, 0, `flag-preceded | must stay literal, got: ${flagPipeOut}`);
+        assert.match(flagPipeOut, /left \| right/);
     });
 
     it("recovers exit-127 for shString commands, tsgo package mapping, and missing JS-runner exec/run unwrapping", async (t) => {
@@ -301,33 +350,68 @@ describe("Wave 7 Track 1 Deliverable 2: plexer exec AGY cap, shell ops, exit-127
         assert.equal(shRes.exitCode, 0, `expected shString tsgo fallback to succeed, got: ${shOut}`);
         assert.match(shOut, /tsgo-fallback-ok:--noEmit/);
 
-        // 2. Missing JS runner `<bin> exec --node tsgo --noEmit` unwraps to resolveNodeBinFallback("tsgo")
-        let unwrapExecOut = "";
-        const unwrapExec = await runExecCommand(
-            ["--cwd", repo, "--", "nonexistent_js_runner_xyz", "exec", "--node", "tsgo", "--noEmit"],
-            {
-                out: (s) => {
-                    unwrapExecOut += s;
+        // 2. Missing real JS runner `<js-runner> exec --node tsgo --noEmit` unwraps to resolveNodeBinFallback("tsgo")
+        const missingExecRunner = ["pnpm", "yarn", "bun", "pnpx"].find((b) => !resolveBinary(b));
+        if (missingExecRunner) {
+            let unwrapExecOut = "";
+            const unwrapExec = await runExecCommand(
+                ["--cwd", repo, "--", missingExecRunner, "exec", "--node", "tsgo", "--noEmit"],
+                {
+                    out: (s) => {
+                        unwrapExecOut += s;
+                    },
+                    err: () => {},
                 },
-                err: () => {},
-            },
-        );
-        assert.equal(unwrapExec.exitCode, 0, `expected JS runner exec unwrap, got: ${unwrapExecOut}`);
-        assert.match(unwrapExecOut, /tsgo-fallback-ok:--noEmit/);
+            );
+            assert.equal(unwrapExec.exitCode, 0, `expected ${missingExecRunner} exec unwrap, got: ${unwrapExecOut}`);
+            assert.match(unwrapExecOut, /tsgo-fallback-ok:--noEmit/);
+        }
 
-        // 3. Missing JS runner `<bin> run <script>` unwraps to available pnpm/npm/yarn/bun when script exists
-        let unwrapRunOut = "";
-        const unwrapRun = await runExecCommand(
-            ["--cwd", repo, "--", "nonexistent_js_runner_xyz", "run", "w7-check", "--", "flag1"],
+        // 3. Missing real JS runner `<js-runner> run <script>` unwraps to available pnpm/npm/yarn/bun when script exists
+        const missingRunPm = ["pnpm", "yarn", "bun"].find((b) => !resolveBinary(b));
+        const hasFallbackPm = ["pnpm", "npm", "yarn", "bun"].some((b) => b !== missingRunPm && resolveBinary(b));
+        if (missingRunPm && hasFallbackPm) {
+            let unwrapRunOut = "";
+            const unwrapRun = await runExecCommand(
+                ["--cwd", repo, "--", missingRunPm, "run", "w7-check", "--", "flag1"],
+                {
+                    out: (s) => {
+                        unwrapRunOut += s;
+                    },
+                    err: () => {},
+                },
+            );
+            assert.equal(unwrapRun.exitCode, 0, `expected ${missingRunPm} run unwrap, got: ${unwrapRunOut}`);
+            assert.match(unwrapRunOut, /pkg-script-ok:flag1/);
+        }
+
+        // 4. Non-JS missing binaries with `exec` or `run` MUST stay exit 127 (never hijacked!)
+        let dockerOut = "";
+        const dockerRes = await runExecCommand(
+            ["--cwd", repo, "--", "nonexistent_docker_xyz", "exec", process.execPath, "-e", "console.log('HIJACKED')"],
             {
                 out: (s) => {
-                    unwrapRunOut += s;
+                    dockerOut += s;
                 },
                 err: () => {},
             },
         );
-        assert.equal(unwrapRun.exitCode, 0, `expected JS runner run unwrap, got: ${unwrapRunOut}`);
-        assert.match(unwrapRunOut, /pkg-script-ok:flag1/);
+        assert.equal(
+            dockerRes.exitCode,
+            127,
+            `non-JS exec must stay exit 127, got ${dockerRes.exitCode}: ${dockerOut}`,
+        );
+        assert.doesNotMatch(dockerOut, /HIJACKED/);
+
+        let cargoOut = "";
+        const cargoRes = await runExecCommand(["--cwd", repo, "--", "nonexistent_cargo_xyz", "run", "w7-check"], {
+            out: (s) => {
+                cargoOut += s;
+            },
+            err: () => {},
+        });
+        assert.equal(cargoRes.exitCode, 127, `non-JS run must stay exit 127, got ${cargoRes.exitCode}: ${cargoOut}`);
+        assert.doesNotMatch(cargoOut, /pkg-script-ok/);
     });
 
     it("discovers ~/.rokit/bin, nvm, fnm, deno, yarn, and npm-global in collectLocalBinDirs and parses leading env+cd", async (t) => {
@@ -407,5 +491,108 @@ describe("Wave 7 Track 1 Deliverable 2: plexer exec AGY cap, shell ops, exit-127
         assert.match(execCapped.stdout, /src[\\/]sub/);
         assert.match(execCapped.stdout, /more lines/);
         assert.doesNotMatch(execCapped.stdout, /line4/);
+
+        // diff/test/diag wire --cwd and --max-lines at runtime from an outside cwd, plus daemon sessionCache editedFilesInPrompt
+        const outsideDir = makeTempDir(t, "w7-outside-cwd-");
+        const verifyRepo = makeTempDir(t, "w7-verify-repo-");
+        mkdirSync(join(verifyRepo, "src"), { recursive: true });
+        mkdirSync(join(verifyRepo, "test"), { recursive: true });
+        writeFileSync(
+            join(verifyRepo, "package.json"),
+            JSON.stringify({ name: "w7-verify-fixture", type: "module" }),
+            "utf8",
+        );
+        writeFileSync(
+            join(verifyRepo, "src", "core.js"),
+            "export function computeTotal(x) {\n    return x * 2;\n}\n",
+            "utf8",
+        );
+        writeFileSync(
+            join(verifyRepo, "test", "a.test.js"),
+            'import test from "node:test";\nimport assert from "node:assert/strict";\nimport { computeTotal } from "../src/core.js";\ntest("a", () => assert.equal(computeTotal(2), 4));\n',
+            "utf8",
+        );
+        writeFileSync(
+            join(verifyRepo, "test", "b.test.js"),
+            'import test from "node:test";\nimport assert from "node:assert/strict";\nimport { computeTotal } from "../src/core.js";\ntest("b", () => assert.equal(computeTotal(3), 6));\n',
+            "utf8",
+        );
+        execFileSync("git", ["init", "-q"], { cwd: verifyRepo });
+        execFileSync("git", ["config", "user.email", "test@example.com"], { cwd: verifyRepo });
+        execFileSync("git", ["config", "user.name", "Test"], { cwd: verifyRepo });
+        execFileSync("git", ["add", "."], { cwd: verifyRepo });
+        execFileSync("git", ["commit", "-q", "-m", "init"], { cwd: verifyRepo });
+        writeFileSync(
+            join(verifyRepo, "src", "core.js"),
+            "export function computeTotal(x) {\n    const factor = 2;\n    return x * factor;\n}\n",
+            "utf8",
+        );
+        await buildGraph(verifyRepo, { graphOnly: true });
+
+        const diffRes = await captureRunCli(["diff", "--cwd", verifyRepo, "--max-lines", "2"], outsideDir);
+        assert.equal(diffRes.exitCode, 0, diffRes.stderr);
+        const diffLines = diffRes.stdout.trimEnd().split("\n");
+        assert.ok(diffLines.length <= 2, `expected diff --max-lines 2 <= 2 lines, got:\n${diffRes.stdout}`);
+
+        const diagRes = await captureRunCli(["diag", "--cwd", verifyRepo, "--no-lsp", "--max-lines", "1"], outsideDir);
+        assert.equal(diagRes.exitCode, 0, diagRes.stderr);
+        assert.equal(diagRes.stdout.trimEnd().split("\n").length, 1);
+
+        // Daemon-style sessionCache (no env session ID) forwards editedFilesInPrompt from verify.js to runImpactTests
+        await withEnv(
+            {
+                PLEXER_SESSION_ID: undefined,
+                ANTIGRAVITY_SESSION_ID: undefined,
+                CLAUDE_SESSION_ID: undefined,
+                CODEX_THREAD_ID: undefined,
+            },
+            async () => {
+                let testOut = "";
+                let testErr = "";
+                let testExit = 0;
+                const sessionCache = new Map([
+                    ["daemon-sid-1", { seenSpans: {}, editedFilesInPrompt: ["src/core.js"] }],
+                ]);
+                await runCli(["node", "plexer", "test", "--cwd", verifyRepo, "test/a.test.js"], {
+                    isCaptured: true,
+                    cwd: outsideDir,
+                    sessionId: "daemon-sid-1",
+                    sessionCache,
+                    writeOut: (s) => {
+                        testOut += s;
+                    },
+                    writeErr: (s) => {
+                        testErr += s;
+                    },
+                    exit: (c) => {
+                        testExit = c;
+                    },
+                });
+                assert.equal(testExit, 0, testErr);
+                assert.match(
+                    testOut,
+                    /unrun coupled tests for edited files: test\/b\.test\.js — run `plexer test test\/b\.test\.js`/,
+                );
+
+                // --max-lines 1 caps test output to 1 line even when reminder would add line 2
+                let cappedOut = "";
+                let cappedExit = 0;
+                await runCli(["node", "plexer", "test", "--cwd", verifyRepo, "--max-lines", "1", "test/a.test.js"], {
+                    isCaptured: true,
+                    cwd: outsideDir,
+                    sessionId: "daemon-sid-1",
+                    sessionCache,
+                    writeOut: (s) => {
+                        cappedOut += s;
+                    },
+                    writeErr: () => {},
+                    exit: (c) => {
+                        cappedExit = c;
+                    },
+                });
+                assert.equal(cappedExit, 0);
+                assert.equal(cappedOut.trimEnd().split("\n").length, 1);
+            },
+        );
     });
 });

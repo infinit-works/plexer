@@ -282,28 +282,54 @@ describe("Wave 7 Track 1 Deliverables 3 & 4: Turn-0 triggers, explore 8 KB rebal
 
     it("emits compact ~600 B Candidate places fallback on isRelevant && !isClear while staying silent on unrelated prompts", async () => {
         await withTempRepo("plexer-w7-fallback-", async (repo) => {
-            writeFillerModules(repo, 20);
+            mkdirSync(join(repo, "src", "filler"), { recursive: true });
+            for (let i = 0; i < 20; i++) {
+                writeFileSync(
+                    join(repo, "src", "filler", `mod_${i}.js`),
+                    `export function fillerAlpha${i}(a) { return a + ${i}; }\nexport function fillerBeta${i}(b) { return b * ${i}; }\nexport function fillerGamma${i}(c) { return c - ${i}; }\n`,
+                    "utf8",
+                );
+            }
             mkdirSync(join(repo, "src", "sync"), { recursive: true });
-            // Spread two rare domain terms across 3 production files with moderate weight so isRelevant && !isClear can trigger
+            // Moderate-frequency domain words (present in 10 peer modules + alpha/beta so isRelevant && !isClear triggers)
+            for (let i = 0; i < 10; i++) {
+                writeFileSync(
+                    join(repo, "src", "sync", `peer_b_${i}.js`),
+                    `export function peerBeaconHelper${i}(x) { return x.beacon + ${i}; }\n`,
+                    "utf8",
+                );
+                writeFileSync(
+                    join(repo, "src", "sync", `peer_s_${i}.js`),
+                    `export function peerShardHelper${i}(x) { return x.shard + ${i}; }\n`,
+                    "utf8",
+                );
+            }
             writeFileSync(
                 join(repo, "src", "sync", "alpha.js"),
-                "export function alphaWorker(x) {\n    const beacon = x.beacon;\n    return beacon + 1;\n}\n",
+                "export function alphaBeaconShard(x) {\n    const beacon = x.beacon;\n    const shard = x.shard;\n    return beacon + shard + 1;\n}\n",
                 "utf8",
             );
             writeFileSync(
                 join(repo, "src", "sync", "beta.js"),
-                "export function betaWorker(x) {\n    const shard = x.shard;\n    const beacon = x.beacon;\n    return shard + beacon;\n}\n",
-                "utf8",
-            );
-            writeFileSync(
-                join(repo, "src", "sync", "gamma.js"),
-                "export function gammaWorker(x) {\n    const shard = x.shard;\n    return shard * 2;\n}\n",
+                "export function betaShardBeacon(x) {\n    const shard = x.shard;\n    const beacon = x.beacon;\n    return shard * beacon;\n}\n",
                 "utf8",
             );
             await buildGraph(repo, { graphOnly: true });
 
-            // Unrelated prompt must remain completely silent (null)
+            // Positive isRelevant && !isClear hit emits compact <= 760 B Candidate places fallback (inline, no code fences)
             const state = { seenSpans: {} };
+            const fallbackHit = promptHint(state, [repo], "where do beacon and shard handle quorum?");
+            assert.ok(fallbackHit, "expected compact Candidate places fallback on isRelevant && !isClear");
+            assert.ok(
+                Buffer.byteLength(fallbackHit, "utf8") <= 760,
+                `expected candidate fallback <= 760 B, got ${Buffer.byteLength(fallbackHit, "utf8")} B:\n${fallbackHit}`,
+            );
+            assert.match(fallbackHit, /Candidate places only/);
+            assert.match(fallbackHit, /Places, best first:/);
+            assert.match(fallbackHit, /src\/sync\/alpha\.js\s+1-5 alphaBeaconShard/);
+            assert.doesNotMatch(fallbackHit, /```/);
+
+            // Unrelated prompt must remain completely silent (null)
             assert.equal(
                 promptHint(state, [repo], "How does photosynthesis convert sunlight into glucose in leaves?"),
                 null,

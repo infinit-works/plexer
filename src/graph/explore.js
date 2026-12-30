@@ -653,6 +653,23 @@ function isLargeContainer(graph, node, minMembers = 3) {
     return false;
 }
 
+function findSpanReplacement(replacements, ln) {
+    for (const rep of replacements.values()) {
+        if (ln >= rep.start && ln <= rep.end) return rep;
+    }
+    return null;
+}
+
+function appendReplacementLines(rep, out, expandedNums) {
+    if (rep.emitted) return;
+    rep.emitted = true;
+    for (const rl of rep.lines) {
+        out.push(rl);
+        const rm = /^(\d+): /.exec(rl);
+        if (rm) expandedNums.push(Number(rm[1]));
+    }
+}
+
 function excerptOversizedFocusInFoldedLines(keptLines, focusMembers, fileLines, rarity, targetChildLines) {
     const spans = focusMembers
         .map((m) => ({ node: m, span: parseNodeSpan(m) }))
@@ -674,29 +691,18 @@ function excerptOversizedFocusInFoldedLines(keptLines, focusMembers, fileLines, 
     const expandedNums = [];
     for (const line of keptLines) {
         const mNum = /^(\d+): /.exec(line);
-        if (mNum) {
-            const ln = Number(mNum[1]);
-            let handled = false;
-            for (const rep of replacements.values()) {
-                if (ln >= rep.start && ln <= rep.end) {
-                    if (!rep.emitted) {
-                        rep.emitted = true;
-                        for (const rl of rep.lines) {
-                            out.push(rl);
-                            const rm = /^(\d+): /.exec(rl);
-                            if (rm) expandedNums.push(Number(rm[1]));
-                        }
-                    }
-                    handled = true;
-                    break;
-                }
-            }
-            if (handled) continue;
+        if (!mNum) {
             out.push(line);
-            expandedNums.push(ln);
-        } else {
-            out.push(line);
+            continue;
         }
+        const ln = Number(mNum[1]);
+        const rep = findSpanReplacement(replacements, ln);
+        if (rep) {
+            appendReplacementLines(rep, out, expandedNums);
+            continue;
+        }
+        out.push(line);
+        expandedNums.push(ln);
     }
     return expandedNums.length ? { text: out.join("\n"), lines: expandedNums } : null;
 }
@@ -1496,6 +1502,42 @@ function compactFlowCue(graph, idx, target, maxBytes = 140) {
     return Buffer.byteLength(line, "utf8") <= maxBytes ? line : truncateUtf8Bytes(line, maxBytes, "…");
 }
 
+const isInheritRel = (rel) => rel === "implements" || rel === "extends";
+
+function collectSharedParentSiblings(idx, targetId, addSibling) {
+    const parentIds = new Set();
+    for (const e of idx.outEdges.get(targetId) ?? []) {
+        if (isInheritRel(e.relation)) parentIds.add(e.target);
+    }
+    for (const pid of parentIds) {
+        for (const e of idx.inEdges.get(pid) ?? []) {
+            if (isInheritRel(e.relation)) addSibling(idx.nodeById.get(e.source));
+        }
+    }
+}
+
+function collectPeerMethodSiblings(graph, idx, target, addSibling) {
+    if (!target.owner || !target.name) return;
+    const ownerNode = (graph._nodesByPath?.get(target.path) ?? []).find(
+        (n) => CONTAINER_KINDS.has(n.kind) && (n.name === target.owner || qualifiedName(n) === target.owner),
+    );
+    if (!ownerNode) return;
+    const peerClasses = [];
+    for (const e of idx.outEdges.get(ownerNode.id) ?? []) {
+        if (!isInheritRel(e.relation)) continue;
+        for (const ie of idx.inEdges.get(e.target) ?? []) {
+            if (!isInheritRel(ie.relation) || ie.source === ownerNode.id) continue;
+            const peer = idx.nodeById.get(ie.source);
+            if (peer?.path) peerClasses.push(peer);
+        }
+    }
+    for (const peerClass of peerClasses) {
+        for (const cand of graph._nodesByPath?.get(peerClass.path) ?? []) {
+            if (cand.name === target.name && cand.owner === peerClass.name) addSibling(cand);
+        }
+    }
+}
+
 /** Compact 1-line sibling implementation cue when target shares an interface/trait/base or container with 2-6 siblings. */
 function compactSiblingCue(graph, idx, target, shown = [], maxBytes = 140) {
     if (!target || isWholeFile(target) || maxBytes < 40) return "";
@@ -1508,36 +1550,8 @@ function compactSiblingCue(graph, idx, target, shown = [], maxBytes = 140) {
         seen.add(node.id);
         siblings.push(node);
     };
-    // 1. Siblings implementing/extending the same interface, trait, or base class
-    const parentIds = new Set();
-    for (const e of idx.outEdges.get(target.id) ?? []) {
-        if (e.relation === "implements" || e.relation === "extends") parentIds.add(e.target);
-    }
-    for (const pid of parentIds) {
-        for (const e of idx.inEdges.get(pid) ?? []) {
-            if (e.relation === "implements" || e.relation === "extends") addSibling(idx.nodeById.get(e.source));
-        }
-    }
-    // 2. Sibling implementations of the same method name across parallel classes/implementers
-    if (!siblings.length && target.owner && target.name) {
-        const ownerNode = (graph._nodesByPath?.get(target.path) ?? []).find(
-            (n) => CONTAINER_KINDS.has(n.kind) && (n.name === target.owner || qualifiedName(n) === target.owner),
-        );
-        if (ownerNode) {
-            for (const e of idx.outEdges.get(ownerNode.id) ?? []) {
-                if (e.relation !== "implements" && e.relation !== "extends") continue;
-                for (const ie of idx.inEdges.get(e.target) ?? []) {
-                    if ((ie.relation !== "implements" && ie.relation !== "extends") || ie.source === ownerNode.id)
-                        continue;
-                    const peerClass = idx.nodeById.get(ie.source);
-                    if (!peerClass?.path) continue;
-                    for (const cand of graph._nodesByPath?.get(peerClass.path) ?? []) {
-                        if (cand.name === target.name && cand.owner === peerClass.name) addSibling(cand);
-                    }
-                }
-            }
-        }
-    }
+    collectSharedParentSiblings(idx, target.id, addSibling);
+    if (!siblings.length) collectPeerMethodSiblings(graph, idx, target, addSibling);
     if (siblings.length < 1 || siblings.length > 6) return "";
     const items = [];
     let used = Buffer.byteLength("Siblings: ", "utf8");
