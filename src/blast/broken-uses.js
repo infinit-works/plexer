@@ -87,7 +87,26 @@ import {
     tsAssignedExprOnLine,
 } from "./ts-fit.js";
 import { changedExportedConstTypes, checkExportedConstUses } from "./lang/const-drift.js";
+import {
+    checkRustEnumExhaustivenessUses,
+    checkTsDiscUnionSwitchUses,
+    rustEnumExhaustivenessChanges,
+    tsDiscUnionExhaustivenessChanges,
+} from "./lang/exhaustiveness-drift.js";
 import { checkGoPtrReceiverUses, goValueToPointerReceivers } from "./lang/go-drift.js";
+import { checkNullableReturnUses, nullableReturnTightenings } from "./lang/return-nullable-drift.js";
+import {
+    checkRustMutabilityUses,
+    checkRustVisibilityUses,
+    rustMutabilityTightenings,
+    rustVisibilityNarrowings,
+} from "./lang/rust-mut-vis-drift.js";
+import {
+    checkRemovedOverloadUses,
+    checkTsOptToReqUses,
+    removedOverloadChanges,
+    tsOptToReqProps,
+} from "./lang/ts-opt-overload-drift.js";
 import {
     checkPyAllRemovalUses,
     checkPyCallableAliasUses,
@@ -1096,6 +1115,31 @@ function checkTsDriftExtras(ctx, hasAnyName, makeCallCtx, emit) {
     if (edit.tsDiscUnions?.size && source.includes("{")) {
         emit(checkTsDiscriminatedUnionUses(before, files[0], getCallerRoot(), edit.tsDiscUnions, makeCallCtx()));
     }
+    if (edit.tsDiscSwitchChanges?.size && source.includes("switch")) {
+        emit(checkTsDiscUnionSwitchUses(getCallerRoot(), edit.tsDiscSwitchChanges, makeCallCtx()));
+    }
+    if (edit.tsOptToReq?.size && source.includes("{")) {
+        const hits = checkTsOptToReqUses(before, files[0], getCallerRoot(), edit.tsOptToReq).filter((h) => {
+            for (const existing of ctx.lost.values()) {
+                if (existing.line === h.line && existing.reason?.startsWith(h.reason)) return false;
+            }
+            return true;
+        });
+        emit(hits);
+    }
+    if (edit.removedOverloads?.size && hasAnyName([...edit.removedOverloads.keys()].map(lastName))) {
+        emit(
+            checkRemovedOverloadUses(
+                before,
+                edit.after,
+                path,
+                files[0],
+                getCallerRoot(),
+                edit.removedOverloads,
+                makeCallCtx(),
+            ),
+        );
+    }
     if (edit.tsWidenedAsConst?.size && hasAnyName(edit.tsWidenedAsConst.keys())) {
         emit(checkAsConstWideningUses(before, user, getCallerRoot(), edit.tsWidenedAsConst));
     }
@@ -1107,7 +1151,7 @@ function checkTsDriftExtras(ctx, hasAnyName, makeCallCtx, emit) {
     }
 }
 
-function checkPyDriftExtras(ctx, hasAnyName, emit) {
+function checkPyDriftExtras(ctx, hasAnyName, makeCallCtx, emit) {
     const { edit, source, files, getCallerRoot } = ctx;
     const { path, before } = edit;
     const attrNames = edit.pyAliasContainerAttrs?.size
@@ -1119,6 +1163,19 @@ function checkPyDriftExtras(ctx, hasAnyName, emit) {
     if (edit.pyDecArities?.size && hasAnyName(edit.pyDecArities.keys())) {
         emit(checkPyDecoratorReturnArityUses(getCallerRoot(), edit.pyDecArities));
     }
+    if (edit.removedOverloads?.size && hasAnyName([...edit.removedOverloads.keys()].map(lastName))) {
+        emit(
+            checkRemovedOverloadUses(
+                before,
+                edit.after,
+                path,
+                files[0],
+                getCallerRoot(),
+                edit.removedOverloads,
+                makeCallCtx(),
+            ),
+        );
+    }
     if (edit.pyGaDrift) emit(checkPyGetattrUses(before, path, files[0], getCallerRoot(), edit.pyGaDrift));
     if (edit.pyPropFlips?.size)
         emit(checkPyPropertyFlipUses(before, path, files[0], getCallerRoot(), edit.pyPropFlips));
@@ -1128,22 +1185,44 @@ function checkPyDriftExtras(ctx, hasAnyName, emit) {
 }
 
 function checkRustDriftExtras(ctx, hasAnyName, makeCallCtx, emit) {
-    const { edit, source, files, getCallerRoot } = ctx;
+    const { edit, user, source, files, getCallerRoot } = ctx;
     if (edit.rustLostDerives?.size && hasAnyName(edit.rustLostDerives.keys())) {
         emit(checkRustLostDeriveUses(getCallerRoot(), source, edit.rustLostDerives, makeCallCtx()));
     }
     if (edit.rustResAliases?.size && (source.includes("?") || source.includes("Err"))) {
         emit(checkRustResultAliasUses(edit.before, edit.path, files[0], getCallerRoot(), source, edit.rustResAliases));
     }
+    if (edit.rustEnumExhaust?.size && hasAnyName(edit.rustEnumExhaust.keys())) {
+        emit(checkRustEnumExhaustivenessUses(getCallerRoot(), edit.rustEnumExhaust));
+    }
+    if (edit.rustMutTighten?.size && hasAnyName([...edit.rustMutTighten.keys()].map(lastName))) {
+        emit(checkRustMutabilityUses(edit.before, edit.path, files[0], getCallerRoot(), edit.rustMutTighten));
+    }
+    if (edit.rustVisNarrow?.size) {
+        emit(
+            checkRustVisibilityUses(
+                edit.before,
+                edit.after,
+                edit.path,
+                user,
+                files[0],
+                getCallerRoot(),
+                edit.rustVisNarrow,
+            ),
+        );
+    }
 }
 
-/** Runs modular language-specific Wave 7 drift checks (D1..D9) for one caller file with lazy AST parsing. */
+/** Runs modular language-specific Wave 7/8 drift checks for one caller file with lazy AST parsing. */
 function checkLangDriftExtras(ctx) {
-    const { edit, user, source, isEdited, getCallerRoot, report, paramTypeAt, returnTypeOfCall, evalExprType } = ctx;
+    const { edit, user, source, files, isEdited, getCallerRoot, report, paramTypeAt, returnTypeOfCall, evalExprType } =
+        ctx;
     if (isEdited) return;
     const { path, before } = edit;
     const emit = (hits) => {
-        for (const h of hits) report(h.line, h.name, h.symbol, h.reason);
+        for (const h of hits) {
+            if (!ctx.lost.has(`${h.line} ${h.name}`)) report(h.line, h.name, h.symbol, h.reason);
+        }
     };
     const hasAnyName = (keys) => {
         for (const k of keys) if (source.includes(k)) return true;
@@ -1162,8 +1241,11 @@ function checkLangDriftExtras(ctx) {
     if (edit.exportedConstChanges?.size && hasAnyName(edit.exportedConstChanges.keys())) {
         emit(checkExportedConstUses(user, getCallerRoot(), edit.exportedConstChanges, makeCallCtx()));
     }
+    if (edit.nullableReturnTighten?.size && hasAnyName([...edit.nullableReturnTighten.keys()].map(lastName))) {
+        emit(checkNullableReturnUses(before, path, files[0], user, getCallerRoot(), edit.nullableReturnTighten));
+    }
     if (isTypeScript(path) && isTypeScript(user)) checkTsDriftExtras(ctx, hasAnyName, makeCallCtx, emit);
-    else if (/\.pyi?$/.test(path) && /\.pyi?$/.test(user)) checkPyDriftExtras(ctx, hasAnyName, emit);
+    else if (/\.pyi?$/.test(path) && /\.pyi?$/.test(user)) checkPyDriftExtras(ctx, hasAnyName, makeCallCtx, emit);
     else if (ctx.isRust) checkRustDriftExtras(ctx, hasAnyName, makeCallCtx, emit);
     else if (
         path.endsWith(".go") &&
@@ -1272,7 +1354,6 @@ function lostUses(edit, user) {
     checkPyTypedDictSubscripts(ctx);
     checkRustFileExtras(ctx, pathBeforeText, pathAfterText);
     checkPyNarrowedNoneFieldUses(ctx);
-    checkLangDriftExtras(ctx);
     const shapeHits = types.length
         ? unfitShapes(before, after, user, types, edit.isWritten, {
               ...edit.typeCtx,
@@ -1282,6 +1363,7 @@ function lostUses(edit, user) {
           })
         : [];
     for (const hit of shapeHits) if (!lost.has(`${hit.line} ${hit.name}`)) lost.set(`${hit.line} ${hit.name}`, hit);
+    checkLangDriftExtras(ctx);
     return [...lost.values()];
 }
 
@@ -1849,6 +1931,7 @@ function changedKindFlags(oldNodes, nowNodes, names) {
     let hasTypeOrIface = names.has(""),
         hasClass = names.has(""),
         hasStruct = names.has(""),
+        hasEnum = names.has(""),
         hasConstOrVar = names.has(""),
         hasMember = false;
     const roots = new Set();
@@ -1868,10 +1951,11 @@ function changedKindFlags(oldNodes, nowNodes, names) {
             if (node.kind === "interface" || node.kind === "type") hasTypeOrIface = true;
             else if (node.kind === "class") hasClass = true;
             else if (node.kind === "struct") hasStruct = true;
+            else if (node.kind === "enum") hasEnum = true;
             else if (node.kind === "constant" || node.kind === "variable") hasConstOrVar = true;
         }
     }
-    return { hasTypeOrIface, hasClass, hasStruct, hasConstOrVar, hasMember };
+    return { hasTypeOrIface, hasClass, hasStruct, hasEnum, hasConstOrVar, hasMember };
 }
 
 function collectTsEditState({
@@ -1885,6 +1969,7 @@ function collectTsEditState({
     names,
     edited,
     kinds,
+    changed,
     typeCtx,
 }) {
     const hasT = kinds.hasTypeOrIface;
@@ -1905,6 +1990,17 @@ function collectTsEditState({
             names.has("") || texts[1].includes("export type") ? newlyTypeOnlyExports(beforeRoot, afterRoot) : null,
         tsIndexSigTypes: hasT ? tsIndexSigTypeNames(afterRoot, afterCtx) : null,
         tsDiscUnions: hasT ? tsDiscriminatedUnionNarrowings(beforeRoot, afterRoot) : null,
+        tsDiscSwitchChanges:
+            hasT && texts[0].includes("|")
+                ? tsDiscUnionExhaustivenessChanges(beforeRoot, afterRoot, beforeCtx, afterCtx)
+                : null,
+        tsOptToReq: hasT && texts[0].includes("?") ? tsOptToReqProps(beforeRoot, afterRoot) : null,
+        removedOverloads:
+            changed.size > 0 || kinds.hasClass || hasT ? removedOverloadChanges(path, beforeRoot, afterRoot) : null,
+        nullableReturnTighten:
+            changed.size > 0 && (texts[1].includes("undefined") || texts[1].includes("null"))
+                ? nullableReturnTightenings(path, beforeRoot, afterRoot, beforeCtx, afterCtx, changed)
+                : null,
         tsWidenedAsConst:
             (kinds.hasConstOrVar || names.has("")) && texts[0].includes("as const")
                 ? widenedAsConstStringArrays(beforeRoot, afterRoot)
@@ -1916,7 +2012,7 @@ function collectTsEditState({
     };
 }
 
-function collectPyEditState({ beforeRoot, afterRoot, texts, kinds, typeCtx }) {
+function collectPyEditState({ path, beforeRoot, afterRoot, beforeCtx, afterCtx, texts, kinds, changed, typeCtx }) {
     const pyTdChanges =
         kinds.hasClass && (texts[0].includes("TypedDict") || texts[1].includes("TypedDict"))
             ? pyTypedDictChanges(beforeRoot, afterRoot)
@@ -1930,6 +2026,11 @@ function collectPyEditState({ beforeRoot, afterRoot, texts, kinds, typeCtx }) {
         pyWidenedCallables: hasCallable ? widenedPyCallableAliases(beforeRoot, afterRoot) : null,
         pyAliasContainerAttrs: null,
         pyDecArities: hasCallable ? pyDecoratorReturnArityChanges(beforeRoot, afterRoot) : null,
+        removedOverloads: texts[0].includes("overload") ? removedOverloadChanges(path, beforeRoot, afterRoot) : null,
+        nullableReturnTighten:
+            changed.size > 0 && (texts[1].includes("Optional") || texts[1].includes("None"))
+                ? nullableReturnTightenings(path, beforeRoot, afterRoot, beforeCtx, afterCtx, changed)
+                : null,
         pyGaDrift: texts[1].includes("__getattr__") ? pyGetattrDrift(beforeRoot, afterRoot) : null,
         pyPropFlips: (kinds.hasClass || kinds.hasMember) && hasProp ? pyPropertyFlips(beforeRoot, afterRoot) : null,
         pyRemovedAll: texts[1].includes("__all__") ? pyAllRemovals(beforeRoot, afterRoot) : null,
@@ -1937,7 +2038,7 @@ function collectPyEditState({ beforeRoot, afterRoot, texts, kinds, typeCtx }) {
 }
 
 function collectLangEditState(ctx) {
-    const { path, texts, kinds, beforeRoot, afterRoot, beforeCtx, afterCtx, after, typeCtx } = ctx;
+    const { path, texts, kinds, changed, beforeRoot, afterRoot, beforeCtx, afterCtx, after, typeCtx } = ctx;
     if (isTypeScript(path)) return collectTsEditState(ctx);
     if (/\.pyi?$/.test(path)) return collectPyEditState(ctx);
     if (path.endsWith(".rs")) {
@@ -1951,6 +2052,19 @@ function collectLangEditState(ctx) {
             rustResAliases:
                 texts[0].includes("Result") && texts[1].includes("Result")
                     ? rustResultAliasChanges(beforeRoot, afterRoot, texts[0], texts[1])
+                    : null,
+            rustEnumExhaust:
+                kinds.hasEnum || texts[0].includes("enum ")
+                    ? rustEnumExhaustivenessChanges(beforeRoot, afterRoot, texts[0], texts[1])
+                    : null,
+            rustMutTighten:
+                changed.size > 0 && texts[1].includes("mut") ? rustMutabilityTightenings(beforeRoot, afterRoot) : null,
+            rustVisNarrow: texts[0].includes("pub")
+                ? rustVisibilityNarrowings(beforeRoot, afterRoot, texts[0], texts[1])
+                : null,
+            nullableReturnTighten:
+                changed.size > 0 && (texts[1].includes("Option") || texts[1].includes("Result"))
+                    ? nullableReturnTightenings(path, beforeRoot, afterRoot, beforeCtx, afterCtx, changed)
                     : null,
         };
     }
@@ -2014,6 +2128,7 @@ function buildFullEdit({
         names,
         edited,
         kinds,
+        changed,
         beforeRoot,
         afterRoot,
         beforeCtx,

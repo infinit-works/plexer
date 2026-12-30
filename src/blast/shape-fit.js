@@ -9,6 +9,7 @@ import { resolveCrossFileDecl } from "./project.js";
 import {
     addedRustGenericBounds,
     isRustFieldNewlyHidden,
+    leadingAttributes,
     narrowedRustStructFields,
     rustConcreteTypeHasTrait,
 } from "./rust-cfg.js";
@@ -972,9 +973,21 @@ function changedNonClassTypeEntry(node, now, env, arity) {
         requiredIn({ type: "type_identifier", text: node.name }, project.tree(path), new Set(), ctx);
     const required = isTs && node.kind !== "enum" ? [requiredBy(before, beforeCtx), requiredBy(after, afterCtx)] : null;
     const [had, has] = required ?? members;
-    const added = [...has.keys()].filter(
-        (name) => !had.has(name) && (required || isNeeded(name, members[1].get(name))),
-    );
+    const isNonExhaustiveRustEnum =
+        env.isRust &&
+        node.kind === "enum" &&
+        (() => {
+            const decl = findRustTypeDecl(env.afterRoot, node.name, /^enum_item$/);
+            return Boolean(
+                decl &&
+                    /#\[\s*(?:cfg_attr\s*\([^,]+,\s*)?non_exhaustive\b/.test(
+                        leadingAttributes(texts[1].split("\n"), lineOf(decl)),
+                    ),
+            );
+        })();
+    const added = isNonExhaustiveRustEnum
+        ? []
+        : [...has.keys()].filter((name) => !had.has(name) && (required || isNeeded(name, members[1].get(name))));
     const removed = [...members[0].keys()].filter((name) => !members[1].has(name));
     const entry = {
         node,

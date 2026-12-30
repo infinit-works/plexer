@@ -1409,7 +1409,14 @@ export function isIncompatibleReturnUse(node, info, lang, callerRoot, ctx) {
 
     const memberName = accessedMemberName(at, lang);
     if (memberName !== null) {
+        const isRustWrapperMethod =
+            lang === "rs" &&
+            (is.kind === "option" || is.kind === "result") &&
+            /^(?:unwrap(?:_or|_or_else|_or_default|_unchecked|_err)?|expect(?:_err)?|map(?:_or|_or_else|_err)?|and(?:_then)?|or(?:_else)?|filter|ok(?:_or|_or_else)?|err|is_(?:some|none|ok|err)(?:_and|_or)?|as_(?:ref|mut|deref|deref_mut)|copied|cloned|take|replace|transpose|flatten|inspect(?:_err)?|iter(?:_mut)?|into_iter|zip|unzip|insert|get_or_insert(?:_with|_default)?|xor)$/.test(
+                memberName,
+            );
         const isUniversal =
+            isRustWrapperMethod ||
             (lang === "rs" && is.kind !== "void" && RUST_UNIVERSAL_METHODS.test(memberName)) ||
             ((lang === "ts" || lang === "js") && is.kind === "number" && JS_NUM_METHODS.test(memberName));
         if (!isUniversal) {

@@ -95,6 +95,24 @@ function leadingContractAttrs(lines, start, filePath) {
     return out.length ? `${out.join("\n")}\n` : "";
 }
 
+/** Collects immediately preceding TypeScript overload signature lines for a function/method named `fnName`. */
+function leadingTsOverloads(lines, start, fnName) {
+    if (!fnName) return "";
+    const escaped = fnName.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const sigRe = new RegExp(`(?:^|\\s)(?:function\\s+)?${escaped}\\s*(?:<[^>]*>)?\\s*\\(`);
+    const out = [];
+    for (let i = start - 2; i >= Math.max(0, start - 40); i--) {
+        const t = (lines[i] ?? "").trim();
+        if (!t || t.startsWith("//") || t.startsWith("*") || t.startsWith("/*")) continue;
+        if (t.endsWith(";") && sigRe.test(t)) {
+            out.unshift(t);
+            continue;
+        }
+        break;
+    }
+    return out.length ? `${out.join("\n")}\n` : "";
+}
+
 /** Formats declaration text for one symbol node in `readDeclarations`. */
 function declarationText(node, lines, isChecking, pyFieldsByClass, filePath = "") {
     const { id, kind, signature, span } = node;
@@ -112,8 +130,12 @@ function declarationText(node, lines, isChecking, pyFieldsByClass, filePath = ""
         }
         return `${attrs}${signature}`; // Its code is that of its members.
     }
-    if (kind === "function" || kind === "method")
-        return attrs + headerAt(lines, start) + (isChecking ? checksIn(code) : "");
+    if (kind === "function" || kind === "method") {
+        const overloads = /\.[cm]?tsx?$/.test(filePath)
+            ? leadingTsOverloads(lines, start, suffixOf(id).split(".").at(-1))
+            : "";
+        return attrs + overloads + headerAt(lines, start) + (isChecking ? checksIn(code) : "");
+    }
     return attrs + code;
 }
 
