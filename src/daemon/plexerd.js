@@ -24,7 +24,12 @@ import {
     tryUnlinkSync,
 } from "../util/fs.js";
 import { contextDirFor } from "../util/paths.js";
-import { clearReadCache, invalidateRepoFileCache, registerCleanRepoChecker } from "../util/read-cache.js";
+import {
+    clearReadCache,
+    invalidateRepoFileCache,
+    readSourceFileCached,
+    registerCleanRepoChecker,
+} from "../util/read-cache.js";
 import { isProvablyReadOnlyCommand, registerWatchEpochProvider } from "../hooks/engine/post-tool/changed-files.js";
 import {
     computeCodeStamp,
@@ -44,6 +49,15 @@ const MUTATING_REFRESH_AWAIT_MS = 1500;
 const DEFAULT_IDLE_TIMEOUT_MS = 15 * 60 * 1000;
 const IDLE_MAINTENANCE_DELAY_MS = 45_000;
 const IDLE_MAINTENANCE_MIN_INTERVAL_MS = 5 * 60 * 1000;
+const PREFETCH_SLICE_BUDGET_MS = 50;
+const PREFETCH_IDLE_DELAY_MS = 10;
+const PREFETCH_MAX_TARGETS = 5;
+const PREFETCH_MAX_SLICES = 2;
+const PREFETCH_DEDUP_MAX = 256;
+const PREFETCH_DEDUP_TTL_MS = 60_000;
+const PREFETCH_FOLD_MAX_ENTRIES = 64;
+const PREFETCH_FOLD_MAX_BYTES = 2 * 1024 * 1024;
+const DEFAULT_SHADOW_CHECK_TIMEOUT_MS = 240;
 const SESSION_CACHE_MAX_ENTRIES = 64;
 const SESSION_CACHE_TTL_MS = 30 * 60 * 1000;
 const ROOT_CACHE_MAX_ENTRIES = 64;
@@ -116,6 +130,8 @@ const BATCH_BOOL_FLAGS = new Set([
 
 let runtimeMods = null;
 let runtimeModsPromise = null;
+let prefetchMods = null;
+let prefetchModsPromise = null;
 const activeWorkspaceWatchers = new Set();
 
 function syncGlobalCleanRepoChecker() {
@@ -160,33 +176,56 @@ function loadRuntimeMods() {
         import("../hooks/agy-context.js"),
         import("../storage/sqlite-store.js"),
         import("../graph/grammars.js"),
+    ]).then(([agySess, agySpans, cliBatch, graphStore, nodeFile, fp, refresh, root, agyCtx, sqliteStore, grammars]) => {
+        sqliteStore.setSqliteReadOnlyCacheSize?.(sqliteStore.DAEMON_READ_CACHE_SIZE_KB);
+        return (runtimeMods = {
+            readAgySession: agySess.readAgySession,
+            writeAgySession: agySess.writeAgySession,
+            mergeSpan: agySpans.mergeSpan,
+            decodeBatchPayload: cliBatch.decodeBatchPayload,
+            loadGraphCached: graphStore.loadGraphCached,
+            getWarmGraphIfCached: graphStore.getWarmGraphIfCached,
+            invalidateGraphCaches: graphStore.invalidateGraphCaches,
+            wiringPath: nodeFile.wiringPath,
+            probeDrift: fp.probeDrift,
+            isClean: fp.isClean,
+            driftCount: fp.driftCount,
+            hasIncompatibleExtractor: fp.hasIncompatibleExtractor,
+            ensureFreshGraph: refresh.ensureFreshGraph,
+            nearestPlexerRoot: root.nearestPlexerRoot,
+            resolveHostSessionId: agyCtx.resolveHostSessionId,
+            sqliteHasGraph: sqliteStore.sqliteHasGraph,
+            sqliteStoreExists: sqliteStore.sqliteStoreExists,
+            recordFrictionEvent: sqliteStore.recordFrictionEvent,
+            checkpointSqliteStore: sqliteStore.checkpointSqliteStore,
+            checkpointAllSqliteStores: sqliteStore.checkpointAllSqliteStores,
+            checkpointSqlitePath: sqliteStore.checkpointSqlitePath,
+            closeSqliteStores: sqliteStore.closeSqliteStores,
+            pruneOrphanedWorktrees: sqliteStore.pruneOrphanedWorktrees,
+            warmGrammars: grammars.warmGrammars,
+            areGrammarsLoaded: grammars.areGrammarsLoaded,
+        });
+    }));
+}
+
+function loadPrefetchMods() {
+    if (prefetchMods) return Promise.resolve(prefetchMods);
+    return (prefetchModsPromise ??= Promise.all([
+        import("../ask/rank.js"),
+        import("../ask/fold.js"),
+        import("../context/test-links.js"),
+        import("../graph/extract-any.js"),
+        import("../blast/project.js"),
+        import("../util/id.js"),
     ]).then(
-        ([agySess, agySpans, cliBatch, graphStore, nodeFile, fp, refresh, root, agyCtx, sqliteStore, grammars]) =>
-            (runtimeMods = {
-                readAgySession: agySess.readAgySession,
-                writeAgySession: agySess.writeAgySession,
-                mergeSpan: agySpans.mergeSpan,
-                decodeBatchPayload: cliBatch.decodeBatchPayload,
-                loadGraphCached: graphStore.loadGraphCached,
-                getWarmGraphIfCached: graphStore.getWarmGraphIfCached,
-                invalidateGraphCaches: graphStore.invalidateGraphCaches,
-                wiringPath: nodeFile.wiringPath,
-                probeDrift: fp.probeDrift,
-                isClean: fp.isClean,
-                driftCount: fp.driftCount,
-                hasIncompatibleExtractor: fp.hasIncompatibleExtractor,
-                ensureFreshGraph: refresh.ensureFreshGraph,
-                nearestPlexerRoot: root.nearestPlexerRoot,
-                resolveHostSessionId: agyCtx.resolveHostSessionId,
-                sqliteHasGraph: sqliteStore.sqliteHasGraph,
-                sqliteStoreExists: sqliteStore.sqliteStoreExists,
-                recordFrictionEvent: sqliteStore.recordFrictionEvent,
-                checkpointSqliteStore: sqliteStore.checkpointSqliteStore,
-                checkpointAllSqliteStores: sqliteStore.checkpointAllSqliteStores,
-                checkpointSqlitePath: sqliteStore.checkpointSqlitePath,
-                closeSqliteStores: sqliteStore.closeSqliteStores,
-                pruneOrphanedWorktrees: sqliteStore.pruneOrphanedWorktrees,
-                warmGrammars: grammars.warmGrammars,
+        ([rankMod, foldMod, testLinksMod, extractMod, projectMod, idMod]) =>
+            (prefetchMods = {
+                warmSearchIndexCache: rankMod.warmSearchIndexCache,
+                buildFoldedFileView: foldMod.buildFoldedFileView,
+                linkTestsForGraph: testLinksMod.linkTestsForGraph,
+                extractAnyFile: extractMod.extractAnyFile,
+                Project: projectMod.Project,
+                contentHash: idMod.contentHash,
             }),
     ));
 }
@@ -587,6 +626,390 @@ function maybeBuildPrivateSocketShim(state) {
     }
 }
 
+function unwrapPrefetchText(rawStdout) {
+    const raw = String(rawStdout ?? "").trim();
+    if (!raw) return "";
+    if (!raw.startsWith("{")) return raw;
+    try {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed?.injectSteps)) {
+            return parsed.injectSteps
+                .map((s) => s?.systemMessage?.systemMessage ?? "")
+                .filter(Boolean)
+                .join("\n");
+        }
+        return String(
+            parsed?.hookSpecificOutput?.additionalContext ?? parsed?.additionalContext ?? parsed?.systemMessage ?? "",
+        );
+    } catch {
+        return raw;
+    }
+}
+
+const PREFETCH_PATH_TOKEN_RE = /([A-Za-z0-9_@.-]+(?:\/[A-Za-z0-9_@.-]+)*\.[A-Za-z0-9]+)(?::L?\d+(?:-L?\d+)?)?/g;
+
+function extractPrefetchTargetsFromText(rawStdout, graph, maxTargets = PREFETCH_MAX_TARGETS) {
+    const byPath = graph?._nodesByPath;
+    if (!byPath?.size || !rawStdout) return [];
+    const text = unwrapPrefetchText(rawStdout);
+    if (!text) return [];
+    const out = [];
+    const seen = new Set();
+    for (const m of text.matchAll(PREFETCH_PATH_TOKEN_RE)) {
+        const cand = m[1].replace(/^\.\//, "");
+        if (!cand || seen.has(cand) || !byPath.has(cand)) continue;
+        seen.add(cand);
+        out.push(cand);
+        if (out.length >= maxTargets) break;
+    }
+    return out;
+}
+
+function collectOneHopImporters(graph, relFiles, limit = 8) {
+    const inEdges = graph?._inEdges;
+    const byId = graph?._byId;
+    if (!inEdges || !byId) return [];
+    const targetSet = new Set(relFiles);
+    const out = [];
+    const seen = new Set(targetSet);
+    for (const rel of relFiles) {
+        for (const edge of inEdges.get(rel) ?? []) {
+            const srcPath = byId.get(edge.source)?.path;
+            if (!srcPath || seen.has(srcPath)) continue;
+            seen.add(srcPath);
+            out.push(srcPath);
+            if (out.length >= limit) return out;
+        }
+    }
+    return out;
+}
+
+/**
+ * Low-priority, strictly bounded speculative think-time prefetch queue.
+ * Warms folded views, read-cache entries, coupled test links, hot search centrality,
+ * and AST parses / blast facts in RAM during LLM think time without blocking requests or writing disk.
+ */
+class SpeculativePrefetchQueue {
+    #state;
+    #sliceBudgetMs;
+    #idleDelayMs;
+    #maxTargets;
+    #generation = 0;
+    #timer = null;
+    #pendingJob = null;
+    #dedup = new Map(); // `${absRoot}\0${rel}\0g${gen}` -> ts
+    #foldCache = new Map(); // `${absRoot}\0${rel}\0g${gen}` -> { text, bytes, ts }
+    #foldBytes = 0;
+    #stats = {
+        scheduled: 0,
+        completedSlices: 0,
+        cancelled: 0,
+        deduped: 0,
+        filesWarmed: 0,
+        foldsWarmed: 0,
+        testsLinked: 0,
+        astWarmed: 0,
+        lastSliceMs: 0,
+    };
+
+    constructor(
+        state,
+        {
+            sliceBudgetMs = PREFETCH_SLICE_BUDGET_MS,
+            idleDelayMs = PREFETCH_IDLE_DELAY_MS,
+            maxTargets = PREFETCH_MAX_TARGETS,
+        } = {},
+    ) {
+        this.#state = state;
+        const rawBudget = Number(sliceBudgetMs);
+        this.#sliceBudgetMs =
+            Number.isFinite(rawBudget) && rawBudget > 0
+                ? Math.min(rawBudget, PREFETCH_SLICE_BUDGET_MS)
+                : PREFETCH_SLICE_BUDGET_MS;
+        const rawDelay = Number(idleDelayMs);
+        this.#idleDelayMs =
+            Number.isFinite(rawDelay) && rawDelay >= 0 ? Math.min(rawDelay, 500) : PREFETCH_IDLE_DELAY_MS;
+        this.#maxTargets = Math.max(1, Math.min(Number(maxTargets) || PREFETCH_MAX_TARGETS, 10));
+    }
+
+    cancel(countCancel = true) {
+        const hadPending = Boolean(this.#timer || this.#pendingJob);
+        this.#generation += 1;
+        if (this.#timer) {
+            clearTimeout(this.#timer);
+            this.#timer = null;
+        }
+        this.#pendingJob = null;
+        if (hadPending && countCancel) this.#stats.cancelled += 1;
+    }
+
+    invalidateRepo(absRoot) {
+        if (!absRoot) return this.clear();
+        const abs = resolve(absRoot);
+        if (this.#pendingJob?.absRoot === abs) this.cancel(true);
+        const prefix = `${abs}\0`;
+        for (const k of [...this.#dedup.keys()]) if (k.startsWith(prefix)) this.#dedup.delete(k);
+        for (const [k, entry] of [...this.#foldCache.entries()]) {
+            if (!k.startsWith(prefix)) continue;
+            this.#foldCache.delete(k);
+            this.#foldBytes = Math.max(0, this.#foldBytes - entry.bytes);
+        }
+    }
+
+    clear() {
+        this.cancel(false);
+        this.#dedup.clear();
+        this.#foldCache.clear();
+        this.#foldBytes = 0;
+    }
+
+    close() {
+        this.clear();
+    }
+
+    scheduleFromOutput(repoRoot, rawStdout, trigger = "explore") {
+        if (!repoRoot || !rawStdout || this.#state.closing || this.#state.draining) return false;
+        if (process.env.PLEXER_NO_PREFETCH === "1") return false;
+        const absRoot = resolve(repoRoot);
+        const graph = runtimeMods?.getWarmGraphIfCached?.(contextDirFor(absRoot));
+        if (!graph?.nodes?.length) return false;
+        const targets = extractPrefetchTargetsFromText(rawStdout, graph, this.#maxTargets);
+        if (!targets.length) return false;
+        return this.schedule(absRoot, targets, trigger);
+    }
+
+    schedule(repoRoot, targetFiles, trigger = "manual") {
+        if (!repoRoot || !Array.isArray(targetFiles) || !targetFiles.length) return false;
+        if (this.#state.closing || this.#state.draining || process.env.PLEXER_NO_PREFETCH === "1") return false;
+        const absRoot = resolve(repoRoot);
+        const editGen = getRepoEditGen(this.#state, absRoot);
+        const now = Date.now();
+        const fresh = [];
+        for (const raw of targetFiles) {
+            const rel = String(raw || "").replace(/^\.\//, "");
+            if (!rel || fresh.includes(rel)) continue;
+            const dKey = `${absRoot}\0${rel}\0g${editGen}`;
+            const seenAt = this.#dedup.get(dKey);
+            if (seenAt !== undefined && now - seenAt < PREFETCH_DEDUP_TTL_MS) {
+                this.#stats.deduped += 1;
+                continue;
+            }
+            fresh.push(rel);
+            if (fresh.length >= this.#maxTargets) break;
+        }
+        if (!fresh.length) return false;
+
+        this.cancel(true);
+        const gen = this.#generation;
+        this.#stats.scheduled += 1;
+        this.#pendingJob = {
+            absRoot,
+            editGen,
+            targets: fresh,
+            trigger,
+            gen,
+            cursor: 0,
+            slicesRun: 0,
+            testsDone: false,
+            projectDone: false,
+        };
+        setImmediate(() => {
+            if (this.#abortIfStale(gen)) return;
+            this.#timer = unrefTimer(
+                setTimeout(() => {
+                    this.#timer = null;
+                    void this.#runSlice(gen);
+                }, this.#idleDelayMs),
+            );
+        });
+        return true;
+    }
+
+    #isStale(gen) {
+        return (
+            gen !== this.#generation ||
+            this.#state.closing ||
+            this.#state.draining ||
+            this.#state.inFlight > 0 ||
+            !this.#pendingJob ||
+            this.#pendingJob.gen !== gen
+        );
+    }
+
+    #abortIfStale(gen) {
+        if (!this.#isStale(gen)) return false;
+        if (this.#pendingJob?.gen === gen) {
+            this.#pendingJob = null;
+            this.#stats.cancelled += 1;
+        }
+        return true;
+    }
+
+    #markDedup(absRoot, rel, editGen) {
+        const key = `${absRoot}\0${rel}\0g${editGen}`;
+        this.#dedup.delete(key);
+        this.#dedup.set(key, Date.now());
+        while (this.#dedup.size > PREFETCH_DEDUP_MAX) {
+            this.#dedup.delete(this.#dedup.keys().next().value);
+        }
+    }
+
+    #putFoldCache(absRoot, rel, editGen, text) {
+        const bytes = Buffer.byteLength(text, "utf8");
+        if (bytes > PREFETCH_FOLD_MAX_BYTES / 4) return;
+        const key = `${absRoot}\0${rel}\0g${editGen}`;
+        const prev = this.#foldCache.get(key);
+        if (prev) {
+            this.#foldCache.delete(key);
+            this.#foldBytes = Math.max(0, this.#foldBytes - prev.bytes);
+        }
+        while (
+            (this.#foldCache.size >= PREFETCH_FOLD_MAX_ENTRIES || this.#foldBytes + bytes > PREFETCH_FOLD_MAX_BYTES) &&
+            this.#foldCache.size > 0
+        ) {
+            const oldestKey = this.#foldCache.keys().next().value;
+            const oldest = this.#foldCache.get(oldestKey);
+            this.#foldCache.delete(oldestKey);
+            if (oldest) this.#foldBytes = Math.max(0, this.#foldBytes - oldest.bytes);
+        }
+        this.#foldCache.set(key, { text, bytes, ts: Date.now() });
+        this.#foldBytes += bytes;
+    }
+
+    async #runSlice(gen) {
+        if (this.#abortIfStale(gen)) return;
+        const job = this.#pendingJob;
+        let mods;
+        try {
+            mods = await loadPrefetchMods();
+        } catch (err) {
+            debugDaemonError("prefetch mod load", err);
+            if (this.#pendingJob === job) this.#pendingJob = null;
+            return;
+        }
+        if (this.#abortIfStale(gen)) return;
+
+        const sliceStart = performance.now();
+        const withinBudget = () => !this.#isStale(gen) && performance.now() - sliceStart < this.#sliceBudgetMs;
+        const ctxDir = contextDirFor(job.absRoot);
+        const graph = runtimeMods?.getWarmGraphIfCached?.(ctxDir);
+        if (!graph?.nodes?.length) {
+            this.#pendingJob = null;
+            return;
+        }
+
+        try {
+            let testLinks = null;
+            if (!job.testsDone && withinBudget()) {
+                mods.warmSearchIndexCache(ctxDir, graph);
+                testLinks = mods.linkTestsForGraph(graph);
+                job.testsDone = true;
+                this.#stats.testsLinked += 1;
+            }
+            const loadedTexts = this.#warmTargetFiles(job, graph, testLinks, mods, withinBudget);
+            if (!job.projectDone && withinBudget()) {
+                this.#warmProjectAndAsts(job, graph, loadedTexts, mods, withinBudget);
+                job.projectDone = true;
+            }
+        } catch (err) {
+            debugDaemonError("prefetch slice", err);
+        }
+
+        this.#stats.lastSliceMs = Math.round((performance.now() - sliceStart) * 100) / 100;
+        this.#stats.completedSlices += 1;
+        job.slicesRun += 1;
+
+        const hasMore = job.cursor < job.targets.length || !job.projectDone;
+        if (hasMore && job.slicesRun < PREFETCH_MAX_SLICES && !this.#isStale(gen)) {
+            this.#timer = unrefTimer(
+                setTimeout(() => {
+                    this.#timer = null;
+                    void this.#runSlice(gen);
+                }, 8),
+            );
+        } else if (this.#pendingJob === job) {
+            this.#pendingJob = null;
+        }
+    }
+
+    #warmTargetFiles(job, graph, testLinks, mods, withinBudget) {
+        const loadedTexts = new Map();
+        const warmedTestFiles = new Set();
+        while (job.cursor < job.targets.length && withinBudget()) {
+            const rel = job.targets[job.cursor++];
+            const absPath = join(job.absRoot, rel);
+            try {
+                const text = readSourceFileCached(absPath);
+                if (typeof text === "string") {
+                    loadedTexts.set(rel, text);
+                    this.#stats.filesWarmed += 1;
+                }
+            } catch {
+                /* file missing or unreadable */
+            }
+            if (!withinBudget()) break;
+            try {
+                const folded = mods.buildFoldedFileView(job.absRoot, rel, { graph, maxBytes: 4096 });
+                if (folded?.text && !folded.error) {
+                    this.#putFoldCache(job.absRoot, rel, job.editGen, folded.text);
+                    this.#stats.foldsWarmed += 1;
+                }
+            } catch {
+                /* best-effort fold warm */
+            }
+            this.#markDedup(job.absRoot, rel, job.editGen);
+            const topTest = testLinks?.testsForFile?.(rel)?.[0]?.testFile;
+            if (topTest && !warmedTestFiles.has(topTest) && withinBudget()) {
+                warmedTestFiles.add(topTest);
+                try {
+                    readSourceFileCached(join(job.absRoot, topTest));
+                } catch {
+                    /* ignore missing test file */
+                }
+            }
+        }
+        return loadedTexts;
+    }
+
+    #warmProjectAndAsts(job, graph, loadedTexts, mods, withinBudget) {
+        if (!withinBudget()) return;
+        try {
+            const project = mods.Project.open(job.absRoot);
+            if (project && withinBudget()) {
+                const callers = collectOneHopImporters(graph, job.targets, 8);
+                project.take([...job.targets, ...callers]);
+            }
+        } catch {
+            /* best-effort project facts warm */
+        }
+        if (!withinBudget()) return;
+        if (runtimeMods?.areGrammarsLoaded?.(job.targets)) {
+            for (const [rel, text] of loadedTexts) {
+                if (!withinBudget()) break;
+                if (text.length < 2000 || text.length > 120_000) continue;
+                try {
+                    mods.extractAnyFile(rel, text, { hash: mods.contentHash(text) });
+                    this.#stats.astWarmed += 1;
+                } catch {
+                    /* best-effort AST parse warm */
+                }
+            }
+        } else if (runtimeMods?.warmGrammars) {
+            void runtimeMods.warmGrammars(job.targets.slice(0, 3)).catch(() => {});
+        }
+    }
+
+    getStats() {
+        return {
+            ...this.#stats,
+            foldCacheEntries: this.#foldCache.size,
+            foldCacheBytes: this.#foldBytes,
+            dedupEntries: this.#dedup.size,
+            active: Boolean(this.#pendingJob),
+        };
+    }
+}
+
 function warmRepoPrimaryGrammarsAsync(state, rt, repoRoot, graph) {
     if (!repoRoot || !graph?.nodes?.length || !rt?.warmGrammars || state.closing || state.draining) return;
     const absRoot = resolve(repoRoot);
@@ -662,6 +1085,7 @@ function bumpRepoEditGen(state, repoRoot) {
     const abs = resolve(repoRoot);
     invalidateExecResults(state, abs);
     invalidateRepoFileCache(abs);
+    state.prefetchQueue?.invalidateRepo(abs);
     state.workspaceWatcher?.markDirty(abs);
 }
 
@@ -964,6 +1388,7 @@ async function closeDaemonServer(state) {
             syncGlobalCleanRepoChecker();
         }
         state.refreshWorker?.close();
+        state.prefetchQueue?.close();
         state.workingCapsule?.clear();
         try {
             await state.lspPool?.shutdownAll();
@@ -1035,7 +1460,23 @@ function resetDaemonIdleTimer(state) {
     );
 }
 
+function maybeScheduleTurn0Prefetch(state, rt, { promptEvent, outText, hookCwd, sid }) {
+    if (!promptEvent || outText.length <= 4 || state.closing || state.draining) return;
+    const turn0Root =
+        (hookCwd && existsSync(hookCwd) ? resolveCachedRepoRoot(state, rt, resolve(hookCwd)) : null) ??
+        state.sessionCache.get(sid)?.workspaceIndexedDirs?.[0] ??
+        null;
+    if (turn0Root) state.prefetchQueue?.scheduleFromOutput(turn0Root, outText, "turn0");
+}
+
+function maybeScheduleExplorePrefetch(state, { sub, res, targetRoot }) {
+    if (sub === "explore" && res.ok && targetRoot && res.stdout && !state.closing && !state.draining) {
+        state.prefetchQueue?.scheduleFromOutput(targetRoot, res.stdout, "explore");
+    }
+}
+
 async function handleHookMessage(state, msg) {
+    state.prefetchQueue?.cancel(true);
     if (typeof msg.event !== "string" || !msg.event) {
         return {
             id: msg.id,
@@ -1130,11 +1571,13 @@ async function handleHookMessage(state, msg) {
             },
         });
     });
+    const outText = String(stdout ?? "");
+    maybeScheduleTurn0Prefetch(state, rt, { promptEvent, outText, hookCwd, sid });
     return {
         id: msg.id,
         ok: true,
         exitCode: 0,
-        stdout: String(stdout ?? ""),
+        stdout: outText,
         stderr: "",
         version: state.version,
         codeStamp: state.codeStamp,
@@ -1443,6 +1886,7 @@ function withClientCompactHashesArgv(argv, sub, msg) {
 }
 
 async function handleCliMessage(state, msg) {
+    state.prefetchQueue?.cancel(true);
     const startedAt = performance.now();
     const [rt] = await Promise.all([
         loadRuntimeMods(),
@@ -1487,6 +1931,7 @@ async function handleCliMessage(state, msg) {
         if (sid && SPAN_WRITING_CLI_SUBS.has(sub)) state.sessionCache.set(sid, rt.readAgySession(sid));
     }
     maybeRecordDaemonCliFriction(rt, targetRoot, argv, res, performance.now() - startedAt);
+    maybeScheduleExplorePrefetch(state, { sub, res, targetRoot });
     return { id: msg.id, ...res, version: state.version, codeStamp: state.codeStamp };
 }
 
@@ -1573,6 +2018,7 @@ const DAEMON_MSG_HANDLERS = {
         const inv = (abs) => {
             bumpRepoEditGen(state, abs);
             invalidateDriftCache(state, abs);
+            state.lspPool?.invalidateShadowCache?.(abs);
             rt.invalidateGraphCaches(contextDirFor(abs));
         };
         if (msg.repoRoot) inv(resolve(msg.repoRoot));
@@ -1581,6 +2027,8 @@ const DAEMON_MSG_HANDLERS = {
             state.repoRootCache.clear();
             state.repoEditGen?.clear();
             state.execCache?.clear();
+            state.prefetchQueue?.clear();
+            state.lspPool?.invalidateShadowCache?.();
             clearReadCache();
             state.workspaceWatcher?.markAllDirty();
             rt.invalidateGraphCaches();
@@ -1963,7 +2411,10 @@ function createDaemonState(socketPath, opts) {
         maintenanceTimer: null,
         lastMaintenanceMs: 0,
         workingCapsule: createWorkingCapsuleStore(),
-        lspPool: createLspPool(),
+        lspPool: createLspPool({
+            shadowCheckTimeoutMs: opts.shadowCheckTimeoutMs ?? DEFAULT_SHADOW_CHECK_TIMEOUT_MS,
+        }),
+        prefetchQueue: null,
         closing: false,
         draining: false,
         closePromise: null,
@@ -1971,6 +2422,10 @@ function createDaemonState(socketPath, opts) {
         server: null,
         socketIdentity: null,
     };
+    state.prefetchQueue = new SpeculativePrefetchQueue(state, {
+        sliceBudgetMs: opts.prefetchSliceBudgetMs ?? PREFETCH_SLICE_BUDGET_MS,
+        idleDelayMs: opts.prefetchDelayMs ?? PREFETCH_IDLE_DELAY_MS,
+    });
     state.refreshWorker = createBackgroundRefreshRunner(state);
     state.editWorker = new BackgroundEditRunner(state);
     state.workspaceWatcher = createWorkspaceWatcher({
@@ -2020,6 +2475,7 @@ export async function startDaemon(opts = {}) {
             alreadyRunning: false,
             close: () => closeDaemonServer(state),
             getWatcherStats: () => state.workspaceWatcher.getStats(),
+            getPrefetchStats: () => state.prefetchQueue.getStats(),
         };
     } finally {
         bindLock.release();

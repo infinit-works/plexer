@@ -6,7 +6,9 @@
  * would rank above it. A symbol also gets part of the score of its best caller and callee, so a function between two
  * good matches rises.
  */
-import { isFileLikeNode } from "../util/fs.js";
+import { resolve } from "node:path";
+import { getSqliteMeta, prepareStmt, registerSqliteQueryCacheInvalidator } from "../storage/sqlite-store.js";
+import { isFileLikeNode, lruMapSet, registerGraphCacheClearer } from "../util/fs.js";
 import { isArtifactNode } from "../util/graph-types.js";
 import { isDependencyPath, isGeneratedPath, isTestPath, pathUnderPrefix } from "../util/paths.js";
 import { fileReader, parseNodeSpan } from "../util/spans.js";
@@ -17,6 +19,232 @@ import { codeNames, isCompound, nameWords, searchWords, startWithComment } from 
 
 const K1 = 1.2,
     B = 0.75;
+const CENTRALITY_ALPHA = 0.11;
+const PAGERANK_DAMPING = 0.85;
+const PAGERANK_ITERS = 10;
+const CENTRALITY_RELATIONS = new Set(["calls", "imports", "extends", "implements"]);
+const MAX_SEARCH_CACHE_REPOS = 8;
+const MAX_CACHED_POSTINGS = 2048;
+const MAX_CACHED_CLOSEST = 256;
+const searchIndexCache = new Map();
+
+function invalidateSearchIndexCache(outDir) {
+    if (outDir === undefined || outDir === null) {
+        searchIndexCache.clear();
+        return;
+    }
+    searchIndexCache.delete(resolve(String(outDir)));
+}
+
+registerGraphCacheClearer(invalidateSearchIndexCache);
+registerSqliteQueryCacheInvalidator(invalidateSearchIndexCache);
+
+function readSearchStamp(store) {
+    return {
+        graphVersion: getSqliteMeta(store, "graph_version") ?? "",
+        searchLastId: getSqliteMeta(store, "search_last_id") ?? "",
+        dataVersion: Number(prepareStmt(store, "PRAGMA data_version").get()?.data_version ?? 0),
+        dev: store.dev ?? null,
+        ino: store.ino ?? null,
+    };
+}
+
+function sameSearchStamp(a, b) {
+    return (
+        a.graphVersion === b.graphVersion &&
+        a.searchLastId === b.searchLastId &&
+        a.dataVersion === b.dataVersion &&
+        a.dev === b.dev &&
+        a.ino === b.ino
+    );
+}
+
+function getHotSearchState(outDir, store) {
+    const key = resolve(outDir);
+    const stamp = readSearchStamp(store);
+    const hit = searchIndexCache.get(key);
+    if (hit && sameSearchStamp(hit.stamp, stamp)) {
+        searchIndexCache.delete(key);
+        searchIndexCache.set(key, hit);
+        return { hot: hit, cached: true };
+    }
+    const entry = {
+        stamp,
+        docs: readSearchDocs(store),
+        postings: new Map(),
+        closest: new Map(),
+        centrality: null,
+        centralityKey: "",
+        centralityInEdgesRef: null,
+    };
+    lruMapSet(searchIndexCache, key, entry, MAX_SEARCH_CACHE_REPOS);
+    return { hot: entry, cached: false };
+}
+
+function readCachedPosting(hot, store, word) {
+    const hit = hot.postings.get(word);
+    if (hit) {
+        hot.postings.delete(word);
+        hot.postings.set(word, hit);
+        return hit;
+    }
+    const pairs = readPairs(store, word, hot.docs.nodeIds);
+    const idf = Math.log(1 + hot.docs.nodeIds.size / (pairs.length / 2 + 1));
+    const entry = { pairs, idf };
+    lruMapSet(hot.postings, word, entry, MAX_CACHED_POSTINGS);
+    return entry;
+}
+
+function readCachedClosest(hot, store, asked) {
+    if (hot.closest.has(asked)) return hot.closest.get(asked);
+    const hit = closestWord(store, asked) ?? null;
+    lruMapSet(hot.closest, asked, hit, MAX_CACHED_CLOSEST);
+    return hit;
+}
+
+function isProductionCentralityNode(node) {
+    if (!node) return true;
+    if (node.kind === "doc") return false;
+    const p = node.path ?? "";
+    if (!p) return true;
+    return !(
+        isTestPath(p) ||
+        TEST_SYMBOL_NAME.test(node.name ?? "") ||
+        EXAMPLE_OR_BENCH_PATH.test(p) ||
+        isGeneratedPath(p) ||
+        isDependencyPath(p)
+    );
+}
+
+function collectCentralityEdges(inEdges, nodeOf) {
+    const idToIdx = new Map();
+    const ids = [];
+    const srcArr = [];
+    const tgtArr = [];
+    const intern = (id) => {
+        let i = idToIdx.get(id);
+        if (i === undefined) {
+            i = ids.length;
+            idToIdx.set(id, i);
+            ids.push(id);
+        }
+        return i;
+    };
+    for (const [targetId, edges] of inEdges) {
+        const tgtNode = nodeOf?.(targetId);
+        if (tgtNode && !isProductionCentralityNode(tgtNode)) continue;
+        for (const edge of edges ?? []) {
+            if (!edge || edge.broken || edge.source === targetId || !CENTRALITY_RELATIONS.has(edge.relation)) continue;
+            const srcNode = nodeOf?.(edge.source);
+            if (srcNode && !isProductionCentralityNode(srcNode)) continue;
+            if (srcNode?.path && tgtNode?.path && srcNode.path === tgtNode.path) continue;
+            srcArr.push(intern(edge.source));
+            tgtArr.push(intern(targetId));
+        }
+    }
+    return { ids, srcArr, tgtArr };
+}
+
+function computeGraphCentrality(idx, nodeOf) {
+    const inEdges = idx?.inEdges;
+    if (!inEdges?.size) return new Map();
+    const { ids, srcArr, tgtArr } = collectCentralityEdges(inEdges, nodeOf);
+    const n = ids.length;
+    if (n === 0 || srcArr.length === 0) return new Map();
+
+    const inDeg = new Int32Array(n);
+    const outDeg = new Int32Array(n);
+    for (let k = 0; k < srcArr.length; k++) {
+        outDeg[srcArr[k]] += 1;
+        inDeg[tgtArr[k]] += 1;
+    }
+
+    let pr = new Float64Array(n).fill(1 / n);
+    let next = new Float64Array(n);
+    const invN = 1 / n;
+    for (let iter = 0; iter < PAGERANK_ITERS; iter++) {
+        let dangling = 0;
+        for (let i = 0; i < n; i++) if (outDeg[i] === 0) dangling += pr[i];
+        const base = (1 - PAGERANK_DAMPING) * invN + PAGERANK_DAMPING * dangling * invN;
+        next.fill(base);
+        for (let k = 0; k < srcArr.length; k++) {
+            const s = srcArr[k];
+            next[tgtArr[k]] += (PAGERANK_DAMPING * pr[s]) / outDeg[s];
+        }
+        const tmp = pr;
+        pr = next;
+        next = tmp;
+    }
+
+    const raw = new Float64Array(n);
+    let maxRaw = 0;
+    for (let i = 0; i < n; i++) {
+        if (inDeg[i] <= 0) continue;
+        const val = 0.5 * Math.log1p(pr[i] * n) + 0.5 * Math.log1p(inDeg[i]);
+        raw[i] = val;
+        if (val > maxRaw) maxRaw = val;
+    }
+    const centrality = new Map();
+    if (maxRaw > 0) {
+        for (let i = 0; i < n; i++) {
+            if (raw[i] > 0) centrality.set(ids[i], raw[i] / maxRaw);
+        }
+    }
+    return centrality;
+}
+
+function getCachedCentrality(hot, idx, nodeOf) {
+    if (!idx?.inEdges) return null;
+    const key = `${hot.stamp.graphVersion}|${idx.inEdges.size}|${idx.outEdges?.size ?? 0}`;
+    if (hot.centrality && hot.centralityInEdgesRef === idx.inEdges && hot.centralityKey === key) return hot.centrality;
+    const centrality = computeGraphCentrality(idx, nodeOf);
+    hot.centrality = centrality;
+    hot.centralityKey = key;
+    hot.centralityInEdgesRef = idx.inEdges;
+    return centrality;
+}
+
+function isCentralityTargetAllowed(node, intents) {
+    if (!node) return false;
+    if (isFileLikeNode(node)) return Boolean(intents?.aboutTopLevel);
+    if (intents?.aboutTypes) return TYPE_KINDS.has(node.kind);
+    if (intents?.aboutConstants) return CONST_KINDS.has(node.kind);
+    if (intents?.aboutClasses) return node.kind === "class";
+    return true;
+}
+
+function applyCentralityPrior(found, centrality, intents) {
+    if (!centrality?.size) return;
+    for (const [id, entry] of found) {
+        if (!entry || entry.score <= 0 || !entry.matched.size) continue;
+        if (!isCentralityTargetAllowed(entry.node, intents)) continue;
+        const c = centrality.get(id);
+        if (c > 0) entry.score *= 1 + CENTRALITY_ALPHA * c;
+    }
+}
+
+/**
+ * Warms the hot-RAM inverted index docs table and static graph centrality prior for `outDir`.
+ * Keyed by `graph_version` / SQLite data revision; safe to call during daemon graph load or idle prefetch.
+ */
+export function warmSearchIndexCache(outDir, graph = null) {
+    const store = openSearchIndex(outDir);
+    if (!store) return null;
+    const { hot, cached } = getHotSearchState(outDir, store);
+    let centrality = hot.centrality;
+    if (graph?._inEdges) {
+        const idx = { inEdges: graph._inEdges, outEdges: graph._outEdges };
+        const nodeOf = (id) => graph._byId?.get(id);
+        centrality = getCachedCentrality(hot, idx, nodeOf);
+    }
+    return {
+        graphVersion: hot.stamp.graphVersion,
+        docCount: hot.docs.nodeIds.size,
+        cachedPostings: hot.postings.size,
+        centrality,
+        cached,
+    };
+}
 const CALLABLE_KINDS = new Set(["function", "method", "constructor", "component", "hook"]);
 const TYPE_KINDS = new Set(["type", "interface", "struct", "enum", "trait"]);
 const CONST_KINDS = new Set(["constant", "variable", "field"]);
@@ -103,8 +331,8 @@ const EVERYDAY = 0.2;
  * @returns {{ found: Map<string, { node: object, score: number, matched: Set<string>, factor: number }>, rarity:
  * Map<string, number>, corrected: Map<string, string>, size: number }} `size` counts the symbols searched.
  */
-function scoreWords(store, { telling, everyday, exact }, nodeOf, within, intents) {
-    const docs = readSearchDocs(store),
+function scoreWords(hot, store, { telling, everyday, exact }, nodeOf, within, intents) {
+    const { docs } = hot,
         found = new Map(),
         rarity = new Map(),
         corrected = new Map();
@@ -115,8 +343,7 @@ function scoreWords(store, { telling, everyday, exact }, nodeOf, within, intents
         found.set(id, isAsked ? { node, score: 0, matched: new Set(), factor: factorOf(node, intents) } : null);
         return found.get(id);
     };
-    const addWord = (word, pairs, share) => {
-        const idf = Math.log(1 + docs.nodeIds.size / (pairs.length / 2 + 1));
+    const addWord = (word, pairs, idf, share) => {
         for (let i = 0; i < pairs.length; i += 2) {
             const entry = entryOf(docs.nodeIds.get(pairs[i])),
                 weight = pairs[i + 1];
@@ -129,16 +356,21 @@ function scoreWords(store, { telling, everyday, exact }, nodeOf, within, intents
         return idf;
     };
     for (const asked of telling) {
-        let word = asked,
-            pairs = readPairs(store, word, docs.nodeIds);
-        if (!pairs.length && word.length >= MIN_CORRECTED && !exact.has(word)) {
-            word = closestWord(store, asked) ?? asked;
+        let word = asked;
+        let posting = readCachedPosting(hot, store, word);
+        if (!posting.pairs.length && word.length >= MIN_CORRECTED && !exact.has(word)) {
+            word = readCachedClosest(hot, store, asked) ?? asked;
             if (word !== asked) corrected.set(asked, word);
-            pairs = telling.has(word) ? [] : readPairs(store, word, docs.nodeIds);
+            posting = telling.has(word)
+                ? { pairs: [], idf: Math.log(1 + docs.nodeIds.size) }
+                : readCachedPosting(hot, store, word);
         }
-        rarity.set(word, addWord(word, pairs, 1));
+        rarity.set(word, addWord(word, posting.pairs, posting.idf, 1));
     }
-    for (const word of everyday) addWord(word, readPairs(store, word, docs.nodeIds), EVERYDAY);
+    for (const word of everyday) {
+        const posting = readCachedPosting(hot, store, word);
+        addWord(word, posting.pairs, posting.idf, EVERYDAY);
+    }
     for (const [id, entry] of found) if (!entry) found.delete(id);
     return { found, rarity, corrected, size: docs.nodeIds.size };
 }
@@ -335,6 +567,7 @@ function lendAlongLinks(found, idx, nodeOf, within, intents) {
 export function rank(outDir, question, { nodeOf, idx, within, repoWords, root, graph }) {
     const store = openSearchIndex(outDir);
     if (!store) return null;
+    const { hot } = getHotSearchState(outDir, store);
     const text = question.slice(0, MAX_QUESTION),
         words = wordsOfQuestion(text, { repoWords }),
         intents = {
@@ -346,6 +579,7 @@ export function rank(outDir, question, { nodeOf, idx, within, repoWords, root, g
             aboutClasses: ABOUT_CLASSES.test(text),
         };
     const { found, rarity, corrected, size } = scoreWords(
+        hot,
         store,
         words,
         (id) => nodeOf(id) ?? sectionFromId(id),
@@ -353,6 +587,7 @@ export function rank(outDir, question, { nodeOf, idx, within, repoWords, root, g
         intents,
     );
     const sections = takeSections(found);
+    applyCentralityPrior(found, getCachedCentrality(hot, idx, nodeOf), intents);
     const codeTokens = [...codeNames(text)].filter((n) => n.length >= 2);
     const read = root && (codeTokens.length || intents.aboutTopLevel) ? fileReader(root) : null;
     boostNameMatches(found, rarity, corrected, { codeTokens, read, graph, aboutTopLevel: intents.aboutTopLevel });

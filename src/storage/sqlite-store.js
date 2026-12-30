@@ -227,15 +227,45 @@ export function cleanupLegacyCacheFiles(outDir) {
 
 /** The log of SQLite grows with each build, and without a limit it keeps the size of the largest. */
 const MAX_LOG_BYTES = 4_000_000;
+const DEFAULT_CACHE_SIZE_KB = 2000;
+const MIN_CACHE_SIZE_KB = 500;
+const MAX_CACHE_SIZE_KB = 65_536;
+export const DAEMON_READ_CACHE_SIZE_KB = 16_000;
+let defaultReadOnlyCacheSizeKb = DEFAULT_CACHE_SIZE_KB;
 
-function configurePragmas(db, readOnly = false) {
+function normalizeCacheSizeKb(kib, fallback = DEFAULT_CACHE_SIZE_KB) {
+    const n = Number(kib);
+    if (!Number.isFinite(n) || n <= 0) return fallback;
+    return Math.max(MIN_CACHE_SIZE_KB, Math.min(MAX_CACHE_SIZE_KB, Math.floor(n)));
+}
+
+/** Tunes `PRAGMA cache_size` (KiB) for long-lived daemon read-only connections while keeping `mmap_size = 0`. */
+export function setSqliteReadOnlyCacheSize(kib = DAEMON_READ_CACHE_SIZE_KB) {
+    defaultReadOnlyCacheSizeKb = normalizeCacheSizeKb(kib, DEFAULT_CACHE_SIZE_KB);
+    for (const entry of openStores.values()) {
+        if (!entry || entry.closed || !entry.readOnly) continue;
+        try {
+            entry.db.exec(`PRAGMA cache_size = -${defaultReadOnlyCacheSizeKb}; PRAGMA mmap_size = 0;`);
+        } catch {
+            /* ignore closing handles */
+        }
+    }
+    return defaultReadOnlyCacheSizeKb;
+}
+
+function configurePragmas(db, readOnly = false, cacheSizeKb = null) {
     db.exec("PRAGMA busy_timeout = 5000;");
     if (!readOnly) {
         const mode = db.prepare("PRAGMA journal_mode;").get()?.journal_mode;
         if (String(mode || "").toLowerCase() !== "wal") db.exec("PRAGMA journal_mode = WAL;");
         db.exec(`PRAGMA synchronous = NORMAL; PRAGMA journal_size_limit = ${MAX_LOG_BYTES};`);
     }
-    db.exec("PRAGMA foreign_keys = ON; PRAGMA cache_size = -2000; PRAGMA mmap_size = 0; PRAGMA temp_store = MEMORY;");
+    const effectiveCacheKb = readOnly
+        ? normalizeCacheSizeKb(cacheSizeKb, defaultReadOnlyCacheSizeKb)
+        : DEFAULT_CACHE_SIZE_KB;
+    db.exec(
+        `PRAGMA foreign_keys = ON; PRAGMA cache_size = -${effectiveCacheKb}; PRAGMA mmap_size = 0; PRAGMA temp_store = MEMORY;`,
+    );
 }
 
 function resetSchema(db) {
@@ -350,11 +380,11 @@ function isReadOnlyOpenError(err) {
     return /readonly|read-only/i.test(String(err.message ?? ""));
 }
 
-function openSqliteHandleWithFallback(dbPath, readOnly, create, diskSig) {
+function openSqliteHandleWithFallback(dbPath, readOnly, create, diskSig, cacheSizeKb = null) {
     let db;
     try {
         db = readOnly ? new DatabaseSync(dbPath, { readOnly: true }) : new DatabaseSync(dbPath);
-        configurePragmas(db, readOnly);
+        configurePragmas(db, readOnly, cacheSizeKb);
         if (!readOnly) ensureSchema(db);
         return { db, isReadOnly: readOnly };
     } catch (err) {
@@ -365,7 +395,7 @@ function openSqliteHandleWithFallback(dbPath, readOnly, create, diskSig) {
         }
         if (!create && !readOnly && diskSig && isReadOnlyOpenError(err)) {
             db = new DatabaseSync(dbPath, { readOnly: true });
-            configurePragmas(db, true);
+            configurePragmas(db, true, cacheSizeKb);
             return { db, isReadOnly: true };
         }
         throw err;
@@ -375,6 +405,7 @@ function openSqliteHandleWithFallback(dbPath, readOnly, create, diskSig) {
 export function openSqliteStore(outDir, opts = {}) {
     const create = opts.create !== false;
     const readOnly = Boolean(opts.readOnly);
+    const cacheSizeKb = opts.cacheSizeKb ?? null;
     const key = resolve(outDir);
     const dbPath = sqliteStorePath(key);
     const existing = openStores.get(key);
@@ -407,7 +438,7 @@ export function openSqliteStore(outDir, opts = {}) {
     }
     if (!diskSig && !create) return null;
     if (create) mkdirSync(join(key, CACHE_DIR), { recursive: true });
-    const { db, isReadOnly } = openSqliteHandleWithFallback(dbPath, readOnly, create, diskSig);
+    const { db, isReadOnly } = openSqliteHandleWithFallback(dbPath, readOnly, create, diskSig, cacheSizeKb);
     const sig = statOf(dbPath);
     const store = {
         outDir: key,

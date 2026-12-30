@@ -16,8 +16,14 @@ const DEFAULT_LSP_SPECS = Object.freeze([
         id: "typescript",
         configMarkers: Object.freeze(["tsconfig.json", "jsconfig.json"]),
         extensions: Object.freeze([".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs"]),
-        lspBinaries: Object.freeze([Object.freeze(["typescript-language-server", Object.freeze(["--stdio"])])]),
-        cliFallback: Object.freeze(["tsc", Object.freeze(["--noEmit", "--pretty", "false"])]),
+        lspBinaries: Object.freeze([
+            Object.freeze(["tsgo", Object.freeze(["--lsp", "--stdio"])]),
+            Object.freeze(["typescript-language-server", Object.freeze(["--stdio"])]),
+        ]),
+        cliFallbacks: Object.freeze([
+            Object.freeze(["tsgo", Object.freeze(["--noEmit", "--pretty", "false"])]),
+            Object.freeze(["tsc", Object.freeze(["--noEmit", "--pretty", "false"])]),
+        ]),
         checkNodeModulesBin: false,
     }),
     Object.freeze({
@@ -25,18 +31,27 @@ const DEFAULT_LSP_SPECS = Object.freeze([
         configMarkers: Object.freeze([".luaurc", "default.project.json"]),
         extensions: Object.freeze([".luau", ".lua"]),
         lspBinaries: Object.freeze([Object.freeze(["luau-lsp", Object.freeze(["lsp"])])]),
-        cliFallback: Object.freeze(["luau-lsp", Object.freeze(["analyze"])]),
+        cliFallbacks: Object.freeze([
+            Object.freeze(["luau-analyze", Object.freeze([])]),
+            Object.freeze(["luau-lsp", Object.freeze(["analyze"])]),
+        ]),
         checkNodeModulesBin: false,
     }),
     Object.freeze({
         id: "python",
-        configMarkers: Object.freeze(["pyrightconfig.json", "pyproject.toml"]),
+        configMarkers: Object.freeze(["pyrightconfig.json", "pyproject.toml", "ty.toml", "pyrefly.toml"]),
         extensions: Object.freeze([".py", ".pyi"]),
         lspBinaries: Object.freeze([
+            Object.freeze(["ty", Object.freeze(["server"])]),
+            Object.freeze(["pyrefly", Object.freeze(["lsp"])]),
             Object.freeze(["pyright-langserver", Object.freeze(["--stdio"])]),
             Object.freeze(["basedpyright-langserver", Object.freeze(["--stdio"])]),
         ]),
-        cliFallback: Object.freeze(["pyright", Object.freeze(["--outputjson"])]),
+        cliFallbacks: Object.freeze([
+            Object.freeze(["ty", Object.freeze(["check", "--output-format", "concise"])]),
+            Object.freeze(["pyrefly", Object.freeze(["check"])]),
+            Object.freeze(["pyright", Object.freeze(["--outputjson"])]),
+        ]),
         checkNodeModulesBin: false,
         checkVenvBin: false,
     }),
@@ -57,6 +72,8 @@ const DEFAULT_LSP_SPECS = Object.freeze([
         checkNodeModulesBin: false,
     }),
 ]);
+
+const SUBSECOND_NATIVE_CLI_CHECKERS = new Set(["tsgo", "ty", "pyrefly", "luau-analyze"]);
 
 const EXT_LANGUAGE_IDS = Object.freeze({
     ".ts": "typescript",
@@ -222,7 +239,7 @@ export function resolveLuauLspExtras(absRoot) {
  */
 export function resolveBinary(bin, { absRoot = null, checkNodeModulesBin = false, checkVenvBin = false } = {}) {
     if (!bin || typeof bin !== "string") return null;
-    if (bin.includes("/") || bin.includes("\\") || absRoot) {
+    if (bin.includes("/") || bin.includes("\\") || (absRoot && (checkNodeModulesBin || checkVenvBin))) {
         return resolveSharedBinary(bin, { absRoot, checkNodeModulesBin, checkVenvBin, cache: null });
     }
     const pathEnv = process.env.PATH || "";
@@ -251,6 +268,37 @@ function normalizeCmdTuple(entry) {
     if (typeof entry === "object" && typeof entry.bin === "string") {
         return { bin: entry.bin, args: Array.isArray(entry.args) ? [...entry.args] : [] };
     }
+    return null;
+}
+
+function getCliCandidates(spec, luauExtras = null) {
+    const raw = Array.isArray(spec.cliFallbacks) ? spec.cliFallbacks : spec.cliFallback ? [spec.cliFallback] : [];
+    const tuples = raw.map(normalizeCmdTuple).filter(Boolean);
+    const preferLuauLsp =
+        spec.id === "luau" &&
+        Boolean(luauExtras?.isRobloxProject || luauExtras?.hasSourcemap || luauExtras?.defs?.length > 0);
+    if (!preferLuauLsp) return tuples;
+    return [...tuples.filter((t) => t.bin === "luau-lsp"), ...tuples.filter((t) => t.bin !== "luau-lsp")];
+}
+
+function buildCliCommand(spec, tuple, binPath, { root, matchedConfig, luauExtras }) {
+    const tsJsConfigArgs =
+        spec.id === "typescript" && (tuple.bin === "tsc" || tuple.bin === "tsgo") && matchedConfig === "jsconfig.json"
+            ? ["-p", "jsconfig.json"]
+            : [];
+    const args =
+        luauExtras && tuple.bin !== "luau-analyze"
+            ? [...tuple.args, ...luauExtras.cliExtraArgs]
+            : [...tuple.args, ...tsJsConfigArgs];
+    return toolCommand(binPath, args, tuple.bin, root);
+}
+
+function findMatchingConfigMarker(root, spec, fileExt) {
+    const markers = Array.isArray(spec.configMarkers) ? spec.configMarkers : [];
+    for (const marker of markers) {
+        if (marker && existsSync(join(root, marker))) return marker;
+    }
+    if (spec.id === "luau" && (fileExt === ".luau" || hasLuauSourceFiles(root))) return "*.luau";
     return null;
 }
 
@@ -338,17 +386,7 @@ export function detectRepoLspTargets(
         const exts = Array.isArray(spec.extensions) ? spec.extensions.map((e) => String(e).toLowerCase()) : [];
         if (fileExt && exts.length > 0 && !exts.includes(fileExt)) continue;
 
-        const markers = Array.isArray(spec.configMarkers) ? spec.configMarkers : [];
-        let matchedConfig = null;
-        for (const marker of markers) {
-            if (marker && existsSync(join(root, marker))) {
-                matchedConfig = marker;
-                break;
-            }
-        }
-        if (!matchedConfig && spec.id === "luau" && (fileExt === ".luau" || hasLuauSourceFiles(root))) {
-            matchedConfig = "*.luau";
-        }
+        const matchedConfig = findMatchingConfigMarker(root, spec, fileExt);
         if (!matchedConfig) continue;
 
         const checkNodeBin = Boolean(allowLocalBin || spec.checkNodeModulesBin === true);
@@ -373,22 +411,15 @@ export function detectRepoLspTargets(
         }
 
         let cliCmd = null;
-        const cliTuple = normalizeCmdTuple(spec.cliFallback);
-        if (cliTuple) {
+        for (const cliTuple of getCliCandidates(spec, luauExtras)) {
             const binPath = resolveBinary(cliTuple.bin, {
                 absRoot: root,
                 checkNodeModulesBin: checkNodeBin,
                 checkVenvBin,
             });
             if (binPath) {
-                const tsJsConfigArgs =
-                    spec.id === "typescript" && cliTuple.bin === "tsc" && matchedConfig === "jsconfig.json"
-                        ? ["-p", "jsconfig.json"]
-                        : [];
-                const args = luauExtras
-                    ? [...cliTuple.args, ...luauExtras.cliExtraArgs]
-                    : [...cliTuple.args, ...tsJsConfigArgs];
-                cliCmd = toolCommand(binPath, args, cliTuple.bin, root);
+                cliCmd = buildCliCommand(spec, cliTuple, binPath, { root, matchedConfig, luauExtras });
+                break;
             }
         }
 
@@ -400,11 +431,83 @@ export function detectRepoLspTargets(
             extensions: exts,
             lspCmd,
             cliCmd,
+            isNativeFast: Boolean(
+                (cliCmd && SUBSECOND_NATIVE_CLI_CHECKERS.has(cliCmd.command)) ||
+                    (lspCmd && SUBSECOND_NATIVE_CLI_CHECKERS.has(lspCmd.command)),
+            ),
             skipAutoPostEdit: Boolean(luauExtras?.missingRobloxDefs),
         });
     }
 
     return results;
+}
+
+function findFirstFastShadowBinary(candidates, { root, checkNodeBin, checkVenvBin }) {
+    for (const tuple of candidates) {
+        const binPath = resolveBinary(tuple.bin, {
+            absRoot: root,
+            checkNodeModulesBin: checkNodeBin,
+            checkVenvBin,
+        });
+        if (binPath) return { tuple, binPath };
+    }
+    return null;
+}
+
+function matchNativeShadowSpec(spec, absRoot, fileExt, { extraSpecs, allowLocalBin }) {
+    if (!spec?.id) return null;
+    const exts = Array.isArray(spec.extensions) ? spec.extensions.map((e) => String(e).toLowerCase()) : [];
+    if (exts.length > 0 && !exts.includes(fileExt)) return null;
+
+    const checkNodeBin = Boolean(allowLocalBin || spec.checkNodeModulesBin === true);
+    const checkVenvBin = Boolean(allowLocalBin || spec.checkVenvBin === true);
+    const allowCustomFast = Boolean(extraSpecs && spec.shadowFast === true);
+    const candidates = getCliCandidates(spec).filter(
+        (t) => SUBSECOND_NATIVE_CLI_CHECKERS.has(t.bin) || allowCustomFast,
+    );
+    if (candidates.length === 0) return null;
+
+    const localRoot = checkNodeBin || checkVenvBin ? resolve(absRoot) : null;
+    const hit = findFirstFastShadowBinary(candidates, { root: localRoot, checkNodeBin, checkVenvBin });
+    if (!hit) return null;
+
+    const resolvedRoot = localRoot ?? resolve(absRoot);
+    if (!existsSync(resolvedRoot)) return null;
+    const matchedConfig = findMatchingConfigMarker(resolvedRoot, spec, fileExt);
+    if (!matchedConfig) return null;
+
+    const luauExtras = spec.id === "luau" ? resolveLuauLspExtras(resolvedRoot) : null;
+    if (spec.id === "luau" && hit.tuple.bin === "luau-analyze" && luauExtras?.isRobloxProject) return null;
+
+    const cliCmd = buildCliCommand(spec, hit.tuple, hit.binPath, { root: resolvedRoot, matchedConfig, luauExtras });
+    return {
+        id: spec.id,
+        configFile: matchedConfig,
+        extensions: exts,
+        cliCmd,
+        isNativeFast: true,
+        skipAutoPostEdit: Boolean(luauExtras?.missingRobloxDefs),
+    };
+}
+
+/**
+ * Fast cached check for a sub-second native CLI type-checker (`tsgo`, `ty`, `pyrefly`, `luau-analyze`)
+ * suitable for non-blocking background shadow checks. Checks cached binary presence BEFORE touching
+ * the filesystem so repos without native checkers installed incur ~0ms overhead and 0 spawns.
+ */
+export function detectNativeShadowTarget(
+    absRoot,
+    filePath,
+    { extraSpecs = null, replaceSpecs = false, allowLocalBin = process.env.PLEXER_LSP_ALLOW_LOCAL_BIN === "1" } = {},
+) {
+    if (!absRoot || typeof absRoot !== "string" || !filePath) return null;
+    const fileExt = extname(String(filePath)).toLowerCase();
+    if (!fileExt) return null;
+    for (const spec of mergeSpecs(extraSpecs, replaceSpecs)) {
+        const match = matchNativeShadowSpec(spec, absRoot, fileExt, { extraSpecs, allowLocalBin });
+        if (match) return match;
+    }
+    return null;
 }
 
 export function normalizeDiagnosticFile(rawFile, absRoot) {
@@ -452,7 +555,7 @@ function dedupeDiagnostics(items) {
     return out;
 }
 
-function parseTscDiagnostics(stdout, stderr, absRoot) {
+function parseTscDiagnostics(stdout, stderr, absRoot, source = "tsc") {
     const combined = `${stdout || ""}\n${stderr || ""}`;
     const lines = combined.split(/\r?\n/);
     const out = [];
@@ -476,11 +579,11 @@ function parseTscDiagnostics(stdout, stderr, absRoot) {
                 severity,
                 code: m[5],
                 message: m[6].trim(),
-                source: "tsc",
+                source,
             });
             continue;
         }
-        // Fold indented tsc detail continuation line onto previous diagnostic
+        // Fold indented tsc/tsgo detail continuation line onto previous diagnostic
         if (/^\s{2,}\S/.test(rawLine) && out.length > 0) {
             const prev = out[out.length - 1];
             const extra = rawLine.trim();
@@ -492,78 +595,288 @@ function parseTscDiagnostics(stdout, stderr, absRoot) {
     return dedupeDiagnostics(out);
 }
 
-function parseLuauDiagnostics(stdout, stderr, absRoot) {
+function classifyLuauSeverity(explicitSev, code) {
+    if (explicitSev === "error" || (/error$/i.test(code) && explicitSev !== "warning")) return "error";
+    if (explicitSev === "warning" || LUAU_WARNING_CODES.has(code) || (/warning/i.test(code) && !/error/i.test(code))) {
+        return "warning";
+    }
+    if (explicitSev === "info" || explicitSev === "hint" || (/info|hint/i.test(code) && !/error|warning/i.test(code))) {
+        return "info";
+    }
+    return "error";
+}
+
+function parseLuauLine(line, absRoot, source) {
+    const parenRe =
+        /^(.+?)\((\d+),(\d+)(?:-(\d+),(\d+))?\):\s*(?:\((Warning|Error|Info|Hint)\)\s*)?([A-Za-z][A-Za-z0-9_]*)\s*:\s*(.+)$/;
+    const m = parenRe.exec(line);
+    if (m) {
+        const lineNum = Math.max(1, Number.parseInt(m[2], 10) || 1);
+        const colNum = Math.max(1, Number.parseInt(m[3], 10) || 1);
+        const endLine = m[4] ? Math.max(lineNum, Number.parseInt(m[4], 10) || lineNum) : lineNum;
+        const code = m[7];
+        return {
+            file: normalizeDiagnosticFile(m[1], absRoot),
+            line: lineNum,
+            col: colNum,
+            endLine,
+            severity: classifyLuauSeverity((m[6] || "").toLowerCase(), code),
+            code,
+            message: m[8].trim(),
+            source,
+        };
+    }
+    // luau-analyze --formatter=plain: file.luau:2:19-24: (W0) TypeError: msg
+    const plainRe = /^(.+?):(\d+):(\d+)(?:-\d+)?:\s*\(([WE])\d+\)\s*([A-Za-z][A-Za-z0-9_]*)\s*:\s*(.+)$/;
+    const p = plainRe.exec(line);
+    if (p) {
+        const lineNum = Math.max(1, Number.parseInt(p[2], 10) || 1);
+        const colNum = Math.max(1, Number.parseInt(p[3], 10) || 1);
+        const code = p[5];
+        return {
+            file: normalizeDiagnosticFile(p[1], absRoot),
+            line: lineNum,
+            col: colNum,
+            endLine: lineNum,
+            severity: classifyLuauSeverity("", code),
+            code,
+            message: p[6].trim(),
+            source,
+        };
+    }
+    // luau-analyze --formatter=gnu: file.luau:2.19-2.24: TypeError: msg
+    const gnuRe = /^(.+?):(\d+)\.(\d+)(?:-(\d+)\.(\d+))?:\s*([A-Za-z][A-Za-z0-9_]*)\s*:\s*(.+)$/;
+    const g = gnuRe.exec(line);
+    if (g) {
+        const lineNum = Math.max(1, Number.parseInt(g[2], 10) || 1);
+        const colNum = Math.max(1, Number.parseInt(g[3], 10) || 1);
+        const endLine = g[4] ? Math.max(lineNum, Number.parseInt(g[4], 10) || lineNum) : lineNum;
+        const code = g[6];
+        return {
+            file: normalizeDiagnosticFile(g[1], absRoot),
+            line: lineNum,
+            col: colNum,
+            endLine,
+            severity: classifyLuauSeverity("", code),
+            code,
+            message: g[7].trim(),
+            source,
+        };
+    }
+    const colonRe = /^(.+?):(\d+):(\d+):\s*(error|warning|info|hint)\s*:\s*(.+)$/i;
+    const c = colonRe.exec(line);
+    if (!c) return null;
+    const lineNum = Math.max(1, Number.parseInt(c[2], 10) || 1);
+    const colNum = Math.max(1, Number.parseInt(c[3], 10) || 1);
+    const rawSev = c[4].toLowerCase();
+    return {
+        file: normalizeDiagnosticFile(c[1], absRoot),
+        line: lineNum,
+        col: colNum,
+        endLine: lineNum,
+        severity: rawSev === "error" ? "error" : rawSev === "warning" ? "warning" : "info",
+        code: null,
+        message: c[5].trim(),
+        source,
+    };
+}
+
+function parseLuauDiagnostics(stdout, stderr, absRoot, source = "luau-lsp") {
+    const combined = `${stdout || ""}\n${stderr || ""}`;
+    const out = [];
+    for (const rawLine of combined.split(/\r?\n/)) {
+        const line = rawLine.trim();
+        if (!line) continue;
+        const parsed = parseLuauLine(line, absRoot, source);
+        if (parsed) out.push(parsed);
+    }
+    return dedupeDiagnostics(out);
+}
+
+function normalizeSeverity(raw) {
+    const s = String(raw || "error").toLowerCase();
+    if (s === "error" || s === "err") return "error";
+    if (s === "warning" || s === "warn") return "warning";
+    return "info";
+}
+
+function parseTyDiagnostics(stdout, stderr, absRoot) {
     const combined = `${stdout || ""}\n${stderr || ""}`;
     const lines = combined.split(/\r?\n/);
     const out = [];
-    // Matches:
-    //   file.luau(12,5-12,15): TypeError: msg
-    //   file.luau(12,5): (Warning) LocalUnused: msg
-    //   file.luau(12,5-14,1): Warning: msg
-    const parenRe =
-        /^(.+?)\((\d+),(\d+)(?:-(\d+),(\d+))?\):\s*(?:\((Warning|Error|Info|Hint)\)\s*)?([A-Za-z][A-Za-z0-9_]*)\s*:\s*(.+)$/;
-    const colonRe = /^(.+?):(\d+):(\d+):\s*(error|warning|info|hint)\s*:\s*(.+)$/i;
+    const conciseRe = /^(.+?):(\d+):(\d+):\s+(error|warning|info|note|help)(?:\[([^\]]+)\])?:?\s+(.+)$/i;
+    const headerRe = /^(error|warning|info|note|help)(?:\[([^\]]+)\])?:\s+(.+)$/i;
+    const arrowRe = /^\s*-->\s+(.+?):(\d+):(\d+)\s*$/;
+    let pending = null;
 
     for (const rawLine of lines) {
-        const line = rawLine.trim();
-        if (!line) continue;
-
-        const m = parenRe.exec(line);
+        const line = rawLine.trimEnd();
+        const trimmed = line.trim();
+        if (!trimmed) {
+            pending = null;
+            continue;
+        }
+        const m = conciseRe.exec(trimmed);
         if (m) {
+            pending = null;
             const lineNum = Math.max(1, Number.parseInt(m[2], 10) || 1);
             const colNum = Math.max(1, Number.parseInt(m[3], 10) || 1);
-            const endLine = m[4] ? Math.max(lineNum, Number.parseInt(m[4], 10) || lineNum) : lineNum;
-            const explicitSev = (m[6] || "").toLowerCase();
-            const code = m[7];
-            const message = m[8].trim();
-
-            let severity = "error";
-            if (explicitSev === "error" || (/error$/i.test(code) && explicitSev !== "warning")) {
-                severity = "error";
-            } else if (
-                explicitSev === "warning" ||
-                LUAU_WARNING_CODES.has(code) ||
-                (/warning/i.test(code) && !/error/i.test(code))
-            ) {
-                severity = "warning";
-            } else if (
-                explicitSev === "info" ||
-                explicitSev === "hint" ||
-                (/info|hint/i.test(code) && !/error|warning/i.test(code))
-            ) {
-                severity = "info";
-            }
-
             out.push({
                 file: normalizeDiagnosticFile(m[1], absRoot),
                 line: lineNum,
                 col: colNum,
-                endLine,
-                severity,
-                code,
-                message,
-                source: "luau-lsp",
+                endLine: lineNum,
+                severity: normalizeSeverity(m[4]),
+                code: m[5] || null,
+                message: m[6].trim(),
+                source: "ty",
             });
             continue;
         }
-
-        const c = colonRe.exec(line);
-        if (c) {
-            const lineNum = Math.max(1, Number.parseInt(c[2], 10) || 1);
-            const colNum = Math.max(1, Number.parseInt(c[3], 10) || 1);
-            const rawSev = c[4].toLowerCase();
-            const severity = rawSev === "error" ? "error" : rawSev === "warning" ? "warning" : "info";
+        const h = headerRe.exec(trimmed);
+        if (h) {
+            pending = { severity: normalizeSeverity(h[1]), code: h[2] || null, message: h[3].trim() };
+            continue;
+        }
+        const a = pending ? arrowRe.exec(line) : null;
+        if (a) {
+            const lineNum = Math.max(1, Number.parseInt(a[2], 10) || 1);
+            const colNum = Math.max(1, Number.parseInt(a[3], 10) || 1);
             out.push({
-                file: normalizeDiagnosticFile(c[1], absRoot),
+                file: normalizeDiagnosticFile(a[1], absRoot),
                 line: lineNum,
                 col: colNum,
                 endLine: lineNum,
-                severity,
-                code: null,
-                message: c[5].trim(),
-                source: "luau-lsp",
+                severity: pending.severity,
+                code: pending.code,
+                message: pending.message,
+                source: "ty",
             });
+            pending = null;
         }
+    }
+    return dedupeDiagnostics(out);
+}
+
+function tryParsePyreflyJson(rawOut) {
+    const endIdx = rawOut.lastIndexOf("}");
+    if (endIdx <= 0) return null;
+    let startIdx = rawOut.indexOf("{");
+    while (startIdx >= 0 && startIdx < endIdx) {
+        try {
+            const parsed = JSON.parse(rawOut.slice(startIdx, endIdx + 1));
+            if (parsed && typeof parsed === "object" && Array.isArray(parsed.errors)) return parsed;
+        } catch {
+            /* try next brace */
+        }
+        startIdx = rawOut.indexOf("{", startIdx + 1);
+    }
+    return null;
+}
+
+function parsePyreflyJsonErrors(errors, absRoot) {
+    const out = [];
+    for (const d of errors) {
+        if (!d || typeof d !== "object" || !d.path) continue;
+        const lineNum = Math.max(1, Number.parseInt(d.line, 10) || 1);
+        const colNum = Math.max(1, Number.parseInt(d.column, 10) || 1);
+        const endLine = Math.max(lineNum, Number.parseInt(d.stop_line, 10) || lineNum);
+        const msg = String(d.concise_description || d.description || d.message || "")
+            .replace(/\s+/g, " ")
+            .trim();
+        out.push({
+            file: normalizeDiagnosticFile(d.path, absRoot),
+            line: lineNum,
+            col: colNum,
+            endLine,
+            severity: normalizeSeverity(d.severity || "error"),
+            code: d.name ? String(d.name) : d.code != null ? String(d.code) : null,
+            message: msg,
+            source: "pyrefly",
+        });
+    }
+    return dedupeDiagnostics(out);
+}
+
+function parsePyreflyLine(trimmed, absRoot) {
+    const prefixRe =
+        /^(ERROR|WARN|WARNING|INFO)\s+(.+?):(\d+):(\d+)(?:-\d+(?::\d+)?)?:\s*(.+?)(?:\s+\[([A-Za-z0-9_.-]+)\])?\s*$/;
+    const m = prefixRe.exec(trimmed);
+    if (m) {
+        const lineNum = Math.max(1, Number.parseInt(m[3], 10) || 1);
+        const colNum = Math.max(1, Number.parseInt(m[4], 10) || 1);
+        return {
+            file: normalizeDiagnosticFile(m[2], absRoot),
+            line: lineNum,
+            col: colNum,
+            endLine: lineNum,
+            severity: normalizeSeverity(m[1]),
+            code: m[6] || null,
+            message: m[5].trim(),
+            source: "pyrefly",
+        };
+    }
+    const locFirstRe =
+        /^(.+?):(\d+):(\d+)(?:-\d+(?::\d+)?)?:\s*(ERROR|WARN|WARNING|INFO)\s*:?\s*(.+?)(?:\s+\[([A-Za-z0-9_.-]+)\])?\s*$/;
+    const f = locFirstRe.exec(trimmed);
+    if (!f) return null;
+    const lineNum = Math.max(1, Number.parseInt(f[2], 10) || 1);
+    const colNum = Math.max(1, Number.parseInt(f[3], 10) || 1);
+    return {
+        file: normalizeDiagnosticFile(f[1], absRoot),
+        line: lineNum,
+        col: colNum,
+        endLine: lineNum,
+        severity: normalizeSeverity(f[4]),
+        code: f[6] || null,
+        message: f[5].trim(),
+        source: "pyrefly",
+    };
+}
+
+function parsePyreflyDiagnostics(stdout, stderr, absRoot) {
+    const rawOut = String(stdout || "").trim();
+    if (rawOut.includes('"errors"')) {
+        const parsed = tryParsePyreflyJson(rawOut);
+        if (parsed) return parsePyreflyJsonErrors(parsed.errors, absRoot);
+    }
+    const combined = `${stdout || ""}\n${stderr || ""}`;
+    const out = [];
+    const multiHeaderRe = /^(ERROR|WARN|WARNING|INFO)\s+(.+?)(?:\s+\[([A-Za-z0-9_.-]+)\])?\s*$/;
+    const arrowRe = /^\s*-->\s+(.+?):(\d+):(\d+)(?:-\d+(?::\d+)?)?\s*$/;
+    let pending = null;
+
+    for (const rawLine of combined.split(/\r?\n/)) {
+        const trimmed = rawLine.trim();
+        if (!trimmed) {
+            pending = null;
+            continue;
+        }
+        const single = parsePyreflyLine(trimmed, absRoot);
+        if (single) {
+            pending = null;
+            out.push(single);
+            continue;
+        }
+        const a = pending ? arrowRe.exec(rawLine) : null;
+        if (a) {
+            const lineNum = Math.max(1, Number.parseInt(a[2], 10) || 1);
+            const colNum = Math.max(1, Number.parseInt(a[3], 10) || 1);
+            out.push({
+                file: normalizeDiagnosticFile(a[1], absRoot),
+                line: lineNum,
+                col: colNum,
+                endLine: lineNum,
+                severity: pending.severity,
+                code: pending.code,
+                message: pending.message,
+                source: "pyrefly",
+            });
+            pending = null;
+            continue;
+        }
+        const h = multiHeaderRe.exec(trimmed);
+        if (h) pending = { severity: normalizeSeverity(h[1]), code: h[3] || null, message: h[2].trim() };
     }
     return dedupeDiagnostics(out);
 }
@@ -719,24 +1032,61 @@ function parseGoVetDiagnostics(stdout, stderr, absRoot) {
     return dedupeDiagnostics(out);
 }
 
+function parsePythonDiagnosticsAuto(stdout, stderr, absRoot) {
+    const rawOut = String(stdout || "").trim();
+    if (rawOut.includes('"generalDiagnostics"')) return parsePyrightDiagnostics(stdout, stderr, absRoot);
+    if (rawOut.includes('"errors"') && tryParsePyreflyJson(rawOut)) {
+        return parsePyreflyDiagnostics(stdout, stderr, absRoot);
+    }
+    const ty = parseTyDiagnostics(stdout, stderr, absRoot);
+    if (ty.length > 0) return ty;
+    const pyrefly = parsePyreflyDiagnostics(stdout, stderr, absRoot);
+    if (pyrefly.length > 0) return pyrefly;
+    return parsePyrightDiagnostics(stdout, stderr, absRoot);
+}
+
 /**
  * Normalize CLI type-checker output into standard diagnostic objects:
  * `{ file, line, col, endLine, severity: 'error'|'warning'|'info', code, message, source }`
  */
-export function parseCliDiagnostics(langId, stdout, stderr, absRoot = null) {
+export function parseCliDiagnostics(langId, stdout, stderr, absRoot = null, { tool = null } = {}) {
     const key = String(langId || "").toLowerCase();
+    const toolKey = String(tool || "").toLowerCase();
     switch (key) {
+        case "tsgo":
+            return parseTscDiagnostics(stdout, stderr, absRoot, "tsgo");
         case "typescript":
         case "javascript":
         case "ts":
         case "js":
-            return parseTscDiagnostics(stdout, stderr, absRoot);
+        case "tsc":
+            return parseTscDiagnostics(stdout, stderr, absRoot, toolKey === "tsgo" ? "tsgo" : "tsc");
+        case "luau-analyze":
+            return parseLuauDiagnostics(stdout, stderr, absRoot, "luau-analyze");
         case "luau":
         case "lua":
-            return parseLuauDiagnostics(stdout, stderr, absRoot);
+        case "luau-lsp":
+            return parseLuauDiagnostics(
+                stdout,
+                stderr,
+                absRoot,
+                toolKey === "luau-analyze" ? "luau-analyze" : "luau-lsp",
+            );
+        case "ty":
+            return parseTyDiagnostics(stdout, stderr, absRoot);
+        case "pyrefly":
+            return parsePyreflyDiagnostics(stdout, stderr, absRoot);
+        case "pyright":
+        case "basedpyright":
+            return parsePyrightDiagnostics(stdout, stderr, absRoot);
         case "python":
         case "py":
-            return parsePyrightDiagnostics(stdout, stderr, absRoot);
+            if (toolKey === "ty") return parseTyDiagnostics(stdout, stderr, absRoot);
+            if (toolKey === "pyrefly") return parsePyreflyDiagnostics(stdout, stderr, absRoot);
+            if (toolKey === "pyright" || toolKey === "basedpyright") {
+                return parsePyrightDiagnostics(stdout, stderr, absRoot);
+            }
+            return parsePythonDiagnosticsAuto(stdout, stderr, absRoot);
         case "rust":
         case "rs":
             return parseCargoDiagnostics(stdout, stderr, absRoot);

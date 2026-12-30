@@ -35,6 +35,15 @@ function updatePendingLspFiles(agyState, key, nextEntry = null) {
 
 function isCachedLspFresh(cached, pending) {
     if (!cached?.warm) return false;
+    if (cached.source === "shadow") {
+        if (!pending.shadow) return false;
+        if (pending.shadowTargetVersion != null && cached.version != null) {
+            return cached.version >= pending.shadowTargetVersion;
+        }
+        if (typeof cached.seq === "number" && cached.seq > (pending.prevShadowSeq ?? 0)) return true;
+        const upd = Number(cached.updatedAt ?? 0);
+        return upd > 0 && upd >= (pending.afterTs ?? 0);
+    }
     if (cached.updatedAt === undefined && cached.version === undefined && cached.seq === undefined) return true;
     if (pending.targetVersion != null && cached.version != null) return cached.version >= pending.targetVersion;
     if (pending.prevVersion != null && cached.version != null && cached.version > pending.prevVersion) return true;
@@ -72,11 +81,17 @@ export function collectPostEditLspAdvisory(ctx) {
         const root = absRoot || resolve(repoRoot);
         const key = `${root}::${rel}`;
         const beforeSnap = opts.lspPool.getCachedDiagnostics(repoRoot, rel);
+        const beforeIsShadow = beforeSnap?.source === "shadow";
         const prevUpdatedAt = Number(beforeSnap?.updatedAt ?? 0);
-        const prevVersion = beforeSnap?.version ?? null;
-        const prevSeq = typeof beforeSnap?.seq === "number" ? beforeSnap.seq : null;
+        const prevVersion = beforeIsShadow ? null : (beforeSnap?.version ?? null);
+        const prevSeq = !beforeIsShadow && typeof beforeSnap?.seq === "number" ? beforeSnap.seq : null;
+        const prevShadowSeq = beforeIsShadow && typeof beforeSnap?.seq === "number" ? beforeSnap.seq : 0;
         const afterTs = Date.now();
         const notifyRes = opts.lspPool.notifyFileChanged(repoRoot, rel, afterText);
+        const shadowRes =
+            !notifyRes?.warm && typeof opts.lspPool.scheduleShadowCheck === "function"
+                ? opts.lspPool.scheduleShadowCheck(repoRoot, rel, { timeoutMs: opts.shadowCheckTimeoutMs })
+                : null;
         const pending = {
             absRoot: root,
             rel,
@@ -85,15 +100,20 @@ export function collectPostEditLspAdvisory(ctx) {
             prevUpdatedAt,
             prevVersion,
             prevSeq,
+            prevShadowSeq,
             targetVersion: notifyRes?.version ?? null,
-            warm: Boolean(notifyRes?.warm || beforeSnap?.warm),
+            shadowTargetVersion: shadowRes?.scheduled ? (shadowRes.version ?? null) : null,
+            shadow: Boolean(shadowRes?.scheduled),
+            warm: Boolean(notifyRes?.warm || (!beforeIsShadow && beforeSnap?.warm)),
         };
         const cached = opts.lspPool.getCachedDiagnostics(repoRoot, rel);
         if (isCachedLspFresh(cached, pending)) {
             updatePendingLspFiles(agyState, key, null);
             return applyLspDiagnosticsSnapshot(agyState, pending, cached);
         }
-        if (!notifyRes || notifyRes.warm || notifyRes.queued) updatePendingLspFiles(agyState, key, pending);
+        if (!notifyRes || notifyRes.warm || notifyRes.queued || shadowRes?.scheduled) {
+            updatePendingLspFiles(agyState, key, pending);
+        }
     } catch {
         /* LSP advisory is strictly best-effort and non-blocking */
     }

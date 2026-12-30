@@ -7,10 +7,18 @@ import { MAX_SOURCE_READ_BYTES, isOutsideRelativePath, resolveSafeRepoFile } fro
 import { isSensitivePath } from "../util/paths.js";
 import { buildLspChildEnv, canonicalUriKey, createJsonRpcLspClient, filePathToUri } from "./jsonrpc-client.js";
 import { killChildProcessTree } from "../util/process.js";
-import { detectRepoLspTargets, languageIdForFile, normalizeDiagnosticFile, parseCliDiagnostics } from "./registry.js";
+import {
+    detectNativeShadowTarget,
+    detectRepoLspTargets,
+    languageIdForFile,
+    normalizeDiagnosticFile,
+    parseCliDiagnostics,
+} from "./registry.js";
 
 const DEFAULT_MAX_SERVERS = 2;
 const DEFAULT_IDLE_MS = 5 * 60_000;
+const DEFAULT_SHADOW_CHECK_TIMEOUT_MS = 240;
+const MAX_SHADOW_CACHE_ENTRIES = 64;
 const MAX_CLI_OUTPUT_BYTES = 16 * 1024 * 1024;
 const BOOT_FAIL_BACKOFF_MS = 30_000;
 
@@ -84,7 +92,7 @@ function collectOutput(stream) {
     return output;
 }
 
-function runCliProcess(bin, args, { cwd, timeoutMs }) {
+function runCliProcess(bin, args, { cwd, timeoutMs, onSpawn = null }) {
     return new Promise((res) => {
         let child;
         try {
@@ -101,6 +109,7 @@ function runCliProcess(bin, args, { cwd, timeoutMs }) {
         }
 
         const kill = (signal) => killChildProcessTree(child, signal, { detached: true });
+        onSpawn?.({ child, kill });
         const onParentExit = () => kill("SIGKILL");
         process.once("exit", onParentExit);
 
@@ -132,22 +141,38 @@ function runCliProcess(bin, args, { cwd, timeoutMs }) {
     });
 }
 
-/** Runs the command line checker of `target` for the whole repo and keeps what belongs to `doc`, if given. */
-async function runCliDiagnostics(root, doc, target, deadline) {
-    const { bin, command, args } = target.cliCmd;
-    const needsPath =
+function buildCliInvocationArgs(target, doc) {
+    const { command, args } = target.cliCmd;
+    const isLuauAnalyze = target.id === "luau" && command === "luau-analyze" && args.every((a) => a.startsWith("-"));
+    const isLuauLspAnalyze =
         target.id === "luau" &&
         command === "luau-lsp" &&
         args[0] === "analyze" &&
         args.slice(1).every((a) => a.startsWith("-"));
-    const proc = await runCliProcess(bin, needsPath ? [...args, doc?.relFile ?? "."] : args, {
+    if (isLuauAnalyze || isLuauLspAnalyze) return [...args, doc?.relFile ?? "."];
+    const isScopedPyNative =
+        doc?.relFile &&
+        target.id === "python" &&
+        (command === "ty" || command === "pyrefly") &&
+        args[0] === "check" &&
+        args.slice(1).every((a, idx, arr) => a.startsWith("-") || arr[idx - 1] === "--output-format");
+    if (isScopedPyNative) return [...args, doc.relFile];
+    return args;
+}
+
+/** Runs the command line checker of `target` for the whole repo and keeps what belongs to `doc`, if given. */
+async function runCliDiagnostics(root, doc, target, deadline, { minTimeoutMs = 250, onSpawn = null } = {}) {
+    const { bin, command } = target.cliCmd;
+    const proc = await runCliProcess(bin, buildCliInvocationArgs(target, doc), {
         cwd: root,
-        timeoutMs: Math.max(250, deadline - Date.now()),
+        timeoutMs: Math.max(minTimeoutMs, deadline - Date.now()),
+        onSpawn,
     });
-    const diagnostics = parseCliDiagnostics(target.id, proc.stdout, proc.stderr, root);
+    const diagnostics = parseCliDiagnostics(target.id, proc.stdout, proc.stderr, root, { tool: command });
     return {
         ok: !proc.error && !proc.timedOut && !proc.truncated,
         source: "cli",
+        tool: command,
         langId: target.id,
         diagnostics: doc ? diagnostics.filter((d) => sameRelPath(d.file, doc.relFile)) : diagnostics,
         warm: false,
@@ -175,20 +200,145 @@ class LspPool {
     #maxServers;
     #idleMs;
     #specsOverride;
+    #shadowTimeoutMs;
     #entries = new Map(); // `${root}::${langId}` -> entry, least recently used first
     #pendingShutdowns = new Set();
     #failedBoots = new Map(); // `${root}::${langId}` -> timestampMs
+    #shadowCache = new Map(); // `${root}::${relFile}` -> { langId, tool, diagnostics, updatedAt, version, seq }
+    #shadowRuns = new Map(); // `${root}::${relFile}` -> { version, cancelled, kill }
+    #shadowVersions = new Map(); // `${root}::${relFile}` -> number
+    #shadowSeq = 0;
     #shuttingDown = false;
 
-    constructor({ maxServers = DEFAULT_MAX_SERVERS, idleMs = DEFAULT_IDLE_MS, specsOverride = null } = {}) {
+    constructor({
+        maxServers = DEFAULT_MAX_SERVERS,
+        idleMs = DEFAULT_IDLE_MS,
+        specsOverride = null,
+        shadowCheckTimeoutMs = DEFAULT_SHADOW_CHECK_TIMEOUT_MS,
+    } = {}) {
         this.#maxServers = Math.max(1, Number.isFinite(maxServers) ? Math.floor(maxServers) : DEFAULT_MAX_SERVERS);
         this.#idleMs = Number.isFinite(idleMs) ? Math.max(0, idleMs) : DEFAULT_IDLE_MS;
         this.#specsOverride = specsOverride;
+        const rawShadow = Number(shadowCheckTimeoutMs);
+        this.#shadowTimeoutMs =
+            Number.isFinite(rawShadow) && rawShadow > 0
+                ? Math.max(20, Math.min(rawShadow, DEFAULT_SHADOW_CHECK_TIMEOUT_MS))
+                : DEFAULT_SHADOW_CHECK_TIMEOUT_MS;
     }
 
     #detectTargets(root, filePath) {
         const extraSpecs = this.#specsOverride;
         return detectRepoLspTargets(root, extraSpecs ? { filePath, extraSpecs, replaceSpecs: true } : { filePath });
+    }
+
+    #detectShadowTarget(root, filePath) {
+        const extraSpecs = this.#specsOverride;
+        return detectNativeShadowTarget(root, filePath, extraSpecs ? { extraSpecs, replaceSpecs: true } : {});
+    }
+
+    #storeShadowResult(shadowKey, record) {
+        this.#shadowCache.delete(shadowKey);
+        this.#shadowCache.set(shadowKey, record);
+        while (this.#shadowCache.size > MAX_SHADOW_CACHE_ENTRIES) {
+            this.#shadowCache.delete(this.#shadowCache.keys().next().value);
+        }
+    }
+
+    #cancelShadowRun(shadowKey) {
+        const prev = this.#shadowRuns.get(shadowKey);
+        if (!prev) return;
+        prev.cancelled = true;
+        this.#shadowRuns.delete(shadowKey);
+        try {
+            prev.kill?.("SIGTERM");
+        } catch {
+            /* ignore exited process */
+        }
+    }
+
+    #clearShadowForFile(shadowKey) {
+        this.#cancelShadowRun(shadowKey);
+        this.#shadowCache.delete(shadowKey);
+    }
+
+    /**
+     * Triggers an opportunistic, strictly non-blocking background native type-check (`< 250ms` budget)
+     * when a sub-second native checker (`tsgo`, `ty`, `pyrefly`, `luau-analyze`) is detected on PATH.
+     * Returns synchronously with `{ scheduled: false }` and 0 spawns when absent.
+     */
+    scheduleShadowCheck(absRoot, relFile, { timeoutMs = null } = {}) {
+        const none = { scheduled: false, queued: false, langId: null, tool: null };
+        if (this.#shuttingDown || !absRoot || !relFile || process.env.PLEXER_NO_SHADOW_CHECK === "1") return none;
+        const root = canonicalizeRoot(absRoot);
+        const doc = normalizeRelPath(root, relFile);
+        if (!doc) return none;
+        const target = this.#detectShadowTarget(root, doc.relFile);
+        if (!target?.cliCmd || target.skipAutoPostEdit) return none;
+
+        const shadowKey = `${root}::${doc.relFile}`;
+        const version = (this.#shadowVersions.get(shadowKey) ?? 0) + 1;
+        this.#shadowVersions.set(shadowKey, version);
+        this.#cancelShadowRun(shadowKey);
+
+        const rawBudget = Number(timeoutMs);
+        const budgetMs =
+            Number.isFinite(rawBudget) && rawBudget > 0
+                ? Math.max(20, Math.min(rawBudget, DEFAULT_SHADOW_CHECK_TIMEOUT_MS))
+                : this.#shadowTimeoutMs;
+        const runState = { version, cancelled: false, kill: null };
+        this.#shadowRuns.set(shadowKey, runState);
+
+        setImmediate(() => {
+            if (runState.cancelled || this.#shuttingDown || this.#shadowRuns.get(shadowKey) !== runState) return;
+            void runCliDiagnostics(root, doc, target, Date.now() + budgetMs, {
+                minTimeoutMs: Math.min(20, budgetMs),
+                onSpawn: ({ kill }) => {
+                    runState.kill = kill;
+                    if (runState.cancelled || this.#shuttingDown) kill("SIGTERM");
+                },
+            })
+                .then((res) => {
+                    if (this.#shadowRuns.get(shadowKey) === runState) this.#shadowRuns.delete(shadowKey);
+                    if (runState.cancelled || this.#shuttingDown || !res?.ok) return;
+                    const seq = ++this.#shadowSeq;
+                    this.#storeShadowResult(shadowKey, {
+                        warm: true,
+                        source: "shadow",
+                        tool: target.cliCmd.command,
+                        langId: target.id,
+                        diagnostics: res.diagnostics,
+                        updatedAt: Date.now(),
+                        version,
+                        seq,
+                    });
+                })
+                .catch(() => {
+                    if (this.#shadowRuns.get(shadowKey) === runState) this.#shadowRuns.delete(shadowKey);
+                });
+        });
+
+        return {
+            scheduled: true,
+            queued: true,
+            langId: target.id,
+            tool: target.cliCmd.command,
+            version,
+        };
+    }
+
+    invalidateShadowCache(absRoot = null) {
+        if (!absRoot) {
+            for (const key of [...this.#shadowRuns.keys()]) this.#cancelShadowRun(key);
+            this.#shadowCache.clear();
+            return;
+        }
+        const prefix = `${canonicalizeRoot(absRoot)}::`;
+        for (const key of [...this.#shadowRuns.keys()]) {
+            if (key.startsWith(prefix)) this.#cancelShadowRun(key);
+        }
+        for (const key of [...this.#shadowCache.keys()]) {
+            if (key.startsWith(prefix)) this.#shadowCache.delete(key);
+        }
     }
 
     #findEntry(root, relFile, isUsable = () => true) {
@@ -332,6 +482,7 @@ class LspPool {
         const { client, langId, pendingDocs } = entry;
         const languageId = languageIdForFile(doc.absFile, langId);
         if (entry.status === "ready") {
+            this.#clearShadowForFile(`${root}::${doc.relFile}`);
             const { version, uri, unchanged } = client.openOrUpdateDocument(doc.absFile, content, languageId);
             if (save) client.saveDocument(doc.absFile, content);
             return { warm: true, langId, version, uri, unchanged, queued: false };
@@ -357,18 +508,37 @@ class LspPool {
 
         if (relFile) {
             const doc = normalizeRelPath(root, relFile);
-            const entry = doc && this.#findWarmEntry(root, doc.relFile);
-            if (!entry) return cold;
-            this.#touch(entry);
-            const rec = entry.client.getDiagnostics(doc.absFile);
-            return {
-                warm: true,
-                langId: entry.langId,
-                diagnostics: relativizeDiagnostics(rec?.diagnostics ?? [], root),
-                updatedAt: rec?.updatedAt ?? 0,
-                version: rec?.version ?? null,
-                seq: rec?.seq ?? 0,
-            };
+            if (!doc) return cold;
+            const entry = this.#findWarmEntry(root, doc.relFile);
+            const shadowRec = this.#shadowCache.get(`${root}::${doc.relFile}`) ?? null;
+            if (entry) {
+                this.#touch(entry);
+                const rec = entry.client.getDiagnostics(doc.absFile);
+                const lspUpdatedAt = rec?.updatedAt ?? 0;
+                if (!shadowRec || lspUpdatedAt >= shadowRec.updatedAt) {
+                    return {
+                        warm: true,
+                        langId: entry.langId,
+                        diagnostics: relativizeDiagnostics(rec?.diagnostics ?? [], root),
+                        updatedAt: lspUpdatedAt,
+                        version: rec?.version ?? null,
+                        seq: rec?.seq ?? 0,
+                    };
+                }
+            }
+            if (shadowRec) {
+                return {
+                    warm: true,
+                    source: "shadow",
+                    tool: shadowRec.tool,
+                    langId: shadowRec.langId,
+                    diagnostics: shadowRec.diagnostics,
+                    updatedAt: shadowRec.updatedAt,
+                    version: shadowRec.version,
+                    seq: shadowRec.seq,
+                };
+            }
+            return cold;
         }
 
         const warmEntries = [...this.#entries.values()].filter((e) => e.root === root && e.status === "ready");
@@ -519,6 +689,7 @@ class LspPool {
     async shutdownAll() {
         this.#shuttingDown = true;
         this.#failedBoots.clear();
+        this.invalidateShadowCache();
         for (const entry of this.#entries.values()) this.#shutdownEntry(entry);
         await Promise.all(this.#pendingShutdowns);
         this.#shuttingDown = false;
