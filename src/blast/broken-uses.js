@@ -1820,7 +1820,14 @@ function buildTypeCtx(before, after, path) {
 
 /** True when every changed name is a brand-new top-level non-member definition absent from `old.nodes` and `oldText`. */
 function isPureTopLevelAddition(names, oldSuffixes, nowSuffixes, oldText, nowNodes, removedExternCrates) {
-    if (!names.size || removedExternCrates.length || oldSuffixes.has("__getattr__")) return false;
+    if (
+        !names.size ||
+        removedExternCrates.length ||
+        oldSuffixes.has("__getattr__") ||
+        names.has("__getattr__") ||
+        names.has("__all__")
+    )
+        return false;
     for (const s of oldSuffixes) if (!nowSuffixes.has(s)) return false;
     const added = [];
     for (const n of names) {

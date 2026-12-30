@@ -442,6 +442,28 @@ describe("Wave 7 Track 3: High-precision drift classes D1..D9", () => {
             !brokenLit.some((b) => b.includes("pkg/caller_a.py")),
             `explicit export must not be flagged: ${JSON.stringify(brokenLit)}`,
         );
+
+        // Case 3: newly adding unannotated `__getattr__` returning a non-callable literal to a module with no prior
+        // `__getattr__` must NOT early-exit as a pure top-level addition.
+        const noGaFiles = {
+            "pkg/sub.py": "def helper(): return 1\n",
+            "pkg/__init__.py": "from .sub import helper\n",
+            "pkg/caller_b.py": "from pkg import DynamicCls\ninst = DynamicCls()\n",
+        };
+        const addedGa = [
+            "from .sub import helper",
+            "",
+            "def __getattr__(name):",
+            '    if name == "flag":',
+            "        return True",
+            "    raise AttributeError(name)",
+            "",
+        ].join("\n");
+        const brokenAddedGa = await breaksIn(noGaFiles, "pkg/__init__.py", addedGa);
+        assert.ok(
+            brokenAddedGa.some((b) => b.includes("pkg/caller_b.py:L2")),
+            `expected newly added unannotated __getattr__ to flag callable dynamic import: ${JSON.stringify(brokenAddedGa)}`,
+        );
     });
 
     test("D6 (Rust): exported `pub const` slice-of-tuple type-shape change propagates into `for &(a, b)` destructuring", async () => {
@@ -529,6 +551,36 @@ describe("Wave 7 Track 3: High-precision drift classes D1..D9", () => {
         assert.ok(
             badCrate.some((b) => b.includes("src/writer.rs:L2")),
             `expected scoped serde_json::to_writer_pretty break: ${JSON.stringify(badCrate)}`,
+        );
+
+        // Case 3 (0-FA): dotted-key Cargo.toml dependencies (`serde.workspace = true`, `serde.features = [...]`) must be recognized as declared!
+        const dottedCargoFiles = {
+            "Cargo.toml":
+                '[package]\nname = "demo"\nversion = "0.1.0"\nedition = "2021"\n[dependencies]\nserde.workspace = true\nserde.features = ["derive"]\nserde_derive = "1"\n',
+            "src/lib.rs": "pub mod item;\npub mod wrap;\n",
+            "src/item.rs": [
+                "use serde_derive::Serialize;",
+                "#[derive(Serialize)]",
+                "pub struct Item { pub id: u64 }",
+                "",
+            ].join("\n"),
+            "src/wrap.rs": [
+                "use serde::Serialize;",
+                "use crate::item::Item;",
+                "#[derive(Serialize)]",
+                "pub struct Wrap { pub item: Item }",
+                "",
+            ].join("\n"),
+        };
+        const dottedOk = await breaksIn(
+            dottedCargoFiles,
+            "src/item.rs",
+            ["#[derive(serde::Serialize)]", "pub struct Item { pub id: u64 }", ""].join("\n"),
+        );
+        assert.deepEqual(
+            dottedOk,
+            [],
+            `serde.workspace = true must not trigger undeclared-crate FA: ${JSON.stringify(dottedOk)}`,
         );
     });
 

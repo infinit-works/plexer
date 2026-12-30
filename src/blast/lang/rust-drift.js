@@ -30,6 +30,10 @@ const RUST_DERIVE_SUPERTRAITS = {
 };
 
 const CARGO_DEPS_CACHE = new Map();
+const MAX_CARGO_DEPS_CACHE = 64;
+const TARGET_DEP_PREFIX = "(?:target\\.(?:'[^']*'|\"[^\"]*\"|[^.\\]]+)\\.)?(?:dev-|build-)?dependencies";
+const DEP_SECTION_RE = new RegExp(`^\\[${TARGET_DEP_PREFIX}\\]$`);
+const SUB_DEP_SECTION_RE = new RegExp(`^\\[${TARGET_DEP_PREFIX}\\.["']?([A-Za-z0-9_-]+)["']?\\]$`);
 
 /** Parses declared crate dependency names (normalized `_`) from a package `Cargo.toml`. */
 function parseCargoDeclaredDeps(tomlText) {
@@ -40,17 +44,17 @@ function parseCargoDeclaredDeps(tomlText) {
         if (!line) continue;
         if (line.startsWith("[")) {
             section = line.replace(/\s+/g, "");
-            const subDep = /^\[(?:target\.[^.\]]+\.)?(?:dev-|build-)?dependencies\.([A-Za-z0-9_-]+)\]$/.exec(section);
+            const subDep = SUB_DEP_SECTION_RE.exec(section);
             if (subDep) deps.add(subDep[1].replace(/-/g, "_"));
             continue;
         }
-        if (/^\[(?:target\.[^.\]]+\.)?(?:dev-|build-)?dependencies\]$/.test(section)) {
-            const m = /^([A-Za-z0-9_-]+)\s*=/.exec(line);
+        if (DEP_SECTION_RE.test(section)) {
+            const m = /^["']?([A-Za-z0-9_-]+)["']?\s*(?:\.[A-Za-z0-9_.-]+)?\s*=/.exec(line);
             if (m) deps.add(m[1].replace(/-/g, "_"));
-            const pkgM = /\bpackage\s*=\s*"([^"]+)"/.exec(line);
+            const pkgM = /\bpackage\s*=\s*["']([^"']+)["']/.exec(line);
             if (pkgM) deps.add(pkgM[1].replace(/-/g, "_"));
-        } else if (/^\[(?:target\.[^.\]]+\.)?(?:dev-|build-)?dependencies\.([A-Za-z0-9_-]+)\]$/.test(section)) {
-            const pkgM = /^package\s*=\s*"([^"]+)"/.exec(line);
+        } else if (SUB_DEP_SECTION_RE.test(section)) {
+            const pkgM = /^package\s*=\s*["']([^"']+)["']/.exec(line);
             if (pkgM) deps.add(pkgM[1].replace(/-/g, "_"));
         } else if (section === "[features]") {
             for (const dm of line.matchAll(/"dep:([A-Za-z0-9_-]+)"/g)) deps.add(dm[1].replace(/-/g, "_"));
@@ -68,11 +72,20 @@ function packageCargoDepsFor(root, relPath) {
         if (existsSync(cargoPath)) {
             const st = tryFsCall(null, () => statSync(cargoPath));
             const key = `${cargoPath}::${st ? `${st.mtimeMs}:${st.size}` : "0"}`;
-            if (!CARGO_DEPS_CACHE.has(key)) {
-                const text = tryFsCall(null, () => readFileSync(cargoPath, "utf8"));
-                CARGO_DEPS_CACHE.set(key, text ? parseCargoDeclaredDeps(text) : null);
+            if (CARGO_DEPS_CACHE.has(key)) {
+                const hit = CARGO_DEPS_CACHE.get(key);
+                CARGO_DEPS_CACHE.delete(key);
+                CARGO_DEPS_CACHE.set(key, hit);
+                return hit;
             }
-            return CARGO_DEPS_CACHE.get(key);
+            const text = tryFsCall(null, () => readFileSync(cargoPath, "utf8"));
+            const parsed = text ? parseCargoDeclaredDeps(text) : null;
+            if (CARGO_DEPS_CACHE.size >= MAX_CARGO_DEPS_CACHE) {
+                const oldest = CARGO_DEPS_CACHE.keys().next().value;
+                if (oldest !== undefined) CARGO_DEPS_CACHE.delete(oldest);
+            }
+            CARGO_DEPS_CACHE.set(key, parsed);
+            return parsed;
         }
         if (dir === "." || dir === "/" || !dir) return null;
         dir = posix.dirname(dir);
