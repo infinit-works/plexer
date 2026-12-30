@@ -1149,7 +1149,6 @@ setTimeout(() => {
                     rel: "src/api.ts",
                     touchedLines: [1],
                     relatedFiles: ["src/caller.ts"],
-                    relatedLineMap: { "src/caller.ts": [2] },
                     afterTs: Date.now() - 10,
                     shadow: true,
                     shadowTargetVersion: sched.version,
@@ -1162,6 +1161,81 @@ setTimeout(() => {
             assert.match(drained[0], /src\/caller\.ts:2.*TS2554/, "must surface newly introduced 1-hop importer break");
             assert.doesNotMatch(drained[0], /TS2304/, "must suppress pre-existing baseline error in caller.ts");
             assert.ok(fakeGraph._byId.size > 0);
+
+            // Unbaselined pre-existing error near an import/call line in unedited caller.ts MUST NOT trigger Stop FP
+            const unbaselinedPool = {
+                getCachedDiagnostics: () => ({
+                    warm: true,
+                    source: "shadow",
+                    tool: "tsgo",
+                    langId: "typescript",
+                    diagnostics: [
+                        {
+                            file: "src/caller.ts",
+                            line: 4,
+                            col: 1,
+                            severity: "error",
+                            code: "TS2304",
+                            message: "Pre-existing error near import line 1",
+                        },
+                    ],
+                    relatedFiles: ["src/caller.ts"],
+                    baselineFingerprints: null,
+                    updatedAt: Date.now(),
+                    version: 1,
+                    seq: 1,
+                }),
+            };
+            const unbaselinedPending = [
+                {
+                    absRoot: repo,
+                    rel: "src/api.ts",
+                    touchedLines: [10],
+                    relatedFiles: ["src/caller.ts"],
+                    afterTs: Date.now() - 10,
+                    shadow: true,
+                    shadowTargetVersion: 1,
+                },
+            ];
+            const agyFpStore = new Map([
+                [
+                    "unbaselined-agy",
+                    {
+                        lastProcessedStep: 1,
+                        lastProcessedPrompt: "Edit api.ts",
+                        pendingLspFiles: [...unbaselinedPending],
+                    },
+                ],
+            ]);
+            const agyFpStop = JSON.parse(
+                handleAgyStop(
+                    {
+                        conversationId: "unbaselined-agy",
+                        workspacePaths: [repo],
+                        cwd: repo,
+                        fullyIdle: true,
+                        terminationReason: "NO_TOOL_CALL",
+                        continuationActive: false,
+                        executionNum: 0,
+                    },
+                    { captureStdout: true, sessionStore: agyFpStore, lspPool: unbaselinedPool },
+                ),
+            );
+            assert.equal(
+                agyFpStop.decision,
+                "allow",
+                "unbaselined pre-existing error in unedited importer must NOT trigger AGY Stop continuation",
+            );
+            const hostFpStore = new Map([["unbaselined-host", { pendingLspFiles: [...unbaselinedPending] }]]);
+            const hostFpStop = handleHostStopHook(
+                { session_id: "unbaselined-host", prompt_id: "p1", cwd: repo, stop_hook_active: false },
+                { captureStdout: true, sessionStore: hostFpStore, lspPool: unbaselinedPool },
+            );
+            assert.equal(
+                hostFpStop,
+                "",
+                "unbaselined pre-existing error in unedited importer must NOT block handleHostStopHook",
+            );
         } finally {
             await pool.shutdownAll();
             process.env.HOME = prevHome;

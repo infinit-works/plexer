@@ -619,7 +619,7 @@ class BackgroundEditRunner {
             setTimeout(() => {
                 if (this.#active?.id !== id) return;
                 this.#active = null;
-                job.resolve(null);
+                job.resolve({ ok: false, snapshots: job.snapshots });
                 this.#stopWorker();
             }, EDIT_WORKER_JOB_TIMEOUT_MS),
         );
@@ -630,7 +630,7 @@ class BackgroundEditRunner {
             debugDaemonError("edit worker postMessage", err);
             clearTimeout(job.timer);
             this.#active = null;
-            job.resolve(null);
+            job.resolve({ ok: false, snapshots: job.snapshots });
             this.#stopWorker();
         }
     }
@@ -660,7 +660,9 @@ class BackgroundEditRunner {
         if (!job || job.id !== id) return;
         this.#active = null;
         clearTimeout(job.timer);
-        job.resolve(ok ? { ok: true, results, stateDelta, snapshots: job.snapshots } : null);
+        job.resolve(
+            ok ? { ok: true, results, stateDelta, snapshots: job.snapshots } : { ok: false, snapshots: job.snapshots },
+        );
         if (this.#pending.length > 0) {
             this.#dispatchNext();
             return;
@@ -673,10 +675,10 @@ class BackgroundEditRunner {
     #failAllJobs() {
         if (this.#active) {
             clearTimeout(this.#active.timer);
-            this.#active.resolve(null);
+            this.#active.resolve({ ok: false, snapshots: this.#active.snapshots });
             this.#active = null;
         }
-        for (const item of this.#pending) item.resolve(null);
+        for (const item of this.#pending) item.resolve({ ok: false, snapshots: item.payload?.snapshots ?? [] });
         this.#pending = [];
         flushDeferredRefreshesIfIdle(this.#state);
     }

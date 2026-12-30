@@ -1381,6 +1381,30 @@ export function extractWorkerStateSlice(agyState) {
     return slice;
 }
 
+function resolveConcurrentBefore(prev, snap, snapAfter, combinedChunks) {
+    if (typeof prev.beforeText === "string" && !prev.beforeSinceCommit && snap.chunks?.length) {
+        const inc = resolveEdit({
+            repoRoot: snap.repoRoot,
+            rel: snap.rel,
+            afterText: prev.beforeText,
+            chunks: snap.chunks,
+        });
+        if (typeof inc.beforeText === "string" && !inc.sinceCommit) return inc;
+    }
+    const fwd = resolveEdit({ repoRoot: snap.repoRoot, rel: snap.rel, afterText: snapAfter, chunks: combinedChunks });
+    if (typeof fwd.beforeText === "string" && !fwd.sinceCommit) return fwd;
+    if (prev.chunks?.length && snap.chunks?.length) {
+        const rev = resolveEdit({
+            repoRoot: snap.repoRoot,
+            rel: snap.rel,
+            afterText: snapAfter,
+            chunks: [...snap.chunks, ...prev.chunks],
+        });
+        if (typeof rev.beforeText === "string" && !rev.sinceCommit) return rev;
+    }
+    return fwd;
+}
+
 /** Coalesces queued same-file edit snapshots, preserving earliest `before` and latest disk state. */
 export function coalesceEditSnapshots(snapshots) {
     if (!Array.isArray(snapshots) || snapshots.length <= 1) return Array.isArray(snapshots) ? snapshots : [];
@@ -1394,21 +1418,32 @@ export function coalesceEditSnapshots(snapshots) {
             byKey.set(key, inBurst && !snap.coalescedBurst ? { ...snap, coalescedBurst: true } : snap);
             continue;
         }
+        const prevAfter = prev.diskLines?.join("\n") ?? "";
+        const snapAfter = snap.diskLines?.join("\n") ?? "";
+        const sourceDisk = prev.beforeSourceDisk ?? prevAfter;
+        const combinedChunks = [...(prev.chunks ?? []), ...(snap.chunks ?? [])];
         const before =
-            typeof prev.beforeText === "string"
-                ? { beforeText: prev.beforeText, exact: prev.beforeExact, sinceCommit: prev.beforeSinceCommit }
-                : resolveEdit({
-                      repoRoot: prev.repoRoot,
-                      rel: prev.rel,
-                      afterText: prev.diskLines?.join("\n") ?? "",
-                      chunks: prev.chunks ?? [],
-                  });
+            snapAfter === sourceDisk
+                ? resolveConcurrentBefore(prev, snap, snapAfter, combinedChunks)
+                : typeof prev.beforeText === "string"
+                  ? { beforeText: prev.beforeText, exact: prev.beforeExact, sinceCommit: prev.beforeSinceCommit }
+                  : resolveEdit({
+                        repoRoot: prev.repoRoot,
+                        rel: prev.rel,
+                        afterText: prevAfter,
+                        chunks: prev.chunks ?? [],
+                    });
         const merged = {
             ...snap,
             ...(typeof before.beforeText === "string"
-                ? { beforeText: before.beforeText, beforeExact: before.exact, beforeSinceCommit: before.sinceCommit }
+                ? {
+                      beforeText: before.beforeText,
+                      beforeExact: before.exact,
+                      beforeSinceCommit: before.sinceCommit,
+                      beforeSourceDisk: sourceDisk,
+                  }
                 : {}),
-            chunks: [...(prev.chunks ?? []), ...(snap.chunks ?? [])],
+            chunks: combinedChunks,
             burstCount: Math.max(prev.burstCount ?? 1, snap.burstCount ?? 1),
             coalescedBurst: true,
             skipStatsWrite: Boolean(prev.skipStatsWrite && snap.skipStatsWrite),

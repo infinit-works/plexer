@@ -9,10 +9,12 @@ import { computeRefreshDebounceMs, createBackgroundEditRunner, startDaemon } fro
 import { buildGraph } from "../../src/graph/build.js";
 import { findStaleLinks } from "../../src/hooks/engine/contract-checks.js";
 import {
+    analyzeAgyEditSnapshotForWorker,
     coalesceEditSnapshots,
     prepareAgyEditSnapshot,
     resetEditBurstState,
 } from "../../src/hooks/engine/post-tool/edit-blast.js";
+import { handleAgyPostTool } from "../../src/hooks/engine/post-tool.js";
 import { filterFindingsToTouchedNewDebt } from "../../src/hooks/engine/ast-guard.js";
 import { recordReadPostTool } from "../../src/hooks/engine/post-tool/shell-read.js";
 import { closeSqliteStores } from "../../src/storage/sqlite-store.js";
@@ -423,5 +425,125 @@ describe("Wave 4 AGY hook latency and daemon fast-path", () => {
         assert.equal(r1?.ok, true);
         assert.match(r1.results[0]?.advisory ?? "", /src\/cart\.js:L2/);
         assert.equal(runner.hasInFlight(), false);
+    });
+
+    it("coalesceEditSnapshots recovers full beforeText when 2+ concurrent hooks read the same final disk state, and worker-failure fallback preserves absorbed snaps", async (t) => {
+        const repo = makeTempDir(t);
+        mkdirSync(join(repo, "src"), { recursive: true });
+        execFileSync("git", ["init", "-q"], { cwd: repo });
+        execFileSync("git", ["config", "user.email", "test@example.com"], { cwd: repo });
+        execFileSync("git", ["config", "user.name", "Test"], { cwd: repo });
+        const apiPath = join(repo, "src", "api.js");
+        const callerPath = join(repo, "src", "caller.js");
+        const v0 = [
+            "export function keep(x) { return x; }",
+            "export function target(a) { return a; }",
+            "export function third(z) { return z; }",
+            "",
+        ].join("\n");
+        writeFileSync(apiPath, v0);
+        writeFileSync(
+            callerPath,
+            'import { target, third } from "./api.js";\nexport const out = target(1) + third(2);\n',
+        );
+        execFileSync("git", ["add", "."], { cwd: repo });
+        execFileSync("git", ["commit", "-q", "-m", "init"], { cwd: repo });
+        await buildGraph(repo, { graphOnly: true });
+        t.after(() => closeSqliteStores());
+
+        // Simulate 3 parallel edits all landing on disk BEFORE any of the 3 hooks read diskLines (all read v2)
+        const v2 = [
+            "export function keep(x) { return x + 1; }",
+            "export function target(a, b) { return a + b; }",
+            "export function third(z, extra) { return z + extra; }",
+            "",
+        ].join("\n");
+        writeFileSync(apiPath, v2);
+        resetEditBurstState();
+        const st = { promptTurnCount: 1 };
+        const snap1 = prepareAgyEditSnapshot(
+            [repo],
+            repo,
+            apiPath,
+            st,
+            { sessionId: "conc-1" },
+            {
+                Target: "export function keep(x) { return x; }",
+                Replacement: "export function keep(x) { return x + 1; }",
+            },
+        );
+        const snap2 = prepareAgyEditSnapshot(
+            [repo],
+            repo,
+            apiPath,
+            st,
+            { sessionId: "conc-1" },
+            {
+                Target: "export function target(a) { return a; }",
+                Replacement: "export function target(a, b) { return a + b; }",
+            },
+        );
+        const snap3 = prepareAgyEditSnapshot(
+            [repo],
+            repo,
+            apiPath,
+            st,
+            { sessionId: "conc-1" },
+            {
+                Target: "export function third(z) { return z; }",
+                Replacement: "export function third(z, extra) { return z + extra; }",
+            },
+        );
+
+        // Both 2-way and 3-way concurrent merges must undo ALL chunks against v2 and recover v0
+        const merged2 = coalesceEditSnapshots([snap1, snap2]);
+        assert.equal(merged2.length, 1);
+        assert.match(merged2[0].beforeText, /export function keep\(x\) \{ return x; \}/);
+        assert.match(merged2[0].beforeText, /export function target\(a\) \{ return a; \}/);
+        const analyzed2 = analyzeAgyEditSnapshotForWorker(merged2[0], {}, { sessionId: "conc-1" });
+        assert.ok(
+            analyzed2.contractBreakMsgs.some((m) => /target/.test(m)),
+            `Edit #2 signature break must be detected on concurrent same-disk v2: ${JSON.stringify(analyzed2)}`,
+        );
+
+        const merged3 = coalesceEditSnapshots([snap1, snap2, snap3]);
+        assert.equal(merged3.length, 1);
+        assert.equal(merged3[0].beforeText, v0, "3-way concurrent same-disk coalesce must recover exact v0");
+        const analyzed3 = analyzeAgyEditSnapshotForWorker(merged3[0], {}, { sessionId: "conc-1" });
+        assert.ok(analyzed3.contractBreakMsgs.some((m) => /target/.test(m)));
+        assert.ok(analyzed3.contractBreakMsgs.some((m) => /third/.test(m)));
+
+        // Worker failure returning { ok: false, snapshots: absorbedCombined } must fall back using ALL absorbed snaps
+        const store = new Map();
+        const sid = "worker-fail-fallback";
+        const tasks = [];
+        handleAgyPostTool(
+            {
+                conversationId: sid,
+                workspacePaths: [repo],
+                cwd: repo,
+                toolCall: {
+                    name: "edit_file",
+                    args: {
+                        Path: apiPath,
+                        Target: "export function keep(x) { return x; }",
+                        Replacement: "export function keep(x) { return x + 1; }",
+                    },
+                },
+            },
+            {
+                captureStdout: true,
+                sessionStore: store,
+                deferSessionTask: (fn) => tasks.push(fn),
+                // Simulate BackgroundEditRunner absorbing snap2+snap3 then failing on timeout/crash
+                runEditInWorker: async () => ({ ok: false, snapshots: merged3 }),
+            },
+        );
+        for (const fn of tasks) await fn();
+        assert.match(
+            store.get(sid)?.pendingAdvisory ?? "",
+            /contract break:.*(?:target|third)/,
+            "in-process fallback must analyze absorbed snapshots returned on worker failure",
+        );
     });
 });

@@ -610,7 +610,7 @@ class LspPool {
      */
     getCachedDiagnostics(absRoot, relFile = null) {
         const cold = { warm: false, langId: null, diagnostics: [] };
-        if (!absRoot) return cold;
+        if (!absRoot || (this.#entries.size === 0 && this.#shadowCache.size === 0)) return cold;
         const root = canonicalizeRoot(absRoot);
 
         if (relFile) {

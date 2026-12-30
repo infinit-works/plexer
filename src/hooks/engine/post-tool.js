@@ -158,9 +158,8 @@ function persistAgySessionAfterEdit(sid, agyState, opts) {
 }
 
 async function runDeferredAgyEditSnapshots({ snapshots, agyState, sid, callOpts, opts }) {
-    const merged = coalesceEditSnapshots(snapshots);
-    if (!merged.length) return;
-    const readyTargets = merged.map(({ repoRoot: root, rel: file }) => ({ root, file }));
+    let effectiveSnaps = coalesceEditSnapshots(snapshots);
+    if (!effectiveSnaps.length) return;
     if (typeof opts.runEditInWorker === "function") {
         const workerOpts = {
             sessionId: callOpts.sessionId,
@@ -172,20 +171,21 @@ async function runDeferredAgyEditSnapshots({ snapshots, agyState, sid, callOpts,
             warmContracts: callOpts.warmContracts,
         };
         const out = await opts.runEditInWorker({
-            snapshots: merged,
+            snapshots: effectiveSnaps,
             stateSlice: extractWorkerStateSlice(agyState),
             callOpts: workerOpts,
         });
         if (out?.coalesced) return;
+        if (Array.isArray(out?.snapshots) && out.snapshots.length) effectiveSnaps = out.snapshots;
         if (out?.ok) {
-            const effectiveSnaps = Array.isArray(out.snapshots) ? out.snapshots : merged;
             applyAgyEditWorkerResults(effectiveSnaps, out.results, out.stateDelta, agyState, callOpts);
             persistAgySessionAfterEdit(sid, agyState, opts);
             return;
         }
     }
+    const readyTargets = effectiveSnaps.map(({ repoRoot: root, rel: file }) => ({ root, file }));
     await whenReady(readyTargets, () => {
-        for (const snap of merged) completeAgyEditSnapshot(snap, agyState, callOpts);
+        for (const snap of effectiveSnaps) completeAgyEditSnapshot(snap, agyState, callOpts);
         persistAgySessionAfterEdit(sid, agyState, opts);
     });
 }

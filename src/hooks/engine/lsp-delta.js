@@ -32,49 +32,25 @@ function setLastLspDiags(agyState, lspKey, fingerprints) {
     agyState.lastLspDiags = map;
 }
 
-function addEdgeSitesToLineSet(sites, lines) {
-    for (const site of sites ?? []) {
-        const ln = Number(typeof site === "object" ? site?.line : site);
-        if (Number.isFinite(ln) && ln >= 1) lines.add(Math.floor(ln));
-    }
-}
-
-function recordImporterEdge(edge, { byId, targetRel, lineSets, limit }) {
-    if (edge.relation && !IMPORTER_RELATIONS.has(edge.relation)) return;
-    const srcNode = byId.get(edge.source);
-    const srcRel = normRel(srcNode?.path ?? String(edge.source ?? "").split("#")[0]);
-    if (!srcRel || srcRel === targetRel || isNegativeTestFixturePath(srcRel)) return;
-    let lines = lineSets.get(srcRel);
-    if (!lines) {
-        if (lineSets.size >= limit) return;
-        lines = new Set();
-        lineSets.set(srcRel, lines);
-    }
-    addEdgeSitesToLineSet(edge.sites, lines);
-}
-
 function collectOneHopImporters(graph, rel, limit = MAX_ONE_HOP_IMPORTERS) {
-    const empty = { relatedFiles: [], relatedLineMap: null };
-    if (!graph?._inEdges || !graph?._byId || !rel) return empty;
+    if (!graph?._inEdges || !graph?._byId || !rel) return [];
     const targetRel = normRel(rel);
     const targetIds = new Set([targetRel]);
     for (const node of graph._nodesByPath?.get(targetRel) ?? []) {
         if (node?.id) targetIds.add(node.id);
     }
-    const lineSets = new Map();
-    const ctx = { byId: graph._byId, targetRel, lineSets, limit };
+    const found = new Set();
     for (const id of targetIds) {
-        for (const edge of graph._inEdges.get(id) ?? []) recordImporterEdge(edge, ctx);
+        for (const edge of graph._inEdges.get(id) ?? []) {
+            if (edge.relation && !IMPORTER_RELATIONS.has(edge.relation)) continue;
+            const srcNode = graph._byId.get(edge.source);
+            const srcRel = normRel(srcNode?.path ?? String(edge.source ?? "").split("#")[0]);
+            if (!srcRel || srcRel === targetRel || isNegativeTestFixturePath(srcRel)) continue;
+            found.add(srcRel);
+            if (found.size >= limit) return [...found];
+        }
     }
-    if (lineSets.size === 0) return empty;
-    const relatedLineMap = {};
-    for (const [f, set] of lineSets) {
-        if (set.size > 0) relatedLineMap[f] = [...set].sort((a, b) => a - b).slice(0, 32);
-    }
-    return {
-        relatedFiles: [...lineSets.keys()],
-        relatedLineMap: Object.keys(relatedLineMap).length ? relatedLineMap : null,
-    };
+    return [...found];
 }
 
 function updatePendingLspFiles(agyState, key, nextEntry = null) {
@@ -131,14 +107,10 @@ function evaluateSingleCallerDelta(agyState, pending, cached, callerRel, callerD
     const prevState = agyState?.lastLspDiags?.[callerKey];
     const prevPool = cached?.baselineFingerprints?.[callerRel];
     const prevFps = Array.isArray(prevState) ? prevState : Array.isArray(prevPool) ? prevPool : null;
-    const callSites = pending?.relatedLineMap?.[callerRel];
     let delta = [];
-    if (callerDiags.length > 0) {
-        if (prevFps) {
-            delta = filterDeltaDiagnostics(callerDiags, { beforeFingerprints: prevFps, relFile: callerRel });
-        } else if (Array.isArray(callSites) && callSites.length > 0) {
-            delta = filterDeltaDiagnostics(callerDiags, { touchedLines: callSites, relFile: callerRel });
-        }
+    // Strictly require a prior baseline before emitting diagnostics on unedited importers (0 FP on pre-existing errors).
+    if (callerDiags.length > 0 && prevFps) {
+        delta = filterDeltaDiagnostics(callerDiags, { beforeFingerprints: prevFps, relFile: callerRel });
         if (errorsOnly) delta = delta.filter((d) => d.severity === "error");
     }
     setLastLspDiags(agyState, callerKey, callerDiags.map(diagnosticFingerprint));
@@ -203,7 +175,7 @@ export function collectPostEditLspAdvisory(ctx) {
         const root = absRoot || resolve(repoRoot);
         const key = `${root}::${rel}`;
         const graph = ctx.graph ?? opts.getWarmGraph?.(repoRoot) ?? null;
-        const { relatedFiles, relatedLineMap } = collectOneHopImporters(graph, rel);
+        const relatedFiles = collectOneHopImporters(graph, rel);
         const beforeSnap = opts.lspPool.getCachedDiagnostics(repoRoot, rel);
         const beforeIsShadow = beforeSnap?.source === "shadow";
         const prevUpdatedAt = Number(beforeSnap?.updatedAt ?? 0);
@@ -224,7 +196,6 @@ export function collectPostEditLspAdvisory(ctx) {
             rel,
             touchedLines: Array.isArray(touchedLines) ? touchedLines.slice(0, 64) : null,
             ...(relatedFiles.length ? { relatedFiles } : {}),
-            ...(relatedLineMap ? { relatedLineMap } : {}),
             afterTs,
             prevUpdatedAt,
             prevVersion,
