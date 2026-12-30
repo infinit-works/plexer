@@ -500,7 +500,7 @@ export const typescript = {
         ["internal_module", "module"],
         ["module", "module"],
     ]),
-    names: new Set(["identifier", "type_identifier", "shorthand_property_identifier"]),
+    names: new Set(["identifier", "type_identifier", "shorthand_property_identifier", "private_property_identifier"]),
     typeNames: new Set(["type_identifier"]),
     isTypeName: (node) =>
         node.type === "type_identifier" ||
@@ -588,6 +588,11 @@ export const typescript = {
             const operator = field(node, "operator").text;
             if (operator === "&&" || operator === "||")
                 narrow(field(node, "left"), operator === "&&", field(node, "right"), declare);
+            else if (operator === "in" && field(node, "left")?.type === "private_property_identifier") {
+                const left = field(node, "left");
+                declare.label(left);
+                declare.use(left, (t) => t.get(t.of(field(node, "right")), left.text));
+            }
         },
         function_declaration: declareThis,
         function_expression: declareThis,
@@ -615,10 +620,23 @@ export const typescript = {
                 if (one.type !== "comment")
                     declare.field(unquoted((field(one, "name") ?? one).text), (t) => t.literal());
         },
-        public_field_definition: (node, declare) =>
-            declare.field(field(node, "name").text, given(node, field(node, "type"), field(node, "value")), {
+        public_field_definition(node, declare) {
+            const name = field(node, "name");
+            if (name?.type === "private_property_identifier") declare.label(name);
+            declare.field(name.text, given(node, field(node, "type"), field(node, "value")), {
                 isTyped: Boolean(field(node, "type")),
-            }),
+            });
+        },
+        interface_declaration(node, declare) {
+            const name = field(node, "name");
+            const stmtBlock = node.parent?.type === "export_statement" ? node.parent.parent : node.parent;
+            const modNode = stmtBlock?.type === "statement_block" ? stmtBlock.parent : null;
+            const modName =
+                modNode?.type === "module" && modNode.parent?.type === "ambient_declaration"
+                    ? field(modNode, "name")
+                    : null;
+            if (name && modName?.type === "string") declare.augment(unquoted(modName.text), name.text);
+        },
         property_signature: (node, declare) =>
             node.parent.type === "interface_body" &&
             declare.field(unquoted(field(node, "name").text), (t) => t.type(field(node, "type"))),

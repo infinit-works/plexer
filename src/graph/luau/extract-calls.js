@@ -606,6 +606,39 @@ function markTypeOnlyLuauImports(luauCtx) {
             e.typeOnly = true;
 }
 
+function collectSubtreeRequireSpecs(node, instancePaths, isBarrelTarget, out) {
+    if (!node) return;
+    if (node.type === "function_call") {
+        const spec = extractRequireSpec(node, instancePaths, isBarrelTarget);
+        if (spec) out.set(node, spec);
+    }
+    for (let i = 0; i < node.namedChildCount; i++)
+        collectSubtreeRequireSpecs(node.namedChild(i), instancePaths, isBarrelTarget, out);
+}
+
+function parseTypeofExprs(typeofRecords, grammar, luauCtx) {
+    const typeofExprs = new Map();
+    const MAX_TYPEOF_RECORDS = 256;
+    for (let i = 0; i < typeofRecords.length && i < MAX_TYPEOF_RECORDS; i++) {
+        const { id, inner } = typeofRecords[i];
+        const trimmed = inner?.trim();
+        if (!trimmed) continue;
+        const subMasked = maskLuauProtectedSpans(trimmed);
+        const subNorm = normalizeLuauForParse(
+            trimmed,
+            subMasked,
+            typeofRecords.length < MAX_TYPEOF_RECORDS ? typeofRecords : null,
+        );
+        const subRoot = parsePlain(grammar, `return ${subNorm}`);
+        const expr = subRoot?.namedChild(0)?.namedChild(0)?.namedChild(0) ?? null;
+        if (!expr) continue;
+        const requireSpecs = new Map();
+        collectSubtreeRequireSpecs(expr, luauCtx.instancePaths, luauCtx.isBarrelTarget, requireSpecs);
+        typeofExprs.set(id, { expr, requireSpecs });
+    }
+    return typeofExprs;
+}
+
 export function extractLuau(rel, rawSource, grammar, query, { onTree } = {}) {
     const lines = rawSource.split("\n");
     const nodes = [fileNode(rel, rawSource)],
@@ -614,8 +647,9 @@ export function extractLuau(rel, rawSource, grammar, query, { onTree } = {}) {
     if (!grammar) return { nodes, rawEdges };
     const masked = maskLuauProtectedSpans(rawSource),
         typeofReqs = extractTypeofRequires(masked.text, masked.saved, masked.re),
+        typeofRecords = [],
         failure = {};
-    const root = parsePlain(grammar, normalizeLuauForParse(rawSource, masked), { query, failure });
+    const root = parsePlain(grammar, normalizeLuauForParse(rawSource, masked, typeofRecords), { query, failure });
     if (!root)
         return {
             nodes,
@@ -686,12 +720,14 @@ export function extractLuau(rel, rawSource, grammar, query, { onTree } = {}) {
     }
     scanLuauRobloxSpecials(root, luauCtx);
     markTypeOnlyLuauImports(luauCtx);
+    const typeofExprs = typeofRecords.length ? parseTypeofExprs(typeofRecords, grammar, luauCtx) : null;
     root._luauMeta = {
         requireSpecs: luauCtx.requireSpecs,
         returnedTable: luauCtx.returnedTable,
         chunkParam: luauCtx.chunkParam,
         reexportIdentStarts: luauCtx.reexportIdentStarts,
         reexportFieldStarts: luauCtx.reexportFieldStarts,
+        ...(typeofExprs?.size ? { typeofExprs } : {}),
     };
     const { edge, warning } = readUses(root, "luau", TYPE_LANGUAGES.luau, luauCtx.definitions, new Map());
     delete root._luauMeta;

@@ -1,6 +1,6 @@
 /** How Luau names, types, metatables, barrels, and calls things. */
 import { posix } from "node:path";
-import { compareUtf16 } from "../../util/paths.js";
+import { compareUtf16, pushMap } from "../../util/paths.js";
 import {
     extractAccessChain,
     extractLuauAssignmentVars,
@@ -11,6 +11,7 @@ import {
     isInsideRequireCall,
     unwrapExpr,
     unwrapFunctionDef,
+    unwrapTableConstructor,
 } from "../luau/ast-utils.js";
 import { readLuaurcAliases, readPackageManagerAliases, readRojoMounts, resolveLuauSpecifier } from "../luau/config.js";
 import { LUAU_GLOBAL_BUILTINS, LUAU_PRIMITIVE_TYPES, LUAU_STDLIB_TABLES } from "../luau/normalize.js";
@@ -143,23 +144,55 @@ function recordDefType(suffix, valueFn, declare) {
     (modScope.exports ??= []).push({ name: "", value: () => null, type: { suffix, value: valueFn } });
 }
 
-function declareMemberChain(lhs, rhsValue, declare) {
+function findTableFieldValue(tblNode, keyName) {
+    if (!tblNode) return null;
+    for (const f of named(tblNode)) {
+        if (f.type !== "field") continue;
+        const info = tableFieldKey(field(f, "name"));
+        if (info.kind === "key" && info.key === keyName) return field(f, "value");
+    }
+    return null;
+}
+
+function declareMemberChain(lhs, rhsValue, declare, rhsNode = null) {
     if (lhs?.type !== "dot_index_expression" && lhs?.type !== "method_index_expression") return;
     const tbl = field(lhs, "table"),
         key = field(lhs, "field") ?? field(lhs, "method");
     if (!tbl || !key) return;
     if (tbl.type === "identifier") {
+        // Skip self-referential `M.__index = M` so closed tables do not capture an empty `{}` before methods attach.
+        if (key.text === "__index") {
+            const unwRhs = unwrapExpr(rhsNode);
+            if (unwRhs?.type === "identifier" && unwRhs.text === tbl.text) return;
+        }
+        const known = declare.known(tbl);
+        known?._nestedMembers?.delete(key.text);
         declare.member(tbl, key.text, rhsValue);
         return;
     }
     if (tbl.type === "dot_index_expression") {
         const root = field(tbl, "table"),
             mid = field(tbl, "field");
-        if (root?.type === "identifier" && mid) {
-            declare.member(root, mid.text, (t) =>
-                t.extended(t.get(t.of(root), mid.text), [[key.text, rhsValue]], true),
-            );
+        if (root?.type !== "identifier" || !mid) return;
+        const known = declare.known(root);
+        if (!known || known.isTyped) return;
+        const nested = (known._nestedMembers ??= new Map());
+        const existing = nested.get(mid.text);
+        if (existing) {
+            existing.entries.push([key.text, rhsValue]);
+            return;
         }
+        const prevIdx = known.members ? known.members.findLastIndex(([k]) => k === mid.text) : -1;
+        let initFn = prevIdx >= 0 ? known.members[prevIdx][1] : null;
+        if (!initFn && known._initTable) {
+            const fieldVal = findTableFieldValue(known._initTable, mid.text);
+            if (fieldVal) initFn = (t) => t.of(fieldVal);
+        }
+        const group = { initFn, entries: [[key.text, rhsValue]] };
+        nested.set(mid.text, group);
+        const combined = (t) => t.extended(group.initFn ? group.initFn(t) : t.object([], 2), group.entries, true);
+        if (prevIdx >= 0) known.members[prevIdx][1] = combined;
+        else declare.member(root, mid.text, combined);
     }
 }
 
@@ -203,7 +236,14 @@ function parameterOf(fnNode, at, t) {
 function bindSelfForMethod(tableNode, declare) {
     if (!tableNode) return;
     const known = tableNode.type === "identifier" ? declare.known(tableNode) : null;
-    const val = known?.suffix !== undefined ? (t) => t.add(["self", known.suffix, 1]) : (t) => t.of(tableNode);
+    const val = (t) => {
+        const base = known?.suffix !== undefined ? t.add(["self", known.suffix, 1]) : t.of(tableNode);
+        if (tableNode.type !== "identifier") return base;
+        const typeBind = t.lookup(tableNode.text, tableNode.scope, tableNode.startIndex, { isType: true });
+        if (typeBind?.kind === "class" && typeBind.suffix !== undefined)
+            return t.any([base, t.instance(t.def(typeBind.suffix, true))]);
+        return base;
+    };
     declare.scope.bind("self", { start: 0, scope: declare.scope, isTyped: true, value: val });
 }
 
@@ -261,24 +301,27 @@ function rhsTermAt(exprs, i, totalVars, t) {
     return t.at(t.of(exprs.at(-1)), i - (exprs.length - 1));
 }
 
-function assignBindingInfo(exprs, i, totalVars, typeNode, meta) {
+function assignBindingInfo(exprs, i, totalVars, typeNode, meta, isLocal) {
     const rhs = exprs[i] ?? null,
         unwRhs = unwrapExpr(rhs);
     const unwExpr0 = exprs.length === 1 ? unwrapExpr(exprs[0]) : null;
     const isPcallReq = i === 1 && totalVars >= 2 && Boolean(unwExpr0 && meta?.requireSpecs?.has(unwExpr0.startIndex));
     const isDirectReq = Boolean(unwRhs && meta?.requireSpecs?.has(unwRhs.startIndex));
-    const isAnyCastReq =
-        isDirectReq &&
-        Boolean(typeNode && isAnyType(typeNode)) &&
-        unwRhs.type === "function_call" &&
-        unwrapExpr(field(unwRhs, "name")) !== field(unwRhs, "name");
     const hasConcreteType = Boolean(typeNode && !isAnyType(typeNode));
-    const valFn = isAnyCastReq
-        ? () => null
+    const initTable = unwrapTableConstructor(rhs);
+    const isTypedTableInit = isLocal && hasConcreteType && initTable !== null;
+    const valFn = isTypedTableInit
+        ? (t) => t.any([t.of(rhs), t.type(typeNode)])
         : hasConcreteType
           ? (t) => t.type(typeNode)
           : (t) => rhsTermAt(exprs, i, totalVars, t);
-    return { rhs, valFn, hasConcreteType, isReq: (isDirectReq && !isAnyCastReq) || isPcallReq };
+    return {
+        rhs,
+        valFn,
+        isTyped: hasConcreteType && !isTypedTableInit,
+        isReq: isDirectReq || isPcallReq,
+        initTable,
+    };
 }
 
 function declareAssignment(node, declare) {
@@ -292,19 +335,31 @@ function declareAssignment(node, declare) {
     for (let i = 0; i < vars.length; i++) {
         const { node: lhs, typeNode } = vars[i];
         if (!lhs) continue;
-        const { rhs, valFn, hasConcreteType, isReq } = assignBindingInfo(exprs, i, vars.length, typeNode, meta);
+        const { rhs, valFn, isTyped, isReq, initTable } = assignBindingInfo(
+            exprs,
+            i,
+            vars.length,
+            typeNode,
+            meta,
+            isLocal,
+        );
         if (lhs.type === "identifier") {
-            const opts = { isTyped: hasConcreteType, isAlias: isReq, after: node };
-            if (isLocal) declare.variable(lhs, valFn, opts);
-            else declare.assign(lhs, valFn, opts);
+            const opts = { isTyped, isAlias: isReq, after: node };
+            if (isLocal) {
+                declare.variable(lhs, valFn, opts);
+                if (initTable) {
+                    const bound = declare.scopeOf(lhs.text).names.get(lhs.text)?.at(-1);
+                    if (bound) bound._initTable = initTable;
+                }
+            } else declare.assign(lhs, valFn, opts);
         } else if (lhs.type === "dot_index_expression") {
             labelChain(lhs, declare);
             const defSuffix = i === 0 ? declare.suffixOf(node) : undefined;
             if (defSuffix !== undefined) {
-                declareMemberChain(lhs, (t) => t.def(defSuffix), declare);
+                declareMemberChain(lhs, (t) => t.def(defSuffix), declare, rhs);
                 if (!unwrapFunctionDef(rhs)) recordDefType(defSuffix, valFn, declare);
             } else {
-                declareMemberChain(lhs, valFn, declare);
+                declareMemberChain(lhs, valFn, declare, rhs);
             }
         }
     }
@@ -414,10 +469,33 @@ function declareDotIndex(node, declare) {
     }
 }
 
+function declareFunctionCall(node, declare) {
+    const callee = unwrapExpr(field(node, "name")),
+        args = named(field(node, "arguments"));
+    const spec = callee?.type === "function_call" ? metaOf(node)?.requireSpecs?.get(callee.startIndex) : null;
+    if (spec) {
+        declare.use(callee, (t) => t.module(spec, WHOLE), { isCall: true, count: args.length });
+        return;
+    }
+    if (
+        (node.parent?.type === "block" || node.parent?.type === "chunk") &&
+        callee?.type === "identifier" &&
+        callee.text === "setmetatable" &&
+        args.length >= 2
+    ) {
+        const targetIdent = unwrapExpr(args[0]);
+        if (targetIdent?.type !== "identifier") return;
+        const known = declare.known(targetIdent);
+        if (!known || known.isTyped || known.isDefinition) return;
+        const prevVal = known.suffix !== undefined ? known.value : null;
+        declare.assign(targetIdent, (t) => setmetatableTerm(args, t, prevVal ? prevVal(t) : null), { after: node });
+    }
+}
+
 function declareIdentifier(node, declare) {
     if (declare.collector.declared.has(node) || isInsideRequireCall(node)) return;
     const meta = metaOf(node);
-    if (meta?.reexportIdentStarts?.has(node.startIndex)) {
+    if (meta?.reexportIdentStarts?.has(node.startIndex) || meta?.typeofExprs?.has(node.text)) {
         declare.label(node);
         return;
     }
@@ -480,23 +558,46 @@ function tableConstructorTerm(node, t) {
     return t.object(entries, hasComputed ? 1 : 2);
 }
 
-function setmetatableTerm(args, t) {
+function extractCastType(node) {
+    let cur = node;
+    while (cur?.type === "parenthesized_expression") cur = cur.namedChildren[0];
+    return cur?.type === "cast_expression" ? cur.namedChildren[1] : null;
+}
+
+function attachOuterContext(node, scope, startIndex, outerMeta) {
+    let root = node;
+    while (root.parent) root = root.parent;
+    root._luauMeta = outerMeta;
+    const stack = [node];
+    while (stack.length) {
+        const cur = stack.pop();
+        cur.scope = scope;
+        cur._outerPos = startIndex;
+        for (const ch of cur.namedChildren) stack.push(ch);
+    }
+}
+
+function setmetatableTerm(args, t, prevTerm = null) {
     const [target, mt] = args;
-    if (!mt) return t.of(target);
+    if (!mt) return prevTerm ?? t.of(target);
     const mtTerm = t.of(mt);
-    const proto = t.otherwise(t.get(mtTerm, "__index"), mtTerm);
+    const proto = t.otherwise(t.known(t.get(mtTerm, "__index")), mtTerm);
+    const castType = extractCastType(target);
+    const castTerm = castType && !isAnyType(castType) ? t.type(castType) : null;
+    const base = castTerm != null ? t.any([proto, castTerm]) : proto;
+    if (prevTerm != null) return t.any([base, prevTerm]);
     const unwTarget = unwrapExpr(target);
     if (unwTarget?.type === "table_constructor") {
         const { entries } = tableEntries(unwTarget, t);
         return entries.length
             ? t.extended(
-                  proto,
+                  base,
                   entries.map(([k, v]) => [k, () => v]),
                   true,
               )
-            : proto;
+            : base;
     }
-    return unwTarget ? t.any([proto, t.of(unwTarget)]) : proto;
+    return unwTarget ? t.any([base, t.of(unwTarget)]) : base;
 }
 
 function functionCallTerm(node, t) {
@@ -504,20 +605,18 @@ function functionCallTerm(node, t) {
     const callee = unwrapExpr(field(node, "name")),
         args = named(field(node, "arguments"));
     if (!callee) return null;
+    const spec = meta?.requireSpecsByNode?.get(node) ?? meta?.requireSpecs?.get(node.startIndex);
     if (callee.type === "identifier") {
         if (callee.text === "setmetatable") return setmetatableTerm(args, t);
         if (callee.text === "pcall" && args[0]) {
-            const innerSpec = meta?.requireSpecs?.get(node.startIndex);
-            if (innerSpec) return t.tuple([t.literal(), t.module(innerSpec, WHOLE)]);
+            if (spec) return t.tuple([t.literal(), t.module(spec, WHOLE)]);
             return t.tuple([t.literal(), t.call(t.of(args[0]), Math.max(0, args.length - 1))]);
         }
         if (callee.text === "xpcall" && args[0]) {
-            const innerSpec = meta?.requireSpecs?.get(node.startIndex);
-            if (innerSpec) return t.tuple([t.literal(), t.module(innerSpec, WHOLE)]);
+            if (spec) return t.tuple([t.literal(), t.module(spec, WHOLE)]);
             return t.tuple([t.literal(), t.call(t.of(args[0]), Math.max(0, args.length - 2))]);
         }
     }
-    const spec = meta?.requireSpecs?.get(node.startIndex);
     if (spec) return t.module(spec, WHOLE);
     if (callee.type === "dot_index_expression") {
         const ch = extractAccessChain(callee);
@@ -633,6 +732,34 @@ function prepareRepository(repo) {
                 if (!barrelInstancePaths.has(k)) barrelInstancePaths.set(k, { fromFile: n.path, spec });
         }
     }
+    const barrelMembersByRoot = new Map();
+    for (const n of luauFileNodes) {
+        if (!n.isBarrelContributor) continue;
+        const rootPath = barrelRootByPrefix.get(barrelRootOf(n.path));
+        if (!rootPath || rootPath === n.path) continue;
+        let members = barrelMembersByRoot.get(rootPath);
+        if (!members) barrelMembersByRoot.set(rootPath, (members = new Map()));
+        for (const sym of repo.nodes(n.path)) {
+            if (sym.kind === "file" || !sym.exported || sym.inNestedFn) continue;
+            pushMap(members, sym.name, sym);
+        }
+    }
+    const lookupBarrelMember = (rootPath, name, prefix = "") => {
+        const members = barrelMembersByRoot.get(rootPath);
+        if (!members) return null;
+        const key = prefix ? `${prefix}.${name}` : name;
+        const exact = members.get(key);
+        if (exact?.length === 1) return { node: exact[0] };
+        if (exact?.length > 1) {
+            const firstParty = exact.filter((s) => !s.dependency);
+            if (firstParty.length === 1) return { node: firstParty[0] };
+        }
+        const dotPrefix = `${key}.`;
+        for (const k of members.keys()) {
+            if (k.startsWith(dotPrefix)) return { barrelRoot: rootPath, barrelPrefix: key, isClosed: true };
+        }
+        return null;
+    };
     const root = repo.options?.root,
         configFiles = Array.isArray(repo.options?.configFiles) ? repo.options.configFiles : null;
     const { aliases, luaurcByDir } = root
@@ -643,7 +770,16 @@ function prepareRepository(repo) {
         readPackageManagerAliases(root, allDirs, aliases, rojoMounts, configFiles);
         if (rojoMounts.primary) readPackageManagerAliases(root, allDirs, aliases, rojoMounts.primary, configFiles);
     }
-    repo.luau = { aliases, luaurcByDir, rojoMounts, barrelInstancePaths, barrelRootByPrefix, specCache: new Map() };
+    repo.luau = {
+        aliases,
+        luaurcByDir,
+        rojoMounts,
+        barrelInstancePaths,
+        barrelRootByPrefix,
+        barrelMembersByRoot,
+        lookupBarrelMember,
+        specCache: new Map(),
+    };
 }
 
 function resolveSpecifier(specifier, file, repo) {
@@ -744,12 +880,29 @@ export const luau = {
             if (expr?.type === "identifier" && isCastWrappedCalleeTable(node)) declare.label(expr);
         },
         field: declareField,
+        function_call: declareFunctionCall,
         return_statement: declareReturnStmt,
         dot_index_expression: declareDotIndex,
         identifier: declareIdentifier,
     },
 
     terms: {
+        identifier(node, t) {
+            const meta = metaOf(node);
+            const info = meta?.typeofExprs?.get(node.text);
+            if (info?.expr) {
+                if (!info._attached) {
+                    info._attached = true;
+                    const subMeta = { ...meta, requireSpecsByNode: info.requireSpecs };
+                    attachOuterContext(info.expr, node.scope, node._outerPos ?? node.startIndex, subMeta);
+                }
+                return t.of(info.expr);
+            }
+            if (node._outerPos !== undefined) {
+                return t.named(node.text, node.scope, node._outerPos, t.isTypeName(node), t.callOf(node), true);
+            }
+            return t.meant(node);
+        },
         ...always("function_declaration function_definition type_definition", (node, t) => t.definition(node)),
         ...always("parenthesized_expression parenthesized_type optional_type", (node, t) =>
             t.of(node.namedChildren[0]),
@@ -775,7 +928,7 @@ export const luau = {
         field_type(node, t) {
             const [mod, tn] = named(node);
             if (!mod || !tn) return null;
-            return t.get(t.named(mod.text, node.scope, mod.startIndex, false), tn.text, true);
+            return t.get(t.named(mod.text, node.scope, mod._outerPos ?? mod.startIndex, false), tn.text, true);
         },
         object_type: objectTypeTerm,
         function_type: functionTypeTerm,

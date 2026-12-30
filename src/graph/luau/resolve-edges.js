@@ -495,8 +495,16 @@ function emitStandaloneLuauTypeLinks(nodes, rawEdges, luauRaw, idx, opts, aliasT
     localResIdx.luauImportedByFile = idx.directImportsByFile;
     const forward = (source, target, relation, confidence, isType, line) => {
         emit(source, target, relation, confidence, isType, line);
-        const aliased = relation === "calls" ? aliasTargets.get(target) : null;
-        if (aliased) emit(source, aliased, relation, confidence, isType, line);
+        if (relation !== "calls") return;
+        let cur = target;
+        const seen = new Set([cur]);
+        for (let hop = 0; hop < 4; hop++) {
+            const aliased = aliasTargets.get(cur);
+            if (!aliased || seen.has(aliased)) break;
+            seen.add(aliased);
+            emit(source, aliased, relation, confidence, isType, line);
+            cur = aliased;
+        }
     };
     linkUses(typeRecords, localResIdx, opts, {
         emit: forward,

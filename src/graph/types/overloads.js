@@ -4,7 +4,7 @@
  * The options of the languages say how much of that counts. See `collect.js` for them, and `evaluate.js` for the
  * values.
  */
-import { FUNCTION_KINDS, MAX_NESTING, own } from "./evaluate.js";
+import { FUNCTION_KINDS, MAX_NESTING, own } from "./terms.js";
 
 /** The label of a closure after the parentheses of a call. It goes to the next parameter that takes a function. */
 export const TRAILING = "{}";

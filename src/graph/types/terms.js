@@ -60,6 +60,10 @@
 export const NO_CALL = -1;
 /** The name for what a file exports as a whole. An `export default` is only one of its exports. */
 export const WHOLE = "module.exports";
+export const FUNCTION_KINDS = new Set(["function", "method"]);
+/** How far to look inside types such as `Promise<Result<User>[]>`. A type can also contain itself. */
+export const MAX_NESTING = 4;
+export const own = (object, key) => (object && Object.hasOwn(object, key) ? object[key] : undefined);
 
 /** Where the plain numbers of a term start, such as the count of a call. All numbers before them are other terms. */
 const PLAIN = {
@@ -98,6 +102,7 @@ export class Terms {
     constructor() {
         this.list = [];
         this.indexes = new Map();
+        this.hasArgTerms = false;
     }
 
     add(term) {
@@ -135,7 +140,11 @@ export class Terms {
         return this.add(["param", name, bound]);
     }
     arg(suffix, index) {
+        this.hasArgTerms = true;
         return this.add(["arg", suffix, index]);
+    }
+    known(of) {
+        return this.step("known", of);
     }
     above(of) {
         return this.step("above", of);

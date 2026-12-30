@@ -32,7 +32,9 @@
 import { pushMap } from "../../util/paths.js";
 import { Overloads } from "./overloads.js";
 import { guessed } from "./outside.js";
-import { NO_CALL } from "./terms.js";
+import { FUNCTION_KINDS, MAX_NESTING, NO_CALL, own } from "./terms.js";
+
+export { FUNCTION_KINDS, MAX_NESTING, own };
 
 /** Common stdlib/collection member names that alone do not identify a repository class. */
 const TRIVIAL_MEMBERS = new Set([
@@ -107,11 +109,8 @@ class TooDeep {
     }
 }
 const CLASS_KINDS = new Set(["class", "struct", "interface", "trait", "enum", "type", "object", "module"]);
-export const FUNCTION_KINDS = new Set(["function", "method"]);
 export const HOLDER_KINDS = new Set(["field", "variable", "constant"]);
 const MAX_ALIAS_STEPS = 8;
-/** How far to look inside types such as `Promise<Result<User>[]>`. A type can also contain itself. */
-export const MAX_NESTING = 4;
 /** What a mixin of very many classes expects from them says nothing about who is called. */
 const MAX_USERS = 24;
 
@@ -119,7 +118,6 @@ const MAX_USERS = 24;
 const ROLES = ["parents", "wrappers", "metatypes", "userMetatypes"];
 
 export const isClass = (node) => CLASS_KINDS.has(node.kind);
-export const own = (object, key) => (object && Object.hasOwn(object, key) ? object[key] : undefined);
 
 const isFunction = (value) => Boolean(value?.node) && !value.isInstance && FUNCTION_KINDS.has(value.node.kind);
 
@@ -478,7 +476,9 @@ export class Evaluator {
         const inside = all.filter(
             (value, i) => !value.isOutside && !all.some((other, j) => j < i && isSame(other, value)),
         );
-        return inside.length > 1 ? { anyOf: inside } : (inside[0] ?? all[0] ?? null);
+        return inside.length > 1
+            ? { anyOf: inside }
+            : (inside[0] ?? all.find((v) => v.args?.some(Boolean)) ?? all[0] ?? null);
     }
 
     each(value, step) {
@@ -587,7 +587,10 @@ export class Evaluator {
     /** A type parameter becomes the type argument of the class that the member was found on. */
     substitute(value, { owner, receiver = owner?.isFor, called } = {}) {
         if (!value) return null;
-        if (value.anyOf) return this.each(value, (one) => this.substitute(one, { owner, receiver, called }));
+        if (value.anyOf) {
+            const sub = this.each(value, (one) => this.substitute(one, { owner, receiver, called }));
+            return value.added && sub ? { ...sub, added: value.added } : sub;
+        }
         if (value.isSelf && receiver && (!owner?.node || value.node === owner.node))
             return { ...receiver, isInstance: value.isInstance, skipsOwn: false, pointers: value.pointers };
         const paramVal = this.paramOf(value);
@@ -616,9 +619,9 @@ export class Evaluator {
      * one `before` it.
      */
     held(value, before = []) {
+        if (value?.added) return value;
         if (value?.anyOf && before.length) return this.each(value, (one) => this.held(one, before));
-        if (!value?.node || value.isInstance || value.added || value.node.kind === "file" || isClass(value.node))
-            return value;
+        if (!value?.node || value.isInstance || value.node.kind === "file" || isClass(value.node)) return value;
         const facts = before.length < MAX_ALIAS_STEPS && !before.includes(value.node) ? this.facts(value.node) : null,
             { isConst } = value.receiver ?? {};
         const held =
@@ -659,6 +662,7 @@ export class Evaluator {
         const type = this.held(value);
         if (type?.anyOf) return this.instance(type);
         if (type?.isOutside && type.isInstance === false) return { ...type, isInstance: undefined };
+        if (type?.node && HOLDER_KINDS.has(type.node.kind)) return type;
         return (type?.node || type?.param !== undefined) && !type.isInstance && !type.isItself
             ? { ...type, isInstance: true, added: undefined }
             : type;
@@ -988,7 +992,26 @@ export class Evaluator {
         return found;
     }
 
+    memberAdded(value, name, file, isType) {
+        if (value.added.overrides) {
+            const ownHit = this.member(value.added, name, file, isType);
+            if (ownHit && !ownHit.isOutside) return ownHit.node ? { ...ownHit, receiver: value } : ownHit;
+        }
+        const hit = this.otherwise(this.member({ ...value, added: undefined }, name, file, isType), () =>
+            this.member(value.added, name, file, isType),
+        );
+        return value.added.overrides && hit?.node ? { ...hit, receiver: value } : hit;
+    }
+
+    withBarrelFallback(barrelRoot, hit, name) {
+        if ((!hit || hit.isOutside) && barrelRoot) return this.index.luau?.lookupBarrelMember(barrelRoot, name) ?? hit;
+        return hit;
+    }
+
     memberRaw(value, name, file, isType) {
+        if (value?.barrelRoot && !value.node && !value.members && !value.added) {
+            return this.index.luau?.lookupBarrelMember(value.barrelRoot, name, value.barrelPrefix) ?? OUTSIDE;
+        }
         if (isType && value) {
             const modFile =
                 (value.node ? this.index.file(value.node.path) : null) ??
@@ -997,25 +1020,24 @@ export class Evaluator {
                 return this.index.exported(this, modFile, name, undefined, "", true) ?? OUTSIDE;
             }
         }
-        if (value?.added) {
-            if (value.added.overrides) {
-                const ownHit = this.member(value.added, name, file, isType);
-                if (ownHit && !ownHit.isOutside) return ownHit.node ? { ...ownHit, receiver: value } : ownHit;
-            }
-            const hit = this.otherwise(this.member({ ...value, added: undefined }, name, file, isType), () =>
-                this.member(value.added, name, file, isType),
-            );
-            return value.added.overrides && hit?.node ? { ...hit, receiver: value } : hit;
-        }
+        const barrelRoot = value?.barrelRoot ?? null;
+        if (value?.added) return this.withBarrelFallback(barrelRoot, this.memberAdded(value, name, file, isType), name);
         const assigned = isFunction(value) && !value.receiver && this.memberOfClass(value, name);
         if (assigned) return assigned;
         const held = this.held(value);
-        if (!held) return null;
-        if (held.anyOf || held.added) return this.each(held, (one) => this.member(one, name, file, isType));
+        if (!held) return this.withBarrelFallback(barrelRoot, null, name);
+        if (held.added) return this.withBarrelFallback(barrelRoot, this.memberAdded(held, name, file, isType), name);
+        if (held.anyOf)
+            return this.withBarrelFallback(
+                barrelRoot,
+                this.each(held, (one) => this.member(one, name, file, isType)),
+                name,
+            );
         if (held.param !== undefined)
             return this.member(held.isInstance ? this.instance(held.bound) : held.bound, name, file, isType);
         if (held.members) {
-            if (own(held.members, name) === undefined) return held.isClosed ? OUTSIDE : null;
+            if (own(held.members, name) === undefined)
+                return this.withBarrelFallback(barrelRoot, held.isClosed ? OUTSIDE : null, name);
             const hit = this.evaluate(held.file, held.members[name]);
             return hit?.node && !hit.receiver && held.isClosed ? { ...hit, receiver: value } : hit;
         }
@@ -1121,6 +1143,18 @@ export class Evaluator {
     memberOutside(held, name, file) {
         const extension = this.index.extension(this, held, name, file);
         const called = ({ given }, count) => this.choice.added(extension, given, count);
+        // In Rust, a unique repo trait impl on an outside type (`impl SinkError for io::Error`) also resolves
+        // when passed as a function value (`.map_err(io::Error::error_message)`), not only on direct calls.
+        if (
+            extension?.isAdded &&
+            file?.language.isModuleTree &&
+            extension.overloads?.length === 1 &&
+            this.index.named(name).some((one) => {
+                const k = this.index.container(one)?.kind;
+                return k === "interface" || k === "trait";
+            })
+        )
+            return extension;
         // `list.Count` is another member than `list.Count()`.
         if (extension?.isAdded) return { ...this.definedOutside(held, name, file), called };
         if (extension && !extension.isInferred) return extension;
@@ -1135,6 +1169,8 @@ export class Evaluator {
      */
     definedOutside(of, name, file) {
         if (of.isType && of.isInstance === false) return { ...of, name }; // `java.util.Map` is a `Map`.
+        if (of.isOutside && !of.args && !of.from && !of.name && file?.language.isModuleTree && /^[A-Z]/.test(name))
+            return { isOutside: true, name };
         const held = {
             ...singled(this.instance(of)),
             called: undefined,
@@ -1848,62 +1884,276 @@ export class Evaluator {
         return hits.length ? this.anyOf(hits) : null;
     }
 
-    /** Bounded O(E) Pass 2: usage-driven structural parameter inference against strictly in-scope classes. */
+    /** Bounded O(E) Pass 2: bottom-up EDG-ordered usage-driven structural parameter inference against in-scope classes. */
     inferParams() {
         const inferred = new Map(),
-            scopeCache = new Map();
-        for (const file of this.index.files.values()) {
+            seedFiles = new Set(),
+            scopeCache = new Map(),
+            barrelPathsCache = new Map(),
+            classesByFile = new Map();
+        const fileMembers = [];
+        for (const file of this.topoSortFiles()) {
             const byFn = collectArgMembersOfFile(file);
-            if (!byFn.size) continue;
-            const candidates = this.inScopeClasses(file, scopeCache);
-            if (!candidates.length) continue;
+            if (byFn) fileMembers.push([file, byFn]);
+        }
+        if (!fileMembers.length) {
+            this.inferredParams = inferred;
+            return;
+        }
+        const { fieldsByName, openAliasClasses } = this.buildMemberFieldIndex();
+        const memberClassCache = new Map();
+        const classesWithMember = (m) => {
+            let set = memberClassCache.get(m);
+            if (set) return set;
+            set = new Set();
+            const addWithSubtypes = (cls) => {
+                if (!cls || set.has(cls)) return;
+                const stack = [cls];
+                while (stack.length) {
+                    const cur = stack.pop();
+                    if (!cur || set.has(cur)) continue;
+                    set.add(cur);
+                    const kids = this.subtypes?.children.get(cur.id);
+                    if (kids) for (const k of kids) stack.push(this.index.whole(k));
+                }
+            };
+            for (const node of this.index.ending(m)) {
+                const owner = this.index.container(node);
+                if (owner && isClass(owner)) addWithSubtypes(this.index.whole(owner));
+                const { home } = this.facts(node) ?? {};
+                if (home != null) {
+                    for (const target of this.homesOf(node)) {
+                        if (target && isClass(target)) addWithSubtypes(this.index.whole(target));
+                    }
+                }
+            }
+            const fieldOwners = fieldsByName.get(m);
+            if (fieldOwners) for (const owner of fieldOwners) addWithSubtypes(owner);
+            memberClassCache.set(m, set);
+            return set;
+        };
+        for (const [file, byFn] of fileMembers) {
+            const candidates = this.inScopeClasses(file, scopeCache, barrelPathsCache, classesByFile);
+            if (!candidates.size) continue;
             for (const [suffix, byIdx] of byFn) {
                 for (const [idx, members] of byIdx) {
                     if (!isSpecificMemberSignature(members)) continue;
-                    const match = this.matchStructuralClass(file, members, candidates);
+                    const match = this.matchStructuralClass(
+                        file,
+                        members,
+                        candidates,
+                        classesWithMember,
+                        openAliasClasses,
+                    );
                     if (!match) continue;
                     const key = `${file.path}#${suffix}`;
                     const arr = inferred.get(key) ?? [];
                     arr[idx] = match;
                     inferred.set(key, arr);
+                    seedFiles.add(file.path);
                 }
             }
         }
         this.inferredParams = inferred;
-        if (inferred.size) {
+        if (inferred.size) this.resetDependentValues(seedFiles);
+    }
+
+    /** Bottom-up import topological order (callees/leaves before importers) so Pass-2 refinements cascade cleanly. */
+    topoSortFiles() {
+        const files = [...this.index.files.values()];
+        if (files.length < 2) return files;
+        const state = new Map(); // 1 = visiting, 2 = done
+        const ordered = [];
+        for (const start of files) {
+            if (state.get(start.path) === 2) continue;
+            const stack = [[start, null]];
+            while (stack.length) {
+                const top = stack[stack.length - 1];
+                const [file, deps] = top;
+                if (deps === null) {
+                    if (state.get(file.path)) {
+                        stack.pop();
+                        continue;
+                    }
+                    state.set(file.path, 1);
+                    const next = [];
+                    for (const imp of file.imports.values()) {
+                        const target = this.index.target(file, imp.specifier);
+                        if (target && target !== file && !state.get(target.path)) next.push(target);
+                    }
+                    top[1] = next;
+                } else if (deps.length) {
+                    const dep = deps.pop();
+                    if (!state.get(dep.path)) stack.push([dep, null]);
+                } else {
+                    state.set(file.path, 2);
+                    ordered.push(file);
+                    stack.pop();
+                }
+            }
+        }
+        return ordered;
+    }
+
+    /** Pre-indexes stored fields and object-type alias keys per class, plus open/non-object alias classes. */
+    buildMemberFieldIndex() {
+        const fieldsByName = new Map(),
+            openAliasClasses = new Set();
+        const addField = (name, cls) => {
+            let set = fieldsByName.get(name);
+            if (!set) fieldsByName.set(name, (set = new Set()));
+            set.add(cls);
+        };
+        for (const file of this.index.files.values()) {
+            for (const [suffix, def] of Object.entries(file.defs)) {
+                if (!suffix) continue;
+                const raw = this.index.node(`${file.path}#${suffix}`);
+                if (!raw || !isClass(raw)) continue;
+                const whole = this.index.whole(raw);
+                if (def.fields) for (const fname of Object.keys(def.fields)) addField(fname, whole);
+                if (def.companion != null || def.wrappers?.length) openAliasClasses.add(whole);
+                if (def.alias != null) {
+                    const term = file.terms[def.alias];
+                    if (term?.[0] === "object" && term[1]) {
+                        for (const k of Object.keys(term[1])) addField(k, whole);
+                    } else {
+                        openAliasClasses.add(whole);
+                    }
+                }
+            }
+        }
+        const stack = [...openAliasClasses];
+        while (stack.length) {
+            const cur = stack.pop();
+            const kids = this.subtypes?.children.get(cur.id);
+            if (!kids) continue;
+            for (const k of kids) {
+                const whole = this.index.whole(k);
+                if (openAliasClasses.has(whole)) continue;
+                openAliasClasses.add(whole);
+                stack.push(whole);
+            }
+        }
+        return { fieldsByName, openAliasClasses };
+    }
+
+    /** Clears memoized values ONLY for files with inferred params and their transitive importers/dependents. */
+    resetDependentValues(seedFiles) {
+        const revDeps = new Map();
+        const addRev = (targetPath, dependentPath) => {
+            if (!targetPath || !dependentPath || targetPath === dependentPath) return;
+            let set = revDeps.get(targetPath);
+            if (!set) revDeps.set(targetPath, (set = new Set()));
+            set.add(dependentPath);
+        };
+        const { reexportsByFile } = this.index.resolution;
+        for (const file of this.index.files.values()) {
+            for (const imp of file.imports.values()) {
+                const target = this.index.target(file, imp.specifier);
+                if (target) addRev(target.path, file.path);
+            }
+            for (const re of reexportsByFile.get(file.path) ?? []) {
+                const target = this.index.target(file, re.specifier);
+                if (target) addRev(target.path, file.path);
+            }
+            for (const inc of file.includes ?? []) {
+                const target = this.index.target(file, inc.slice(1, -1).trim());
+                if (target) addRev(target.path, file.path);
+            }
+            for (const star of file.stars ?? []) {
+                const t = file.terms[star];
+                if (t?.[0] === "module") {
+                    const target = this.index.target(file, t[1]);
+                    if (target) addRev(target.path, file.path);
+                }
+            }
+        }
+        const dirty = new Set(seedFiles);
+        const queue = [...seedFiles];
+        const implicitLangs = new Set();
+        for (let i = 0; i < queue.length; i++) {
+            const p = queue[i];
+            const f = this.index.file(p);
+            if (f && (f.language.isVisible || f.language.visibleSpaces)) implicitLangs.add(f.language);
+            const dependents = revDeps.get(p);
+            if (!dependents) continue;
+            for (const dep of dependents) {
+                if (dirty.has(dep)) continue;
+                dirty.add(dep);
+                queue.push(dep);
+            }
+        }
+        if (implicitLangs.size) {
             for (const file of this.index.files.values()) {
+                if (file.values.length && implicitLangs.has(file.language)) dirty.add(file.path);
+            }
+        }
+        for (const p of dirty) {
+            const file = this.index.file(p);
+            if (file && file.values.length) {
                 file.values.length = 0;
                 file.depths.length = 0;
             }
         }
     }
 
-    inScopeClasses(file, cache) {
+    inScopeClasses(file, cache, barrelPathsCache, classesByFile) {
         if (cache.has(file.path)) return cache.get(file.path);
         const paths = new Set([file.path]);
+        const { reexportsByFile } = this.index.resolution;
         for (const imp of file.imports.values()) {
             const target = this.index.target(file, imp.specifier);
             if (!target) continue;
             paths.add(target.path);
-            for (const re of this.index.resolution.reexportsByFile.get(target.path) ?? []) {
-                const hop = this.index.target(target, re.specifier);
-                if (hop) paths.add(hop.path);
+            let hops = barrelPathsCache.get(target.path);
+            if (hops === undefined) {
+                const reexports = reexportsByFile.get(target.path);
+                if (reexports?.length) {
+                    hops = new Set();
+                    for (const re of reexports) {
+                        const hop = this.index.target(target, re.specifier);
+                        if (hop) hops.add(hop.path);
+                    }
+                } else {
+                    hops = null;
+                }
+                barrelPathsCache.set(target.path, hops);
             }
+            if (hops) for (const hp of hops) paths.add(hp);
         }
         const wholes = new Set();
         for (const p of paths) {
-            for (const node of this.index.nodes(p)) {
-                if (isClass(node)) wholes.add(this.index.whole(node));
+            let fileClasses = classesByFile.get(p);
+            if (fileClasses === undefined) {
+                fileClasses = [];
+                for (const node of this.index.nodes(p)) {
+                    if (isClass(node)) fileClasses.push(this.index.whole(node));
+                }
+                classesByFile.set(p, fileClasses);
             }
+            for (const cls of fileClasses) wholes.add(cls);
         }
-        const list = [...wholes];
-        cache.set(file.path, list);
-        return list;
+        cache.set(file.path, wholes);
+        return wholes;
     }
 
-    matchStructuralClass(file, members, candidates) {
+    matchStructuralClass(file, members, candidateSet, classesWithMember, openAliasClasses) {
         const entries = [...members.entries()];
-        const hits = candidates.filter((cand) =>
+        let smallest = null;
+        for (const [m] of entries) {
+            const set = classesWithMember(m);
+            if (smallest === null || set.size < smallest.size) smallest = set;
+        }
+        const shortlist = [];
+        if (smallest && smallest.size < candidateSet.size) {
+            for (const cand of smallest) if (candidateSet.has(cand)) shortlist.push(cand);
+            for (const cand of openAliasClasses)
+                if (candidateSet.has(cand) && !smallest.has(cand)) shortlist.push(cand);
+        } else {
+            for (const cand of candidateSet)
+                if (!smallest || smallest.has(cand) || openAliasClasses.has(cand)) shortlist.push(cand);
+        }
+        const hits = shortlist.filter((cand) =>
             entries.every(([m, isCalled]) => {
                 const found = this.memberOfClass({ node: cand, isInstance: true }, m, file);
                 if (!found || found.isOutside) return false;
@@ -1923,9 +2173,17 @@ export class Evaluator {
 }
 
 function collectArgMembersOfFile(file) {
+    const { terms } = file;
+    let hasArg = false;
+    for (let i = 0; i < terms.length; i++) {
+        if (terms[i]?.[0] === "arg") {
+            hasArg = true;
+            break;
+        }
+    }
+    if (!hasArg) return null;
     const byFn = new Map(),
-        { terms } = file;
-    const calledGets = new Set();
+        calledGets = new Set();
     for (let i = 0; i < terms.length; i++) {
         const t = terms[i];
         if (!t) continue;
@@ -1947,7 +2205,7 @@ function collectArgMembersOfFile(file) {
         if (!map) byIdx.set(idx, (map = new Map()));
         map.set(t[2], (map.get(t[2]) ?? false) || calledGets.has(i));
     }
-    return byFn;
+    return byFn.size ? byFn : null;
 }
 
 function isSpecificMemberSignature(members) {

@@ -164,14 +164,16 @@ export function maskLuauProtectedSpans(src) {
 const unmaskLuauText = (text, saved, maskedRe = null) =>
     saved?.length ? text.replace(maskedRe ?? /\uE8F0(\d+)\n*\uE8F1/g, (_, idx) => saved[Number(idx)] ?? "") : text;
 
-function stripBalancedTypeof(src) {
+function stripBalancedTypeof(src, recordList = null, saved = null, maskedRe = null) {
     const re = /(::|[:|&<,={(]|->)\s*typeof\s*\(/g;
     let out = "",
         last = 0,
+        seq = 0,
         m;
     while ((m = re.exec(src)) !== null) {
         const start = m.index + m[1].length;
-        let i = re.lastIndex,
+        const innerStart = re.lastIndex;
+        let i = innerStart,
             depth = 1;
         while (i < src.length && depth > 0) {
             const sk = skipCommentOrLiteral(src, i);
@@ -184,7 +186,12 @@ function stripBalancedTypeof(src) {
             i++;
         }
         if (depth !== 0) continue;
-        out += `${src.slice(last, start)} any${(src.slice(start, i).match(/\n/g) || []).join("")}`;
+        const id = `__plx_typeof_${recordList ? recordList.length : seq++}`;
+        if (recordList) {
+            const rawInner = unmaskLuauText(src.slice(innerStart, i - 1), saved, maskedRe);
+            recordList.push({ id, inner: rawInner });
+        }
+        out += `${src.slice(last, start)} ${id}${(src.slice(start, i).match(/\n/g) || []).join("")}`;
         last = re.lastIndex = i;
     }
     return out + src.slice(last);
@@ -318,7 +325,7 @@ function normalizeGenericStringLiterals(text, saved, openSentinel = "\uE8F0", cl
     return cur;
 }
 
-export function normalizeLuauForParse(src, preMasked = null) {
+export function normalizeLuauForParse(src, preMasked = null, typeofRecords = null) {
     const {
         text: masked,
         saved,
@@ -326,7 +333,9 @@ export function normalizeLuauForParse(src, preMasked = null) {
         close = "\uE8F1",
         re: maskedRe = null,
     } = preMasked ?? maskLuauProtectedSpans(src);
-    let normalized = normalizeAmbientDeclareFunctions(normalizeAmbientExternBlocks(stripBalancedTypeof(masked), open))
+    let normalized = normalizeAmbientDeclareFunctions(
+        normalizeAmbientExternBlocks(stripBalancedTypeof(masked, typeofRecords, saved, maskedRe), open),
+    )
         .replace(/^(\s*)(?:export\s+)?type\s+function\b/gm, "$1local function")
         .replace(/^(\s*)declare\s+([A-Za-z_]\w*)\s*:\s*([^\n]+)/gm, "$1local $2: $3")
         .replace(

@@ -67,20 +67,28 @@ test("a file in the middle of an edit is still read, in every language", async (
     const files = readProjects().flatMap(({ files }) => [...files]);
     await warmGrammars(files.map(([path]) => path));
     const random = randomNumbers(1);
+    let checked = 0;
     for (const [path, text] of files) {
         const lines = text.split("\n");
         for (let round = 0; round < 25; round++) {
             const start = random(lines.length),
                 broken = damaged(lines.slice(start, start + 5 + random(60)).join("\n"), random);
-            assert.doesNotThrow(() => extractAnyFile(path, broken), `${path}\n${broken}`);
+            const extracted = extractAnyFile(path, broken);
+            if (!extracted) continue;
+            assert.ok(Array.isArray(extracted.nodes) && extracted.nodes.length >= 1, `missing file node for ${path}`);
+            assert.equal(extracted.nodes[0].kind, "file");
+            assert.ok(Array.isArray(extracted.rawEdges), `missing rawEdges for ${path}`);
+            checked++;
         }
     }
+    assert.ok(checked > 0, "expected at least one damaged file check");
 });
 
 test("a project with such a file is still linked, in every language", async () => {
     const projects = readProjects(),
         random = randomNumbers(2);
     await warmGrammars(projects.flatMap(({ files }) => [...files.keys()]));
+    let linked = 0;
     for (const { files } of projects) {
         const read = new Map(
             [...files].map(([path, text]) => [path, extractAnyFile(path, text)]).filter(([, file]) => file),
@@ -89,16 +97,20 @@ test("a project with such a file is still linked, in every language", async () =
             for (let round = 0; round < 5; round++) {
                 const broken = damaged(files.get(path), random),
                     all = [...new Map([...read, [path, extractAnyFile(path, broken)]]).values()];
-                assert.doesNotThrow(
-                    () =>
-                        resolveEdges(
-                            all.flatMap(({ nodes }) => nodes),
-                            all.flatMap(({ rawEdges }) => rawEdges),
-                            { scopes: [], configFiles: [] },
-                        ),
-                    `${path}\n${broken}`,
+                const edges = resolveEdges(
+                    all.flatMap(({ nodes }) => nodes),
+                    all.flatMap(({ rawEdges }) => rawEdges),
+                    { scopes: [], configFiles: [] },
                 );
+                assert.ok(Array.isArray(edges), `expected edge array for ${path}\n${broken}`);
+                for (const edge of edges) {
+                    assert.equal(typeof edge.source, "string");
+                    assert.equal(typeof edge.target, "string");
+                    assert.equal(typeof edge.relation, "string");
+                }
+                linked++;
             }
         }
     }
+    assert.ok(linked > 0, "expected at least one damaged project link check");
 });

@@ -18,6 +18,7 @@ const WRAPPERS = /(?:^|::)(?:Arc|Box|Cow|Lazy|LazyLock|MutexGuard|Pin|Rc|Ref|Ref
 const MAKES_WRAPPER = /(?:^|::)(?:Arc|Box|Cow|Pin|Rc)::(?:new|clone|pin|Borrowed|Owned)$/;
 const MAKES_LAZY = /(?:^|::)(?:Lazy|LazyLock)::new$/;
 const MAKES_HOLDER = /^(?:Some|Ok)$|(?:^|::)(Cell|Mutex|OnceCell|OnceLock|RefCell|RwLock)::new$/;
+const MAKES_MAP = /(?:^|::)(?:BTreeMap|HashMap|IndexMap)::(?:new|with_capacity|default)$/;
 /** Methods that a type mostly gets without a line of code, and that return the type itself. */
 const KEEPS_TYPE = /(?:\.(?:as_mut|as_ref|borrow|borrow_mut|by_ref|clone|to_owned)|::(?:default|from|new))$/;
 /** An `Option`, which `unwrap` opens. The guard of a lock and the entry of a map can also be the value itself. */
@@ -809,18 +810,62 @@ export const rust = {
         call_expression(node, declare) {
             const called = field(node, "function"),
                 rawName = (field(called, "name") ?? called)?.text;
-            if (!rawName?.endsWith(MACRO_MARK)) return;
-            const fmtIdx = FORMAT_MACROS.get(rawName.slice(0, -1));
-            if (fmtIdx === undefined) return;
-            const args = named(field(node, "arguments")),
-                fmtArg = args[fmtIdx];
-            if (!fmtArg || (fmtArg.type !== "string_literal" && fmtArg.type !== "raw_string_literal")) return;
-            const namedArgs = new Set();
-            for (const arg of args.slice(fmtIdx + 1)) {
-                if (arg.type === "assignment_expression" && field(arg, "left")?.type === "identifier")
-                    namedArgs.add(field(arg, "left").text);
+            if (rawName?.endsWith(MACRO_MARK)) {
+                const fmtIdx = FORMAT_MACROS.get(rawName.slice(0, -1));
+                if (fmtIdx === undefined) return;
+                const args = named(field(node, "arguments")),
+                    fmtArg = args[fmtIdx];
+                if (!fmtArg || (fmtArg.type !== "string_literal" && fmtArg.type !== "raw_string_literal")) return;
+                const namedArgs = new Set();
+                for (const arg of args.slice(fmtIdx + 1)) {
+                    if (arg.type === "assignment_expression" && field(arg, "left")?.type === "identifier")
+                        namedArgs.add(field(arg, "left").text);
+                }
+                emitFormatCaptures(fmtArg, namedArgs, declare);
+                return;
             }
-            emitFormatCaptures(fmtArg, namedArgs, declare);
+            if (called?.type === "field_expression") {
+                const recv = field(called, "value"),
+                    mth = field(called, "field")?.text,
+                    args = named(field(node, "arguments"));
+                if (recv?.type !== "identifier") return;
+                const known = declare.known(recv);
+                if (!known || known.isTyped || known.isDefinition) return;
+                if (mth === "entry" && args.length === 1) {
+                    const outerField =
+                        node.parent?.type === "field_expression" && field(node.parent, "value") === node
+                            ? node.parent
+                            : null;
+                    const outerCall =
+                        outerField?.parent?.type === "call_expression" &&
+                        field(outerField.parent, "function") === outerField
+                            ? outerField.parent
+                            : null;
+                    const outerMth = outerField ? field(outerField, "field")?.text : null;
+                    const outerArgs = outerCall ? named(field(outerCall, "arguments")) : [];
+                    const valArg =
+                        (outerMth === "or_insert" || outerMth === "or_insert_with") && outerArgs.length === 1
+                            ? outerArgs[0]
+                            : null;
+                    declare.assign(
+                        recv,
+                        (t) =>
+                            t.with(t.literal("Map"), [
+                                t.of(args[0]),
+                                valArg
+                                    ? outerMth === "or_insert_with"
+                                        ? t.call(t.of(valArg), 0)
+                                        : t.of(valArg)
+                                    : t.literal(),
+                            ]),
+                        { after: outerCall ?? node },
+                    );
+                } else if (mth === "insert" && args.length === 2 && known._isRustMap) {
+                    declare.assign(recv, (t) => t.with(t.literal("Map"), [t.of(args[0]), t.of(args[1])]), {
+                        after: node,
+                    });
+                }
+            }
         },
         attribute_item(node, declare) {
             const attr = node.namedChildren[0];
@@ -904,7 +949,15 @@ export const rust = {
         },
         function_item(node, declare) {
             const type = node.parent.parent?.type === "impl_item" ? field(node.parent.parent, "type") : null;
-            if (type) declare.home((t) => t.of(type));
+            if (type) {
+                const isBoxedDyn =
+                    type.type === "generic_type" &&
+                    WRAPPERS.test(field(type, "type")?.text ?? "") &&
+                    typeArguments(type)[0]?.type === "dynamic_type";
+                declare.home((t) =>
+                    isBoxedDyn ? t.otherwise(t.of(type), t.literal(`Box<${typeArguments(type)[0].text}>`)) : t.of(type),
+                );
+            }
             const deriveMatch = /#\[\s*(?:proc_macro::)?proc_macro_derive\s*\(\s*([A-Za-z_]\w*)/.exec(
                 attributesOf(node),
             );
@@ -942,11 +995,19 @@ export const rust = {
         },
         let_declaration(node, declare) {
             const type = field(node, "type"),
-                value = field(node, "value");
-            bind(field(node, "pattern"), (t) => (type ? t.type(type) : t.of(value)), declare, {
+                value = field(node, "value"),
+                pattern = field(node, "pattern");
+            bind(pattern, (t) => (type ? t.type(type) : t.of(value)), declare, {
                 isTyped: Boolean(type),
                 after: node,
             });
+            if (!type && value?.type === "call_expression" && MAKES_MAP.test(field(value, "function")?.text ?? "")) {
+                const ident = pattern?.type === "mut_pattern" ? pattern.namedChildren.at(-1) : pattern;
+                if (ident?.type === "identifier") {
+                    const bound = declare.scopeOf(ident.text).names.get(ident.text)?.at(-1);
+                    if (bound) bound._isRustMap = true;
+                }
+            }
         },
         let_condition: (node, declare) =>
             bind(field(node, "pattern"), (t) => t.of(field(node, "value")), declare, { after: node }),

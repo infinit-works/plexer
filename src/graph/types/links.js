@@ -95,6 +95,7 @@ class Repository {
         }
         this.nameImports();
         this.readNamespaces();
+        this.joinAugmentations();
         for (const isInside of [false, true]) this.joinExtensions(isInside);
         this.readSharedNames();
     }
@@ -281,6 +282,25 @@ class Repository {
         this.main.set(parts, [type]);
         this.partsOf.set(type, parts);
         this.partsOf.set(node, parts);
+    }
+
+    /** Merges TS `declare module '<spec>' { interface X ... }` augmentations into the target module's interface parts. */
+    joinAugmentations() {
+        for (const file of this.files.values()) {
+            for (const [suffix, { augments }] of Object.entries(file.defs)) {
+                if (!augments) continue;
+                const [specifier, targetName] = augments;
+                const augNode = this.node(`${file.path}#${suffix}`);
+                const targetFile = this.target(file, specifier);
+                if (!augNode || !targetFile) continue;
+                if (isTestPath(file.path) && !isTestPath(targetFile.path)) continue;
+                const targetNode = this.variants(this.node(`${targetFile.path}#${targetName}`)).find(isClass);
+                if (!targetNode || targetNode === augNode) continue;
+                const existing = this.partsOf.get(targetNode) ?? [targetNode];
+                const merged = existing.includes(augNode) ? existing : [...existing, augNode];
+                for (const part of merged) this.partsOf.set(part, merged);
+            }
+        }
     }
 
     /** The definitions with the name of one that is not inside of a class, in the same namespace. */
@@ -975,7 +995,10 @@ class Repository {
             filterSpace = isType !== undefined && Boolean(file.language.typeNames);
         if (term !== undefined) {
             const val = evaluator.evaluate(file, term);
-            return filterSpace ? evaluator.sharing(file, val, Boolean(isType)) : val;
+            const out = filterSpace ? evaluator.sharing(file, val, Boolean(isType)) : val;
+            return name === WHOLE && out && this.luau?.barrelMembersByRoot?.has(file.path)
+                ? { ...out, barrelRoot: file.path }
+                : out;
         }
         const reexports = (this.resolution.reexportsByFile.get(file.path) ?? []).filter((r) => r.exportedName === name);
         if (reexports.length) {
@@ -1160,7 +1183,7 @@ export class Linker {
             const isExportedModuleValue =
                 value.isStored !== "field" &&
                 Boolean(node.exported) &&
-                !node.owner &&
+                (!node.owner || node.kind === "constant") &&
                 (HOLDER_KINDS.has(node.kind) || node.kind === "enum" || isClass(node));
             if (!isExportedModuleValue) return true;
         }
@@ -1216,6 +1239,17 @@ export class Linker {
             return;
         }
         if (value) {
+            if (
+                file.language.separateTypes &&
+                value.signature &&
+                !value.node &&
+                !value.isOutside &&
+                op === "get" &&
+                !(flags & USE.NO_GUESS)
+            ) {
+                this.unknown.push({ ...use, name, colonOnly: true });
+                return;
+            }
             if (receiver?.isOutside && receiver.name && !receiver.isPassedOn && !receiver.from)
                 ensureMapSet(this.outsideNames, path).add(name);
             return;
@@ -1261,10 +1295,12 @@ export function linkUses(records, resolution, options, { emit, guess, files, out
         if (!files || files.has(file))
             for (const use of linker.usesIn(file)) for (const value of use.values) linker.link(value, use, emit);
     const known = new Set([...outsideNames, ...[...linker.outsideNames.values()].flatMap((names) => [...names])]);
-    for (const { name, ...use } of linker.unknown) {
+    for (const { name, colonOnly, ...use } of linker.unknown) {
         const args = use.flags >> ARGUMENTS_SHIFT,
             count = args ? args - 1 : undefined;
-        const node = known.has(name) ? null : guess(name, use.path, use.source, { count, evaluator: linker.evaluator });
+        const node = known.has(name)
+            ? null
+            : guess(name, use.path, use.source, { count, evaluator: linker.evaluator, colonOnly });
         if (node) linker.link({ node, isInferred: true }, use, emit);
     }
     return Object.fromEntries([...linker.outsideNames].map(([file, names]) => [file, [...names]]));

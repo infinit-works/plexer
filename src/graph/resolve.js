@@ -94,18 +94,39 @@ function attachScopeGraph(resIdx, rawEdges, opts) {
     });
 }
 
-function collectBarrel1Hop(direct, resIdx, opts, filesOf) {
+function resolveBarrel1HopForImp(imp, resIdx, opts, filesOf, barrelCache) {
+    if (barrelCache.has(imp)) return barrelCache.get(imp);
+    const { byId, reexportsByFile } = resIdx;
+    const reexports = reexportsByFile.get(imp);
+    if (!reexports?.length) {
+        barrelCache.set(imp, null);
+        return null;
+    }
     const all = new Set(),
         byName = new Map();
-    const { byId, reexportsByFile } = resIdx;
+    for (const re of reexports) {
+        const hop = resolveImportTargetForFile(re.specifier, imp, resIdx, opts);
+        if (!byId.has(hop)) continue;
+        for (const f of filesOf(hop)) {
+            all.add(f);
+            if (re.exportedName) ensureMapSet(byName, re.exportedName).add(f);
+        }
+    }
+    const res = all.size ? { all, byName } : null;
+    barrelCache.set(imp, res);
+    return res;
+}
+
+function collectBarrel1Hop(direct, resIdx, opts, filesOf, barrelCache) {
+    const all = new Set(),
+        byName = new Map();
     for (const imp of direct) {
-        for (const re of reexportsByFile.get(imp) ?? []) {
-            const hop = resolveImportTargetForFile(re.specifier, imp, resIdx, opts);
-            if (!byId.has(hop)) continue;
-            for (const f of filesOf(hop)) {
-                all.add(f);
-                if (re.exportedName) ensureMapSet(byName, re.exportedName).add(f);
-            }
+        const cached = resolveBarrel1HopForImp(imp, resIdx, opts, filesOf, barrelCache);
+        if (!cached) continue;
+        for (const f of cached.all) all.add(f);
+        for (const [name, set] of cached.byName) {
+            const dst = ensureMapSet(byName, name);
+            for (const f of set) dst.add(f);
         }
     }
     return all.size ? { all, byName } : null;
@@ -113,7 +134,8 @@ function collectBarrel1Hop(direct, resIdx, opts, filesOf) {
 
 function buildScopeGraph(rawEdges, resIdx, opts) {
     const directByFile = new Map(),
-        barrel1HopByFile = new Map();
+        barrel1HopByFile = new Map(),
+        barrelCache = new Map();
     const { byId, filesByPackage, hasLua } = resIdx;
     const filesOf = (file) => filesByPackage.get(packageOf(file))?.filter((one) => !one.endsWith("_test.go")) ?? [file];
     for (const e of rawEdges) {
@@ -123,7 +145,7 @@ function buildScopeGraph(rawEdges, resIdx, opts) {
         for (const f of filesOf(target)) ensureMapSet(directByFile, e.file).add(f);
     }
     for (const [file, direct] of directByFile) {
-        const hop = collectBarrel1Hop(direct, resIdx, opts, filesOf);
+        const hop = collectBarrel1Hop(direct, resIdx, opts, filesOf, barrelCache);
         if (hop) barrel1HopByFile.set(file, hop);
     }
     return { directByFile, barrel1HopByFile };
@@ -205,6 +227,7 @@ function resolveUniqueUntypedMember(name, file, source, resIdx, ctx = null) {
         (c) =>
             baseIdOf(c.id) !== srcBase &&
             isValidUntypedMember(c, file) &&
+            (!ctx?.colonOnly || c.kind === "method" || /^function\s+[\w.]+:/.test(c.signature ?? "")) &&
             reachable(file, c.path) &&
             (callerIsTest || !cachedIsTestPath(c.path, resIdx)) &&
             !crossesBoundaryOrFixture(file, c.path, resIdx, true),
@@ -626,9 +649,16 @@ export function linkCode(nodes, rawEdges, opts = {}, { files, outsideNames } = {
         ? (source, target, relation, confidence, isType, line) => {
               emit(source, target, relation, confidence, isType, line);
               if (relation !== "calls") return;
-              const aliased = resIdx.luauAliasTargets.get(target);
-              if (aliased && aliased !== target && source.split("#")[0] !== aliased.split("#")[0])
-                  emit(source, aliased, "calls", "interface_dispatch", isType, line);
+              const srcFile = source.split("#")[0];
+              let cur = target;
+              const seen = new Set([cur]);
+              for (let hop = 0; hop < 4; hop++) {
+                  const aliased = resIdx.luauAliasTargets.get(cur);
+                  if (!aliased || seen.has(aliased)) break;
+                  seen.add(aliased);
+                  if (srcFile !== aliased.split("#")[0]) emit(source, aliased, "calls", confidence, isType, line);
+                  cur = aliased;
+              }
           }
         : emit;
     const found = uses.length ? linkUses(uses, resIdx, opts, { emit: emitUse, guess, files, outsideNames }) : {};

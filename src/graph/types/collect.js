@@ -376,7 +376,11 @@ class Declare {
             scope.kind === "function" &&
             scope.suffix !== undefined &&
             !this.collector.language.choosesByTypes;
-        const boundValue = canInferArg ? (t) => value(t) ?? t.arg(scope.suffix, idx) : value;
+        const boundValue = canInferArg
+            ? value === UNKNOWN
+                ? (t) => t.arg(scope.suffix, idx)
+                : (t) => value(t) ?? t.arg(scope.suffix, idx)
+            : value;
         this.variable(name, boundValue, { isTyped, isInitial });
         scope.params.push(value);
         if (this.collector.language.hasNamedArguments) (scope.paramNames ??= []).push(name?.text ?? null);
@@ -627,6 +631,12 @@ class Declare {
     /** The type that the enclosing definition is another name for. */
     alias(value) {
         this.scope.alias = value;
+    }
+
+    /** Module augmentation (`declare module './ctx' { interface Foo {} }`) merges with the target module's interface. */
+    augment(specifier, name) {
+        const { scope } = this;
+        if (scope.suffix !== undefined && specifier && name) scope.augments = [specifier, name];
     }
 }
 
@@ -1113,8 +1123,15 @@ class Collector extends Terms {
         const known = this.scopes.filter((scope) => scope.suffix !== undefined),
             functions = new Set(known.filter((s) => s.kind === "function").map((s) => s.suffix));
         for (const scope of known) {
-            const { paramNames: names, typeParams, isPart, home } = scope;
-            set(scope.suffix, { params: this.params(scope), names, typeParams, isPart, home: this.ask(home, this) });
+            const { paramNames: names, typeParams, isPart, home, augments } = scope;
+            set(scope.suffix, {
+                params: this.params(scope),
+                names,
+                typeParams,
+                isPart,
+                home: this.ask(home, this),
+                augments,
+            });
         }
         const overloads = Map.groupBy(
             known.filter(({ node }) => /^(?:function|method)_signature$/.test(node?.type)),
@@ -1426,6 +1443,7 @@ function termReferencesArg(terms, root, seen = new Set()) {
 /** Keeps incremental `visible()` aware of usage-driven param signatures whenever a function's return type depends on them. */
 function recordReturnedArgMembers(terms, defs) {
     const byFn = collectArgMembers(terms);
+    if (!byFn.size) return;
     for (const [suffix, byIdx] of byFn) {
         const fact = defs[suffix];
         if (!fact || fact.type == null || !termReferencesArg(terms, fact.type)) continue;
@@ -1450,7 +1468,7 @@ function collectTypes(root, collector) {
         collector.askAll(collector[key]).filter(isSome),
     );
     for (const [term, read] of collector.later) collector.list[term] = read();
-    recordReturnedArgMembers(collector.list, defs);
+    if (collector.hasArgTerms) recordReturnedArgMembers(collector.list, defs);
     const some = {
         parents: parents.map((one) => one.slice(0, 3)),
         stars,
