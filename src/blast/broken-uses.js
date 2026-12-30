@@ -7,6 +7,7 @@
 import { posix } from "node:path";
 import { isCodeSourceFile } from "../graph/source-files.js";
 import { ARGUMENTS_SHIFT, USE } from "../graph/types/collect.js";
+import { field, named } from "../graph/types/nodes.js";
 import {
     callsAt,
     callsByVariable,
@@ -15,11 +16,12 @@ import {
     isIdentityPythonDecorator,
     KEEPS_PARAMETERS,
     misfit,
+    pythonRecordConstructors,
     wrongUse,
 } from "./call-fit.js";
 import { isExpectedToFail, nameAlone, readyFor } from "./guards.js";
 import { answersAll, canInherit, importState, isOpen, nameAt, stateOf } from "./name-states.js";
-import { changedNames, hasErrors, headerAt, rangeOf, typesOf } from "./outline.js";
+import { barrelAliasedTypes, changedNames, hasErrors, headerAt, rangeOf, typesOf } from "./outline.js";
 import { fileOf, lastName, Project, suffixOf } from "./project.js";
 import {
     defaultReturnedLuauFunction,
@@ -35,10 +37,12 @@ import {
     findRustCfgTestFieldUses,
     findRustExternCrateAliasUses,
     isInCfgTest,
+    isRustFieldNewlyHidden,
     isRustItemOptInFeature,
     isRustModuleOptInFeature,
     isRustNewlyCfgTestNode,
     isRustPubUseNarrowed,
+    narrowedRustStructFields,
     removedRustExternCrateAliases,
     rustCfgTestRanges,
     rustCratePrefix,
@@ -46,15 +50,20 @@ import {
 import {
     changedTypes,
     GONE,
+    goStructFieldTypeChanges,
+    isGoUntypedLitForExternalNominal,
     isOnlyInTsSpreadLiteral,
     isTypeScript,
+    pyTypedDictChanges,
     tsIndexSigTypeNames,
     unfitShapes,
 } from "./shape-fit.js";
 import {
+    classifyEvaluatorValue,
     classifyType,
     fitsCategory,
     hasExplicitNonNonePythonField,
+    isArgTypeBroken,
     isPythonNonNoneFieldAssign,
     langOfPath,
     narrowedPythonNoneFields,
@@ -65,9 +74,17 @@ import {
 import {
     checkClassImplAsyncField,
     checkTypedVarCallbackAssign,
+    findTsTagComparisonBreak,
     isTsForbiddenNullAssign,
+    isTsReadonlyMutation,
+    isTsRuntimeValueSite,
     narrowedNonNullTsFields,
+    narrowedTsPropTypes,
     newlyOmittedTypeKeys,
+    newlyReadonlyTsFields,
+    newlyTypeOnlyExports,
+    removedTsUnionTags,
+    tsAssignedExprOnLine,
 } from "./ts-fit.js";
 import { isTestPath, pushMap } from "../util/paths.js";
 import { escapeRegExp, plural } from "../util/spans.js";
@@ -86,7 +103,14 @@ function* usesIn(file) {
     for (const uses of Object.values(file?.uses ?? {})) {
         for (let i = 0; i < uses.length; i += 3) {
             const [line, flags, term] = uses.slice(i, i + 3);
-            yield { line, isCall: Boolean(flags & USE.CALL), count: (flags >> ARGUMENTS_SHIFT) - 1, term };
+            yield {
+                line,
+                flags,
+                isCall: Boolean(flags & USE.CALL),
+                isType: Boolean(flags & USE.TYPE),
+                count: (flags >> ARGUMENTS_SHIFT) - 1,
+                term,
+            };
         }
     }
 }
@@ -256,6 +280,17 @@ function changedFunctions(path, projects, texts, names) {
             ],
         });
     }
+    // Synthesize virtual constructors for changed Python `@dataclass` and `NamedTuple` classes.
+    if (/\.pyi?$/.test(path)) {
+        const oldCtors = pythonRecordConstructors(path, projects[0].tree(path));
+        const newCtors = pythonRecordConstructors(path, projects[1].tree(path));
+        const isChanged = (cls) => [...names].some((n) => n === cls || n.startsWith(`${cls}.`));
+        for (const [clsName, oldCtor] of oldCtors) {
+            const newCtor = newCtors.get(clsName);
+            if (!newCtor || !isChanged(clsName) || out.has(clsName)) continue;
+            out.set(clsName, { old: [oldCtor], now: [newCtor] });
+        }
+    }
     return out;
 }
 
@@ -263,12 +298,13 @@ function changedFunctions(path, projects, texts, names) {
 function fitsArgTypes(fn, call, ctx) {
     const lang = fn.lang || "";
     if (!lang || !ctx?.callerRoot) return true;
+    const fCtx = ctx.before && ctx.editedPath ? { project: ctx.before, path: ctx.editedPath, depth: 0 } : null;
     for (let i = 0; i < call.args.length; i++) {
         const param = fn.signature.places[i];
         if (!param?.type) continue;
         const argCls = typeOfArg(call.args[i], call.node, lang, ctx.callerRoot, ctx);
         if (!argCls) continue;
-        const paramCls = classifyType(param.type, lang, fn.root);
+        const paramCls = classifyType(param.type, lang, fn.root, new Set(), fCtx);
         if (paramCls && !fitsCategory(argCls, paramCls, lang, ctx)) return false;
     }
     return true;
@@ -288,10 +324,11 @@ function whyUnfit(
         callerPath = "",
         paramTypeAt = null,
         returnTypeOfCall = null,
+        evalExprType = null,
         typeCtx = null,
     },
 ) {
-    const ctx = callerRoot ? { ...typeCtx, callerRoot, callerPath, paramTypeAt, returnTypeOfCall } : null;
+    const ctx = callerRoot ? { ...typeCtx, callerRoot, callerPath, paramTypeAt, returnTypeOfCall, evalExprType } : null;
     for (const call of calls) {
         if (isExpectedToFail(call.node)) continue;
         const fit = (one) => (isCounted ? null : misfit(one, call)),
@@ -318,27 +355,93 @@ function whyUnfit(
     return null;
 }
 
-/** Looks up the declared return type classification of a call expression via the linker. */
+/** Looks up the declared return type classification of a call expression via the linker (or evaluator fallback). */
 function callExprReturnType(before, file, callExpr) {
     const line = callExpr.startPosition.row + 1;
     const calledName = callExpr.childForFieldName("function")?.text?.split(/\.|::/).at(-1);
     if (!calledName) return null;
-    for (const { line: useLine, isCall, term } of usesIn(file)) {
+    const lang = langOfPath(file.path);
+    for (const { line: useLine, isCall, count, term } of usesIn(file)) {
         if (!isCall || useLine !== line) continue;
         const target = calledBy(before.linker, file, term)?.value?.node;
         const canCall =
             target &&
             (FUNCTION.test(target.kind) || (isTypeScript(target.path) && /^(?:variable|constant)$/.test(target.kind)));
-        if (!canCall || !before.files.has(target.path)) continue;
-        const last = target.name.split(".").at(-1);
-        if (last !== calledName) continue;
-        const [start, end] = rangeOf(target.span);
-        const fn = functionsOf(target.path, before.tree(target.path)).find(
-            (one) => one.name === last && one.line >= start && one.line <= end,
-        );
-        if (fn?.returnType) return classifyType(fn.returnType, langOfPath(target.path), fn.root);
+        if (canCall && before.files.has(target.path)) {
+            const last = target.name.split(".").at(-1);
+            if (last !== calledName) continue;
+            const [start, end] = rangeOf(target.span);
+            const fn = functionsOf(target.path, before.tree(target.path)).find(
+                (one) => one.name === last && one.line >= start && one.line <= end,
+            );
+            if (fn?.returnType) {
+                return classifyType(fn.returnType, langOfPath(target.path), fn.root, new Set(), {
+                    project: before,
+                    path: target.path,
+                    depth: 0,
+                });
+            }
+        }
+        if (nameAt(file, term) === calledName) {
+            const ev = before.linker.evaluator;
+            const res = ev.result(ev.evaluate(file, term), count >= 0 ? count : undefined);
+            const cls = classifyEvaluatorValue(res, ev, before, lang);
+            if (cls) return cls;
+        }
     }
     return null;
+}
+
+/** Builds a lazy, guarded `before.linker.evaluator`-backed expression type resolver for `user` (`file`). */
+function makeEvalExprType(before, file, user) {
+    const lang = langOfPath(user);
+    const ev = before.linker.evaluator;
+    let byLine = null;
+    const usesOn = (line) => {
+        if (!byLine) {
+            byLine = new Map();
+            for (const u of usesIn(file)) pushMap(byLine, u.line, u);
+        }
+        return byLine.get(line) ?? [];
+    };
+    return (exprNode, callNode) => {
+        if (!exprNode || !lang) return null;
+        // 1. If `callNode` has a `["given", _, argTerms]` term on its line, read the exact argument term.
+        if (callNode) {
+            const argsNode = field(callNode, "arguments");
+            const argIdx = argsNode ? named(argsNode).findIndex((c) => c.id === exprNode.id) : -1;
+            if (argIdx >= 0) {
+                for (const u of usesOn(callNode.startPosition.row + 1)) {
+                    const t = file.terms[u.term];
+                    if (t?.[0] === "given" && t[2]?.[argIdx] != null) {
+                        const cls = classifyEvaluatorValue(ev.evaluate(file, t[2][argIdx]), ev, before, lang);
+                        if (cls) return cls;
+                    }
+                }
+            }
+        }
+        const line = exprNode.startPosition.row + 1;
+        const lineUses = usesOn(line);
+        if (!lineUses.length) return null;
+        // 2. Member access (`obj.prop` / `s.field`): match unique `["get", _, prop]` on this line.
+        if (/^(?:member_expression|field_expression|selector_expression|attribute)$/.test(exprNode.type)) {
+            const prop = (field(exprNode, "property") ?? field(exprNode, "field") ?? field(exprNode, "attribute"))
+                ?.text;
+            if (!prop) return null;
+            const hits = lineUses.filter((u) => {
+                const t = file.terms[u.term];
+                return !u.isCall && t?.[0] === "get" && (t[2] === prop || t[2] === `.${prop}`);
+            });
+            if (hits.length === 1) return classifyEvaluatorValue(ev.evaluate(file, hits[0].term), ev, before, lang);
+            return null;
+        }
+        // 3. Bare identifier (module-level variable/const/imported value): match unique non-call name/def use on line.
+        if (exprNode.type === "identifier") {
+            const hits = lineUses.filter((u) => !u.isCall && nameAt(file, u.term) === exprNode.text);
+            if (hits.length === 1) return classifyEvaluatorValue(ev.evaluate(file, hits[0].term), ev, before, lang);
+        }
+        return null;
+    };
 }
 
 /** Looks up the written parameter AST type node at `argIdx` of an outer call expression via the linker. */
@@ -478,39 +581,96 @@ function losesDefault({ path, before, after }) {
     return was && !now && /^\s*export\b/m.test(text) && !/(?<![\w$.])(?:module\.)?exports\s*[.=[]/.test(text);
 }
 
-/** Checks TS `Omit<T, 'k'>`, non-null narrowed field assignments, and callable interface property calls via `held`. */
+/** Checks non-call TS property mutations/narrowing/union-tag comparisons on `ownerSuffix.prop`. */
+function checkTsHolderPropMutation(edit, callerRoot, line, prop, ownerSuffix, singleHolder, callCtx, report) {
+    if (
+        edit.newlyReadonlyTsFields?.get(ownerSuffix)?.has(prop) &&
+        isTsReadonlyMutation(callerRoot, line, prop, ownerSuffix, callCtx)
+    ) {
+        report(line, prop, `${ownerSuffix}.${prop}`, "is readonly now");
+        return true;
+    }
+    const droppedNulls = edit.nonNullTsFields?.get(ownerSuffix)?.get(prop);
+    const assignedNull =
+        droppedNulls && isTsForbiddenNullAssign(callerRoot, line, prop, droppedNulls, ownerSuffix, callCtx);
+    if (assignedNull) {
+        report(line, prop, `${ownerSuffix}.${prop}`, `no longer accepts ${assignedNull}`);
+        return true;
+    }
+    const narrowed = edit.narrowedTsProps?.get(ownerSuffix)?.get(prop);
+    if (narrowed) {
+        const asgnHit = tsAssignedExprOnLine(callerRoot, line, prop, ownerSuffix, callCtx);
+        const rhsCls = asgnHit ? typeOfArg(asgnHit.rhs, asgnHit.asgn, "ts", callerRoot, callCtx) : null;
+        if (rhsCls && isArgTypeBroken(rhsCls, narrowed.oldCls, narrowed.newCls, "ts", callCtx)) {
+            report(line, prop, `${ownerSuffix}.${prop}`, `takes ${narrowed.newRaw}, not ${narrowed.oldRaw}`);
+            return true;
+        }
+    }
+    const tagSet = singleHolder ? edit.removedTsUnions?.get(ownerSuffix)?.removedTags?.get(prop) : null;
+    const tagHit = tagSet ? findTsTagComparisonBreak(callerRoot, line, prop, tagSet, ownerSuffix, callCtx) : null;
+    if (tagHit) {
+        report(tagHit.line, prop, `${ownerSuffix}.${prop}`, `no longer accepts ${tagHit.value}`);
+        return true;
+    }
+    return false;
+}
+
+/** Checks TS `Omit<T, 'k'>`, non-null/narrowed/readonly field uses, discriminated-union tag checks, and callable property calls via `held`. */
 function checkTsHolderUse(ctx, line, isCall, term) {
-    const { edit, user, linkers, files, isEdited, callerRoot, calls, report, paramTypeAt, returnTypeOfCall } = ctx;
+    const {
+        edit,
+        user,
+        linkers,
+        files,
+        isEdited,
+        callerRoot,
+        calls,
+        report,
+        paramTypeAt,
+        returnTypeOfCall,
+        evalExprType,
+    } = ctx;
     const { path, changed } = edit;
     if (!isTypeScript(path) || !isTypeScript(user)) return false;
-    if (!edit.omittedByType?.size && !edit.nonNullTsFields?.size && !(isCall && edit.hasPropFnChanges)) return false;
+    const hasChecks =
+        edit.omittedByType?.size ||
+        edit.nonNullTsFields?.size ||
+        edit.narrowedTsProps?.size ||
+        edit.removedTsUnions?.size ||
+        edit.newlyReadonlyTsFields?.size ||
+        (isCall && edit.hasPropFnChanges);
+    if (!hasChecks) return false;
     const [op, recv, prop] = files[0].terms[term] ?? [];
     if (op !== "get" || !prop) return false;
     const held = linkers[0].evaluator.held(linkers[0].evaluator.evaluate(files[0], recv));
-    for (const h of held ? (held.anyOf ?? [held]) : []) {
+    const holders = held ? (held.anyOf ?? [held]) : [];
+    const callCtx = { ...edit.typeCtx, callerRoot, callerPath: user, paramTypeAt, returnTypeOfCall, evalExprType };
+    for (const h of holders) {
         if (h?.node?.path !== path) continue;
         const ownerSuffix = suffixOf(h.node.id);
         if (edit.omittedByType?.get(ownerSuffix)?.has(prop)) {
             report(line, prop, `${ownerSuffix}.${prop}`, GONE);
             return true;
         }
-        const droppedNulls = !isCall && !isEdited && edit.nonNullTsFields?.get(ownerSuffix)?.get(prop);
-        const assignedNull = droppedNulls && isTsForbiddenNullAssign(callerRoot, line, prop, droppedNulls);
-        if (assignedNull) {
-            report(line, prop, `${ownerSuffix}.${prop}`, `no longer accepts ${assignedNull}`);
+        if (
+            !isCall &&
+            !isEdited &&
+            checkTsHolderPropMutation(edit, callerRoot, line, prop, ownerSuffix, holders.length === 1, callCtx, report)
+        )
             return true;
-        }
         const propChange = isCall && changed.get(`${ownerSuffix}.${prop}`);
-        if (!propChange) continue;
-        const reason = whyUnfit(propChange, callsAt(calls(), line, prop) ?? [], {
-            isCounted: false,
-            isEdited,
-            callerRoot,
-            callerPath: user,
-            paramTypeAt,
-            returnTypeOfCall,
-            typeCtx: edit.typeCtx,
-        });
+        const reason = propChange
+            ? whyUnfit(propChange, callsAt(calls(), line, prop) ?? [], {
+                  isCounted: false,
+                  isEdited,
+                  callerRoot,
+                  callerPath: user,
+                  paramTypeAt,
+                  returnTypeOfCall,
+                  evalExprType,
+                  typeCtx: edit.typeCtx,
+              })
+            : null;
         if (reason) {
             report(line, prop, `${ownerSuffix}.${prop}`, reason);
             return true;
@@ -521,7 +681,7 @@ function checkTsHolderUse(ctx, line, isCall, term) {
 
 /** Checks non-call uses of a changed function: Python bare `@decorator`, callback pass, typed var assign, and class async field. */
 function checkNonCallUse(ctx, line, node, suffix, change, name) {
-    const { edit, user, files, isEdited, callerRoot, calls, report, paramTypeAt, returnTypeOfCall } = ctx;
+    const { edit, user, files, isEdited, callerRoot, calls, report, paramTypeAt, returnTypeOfCall, evalExprType } = ctx;
     if (!change) return;
     if (user.endsWith(".py")) {
         const decCalls = (callsAt(calls(), line, name) ?? []).filter((c) => c.isDecoratorApply);
@@ -533,6 +693,7 @@ function checkNonCallUse(ctx, line, node, suffix, change, name) {
                 callerPath: user,
                 paramTypeAt,
                 returnTypeOfCall,
+                evalExprType,
                 typeCtx: edit.typeCtx,
             });
             if (decReason) {
@@ -543,7 +704,10 @@ function checkNonCallUse(ctx, line, node, suffix, change, name) {
     }
     if (isEdited) return;
     const cbReason =
-        checkCallbackPass(edit.before, user, files[0], line, name, change, calls(), edit.typeCtx) ??
+        checkCallbackPass(edit.before, user, files[0], line, name, change, calls(), {
+            ...edit.typeCtx,
+            callerPath: user,
+        }) ??
         checkTypedVarCallbackAssign(
             callerRoot,
             line,
@@ -552,9 +716,83 @@ function checkNonCallUse(ctx, line, node, suffix, change, name) {
             langOfPath(user),
             wrongCallbackSignature,
             edit.typeCtx,
+            user,
         ) ??
         checkClassImplAsyncField(edit.before, user, callerRoot, line, name, change);
     if (cbReason) report(line, node.name, suffix, cbReason);
+}
+
+/** Checks Rust private-field access (`val.field`) and Go struct field type assignments (`s.Field = val`). */
+function checkMemberFieldUse(ctx, line, isCall, term) {
+    if (isCall || ctx.isEdited) return;
+    const { edit, user, linkers, files, callerRoot, report, paramTypeAt, returnTypeOfCall, evalExprType } = ctx;
+    const [op, recv, rawProp] = files[0].terms[term] ?? [];
+    if (op !== "get" || !rawProp) return;
+    if (ctx.isRust && edit.narrowedRustFields?.size && rawProp.startsWith(".")) {
+        const fieldName = rawProp.slice(1);
+        const held = linkers[0].evaluator.held(linkers[0].evaluator.evaluate(files[0], recv));
+        if (held?.node?.path !== edit.path) return;
+        const structName = suffixOf(held.node.id);
+        const visChange = edit.narrowedRustFields.get(structName)?.get(fieldName);
+        if (
+            visChange &&
+            isRustFieldNewlyHidden(user, edit.path, visChange, linkers[0].repository, linkers[1].repository)
+        ) {
+            report(line, fieldName, `${structName}.${fieldName}`, HIDDEN);
+        }
+        return;
+    }
+    if (edit.path.endsWith(".go") && user.endsWith(".go") && edit.goStructFieldChanges?.size) {
+        const held = linkers[0].evaluator.held(linkers[0].evaluator.evaluate(files[0], recv));
+        if (held?.node?.path !== edit.path) return;
+        const structName = suffixOf(held.node.id);
+        const ch = edit.goStructFieldChanges.get(structName)?.fieldMap?.get(rawProp);
+        if (!ch || (!ch.exported && posix.dirname(user) !== posix.dirname(edit.path))) return;
+        const callCtx = { ...edit.typeCtx, callerRoot, callerPath: user, paramTypeAt, returnTypeOfCall, evalExprType };
+        const visit = (n) => {
+            if (!n || n.startPosition.row + 1 > line || n.endPosition.row + 1 < line) return;
+            if (n.type === "assignment_statement" && n.startPosition.row + 1 === line) {
+                const lhs = field(n, "left")?.namedChildren ?? [];
+                const rhs = field(n, "right")?.namedChildren ?? [];
+                for (let i = 0; i < lhs.length; i++) {
+                    if (lhs[i]?.type === "selector_expression" && field(lhs[i], "field")?.text === rawProp && rhs[i]) {
+                        const opnd = field(lhs[i], "operand");
+                        const opndCls = opnd ? typeOfArg(opnd, n, "go", callerRoot, callCtx) : null;
+                        if (opndCls?.kind !== "nominal" || opndCls.name !== structName) continue;
+                        if (isGoUntypedLitForExternalNominal(rhs[i], ch.oldCls, ch.newCls, edit.after)) continue;
+                        const rhsCls = typeOfArg(rhs[i], n, "go", callerRoot, callCtx);
+                        if (rhsCls && isArgTypeBroken(rhsCls, ch.oldCls, ch.newCls, "go", callCtx)) {
+                            report(line, rawProp, `${structName}.${rawProp}`, `takes ${ch.newRaw}, not ${ch.oldRaw}`);
+                        }
+                    }
+                }
+                return;
+            }
+            for (const c of n.namedChildren) visit(c);
+        };
+        visit(callerRoot);
+    }
+}
+
+/** Resolves the called/referenced target node in `edit.path` for a use site (including Python dataclass/NamedTuple constructors). */
+function resolveTargetNodeForUse(ctx, line, isCall, term) {
+    const { edit, user, linkers, files, lines } = ctx;
+    const { path, changed } = edit;
+    let node =
+        isCall || KEPT.test(lines[line - 1]) || changed.size > 0
+            ? calledBy(linkers[0], files[0], term)?.value.node
+            : null;
+    if (!node && isCall && user.endsWith(".py") && changed.size > 0) {
+        const rawVal = linkers[0].evaluator.evaluate(files[0], term);
+        if (
+            rawVal?.node?.kind === "class" &&
+            !rawVal.isInstance &&
+            rawVal.node.path === path &&
+            changed.has(suffixOf(rawVal.node.id))
+        )
+            node = rawVal.node;
+    }
+    return node?.path === path ? node : null;
 }
 
 /** Checks call-site, callback-pass, and `#[cfg(test)]` breakage for one use entry in `user`. */
@@ -577,6 +815,7 @@ function checkUseSite(ctx, { line, isCall, count, term }) {
         report,
         paramTypeAt,
         returnTypeOfCall,
+        evalExprType,
     } = ctx;
     const { path, changed } = edit;
     compare(line, (at) => stateOf(linkers[at], files[at], term, isCall));
@@ -592,18 +831,13 @@ function checkUseSite(ctx, { line, isCall, count, term }) {
         }
     }
     if (checkTsHolderUse(ctx, line, isCall, term)) return;
-    const node =
-        isCall || KEPT.test(lines[line - 1]) || changed.size > 0
-            ? calledBy(linkers[0], files[0], term)?.value.node
-            : null;
-    if (node?.path !== path || lost.has(`${line} ${node.name}`)) return;
+    checkMemberFieldUse(ctx, line, isCall, term);
+    const node = resolveTargetNodeForUse(ctx, line, isCall, term);
+    if (!node || lost.has(`${line} ${node.name}`)) return;
     const suffix = suffixOf(node.id),
         change = changed.get(suffix),
         name = nameAt(files[0], term);
-    if (!isCall && !KEPT.test(lines[line - 1])) {
-        checkNonCallUse(ctx, line, node, suffix, change, name);
-        return;
-    }
+    if (!isCall && !KEPT.test(lines[line - 1])) return checkNonCallUse(ctx, line, node, suffix, change, name);
     if (!isCall && KEPT.test(lines[line - 1]) && !isEdited && change) {
         const assignReason = checkTypedVarCallbackAssign(
             callerRoot,
@@ -613,17 +847,12 @@ function checkUseSite(ctx, { line, isCall, count, term }) {
             langOfPath(user),
             wrongCallbackSignature,
             edit.typeCtx,
+            user,
         );
-        if (assignReason) {
-            report(line, node.name, suffix, assignReason);
-            return;
-        }
+        if (assignReason) return report(line, node.name, suffix, assignReason);
     }
     const refused = isCall && count >= 0 ? whyRefused(linkers, files, term, count) : null;
-    if (refused) {
-        report(line, node.name, suffix, refused);
-        return;
-    }
+    if (refused) return report(line, node.name, suffix, refused);
     const own = !change
         ? []
         : isCall
@@ -637,6 +866,7 @@ function checkUseSite(ctx, { line, isCall, count, term }) {
             callerPath: user,
             paramTypeAt,
             returnTypeOfCall,
+            evalExprType,
             typeCtx: edit.typeCtx,
         });
         if (reason) report(at, node.name, suffix, reason);
@@ -668,6 +898,131 @@ function checkImportUses(ctx) {
     }
 }
 
+/** Collects local names in `user` imported from `path` whose export became type-only, excluding `import type` bindings. */
+function collectTypeOnlyImportedLocals(edit, file, callerRoot) {
+    const { path, typeOnlyExports } = edit;
+    const repo = edit.before.linker.repository;
+    const starTargets = new Set(
+        [...(typeOnlyExports.starSpecifiers ?? [])]
+            .map((spec) => repo.target(repo.file(path), spec)?.path)
+            .filter(Boolean),
+    );
+    const affectedLocals = new Map();
+    for (const [localName, imp] of file.imports ?? []) {
+        if (repo.target(file, imp.specifier)?.path !== path) continue;
+        const val = repo.imported(edit.before.linker.evaluator, file, imp, new Set(), false);
+        if (val?.node && (val.node.kind === "interface" || val.node.kind === "type")) continue;
+        if (typeOnlyExports.names.has(imp.name)) {
+            affectedLocals.set(localName, imp.name);
+        } else if (starTargets.size && val?.node && starTargets.has(val.node.path)) {
+            affectedLocals.set(localName, imp.name);
+        }
+    }
+    for (const stmt of callerRoot?.namedChildren ?? []) {
+        if (stmt.type !== "import_statement") continue;
+        const stmtType = stmt.children.some((c) => c.type === "type");
+        const clause = stmt.namedChildren.find((c) => c.type === "import_clause");
+        const namedImp = clause?.namedChildren?.find((c) => c.type === "named_imports");
+        for (const spec of named(namedImp)) {
+            const local = spec.type === "import_specifier" ? (field(spec, "alias") ?? field(spec, "name"))?.text : null;
+            if (local && (stmtType || spec.children.some((c) => c.type === "type"))) affectedLocals.delete(local);
+        }
+    }
+    return affectedLocals;
+}
+
+/** Checks TS runtime value uses of symbols whose export changed from `export` to `export type`. */
+function checkTsTypeOnlyExportUses(ctx) {
+    const { edit, user, files, callerRoot, report, isEdited } = ctx;
+    const { path, typeOnlyExports } = edit;
+    if (isEdited || !isTypeScript(path) || !isTypeScript(user) || user.endsWith(".d.ts")) return;
+    if (!typeOnlyExports?.names?.size && !typeOnlyExports?.starSpecifiers?.size) return;
+    const affectedLocals = collectTypeOnlyImportedLocals(edit, files[0], callerRoot);
+    if (!affectedLocals.size) return;
+    for (const { line, isType, term } of usesIn(files[0])) {
+        if (isType) continue;
+        const localName = nameAt(files[0], term);
+        const exportedName = affectedLocals.get(localName);
+        if (exportedName && isTsRuntimeValueSite(callerRoot, line, localName))
+            report(line, exportedName, exportedName, "is type-only now");
+    }
+}
+
+/** Checks Python `TypedDict` subscript accesses (`cfg["removed_key"]`) on values typed as a changed `TypedDict`. */
+function checkPyTypedDictSubscripts(ctx) {
+    const { edit, user, callerRoot, report, isEdited, evalExprType } = ctx;
+    if (isEdited || !edit.path.endsWith(".py") || !user.endsWith(".py") || !edit.pyTypedDictChanges?.size) return;
+    const removedByTd = new Map();
+    for (const [tdName, info] of edit.pyTypedDictChanges) {
+        if (info.removed.length) removedByTd.set(tdName, new Set(info.removed));
+    }
+    if (!removedByTd.size) return;
+    const callCtx = { ...edit.typeCtx, callerRoot, callerPath: user, evalExprType };
+    const visit = (node) => {
+        if (!node) return;
+        if (node.type === "subscript") {
+            const obj = field(node, "value"),
+                sub = field(node, "subscript");
+            if (obj && sub?.type === "string") {
+                const key = sub.text.replace(/^[rRuUbBfF]*['"]+|['"]+$/g, "");
+                const objCls = typeOfArg(obj, node, "py", callerRoot, callCtx);
+                const rem = objCls?.kind === "nominal" ? removedByTd.get(objCls.name) : null;
+                if (rem?.has(key)) report(sub.startPosition.row + 1, key, `${objCls.name}.${key}`, GONE);
+            }
+        }
+        for (const c of node.namedChildren) visit(c);
+    };
+    visit(callerRoot);
+}
+
+/** Checks Python class fields narrowed to `None` against non-`None` assignments in `user`. */
+function checkPyNarrowedNoneFieldUses(ctx) {
+    const { edit, user, linkers, files, callerRoot, isEdited, report } = ctx;
+    const { path, before } = edit;
+    if (isEdited || !path.endsWith(".py") || !user.endsWith(".py") || !edit.narrowedNoneFields?.size) return;
+    for (const { line, isCall, term } of usesIn(files[0])) {
+        if (isCall) continue;
+        const [op, recv, prop] = files[0].terms[term] ?? [];
+        if (op !== "get" || !prop) continue;
+        const ev = linkers[0].evaluator.evaluate(files[0], term);
+        const held = linkers[0].evaluator.held(linkers[0].evaluator.evaluate(files[0], recv));
+        const matchByEv = ev?.node?.path === path && edit.narrowedNoneFields.get(suffixOf(ev.node.id));
+        const hit =
+            matchByEv ||
+            (held?.node?.path === path && edit.narrowedNoneFields.get(`${suffixOf(held.node.id)}.${prop}`));
+        if (!hit) continue;
+        if (
+            matchByEv &&
+            held?.node &&
+            held.node.path !== path &&
+            before.files.has(held.node.path) &&
+            hasExplicitNonNonePythonField(before.tree(held.node.path), lastName(held.node.name), prop)
+        )
+            continue;
+        if (isPythonNonNoneFieldAssign(callerRoot, line, prop)) report(line, prop, `${hit.cls}.${prop}`, "is None now");
+    }
+}
+
+/** Checks Rust file-level extras (`#[cfg(test)]` newly gated struct fields and removed `extern crate` aliases). */
+function checkRustFileExtras(ctx, pathBeforeText, pathAfterText) {
+    const { edit, user, source, rustTestRanges, report } = ctx;
+    if (!ctx.isRust) return;
+    if (!isTestPath(user)) {
+        for (const { line, name, symbol } of findRustCfgTestFieldUses(
+            source,
+            rustTestRanges,
+            pathBeforeText,
+            pathAfterText,
+            edit.after.files.get(edit.path).nodes,
+        ))
+            report(line, name, symbol, HIDDEN);
+    }
+    if (edit.removedExternCrates?.length && rustCratePrefix(user) === rustCratePrefix(edit.path)) {
+        for (const { line, name, symbol } of findRustExternCrateAliasUses(source, edit.removedExternCrates))
+            report(line, name, symbol, GONE);
+    }
+}
+
 /**
  * The uses in one file that the edit broke, as `{ line, name, symbol, reason }`, with the `holder` that had the name.
  */
@@ -677,11 +1032,9 @@ function lostUses(edit, user) {
         lost = new Map();
     const files = linkers.map(({ repository }) => repository.file(user));
     if (!files[0]) return [];
-    // Without its `mod`, nothing compiles the file.
     if (linkers[0].repository.isInTree(files[0]) !== linkers[1].repository.isInTree(files[1])) return [];
-    const isRust = path.endsWith(".rs") && user.endsWith(".rs");
-    const root = before.options?.root;
-    // Skip Rust modules only compiled under opt-in non-default Cargo features (`#[cfg(feature = "...")]`).
+    const isRust = path.endsWith(".rs") && user.endsWith(".rs"),
+        root = before.options?.root;
     if (isRust && isRustModuleOptInFeature(root, before, user)) return [];
     const source = before.text(user),
         lines = source.split("\n"),
@@ -695,10 +1048,10 @@ function lostUses(edit, user) {
     const report = (line, name, symbol, reason, more) =>
         lost.set(`${line} ${name}`, { line, name, symbol, reason, ...more });
     const callerRoot = before.tree(user);
+    const evalExprType = makeEvalExprType(before, files[0], user);
     const compare = (line, stateAt, passedAs) => {
         const { missing, holder, hidden, isInherited, from } = stateAt(1),
             name = (missing ?? hidden)?.split(".").at(-1);
-        // What a file did not list before the edit, it still does not have.
         if (!name || (missing && from && isOpen(linkers[1], from) && !isOpen(linkers[0], from))) return;
         const { isFound, node, hidden: wasHidden } = stateAt(0);
         const holderName = holder?.kind === "file" ? "" : lastName(holder?.name ?? "");
@@ -718,10 +1071,13 @@ function lostUses(edit, user) {
             (isTypeScript(user) && missing && !node && isOnlyInTsSpreadLiteral(callerRoot, line, name))
         )
             return;
-        if (isRust && node?.path === path && node.span) {
-            const [start] = rangeOf(node.span);
-            if (isRustItemOptInFeature(root, path, pathBeforeText, start)) return;
-        }
+        if (
+            isRust &&
+            node?.path === path &&
+            node.span &&
+            isRustItemOptInFeature(root, path, pathBeforeText, rangeOf(node.span)[0])
+        )
+            return;
         const suffix = suffixOf(node?.id ?? ""),
             isCase = node && node.id === holder?.id;
         report(line, name, isCase ? `${suffix}.${name}` : suffix || name, hidden ? HIDDEN : GONE, { holder, passedAs });
@@ -743,61 +1099,34 @@ function lostUses(edit, user) {
         lost,
         compare,
         report,
+        evalExprType,
         paramTypeAt: (outerCall, argIdx) => {
             const info = outerParamTypeNode(before, user, files[0], outerCall, argIdx);
-            return info ? classifyType(info.typeNode, langOfPath(info.path), info.root) : null;
+            return info
+                ? classifyType(info.typeNode, langOfPath(info.path), info.root, new Set(), {
+                      project: before,
+                      path: info.path,
+                      depth: 0,
+                  })
+                : null;
         },
         returnTypeOfCall: (callExpr) => callExprReturnType(before, files[0], callExpr),
     };
     for (const use of usesIn(files[0])) checkUseSite(ctx, use);
     checkImportUses(ctx);
-    if (isRust && !isTestPath(user)) {
-        for (const { line, name, symbol } of findRustCfgTestFieldUses(
-            source,
-            rustTestRanges,
-            pathBeforeText,
-            pathAfterText,
-            after.files.get(path).nodes,
-        ))
-            report(line, name, symbol, HIDDEN);
-    }
-    if (isRust && edit.removedExternCrates?.length && rustCratePrefix(user) === rustCratePrefix(path)) {
-        for (const { line, name, symbol } of findRustExternCrateAliasUses(source, edit.removedExternCrates)) {
-            report(line, name, symbol, GONE);
-        }
-    }
-    if (path.endsWith(".py") && user.endsWith(".py") && edit.narrowedNoneFields?.size && !isEdited) {
-        for (const { line, isCall, term } of usesIn(files[0])) {
-            if (isCall) continue;
-            const [op, recv, prop] = files[0].terms[term] ?? [];
-            if (op !== "get" || !prop) continue;
-            const ev = linkers[0].evaluator.evaluate(files[0], term);
-            const held = linkers[0].evaluator.held(linkers[0].evaluator.evaluate(files[0], recv));
-            const matchByEv = ev?.node?.path === path && edit.narrowedNoneFields.get(suffixOf(ev.node.id));
-            const matchByHeld =
-                !matchByEv &&
-                held?.node?.path === path &&
-                edit.narrowedNoneFields.get(`${suffixOf(held.node.id)}.${prop}`);
-            const hit = matchByEv || matchByHeld;
-            if (!hit) continue;
-            // If accessed via a subclass outside `path`, skip when that subclass explicitly types the field non-None.
-            if (
-                matchByEv &&
-                held?.node &&
-                held.node.path !== path &&
-                before.files.has(held.node.path) &&
-                hasExplicitNonNonePythonField(before.tree(held.node.path), lastName(held.node.name), prop)
-            )
-                continue;
-            if (isPythonNonNoneFieldAssign(ctx.callerRoot, line, prop)) {
-                report(line, prop, `${hit.cls}.${prop}`, "is None now");
-            }
-        }
-    }
-    const shapeHits = types.length ? unfitShapes(before, after, user, types, edit.isWritten) : [];
-    for (const hit of shapeHits) {
-        if (!lost.has(`${hit.line} ${hit.name}`)) lost.set(`${hit.line} ${hit.name}`, hit);
-    }
+    checkTsTypeOnlyExportUses(ctx);
+    checkPyTypedDictSubscripts(ctx);
+    checkRustFileExtras(ctx, pathBeforeText, pathAfterText);
+    checkPyNarrowedNoneFieldUses(ctx);
+    const shapeHits = types.length
+        ? unfitShapes(before, after, user, types, edit.isWritten, {
+              ...edit.typeCtx,
+              evalExprType,
+              paramTypeAt: ctx.paramTypeAt,
+              returnTypeOfCall: ctx.returnTypeOfCall,
+          })
+        : [];
+    for (const hit of shapeHits) if (!lost.has(`${hit.line} ${hit.name}`)) lost.set(`${hit.line} ${hit.name}`, hit);
     return [...lost.values()];
 }
 
@@ -960,7 +1289,11 @@ function lostInOwnFile({ path, before, after, changed, isWritten }) {
  * requires.
  */
 function withoutPassedOn(found, path, luauLinks) {
-    const lost = new Set(found.map(({ file, name, passedAs }) => `${file}#${passedAs ?? name}`)),
+    const lost = new Set(
+            found
+                .filter(({ reason }) => reason === GONE || reason === HIDDEN)
+                .map(({ file, name, passedAs }) => `${file}#${passedAs ?? name}`),
+        ),
         required = new Map();
     const brokenRustRoots = path.endsWith(".rs")
         ? new Map(
@@ -1166,7 +1499,7 @@ function rustGenericTypeParamNames(paramText) {
 function buildTypeCtx(before, after, path) {
     const isRs = path.endsWith(".rs");
     const isTs = isTypeScript(path);
-    const ctx = {};
+    const ctx = { before, after, editedPath: path };
     if (isRs) {
         const nominalCache = new Map();
         const derefCache = new Map();
@@ -1247,10 +1580,15 @@ function buildTypeCtx(before, after, path) {
             return false;
         };
 
+        ctx.rustBlanketTraits = rustBlanketTraits;
         ctx.rustFieldTypeOf = (structName, fieldName) => {
             const structs = before.linker.repository.named(structName).filter((n) => n.kind === "struct");
             if (structs.length !== 1 || !before.files.has(structs[0].path)) return null;
-            return rustStructFieldTypeByName(structName, fieldName, before.tree(structs[0].path));
+            return rustStructFieldTypeByName(structName, fieldName, before.tree(structs[0].path), {
+                project: before,
+                path: structs[0].path,
+                depth: 0,
+            });
         };
     }
     if (isTs) {
@@ -1339,8 +1677,10 @@ export function findBrokenUses(
     if (!names.size) return [];
     const near = [...(isIndexed ? [] : edited), ...project.newImports(path, old, now)];
     // Who only calls a function with a literal does not name the type of that.
+    const ownerNames = [...names].filter((n) => n.includes(".")).map((n) => n.slice(0, n.lastIndexOf(".")));
     const all = new Set([
         ...names,
+        ...ownerNames,
         ...old.nodes.filter(takesChanged(old, texts[0], names)).map(({ id }) => suffixOf(id)),
     ]);
     // Removing a module-level catch-all (`__getattr__`) can break any file importing from this module.
@@ -1363,10 +1703,29 @@ export function findBrokenUses(
     project.readUsers(path, all, near, users, extraFallback);
     const [before, after] = texts.map((text) => project.with(path, text));
     let isWritten = null;
+    const isTs = isTypeScript(path),
+        isRs = path.endsWith(".rs"),
+        isGo = path.endsWith(".go"),
+        isPy = /\.pyi?$/.test(path);
+    const beforeRoot = before.tree(path),
+        afterRoot = after.tree(path),
+        beforeCtx = { project: before, path, depth: 0 },
+        afterCtx = { project: after, path, depth: 0 };
+    const typeCtx = buildTypeCtx(before, after, path);
+    const narrowedTsProps = isTs
+        ? narrowedTsPropTypes(beforeRoot, afterRoot, beforeCtx, afterCtx, classifyType, fitsCategory)
+        : null;
+    const removedTsUnions = isTs ? removedTsUnionTags(beforeRoot, afterRoot, beforeCtx, afterCtx) : null;
+    const pyTdChanges = isPy ? pyTypedDictChanges(beforeRoot, afterRoot) : null;
+    typeCtx.narrowedTsProps = narrowedTsProps;
+    typeCtx.removedTsUnions = removedTsUnions;
+    typeCtx.pyTypedDictChanges = pyTdChanges;
     const changed = changedFunctions(path, [before, after], texts, names);
     const hasPropFnChanges = [...changed.values()].some(({ old }) => old.some((f) => f.isPropFn));
+    const baseTypes = isLuau ? [] : changedTypes(before, after, path, texts, names, typeCtx);
+    const types = baseTypes.length ? [...baseTypes, ...barrelAliasedTypes(before, path, baseTypes)] : [];
     const edit = {
-        isWritten: (...names) => (isWritten ??= writtenAgain(path, texts, after.tree(path)))(...names),
+        isWritten: (...names) => (isWritten ??= writtenAgain(path, texts, afterRoot))(...names),
         path,
         before,
         after,
@@ -1374,13 +1733,20 @@ export function findBrokenUses(
         edited,
         changed,
         hasPropFnChanges,
-        typeCtx: buildTypeCtx(before, after, path),
-        types: isLuau ? [] : changedTypes(before, after, path, texts, names),
+        typeCtx,
+        types,
         removedExternCrates,
-        narrowedNoneFields: path.endsWith(".py") ? narrowedPythonNoneFields(before.tree(path), after.tree(path)) : null,
-        omittedByType: isTypeScript(path) ? newlyOmittedTypeKeys(before.tree(path), after.tree(path)) : null,
-        nonNullTsFields: isTypeScript(path) ? narrowedNonNullTsFields(before.tree(path), after.tree(path)) : null,
-        tsIndexSigTypes: isTypeScript(path) ? tsIndexSigTypeNames(after.tree(path)) : null,
+        narrowedRustFields: isRs ? narrowedRustStructFields(beforeRoot, afterRoot) : null,
+        goStructFieldChanges: isGo ? goStructFieldTypeChanges(beforeRoot, afterRoot, beforeCtx, afterCtx) : null,
+        pyTypedDictChanges: pyTdChanges,
+        narrowedNoneFields: isPy ? narrowedPythonNoneFields(beforeRoot, afterRoot) : null,
+        omittedByType: isTs ? newlyOmittedTypeKeys(beforeRoot, afterRoot) : null,
+        nonNullTsFields: isTs ? narrowedNonNullTsFields(beforeRoot, afterRoot) : null,
+        narrowedTsProps,
+        removedTsUnions,
+        newlyReadonlyTsFields: isTs ? newlyReadonlyTsFields(beforeRoot, afterRoot) : null,
+        typeOnlyExports: isTs ? newlyTypeOnlyExports(beforeRoot, afterRoot) : null,
+        tsIndexSigTypes: isTs ? tsIndexSigTypeNames(afterRoot, afterCtx) : null,
     };
     const lostIn = (user) =>
         [...lostUses(edit, user), ...lostInRunText(edit, user)].map((use) => ({ file: user, ...use }));

@@ -7,7 +7,15 @@ import { child, field, named } from "../graph/types/nodes.js";
 import { pushMap } from "../util/paths.js";
 import { escapeRegExp, plural } from "../util/spans.js";
 import { demandsOf, hasDemands } from "./guards.js";
+import {
+    addedRustGenericBounds,
+    isKnownCheckableRustTrait,
+    resolveRustBoundClosure,
+    rustConcreteTypeHasTrait,
+    rustTypeParamBounds,
+} from "./rust-cfg.js";
 import { missingIn, requiredIn, tsFreshObjectLiteralExtraKeys, tsPropsOfType, writtenType } from "./shape-fit.js";
+import { tsLiteralKey } from "./ts-fit.js";
 import {
     classifyType,
     isArgTypeBroken,
@@ -57,6 +65,7 @@ const PARAMETERS = {
     list_splat_pattern: () => ({ isRest: true }),
     dictionary_splat_pattern: () => ({ takesNames: true }),
     keyword_separator: () => ({ isMark: true }),
+    positional_separator: () => ({ isPosOnlyMark: true }),
     // TypeScript
     required_parameter(node) {
         const { type } = field(node, "pattern"),
@@ -156,6 +165,8 @@ function readParameters(list, isMethod) {
         } else if (one.isRest) {
             if (!afterKwargs) signature.isOpen = true;
             isByName = true;
+        } else if (one.isPosOnlyMark) {
+            for (const p of places) p.isPosOnly = true;
         } else if (one.isMark) {
             isByName = true;
         } else {
@@ -212,9 +223,12 @@ export function isIdentityPythonDecorator(fn) {
 function isAsync(node) {
     const start = field(node, "name") ?? field(node, "parameters") ?? field(node, "parameter"),
         before = node.text.slice(0, start.startIndex - node.startIndex);
-    if (!/\basync\b/.test(before) && !/^(?::\s*)?Promise\s*</.test(field(node, "return_type")?.text ?? ""))
+    const retText = field(node, "return_type")?.text ?? "";
+    if (!/\basync\b/.test(before) && !/^(?::\s*)?Promise\s*</.test(retText) && !/\bFuture\b/.test(retText))
         return false;
-    return decoratorsOf(node).every((text) => /^@(?:static|class)method$/.test(text));
+    return decoratorsOf(node).every((text) =>
+        /^@(?:(?:static|class)method|(?:typing\.)?(?:override|final))$/.test(text),
+    );
 }
 
 /** `get text() {…}` runs without a call. In `page.text("a")`, the call is that of its result. */
@@ -262,6 +276,20 @@ function tsCallSignaturesFor(typeNode, root) {
     return null;
 }
 
+/** Counts non-lifetime generic type parameter arity `{ min, max }` on a Rust function/method node, or null. */
+function rustFnGenericArity(node) {
+    const tp = field(node, "type_parameters");
+    if (!tp) return { min: 0, max: 0 };
+    let min = 0,
+        max = 0;
+    for (const p of named(tp)) {
+        if (p.type === "lifetime") continue;
+        max++;
+        if (p.type !== "optional_type_parameter") min++;
+    }
+    return { min, max };
+}
+
 /** The functions of a file, as `{ name, line, signature, … }`. */
 export function functionsOf(path, root) {
     if (!root) return [];
@@ -269,6 +297,7 @@ export function functionsOf(path, root) {
     const found = [];
     FUNCTIONS.set(root, found);
     const isTs = /\.[cm]?tsx?$/.test(path);
+    const isRs = path.endsWith(".rs");
     const makeEntry = (node, nameNode, list, extra = {}) => {
         const signature = readParameters(list, PYTHON.test(path) && hasReceiver(node));
         const code = field(node, "body");
@@ -280,6 +309,8 @@ export function functionsOf(path, root) {
             returnType: returnTypeOf(node, path),
             lang: langOfPath(path),
             root,
+            declNode: node,
+            ...(isRs ? { genericArity: rustFnGenericArity(node) } : {}),
             all: found,
             code,
             body: code?.text ?? "",
@@ -362,6 +393,112 @@ export function functionsOf(path, root) {
     };
     visit(root);
     return found;
+}
+
+const PY_KNOWN_SAFE_BASES =
+    /^(?:object|Generic|Protocol|NamedTuple|(?:t|typing|typing_extensions)\.(?:Generic|Protocol|NamedTuple))$/;
+
+/** Parses one Python dataclass/NamedTuple annotated field assignment into `{ entry, kwOnly }` or null. */
+function parsePythonRecordField(stmt, isDataclass, kwOnly) {
+    if (stmt.type !== "expression_statement" || stmt.namedChildren[0]?.type !== "assignment") return null;
+    const asgn = stmt.namedChildren[0];
+    const lhs = field(asgn, "left"),
+        typeNode = field(asgn, "type"),
+        rhs = field(asgn, "right");
+    if (lhs?.type !== "identifier" || !typeNode) return null;
+    const typeText = typeNode.text.trim();
+    if (/\bClassVar\b/.test(typeText)) return null;
+    if (isDataclass && /\bKW_ONLY\b/.test(typeText)) return { setKwOnly: true };
+    let isOptional = Boolean(rhs);
+    let fieldKwOnly = kwOnly;
+    if (isDataclass && rhs?.type === "call" && /(?:^|\.)field$/.test(field(rhs, "function")?.text ?? "")) {
+        const rhsText = rhs.text;
+        if (/\binit\s*=\s*False\b/.test(rhsText)) return null;
+        isOptional = /\bdefault(?:_factory)?\s*=/.test(rhsText);
+        if (/\bkw_only\s*=\s*True\b/.test(rhsText)) fieldKwOnly = true;
+        else if (/\bkw_only\s*=\s*False\b/.test(rhsText)) fieldKwOnly = false;
+    }
+    return { entry: { name: lhs.text, type: typeNode, isOptional }, fieldKwOnly };
+}
+
+/** Extracts dataclass / NamedTuple field parameters from a Python `class_definition`, or null if unsupported. */
+function pythonRecordFieldsFromClass(clsNode, isDataclass, defaultKwOnly) {
+    const body = field(clsNode, "body");
+    if (!body) return null;
+    const supers = named(field(clsNode, "superclasses"));
+    if (supers.some((s) => !PY_KNOWN_SAFE_BASES.test(s.text.replace(/\[.*$/, "").trim()))) return null;
+    const places = [],
+        onlyByName = [];
+    let kwOnly = defaultKwOnly;
+    for (const stmt of body.namedChildren) {
+        const fnDef = stmt.type === "decorated_definition" ? field(stmt, "definition") : stmt;
+        if (fnDef?.type === "function_definition") {
+            const fnName = field(fnDef, "name")?.text;
+            if (fnName === "__init__" || (!isDataclass && fnName === "__new__")) return null;
+            continue;
+        }
+        const parsed = parsePythonRecordField(stmt, isDataclass, kwOnly);
+        if (!parsed) continue;
+        if (parsed.setKwOnly) kwOnly = true;
+        else (parsed.fieldKwOnly ? onlyByName : places).push(parsed.entry);
+    }
+    return places.length || onlyByName.length ? { places, onlyByName, isOpen: false, takesNames: false } : null;
+}
+
+/** Synthesizes virtual constructor signatures for Python `@dataclass` and `NamedTuple` classes in `root`. */
+export function pythonRecordConstructors(path, root) {
+    if (!PYTHON.test(path) || !root) return new Map();
+    const out = new Map();
+    const visit = (node) => {
+        if (node.type === "class_definition") {
+            const nameNode = field(node, "name");
+            if (!nameNode) return;
+            const decs = decoratorsOf(node);
+            const dcDec = decs.find((d) => /^@(?:dataclasses\.)?dataclass\b/.test(d));
+            if (dcDec && /\binit\s*=\s*False\b/.test(dcDec)) return;
+            const supers = named(field(node, "superclasses")).map((s) => s.text.replace(/\[.*$/, "").trim());
+            const isNamedTuple = supers.some((s) => /^(?:(?:t|typing|typing_extensions)\.)?NamedTuple$/.test(s));
+            if (dcDec || isNamedTuple) {
+                const defaultKwOnly = Boolean(dcDec && /\bkw_only\s*=\s*True\b/.test(dcDec));
+                const sig = pythonRecordFieldsFromClass(node, Boolean(dcDec), defaultKwOnly);
+                if (sig) {
+                    out.set(nameNode.text, {
+                        name: nameNode.text,
+                        line: nameNode.startPosition.row + 1,
+                        signature: sig,
+                        returnType: null,
+                        lang: "py",
+                        root,
+                        declNode: node,
+                        all: [],
+                        code: null,
+                        body: "",
+                        decorators: [],
+                        isOverloadDecl: false,
+                        isColon: false,
+                        isAsync: false,
+                        isWrapped: false,
+                        isLoose: false,
+                        hasTypes: true,
+                        isRuby: false,
+                        isHash: false,
+                        isSyntheticCtor: true,
+                    });
+                }
+            }
+            return;
+        }
+        if (
+            node === root ||
+            node.type === "decorated_definition" ||
+            node.type === "if_statement" ||
+            node.type === "block"
+        ) {
+            for (const c of node.namedChildren) visit(c);
+        }
+    };
+    visit(root);
+    return out;
 }
 
 const NAME_OF_CALLED = {
@@ -619,16 +756,21 @@ export function misfit(fn, call) {
         most = places.length - shift;
     if (count > places.length && !isOpen && !isLoose && !call.isLoose)
         return most > 0 ? `takes at most ${plural(most, "argument")}` : "takes no arguments";
+    const posOnlyHit =
+        !takesNames && call.names.find((name) => places.some((one) => one.name === name && one.isPosOnly));
+    if (posOnlyHit) return `takes \`${posOnlyHit}\` positionally only`;
     const unknown = takesNames
         ? null
-        : call.names.find((name) => ![...places, ...onlyByName].some((one) => one.name === name));
+        : call.names.find((name) => ![...places, ...onlyByName].some((one) => one.name === name && !one.isPosOnly));
     if (unknown) return `has no parameter \`${unknown}\``;
     if (call.hasSpread || call.hasNamedSpread) return null;
     const isRequired = (one) =>
         one.isOptional ? demandedOf(one, fn).length > 0 : !isLoose || (one.name && isNeeded(one.name, fn));
     // In Ruby, `def put(key, size = 1, value)` gives the last argument to `value`.
     const left = isRuby && count >= places.filter((one) => !one.isOptional).length ? [] : places.slice(count);
-    const missing = [...left, ...onlyByName].find((one) => !call.names.includes(one.name) && isRequired(one));
+    const missing = [...left, ...onlyByName].find(
+        (one) => (one.isPosOnly || !call.names.includes(one.name)) && isRequired(one),
+    );
     return missing ? `needs ${missing.name ? `\`${missing.name}\`` : "another argument"}` : null;
 }
 
@@ -664,6 +806,254 @@ function isUsedAtOnce({ node }) {
     }
 }
 
+/** Checks TS object literal key-value pairs against narrowed property types and removed union tags. */
+function checkTsObjectPairValues(arg, narrowed, unionInfo, ctx) {
+    const kids = arg.namedChildren;
+    for (let k = 0; k < kids.length; k++) {
+        const item = kids[k];
+        if (item.type !== "pair" || kids.slice(k + 1).some((c) => c.type === "spread_element")) continue;
+        const prop = field(item, "key")?.text?.replace(/^["']|["']$/g, "");
+        const val = field(item, "value");
+        if (!prop || !val) continue;
+        const nInfo = narrowed?.get(prop);
+        if (nInfo && ctx?.callerRoot) {
+            const vCls = typeOfArg(val, arg, "ts", ctx.callerRoot, ctx);
+            if (vCls && isArgTypeBroken(vCls, nInfo.oldCls, nInfo.newCls, "ts", ctx))
+                return `takes ${nInfo.newRaw} for \`${prop}\`, not ${nInfo.oldRaw}`;
+        }
+        const tagSet = unionInfo?.removedTags?.get(prop);
+        const litKey = tagSet ? tsLiteralKey(val) : null;
+        if (litKey && tagSet.has(litKey)) return `no longer accepts ${litKey} for \`${prop}\``;
+    }
+    return null;
+}
+
+/** Checks TS object literal argument against required/removed/narrowed properties and discriminated union tags. */
+function checkTsObjectArg(arg, was, is, before, now, isEdited, ctx) {
+    const bCtx = ctx?.before && ctx?.editedPath ? { project: ctx.before, path: ctx.editedPath, depth: 0 } : null;
+    const aCtx = ctx?.after && ctx?.editedPath ? { project: ctx.after, path: ctx.editedPath, depth: 0 } : null;
+    const needed = ([parameter, fn, rCtx]) =>
+        new Set([
+            ...requiredIn(parameter.type, fn.root, new Set(), rCtx),
+            ...demandedOf(parameter, fn).filter(Boolean),
+        ]);
+    const [missing] = missingIn(
+        arg,
+        ...[
+            [was, before, bCtx],
+            [is, now, aCtx],
+        ].map(needed),
+    );
+    if (missing) return `needs \`${missing}\` in its argument`;
+    if (now.lang !== "ts" || isEdited || !was.type || !is.type) return null;
+    const oldProps = tsPropsOfType(was.type, before.root, new Set(), bCtx);
+    const newProps = tsPropsOfType(is.type, now.root, new Set(), aCtx);
+    if (oldProps && newProps && !newProps.hasIndexSig && !newProps.hasUnknownBase) {
+        const removed = [...oldProps.props].filter((p) => !newProps.props.has(p));
+        const [extra] = removed.length ? tsFreshObjectLiteralExtraKeys(arg, removed) : [];
+        if (extra) return `has no property \`${extra.name}\` in its argument`;
+    }
+    const baseName = is.type.text.replace(/<.*$/, "").trim().split(".").at(-1);
+    const narrowed = ctx?.narrowedTsProps?.get(baseName);
+    const unionInfo = ctx?.removedTsUnions?.get(baseName);
+    return narrowed || unionInfo ? checkTsObjectPairValues(arg, narrowed, unionInfo, ctx) : null;
+}
+
+/** Checks Python dict literal argument passed to a `TypedDict`-typed parameter for newly required or removed keys. */
+function checkPyDictArg(arg, was, is, isEdited, ctx) {
+    if (isEdited || !was?.type || !is?.type || !ctx?.pyTypedDictChanges?.size) return null;
+    if (arg.namedChildren.some((c) => c.type === "dictionary_splat")) return null;
+    const baseName = is.type.text.replace(/\[.*$/, "").trim().split(".").at(-1);
+    const info = ctx.pyTypedDictChanges.get(baseName);
+    if (!info) return null;
+    const keys = new Set();
+    for (const item of arg.namedChildren) {
+        if (item.type !== "pair") continue;
+        const kNode = field(item, "key");
+        if (kNode?.type === "string") {
+            const k = kNode.text.replace(/^[rRuUbBfF]*['"]+|['"]+$/g, "");
+            keys.add(k);
+        }
+    }
+    for (const rem of info.removed) {
+        if (keys.has(rem)) return `has no key \`${rem}\` in its argument`;
+    }
+    if (info.addedRequired.length && [...info.oldRequired].every((k) => keys.has(k))) {
+        const miss = info.addedRequired.find((k) => !keys.has(k));
+        if (miss) return `needs \`${miss}\` in its argument`;
+    }
+    return null;
+}
+
+/** Collects type parameter bounds declared on enclosing Rust `function_item` and `impl_item` scopes around `node`. */
+function enclosingRustTypeParamBounds(node) {
+    const byName = new Map();
+    for (let at = node?.parent; at; at = at.parent) {
+        if (at.type !== "function_item" && at.type !== "impl_item") continue;
+        for (const p of rustTypeParamBounds(at)) {
+            const cur = byName.get(p.name) ?? new Set();
+            for (const b of p.bounds) cur.add(b);
+            byName.set(p.name, cur);
+        }
+    }
+    return byName;
+}
+
+/** Resolves the type argument (`{ typeName, isRef, rawParam }`) passed for generic param `paramName` at `index`. */
+function rustCallGenericArg(explicitTypeArgs, index, paramName, now, call, ctx) {
+    if (explicitTypeArgs[index]) {
+        const raw = explicitTypeArgs[index].text.replace(/<.*$/, "").trim();
+        return {
+            typeName: raw
+                .replace(/^&(?:'\w+\s+)?(?:mut\s+)?/, "")
+                .split("::")
+                .at(-1),
+            isRef: /^&/.test(raw),
+        };
+    }
+    const slotIdx = now.signature.places.findIndex(
+        (p) => p.type?.text?.replace(/^&(?:'\w+\s+)?(?:mut\s+)?/, "").trim() === paramName,
+    );
+    const arg = slotIdx >= 0 ? call.args[slotIdx] : null;
+    if (!arg || !ctx?.callerRoot) return null;
+    const argCls = typeOfArg(arg, call.node, "rs", ctx.callerRoot, ctx);
+    if (argCls?.kind === "nominal" && argCls.name) return { typeName: argCls.name, isRef: Boolean(argCls.isRef) };
+    if (argCls?.kind === "open" && argCls.raw) {
+        const cleaned = argCls.raw.replace(/^&(?:'\w+\s+)?(?:mut\s+)?/, "").trim();
+        if (/^[A-Z][A-Za-z0-9_]*$/.test(cleaned))
+            return { typeName: cleaned, isRef: Boolean(argCls.isRef), isTypeParam: true };
+    }
+    return null;
+}
+
+/** Checks a single resolved Rust generic argument against newly added trait bounds `added`. */
+function checkRustBoundViolation(resolved, paramName, added, callNode, callerParams, ctx, blanket) {
+    const { typeName, isRef, isTypeParam } = resolved;
+    if (!typeName) return null;
+    const callerBounds = callerParams.get(typeName);
+    if (callerBounds || isTypeParam) {
+        if (!callerBounds) return null;
+        const closure = resolveRustBoundClosure(callerBounds, ctx.after);
+        if (!closure.closed) return null;
+        for (const traitName of added) {
+            if (
+                blanket.has(traitName) ||
+                closure.traits.has(traitName) ||
+                !isKnownCheckableRustTrait(traitName, ctx.after)
+            )
+                continue;
+            if (isRef && (traitName === "Copy" || traitName === "Clone")) continue;
+            return `requires \`${paramName}: ${traitName}\` (\`${typeName}\` does not satisfy \`${traitName}\`)`;
+        }
+        return null;
+    }
+    const structs = ctx.after.linker.repository.named(typeName).filter((n) => n.kind === "struct" || n.kind === "enum");
+    if (structs.length !== 1) return null;
+    for (const traitName of added) {
+        if (isRef && (traitName === "Copy" || traitName === "Clone")) continue;
+        if (!rustConcreteTypeHasTrait(structs[0], traitName, ctx.after, blanket)) {
+            return `requires \`${paramName}: ${traitName}\` (\`${typeName}\` does not implement \`${traitName}\`)`;
+        }
+    }
+    return null;
+}
+
+/** Checks Rust turbofish generic argument arity and newly added generic trait bounds at a call site. */
+function checkRustGenericCall(before, now, call, isEdited, ctx) {
+    if (isEdited || !before.declNode || !now.declNode) return null;
+    const callee = field(call.node, "function");
+    const typeArgsNode = callee?.type === "generic_function" ? field(callee, "type_arguments") : null;
+    const explicitTypeArgs = typeArgsNode ? named(typeArgsNode).filter((a) => a.type !== "lifetime") : [];
+    if (typeArgsNode && before.genericArity && now.genericArity) {
+        const count = explicitTypeArgs.length;
+        const fitsOld = count >= before.genericArity.min && count <= before.genericArity.max;
+        const fitsNew = count >= now.genericArity.min && count <= now.genericArity.max;
+        if (fitsOld && !fitsNew) {
+            return count < now.genericArity.min
+                ? `needs ${plural(now.genericArity.min, "type argument")}, not ${count}`
+                : `takes at most ${plural(now.genericArity.max, "type argument")}`;
+        }
+    }
+    const addedBounds = addedRustGenericBounds(before.declNode, now.declNode);
+    if (!addedBounds.length || !ctx?.after) return null;
+    const blanket = ctx.rustBlanketTraits?.() ?? new Set();
+    const callerParams = enclosingRustTypeParamBounds(call.node);
+    for (const { index, name: paramName, added } of addedBounds) {
+        const resolved = rustCallGenericArg(explicitTypeArgs, index, paramName, now, call, ctx);
+        const err = resolved
+            ? checkRustBoundViolation(resolved, paramName, added, call.node, callerParams, ctx, blanket)
+            : null;
+        if (err) return err;
+    }
+    return null;
+}
+
+/** Checks a single argument against old/new parameter types (plain literal + classified type check). */
+function checkArgTypeFit(arg, was, is, label, before, now, call, lang, ctx) {
+    if (literalKind(arg) !== null && isOfOldType(arg, was, is))
+        return `takes ${nameOfType(is.type)}${label}, not ${nameOfType(was.type)}`;
+    if (!was.type || !is.type || !lang || !ctx?.callerRoot) return null;
+    const argCls = typeOfArg(arg, call.node, lang, ctx.callerRoot, ctx);
+    if (!argCls) return null;
+    const bCtx = ctx.before && ctx.editedPath ? { project: ctx.before, path: ctx.editedPath, depth: 0 } : null;
+    const aCtx = ctx.after && ctx.editedPath ? { project: ctx.after, path: ctx.editedPath, depth: 0 } : null;
+    const wasCls = classifyType(was.type, lang, before.root, new Set(), bCtx);
+    const isCls = classifyType(is.type, lang, now.root, new Set(), aCtx);
+    if (isArgTypeBroken(argCls, wasCls, isCls, lang, ctx))
+        return `takes ${nameOfType(is.type)}${label}, not ${nameOfType(was.type)}`;
+    return null;
+}
+
+/** Checks all ordered call arguments for reordered parameters, TS/Python object/dict shapes, and type changes. */
+function checkOrderedArgs(before, now, call, isEdited, lang, ctx) {
+    const [old, places] = [before, now].map(({ signature }) => signature.places);
+    const at = (name, list) => list.findIndex((one) => one.name === name);
+    for (const [i, arg] of call.args.entries()) {
+        const was = old[i],
+            is = places[i];
+        if (!was || !is) continue;
+        const from = at(is.name, old),
+            to = at(was.name, places);
+        const hasMoved =
+            Boolean(was.name && is.name && /[^\W_]/.test(was.name) && /[^\W_]/.test(is.name)) &&
+            was.name !== is.name &&
+            from >= 0 &&
+            to >= 0 &&
+            (from < call.args.length || (from > i && to > i));
+        if (!isEdited && hasMoved) return `takes \`${is.name}\` where it took \`${was.name}\``;
+        const shapeErr =
+            arg.type === "object"
+                ? checkTsObjectArg(arg, was, is, before, now, isEdited, ctx)
+                : lang === "py" && arg.type === "dictionary"
+                  ? checkPyDictArg(arg, was, is, isEdited, ctx)
+                  : null;
+        if (shapeErr) return shapeErr;
+        const paramLabel = is.name ? ` for \`${is.name}\`` : ` for parameter ${i + 1}`;
+        const argErr = checkArgTypeFit(arg, was, is, paramLabel, before, now, call, lang, ctx);
+        if (argErr) return argErr;
+    }
+    return null;
+}
+
+/** Checks all keyword arguments of `call` for Python `TypedDict` shape changes and parameter type changes. */
+function checkNamedArgs(before, now, call, isEdited, lang, ctx) {
+    if (!call.namedArgs?.length) return null;
+    const oldAll = [...before.signature.places, ...before.signature.onlyByName],
+        newAll = [...now.signature.places, ...now.signature.onlyByName];
+    for (const { name, value } of call.namedArgs) {
+        const was = oldAll.find((p) => p.name === name),
+            is = newAll.find((p) => p.name === name);
+        if (!was || !is) continue;
+        if (lang === "py" && value.type === "dictionary") {
+            const dictErr = checkPyDictArg(value, was, is, isEdited, ctx);
+            if (dictErr) return dictErr;
+        }
+        const argErr = checkArgTypeFit(value, was, is, ` for \`${is.name}\``, before, now, call, lang, ctx);
+        if (argErr) return argErr;
+    }
+    return null;
+}
+
 /**
  * What is wrong now with a call that fitted a function before an edit, as its arguments mean something else, its
  * return type no longer fits how the caller uses it, or it has to be awaited. With `isEdited`, the code of the call
@@ -675,78 +1065,13 @@ export function wrongUse(before, now, call, isEdited, ctx = null) {
     if (now.isAsync && !before.isAsync && (isUsedAtOnce(call) || isUsedSynchronously(call, lang, ctx?.callerPath, ctx)))
         return "has to be awaited";
     if (call.isColon !== now.isColon || before.isColon !== now.isColon) return null;
-    const [old, places] = [before, now].map(({ signature }) => signature.places),
-        at = (name, list) => list.findIndex((one) => one.name === name);
-    for (const [i, arg] of call.args.entries()) {
-        const was = old[i],
-            is = places[i];
-        if (!was || !is) continue;
-        const from = at(is.name, old),
-            to = at(was.name, places),
-            hasMoved =
-                Boolean(was.name && is.name && /[^\W_]/.test(was.name) && /[^\W_]/.test(is.name)) &&
-                was.name !== is.name &&
-                from >= 0 &&
-                to >= 0 &&
-                (from < call.args.length || (from > i && to > i));
-        if (!isEdited && hasMoved) return `takes \`${is.name}\` where it took \`${was.name}\``;
-        if (arg.type === "object") {
-            const needed = ([parameter, fn]) =>
-                new Set([...requiredIn(parameter.type, fn.root), ...demandedOf(parameter, fn).filter(Boolean)]);
-            const [missing] = missingIn(
-                arg,
-                ...[
-                    [was, before],
-                    [is, now],
-                ].map(needed),
-            );
-            if (missing) return `needs \`${missing}\` in its argument`;
-            if (lang === "ts" && !isEdited && was.type && is.type) {
-                const oldProps = tsPropsOfType(was.type, before.root);
-                const newProps = tsPropsOfType(is.type, now.root);
-                if (oldProps && newProps && !newProps.hasIndexSig && !newProps.hasUnknownBase) {
-                    const removed = [...oldProps.props].filter((p) => !newProps.props.has(p));
-                    const [extra] = removed.length ? tsFreshObjectLiteralExtraKeys(arg, removed) : [];
-                    if (extra) return `has no property \`${extra.name}\` in its argument`;
-                }
-            }
-        }
-        const paramLabel = is.name ? ` for \`${is.name}\`` : ` for parameter ${i + 1}`;
-        if (literalKind(arg) !== null && isOfOldType(arg, was, is))
-            return `takes ${nameOfType(is.type)}${paramLabel}, not ${nameOfType(was.type)}`;
-        if (was.type && is.type && lang && ctx?.callerRoot) {
-            const argCls = typeOfArg(arg, call.node, lang, ctx.callerRoot, ctx);
-            if (argCls) {
-                const wasCls = classifyType(was.type, lang, before.root),
-                    isCls = classifyType(is.type, lang, now.root);
-                if (isArgTypeBroken(argCls, wasCls, isCls, lang, ctx))
-                    return `takes ${nameOfType(is.type)}${paramLabel}, not ${nameOfType(was.type)}`;
-            }
-        }
-    }
-    if (call.namedArgs?.length) {
-        const oldAll = [...old, ...before.signature.onlyByName],
-            newAll = [...places, ...now.signature.onlyByName];
-        for (const { name, value } of call.namedArgs) {
-            const was = oldAll.find((p) => p.name === name),
-                is = newAll.find((p) => p.name === name);
-            if (!was || !is) continue;
-            if (literalKind(value) !== null && isOfOldType(value, was, is))
-                return `takes ${nameOfType(is.type)} for \`${is.name}\`, not ${nameOfType(was.type)}`;
-            if (was.type && is.type && lang && ctx?.callerRoot) {
-                const argCls = typeOfArg(value, call.node, lang, ctx.callerRoot, ctx);
-                if (argCls) {
-                    const wasCls = classifyType(was.type, lang, before.root),
-                        isCls = classifyType(is.type, lang, now.root);
-                    if (isArgTypeBroken(argCls, wasCls, isCls, lang, ctx))
-                        return `takes ${nameOfType(is.type)} for \`${is.name}\`, not ${nameOfType(was.type)}`;
-                }
-            }
-        }
-    }
-    if (!isEdited && lang && ctx?.callerRoot && before.returnType && now.returnType) {
-        const retReason = wrongReturnUse(before, now, call, lang, ctx.callerRoot, ctx);
-        if (retReason) return retReason;
-    }
-    return null;
+    const err =
+        (lang === "rs" ? checkRustGenericCall(before, now, call, isEdited, ctx) : null) ??
+        checkOrderedArgs(before, now, call, isEdited, lang, ctx) ??
+        checkNamedArgs(before, now, call, isEdited, lang, ctx);
+    if (err) return err;
+    const hasRet = (before.returnType && now.returnType) || (lang === "go" && (before.returnType || now.returnType));
+    return !isEdited && lang && ctx?.callerRoot && hasRet
+        ? wrongReturnUse(before, now, call, lang, ctx.callerRoot, ctx)
+        : null;
 }

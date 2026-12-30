@@ -7,14 +7,27 @@ export const typesOf = (rawEdges) => rawEdges.find(({ types }) => types)?.types;
 /** The first and last line of a definition. */
 export const rangeOf = (span) => span.match(/\d+/g).map(Number);
 
-/** The text from this line up to the end of the parameters. */
+/** The text from this line up to the end of the parameters (and any multi-line Rust `where`/return signature before `{`/`;`). */
 export function headerAt(lines, start) {
     const text = lines.slice(start - 1, start + 40).join("\n"),
         open = text.indexOf("(");
     let depth = 0;
     for (let i = open; i >= 0 && i < text.length; i++) {
         if (text[i] === "(") depth++;
-        else if (text[i] === ")" && --depth === 0) return text.slice(0, text.indexOf("\n", i) + 1 || undefined);
+        else if (text[i] === ")" && --depth === 0) {
+            const nl = text.indexOf("\n", i);
+            const firstLineEnd = nl < 0 ? text.length : nl + 1;
+            const sameLineTail = text.slice(i + 1, firstLineEnd);
+            // If the body or terminator already starts on this line, stop here.
+            if (/[{;:]|=>/.test(sameLineTail) || nl < 0) return text.slice(0, firstLineEnd);
+            // Include multi-line `where` clauses or return types before `{` or `;` (e.g. Rust).
+            const rest = text.slice(firstLineEnd);
+            if (/^\s*(?:where\b|->)/.test(rest)) {
+                const bodyAt = rest.search(/[{;]/);
+                if (bodyAt >= 0) return text.slice(0, firstLineEnd + bodyAt + 1);
+            }
+            return text.slice(0, firstLineEnd);
+        }
     }
     return text;
 }
@@ -35,6 +48,48 @@ function remembered(read) {
     };
 }
 
+/** True when a Python class declaration is a `@dataclass` or `NamedTuple` whose field order is positional API. */
+function isOrderedPythonRecord(lines, start, signature) {
+    if (/\b(?:NamedTuple|TypedDict)\b/.test(signature ?? "")) return true;
+    for (let ln = start - 2; ln >= Math.max(0, start - 8); ln--) {
+        const t = lines[ln].trim();
+        if (!t || t.startsWith("#")) continue;
+        if (!t.startsWith("@")) break;
+        if (/^@(?:dataclasses\.)?dataclass\b/.test(t)) return true;
+    }
+    return false;
+}
+
+/** Collects ordered field names per Python class from `nodes` so field reorderings show up in outlines. */
+function pythonFieldsByClass(nodes) {
+    const map = new Map();
+    for (const { id, kind, span } of nodes) {
+        if (kind !== "field" || !id.includes("#")) continue;
+        const suffix = suffixOf(id),
+            dot = suffix.lastIndexOf(".");
+        if (dot >= 0) pushMap(map, suffix.slice(0, dot), [rangeOf(span)[0], suffix.slice(dot + 1)]);
+    }
+    return map;
+}
+
+/** Formats declaration text for one symbol node in `readDeclarations`. */
+function declarationText(node, lines, isChecking, pyFieldsByClass) {
+    const { id, kind, signature, span } = node;
+    const [start, end] = rangeOf(span),
+        code = lines.slice(start - 1, end).join("\n");
+    if (/^(?:class|module|namespace)$/.test(kind)) {
+        if (pyFieldsByClass && kind === "class" && isOrderedPythonRecord(lines, start, signature)) {
+            const ordered = (pyFieldsByClass.get(suffixOf(id)) ?? [])
+                .sort((a, b) => a[0] - b[0])
+                .map(([, name]) => name);
+            if (ordered.length) return `${signature} [${ordered.join(",")}]`;
+        }
+        return signature; // Its code is that of its members.
+    }
+    if (kind === "function" || kind === "method") return headerAt(lines, start) + (isChecking ? checksIn(code) : "");
+    return code;
+}
+
 /**
  * The definitions of a file as others see them, by name: `[kind, exported, text]`. Of the code in a function, only its
  * checks count.
@@ -42,17 +97,16 @@ function remembered(read) {
 function readDeclarations({ nodes }, source) {
     const shapes = new Map(),
         lines = source.split("\n"),
-        isChecking = nodes.length > 0 && hasDemands(nodes[0].path);
-    for (const { id, kind, exported, signature, span } of nodes) {
-        if (!id.includes("#")) continue;
-        const [start, end] = rangeOf(span),
-            code = lines.slice(start - 1, end).join("\n");
-        let text = code;
-        if (/^(?:class|module|namespace)$/.test(kind))
-            text = signature; // Its code is that of its members.
-        else if (kind === "function" || kind === "method")
-            text = headerAt(lines, start) + (isChecking ? checksIn(code) : "");
-        pushMap(shapes, suffixOf(id), [kind, exported, text]);
+        filePath = nodes[0]?.path ?? "",
+        isChecking = nodes.length > 0 && hasDemands(filePath),
+        pyFields = /\.pyi?$/.test(filePath) ? pythonFieldsByClass(nodes) : null;
+    for (const node of nodes) {
+        if (!node.id.includes("#")) continue;
+        pushMap(shapes, suffixOf(node.id), [
+            node.kind,
+            node.exported,
+            declarationText(node, lines, isChecking, pyFields),
+        ]);
     }
     return shapes;
 }
@@ -93,3 +147,39 @@ export const changedNames = (old, now) => differing(outline(...old), outline(...
 export const changedDeclarations = (old, now) => differing(declarations(...old), declarations(...now));
 
 export const hasErrors = ({ rawEdges }) => Boolean(typesOf(rawEdges)?.hasErrors);
+
+/**
+ * Finds type aliases in loaded barrel/facade files (up to 2 hops) that directly alias a changed type in `targetPath`
+ * (e.g. `export type PublicCfg = InternalCfg`), returning `[{ aliasNode, sourceType }]`.
+ */
+export function barrelAliasedTypes(before, targetPath, changedTypeList) {
+    if (!changedTypeList?.length) return [];
+    const byTargetId = new Map(changedTypeList.map((entry) => [entry.node.id, entry]));
+    const { evaluator, repository } = before.linker;
+    const out = [];
+    const seenIds = new Set(byTargetId.keys());
+    const resolveToSource = (node) => {
+        let cur = { node };
+        for (let hop = 0; hop < 2; hop++) {
+            const next = evaluator.aliased(cur);
+            if (!next?.node || next.isOutside) break;
+            const match = byTargetId.get(next.node.id);
+            if (match) return match;
+            cur = next;
+        }
+        return null;
+    };
+    for (const [fPath, file] of before.files) {
+        if (fPath === targetPath) continue;
+        for (const node of file.nodes) {
+            if (node.kind !== "type" || seenIds.has(node.id)) continue;
+            const repoNode = repository.node(node.id);
+            if (!repoNode) continue;
+            const src = resolveToSource(repoNode);
+            if (!src) continue;
+            seenIds.add(node.id);
+            out.push({ ...src, node: repoNode, aliasedFrom: src.node });
+        }
+    }
+    return out;
+}

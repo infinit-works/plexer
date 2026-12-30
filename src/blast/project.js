@@ -68,6 +68,124 @@ function inText(names) {
     return (text) => last.length > 0 && pattern.test(text);
 }
 
+/** Barrels/re-exporters that directly re-export from `path`. */
+function reexportersOf(store, path) {
+    return prepareStmt(
+        store,
+        "SELECT DISTINCT source FROM graph_edges WHERE (target = ?1 OR (target >= ?1 || '#' AND target < ?1 || '$')) AND relation = 'reexports'",
+    )
+        .all(path)
+        .map(({ source }) => fileOf(source));
+}
+
+const BARREL_FILE_RE = /(?:^|\/)(?:index\.[cm]?[jt]sx?|__init__\.pyi?|lib\.rs|mod\.rs|init\.luau?)$/;
+const BARREL_TEXT_RE =
+    /\b(?:export\s+(?:type\s+)?(?:\*|\{)|pub(?:\s*\([^)]*\))?\s+(?:use|type)\b|__all__\s*=|\bexport\s+type\s+[A-Za-z_$])/;
+
+/** Extracts local alias names in `text` that re-export or alias any name in `watchNames` (e.g. `foo as bar`, `type Public = Orig`). */
+function barrelAliasesIn(text, watchNames) {
+    const out = new Set();
+    if (!text || !watchNames.size) return out;
+    const bases = [...new Set([...watchNames].map(lastName).filter(Boolean))];
+    if (!bases.length) return out;
+    const alt = bases.map(escapeRegExp).join("|");
+    // `export { foo as bar }`, `pub use a::foo as bar`, `from .a import foo as bar`
+    for (const m of text.matchAll(new RegExp(`\\b(?:${alt})\\s+as\\s+([A-Za-z_$][\\w$]*)`, "g"))) out.add(m[1]);
+    // `export type Public = ...Orig...`, `pub type Public = ...Orig...`, `type Public = ...Orig...`
+    for (const m of text.matchAll(
+        new RegExp(`\\btype\\s+([A-Za-z_$][\\w$]*)\\s*(?:<[^>=]*>)?\\s*=[^;\\n]*\\b(?:${alt})\\b`, "g"),
+    ))
+        out.add(m[1]);
+    return out;
+}
+
+/** True when `filePath` acts as a barrel/facade (re-exports `path` or exports aliases/re-exports of its symbols). */
+function isBarrelCandidate(filePath, text, explicitReexporters) {
+    return explicitReexporters.has(filePath) || BARREL_FILE_RE.test(filePath) || BARREL_TEXT_RE.test(text);
+}
+
+/** Strips generics, pointers, references, and qualifiers to recover the clean type path segments. */
+function cleanTypeSegments(rawName, fromPath = "") {
+    let cleaned = String(rawName ?? "")
+        .replace(/^\s*(?:readonly\s+|mut\s+|&\s*(?:'\w+\s+)?(?:mut\s+)?|\*+)*/, "")
+        .replace(/<[\s\S]*$/, "");
+    if (/\.pyi?$/.test(fromPath)) cleaned = cleaned.replace(/\[[\s\S]*$/, "");
+    cleaned = cleaned.replace(/\?\s*$/, "").trim();
+    if (!cleaned || /[\s[\]()]/.test(cleaned)) return null;
+    return cleaned.split(/::|\./).filter(Boolean);
+}
+
+/** Follows a qualified module/namespace type reference (`pkg.Type`, `mod::Type`, `crate::a::B`) via `linker`. */
+function resolveQualifiedDecl(repo, ev, file, segs, isType) {
+    const [first, ...rest] = segs;
+    let cur = null;
+    if (first === "crate" || first === "super") {
+        const around = repo.around(file, first);
+        cur = around ? { node: repo.node(around.path) } : null;
+    } else if (first === "self") {
+        cur = { node: repo.node(file.path) };
+    } else {
+        const imp = file.imports.get(first);
+        cur =
+            (imp && repo.imported(ev, file, imp, new Set(), false)) ||
+            (file.path.endsWith(".rs") ? ev.field(file, "", first) : null) ||
+            repo.free(ev, file, first, false);
+    }
+    for (let i = 0; i < rest.length && cur; i++) {
+        const seg = rest[i],
+            wantType = isType && i === rest.length - 1;
+        cur =
+            cur.node && repo.isModule(cur.node)
+                ? repo.inModule(ev, cur.node, seg, new Set(), wantType)
+                : ev.memberFor(file, cur, seg, wantType);
+    }
+    return cur;
+}
+
+const RESOLVED_DECL_CACHE = new WeakMap();
+
+/**
+ * Resolves a type or symbol name (bare or qualified like `pkg.Type` / `mod::Type`) referenced in `fromPath`
+ * to its defining `{ node, path, root, name }` in `project.files`. Returns null if unknown, outside, or a guess.
+ */
+export function resolveCrossFileDecl(project, fromPath, rawName, { isType = true } = {}) {
+    if (!project?.linker || !fromPath || !rawName) return null;
+    const segs = cleanTypeSegments(rawName, fromPath);
+    if (!segs?.length) return null;
+    let cache = RESOLVED_DECL_CACHE.get(project);
+    if (!cache) {
+        cache = new Map();
+        RESOLVED_DECL_CACHE.set(project, cache);
+    }
+    const key = `${fromPath}|${segs.join("::")}|${isType ? 1 : 0}`;
+    if (cache.has(key)) return cache.get(key);
+    cache.set(key, null); // cycle guard
+    const { repository: repo, evaluator: ev } = project.linker;
+    const file = repo.file(fromPath);
+    if (!file) return null;
+    let val = null;
+    if (segs.length > 1) {
+        val = resolveQualifiedDecl(repo, ev, file, segs, isType);
+    } else {
+        const [name] = segs;
+        const imp = file.imports.get(name);
+        val =
+            (imp && repo.imported(ev, file, imp, new Set(), isType)) ||
+            (fromPath.endsWith(".rs") ? ev.field(file, "", name) : null) ||
+            repo.free(ev, file, name, isType);
+    }
+    if (!val?.node || val.isOutside || val.isInferred || val.isGuess || project.linker.isGuess(val, file)) return null;
+    if (!project.files.has(val.node.path)) return null;
+    const res = {
+        node: val.node,
+        path: val.node.path,
+        root: project.tree(val.node.path),
+        name: lastName(val.node.id),
+    };
+    cache.set(key, res);
+    return res;
+}
+
 /** The files that read or load something from a folder by a path that they put together. */
 function usersOfFolder(store, folder) {
     const query =
@@ -178,6 +296,78 @@ export class Project {
         return hits.map(([, one]) => one);
     }
 
+    /** Expands one barrel file into downstream consumer candidates and optional next-hop barrels. */
+    expandBarrelHop(barrel, path, names, watchNames, hop, consumerSet, consumers, nextFrontier) {
+        const { store, known } = this;
+        for (const alias of barrelAliasesIn(this.text(barrel), watchNames)) watchNames.add(alias);
+        const isNamed = inText(watchNames);
+        const nextExplicit = new Set(reexportersOf(store, barrel).filter((f) => f !== path && known.has(f)));
+        for (const { other } of linksOf(store, barrel, "target", "source")) {
+            const user = fileOf(other);
+            if (user === barrel || consumerSet.has(user) || !known.has(user)) continue;
+            const uText = this.text(user);
+            const isNextBarrel = nextExplicit.has(user) || (hop === 0 && BARREL_FILE_RE.test(user));
+            if (!names.has("") && !isNextBarrel && !isNamed(uText)) continue;
+            consumerSet.add(user);
+            consumers.push(user);
+            if (hop === 0 && isBarrelCandidate(user, uText, nextExplicit)) nextFrontier.push(user);
+            if (consumers.length >= 48) break;
+        }
+    }
+
+    /**
+     * Collects bounded 2-hop barrel/re-export consumers (`path -> B1 -> B2 -> C`) so edits to a symbol re-exported
+     * or type-aliased through facade/barrel files still check downstream callers without blowing up `MAX_FILES`.
+     */
+    barrelExpansion(path, names, directImporters) {
+        const { store, known } = this;
+        const explicit0 = new Set(reexportersOf(store, path).filter((f) => f !== path && known.has(f)));
+        const watchNames = new Set(names),
+            barrels = new Set(),
+            consumers = [],
+            consumerSet = new Set([path]);
+        const seedBarrels = [...new Set([...explicit0, ...directImporters])].slice(0, 32);
+        let frontier = seedBarrels.filter((f) => isBarrelCandidate(f, this.text(f), explicit0));
+        for (let hop = 0; hop < 2 && frontier.length && consumers.length < 48; hop++) {
+            const nextFrontier = [];
+            for (const barrel of frontier.slice(0, 20)) {
+                if (barrels.has(barrel)) continue;
+                barrels.add(barrel);
+                this.expandBarrelHop(barrel, path, names, watchNames, hop, consumerSet, consumers, nextFrontier);
+            }
+            frontier = nextFrontier;
+        }
+        return { barrels: [...barrels], consumers };
+    }
+
+    /** Orders text-mention fallback candidates: direct importers first, then barrel/2-hop users, then others. */
+    prioritizeFallback(path, fallback, links, directImporters, barrelConsumers) {
+        if (!fallback.length) return [];
+        const { store, known } = this;
+        const barrelUsers = new Set(barrelConsumers);
+        for (const imp of directImporters.slice(0, 40)) {
+            for (const { other } of linksOf(store, imp, "target", "source")) {
+                const f = fileOf(other);
+                if (f !== path && known.has(f)) barrelUsers.add(f);
+            }
+        }
+        return [
+            ...fallback.filter((user) => links.has(user)),
+            ...fallback.filter((user) => !links.has(user) && barrelUsers.has(user)),
+            ...fallback.filter((user) => !links.has(user) && !barrelUsers.has(user)),
+        ];
+    }
+
+    /** Expands `wanted` with files imported by `seeds`, capped at `MAX_FILES`. */
+    expandUsedFiles(wanted, seeds) {
+        const { store, known } = this;
+        for (const one of seeds) {
+            for (const file of filesUsedBy(store, one)) {
+                if (wanted.size < MAX_FILES && known.has(file)) wanted.add(file);
+            }
+        }
+    }
+
     /**
      * Reads the files that can notice a change of these names of a file, and what they build on. `edited` are other
      * files that can have changed, `others` users already known before the edit, and `fallback` text-mention candidates
@@ -189,7 +379,6 @@ export class Project {
             { store, known } = this;
         for (const { own, other } of linksOf(store, path, "target", "source"))
             pushMap(links, fileOf(other), own === path ? "" : suffixOf(own));
-        // They call what they load by any name, such as `plugin.default`.
         const loaders = usersOfFolder(store, posix.dirname(path)).filter((user) => user !== path && known.has(user));
         const isNear = (suffix) =>
             suffix &&
@@ -199,52 +388,30 @@ export class Project {
         const isUser = (user, suffixes) =>
             user !== path && known.has(user) && (names.has("") || suffixes.some(isNear) || isNamed(this.text(user)));
         const found = [...links].filter(([user, suffixes]) => isUser(user, suffixes)).map(([user]) => user);
-        // Any file that still has a graph edge to `path` (e.g., imports `path`) ranks ahead of raw text mentions,
-        // and files importing a direct importer (1-hop re-export/barrel) rank ahead of distant text matches.
         const directImporters = [...links.keys()].filter((user) => user !== path && known.has(user));
-        const barrelUsers = new Set();
-        if (fallback.length) {
-            for (const imp of directImporters.slice(0, 40)) {
-                for (const { other } of linksOf(store, imp, "target", "source")) {
-                    const f = fileOf(other);
-                    if (f !== path && known.has(f)) barrelUsers.add(f);
-                }
-            }
-        }
-        const prioritizedFallback = fallback.length
-            ? [
-                  ...fallback.filter((user) => links.has(user)),
-                  ...fallback.filter((user) => !links.has(user) && barrelUsers.has(user)),
-                  ...fallback.filter((user) => !links.has(user) && !barrelUsers.has(user)),
-              ]
+        const { barrels, consumers: barrelConsumers } = this.barrelExpansion(path, names, directImporters);
+        const prioritizedFallback = this.prioritizeFallback(path, fallback, links, directImporters, barrelConsumers);
+        const goPkgSiblings = path.endsWith(".go")
+            ? [...known.keys()]
+                  .filter((f) => f !== path && f.endsWith(".go") && posix.dirname(f) === posix.dirname(path))
+                  .slice(0, 40)
             : [];
-        const primary = [...new Set([...others, ...loaders, ...found])].filter(
-            (user) => user !== path && known.has(user),
-        );
-        const all = [...new Set([...primary, ...prioritizedFallback])].filter(
-            (user) => user !== path && known.has(user),
-        );
+        const valid = (list) => [...new Set(list)].filter((user) => user !== path && known.has(user));
+        const primary = valid([...others, ...loaders, ...found, ...barrelConsumers, ...goPkgSiblings]);
+        const all = valid([...primary, ...prioritizedFallback]);
         const users = all.slice(0, MAX_USERS);
         const primarySet = new Set(primary);
         const rustMods = path.endsWith(".rs") ? [...this.modulesAround(path)] : [];
-        const primaryNear = [...users.filter((u) => primarySet.has(u)), ...rustMods, ...edited].filter(
+        const primaryNear = [...users.filter((u) => primarySet.has(u)), ...barrels, ...rustMods, ...edited].filter(
             (one) => one !== path,
         );
         const secondaryNear = users.filter((u) => !primarySet.has(u) && u !== path);
-        const near = new Set([...primaryNear, ...secondaryNear]);
-        // Expand dependencies of direct/linked users first so unrelated text-mention files cannot starve `MAX_FILES`.
         const wanted = new Set([path, ...primaryNear]);
-        for (const one of wanted) {
-            for (const file of filesUsedBy(store, one))
-                if (wanted.size < MAX_FILES && known.has(file)) wanted.add(file);
-        }
+        this.expandUsedFiles(wanted, wanted);
         for (const one of secondaryNear) wanted.add(one);
-        for (const one of secondaryNear) {
-            for (const file of filesUsedBy(store, one))
-                if (wanted.size < MAX_FILES && known.has(file)) wanted.add(file);
-        }
+        this.expandUsedFiles(wanted, secondaryNear);
         this.take([...wanted]);
-        for (const one of near) this.refresh(one);
+        for (const one of new Set([...primaryNear, ...secondaryNear])) this.refresh(one);
         this.users = users;
         this.unchecked = all.length - users.length;
         const written = (one) => withKnownLoads(this.text(one), one, path, (file) => known.has(file));

@@ -3,6 +3,7 @@
  * Designed to stay strictly sound (zero false alarms on harmless edits, widenings, type aliases, or `any`).
  */
 import { field, named } from "../graph/types/nodes.js";
+import { lastName, resolveCrossFileDecl } from "./project.js";
 import {
     contextualTsVarType,
     hasUnguardedNullableUse,
@@ -64,6 +65,30 @@ export function returnTypeOf(node, path) {
     return null;
 }
 
+/** Extracts `[aliasName, targetNode]` from a TS/Rust/Go/Python/Luau type-alias AST node, or null. */
+function typeAliasPair(node) {
+    const t = node.type;
+    if (t === "type_spec") {
+        const val = field(node, "type");
+        if (val?.type === "struct_type" || val?.type === "interface_type") return null;
+        return [field(node, "name")?.text, val];
+    }
+    if (t === "type_alias_declaration" || t === "type_item" || t === "type_alias")
+        return [field(node, "name")?.text, field(node, "value") ?? field(node, "type")];
+    if (t === "type_alias_statement" || t === "type_definition" || t === "exported_type_definition") {
+        const val = field(node, "type") ?? node.namedChildren.at(-1);
+        return val && val !== node.namedChildren[0]
+            ? [field(node, "name")?.text ?? node.namedChildren[0]?.text, val]
+            : null;
+    }
+    if (t === "expression_statement" && node.namedChildren[0]?.type === "assignment") {
+        const asgn = node.namedChildren[0];
+        if (/(?:^|\.)TypeAlias$/.test(field(asgn, "type")?.text ?? ""))
+            return [field(asgn, "left")?.text, field(asgn, "right")];
+    }
+    return null;
+}
+
 /** Collects same-file type aliases (`type Foo = ...`) so refactoring to an alias never false-alarms. */
 const ALIASES = new WeakMap();
 function aliasesIn(root) {
@@ -71,20 +96,8 @@ function aliasesIn(root) {
     if (ALIASES.has(root)) return ALIASES.get(root);
     const map = new Map();
     const visit = (node) => {
-        if (node.type === "type_alias_declaration" || node.type === "type_item") {
-            const name = field(node, "name")?.text;
-            const val = field(node, "value") ?? field(node, "type");
-            if (name && val) map.set(name, val);
-        } else if (node.type === "type_spec") {
-            const name = field(node, "name")?.text;
-            const val = field(node, "type");
-            if (name && val) map.set(name, val);
-        } else if (node.type === "type_definition" || node.type === "exported_type_definition") {
-            const name = field(node, "name")?.text ?? node.namedChildren[0]?.text;
-            const val = field(node, "type") ?? node.namedChildren.at(-1);
-            if (name && val && val !== node.namedChildren[0]) map.set(name, val);
-        }
-        // Only walk top-level / module items for speed.
+        const pair = typeAliasPair(node);
+        if (pair?.[0] && pair[1]) map.set(pair[0], pair[1]);
         if (
             node === root ||
             /^(?:export_statement|type_declaration|module|chunk|source_file|program)$/.test(node.type)
@@ -112,14 +125,14 @@ const TS_BYTES_RE =
     /^(?:ArrayBuffer|SharedArrayBuffer|DataView|Blob|(?:Ui|I)nt(?:8|16|32)Array|Uint8ClampedArray|Float(?:32|64)Array|Big(?:Ui|I)nt64Array)(?:<|$)/;
 
 /** Resolves Rust `Self` to its enclosing concrete `impl`/`struct`/`enum` type (open inside `trait`). */
-function classifyRustSelf(typeNode, lang, root, seen) {
+function classifyRustSelf(typeNode, lang, root, seen, resolveCtx = null) {
     if (lang !== "rs") return { kind: "open", raw: "Self" };
     for (let at = typeNode.parent; at; at = at.parent) {
         if (at.type === "trait_item") return { kind: "open", raw: "Self" };
         if (at.type === "impl_item") {
             const implType = field(at, "type");
             return implType && implType !== typeNode
-                ? classifyType(implType, lang, root, seen)
+                ? classifyType(implType, lang, root, seen, resolveCtx)
                 : { kind: "open", raw: "Self" };
         }
         if (at.type === "struct_item" || at.type === "enum_item") {
@@ -156,94 +169,127 @@ function genericTypeArgs(node, lang) {
     return second?.namedChildren ?? [];
 }
 
-/** Classifies generic/wrapper types (`Result`, `Option`, `Tuple`, `Vec`, `Record`, `Promise`), or returns null. */
-function classifyWrapperType(node, raw, lang, root, seen) {
-    if (RESULT_RE.test(raw)) {
-        const args = genericTypeArgs(node, lang);
-        const ok = args[0] ? classifyType(args[0], lang, root, seen) : null;
-        const err = args[1] ? classifyType(args[1], lang, root, seen) : null;
-        return { kind: "result", ok, err, raw };
+/** Counts top-level comma-separated elements inside a Python `tuple[...]` string. */
+function countPyTupleElements(raw) {
+    const inner = raw.slice(raw.indexOf("[") + 1, raw.lastIndexOf("]"));
+    let depth = 0,
+        count = inner.trim() ? 1 : 0;
+    for (const ch of inner) {
+        if (ch === "[" || ch === "(") depth++;
+        else if (ch === "]" || ch === ")") depth--;
+        else if (ch === "," && depth === 0) count++;
     }
-    if (OPTION_RE.test(raw)) {
-        const args = genericTypeArgs(node, lang);
-        return { kind: "option", inner: args[0] ? classifyType(args[0], lang, root, seen) : null, nullable: true, raw };
-    }
-    if (lang === "py" && /^(?:(?:t|typing)\.)?[Tt]uple\s*\[/.test(raw) && !raw.includes("...")) {
-        const inner = raw.slice(raw.indexOf("[") + 1, raw.lastIndexOf("]"));
-        let depth = 0,
-            count = inner.trim() ? 1 : 0;
-        for (const ch of inner) {
-            if (ch === "[" || ch === "(") depth++;
-            else if (ch === "]" || ch === ")") depth--;
-            else if (ch === "," && depth === 0) count++;
-        }
-        return { kind: "list", isTuple: true, tupleLen: count, hasRest: false, raw };
-    }
-    if (/^(?:Vec|Array|ReadonlyArray|Set|list|Sequence|Iterable)\s*[<[]/.test(raw)) {
-        const args = genericTypeArgs(node, lang);
-        const elem = args[0] ? classifyType(args[0], lang, root, seen) : null;
-        return { kind: "list", elem, raw };
-    }
-    if (/^(?:Record|Map|HashMap|BTreeMap|dict|t\.Dict|typing\.Dict)\s*[<[]/.test(raw)) {
-        const typeArgs = genericTypeArgs(node, lang);
-        const valueType = typeArgs[1] ? classifyType(typeArgs[1], lang, root, seen) : null;
-        return { kind: "map", valueType, raw };
-    }
-    if (/^Promise\s*</.test(raw)) {
-        const args = genericTypeArgs(node, lang);
-        const inner = args[0] ? classifyType(args[0], lang, root, seen) : null;
-        return { kind: "promise", inner, raw };
-    }
-    return null;
+    return count;
 }
 
-/** Classifies AST-level type nodes (`channel_type`, `tuple_type`, `function_type`, unions, refs), or null. */
-function classifyStructuralNode(node, raw, lang, root, seen) {
-    if (lang === "go" && node.type === "parameter_list") {
-        const elemTypes = [];
-        for (const p of named(node)) {
-            if (p.type !== "parameter_declaration") continue;
-            const tNode = field(p, "type");
-            const count = Math.max(1, p.childrenForFieldName("name").length);
-            const cls = classifyType(tNode, lang, root, seen);
-            for (let i = 0; i < count; i++) elemTypes.push(cls);
-        }
-        if (elemTypes.length === 0) return { kind: "void", raw };
-        if (elemTypes.length === 1) return elemTypes[0];
+/** Classifies generic/wrapper types (`Result`, `Option`, `Tuple`, `Vec`, `Record`, `Promise`), or returns null. */
+function classifyWrapperType(node, raw, lang, root, seen, resolveCtx = null) {
+    const firstArg = () => {
+        const arg = genericTypeArgs(node, lang)[0];
+        return arg ? classifyType(arg, lang, root, seen, resolveCtx) : null;
+    };
+    if (RESULT_RE.test(raw)) {
+        const args = genericTypeArgs(node, lang);
         return {
-            kind: "list",
-            isTuple: true,
-            isMultiReturn: true,
-            tupleLen: elemTypes.length,
-            elemTypes,
-            hasRest: false,
+            kind: "result",
+            ok: args[0] ? classifyType(args[0], lang, root, seen, resolveCtx) : null,
+            err: args[1] ? classifyType(args[1], lang, root, seen, resolveCtx) : null,
             raw,
         };
     }
-    if (lang === "rs" && node.type === "reference_type") {
-        if (STRING_RE.test(raw)) return { kind: "string", raw, isRef: true };
-        const inner = field(node, "type") ?? node.namedChildren.at(-1);
-        if (inner?.type === "slice_type") {
-            const elem = inner.namedChildren[0] ? classifyType(inner.namedChildren[0], lang, root, seen) : null;
-            return { kind: "list", elem, raw, isRef: true };
-        }
-        const sub = classifyType(inner, lang, root, seen);
-        return sub ? { ...sub, raw, isRef: true } : { kind: "ref", raw, isRef: true };
+    if (OPTION_RE.test(raw)) return { kind: "option", inner: firstArg(), nullable: true, raw };
+    if (lang === "py" && /^(?:(?:t|typing)\.)?[Tt]uple\s*\[/.test(raw) && !raw.includes("..."))
+        return { kind: "list", isTuple: true, tupleLen: countPyTupleElements(raw), hasRest: false, raw };
+    if (/^(?:Vec|Array|ReadonlyArray|Set|list|Sequence|Iterable)\s*[<[]/.test(raw))
+        return { kind: "list", elem: firstArg(), raw };
+    if (/^(?:Record|Map|HashMap|BTreeMap|dict|t\.Dict|typing\.Dict)\s*[<[]/.test(raw)) {
+        const valArg = genericTypeArgs(node, lang)[1];
+        return { kind: "map", valueType: valArg ? classifyType(valArg, lang, root, seen, resolveCtx) : null, raw };
     }
-    if (node.type === "optional_type") {
-        return { kind: "option", inner: classifyType(node.namedChildren[0], lang, root, seen), nullable: true, raw };
+    if (/^Promise\s*</.test(raw)) return { kind: "promise", inner: firstArg(), raw };
+    return null;
+}
+
+/** Classifies Go `parameter_list` return tuples (`(T1, T2)`) into a `void`/single/`isMultiReturn` descriptor. */
+function classifyGoMultiReturn(node, raw, root, seen, resolveCtx) {
+    const elemTypes = [];
+    for (const p of named(node)) {
+        if (p.type !== "parameter_declaration") continue;
+        const count = Math.max(1, p.childrenForFieldName("name").length);
+        const cls = classifyType(field(p, "type"), "go", root, seen, resolveCtx);
+        for (let i = 0; i < count; i++) elemTypes.push(cls);
     }
-    if (node.type === "union_type" || (node.type === "binary_operator" && raw.includes("|"))) {
-        const parts = node.namedChildren.map((c) => classifyType(c, lang, root, seen)).filter(Boolean);
-        const nonNull = parts.filter((p) => p.kind !== "void" && p.raw !== "nil" && p.raw !== "None");
-        const hasNull = nonNull.length < parts.length;
-        if (hasNull && nonNull.length === 1) return { ...nonNull[0], nullable: true, raw };
-        if (parts.some((p) => p.kind === "open")) return { kind: "open", raw };
-        return { kind: "union", members: parts, nullable: hasNull, raw };
+    if (elemTypes.length === 0) return { kind: "void", raw };
+    if (elemTypes.length === 1) return elemTypes[0];
+    return {
+        kind: "list",
+        isTuple: true,
+        isMultiReturn: true,
+        tupleLen: elemTypes.length,
+        elemTypes,
+        hasRest: false,
+        raw,
+    };
+}
+
+/** Classifies a TS `literal_type` AST node (`"open"`, `1`, `true`), or null. */
+function classifyTsLiteralType(node, raw) {
+    const inner = node.namedChildren[0];
+    if (inner?.type === "string")
+        return { kind: "literal", baseKind: "string", value: inner.text.replace(/^["']|["']$/g, ""), raw };
+    if (inner?.type === "number") return { kind: "literal", baseKind: "number", value: inner.text.trim(), raw };
+    if (inner?.type === "true" || inner?.type === "false")
+        return { kind: "literal", baseKind: "boolean", value: inner.text.trim(), raw };
+    return null;
+}
+
+/** Classifies a Rust `reference_type` (`&str`, `&[T]`, `&T`). */
+function classifyRustRefType(node, raw, root, seen, resolveCtx) {
+    if (STRING_RE.test(raw)) return { kind: "string", raw, isRef: true };
+    const inner = field(node, "type") ?? node.namedChildren.at(-1);
+    if (inner?.type === "slice_type") {
+        const elem = inner.namedChildren[0] ? classifyType(inner.namedChildren[0], "rs", root, seen, resolveCtx) : null;
+        return { kind: "list", elem, raw, isRef: true };
     }
-    if (node.type === "channel_type") return { kind: "channel", raw };
-    if (node.type === "map_type") return { kind: "map", raw };
-    if (node.type === "function_type") return { kind: "function", hasSignature: true, raw };
+    const sub = classifyType(inner, "rs", root, seen, resolveCtx);
+    return sub ? { ...sub, raw, isRef: true } : { kind: "ref", raw, isRef: true };
+}
+
+/** Classifies a union type node (`A | B`, `T | null`, Python `X | None`). */
+function classifyUnionType(node, raw, lang, root, seen, resolveCtx) {
+    const parts = node.namedChildren.map((c) => classifyType(c, lang, root, seen, resolveCtx)).filter(Boolean);
+    const nonNull = parts.filter((p) => p.kind !== "void" && p.raw !== "nil" && p.raw !== "None");
+    const hasNull = nonNull.length < parts.length;
+    if (hasNull && nonNull.length === 1) return { ...nonNull[0], nullable: true, raw };
+    return parts.some((p) => p.kind === "open")
+        ? { kind: "open", raw }
+        : { kind: "union", members: parts, nullable: hasNull, raw };
+}
+
+const SIMPLE_STRUCTURAL_KINDS = {
+    channel_type: () => ({ kind: "channel" }),
+    map_type: () => ({ kind: "map" }),
+    function_type: () => ({ kind: "function", hasSignature: true }),
+    object_type: () => ({ kind: "object" }),
+    struct_type: () => ({ kind: "object" }),
+    unit_type: () => ({ kind: "void" }),
+};
+
+/** Classifies AST-level type nodes (`channel_type`, `tuple_type`, `function_type`, unions, refs), or null. */
+function classifyStructuralNode(node, raw, lang, root, seen, resolveCtx = null) {
+    if (lang === "ts" && node.type === "literal_type") return classifyTsLiteralType(node, raw);
+    if (lang === "go" && node.type === "parameter_list")
+        return classifyGoMultiReturn(node, raw, root, seen, resolveCtx);
+    if (lang === "rs" && node.type === "reference_type") return classifyRustRefType(node, raw, root, seen, resolveCtx);
+    if (node.type === "optional_type")
+        return {
+            kind: "option",
+            inner: classifyType(node.namedChildren[0], lang, root, seen, resolveCtx),
+            nullable: true,
+            raw,
+        };
+    if (node.type === "union_type" || (node.type === "binary_operator" && raw.includes("|")))
+        return classifyUnionType(node, raw, lang, root, seen, resolveCtx);
     if (node.type === "tuple_type") {
         const elems = node.namedChildren;
         const hasRest = elems.some((c) => /rest|variadic/.test(c.type) || c.text.startsWith("..."));
@@ -251,16 +297,54 @@ function classifyStructuralNode(node, raw, lang, root, seen) {
     }
     if (node.type === "array_type" || node.type === "slice_type") {
         const elemNode = field(node, "element") ?? node.namedChildren[0];
-        const elem = elemNode ? classifyType(elemNode, lang, root, seen) : null;
-        return { kind: "list", elem, raw };
+        return { kind: "list", elem: elemNode ? classifyType(elemNode, lang, root, seen, resolveCtx) : null, raw };
     }
-    if (node.type === "object_type" || node.type === "struct_type") return { kind: "object", raw };
-    if (node.type === "unit_type") return { kind: "void", raw };
-    return null;
+    const simple = SIMPLE_STRUCTURAL_KINDS[node.type];
+    return simple ? { ...simple(), raw } : null;
+}
+
+/** Resolves a named type alias across the current file or imported project files (bounded depth 2). */
+function resolveAliasTarget(baseName, raw, lang, root, seen, resolveCtx) {
+    if (root && /^[A-Za-z_]\w*$/.test(baseName) && !seen.has(baseName)) {
+        const aliasTarget = aliasesIn(root).get(baseName);
+        if (aliasTarget) {
+            seen.add(baseName);
+            return classifyType(aliasTarget, lang, root, seen, resolveCtx);
+        }
+    }
+    const depth = resolveCtx?.depth ?? 0;
+    if (!resolveCtx?.project || !resolveCtx.path || depth >= 2) return null;
+    const hit = resolveCrossFileDecl(resolveCtx.project, resolveCtx.path, raw, { isType: true });
+    if (!hit?.root) return null;
+    const seenKey = `${hit.path}#${hit.name}`;
+    if (seen.has(seenKey)) return null;
+    const aliasTarget = aliasesIn(hit.root).get(hit.name);
+    if (!aliasTarget) return null;
+    seen.add(seenKey);
+    return classifyType(aliasTarget, lang, hit.root, seen, {
+        project: resolveCtx.project,
+        path: hit.path,
+        depth: depth + 1,
+    });
+}
+
+/** True when `node` in `lang` represents an open/unclassifiable type (any, generic type param, TS meta-type, Rust impl/dyn). */
+function isOpenTypeNode(node, typeNode, raw, lang) {
+    if (!raw || OPEN_NAME_RE.test(raw)) return true;
+    if (/^[A-Z][A-Za-z0-9_]*$/.test(raw) && declaredTypeParams(typeNode).has(raw)) return true;
+    if (
+        lang === "ts" &&
+        /^(?:lookup_type|conditional_type|index_type_query|infer_type|mapped_type_clause|template_literal_type)$/.test(
+            node.type,
+        )
+    )
+        return true;
+    if (lang === "rs" && /^(?:impl|dyn)\s+/.test(raw)) return true;
+    return lang === "go" && (raw === "any" || (node.type === "interface_type" && node.namedChildCount === 0));
 }
 
 /** Classifies a type AST node into a normalized structural/nominal descriptor. */
-export function classifyType(typeNode, lang, root = null, seen = new Set()) {
+export function classifyType(typeNode, lang, root = null, seen = new Set(), resolveCtx = null) {
     if (!typeNode) return null;
     let node = typeNode;
     while (
@@ -272,98 +356,62 @@ export function classifyType(typeNode, lang, root = null, seen = new Set()) {
     }
     if (!node) return null;
     const raw = node.text.replace(/\s+/g, " ").trim();
-    if (!raw || OPEN_NAME_RE.test(raw)) return { kind: "open", raw };
-    if (raw === "Self") return classifyRustSelf(typeNode, lang, root, seen);
-    if (/^[A-Z][A-Za-z0-9_]*$/.test(raw) && declaredTypeParams(typeNode).has(raw)) return { kind: "open", raw };
-    if (lang === "rs" && /^(?:impl|dyn)\s+/.test(raw)) return { kind: "open", raw };
-    if (lang === "go" && (raw === "any" || (node.type === "interface_type" && node.namedChildCount === 0)))
-        return { kind: "open", raw };
+    if (raw === "Self") return classifyRustSelf(typeNode, lang, root, seen, resolveCtx);
+    if (isOpenTypeNode(node, typeNode, raw, lang)) return { kind: "open", raw };
     if (lang === "go" && node.type === "interface_type") return { kind: "nominal", name: raw, raw, isPointer: false };
 
     const builtIn =
-        classifyStructuralNode(node, raw, lang, root, seen) ??
+        classifyStructuralNode(node, raw, lang, root, seen, resolveCtx) ??
         classifyPrimitiveType(raw, lang) ??
-        classifyWrapperType(node, raw, lang, root, seen);
+        classifyWrapperType(node, raw, lang, root, seen, resolveCtx);
     if (builtIn) return builtIn;
 
-    // Follow same-file type aliases so aliasing `type MyPath = string` resolves to `string`.
     const baseName = raw.replace(/^\*/, "").replace(/<.*$/, "").trim();
-    if (root && /^[A-Za-z_]\w*$/.test(baseName) && !seen.has(baseName)) {
-        const aliasTarget = aliasesIn(root).get(baseName);
-        if (aliasTarget) {
-            seen.add(baseName);
-            const resolved = classifyType(aliasTarget, lang, root, seen);
-            if (resolved) return resolved;
-        }
-    }
+    const resolved = resolveAliasTarget(baseName, raw, lang, root, seen, resolveCtx);
+    if (resolved) return resolved;
     const isPointer = node.type === "pointer_type" || raw.startsWith("*");
     const isQualified = node.type === "scoped_type_identifier" || node.type === "qualified_type" || raw.includes("::");
     return { kind: "nominal", name: baseName.split(/::|\./).at(-1), raw, isPointer, isQualified };
 }
 
-/** True when `argCls` could satisfy `targetCls` in `lang` (conservative: returns true when uncertain). */
-export function fitsCategory(argCls, targetCls, lang, opts = null) {
-    if (!argCls || !targetCls) return true;
-    if (argCls.kind === "open" || targetCls.kind === "open") return true;
-    if (argCls.raw === targetCls.raw) return true;
-    if (targetCls.kind === "union") return targetCls.members.some((m) => fitsCategory(argCls, m, lang, opts));
-    if (argCls.kind === "union") return argCls.members.every((m) => fitsCategory(m, targetCls, lang, opts));
-    if (targetCls.kind === "option") {
-        if (argCls.kind === "void") return true;
-        if (argCls.kind === "option") {
-            return !argCls.inner || !targetCls.inner || fitsCategory(argCls.inner, targetCls.inner, lang, opts);
-        }
-        return fitsCategory(argCls, targetCls.inner, lang, opts);
+/** Checks category fit when `argCls` and `targetCls` share the same `kind`. */
+function fitsSameCategory(argCls, targetCls, lang, opts) {
+    if (argCls.kind === "function") return !(lang === "ts" && argCls.isGenericCallable && targetCls.hasSignature);
+    if (argCls.kind === "result") {
+        const okFits = !argCls.ok || !targetCls.ok || fitsCategory(argCls.ok, targetCls.ok, lang, opts);
+        const errFits = !argCls.err || !targetCls.err || fitsCategory(argCls.err, targetCls.err, lang, opts);
+        return okFits && errFits;
     }
-    if (argCls.kind === "boolean" && targetCls.kind === "number" && lang === "py") return true;
-    if (argCls.kind === targetCls.kind) {
-        if (argCls.kind === "function") {
-            if (lang === "ts" && argCls.isGenericCallable && targetCls.hasSignature) return false;
-            return true;
-        }
-        if (argCls.kind === "result") {
-            const okFits = !argCls.ok || !targetCls.ok || fitsCategory(argCls.ok, targetCls.ok, lang, opts);
-            const errFits = !argCls.err || !targetCls.err || fitsCategory(argCls.err, targetCls.err, lang, opts);
-            return okFits && errFits;
-        }
-        if (argCls.kind === "promise") {
-            return !argCls.inner || !targetCls.inner || fitsCategory(argCls.inner, targetCls.inner, lang, opts);
-        }
-        if (argCls.kind === "list") {
-            if (
-                argCls.isTuple &&
-                targetCls.isTuple &&
-                !argCls.hasRest &&
-                !targetCls.hasRest &&
-                argCls.tupleLen !== targetCls.tupleLen
-            )
-                return false;
-            if (argCls.elemTypes && targetCls.elemTypes && argCls.elemTypes.length === targetCls.elemTypes.length) {
-                return argCls.elemTypes.every((e, i) => fitsCategory(e, targetCls.elemTypes[i], lang, opts));
-            }
-            return !argCls.elem || !targetCls.elem || fitsCategory(argCls.elem, targetCls.elem, lang, opts);
-        }
-        if (argCls.kind !== "nominal") return true;
-        if (argCls.name === targetCls.name) return true;
-        // In TS/JS structural typing, two nominal types may overlap; in Go, target might be an interface.
-        if (lang === "ts" || lang === "js" || lang === "py" || lang === "luau") return true;
-        if (lang === "go") return !targetCls.isPointer;
-        // In Rust, two distinct concrete qualified/named types (e.g. MyType vs std::net::Ipv6Addr) never match.
-        if (targetCls.isQualified || argCls.isQualified) return false;
+    if (argCls.kind === "promise")
+        return !argCls.inner || !targetCls.inner || fitsCategory(argCls.inner, targetCls.inner, lang, opts);
+    if (argCls.kind === "list") {
         if (
-            opts?.isConcreteRustNominal &&
-            opts.isConcreteRustNominal(argCls.name) &&
-            opts.isConcreteRustNominal(targetCls.name)
+            argCls.isTuple &&
+            targetCls.isTuple &&
+            !argCls.hasRest &&
+            !targetCls.hasRest &&
+            argCls.tupleLen !== targetCls.tupleLen
         )
             return false;
-        return true;
+        if (argCls.elemTypes && targetCls.elemTypes && argCls.elemTypes.length === targetCls.elemTypes.length)
+            return argCls.elemTypes.every((e, i) => fitsCategory(e, targetCls.elemTypes[i], lang, opts));
+        return !argCls.elem || !targetCls.elem || fitsCategory(argCls.elem, targetCls.elem, lang, opts);
     }
-    // Distinct categories: check safe language-specific overlaps.
-    // Object literal can satisfy a nominal/map/record type in TS/Luau/Go/Python.
+    if (argCls.kind !== "nominal" || argCls.name === targetCls.name) return true;
+    if (lang === "ts" || lang === "js" || lang === "py" || lang === "luau") return true;
+    if (lang === "go") return !targetCls.isPointer;
+    if (targetCls.isQualified || argCls.isQualified) return false;
+    return !(
+        opts?.isConcreteRustNominal &&
+        opts.isConcreteRustNominal(argCls.name) &&
+        opts.isConcreteRustNominal(targetCls.name)
+    );
+}
+
+/** Checks safe cross-category overlaps when `argCls.kind !== targetCls.kind`. */
+function fitsCrossCategory(argCls, targetCls, lang) {
     if (argCls.kind === "object" && (targetCls.kind === "nominal" || targetCls.kind === "map")) return true;
     if (argCls.kind === "map" && targetCls.kind === "object") return true;
-    // In Go, channels and primitives cannot implement non-empty named interfaces like `http.Handler`,
-    // while `func` literals can satisfy named function types like `http.HandlerFunc`.
     if (
         lang === "go" &&
         targetCls.kind === "nominal" &&
@@ -371,25 +419,40 @@ export function fitsCategory(argCls, targetCls, lang, opts = null) {
         !/^(?:channel|number|string|boolean|void)$/.test(argCls.kind)
     )
         return true;
-    // In Python, a nominal type name (e.g. a TypeVar `T_route` or callable protocol/class with `__call__`)
-    // may be callable; only concrete non-callable built-in primitives are provably non-callable.
     if (lang === "py" && argCls.kind === "nominal" && targetCls.kind === "function") return true;
-    // In TS, generic `Function` cannot satisfy a specific function type alias or signature.
-    if (
-        lang === "ts" &&
-        argCls.kind === "function" &&
-        argCls.isGenericCallable &&
-        targetCls.kind === "function" &&
-        targetCls.hasSignature
-    )
-        return false;
-    // In TS, nominal could be an alias/interface for object/function/list/map (unless we resolved it).
     if (lang === "ts" && targetCls.kind === "nominal" && argCls.kind !== "symbol") return true;
-    // In Luau, nominal could alias a table/object or function.
-    if (lang === "luau" && targetCls.kind === "nominal") return true;
-    // In Python, nominal could be a protocol/alias.
-    if (lang === "py" && targetCls.kind === "nominal") return true;
-    return false;
+    return (lang === "luau" || lang === "py") && targetCls.kind === "nominal";
+}
+
+/** True when `argCls` could satisfy `targetCls` in `lang` (conservative: returns true when uncertain). */
+export function fitsCategory(argCls, targetCls, lang, opts = null) {
+    if (!argCls || !targetCls || argCls.kind === "open" || targetCls.kind === "open" || argCls.raw === targetCls.raw)
+        return true;
+    if (targetCls.kind === "union") return targetCls.members.some((m) => fitsCategory(argCls, m, lang, opts));
+    if (argCls.kind === "union") return argCls.members.every((m) => fitsCategory(m, targetCls, lang, opts));
+    if (targetCls.kind === "literal") {
+        if (argCls.kind === "literal")
+            return argCls.baseKind === targetCls.baseKind && argCls.value === targetCls.value;
+        return (
+            argCls.literalValue !== undefined &&
+            argCls.kind === targetCls.baseKind &&
+            argCls.literalValue === targetCls.value
+        );
+    }
+    if (argCls.kind === "literal")
+        return fitsCategory({ kind: argCls.baseKind, raw: argCls.baseKind }, targetCls, lang, opts);
+    if (lang === "go" && argCls.kind === "void" && argCls.raw === "nil")
+        return Boolean(targetCls.isPointer) || /^(?:list|map|channel|function|nominal|open)$/.test(targetCls.kind);
+    if (targetCls.kind === "option") {
+        if (argCls.kind === "void") return true;
+        if (argCls.kind === "option")
+            return !argCls.inner || !targetCls.inner || fitsCategory(argCls.inner, targetCls.inner, lang, opts);
+        return fitsCategory(argCls, targetCls.inner, lang, opts);
+    }
+    if (argCls.kind === "boolean" && targetCls.kind === "number" && lang === "py") return true;
+    return argCls.kind === targetCls.kind
+        ? fitsSameCategory(argCls, targetCls, lang, opts)
+        : fitsCrossCategory(argCls, targetCls, lang);
 }
 
 /**
@@ -433,9 +496,15 @@ function enclosingFunction(node) {
     return null;
 }
 
+/** Builds a cross-file resolve context `{ project, path, depth: 0 }` from `ctx` for caller-side lookups. */
+function callerResolveCtx(ctx) {
+    return ctx?.before && ctx?.callerPath ? { project: ctx.before, path: ctx.callerPath, depth: 0 } : null;
+}
+
 /** Finds an explicit type annotation (or literal/call initializer) for identifier `name` visible at `callNode`. */
 function lookupLocalType(name, callNode, lang, callerRoot, ctx = null) {
     if (!name || !callNode) return null;
+    const rCtx = callerResolveCtx(ctx);
     const isMatchParam = (param) => {
         if (param.type === "parameter_declaration") {
             const names = param.childrenForFieldName("name");
@@ -457,7 +526,7 @@ function lookupLocalType(name, callNode, lang, callerRoot, ctx = null) {
             const list = params.type === "identifier" ? [params] : named(params);
             for (const p of list) {
                 const t = isMatchParam(p);
-                if (t) return classifyType(t, lang, callerRoot);
+                if (t) return classifyType(t, lang, callerRoot, new Set(), rCtx);
             }
         }
         if (/^(?:statement_block|block|statement_list|chunk|program|source_file|module)$/.test(scope.type)) {
@@ -469,7 +538,9 @@ function lookupLocalType(name, callNode, lang, callerRoot, ctx = null) {
         }
     }
     if (lang === "ts") {
-        const contextual = contextualTsVarType(name, callNode, callerRoot, classifyType);
+        const contextual = contextualTsVarType(name, callNode, callerRoot, (t, l, r) =>
+            classifyType(t, l, r, new Set(), rCtx),
+        );
         if (contextual) return contextual;
     }
     return null;
@@ -477,6 +548,7 @@ function lookupLocalType(name, callNode, lang, callerRoot, ctx = null) {
 
 /** Extracts an explicit type annotation or literal/call initializer type for `name` from a statement node. */
 function declTypeInStatement(stmt, name, lang, root, ctx = null) {
+    const rCtx = callerResolveCtx(ctx);
     // TS/JS: `const x: T = ...` or `let x: T`
     if (
         stmt.type === "lexical_declaration" ||
@@ -485,13 +557,19 @@ function declTypeInStatement(stmt, name, lang, root, ctx = null) {
     ) {
         const inner = stmt.type === "export_statement" ? stmt.namedChildren[0] : stmt;
         if (!inner) return null;
+        const isConst = /^\s*const\b/.test(inner.text ?? "");
         for (const decl of inner.namedChildren) {
             if (decl.type !== "variable_declarator") continue;
             if (field(decl, "name")?.text !== name) continue;
             const t = field(decl, "type");
-            if (t) return classifyType(t, lang, root);
+            if (t) return classifyType(t, lang, root, new Set(), rCtx);
             const v = field(decl, "value");
-            return v ? exprType(v, lang, root, ctx) : null;
+            const inferred = v ? (exprType(v, lang, root, ctx) ?? ctx?.evalExprType?.(v, stmt) ?? null) : null;
+            if (inferred && !isConst && inferred.literalValue !== undefined) {
+                const { literalValue: _, ...widened } = inferred;
+                return widened;
+            }
+            return inferred;
         }
     }
     // Rust: `let x: T = ...;` or `let x = lit;` or `let (mut a, mut b) = (e1, e2);`
@@ -500,16 +578,20 @@ function declTypeInStatement(stmt, name, lang, root, ctx = null) {
         const pat = patNode?.text?.replace(/^mut\s+/, "");
         if (pat === name) {
             const t = field(stmt, "type");
-            if (t) return classifyType(t, lang, root);
+            if (t) return classifyType(t, lang, root, new Set(), rCtx);
             const v = field(stmt, "value");
-            return v ? exprType(v, lang, root, ctx) : null;
+            return v ? (exprType(v, lang, root, ctx) ?? ctx?.evalExprType?.(v, stmt) ?? null) : null;
         }
         if (patNode?.type === "tuple_pattern") {
             const valNode = field(stmt, "value");
             if (valNode?.type === "tuple_expression") {
                 const idx = patNode.namedChildren.findIndex((p) => p.text.replace(/^mut\s+/, "").trim() === name);
                 if (idx >= 0 && valNode.namedChildren[idx]) {
-                    return exprType(valNode.namedChildren[idx], lang, root, ctx);
+                    return (
+                        exprType(valNode.namedChildren[idx], lang, root, ctx) ??
+                        ctx?.evalExprType?.(valNode.namedChildren[idx], stmt) ??
+                        null
+                    );
                 }
             }
         }
@@ -521,14 +603,15 @@ function declTypeInStatement(stmt, name, lang, root, ctx = null) {
             if (spec.type !== "var_spec") continue;
             if (field(spec, "name")?.text !== name) continue;
             const t = field(spec, "type");
-            if (t) return classifyType(t, lang, root);
+            if (t) return classifyType(t, lang, root, new Set(), rCtx);
         }
     }
     if (stmt.type === "short_var_declaration") {
         const lhs = field(stmt, "left")?.namedChildren ?? [];
         const rhs = field(stmt, "right")?.namedChildren ?? [];
         const idx = lhs.findIndex((n) => n.text === name);
-        if (idx >= 0 && rhs[idx]) return exprType(rhs[idx], lang, root, ctx);
+        if (idx >= 0 && rhs[idx])
+            return exprType(rhs[idx], lang, root, ctx) ?? ctx?.evalExprType?.(rhs[idx], stmt) ?? null;
     }
     // Luau: `local x: T = ...` or `local x = { ... }`
     if (stmt.type === "variable_declaration") {
@@ -541,7 +624,7 @@ function declTypeInStatement(stmt, name, lang, root, ctx = null) {
                 const vName = v.type === "identifier" ? v.text : v.namedChildren[0]?.text;
                 if (vName !== name) continue;
                 const ann = v.namedChildren[1];
-                if (ann) return classifyType(ann, lang, root);
+                if (ann) return classifyType(ann, lang, root, new Set(), rCtx);
                 if (vals[i]) return exprType(vals[i], lang, root, ctx);
             }
         }
@@ -551,9 +634,9 @@ function declTypeInStatement(stmt, name, lang, root, ctx = null) {
         const asgn = stmt.namedChildren[0];
         if (field(asgn, "left")?.text === name) {
             const t = field(asgn, "type");
-            if (t) return classifyType(t, lang, root);
+            if (t) return classifyType(t, lang, root, new Set(), rCtx);
             const r = field(asgn, "right");
-            return r ? exprType(r, lang, root, ctx) : null;
+            return r ? (exprType(r, lang, root, ctx) ?? ctx?.evalExprType?.(r, stmt) ?? null) : null;
         }
     }
     return null;
@@ -590,14 +673,25 @@ function rustStructFieldsIn(root) {
     return RUST_STRUCT_FIELDS.get(root);
 }
 
-/** Looks up the classified field type of a Rust struct by struct and field name inside `root`. */
-export function rustStructFieldTypeByName(structName, fieldName, root) {
+/** Looks up the classified field type of a Rust struct by struct and field name inside `root` or imported via `resolveCtx`. */
+export function rustStructFieldTypeByName(structName, fieldName, root, resolveCtx = null) {
     if (!structName || !fieldName || !root) return null;
-    const ft = rustStructFieldsIn(root)?.get(structName)?.get(fieldName);
-    return ft ? classifyType(ft, "rs", root) : null;
+    const localFt = rustStructFieldsIn(root)?.get(structName)?.get(fieldName);
+    if (localFt) return classifyType(localFt, "rs", root, new Set(), resolveCtx);
+    const depth = resolveCtx?.depth ?? 0;
+    if (!resolveCtx?.project || !resolveCtx.path || depth >= 2) return null;
+    const hit = resolveCrossFileDecl(resolveCtx.project, resolveCtx.path, structName, { isType: true });
+    if (!hit?.root) return null;
+    const crossFt = rustStructFieldsIn(hit.root)?.get(hit.name)?.get(fieldName);
+    if (!crossFt) return null;
+    return classifyType(crossFt, "rs", hit.root, new Set(), {
+        project: resolveCtx.project,
+        path: hit.path,
+        depth: depth + 1,
+    });
 }
 
-function rustStructFieldType(fieldName, node, root) {
+function rustStructFieldType(fieldName, node, root, resolveCtx = null) {
     if (!fieldName || !node || !root) return null;
     let structName = null;
     for (let at = node.parent; at; at = at.parent) {
@@ -606,16 +700,17 @@ function rustStructFieldType(fieldName, node, root) {
             break;
         }
     }
-    return rustStructFieldTypeByName(structName, fieldName, root);
+    return rustStructFieldTypeByName(structName, fieldName, root, resolveCtx);
 }
 
 /** Classifies a simple expression node (literal, constructor, cast, unary ref, call) without scope lookup. */
 function exprType(node, lang, root, ctx = null) {
     if (!node) return null;
+    const rCtx = callerResolveCtx(ctx);
     // Explicit casts: `x as T` (TS), `x :: T` (Luau)
     if (node.type === "as_expression" || node.type === "type_cast_expression") {
         const castT = node.namedChildren.at(-1);
-        return classifyType(castT, lang, root);
+        return classifyType(castT, lang, root, new Set(), rCtx);
     }
     if (node.type === "parenthesized_expression") return exprType(node.namedChildren[0], lang, root, ctx);
     // Rust polymorphic conversions `.into()` / `.parse()`
@@ -630,7 +725,7 @@ function exprType(node, lang, root, ctx = null) {
                 return { kind: "nominal", name: path, raw: path, isPointer: false, isQualified: false };
         }
         if (node.type === "field_expression" && field(node, "value")?.text === "self") {
-            const ft = rustStructFieldType(field(node, "field")?.text, node, root);
+            const ft = rustStructFieldType(field(node, "field")?.text, node, root, rCtx);
             if (ft) return ft;
         }
         if (node.type === "call_expression") {
@@ -650,13 +745,21 @@ function exprType(node, lang, root, ctx = null) {
             }
         }
     }
-    // `nil` / `null` / `undefined` / `None`
     if (/^(?:nil|null|undefined|None)$/.test(node.text)) return { kind: "void", raw: node.text };
     const lit = literalKindOf(node, lang);
-    if (lit) return { kind: lit, raw: lit };
+    if (lit) {
+        if (lang === "ts") {
+            if (node.type === "string")
+                return { kind: "string", literalValue: node.text.replace(/^["']|["']$/g, ""), raw: "string" };
+            if (node.type === "number") return { kind: "number", literalValue: node.text.trim(), raw: "number" };
+            if (node.type === "true" || node.type === "false")
+                return { kind: "boolean", literalValue: node.text.trim(), raw: "boolean" };
+        }
+        return { kind: lit, raw: lit };
+    }
     if (node.type === "struct_expression" || node.type === "composite_literal") {
         const t = field(node, "name") ?? field(node, "type");
-        if (t) return classifyType(t, lang, root);
+        if (t) return classifyType(t, lang, root, new Set(), rCtx);
         return { kind: "object", raw: "object" };
     }
     // Go `http.HandlerFunc(...)` -> nominal
@@ -680,6 +783,73 @@ function exprType(node, lang, root, ctx = null) {
     return null;
 }
 
+const isUncertainEvVal = (v) =>
+    !v || v.isGuess || v.isInferred || v.isPassedOn || v.param !== undefined || v.shorthand !== undefined;
+
+/** Classifies a resolved `un.node` evaluator value into a descriptor, or null. */
+function classifyEvaluatorNode(un, before, lang, depth) {
+    if (!un.isInstance) {
+        return /^(?:function|method)$/.test(un.node.kind) ? { kind: "function", raw: un.node.name } : null;
+    }
+    if (/^(?:struct|enum|class|interface)$/.test(un.node.kind)) {
+        const nm = lastName(un.node.id);
+        return {
+            kind: "nominal",
+            name: nm,
+            raw: nm,
+            isPointer: Boolean(un.pointers > 0),
+            isQualified: false,
+            ...(un.isNullable ? { nullable: true } : {}),
+        };
+    }
+    if (un.node.kind === "type" && before?.files?.has(un.node.path)) {
+        const aliasTarget = aliasesIn(before.tree(un.node.path)).get(lastName(un.node.id));
+        if (aliasTarget) {
+            return classifyType(aliasTarget, lang, before.tree(un.node.path), new Set(), {
+                project: before,
+                path: un.node.path,
+                depth: depth + 1,
+            });
+        }
+    }
+    return null;
+}
+
+/**
+ * Converts a `before.linker.evaluator` value into a classified type descriptor, strictly returning null
+ * for unknown/open/generic/guessed/inferred/unannotated-outside values so false alarms are impossible.
+ */
+export function classifyEvaluatorValue(val, evaluator, before, lang, depth = 0) {
+    if (depth > 2 || isUncertainEvVal(val)) return null;
+    const held = evaluator.held(val);
+    const un = held ? evaluator.unaliased(held) : null;
+    if (isUncertainEvVal(un)) return null;
+    if (un.anyOf) {
+        if (un.anyOf.length < 1 || un.anyOf.length > 6) return null;
+        const members = un.anyOf.map((one) => classifyEvaluatorValue(one, evaluator, before, lang, depth + 1));
+        if (members.some((m) => !m || m.kind === "open")) return null;
+        return members.length === 1
+            ? members[0]
+            : { kind: "union", members, raw: members.map((m) => m.raw).join(" | ") };
+    }
+    if (un.isPromise) {
+        const inner = un.args?.[0] ? classifyEvaluatorValue(un.args[0], evaluator, before, lang, depth + 1) : null;
+        return { kind: "promise", inner, raw: "Promise" };
+    }
+    if (un.signature) return { kind: "function", raw: "function" };
+    if (un.node) return classifyEvaluatorNode(un, before, lang, depth);
+    if (un.isOutside && un.name && (!un.from || un.isResult || un.isDeclared)) {
+        const prim = classifyPrimitiveType(un.name, lang);
+        if (prim) return un.isNullable ? { ...prim, nullable: true } : prim;
+        if (/^(?:slice|list|Array|Vec)$/.test(un.name)) {
+            const elem = un.args?.[0] ? classifyEvaluatorValue(un.args[0], evaluator, before, lang, depth + 1) : null;
+            return { kind: "list", elem, raw: un.name };
+        }
+        if (/^(?:map|dict|Map|HashMap)$/.test(un.name)) return { kind: "map", raw: un.name };
+    }
+    return null;
+}
+
 /** Infers the static type classification of a call argument `arg` in `callerRoot`. */
 export function typeOfArg(arg, callNode, lang, callerRoot, ctx = null) {
     // Rust `&ident` or `&mut ident`: preserve `isRef: true` even when inner identifier's type is known or unknown.
@@ -687,22 +857,30 @@ export function typeOfArg(arg, callNode, lang, callerRoot, ctx = null) {
         const inner = arg.namedChildren.at(-1);
         const sub =
             inner?.type === "identifier"
-                ? lookupLocalType(inner.text, callNode, lang, callerRoot, ctx)
-                : exprType(inner, lang, callerRoot, ctx);
+                ? (lookupLocalType(inner.text, callNode, lang, callerRoot, ctx) ??
+                  ctx?.evalExprType?.(inner, callNode) ??
+                  null)
+                : (exprType(inner, lang, callerRoot, ctx) ?? ctx?.evalExprType?.(inner, callNode) ?? null);
         return sub ? { ...sub, isRef: true } : { kind: "ref", raw: "&", isRef: true };
     }
     const direct = exprType(arg, lang, callerRoot, ctx);
     if (direct) return direct;
-    if (arg?.type === "identifier") return lookupLocalType(arg.text, callNode, lang, callerRoot, ctx);
+    if (arg?.type === "identifier") {
+        const local = lookupLocalType(arg.text, callNode, lang, callerRoot, ctx);
+        if (local) return local;
+    }
     if (lang === "ts" && arg?.type === "member_expression") {
-        const memType = tsMemberArgType(arg, callNode, callerRoot, classifyType);
+        const memType = tsMemberArgType(arg, callNode, callerRoot, classifyType, ctx);
         if (memType) return memType;
     }
     if (arg?.type === "unary_expression" && arg.text.startsWith("&")) {
         const inner = arg.namedChildren.at(-1);
-        if (inner?.type === "identifier") return lookupLocalType(inner.text, callNode, lang, callerRoot, ctx);
+        if (inner?.type === "identifier") {
+            const local = lookupLocalType(inner.text, callNode, lang, callerRoot, ctx);
+            if (local) return local;
+        }
     }
-    return null;
+    return ctx?.evalExprType?.(arg, callNode) ?? null;
 }
 
 /** Checks whether `was -> is` is an inner-type break (becameNullable or incompatible). */
@@ -717,87 +895,98 @@ function innerBreakBetween(was, is, lang, ctx) {
     return null;
 }
 
-/** True when a return type change `wasRet -> isRet` is provably breaking for consumers of `wasRet`. */
-function returnTypeBreakInfo(wasNode, isNode, lang, beforeRoot, afterRoot, ctx = null) {
-    if (!wasNode || !isNode) return null;
-    const was = classifyType(wasNode, lang, beforeRoot);
-    const is = classifyType(isNode, lang, afterRoot);
-    if (!was || !is || was.raw === is.raw) return null;
-    if (was.kind === "open" || is.kind === "open") return null;
-    // Go multi-return `(T1, T2)`: handle both arity changes and per-slot type changes.
-    if (lang === "go" && (was.isMultiReturn || is.isMultiReturn)) {
-        const wasLen = was.isMultiReturn ? was.tupleLen : was.kind === "void" ? 0 : 1;
-        const isLen = is.isMultiReturn ? is.tupleLen : is.kind === "void" ? 0 : 1;
-        if (wasLen !== isLen) {
-            return { was, is, becameNullable: false, incompatible: false, goArityChanged: { wasLen, isLen } };
-        }
-        if (was.isMultiReturn && is.isMultiReturn) {
-            const goSlotChanges = [];
-            for (let k = 0; k < wasLen; k++) {
-                const sub = innerBreakBetween(was.elemTypes[k], is.elemTypes[k], "go", ctx);
-                if (sub?.incompatible) goSlotChanges.push({ index: k, info: sub });
-            }
-            return goSlotChanges.length ? { was, is, becameNullable: false, incompatible: false, goSlotChanges } : null;
-        }
+/** Handles Go multi-return `(T1, T2)` and `0 <-> N` return arity/slot diffs for `returnTypeBreakInfo`. */
+function goReturnBreakInfo(was, is, wasNode, isNode, ctx) {
+    if (!was.isMultiReturn && !is.isMultiReturn && wasNode && isNode) return null;
+    const wasLen = was.isMultiReturn ? was.tupleLen : was.kind === "void" ? 0 : 1;
+    const isLen = is.isMultiReturn ? is.tupleLen : is.kind === "void" ? 0 : 1;
+    if (wasLen !== isLen) {
+        return { was, is, becameNullable: false, incompatible: false, goArityChanged: { wasLen, isLen } };
     }
-    // Wrapper inner-type changes: Result<T, E>, Option<T>, Promise<T>.
+    if (!was.isMultiReturn || !is.isMultiReturn) return null;
+    const goSlotChanges = [];
+    for (let k = 0; k < wasLen; k++) {
+        const sub = innerBreakBetween(was.elemTypes[k], is.elemTypes[k], "go", ctx);
+        if (sub?.incompatible) goSlotChanges.push({ index: k, info: sub });
+    }
+    return goSlotChanges.length ? { was, is, becameNullable: false, incompatible: false, goSlotChanges } : null;
+}
+
+/** Handles wrapper inner-type breaks (`Result<T, E>`, `Option<T>`, `Promise<T>`) for `returnTypeBreakInfo`. */
+function wrapperReturnBreakInfo(was, is, lang, ctx) {
     if (was.kind === "result" && is.kind === "result") {
         const okBreak = innerBreakBetween(was.ok, is.ok, lang, ctx);
         const incompatible = !fitsCategory(is, was, lang, ctx);
-        if (!incompatible && !okBreak) return null;
-        return {
-            was,
-            is,
-            becameNullable: false,
-            incompatible,
-            innerBreak: okBreak ? { kind: "result", info: okBreak } : null,
-        };
+        return incompatible || okBreak
+            ? {
+                  was,
+                  is,
+                  becameNullable: false,
+                  incompatible,
+                  innerBreak: okBreak ? { kind: "result", info: okBreak } : null,
+              }
+            : null;
     }
     if (was.kind === "option" && is.kind === "option") {
         const optBreak = innerBreakBetween(was.inner, is.inner, lang, ctx);
-        if (!optBreak) return null;
-        return { was, is, becameNullable: false, incompatible: true, innerBreak: { kind: "option", info: optBreak } };
+        return optBreak
+            ? { was, is, becameNullable: false, incompatible: true, innerBreak: { kind: "option", info: optBreak } }
+            : null;
     }
     if (was.kind === "promise" && is.kind === "promise") {
         const promBreak = innerBreakBetween(was.inner, is.inner, lang, ctx);
-        if (!promBreak) return null;
-        return {
-            was,
-            is,
-            becameNullable: false,
-            incompatible: !promBreak.becameNullable,
-            innerBreak: { kind: "promise", info: promBreak },
-        };
+        return promBreak
+            ? {
+                  was,
+                  is,
+                  becameNullable: false,
+                  incompatible: !promBreak.becameNullable,
+                  innerBreak: { kind: "promise", info: promBreak },
+              }
+            : null;
     }
-    // Becoming nullable (`string` -> `string | undefined`) breaks unguarded direct `.prop` access.
-    const becameNullable = !was.nullable && is.nullable && fitsCategory(was, { ...is, nullable: false }, lang, ctx);
-    if (becameNullable) return { was, is, becameNullable: true, incompatible: false };
-    // Record/Map value type becoming nullable (`Record<K, V>` -> `Record<K, V | undefined>`).
-    if (
+    return undefined;
+}
+
+/** Checks shrunk fixed-arity tuple / Luau multi-return breaks for `returnTypeBreakInfo`. */
+function shrunkTupleReturnBreakInfo(was, is, lang, ctx) {
+    if (!was.isTuple || was.hasRest) return null;
+    if (is.isTuple && !is.hasRest && is.tupleLen < was.tupleLen)
+        return { was, is, becameNullable: false, incompatible: false, shrunkTuple: is.tupleLen };
+    if (!is.isTuple && lang === "luau" && was.tupleLen > 1 && is.kind !== "open")
+        return { was, is, becameNullable: false, incompatible: !fitsCategory(is, was, lang, ctx), shrunkTuple: 1 };
+    return null;
+}
+
+/** True when a TS `Record`/`Map` return value type newly became nullable (`V` -> `V | undefined`). */
+function isTsMapValueBecameNullable(was, is, lang) {
+    return (
         lang === "ts" &&
         was.kind === "map" &&
         is.kind === "map" &&
-        was.valueType &&
-        is.valueType &&
-        !was.valueType.nullable &&
-        is.valueType.nullable
-    ) {
+        Boolean(was.valueType && is.valueType && !was.valueType.nullable && is.valueType.nullable)
+    );
+}
+
+/** True when a return type change `wasRet -> isRet` is provably breaking for consumers of `wasRet`. */
+function returnTypeBreakInfo(wasNode, isNode, lang, beforeRoot, afterRoot, ctx = null) {
+    if ((!wasNode && !isNode) || (lang !== "go" && (!wasNode || !isNode))) return null;
+    const bCtx = ctx?.before && ctx?.editedPath ? { project: ctx.before, path: ctx.editedPath, depth: 0 } : null;
+    const aCtx = ctx?.after && ctx?.editedPath ? { project: ctx.after, path: ctx.editedPath, depth: 0 } : null;
+    const was = wasNode ? classifyType(wasNode, lang, beforeRoot, new Set(), bCtx) : { kind: "void", raw: "void" };
+    const is = isNode ? classifyType(isNode, lang, afterRoot, new Set(), aCtx) : { kind: "void", raw: "void" };
+    if (!was || !is || was.raw === is.raw || was.kind === "open" || is.kind === "open") return null;
+    const goInfo = lang === "go" ? goReturnBreakInfo(was, is, wasNode, isNode, ctx) : null;
+    if (goInfo) return goInfo;
+    const wrapped = wrapperReturnBreakInfo(was, is, lang, ctx);
+    if (wrapped !== undefined) return wrapped;
+    if (!was.nullable && is.nullable && fitsCategory(was, { ...is, nullable: false }, lang, ctx))
+        return { was, is, becameNullable: true, incompatible: false };
+    if (isTsMapValueBecameNullable(was, is, lang))
         return { was, is, becameNullable: false, valueBecameNullable: true, incompatible: false };
-    }
-    // Shrinking a fixed-arity tuple (TS `[A, B, C]` -> `[A, B]`, Rust `(A, B)` -> `(A,)`) or Luau multi-return
-    // `(string, number, number)` -> single value `thread` breaks callers unpacking more elements than returned.
-    if (was.isTuple && !was.hasRest) {
-        if (is.isTuple && !is.hasRest && is.tupleLen < was.tupleLen) {
-            return { was, is, becameNullable: false, incompatible: false, shrunkTuple: is.tupleLen };
-        }
-        if (!is.isTuple && lang === "luau" && was.tupleLen > 1 && is.kind !== "open") {
-            return { was, is, becameNullable: false, incompatible: !fitsCategory(is, was, lang, ctx), shrunkTuple: 1 };
-        }
-    }
-    // Check if `is` is strictly incompatible with `was`.
-    const incompatible = !fitsCategory(is, was, lang, ctx);
-    if (!incompatible) return null;
-    return { was, is, becameNullable: false, incompatible: true };
+    const shrunk = shrunkTupleReturnBreakInfo(was, is, lang, ctx);
+    if (shrunk) return shrunk;
+    return fitsCategory(is, was, lang, ctx) ? null : { was, is, becameNullable: false, incompatible: true };
 }
 
 /** Scans an AST subtree (e.g. a statement, `if let` body, or `match` arm) for matching uses of `varName`. */
@@ -946,10 +1135,12 @@ function isIncompatibleOpReturnUse(at, parent, { was, is }, lang, callerRoot, ct
     }
     if (
         parent.type === "binary_expression" ||
+        parent.type === "binary_operator" ||
+        parent.type === "comparison_operator" ||
         parent.type === "compound_assignment_expr" ||
         parent.type === "augmented_assignment"
     ) {
-        const op = field(parent, "operator")?.text ?? "";
+        const op = field(parent, "operator")?.text ?? parent.children.find((c) => !c.isNamed)?.text ?? "";
         if (/^(?:[-+*/%]|\+=|-=|\*=|\/=|<|<=|>|>=)$/.test(op)) {
             if (was.kind === "number" && is.kind !== "number") return true;
             if (was.kind === "string" && op === "+") {
@@ -984,8 +1175,18 @@ function isProvablyNonCallable(cls, lang) {
     return lang !== "py" && cls.kind !== "function" && cls.kind !== "open" && cls.kind !== "nominal";
 }
 
-/** Checks direct call, Python decorator, iteration, indexing, and destructuring on a changed return value. */
-function isIncompatibleAccessReturnUse(at, parent, { is }, lang) {
+/** Checks direct call, Rust `?` try operator, Python decorator, iteration, indexing, and destructuring on a changed return value. */
+function isIncompatibleAccessReturnUse(at, parent, { was, is }, lang) {
+    if (
+        lang === "rs" &&
+        parent.type === "try_expression" &&
+        (was.kind === "result" || was.kind === "option") &&
+        is.kind !== "result" &&
+        is.kind !== "option" &&
+        is.kind !== "open" &&
+        !/Result|Option|ControlFlow|Poll|Try|Outcome/.test(is.raw ?? "")
+    )
+        return true;
     if (
         (parent.type === "call" || parent.type === "call_expression" || parent.type === "function_call") &&
         (field(parent, "function")?.id === at.id || field(parent, "name")?.id === at.id)
@@ -1095,13 +1296,14 @@ function isIncompatibleFlowReturnUse(at, parent, { was, is }, lang, callerRoot, 
     }
     const inReturn =
         parent.type === "return_statement" ||
+        parent.type === "return_expression" ||
         (parent.type === "expression_list" && parent.parent?.type === "return_statement") ||
         isImplicitTailReturn(at, lang);
     if (inReturn) {
         const enc = enclosingFunction(at);
         const encRet = enc && returnTypeOf(enc, ctx?.callerPath);
         if (encRet) {
-            let encCls = classifyType(encRet, lang, callerRoot);
+            let encCls = classifyType(encRet, lang, callerRoot, new Set(), callerResolveCtx(ctx));
             // In an `async` TS/JS function returning `Promise<T>`, `return expr` expects `T`.
             if (
                 (lang === "ts" || lang === "js") &&
@@ -1293,41 +1495,47 @@ function isInnerWrapperBroken(exprNode, innerBreak, lang, callerRoot, ctx) {
     return false;
 }
 
+const GO_EXPR_VALUE_PARENTS =
+    /^(?:selector_expression|binary_expression|index_expression|unary_expression|literal_element|send_statement)$/;
+
+/** Checks Go `expression_list` assignment/return unpack arity against `{ wasLen, isLen }`. */
+function isGoListArityBroken(at, stmt, wasLen, isLen, callerRoot, ctx) {
+    if (stmt?.type === "short_var_declaration" || stmt?.type === "assignment_statement") {
+        const lhsCount = field(stmt, "left")?.namedChildren?.length ?? 0;
+        return lhsCount === wasLen && lhsCount !== isLen;
+    }
+    if (stmt?.type === "var_spec") {
+        const lhsCount = stmt.childrenForFieldName("name").length;
+        return lhsCount === wasLen && lhsCount !== isLen;
+    }
+    if (stmt?.type === "return_statement") {
+        const enc = enclosingFunction(at);
+        const encRet = enc && returnTypeOf(enc, ctx?.callerPath);
+        if (!encRet) return false;
+        const encCls = classifyType(encRet, "go", callerRoot, new Set(), callerResolveCtx(ctx));
+        const encLen = encCls?.isMultiReturn ? encCls.tupleLen : encCls?.kind === "void" ? 0 : 1;
+        return encLen === wasLen && encLen !== isLen;
+    }
+    return false;
+}
+
 /** Checks whether a Go multi-return arity change breaks a call site (`a, err := f()`, `return f()`, `var x = f()`). */
 function isGoArityBroken(callNode, { wasLen, isLen }, callerRoot, ctx) {
     let at = callNode;
     while (at.parent?.type === "parenthesized_expression") at = at.parent;
     const { parent } = at;
-    if (!parent) return false;
-    if (parent.type === "expression_list" && parent.namedChildren.length === 1) {
-        const stmt = parent.parent;
-        if (stmt?.type === "short_var_declaration" || stmt?.type === "assignment_statement") {
-            const lhsCount = field(stmt, "left")?.namedChildren?.length ?? 0;
-            return lhsCount === wasLen && lhsCount !== isLen;
-        }
-        if (stmt?.type === "var_spec") {
-            const lhsCount = stmt.childrenForFieldName("name").length;
-            return lhsCount === wasLen && lhsCount !== isLen;
-        }
-        if (stmt?.type === "return_statement") {
-            const enc = enclosingFunction(at);
-            const encRet = enc && returnTypeOf(enc, ctx?.callerPath);
-            if (!encRet) return false;
-            const encCls = classifyType(encRet, "go", callerRoot);
-            const encLen = encCls?.isMultiReturn ? encCls.tupleLen : encCls?.kind === "void" ? 0 : 1;
-            return encLen === wasLen && encLen !== isLen;
-        }
-    }
-    if (wasLen === 1 && isLen >= 2) {
-        if (
-            parent.type === "selector_expression" ||
-            parent.type === "binary_expression" ||
-            parent.type === "index_expression" ||
-            parent.type === "unary_expression"
-        )
-            return true;
-        if (parent.type === "argument_list" && parent.namedChildren.length > 1) return true;
-    }
+    if (!parent || /^(?:expression_statement|defer_statement|go_statement)$/.test(parent.type)) return false;
+    if (parent.type === "expression_list" && parent.namedChildren.length === 1)
+        return isGoListArityBroken(at, parent.parent, wasLen, isLen, callerRoot, ctx);
+    const isCond = parent.type === "if_statement" && field(parent, "condition")?.id === at.id;
+    if (wasLen >= 1 && isLen === 0)
+        return GO_EXPR_VALUE_PARENTS.test(parent.type) || parent.type === "argument_list" || isCond;
+    if (wasLen === 1 && isLen >= 2)
+        return (
+            GO_EXPR_VALUE_PARENTS.test(parent.type) ||
+            isCond ||
+            (parent.type === "argument_list" && parent.namedChildren.length > 1)
+        );
     return false;
 }
 
@@ -1424,7 +1632,7 @@ export function wrongReturnUse(before, now, call, lang, callerRoot, ctx) {
         }
         return null;
     }
-    if (lang === "ts") return wrongUnionWideningReturn(before, now, call);
+    if (lang === "ts") return wrongUnionWideningReturn(before, now, call, ctx);
     return null;
 }
 
@@ -1435,8 +1643,102 @@ function isPromiseOrOpen(cls) {
     if (cls.kind === "union") return cls.members.some((m) => isPromiseOrOpen(m));
     const compact = (cls.raw ?? "").replace(/\s+/g, "");
     if (compact === "{}") return true;
-    if (/(?:Promise|Thenable|Awaitable|Future|Async|Maybe)/i.test(compact)) return true;
+    if (/(?:Promise|Thenable|Awaitable|Coroutine|AsyncGenerator|Future|Async|Maybe)/i.test(compact)) return true;
     return false;
+}
+
+const ASYNC_COMBINATOR_RE =
+    /(?:Promise|asyncio|anyio|trio|gather|wait|wait_for|create_task|ensure_future|run_until_complete|shield|start_soon|iscoroutine|isawaitable|spawn|spawn_local|spawn_blocking|block_on|run_until|join|join_all|try_join|select|select_all|timeout|ready|poll|future|Future|Box::pin|Pin::new)\b/;
+const PY_SYNC_BUILTINS_RE =
+    /^(?:len|int|float|str|bytes|list|dict|set|tuple|sorted|sum|min|max|enumerate|zip|range|next|iter|abs|round|ord|chr|json\.dumps|json\.loads)$/;
+
+/** Checks whether passing an unawaited async call `cur` inside `argList` fails synchronously. */
+function isSyncArgUse(cur, argList, lang, ctx) {
+    const outer = argList.parent;
+    const fnText = (field(outer, "function") ?? outer?.namedChildren?.[0])?.text ?? "";
+    if (ASYNC_COMBINATOR_RE.test(fnText)) return false;
+    if (lang === "py" && /(?:^|\.)run$/.test(fnText)) return false;
+    if (fnText === "expect") {
+        const prop = field(outer.parent, "property")?.text ?? "";
+        return Boolean(prop) && !/^(?:resolves|rejects)$/.test(prop);
+    }
+    if (/^assert\.(?:not)?(?:deep)?(?:strict)?Equal$/i.test(fnText)) return true;
+    if (lang === "rs") return true;
+    if (lang === "py" && PY_SYNC_BUILTINS_RE.test(fnText)) return true;
+    if (ctx?.paramTypeAt) {
+        const idx = named(argList).findIndex((c) => c.id === cur.id);
+        const targetCls = idx >= 0 ? ctx.paramTypeAt(outer, idx) : null;
+        if (targetCls && !isPromiseOrOpen(targetCls) && !ctx.isTsPossiblePromiseAlias?.(targetCls)) return true;
+    }
+    return false;
+}
+
+const SYNC_DIRECT_PARENTS =
+    /^(?:try_expression|binary_expression|binary_operator|boolean_operator|comparison_operator|not_operator|unary_expression|unary_operator|compound_assignment_expr|augmented_assignment|subscript|subscript_expression|index_expression|template_substitution|interpolation|with_item|spread_element|let_condition|match_expression|if_expression)$/;
+
+/** True when a Rust `field_initializer` expects a concrete non-Future field type for `cur`. */
+function isSyncRustFieldInit(p, cur, ctx, rCtx) {
+    if (field(p, "value")?.id !== cur.id) return false;
+    const structExpr = p.parent?.type === "field_initializer_list" ? p.parent.parent : null;
+    const sName =
+        structExpr?.type === "struct_expression"
+            ? field(structExpr, "name")?.text?.replace(/<.*$/, "").split("::").at(-1)
+            : null;
+    const fName = field(p, "field")?.text;
+    const fCls =
+        (sName && fName && rustStructFieldTypeByName(sName, fName, ctx?.callerRoot, rCtx)) ||
+        (sName && fName && ctx?.rustFieldTypeOf?.(sName, fName)) ||
+        null;
+    return Boolean(fCls && !isPromiseOrOpen(fCls));
+}
+
+/** Checks Rust/TS declaration, struct field, and assignment parents for synchronous consumption of an unawaited call. */
+function isSyncDeclOrAssignParent(p, cur, lang, ctx, rCtx) {
+    if (p.type === "variable_declarator") {
+        if (/^(?:array|object)_pattern$/.test(field(p, "name")?.type)) return true;
+        const ann = lang === "ts" || lang === "js" ? field(p, "type") : null;
+        const declCls = ann ? classifyType(ann, lang, ctx?.callerRoot, new Set(), rCtx) : null;
+        return Boolean(declCls && !isPromiseOrOpen(declCls) && !ctx?.isTsPossiblePromiseAlias?.(declCls));
+    }
+    if (lang !== "rs") return false;
+    if (p.type === "let_declaration") {
+        if (/^(?:tuple|struct|tuple_struct)_pattern$/.test(field(p, "pattern")?.type ?? "")) return true;
+        const declCls = field(p, "type")
+            ? classifyType(field(p, "type"), lang, ctx?.callerRoot, new Set(), rCtx)
+            : null;
+        return Boolean(declCls && !isPromiseOrOpen(declCls));
+    }
+    if (p.type === "field_initializer") return isSyncRustFieldInit(p, cur, ctx, rCtx);
+    if (p.type === "assignment_expression" && field(p, "right")?.id === cur.id) {
+        const lhs = field(p, "left");
+        const lhsCls = lhs?.type === "identifier" ? lookupLocalType(lhs.text, cur, "rs", ctx?.callerRoot, ctx) : null;
+        return Boolean(lhsCls && !isPromiseOrOpen(lhsCls));
+    }
+    return false;
+}
+
+/** True when `cur` is directly consumed synchronously by its immediate parent AST node `p`. */
+function isSyncParentUse(cur, p, node, lang, ctx, rCtx, isSyncReturn) {
+    if (SYNC_DIRECT_PARENTS.test(p.type)) return true;
+    if (p.type === "member_expression")
+        return field(p, "object")?.id === cur.id && !/^(?:then|catch|finally)$/.test(field(p, "property")?.text ?? "");
+    if (p.type === "field_expression") return field(p, "value")?.id === cur.id;
+    if (p.type === "attribute")
+        return field(p, "object")?.id === cur.id && !/^(?:send|close|throw)$/.test(field(p, "attribute")?.text ?? "");
+    if (p.type === "call" || p.type === "call_expression") return field(p, "function")?.id === cur.id;
+    if (p.type === "expression_statement") return node.type === "call" || lang === "rs";
+    if (p.type === "for_statement" || p.type === "for_in_statement" || p.type === "for_in_clause")
+        return field(p, "right")?.id === cur.id;
+    if (p.type === "if_statement" || p.type === "while_statement")
+        return field(p, "condition")?.id === cur.id || cur.type === "parenthesized_expression";
+    if (p.type === "arguments" || p.type === "argument_list") return isSyncArgUse(cur, p, lang, ctx);
+    if (p.type === "token_tree") {
+        if (lang !== "rs") return false;
+        const mac = field(p.parent, "macro")?.text ?? "";
+        return !ASYNC_COMBINATOR_RE.test(mac) && !/\bpin\b/.test(mac);
+    }
+    if (p.type === "return_statement" || p.type === "return_expression") return isSyncReturn(cur);
+    return isSyncDeclOrAssignParent(p, cur, lang, ctx, rCtx);
 }
 
 /**
@@ -1448,10 +1750,8 @@ export function isUsedSynchronously(call, lang, callerPath, ctx = null) {
     let at = call.node;
     while (at.parent?.type === "parenthesized_expression") at = at.parent;
     const { parent } = at;
-    if (!parent) return false;
-    // Explicitly awaited or chained with Promise/coroutine combinators: safe!
-    if (parent.type === "await_expression" || parent.type === "await") return false;
-
+    if (!parent || parent.type === "await_expression" || parent.type === "await") return false;
+    const rCtx = callerResolveCtx(ctx);
     const isSyncReturn = (cur) => {
         const enc = enclosingFunction(cur);
         if (!enc) return false;
@@ -1459,112 +1759,25 @@ export function isUsedSynchronously(call, lang, callerPath, ctx = null) {
         if (/\basync\b|Promise\s*<|Future\b|Coroutine\b|Awaitable\b/.test(header)) return false;
         const retNode = returnTypeOf(enc, callerPath);
         if (!retNode) return false;
-        if (lang === "ts" || lang === "js") {
-            const retCls = classifyType(retNode, lang, ctx?.callerRoot);
-            if (!retCls || isPromiseOrOpen(retCls) || ctx?.isTsPossiblePromiseAlias?.(retCls)) return false;
+        if (lang === "ts" || lang === "js" || lang === "py") {
+            const retCls = classifyType(retNode, lang, ctx?.callerRoot, new Set(), rCtx);
+            if (!retCls || isPromiseOrOpen(retCls) || (lang !== "py" && ctx?.isTsPossiblePromiseAlias?.(retCls)))
+                return false;
         }
         return true;
     };
-
     const isSyncNode = (node) => {
         let cur = node;
         while (cur.parent?.type === "parenthesized_expression") cur = cur.parent;
         const p = cur.parent;
         if (!p || p.type === "await_expression" || p.type === "await") return false;
-        if (isImplicitTailReturn(cur, lang)) return isSyncReturn(cur);
-        switch (p.type) {
-            case "member_expression":
-                return (
-                    field(p, "object")?.id === cur.id &&
-                    !/^(?:then|catch|finally)$/.test(field(p, "property")?.text ?? "")
-                );
-            case "field_expression": // Rust `foo().to_vec()` (`.await` is `await_expression`, not `field_expression`)
-                return field(p, "value")?.id === cur.id;
-            case "attribute": // Python `foo().bar`
-                return (
-                    field(p, "object")?.id === cur.id &&
-                    !/^(?:send|close|throw)$/.test(field(p, "attribute")?.text ?? "")
-                );
-            case "call":
-            case "call_expression": // Calling the return value immediately: `wrap(f)(1)`
-                return field(p, "function")?.id === cur.id;
-            case "expression_statement":
-                return node.type === "call" || lang === "rs"; // Python & Rust unawaited calls never execute.
-            case "try_expression":
-            case "binary_expression":
-            case "comparison_operator":
-            case "not_operator":
-            case "unary_expression":
-            case "compound_assignment_expr":
-            case "augmented_assignment":
-            case "subscript":
-            case "subscript_expression":
-            case "index_expression":
-            case "template_substitution":
-            case "spread_element":
-            case "let_condition":
-            case "match_expression":
-            case "if_expression":
-                return true;
-            case "for_statement":
-            case "for_in_statement":
-            case "for_in_clause":
-                return field(p, "right")?.id === cur.id;
-            case "if_statement":
-            case "while_statement":
-                return field(p, "condition")?.id === cur.id || cur.type === "parenthesized_expression";
-            case "variable_declarator": {
-                if (/^(?:array|object)_pattern$/.test(field(p, "name")?.type)) return true;
-                const ann = field(p, "type");
-                if (ann && (lang === "ts" || lang === "js")) {
-                    const declCls = classifyType(ann, lang, ctx?.callerRoot);
-                    return Boolean(declCls && !isPromiseOrOpen(declCls) && !ctx?.isTsPossiblePromiseAlias?.(declCls));
-                }
-                return false;
-            }
-            case "let_declaration": {
-                const ann = lang === "rs" ? field(p, "type") : null;
-                if (ann) {
-                    const declCls = classifyType(ann, lang, ctx?.callerRoot);
-                    return Boolean(declCls && !isPromiseOrOpen(declCls));
-                }
-                return false;
-            }
-            case "arguments": {
-                const outer = p.parent;
-                const fnText = (field(outer, "function") ?? outer?.namedChildren?.[0])?.text ?? "";
-                // Passing a Promise/Future to Promise.*/asyncio.*/spawn/block_on/expect(...).resolves is valid.
-                if (/(?:Promise|asyncio|gather|wait|spawn|block_on|join|select|future|Future)\b/.test(fnText))
-                    return false;
-                if (fnText === "expect") {
-                    const prop = field(outer.parent, "property")?.text ?? "";
-                    return Boolean(prop) && !/^(?:resolves|rejects)$/.test(prop);
-                }
-                if (/^assert\.(?:not)?(?:deep)?(?:strict)?Equal$/i.test(fnText)) return true;
-                // In Rust, passing an unawaited Future as a function/macro arg to non-async-runtime calls fails to compile.
-                if (lang === "rs") return true;
-                if (ctx?.paramTypeAt) {
-                    const idx = named(p).findIndex((c) => c.id === cur.id);
-                    const targetCls = idx >= 0 ? ctx.paramTypeAt(outer, idx) : null;
-                    if (targetCls && !isPromiseOrOpen(targetCls) && !ctx.isTsPossiblePromiseAlias?.(targetCls))
-                        return true;
-                }
-                return false;
-            }
-            case "token_tree": // Rust macro call like `assert_eq!(sink.count(), 10)`
-                return lang === "rs";
-            case "return_statement":
-                return isSyncReturn(cur);
-            default:
-                return false;
-        }
+        return isImplicitTailReturn(cur, lang)
+            ? isSyncReturn(cur)
+            : isSyncParentUse(cur, p, node, lang, ctx, rCtx, isSyncReturn);
     };
-
     if (isSyncNode(at)) return true;
-    // Single-hop local assignment: `const args = merge(...); args.headers` or `let n = sink.count(); n + 1`
     const local = assignedLocalOf(at);
     if (local) {
-        // First ensure `local.name` is NOT awaited or passed to Promise combinators in this block.
         const isAwaited = localUsedInBlock(
             local.name,
             local.stmt,
@@ -1669,58 +1882,70 @@ export function hasExplicitNonNonePythonField(root, clsName, fieldName) {
     visit(root);
     return found;
 }
-/**
- * Checks whether passing `fn` as a callback value to an expected function type `expectedFnType`
- * (e.g. Go `func(http.Handler) http.Handler`, TS `(strings: TemplateStringsArray, ...values: T[]) => R`)
- * fitted `before` and no longer fits `now`.
- */
-export function wrongCallbackSignature(before, now, expectedFnTypeNode, lang, callerRoot, ctx = null) {
-    let fnType = expectedFnTypeNode;
+/** Unwraps annotations and follows local/cross-file type aliases (depth <= 2) to a `function_type` or `call_signature`. */
+function resolveCallbackFnType(expectedFnTypeNode, callerRoot, ctx) {
+    let fnType = expectedFnTypeNode,
+        curRoot = callerRoot,
+        curPath = ctx?.callerPath ?? "",
+        crossDepth = 0,
+        hops = 0;
     const seen = new Set();
-    let hops = 0;
     while (fnType && !seen.has(fnType.id) && hops++ < 16) {
         seen.add(fnType.id);
         if (fnType.type === "type_annotation" || fnType.type === "parenthesized_type") {
             fnType = fnType.namedChildren[0];
-        } else if (fnType.type === "type_identifier" && callerRoot) {
-            if (seen.has(`name:${fnType.text}`)) break;
-            seen.add(`name:${fnType.text}`);
-            const alias = aliasesIn(callerRoot).get(fnType.text);
-            if (!alias) break;
-            fnType = alias;
-        } else {
-            break;
+            continue;
         }
+        if ((fnType.type !== "type_identifier" && fnType.type !== "qualified_type") || !curRoot) break;
+        const key = `${curPath}:${fnType.text}`;
+        if (seen.has(key)) break;
+        seen.add(key);
+        const alias = aliasesIn(curRoot).get(fnType.text);
+        if (alias) {
+            fnType = alias;
+            continue;
+        }
+        if (!ctx?.before || !curPath || crossDepth >= 2) break;
+        const hit = resolveCrossFileDecl(ctx.before, curPath, fnType.text, { isType: true });
+        const crossAlias = hit?.root && aliasesIn(hit.root).get(hit.name);
+        if (!crossAlias) break;
+        fnType = crossAlias;
+        curRoot = hit.root;
+        curPath = hit.path;
+        crossDepth++;
     }
-    if (!fnType || (fnType.type !== "function_type" && fnType.type !== "call_signature")) return null;
-    const expParamsNode = field(fnType, "parameters");
-    const expRetNode = field(fnType, "result") ?? field(fnType, "return_type");
-    if (!expParamsNode) return null;
-    // Count expected min/max parameters and collect per-slot expected parameter types.
+    return fnType && (fnType.type === "function_type" || fnType.type === "call_signature")
+        ? { fnType, curRoot, curPath }
+        : null;
+}
+
+/** Extracts expected min/max parameter arity and per-slot type AST nodes from a `function_type` parameter list. */
+function parseExpectedCallbackParams(expParamsNode, lang) {
     let expMin = 0,
         expMax = 0,
         expIsOpen = false;
     const expParamTypes = [];
+    const pushSlots = (count, tNode) => {
+        if (!expIsOpen) for (let k = 0; k < count; k++) expParamTypes.push(tNode);
+    };
     for (const p of named(expParamsNode)) {
         if (p.type === "required_parameter" && field(p, "pattern")?.type === "this") continue;
-        if (p.type === "parameter_declaration") {
-            const n = Math.max(1, p.childrenForFieldName("name").length);
-            const tNode = field(p, "type");
-            expMin += n;
-            expMax += n;
-            if (!expIsOpen) for (let k = 0; k < n; k++) expParamTypes.push(tNode);
-        } else if (p.type === "variadic_parameter_declaration" || field(p, "pattern")?.type === "rest_pattern") {
+        if (p.type === "variadic_parameter_declaration" || field(p, "pattern")?.type === "rest_pattern") {
             expIsOpen = true;
             expMax = Infinity;
-        } else if (p.type === "optional_parameter") {
-            expMax++;
-            if (!expIsOpen) expParamTypes.push(field(p, "type"));
-        } else {
-            expMin++;
-            expMax++;
-            if (!expIsOpen) expParamTypes.push(field(p, "type") ?? (lang === "rs" ? p : null));
+            continue;
         }
+        const count = p.type === "parameter_declaration" ? Math.max(1, p.childrenForFieldName("name").length) : 1;
+        const isOpt = p.type === "optional_parameter";
+        if (!isOpt) expMin += count;
+        expMax += count;
+        pushSlots(count, field(p, "type") ?? (lang === "rs" && !isOpt ? p : null));
     }
+    return { expMin, expMax, expIsOpen, expParamTypes };
+}
+
+/** Checks callback arity mismatch (`before` fitted `exp`, `now` does not), returning reason or null. */
+function callbackArityMismatch(before, now, { expMin, expMax, expIsOpen }) {
     const oldReq = before.signature.places.filter((p) => !p.isOptional).length;
     const newReq = now.signature.places.filter((p) => !p.isOptional).length;
     const oldMax = before.signature.isOpen ? Infinity : before.signature.places.length;
@@ -1728,19 +1953,22 @@ export function wrongCallbackSignature(before, now, expectedFnTypeNode, lang, ca
     const fitsBefore =
         expMin >= oldReq && (expIsOpen ? before.signature.isOpen || oldMax === Infinity : expMax <= oldMax);
     const failsNow = expMin < newReq || (expIsOpen ? !now.signature.isOpen && newReq > expMin : expMax > newMax);
-    if (fitsBefore && failsNow) {
-        return expMin < newReq
-            ? `needs ${newReq} argument${newReq === 1 ? "" : "s"}, not ${expMin}`
-            : `takes at most ${newMax} argument${newMax === 1 ? "" : "s"}`;
-    }
+    if (!fitsBefore || !failsNow) return null;
+    return expMin < newReq
+        ? `needs ${newReq} argument${newReq === 1 ? "" : "s"}, not ${expMin}`
+        : `takes at most ${newMax} argument${newMax === 1 ? "" : "s"}`;
+}
+
+/** Checks per-slot callback parameter types against `expParamTypes`, returning mismatch reason or null. */
+function callbackParamTypeMismatch(before, now, expParamTypes, lang, curRoot, expCtx, bCtx, aCtx, ctx) {
     for (let i = 0; i < expParamTypes.length; i++) {
-        const expTypeNode = expParamTypes[i];
-        const wasParam = before.signature.places[i];
-        const isParam = now.signature.places[i];
+        const expTypeNode = expParamTypes[i],
+            wasParam = before.signature.places[i],
+            isParam = now.signature.places[i];
         if (!expTypeNode || !wasParam?.type || !isParam?.type) continue;
-        const expCls = classifyType(expTypeNode, lang, callerRoot);
-        const wasCls = classifyType(wasParam.type, lang, before.root);
-        const isCls = classifyType(isParam.type, lang, now.root);
+        const expCls = classifyType(expTypeNode, lang, curRoot, new Set(), expCtx);
+        const wasCls = classifyType(wasParam.type, lang, before.root, new Set(), bCtx);
+        const isCls = classifyType(isParam.type, lang, now.root, new Set(), aCtx);
         if (
             expCls &&
             wasCls &&
@@ -1754,19 +1982,51 @@ export function wrongCallbackSignature(before, now, expectedFnTypeNode, lang, ca
             return `takes ${isCls.raw} for parameter ${i + 1}, not ${wasCls.raw}`;
         }
     }
+    return null;
+}
+
+/**
+ * Checks whether passing `fn` as a callback value to an expected function type `expectedFnType`
+ * (e.g. Go `func(http.Handler) http.Handler`, TS `(strings: TemplateStringsArray, ...values: T[]) => R`)
+ * fitted `before` and no longer fits `now`.
+ */
+export function wrongCallbackSignature(before, now, expectedFnTypeNode, lang, callerRoot, ctx = null) {
+    const resolved = resolveCallbackFnType(expectedFnTypeNode, callerRoot, ctx);
+    if (!resolved) return null;
+    const { fnType, curRoot, curPath } = resolved;
+    const expParamsNode = field(fnType, "parameters");
+    const expRetNode = field(fnType, "result") ?? field(fnType, "return_type");
+    if (!expParamsNode) return null;
+    const parsed = parseExpectedCallbackParams(expParamsNode, lang);
+    const arityErr = callbackArityMismatch(before, now, parsed);
+    if (arityErr) return arityErr;
+    const expCtx = ctx?.before && curPath ? { project: ctx.before, path: curPath, depth: 0 } : null;
+    const bCtx = ctx?.before && ctx?.editedPath ? { project: ctx.before, path: ctx.editedPath, depth: 0 } : null;
+    const aCtx = ctx?.after && ctx?.editedPath ? { project: ctx.after, path: ctx.editedPath, depth: 0 } : null;
+    const paramErr = callbackParamTypeMismatch(
+        before,
+        now,
+        parsed.expParamTypes,
+        lang,
+        curRoot,
+        expCtx,
+        bCtx,
+        aCtx,
+        ctx,
+    );
+    if (paramErr) return paramErr;
     if (expRetNode && before.returnType && now.returnType) {
-        const expRet = classifyType(expRetNode, lang, callerRoot);
-        const wasRet = classifyType(before.returnType, lang, before.root);
-        const isRet = classifyType(now.returnType, lang, now.root);
+        const expRet = classifyType(expRetNode, lang, curRoot, new Set(), expCtx);
+        const wasRet = classifyType(before.returnType, lang, before.root, new Set(), bCtx);
+        const isRet = classifyType(now.returnType, lang, now.root, new Set(), aCtx);
         if (
             expRet &&
             wasRet &&
             isRet &&
             fitsCategory(wasRet, expRet, lang, ctx) &&
             !fitsCategory(isRet, expRet, lang, ctx)
-        ) {
+        )
             return `returns ${isRet.raw}, not ${wasRet.raw}`;
-        }
     }
     return null;
 }

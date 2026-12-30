@@ -9,6 +9,7 @@
  */
 import { child, field, named } from "../graph/types/nodes.js";
 import { escapeRegExp } from "../util/spans.js";
+import { resolveCrossFileDecl } from "./project.js";
 
 const nameOf = (node) => node.text.replace(/^["']|["']$/g, "");
 const lineOf = (node) => node.startPosition.row + 1;
@@ -25,13 +26,35 @@ function* withinLine(node, line, types) {
     if (types.test(node.type)) yield node;
     for (const c of node.namedChildren) yield* withinLine(c, line, types);
 }
-/** Finds top-level/exported type alias or interface declarations by name in `root`. */
-function findTypeDecl(root, name) {
+
+/** Finds top-level/exported type alias, interface, or class declarations by name in `root` only. */
+function findTypeDeclLocal(root, name) {
     if (!root || !name) return null;
     for (const node of within(root, /^(?:interface|type_alias|class)_declaration$/)) {
         if (field(node, "name")?.text === name) return node;
     }
     return null;
+}
+
+/**
+ * Finds a TS type/interface/class declaration by `name`, falling back across `ctx.project.files`
+ * via `ctx.project.linker` (bounded depth 2). Returns `{ decl, root, ctx }` or null.
+ */
+function findTypeDeclWithRoot(root, name, ctx = null) {
+    const local = findTypeDeclLocal(root, name);
+    if (local) return { decl: local, root, ctx };
+    const depth = ctx?.depth ?? 0;
+    if (!ctx?.project || !ctx.path || depth >= 2) return null;
+    const hit = resolveCrossFileDecl(ctx.project, ctx.path, name, { isType: true });
+    if (!hit?.root) return null;
+    const decl = findTypeDeclLocal(hit.root, hit.name);
+    if (!decl) return null;
+    return { decl, root: hit.root, ctx: { project: ctx.project, path: hit.path, depth: depth + 1 } };
+}
+
+/** Finds top-level/exported type alias or interface declarations by name in `root` (or cross-file via `ctx`). */
+function findTypeDecl(root, name, ctx = null) {
+    return findTypeDeclWithRoot(root, name, ctx)?.decl ?? null;
 }
 
 /** True when `stmt` guards `varName` with an early exit (`if (!x) return/throw`, `if (x == null) return`, `assert(x)`). */
@@ -189,19 +212,20 @@ export function isRecordValueNullableBroken(callNode) {
     return false;
 }
 
-/** Collects all declared property names of a closed TS interface/object type in `root`, or null if open/unknown. */
-function closedPropsOf(typeNode, root, seen = new Set()) {
+/** Collects all declared property names of a closed TS interface/object type in `root` (or imported via `ctx`), or null if open/unknown. */
+function closedPropsOf(typeNode, root, seen = new Set(), ctx = null) {
     if (!typeNode || seen.has(typeNode)) return null;
     seen.add(typeNode);
     let node = typeNode;
     while (node && /^(?:type_annotation|parenthesized_type|readonly_type)$/.test(node.type))
         node = node.namedChildren[0];
     if (!node) return null;
-    if (node.type === "type_identifier") {
-        const decl = findTypeDecl(root, node.text);
-        if (!decl) return null;
-        if (decl.type === "interface_declaration") return closedPropsOf(decl, root, seen);
-        if (decl.type === "type_alias_declaration") return closedPropsOf(field(decl, "value"), root, seen);
+    if (node.type === "type_identifier" || node.type === "nested_type_identifier") {
+        const hit = findTypeDeclWithRoot(root, node.text, ctx);
+        if (!hit) return null;
+        if (hit.decl.type === "interface_declaration") return closedPropsOf(hit.decl, hit.root, seen, hit.ctx);
+        if (hit.decl.type === "type_alias_declaration")
+            return closedPropsOf(field(hit.decl, "value"), hit.root, seen, hit.ctx);
         return null;
     }
     if (node.type === "interface_declaration") {
@@ -209,12 +233,12 @@ function closedPropsOf(typeNode, root, seen = new Set()) {
         const ext = child(node, "extends_type_clause");
         if (ext) {
             for (const base of named(ext)) {
-                const bp = closedPropsOf(base, root, seen);
+                const bp = closedPropsOf(base, root, seen, ctx);
                 if (!bp) return null;
                 for (const p of bp) props.add(p);
             }
         }
-        const bodyProps = closedPropsOf(field(node, "body"), root, seen);
+        const bodyProps = closedPropsOf(field(node, "body"), root, seen, ctx);
         if (!bodyProps) return null;
         for (const p of bodyProps) props.add(p);
         return props;
@@ -233,7 +257,7 @@ function closedPropsOf(typeNode, root, seen = new Set()) {
     if (node.type === "intersection_type") {
         const props = new Set();
         for (const part of named(node)) {
-            const sub = closedPropsOf(part, root, seen);
+            const sub = closedPropsOf(part, root, seen, ctx);
             if (!sub) return null;
             for (const p of sub) props.add(p);
         }
@@ -257,7 +281,7 @@ function unwrapPromise(node) {
  * Computes properties lost when a TS return type widens from `A` to `A | B` (or `Promise<A>` to `Promise<A | B>`,
  * or returned function `() => Promise<A>` to `() => Promise<A | B>`). Returns `{ lostProps, isPromise, isReturnedFn, raw }` or null.
  */
-function unionWideningLoss(beforeRet, afterRet, beforeRoot, afterRoot) {
+function unionWideningLoss(beforeRet, afterRet, beforeRoot, afterRoot, beforeCtx = null, afterCtx = null) {
     if (!beforeRet || !afterRet) return null;
     let bNode = beforeRet,
         aNode = afterRet,
@@ -273,9 +297,9 @@ function unionWideningLoss(beforeRet, afterRet, beforeRoot, afterRoot) {
         aUn = unwrapPromise(aNode);
     if (!bUn.inner || !aUn.inner || bUn.isPromise !== aUn.isPromise) return null;
     if (aUn.inner.type !== "union_type") return null;
-    const oldProps = closedPropsOf(bUn.inner, beforeRoot);
+    const oldProps = closedPropsOf(bUn.inner, beforeRoot, new Set(), beforeCtx);
     if (!oldProps?.size) return null;
-    const memberProps = named(aUn.inner).map((m) => closedPropsOf(m, afterRoot));
+    const memberProps = named(aUn.inner).map((m) => closedPropsOf(m, afterRoot, new Set(), afterCtx));
     if (memberProps.some((m) => !m)) return null;
     const lost = new Set([...oldProps].filter((p) => !memberProps.every((m) => m.has(p))));
     if (!lost.size) return null;
@@ -314,8 +338,10 @@ function accessesLostProp(varName, declStmt, lostProps) {
 }
 
 /** Checks return-type union widening (`A -> A | B`, including `Promise` and returned handler function) at `call`. */
-export function wrongUnionWideningReturn(before, now, call) {
-    const loss = unionWideningLoss(before.returnType, now.returnType, before.root, now.root);
+export function wrongUnionWideningReturn(before, now, call, ctx = null) {
+    const beforeCtx = ctx?.before && ctx?.editedPath ? { project: ctx.before, path: ctx.editedPath, depth: 0 } : null;
+    const afterCtx = ctx?.after && ctx?.editedPath ? { project: ctx.after, path: ctx.editedPath, depth: 0 } : null;
+    const loss = unionWideningLoss(before.returnType, now.returnType, before.root, now.root, beforeCtx, afterCtx);
     if (!loss) return null;
     const checkResultCall = (resCallNode) => {
         let at = resCallNode;
@@ -432,70 +458,73 @@ function localTsTypeNode(name, callNode) {
 }
 
 /** Resolves the property type AST node for `prop` across an interface, object type, or union where all branches agree. */
-function propTypeInTsType(typeNode, prop, root, seen = new Set()) {
+function propTypeInTsType(typeNode, prop, root, seen = new Set(), ctx = null) {
     if (!typeNode || seen.has(typeNode)) return null;
     seen.add(typeNode);
     let node = typeNode;
     while (node && /^(?:type_annotation|parenthesized_type|readonly_type)$/.test(node.type))
         node = node.namedChildren[0];
     if (!node) return null;
-    if (node.type === "type_identifier") {
-        const decl = findTypeDecl(root, node.text);
-        if (!decl) return null;
-        return decl.type === "interface_declaration"
-            ? propTypeInTsType(field(decl, "body"), prop, root, seen)
-            : propTypeInTsType(field(decl, "value"), prop, root, seen);
+    if (node.type === "type_identifier" || node.type === "nested_type_identifier") {
+        const hit = findTypeDeclWithRoot(root, node.text, ctx);
+        if (!hit) return null;
+        return hit.decl.type === "interface_declaration"
+            ? propTypeInTsType(field(hit.decl, "body"), prop, hit.root, seen, hit.ctx)
+            : propTypeInTsType(field(hit.decl, "value"), prop, hit.root, seen, hit.ctx);
     }
     if (node.type === "object_type" || node.type === "interface_body") {
         for (const m of named(node)) {
             if (m.type === "property_signature" && nameOf(field(m, "name")) === prop) {
-                return field(m, "type");
+                return { typeNode: field(m, "type"), root, ctx };
             }
         }
         return null;
     }
     if (node.type === "union_type") {
         const found = named(node)
-            .map((part) => propTypeInTsType(part, prop, root, seen))
+            .map((part) => propTypeInTsType(part, prop, root, seen, ctx))
             .filter(Boolean);
-        if (found.length === named(node).length && found.every((t) => t.text === found[0].text)) return found[0];
+        if (found.length === named(node).length && found.every((t) => t.typeNode?.text === found[0].typeNode?.text))
+            return found[0];
         return null;
     }
     return null;
 }
 
-/** Resolves TS `obj.prop` argument type when `obj` has a declared type in `callerRoot` (e.g. `options.hashFunction`). */
-export function tsMemberArgType(arg, callNode, callerRoot, classifyType) {
+/** Resolves TS `obj.prop` argument type when `obj` has a declared type in `callerRoot` (or imported via `ctx`). */
+export function tsMemberArgType(arg, callNode, callerRoot, classifyType, ctx = null) {
     if (arg?.type !== "member_expression") return null;
     const obj = field(arg, "object"),
         prop = field(arg, "property")?.text;
     if (obj?.type !== "identifier" || !prop) return null;
     const objType = localTsTypeNode(obj.text, callNode);
     if (!objType) return null;
-    const propType = propTypeInTsType(objType, prop, callerRoot);
-    return propType ? classifyType(propType, "ts", callerRoot) : null;
+    const resolveCtx = ctx?.before && ctx?.callerPath ? { project: ctx.before, path: ctx.callerPath, depth: 0 } : null;
+    const hit = propTypeInTsType(objType, prop, callerRoot, new Set(), resolveCtx);
+    return hit?.typeNode ? classifyType(hit.typeNode, "ts", hit.root, new Set(), hit.ctx) : null;
 }
 
-/** Resolves a TS callable type node (`function_type` or single-`call_signature` interface/type alias) in `root`. */
-export function resolveCallableTypeNode(typeNode, root, seen = new Set()) {
+/** Resolves a TS callable type node (`function_type` or single-`call_signature` interface/type alias) in `root` or imported via `ctx`. */
+export function resolveCallableTypeNode(typeNode, root, seen = new Set(), ctx = null) {
     if (!typeNode || seen.has(typeNode)) return null;
     seen.add(typeNode);
     let node = typeNode;
     while (node && /^(?:type_annotation|parenthesized_type)$/.test(node.type)) node = node.namedChildren[0];
     if (!node) return null;
-    if (node.type === "function_type" || node.type === "call_signature") return node;
-    if (node.type === "type_identifier") {
-        const decl = findTypeDecl(root, node.text);
-        if (!decl) return null;
+    if (node.type === "function_type" || node.type === "call_signature") return { node, root, ctx };
+    if (node.type === "type_identifier" || node.type === "nested_type_identifier") {
+        const hit = findTypeDeclWithRoot(root, node.text, ctx);
+        if (!hit) return null;
         return resolveCallableTypeNode(
-            decl.type === "interface_declaration" ? field(decl, "body") : field(decl, "value"),
-            root,
+            hit.decl.type === "interface_declaration" ? field(hit.decl, "body") : field(hit.decl, "value"),
+            hit.root,
             seen,
+            hit.ctx,
         );
     }
     if (node.type === "object_type" || node.type === "interface_body") {
         const calls = named(node).filter((m) => m.type === "call_signature");
-        return calls.length === 1 ? calls[0] : null;
+        return calls.length === 1 ? { node: calls[0], root, ctx } : null;
     }
     return null;
 }
@@ -512,23 +541,25 @@ export function checkTypedVarCallbackAssign(
     lang,
     wrongCallbackSignature,
     typeCtx = null,
+    callerPath = "",
 ) {
     if (!callerRoot || lang !== "ts" || change.old.length !== 1 || change.now.length !== 1) return null;
+    const resolveCtx = typeCtx?.before && callerPath ? { project: typeCtx.before, path: callerPath, depth: 0 } : null;
     for (const decl of withinLine(callerRoot, line, /^variable_declarator$/)) {
         if (decl.startPosition.row + 1 !== line) continue;
         const val = field(decl, "value");
         if (val?.type !== "identifier" || val.text !== name) continue;
         const ann = field(decl, "type");
         if (ann) {
-            const callable = resolveCallableTypeNode(ann, callerRoot);
+            const callable = resolveCallableTypeNode(ann, callerRoot, new Set(), resolveCtx);
             if (callable) {
                 const reason = wrongCallbackSignature(
                     change.old[0],
                     change.now[0],
-                    callable,
+                    callable.node,
                     lang,
-                    callerRoot,
-                    typeCtx,
+                    callable.root,
+                    callable.ctx ? { ...typeCtx, callerPath: callable.ctx.path } : typeCtx,
                 );
                 if (reason) return reason;
             }
@@ -541,10 +572,18 @@ export function checkTypedVarCallbackAssign(
             enc = enc.parent;
         const encRet = enc && field(enc, "return_type");
         if (!encRet) continue;
-        const propType = propTypeInTsType(encRet, localName, callerRoot);
-        const callable = propType && resolveCallableTypeNode(propType, callerRoot);
+        const propHit = propTypeInTsType(encRet, localName, callerRoot, new Set(), resolveCtx);
+        const callable =
+            propHit?.typeNode && resolveCallableTypeNode(propHit.typeNode, propHit.root, new Set(), propHit.ctx);
         if (callable) {
-            const reason = wrongCallbackSignature(change.old[0], change.now[0], callable, lang, callerRoot, typeCtx);
+            const reason = wrongCallbackSignature(
+                change.old[0],
+                change.now[0],
+                callable.node,
+                lang,
+                callable.root,
+                callable.ctx ? { ...typeCtx, callerPath: callable.ctx.path } : typeCtx,
+            );
             if (reason) return reason;
         }
     }
@@ -804,8 +843,105 @@ export function narrowedNonNullTsFields(beforeRoot, afterRoot) {
     return res;
 }
 
-/** True when TS `callerRoot` assigns `obj.<prop> = null` (or `undefined`) on `line` where `obj`'s annotation does not allow it. */
-export function isTsForbiddenNullAssign(callerRoot, line, propName, droppedSet) {
+/** True when a TS type AST node names (or aliases to) `ownerName` (bounded depth <= 2). */
+function tsTypeNodeMentionsOwner(typeNode, ownerName, root, ctx, depth = 0) {
+    let cur = typeNode;
+    while (cur && /^(?:type_annotation|parenthesized_type|readonly_type)$/.test(cur.type)) cur = cur.namedChildren[0];
+    if (!cur) return false;
+    if (cur.type === "union_type" || cur.type === "intersection_type")
+        return named(cur).some((m) => tsTypeNodeMentionsOwner(m, ownerName, root, ctx, depth));
+    if (cur.type === "generic_type") {
+        const gName = (field(cur, "name")?.text ?? "").split(".").at(-1);
+        if (gName === ownerName) return true;
+        if (/^(?:Partial|Required|Readonly|NonNullable)$/.test(gName))
+            return tsTypeNodeMentionsOwner(
+                field(cur, "type_arguments")?.namedChildren?.[0],
+                ownerName,
+                root,
+                ctx,
+                depth,
+            );
+        if (depth >= 2 || !root) return false;
+        const hit = findTypeDeclWithRoot(root, gName, ctx);
+        return Boolean(
+            hit?.decl.type === "type_alias_declaration" &&
+                tsTypeNodeMentionsOwner(field(hit.decl, "value"), ownerName, hit.root, hit.ctx, depth + 1),
+        );
+    }
+    if (cur.type === "type_identifier" || cur.type === "nested_type_identifier") {
+        const nm = cur.text.split(".").at(-1);
+        if (nm === ownerName) return true;
+        if (depth >= 2 || !root) return false;
+        const hit = findTypeDeclWithRoot(root, cur.text, ctx);
+        return Boolean(
+            hit?.decl.type === "type_alias_declaration" &&
+                tsTypeNodeMentionsOwner(field(hit.decl, "value"), ownerName, hit.root, hit.ctx, depth + 1),
+        );
+    }
+    return false;
+}
+
+/** Finds the initializer value AST node for local identifier `name` declared before `siteNode` in TS. */
+function localTsInitNode(name, siteNode) {
+    for (let scope = siteNode.parent; scope; scope = scope.parent) {
+        if (!/^(?:statement_block|program)$/.test(scope.type)) continue;
+        for (const stmt of scope.namedChildren) {
+            if (stmt.startIndex >= siteNode.startIndex) break;
+            const inner = stmt.type === "export_statement" ? stmt.namedChildren[0] : stmt;
+            if (inner?.type !== "lexical_declaration" && inner?.type !== "variable_declaration") continue;
+            for (const d of inner.namedChildren) {
+                if (d.type === "variable_declarator" && field(d, "name")?.text === name) return field(d, "value");
+            }
+        }
+    }
+    return null;
+}
+
+/** True when a classified type descriptor `cls` names `ownerName` (directly or in a union). */
+const clsMatchesOwner = (cls, ownerName) =>
+    Boolean(
+        cls &&
+            ((cls.kind === "nominal" && cls.name === ownerName) ||
+                (cls.kind === "union" && cls.members?.some((m) => m.kind === "nominal" && m.name === ownerName))),
+    );
+
+/** True when a TS receiver expression `objNode` provably has type `ownerName` (prevents same-line wrong-receiver FAs). */
+function tsReceiverMatchesOwner(objNode, ownerName, siteNode, callerRoot, callCtx = null) {
+    if (!ownerName) return true;
+    let obj = objNode;
+    while (obj && (obj.type === "parenthesized_expression" || obj.type === "non_null_expression"))
+        obj = obj.namedChildren[0];
+    if (!obj) return false;
+    const rCtx =
+        callCtx?.before && callCtx?.callerPath ? { project: callCtx.before, path: callCtx.callerPath, depth: 0 } : null;
+    if (obj.type === "identifier") {
+        const ann = localTsTypeNode(obj.text, siteNode);
+        if (ann) return tsTypeNodeMentionsOwner(ann, ownerName, callerRoot, rCtx);
+        const init = localTsInitNode(obj.text, siteNode);
+        if (init?.type === "as_expression" || init?.type === "satisfies_expression")
+            return tsTypeNodeMentionsOwner(init.namedChildren.at(-1), ownerName, callerRoot, rCtx);
+        if (init?.type === "call_expression" && clsMatchesOwner(callCtx?.returnTypeOfCall?.(init), ownerName))
+            return true;
+        return clsMatchesOwner(callCtx?.evalExprType?.(obj, siteNode), ownerName);
+    }
+    if (obj.type === "this") {
+        for (let at = siteNode.parent; at; at = at.parent) {
+            if (at.type !== "class_declaration") continue;
+            if (field(at, "name")?.text === ownerName) return true;
+            const heritage = child(at, "class_heritage");
+            return Boolean(
+                heritage && new RegExp(`(?<![\\w$])${escapeRegExp(ownerName)}(?![\\w$])`).test(heritage.text),
+            );
+        }
+        return false;
+    }
+    if (obj.type === "member_expression") return clsMatchesOwner(callCtx?.evalExprType?.(obj, siteNode), ownerName);
+    if (obj.type === "call_expression") return clsMatchesOwner(callCtx?.returnTypeOfCall?.(obj), ownerName);
+    return false;
+}
+
+/** True when TS `callerRoot` assigns `obj.<prop> = null` (or `undefined`) on `line` where `obj` has type `ownerName`. */
+export function isTsForbiddenNullAssign(callerRoot, line, propName, droppedSet, ownerName = "", callCtx = null) {
     if (!callerRoot || !line || !propName || !droppedSet?.size) return null;
     for (const asgn of withinLine(callerRoot, line, /^assignment_expression$/)) {
         if (asgn.startPosition.row + 1 !== line) continue;
@@ -815,6 +951,7 @@ export function isTsForbiddenNullAssign(callerRoot, line, propName, droppedSet) 
         const rhsText = rhs?.text?.trim();
         if (!rhsText || !droppedSet.has(rhsText)) continue;
         const obj = field(lhs, "object");
+        if (!tsReceiverMatchesOwner(obj, ownerName, asgn, callerRoot, callCtx)) continue;
         if (obj?.type === "identifier") {
             const annText = localTsTypeNode(obj.text, asgn)?.text ?? "";
             // Skip if caller explicitly instantiates generic with `| null` / `| undefined` (e.g. `RefObject<X | null>`).
@@ -823,4 +960,366 @@ export function isTsForbiddenNullAssign(callerRoot, line, propName, droppedSet) 
         return rhsText;
     }
     return null;
+}
+
+/** Extracts normalized literal key (`"open"`, `1`, `true`) from a TS `literal_type` or expression node, or null. */
+export function tsLiteralKey(node) {
+    let cur = node;
+    while (cur && /^(?:type_annotation|parenthesized_type|parenthesized_expression|literal_type)$/.test(cur.type))
+        cur = cur.namedChildren[0];
+    if (!cur) return null;
+    if (cur.type === "string") return JSON.stringify(nameOf(cur));
+    if (cur.type === "number" || cur.type === "true" || cur.type === "false") return cur.text.trim();
+    return null;
+}
+
+/** Collects `Map<propName, { typeNode, isOpt }>` from a TS interface or object type alias in `root`. */
+function collectTsPropsMap(root) {
+    const out = new Map();
+    if (!root) return out;
+    for (const decl of within(root, /^(?:interface|type_alias)_declaration$/)) {
+        const name = field(decl, "name")?.text;
+        const body = decl.type === "interface_declaration" ? field(decl, "body") : field(decl, "value");
+        if (!name || (body?.type !== "interface_body" && body?.type !== "object_type")) continue;
+        const props = new Map();
+        for (const m of named(body)) {
+            if (m.type !== "property_signature") continue;
+            const prop = nameOf(field(m, "name"));
+            const typeNode = field(m, "type");
+            if (prop && typeNode) props.set(prop, { typeNode, isOpt: m.children.some((c) => c.type === "?") });
+        }
+        if (props.size) out.set(name, props);
+    }
+    return out;
+}
+
+/**
+ * Finds TS interface/type properties whose type narrowed (e.g. `string | number` -> `string`, `"a" | "b"` -> `"a"`).
+ * Returns `Map<typeName, Map<propName, { oldCls, newCls, oldRaw, newRaw }>>`.
+ */
+export function narrowedTsPropTypes(beforeRoot, afterRoot, beforeCtx, afterCtx, classifyType, fitsCategory) {
+    const oldMap = collectTsPropsMap(beforeRoot),
+        newMap = collectTsPropsMap(afterRoot),
+        out = new Map();
+    for (const [typeName, newProps] of newMap) {
+        const oldProps = oldMap.get(typeName);
+        if (!oldProps) continue;
+        for (const [prop, now] of newProps) {
+            const prev = oldProps.get(prop);
+            if (!prev) continue;
+            const oldCls = classifyType(prev.typeNode, "ts", beforeRoot, new Set(), beforeCtx);
+            const newCls = classifyType(now.typeNode, "ts", afterRoot, new Set(), afterCtx);
+            if (!oldCls || !newCls || oldCls.kind === "open" || newCls.kind === "open") continue;
+            if (oldCls.raw === newCls.raw || fitsCategory(oldCls, newCls, "ts")) continue;
+            if (!out.has(typeName)) out.set(typeName, new Map());
+            out.get(typeName).set(prop, { oldCls, newCls, oldRaw: oldCls.raw, newRaw: newCls.raw });
+        }
+    }
+    return out;
+}
+
+/** Finds `obj.<prop> = <rhs>` assignment expression on `line` in `callerRoot` for receiver `ownerName`, returning `{ asgn, rhs }` or null. */
+export function tsAssignedExprOnLine(callerRoot, line, propName, ownerName = "", callCtx = null) {
+    if (!callerRoot || !line || !propName) return null;
+    for (const asgn of withinLine(callerRoot, line, /^assignment_expression$/)) {
+        if (asgn.startPosition.row + 1 !== line) continue;
+        const lhs = field(asgn, "left"),
+            rhs = field(asgn, "right");
+        if (
+            lhs?.type === "member_expression" &&
+            field(lhs, "property")?.text === propName &&
+            rhs &&
+            tsReceiverMatchesOwner(field(lhs, "object"), ownerName, asgn, callerRoot, callCtx)
+        ) {
+            return { asgn, rhs };
+        }
+    }
+    return null;
+}
+
+/** Collects literal values of a TS type node (`"a"` or `"a" | "b"`), or null if any member is non-literal. */
+function tsLiteralSetOf(typeNode) {
+    let node = typeNode;
+    while (node && /^(?:type_annotation|parenthesized_type|readonly_type)$/.test(node.type))
+        node = node.namedChildren[0];
+    if (!node) return null;
+    const parts = node.type === "union_type" ? named(node) : [node];
+    const values = new Set();
+    for (const part of parts) {
+        const key = tsLiteralKey(part);
+        if (!key) return null;
+        values.add(key);
+    }
+    return values.size ? values : null;
+}
+
+/** Resolves a union branch to its `{ propName -> Set<literalKey> }` map, or null if not an object/interface. */
+function tsBranchLiteralProps(branchNode, root, ctx) {
+    let node = branchNode;
+    while (node && /^(?:parenthesized_type|readonly_type)$/.test(node.type)) node = node.namedChildren[0];
+    if (!node) return null;
+    let body = node;
+    if (node.type === "type_identifier" || node.type === "nested_type_identifier") {
+        const hit = findTypeDeclWithRoot(root, node.text, ctx);
+        if (!hit) return null;
+        body = hit.decl.type === "interface_declaration" ? field(hit.decl, "body") : field(hit.decl, "value");
+    }
+    if (body?.type !== "object_type" && body?.type !== "interface_body") return null;
+    const litProps = new Map();
+    for (const m of named(body)) {
+        if (m.type !== "property_signature" || m.children.some((c) => c.type === "?")) continue;
+        const prop = nameOf(field(m, "name"));
+        const lits = tsLiteralSetOf(field(m, "type"));
+        if (prop && lits) litProps.set(prop, lits);
+    }
+    return litProps;
+}
+
+/** Summarizes a TS union type alias as `{ kind: "literalUnion", values }` or `{ kind: "discriminated", tags }`, or null. */
+function summarizeTsUnion(typeNode, root, ctx) {
+    let node = typeNode;
+    while (node && /^(?:parenthesized_type|readonly_type)$/.test(node.type)) node = node.namedChildren[0];
+    if (!node) return null;
+    const litSet = tsLiteralSetOf(node);
+    if (litSet) return { kind: "literalUnion", values: litSet };
+    const branches = node.type === "union_type" ? named(node) : [node];
+    const branchMaps = branches.map((b) => tsBranchLiteralProps(b, root, ctx));
+    if (branchMaps.some((m) => !m || m.size === 0)) return null;
+    const tags = new Map();
+    for (const prop of branchMaps[0].keys()) {
+        if (!branchMaps.every((m) => m.has(prop))) continue;
+        const all = new Set();
+        for (const m of branchMaps) for (const v of m.get(prop)) all.add(v);
+        tags.set(prop, all);
+    }
+    return tags.size ? { kind: "discriminated", tags } : null;
+}
+
+/**
+ * Finds removed members of TS literal unions (`"a" | "b"` -> `"a"`) and discriminated object unions
+ * (`{ kind: "a" } | { kind: "b" }` -> `{ kind: "a" }`).
+ */
+export function removedTsUnionTags(beforeRoot, afterRoot, beforeCtx = null, afterCtx = null) {
+    const read = (root, ctx) => {
+        const map = new Map();
+        if (!root) return map;
+        for (const decl of within(root, /^type_alias_declaration$/)) {
+            const name = field(decl, "name")?.text;
+            const val = field(decl, "value");
+            const sum = name && val ? summarizeTsUnion(val, root, ctx) : null;
+            if (sum) map.set(name, sum);
+        }
+        return map;
+    };
+    const oldMap = read(beforeRoot, beforeCtx),
+        newMap = read(afterRoot, afterCtx),
+        out = new Map();
+    for (const [name, now] of newMap) {
+        const prev = oldMap.get(name);
+        if (!prev || prev.kind !== now.kind) continue;
+        if (prev.kind === "literalUnion") {
+            const removed = new Set([...prev.values].filter((v) => !now.values.has(v)));
+            if (removed.size) out.set(name, { kind: "literalUnion", removedLiterals: removed });
+        } else {
+            const removedTags = new Map();
+            for (const [prop, oldVals] of prev.tags) {
+                const newVals = now.tags.get(prop);
+                if (!newVals) continue;
+                const diff = new Set([...oldVals].filter((v) => !newVals.has(v)));
+                if (diff.size) removedTags.set(prop, diff);
+            }
+            if (removedTags.size) out.set(name, { kind: "discriminated", removedTags });
+        }
+    }
+    return out;
+}
+
+/** Finds `e.<prop> === "removed"` or `switch (e.<prop>) { case "removed": }` breaks on `line` for receiver `ownerName`. */
+export function findTsTagComparisonBreak(callerRoot, line, propName, removedTagSet, ownerName = "", callCtx = null) {
+    if (!callerRoot || !line || !propName || !removedTagSet?.size) return null;
+    const isMatchedProp = (n, site) =>
+        n?.type === "member_expression" &&
+        field(n, "property")?.text === propName &&
+        tsReceiverMatchesOwner(field(n, "object"), ownerName, site, callerRoot, callCtx);
+    for (const bin of withinLine(callerRoot, line, /^binary_expression$/)) {
+        const op = field(bin, "operator")?.text;
+        if (!/^(?:===?|!==?)$/.test(op ?? "")) continue;
+        const left = field(bin, "left"),
+            right = field(bin, "right");
+        const other = isMatchedProp(left, bin) ? right : isMatchedProp(right, bin) ? left : null;
+        const key = other ? tsLiteralKey(other) : null;
+        if (key && removedTagSet.has(key)) return { line: lineOf(other), value: key };
+    }
+    for (const sw of withinLine(callerRoot, line, /^switch_statement$/)) {
+        const val = field(sw, "value");
+        if (!val || lineOf(val) !== line) continue;
+        const hasProp = [...within(val, /^member_expression$/)].some((m) => isMatchedProp(m, sw));
+        if (!hasProp) continue;
+        for (const sc of within(field(sw, "body"), /^switch_case$/)) {
+            const key = tsLiteralKey(field(sc, "value"));
+            if (key && removedTagSet.has(key)) return { line: lineOf(sc), value: key };
+        }
+    }
+    return null;
+}
+
+/** Extracts `Map<propName, boolean>` (isReadonly) from one TS interface, type alias, or class declaration. */
+function readonlyPropsOfDecl(decl) {
+    const props = new Map();
+    const isRo = (n) => n.children.some((c) => c.type === "readonly");
+    if (decl.type === "class_declaration") {
+        for (const m of named(field(decl, "body"))) {
+            if (m.type !== "public_field_definition") continue;
+            const p = nameOf(field(m, "name"));
+            if (p) props.set(p, isRo(m));
+        }
+        return props;
+    }
+    let body = decl.type === "interface_declaration" ? field(decl, "body") : field(decl, "value");
+    let allRo = false;
+    if (body?.type === "generic_type" && field(body, "name")?.text === "Readonly") {
+        allRo = true;
+        body = field(body, "type_arguments")?.namedChildren?.[0];
+    }
+    if (body?.type !== "interface_body" && body?.type !== "object_type") return props;
+    for (const m of named(body)) {
+        if (m.type !== "property_signature") continue;
+        const p = nameOf(field(m, "name"));
+        if (p) props.set(p, allRo || isRo(m));
+    }
+    return props;
+}
+
+/** Finds TS properties that newly gained `readonly` (`Map<typeName, Set<propName>>`). */
+export function newlyReadonlyTsFields(beforeRoot, afterRoot) {
+    const read = (root) => {
+        const out = new Map();
+        if (!root) return out;
+        for (const decl of within(root, /^(?:interface|type_alias|class)_declaration$/)) {
+            const name = field(decl, "name")?.text;
+            const props = name ? readonlyPropsOfDecl(decl) : null;
+            if (props?.size) out.set(name, props);
+        }
+        return out;
+    };
+    const oldMap = read(beforeRoot),
+        newMap = read(afterRoot),
+        out = new Map();
+    for (const [typeName, newProps] of newMap) {
+        const oldProps = oldMap.get(typeName);
+        if (!oldProps) continue;
+        for (const [prop, isRo] of newProps) {
+            if (isRo && oldProps.get(prop) === false) {
+                if (!out.has(typeName)) out.set(typeName, new Set());
+                out.get(typeName).add(prop);
+            }
+        }
+    }
+    return out;
+}
+
+/** True when TS `callerRoot` mutates `obj.<prop>` directly (`=`, `+=`, `++`, `--`) on `line` where `obj` has type `ownerName`. */
+export function isTsReadonlyMutation(callerRoot, line, propName, ownerName = "", callCtx = null) {
+    if (!callerRoot || !line || !propName) return false;
+    for (const node of withinLine(callerRoot, line, /^(?:assignment|augmented_assignment|update)_expression$/)) {
+        if (node.startPosition.row + 1 !== line) continue;
+        const target = node.type === "update_expression" ? field(node, "argument") : field(node, "left");
+        if (
+            target?.type === "member_expression" &&
+            field(target, "property")?.text === propName &&
+            tsReceiverMatchesOwner(field(target, "object"), ownerName, node, callerRoot, callCtx)
+        )
+            return true;
+    }
+    return false;
+}
+
+/** Records exported names from a declaration node (`export const a = ...`, `export interface T {}`). */
+function recordTsDeclExport(decl, out) {
+    const bucket = /^(?:interface|type_alias)_declaration$/.test(decl.type) ? out.typeOnlyExports : out.valueExports;
+    if (decl.type === "lexical_declaration" || decl.type === "variable_declaration") {
+        for (const d of decl.namedChildren) {
+            const nm = field(d, "name")?.text;
+            if (nm) bucket.add(nm);
+        }
+        return;
+    }
+    const nm = field(decl, "name")?.text;
+    if (nm) bucket.add(nm);
+}
+
+/** Records exported names from an `export { a, type b as c }` clause. */
+function recordTsClauseExport(clause, stmtTypeOnly, out) {
+    for (const spec of named(clause)) {
+        if (spec.type !== "export_specifier") continue;
+        const exported = (field(spec, "alias") ?? field(spec, "name"))?.text;
+        if (!exported) continue;
+        const isType = stmtTypeOnly || spec.children.some((c) => c.type === "type");
+        (isType ? out.typeOnlyExports : out.valueExports).add(exported);
+    }
+}
+
+/** Records exported value/type-only names for a single TS `export_statement`. */
+function recordTsExportStmt(stmt, out) {
+    const stmtTypeOnly = stmt.children.some((c) => c.type === "type");
+    const decl = field(stmt, "declaration");
+    if (decl) return recordTsDeclExport(decl, out);
+    const clause = child(stmt, "export_clause");
+    if (clause) return recordTsClauseExport(clause, stmtTypeOnly, out);
+    const src = field(stmt, "source");
+    if (src && stmt.children.some((c) => c.type === "*")) {
+        (stmtTypeOnly ? out.typeOnlyStars : out.valueStars).add(nameOf(src));
+    }
+}
+
+/** Finds TS exports that changed from runtime value exports to `export type` (`{ names, starSpecifiers }`). */
+export function newlyTypeOnlyExports(beforeRoot, afterRoot) {
+    const collect = (root) => {
+        const out = {
+            valueExports: new Set(),
+            typeOnlyExports: new Set(),
+            valueStars: new Set(),
+            typeOnlyStars: new Set(),
+        };
+        for (const stmt of root?.namedChildren ?? []) {
+            if (stmt.type === "export_statement") recordTsExportStmt(stmt, out);
+        }
+        return out;
+    };
+    const oldM = collect(beforeRoot),
+        newM = collect(afterRoot);
+    const names = new Set(
+        [...newM.typeOnlyExports].filter((n) => oldM.valueExports.has(n) && !newM.valueExports.has(n)),
+    );
+    const starSpecifiers = new Set(
+        [...newM.typeOnlyStars].filter((s) => oldM.valueStars.has(s) && !newM.valueStars.has(s)),
+    );
+    return { names, starSpecifiers };
+}
+
+const TS_TYPE_ONLY_ANCESTOR_RE =
+    /^(?:type_annotation|type_arguments|type_parameters|type_alias_declaration|interface_declaration|import_statement|implements_clause|extends_type_clause|type_query)$/;
+
+/** True when an identifier node is inside a type-only AST context (`type_annotation`, `as T`, `import`, `export type`). */
+function isInTsTypeOnlyContext(id) {
+    for (let at = id.parent; at; at = at.parent) {
+        if (at.type === "as_expression" || at.type === "satisfies_expression") {
+            const expr = at.namedChildren[0];
+            if (!expr || id.startIndex < expr.startIndex || id.endIndex > expr.endIndex) return true;
+            continue;
+        }
+        if (at.type === "export_statement") return at.children.some((c) => c.type === "type");
+        if (at.type === "export_specifier" && at.children.some((c) => c.type === "type")) return true;
+        if (TS_TYPE_ONLY_ANCESTOR_RE.test(at.type)) return true;
+    }
+    return false;
+}
+
+/** True when `localName` on `line` in TS `callerRoot` appears in a runtime value position (not purely a type/import). */
+export function isTsRuntimeValueSite(callerRoot, line, localName) {
+    if (!callerRoot || !line || !localName) return false;
+    for (const id of withinLine(callerRoot, line, /^identifier$/)) {
+        if (lineOf(id) === line && id.text === localName && !isInTsTypeOnlyContext(id)) return true;
+    }
+    return false;
 }
