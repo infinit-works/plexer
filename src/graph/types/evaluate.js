@@ -685,13 +685,18 @@ export class Evaluator {
     }
 
     /** The result of a call. Calling a class creates an instance. */
-    result(value, count) {
-        const instead = value?.called?.(value, count);
-        if (instead) return guessed(this.result(instead, count), instead.isGuess);
-        if (!value || value.isResult)
-            return value?.byArgument && value.given
+    result(value, count, before = [], depth = 0) {
+        if (!value) return value;
+        if (depth >= MAX_ALIAS_STEPS) return null;
+        const instead = value.called?.(value, count);
+        if (instead) {
+            if (instead === value || (value.called && instead.called === value.called)) return null;
+            return guessed(this.result(instead, count, before, depth + 1), instead.isGuess);
+        }
+        if (value.isResult)
+            return value.byArgument && value.given
                 ? value.byArgument(this.held(this.evaluate(value.given.file, value.given.args[0])), value.given)
-                : value?.result === null
+                : value.result === null
                   ? null
                   : value;
         // `ArrayList<User>()` is a list, but `inject<User>()` can be a user.
@@ -702,33 +707,48 @@ export class Evaluator {
                     ? passedOn({ ...this.instance(value), isRead: value.isGetter })
                     : this.instance(value))
             );
-        if (value.anyOf) return this.each(value, (one) => this.result(one, count));
-        if (value.param !== undefined) return this.result(value.bound, count);
+        if (value.anyOf) return this.each(value, (one) => this.result(one, count, before, depth + 1));
+        if (value.param !== undefined)
+            return before.includes(value) ? null : this.result(value.bound, count, [...before, value], depth + 1);
         if (value.isAccessor) return this.instance(this.held(value));
-        if (value.node && !value.isInstance) {
-            if (value.node.kind === "file") return OUTSIDE;
-            if (isClass(value.node))
-                return { ...this.instance(this.inferred({ ...value, isItself: false })), isExact: !value.isSelf };
-            const [node, ...others] = this.overloads(value, count),
-                { choosesByTypes } = this.index.file(value.node.path).language;
-            if (others.length && !choosesByTypes)
-                return this.oneOf(
-                    [node, ...others].map((one) => this.result({ ...value, node: one, overloads: [one] }, count)),
-                );
-            if (!node) return this.index.file(value.node.path).language.hasExactArity ? null : OUTSIDE;
-            value = this.inferred({ ...value, node });
-            if (!FUNCTION_KINDS.has(value.node.kind)) return this.result(this.held(value), count);
+        if (value.node && !value.isInstance) return this.resultOfNode(value, count, before, depth);
+        return this.resultOfCallable(value, count, before, depth);
+    }
+
+    resultOfNode(value, count, before, depth) {
+        if (value.node.kind === "file") return OUTSIDE;
+        if (isClass(value.node))
+            return { ...this.instance(this.inferred({ ...value, isItself: false })), isExact: !value.isSelf };
+        const [node, ...others] = this.overloads(value, count),
+            { choosesByTypes } = this.index.file(value.node.path).language;
+        if (others.length && !choosesByTypes)
+            return this.oneOf(
+                [node, ...others].map((one) =>
+                    this.result({ ...value, node: one, overloads: [one] }, count, before, depth + 1),
+                ),
+            );
+        if (!node) return this.index.file(value.node.path).language.hasExactArity ? null : OUTSIDE;
+        value = this.inferred({ ...value, node });
+        if (!FUNCTION_KINDS.has(value.node.kind)) {
+            const held = this.held(value);
+            if (held === value || (held?.node === value.node && !held.isInstance) || before.includes(value.node))
+                return null;
+            return this.result(held, count, [...before, value.node], depth + 1);
         }
+        return this.resultOfCallable(value, count, before, depth);
+    }
+
+    resultOfCallable(value, count, before, depth) {
         const signatures = this.signaturesOf(value),
             all = signatures.length > 1 ? signatures.filter(({ params }) => params.length === count) : [];
         const given = this.oneOf(
             (all.length ? all : signatures).map((one) => this.substitute(this.evaluate(one.file, one.result), one)),
         );
-        return !signatures.length
-            ? this.result(this.callMember(value), count)
-            : given?.isOutside
-              ? { ...given, isDeclared: true }
-              : given;
+        if (!signatures.length) {
+            const member = this.callMember(value);
+            return member ? this.result(member, count, before, depth + 1) : null;
+        }
+        return given?.isOutside ? { ...given, isDeclared: true } : given;
     }
 
     /** One of the results of several overloads. That is a guess, unless all have the same type. */

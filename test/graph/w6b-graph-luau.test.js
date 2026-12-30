@@ -8,6 +8,7 @@ import { buildGraph } from "../../src/graph/build.js";
 import { extractGeneric } from "../../src/graph/generic.js";
 import { warmGrammars } from "../../src/graph/grammars.js";
 import { resolveLuauEdges } from "../../src/graph/luau/resolve-edges.js";
+import { Evaluator } from "../../src/graph/types/evaluate.js";
 import { closeSqliteStores } from "../../src/storage/sqlite-store.js";
 
 const tempDirs = [];
@@ -639,5 +640,53 @@ describe("Wave 6B — Luau unification onto Plexer core scope/type engine", () =
             ].join("\n"),
         });
         assert.ok(hasEdge(pcallGraph, "src/Main.luau#run", "src/Mod.luau#ping", "calls"));
+    });
+
+    test("LUAU-W6B-6: calling an extended Luau table with declared members does not overflow Evaluator.result", async () => {
+        const graph = await buildAndLoad("luau-w6b-callable-table", {
+            "src/Callable.luau": [
+                "local Callable = {}",
+                "Callable.Sub = {}",
+                "function Callable.helper(): number",
+                "    return 1",
+                "end",
+                "function Callable.Sub.ping(): number",
+                "    return Callable.helper()",
+                "end",
+                "setmetatable(Callable, {",
+                "    __call = function(_, x: number)",
+                "        return x + Callable.helper()",
+                "    end,",
+                "})",
+                "local selfResult = Callable(41)",
+                "local subResult = Callable.Sub()",
+                "return Callable",
+                "",
+            ].join("\n"),
+            "src/Consumer.luau": [
+                "local Callable = require(script.Parent.Callable)",
+                "local function run(): number",
+                "    local a = Callable(10)",
+                "    local b = Callable.Sub()",
+                "    return Callable.helper() + Callable.Sub.ping() + (a or 0) + (b or 0)",
+                "end",
+                "return { run = run }",
+                "",
+            ].join("\n"),
+        });
+        assert.ok(hasEdge(graph, "src/Consumer.luau#run", "src/Callable.luau#helper", "calls"));
+        assert.ok(hasEdge(graph, "src/Consumer.luau#run", "src/Callable.luau#Sub.ping", "calls"));
+
+        // Direct indirect-cycle guard on Evaluator.result (A -> B -> A via param.bound and called())
+        const ev = new Evaluator({ file: () => ({ language: {} }), parts: (n) => [n], variants: (n) => [n] });
+        const cycleA = { param: 0, bound: null };
+        const cycleB = { param: 1, bound: cycleA };
+        cycleA.bound = cycleB;
+        assert.equal(ev.result(cycleA, 0), null, "indirect param.bound cycle must terminate with null");
+        const selfCalled = {
+            node: { id: "a.luau#T", kind: "variable", path: "a.luau" },
+            called: () => selfCalled,
+        };
+        assert.equal(ev.result(selfCalled, 0), null, "self-returning called() must terminate with null");
     });
 });
