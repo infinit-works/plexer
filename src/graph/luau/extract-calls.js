@@ -344,7 +344,7 @@ function scanLuauBindings(n, luauCtx, scopeParams = luauCtx.paramNames) {
         const line = nodeLine(n),
             spec = extractRequireSpec(n, luauCtx.instancePaths, luauCtx.isBarrelTarget);
         if (spec) {
-            luauCtx.requireSpecs.set(n.startIndex, spec);
+            luauCtx.requireSpecs.set(n.id, spec);
             luauCtx.rawEdges.push({
                 source: luauCtx.rel,
                 relation: "imports",
@@ -354,8 +354,16 @@ function scanLuauBindings(n, luauCtx, scopeParams = luauCtx.paramNames) {
                 ...(isLuauAstTypeContext(n, luauCtx.lines) ? { typeOnly: true } : {}),
             });
         } else if (!isInsideRequireCall(n)) {
-            const callee = n.childForFieldName("name"),
-                mth = callee?.type === "method_index_expression" ? callee.childForFieldName("method")?.text : null;
+            const callee = n.childForFieldName("name");
+            if (n.parent?.type === "chunk" && callee?.type === "function_call") {
+                const rawInnerName = callee.childForFieldName("name");
+                if (rawInnerName && unwrapExpr(rawInnerName) === rawInnerName) {
+                    const innerSpec = extractRequireSpec(callee, luauCtx.instancePaths, luauCtx.isBarrelTarget);
+                    if (innerSpec && (n.childForFieldName("arguments")?.namedChildCount ?? 0) >= 1)
+                        luauCtx.directRequireCallSpecs.add(innerSpec);
+                }
+            }
+            const mth = callee?.type === "method_index_expression" ? callee.childForFieldName("method")?.text : null;
             if (mth === "WaitForChild" || mth === "FindFirstChild" || mth === "GetService") {
                 const instSpec = instancePathToSpec(
                     evalLuauCallPath(n, luauCtx.instancePaths, luauCtx.isBarrelTarget, activeParams),
@@ -630,7 +638,7 @@ function parseTypeofExprs(typeofRecords, grammar, luauCtx) {
             typeofRecords.length < MAX_TYPEOF_RECORDS ? typeofRecords : null,
         );
         const subRoot = parsePlain(grammar, `return ${subNorm}`);
-        const expr = subRoot?.namedChild(0)?.namedChild(0)?.namedChild(0) ?? null;
+        const expr = !subRoot?.hasError ? (subRoot?.namedChild(0)?.namedChild(0)?.namedChild(0) ?? null) : null;
         if (!expr) continue;
         const requireSpecs = new Map();
         collectSubtreeRequireSpecs(expr, luauCtx.instancePaths, luauCtx.isBarrelTarget, requireSpecs);
@@ -684,6 +692,7 @@ export function extractLuau(rel, rawSource, grammar, query, { onTree } = {}) {
     }
     for (const k of ["submodules", "barrelExports", "instanceExports", "typeExports"])
         if (Object.keys(luauCtx[k]).length) file[k] = luauCtx[k];
+    if (luauCtx.directRequireCallSpecs.size) file.directRequireCallSpecs = [...luauCtx.directRequireCallSpecs];
     const del = findLuauDelegateTarget(root, luauCtx);
     if (del) {
         if (del.line) file.delegateLine = del.line;

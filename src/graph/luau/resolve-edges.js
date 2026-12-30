@@ -472,7 +472,7 @@ function resolveLuauSpecialCallEdge(e, idx, factoryClasses, emit, aliasTargets =
         const local = pickUniqueLuauCandidate((fm?.get(e.name) ?? []).filter((n) => callKinds.includes(n.kind)));
         if (local) {
             emit(e.source, local.id, "calls", "extracted", false, sites);
-            if (e.source !== local.id) aliasTargets?.set(e.source, { target: local.id, direct: true });
+            if (e.source !== local.id) aliasTargets?.set(e.source, local.id);
         }
         return;
     }
@@ -481,11 +481,7 @@ function resolveLuauSpecialCallEdge(e, idx, factoryClasses, emit, aliasTargets =
         const res = resolveLuauChainTarget(e.specifier, false, e.file, chain, callKinds, false, null, idx);
         if (res?.node) {
             emit(e.source, res.node.id, "calls", "extracted", false, sites);
-            if (e.source !== res.node.id) {
-                const directFile = resolveSpec(e.specifier, e.file, idx);
-                const direct = Boolean(directFile && res.node.path === directFile && res.node.name === chain.join("."));
-                aliasTargets?.set(e.source, { target: res.node.id, direct });
-            }
+            if (e.source !== res.node.id) aliasTargets?.set(e.source, res.node.id);
         }
     }
 }
@@ -502,12 +498,11 @@ function emitStandaloneLuauTypeLinks(nodes, rawEdges, luauRaw, idx, opts, aliasT
         let cur = target;
         const seen = new Set([cur]);
         for (let hop = 0; hop < 4; hop++) {
-            const entry = aliasTargets.get(cur);
-            if (!entry || seen.has(entry.target)) break;
-            seen.add(entry.target);
-            const hopConf = hop === 0 && entry.direct ? confidence : "interface_dispatch";
-            if (srcFile !== entry.target.split("#")[0]) emit(source, entry.target, relation, hopConf, isType, line);
-            cur = entry.target;
+            const aliased = aliasTargets.get(cur);
+            if (!aliased || seen.has(aliased)) break;
+            seen.add(aliased);
+            if (srcFile !== aliased.split("#")[0]) emit(source, aliased, relation, "interface_dispatch", isType, line);
+            cur = aliased;
         }
     };
     linkUses(typeRecords, localResIdx, opts, {

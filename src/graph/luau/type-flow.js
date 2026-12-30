@@ -39,7 +39,7 @@ function resolveLuauTypeNode(node, luauCtx, seen = new Set()) {
     }
     if (node.type !== "identifier") return null;
     const name = node.text;
-    if (LUAU_PRIMITIVE_TYPES.has(name)) return { isUntypedOrPrimitive: true };
+    if (LUAU_PRIMITIVE_TYPES.has(name) || name.startsWith("__plx_typeof_")) return { isUntypedOrPrimitive: true };
     if (seen.has(name)) return null;
     seen.add(name);
     if (luauCtx.typeAliases.has(name)) return luauCtx.typeAliases.get(name);

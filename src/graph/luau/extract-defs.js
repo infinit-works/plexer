@@ -87,7 +87,24 @@ export function enclosingTableContext(fieldNode, isPrimaryTable) {
     return null;
 }
 
-function prescanLuauAssignment(n, candidateTables, rootImportedTables, augmentedTables) {
+function isChunkParamUntyped(rootNode) {
+    for (let i = rootNode.namedChildCount - 1; i >= 0; i--) {
+        const child = rootNode.namedChild(i);
+        if (child?.type !== "return_statement") continue;
+        const expr = unwrapExpr(child.namedChild(0)?.namedChild(0));
+        if (expr?.type === "function_definition") {
+            const params =
+                expr.childForFieldName("parameters") ?? expr.namedChildren?.find((c) => c.type === "parameters");
+            const first = params?.namedChild(0);
+            return Boolean(
+                first && (first.type === "identifier" || (first.type === "parameter" && first.namedChildCount < 2)),
+            );
+        }
+    }
+    return false;
+}
+
+function prescanLuauAssignment(n, candidateTables, rootImportedTables, augmentedTables, fnAugmentedTables) {
     const vars = n.namedChild(0),
         exprs = n.namedChild(1);
     if (vars?.type !== "variable_list" || exprs?.type !== "expression_list") return;
@@ -99,7 +116,10 @@ function prescanLuauAssignment(n, candidateTables, rootImportedTables, augmented
         if (!lhs || !rhs) continue;
         if (lhs.type !== "identifier") {
             const lc = extractAccessChain(lhs);
-            if (lc?.length >= 2 && candidateTables.has(lc[0])) augmentedTables.add(lc[0]);
+            if (lc?.length >= 2 && candidateTables.has(lc[0])) {
+                augmentedTables.add(lc[0]);
+                if (unwrapFunctionDef(rhs)) fnAugmentedTables.add(lc[0]);
+            }
             continue;
         }
         if (exprContainsRequire(rhs)) {
@@ -112,15 +132,18 @@ function prescanLuauAssignment(n, candidateTables, rootImportedTables, augmented
     }
 }
 
-function prescanLuauNode(n, candidateTables, rootImportedTables, augmentedTables) {
+function prescanLuauNode(n, candidateTables, rootImportedTables, augmentedTables, fnAugmentedTables) {
     if (n.type === "assignment_statement" && !isInsideNestedFunction(n)) {
-        prescanLuauAssignment(n, candidateTables, rootImportedTables, augmentedTables);
+        prescanLuauAssignment(n, candidateTables, rootImportedTables, augmentedTables, fnAugmentedTables);
     } else if (n.type === "function_declaration") {
         const chain = extractAccessChain(n.childForFieldName("name"));
-        if (chain?.length >= 2 && candidateTables.has(chain[0])) augmentedTables.add(chain[0]);
+        if (chain?.length >= 2 && candidateTables.has(chain[0])) {
+            augmentedTables.add(chain[0]);
+            fnAugmentedTables.add(chain[0]);
+        }
     }
     for (let i = 0; i < n.namedChildCount; i++)
-        prescanLuauNode(n.namedChild(i), candidateTables, rootImportedTables, augmentedTables);
+        prescanLuauNode(n.namedChild(i), candidateTables, rootImportedTables, augmentedTables, fnAugmentedTables);
 }
 
 export function buildLuauExtractContext(rel, lines, fileNode, nodes, rawEdges, rootNode) {
@@ -147,10 +170,12 @@ export function buildLuauExtractContext(rel, lines, fileNode, nodes, rawEdges, r
     const candidateTables = new Set([returnedTable, chunkParam].filter(Boolean));
     const rootImportedTables = new Set([chunkParam, isRootInit ? returnedTable : null].filter(Boolean));
     const augmentedTables = new Set(),
+        fnAugmentedTables = new Set(),
         paramNames = new Set(chunkParam ? [chunkParam] : []);
-    prescanLuauNode(rootNode, candidateTables, rootImportedTables, augmentedTables);
+    prescanLuauNode(rootNode, candidateTables, rootImportedTables, augmentedTables, fnAugmentedTables);
     if (isRootInit || chunkParam) fileNode.barrelTable = returnedTable || chunkParam || stem;
-    if (chunkParam) fileNode.hasChunkParam = true;
+    if (chunkParam && fnAugmentedTables.has(chunkParam) && isChunkParamUntyped(rootNode))
+        fileNode.augmentsChunkParam = true;
     const isBarrelTarget = (t) =>
         Boolean(
             t &&
@@ -185,6 +210,7 @@ export function buildLuauExtractContext(rel, lines, fileNode, nodes, rawEdges, r
         instancePaths: new Map(),
         reqBindings: new Map(),
         requireSpecs: new Map(),
+        directRequireCallSpecs: new Set(),
         localTables: new Set(),
         metatableIndex: new Map(),
         typeAliases: new Map(),

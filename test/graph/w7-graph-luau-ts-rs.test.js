@@ -419,6 +419,257 @@ describe("Wave 7 Track 4 — Luau File Recall Recovery (L1..L9)", () => {
             "non-chunk-param file mutating a sibling module must not leak symbols onto barrel init.luau",
         );
     });
+
+    test("Wave 7.2 precision guards: L1 1-hop alias tier, L2 runtime typeof & union self, L3 non-__index metatables, L4/L6/L7a/L7b", async () => {
+        // 1. L1: 1-hop direct barrel aliases (same-name & renamed) must stay interface_dispatch (never extracted).
+        const l1Graph = await buildAndLoad("luau-w72-l1", {
+            "src/Leaf.luau": [
+                "local Leaf = {}",
+                "function Leaf.bind(x: number): number return x end",
+                "function Leaf.encode(x: number): number return x end",
+                "return Leaf",
+                "",
+            ].join("\n"),
+            "src/init.luau": [
+                "local Leaf = require(script.Leaf)",
+                "return table.freeze({",
+                "    bindDelta = Leaf.bind,",
+                "    encode = Leaf.encode,",
+                "})",
+                "",
+            ].join("\n"),
+            "src/Caller.luau": [
+                "local Lib = require(script.Parent)",
+                "local function run() return Lib.bindDelta(1) + Lib.encode(2) end",
+                "return { run = run }",
+                "",
+            ].join("\n"),
+        });
+        assert.ok(hasEdge(l1Graph, "src/Caller.luau#run", "src/init.luau#bindDelta", "calls", "extracted"));
+        assert.ok(hasEdge(l1Graph, "src/Caller.luau#run", "src/init.luau#encode", "calls", "extracted"));
+        assert.ok(hasEdge(l1Graph, "src/Caller.luau#run", "src/Leaf.luau#bind", "calls", "interface_dispatch"));
+        assert.ok(hasEdge(l1Graph, "src/Caller.luau#run", "src/Leaf.luau#encode", "calls", "interface_dispatch"));
+        assert.ok(
+            !hasEdge(l1Graph, "src/Caller.luau#run", "src/Leaf.luau#bind", "calls", "extracted"),
+            "1-hop renamed barrel alias must not promote to extracted",
+        );
+        assert.ok(
+            !hasEdge(l1Graph, "src/Caller.luau#run", "src/Leaf.luau#encode", "calls", "extracted"),
+            "1-hop direct barrel alias must not promote to extracted",
+        );
+
+        // 2. L2: runtime typeof(inst) returns string (not inst type); same-name union type does not pollute self.
+        const l2Graph = await buildAndLoad("luau-w72-l2-runtime-typeof", {
+            "src/Obj.luau": [
+                "local Obj = {}",
+                "Obj.__index = Obj",
+                "function Obj.new() return setmetatable({}, Obj) end",
+                "function Obj:find(k: string) return k end",
+                "function Obj:sub(a: number, b: number) return a + b end",
+                "return Obj",
+                "",
+            ].join("\n"),
+            "src/Decoy.luau": [
+                "local Decoy = {}",
+                "Decoy.__index = Decoy",
+                "export type Decoy = typeof(setmetatable({} :: { tag: string }, Decoy))",
+                "function Decoy:ping() return 'decoy' end",
+                "return Decoy",
+                "",
+            ].join("\n"),
+            "src/Host.luau": [
+                "local Decoy = require(script.Parent.Decoy)",
+                "export type Host = Decoy.Decoy | { tag: string }",
+                "local Host = {}",
+                "Host.__index = Host",
+                "function Host:ping() return 'host' end",
+                "function Host:run() return self:ping() end",
+                "return Host",
+                "",
+            ].join("\n"),
+            "src/Use.luau": [
+                "local Obj = require(script.Parent.Obj)",
+                "local function check()",
+                "    local inst = Obj.new()",
+                "    local t = typeof(inst)",
+                '    return t:sub(1, 2), t:find("a")',
+                "end",
+                "return { check = check }",
+                "",
+            ].join("\n"),
+        });
+        assert.ok(hasEdge(l2Graph, "src/Use.luau#check", "src/Obj.luau#new", "calls", "extracted"));
+        assert.ok(
+            !hasEdge(l2Graph, "src/Use.luau#check", "src/Obj.luau#find"),
+            "runtime typeof(inst) must evaluate as string, not Obj instance",
+        );
+        assert.ok(
+            !hasEdge(l2Graph, "src/Use.luau#check", "src/Obj.luau#sub"),
+            "runtime typeof(inst) must not leak Obj:sub",
+        );
+        assert.ok(hasEdge(l2Graph, "src/Host.luau#run", "src/Host.luau#ping", "calls", "extracted"));
+        assert.ok(
+            !hasEdge(l2Graph, "src/Host.luau#run", "src/Decoy.luau#ping"),
+            "same-name union export type must not pollute self with external union branch methods",
+        );
+
+        // 3. L3/L4/L6: non-__index operator/weak/proxy metatables, non-returned top-level typed smt, and branch smt.
+        const l346Graph = await buildAndLoad("luau-w72-l3-l4-l6", {
+            "src/Vec.luau": [
+                "local Vec = {}",
+                "Vec.__add = function(a, b) return a end",
+                "function Vec.new(x: number) return setmetatable({ x = x }, Vec) end",
+                "function Vec.fromTable(t) return Vec.new(t.x) end",
+                "return Vec",
+                "",
+            ].join("\n"),
+            "src/Proxy.luau": [
+                "local Proxy = {}",
+                "Proxy.__index = rawget",
+                "function Proxy.make() return setmetatable({}, Proxy) end",
+                "function Proxy.internalOnly() return 1 end",
+                "return Proxy",
+                "",
+            ].join("\n"),
+            "src/Internal.luau": [
+                "local Internal = {}",
+                "Internal.__index = Internal",
+                "function Internal:secret() return 1 end",
+                "return Internal",
+                "",
+            ].join("\n"),
+            "src/Types.luau": ["export type Public = { open: (self: Public) -> number }", "return nil", ""].join("\n"),
+            "src/MtA.luau": [
+                "local MtA = {}",
+                "MtA.__index = MtA",
+                "function MtA:branchMethod() return 1 end",
+                "return MtA",
+                "",
+            ].join("\n"),
+            "src/Use.luau": [
+                "local Vec = require(script.Parent.Vec)",
+                "local Proxy = require(script.Parent.Proxy)",
+                "local Internal = require(script.Parent.Internal)",
+                "local Types = require(script.Parent.Types)",
+                "local MtA = require(script.Parent.MtA)",
+                "local inst: Types.Public = setmetatable({}, Internal)",
+                "local function main(flag: boolean)",
+                "    local v = Vec.new(1)",
+                "    local p = Proxy.make()",
+                "    local t = {}",
+                "    if flag then setmetatable(t, MtA) end",
+                "    return v.fromTable({ x = 2 }), p.internalOnly(), inst:secret(), t:branchMethod()",
+                "end",
+                "return { main = main }",
+                "",
+            ].join("\n"),
+        });
+        assert.ok(hasEdge(l346Graph, "src/Use.luau#main", "src/Vec.luau#new", "calls", "extracted"));
+        assert.ok(
+            !hasEdge(l346Graph, "src/Use.luau#main", "src/Vec.luau#fromTable"),
+            "operator metatable without __index must not expose module functions on instances",
+        );
+        assert.ok(
+            !hasEdge(l346Graph, "src/Use.luau#main", "src/Proxy.luau#internalOnly"),
+            "proxy metatable with non-table __index must not fall back to module table",
+        );
+        assert.ok(
+            !hasEdge(l346Graph, "src/Use.luau#main", "src/Internal.luau#secret"),
+            "non-returned top-level typed variable initialized via setmetatable must honor declared type",
+        );
+        assert.ok(
+            !hasEdge(l346Graph, "src/Use.luau#main", "src/MtA.luau#branchMethod"),
+            "conditional setmetatable inside if-block must not leak metatable outside branch",
+        );
+
+        // 4. L7a: expression-position require(spec)(args) & parenthesized (require)(spec)(args) + no startIndex collision.
+        const l7aGraph = await buildAndLoad("luau-w72-l7a", {
+            "src/Item.luau": [
+                "local Item = {}",
+                "Item.__index = Item",
+                "function Item.new() return setmetatable({}, Item) end",
+                "function Item:ping() return 7 end",
+                "return Item",
+                "",
+            ].join("\n"),
+            "src/Factory.luau": [
+                "local Item = require(script.Parent.Item)",
+                "local function make() return Item.new() end",
+                "return make",
+                "",
+            ].join("\n"),
+            "src/AnyMod.luau": ["local function secret(x) return x end", "return secret", ""].join("\n"),
+            "src/App.luau": [
+                "local item = require(script.Parent.Factory)()",
+                "local escaped: any = (require)(script.Parent.AnyMod)(1)",
+                "local function run() return item:ping(), escaped end",
+                "return { item = item, run = run }",
+                "",
+            ].join("\n"),
+        });
+        assert.ok(
+            hasEdge(l7aGraph, "src/App.luau#run", "src/Item.luau#ping", "calls", "extracted"),
+            "require(Factory)() return type must resolve without startIndex collision",
+        );
+        assert.ok(
+            !hasEdge(l7aGraph, "src/App.luau#item", "src/Factory.luau#make"),
+            "exported result of require(Factory)() must not reference Factory itself",
+        );
+        assert.ok(
+            !hasEdge(l7aGraph, "src/App.luau", "src/AnyMod.luau#secret"),
+            "parenthesized (require)(AnyMod)(1) must not emit false-positive call edge",
+        );
+
+        // 5. L7b: functional `return function(arg)` repos must NOT leak files or mutated params onto init.luau.
+        const l7bGraph = await buildAndLoad("luau-w72-l7b-functional-repo", {
+            "src/init.luau": [
+                "local Value = require(script.Value)",
+                "local Computed = require(script.Computed)",
+                "return table.freeze({ Value = Value, Computed = Computed })",
+                "",
+            ].join("\n"),
+            "src/Value.luau": "return function(scope, initialValue) return { _val = initialValue } end\n",
+            "src/Computed.luau": "return function(scope, fn) return { _fn = fn } end\n",
+            "src/Internal/cleanup.luau": "return function(task) return task end\n",
+            "src/Internal/peek.luau": "return function(target) return target._val end\n",
+            "src/Internal/mutate.luau": "return function(state, v) state.dirty = true; state.value = v end\n",
+            "src/Internal/doWork.luau": [
+                "return function(scope)",
+                "    scope:cleanup()",
+                "    scope:peek()",
+                "    if scope.dirty then return scope.value end",
+                "    return scope",
+                "end",
+                "",
+            ].join("\n"),
+            "src/Consumer.luau": [
+                "local Lib = require(script.Parent)",
+                "local function main() return Lib.cleanup(1), Lib.peek(2) end",
+                "return { main = main }",
+                "",
+            ].join("\n"),
+        });
+        assert.ok(
+            !hasEdge(l7bGraph, "src/Internal/doWork.luau#doWork", "src/Internal/cleanup.luau#cleanup"),
+            "untyped return-function param must not resolve unrelated return-function files via barrel fallback",
+        );
+        assert.ok(
+            !hasEdge(l7bGraph, "src/Internal/doWork.luau#doWork", "src/Internal/peek.luau#peek"),
+            "untyped return-function param must not leak peek.luau via barrel fallback",
+        );
+        assert.ok(
+            !hasEdge(l7bGraph, "src/Internal/doWork.luau#doWork", "src/Internal/mutate.luau#dirty"),
+            "mutated parameter fields in unrelated return-function files must not leak via barrel fallback",
+        );
+        assert.ok(
+            !hasEdge(l7bGraph, "src/Consumer.luau#main", "src/Internal/cleanup.luau#cleanup"),
+            "init.luau without direct require(spec)(Root) must not merge unrelated return-function files",
+        );
+        assert.ok(
+            !hasEdge(l7bGraph, "src/Consumer.luau#main", "src/Internal/peek.luau#peek"),
+            "init.luau without direct require(spec)(Root) must not leak peek.luau",
+        );
+    });
 });
 
 describe("Wave 7 Track 4 — Non-Luau TS/Rust Extraction, OPT-5 Scoped Reset, and Syntax Guard", () => {
