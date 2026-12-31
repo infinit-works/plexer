@@ -501,8 +501,7 @@ function parseEditedPromptProdEntries(state, roots) {
 function evaluateStopCoupledTests(state, roots, input, host, opts) {
     if (!state || state.coupledTestStopContinued) return null;
     const testedRuns = Array.isArray(state.testedInPrompt) ? state.testedInPrompt : [];
-    const hasPromptContext = Boolean(state.hasActivePrompt || state.lastUserPrompt || testedRuns.length > 0);
-    if (!hasPromptContext) return null;
+    if (!testedRuns.length) return null;
     if (host === "agy") {
         if (input?.fullyIdle !== true) return null;
         if (input?.error || (input?.terminationReason && input.terminationReason !== "NO_TOOL_CALL")) return null;
@@ -800,14 +799,18 @@ export function handleHostStopHook(input, opts = {}) {
     const rawDir = resolveHostProjectDir(input, opts.envFlags),
         root = nearestPlexerRoot(rawDir)?.root ?? rawDir;
     if (hooksAreOff(opts.envFlags)) return emitHookPayload("", opts);
-    handleStop(input, root);
+    if (typeof opts.scheduleRefresh === "function") {
+        if (existsSync(contextDirFor(root)) && readStats(root)?.dirty) opts.scheduleRefresh(root);
+    } else handleStop(input, root);
     const sid = resolveHostSessionId(input, opts.envFlags);
     forgetCommands();
     const task = contractTask(null, input, "claude");
     const state = readEngineSession(sid, opts);
     const hasChecks = Boolean(task && hasPendingContractOrDriftChecks(state));
     const hasLsp = Boolean(task && opts.lspPool && state?.pendingLspFiles?.length);
-    const hasEditedProd = Boolean(!state?.coupledTestStopContinued && state?.editedFilesInPrompt?.length > 0);
+    const hasEditedProd = Boolean(
+        !state?.coupledTestStopContinued && state?.editedFilesInPrompt?.length > 0 && state?.testedInPrompt?.length > 0,
+    );
     if (hasChecks || hasLsp || hasEditedProd) {
         const activeRoots = [
             ...new Set(

@@ -33,9 +33,9 @@ export function nativeCheckerPathDirs(baseDir = NATIVE_CHECKERS_DIR) {
  * Builds an isolated process env that injects ONLY `native-checkers/{bin,node_modules/.bin}` plus standard
  * system paths (`/usr/local/bin:/usr/bin:/bin`) and a sterile `HOME`, keeping host user tool dirs out of scope.
  */
-export function buildShadowEnv(plexerEnv, tmpDir, { nativeDir = NATIVE_CHECKERS_DIR } = {}) {
+export function buildShadowEnv(plexerEnv, tmpDir, { nativeDir = NATIVE_CHECKERS_DIR, extraPathDirs = [] } = {}) {
     const sysPath = process.platform === "win32" ? process.env.PATH || "" : "/usr/local/bin:/usr/bin:/bin";
-    const pathParts = [...nativeCheckerPathDirs(nativeDir), sysPath].filter(Boolean);
+    const pathParts = [...nativeCheckerPathDirs(nativeDir), sysPath, ...extraPathDirs].filter(Boolean);
     return {
         ...plexerEnv,
         HOME: tmpDir,
@@ -167,7 +167,13 @@ export function summarizeShadowRows(rows, checker) {
 
 /** Sends static-only Claude Edit + Stop hook events (no lspPool) to establish the pure-static baseline. */
 async function runStaticHooks(dispatchHostEvent, root, sessionId, path, texts) {
-    const options = { sessionStore: new Map(), captureStdout: true, warmContracts: false, envFlags: {} };
+    const options = {
+        sessionStore: new Map(),
+        captureStdout: true,
+        warmContracts: false,
+        scheduleRefresh: () => {},
+        envFlags: {},
+    };
     const send = async (event, input) =>
         textOf(
             await dispatchHostEvent(event, { session_id: sessionId, prompt_id: "p1", cwd: root, ...input }, options),
@@ -205,8 +211,15 @@ export async function runShadow(name, { tool = "plexer", limit } = {}) {
     mkdirSync(tmpDir, { recursive: true });
 
     // Isolate environment strictly inside shadow suite; never pollutes default PATH or drift suite.
+    const extraPathDirs = [];
+    if (process.platform !== "win32" && existsSync(process.execPath)) {
+        const nodeBinDir = join(tmpDir, "node-bin");
+        mkdirSync(nodeBinDir, { recursive: true });
+        symlinkSync(process.execPath, join(nodeBinDir, "node"));
+        extraPathDirs.push(nodeBinDir);
+    }
     for (const key of Object.keys(process.env)) if (!/^(?:PLEXER_BENCH|LANG)/.test(key)) delete process.env[key];
-    Object.assign(process.env, buildShadowEnv(plexer.env, tmpDir));
+    Object.assign(process.env, buildShadowEnv(plexer.env, tmpDir, { extraPathDirs }));
 
     const load = (path) => import(pathToFileURL(join(plexer.source, "src", path)));
     const [

@@ -43,7 +43,7 @@ function parseRustRefType(typeNode) {
     return { isMut, innerNorm, raw: typeNode.text.replace(/\s+/g, " ").trim() };
 }
 
-/** Classifies a Rust `self_parameter` node into `"&self" | "&mut self" | "self" | "other"`. */
+/** Classifies a Rust `self_parameter` node into `"&self" | "&mut self" | "self" | "mut_self" | "other"`. */
 function parseRustSelfKind(selfNode) {
     if (!selfNode) return "none";
     const t = selfNode.text
@@ -52,7 +52,8 @@ function parseRustSelfKind(selfNode) {
         .trim();
     if (t === "&self" || t === "& self") return "&self";
     if (t === "&mut self" || t === "& mut self") return "&mut self";
-    if (t === "self" || t === "mut self") return "self";
+    if (t === "self") return "self";
+    if (t === "mut self") return "mut_self";
     return "other";
 }
 
@@ -113,8 +114,9 @@ export function rustMutabilityTightenings(beforeRoot, afterRoot) {
         const prev = oldMap.get(key);
         if (!prev || prev.count !== 1 || now.count !== 1) continue;
         const receiverMutated =
-            now.selfKind === "&mut self" && (prev.selfKind === "&self" || prev.selfKind === "self")
-                ? { oldSelf: prev.selfKind, newSelf: "&mut self" }
+            now.selfKind === "&mut self" &&
+            (prev.selfKind === "&self" || prev.selfKind === "self" || prev.selfKind === "mut_self")
+                ? { oldSelf: prev.selfKind === "mut_self" ? "mut self" : prev.selfKind, newSelf: "&mut self" }
                 : null;
         const mutatedParams = [];
         const len = Math.min(prev.params.length, now.params.length);
@@ -177,8 +179,9 @@ function rustBindingState(varName, siteNode) {
             return null;
         }
         if (scope.type !== "block") continue;
-        for (const stmt of scope.namedChildren) {
-            if (stmt.startIndex >= siteNode.startIndex) break;
+        const prior = scope.namedChildren.filter((s) => s.startIndex < siteNode.startIndex);
+        for (let i = prior.length - 1; i >= 0; i--) {
+            const stmt = prior[i];
             if (stmt.type !== "let_declaration") continue;
             const hit = matchRustLetBinding(stmt, field(stmt, "pattern"), varName);
             if (!hit) continue;

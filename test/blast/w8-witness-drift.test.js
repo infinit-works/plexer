@@ -584,3 +584,115 @@ describe("Wave 8C-4: TS optional->required property & TS/Python multi-overload r
         assert.ok(!pyBreaks.some((b) => /pkg\/caller\.py:L3\b/.test(b)), `unexpected Py overload FP: ${pyBreaks}`);
     });
 });
+
+describe("Wave 8 adversarial review regressions", () => {
+    test("Rust nullable return shadowing via let, if-let, match, and let-else produces zero FPs", async () => {
+        const files = {
+            "Cargo.toml": '[package]\nname = "demo"\nversion = "0.1.0"\nedition = "2021"\n',
+            "src/lib.rs": "pub mod api;\npub mod caller;\n",
+            "src/api.rs": [
+                "pub struct User { pub name: String }",
+                "impl User { pub fn len(&self) -> usize { self.name.len() } }",
+                "pub fn get_user() -> User { User { name: String::new() } }",
+                "",
+            ].join("\n"),
+            "src/caller.rs": [
+                "use crate::api::get_user;",
+                "pub fn ok_rebind_unwrap() -> usize { let u = get_user(); let u = u.unwrap(); u.len() }",
+                "pub fn ok_if_let_shadow() -> usize { let u = get_user(); if let Some(u) = u { u.len() } else { 0 } }",
+                "pub fn ok_match_shadow() -> usize { let u = get_user(); match u { Some(u) => u.len(), None => 0 } }",
+                "pub fn ok_let_else_shadow() -> usize { let u = get_user(); let Some(u) = u else { return 0; }; u.len() }",
+                "",
+            ].join("\n"),
+        };
+        const toOpt = files["src/api.rs"].replace("pub fn get_user() -> User", "pub fn get_user() -> Option<User>");
+        const breaks = await breaksIn(files, "src/api.rs", toOpt);
+        assert.deepEqual(breaks, []);
+    });
+
+    test("TS outer-call parameter matching skips inner callee param type on same line", async () => {
+        const files = {
+            "src/api.ts": [
+                "export interface User { name: string }",
+                "export function getUser(id: string): User { return { name: id }; }",
+                "export function maybeConsume(u: User | undefined): string { return u?.name ?? ''; }",
+                "",
+            ].join("\n"),
+            "src/caller.ts": [
+                'import { getUser, maybeConsume } from "./api";',
+                'export function okNested() { return maybeConsume(getUser("abc")); }',
+                "",
+            ].join("\n"),
+        };
+        const toUndef = files["src/api.ts"].replace(
+            "getUser(id: string): User",
+            "getUser(id: string): User | undefined",
+        );
+        const breaks = await breaksIn(files, "src/api.ts", toUndef);
+        assert.deepEqual(breaks, []);
+    });
+
+    test("Rust mut self caller and let mut shadowing produce zero mutability FPs", async () => {
+        const files = {
+            "Cargo.toml": '[package]\nname = "demo"\nversion = "0.1.0"\nedition = "2021"\n',
+            "src/lib.rs": "pub mod api;\npub mod caller;\n",
+            "src/api.rs": [
+                "pub struct Buf { pub n: usize }",
+                "impl Buf {",
+                "    pub fn new() -> Self { Self { n: 0 } }",
+                "    pub fn peek(&self) -> usize { self.n }",
+                "}",
+                "",
+            ].join("\n"),
+            "src/caller.rs": [
+                "use crate::api::Buf;",
+                "pub fn ok_mut_shadow() -> usize { let b = Buf::new(); let mut b = b; b.peek() }",
+                "pub struct Wrap { pub inner: Buf }",
+                "impl Wrap { pub fn run(mut self) -> usize { self.inner.peek() } }",
+                "",
+            ].join("\n"),
+        };
+        const mutated = files["src/api.rs"].replace("pub fn peek(&self)", "pub fn peek(&mut self)");
+        const breaks = await breaksIn(files, "src/api.rs", mutated);
+        assert.deepEqual(breaks, []);
+    });
+
+    test("Local Rust enum Mode and TS interface Config do not collide with edited files", async () => {
+        const rustFiles = {
+            "Cargo.toml": '[package]\nname = "demo"\nversion = "0.1.0"\nedition = "2021"\n',
+            "src/lib.rs": "pub mod api;\npub mod caller;\n",
+            "src/api.rs": ["pub fn ping() -> i32 { 1 }", "pub enum Mode { Fast, Safe }", ""].join("\n"),
+            "src/caller.rs": [
+                "use crate::api::ping;",
+                "pub enum Mode { Fast, Safe }",
+                "pub fn local_match(m: Mode) -> i32 {",
+                "    let _ = ping();",
+                "    match m { Mode::Fast => 1, Mode::Safe => 2 }",
+                "}",
+                "",
+            ].join("\n"),
+        };
+        const rustAfter = rustFiles["src/api.rs"].replace(
+            "pub enum Mode { Fast, Safe }",
+            "pub enum Mode { Fast, Safe, Turbo }",
+        );
+        assert.deepEqual(await breaksIn(rustFiles, "src/api.rs", rustAfter), []);
+
+        const tsFiles = {
+            "src/config.ts": [
+                "export function ping(): number { return 1; }",
+                "export interface Config { host: string; port?: number; }",
+                "",
+            ].join("\n"),
+            "src/caller.ts": [
+                'import { ping } from "./config";',
+                "interface Config { host: string; port?: number; }",
+                'export const localCfg: Config = { host: "localhost" };',
+                "export const n = ping();",
+                "",
+            ].join("\n"),
+        };
+        const tsAfter = tsFiles["src/config.ts"].replace("port?: number;", "port: number;");
+        assert.deepEqual(await breaksIn(tsFiles, "src/config.ts", tsAfter), []);
+    });
+});

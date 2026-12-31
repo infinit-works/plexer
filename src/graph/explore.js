@@ -2578,7 +2578,33 @@ function matchesRelevantCandidateFallback(ranking, prodPlaces, top3Entries, gues
     );
 }
 
-function matchesSplitOrBridgeFallback(ranking, places, prodPlaces, top3Entries, view, guessed, logSize, totalWeight) {
+function topProdFilesConnected(idx, top3Entries) {
+    if (!idx?.outEdges || !idx?.nodeById) return false;
+    const fileSet = new Set(top3Entries.map((e) => e.node.path).filter(Boolean));
+    if (fileSet.size < 2) return false;
+    const sourceIds = new Set([...top3Entries.map((e) => e.node.id), ...fileSet]);
+    for (const srcId of sourceIds) {
+        for (const edge of idx.outEdges.get(srcId) ?? []) {
+            if (edge.relation === "contains" || edge.broken) continue;
+            const tgtPath = idx.nodeById.get(edge.target)?.path ?? String(edge.target ?? "").split("#")[0];
+            const srcPath = idx.nodeById.get(srcId)?.path ?? String(srcId).split("#")[0];
+            if (tgtPath && tgtPath !== srcPath && fileSet.has(tgtPath)) return true;
+        }
+    }
+    return false;
+}
+
+function matchesSplitOrBridgeFallback(
+    ranking,
+    places,
+    prodPlaces,
+    top3Entries,
+    view,
+    guessed,
+    logSize,
+    totalWeight,
+    denomWords,
+) {
     const bridged = collectTestToProdBridgeCandidates(ranking, places, view, logSize);
     const pool = bridged.length ? [...bridged, ...top3Entries] : top3Entries;
     if (!pool.length) return null;
@@ -2594,7 +2620,25 @@ function matchesSplitOrBridgeFallback(ranking, places, prodPlaces, top3Entries, 
     if (namingWords.size < 2) return null;
     const namingWeight = [...namingWords.values()].reduce((s, w) => s + w, 0);
     if (namingWeight / totalWeight < 0.3 || namingWeight < 0.85 * logSize) return null;
-    if (!bridged.length) return { candidates: prodPlaces };
+    if (!bridged.length) {
+        const maxEntryNaming = Math.max(
+            0,
+            ...top3Entries.map((entry) => {
+                const naming = entryNamingWordSet(entry.node);
+                return [...ranking.rarity].filter(([w]) => !guessed.has(w) && entry.matched.has(w) && naming.has(w))
+                    .length;
+            }),
+        );
+        if (maxEntryNaming < 2) {
+            const matchedAny = new Set(places.slice(0, 12).flatMap((entry) => [...entry.matched]));
+            const unmatchedRare = denomWords.filter(
+                ([word, weight]) => !guessed.has(word) && weight >= 0.7 * logSize && !matchedAny.has(word),
+            ).length;
+            if (unmatchedRare >= 2) return null;
+            if (namingWeight / totalWeight < 0.45 || !topProdFilesConnected(view?.idx, top3Entries)) return null;
+        }
+        return { candidates: prodPlaces };
+    }
     const seenIds = new Set(bridged.map((e) => e.node.id));
     return { candidates: [...bridged, ...prodPlaces.filter((e) => !seenIds.has(e.node.id))] };
 }
@@ -2609,7 +2653,8 @@ function canEmitCandidatePlacesFallback(ranking, places, prodPlaces, view, isRel
     if (ranking.isVague || ranking.size < 50 || (view.graph?._nodesByPath?.size ?? 0) < 10) return null;
     const guessed = new Set(ranking.corrected.values());
     const logSize = Math.log(Math.max(2, ranking.size));
-    const totalWeight = effectiveRarityWords(ranking.rarity, ranking.size).reduce((s, [, w]) => s + w, 0) || 1;
+    const denomWords = effectiveRarityWords(ranking.rarity, ranking.size);
+    const totalWeight = denomWords.reduce((s, [, w]) => s + w, 0) || 1;
     const top3Entries = collectTop3FileEntries(prodPlaces);
     if (
         isRelevant &&
@@ -2618,7 +2663,17 @@ function canEmitCandidatePlacesFallback(ranking, places, prodPlaces, view, isRel
     ) {
         return { candidates: prodPlaces };
     }
-    return matchesSplitOrBridgeFallback(ranking, places, prodPlaces, top3Entries, view, guessed, logSize, totalWeight);
+    return matchesSplitOrBridgeFallback(
+        ranking,
+        places,
+        prodPlaces,
+        top3Entries,
+        view,
+        guessed,
+        logSize,
+        totalWeight,
+        denomWords,
+    );
 }
 
 /** A question: compact top-ranked map, source of the best implementations, then further places. */

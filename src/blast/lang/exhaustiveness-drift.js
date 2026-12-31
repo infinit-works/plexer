@@ -175,17 +175,20 @@ function isCatchAllPattern(pat, allVariants) {
 }
 
 /** Extracts all variant names of `enumName` matched by a single `match_pattern` node. */
-function variantsInMatchPattern(matchPat, enumName, info, isGlob, importedVariants) {
+function variantsInMatchPattern(matchPat, enumName, info, isGlob, importedVariants, before, editedPath, user) {
     const matched = new Set();
     let hasEnumQualifier = false;
     for (const sc of within(matchPat, /^scoped_(?:type_)?identifier$/)) {
-        if (field(sc, "path")?.text?.split("::").at(-1) === enumName) {
-            const vName = field(sc, "name")?.text;
-            if (vName) {
-                matched.add(vName);
-                hasEnumQualifier = true;
-            }
+        const qualPath = field(sc, "path")?.text ?? "";
+        if (qualPath.split("::").at(-1) !== enumName) continue;
+        const vName = field(sc, "name")?.text;
+        if (!vName || !info.allVariants.has(vName)) continue;
+        if (qualPath.includes("::") && before && user) {
+            const resolved = resolveCrossFileDecl(before, user, qualPath, { isType: true });
+            if (resolved?.path && resolved.path !== editedPath) continue;
         }
+        matched.add(vName);
+        hasEnumQualifier = true;
     }
     if (hasEnumQualifier || (!isGlob && !importedVariants.size)) return { matched, qualified: hasEnumQualifier };
     const visitPat = (node) => {
@@ -210,7 +213,7 @@ function variantsInMatchPattern(matchPat, enumName, info, isGlob, importedVarian
 }
 
 /** Checks one `match_expression` against newly added variants of `enumName`. */
-function checkOneRustMatch(matchExpr, enumName, info, isGlob, importedVariants, found) {
+function checkOneRustMatch(matchExpr, enumName, info, isGlob, importedVariants, found, resolveCtx) {
     const arms = named(field(matchExpr, "body")).filter((a) => a.type === "match_arm");
     if (!arms.length) return;
     const matched = new Set();
@@ -228,7 +231,16 @@ function checkOneRustMatch(matchExpr, enumName, info, isGlob, importedVariants, 
         ) {
             return;
         }
-        const hit = variantsInMatchPattern(pat, enumName, info, isGlob, importedVariants);
+        const hit = variantsInMatchPattern(
+            pat,
+            enumName,
+            info,
+            isGlob,
+            importedVariants,
+            resolveCtx.before,
+            resolveCtx.path,
+            resolveCtx.user,
+        );
         if (hit.qualified) qualifiedCount++;
         for (const v of hit.matched) matched.add(v);
     }
@@ -339,19 +351,54 @@ function checkVariantShapeSite(site, vName, sym, ch, found) {
     }
 }
 
+function localDeclNames(root, declTypeRe) {
+    const names = new Set();
+    if (!root) return names;
+    for (const decl of within(root, declTypeRe)) {
+        const nm = field(decl, "name")?.text;
+        if (nm) names.add(nm);
+    }
+    return names;
+}
+
+function filterTypeMapForFile(before, editedPath, user, userTree, rawMap, declTypeRe) {
+    const locals = localDeclNames(userTree, declTypeRe);
+    const out = new Map();
+    for (const [name, info] of rawMap) {
+        if (locals.has(name)) continue;
+        if (before && user) {
+            const resolved = resolveCrossFileDecl(before, user, name, { isType: true });
+            if (resolved?.path && resolved.path !== editedPath) continue;
+        }
+        out.set(name, info);
+    }
+    return out;
+}
+
 /** Checks cross-file Rust `match` expressions, patterns, and constructors against `enumMap`. */
-export function checkRustEnumExhaustivenessUses(userTree, enumMap) {
+export function checkRustEnumExhaustivenessUses(before, path, user, userTree, enumMap) {
     if (!enumMap?.size || !userTree) return [];
+    const activeMap = filterTypeMapForFile(before, path, user, userTree, enumMap, /^enum_item$/);
+    if (!activeMap.size) return [];
     const found = [];
-    const { globEnums, importedVariants } = collectCallerRustEnumImports(userTree, new Set(enumMap.keys()));
+    const resolveCtx = { before, path, user };
+    const { globEnums, importedVariants } = collectCallerRustEnumImports(userTree, new Set(activeMap.keys()));
     for (const matchExpr of within(userTree, /^match_expression$/)) {
-        for (const [enumName, info] of enumMap) {
+        for (const [enumName, info] of activeMap) {
             if (info.added.length) {
-                checkOneRustMatch(matchExpr, enumName, info, globEnums.has(enumName), importedVariants, found);
+                checkOneRustMatch(
+                    matchExpr,
+                    enumName,
+                    info,
+                    globEnums.has(enumName),
+                    importedVariants,
+                    found,
+                    resolveCtx,
+                );
             }
         }
     }
-    checkRustVariantRemovalsAndShapes(userTree, enumMap, globEnums, importedVariants, found);
+    checkRustVariantRemovalsAndShapes(userTree, activeMap, globEnums, importedVariants, found);
     return found;
 }
 
@@ -634,15 +681,24 @@ function hasTrailingNeverWitness(swStmt, cases, neverHelpers) {
 }
 
 /** Checks cross-file TS `switch` statements against discriminated-union added/removed discriminant literals. */
-export function checkTsDiscUnionSwitchUses(userTree, unionMap, callCtx) {
+export function checkTsDiscUnionSwitchUses(before, path, user, userTree, unionMap, callCtx) {
     if (!unionMap?.size || !userTree) return [];
+    const activeMap = filterTypeMapForFile(
+        before,
+        path,
+        user,
+        userTree,
+        unionMap,
+        /^(?:type_alias|interface)_declaration$/,
+    );
+    if (!activeMap.size) return [];
     const found = [];
     const neverHelpers = collectNeverHelperNames(userTree);
     for (const sw of within(userTree, /^switch_statement$/)) {
         const disc = resolveSwitchedDiscriminant(sw);
         if (!disc?.objExpr) continue;
         const typeName = tsExprTypeName(disc.objExpr, sw, callCtx);
-        const propInfo = typeName ? unionMap.get(typeName)?.get(disc.prop) : null;
+        const propInfo = typeName ? activeMap.get(typeName)?.get(disc.prop) : null;
         if (!propInfo) continue;
         const body = field(sw, "body");
         if (!body) continue;

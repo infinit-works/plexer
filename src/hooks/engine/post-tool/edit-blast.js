@@ -1225,34 +1225,36 @@ function analyzeEdit({ repoRoot, editedFile, rel, agyState, edit, opts, diskLine
         });
     const impact = linked && isNewList(agyState, absRoot, rel, linked) ? linked : null;
     let siblingLine = null;
-    const siblingTargets =
-        touched.length > 0
-            ? touched
-            : beforeText && afterText && beforeText !== afterText
-              ? resolveEditedSymbolsFromGraph(
-                    graph,
-                    rel,
-                    (() => {
-                        const { prefixLen, changedNew } = diffChunkLines(beforeText, afterText);
-                        return Array.from({ length: Math.max(1, changedNew.length) }, (_, i) => prefixLen + 1 + i);
-                    })(),
-                )
-              : [];
-    if (graph && !isTestPath(rel) && siblingTargets.length > 0) {
-        const siblings = findParallelSiblingImpls(graph, siblingTargets, {
-            maxItems: 3,
-            excludeFiles: isEditedCheck,
-        });
-        if (siblings.length > 0) {
-            const sibKey = `sib::${absRoot}::${rel}::${siblings.map((s) => `${s.path}#${s.name}`).join(",")}`;
-            if (!hasEmittedVerifyHint(agyState, sibKey)) {
-                const formatted = formatParallelSiblingsStrip(siblings, {
-                    maxBytes: Math.min(180, maxBytes),
-                    prefix: "[plexer] Siblings: ",
-                });
-                if (formatted) {
-                    markEmittedVerifyHint(agyState, sibKey);
-                    siblingLine = formatted;
+    if (graph && !coalescedQuiet && !isTestPath(rel)) {
+        const siblingTargets =
+            touched.length > 0
+                ? touched
+                : beforeText && afterText && beforeText !== afterText
+                  ? resolveEditedSymbolsFromGraph(
+                        graph,
+                        rel,
+                        (() => {
+                            const { prefixLen, changedNew } = diffChunkLines(beforeText, afterText);
+                            return Array.from({ length: Math.max(1, changedNew.length) }, (_, i) => prefixLen + 1 + i);
+                        })(),
+                    )
+                  : [];
+        if (siblingTargets.length > 0) {
+            const siblings = findParallelSiblingImpls(graph, siblingTargets, {
+                maxItems: 3,
+                excludeFiles: isEditedCheck,
+            });
+            if (siblings.length > 0) {
+                const sibKey = `sib::${absRoot}::${rel}::${siblings.map((s) => `${s.path}#${s.name}`).join(",")}`;
+                if (!hasEmittedVerifyHint(agyState, sibKey)) {
+                    const formatted = formatParallelSiblingsStrip(siblings, {
+                        maxBytes: Math.min(180, maxBytes),
+                        prefix: "[plexer] Siblings: ",
+                    });
+                    if (formatted) {
+                        markEmittedVerifyHint(agyState, sibKey);
+                        siblingLine = formatted;
+                    }
                 }
             }
         }

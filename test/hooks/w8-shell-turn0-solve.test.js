@@ -326,6 +326,23 @@ describe("Wave 8 Track 8A: Shell Compression, Inline Rust Tests, Candidate Fallb
             assert.equal(promptHint(state, [repo], "how does photosynthesis work in plants"), null);
             assert.equal(promptHint(state, [repo], "how does kubernetes schedule pods onto nodes"), null);
             assert.equal(promptHint(state, [repo], "how is the weather in Paris changing this week"), null);
+
+            // Disconnected 1-word hits across 3 unrelated files with >=2 OOV domain nouns stay silent
+            mkdirSync(join(repo, "src", "net"), { recursive: true });
+            writeFileSync(
+                join(repo, "src", "net", "throttle.js"),
+                "export function setRetryAfterHeader(ms) { return ms; }\n",
+            );
+            writeFileSync(
+                join(repo, "src", "net", "auth.js"),
+                "export function authFailedResponse() { return 401; }\n",
+            );
+            writeFileSync(
+                join(repo, "src", "net", "params.js"),
+                "export function addRouteParam(k, v) { return [k, v]; }\n",
+            );
+            await buildGraph(repo, { graphOnly: true });
+            assert.equal(promptHint(state, [repo], "add a retry to the kafka consumer when a commit fails"), null);
         });
     });
 
@@ -547,6 +564,56 @@ describe("Wave 8 Track 8A: Shell Compression, Inline Rust Tests, Candidate Fallb
                 blockStop.reason,
                 "[plexer] Verify coupled tests before stopping: `plexer test test/billing.test.js`.",
             );
+        });
+    });
+
+    it("Deliverable 6 regression: AGY prompt + edit + Stop with zero test runs stays silent", async () => {
+        await withTempRepo("plexer-w8-stop-notest-", async (repo) => {
+            mkdirSync(join(repo, "src"), { recursive: true });
+            mkdirSync(join(repo, "test"), { recursive: true });
+            writeFileSync(join(repo, "package.json"), JSON.stringify({ name: "stop-notest", type: "module" }));
+            const prodPath = join(repo, "src", "billing.js");
+            writeFileSync(prodPath, "export function calcTax(n) { return n * 0.1; }\n");
+            writeFileSync(
+                join(repo, "test", "billing.test.js"),
+                'import { calcTax } from "../src/billing.js";\nconsole.log(calcTax(10));\n',
+            );
+            await buildGraph(repo, { graphOnly: true });
+
+            const store = new Map();
+            const opts = { captureStdout: true, sessionStore: store, envFlags: { noDaemon: true } };
+            const sid = "stop-agy-notest";
+
+            await handleAgyPreInvocation(
+                { conversationId: sid, workspacePaths: [repo], prompt: "Apply the requested edit." },
+                opts,
+            );
+            writeFileSync(prodPath, "export function calcTax(n) { return n * 0.25; }\n");
+            await handleAgyPostTool(
+                {
+                    conversationId: sid,
+                    workspacePaths: [repo],
+                    toolCall: {
+                        name: "edit_file",
+                        args: { Path: prodPath, Target: "n * 0.1", Replacement: "n * 0.25" },
+                    },
+                },
+                opts,
+            );
+            const stop = JSON.parse(
+                await handleAgyStop(
+                    {
+                        conversationId: sid,
+                        workspacePaths: [repo],
+                        cwd: repo,
+                        fullyIdle: true,
+                        terminationReason: "NO_TOOL_CALL",
+                    },
+                    opts,
+                ),
+            );
+            assert.equal(stop.decision, "allow");
+            assert.equal(store.get(sid).coupledTestStopContinued, false);
         });
     });
 });

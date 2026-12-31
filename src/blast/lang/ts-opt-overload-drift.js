@@ -12,7 +12,7 @@
 import { field, named } from "../../graph/types/nodes.js";
 import { plural } from "../../util/spans.js";
 import { functionsOf, misfit } from "../call-fit.js";
-import { lastName, suffixOf } from "../project.js";
+import { lastName, resolveCrossFileDecl, suffixOf } from "../project.js";
 import { tsLiteralKey } from "../ts-fit.js";
 import { classifyType, fitsCategory, langOfPath, typeOfArg } from "../type-fit.js";
 
@@ -93,9 +93,9 @@ function collectExportedTsObjectTypes(root) {
 
 /**
  * Detects exported TS `interface` / object `type` properties changing `prop?: T` -> `prop: T`
- * (strictly excluding `T` containing `undefined` / `any` / `unknown`).
+ * (strictly excluding `T` containing `undefined` / `any` / `unknown` or nullable type aliases).
  */
-export function tsOptToReqProps(beforeRoot, afterRoot) {
+export function tsOptToReqProps(beforeRoot, afterRoot, afterCtx = null) {
     if (!beforeRoot || !afterRoot) return null;
     const oldMap = collectExportedTsObjectTypes(beforeRoot);
     const newMap = collectExportedTsObjectTypes(afterRoot);
@@ -110,11 +110,36 @@ export function tsOptToReqProps(beforeRoot, afterRoot) {
             const ov = oldProps.get(p);
             if (!ov || !ov.isOpt || nv.isOpt) continue;
             if (tsTypeAllowsUndefinedOrOpen(nv.typeNode)) continue;
+            const cls = classifyType(nv.typeNode, "ts", afterRoot, new Set(), afterCtx);
+            if (!cls || cls.kind === "open" || cls.nullable) continue;
             newlyRequired.push(p);
         }
         if (newlyRequired.length) out.set(typeName, { newlyRequired, oldRequired });
     }
     return out.size ? out : null;
+}
+
+function localTsTypeNames(root) {
+    const names = new Set();
+    if (!root) return names;
+    for (const decl of within(root, /^(?:interface|type_alias)_declaration$/)) {
+        const nm = field(decl, "name")?.text;
+        if (nm) names.add(nm);
+    }
+    return names;
+}
+
+function filterOptMapForFile(before, editedPath, sitePath, siteRoot, optMap) {
+    if (!optMap?.size || !sitePath || sitePath === editedPath) return optMap;
+    const locals = localTsTypeNames(siteRoot);
+    const out = new Map();
+    for (const [typeName, info] of optMap) {
+        if (locals.has(typeName)) continue;
+        const resolved = before ? resolveCrossFileDecl(before, sitePath, typeName, { isType: true }) : null;
+        if (resolved?.path && resolved.path !== editedPath) continue;
+        out.set(typeName, info);
+    }
+    return out;
 }
 
 /** Matches an exact target TS type `T` (or `Readonly<T>`, `Required<T>`, `T | null | undefined`, NEVER `Partial<T>`). */
@@ -166,8 +191,8 @@ function checkOptToReqObjExpr(rawExpr, typeName, info, found) {
     }
 }
 
-/** Resolves declared parameter type AST nodes for a TS call/new expression via linker or local fn decl. */
-function tsCallParamTypes(before, file, userTree, callNode) {
+/** Resolves declared parameter type AST nodes plus target file info for a TS call/new expression. */
+function tsCallParamTypes(before, file, user, userTree, callNode) {
     const line = lineOf(callNode);
     const isNew = callNode.type === "new_expression";
     const calleeName = (isNew ? field(callNode, "constructor") : field(callNode, "function"))?.text
@@ -201,9 +226,10 @@ function tsCallParamTypes(before, file, userTree, callNode) {
                 if (ctor?.node) target = ctor.node;
             }
             if (!before.files.has(target.path)) continue;
+            const targetRoot = before.tree(target.path);
             const start = Number(/\d+/.exec(target.span ?? "")?.[0] ?? 0);
-            const res = readParams(before.tree(target.path), start, isNew);
-            if (res) return res;
+            const pTypes = readParams(targetRoot, start, isNew);
+            if (pTypes) return { pTypes, targetPath: target.path, targetRoot };
         }
     }
     if (!isNew && calleeName) {
@@ -211,7 +237,11 @@ function tsCallParamTypes(before, file, userTree, callNode) {
             (f) => field(f, "name")?.text === calleeName,
         );
         if (localFns.length === 1) {
-            return named(field(localFns[0], "parameters")).map((p) => field(p, "type"));
+            return {
+                pTypes: named(field(localFns[0], "parameters")).map((p) => field(p, "type")),
+                targetPath: user,
+                targetRoot: userTree,
+            };
         }
     }
     return null;
@@ -235,24 +265,35 @@ function matchReturnType(encFn, optMap) {
 }
 
 /** Checks cross-file TS var decls, satisfies, returns, arrow bodies, and call args against `optMap`. */
-export function checkTsOptToReqUses(before, file, userTree, optMap) {
+export function checkTsOptToReqUses(before, editedPath, user, file, userTree, optMap) {
     if (!optMap?.size || !userTree) return [];
+    const userOptMap = filterOptMapForFile(before, editedPath, user, userTree, optMap);
+    const callMapCache = new Map();
+    const callMapFor = (targetPath, targetRoot) => {
+        if (callMapCache.has(targetPath)) return callMapCache.get(targetPath);
+        const filtered =
+            targetPath === user ? userOptMap : filterOptMapForFile(before, editedPath, targetPath, targetRoot, optMap);
+        callMapCache.set(targetPath, filtered);
+        return filtered;
+    };
     const found = [];
     for (const cur of within(
         userTree,
         /^(?:variable_declarator|satisfies_expression|return_statement|arrow_function|call_expression|new_expression)$/,
     )) {
         if (cur.type === "variable_declarator") {
-            const hit = matchExactTsType(field(cur, "type"), optMap);
+            const hit = userOptMap.size ? matchExactTsType(field(cur, "type"), userOptMap) : null;
             if (hit) checkOptToReqObjExpr(field(cur, "value"), hit[0], hit[1], found);
         } else if (cur.type === "satisfies_expression") {
-            const hit = matchExactTsType(cur.namedChildren.at(-1), optMap);
+            const hit = userOptMap.size ? matchExactTsType(cur.namedChildren.at(-1), userOptMap) : null;
             if (hit) checkOptToReqObjExpr(cur.namedChildren[0], hit[0], hit[1], found);
         } else if (cur.type === "arrow_function") {
             const body = field(cur, "body");
-            const hit = body && body.type !== "statement_block" ? matchReturnType(cur, optMap) : null;
+            const hit =
+                userOptMap.size && body && body.type !== "statement_block" ? matchReturnType(cur, userOptMap) : null;
             if (hit) checkOptToReqObjExpr(body, hit[0], hit[1], found);
         } else if (cur.type === "return_statement") {
+            if (!userOptMap.size) continue;
             let enc = cur.parent;
             while (
                 enc &&
@@ -260,15 +301,17 @@ export function checkTsOptToReqUses(before, file, userTree, optMap) {
             ) {
                 enc = enc.parent;
             }
-            const hit = enc ? matchReturnType(enc, optMap) : null;
+            const hit = enc ? matchReturnType(enc, userOptMap) : null;
             if (hit) checkOptToReqObjExpr(cur.namedChildren[0], hit[0], hit[1], found);
         } else if (cur.type === "call_expression" || cur.type === "new_expression") {
             const args = named(field(cur, "arguments"));
             if (!args.some((a) => /^(?:object|ternary_expression)$/.test(unwrapExpr(a)?.type ?? ""))) continue;
-            const pTypes = tsCallParamTypes(before, file, userTree, cur);
-            if (!pTypes) continue;
-            for (let i = 0; i < Math.min(args.length, pTypes.length); i++) {
-                const hit = matchExactTsType(pTypes[i], optMap);
+            const callInfo = tsCallParamTypes(before, file, user, userTree, cur);
+            if (!callInfo) continue;
+            const targetOptMap = callMapFor(callInfo.targetPath, callInfo.targetRoot);
+            if (!targetOptMap.size) continue;
+            for (let i = 0; i < Math.min(args.length, callInfo.pTypes.length); i++) {
+                const hit = matchExactTsType(callInfo.pTypes[i], targetOptMap);
                 if (hit) checkOptToReqObjExpr(args[i], hit[0], hit[1], found);
             }
         }

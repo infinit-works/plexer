@@ -351,6 +351,7 @@ function targetRejectsTightened(typeNode, lang, targetRoot, targetPath, before, 
 /** Looks up the target parameter descriptor `{ type, isOptional, value, root, path }` for `outerCall` at `argIdx`. */
 function resolveOuterParamInfo(before, file, outerCall, argIdx) {
     const line = lineOf(outerCall);
+    const outerCallee = field(outerCall, "function")?.text?.split(/\.|::/).at(-1);
     const { evaluator } = before.linker;
     for (const uses of Object.values(file?.uses ?? {})) {
         for (let i = 0; i < uses.length; i += 3) {
@@ -361,6 +362,7 @@ function resolveOuterParamInfo(before, file, outerCall, argIdx) {
             if (!/^(?:function|method)$/.test(target.kind)) continue;
             const [start, end] = rangeOf(target.span);
             const last = target.name.split(".").at(-1);
+            if (outerCallee && last !== outerCallee) continue;
             const fn = functionsOf(target.path, before.tree(target.path)).find(
                 (one) => one.name === last && one.line >= start && one.line <= end,
             );
@@ -381,6 +383,8 @@ function resolveLocalParamInfo(user, userTree, outerCall, argIdx) {
     return param?.type ? { ...param, root: userTree, path: user } : null;
 }
 
+const SPREAD_ARG_RE = /^(?:spread_element|list_splat|dictionary_splat)$/;
+
 /** True when passing `at` directly into an outer call, typed var, or typed return violates non-nullability. */
 function isTypedNonNullFlowWitness(at, info, before, file, user, userTree) {
     const p = at.parent;
@@ -388,8 +392,10 @@ function isTypedNonNullFlowWitness(at, info, before, file, user, userTree) {
     // 1. Direct pass as argument to a typed non-nullable parameter
     if (p.type === "arguments" || p.type === "argument_list") {
         const outerCall = p.parent;
-        const idx = named(p).findIndex((c) => c.id === at.id);
+        const allArgs = named(p);
+        const idx = allArgs.findIndex((c) => c.id === at.id);
         if (!outerCall || idx < 0) return false;
+        if (allArgs.slice(0, idx).some((a) => SPREAD_ARG_RE.test(a.type))) return false;
         const param =
             resolveOuterParamInfo(before, file, outerCall, idx) ??
             resolveLocalParamInfo(user, userTree, outerCall, idx);
@@ -451,7 +457,128 @@ function directAssignedLocal(at, lang) {
     return null;
 }
 
-/** True when a Rust local variable `varName` is used in an unguarded dereference or non-null flow after `declStmt`. */
+const PATTERN_CONTAINER_RE = /^(?:tuple_pattern|slice_pattern|or_pattern|object_pattern|array_pattern|pattern_list)$/;
+const FUNC_BOUNDARY_RE = /^(?:function|method|arrow|closure)_(?:declaration|definition|item|expression)$|^lambda$/;
+
+/** True when a Rust/TS/Python binding pattern introduces `varName`. */
+function patternBindsName(pat, varName) {
+    if (!pat || !varName) return false;
+    if (
+        pat.type === "identifier" ||
+        pat.type === "shorthand_property_identifier_pattern" ||
+        pat.type === "shorthand_field_identifier"
+    ) {
+        return pat.text === varName;
+    }
+    if (pat.type === "match_pattern") return patternBindsName(pat.namedChildren[0], varName);
+    if (
+        pat.type === "mut_pattern" ||
+        pat.type === "ref_pattern" ||
+        pat.type === "rest_pattern" ||
+        pat.type === "list_splat_pattern"
+    ) {
+        return patternBindsName(pat.namedChildren[0], varName);
+    }
+    if (pat.type === "pair_pattern") return patternBindsName(field(pat, "value"), varName);
+    if (pat.type === "assignment_pattern" || pat.type === "object_assignment_pattern") {
+        return patternBindsName(field(pat, "left"), varName);
+    }
+    if (pat.type === "tuple_struct_pattern") {
+        return pat.namedChildren.slice(1).some((c) => patternBindsName(c, varName));
+    }
+    if (pat.type === "struct_pattern") {
+        return pat.namedChildren.some((c) =>
+            c.type === "field_pattern"
+                ? patternBindsName(field(c, "pattern") ?? c.namedChildren.at(-1), varName)
+                : c.type === "shorthand_field_identifier" && c.text === varName,
+        );
+    }
+    if (pat.type === "field_pattern") {
+        return patternBindsName(field(pat, "pattern") ?? pat.namedChildren.at(-1), varName);
+    }
+    if (PATTERN_CONTAINER_RE.test(pat.type)) {
+        return pat.namedChildren.some((c) => patternBindsName(c, varName));
+    }
+    return false;
+}
+
+function isRustShadowReassign(stmt, varName) {
+    if (stmt?.type !== "expression_statement") return false;
+    const expr = stmt.namedChildren[0];
+    return (
+        expr?.type === "assignment_expression" &&
+        field(expr, "left")?.type === "identifier" &&
+        field(expr, "left")?.text === varName
+    );
+}
+
+function checkShadowingStmt(stmt, varName, lang, visit) {
+    if (lang === "py" && isPyEarlyGuardOrReassign(stmt, varName)) return "stop";
+    if (lang === "rs") {
+        if (stmt.type === "let_declaration" && patternBindsName(field(stmt, "pattern"), varName)) {
+            return visit(field(stmt, "value")) ? "hit" : "stop";
+        }
+        if (isRustShadowReassign(stmt, varName)) {
+            return visit(field(stmt.namedChildren[0], "right")) ? "hit" : "stop";
+        }
+    }
+    if (lang === "ts" && (stmt.type === "lexical_declaration" || stmt.type === "variable_declaration")) {
+        for (const decl of stmt.namedChildren) {
+            if (decl.type === "variable_declarator" && patternBindsName(field(decl, "name"), varName)) {
+                return visit(field(decl, "value")) ? "hit" : "stop";
+            }
+        }
+    }
+    return "continue";
+}
+
+function visitScopedBranch(node, varName, lang, visit, visitSeq) {
+    if (lang === "rs") {
+        if (node.type === "if_expression" || node.type === "while_expression") {
+            const cond = field(node, "condition");
+            if (cond?.type === "let_condition" && patternBindsName(field(cond, "pattern"), varName)) {
+                return Boolean(visit(field(cond, "value")) || visit(field(node, "alternative")));
+            }
+            return null;
+        }
+        if (node.type === "match_arm" && patternBindsName(field(node, "pattern"), varName)) return false;
+        if (node.type === "for_expression" && patternBindsName(field(node, "pattern"), varName)) {
+            return Boolean(visit(field(node, "value")));
+        }
+        if (node.type === "block") return visitSeq(node.namedChildren, 0, node.namedChildren.length);
+        return null;
+    }
+    if (lang === "ts") {
+        if (node.type === "statement_block") return visitSeq(node.namedChildren, 0, node.namedChildren.length);
+        if (
+            (node.type === "for_in_statement" || node.type === "for_of_statement") &&
+            patternBindsName(field(node, "left"), varName)
+        ) {
+            return Boolean(visit(field(node, "right")));
+        }
+        if (node.type === "catch_clause" && patternBindsName(field(node, "parameter"), varName)) return false;
+        return null;
+    }
+    if (lang === "py") {
+        if (node.type === "block") return visitSeq(node.namedChildren, 0, node.namedChildren.length);
+        if (node.type === "for_statement" && patternBindsName(field(node, "left"), varName)) {
+            return Boolean(visit(field(node, "right")));
+        }
+        if (
+            node.type === "except_clause" &&
+            node.namedChildren.some(
+                (c) =>
+                    (c.type === "as_pattern" && patternBindsName(field(c, "alias"), varName)) ||
+                    (c.type === "identifier" && c.text === varName),
+            )
+        ) {
+            return false;
+        }
+    }
+    return null;
+}
+
+/** True when a local variable `varName` is used in an unguarded dereference or non-null flow after `declStmt`. */
 function hasUnguardedLocalWitness(local, info, before, file, user, userTree) {
     const block = local.stmt?.parent;
     if (!block) return false;
@@ -464,20 +591,25 @@ function hasUnguardedLocalWitness(local, info, before, file, user, userTree) {
         if (isDirectDerefWitness(id, info)) return true;
         return isTypedNonNullFlowWitness(id, info, before, file, user, userTree);
     };
+    const visitSeq = (seq, from, to) => {
+        for (let i = from; i < Math.min(seq.length, to); i++) {
+            const state = checkShadowingStmt(seq[i], local.name, info.lang, visit);
+            if (state === "hit") return true;
+            if (state === "stop") return false;
+            if (visit(seq[i])) return true;
+        }
+        return false;
+    };
     const visit = (node) => {
         if (!node) return false;
         if (node.type === "identifier" && node.text === local.name && checkId(node)) return true;
-        if (/^(?:function|method|arrow|closure)_(?:declaration|definition|item|expression)$|^lambda$/.test(node.type)) {
-            return false;
-        }
+        if (FUNC_BOUNDARY_RE.test(node.type)) return false;
+        const scoped = visitScopedBranch(node, local.name, info.lang, visit, visitSeq);
+        if (scoped !== null) return scoped;
         for (const c of node.namedChildren) if (visit(c)) return true;
         return false;
     };
-    for (let i = startIdx + 1; i < Math.min(kids.length, startIdx + 80); i++) {
-        if (info.lang === "py" && isPyEarlyGuardOrReassign(kids[i], local.name)) return false;
-        if (visit(kids[i])) return true;
-    }
-    return false;
+    return visitSeq(kids, startIdx + 1, startIdx + 80);
 }
 
 /** Checks one cross-file call node `callNode` against return tightening `info`. */

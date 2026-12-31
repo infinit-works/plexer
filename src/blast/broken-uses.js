@@ -1116,10 +1116,10 @@ function checkTsDriftExtras(ctx, hasAnyName, makeCallCtx, emit) {
         emit(checkTsDiscriminatedUnionUses(before, files[0], getCallerRoot(), edit.tsDiscUnions, makeCallCtx()));
     }
     if (edit.tsDiscSwitchChanges?.size && source.includes("switch")) {
-        emit(checkTsDiscUnionSwitchUses(getCallerRoot(), edit.tsDiscSwitchChanges, makeCallCtx()));
+        emit(checkTsDiscUnionSwitchUses(before, path, user, getCallerRoot(), edit.tsDiscSwitchChanges, makeCallCtx()));
     }
     if (edit.tsOptToReq?.size && source.includes("{")) {
-        const hits = checkTsOptToReqUses(before, files[0], getCallerRoot(), edit.tsOptToReq).filter((h) => {
+        const hits = checkTsOptToReqUses(before, path, user, files[0], getCallerRoot(), edit.tsOptToReq).filter((h) => {
             for (const existing of ctx.lost.values()) {
                 if (existing.line === h.line && existing.reason?.startsWith(h.reason)) return false;
             }
@@ -1193,7 +1193,7 @@ function checkRustDriftExtras(ctx, hasAnyName, makeCallCtx, emit) {
         emit(checkRustResultAliasUses(edit.before, edit.path, files[0], getCallerRoot(), source, edit.rustResAliases));
     }
     if (edit.rustEnumExhaust?.size && hasAnyName(edit.rustEnumExhaust.keys())) {
-        emit(checkRustEnumExhaustivenessUses(getCallerRoot(), edit.rustEnumExhaust));
+        emit(checkRustEnumExhaustivenessUses(edit.before, edit.path, user, getCallerRoot(), edit.rustEnumExhaust));
     }
     if (edit.rustMutTighten?.size && hasAnyName([...edit.rustMutTighten.keys()].map(lastName))) {
         emit(checkRustMutabilityUses(edit.before, edit.path, files[0], getCallerRoot(), edit.rustMutTighten));
@@ -1994,7 +1994,7 @@ function collectTsEditState({
             hasT && texts[0].includes("|")
                 ? tsDiscUnionExhaustivenessChanges(beforeRoot, afterRoot, beforeCtx, afterCtx)
                 : null,
-        tsOptToReq: hasT && texts[0].includes("?") ? tsOptToReqProps(beforeRoot, afterRoot) : null,
+        tsOptToReq: hasT && texts[0].includes("?") ? tsOptToReqProps(beforeRoot, afterRoot, afterCtx) : null,
         removedOverloads:
             changed.size > 0 || kinds.hasClass || hasT ? removedOverloadChanges(path, beforeRoot, afterRoot) : null,
         nullableReturnTighten:
