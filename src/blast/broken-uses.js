@@ -1935,31 +1935,6 @@ function buildTypeCtx(before, after, path) {
             if (cls?.kind !== "nominal" || !cls.name) return false;
             return checkTsNameAllowsPromise(cls.name);
         };
-        const tsNominalCache = new Map();
-        ctx.isConcreteTsNominal = (name) => {
-            if (!name || name.length <= 1) return false;
-            if (tsNominalCache.has(name)) return tsNominalCache.get(name);
-            const decls = (p) =>
-                p.linker.repository.named(name).filter((n) => /^(?:type|interface|class|enum)$/.test(n.kind));
-            const all = [...decls(before), ...decls(after)];
-            const res = all.length > 0 && all.every((n) => n.kind !== "type");
-            tsNominalCache.set(name, res);
-            return res;
-        };
-    }
-    if (/\.pyi?$/.test(path)) {
-        const pyClassCache = new Map();
-        const PY_STRUCTURAL_BASE_RE = /\b(?:Protocol|TypedDict|ABC|ABCMeta|metaclass)\b/;
-        ctx.isConcretePyClass = (name) => {
-            if (!name || name.length <= 1) return false;
-            if (pyClassCache.has(name)) return pyClassCache.get(name);
-            const all = [...before.linker.repository.named(name), ...after.linker.repository.named(name)];
-            const res =
-                all.length > 0 &&
-                all.every((n) => n.kind === "class" && !PY_STRUCTURAL_BASE_RE.test(n.signature ?? ""));
-            pyClassCache.set(name, res);
-            return res;
-        };
     }
     return ctx;
 }

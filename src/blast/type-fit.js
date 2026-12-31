@@ -452,13 +452,8 @@ function fitsSameCategory(argCls, targetCls, lang, opts) {
 }
 
 /** Checks safe cross-category overlaps when `argCls.kind !== targetCls.kind`. */
-function fitsCrossCategory(argCls, targetCls, lang, opts = null) {
-    if (
-        argCls.kind === "object" &&
-        (targetCls.kind === "map" ||
-            (targetCls.kind === "nominal" && !(lang === "py" && opts?.isConcretePyClass?.(targetCls.name))))
-    )
-        return true;
+function fitsCrossCategory(argCls, targetCls, lang) {
+    if (argCls.kind === "object" && (targetCls.kind === "nominal" || targetCls.kind === "map")) return true;
     if (argCls.kind === "map" && targetCls.kind === "object") return true;
     if (
         lang === "go" &&
@@ -471,13 +466,9 @@ function fitsCrossCategory(argCls, targetCls, lang, opts = null) {
         if (targetCls.isPySequence && (argCls.kind === "string" || argCls.kind === "bytes")) return true;
         if (targetCls.isPyIterable && /^(?:string|bytes|map|object)$/.test(argCls.kind)) return true;
         if (argCls.kind === "nominal" && targetCls.kind === "function") return true;
-        if (targetCls.kind === "nominal") return !opts?.isConcretePyClass?.(targetCls.name);
     }
-    if (lang === "ts" && targetCls.kind === "nominal" && argCls.kind !== "symbol") {
-        if (argCls.kind === "void" && !targetCls.nullable && opts?.isConcreteTsNominal?.(targetCls.name)) return false;
-        return true;
-    }
-    return lang === "luau" && targetCls.kind === "nominal";
+    if (lang === "ts" && targetCls.kind === "nominal" && argCls.kind !== "symbol") return true;
+    return (lang === "luau" || lang === "py") && targetCls.kind === "nominal";
 }
 
 /** True when `argCls` could satisfy `targetCls` in `lang` (conservative: returns true when uncertain). */
@@ -509,7 +500,7 @@ export function fitsCategory(argCls, targetCls, lang, opts = null) {
     if (argCls.kind === "boolean" && targetCls.kind === "number" && lang === "py") return true;
     return argCls.kind === targetCls.kind
         ? fitsSameCategory(argCls, targetCls, lang, opts)
-        : fitsCrossCategory(argCls, targetCls, lang, opts);
+        : fitsCrossCategory(argCls, targetCls, lang);
 }
 
 /**
@@ -883,11 +874,6 @@ function builtinCtorExprType(node, lang) {
             if (ctor === "Map") return { kind: "map", raw: "Map" };
             if (ctor === "Set") return { kind: "list", raw: "Set" };
             if (TS_BYTES_RE.test(ctor)) return { kind: "bytes", raw: ctor };
-            if (/^(?:[A-Za-z_$][\w$]*\.)*[A-Z][\w$]*$/.test(ctor)) {
-                const last = ctor.split(".").at(-1);
-                if (!/^(?:String|Number|Boolean|Function|Object|Proxy)$/.test(last))
-                    return { kind: "nominal", name: last, raw: ctor, isPointer: false, isQualified: false };
-            }
         }
         return null;
     }
@@ -1563,14 +1549,13 @@ function isImplicitTailReturn(node, lang) {
 function isIncompatibleFlowReturnUse(at, parent, { was, is }, lang, callerRoot, ctx) {
     const mismatches = (targetCls) =>
         Boolean(targetCls && fitsCategory(was, targetCls, lang, ctx) && !fitsCategory(is, targetCls, lang, ctx));
-    const rCtx = callerResolveCtx(ctx);
     if (parent.type === "variable_declarator" || parent.type === "let_declaration") {
         const ann = field(parent, "type");
-        if (ann && mismatches(classifyType(ann, lang, callerRoot, new Set(), rCtx))) return true;
+        if (ann && mismatches(classifyType(ann, lang, callerRoot))) return true;
     }
     if (lang === "go" && parent.type === "expression_list" && parent.parent?.type === "var_spec") {
         const ann = field(parent.parent, "type");
-        if (ann && mismatches(classifyType(ann, lang, callerRoot, new Set(), rCtx))) return true;
+        if (ann && mismatches(classifyType(ann, lang, callerRoot))) return true;
     }
     if (lang === "go" && parent.type === "expression_list" && parent.parent?.type === "assignment_statement") {
         const asgn = parent.parent;
@@ -1581,13 +1566,6 @@ function isIncompatibleFlowReturnUse(at, parent, { was, is }, lang, callerRoot, 
             if (mismatches(lookupLocalType(lhs[idx].text, at, lang, callerRoot, ctx))) return true;
         }
     }
-    if (lang === "py" && parent.type === "assignment" && field(parent, "right")?.id === at.id) {
-        const ann = field(parent, "type");
-        if (ann && mismatches(classifyType(ann, lang, callerRoot, new Set(), rCtx))) return true;
-        const lhs = field(parent, "left");
-        if (!ann && lhs?.type === "identifier" && mismatches(lookupLocalType(lhs.text, at, lang, callerRoot, ctx)))
-            return true;
-    }
     if (lang === "rs" && parent.type === "field_initializer" && field(parent, "value")?.id === at.id) {
         const list = parent.parent;
         const structExpr = list?.type === "field_initializer_list" ? list.parent : null;
@@ -1597,7 +1575,7 @@ function isIncompatibleFlowReturnUse(at, parent, { was, is }, lang, callerRoot, 
                 : null;
         const fieldName = field(parent, "field")?.text;
         const fieldCls =
-            (structName && fieldName && rustStructFieldTypeByName(structName, fieldName, callerRoot, rCtx)) ||
+            (structName && fieldName && rustStructFieldTypeByName(structName, fieldName, callerRoot)) ||
             (structName && fieldName && ctx?.rustFieldTypeOf?.(structName, fieldName)) ||
             null;
         if (fieldCls && mismatches(fieldCls)) return true;
@@ -2072,8 +2050,7 @@ function isSyncParentUse(cur, p, node, lang, ctx, rCtx, isSyncReturn) {
         const mac = field(p.parent, "macro")?.text ?? "";
         return !ASYNC_COMBINATOR_RE.test(mac) && !/\bpin\b/.test(mac);
     }
-    if (p.type === "return_statement" || p.type === "return_expression" || isImplicitTailReturn(cur, lang))
-        return isSyncReturn(cur);
+    if (p.type === "return_statement" || p.type === "return_expression") return isSyncReturn(cur);
     return isSyncDeclOrAssignParent(p, cur, lang, ctx, rCtx);
 }
 
