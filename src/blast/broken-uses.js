@@ -575,9 +575,30 @@ const FUNCTION = /^(?:function|method)$/,
     CONSTRUCTORS = ["__init__", "constructor", "__construct", "initialize", "init"];
 
 /** The functions that a call can run, for a class its constructors. Null for what is not known. */
+/** When an evaluator union (`anyOf`) resolves unanimously to a single non-guess node, returns its representative value. */
+function unanimousValue(linker, file, value, { allowInstance = false } = {}) {
+    if (!value) return null;
+    if (!value.anyOf) return value;
+    const items = value.anyOf;
+    if (!items.length) return null;
+    const first = items[0];
+    if (!first?.node || (!allowInstance && first.isInstance)) return null;
+    for (const one of items) {
+        if (
+            one?.node?.id !== first.node.id ||
+            (!allowInstance && one.isInstance) ||
+            linker.isGuess(one, file) ||
+            linker.isGuess(one.receiver, file)
+        )
+            return null;
+    }
+    return first;
+}
+
 function calledBy(linker, file, term) {
     const { evaluator, repository } = linker,
-        value = evaluator.evaluate(file, term);
+        raw = evaluator.evaluate(file, term),
+        value = unanimousValue(linker, file, raw);
     if (!value?.node || value.isInstance || linker.isGuess(value, file) || linker.isGuess(value.receiver, file))
         return null;
     if (!/^(?:class|struct|record|enum)$/.test(value.node.kind))
@@ -810,7 +831,12 @@ function checkMemberFieldUse(ctx, line, isCall, term) {
     if (op !== "get" || !rawProp) return;
     if (ctx.isRust && edit.narrowedRustFields?.size && rawProp.startsWith(".")) {
         const fieldName = rawProp.slice(1);
-        const held = linkers[0].evaluator.held(linkers[0].evaluator.evaluate(files[0], recv));
+        const held = unanimousValue(
+            linkers[0],
+            files[0],
+            linkers[0].evaluator.held(linkers[0].evaluator.evaluate(files[0], recv)),
+            { allowInstance: true },
+        );
         if (held?.node?.path !== edit.path) return;
         const structName = suffixOf(held.node.id);
         const visChange = edit.narrowedRustFields.get(structName)?.get(fieldName);
@@ -823,7 +849,12 @@ function checkMemberFieldUse(ctx, line, isCall, term) {
         return;
     }
     if (edit.path.endsWith(".go") && user.endsWith(".go") && edit.goStructFieldChanges?.size) {
-        const held = linkers[0].evaluator.held(linkers[0].evaluator.evaluate(files[0], recv));
+        const held = unanimousValue(
+            linkers[0],
+            files[0],
+            linkers[0].evaluator.held(linkers[0].evaluator.evaluate(files[0], recv)),
+            { allowInstance: true },
+        );
         if (held?.node?.path !== edit.path) return;
         const structName = suffixOf(held.node.id);
         const ch = edit.goStructFieldChanges.get(structName)?.fieldMap?.get(rawProp);
@@ -1586,7 +1617,7 @@ function withoutPassedOn(found, path, luauLinks) {
  */
 export function readEdit(root, path, beforeText, afterText, project = Project.open(root)) {
     if (!project || !isCodeSourceFile(path)) return null;
-    project.read([path]);
+    project.take([path]);
     const texts = [beforeText, afterText],
         [old, now] = texts.map((text) => project.extract(path, text));
     const isUnfinished = hasErrors(now) && !hasErrors(old);

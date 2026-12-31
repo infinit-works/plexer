@@ -18,8 +18,8 @@ const STRING_RE = /^(?:string|str|String|&(?:'\w+\s+)?str)$/;
 const BOOL_RE = /^bool(?:ean)?$/;
 const OPEN_NAME_RE = /^(?:any|unknown|never|object|Any|Object|interface\s*\{\s*\}|[A-Z])$/;
 const RESULT_RE = /^(?:(?:[A-Za-z_]\w*::)*)?(?:Result|IoResult|ParseResult)\b/;
-const OPTION_RE = /^(?:(?:std::option::)?Option|Optional)\b/;
-const CALLABLE_RE = /^(?:(?:t|typing)\.)?Callable\b|^Function$/;
+const OPTION_RE = /^(?:(?:std::option::)?Option|(?:(?:t|typing|typing_extensions)\.)?Optional)\b/;
+const CALLABLE_RE = /^(?:(?:t|typing|typing_extensions|cabc|collections\.abc)\.)?Callable\b|^Function$/;
 
 const LITERALS = {
     number: /^(?:number|integer|float|(?:int|integer|float)_literal)$/,
@@ -145,6 +145,8 @@ function classifyRustSelf(typeNode, lang, root, seen, resolveCtx = null) {
     return { kind: "open", raw: "Self" };
 }
 
+const PY_TYPING_PREFIX_RE = /^(?:(?:t|typing|typing_extensions|cabc|collections\.abc)\.)?/;
+
 /** Classifies built-in primitive type names, or returns null. */
 function classifyPrimitiveType(raw, lang) {
     if (NUMERIC_RE.test(raw)) return { kind: "number", raw };
@@ -158,6 +160,13 @@ function classifyPrimitiveType(raw, lang) {
     if (raw === "char" && lang === "rs") return { kind: "char", raw };
     if (/^(?:void|undefined|null|nil|None|\(\))$/.test(raw)) return { kind: "void", raw };
     if (CALLABLE_RE.test(raw)) return { kind: "function", isGenericCallable: raw === "Function", raw };
+    if (lang === "py") {
+        const bare = raw.replace(PY_TYPING_PREFIX_RE, "");
+        if (/^(?:list|List|set|Set|frozenset|FrozenSet|tuple|Tuple)$/.test(bare)) return { kind: "list", raw };
+        if (/^(?:dict|Dict|Mapping|MutableMapping)$/.test(bare)) return { kind: "map", raw };
+        if (/^(?:Sequence|MutableSequence)$/.test(bare)) return { kind: "list", isPySequence: true, raw };
+        if (/^(?:Iterable|Collection)$/.test(bare)) return { kind: "list", isPyIterable: true, raw };
+    }
     return null;
 }
 
@@ -165,6 +174,7 @@ function classifyPrimitiveType(raw, lang) {
 function genericTypeArgs(node, lang) {
     const ta = field(node, "type_arguments");
     if (ta) return ta.namedChildren.filter((c) => !(lang === "rs" && c.type === "lifetime"));
+    if (lang === "py" && node.type === "subscript") return node.namedChildren.slice(1);
     const second = node.namedChildren[1];
     return second?.namedChildren ?? [];
 }
@@ -182,7 +192,7 @@ function countPyTupleElements(raw) {
     return count;
 }
 
-/** Classifies generic/wrapper types (`Result`, `Option`, `Tuple`, `Vec`, `Record`, `Promise`), or returns null. */
+/** Classifies generic/wrapper types (`Result`, `Option`, `Union`, `Tuple`, `Vec`, `Record`, `Promise`), or returns null. */
 function classifyWrapperType(node, raw, lang, root, seen, resolveCtx = null) {
     const firstArg = () => {
         const arg = genericTypeArgs(node, lang)[0];
@@ -198,8 +208,33 @@ function classifyWrapperType(node, raw, lang, root, seen, resolveCtx = null) {
         };
     }
     if (OPTION_RE.test(raw)) return { kind: "option", inner: firstArg(), nullable: true, raw };
-    if (lang === "py" && /^(?:(?:t|typing)\.)?[Tt]uple\s*\[/.test(raw) && !raw.includes("..."))
+    if (lang === "py" && /^(?:(?:t|typing|typing_extensions)\.)?Union\s*\[/.test(raw)) {
+        const parts = genericTypeArgs(node, lang)
+            .map((a) => classifyType(a, lang, root, seen, resolveCtx))
+            .filter(Boolean);
+        if (!parts.length) return { kind: "open", raw };
+        const nonNull = parts.filter((p) => p.kind !== "void" && p.raw !== "None");
+        const hasNull = nonNull.length < parts.length;
+        if (hasNull && nonNull.length === 1) return { ...nonNull[0], nullable: true, raw };
+        return parts.some((p) => p.kind === "open")
+            ? { kind: "open", raw }
+            : { kind: "union", members: parts, nullable: hasNull, raw };
+    }
+    if (lang === "py" && /^(?:(?:t|typing|typing_extensions)\.)?[Tt]uple\s*\[/.test(raw) && !raw.includes("..."))
         return { kind: "list", isTuple: true, tupleLen: countPyTupleElements(raw), hasRest: false, raw };
+    if (lang === "py") {
+        const bare = raw.replace(PY_TYPING_PREFIX_RE, "");
+        if (/^(?:List|list|Set|set|FrozenSet|frozenset|Tuple|tuple)\s*\[/.test(bare))
+            return { kind: "list", elem: firstArg(), raw };
+        if (/^(?:Sequence|MutableSequence)\s*\[/.test(bare))
+            return { kind: "list", elem: firstArg(), isPySequence: true, raw };
+        if (/^(?:Iterable|Collection)\s*\[/.test(bare))
+            return { kind: "list", elem: firstArg(), isPyIterable: true, raw };
+        if (/^(?:Dict|dict|Mapping|MutableMapping)\s*\[/.test(bare)) {
+            const valArg = genericTypeArgs(node, lang)[1];
+            return { kind: "map", valueType: valArg ? classifyType(valArg, lang, root, seen, resolveCtx) : null, raw };
+        }
+    }
     if (/^(?:Vec|Array|ReadonlyArray|Set|list|Sequence|Iterable)\s*[<[]/.test(raw))
         return { kind: "list", elem: firstArg(), raw };
     if (/^(?:Record|Map|HashMap|BTreeMap|dict|t\.Dict|typing\.Dict)\s*[<[]/.test(raw)) {
@@ -427,7 +462,11 @@ function fitsCrossCategory(argCls, targetCls, lang) {
         !/^(?:channel|number|string|boolean|void)$/.test(argCls.kind)
     )
         return true;
-    if (lang === "py" && argCls.kind === "nominal" && targetCls.kind === "function") return true;
+    if (lang === "py") {
+        if (targetCls.isPySequence && (argCls.kind === "string" || argCls.kind === "bytes")) return true;
+        if (targetCls.isPyIterable && /^(?:string|bytes|map|object)$/.test(argCls.kind)) return true;
+        if (argCls.kind === "nominal" && targetCls.kind === "function") return true;
+    }
     if (lang === "ts" && targetCls.kind === "nominal" && argCls.kind !== "symbol") return true;
     return (lang === "luau" || lang === "py") && targetCls.kind === "nominal";
 }
@@ -451,6 +490,7 @@ export function fitsCategory(argCls, targetCls, lang, opts = null) {
         return fitsCategory({ kind: argCls.baseKind, raw: argCls.baseKind }, targetCls, lang, opts);
     if (lang === "go" && argCls.kind === "void" && argCls.raw === "nil")
         return Boolean(targetCls.isPointer) || /^(?:list|map|channel|function|nominal|open)$/.test(targetCls.kind);
+    if (targetCls.nullable && argCls.kind === "void") return true;
     if (targetCls.kind === "option") {
         if (argCls.kind === "void") return true;
         if (argCls.kind === "option")
@@ -719,6 +759,133 @@ function rustStructFieldType(fieldName, node, root, resolveCtx = null) {
     return rustStructFieldTypeByName(structName, fieldName, root, resolveCtx);
 }
 
+const PY_BUILTIN_CTOR_KINDS = {
+    str: "string",
+    int: "number",
+    float: "number",
+    len: "number",
+    bool: "boolean",
+    bytes: "bytes",
+    bytearray: "bytes",
+    list: "list",
+    tuple: "list",
+    sorted: "list",
+    range: "list",
+    set: "list",
+    frozenset: "list",
+    dict: "map",
+};
+
+const RUST_DIVERGE_RE = /^(?:return|break|continue|panic[ǃ!]|unreachable[ǃ!]|todo[ǃ!]|unimplemented[ǃ!])\b/;
+
+/** Returns the tail value expression of a Rust block / else_clause, or the node itself. */
+function rustBlockTail(node) {
+    if (!node) return null;
+    if (node.type === "else_clause") return rustBlockTail(node.namedChildren[0]);
+    if (node.type !== "block") return node;
+    const last = node.namedChildren.findLast((c) => !/comment/.test(c.type));
+    if (!last || last.type === "expression_statement" || last.type === "let_declaration") return null;
+    return last;
+}
+
+/** Classifies conditional/branch expressions: Rust `if`/`match`, TS ternary, and Python `a if c else b`. */
+function branchExprType(node, lang, root, ctx) {
+    const depth = (ctx?._branchDepth ?? 0) + 1;
+    if (depth > 4) return null;
+    const subCtx = ctx ? { ...ctx, _branchDepth: depth } : { _branchDepth: depth };
+    if (lang === "rs" && node.type === "if_expression") {
+        const alt = field(node, "alternative");
+        if (!alt) return null;
+        const cType = exprType(rustBlockTail(field(node, "consequence")), lang, root, subCtx);
+        const aType = exprType(rustBlockTail(alt), lang, root, subCtx);
+        const valid = (t) => t && t.kind !== "open";
+        if (valid(cType) && (!valid(aType) || (cType.kind === aType.kind && cType.name === aType.name))) return cType;
+        return valid(aType) && !valid(cType) ? aType : null;
+    }
+    if (lang === "rs" && node.type === "match_expression") {
+        const body = field(node, "body");
+        if (!body) return null;
+        let agreed = null;
+        for (const arm of named(body)) {
+            if (arm.type !== "match_arm") continue;
+            const val = rustBlockTail(field(arm, "value"));
+            if (!val || RUST_DIVERGE_RE.test(val.text.trim())) continue;
+            const cls = exprType(val, lang, root, subCtx);
+            if (!cls || cls.kind === "open") continue;
+            if (!agreed) agreed = cls;
+            else if (agreed.kind !== cls.kind || agreed.name !== cls.name) return null;
+        }
+        return agreed;
+    }
+    if (lang === "ts" && node.type === "ternary_expression") {
+        const a = exprType(field(node, "consequence"), lang, root, subCtx);
+        const b = exprType(field(node, "alternative"), lang, root, subCtx);
+        if (!a || !b || a.kind === "open" || b.kind === "open") return null;
+        return a.kind === b.kind && a.name === b.name
+            ? a
+            : { kind: "union", members: [a, b], raw: `${a.raw} | ${b.raw}` };
+    }
+    if (lang === "py" && node.type === "conditional_expression") {
+        const [conseq, , alt] = node.namedChildren;
+        const a = exprType(conseq, lang, root, subCtx);
+        const b = exprType(alt, lang, root, subCtx);
+        if (!a || !b || a.kind === "open" || b.kind === "open") return null;
+        return a.kind === b.kind && a.name === b.name
+            ? a
+            : { kind: "union", members: [a, b], raw: `${a.raw} | ${b.raw}` };
+    }
+    return null;
+}
+
+/** Classifies unambiguous language-builtin literals and constructor calls (Python, Rust, TS, Luau). */
+function builtinCtorExprType(node, lang) {
+    if (lang === "py") {
+        if (node.type === "tuple")
+            return { kind: "list", isTuple: true, tupleLen: node.namedChildren.length, hasRest: false, raw: "tuple" };
+        if (node.type === "list_comprehension" || node.type === "set" || node.type === "set_comprehension")
+            return { kind: "list", raw: node.type };
+        if (node.type === "dictionary_comprehension") return { kind: "map", raw: "dict" };
+        if (node.type === "call") {
+            const fn = field(node, "function");
+            const k = fn?.type === "identifier" ? PY_BUILTIN_CTOR_KINDS[fn.text] : null;
+            if (k) return { kind: k, raw: fn.text };
+        }
+        return null;
+    }
+    if (lang === "rs" && node.type === "call_expression") {
+        const txt = field(node, "function")?.text ?? "";
+        if (/^(?:(?:std::string::)?String)::(?:from|new)$/.test(txt)) return { kind: "string", raw: "String" };
+        if (/^(?:(?:std::vec::)?Vec)::(?:new|with_capacity)$/.test(txt)) return { kind: "list", raw: "Vec" };
+        if (/^(?:(?:std::collections::)?(?:HashMap|BTreeMap))::(?:new|with_capacity)$/.test(txt))
+            return { kind: "map", raw: txt.split("::")[0] };
+        return null;
+    }
+    if (lang === "ts") {
+        if (node.type === "call_expression") {
+            const fn = field(node, "function");
+            if (fn?.type === "identifier") {
+                if (fn.text === "String") return { kind: "string", raw: "string" };
+                if (fn.text === "Number") return { kind: "number", raw: "number" };
+                if (fn.text === "Boolean") return { kind: "boolean", raw: "boolean" };
+                if (fn.text === "Symbol") return { kind: "symbol", raw: "symbol" };
+            }
+        } else if (node.type === "new_expression") {
+            const ctor = field(node, "constructor")?.text ?? "";
+            if (ctor === "Map") return { kind: "map", raw: "Map" };
+            if (ctor === "Set") return { kind: "list", raw: "Set" };
+            if (TS_BYTES_RE.test(ctor)) return { kind: "bytes", raw: ctor };
+        }
+        return null;
+    }
+    if (lang === "luau" && node.type === "function_call") {
+        const fn = (field(node, "name") ?? node.namedChildren[0])?.text ?? "";
+        if (fn === "tostring") return { kind: "string", raw: "string" };
+        if (fn === "buffer.create" || fn === "buffer.fromstring") return { kind: "buffer", raw: "buffer" };
+        if (fn === "coroutine.create") return { kind: "thread", raw: "thread" };
+    }
+    return null;
+}
+
 /** Classifies a simple expression node (literal, constructor, cast, unary ref, call) without scope lookup. */
 function exprType(node, lang, root, ctx = null) {
     if (!node) return null;
@@ -729,6 +896,10 @@ function exprType(node, lang, root, ctx = null) {
         return classifyType(castT, lang, root, new Set(), rCtx);
     }
     if (node.type === "parenthesized_expression") return exprType(node.namedChildren[0], lang, root, ctx);
+    const branch = branchExprType(node, lang, root, ctx);
+    if (branch) return branch;
+    const ctor = builtinCtorExprType(node, lang);
+    if (ctor) return ctor;
     // Rust polymorphic conversions `.into()` / `.parse()`
     if (lang === "rs" && /\.(?:into|parse)\s*\(/.test(node.text)) return { kind: "open", raw: node.text };
     // Rust `None`, `Some(x)`, `Ok(x)`, `Err(x)`, `TypeName::Variant`, `self.field`, `expr.clone()`
