@@ -3719,3 +3719,63 @@ Runs per cell: 5 first indexes, 10 questions, 5 edits, 20 post-edit hooks, 10 pr
 - **From the shell**, Plexer and codegraph start without their background service. codebase-memory's is running, and its client takes about half a second per command whatever the project.
 - **After an edit**, Plexer runs `callers`, which refreshes the index. codegraph runs `sync` and `callers`; codebase-memory `index_repository` and `trace_path`. In a session their servers can also watch the files themselves.
 - **\* Running server:** median output size in KB is shown alongside latency because each server returns a different payload size (Plexer `explore`, codegraph `codegraph_explore`, codebase-memory `search_graph`).
+
+## 2026-12-31, zod, click, httpx, cobra, gin, clap, flux
+
+Sealed projects. 3406 s (all processes together: drift 13166 s).
+
+How this is measured, and its limits: [README.md](README.md). A graph score combines how many of the listed uses are **right** and how many of the real ones were **found** (F1). Brackets and ± give the range that chance alone explains, 95% of the time. **Shown in 8 KB** is the share of the functions to change that appear in the first 8 KB of the answer, by name or line range, so a line in a list is enough: an answer can name dozens of places. **Source printed** is the share of their lines that can be read there; a list of places scores zero. A dash means there was nothing to score.
+
+Measured on 2026-12-31, Intel(R) Xeon(R) CPU @ 2.30GHz, 4 cores, with plexer 4.0.0.
+
+### Drift: 332 real edits from project history
+
+Each changed file of a commit is applied alone to the code before it. "Broke" therefore means that other files now have to change too, which the author usually did in the same commit. Breaking edits are rare: zod 27 of 502 (170 commits could not be checked), click 36 of 589 (262 commits could not be checked), cobra 13 of 239 (151 commits could not be checked), clap 40 of 442 (93 commits could not be checked), flux 16 of 180 (4 commits could not be checked) edits searched. The search stops at 40 breaking edits per project, and keeps up to 40 others. Plexer wrote something on 521 of all 684 edits below. Half of those notes are under 580 bytes and 95% under 1997. Of the real edits that broke nothing, 58 of 142 got a note. 155 edits count neither as breaking nor as harmless, because the checker could not tell. In 233 edits the edited file has errors of its own, which can keep a checker from reading others. There, 58 files that Plexer named and the checker did not count neither as right nor as wrong. 77 warnings named files that no checker covers.
+
+|  | breaking edits caught | named files that broke | broken files named | alarms on edits that broke nothing | caught, zod | caught, click | caught, cobra | caught, clap | caught, flux |
+| :-- | --: | --: | --: | --: | --: | --: | --: | --: | --: |
+| Plexer's explicit warnings | 84 of 132 (55–71%) | 100% (100–100%) | 50% | 0 of 142 | 9/27 | 26/36 | 13/13 | 28/40 | 8/16 |
+| Plexer, any file it lists | 110 of 132 (76–90%) | 37% (30–45%) | 73% | 43 of 142 | 15/27 | 34/36 | 13/13 | 34/40 | 14/16 |
+| search for names no longer declared | 67 of 132 (42–59%) | 8% (5–15%) | 47% | 13 of 142 | 5/27 | 24/36 | 10/13 | 18/40 | 10/16 |
+| search for names on changed declarations | 97 of 132 (66–81%) | 5% (3–8%) | 67% | 37 of 142 | 12/27 | 31/36 | 12/13 | 28/40 | 14/16 |
+
+### Drift: 352 generated edits
+
+|  | breaking edits caught | named files that broke | broken files named | alarms on edits that broke nothing | caught, zod | caught, click | caught, cobra | caught, clap | caught, flux |
+| :-- | --: | --: | --: | --: | --: | --: | --: | --: | --: |
+| Plexer's explicit warnings | 152 of 179 (79–90%) | 96% (92–99%) | 49% | 0 of 76 | 38/50 | 25/28 | 40/43 | 40/47 | 9/11 |
+| Plexer, any file it lists | 166 of 179 (89–96%) | 58% (50–65%) | 56% | 30 of 76 | 44/50 | 25/28 | 41/43 | 47/47 | 9/11 |
+| search for names no longer declared | 43 of 179 (18–30%) | 13% (7–38%) | 16% | 0 of 76 | 6/50 | 9/28 | 13/43 | 11/47 | 4/11 |
+| search for names on changed declarations | 148 of 179 (77–88%) | 8% (5–14%) | 72% | 41 of 76 | 36/50 | 21/28 | 40/43 | 40/47 | 11/11 |
+
+### Drift: by edit method and host (Claude vs Antigravity)
+
+Plexer's explicit final-state warnings. "And tests" means that the command ran on until Plexer had read the new code. Antigravity replays `agy-pre-invocation` -> `agy-pre-tool` -> `agy-post-tool` -> `agy-pre-invocation` -> `agy-stop` without `originalFile`.
+
+|  | breaking edits caught | named files that broke | broken files named | alarms on edits that broke nothing | caught, zod | caught, click | caught, cobra | caught, clap | caught, flux |
+| :-- | --: | --: | --: | --: | --: | --: | --: | --: | --: |
+| real, by the edit tool (Claude) | 84 of 132 (55–71%) | 100% (100–100%) | 50% | 0 of 142 | 9/27 | 26/36 | 13/13 | 28/40 | 8/16 |
+| real, by a script (Claude) | 84 of 132 (55–71%) | 100% (100–100%) | 50% | 0 of 142 | 9/27 | 26/36 | 13/13 | 28/40 | 8/16 |
+| real, by a script and tests (Claude) | 84 of 132 (55–71%) | 100% (100–100%) | 50% | 0 of 142 | 9/27 | 26/36 | 13/13 | 28/40 | 8/16 |
+| real, by Antigravity edit tool | 84 of 132 (55–71%) | 100% (100–100%) | 50% | 0 of 142 | 9/27 | 26/36 | 13/13 | 28/40 | 8/16 |
+| real, by Antigravity shell script | 84 of 132 (55–71%) | 100% (100–100%) | 50% | 0 of 142 | 9/27 | 26/36 | 13/13 | 28/40 | 8/16 |
+| generated, by the edit tool (Claude) | 152 of 179 (79–90%) | 96% (92–99%) | 49% | 0 of 76 | 38/50 | 25/28 | 40/43 | 40/47 | 9/11 |
+| generated, by a script (Claude) | 152 of 179 (79–90%) | 96% (92–99%) | 49% | 0 of 76 | 38/50 | 25/28 | 40/43 | 40/47 | 9/11 |
+| generated, by a script and tests (Claude) | 152 of 179 (79–90%) | 96% (92–99%) | 49% | 0 of 76 | 38/50 | 25/28 | 40/43 | 40/47 | 9/11 |
+| generated, by Antigravity edit tool | 152 of 179 (79–90%) | 95% (91–99%) | 50% | 0 of 76 | 38/50 | 25/28 | 40/43 | 40/47 | 9/11 |
+| generated, by Antigravity shell script | 152 of 179 (79–90%) | 95% (91–99%) | 50% | 0 of 76 | 38/50 | 25/28 | 40/43 | 40/47 | 9/11 |
+
+### Drift: explicit warnings by kind of edit
+
+| edit | zod | click | cobra | clap | flux |
+| :-- | --: | --: | --: | --: | --: |
+| rename | 6/6 | 5/5 | 6/6 | 6/6 | 3/3 |
+| remove | 6/6 | 3/4 | 6/6 | 3/6 | 1/1 |
+| hide | 5/5 | – | – | 6/6 | 3/3 |
+| add a parameter | 5/6 | 4/4 | 5/5 | 4/4 | 1/1 |
+| drop a parameter | 3/3 | 6/6 | 6/6 | 4/4 | broke nothing |
+| reorder parameters | 4/6 | 5/5 | 5/5 | 6/6 | broke nothing |
+| retype a parameter | 3/5 | 0/2 | 5/6 | 2/2 | 1/3 |
+| retype the result | 2/4 | 1/1 | 4/5 | 2/5 | broke nothing |
+| make it async | 3/5 | broke nothing | – | 5/6 | – |
+| rename a field | 1/4 | 1/1 | 3/4 | 2/2 | broke nothing |
