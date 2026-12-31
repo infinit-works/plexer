@@ -9,6 +9,7 @@ import { resolveCrossFileDecl } from "./project.js";
 import {
     addedRustGenericBounds,
     isRustFieldNewlyHidden,
+    isSameRustCrateUnit,
     leadingAttributes,
     narrowedRustStructFields,
     rustConcreteTypeHasTrait,
@@ -985,14 +986,15 @@ function changedNonClassTypeEntry(node, now, env, arity) {
                     ),
             );
         })();
-    const added = isNonExhaustiveRustEnum
-        ? []
-        : [...has.keys()].filter((name) => !had.has(name) && (required || isNeeded(name, members[1].get(name))));
+    const added = [...has.keys()].filter(
+        (name) => !had.has(name) && (required || isNeeded(name, members[1].get(name))),
+    );
     const removed = [...members[0].keys()].filter((name) => !members[1].has(name));
     const entry = {
         node,
         required,
         added,
+        isNonExhaustiveRustEnum,
         removed,
         members: [...members[0].keys()],
         count: members[1].size,
@@ -1874,10 +1876,11 @@ function checkInterfaceImplementers(before, after, file, user, node, added, targ
 }
 
 /** Checks struct/object literals and exhaustive `match` expressions in `userTree` for added/removed members. */
-function checkAddedRemovedLiterals(userTree, type, lines, isWritten, found) {
+function checkAddedRemovedLiterals(userTree, user, beforeRepo, type, lines, isWritten, found) {
     const { node, added } = type;
-    if (!added.length && !(type.removed.length && node.kind === "struct")) return;
     const isEnum = node.kind === "enum";
+    if (isEnum && type.isNonExhaustiveRustEnum && !isSameRustCrateUnit(user, node.path, beforeRepo)) return;
+    if (!added.length && !(type.removed.length && node.kind === "struct")) return;
     for (const one of within(userTree, isEnum ? /^match_expression$/ : LITERALS)) {
         const written = isEnum ? null : typeIn(one);
         const isIt = isEnum
@@ -1960,7 +1963,7 @@ export function unfitShapes(before, after, user, types, isWritten = () => false,
         const callCtx = extraCtx ? { ...extraCtx, before, after, callerPath: user, callerRoot: userTree } : null;
         const env = { before, after, user, userTree, isWritten, callerCtx, callCtx, found };
         checkLanguageShapeUses(env, type, lines);
-        checkAddedRemovedLiterals(userTree, type, lines, isWritten, found);
+        checkAddedRemovedLiterals(userTree, user, before.linker.repository, type, lines, isWritten, found);
     }
     return found;
 }

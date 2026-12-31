@@ -22,7 +22,8 @@ const HIDES = {
  * only.
  */
 function isPrivate({ name, signature }) {
-    const text = (signature ?? "").replace(/\/\*.*?\*\//gs, " "),
+    if (!signature || !signature.includes("private")) return false;
+    const text = signature.replace(/\/\*.*?\*\//gs, " "),
         own = name.split(".").at(-1),
         at = text.search(new RegExp(`(?<![\\w$])${escapeRegExp(own)}(?![\\w$])`));
     return /\b(?:file)?private\b(?!\s*\()/.test(
@@ -352,6 +353,16 @@ function stateWith(value, isMissing, file, name, holder = null, isListed = false
  * missing, holder }` with the name that is not there. That is only known when everything else about the place is.
  */
 export function stateOf(linker, file, term, isCall = false) {
+    const cache = (file._stateCache ??= new Map());
+    const key = isCall ? term * 2 + 1 : term * 2;
+    const cached = cache.get(key);
+    if (cached !== undefined) return cached;
+    const result = computeStateOf(linker, file, term, isCall);
+    cache.set(key, result);
+    return result;
+}
+
+function computeStateOf(linker, file, term, isCall) {
     const { evaluator, repository } = linker,
         [op, a, b] = file.terms[term];
     if (op === "with" || op === "given") return stateOf(linker, file, a);

@@ -987,13 +987,28 @@ function isTsMapValueBecameNullable(was, is, lang) {
     );
 }
 
+/** Classifies a return type node, recognizing Rust `impl Iterator`/`impl Future` only in return position. */
+function classifyReturnType(typeNode, lang, root, resolveCtx) {
+    if (!typeNode) return { kind: "void", raw: "void" };
+    const cls = classifyType(typeNode, lang, root, new Set(), resolveCtx);
+    if (lang === "rs" && cls?.kind === "open") {
+        if (/^impl\s+(?:[A-Za-z_]\w*::)*(?:DoubleEnded|ExactSize|Into)?Iterator\b/.test(cls.raw)) {
+            return { kind: "list", raw: cls.raw, isRustIter: true };
+        }
+        if (/^impl\s+(?:[A-Za-z_]\w*::)*Future\b/.test(cls.raw)) {
+            return { kind: "promise", raw: cls.raw };
+        }
+    }
+    return cls;
+}
+
 /** True when a return type change `wasRet -> isRet` is provably breaking for consumers of `wasRet`. */
 function returnTypeBreakInfo(wasNode, isNode, lang, beforeRoot, afterRoot, ctx = null) {
     if ((!wasNode && !isNode) || (lang !== "go" && (!wasNode || !isNode))) return null;
     const bCtx = ctx?.before && ctx?.editedPath ? { project: ctx.before, path: ctx.editedPath, depth: 0 } : null;
     const aCtx = ctx?.after && ctx?.editedPath ? { project: ctx.after, path: ctx.editedPath, depth: 0 } : null;
-    const was = wasNode ? classifyType(wasNode, lang, beforeRoot, new Set(), bCtx) : { kind: "void", raw: "void" };
-    const is = isNode ? classifyType(isNode, lang, afterRoot, new Set(), aCtx) : { kind: "void", raw: "void" };
+    const was = classifyReturnType(wasNode, lang, beforeRoot, bCtx);
+    const is = classifyReturnType(isNode, lang, afterRoot, aCtx);
     if (!was || !is || was.raw === is.raw || was.kind === "open" || is.kind === "open") return null;
     const goInfo = lang === "go" ? goReturnBreakInfo(was, is, wasNode, isNode, ctx) : null;
     if (goInfo) return goInfo;
@@ -1141,17 +1156,101 @@ function lacksMembers(was, is, lang) {
     return false;
 }
 
-/** Checks Rust `?`, `if let`/`match`, and arithmetic/comparison operators on a changed return value. */
+const RUST_NON_ITERABLE_STDLIB_RE =
+    /^(?:(?:std|core|alloc)::(?:net|time|sync::atomic|num|cmp|fmt|marker|mem|ptr|task|thread::ThreadId|process::ExitStatus|ffi::c_|os::raw::)|(?:\w+::)*(?:Ipv4Addr|Ipv6Addr|IpAddr|SocketAddr|SocketAddrV4|SocketAddrV6|Duration|Instant|SystemTime))$/;
+
+/** True when a Rust `match` expression has concrete literal or enum-variant arms incompatible with `is`. */
+function isIncompatibleRustMatchReturnUse(matchNode, was, is, lang, ctx) {
+    const body = field(matchNode, "body");
+    const bodyText = body?.text ?? "";
+    if (/\b(?:Ok|Err)\s*\(/.test(bodyText) && is.kind !== "result") return true;
+    if (/\bSome\s*\(/.test(bodyText) && is.kind !== "option") return true;
+    if (!body) return false;
+    const isEnumArmFor = (pat, enumName) => {
+        if (!pat) return false;
+        if (pat.type === "or_pattern" || pat.type === "match_pattern")
+            return pat.namedChildren.some((c) => isEnumArmFor(c, enumName));
+        if (pat.type === "scoped_identifier") return field(pat, "path")?.text?.split("::").at(-1) === enumName;
+        if (pat.type === "tuple_struct_pattern" || pat.type === "struct_pattern") {
+            const ty = field(pat, "type");
+            return ty?.type === "scoped_identifier" && field(ty, "path")?.text?.split("::").at(-1) === enumName;
+        }
+        return false;
+    };
+    const isLitArmFor = (pat, kind) => {
+        if (!pat) return false;
+        if (pat.type === "or_pattern" || pat.type === "match_pattern")
+            return pat.namedChildren.some((c) => isLitArmFor(c, kind));
+        if (kind === "string") return pat.type === "string_literal" || pat.type === "raw_string_literal";
+        if (kind === "boolean") return pat.type === "boolean_literal";
+        if (kind === "number")
+            return pat.type === "integer_literal" || pat.type === "float_literal" || pat.type === "negative_literal";
+        return kind === "char" && pat.type === "char_literal";
+    };
+    for (const arm of named(body)) {
+        if (arm.type !== "match_arm") continue;
+        const pat = field(arm, "pattern");
+        if (!pat) continue;
+        if (
+            (was.kind === "string" || was.kind === "boolean" || was.kind === "number" || was.kind === "char") &&
+            is.kind !== was.kind &&
+            isLitArmFor(pat, was.kind)
+        )
+            return true;
+        if (was.kind === "nominal" && was.name && !fitsCategory(is, was, lang, ctx) && isEnumArmFor(pat, was.name))
+            return true;
+    }
+    return false;
+}
+
+/** True when a strictly-typed Rust/Go boolean context (`if`, `while`, `&&`/`||`, `!`) receives a non-bool `is`. */
+function isIncompatibleStrictBoolReturnUse(at, parent, was, is, lang) {
+    if ((lang !== "rs" && lang !== "go") || was.kind !== "boolean" || is.kind === "boolean" || is.kind === "open")
+        return false;
+    if (lang === "rs") {
+        if (
+            (parent.type === "if_expression" || parent.type === "while_expression") &&
+            field(parent, "condition")?.id === at.id
+        )
+            return true;
+        if (
+            parent.type === "unary_expression" &&
+            parent.children[0]?.text === "!" &&
+            !/^(?:number|nominal)$/.test(is.kind)
+        )
+            return true;
+    } else {
+        if (
+            (parent.type === "if_statement" || parent.type === "for_clause") &&
+            field(parent, "condition")?.id === at.id
+        )
+            return true;
+        if (
+            parent.type === "for_statement" &&
+            parent.namedChildren[0]?.id === at.id &&
+            parent.namedChildren[0]?.type !== "for_clause" &&
+            parent.namedChildren[0]?.type !== "range_clause"
+        )
+            return true;
+        if (parent.type === "unary_expression" && field(parent, "operator")?.text === "!") return true;
+    }
+    if (parent.type === "binary_expression") {
+        const op = field(parent, "operator")?.text ?? "";
+        if (op === "&&" || op === "||") return true;
+    }
+    return false;
+}
+
+/** Checks Rust `?`, `if let`/`match`, strict bool conditions, and arithmetic/comparison operators on a changed return value. */
 function isIncompatibleOpReturnUse(at, parent, { was, is }, lang, callerRoot, ctx) {
     if (parent.type === "try_expression" && is.kind !== "result" && is.kind !== "option") return true;
     if (parent.type === "let_condition" && /\b(?:Some|Ok|Err)\b/.test(parent.text)) {
         if (is.kind !== "option" && is.kind !== "result") return true;
     }
     if (parent.type === "match_expression" && field(parent, "value")?.id === at.id) {
-        const bodyText = field(parent, "body")?.text ?? "";
-        if (/\b(?:Ok|Err)\s*\(/.test(bodyText) && is.kind !== "result") return true;
-        if (/\bSome\s*\(/.test(bodyText) && is.kind !== "option") return true;
+        if (isIncompatibleRustMatchReturnUse(parent, was, is, lang, ctx)) return true;
     }
+    if (isIncompatibleStrictBoolReturnUse(at, parent, was, is, lang)) return true;
     if (
         parent.type === "binary_expression" ||
         parent.type === "binary_operator" ||
@@ -1227,6 +1326,14 @@ function isIncompatibleAccessReturnUse(at, parent, { was, is }, lang) {
         /^(?:symbol|thread|buffer|number|boolean|void)$/.test(is.kind)
     )
         return true;
+    if (lang === "rs" && parent.type === "for_expression" && field(parent, "value")?.id === at.id) {
+        if (/^(?:symbol|thread|buffer|number|boolean|void|char|string|function)$/.test(is.kind)) return true;
+        if (is.kind === "nominal" && is.isQualified && RUST_NON_ITERABLE_STDLIB_RE.test(is.raw ?? "")) return true;
+    }
+    if (lang === "go" && parent.type === "range_clause" && field(parent, "right")?.id === at.id) {
+        if (/^(?:symbol|thread|buffer|boolean|void|function)$/.test(is.kind)) return true;
+        if (is.kind === "channel" && (field(parent, "left")?.namedChildCount ?? 0) >= 2) return true;
+    }
     if (
         (parent.type === "subscript_expression" || parent.type === "index_expression") &&
         (field(parent, "object")?.id === at.id || field(parent, "value")?.id === at.id) &&

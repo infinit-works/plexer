@@ -514,8 +514,17 @@ const NAME_OF_CALLED = {
 };
 const SPREAD = /^(?:list_splat|spread_element|variadic_argument|vararg_expression|splat_argument)$/;
 
-const CALLS =
-    /^(?:call|(?:function_|member_|scoped_)?call_expression|new_expression|function_call|method_invocation|object_creation_expression)$/;
+const CALL_TYPES = new Set([
+    "call",
+    "call_expression",
+    "function_call_expression",
+    "member_call_expression",
+    "scoped_call_expression",
+    "new_expression",
+    "function_call",
+    "method_invocation",
+    "object_creation_expression",
+]);
 
 function readCall(node, called, path) {
     const list = field(node, "arguments") ?? child(node, "arguments"),
@@ -571,7 +580,10 @@ export function callsOf(path, root) {
     const found = new Map();
     const isPy = PYTHON.test(path);
     const visit = (node) => {
-        if (CALLS.test(node.type) && field(node, "arguments")?.type !== "template_string") {
+        const kids = node.children;
+        if (!kids?.length) return;
+        const type = node.type;
+        if (CALL_TYPES.has(type) && field(node, "arguments")?.type !== "template_string") {
             const called = calledIn(node),
                 name = field(called, NAME_OF_CALLED[called?.type]) ?? called;
             const key = name && `${name.startPosition.row + 1} ${name.text}`;
@@ -579,7 +591,7 @@ export function callsOf(path, root) {
             if (key && !/^(?:import|require)$/.test(name.text))
                 pushMap(found, String(name.startPosition.row + 1), call);
             if (key) pushMap(found, key, call);
-        } else if (isPy && node.type === "decorator") {
+        } else if (isPy && type === "decorator") {
             // Bare Python `@expr` decorator invokes `expr(decorated_fn)` with 1 positional argument.
             const expr = node.namedChildren[0];
             if (expr && (expr.type === "identifier" || expr.type === "attribute")) {
@@ -601,7 +613,10 @@ export function callsOf(path, root) {
                 }
             }
         }
-        node.namedChildren.forEach(visit);
+        for (let i = 0; i < kids.length; i++) {
+            const ch = kids[i];
+            if (ch.isNamed && ch.children?.length) visit(ch);
+        }
     };
     if (root) visit(root);
     return found;

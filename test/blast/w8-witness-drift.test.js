@@ -275,6 +275,16 @@ describe("Wave 8C-2: Rust & TypeScript exhaustiveness breaks", () => {
                 "pub fn make_fast() -> Mode { Mode::Fast }",
                 "",
             ].join("\n"),
+            "tests/integ.rs": [
+                "use demo::types::OpenKind;",
+                "pub fn ext_match(k: OpenKind) -> u32 {",
+                "    match k {",
+                "        OpenKind::One => 1,",
+                "        OpenKind::Two => 2,",
+                "    }",
+                "}",
+                "",
+            ].join("\n"),
         };
 
         // 1. Adding a variant to `Mode` flags `bad_match` (L3), NOT `ok_wildcard` (L10) or `ok_catchall` (L16).
@@ -292,10 +302,18 @@ describe("Wave 8C-2: Rust & TypeScript exhaustiveness breaks", () => {
             `unexpected FP on wildcard/catch-all: ${addBreaks}`,
         );
 
-        // 2. Adding a variant to `#[non_exhaustive] OpenKind` MUST NOT flag anything!
+        // 2. Adding a variant to `#[non_exhaustive] OpenKind` breaks same-crate match (src/caller.rs)
+        //    but stays silent for external-crate callers (tests/integ.rs).
         const addOpen = files["src/types.rs"].replace("    Two,\n", "    Two,\n    Three,\n");
         const openBreaks = await breaksIn(files, "src/types.rs", addOpen);
-        assert.deepEqual(openBreaks, []);
+        assert.ok(
+            openBreaks.some((b) => /src\/caller\.rs:L22\b/.test(b)),
+            `expected same-crate #[non_exhaustive] break in src/caller.rs: ${openBreaks}`,
+        );
+        assert.ok(
+            !openBreaks.some((b) => /tests\/integ\.rs\b/.test(b)),
+            `unexpected cross-crate #[non_exhaustive] break in tests/integ.rs: ${openBreaks}`,
+        );
 
         // 3. Changing `Fast` from unit to tuple `Fast(bool)` breaks `Mode::Fast` in patterns & constructor (L4, L11, L17, L27).
         const shapeMode = files["src/types.rs"].replace("    Fast,", "    Fast(bool),");

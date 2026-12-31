@@ -859,10 +859,16 @@ function checkMemberFieldUse(ctx, line, isCall, term) {
 function resolveTargetNodeForUse(ctx, line, isCall, term) {
     const { edit, user, linkers, files, lines } = ctx;
     const { path, changed } = edit;
-    let node =
-        isCall || KEPT.test(lines[line - 1]) || changed.size > 0
-            ? calledBy(linkers[0], files[0], term)?.value.node
-            : null;
+    let node = null;
+    if (isCall || changed.size > 0 || KEPT.test(lines[line - 1])) {
+        const cache = (files[0]._calledByCache ??= new Map());
+        let hit = cache.get(term);
+        if (hit === undefined) {
+            hit = calledBy(linkers[0], files[0], term) ?? null;
+            cache.set(term, hit);
+        }
+        node = hit?.value.node ?? null;
+    }
     if (!node && isCall && user.endsWith(".py") && changed.size > 0) {
         const rawVal = linkers[0].evaluator.evaluate(files[0], term);
         if (
@@ -899,7 +905,9 @@ function checkUseSite(ctx, { line, isCall, count, term }) {
         evalExprType,
     } = ctx;
     const { path, changed } = edit;
-    compare(line, (at) => stateOf(linkers[at], files[at], term, isCall));
+    const st1 = stateOf(linkers[1], files[1], term, isCall);
+    if (st1.missing || st1.hidden)
+        compare(line, (at) => (at === 1 ? st1 : stateOf(linkers[0], files[0], term, isCall)));
     if (isRust && !isTestPath(user) && !isInCfgTest(line, rustTestRanges)) {
         const st0 = stateOf(linkers[0], files[0], term, isCall);
         if (

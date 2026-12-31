@@ -405,7 +405,7 @@ function isOwnedByMainBin(pkg, nodePath, repository) {
 }
 
 /** True when two Rust files belong to the same crate and compilation unit (can share `pub(crate)`/private items). */
-function isSameRustCrateUnit(callerPath, nodePath, repository = null) {
+export function isSameRustCrateUnit(callerPath, nodePath, repository = null) {
     const callerPkg = rustCratePrefix(callerPath);
     const nodePkg = rustCratePrefix(nodePath);
     if (callerPkg !== nodePkg) return false;

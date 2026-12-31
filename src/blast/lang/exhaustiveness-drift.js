@@ -10,7 +10,7 @@
 import { field, named } from "../../graph/types/nodes.js";
 import { plural } from "../../util/spans.js";
 import { resolveCrossFileDecl } from "../project.js";
-import { leadingAttributes } from "../rust-cfg.js";
+import { isSameRustCrateUnit, leadingAttributes } from "../rust-cfg.js";
 import { GONE } from "../shape-fit.js";
 import { tsLiteralKey } from "../ts-fit.js";
 
@@ -71,8 +71,8 @@ function collectRustEnumDefs(root, text) {
 }
 
 /**
- * Detects Rust `pub enum` added variants (strictly skipping `#[non_exhaustive]`), removed/renamed variants,
- * and variant shape changes (unit <-> tuple <-> struct, tuple arity, struct fields).
+ * Detects Rust `pub enum` added variants (preserving `isNonExhaustive` for same-crate vs cross-crate gating),
+ * removed/renamed variants, and variant shape changes (unit <-> tuple <-> struct, tuple arity, struct fields).
  */
 export function rustEnumExhaustivenessChanges(beforeRoot, afterRoot, beforeText, afterText) {
     if (!beforeRoot || !afterRoot) return null;
@@ -84,7 +84,7 @@ export function rustEnumExhaustivenessChanges(beforeRoot, afterRoot, beforeText,
         if (!prev || !prev.isPub) continue;
         const oldNames = new Set(prev.variants.keys());
         const newNames = new Set(now.variants.keys());
-        const added = now.isNonExhaustive ? [] : [...newNames].filter((v) => !oldNames.has(v));
+        const added = [...newNames].filter((v) => !oldNames.has(v));
         const removed = new Set([...oldNames].filter((v) => !newNames.has(v)));
         const shapeChanges = new Map();
         for (const [vName, nv] of now.variants) {
@@ -109,6 +109,7 @@ export function rustEnumExhaustivenessChanges(beforeRoot, afterRoot, beforeText,
         if (added.length || removed.size || shapeChanges.size) {
             out.set(enumName, {
                 added,
+                isNonExhaustive: now.isNonExhaustive,
                 removed,
                 shapeChanges,
                 oldVariants: oldNames,
@@ -383,9 +384,10 @@ export function checkRustEnumExhaustivenessUses(before, path, user, userTree, en
     const found = [];
     const resolveCtx = { before, path, user };
     const { globEnums, importedVariants } = collectCallerRustEnumImports(userTree, new Set(activeMap.keys()));
+    const sameCrate = isSameRustCrateUnit(user, path, before?.linker?.repository);
     for (const matchExpr of within(userTree, /^match_expression$/)) {
         for (const [enumName, info] of activeMap) {
-            if (info.added.length) {
+            if (info.added.length && (!info.isNonExhaustive || sameCrate)) {
                 checkOneRustMatch(
                     matchExpr,
                     enumName,

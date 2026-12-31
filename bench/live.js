@@ -18,6 +18,7 @@ import { basename, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { dryRunAgy, isAgyModel, parsePlexerEnvOverrides, solveAgy } from "./live/agy-runner.js";
+import { dryRunCodex, isCodexModel, solveCodex } from "./live/codex-runner.js";
 import { compareLive, reportLive } from "./live/report.js";
 import { endRun, inSandbox, newRun } from "./live/sandbox.js";
 import { setUp, solve } from "./live/session.js";
@@ -64,12 +65,13 @@ const DEFAULT_TASKS = liveFile("tasks.json"),
 
 const resolveAgent = () => {
     if (options.agent) {
-        if (!["claude", "agy"].includes(options.agent)) {
-            throw new Error(`--agent must be "claude" or "agy", got "${options.agent}"`);
+        if (!["claude", "agy", "codex"].includes(options.agent)) {
+            throw new Error(`--agent must be "claude", "agy", or "codex", got "${options.agent}"`);
         }
         return options.agent;
     }
     if (options.model && isAgyModel(options.model)) return "agy";
+    if (options.model && isCodexModel(options.model)) return "codex";
     return "claude";
 };
 
@@ -90,7 +92,11 @@ const resolveConcurrency = (agent, tasks) => {
         if (!Number.isInteger(n) || n < 1) throw new Error(`invalid --concurrency: ${options.concurrency}`);
         return n;
     }
-    if (agent === "agy" && tasks.some((task) => task.project === "clap" || task.project === "zod")) return 2;
+    if (
+        (agent === "agy" || agent === "codex") &&
+        tasks.some((task) => task.project === "clap" || task.project === "zod")
+    )
+        return 2;
     return 3;
 };
 
@@ -162,7 +168,14 @@ async function runSessions(tasks, runsPath, limit, { agent, setups, enforceStart
                           explicitEffort,
                           plexerEnv,
                       })
-                    : await solve({ ...next, model: options.model, effort: options.effort });
+                    : agent === "codex"
+                      ? await solveCodex({
+                            ...next,
+                            model: options.model,
+                            effort: options.effort,
+                            plexerEnv,
+                        })
+                      : await solve({ ...next, model: options.model, effort: options.effort });
             appendFileSync(runsPath, `${JSON.stringify(row)}\n`);
             console.log(describe(row), planUsed ? ` (${Math.round(planUsed * 100)}% of the plan used)` : "");
             if (planUsed >= PLAN_LIMIT) left = 0;
@@ -194,19 +207,22 @@ async function dryRunClaude(task, setup) {
     return stdout;
 }
 
-async function runDryAgyAll(tasks, setups) {
-    const concurrency = resolveConcurrency("agy", tasks);
+async function runDryDirectAll(agentName, tasks, setups) {
+    const concurrency = resolveConcurrency(agentName, tasks);
     const pairs = tasks.flatMap((task) => setups.map((setup) => ({ task, setup })));
     let failed = 0;
     const queue = [...pairs];
     const work = async () => {
         while (queue.length) {
             const { task, setup } = queue.shift();
-            const res = await dryRunAgy(task, setup, {
-                model: options.model || "gemini-4-neon-high",
-                checkTests: true,
-                plexerEnv,
-            });
+            const res =
+                agentName === "codex"
+                    ? await dryRunCodex(task, setup, { checkTests: true, plexerEnv })
+                    : await dryRunAgy(task, setup, {
+                          model: options.model || "gemini-4-neon-high",
+                          checkTests: true,
+                          plexerEnv,
+                      });
             if (!res.ok) failed += 1;
             console.log(
                 `${res.ok ? "ok " : "BAD"} ${task.project.padEnd(5)} ${task.commit.slice(0, 8)} ${setup.padEnd(9)} setup=${res.setupSeconds.toFixed(1)}s before=${res.beforePassed ? "PASS(bad)" : "fail"} after=${res.afterPassed ? "pass" : "FAIL(bad)"}${res.changed ? ` dirty=${res.changed}` : ""}`,
@@ -238,8 +254,11 @@ if (options.prepare) {
             for (const task of readTasks(tasksPath)) excludeCommits.add(task.commit);
         }
     }
-    const direct = agent === "agy" || (typeof process.getuid === "function" && process.getuid() !== 0);
-    const projectList = (options.project ?? (agent === "agy" ? "zod,click,clap" : "zod,click,cobra,clap")).split(",");
+    const direct =
+        agent === "agy" || agent === "codex" || (typeof process.getuid === "function" && process.getuid() !== 0);
+    const projectList = (
+        options.project ?? (agent === "agy" || agent === "codex" ? "zod,click,clap" : "zod,click,cobra,clap")
+    ).split(",");
     const found = await Promise.all(
         projectList.map((name) => findTasks(name.trim(), console.log, { excludeCommits, direct })),
     );
@@ -247,10 +266,10 @@ if (options.prepare) {
 }
 if (options.dry) {
     const allTasks = readTasks(tasksPath);
-    if (agent === "agy") {
+    if (agent === "agy" || agent === "codex") {
         const filter = options.project ? new Set(options.project.split(",").map((s) => s.trim())) : null;
         const selected = filter ? allTasks.filter((task) => filter.has(task.project)) : allTasks;
-        await runDryAgyAll(selected, setups);
+        await runDryDirectAll(agent, selected, setups);
     } else {
         for (const name of (options.project ?? "zod,click,cobra,clap").split(",")) {
             const task = allTasks.find((one) => one.project === name.trim());

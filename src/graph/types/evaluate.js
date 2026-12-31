@@ -723,7 +723,7 @@ export class Evaluator {
     /** The result of a call. Calling a class creates an instance. */
     result(value, count, before = [], depth = 0) {
         const res = this.resultRaw(value, count, before, depth);
-        return clearMatchingValueNode(res, ownValueNodeOf(value));
+        return clearValueNode(res);
     }
 
     resultRaw(value, count, before = [], depth = 0) {

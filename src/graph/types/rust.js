@@ -413,7 +413,28 @@ function emitDeriveUses(tt, declare) {
     flush();
 }
 
-/** Scans a `cfg_attr(...)` token tree for nested `derive(...)` or `cfg_attr(...)` items. */
+/** Emits strictly lexical uses for an attribute value expression (`CONST`, `a::CONST`, `concat!(A, B)`). */
+function emitAttrValueUses(val, declare) {
+    if (!val) return;
+    const { scope } = declare;
+    if (val.type === "identifier" || val.type === "scoped_identifier") {
+        const steps = stepsOf(val),
+            site = field(val, "name") ?? val;
+        if (steps.length) declare.use(site, (t) => resolveTokenPath(steps, site, scope, t, false), { isType: false });
+        return;
+    }
+    if (val.type === "call_expression") {
+        const args = named(field(val, "arguments"));
+        for (const arg of args) emitAttrValueUses(arg, declare);
+        return;
+    }
+    if (val.type === "macro_invocation" || val.type === "token_tree") {
+        const tt = val.type === "macro_invocation" ? val.children.at(-1) : val;
+        if (tt?.type === "token_tree") emitAttrExprUses(tt, declare, true);
+    }
+}
+
+/** Scans a `cfg_attr(...)` token tree for nested `derive(...)`, `cfg_attr(...)`, `doc = ...`, and custom attrs. */
 function emitCfgAttrUses(tt, declare) {
     const kids = tt.children;
     let pastCond = false;
@@ -422,36 +443,145 @@ function emitCfgAttrUses(tt, declare) {
             if (kids[i].type === ",") pastCond = true;
             continue;
         }
-        if (kids[i].type === "identifier" && kids[i + 1]?.type === "token_tree") {
-            if (kids[i].text === "derive") emitDeriveUses(kids[i + 1], declare);
-            else if (kids[i].text === "cfg_attr") emitCfgAttrUses(kids[i + 1], declare);
+        const tok = kids[i];
+        if (tok.type === "identifier" && kids[i + 1]?.type === "token_tree") {
+            if (tok.text === "derive") emitDeriveUses(kids[i + 1], declare);
+            else if (tok.text === "cfg_attr") emitCfgAttrUses(kids[i + 1], declare);
+            else if (!BUILTIN_ATTRS.has(tok.text) && !BUILTIN_ATTR_PREFIXES.has(tok.text)) {
+                emitAttrExprUses(kids[i + 1], declare);
+            }
+            i++;
+        } else if (tok.type === "identifier" && tok.text === "doc" && kids[i + 1]?.type === "=") {
+            emitAttrTokenRhs(kids, i + 2, declare);
+            i += 2;
         }
     }
 }
 
-/** Scans non-builtin attribute token trees for `= <IDENT_OR_PATH>` value expressions. */
-function emitAttrExprUses(tt, declare) {
+/** Emits strictly lexical path/const uses starting at `startIdx` after `=` inside a token tree. */
+function emitAttrTokenRhs(kids, startIdx, declare) {
+    const { scope } = declare;
+    const first = kids[startIdx];
+    if (!first) return startIdx;
+    if (first.type === "token_tree") {
+        emitAttrExprUses(first, declare, true);
+        return startIdx;
+    }
+    if (!isPathSeg(first)) return startIdx;
+    const toks = [first];
+    let j = startIdx;
+    while (kids[j + 1]?.type === "::" && isPathSeg(kids[j + 2])) {
+        toks.push(kids[j + 2]);
+        j += 2;
+    }
+    // `doc = concat!(A, B)` or `val = my_macro!(A)` inside a token tree (with or without MACRO_MARK rewrite).
+    if (kids[j + 1]?.type === "!" && kids[j + 2]?.type === "token_tree") {
+        emitAttrExprUses(kids[j + 2], declare, true);
+        return j + 2;
+    }
+    if (toks.at(-1)?.text.endsWith(MACRO_MARK) && kids[j + 1]?.type === "token_tree") {
+        emitAttrExprUses(kids[j + 1], declare, true);
+        return j + 1;
+    }
+    const steps = toks.map((x) => x.text),
+        site = toks.at(-1);
+    declare.use(site, (t) => resolveTokenPath(steps, site, scope, t, false), { isType: false });
+    return j;
+}
+
+/** Scans attribute token trees for `= <EXPR>`, scoped paths, and bare uppercase constants strictly via lexical scope. */
+function emitAttrExprUses(tt, declare, insideValueMacro = false) {
     const { scope } = declare,
         kids = tt.children;
     for (let i = 0; i < kids.length; i++) {
         const ch = kids[i];
         if (ch.type === "token_tree") {
-            emitAttrExprUses(ch, declare);
+            emitAttrExprUses(ch, declare, insideValueMacro);
             continue;
         }
-        if (ch.type === "=" && isPathSeg(kids[i + 1])) {
-            const toks = [kids[i + 1]];
-            let j = i + 1;
+        if (ch.type === "=") {
+            i = emitAttrTokenRhs(kids, i + 1, declare);
+            continue;
+        }
+        if (!isPathSeg(ch) || kids[i - 1]?.type === "::" || kids[i - 1]?.type === ".") continue;
+        if (kids[i + 1]?.type === "::") {
+            const toks = [ch];
+            let j = i;
             while (kids[j + 1]?.type === "::" && isPathSeg(kids[j + 2])) {
                 toks.push(kids[j + 2]);
                 j += 2;
             }
-            const steps = toks.map((x) => x.text),
-                site = toks.at(-1);
-            declare.use(site, (t) => resolveTokenPath(steps, site, scope, t, false), { isType: false });
-            i = j;
+            if (kids[j + 1]?.type === "!" && kids[j + 2]?.type === "token_tree") {
+                emitAttrExprUses(kids[j + 2], declare, true);
+                i = j + 2;
+                continue;
+            }
+            if (toks.at(-1)?.text.endsWith(MACRO_MARK) && kids[j + 1]?.type === "token_tree") {
+                emitAttrExprUses(kids[j + 1], declare, true);
+                i = j + 1;
+                continue;
+            }
+            if (toks.length > 1 && kids[j + 1]?.type !== "=") {
+                const steps = toks.map((x) => x.text),
+                    site = toks.at(-1);
+                declare.use(site, (t) => resolveTokenPath(steps, site, scope, t, false), { isType: false });
+                i = j;
+                continue;
+            }
+        }
+        if (ch.type === "identifier" && kids[i + 1]?.type === "!" && kids[i + 2]?.type === "token_tree") {
+            emitAttrExprUses(kids[i + 2], declare, true);
+            i += 2;
+            continue;
+        }
+        if (ch.type === "identifier" && ch.text.endsWith(MACRO_MARK) && kids[i + 1]?.type === "token_tree") {
+            emitAttrExprUses(kids[i + 1], declare, true);
+            i++;
+            continue;
+        }
+        if (
+            ch.type === "identifier" &&
+            kids[i + 1]?.type !== "=" &&
+            kids[i + 1]?.type !== ":" &&
+            (insideValueMacro || /^[A-Z][A-Z0-9_]+$/.test(ch.text))
+        ) {
+            declare.use(ch, (t) => resolveTokenPath([ch.text], ch, scope, t, false), { isType: false });
         }
     }
+}
+
+function declareAttribute(node, declare) {
+    const attr = node.namedChildren[0];
+    if (attr?.type !== "attribute") return;
+    const attrPath = attr.namedChildren[0];
+    if (!attrPath) return;
+    const args = field(attr, "arguments");
+    const val = field(attr, "value");
+    const steps = stepsOf(attrPath);
+    if (!steps.length) return;
+    const base = steps.at(-1);
+    if (base === "derive" && args?.type === "token_tree") {
+        emitDeriveUses(args, declare);
+        return;
+    }
+    if (steps.length === 1 && base === "cfg_attr" && args?.type === "token_tree") {
+        emitCfgAttrUses(args, declare);
+        return;
+    }
+    if (steps.length === 1 && base === "doc") {
+        if (val) emitAttrValueUses(val, declare);
+        return;
+    }
+    if (steps.length === 1 && base === "deprecated" && args?.type === "token_tree") {
+        emitAttrExprUses(args, declare);
+        return;
+    }
+    if ((steps.length === 1 && BUILTIN_ATTRS.has(base)) || BUILTIN_ATTR_PREFIXES.has(steps[0])) return;
+    const site = field(attrPath, "name") ?? attrPath;
+    const { scope } = declare;
+    declare.use(site, (t) => resolveTokenPath(steps, site, scope, t, false), { isType: false });
+    if (args?.type === "token_tree") emitAttrExprUses(args, declare);
+    if (val) emitAttrValueUses(val, declare);
 }
 
 const moduleScope = (scope) => scope.closest((s) => s.kind === "module");
@@ -870,35 +1000,8 @@ export const rust = {
                 }
             }
         },
-        attribute_item(node, declare) {
-            const attr = node.namedChildren[0];
-            if (attr?.type !== "attribute") return;
-            const attrPath = attr.namedChildren[0];
-            if (!attrPath) return;
-            const args = field(attr, "arguments");
-            const steps = stepsOf(attrPath);
-            if (!steps.length) return;
-            const base = steps.at(-1);
-            if (base === "derive" && args?.type === "token_tree") {
-                emitDeriveUses(args, declare);
-                return;
-            }
-            if (steps.length === 1 && base === "cfg_attr" && args?.type === "token_tree") {
-                emitCfgAttrUses(args, declare);
-                return;
-            }
-            if ((steps.length === 1 && BUILTIN_ATTRS.has(base)) || BUILTIN_ATTR_PREFIXES.has(steps[0])) return;
-            const site = field(attrPath, "name") ?? attrPath;
-            const { scope } = declare;
-            declare.use(site, (t) => resolveTokenPath(steps, site, scope, t, false), { isType: false });
-            if (args?.type === "token_tree") emitAttrExprUses(args, declare);
-            const val = field(attr, "value");
-            if (val && (val.type === "identifier" || val.type === "scoped_identifier")) {
-                const vSteps = stepsOf(val),
-                    vSite = field(val, "name") ?? val;
-                declare.use(vSite, (t) => resolveTokenPath(vSteps, vSite, scope, t, false), { isType: false });
-            }
-        },
+        attribute_item: declareAttribute,
+        inner_attribute_item: declareAttribute,
         mod_item(node, declare) {
             if (/#\[\s*macro_use/.test(attributesOf(node))) declare.share((t) => t.def(declare.suffixOf(node)));
             if (field(node, "body")) {

@@ -220,6 +220,7 @@ function probePackageTargets(pkgDir, targets, byId) {
     for (const t of targets) {
         if (typeof t !== "string" || !t) continue;
         // The repository has the source of a built file.
+        const clean = t.replace(/^\.\//, "");
         const hit =
             probeImportPath(posix.join(pkgDir, t), byId) ??
             probeImportPath(posix.join(pkgDir, t.replace(/^(?:\.\/)?(dist|build|lib|out)\//, "./src/")), byId) ??
@@ -229,7 +230,8 @@ function probePackageTargets(pkgDir, targets, byId) {
                     t.replace(/^(?:\.\/)?(?:dist|build|lib|out)(?:\/(?:esm|cjs|mjs|types|src))+\//, "./src/"),
                 ),
                 byId,
-            );
+            ) ??
+            (!clean.startsWith("src/") ? probeImportPath(posix.join(pkgDir, "src", clean), byId) : null);
         if (hit) return hit;
     }
     return null;
