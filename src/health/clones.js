@@ -292,7 +292,7 @@ function persistHydratedShingles(store, contextDir, rawRows, graphVersion) {
  * Lazily computes and (when writable) persists `ast_shingles` for a store whose cold build skipped shingles.
  * Returns hydrated rows in `queryAstShingles` shape, or `null` when already hydrated in SQLite.
  */
-export function ensureAstShinglesHydrated(
+function ensureAstShinglesHydrated(
     store,
     {
         contextDir = null,

@@ -239,7 +239,7 @@ export function cargoFeaturesFor(root, relPath) {
  * Extracts positive `feature = "name"` gates from `#[cfg(...)]` attributes, ignoring `not(feature = "...")`
  * and `any(...)` alternatives (where another branch may be active by default).
  */
-export function positiveCfgFeatures(attrText) {
+function positiveCfgFeatures(attrText) {
     if (!attrText || !attrText.includes("feature")) return [];
     const features = [];
     for (const m of attrText.matchAll(/#\[\s*cfg\s*\(([^[\]]+)\)\s*\]/g)) {
@@ -364,7 +364,7 @@ function rustModulePrefix(path) {
  * benches (`benches/`), binaries (`src/bin/`), and `src/main.rs` (when `src/lib.rs` exists) are
  * separate crates from the library crate (`src/lib.rs` and its submodules).
  */
-export function rustCompilationUnit(path, hasLib = true) {
+function rustCompilationUnit(path, hasLib = true) {
     const m = /^(.*?\/)?(src|tests|benches|examples)\/(.+)$/.exec(path ?? "");
     if (!m) return rustCratePrefix(path ?? "");
     const [, pkg = "", section, rest] = m;
@@ -461,13 +461,13 @@ export function isRustRestrictedPubHidden(callerPath, nodePath, signature, repos
 }
 
 /** True when a Rust declaration has restricted visibility (`pub(crate)`, `pub(super)`, `pub(in ...)`). */
-export function isRestrictedRustPub(signature) {
+function isRestrictedRustPub(signature) {
     if (!signature) return false;
     return /\bpub\s*\(\s*(?:crate|super|in\b[^)]*)\s*\)/.test(signature);
 }
 
 /** True when a Rust declaration has unrestricted `pub` visibility (not `pub(...)`). */
-export function isUnrestrictedRustPub(signature) {
+function isUnrestrictedRustPub(signature) {
     if (!signature) return false;
     return /\bpub\b(?!\s*\()/.test(signature);
 }
@@ -544,7 +544,7 @@ export function findRustCfgTestFieldUses(source, rustTestRanges, beforeText, aft
  * Finds Rust struct fields that gained `#[cfg(test)]` in an edit (present before without `#[cfg(test)]`,
  * gated by `#[cfg(test)]` after). Returns `[{ structName, fieldName }]`.
  */
-export function rustNewlyCfgTestFields(beforeText, afterText, nodes) {
+function rustNewlyCfgTestFields(beforeText, afterText, nodes) {
     if (!afterText?.includes("cfg(test)")) return [];
     const beforeLines = beforeText.split("\n"),
         afterLines = afterText.split("\n");

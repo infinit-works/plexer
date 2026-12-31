@@ -430,7 +430,7 @@ function isSameCargoCrateUnit(callerPath, defPath, root, repo) {
 }
 
 /** True when a Rust item with visibility `vis` at `defPath` is accessible from `callerPath`. */
-export function isRustVisibilityAccessible(callerPath, defPath, vis, root, repo = null) {
+function isRustVisibilityAccessible(callerPath, defPath, vis, root, repo = null) {
     if (!callerPath || !defPath || callerPath === defPath) return true;
     const norm = (vis ?? "").replace(/\s+/g, " ").trim();
     if (norm === "pub") return true;

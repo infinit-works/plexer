@@ -505,7 +505,7 @@ export function tsMemberArgType(arg, callNode, callerRoot, classifyType, ctx = n
 }
 
 /** Resolves a TS callable type node (`function_type` or single-`call_signature` interface/type alias) in `root` or imported via `ctx`. */
-export function resolveCallableTypeNode(typeNode, root, seen = new Set(), ctx = null) {
+function resolveCallableTypeNode(typeNode, root, seen = new Set(), ctx = null) {
     if (!typeNode || seen.has(typeNode)) return null;
     seen.add(typeNode);
     let node = typeNode;

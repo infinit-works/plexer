@@ -18,7 +18,7 @@ const DEFAULT_PROJECT_SERVICES = new Map();
  * Reads `default.project.json` in `root` and returns `{ exists, services: Set<string> }` for top-level
  * DataModel service keys under `tree` (e.g. `ReplicatedStorage`, `ServerStorage`).
  */
-export function defaultProjectServices(root) {
+function defaultProjectServices(root) {
     if (!root) return { exists: false, services: new Set() };
     if (DEFAULT_PROJECT_SERVICES.has(root)) return DEFAULT_PROJECT_SERVICES.get(root);
     const file = join(root, "default.project.json");
@@ -49,7 +49,7 @@ export function defaultProjectServices(root) {
  *   `encode = Mod.encode :: <C>(a: C, ...) -> buffer`
  *   `encode = encode :: (...) -> ...`
  */
-export function hasTypeCastReexport(barrelText, name) {
+function hasTypeCastReexport(barrelText, name) {
     if (!barrelText || !name || !barrelText.includes("::")) return false;
     const esc = escapeRegExp(name);
     return new RegExp(`(?:^|[{,;\\n])\\s*${esc}\\s*=\\s*(?:[A-Za-z_]\\w*\\.)*${esc}\\s*::`).test(barrelText);
@@ -59,14 +59,14 @@ export function hasTypeCastReexport(barrelText, name) {
  * Returns the set of files that `callerFile` directly imports according to its raw extraction edges
  * (as opposed to transitive barrel-expanded `imports` emitted during call resolution).
  */
-export function directLuauImportSpecifiers(project, callerFile) {
+function directLuauImportSpecifiers(project, callerFile) {
     const file = project.files.get(callerFile);
     if (!file?.rawEdges?.length) return [];
     return file.rawEdges.filter((e) => e.relation === "imports" && e.specifier).map((e) => e.specifier);
 }
 
 /** True if `callerFile` has a direct raw import whose basename/target points at `targetPath`. */
-export function directlyImportsTarget(project, callerFile, targetPath) {
+function directlyImportsTarget(project, callerFile, targetPath) {
     const stem = targetPath
         .split("/")
         .at(-1)

@@ -29,7 +29,7 @@ function* within(node, types) {
 // ---------------------------------------------------------------------------
 
 /** True when a Rust enum has `#[non_exhaustive]` (or `#[cfg_attr(..., non_exhaustive)]`). */
-export function isRustNonExhaustiveEnum(lines, enumNode) {
+function isRustNonExhaustiveEnum(lines, enumNode) {
     if (!lines || !enumNode) return false;
     const attrs = leadingAttributes(lines, lineOf(enumNode));
     return /#\[\s*(?:cfg_attr\s*\([^,]+,\s*)?non_exhaustive\b/.test(attrs);

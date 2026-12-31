@@ -26,7 +26,6 @@ const lazyPrompt =
     (fnName) =>
     async (...args) =>
         (await import("../engine/prompt.js"))[fnName](...args);
-export const handleSessionStartHook = lazyPrompt("handleSessionStartHook");
 export const handleTurn0Hook = lazyPrompt("handleTurn0Hook");
 
 const isCodexPreToolPayload = (hostKind, input, opts) =>
