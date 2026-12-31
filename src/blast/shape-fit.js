@@ -1247,6 +1247,20 @@ function checkTsExcessLiteralUses(
         }
     };
 
+    const reportPattern = (pat) => {
+        if (pat?.type !== "object_pattern") return;
+        for (const item of pat.namedChildren) {
+            let keyNode = null;
+            if (item.type === "shorthand_property_identifier_pattern") keyNode = item;
+            else if (item.type === "pair_pattern") keyNode = field(item, "key");
+            else if (item.type === "object_assignment_pattern") keyNode = field(item, "left");
+            if (!keyNode || keyNode.type === "computed_property_name") continue;
+            const name = nameOf(keyNode);
+            if (removed.includes(name))
+                found.push({ line: lineOf(keyNode), name, symbol: `${node.name}.${name}`, reason: GONE });
+        }
+    };
+
     const isAsyncFn = (fnNode) =>
         /\basync\b/.test(
             fnNode.text.slice(0, (field(fnNode, "body")?.startIndex ?? fnNode.endIndex) - fnNode.startIndex),
@@ -1256,10 +1270,15 @@ function checkTsExcessLiteralUses(
 
     for (const cur of within(
         userTree,
-        /^(?:variable_declarator|satisfies_expression|return_statement|arrow_function|call_expression)$/,
+        /^(?:variable_declarator|required_parameter|optional_parameter|satisfies_expression|return_statement|arrow_function|call_expression)$/,
     )) {
         if (cur.type === "variable_declarator") {
-            if (matchesTarget(field(cur, "type"))) reportObj(field(cur, "value"));
+            if (matchesTarget(field(cur, "type"))) {
+                reportObj(field(cur, "value"));
+                reportPattern(field(cur, "name"));
+            }
+        } else if (cur.type === "required_parameter" || cur.type === "optional_parameter") {
+            if (matchesTarget(field(cur, "type"))) reportPattern(field(cur, "pattern"));
         } else if (cur.type === "satisfies_expression") {
             if (matchesTarget(cur.namedChildren.at(-1))) reportObj(cur.namedChildren[0]);
         } else if (cur.type === "arrow_function") {
@@ -1309,16 +1328,38 @@ function checkGenericArityUses(userTree, user, node, { oldArity, newArity }, lin
     }
 }
 
-/** Checks TS indexed-access lookup types (`Foo['email']`) when `email` was removed from `Foo`. */
+/** Extracts string-literal property key names from a TS type node (`'a'` or `'a' | 'b'`). */
+function tsStringLiteralKeyNames(typeNode) {
+    if (!typeNode) return [];
+    if (typeNode.type === "parenthesized_type") return tsStringLiteralKeyNames(typeNode.namedChildren[0]);
+    if (typeNode.type === "union_type") return typeNode.namedChildren.flatMap(tsStringLiteralKeyNames);
+    if (typeNode.type === "literal_type" && typeNode.namedChildren[0]?.type === "string")
+        return [nameOf(typeNode.namedChildren[0])];
+    return [];
+}
+
+/** Checks TS indexed-access lookup types (`Foo['email']`, `Foo['a' | 'email']`) and `Pick<Foo, 'email'>`. */
 function checkTsLookupUses(userTree, node, { removedLookupProps, hasIndexSig }, lines, found) {
     if (!removedLookupProps?.length) return;
-    for (const lkp of within(userTree, /^lookup_type$/)) {
-        const [base, idx] = lkp.namedChildren;
+    for (const lkp of within(userTree, /^(?:lookup_type|generic_type)$/)) {
+        let base, idx, checkIndexSig;
+        if (lkp.type === "lookup_type") {
+            [base, idx] = lkp.namedChildren;
+            checkIndexSig = true;
+        } else {
+            if (field(lkp, "name")?.text !== "Pick" || hasIndexSig) continue;
+            const args = named(field(lkp, "type_arguments"));
+            if (args.length < 2) continue;
+            [base, idx] = args;
+            checkIndexSig = false;
+        }
         if (!base || !idx) continue;
         if (base.text.replace(/<.*$/, "").split(".").at(-1) !== node.name || !lines.has(lineOf(base))) continue;
-        const prop = nameOf(idx);
-        if (!removedLookupProps.includes(prop)) continue;
-        if (hasIndexSig) {
+        const keys =
+            lkp.type === "lookup_type" && idx.type !== "union_type" ? [nameOf(idx)] : tsStringLiteralKeyNames(idx);
+        const hits = keys.filter((prop) => removedLookupProps.includes(prop));
+        if (!hits.length) continue;
+        if (checkIndexSig && hasIndexSig) {
             let at = lkp.parent;
             while (at && at.type !== "call_expression" && at.type !== "statement_block") at = at.parent;
             const isExpectType =
@@ -1329,7 +1370,8 @@ function checkTsLookupUses(userTree, node, { removedLookupProps, hasIndexSig }, 
                 !/<\s*(?:unknown|any)\s*>/.test(at.parent.parent?.text ?? "");
             if (!isExpectType) continue;
         }
-        found.push({ line: lineOf(lkp), name: prop, symbol: `${node.name}.${prop}`, reason: GONE });
+        for (const prop of hits)
+            found.push({ line: lineOf(lkp), name: prop, symbol: `${node.name}.${prop}`, reason: GONE });
     }
 }
 
