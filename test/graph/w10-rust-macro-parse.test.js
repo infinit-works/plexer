@@ -74,4 +74,36 @@ describe("Wave 10 Track 10C: Rust localized macro-rewrite repair and chunk-batch
             "cfg_if! block macro must still link calls -> helper",
         );
     });
+
+    test("chunk-batched bracket macros (vec![...]) preserve exact byte offsets for subsequent declarations", async () => {
+        const manyVecs = Array.from({ length: 36 }, (_, i) => `    let v${i} = vec![BASE_VAL, ${i}];`).join("\n");
+        const manyErrs = Array.from({ length: 70 }, (_, i) => `item_gen!(g${i} => ${i});`).join("\n");
+        const graph = await buildAndLoad("vec-offsets", {
+            "Cargo.toml": '[package]\nname = "demo"\nversion = "0.1.0"\n',
+            "src/defs.rs": "pub const BASE_VAL: usize = 9;\npub fn target_fn() -> usize { BASE_VAL }\n",
+            "src/lib.rs": [
+                "pub mod defs;",
+                "use crate::defs::{BASE_VAL, target_fn};",
+                "pub fn with_vecs() -> usize {",
+                manyVecs,
+                "    v0.len()",
+                "}",
+                "pub fn trailing_caller() -> usize { target_fn() }",
+                manyErrs,
+            ].join("\n"),
+        });
+
+        assert.ok(
+            graph.nodes.some((n) => n.id === "src/lib.rs#trailing_caller" && n.kind === "function"),
+            "trailing_caller node name must not be corrupted by byte-offset drift after 36 vec![] macros",
+        );
+        assert.ok(
+            hasEdge(graph, "src/lib.rs#trailing_caller", "src/defs.rs#target_fn", "calls"),
+            "trailing_caller must still link calls -> target_fn cleanly",
+        );
+        assert.ok(
+            hasEdge(graph, "src/lib.rs#with_vecs", "src/defs.rs#BASE_VAL", "references"),
+            "with_vecs must still link references -> BASE_VAL inside batched vec![] macros",
+        );
+    });
 });

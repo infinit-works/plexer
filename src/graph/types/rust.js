@@ -254,12 +254,20 @@ function parseSingleMacro(parse, node, root, patches) {
     let call = parse(text.replace(MACRO_CALL, asCall));
     if (call?.hasError) call = parse(text.replace(FIRST_CALL, asCall));
     const value = call?.hasError ? null : call?.namedChildren[0]?.namedChildren[0];
-    if (value && value.parent.type === "expression_statement" && value.type !== "macro_invocation") {
+    if (
+        value &&
+        value.parent.type === "expression_statement" &&
+        value.type !== "macro_invocation" &&
+        call.tree.source.length - 1 === endIndex - startIndex
+    ) {
         parseMacros(parse, call);
-        patches.push([startIndex, endIndex, call.tree.source.slice(0, -1)]);
-        parent.children[parent.children.indexOf(node)] = move(value, parent, startIndex);
-        parent.named = null;
-        return;
+        const rep = call.tree.source.slice(0, -1);
+        if (rep.length === endIndex - startIndex) {
+            patches.push([startIndex, endIndex, rep]);
+            parent.children[parent.children.indexOf(node)] = move(value, parent, startIndex);
+            parent.named = null;
+            return;
+        }
     }
     parseBlockMacro(parse, node, root, patches);
 }
@@ -273,12 +281,19 @@ function parseMacroChunk(parse, chunk, root, patches) {
     const rewritten = chunk.map(
         (node) => `${node.text.replace(/^([\w:]*!\s*)\{([^]*)\}$/, "$1($2)").replace(MACRO_CALL, asCall)};`,
     );
-    const wrapped = `fn _(){\n${rewritten.join("\n")}\n}`;
+    const prefix = "fn _(){\n";
+    const offsets = [];
+    let cursor = prefix.length;
+    for (const r of rewritten) {
+        offsets.push(cursor);
+        cursor += r.length + 1;
+    }
+    const wrapped = `${prefix}${rewritten.join("\n")}\n}`;
     const parsed = parse(wrapped);
     if (parsed && !parsed.hasError && REMAINING_MACRO_RE.test(wrapped)) parseMacros(parse, parsed);
     const block = parsed && !parsed.hasError ? field(parsed.namedChildren[0], "body") : null;
     const stmts = block?.namedChildren;
-    if (!stmts || stmts.length !== chunk.length) {
+    if (!stmts || stmts.length !== chunk.length || parsed.tree.source.length !== wrapped.length) {
         for (const node of chunk) parseSingleMacro(parse, node, root, patches);
         return;
     }
@@ -293,8 +308,13 @@ function parseMacroChunk(parse, chunk, root, patches) {
         const { startIndex, endIndex, parent } = node;
         const idx = parent.children.indexOf(node);
         if (idx < 0) continue;
-        patches.push([startIndex, endIndex, parsed.tree.source.slice(stmt.startIndex, stmt.endIndex - 1)]);
-        parent.children[idx] = move(value, parent, startIndex - value.startIndex);
+        const rep = parsed.tree.source.slice(offsets[i], offsets[i] + rewritten[i].length - 1);
+        if (rep.length !== endIndex - startIndex) {
+            parseSingleMacro(parse, node, root, patches);
+            continue;
+        }
+        patches.push([startIndex, endIndex, rep]);
+        parent.children[idx] = move(value, parent, startIndex - offsets[i]);
         parent.named = null;
     }
 }
@@ -306,16 +326,20 @@ function parseMacros(parse, root) {
     if (!root?.tree?.source || !REMAINING_MACRO_RE.test(root.tree.source)) return root;
     const patches = [],
         candidates = [];
+    let outerEnd = -1;
     for (const node of descendants(root, "macro_invocation")) {
+        if (node.startIndex < outerEnd) continue;
         const { parent } = node;
         if (!parent || parent.children.indexOf(node) < 0 || includedPath(node)) continue;
         const macroName = field(node, "macro")?.text ?? "";
         if (BLOCK_MACRO_RE.test(macroName)) {
+            outerEnd = node.endIndex;
             parseBlockMacro(parse, node, root, patches);
             continue;
         }
         const tt = node.children.at(-1);
         if (tt?.type === "token_tree" && !TOKEN_IDENT_RE.test(tt.text)) continue;
+        outerEnd = node.endIndex;
         candidates.push(node);
     }
     for (let i = 0; i < candidates.length; i += MACRO_BATCH_SIZE) {
