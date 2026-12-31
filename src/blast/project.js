@@ -23,7 +23,7 @@ const MAX_USERS = 150;
  * How many characters of source the versions that are kept for the next edit have together. Their trees take up to 100
  * bytes for each.
  */
-const MAX_KEPT_TEXT = 500_000;
+const MAX_KEPT_TEXT = 2_000_000;
 /** `import(url)` or `import_module(f"plugins.{name}")`: a load whose argument is not only a string. */
 const COMPUTED_LOAD = /\b(?:import|require|import_module)\s*\(\s*(?!(["'])[^"'\n]*\1\s*[,)])/;
 

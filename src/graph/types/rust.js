@@ -74,10 +74,96 @@ const FIRST_CALL = new RegExp(MACRO_CALL.source);
 const asCall = (all, _hashes, name, bracket) =>
     !name ? all : bracket === "[" ? " ".repeat(all.length) : name + MACRO_MARK;
 
+const BLOCK_MACRO_RE = /(?:^|::)(?:cfg_if|lazy_static|thread_local)$/;
+const REMAINING_MACRO_RE = /\w\s*!\s*[([{]/;
+const TOKEN_IDENT_RE = /[A-Za-z_]\w*/;
+
+/** Walks only `hasError` branches to collect `ERROR` / missing-token byte spans without traversing clean subtrees. */
+function collectErrorSpans(node, out = []) {
+    if (!node?.hasError) return out;
+    if (node.type === "ERROR" || node.isMissing) {
+        out.push([node.startIndex, node.endIndex]);
+        return out;
+    }
+    const kids = node.children;
+    if (!kids?.length) {
+        out.push([node.startIndex, node.endIndex]);
+        return out;
+    }
+    let pushedChild = false;
+    for (let i = 0; i < kids.length; i++) {
+        if (kids[i].hasError) {
+            pushedChild = true;
+            collectErrorSpans(kids[i], out);
+        }
+    }
+    if (!pushedChild) out.push([node.startIndex, node.endIndex]);
+    return out;
+}
+
+/**
+ * Reverts `MACRO_CALL` rewrites only on the lines enclosing syntax errors so one item-level or non-expression
+ * macro does not force re-parsing every other macro in a large Rust file.
+ */
+function repairMacroRewriteErrors(source, rewritten, root) {
+    if (source.length !== rewritten.length) return null;
+    const spans = collectErrorSpans(root);
+    if (!spans.length || spans.length > 64) return null;
+    const ranges = [];
+    for (const [rawStart, rawEnd] of spans) {
+        // Walk back up to 2 lines to include the macro header when the error starts inside its arguments.
+        let lo = source.lastIndexOf("\n", Math.max(0, rawStart - 1));
+        lo = lo < 0 ? 0 : lo + 1;
+        const prev = lo > 1 ? source.lastIndexOf("\n", lo - 2) : -1;
+        lo = prev < 0 ? 0 : prev + 1;
+        let hi = source.indexOf("\n", rawEnd);
+        hi = hi < 0 ? source.length : hi;
+        if (ranges.length && lo <= ranges.at(-1)[1]) ranges.at(-1)[1] = Math.max(ranges.at(-1)[1], hi);
+        else ranges.push([lo, hi]);
+    }
+    const parts = [];
+    let pos = 0,
+        changed = false;
+    for (const [lo, hi] of ranges) {
+        if (lo > pos) parts.push(rewritten.slice(pos, lo));
+        const orig = source.slice(lo, hi);
+        if (orig !== rewritten.slice(lo, hi)) changed = true;
+        parts.push(orig);
+        pos = hi;
+    }
+    if (!changed) return null;
+    if (pos < rewritten.length) parts.push(rewritten.slice(pos));
+    const repaired = parts.join("");
+    return repaired === source ? null : repaired;
+}
+
+/** Applies disjoint sorted `[start, end, replacement]` patches to `source` in a single O(N) pass. */
+function applySourcePatches(source, patches) {
+    if (!patches.length) return source;
+    patches.sort((a, b) => a[0] - b[0]);
+    const out = [];
+    let pos = 0;
+    for (const [start, end, rep] of patches) {
+        if (start < pos) continue;
+        if (start > pos) out.push(source.slice(pos, start));
+        out.push(rep);
+        pos = end;
+    }
+    if (pos < source.length) out.push(source.slice(pos));
+    return out.join("");
+}
+
 /** Parses with macro calls as calls, except for the macros whose arguments turn out not to be expressions. */
 export function parseMacroCalls(parse, source) {
-    const root = parse(source.replace(MACRO_CALL, asCall));
-    return parseMacros(parse, (root?.hasError && parse(source)) || root);
+    const rewritten = source.replace(MACRO_CALL, asCall);
+    const root = parse(rewritten);
+    if (!root?.hasError) return parseMacros(parse, root);
+    const repaired = repairMacroRewriteErrors(source, rewritten, root);
+    if (repaired) {
+        const fixed = parse(repaired);
+        if (fixed && !fixed.hasError) return parseMacros(parse, fixed);
+    }
+    return parseMacros(parse, parse(source) || root);
 }
 
 /** The path in `include!("gen.rs")`. */
@@ -159,29 +245,83 @@ const BUILTIN_ATTRS = new Set([
 
 const BUILTIN_ATTR_PREFIXES = new Set(["std", "core", "alloc", "clippy", "rustfmt", "rustdoc"]);
 
+const MACRO_BATCH_SIZE = 32;
+
+/** Parses one macro invocation node as a call expression, or falls back to `parseBlockMacro`. */
+function parseSingleMacro(parse, node, root, patches) {
+    const { startIndex, endIndex, parent } = node;
+    const text = `${node.text.replace(/^([\w:]*!\s*)\{([^]*)\}$/, "$1($2)")};`;
+    let call = parse(text.replace(MACRO_CALL, asCall));
+    if (call?.hasError) call = parse(text.replace(FIRST_CALL, asCall));
+    const value = call?.hasError ? null : call?.namedChildren[0]?.namedChildren[0];
+    if (value && value.parent.type === "expression_statement" && value.type !== "macro_invocation") {
+        parseMacros(parse, call);
+        patches.push([startIndex, endIndex, call.tree.source.slice(0, -1)]);
+        parent.children[parent.children.indexOf(node)] = move(value, parent, startIndex);
+        parent.named = null;
+        return;
+    }
+    parseBlockMacro(parse, node, root, patches);
+}
+
+/** Parses a chunk of expression-candidate macros in one WASM call when error-free, else falls back per macro. */
+function parseMacroChunk(parse, chunk, root, patches) {
+    if (chunk.length < 4) {
+        for (const node of chunk) parseSingleMacro(parse, node, root, patches);
+        return;
+    }
+    const rewritten = chunk.map(
+        (node) => `${node.text.replace(/^([\w:]*!\s*)\{([^]*)\}$/, "$1($2)").replace(MACRO_CALL, asCall)};`,
+    );
+    const wrapped = `fn _(){\n${rewritten.join("\n")}\n}`;
+    const parsed = parse(wrapped);
+    if (parsed && !parsed.hasError && REMAINING_MACRO_RE.test(wrapped)) parseMacros(parse, parsed);
+    const block = parsed && !parsed.hasError ? field(parsed.namedChildren[0], "body") : null;
+    const stmts = block?.namedChildren;
+    if (!stmts || stmts.length !== chunk.length) {
+        for (const node of chunk) parseSingleMacro(parse, node, root, patches);
+        return;
+    }
+    for (let i = 0; i < chunk.length; i++) {
+        const node = chunk[i];
+        const stmt = stmts[i];
+        const value = stmt.type === "expression_statement" ? stmt.namedChildren[0] : null;
+        if (!value || value.type === "macro_invocation") {
+            parseSingleMacro(parse, node, root, patches);
+            continue;
+        }
+        const { startIndex, endIndex, parent } = node;
+        const idx = parent.children.indexOf(node);
+        if (idx < 0) continue;
+        patches.push([startIndex, endIndex, parsed.tree.source.slice(stmt.startIndex, stmt.endIndex - 1)]);
+        parent.children[idx] = move(value, parent, startIndex - value.startIndex);
+        parent.named = null;
+    }
+}
+
 /**
  * Reads each macro that is left in the tree by itself: those between items or in braces, and all when one was no call.
  */
 function parseMacros(parse, root) {
+    if (!root?.tree?.source || !REMAINING_MACRO_RE.test(root.tree.source)) return root;
+    const patches = [],
+        candidates = [];
     for (const node of descendants(root, "macro_invocation")) {
-        const { startIndex, endIndex, parent } = node;
+        const { parent } = node;
         if (!parent || parent.children.indexOf(node) < 0 || includedPath(node)) continue;
-        const text = `${node.text.replace(/^([\w:]*!\s*)\{([^]*)\}$/, "$1($2)")};`;
-        let call = parse(text.replace(MACRO_CALL, asCall));
-        if (call?.hasError) call = parse(text.replace(FIRST_CALL, asCall));
-        const value = call?.hasError ? null : call?.namedChildren[0]?.namedChildren[0];
-        if (value && value.parent.type === "expression_statement" && value.type !== "macro_invocation") {
-            parseMacros(parse, call);
-            root.tree.source =
-                root.tree.source.slice(0, startIndex) +
-                call.tree.source.slice(0, -1) +
-                root.tree.source.slice(endIndex);
-            parent.children[parent.children.indexOf(node)] = move(value, parent, startIndex);
-            parent.named = null;
+        const macroName = field(node, "macro")?.text ?? "";
+        if (BLOCK_MACRO_RE.test(macroName)) {
+            parseBlockMacro(parse, node, root, patches);
             continue;
         }
-        parseBlockMacro(parse, node, root);
+        const tt = node.children.at(-1);
+        if (tt?.type === "token_tree" && !TOKEN_IDENT_RE.test(tt.text)) continue;
+        candidates.push(node);
     }
+    for (let i = 0; i < candidates.length; i += MACRO_BATCH_SIZE) {
+        parseMacroChunk(parse, candidates.slice(i, i + MACRO_BATCH_SIZE), root, patches);
+    }
+    if (patches.length) root.tree.source = applySourcePatches(root.tree.source, patches);
     return root;
 }
 
@@ -198,7 +338,7 @@ function spliceGrafted(node, grafted, root, matches) {
 }
 
 /** Grafts parsed Rust items/blocks inside `cfg_if!`, `lazy_static!`, and `thread_local!` macro invocations. */
-function parseBlockMacro(parse, node, root) {
+function parseBlockMacro(parse, node, root, patches) {
     const macroName = field(node, "macro")?.text ?? "";
     const outerTree = node.children.at(-1);
     if (!outerTree || outerTree.type !== "token_tree") return;
@@ -208,10 +348,10 @@ function parseBlockMacro(parse, node, root) {
         return p?.hasError ? parse(src) : p;
     };
     const applyMacroMarks = (parsedSrc, offset) => {
+        const orig = root.tree.source;
         for (let i = 0; i < parsedSrc.length; i++) {
-            if (parsedSrc[i] === MACRO_MARK && root.tree.source[offset + i] === "!") {
-                root.tree.source =
-                    root.tree.source.slice(0, offset + i) + MACRO_MARK + root.tree.source.slice(offset + i + 1);
+            if (parsedSrc[i] === MACRO_MARK && orig[offset + i] === "!") {
+                patches.push([offset + i, offset + i + 1, MACRO_MARK]);
             }
         }
     };
