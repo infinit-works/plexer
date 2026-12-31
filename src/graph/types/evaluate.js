@@ -32,7 +32,7 @@
 import { pushMap } from "../../util/paths.js";
 import { Overloads } from "./overloads.js";
 import { guessed } from "./outside.js";
-import { FUNCTION_KINDS, MAX_NESTING, NO_CALL, own } from "./terms.js";
+import { FUNCTION_KINDS, MAX_NESTING, NO_CALL, own, WHOLE } from "./terms.js";
 
 export { FUNCTION_KINDS, MAX_NESTING, own };
 
@@ -1078,7 +1078,16 @@ export class Evaluator {
             if (own(held.members, name) === undefined)
                 return this.withBarrelFallback(barrelRoot, held.isClosed ? OUTSIDE : null, name);
             const hit = this.evaluate(held.file, held.members[name]);
-            return hit?.node && !hit.receiver && held.isClosed ? { ...hit, receiver: clearValueNode(value) } : hit;
+            const isPlainObjField =
+                Boolean(value?.node && !this.index.isModule(value.node) && !barrelRoot) &&
+                held.file?.defs?.[""]?.exports?.[WHOLE] === undefined;
+            const stored =
+                isPlainObjField && (hit?.valueNode || (hit?.node && HOLDER_KINDS.has(hit.node.kind)))
+                    ? this.adding(hit, { isStored: "field" })
+                    : hit;
+            return stored?.node && !stored.receiver && held.isClosed
+                ? { ...stored, receiver: clearValueNode(value) }
+                : stored;
         }
         if (held.space !== undefined) return this.index.fromSpace(this, held, name);
         if (held.package && !held.args)
@@ -1340,7 +1349,14 @@ export class Evaluator {
             return this.each(stored, (value) =>
                 value?.node && isClass(value.node) && !type.isInstance
                     ? value
-                    : this.adding(value, { isStored: type.isInstance ? "field" : true }),
+                    : this.adding(value, {
+                          isStored:
+                              type.isInstance ||
+                              (!this.index.isModule(type.node) &&
+                                  (value?.valueNode || HOLDER_KINDS.has(value?.node?.kind)))
+                                  ? "field"
+                                  : true,
+                      }),
             );
         if (type.skipsOwn && this.subtypes && this.index.file(type.node.path)?.language.usesMro) {
             const viaMro = this.mroMember(type, name, null);

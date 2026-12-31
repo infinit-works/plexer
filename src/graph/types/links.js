@@ -22,8 +22,13 @@ import { isTestPath, pushMap } from "../../util/paths.js";
 
 /** Whether a resolved export matches the requested type vs value namespace (for languages with `typeNames`). */
 const matchesSpace = (value, isType) =>
-    Boolean(value?.node && !value.isInstance) &&
-    (isType ? isClass(value.node) : !/^(?:interface|type|module)$/.test(value.node.kind));
+    isType
+        ? Boolean(value?.node && !value.isInstance && isClass(value.node))
+        : Boolean(
+              value?.valueNode ||
+                  value?.isInstance ||
+                  (value?.node && !/^(?:interface|type|module)$/.test(value.node.kind)),
+          );
 
 /** A Vue, Svelte or Astro file is itself the thing that others use. */
 const isComponent = (path) => Boolean(containerLangOf(path));
